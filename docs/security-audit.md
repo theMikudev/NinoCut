@@ -39,8 +39,9 @@ verified by SHA-256 before execution.
   runtime asset is embedded and installed offline.
 - The AI audio client sends one explicit request to the user-configured
   HTTP(S) endpoint and stores the optional bearer key only in the user config;
-  `ai providers` reports `has_api_key`, never the key. It does not download
-  models or run background requests.
+  `ai providers` reports `has_api_key`, never the key. `ai models install`
+  downloads only user-supplied manifest files, verifies SHA-256, rejects
+  traversal, and publishes atomically. No background requests run.
 
 ## Evidence
 

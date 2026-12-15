@@ -48,8 +48,9 @@ functionality works.
    fonts, schemas, skills - lives inside the installation directory. First run
    must work without network access. Network is only used by explicit commands:
    `install --github OWNER/REPO` (checksum-verified release installer) and
-   user-configured TTS/STT endpoints (`ai tts`, `ai stt`). There is no
-   automatic update feed or background network access.
+   user-configured TTS/STT endpoints (`ai tts`, `ai stt`), and explicit
+   model-manifest downloads (`ai models install`). There is no automatic update
+   feed or background network access.
 4. **Agent-first CLI.** Every capability is reachable from the CLI. `--json`
    output is a stable contract; stdout is never polluted by logs or progress.
 5. **Determinism.** Frame indices are integers, time is rational, and the render
@@ -69,8 +70,8 @@ functionality works.
     runtime was removed in M13; `project run-script` is a typed stub.
 12. **Licensing.** Bundled components keep their licenses. FFmpeg ships as an
     LGPL build with license and source-offer information. No automatic runtime
-    downloads; `install --github` and configured AI audio endpoints are the
-    explicit opt-in exceptions.
+    downloads; `install --github`, configured AI audio endpoints, and explicit
+    `ai models install` downloads are the opt-in exceptions.
 13. **No telemetry by default.** No analytics, tracking, or hidden network calls.
 
 ## 3. ideas.md and ideas/ - user-owned idea intake
