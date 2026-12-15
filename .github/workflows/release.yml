@@ -29,6 +29,14 @@ jobs:
         with:
           workspaces: ". -> target"
 
+      - name: Ensure FFmpeg for codec tests
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg.exe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+          }
+          ffmpeg -version | Select-Object -First 1
+
       - name: Test
         run: cargo test --workspace
 
