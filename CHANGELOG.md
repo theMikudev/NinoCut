@@ -23,7 +23,14 @@ may contain breaking changes.
   `ai providers`, `ai tts`, and `ai stt` against user-configured HTTP(S)
   endpoints with optional bearer keys, redacted reports, and size limits.
   HuggingFace model download/local inference remains pending.
-- Workspace test matrix grew to 845 tests.
+- Removed the embedded Boa JavaScript runtime and `ninocut-js` crate (M13,
+  ADR 0009). `project run-script` still parses its legacy flags but returns a
+  typed `not_implemented`; HTML/CSS, native presets, and explicit states are
+  the authoring path.
+- AI model installer: `ai models install/list` downloads model files from a
+  JSON manifest, verifies SHA-256, rejects traversal/duplicate paths, publishes
+  atomically, and lists installed models. Local inference remains pending.
+- Workspace test matrix is 829 tests after removing the JS suite.
 
 ## [0.1.1] - 2026-12-15
 

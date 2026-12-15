@@ -12,7 +12,6 @@ members = [
     "crates/ninocut-engine",
     "crates/ninocut-html",
     "crates/ninocut-install",
-    "crates/ninocut-js",
     "crates/ninocut-mcp",
     "crates/ninocut-otio",
     "crates/ninocut-plugins",

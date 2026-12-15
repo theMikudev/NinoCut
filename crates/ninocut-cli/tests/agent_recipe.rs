@@ -17,6 +17,25 @@ fn run(args: &[&str]) -> serde_json::Value {
     serde_json::from_slice(&output.stdout).expect("json envelope")
 }
 
+fn run_stub(args: &[&str]) -> serde_json::Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+        .args(args)
+        .output()
+        .expect("run ninocut");
+    assert_eq!(
+        output.status.code(),
+        Some(10),
+        "command {args:?} should report not_implemented: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let envelope: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("json envelope");
+    assert_eq!(envelope["ok"], false);
+    assert_eq!(envelope["error"]["code"], "not_implemented");
+    envelope
+}
+
 #[test]
 fn an_agent_can_create_render_inspect_fix_and_rerender() {
     let unique = SystemTime::now()
@@ -84,10 +103,21 @@ fn an_agent_can_create_render_inspect_fix_and_rerender() {
         "document.getElementById('dim').style.opacity = '0.25';",
     )
     .unwrap();
-    let scripted = run(&[
+    let scripted = run_stub(&[
         "project", "run-script", script.to_str().unwrap(), "--project", project_text, "--json",
     ]);
-    assert_eq!(scripted["data"]["changed_nodes"], 1);
+    assert!(
+        scripted["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("JavaScript runtime was removed")
+    );
+
+    // Native animation presets replace script-driven fixes.
+    run(&[
+        "project", "add-preset", "fade-out", "--node", "dim", "--start", "0", "--duration", "60",
+        "--project", project_text, "--json",
+    ]);
 
     let second = root.join("second.png");
     run(&[
@@ -101,7 +131,7 @@ fn an_agent_can_create_render_inspect_fix_and_rerender() {
     let after = second_frame.pixel(110, 110).unwrap();
     assert!(
         after[1] < before[1],
-        "script did not dim the render: before {before:?} after {after:?}"
+        "native preset did not dim the render: before {before:?} after {after:?}"
     );
     let _ = std::fs::remove_dir_all(root);
 }

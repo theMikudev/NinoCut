@@ -2,12 +2,13 @@
 
 > **Current phase: post-1.0 development; the 1.0 release gate is still open.**
 > The CLI, scene graph +
-> animation, CPU/GPU rendering, HTML/CSS + text painting, JavaScript, timeline
+> animation, CPU/GPU rendering, HTML/CSS + text painting, timeline
 > video/audio, FFmpeg export, inspection/evidence, checkpoints, portable
 > install/update, marketplace and native/WASM plugins, OTIO, glTF 3D + CPU
 > rasterization, resources, schemas, MCP, and the local daemon are implemented.
-> 1.0 remains gated on an independent security audit and a code-signing
-> certificate; the clean Windows runner is GitHub-hosted `windows-latest`.
+> 1.0 remains gated on an independent security audit; code signing is waived by
+> user decision (2026-12-15), and the clean Windows runner is GitHub-hosted
+> `windows-latest`.
 > Post-1.0 milestones M12-M15 are tracked below: concurrent sessions are
 > implemented, the HTML/CSS bridge and native codec foundation are in progress,
 > and TTS/STT is planned. GPU 3D, partial region re-render, split rendering, an
@@ -216,6 +217,10 @@ individually addressable scene objects.
 
 ### M5 - JavaScript runtime and web interactions
 
+> Historical 1.0 milestone. M13 removed Boa and the `ninocut-js` crate after
+> 1.0; the acceptance evidence below describes the 1.0 release, not current
+> authoring.
+
 **Outcome:** Dynamic web content and interaction states run deterministically in
 a sandboxed, embedded JavaScript runtime.
 
@@ -396,7 +401,8 @@ part of 12 (consolidated product surface).
 - Determinism suite across repeated runs and supported driver versions.
 - Golden-frame corpus, fuzzing for parsers/importers, security review.
 - Installer/update/uninstall matrix on clean VMs and release packaging.
-  Code signing needs an external certificate and remains a release gate item.
+  Code signing is waived by user decision; SHA-256 and matrix provenance are
+  the published trust path.
 - Complete documentation, schema references, plugin SDK docs, and skills.
 - `1.0` release criteria review.
 
@@ -523,13 +529,14 @@ and keep project/output paths inside the session folder. The legacy
 `session.json` remains readable. From
 `ideas/2026-12-14-destination-fodler-force.md`, ADR 0011.
 
-### M13 - HTML/CSS-only authoring bridge (in progress)
+### M13 - HTML/CSS-only authoring bridge (implemented)
 
-Implemented: deterministic scene-to-HTML/CSS export and
-`project export-html`; the export is inert, escaped, carries stable
-`data-node-id`s, and never inlines HTML-node markup. Remaining: remove the Boa
-runtime, finish the migration of JS-authored scenes, and cover every native
-node kind without diagnostic loss. From
+Deterministic scene-to-HTML/CSS export and `project export-html`; the export
+is inert, escaped, carries stable `data-node-id`s, and never inlines
+HTML-node markup. The Boa runtime and `ninocut-js` crate were removed;
+`project run-script` parses the legacy command and returns typed
+`not_implemented`. HTML/CSS, native presets, and explicit interaction states
+are the authoring path. From
 `ideas/2026-12-14-html-only-as-bridge.md`, ADR 0009.
 
 ### M14 - Native Rust codec engine (in progress)
@@ -545,9 +552,11 @@ coverage/determinism/performance gates before removing FFmpeg. From
 
 Implemented: `ninocut.ai/v1` provider config, `ai providers`, `ai tts`,
 `ai stt`, an HTTP(S) endpoint client with optional bearer key, response size
-limits, key redaction, and mock-server tests. Remaining: model download and
-installation from HuggingFace, curated presets (Kokoro/Kitten TTS, Whisper
-sizes, Parakeet), and local inference. From
+limits, key redaction, and mock-server tests. `ai models install/list`
+downloads SHA-256-verified files from a manifest into a staging directory and
+publishes atomically. Remaining: HuggingFace preset resolution, local
+inference, and curated model presets (Kokoro/Kitten TTS, Whisper sizes,
+Parakeet). From
 `ideas/2026-12-14-tts-and-stt-for-the-ai.md`.
 
 ## 11. Status, idea intake, and change policy

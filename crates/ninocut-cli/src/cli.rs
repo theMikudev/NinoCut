@@ -321,6 +321,12 @@ pub enum AiCommand {
         config: Option<PathBuf>,
     },
 
+    /// Install or list local model files with SHA-256 verification.
+    Models {
+        #[command(subcommand)]
+        command: AiModelsCommand,
+    },
+
     /// Transcribe audio through a configured STT provider.
     Stt {
         /// Provider id from the config file.
@@ -341,10 +347,41 @@ pub enum AiCommand {
     },
 }
 
+/// Local model file commands.
+#[derive(Debug, Subcommand)]
+pub enum AiModelsCommand {
+    /// List installed model directories.
+    List {
+        /// Model root. Defaults to the installation's models directory.
+        #[arg(long, value_name = "DIR")]
+        dir: Option<PathBuf>,
+    },
+
+    /// Download, verify, and install a model manifest.
+    Install {
+        /// JSON manifest with name, kind, license, and SHA-256 file entries.
+        manifest: PathBuf,
+
+        /// Model root. Defaults to the installation's models directory.
+        #[arg(long, value_name = "DIR")]
+        dir: Option<PathBuf>,
+    },
+}
+
+impl AiModelsCommand {
+    fn path(&self) -> &'static str {
+        match self {
+            Self::List { .. } => "ai.models.list",
+            Self::Install { .. } => "ai.models.install",
+        }
+    }
+}
+
 impl AiCommand {
     fn path(&self) -> &'static str {
         match self {
             Self::Providers { .. } => "ai.providers",
+            Self::Models { command } => command.path(),
             Self::Tts { .. } => "ai.tts",
             Self::Stt { .. } => "ai.stt",
         }
@@ -396,12 +433,21 @@ pub enum ProjectCommand {
         path: Option<PathBuf>,
     },
 
-    /// Run a deterministic JavaScript file against the project scene.
+    /// Unsupported legacy command: run a JavaScript file against the project scene.
+    ///
+    /// Migration stub: the embedded JavaScript runtime was removed. The command
+    /// and its arguments are kept so existing invocations parse and report a
+    /// typed `not_implemented` error instead of a usage failure.
     RunScript {
-        /// JavaScript source file.
-        script: PathBuf,
+        /// JavaScript source file (legacy positional form).
+        #[arg(value_name = "SCRIPT")]
+        script: Option<PathBuf>,
 
-        /// Virtual frame index passed to the deterministic runtime.
+        /// JavaScript source file (legacy flag form).
+        #[arg(long = "script", value_name = "FILE", conflicts_with = "script")]
+        script_flag: Option<PathBuf>,
+
+        /// Virtual frame index.
         #[arg(long, default_value_t = 0, value_name = "FRAME")]
         frame: u64,
 

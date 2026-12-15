@@ -15,7 +15,9 @@ mod wav;
 
 pub use apng::encode_apng;
 pub use frame::Frame;
-pub use png_codec::{decode_png, encode_png, read_png_sequence, write_png_sequence};
+pub use png_codec::{
+    decode_apng, decode_png, encode_png, read_png_sequence, write_png_sequence,
+};
 pub use probe::{probe_path, ContainerFormat};
 pub use wav::{decode_wav_pcm16, encode_wav_pcm16, AudioBuffer};
 

@@ -7,12 +7,14 @@
 
 mod config;
 mod http;
+mod models;
 
 pub use config::{
     default_config_path, load_config, save_config, AiConfig, Provider, ProviderKind,
     ProviderSummary,
 };
 pub use http::{synthesize, transcribe, TtsRequest};
+pub use models::{install_model, list_models, ModelFile, ModelManifest, InstalledModel};
 
 use serde::{Deserialize, Serialize};
 

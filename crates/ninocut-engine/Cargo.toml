@@ -10,7 +10,6 @@ ninocut-anim = { path = "../ninocut-anim" }
 ninocut-core.workspace = true
 ninocut-3d = { path = "../ninocut-3d" }
 ninocut-html = { path = "../ninocut-html" }
-ninocut-js = { path = "../ninocut-js" }
 ninocut-render = { path = "../ninocut-render" }
 ninocut-scene = { path = "../ninocut-scene" }
 ninocut-text = { path = "../ninocut-text" }

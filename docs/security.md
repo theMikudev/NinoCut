@@ -9,7 +9,6 @@ network listener except the loopback daemon, which requires a per-session token.
 | --- | --- |
 | Project/scene JSON | Size/schema validation, asset paths must stay relative and inside the project, unknown fields preserved where safe |
 | HTML/CSS | Parsed as untrusted markup; unsupported constructs produce diagnostics, no network or file URLs are fetched |
-| JavaScript | Boa sandbox: no network, filesystem, modules, workers, canvas, or OS access; virtual clock; seeded RNG; deterministic resource budgets |
 | WASM plugins | wasmtime with an empty-allowlist linker; manifest/capability/permission/checksum checks; memory, table, input/output, module, stack, and fuel limits |
 | Native plugins | Opt-in, in-process, **not sandboxed**; entrypoint containment and BLAKE3 checksum are enforced, but a crashing plugin can crash the host |
 | glTF/GLB | Buffers/images resolved relative to the asset and forbidden from escaping it; typed errors for malformed data; no network URIs |

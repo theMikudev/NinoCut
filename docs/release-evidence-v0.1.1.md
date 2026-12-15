@@ -67,6 +67,7 @@ scripts.
 ## External gates
 
 - Independent third-party security audit: external.
-- Code-signing certificate: external; the v0.1.1 executable is unsigned and the
-  release notes say so.
+- Code-signing certificate: waived by user decision (2026-12-15); the v0.1.1
+  executable is intentionally unsigned, and SHA-256 plus matrix provenance are
+  the published trust path.
 - Clean Windows VM: covered by GitHub-hosted windows-latest runners.

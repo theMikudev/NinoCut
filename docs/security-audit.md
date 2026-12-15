@@ -14,8 +14,8 @@ verified by SHA-256 before execution.
 
 - Project/scene JSON, HTML/CSS, glTF, OTIO, plugin manifests, and install
   payloads are untrusted input.
-- JavaScript runs in Boa with no network, filesystem, modules, workers, canvas,
-  or OS access; virtual clock, seeded RNG, deterministic budgets.
+- The embedded JavaScript runtime was removed in M13 (ADR 0009); the
+  `project run-script` command is a typed `not_implemented` stub.
 - WASM effects run in wasmtime with an empty-allowlist linker; only
   `env.ninocut_trace(i32,i32)` is linked; memory/table/module/input/output/
   params/stack/fuel limits apply.
@@ -33,7 +33,9 @@ verified by SHA-256 before execution.
   release metadata and one asset over HTTPS, requires the GitHub asset digest
   or a same-release `.sha256` asset, and executes the downloaded installer.
   The checksum proves transport integrity, not that the release account was not
-  compromised; the downloaded executable is not code-signed. Every other
+  compromised; the downloaded executable is not code-signed (code signing is
+  waived by user decision; SHA-256 and matrix provenance are the trust path).
+  Every other
   runtime asset is embedded and installed offline.
 - The AI audio client sends one explicit request to the user-configured
   HTTP(S) endpoint and stores the optional bearer key only in the user config;
@@ -42,8 +44,8 @@ verified by SHA-256 before execution.
 
 ## Evidence
 
-- `cargo test --workspace`: 845 tests pass (JS sandbox, WASM host, native
-  host/policy, path traversal, install/update/uninstall, schema validation).
+- `cargo test --workspace`: 829 tests pass (WASM host, native host/policy,
+  path traversal, install/update/uninstall, schema validation).
 - `cargo check --workspace --all-targets`: clean.
 - Unsafe inventory: 17 unsafe blocks/declarations, all in Windows process
   launch (`process_launch.rs`, 4), the native plugin FFI boundary
@@ -89,5 +91,6 @@ Residual risks:
 - The `install --github` installer is executed without a code signature.
   The SHA-256 check catches corruption and tampering in transit, but a
   compromised GitHub release account or token could publish a matching
-  checksum. Code signing and an independent audit remain external gate items.
+  checksum. Code signing is waived by user decision (2026-12-15); only an
+  independent audit remains an external gate item.
 - An independent security audit remains an external 1.0 gate item.

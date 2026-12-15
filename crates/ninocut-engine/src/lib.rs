@@ -14,7 +14,6 @@ mod html_bridge;
 pub mod html_export;
 pub mod project;
 pub mod render;
-pub mod scripting;
 pub mod timeline;
 
 pub use assets::AssetMap;
@@ -23,7 +22,6 @@ pub use html_bridge::{
     HtmlStates,
 };
 pub use html_export::scene_to_html;
-pub use scripting::{run_scene_script, ScriptReport};
 pub use timeline::{
     sample_timeline, sample_timeline_audio, TimelineClipSample, TimelineOverlay,
     TimelineOverlayTransition,

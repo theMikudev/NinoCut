@@ -44,11 +44,67 @@ pub fn decode_png(bytes: &[u8]) -> Result<Frame, CodecError> {
             info.bit_depth
         )));
     }
-    let width = info.width;
-    let height = info.height;
-    let row_bytes = usize::try_from(info.line_size)
+    convert_frame(
+        info.width,
+        info.height,
+        info.color_type,
+        info.line_size,
+        &buffer[..info.buffer_size()],
+    )
+}
+
+/// Decode an APNG into its composited frames. A still PNG returns one frame.
+pub fn decode_apng(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
+    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder
+        .read_info()
+        .map_err(|error| CodecError::Decode(error.to_string()))?;
+    let frame_count = reader
+        .info()
+        .animation_control
+        .as_ref()
+        .map_or(1, |control| control.num_frames);
+    if frame_count == 0 || frame_count > 1_000_000 {
+        return Err(CodecError::Unsupported(format!(
+            "APNG frame count {frame_count} is not supported"
+        )));
+    }
+    let mut frames = Vec::with_capacity(frame_count.min(1024) as usize);
+    for _ in 0..frame_count {
+        let size = reader
+            .output_buffer_size()
+            .ok_or_else(|| CodecError::Decode("output buffer size is not representable".to_string()))?;
+        let mut buffer = vec![0u8; size];
+        let info = reader
+            .next_frame(&mut buffer)
+            .map_err(|error| CodecError::Decode(error.to_string()))?;
+        if info.bit_depth != png::BitDepth::Eight {
+            return Err(CodecError::Unsupported(format!(
+                "only 8-bit APNG output is supported, got {:?}",
+                info.bit_depth
+            )));
+        }
+        frames.push(convert_frame(
+            info.width,
+            info.height,
+            info.color_type,
+            info.line_size,
+            &buffer[..info.buffer_size()],
+        )?);
+    }
+    Ok(frames)
+}
+
+fn convert_frame(
+    width: u32,
+    height: u32,
+    color_type: png::ColorType,
+    line_size: usize,
+    source: &[u8],
+) -> Result<Frame, CodecError> {
+    let row_bytes = usize::try_from(line_size)
         .map_err(|_| CodecError::Decode("line size overflows usize".to_string()))?;
-    let source = &buffer[..info.buffer_size()];
     let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
     for y in 0..height as usize {
         let row = source
@@ -56,7 +112,7 @@ pub fn decode_png(bytes: &[u8]) -> Result<Frame, CodecError> {
             .ok_or_else(|| CodecError::Decode("truncated PNG scan line".to_string()))?;
         for x in 0..width as usize {
             let target = (y * width as usize + x) * 4;
-            match info.color_type {
+            match color_type {
                 png::ColorType::Grayscale => {
                     let value = row[x];
                     rgba[target..target + 4].copy_from_slice(&[value, value, value, 255]);

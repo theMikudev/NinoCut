@@ -306,7 +306,6 @@ fn capabilities() -> Vec<Capability> {
         "install",
         "uninstall",
         "project.create",
-        "project.run-script",
         "project.add-node",
         "project.add-preset",
         "project.import-otio",
@@ -315,6 +314,8 @@ fn capabilities() -> Vec<Capability> {
         "codec.probe",
         "codec.apng",
         "ai.providers",
+        "ai.models.list",
+        "ai.models.install",
         "ai.tts",
         "ai.stt",
         "project.state",
@@ -849,6 +850,71 @@ fn write_output_atomically(path: &Path, bytes: &[u8], kind: &str) -> Result<(), 
     })
 }
 
+fn ai_models_dir(dir: Option<PathBuf>) -> PathBuf {
+    dir.or_else(|| std::env::var_os("NINOCUT_MODELS_DIR").map(PathBuf::from))
+        .unwrap_or_else(|| default_install_root().join("models"))
+}
+
+fn dispatch_ai_models(
+    command: cli::AiModelsCommand,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    match command {
+        cli::AiModelsCommand::List { dir } => {
+            let root = ai_models_dir(dir);
+            let models = ninocut_audio_ai::list_models(&root).map_err(ai_error)?;
+            let count = models.len();
+            let payload = serde_json::json!({
+                "root": root.display().to_string(),
+                "models": models,
+                "count": count,
+            });
+            if output.is_json() {
+                output.success("ai.models.list", &payload)
+            } else if models.is_empty() {
+                println!("no models installed in {}", root.display());
+                Ok(())
+            } else {
+                for model in &models {
+                    println!(
+                        "{:<24} {:?} {} file(s) -> {}",
+                        model.name, model.kind, model.files, model.dir
+                    );
+                }
+                Ok(())
+            }
+        }
+        cli::AiModelsCommand::Install { manifest, dir } => {
+            let root = ai_models_dir(dir);
+            let raw = std::fs::read_to_string(&manifest)
+                .map_err(|error| ErrorInfo::io("read model manifest", error))?;
+            let manifest: ninocut_audio_ai::ModelManifest =
+                serde_json::from_str(&raw).map_err(|error| {
+                    ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!("invalid model manifest: {error}"),
+                    )
+                })?;
+            let installed =
+                ninocut_audio_ai::install_model(&root, &manifest).map_err(ai_error)?;
+            let payload = serde_json::json!({
+                "root": root.display().to_string(),
+                "model": installed,
+            });
+            if output.is_json() {
+                output.success("ai.models.install", &payload)
+            } else {
+                println!(
+                    "installed model {} at {}",
+                    installed.name,
+                    root.join(&installed.name).display()
+                );
+                Ok(())
+            }
+        }
+    }
+}
+
 fn dispatch_ai(
     command: AiCommand,
     session_id: Option<&str>,
@@ -884,6 +950,7 @@ fn dispatch_ai(
                 Ok(())
             }
         }
+        AiCommand::Models { command } => dispatch_ai_models(command, output),
         AiCommand::Tts {
             provider,
             text,
@@ -1106,60 +1173,11 @@ fn dispatch_project(
                 Ok(())
             }
         }
-        ProjectCommand::RunScript {
-            script,
-            frame,
-            project,
-        } => {
-            let project_file = resolve_project_path(project, session_id)?;
-            let source = std::fs::read_to_string(&script)
-                .map_err(|error| ErrorInfo::io("read script", error))?;
-            let raw = std::fs::read_to_string(&project_file)
-                .map_err(|error| ErrorInfo::io("read project or scene", error))?;
-            let value: serde_json::Value = serde_json::from_str(&raw).map_err(|error| {
-                ErrorInfo::new(
-                    ErrorCode::InvalidArgument,
-                    format!("invalid project JSON: {error}"),
-                )
-            })?;
-            let schema = value
-                .get("schema")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default();
-            let report = if schema == PROJECT_SCHEMA {
-                let mut project = Project::from_json(&raw).map_err(engine_error)?;
-                let report = ninocut_engine::run_scene_script(&mut project.scene, &source, frame)
-                    .map_err(engine_error)?;
-                project.save(&project_file).map_err(engine_error)?;
-                report
-            } else {
-                let mut scene = Scene::from_json(&raw).map_err(scene_error)?;
-                let report = ninocut_engine::run_scene_script(&mut scene, &source, frame)
-                    .map_err(engine_error)?;
-                std::fs::write(&project_file, scene.to_json_pretty().map_err(scene_error)?)
-                    .map_err(|error| ErrorInfo::io("write scene", error))?;
-                report
-            };
-            let payload = serde_json::json!({
-                "project": project_file.display().to_string(),
-                "script": script.display().to_string(),
-                "frame": frame,
-                "changed_nodes": report.changed_nodes,
-                "console": report.console,
-            });
-            if output.is_json() {
-                output.success("project.run-script", &payload)
-            } else {
-                println!(
-                    "ran {} against {} ({} node(s) changed, {} console line(s))",
-                    script.display(),
-                    project_file.display(),
-                    report.changed_nodes,
-                    report.console.len()
-                );
-                Ok(())
-            }
-        }        ProjectCommand::AddNode {
+        ProjectCommand::RunScript { .. } => Err(ErrorInfo::new(
+            ErrorCode::NotImplemented,
+            "project run-script: the JavaScript runtime was removed; use HTML/CSS and native animation presets",
+        )),
+        ProjectCommand::AddNode {
             kind,
             id,
             position,

@@ -1070,10 +1070,10 @@ fn install_from_a_release_payload_directory() {
 }
 
 #[test]
-fn project_run_script_mutates_the_scene_deterministically() {
+fn project_run_script_reports_the_removed_javascript_runtime() {
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use ninocut_core::{Color, NodeId, Vec2};
+    use ninocut_core::{Color, NodeId};
     use ninocut_scene::{Node, NodeKind, Scene};
 
     let unique = SystemTime::now()
@@ -1089,22 +1089,17 @@ fn project_run_script_mutates_the_scene_deterministically() {
     let script_path = root.join("script.js");
     std::fs::write(
         &script_path,
-        "document.getElementById('title').textContent = 'Changed'; \
-         document.getElementById('box').style.opacity = '0.25'; \
-         console.log('script ran');",
+        "document.getElementById('title').textContent = 'Changed';",
     )
     .unwrap();
 
     let mut scene = Scene::new(80.0, 80.0, Color::BLACK).unwrap();
     let title = NodeId::new("title").unwrap();
-    let mut text = Node::new(title.clone(), NodeKind::text("Original"));
+    let mut text = Node::new(title, NodeKind::text("Original"));
     text.transform.position = ninocut_core::Vec3::new(4.0, 4.0, 0.0);
     scene.add_node(text).unwrap();
-    let box_id = NodeId::new("box").unwrap();
-    let mut rect = Node::rect(box_id.clone(), Vec2::new(40.0, 40.0));
-    rect.material.fill = Some(Color::WHITE);
-    scene.add_node(rect).unwrap();
-    std::fs::write(&scene_path, scene.to_json_pretty().unwrap()).unwrap();
+    let saved = scene.to_json_pretty().unwrap();
+    std::fs::write(&scene_path, &saved).unwrap();
 
     let output = Command::new(env!("CARGO_BIN_EXE_ninocut"))
         .args([
@@ -1119,41 +1114,46 @@ fn project_run_script_mutates_the_scene_deterministically() {
         ])
         .output()
         .expect("run script");
-    assert!(
-        output.status.success(),
-        "run-script failed: {}",
+    assert_eq!(
+        output.status.code(),
+        Some(10),
+        "run-script should report not_implemented: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(response["data"]["changed_nodes"], 2);
-    assert_eq!(response["data"]["frame"], 12);
-    assert_eq!(response["data"]["console"][0]["message"], "script ran");
+    assert_eq!(response["ok"], false);
+    assert_eq!(response["command"], "project.run-script");
+    assert_eq!(response["error"]["code"], "not_implemented");
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("JavaScript runtime was removed"),
+        "unexpected message: {}",
+        response["error"]["message"]
+    );
+    assert_eq!(std::fs::read_to_string(&scene_path).unwrap(), saved);
 
-    let saved = std::fs::read_to_string(&scene_path).unwrap();
-    let saved_scene = Scene::from_json(&saved).unwrap();
-    match &saved_scene.node(&title).unwrap().kind {
-        NodeKind::Text { content, .. } => assert_eq!(content, "Changed"),
-        _ => panic!("expected text node"),
-    }
-    assert!((saved_scene.node(&box_id).unwrap().opacity - 0.25).abs() < 0.001);
-    let first = saved;
-
-    let second = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+    // The legacy `--script` spelling still parses and reports the same stub.
+    let flagged = Command::new(env!("CARGO_BIN_EXE_ninocut"))
         .args([
             "project",
             "run-script",
+            "--script",
             script_path.to_str().unwrap(),
             "--project",
             scene_path.to_str().unwrap(),
             "--frame",
-            "12",
+            "0",
             "--json",
         ])
         .output()
-        .expect("repeat run script");
-    assert!(second.status.success());
-    let repeated = std::fs::read_to_string(&scene_path).unwrap();
-    assert_eq!(first, repeated);
+        .expect("run script with --script");
+    assert_eq!(flagged.status.code(), Some(10));
+    let flagged_response: serde_json::Value =
+        serde_json::from_slice(&flagged.stdout).unwrap();
+    assert_eq!(flagged_response["error"]["code"], "not_implemented");
+    assert_eq!(std::fs::read_to_string(&scene_path).unwrap(), saved);
     let _ = std::fs::remove_dir_all(root);
 }
 

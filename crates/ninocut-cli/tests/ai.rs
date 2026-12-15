@@ -189,3 +189,59 @@ fn providers_tts_and_stt_work_through_mock_endpoints() {
     assert_eq!(wrong["error"]["code"], "invalid_argument");
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn ai_models_install_and_list_a_verified_file() {
+    use sha2::{Digest, Sha256};
+
+    let root = temp_dir("models");
+    let payload = b"mock-model-bytes".to_vec();
+    let digest = Sha256::digest(&payload);
+    let sha256: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let (port, server) = serve_once(payload.clone(), "application/octet-stream");
+    let manifest = root.join("manifest.json");
+    std::fs::write(
+        &manifest,
+        serde_json::json!({
+            "schema": "ninocut.model/v1",
+            "name": "tiny-tts",
+            "kind": "tts",
+            "license": "test",
+            "files": [{
+                "path": "weights.bin",
+                "url": format!("http://127.0.0.1:{port}/weights.bin"),
+                "sha256": sha256
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let models = root.join("models");
+    let installed = ok(&run(&[
+        "ai",
+        "models",
+        "install",
+        manifest.to_str().unwrap(),
+        "--dir",
+        models.to_str().unwrap(),
+        "--json",
+    ]))
+    .clone();
+    assert_eq!(installed["model"]["name"], "tiny-tts");
+    assert_eq!(installed["model"]["files"], 1);
+    assert_eq!(std::fs::read(models.join("tiny-tts/weights.bin")).unwrap(), payload);
+    server.join().unwrap();
+
+    let listed = ok(&run(&[
+        "ai",
+        "models",
+        "list",
+        "--dir",
+        models.to_str().unwrap(),
+        "--json",
+    ]))
+    .clone();
+    assert_eq!(listed["count"], 1);
+    assert_eq!(listed["models"][0]["name"], "tiny-tts");
+    std::fs::remove_dir_all(root).unwrap();
+}

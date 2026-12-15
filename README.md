@@ -28,8 +28,9 @@ compare references, manage checkpoints, and install plugins without a human at
 the mouse.
 
 The engine is written in Rust and uses its own GPU-accelerated, headless
-renderer. HTML, CSS, JavaScript, 2D motion graphics, video, audio, and glTF 3D
-content all live in one addressable scene graph. The release is a single
+renderer. HTML/CSS authoring, 2D motion graphics, video, audio, and glTF 3D
+content all live in one addressable scene graph. The embedded JavaScript runtime
+was removed in M13; `project run-script` is a typed migration stub. The release is a single
 self-contained Windows executable that installs everything it needs into its
 own folder and can remove itself without leftovers.
 
@@ -126,7 +127,6 @@ agents / scripts
 | `ninocut-anim` | present | Timeline, keyframes, easing, transitions |
 | `ninocut-html` | present | HTML/CSS parsing, cascade, flex/grid layout, animation specs |
 | `ninocut-text` | present | Unicode shaping, line layout, glyph rasterization |
-| `ninocut-js` | present | Embedded Boa runtime, DOM subset, deterministic timers/events |
 | `ninocut-video` | present | FFmpeg sidecar encoding and media probing |
 | `ninocut-codec` | present | Native PNG sequence/APNG and PCM WAV primitives (ADR 0010 foundation) |
 | `ninocut-audio-ai` | present | TTS/STT provider config and HTTP client (M15 first stage) |
@@ -159,8 +159,9 @@ Working, tested slices:
   codecs remain on FFmpeg until the M14 gates are met.
 - **AI audio providers:** `ninocut-audio-ai` validates `ninocut.ai/v1`
   provider configs and `ai providers/tts/stt` talk to user-configured HTTP(S)
-  TTS/STT endpoints with optional bearer keys. Model download and local
-  inference are still planned.
+  TTS/STT endpoints with optional bearer keys. `ai models install/list`
+  downloads SHA-256-verified manifest files atomically. Local inference and
+  curated HuggingFace presets are still planned.
 - **Rendering:** scene or project to PNG or MP4, single frame or range, CPU or
   headless wgpu backend, alpha, transforms, groups, images, text, static HTML
   backgrounds/text, animation evaluation, deterministic frames.
@@ -194,8 +195,9 @@ Working, tested slices:
 - **Timeline playback:** image/video clips composite over the scene with fade
   and wipe transitions, `--clip` exports one clip, audio tracks mix into MP4,
   and a 300-frame export test checks audio sync within 50 ms.
-- **JavaScript:** embedded Boa runtime with a sandboxed DOM subset, virtual
-  timers, and `project run-script` mutating scene text/style/opacity/visibility.
+- **JavaScript:** removed in M13 (ADR 0009). `project run-script` parses the
+  legacy command and returns typed `not_implemented`; use HTML/CSS, native
+  presets, and explicit interaction states instead.
 - **Painting:** ellipses, inside strokes, rounded corners, drop shadows, text
   shadows, uniform solid CSS borders, CSS linear/radial gradients, and a deterministic box-blur
   approximation in the CPU renderer; GPU supports fills/strokes and falls back
@@ -214,10 +216,11 @@ Working, tested slices:
   envelopes, plugin manifests/indexes, and inspection reports, with tests that
   validate real serializer output.
 
-Still incomplete: an independent third-party security audit and a code-signing
-certificate; clean Windows validation runs on GitHub-hosted runners. Post-1.0
-M13 (HTML/CSS-only bridge), M14 (compressed native codecs), and M15 (TTS/STT)
-remain partial or planned. Partial region re-render, split rendering, and bundled
+Still incomplete: an independent third-party security audit; code signing is
+waived by user decision (2026-12-15), and clean Windows validation runs on
+GitHub-hosted runners. M12 (concurrent sessions) and M13 (HTML/CSS-only bridge,
+including Boa removal) are implemented; M14 (compressed native codecs) and M15
+(TTS/STT local models) remain partial. Partial region re-render, split rendering, and bundled
 LGPL FFmpeg are implemented. 3D renders with its own z-buffer and composites as
 a layer in 2D paint order.
 
@@ -482,7 +485,6 @@ crates/ninocut-otio/           OpenTimelineIO import/export
 crates/ninocut-install/        portable install, PATH, uninstall
 crates/ninocut-update/         staged updates, rollback, updater
 crates/ninocut-daemon/         local IPC, job queue, server
-crates/ninocut-js/             JavaScript runtime (Boa, sandboxed)
 docs/adr/                      architecture decision records
 docs/security.md               trust boundaries and resource limits
 docs/security-audit.md         internal audit findings and residual risk

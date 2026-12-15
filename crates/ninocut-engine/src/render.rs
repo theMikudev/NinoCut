@@ -1862,7 +1862,7 @@ mod tests {
         assert!(pixel[2] > 240, "overlay blue was {}", pixel[2]);
     }
     #[test]
-    fn script_mutations_invalidate_the_render_cache() {
+    fn scene_mutations_invalidate_the_render_cache() {
         let mut scene = Scene::new(8.0, 8.0, Color::BLACK).unwrap();
         let id = NodeId::new("box").unwrap();
         let mut rect = Node::rect(id.clone(), Vec2::new(8.0, 8.0));
@@ -1874,18 +1874,18 @@ mod tests {
             .unwrap();
         assert!(first.frame.pixel(4, 4).unwrap()[3] > 0);
 
-        crate::run_scene_script(
-            &mut scene,
-            "document.getElementById('box').style.opacity = '0';",
-            0,
-        )
-        .unwrap();
+        scene
+            .update_node(&id, |node| {
+                node.opacity = 0.0;
+                Ok(())
+            })
+            .unwrap();
         let second = renderer
             .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
             .unwrap();
         assert!(
             second.frame.pixel(4, 4).unwrap()[0] < 8,
-            "script mutation did not invalidate the cached frame"
+            "scene mutation did not invalidate the cached frame"
         );
         assert_eq!(renderer.cache_entries(), 2);
     }

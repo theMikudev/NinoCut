@@ -23,11 +23,12 @@ export, timeline playback, WASM/native effects, marketplace client, bundled
 fonts, JSON Schemas, resource governor, local daemon, native PNG/APNG/PCM WAV
 codec primitives, and an HTTP TTS/STT provider client exist with automated
 tests.
-External 1.0 gates remaining: an independent security audit and a code-signing
-certificate; clean Windows validation runs on GitHub-hosted runners. Partial
+External 1.0 gate remaining: an independent security audit; code signing is
+waived by user decision (2026-12-15), and clean Windows validation runs on
+GitHub-hosted runners. Partial
 region re-render, multi-process split rendering with device-aware worker
-assignment, and a bundled LGPL FFmpeg build are implemented. 1.0 still ships
-Boa and FFmpeg; M13/M14 and ADRs 0009/0010 track their removal and replacement.
+assignment, and a bundled LGPL FFmpeg build are implemented. Boa was removed in
+M13 (ADR 0009); FFmpeg remains until M14/ADR 0010 meets the replacement gates.
 3D renders with its own depth buffer and then composites as a layer in 2D paint
 order; 2D/HTML layers have no shared depth.
 
@@ -63,8 +64,9 @@ functionality works.
    itself. A separate updater process performs swaps and rollback.
 10. **Verifiable output.** A render feature is incomplete without inspection,
     frame export, and machine-readable reporting hooks.
-11. **Least privilege.** JavaScript and plugins have no ambient network, filesystem,
-    or OS access. Capabilities are explicit and revocable.
+11. **Least privilege.** Plugins have no ambient network, filesystem, or OS
+    access. Capabilities are explicit and revocable. The embedded JavaScript
+    runtime was removed in M13; `project run-script` is a typed stub.
 12. **Licensing.** Bundled components keep their licenses. FFmpeg ships as an
     LGPL build with license and source-offer information. No automatic runtime
     downloads; `install --github` and configured AI audio endpoints are the
@@ -182,7 +184,7 @@ when the user provides new context.
 | --- | --- | --- |
 | `crates/ninocut-core` | present | Product constants, error model, build info, path helpers |
 | `crates/ninocut-cli` | present | `ninocut` binary, CLI surface, JSON envelopes, capabilities |
-| `crates/ninocut-engine` | present | Project/timeline format, asset resolution, display lists, JS scene mutation |
+| `crates/ninocut-engine` | present | Project/timeline format, asset resolution, display lists, scene mutation |
 | `crates/ninocut-render` | present | CPU reference rasterizer, headless wgpu renderer, PNG frames |
 | `crates/ninocut-video` | present | FFmpeg sidecar encoding and media probing |
 | `crates/ninocut-codec` | present | Native PNG sequence/APNG and PCM WAV primitives; compressed codecs stay on FFmpeg |
@@ -411,11 +413,12 @@ A change is done only when:
 | `start`, `stop`, `logs` | implemented through the local daemon |
 | `session start/list/show/stop` | implemented: folder-scoped concurrent sessions, stable IDs, `--session-id`, legacy session compatibility |
 | `codec probe`, `codec apng` | implemented: native PNG/PNG-sequence/APNG/WAV detection and APNG encoding |
-| `ai providers`, `ai tts`, `ai stt` | implemented for configured HTTP(S) TTS/STT endpoints; local model download/inference pending |
+| `ai providers`, `ai tts`, `ai stt` | implemented for configured HTTP(S) TTS/STT endpoints |
+| `ai models list/install` | implemented: SHA-256-verified manifest downloads with atomic publish; local inference pending |
 | `project create/open/close` | implemented with a persisted session; folder containment when a session is selected |
 | `project export-html` | implemented: deterministic, inert scene-to-HTML/CSS export with stable node IDs |
 | `project materialize-html` | implemented: HTML boxes become addressable scene nodes |
-| `project run-script` | implemented: deterministic Boa script mutates scene text/style/opacity/visibility |
+| `project run-script` | removed runtime: parses the legacy command and returns typed `not_implemented` (use HTML/CSS and native presets) |
 | `project add-node` | implemented: rect, ellipse, and text nodes from CLI flags |
 | `project add-preset` | implemented: fade-in/out, slide-in, pop-in native animation clips |
 | `project state` | implemented: force/clear deterministic `:hover`, `:focus`, `:active` styles |
