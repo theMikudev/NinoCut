@@ -16,6 +16,8 @@
 > Partial features emit warnings or require explicit flags; they are not
 > silently presented as complete.
 
+Repository: [github.com/theMikudev/NinoCut](https://github.com/theMikudev/NinoCut)
+
 NinoCut is built for agents, not hands. There is no GUI and no interactive
 timeline. Every capability is exposed through a command-line interface that
 speaks JSON, so an AI agent can create projects, render frames, inspect results,

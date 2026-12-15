@@ -118,6 +118,9 @@ may contain breaking changes.
 - Bundled fonts and self-install: Noto Sans (OFL) ships under `assets/fonts`;
   `install` from the running EXE embeds fonts, schemas, and all seven skills
   and records them in the uninstall manifest.
+- GitHub publishing: public repo `theMikudev/NinoCut`; GitHub Actions builds
+  `v0.1.0`, publishes `ninocut.exe` + SHA-256, and `install --github` verifies and
+  installs the release without a token.
 - Release evidence: `scripts/verify-install-matrix.ps1` records fresh install,
   idempotent reinstall, version update, failed-update rollback, and residue-free
   uninstall in `docs/install-matrix-report.json`. A 2-hour soak harness writes

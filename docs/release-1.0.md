@@ -7,7 +7,7 @@ implemented; the remaining gate is external validation.
 
 | Milestone | Evidence | Post-1.0 polish / external gate |
 | --- | --- | --- |
-| M0 portable lifecycle | Release binary (118 MB) self-installs 28 embedded assets incl. LGPL FFmpeg; installed engine renders MP4 with empty PATH; `docs/install-matrix-report.json` records 12/12 fresh install, idempotent reinstall, update 0.1.0->0.2.0, failed-update rollback keeping 0.2.0, and residue-free uninstall; 43 install + 18 update tests | External: OS-level clean-VM matrix |
+| M0 portable lifecycle | Public GitHub release `theMikudev/NinoCut v0.1.0` publishes `ninocut.exe` + SHA-256; `install --github theMikudev/NinoCut --tag v0.1.0` downloaded, verified, installed, and uninstalled without a token; release binary (120 MB) self-installs 28 embedded assets incl. LGPL FFmpeg; installed engine renders MP4 with empty PATH; local matrix 12/12 | External: OS-level clean-VM matrix |
 | M1 rendering | CPU/wgpu offscreen renderer; 47 render tests; release 1080p frame 211/214 ms with identical SHA-256; 30-frame 1080p MP4 in 3.6 s at exact 30/1; 128x128 benchmark 1.40 ms/frame | GPU gradient/effect shaders, VRAM budgets, higher-bit PNG |
 | M2 scene graph | 49 scene + 58 animation tests; JSON Schema validated against real serializer output | - |
 | M3 timeline/AV | 12 video tests + scene Video tests; image/video clips, scene Video nodes, fade/wipe, audio mix, `--clip`, 300-frame 50 ms sync test; motion presets | Audio/`volume` on scene Video nodes |
