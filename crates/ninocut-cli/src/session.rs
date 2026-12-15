@@ -600,7 +600,8 @@ mod tests {
         let folder = root.join("session");
         std::fs::create_dir_all(folder.join("nested")).unwrap();
         let inside = ensure_within(&folder, &folder.join("nested").join("project")).unwrap();
-        assert!(is_within(&folder, &inside));
+        let canonical = super::display_path(&std::fs::canonicalize(&folder).unwrap());
+        assert!(is_within(&canonical, &inside));
         let _ = ensure_within(&folder, &root.join("outside")).unwrap_err();
         let _ = ensure_within(&folder, &folder.join("..").join("outside")).unwrap_err();
         let _ = ensure_within(&folder, Path::new("C:\\Windows\\System32")).unwrap_err();
