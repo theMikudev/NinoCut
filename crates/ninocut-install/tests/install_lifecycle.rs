@@ -245,8 +245,9 @@ fn path_registration_is_exact_and_idempotent() {
 
     let entry = layout.path_entry();
     let similar = format!("{entry}2");
+    let other = "C:\\Windows";
     registry
-        .write_path(&format!("{entry};{similar};C:\\Windows"))
+        .write_path(&format!("{entry}{PATH_SEPARATOR}{similar}{PATH_SEPARATOR}{other}"))
         .unwrap();
 
     let report = installer
@@ -255,7 +256,7 @@ fn path_registration_is_exact_and_idempotent() {
     assert!(report.path_entry_removed);
     assert_eq!(
         registry.value().unwrap().unwrap(),
-        format!("{similar};C:\\Windows")
+        format!("{similar}{PATH_SEPARATOR}{other}")
     );
 }
 
