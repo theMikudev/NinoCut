@@ -4,6 +4,11 @@ Date: 2026-12-15
 Scope: repository source, CLI surface, plugins, install/update, daemon, FFmpeg
 and font payloads. This is an internal review, not an independent audit.
 
+Revision: after the first v0.1.0 audit, the GitHub release install path and its
+trust boundary are documented here, and the release evidence was rebuilt from
+commit 603910c. The `install --github` path was exercised against the public
+v0.1.0 release and verified by SHA-256 before execution.
+
 ## Threat boundaries
 
 - Project/scene JSON, HTML/CSS, glTF, OTIO, plugin manifests, and install
@@ -54,6 +59,10 @@ Residual risks:
   chain and advisory status are not verified by this review.
 - `cargo audit` / `cargo deny` are not available in the offline toolchain, so a
   dependency advisory scan was not run.
+- The daemon startup token is passed as a hidden child-process argument and is
+  also written to the user-scoped endpoint file. A local process listing could
+  observe the argument during startup. Accepted for the documented single-user
+  loopback model; a future version can pass it through an inherited pipe.
 - The `install --github` installer is executed without a code signature.
   The SHA-256 check catches corruption and tampering in transit, but a
   compromised GitHub release account or token could publish a matching

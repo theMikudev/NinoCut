@@ -721,7 +721,7 @@ fn clock_offsets_parse_errors_and_backwards_time_are_typed() {
             &mut runtime,
             "JSON.parse(JSON.stringify([ninocut.now(), performance.timeOrigin, ninocut.version]))"
         ),
-        json!([100, 100, "0.1.0"])
+        json!([100, 100, env!("CARGO_PKG_VERSION")])
     );
 
     runtime

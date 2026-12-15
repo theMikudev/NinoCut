@@ -5,7 +5,7 @@
 
 **Headless AI video editor. One portable Windows install. Rust end to end.**
 
-> **Status: pre-alpha implementation (`0.1.0`).** The repository now contains a
+> **Status: pre-alpha implementation (`0.1.1`).** The repository now contains a
 > working headless renderer (CPU and wgpu), scene graph and animation model,
 > HTML/CSS + text rendering, FFmpeg export, project sessions, inspection,
 > checkpoints, plugin registry, portable install/update, and a local daemon,
@@ -230,7 +230,7 @@ Portable release payload:
 # Optional -FfmpegDir points at an LGPL FFmpeg build (ffmpeg.exe, ffprobe.exe,
 # LICENSE). Without it the payload still installs, but codec commands need a
 # sidecar next to the engine or on PATH.
-pwsh -File scripts/package-release.ps1 -Version 0.1.0 -FfmpegDir ./ffmpeg-lgpl
+pwsh -File scripts/package-release.ps1 -Version 0.1.1 -FfmpegDir ./ffmpeg-lgpl
 pwsh -File scripts/soak-2h.ps1
 pwsh -File scripts/verify-install-matrix.ps1
 dist/payload/bin/ninocut.exe install --from dist/payload --path $env:LOCALAPPDATA\NinoCut
@@ -322,11 +322,11 @@ Success:
   "schema": "ninocut.cli/v1",
   "ok": true,
   "command": "version",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "data": {
     "product": "NinoCut",
     "cli": "ninocut",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "os": "windows",
     "arch": "x86_64",
     "profile": "debug"
@@ -341,7 +341,7 @@ Failure:
   "schema": "ninocut.cli/v1",
   "ok": false,
   "command": "render.start",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "error": {
     "code": "not_found",
     "message": "project file does not exist"

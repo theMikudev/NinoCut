@@ -1,13 +1,13 @@
 # Package a portable NinoCut release payload.
 #
-# Usage: pwsh -File scripts/package-release.ps1 [-Version 0.1.0]
+# Usage: pwsh -File scripts/package-release.ps1 [-Version 0.1.1]
 #
 # Produces dist/payload/bin/ninocut.exe and a complete app/<version>/ tree with
 # fonts, schemas, skills, and licence files. Install it with:
 #   dist/payload/bin/ninocut.exe install --from dist/payload --path <target>
 
 param(
-    [string]$Version = "0.1.0",
+    [string]$Version = "0.1.1",
     # Optional directory containing an LGPL FFmpeg build (ffmpeg.exe, ffprobe.exe,
     # LICENSE). Bundling is the only way a clean machine gets codecs offline.
     [string]$FfmpegDir = ""

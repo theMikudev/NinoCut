@@ -175,6 +175,8 @@ may contain breaking changes.
   weekly/manual 2-hour soak; tagged releases publish the EXE and SHA-256.
 - Optional release signing: the release workflow signs the EXE with
   `signtool` when `CODESIGN_PFX_BASE64` and `CODESIGN_PASSWORD` exist.
+- Seven bundled agent skills under `skills/`: video creation, rendering,
+  HTML scenes, motion graphics, 3D scenes, visual inspection, and plugins.
 
 ### Fixed
 
@@ -191,8 +193,6 @@ may contain breaking changes.
   assets and FFmpeg, instead of the smaller pre-bundle payload count.
 - Corrected plugin test count (76), CLI integration test count (38), and idea
   destination counts in the roadmap and release matrix.
-- Seven bundled agent skills under `skills/`: video creation, rendering,
-  HTML scenes, motion graphics, 3D scenes, visual inspection, and plugins.
 
 ### Notes
 

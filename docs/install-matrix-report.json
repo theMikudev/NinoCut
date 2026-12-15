@@ -1,23 +1,25 @@
 {
   "schema": "ninocut.install-matrix/v1",
-  "generated_unix": 1797314852,
+  "generated_unix": 1797326312,
+  "source_commit": "603910cdf0b7fb688a779ba2ff3d1b94b676a695",
   "executable": "D:\\NinoCut\\target\\release\\ninocut.exe",
-  "test_root": "C:\\Users\\nikla\\AppData\\Local\\Temp\\ninocut-install-matrix-20261215-070721",
+  "executable_sha256": "04a7bbf16c62cc8b95aa90e6d674a1be5cc3419aaa834a8cefcaa28f81fb491e",
+  "test_root": "C:\\Users\\nikla\\AppData\\Local\\Temp\\ninocut-install-matrix-20261215-101805",
   "steps": [
     {
       "step": "fresh-install",
       "ok": true,
-      "detail": "managed=3 embedded=28"
+      "detail": "managed=31 embedded=28"
     },
     {
       "step": "installed-version",
       "ok": true,
-      "detail": "version=0.1.0"
+      "detail": "version=0.1.1"
     },
     {
       "step": "current-pointer",
       "ok": true,
-      "detail": "current=0.1.0"
+      "detail": "current=0.1.1"
     },
     {
       "step": "idempotent-reinstall",
@@ -32,7 +34,7 @@
     {
       "step": "update-0.2.0",
       "ok": true,
-      "detail": "outcome=updated from=0.1.0 to=0.2.0"
+      "detail": "outcome=updated from=0.1.1 to=0.2.0"
     },
     {
       "step": "update-pointer",
