@@ -1,4 +1,6 @@
-use std::io::Read;
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use base64::Engine;
@@ -31,6 +33,9 @@ pub fn synthesize(provider: &Provider, request: &TtsRequest<'_>) -> Result<Vec<u
     }
     if request.text.trim().is_empty() {
         return Err(AiError::Config("TTS text must not be empty".to_string()));
+    }
+    if !provider.command.is_empty() {
+        return synthesize_command(provider, request);
     }
     let body = json!({
         "text": request.text,
@@ -92,6 +97,9 @@ pub fn transcribe(provider: &Provider, audio: &[u8]) -> Result<String, AiError> 
     if audio.len() as u64 > MAX_AUDIO_BYTES {
         return Err(AiError::Config("STT audio exceeds 256 MiB".to_string()));
     }
+    if !provider.command.is_empty() {
+        return transcribe_command(provider, audio);
+    }
     let response = send(provider, "audio/wav", audio.to_vec(), "application/json")?;
     let mut bytes = Vec::new();
     response
@@ -110,6 +118,138 @@ pub fn transcribe(provider: &Provider, audio: &[u8]) -> Result<String, AiError> 
         .and_then(serde_json::Value::as_str)
         .map(str::to_string)
         .ok_or_else(|| AiError::Protocol("STT JSON has no text field".to_string()))
+}
+
+fn command_temp_dir(label: &str) -> Result<PathBuf, AiError> {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    let directory = std::env::temp_dir().join(format!(
+        "ninocut-ai-{label}-{}-{unique}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&directory)
+        .map_err(|error| AiError::Io(format!("create {}: {error}", directory.display())))?;
+    Ok(directory)
+}
+
+fn run_command(
+    provider: &Provider,
+    replacements: &[(&str, &str)],
+    stdin_bytes: &[u8],
+) -> Result<std::process::Output, AiError> {
+    let program = provider
+        .command
+        .first()
+        .ok_or_else(|| AiError::Config("command provider has no program".to_string()))?;
+    let arguments: Vec<String> = provider
+        .command
+        .iter()
+        .skip(1)
+        .map(|argument| {
+            let mut value = argument.clone();
+            for (name, replacement) in replacements {
+                value = value.replace(name, replacement);
+            }
+            value
+        })
+        .collect();
+    let mut child = Command::new(program)
+        .args(&arguments)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| AiError::Io(format!("spawn {program}: {error}")))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(stdin_bytes)
+            .map_err(|error| AiError::Io(format!("write command stdin: {error}")))?;
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|error| AiError::Io(format!("wait for {program}: {error}")))?;
+    if !output.status.success() {
+        return Err(AiError::Protocol(format!(
+            "command {program} exited with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(output)
+}
+
+fn synthesize_command(provider: &Provider, request: &TtsRequest<'_>) -> Result<Vec<u8>, AiError> {
+    let directory = command_temp_dir("tts")?;
+    let output_path = directory.join("output.audio");
+    let result = (|| -> Result<Vec<u8>, AiError> {
+        let output_text = output_path.to_string_lossy().to_string();
+        let language = request.language.or(provider.language.as_deref()).unwrap_or("");
+        let voice = request.voice.or(provider.voice.as_deref()).unwrap_or("");
+        let output = run_command(
+            provider,
+            &[
+                ("{text}", request.text),
+                ("{model}", &provider.model),
+                ("{language}", language),
+                ("{voice}", voice),
+                ("{output}", &output_text),
+            ],
+            request.text.as_bytes(),
+        )?;
+        let bytes = if output_path.is_file() {
+            std::fs::read(&output_path)
+                .map_err(|error| AiError::Io(format!("read {}: {error}", output_path.display())))?
+        } else {
+            output.stdout
+        };
+        if bytes.is_empty() {
+            return Err(AiError::Protocol(
+                "TTS command produced no audio".to_string(),
+            ));
+        }
+        Ok(bytes)
+    })();
+    let _ = std::fs::remove_dir_all(&directory);
+    result
+}
+
+fn transcribe_command(provider: &Provider, audio: &[u8]) -> Result<String, AiError> {
+    let directory = command_temp_dir("stt")?;
+    let input_path = directory.join("input.wav");
+    let output_path = directory.join("output.txt");
+    let result = (|| -> Result<String, AiError> {
+        std::fs::write(&input_path, audio).map_err(|error| {
+            AiError::Io(format!("write {}: {error}", input_path.display()))
+        })?;
+        let input_text = input_path.to_string_lossy().to_string();
+        let output_text = output_path.to_string_lossy().to_string();
+        let output = run_command(
+            provider,
+            &[
+                ("{input}", &input_text),
+                ("{output}", &output_text),
+                ("{model}", &provider.model),
+            ],
+            audio,
+        )?;
+        let text = if output_path.is_file() {
+            std::fs::read_to_string(&output_path).map_err(|error| {
+                AiError::Io(format!("read {}: {error}", output_path.display()))
+            })?
+        } else {
+            String::from_utf8_lossy(&output.stdout).to_string()
+        };
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            return Err(AiError::Protocol(
+                "STT command produced no text".to_string(),
+            ));
+        }
+        Ok(text)
+    })();
+    let _ = std::fs::remove_dir_all(&directory);
+    result
 }
 
 fn send(
@@ -231,6 +371,7 @@ mod tests {
             language: Some("en".to_string()),
             voice: Some("voice-a".to_string()),
             timeout_ms: 5000,
+            command: Vec::new(),
         }
     }
 
@@ -285,6 +426,45 @@ mod tests {
         let captured = handle.join().unwrap();
         assert_eq!(captured.body, b"RIFFaudio");
         assert!(captured.headers.to_ascii_lowercase().contains("content-type: audio/wav"));
+    }
+
+
+    #[cfg(windows)]
+    #[test]
+    fn command_provider_runs_a_local_program() {
+        let stt = Provider {
+            id: "cmd-stt".to_string(),
+            kind: ProviderKind::Stt,
+            model: "local".to_string(),
+            endpoint: String::new(),
+            api_key: None,
+            language: None,
+            voice: None,
+            timeout_ms: 5000,
+            command: vec!["cmd".to_string(), "/C".to_string(), "echo".to_string(), "hello".to_string()],
+        };
+        assert_eq!(transcribe(&stt, b"audio").unwrap(), "hello");
+        let tts = Provider {
+            id: "cmd-tts".to_string(),
+            kind: ProviderKind::Tts,
+            model: "local".to_string(),
+            endpoint: String::new(),
+            api_key: None,
+            language: None,
+            voice: None,
+            timeout_ms: 5000,
+            command: vec!["cmd".to_string(), "/C".to_string(), "echo".to_string(), "RIFFcmd".to_string()],
+        };
+        let audio = synthesize(
+            &tts,
+            &TtsRequest {
+                text: "hello",
+                language: None,
+                voice: None,
+            },
+        )
+        .unwrap();
+        assert!(audio.starts_with(b"RIFFcmd"));
     }
 
     #[test]

@@ -33,8 +33,10 @@ may contain breaking changes.
 - AI model installer: `ai models install/list` downloads model files from a
   JSON manifest, verifies SHA-256, rejects traversal/duplicate paths, publishes
   atomically, and lists installed models. `ai models resolve` builds a manifest
-  from HuggingFace LFS SHA-256 metadata. Local inference remains pending.
-- Workspace test matrix is 844 tests after removing the JS suite.
+  from HuggingFace LFS SHA-256 metadata. Providers can run a user-installed
+  local model CLI via a `command` bridge with text/input/output placeholders;
+  a bundled model runtime remains pending.
+- Workspace test matrix is 845 tests after removing the JS suite.
 
 ## [0.1.1] - 2026-12-15
 

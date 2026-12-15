@@ -556,8 +556,11 @@ Implemented: `ninocut.ai/v1` provider config, `ai providers`, `ai tts`,
 limits, key redaction, and mock-server tests. `ai models install/list`
 downloads SHA-256-verified files from a manifest into a staging directory and
 publishes atomically; `ai models resolve` builds a manifest from a
-HuggingFace repo's LFS SHA-256 metadata. Remaining: local inference and
-curated model presets (Kokoro/Kitten TTS, Whisper sizes, Parakeet). From
+HuggingFace repo's LFS SHA-256 metadata. Providers can also use a local
+command bridge (`command: [program, args...]` with text/input/output
+placeholders) to run a user-installed model CLI offline. Remaining: bundled
+model runtime and curated presets (Kokoro/Kitten TTS, Whisper sizes,
+Parakeet). From
 `ideas/2026-12-14-tts-and-stt-for-the-ai.md`.
 
 ## 11. Status, idea intake, and change policy

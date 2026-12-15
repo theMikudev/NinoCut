@@ -161,8 +161,9 @@ Working, tested slices:
   provider configs and `ai providers/tts/stt` talk to user-configured HTTP(S)
   TTS/STT endpoints with optional bearer keys. `ai models resolve` builds a
   manifest from HuggingFace LFS SHA-256 metadata, and `ai models install/list`
-  downloads verified files atomically. Local inference and curated presets are
-  still planned.
+  downloads verified files atomically. Providers with a `command` array run a
+  user-installed local model CLI offline using input/output placeholders. A
+  bundled model runtime and curated presets are still planned.
 - **Rendering:** scene or project to PNG or MP4, single frame or range, CPU or
   headless wgpu backend, alpha, transforms, groups, images, text, static HTML
   backgrounds/text, animation evaluation, deterministic frames.

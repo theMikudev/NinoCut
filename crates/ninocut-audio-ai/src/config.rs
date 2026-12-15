@@ -27,6 +27,9 @@ pub struct Provider {
     pub voice: Option<String>,
     #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u64,
+    /// Local command bridge: program and args with {text}/{input}/{output} placeholders.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub command: Vec<String>,
 }
 
 fn default_timeout_ms() -> u64 {
@@ -55,6 +58,7 @@ pub struct ProviderSummary {
     pub kind: ProviderKind,
     pub model: String,
     pub endpoint: String,
+    pub mode: &'static str,
     pub language: Option<String>,
     pub voice: Option<String>,
     pub has_api_key: bool,
@@ -72,6 +76,7 @@ impl std::fmt::Debug for Provider {
             .field("language", &self.language)
             .field("voice", &self.voice)
             .field("timeout_ms", &self.timeout_ms)
+            .field("command", &self.command)
             .finish()
     }
 }
@@ -84,6 +89,7 @@ impl Provider {
             kind: self.kind,
             model: self.model.clone(),
             endpoint: self.endpoint.clone(),
+            mode: if self.command.is_empty() { "http" } else { "command" },
             language: self.language.clone(),
             voice: self.voice.clone(),
             has_api_key: self.api_key.as_ref().is_some_and(|key| !key.is_empty()),
@@ -108,6 +114,25 @@ impl Provider {
                 "provider '{}' has an empty model",
                 self.id
             )));
+        }
+        if !self.command.is_empty() {
+            if self.command[0].trim().is_empty() {
+                return Err(AiError::Config(format!(
+                    "provider '{}' command program must not be empty",
+                    self.id
+                )));
+            }
+            if self
+                .api_key
+                .as_deref()
+                .is_some_and(|key| !key.is_empty())
+            {
+                return Err(AiError::Config(format!(
+                    "provider '{}' command mode must not carry an api_key",
+                    self.id
+                )));
+            }
+            return Ok(());
         }
         if !(self.endpoint.starts_with("http://") || self.endpoint.starts_with("https://")) {
             return Err(AiError::Config(format!(
@@ -239,6 +264,7 @@ mod tests {
             language: Some("en".to_string()),
             voice: None,
             timeout_ms: 1000,
+            command: Vec::new(),
         }
     }
 
@@ -286,5 +312,13 @@ mod tests {
         assert!(bad.validate().is_ok());
         bad.endpoint = "http://127.0.0.1:8080/infer".to_string();
         assert!(bad.validate().is_ok());
+        let mut local = provider("cmd", ProviderKind::Tts);
+        local.command = vec!["echo".to_string()];
+        local.endpoint = String::new();
+        local.api_key = None;
+        assert!(local.validate().is_ok());
+        local.api_key = Some("secret".to_string());
+        assert!(local.validate().is_err());
+
     }
 }

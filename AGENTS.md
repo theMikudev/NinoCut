@@ -416,7 +416,7 @@ A change is done only when:
 | `start`, `stop`, `logs` | implemented through the local daemon |
 | `session start/list/show/stop` | implemented: folder-scoped concurrent sessions, stable IDs, `--session-id`, legacy session compatibility |
 | `codec probe`, `codec apng`, `codec avi`, `codec frames`, `codec mp4` | implemented: native PNG/PNG-sequence/APNG/AVI/MP4/WAV detection, APNG encode/decode, MJPEG AVI encode/decode with PCM audio extraction, MJPEG/PCM MP4 muxing |
-| `ai providers`, `ai tts`, `ai stt` | implemented for configured HTTP(S) TTS/STT endpoints |
+| `ai providers`, `ai tts`, `ai stt` | implemented for configured HTTP(S) endpoints and local `command` bridges (offline user-installed model CLIs) |
 | `ai models list/install` | implemented: SHA-256-verified manifest downloads with atomic publish |
 | `ai models resolve` | implemented: HuggingFace LFS SHA-256 manifest resolution; local inference pending |
 | `project create/open/close` | implemented with a persisted session; folder containment when a session is selected |
