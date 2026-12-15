@@ -8,10 +8,11 @@
 > rasterization, resources, schemas, MCP, and the local daemon are implemented.
 > Clean Windows validation runs on GitHub-hosted `windows-latest`, context-free
 > audits passed after fixes, and code signing is waived by user decision
-> (2026-12-15). Post-1.0 milestones M12-M15 are tracked below: concurrent
+> (2026-12-15). Post-1.0 milestones M12-M16 are tracked below: concurrent
 > sessions and the HTML/CSS-only bridge are implemented; native codecs and
-> TTS/STT are in progress. GPU 3D, partial region re-render, split rendering, an
-> embedded LGPL FFmpeg build, and the 2-hour soak are implemented.
+> TTS/STT are in progress; M16 release-artifact scope is accepted. GPU 3D,
+> partial region re-render, split rendering, an embedded LGPL FFmpeg build, and
+> the 2-hour soak are implemented.
 >
 > Last updated: 2026-12-15.
 
@@ -517,7 +518,7 @@ These are starting points; each becomes an ADR before implementation.
 Validated ideas that are worth keeping but are not committed to `1.0` are
 placed here by triage, with a reference to the corresponding file in
 `ideas/`. This section is filled only from user ideas; agents do not add their
-own wishlist items. M12-M15 extend the roadmap after 1.0.
+own wishlist items. M12-M16 extend the roadmap after 1.0.
 
 ### M12 - Concurrent folder-scoped sessions (implemented)
 
@@ -541,13 +542,14 @@ are the authoring path. From
 ### M14 - Native Rust codec engine (in progress)
 
 Implemented foundation: `ninocut-codec` RGBA8 frames, deterministic PNG,
-PNG sequences and APNG, MJPEG AVI and MP4 with optional PCM16 soundtracks
-(AVI encode/decode/audio extraction; MP4 MJPEG/PCM muxing), PCM16 WAV, and
-magic-byte probing, with typed unsupported errors and `codec
-probe`/`codec apng`/`codec avi`/`codec frames`/`codec mp4` CLI commands.
-Remaining: compressed video/audio codecs and MP4/WebM/MKV containers, then the
-coverage/determinism/performance gates before removing FFmpeg. From
-`ideas/2026-12-14-kein-ffmpeg.md`, ADR 0010.
+PNG sequences and APNG, MJPEG AVI and MJPEG/PCM MP4 with optional PCM16
+soundtracks (AVI and MP4 encode/decode/audio extraction with checked box,
+table, and sample bounds), PCM16 WAV, and magic-byte probing, with typed
+unsupported errors and `codec probe`/`codec apng`/`codec avi`/`codec
+frames`/`codec mp4` CLI commands. Remaining: compressed video/audio codecs
+(H.264/AAC/VP9/Opus), MP4 formats beyond the native MJPEG/PCM subset, and
+WebM/MKV containers, then the coverage/determinism/performance gates before
+removing FFmpeg. From `ideas/2026-12-14-kein-ffmpeg.md`, ADR 0010.
 
 ### M15 - AI audio providers (TTS/STT) (in progress)
 
@@ -562,6 +564,14 @@ placeholders) to run a user-installed model CLI offline. Remaining: bundled
 model runtime and curated presets (Kokoro/Kitten TTS, Whisper sizes,
 Parakeet). From
 `ideas/2026-12-14-tts-and-stt-for-the-ai.md`.
+
+### M16 - Release artifact set (accepted)
+
+Accepted from `ideas/2026-12-15-relaesing.md`: GitHub releases publish
+one Windows installer EXE, one 100% portable Windows EXE, and Linux support
+with one portable archive (`tar.gz`) and one installer package (`.deb`).
+Checksum and provenance verification stay in the release workflow; other
+release assets are omitted. Implementation pending.
 
 ## 11. Status, idea intake, and change policy
 

@@ -463,15 +463,15 @@ pub enum CodecCommand {
         audio: Option<PathBuf>,
     },
 
-    /// Decode an MJPEG AVI into a PNG sequence.
+    /// Decode an MJPEG AVI or native MJPEG/PCM MP4 into a PNG sequence.
     Frames {
-        /// Source AVI file.
+        /// Source AVI or MP4 file.
         input: PathBuf,
 
         /// Destination frame directory.
         output: PathBuf,
 
-        /// Optional destination WAV for the AVI's PCM audio stream.
+        /// Optional destination WAV for the source's PCM audio stream.
         #[arg(long, value_name = "FILE")]
         audio: Option<PathBuf>,
     },

@@ -327,7 +327,7 @@ fn decode_movi(
     Ok(())
 }
 
-fn decode_jpeg(bytes: &[u8]) -> Result<Frame, CodecError> {
+pub(crate) fn decode_jpeg(bytes: &[u8]) -> Result<Frame, CodecError> {
     let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
     decoder
         .read_info()

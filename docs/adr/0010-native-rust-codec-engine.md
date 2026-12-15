@@ -1,6 +1,6 @@
 # ADR 0010: Native Rust codec engine (post-1.0)
 
-- Status: in progress (M14). `ninocut-codec` implements PNG sequences and PCM16 WAV; compressed codecs and containers still use FFmpeg
+- Status: in progress (M14). `ninocut-codec` implements PNG/APNG, PNG sequences, MJPEG AVI/MP4, and PCM16 WAV; compressed codecs (H.264/AAC/VP9/Opus) and WebM/MKV still use FFmpeg
 - Date: 2026-12-15
 - Source: `ideas/2026-12-14-kein-ffmpeg.md`
 

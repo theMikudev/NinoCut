@@ -7,6 +7,14 @@ may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- Native MJPEG/PCM16 MP4 decoding and extraction: `ninocut-codec` exposes
+  `decode_mjpeg_mp4` with checked box, table, and sample bounds, and
+  `codec frames` now accepts native MJPEG/PCM MP4 files in addition to MJPEG
+  AVI, writing PNG frames and extracting PCM16 audio to WAV with `--audio`.
+  H.264/AAC and WebM still use FFmpeg.
+
 ## [1.0.0] - 2026-12-15
 
 ### Added

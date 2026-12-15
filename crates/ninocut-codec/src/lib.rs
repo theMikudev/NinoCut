@@ -20,7 +20,7 @@ pub use avi::{
     decode_mjpeg_avi, decode_mjpeg_avi_audio, encode_mjpeg_avi, encode_mjpeg_avi_with_audio,
 };
 pub use frame::Frame;
-pub use mp4::encode_mjpeg_mp4;
+pub use mp4::{decode_mjpeg_mp4, encode_mjpeg_mp4};
 pub use png_codec::{
     decode_apng, decode_png, encode_png, read_png_sequence, write_png_sequence,
 };

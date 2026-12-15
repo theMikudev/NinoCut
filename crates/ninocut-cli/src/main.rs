@@ -1127,16 +1127,36 @@ fn dispatch_codec(
             audio: audio_output,
         } => {
             let metadata = std::fs::metadata(&input)
-                .map_err(|error| ErrorInfo::io("inspect AVI", error))?;
+                .map_err(|error| ErrorInfo::io("inspect media", error))?;
             if metadata.len() > 2 * 1024 * 1024 * 1024 {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
-                    "AVI exceeds the 2 GiB native decode limit",
+                    "media file exceeds the 2 GiB native decode limit",
                 ));
             }
             let bytes = std::fs::read(&input)
-                .map_err(|error| ErrorInfo::io("read AVI", error))?;
-            let frames = ninocut_codec::decode_mjpeg_avi(&bytes).map_err(codec_error)?;
+                .map_err(|error| ErrorInfo::io("read media", error))?;
+            let format = ninocut_codec::probe_path(&input).map_err(codec_error)?;
+            let (frames, decoded_audio) = match format {
+                ninocut_codec::ContainerFormat::Avi => {
+                    let frames = ninocut_codec::decode_mjpeg_avi(&bytes).map_err(codec_error)?;
+                    let audio = if audio_output.is_some() {
+                        ninocut_codec::decode_mjpeg_avi_audio(&bytes).map_err(codec_error)?
+                    } else {
+                        None
+                    };
+                    (frames, audio)
+                }
+                ninocut_codec::ContainerFormat::Mp4 => {
+                    ninocut_codec::decode_mjpeg_mp4(&bytes).map_err(codec_error)?
+                }
+                _ => {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        "codec frames accepts MJPEG AVI or native MJPEG/PCM MP4",
+                    ));
+                }
+            };
             let destination = match active_session(session_id)? {
                 Some(record) => session::ensure_within(&record.folder, &output_path)?,
                 None => output_path,
@@ -1144,14 +1164,12 @@ fn dispatch_codec(
             ninocut_codec::write_png_sequence(&frames, &destination).map_err(codec_error)?;
             let audio_path = if let Some(audio_output) = audio_output {
                 let destination = session_output_path(audio_output, session_id)?;
-                let audio = ninocut_codec::decode_mjpeg_avi_audio(&bytes)
-                    .map_err(codec_error)?
-                    .ok_or_else(|| {
-                        ErrorInfo::new(
-                            ErrorCode::NotFound,
-                            "AVI has no PCM16 audio stream".to_string(),
-                        )
-                    })?;
+                let audio = decoded_audio.ok_or_else(|| {
+                    ErrorInfo::new(
+                        ErrorCode::NotFound,
+                        "media file has no PCM16 audio stream".to_string(),
+                    )
+                })?;
                 let wav = ninocut_codec::encode_wav_pcm16(&audio).map_err(codec_error)?;
                 write_output_atomically(&destination, &wav, "wav")?;
                 Some(destination.display().to_string())

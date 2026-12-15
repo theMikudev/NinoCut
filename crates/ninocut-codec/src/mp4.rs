@@ -552,6 +552,385 @@ fn put_u32(out: &mut Vec<u8>, value: u32) {
     out.extend_from_slice(&value.to_be_bytes());
 }
 
+
+#[derive(Clone, Copy)]
+struct BoxRef {
+    key: [u8; 4],
+    body_start: usize,
+    body_end: usize,
+}
+
+fn child_boxes(bytes: &[u8], start: usize, end: usize) -> Result<Vec<BoxRef>, CodecError> {
+    if start > end || end > bytes.len() {
+        return Err(CodecError::Decode("MP4 box range outside file".to_string()));
+    }
+    let mut boxes = Vec::new();
+    let mut offset = start;
+    while end - offset >= 8 {
+        let remaining = end - offset;
+        let size32 = u32::from_be_bytes(
+            bytes[offset..offset + 4]
+                .try_into()
+                .map_err(|_| CodecError::Decode("truncated MP4 box size".to_string()))?,
+        );
+        let key: [u8; 4] = bytes[offset + 4..offset + 8]
+            .try_into()
+            .map_err(|_| CodecError::Decode("truncated MP4 box type".to_string()))?;
+        let (size, header) = if size32 == 1 {
+            if remaining < 16 {
+                return Err(CodecError::Decode("truncated MP4 large box".to_string()));
+            }
+            let size64 = u64::from_be_bytes(
+                bytes[offset + 8..offset + 16]
+                    .try_into()
+                    .map_err(|_| CodecError::Decode("truncated MP4 large size".to_string()))?,
+            );
+            (
+                usize::try_from(size64)
+                    .map_err(|_| CodecError::Decode("MP4 box too large".to_string()))?,
+                16,
+            )
+        } else if size32 == 0 {
+            (remaining, 8)
+        } else {
+            (size32 as usize, 8)
+        };
+        if size < header || size > remaining {
+            return Err(CodecError::Decode("invalid MP4 box size".to_string()));
+        }
+        boxes.push(BoxRef {
+            key,
+            body_start: offset + header,
+            body_end: offset + size,
+        });
+        offset += size;
+    }
+    Ok(boxes)
+}
+
+fn child_box(
+    bytes: &[u8],
+    parent: BoxRef,
+    key: &[u8; 4],
+) -> Result<Option<BoxRef>, CodecError> {
+    Ok(child_boxes(bytes, parent.body_start, parent.body_end)?
+        .into_iter()
+        .find(|item| &item.key == key))
+}
+
+fn required_child(
+    bytes: &[u8],
+    parent: BoxRef,
+    key: &[u8; 4],
+    context: &str,
+) -> Result<BoxRef, CodecError> {
+    child_box(bytes, parent, key)?
+        .ok_or_else(|| CodecError::Decode(format!("MP4 {context} is missing {}", String::from_utf8_lossy(key))))
+}
+
+fn be_u32(bytes: &[u8], offset: usize) -> Result<u32, CodecError> {
+    let end = offset
+        .checked_add(4)
+        .ok_or_else(|| CodecError::Decode("MP4 field offset overflows".to_string()))?;
+    bytes
+        .get(offset..end)
+        .and_then(|slice| slice.try_into().ok())
+        .map(u32::from_be_bytes)
+        .ok_or_else(|| CodecError::Decode("truncated MP4 field".to_string()))
+}
+
+fn sample_slice<'a>(
+    bytes: &'a [u8],
+    offset: usize,
+    size: usize,
+    context: &str,
+) -> Result<&'a [u8], CodecError> {
+    let end = offset
+        .checked_add(size)
+        .ok_or_else(|| CodecError::Decode(format!("MP4 {context} range overflows")))?;
+    bytes
+        .get(offset..end)
+        .ok_or_else(|| CodecError::Decode(format!("MP4 {context} outside file")))
+}
+
+/// Decode a NinoCut-style MJPEG/PCM16 MP4 (native codec subset).
+pub fn decode_mjpeg_mp4(bytes: &[u8]) -> Result<(Vec<Frame>, Option<AudioBuffer>), CodecError> {
+    if bytes.len() < 8 || &bytes[4..8] != b"ftyp" {
+        return Err(CodecError::Decode("not an MP4 stream".to_string()));
+    }
+    let top = child_boxes(bytes, 0, bytes.len())?;
+    let moov = top
+        .iter()
+        .copied()
+        .find(|item| &item.key == b"moov")
+        .ok_or_else(|| CodecError::Decode("MP4 has no moov box".to_string()))?;
+    let mut frames = Vec::new();
+    let mut audio = None;
+    for trak in child_boxes(bytes, moov.body_start, moov.body_end)? {
+        if &trak.key != b"trak" {
+            continue;
+        }
+        parse_track(bytes, trak, &mut frames, &mut audio)?;
+    }
+    if frames.is_empty() {
+        return Err(CodecError::Decode(
+            "MP4 contains no MJPEG video frames".to_string(),
+        ));
+    }
+    Ok((frames, audio))
+}
+
+fn parse_track(
+    bytes: &[u8],
+    trak: BoxRef,
+    frames: &mut Vec<Frame>,
+    audio: &mut Option<AudioBuffer>,
+) -> Result<(), CodecError> {
+    let mdia = required_child(bytes, trak, b"mdia", "trak")?;
+    let hdlr = required_child(bytes, mdia, b"hdlr", "mdia")?;
+    let handler_start = hdlr
+        .body_start
+        .checked_add(8)
+        .ok_or_else(|| CodecError::Decode("short MP4 hdlr".to_string()))?;
+    let handler_end = handler_start
+        .checked_add(4)
+        .ok_or_else(|| CodecError::Decode("short MP4 hdlr".to_string()))?;
+    if handler_end > hdlr.body_end {
+        return Err(CodecError::Decode("short MP4 hdlr".to_string()));
+    }
+    let handler = bytes
+        .get(handler_start..handler_end)
+        .ok_or_else(|| CodecError::Decode("short MP4 hdlr".to_string()))?;
+    let minf = required_child(bytes, mdia, b"minf", "mdia")?;
+    let stbl = required_child(bytes, minf, b"stbl", "minf")?;
+    let stsd = required_child(bytes, stbl, b"stsd", "stbl")?;
+    let entry_count = be_u32(bytes, stsd.body_start + 4)?;
+    if entry_count == 0 {
+        return Err(CodecError::Decode("MP4 stsd has no entries".to_string()));
+    }
+    let entry_start = stsd
+        .body_start
+        .checked_add(8)
+        .ok_or_else(|| CodecError::Decode("truncated MP4 sample entry".to_string()))?;
+    let entry_size = be_u32(bytes, entry_start)? as usize;
+    if entry_size < 8 {
+        return Err(CodecError::Decode("invalid MP4 sample entry size".to_string()));
+    }
+    let entry_end = entry_start
+        .checked_add(entry_size)
+        .ok_or_else(|| CodecError::Decode("MP4 sample entry size overflows".to_string()))?;
+    if entry_end > stsd.body_end {
+        return Err(CodecError::Decode(
+            "MP4 sample entry outside stsd".to_string(),
+        ));
+    }
+    let entry_type = bytes
+        .get(entry_start + 4..entry_start + 8)
+        .ok_or_else(|| CodecError::Decode("truncated MP4 sample entry".to_string()))?;
+    let ranges = sample_ranges(bytes, stbl)?;
+    if handler == b"vide" && entry_type == b"mjpg" {
+        if ranges.len() > 100_000 {
+            return Err(CodecError::Unsupported(
+                "MP4 has more than 100000 frames".to_string(),
+            ));
+        }
+        let mut total = 0u64;
+        for (offset, size) in ranges {
+            let sample = sample_slice(bytes, offset, size, "sample")?;
+            let frame = crate::avi::decode_jpeg(sample)?;
+            total = total.saturating_add(frame.rgba().len() as u64);
+            if total > MAX_MP4_DECODED_BYTES {
+                return Err(CodecError::Unsupported(
+                    "decoded MP4 exceeds the native size budget".to_string(),
+                ));
+            }
+            frames.push(frame);
+        }
+    } else if handler == b"vide" {
+        return Err(CodecError::Unsupported(format!(
+            "MP4 video sample entry '{}' is not supported; native decoding requires MJPEG",
+            String::from_utf8_lossy(entry_type)
+        )));
+    } else if handler == b"soun" && entry_type == b"sowt" {
+        let audio_end = entry_start
+            .checked_add(36)
+            .ok_or_else(|| CodecError::Decode("short sowt sample entry".to_string()))?;
+        if audio_end > entry_end {
+            return Err(CodecError::Decode("short sowt sample entry".to_string()));
+        }
+        let channels = u16::from_be_bytes(
+            bytes[entry_start + 24..entry_start + 26]
+                .try_into()
+                .map_err(|_| CodecError::Decode("truncated audio channels".to_string()))?,
+        );
+        let sample_rate = be_u32(bytes, entry_start + 32)? >> 16;
+        let mut pcm = Vec::new();
+        for (offset, size) in ranges {
+            let sample = sample_slice(bytes, offset, size, "audio sample")?;
+            if pcm.len() as u64 + sample.len() as u64 > MAX_MP4_DECODED_BYTES {
+                return Err(CodecError::Unsupported(
+                    "decoded MP4 audio exceeds the native size budget".to_string(),
+                ));
+            }
+            pcm.extend_from_slice(sample);
+        }
+        if pcm.len() % 2 != 0 {
+            return Err(CodecError::Decode("odd MP4 PCM sample size".to_string()));
+        }
+        let samples: Vec<i16> = pcm
+            .chunks_exact(2)
+            .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        *audio = Some(AudioBuffer::new(sample_rate, channels, samples)?);
+    }
+    Ok(())
+}
+
+const MAX_MP4_DECODED_BYTES: u64 = 1024 * 1024 * 1024;
+
+fn checked_table_end(start: usize, count: usize, width: usize) -> Option<usize> {
+    count
+        .checked_mul(width)
+        .and_then(|bytes| start.checked_add(bytes))
+}
+
+fn sample_ranges(bytes: &[u8], stbl: BoxRef) -> Result<Vec<(usize, usize)>, CodecError> {
+    let stsz = required_child(bytes, stbl, b"stsz", "stbl")?;
+    let sample_size = be_u32(bytes, stsz.body_start + 4)? as usize;
+    let sample_count = be_u32(bytes, stsz.body_start + 8)? as usize;
+    if sample_count > 1_000_000 {
+        return Err(CodecError::Unsupported(
+            "MP4 has more than 1000000 samples".to_string(),
+        ));
+    }
+    let sizes: Vec<usize> = if sample_size != 0 {
+        vec![sample_size; sample_count]
+    } else {
+        let table = stsz
+            .body_start
+            .checked_add(12)
+            .ok_or_else(|| CodecError::Decode("truncated MP4 stsz table".to_string()))?;
+        let table_end = checked_table_end(table, sample_count, 4)
+            .ok_or_else(|| CodecError::Decode("truncated MP4 stsz table".to_string()))?;
+        if table_end > stsz.body_end {
+            return Err(CodecError::Decode("truncated MP4 stsz table".to_string()));
+        }
+        (0..sample_count)
+            .map(|index| be_u32(bytes, table + index * 4).map(|value| value as usize))
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    let stco = child_box(bytes, stbl, b"stco")?;
+    let stco64 = child_box(bytes, stbl, b"co64")?;
+    let offsets: Vec<u64> = if let Some(stco) = stco {
+        let count = be_u32(bytes, stco.body_start + 4)? as usize;
+        if count > 1_000_000 {
+            return Err(CodecError::Unsupported(
+                "MP4 has more than 1000000 chunks".to_string(),
+            ));
+        }
+        let table = stco
+            .body_start
+            .checked_add(8)
+            .ok_or_else(|| CodecError::Decode("truncated MP4 stco table".to_string()))?;
+        let table_end = checked_table_end(table, count, 4)
+            .ok_or_else(|| CodecError::Decode("truncated MP4 stco table".to_string()))?;
+        if table_end > stco.body_end {
+            return Err(CodecError::Decode("truncated MP4 stco table".to_string()));
+        }
+        (0..count)
+            .map(|index| be_u32(bytes, table + index * 4).map(u64::from))
+            .collect::<Result<Vec<_>, _>>()?
+    } else if let Some(stco64) = stco64 {
+        let count = be_u32(bytes, stco64.body_start + 4)? as usize;
+        if count > 1_000_000 {
+            return Err(CodecError::Unsupported(
+                "MP4 has more than 1000000 chunks".to_string(),
+            ));
+        }
+        let table = stco64
+            .body_start
+            .checked_add(8)
+            .ok_or_else(|| CodecError::Decode("truncated MP4 co64 table".to_string()))?;
+        let table_end = checked_table_end(table, count, 8)
+            .ok_or_else(|| CodecError::Decode("truncated MP4 co64 table".to_string()))?;
+        if table_end > stco64.body_end {
+            return Err(CodecError::Decode("truncated MP4 co64 table".to_string()));
+        }
+        (0..count)
+            .map(|index| {
+                let start = table + index * 8;
+                let end = start
+                    .checked_add(8)
+                    .ok_or_else(|| CodecError::Decode("truncated co64 entry".to_string()))?;
+                bytes
+                    .get(start..end)
+                    .and_then(|slice| slice.try_into().ok())
+                    .map(u64::from_be_bytes)
+                    .ok_or_else(|| CodecError::Decode("truncated co64 entry".to_string()))
+            })
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        return Err(CodecError::Decode("MP4 has no chunk offset table".to_string()));
+    };
+    let stsc = required_child(bytes, stbl, b"stsc", "stbl")?;
+    let entry_count = be_u32(bytes, stsc.body_start + 4)? as usize;
+    if entry_count > 1_000_000 {
+        return Err(CodecError::Unsupported(
+            "MP4 has more than 1000000 sample-to-chunk entries".to_string(),
+        ));
+    }
+    let table = stsc
+        .body_start
+        .checked_add(8)
+        .ok_or_else(|| CodecError::Decode("truncated MP4 stsc table".to_string()))?;
+    let table_end = checked_table_end(table, entry_count, 12)
+        .ok_or_else(|| CodecError::Decode("truncated MP4 stsc table".to_string()))?;
+    if table_end > stsc.body_end {
+        return Err(CodecError::Decode("truncated MP4 stsc table".to_string()));
+    }
+    let mut stsc_entries = Vec::with_capacity(entry_count);
+    for index in 0..entry_count {
+        let base = table + index * 12;
+        stsc_entries.push((
+            be_u32(bytes, base)? as usize,
+            be_u32(bytes, base + 4)? as usize,
+        ));
+    }
+    let mut ranges = Vec::with_capacity(sample_count);
+    let mut sample_index = 0usize;
+    for (chunk_index, chunk_offset) in offsets.iter().enumerate() {
+        if sample_index >= sizes.len() {
+            break;
+        }
+        let first_chunk = chunk_index + 1;
+        let samples_per_chunk = stsc_entries
+            .iter()
+            .rev()
+            .find(|(start, _)| *start <= first_chunk)
+            .map_or(1, |(_, count)| *count);
+        let mut offset = *chunk_offset;
+        for _ in 0..samples_per_chunk {
+            if sample_index >= sizes.len() {
+                break;
+            }
+            let size = sizes[sample_index];
+            let offset_usize = usize::try_from(offset)
+                .map_err(|_| CodecError::Decode("MP4 offset overflows".to_string()))?;
+            ranges.push((offset_usize, size));
+            offset = offset
+                .checked_add(size as u64)
+                .ok_or_else(|| CodecError::Decode("MP4 sample offset overflows".to_string()))?;
+            sample_index += 1;
+        }
+    }
+    if sample_index != sizes.len() {
+        return Err(CodecError::Decode(
+            "MP4 chunk tables do not cover every sample".to_string(),
+        ));
+    }
+    Ok(ranges)
+}
+
 #[cfg(test)]
 mod tests {
     use super::encode_mjpeg_mp4;
@@ -568,6 +947,28 @@ mod tests {
         assert!(bytes.windows(4).any(|window| window == b"mdat"));
         assert!(bytes.windows(4).any(|window| window == b"mjpg"));
         assert!(bytes.windows(4).any(|window| window == b"sowt"));
+    }
+
+    #[test]
+    fn mp4_round_trips_frames_and_audio() {
+        let first = Frame::new(16, 16, vec![255; 16 * 16 * 4]).unwrap();
+        let second = Frame::black(16, 16).unwrap();
+        let audio = AudioBuffer::new(8_000, 1, vec![0, 1, -1, 2]).unwrap();
+        let bytes = encode_mjpeg_mp4(&[first, second], 30, 1, 80, Some(&audio)).unwrap();
+        let (frames, decoded_audio) = super::decode_mjpeg_mp4(&bytes).unwrap();
+        assert_eq!(frames.len(), 2);
+        assert_eq!((frames[0].width(), frames[0].height()), (16, 16));
+        assert_eq!(decoded_audio.unwrap(), audio);
+    }
+
+    #[test]
+    fn mp4_rejects_truncated_and_corrupted_streams() {
+        let frame = Frame::black(8, 8).unwrap();
+        let bytes = encode_mjpeg_mp4(&[frame], 30, 1, 80, None).unwrap();
+        assert!(super::decode_mjpeg_mp4(&bytes[..bytes.len() - 1]).is_err());
+        let mut corrupted = bytes.clone();
+        corrupted[0..4].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(super::decode_mjpeg_mp4(&corrupted).is_err());
     }
 
     #[test]

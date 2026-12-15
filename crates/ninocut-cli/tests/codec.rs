@@ -77,7 +77,13 @@ fn codec_probe_and_apng_round_trip() {
 fn codec_commands_are_advertised() {
     let capabilities = run(&["capabilities", "--json"]);
     let commands = ok(&capabilities).as_array().expect("capabilities");
-    for name in ["codec.probe", "codec.avi", "codec.apng"] {
+    for name in [
+        "codec.probe",
+        "codec.avi",
+        "codec.apng",
+        "codec.mp4",
+        "codec.frames",
+    ] {
         let entry = commands
             .iter()
             .find(|entry| entry["command"] == name)
@@ -187,5 +193,33 @@ fn codec_mp4_encodes_a_native_mjpeg_container() {
     assert_eq!(&bytes[4..8], b"ftyp");
     let probed = ok(&run(&["codec", "probe", output.to_str().unwrap(), "--json"])).clone();
     assert_eq!(probed["format"], "mp4");
+
+    let extracted = root.join("extracted");
+    let wav_path = root.join("extracted.wav");
+    let decoded = ok(&run(&[
+        "codec",
+        "frames",
+        output.to_str().unwrap(),
+        extracted.to_str().unwrap(),
+        "--audio",
+        wav_path.to_str().unwrap(),
+        "--json",
+    ]))
+    .clone();
+    assert_eq!(decoded["frames"], 2);
+    assert_eq!(decoded["audio"], wav_path.to_str().unwrap());
+    assert_eq!(
+        std::fs::read(extracted.join("frame-000000.png"))
+            .unwrap()
+            .get(..8),
+        Some(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a][..])
+    );
+    assert_eq!(
+        std::fs::read(extracted.join("frame-000001.png"))
+            .unwrap()
+            .get(..8),
+        Some(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a][..])
+    );
+    assert!(std::fs::read(&wav_path).unwrap().starts_with(b"RIFF"));
     std::fs::remove_dir_all(root).unwrap();
 }
