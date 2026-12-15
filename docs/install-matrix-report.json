@@ -1,10 +1,11 @@
 {
   "schema": "ninocut.install-matrix/v1",
-  "generated_unix": 1797327693,
-  "source_commit": "0635dd0c3876008ab113741f8b2c9ccea85b4810",
+  "generated_unix": 1797328956,
+  "source_commit": "0b722f953e5a943d6ddd033a28dad52d125a9151",
+  "binary_version": "0.1.1",
   "executable": "D:\\a\\NinoCut\\NinoCut\\target\\release\\ninocut.exe",
-  "executable_sha256": "914d7d08b5f01b1fb9a43afa200fe2773f2accaf0cec9b1b7be4cccd7889400b",
-  "test_root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\ninocut-install-matrix-20261215-094120",
+  "executable_sha256": "ef4aacdfa6df02679e5f66af3eb367446916d7f9575e35cc0ffbea3ebf87fc9a",
+  "test_root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\ninocut-install-matrix-20261215-100223",
   "steps": [
     {
       "step": "fresh-install",

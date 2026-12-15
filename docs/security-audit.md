@@ -44,9 +44,10 @@ verified by SHA-256 before execution.
   where applicable.
 - Install matrix `docs/install-matrix-report.json`: 12/12 steps (fresh install,
   idempotent reinstall, update, failed-update rollback, residue-free uninstall).
-  GitHub Actions `windows-latest` run 49508786115 reproduced 12/12 and a
-  5-minute soak with 7,538 frames, 0 errors, and 0 determinism mismatches; the
-  built binary reports `source_commit` 0635dd0 and `build_id` 49508786115-1.
+  GitHub Actions `windows-latest` run 49512934088 reproduced 12/12 and a
+  5-minute soak with 12,737 frames, 0 errors, and 0 determinism mismatches; the
+  built binary reports `source_commit` 0b722f9 and `build_id` 49512934088-1,
+  and the matrix report derives `source_commit` from that binary.
 - FFmpeg and the OFL font are embedded/offline. The only HTTP client is
   `crates/ninocut-cli/src/github_install.rs`, used solely by the explicit
   `install --github` command; there is no automatic update feed.
