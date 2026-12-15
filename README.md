@@ -126,7 +126,7 @@ agents / scripts
 | `ninocut-html` | present | HTML/CSS parsing, cascade, flex/grid layout, animation specs |
 | `ninocut-text` | present | Unicode shaping, line layout, glyph rasterization |
 | `ninocut-video` | present | FFmpeg sidecar encoding and media probing |
-| `ninocut-codec` | present | Native PNG sequence/APNG and PCM WAV primitives (ADR 0010 foundation) |
+| `ninocut-codec` | present | Native PNG/APNG, MJPEG AVI, and PCM WAV primitives (ADR 0010 foundation) |
 | `ninocut-audio-ai` | present | TTS/STT provider config and HTTP client (M15 first stage) |
 | `ninocut-3d` | present | glTF import, CPU rasterizer, optional wgpu 3D |
 | `ninocut-verify` | present | Technical checks, SSIM/PSNR/pHash, reports, contact sheets |
@@ -476,7 +476,7 @@ crates/ninocut-html/           HTML/CSS compiler and layout
 crates/ninocut-text/           shaping, line layout, glyph rasterization
 crates/ninocut-3d/             glTF/GLB import and 3D model
 crates/ninocut-video/          FFmpeg sidecar export/probe
-crates/ninocut-codec/          native PNG sequence/APNG + PCM WAV primitives
+crates/ninocut-codec/          native PNG/APNG + MJPEG AVI + PCM WAV primitives
 crates/ninocut-audio-ai/       TTS/STT provider config and HTTP client
 crates/ninocut-verify/         SSIM/PSNR/pHash, checks, reports
 crates/ninocut-plugins/        manifests, capabilities, local registry
