@@ -190,8 +190,8 @@ when the user provides new context.
 | `crates/ninocut-anim` | present | Timeline, keyframes, easing, transitions, sampling |
 | `crates/ninocut-render` | present | CPU reference rasterizer, headless wgpu renderer, PNG frames |
 | `crates/ninocut-video` | present | FFmpeg sidecar encoding and media probing |
-| `crates/ninocut-codec` | present | Native PNG/APNG/MJPEG AVI/PCM WAV primitives; H.264/AAC stay on FFmpeg |
-| `crates/ninocut-audio-ai` | present | Capability-gated HTTP TTS/STT provider config and client; no model download or local inference yet |
+| `crates/ninocut-codec` | present | Native PNG/APNG/MJPEG AVI/MP4/PCM WAV primitives; H.264/AAC/WebM stay on FFmpeg |
+| `crates/ninocut-audio-ai` | present | Capability-gated HTTP TTS/STT client, model manifest installer, and HuggingFace LFS resolver; local inference pending |
 | `crates/ninocut-verify` | present | Technical checks, SSIM/PSNR/pHash, reports, contact sheets |
 | `crates/ninocut-otio` | present | OpenTimelineIO import/export model |
 | `crates/ninocut-install` | present | Portable manifest install, PATH, uninstall |
@@ -415,7 +415,7 @@ A change is done only when:
 | `version`, `status`, `capabilities` | implemented; every JSON envelope is schema-validated before writing |
 | `start`, `stop`, `logs` | implemented through the local daemon |
 | `session start/list/show/stop` | implemented: folder-scoped concurrent sessions, stable IDs, `--session-id`, legacy session compatibility |
-| `codec probe`, `codec apng`, `codec avi`, `codec frames` | implemented: native PNG/PNG-sequence/APNG/AVI/WAV detection, APNG encode/decode, MJPEG AVI encode/decode and PCM audio extraction |
+| `codec probe`, `codec apng`, `codec avi`, `codec frames`, `codec mp4` | implemented: native PNG/PNG-sequence/APNG/AVI/MP4/WAV detection, APNG encode/decode, MJPEG AVI encode/decode with PCM audio extraction, MJPEG/PCM MP4 muxing |
 | `ai providers`, `ai tts`, `ai stt` | implemented for configured HTTP(S) TTS/STT endpoints |
 | `ai models list/install` | implemented: SHA-256-verified manifest downloads with atomic publish |
 | `ai models resolve` | implemented: HuggingFace LFS SHA-256 manifest resolution; local inference pending |

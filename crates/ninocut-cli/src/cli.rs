@@ -421,6 +421,27 @@ pub enum CodecCommand {
         path: PathBuf,
     },
 
+    /// Encode a PNG sequence as a native MJPEG MP4.
+    Mp4 {
+        /// Directory containing frame-000000.png, ...
+        input: PathBuf,
+
+        /// Destination MP4 file.
+        output: PathBuf,
+
+        /// Frame rate as an integer or fraction.
+        #[arg(long, default_value = "30", value_name = "RATE")]
+        fps: String,
+
+        /// JPEG quality 1-100.
+        #[arg(long, default_value_t = 80, value_name = "QUALITY")]
+        quality: u8,
+
+        /// Optional PCM16 WAV soundtrack to mux into the MP4.
+        #[arg(long, value_name = "FILE")]
+        audio: Option<PathBuf>,
+    },
+
     /// Encode a PNG sequence as motion-JPEG AVI.
     Avi {
         /// Directory containing frame-000000.png, ...
@@ -473,6 +494,7 @@ impl CodecCommand {
     fn path(&self) -> &'static str {
         match self {
             Self::Probe { .. } => "codec.probe",
+            Self::Mp4 { .. } => "codec.mp4",
             Self::Avi { .. } => "codec.avi",
             Self::Frames { .. } => "codec.frames",
             Self::Apng { .. } => "codec.apng",

@@ -34,7 +34,7 @@ may contain breaking changes.
   JSON manifest, verifies SHA-256, rejects traversal/duplicate paths, publishes
   atomically, and lists installed models. `ai models resolve` builds a manifest
   from HuggingFace LFS SHA-256 metadata. Local inference remains pending.
-- Workspace test matrix is 841 tests after removing the JS suite.
+- Workspace test matrix is 844 tests after removing the JS suite.
 
 ## [0.1.1] - 2026-12-15
 

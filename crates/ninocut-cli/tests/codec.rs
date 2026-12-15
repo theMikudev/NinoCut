@@ -155,3 +155,37 @@ fn codec_avi_encodes_a_motion_jpeg_container() {
     assert!(std::fs::read(&wav_path).unwrap().starts_with(b"RIFF"));
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn codec_mp4_encodes_a_native_mjpeg_container() {
+    let root = temp_dir("mp4");
+    let input = root.join("frames");
+    let frames = vec![
+        ninocut_codec::Frame::new(16, 16, vec![255; 16 * 16 * 4]).unwrap(),
+        ninocut_codec::Frame::black(16, 16).unwrap(),
+    ];
+    ninocut_codec::write_png_sequence(&frames, &input).unwrap();
+    let audio = ninocut_codec::AudioBuffer::new(8_000, 1, vec![0; 4000]).unwrap();
+    let wav = root.join("audio.wav");
+    std::fs::write(&wav, ninocut_codec::encode_wav_pcm16(&audio).unwrap()).unwrap();
+    let output = root.join("clip.mp4");
+    let encoded = ok(&run(&[
+        "codec",
+        "mp4",
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        "--fps",
+        "30",
+        "--audio",
+        wav.to_str().unwrap(),
+        "--json",
+    ]))
+    .clone();
+    assert_eq!(encoded["frames"], 2);
+    assert_eq!(encoded["audio"], true);
+    let bytes = std::fs::read(&output).unwrap();
+    assert_eq!(&bytes[4..8], b"ftyp");
+    let probed = ok(&run(&["codec", "probe", output.to_str().unwrap(), "--json"])).clone();
+    assert_eq!(probed["format"], "mp4");
+    std::fs::remove_dir_all(root).unwrap();
+}

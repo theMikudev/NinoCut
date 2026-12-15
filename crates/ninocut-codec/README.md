@@ -10,6 +10,7 @@ ADR 0010: the engine owns PNG and PCM WAV I/O without FFmpeg.
 - Animated PNG (APNG) encoding with rational frame delays and decoding.
 - Motion-JPEG AVI encoding and decoding with a rational frame rate, index, and
   optional PCM16 audio stream (including audio extraction to WAV).
+- Motion-JPEG/PCM16 MP4 muxing with a rational frame rate and two tracks.
 - Numbered PNG sequence write/read with sorted order and atomic frame files.
 - Canonical PCM16 WAV encode/decode (1-8 interleaved channels).
 - Magic-byte probing for PNG, WAV, and PNG sequence directories.

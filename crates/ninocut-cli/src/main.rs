@@ -312,6 +312,7 @@ fn capabilities() -> Vec<Capability> {
         "project.materialize-html",
         "project.export-html",
         "codec.probe",
+        "codec.mp4",
         "codec.avi",
         "codec.frames",
         "codec.apng",
@@ -1106,6 +1107,7 @@ fn dispatch_codec(
                 ninocut_codec::ContainerFormat::PngSequence => "png-sequence",
                 ninocut_codec::ContainerFormat::Wav => "wav",
                 ninocut_codec::ContainerFormat::Avi => "avi",
+                ninocut_codec::ContainerFormat::Mp4 => "mp4",
                 ninocut_codec::ContainerFormat::Unknown => "unknown",
             };
             let payload = serde_json::json!({
@@ -1172,6 +1174,66 @@ fn dispatch_codec(
                     "decoded {} frame(s) to {}",
                     frames.len(),
                     destination.display()
+                );
+                Ok(())
+            }
+        }
+        CodecCommand::Mp4 {
+            input,
+            output: output_path,
+            fps,
+            quality,
+            audio,
+        } => {
+            let rate = parse_frame_rate(&fps)?;
+            let frames = ninocut_codec::read_png_sequence(&input).map_err(codec_error)?;
+            let audio_buffer = audio
+                .as_ref()
+                .map(|path| {
+                    let raw = std::fs::read(path)
+                        .map_err(|error| ErrorInfo::io("read MP4 audio", error))?;
+                    ninocut_codec::decode_wav_pcm16(&raw).map_err(codec_error)
+                })
+                .transpose()?;
+            let bytes = ninocut_codec::encode_mjpeg_mp4(
+                &frames,
+                rate.numerator,
+                rate.denominator,
+                quality,
+                audio_buffer.as_ref(),
+            )
+            .map_err(codec_error)?;
+            let destination = match active_session(session_id)? {
+                Some(record) => session::ensure_within(&record.folder, &output_path)?,
+                None => output_path,
+            };
+            if let Some(parent) = destination.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| ErrorInfo::io("create MP4 output directory", error))?;
+            }
+            let temporary = destination.with_extension("mp4.tmp");
+            std::fs::write(&temporary, &bytes)
+                .map_err(|error| ErrorInfo::io("write MP4", error))?;
+            std::fs::rename(&temporary, &destination)
+                .map_err(|error| ErrorInfo::io("finish MP4", error))?;
+            let mut payload = serde_json::json!({
+                "input": input.display().to_string(),
+                "output": destination.display().to_string(),
+                "frames": frames.len(),
+                "fps": format!("{}/{}", rate.numerator, rate.denominator),
+                "quality": quality,
+                "audio": audio.is_some(),
+                "bytes": bytes.len(),
+            });
+            attach_session(&mut payload, session_id);
+            if output.is_json() {
+                output.success("codec.mp4", &payload)
+            } else {
+                println!(
+                    "wrote {} frame(s) to {} ({} bytes)",
+                    frames.len(),
+                    destination.display(),
+                    bytes.len()
                 );
                 Ok(())
             }
