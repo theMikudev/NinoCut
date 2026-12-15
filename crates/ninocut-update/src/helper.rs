@@ -11,7 +11,7 @@ use crate::error::UpdateError;
 use crate::process::{ProcessBoundary, SystemProcessBoundary};
 
 /// Name of the updater helper binary.
-pub const UPDATER_BINARY: &str = "ninocut-updater.exe";
+pub const UPDATER_BINARY: &str = ninocut_install::UPDATER_FILE;
 /// Default time to wait for the parent engine.
 pub const DEFAULT_WAIT_TIMEOUT: Duration = Duration::from_secs(60);
 /// Default time for the staged engine health check.

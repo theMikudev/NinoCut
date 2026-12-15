@@ -454,7 +454,7 @@ fn install_and_uninstall_are_manifest_driven() {
     assert_eq!(installed["data"]["path_registered"], false);
     assert_eq!(installed["data"]["verified"], true);
 
-    let engine = root.join("bin").join("ninocut.exe");
+    let engine = root.join("bin").join(ninocut_install::ENGINE_FILE);
     assert!(engine.is_file(), "installed engine missing at {}", engine.display());
     let version = Command::new(&engine)
         .args(["version", "--json"])
@@ -1035,7 +1035,11 @@ fn install_from_a_release_payload_directory() {
     let app = payload.join("app").join(env!("CARGO_PKG_VERSION"));
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::create_dir_all(&app).unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_ninocut"), bin.join("ninocut.exe")).unwrap();
+    std::fs::copy(
+        env!("CARGO_BIN_EXE_ninocut"),
+        bin.join(ninocut_install::ENGINE_FILE),
+    )
+    .unwrap();
     std::fs::write(app.join("release-marker.txt"), b"payload").unwrap();
     let install_root = root.join("install");
 
@@ -1061,7 +1065,7 @@ fn install_from_a_release_payload_directory() {
         .join(env!("CARGO_PKG_VERSION"))
         .join("release-marker.txt")
         .is_file());
-    let engine = install_root.join("bin").join("ninocut.exe");
+    let engine = install_root.join("bin").join(ninocut_install::ENGINE_FILE);
     assert!(engine.is_file());
     let version = Command::new(&engine)
         .args(["version", "--json"])
@@ -1746,7 +1750,7 @@ fn self_install_embeds_fonts_schemas_and_skills() {
     // The installed engine must find and run its bundled FFmpeg without PATH.
     let project_root = root.join("video-project");
     std::fs::create_dir_all(&project_root).unwrap();
-    let installed_engine = bin.join("ninocut.exe");
+    let installed_engine = bin.join(ninocut_install::ENGINE_FILE);
     let session = root.join("session.json");
     let create = Command::new(&installed_engine)
         .args([

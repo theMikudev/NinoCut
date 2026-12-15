@@ -9,7 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use ninocut_install::{
-    APP_DIR, InstallLayout, ManifestFile, Version, hash_file, validate_relative_path,
+    APP_DIR, BIN_DIR, ENGINE_FILE, InstallLayout, ManifestFile, Version, hash_file,
+    validate_relative_path,
 };
 
 use crate::error::UpdateError;
@@ -80,7 +81,7 @@ pub fn stage(
         )));
     }
     let source_app = source.join(APP_DIR).join(version.directory_name());
-    let source_engine = source.join("bin").join("ninocut.exe");
+    let source_engine = source.join(BIN_DIR).join(ENGINE_FILE);
     if !source_app.is_dir() {
         return Err(UpdateError::NotFound {
             what: format!(

@@ -17,7 +17,11 @@ use crate::staging::{
 };
 
 /// Name of the previous engine kept in `bin/` during a swap.
+#[cfg(windows)]
 pub const ROLLBACK_BACKUP_NAME: &str = "ninocut.exe.rollback";
+/// Name of the previous engine kept in `bin/` during a swap.
+#[cfg(not(windows))]
+pub const ROLLBACK_BACKUP_NAME: &str = "ninocut.rollback";
 
 /// Arguments used to prove a staged engine starts before anything is replaced.
 pub const HEALTH_CHECK_ARGS: [&str; 2] = ["version", "--json"];

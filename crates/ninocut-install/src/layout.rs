@@ -20,18 +20,34 @@ pub const CACHE_DIR: &str = "cache";
 /// Name of the log directory.
 pub const LOGS_DIR: &str = "logs";
 /// File name of the engine binary inside `bin`.
+#[cfg(windows)]
 pub const ENGINE_FILE: &str = "ninocut.exe";
+/// File name of the engine binary inside `bin`.
+#[cfg(not(windows))]
+pub const ENGINE_FILE: &str = "ninocut";
 /// File name of the updater helper inside `bin`.
+#[cfg(windows)]
 pub const UPDATER_FILE: &str = "ninocut-updater.exe";
+/// File name of the updater helper inside `bin`.
+#[cfg(not(windows))]
+pub const UPDATER_FILE: &str = "ninocut-updater";
 /// File name of the installation manifest at the root.
 pub const MANIFEST_FILE: &str = "install-manifest.json";
 /// File name of the atomic current-version pointer at the root.
 pub const CURRENT_POINTER_FILE: &str = "current.json";
 
 /// Relative path of the engine binary.
+#[cfg(windows)]
 pub const ENGINE_RELATIVE: &str = "bin/ninocut.exe";
+/// Relative path of the engine binary.
+#[cfg(not(windows))]
+pub const ENGINE_RELATIVE: &str = "bin/ninocut";
 /// Relative path of the updater helper.
+#[cfg(windows)]
 pub const UPDATER_RELATIVE: &str = "bin/ninocut-updater.exe";
+/// Relative path of the updater helper.
+#[cfg(not(windows))]
+pub const UPDATER_RELATIVE: &str = "bin/ninocut-updater";
 
 /// The directories an installation owns at its root.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,18 +79,34 @@ impl InstallLayout {
         base.join(PRODUCT_NAME)
     }
 
-    /// Resolve the default installation root from `%LOCALAPPDATA%`.
+    /// Resolve the default installation root from the platform base directory.
+    ///
+    /// Windows uses `%LOCALAPPDATA%`; Unix uses `$XDG_DATA_HOME` or
+    /// `$HOME/.local/share`.
     pub fn default_location() -> Result<Self, InstallError> {
+        #[cfg(windows)]
         let base = env::var_os("LOCALAPPDATA")
             .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
             .ok_or_else(|| InstallError::NotFound {
                 what: "the LOCALAPPDATA environment variable".to_owned(),
             })?;
-        let base = PathBuf::from(base);
+        #[cfg(not(windows))]
+        let base = env::var_os("XDG_DATA_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                env::var_os("HOME")
+                    .filter(|value| !value.is_empty())
+                    .map(|home| PathBuf::from(home).join(".local").join("share"))
+            })
+            .ok_or_else(|| InstallError::NotFound {
+                what: "the XDG_DATA_HOME or HOME environment variable".to_owned(),
+            })?;
         if !base.is_absolute() {
             return Err(InstallError::invalid_path(
                 base.to_string_lossy(),
-                "LOCALAPPDATA must be absolute",
+                "the default installation base must be absolute",
             ));
         }
         Ok(Self::for_root(Self::default_root_from(&base)))
@@ -189,27 +221,28 @@ mod tests {
 
     #[test]
     fn exposes_the_documented_layout() {
-        let layout = InstallLayout::for_root(Path::new(r"C:\Apps\NinoCut"));
-        assert_eq!(layout.bin_dir(), Path::new(r"C:\Apps\NinoCut\bin"));
-        assert_eq!(layout.app_dir(), Path::new(r"C:\Apps\NinoCut\app"));
-        assert_eq!(layout.config_dir(), Path::new(r"C:\Apps\NinoCut\config"));
-        assert_eq!(layout.cache_dir(), Path::new(r"C:\Apps\NinoCut\cache"));
-        assert_eq!(layout.logs_dir(), Path::new(r"C:\Apps\NinoCut\logs"));
+        let root = Path::new("install-root");
+        let layout = InstallLayout::for_root(root);
+        assert_eq!(layout.bin_dir(), root.join("bin"));
+        assert_eq!(layout.app_dir(), root.join("app"));
+        assert_eq!(layout.config_dir(), root.join("config"));
+        assert_eq!(layout.cache_dir(), root.join("cache"));
+        assert_eq!(layout.logs_dir(), root.join("logs"));
         assert_eq!(
             layout.version_dir(&Version::parse("1.2.3").unwrap()),
-            Path::new(r"C:\Apps\NinoCut\app\1.2.3")
+            root.join("app").join("1.2.3")
         );
         assert_eq!(
             layout.engine_path(),
-            Path::new(r"C:\Apps\NinoCut\bin\ninocut.exe")
+            root.join("bin").join(super::ENGINE_FILE)
         );
         assert_eq!(
             layout.manifest_path(),
-            Path::new(r"C:\Apps\NinoCut\install-manifest.json")
+            root.join("install-manifest.json")
         );
         assert_eq!(
             layout.current_pointer_path(),
-            Path::new(r"C:\Apps\NinoCut\current.json")
+            root.join("current.json")
         );
     }
 }

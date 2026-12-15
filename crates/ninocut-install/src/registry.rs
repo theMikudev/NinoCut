@@ -1,11 +1,15 @@
 //! User PATH registration.
 //!
-//! Windows stores the user PATH in `HKCU\Environment`. Registry access sits
-//! behind [`PathRegistry`] so every install test runs against an in-memory
-//! fake and never touches the real user environment.
+//! Windows stores the user PATH in `HKCU\Environment`; Unix writes a marked
+//! block to `~/.profile`. Access sits behind [`PathRegistry`] so every install
+//! test runs against an in-memory fake and never touches the real user
+//! environment.
 
 use std::path::Path;
 use std::sync::Mutex;
+
+#[cfg(not(windows))]
+use std::path::PathBuf;
 
 use crate::error::InstallError;
 use crate::paths::paths_equal;
@@ -105,7 +109,21 @@ fn entry_matches(candidate: &str, entry: &str) -> bool {
     paths_equal(Path::new(candidate), Path::new(entry))
 }
 
-/// Add `entry` to a semicolon-separated PATH value.
+/// Separator between user PATH entries on the current platform.
+pub const PATH_SEPARATOR: char = if cfg!(windows) { ';' } else { ':' };
+
+/// Whether a PATH-style value already contains `entry`.
+#[must_use]
+pub fn has_path_entry(current: Option<&str>, entry: &str) -> bool {
+    let entry = trim_quotes(entry);
+    !entry.is_empty()
+        && current
+            .unwrap_or_default()
+            .split(PATH_SEPARATOR)
+            .any(|candidate| entry_matches(candidate, entry))
+}
+
+/// Add `entry` to a platform-separated PATH value.
 ///
 /// Returns the new value and whether it changed. An existing entry is left
 /// untouched, including its original spelling.
@@ -113,18 +131,18 @@ fn entry_matches(candidate: &str, entry: &str) -> bool {
 pub fn add_path_entry(current: Option<&str>, entry: &str) -> (String, bool) {
     let entry = trim_quotes(entry);
     let current = current.unwrap_or_default();
-    if current.split(';').any(|candidate| entry_matches(candidate, entry)) {
+    if has_path_entry(Some(current), entry) {
         return (current.to_owned(), false);
     }
     let mut updated = current.to_owned();
-    if !updated.is_empty() && !updated.ends_with(';') {
-        updated.push(';');
+    if !updated.is_empty() && !updated.ends_with(PATH_SEPARATOR) {
+        updated.push(PATH_SEPARATOR);
     }
     updated.push_str(entry);
     (updated, true)
 }
 
-/// Remove every occurrence of `entry` from a semicolon-separated PATH value.
+/// Remove every occurrence of `entry` from a platform-separated PATH value.
 ///
 /// Only matching entries are removed; unrelated entries keep their spelling and
 /// order. Returns the new value and whether anything changed.
@@ -134,14 +152,14 @@ pub fn remove_path_entry(current: &str, entry: &str) -> (String, bool) {
     if entry.is_empty() {
         return (current.to_owned(), false);
     }
-    let pieces: Vec<&str> = current.split(';').collect();
+    let pieces: Vec<&str> = current.split(PATH_SEPARATOR).collect();
     let kept: Vec<&str> = pieces
         .iter()
         .copied()
         .filter(|candidate| !entry_matches(candidate, entry))
         .collect();
     let changed = kept.len() != pieces.len();
-    (kept.join(";"), changed)
+    (kept.join(&PATH_SEPARATOR.to_string()), changed)
 }
 
 /// Windows user PATH registry implementation.
@@ -256,22 +274,187 @@ mod windows_impl {
     }
 }
 
+/// Unix user PATH registration through a marked block in `$HOME/.profile`.
+#[cfg(not(windows))]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UnixPathRegistry;
+
+#[cfg(not(windows))]
+impl UnixPathRegistry {
+    /// Create the profile-backed PATH store.
+    #[must_use]
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+#[cfg(not(windows))]
+const PROFILE_START: &str = "# >>> NinoCut PATH >>>";
+#[cfg(not(windows))]
+const PROFILE_END: &str = "# <<< NinoCut PATH <<<";
+
+#[cfg(not(windows))]
+fn profile_path() -> Result<PathBuf, InstallError> {
+    std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(|home| PathBuf::from(home).join(".profile"))
+        .ok_or_else(|| InstallError::Registry {
+            message: "HOME is not set; cannot locate ~/.profile".to_owned(),
+        })
+}
+
+#[cfg(not(windows))]
+fn profile_block_value(content: &str) -> Result<Option<String>, InstallError> {
+    let lines: Vec<&str> = content.lines().collect();
+    let Some(start) = lines.iter().position(|line| line.trim() == PROFILE_START) else {
+        return Ok(None);
+    };
+    let end = lines[start + 1..]
+        .iter()
+        .position(|line| line.trim() == PROFILE_END)
+        .map(|offset| start + 1 + offset)
+        .ok_or_else(|| InstallError::Registry {
+            message: "unterminated NinoCut PATH block in ~/.profile".to_owned(),
+        })?;
+    let body: Vec<&str> = lines[start + 1..end]
+        .iter()
+        .map(|line| line.trim())
+        .filter(|line| !line.is_empty())
+        .collect();
+    if body.is_empty() {
+        return Ok(Some(String::new()));
+    }
+    if body.len() != 1 {
+        return Err(InstallError::Registry {
+            message: "unexpected content in NinoCut PATH block in ~/.profile".to_owned(),
+        });
+    }
+    let raw = body[0]
+        .strip_prefix("export PATH=\"")
+        .and_then(|rest| rest.strip_suffix(":$PATH\""))
+        .ok_or_else(|| InstallError::Registry {
+            message: "malformed export line in NinoCut PATH block in ~/.profile".to_owned(),
+        })?;
+    Ok(Some(unescape_double_quoted(raw)))
+}
+
+#[cfg(not(windows))]
+fn escape_double_quoted(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        if matches!(character, '\\' | '"' | '$' | '\u{60}') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
+}
+
+#[cfg(not(windows))]
+fn unescape_double_quoted(value: &str) -> String {
+    let mut unescaped = String::with_capacity(value.len());
+    let mut escaped = false;
+    for character in value.chars() {
+        if escaped {
+            unescaped.push(character);
+            escaped = false;
+        } else if character == '\\' {
+            escaped = true;
+        } else {
+            unescaped.push(character);
+        }
+    }
+    if escaped {
+        unescaped.push('\\');
+    }
+    unescaped
+}
+
+#[cfg(not(windows))]
+fn upsert_profile_block(content: &str, value: &str) -> Result<String, InstallError> {
+    let mut lines: Vec<String> = content.lines().map(str::to_owned).collect();
+    if let Some(start) = lines.iter().position(|line| line.trim() == PROFILE_START) {
+        let end = lines[start + 1..]
+            .iter()
+            .position(|line| line.trim() == PROFILE_END)
+            .map(|offset| start + 1 + offset)
+            .ok_or_else(|| InstallError::Registry {
+                message: "unterminated NinoCut PATH block in ~/.profile".to_owned(),
+            })?;
+        lines.drain(start..=end);
+    }
+    if !value.is_empty() {
+        lines.push(PROFILE_START.to_owned());
+        lines.push(format!(
+            "export PATH=\"{}:$PATH\"",
+            escape_double_quoted(value)
+        ));
+        lines.push(PROFILE_END.to_owned());
+    }
+    if lines.is_empty() {
+        Ok(String::new())
+    } else {
+        Ok(format!("{}\n", lines.join("\n")))
+    }
+}
+
+#[cfg(not(windows))]
+impl PathRegistry for UnixPathRegistry {
+    fn read_path(&self) -> Result<Option<String>, InstallError> {
+        let path = profile_path()?;
+        match std::fs::read_to_string(&path) {
+            Ok(content) => profile_block_value(&content),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(InstallError::Registry {
+                message: format!("failed to read {}: {error}", path.display()),
+            }),
+        }
+    }
+
+    fn write_path(&self, value: &str) -> Result<(), InstallError> {
+        let path = profile_path()?;
+        let content = match std::fs::read_to_string(&path) {
+            Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => {
+                return Err(InstallError::Registry {
+                    message: format!("failed to read {}: {error}", path.display()),
+                });
+            }
+        };
+        let updated = upsert_profile_block(&content, value)?;
+        std::fs::write(&path, updated).map_err(|error| InstallError::Registry {
+            message: format!("failed to write {}: {error}", path.display()),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{MemoryPathRegistry, PathRegistry, add_path_entry, remove_path_entry};
+    use super::{
+        MemoryPathRegistry, PATH_SEPARATOR, PathRegistry, add_path_entry, has_path_entry,
+        remove_path_entry,
+    };
 
-    #[test]
-    fn adds_an_entry_and_keeps_existing_entries() {
-        let (value, changed) = add_path_entry(Some(r"C:\Windows;C:\Tools"), r"C:\Apps\NinoCut\bin");
-        assert!(changed);
-        assert_eq!(value, r"C:\Windows;C:\Tools;C:\Apps\NinoCut\bin");
+    fn joined(entries: &[&str]) -> String {
+        entries.join(&PATH_SEPARATOR.to_string())
     }
 
     #[test]
-    fn adding_is_idempotent_and_case_insensitive_on_windows() {
-        let entry = r"C:\Apps\NinoCut\bin";
-        let current = r"C:\Windows;C:\Apps\NinoCut\bin";
-        let (value, changed) = add_path_entry(Some(current), entry);
+    fn adds_an_entry_and_keeps_existing_entries() {
+        let entry = "Apps/NinoCut/bin";
+        let current = joined(&["Windows", "Tools"]);
+        let (value, changed) = add_path_entry(Some(&current), entry);
+        assert!(changed);
+        assert_eq!(value, joined(&["Windows", "Tools", entry]));
+        assert!(has_path_entry(Some(&value), entry));
+    }
+
+    #[test]
+    fn adding_is_idempotent() {
+        let entry = "Apps/NinoCut/bin";
+        let current = joined(&["Windows", entry]);
+        let (value, changed) = add_path_entry(Some(&current), entry);
         assert!(!changed);
         assert_eq!(value, current);
 
@@ -282,35 +465,71 @@ mod tests {
 
     #[test]
     fn removes_only_the_exact_entry() {
-        let current = r"C:\Windows;C:\Apps\NinoCut\bin;C:\Apps\NinoCut2\bin;D:\Tools";
-        let (value, changed) = remove_path_entry(current, r"C:\Apps\NinoCut\bin");
+        let entry = "Apps/NinoCut/bin";
+        let current = joined(&["Windows", entry, "Apps/NinoCut2/bin", "Tools"]);
+        let (value, changed) = remove_path_entry(&current, entry);
         assert!(changed);
-        assert_eq!(value, r"C:\Windows;C:\Apps\NinoCut2\bin;D:\Tools");
+        assert_eq!(value, joined(&["Windows", "Apps/NinoCut2/bin", "Tools"]));
 
-        let (value, changed) = remove_path_entry(&value, r"C:\Apps\NinoCut\bin");
+        let (value, changed) = remove_path_entry(&value, entry);
         assert!(!changed);
-        assert_eq!(value, r"C:\Windows;C:\Apps\NinoCut2\bin;D:\Tools");
+        assert_eq!(value, joined(&["Windows", "Apps/NinoCut2/bin", "Tools"]));
     }
 
     #[test]
     fn handles_quoted_entries() {
-        let (value, changed) = remove_path_entry(
-            r#""C:\Apps\NinoCut\bin";C:\Windows"#,
-            r#"C:\Apps\NinoCut\bin"#,
-        );
+        let entry = "Apps/NinoCut/bin";
+        let quoted = format!("\"{entry}\"");
+        let current = joined(&[&quoted, "Windows"]);
+        let (value, changed) = remove_path_entry(&current, entry);
         assert!(changed);
-        assert_eq!(value, r"C:\Windows");
+        assert_eq!(value, "Windows");
     }
 
     #[test]
     fn memory_registry_records_writes() {
-        let memory = MemoryPathRegistry::with_path(r"C:\Windows");
-        assert_eq!(memory.read_path().unwrap().as_deref(), Some(r"C:\Windows"));
-        memory.write_path(r"C:\Windows;C:\Apps").unwrap();
+        let memory = MemoryPathRegistry::with_path("Windows");
+        assert_eq!(memory.read_path().unwrap().as_deref(), Some("Windows"));
+        memory.write_path("Windows:Apps").unwrap();
         assert_eq!(
             memory.read_path().unwrap().as_deref(),
-            Some(r"C:\Windows;C:\Apps")
+            Some("Windows:Apps")
         );
         assert_eq!(memory.write_count().unwrap(), 1);
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod unix_tests {
+    use super::{PROFILE_END, PROFILE_START, profile_block_value, upsert_profile_block};
+
+    #[test]
+    fn profile_block_round_trips_and_preserves_content() {
+        let original = "export EDITOR=vim\n";
+        let updated = upsert_profile_block(original, "/home/Test User/NinoCut/bin").unwrap();
+        assert!(updated.starts_with(original));
+        assert!(updated.contains(PROFILE_START));
+        assert!(updated.contains(PROFILE_END));
+        assert_eq!(
+            profile_block_value(&updated).unwrap().as_deref(),
+            Some("/home/Test User/NinoCut/bin")
+        );
+    }
+
+    #[test]
+    fn profile_block_is_idempotent_and_removable() {
+        let first = upsert_profile_block("export EDITOR=vim\n", "/home/user/NinoCut/bin").unwrap();
+        let second = upsert_profile_block(&first, "/home/user/NinoCut/bin").unwrap();
+        assert_eq!(first, second);
+        let removed = upsert_profile_block(&second, "").unwrap();
+        assert_eq!(removed, "export EDITOR=vim\n");
+        assert_eq!(profile_block_value(&removed).unwrap(), None);
+    }
+
+    #[test]
+    fn profile_block_escapes_double_quoted_paths() {
+        let value = "/home/user/Quote\"Dollar$Slash\\Ticks\u{60}/NinoCut/bin";
+        let updated = upsert_profile_block("", value).unwrap();
+        assert_eq!(profile_block_value(&updated).unwrap().as_deref(), Some(value));
     }
 }

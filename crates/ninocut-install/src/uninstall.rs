@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::error::InstallError;
-use crate::layout::{CONFIG_DIR, InstallLayout};
+use crate::layout::{CONFIG_DIR, ENGINE_FILE, InstallLayout, UPDATER_FILE};
 use crate::manifest::InstallManifest;
 use crate::paths::{is_within, paths_equal, resolve_under};
 use crate::process::ProcessTable;
@@ -231,7 +231,7 @@ impl<'a> Uninstaller<'a> {
         manifest: &InstallManifest,
     ) -> Result<(Vec<StoppedProcess>, Vec<String>), InstallError> {
         let mut registered = vec![
-            file_name_of(&manifest.engine_binary).unwrap_or("ninocut.exe").to_owned(),
+            file_name_of(&manifest.engine_binary).unwrap_or(ENGINE_FILE).to_owned(),
         ];
         if let Some(updater) = &manifest.updater_binary {
             if let Some(name) = file_name_of(updater) {
@@ -397,7 +397,7 @@ pub fn is_registered_binary(layout: &InstallLayout, path: &Path) -> bool {
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| {
-                name.eq_ignore_ascii_case("ninocut.exe")
-                    || name.eq_ignore_ascii_case("ninocut-updater.exe")
+                name.eq_ignore_ascii_case(ENGINE_FILE)
+                    || name.eq_ignore_ascii_case(UPDATER_FILE)
             })
 }

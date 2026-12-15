@@ -197,7 +197,7 @@ pub enum Command {
 
     /// Install NinoCut into a portable directory and register the CLI.
     Install {
-        /// Install into a custom directory instead of `%LOCALAPPDATA%\NinoCut`.
+        /// Install into a custom directory instead of the default user data root.
         #[arg(long, value_name = "DIR")]
         path: Option<PathBuf>,
 

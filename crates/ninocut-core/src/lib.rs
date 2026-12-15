@@ -136,16 +136,30 @@ impl ErrorInfo {
     }
 }
 
-/// Default installation root on Windows: `%LOCALAPPDATA%\NinoCut`.
+/// Default installation root: `%LOCALAPPDATA%\NinoCut` on Windows, or
+/// `$XDG_DATA_HOME/NinoCut` / `$HOME/.local/share/NinoCut` on Unix.
 ///
-/// Falls back to `./NinoCut` only when `LOCALAPPDATA` is unavailable, which can
-/// happen in stripped-down build environments. The installer (M0) will refuse
-/// to install into an unscoped fallback path.
+/// Falls back to `./NinoCut` only when the platform base variable is
+/// unavailable, which can happen in stripped-down build environments. The
+/// installer refuses to install into an unscoped fallback path.
 #[must_use]
 pub fn default_install_root() -> PathBuf {
+    #[cfg(windows)]
     let base = std::env::var_os("LOCALAPPDATA")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        });
+    #[cfg(not(windows))]
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|value| !value.is_empty())
+                .map(|home| PathBuf::from(home).join(".local").join("share"))
+        })
         .unwrap_or_else(|| {
             std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
         });

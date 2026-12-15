@@ -6,12 +6,12 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use ninocut_install::{
-    CurrentPointer, ENGINE_RELATIVE, InstallLayout, InstallManifest, InstallRequest, Installer,
-    MemoryPathRegistry, NoProcessTable, Version, hash_file,
+    CurrentPointer, ENGINE_FILE, ENGINE_RELATIVE, InstallLayout, InstallManifest, InstallRequest,
+    Installer, MemoryPathRegistry, NoProcessTable, UPDATER_FILE, Version, hash_file,
 };
 use ninocut_update::{
-    EngineLaunch, ProcessBoundary, UpdateOutcome, UpdateRequest, Updater, WaitOutcome,
-    build_helper_command, run_helper,
+    EngineLaunch, ProcessBoundary, ROLLBACK_BACKUP_NAME, UpdateOutcome, UpdateRequest, Updater,
+    WaitOutcome, build_helper_command, run_helper,
 };
 
 fn version(input: &str) -> Version {
@@ -23,7 +23,7 @@ fn make_payload(base: &Path, version: &Version, engine: &[u8], marker: &str) -> 
     let app = payload.join("app").join(version.directory_name());
     fs::create_dir_all(payload.join("bin")).unwrap();
     fs::create_dir_all(app.join("fonts")).unwrap();
-    fs::write(payload.join("bin").join("ninocut.exe"), engine).unwrap();
+    fs::write(payload.join("bin").join(ENGINE_FILE), engine).unwrap();
     fs::write(app.join("fonts").join(marker), marker.as_bytes()).unwrap();
     payload
 }
@@ -176,7 +176,7 @@ fn successful_update_swaps_pointer_engine_and_manifest() {
             .hash,
         hash_file(&layout.engine_path()).unwrap()
     );
-    assert!(!layout.bin_dir().join("ninocut.exe.rollback").exists());
+    assert!(!layout.bin_dir().join(ROLLBACK_BACKUP_NAME).exists());
     assert!(!layout.app_dir().join(".staging-0.2.0").exists());
 }
 
@@ -207,7 +207,7 @@ fn launch_failure_rolls_back_to_the_previous_version() {
     assert_eq!(pointer.version, version("0.1.0"));
     assert_eq!(pointer.previous, None);
     assert!(!layout.version_dir(&version("0.2.0")).exists());
-    assert!(!layout.bin_dir().join("ninocut.exe.rollback").exists());
+    assert!(!layout.bin_dir().join(ROLLBACK_BACKUP_NAME).exists());
     assert!(!layout.app_dir().join(".staging-0.2.0").exists());
     let manifest = InstallManifest::read_layout(&layout).unwrap();
     assert_eq!(manifest.version, version("0.1.0"));
@@ -327,7 +327,7 @@ fn cleanup_keeps_the_requested_number_of_versions() {
 fn recovery_restores_a_half_swapped_engine() {
     let temp = tempfile::tempdir().unwrap();
     let layout = install_old(temp.path());
-    let backup = layout.bin_dir().join("ninocut.exe.rollback");
+    let backup = layout.bin_dir().join(ROLLBACK_BACKUP_NAME);
     fs::copy(layout.engine_path(), &backup).unwrap();
     fs::write(layout.engine_path(), b"half-swapped").unwrap();
     fs::create_dir_all(layout.app_dir().join(".staging-0.2.0")).unwrap();
@@ -362,7 +362,7 @@ fn recovery_removes_a_stale_backup_after_a_completed_update() {
         .apply(&update_request(temp.path(), &version("0.2.0")))
         .unwrap();
 
-    let stale = layout.bin_dir().join("ninocut.exe.rollback");
+    let stale = layout.bin_dir().join(ROLLBACK_BACKUP_NAME);
     fs::write(&stale, b"old-engine").unwrap();
     let report = Updater::new(layout.clone(), &boundary).recover().unwrap();
 
@@ -384,7 +384,7 @@ fn helper_command_applies_a_staged_update() {
     let command = build_helper_command(&layout, &request, 1234);
     assert_eq!(
         command.program.file_name().unwrap().to_string_lossy(),
-        "ninocut-updater.exe"
+        UPDATER_FILE
     );
 
     let report = run_helper(&command.args, &boundary).unwrap();

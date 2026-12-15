@@ -9,7 +9,11 @@ use crate::manifest::InstallManifest;
 use crate::paths::{paths_equal, validate_install_root};
 use crate::pointer::CurrentPointer;
 use crate::process::{ProcessTable, SystemProcessTable};
-use crate::registry::{PathRegistry, WindowsPathRegistry, add_path_entry};
+use crate::registry::{PathRegistry, add_path_entry, has_path_entry};
+#[cfg(windows)]
+use crate::registry::WindowsPathRegistry;
+#[cfg(not(windows))]
+use crate::registry::UnixPathRegistry;
 use crate::uninstall::{UninstallOptions, UninstallReport, Uninstaller};
 use crate::version::Version;
 
@@ -121,11 +125,20 @@ impl<'a> Installer<'a> {
         }
     }
 
-    /// Create an installer with the real Windows registry and process table.
+    /// Create an installer with the real platform PATH store and process table.
     #[cfg(windows)]
     #[must_use]
     pub fn new_system(layout: InstallLayout) -> Installer<'static> {
         static REGISTRY: WindowsPathRegistry = WindowsPathRegistry;
+        static PROCESSES: SystemProcessTable = SystemProcessTable;
+        Installer::new(layout, &REGISTRY, &PROCESSES)
+    }
+
+    /// Create an installer with the real platform PATH store and process table.
+    #[cfg(not(windows))]
+    #[must_use]
+    pub fn new_system(layout: InstallLayout) -> Installer<'static> {
+        static REGISTRY: UnixPathRegistry = UnixPathRegistry;
         static PROCESSES: SystemProcessTable = SystemProcessTable;
         Installer::new(layout, &REGISTRY, &PROCESSES)
     }
@@ -257,11 +270,7 @@ impl<'a> Installer<'a> {
     fn register_path(&self, enabled: bool) -> Result<(bool, bool), InstallError> {
         let entry = self.layout.path_entry();
         let current = self.registry.read_path()?;
-        let present = current.as_deref().is_some_and(|value| {
-            value
-                .split(';')
-                .any(|candidate| paths_equal(Path::new(candidate.trim()), Path::new(&entry)))
-        });
+        let present = has_path_entry(current.as_deref(), &entry);
         if !enabled {
             return Ok((present, false));
         }
@@ -492,12 +501,12 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{InstallRequest, Installer};
-    use crate::layout::{ENGINE_RELATIVE, InstallLayout};
+    use crate::layout::{ENGINE_FILE, ENGINE_RELATIVE, InstallLayout};
     use crate::manifest::InstallManifest;
     use crate::paths::resolve_under;
     use crate::pointer::CurrentPointer;
     use crate::process::NoProcessTable;
-    use crate::registry::MemoryPathRegistry;
+    use crate::registry::{MemoryPathRegistry, PATH_SEPARATOR};
     use crate::version::Version;
 
     fn version(input: &str) -> Version {
@@ -521,7 +530,7 @@ mod tests {
                 .join("skills"),
         )
         .unwrap();
-        fs::write(payload.join("bin").join("ninocut.exe"), b"engine").unwrap();
+        fs::write(payload.join("bin").join(ENGINE_FILE), b"engine").unwrap();
         fs::write(
             payload
                 .join("app")
@@ -562,7 +571,7 @@ mod tests {
     #[test]
     fn installs_payload_into_the_documented_layout() {
         let temp = tempfile::tempdir().unwrap();
-        let registry = MemoryPathRegistry::with_path(r"C:\Windows");
+        let registry = MemoryPathRegistry::with_path("Windows");
         let v = version("0.1.0");
         let (layout, report) = install(&temp, &v, &registry);
 
@@ -604,7 +613,10 @@ mod tests {
         assert!(manifest.files.iter().any(|file| file.path == "current.json"));
 
         let path = registry.value().unwrap().unwrap();
-        assert_eq!(path, format!(r"C:\Windows;{}", layout.path_entry()));
+        assert_eq!(
+            path,
+            format!("Windows{}{}", PATH_SEPARATOR, layout.path_entry())
+        );
         assert_eq!(registry.write_count().unwrap(), 1);
     }
 
@@ -646,7 +658,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let layout = InstallLayout::for_root(temp.path().join("NinoCut"));
         let registry = MemoryPathRegistry::new();
-        let running = temp.path().join("NinoCut.exe");
+        let running = temp.path().join("NinoCut");
         fs::write(&running, b"release-exe").unwrap();
 
         let installer = Installer::new(layout.clone(), &registry, &NoProcessTable);

@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use ninocut_install::{
-    InstallLayout, InstallManifest, InstallRequest, Installer, MemoryPathRegistry, PathRegistry,
-    ProcessInfo, ProcessTable, UninstallOptions, Version, paths_equal,
+    ENGINE_FILE, InstallLayout, InstallManifest, InstallRequest, Installer, MemoryPathRegistry,
+    PATH_SEPARATOR, PathRegistry, ProcessInfo, ProcessTable, UPDATER_FILE, UninstallOptions,
+    Version, paths_equal,
 };
 
 fn version() -> Version {
@@ -20,8 +21,8 @@ fn payload(base: &Path) -> PathBuf {
     fs::create_dir_all(payload.join("bin")).unwrap();
     fs::create_dir_all(app.join("fonts")).unwrap();
     fs::create_dir_all(app.join("skills")).unwrap();
-    fs::write(payload.join("bin").join("ninocut.exe"), b"engine").unwrap();
-    fs::write(payload.join("bin").join("ninocut-updater.exe"), b"updater").unwrap();
+    fs::write(payload.join("bin").join(ENGINE_FILE), b"engine").unwrap();
+    fs::write(payload.join("bin").join(UPDATER_FILE), b"updater").unwrap();
     fs::write(app.join("fonts").join("Inter.ttf"), b"font").unwrap();
     fs::write(app.join("skills").join("render.md"), b"skill").unwrap();
     payload
@@ -72,13 +73,14 @@ impl ProcessTable for NoProcesses {
 #[test]
 fn uninstall_removes_managed_files_and_registry_entry_but_nothing_else() {
     let temp = tempfile::tempdir().unwrap();
-    let registry = MemoryPathRegistry::with_path(r"C:\Windows;C:\Tools");
+    let initial_path = format!("Windows{PATH_SEPARATOR}Tools");
+    let registry = MemoryPathRegistry::with_path(initial_path.clone());
     let root = temp.path().join("NinoCut");
     let (layout, _installer) = install(&root, &registry);
 
     assert_eq!(
         registry.value().unwrap().unwrap(),
-        format!(r"C:\Windows;C:\Tools;{}", layout.path_entry())
+        format!("{initial_path}{PATH_SEPARATOR}{}", layout.path_entry())
     );
 
     // A file the installer did not create must survive and show up as residue.
@@ -89,22 +91,22 @@ fn uninstall_removes_managed_files_and_registry_entry_but_nothing_else() {
         snapshot: vec![
             ProcessInfo {
                 pid: 41,
-                name: "ninocut.exe".to_owned(),
+                name: ENGINE_FILE.to_owned(),
                 executable: Some(engine.clone()),
             },
             ProcessInfo {
                 pid: 42,
-                name: "ninocut.exe".to_owned(),
-                executable: Some(PathBuf::from(r"C:\Elsewhere\ninocut.exe")),
+                name: ENGINE_FILE.to_owned(),
+                executable: Some(PathBuf::from("Elsewhere").join(ENGINE_FILE)),
             },
             ProcessInfo {
                 pid: 43,
-                name: "ninocut-updater.exe".to_owned(),
+                name: UPDATER_FILE.to_owned(),
                 executable: Some(layout.updater_path()),
             },
             ProcessInfo {
                 pid: 44,
-                name: "unrelated.exe".to_owned(),
+                name: "unrelated".to_owned(),
                 executable: Some(engine.clone()),
             },
         ],
@@ -127,7 +129,7 @@ fn uninstall_removes_managed_files_and_registry_entry_but_nothing_else() {
     assert_eq!(*processes.terminated.lock().unwrap(), vec![41, 43]);
     assert!(report.path_entry_present);
     assert!(report.path_entry_removed);
-    assert_eq!(registry.value().unwrap().unwrap(), r"C:\Windows;C:\Tools");
+    assert_eq!(registry.value().unwrap().unwrap(), initial_path);
     assert!(!layout.engine_path().exists());
     assert!(!layout.current_pointer_path().exists());
     assert!(!layout.manifest_path().exists());

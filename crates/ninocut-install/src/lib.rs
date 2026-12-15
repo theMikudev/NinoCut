@@ -39,7 +39,8 @@ pub use paths::{
 pub use pointer::{CURRENT_POINTER_SCHEMA, CurrentPointer};
 pub use process::{NoProcessTable, ProcessInfo, ProcessTable, SystemProcessTable};
 pub use registry::{
-    MemoryPathRegistry, PathRegistry, add_path_entry, remove_path_entry,
+    MemoryPathRegistry, PATH_SEPARATOR, PathRegistry, add_path_entry, has_path_entry,
+    remove_path_entry,
 };
 pub use uninstall::{
     ResidueReport, StoppedProcess, UninstallFailure, UninstallOptions, UninstallReport,
@@ -49,3 +50,5 @@ pub use version::{Version, VersionError};
 
 #[cfg(windows)]
 pub use registry::WindowsPathRegistry;
+#[cfg(not(windows))]
+pub use registry::UnixPathRegistry;

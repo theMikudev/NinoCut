@@ -21,7 +21,11 @@ is unsigned.
 
 ## Jobs in `.github/workflows/ci.yml`
 
-1. **Windows tests + install matrix** (push/PR/manual)
+1. **Linux check and tests** (push/PR/manual)
+   - `cargo check --workspace --all-targets`
+   - `cargo test --workspace` on `ubuntu-latest` with FFmpeg installed for
+     codec tests
+2. **Windows tests + install matrix** (push/PR/manual)
    - `cargo check --workspace --all-targets`
    - `cargo test --workspace` (847 tests; GPU tests skip without an adapter)
    - release build of `ninocut`
@@ -30,7 +34,7 @@ is unsigned.
    - 5-minute soak on PR/push
    - uploads `docs/install-matrix-report.json`, `docs/soak-report-ci.json`, and
      the release binary as `ninocut-windows-evidence`
-2. **Two-hour soak** (weekly schedule or manual `workflow_dispatch`)
+3. **Two-hour soak** (weekly schedule or manual `workflow_dispatch`)
    - runs `cargo run -p ninocut-conformance --example soak -- --seconds 7200`
    - uploads `ninocut-soak-evidence`
 

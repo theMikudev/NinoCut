@@ -9,6 +9,12 @@ may contain breaking changes.
 
 ### Added
 
+- Cross-platform install layout: engine and updater file names are
+  platform-aware (`ninocut`/`ninocut-updater` on Unix), the default root
+  resolves through `XDG_DATA_HOME` or `$HOME/.local/share` on Unix, and Unix
+  user PATH registration uses an idempotent marked block in `~/.profile` with
+  exact removal on uninstall. GitHub Actions now runs workspace checks and
+  tests on `ubuntu-latest` in addition to Windows.
 - Native MJPEG/PCM16 MP4 decoding and extraction: `ninocut-codec` exposes
   `decode_mjpeg_mp4` with checked box, table, and sample bounds, and
   `codec frames` now accepts native MJPEG/PCM MP4 files in addition to MJPEG
