@@ -38,12 +38,15 @@ $versionJson = & $Exe version --json | ConvertFrom-Json
 $currentVersion = $versionJson.data.version
 $binarySourceCommit = $versionJson.data.source_commit
 if (-not $currentVersion) { throw "cannot read the release version from $Exe" }
+$parsedVersion = [version]$currentVersion
+$targetVersion = "{0}.{1}.0" -f $parsedVersion.Major, ($parsedVersion.Minor + 1)
+$brokenVersion = "{0}.{1}.0" -f $parsedVersion.Major, ($parsedVersion.Minor + 2)
 $payload1 = New-Payload "p010" $currentVersion $Exe
-$payload2 = New-Payload "p020" "0.2.0" $Exe
+$payload2 = New-Payload "p020" $targetVersion $Exe
 $broken = Join-Path $root "broken/ninocut.exe"
 New-Item -ItemType Directory -Force -Path (Split-Path $broken -Parent) | Out-Null
 Copy-Item "$env:SystemRoot\System32\where.exe" $broken -Force
-$payload3 = New-Payload "p030" "0.3.0" $broken
+$payload3 = New-Payload "p030" $brokenVersion $broken
 
 # 1. Fresh install
 $r = Invoke-Ninocut $Exe @("install", "--from", $payload1, "--path", $installRoot, "--no-path", "--json")
@@ -61,19 +64,19 @@ $secondManifest = Get-Content (Join-Path $installRoot "install-manifest.json") -
 Record "idempotent-reinstall" ($r.ExitCode -eq 0 -and $r.Json.ok -eq $true) "already=$($r.Json.data.already_installed) files=$($r.Json.data.managed_files)"
 Record "idempotent-manifest" ($firstManifest -eq $secondManifest) "manifest unchanged"
 
-# 3. Update to 0.2.0. The payload is the same engine with a different app
-# version, so this validates staging, pointer switch, and rollback rather than an
-# A/B engine upgrade.
-$r = Invoke-Ninocut $Exe @("update", "--path", $installRoot, "--version", "0.2.0", "--from", $payload2, "--json")
-Record "update-0.2.0" ($r.ExitCode -eq 0 -and $r.Json.ok -eq $true) "outcome=$($r.Json.data.outcome) from=$($r.Json.data.from) to=$($r.Json.data.to)"
+# 3. Update to the next minor version. The payload is the same engine with a
+# different app version, so this validates staging, pointer switch, and rollback
+# rather than an A/B engine upgrade.
+$r = Invoke-Ninocut $Exe @("update", "--path", $installRoot, "--version", $targetVersion, "--from", $payload2, "--json")
+Record "update-next" ($r.ExitCode -eq 0 -and $r.Json.ok -eq $true) "outcome=$($r.Json.data.outcome) from=$($r.Json.data.from) to=$($r.Json.data.to)"
 $current = Get-Content (Join-Path $installRoot "current.json") -Raw | ConvertFrom-Json
-Record "update-pointer" ($current.version -eq "0.2.0") "current=$($current.version)"
-Record "update-marker" (Test-Path (Join-Path $installRoot "app/0.2.0/release-marker.txt")) "0.2.0 app present"
+Record "update-pointer" ($current.version -eq $targetVersion) "current=$($current.version)"
+Record "update-marker" (Test-Path (Join-Path $installRoot "app/$targetVersion/release-marker.txt")) "$targetVersion app present"
 
-# 4. Failed update to broken 0.3.0 must keep 0.2.0
-$r = Invoke-Ninocut $Exe @("update", "--path", $installRoot, "--version", "0.3.0", "--from", $payload3, "--json")
+# 4. Failed update to the next version must keep the target version
+$r = Invoke-Ninocut $Exe @("update", "--path", $installRoot, "--version", $brokenVersion, "--from", $payload3, "--json")
 $current = Get-Content (Join-Path $installRoot "current.json") -Raw | ConvertFrom-Json
-Record "rollback-keeps-current" ($r.ExitCode -ne 0 -and $r.Json.ok -eq $false -and $current.version -eq "0.2.0") "exit=$($r.ExitCode) current=$($current.version)"
+Record "rollback-keeps-current" ($r.ExitCode -ne 0 -and $r.Json.ok -eq $false -and $current.version -eq $targetVersion) "exit=$($r.ExitCode) current=$($current.version)"
 $version = Invoke-Ninocut $engine @("version", "--json")
 Record "rollback-engine-runs" ($version.ExitCode -eq 0 -and $version.Json.ok -eq $true) "installed engine still runs"
 
