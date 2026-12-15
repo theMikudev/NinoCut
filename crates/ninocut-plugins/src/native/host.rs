@@ -239,6 +239,8 @@ pub(crate) fn resolve_native_entrypoint(
 ) -> Result<PathBuf, NativeError> {
     let relative = Path::new(entrypoint);
     if entrypoint.trim().is_empty()
+        || entrypoint.contains('\\')
+        || entrypoint.contains(':')
         || relative.is_absolute()
         || relative.components().any(|component| {
             matches!(

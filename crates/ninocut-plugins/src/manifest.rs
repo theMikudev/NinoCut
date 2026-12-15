@@ -196,7 +196,11 @@ pub fn file_checksum(path: &Path) -> PluginResult<String> {
 
 pub(crate) fn validate_relative_entrypoint(kind: &str, value: &str) -> PluginResult<()> {
     let path = Path::new(value);
-    if value.trim().is_empty() || path.is_absolute() {
+    if value.trim().is_empty()
+        || value.contains('\\')
+        || value.contains(':')
+        || path.is_absolute()
+    {
         return Err(PluginError::invalid(format!(
             "{kind} entrypoint must be a relative path"
         )));
