@@ -62,6 +62,101 @@ pub fn encode_mjpeg_mp4(
             .map_err(|error| CodecError::Encode(error.to_string()))?;
         jpegs.push(jpeg);
     }
+    let all_sync: Vec<u32> = (1..=u32::try_from(frames.len())
+        .map_err(|_| CodecError::Unsupported("too many MP4 frames".to_string()))?)
+        .collect();
+    let stsd = video_stsd(width_u16, height_u16);
+    assemble_mp4(
+        &jpegs,
+        fps_numerator,
+        fps_denominator,
+        audio,
+        |duration, sizes, offsets| {
+            build_video_trak(
+                frames.len(),
+                fps_numerator,
+                fps_denominator,
+                duration,
+                width,
+                height,
+                &stsd,
+                sizes,
+                offsets,
+                Some(&all_sync),
+            )
+        },
+    )
+}
+
+/// Encode RGBA frames as an H.264/PCM16 MP4 using the native pure-Rust H.264 encoder.
+///
+/// Video is encoded with Constrained Baseline (no B-frames) into an 'avc1'
+/// sample entry with out-of-band 'avcC' SPS/PPS; optional audio uses 'sowt'.
+pub fn encode_h264_mp4(
+    frames: &[Frame],
+    fps_numerator: u32,
+    fps_denominator: u32,
+    quality: u8,
+    audio: Option<&AudioBuffer>,
+) -> Result<Vec<u8>, CodecError> {
+    if frames.is_empty() {
+        return Err(CodecError::InvalidFrame(
+            "an H.264 MP4 needs at least one frame".to_string(),
+        ));
+    }
+    let width = frames[0].width();
+    let height = frames[0].height();
+    let width_u16 = u16::try_from(width)
+        .map_err(|_| CodecError::Unsupported("MP4 width exceeds 65535".to_string()))?;
+    let height_u16 = u16::try_from(height)
+        .map_err(|_| CodecError::Unsupported("MP4 height exceeds 65535".to_string()))?;
+    if let Some(audio) = audio {
+        if audio.sample_rate() > 65_535 {
+            return Err(CodecError::Unsupported(
+                "MP4 sowt audio sample rate must be <= 65535".to_string(),
+            ));
+        }
+    }
+    let encoded = crate::h264::encode_h264(frames, fps_numerator, fps_denominator, quality)?;
+    let avcc = mp4_box(b"avcC", &crate::h264::build_avcc(&encoded)?);
+    let stsd = h264_stsd(width_u16, height_u16, &avcc);
+    assemble_mp4(
+        &encoded.samples,
+        fps_numerator,
+        fps_denominator,
+        audio,
+        |duration, sizes, offsets| {
+            build_video_trak(
+                frames.len(),
+                fps_numerator,
+                fps_denominator,
+                duration,
+                width,
+                height,
+                &stsd,
+                sizes,
+                offsets,
+                Some(&encoded.sync_samples),
+            )
+        },
+    )
+}
+
+fn assemble_mp4(
+    video_samples: &[Vec<u8>],
+    fps_numerator: u32,
+    fps_denominator: u32,
+    audio: Option<&AudioBuffer>,
+    make_video_track: impl FnOnce(u64, &[u32], &[u32]) -> Result<Vec<u8>, CodecError>,
+) -> Result<Vec<u8>, CodecError> {
+    let video_duration = u64::from(
+        u32::try_from(video_samples.len())
+            .map_err(|_| CodecError::Unsupported("too many MP4 frames".to_string()))?,
+    )
+    .checked_mul(u64::from(fps_denominator))
+    .and_then(|value| value.checked_mul(u64::from(MOVIE_TIMESCALE)))
+    .and_then(|value| value.checked_div(u64::from(fps_numerator)))
+    .ok_or_else(|| CodecError::Encode("MP4 video duration overflows".to_string()))?;
     let audio_bytes = audio.map(|audio| {
         let mut bytes = Vec::with_capacity(audio.samples().len() * 2);
         for sample in audio.samples() {
@@ -69,14 +164,6 @@ pub fn encode_mjpeg_mp4(
         }
         bytes
     });
-
-    let video_duration = u64::from(u32::try_from(frames.len()).map_err(|_| {
-        CodecError::Unsupported("too many MP4 frames".to_string())
-    })?)
-        .checked_mul(u64::from(fps_denominator))
-        .and_then(|value| value.checked_mul(u64::from(MOVIE_TIMESCALE)))
-        .and_then(|value| value.checked_div(u64::from(fps_numerator)))
-        .ok_or_else(|| CodecError::Encode("MP4 video duration overflows".to_string()))?;
     let audio_duration = audio.map_or(0u64, |audio| {
         let sample_frames = (audio.samples().len() / usize::from(audio.channels())) as u64;
         sample_frames
@@ -97,7 +184,7 @@ pub fn encode_mjpeg_mp4(
             payload
         },
     );
-    let mdat_payload_len: usize = jpegs.iter().map(Vec::len).sum::<usize>()
+    let mdat_payload_len: usize = video_samples.iter().map(Vec::len).sum::<usize>()
         + audio_bytes.as_ref().map_or(0, Vec::len);
     let mdat_header = 8usize;
     let data_start = ftyp
@@ -107,12 +194,12 @@ pub fn encode_mjpeg_mp4(
     let data_start_u32 = u32::try_from(data_start)
         .map_err(|_| CodecError::Unsupported("MP4 mdat offset exceeds 32 bits".to_string()))?;
 
-    let mut video_offsets = Vec::with_capacity(jpegs.len());
+    let mut video_offsets = Vec::with_capacity(video_samples.len());
     let mut offset = data_start_u32;
-    let mut video_sizes = Vec::with_capacity(jpegs.len());
-    for jpeg in &jpegs {
+    let mut video_sizes = Vec::with_capacity(video_samples.len());
+    for sample in video_samples {
         video_offsets.push(offset);
-        let size = u32::try_from(jpeg.len())
+        let size = u32::try_from(sample.len())
             .map_err(|_| CodecError::Unsupported("MP4 sample exceeds 4 GiB".to_string()))?;
         video_sizes.push(size);
         offset = offset
@@ -123,16 +210,7 @@ pub fn encode_mjpeg_mp4(
     let audio_sample_count = audio.map_or(0usize, |audio| {
         audio.samples().len() / usize::from(audio.channels())
     });
-    let video_track = build_video_trak(
-        frames.len(),
-        fps_numerator,
-        fps_denominator,
-        video_duration,
-        width,
-        height,
-        &video_sizes,
-        &video_offsets,
-    )?;
+    let video_track = make_video_track(video_duration, &video_sizes, &video_offsets)?;
     let audio_track = if let (Some(audio), Some(bytes)) = (audio, audio_bytes.as_ref()) {
         Some(build_audio_trak(
             audio,
@@ -158,7 +236,10 @@ pub fn encode_mjpeg_mp4(
     for _ in 0..6 {
         put_u32(&mut mvhd_payload, 0);
     }
-    put_u32(&mut mvhd_payload, if audio_track.is_some() { 3 } else { 2 });
+    put_u32(
+        &mut mvhd_payload,
+        if audio_track.is_some() { 3 } else { 2 },
+    );
     let mvhd = full_box(b"mvhd", 0, 0, &mvhd_payload);
     let mut moov_payload = Vec::new();
     moov_payload.extend_from_slice(&mvhd);
@@ -176,8 +257,8 @@ pub fn encode_mjpeg_mp4(
             .map_err(|_| CodecError::Unsupported("MP4 mdat exceeds 4 GiB".to_string()))?,
     );
     out.extend_from_slice(b"mdat");
-    for jpeg in &jpegs {
-        out.extend_from_slice(jpeg);
+    for sample in video_samples {
+        out.extend_from_slice(sample);
     }
     if let Some(bytes) = &audio_bytes {
         out.extend_from_slice(bytes);
@@ -186,6 +267,7 @@ pub fn encode_mjpeg_mp4(
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_video_trak(
     frame_count: usize,
     fps_numerator: u32,
@@ -193,8 +275,10 @@ fn build_video_trak(
     duration: u64,
     width: u32,
     height: u32,
+    stsd: &[u8],
     sizes: &[u32],
     offsets: &[u32],
+    sync_samples: Option<&[u32]>,
 ) -> Result<Vec<u8>, CodecError> {
     let duration = u32::try_from(duration).unwrap_or(u32::MAX);
     let track = build_trak(
@@ -207,7 +291,7 @@ fn build_video_trak(
         b"vide",
         b"VideoHandler",
         &vmhd(),
-        &video_stsd(width_u16(width)?, height_u16(height)?),
+        stsd,
         fps_numerator,
         u32::try_from(
             (frame_count as u64).saturating_mul(u64::from(fps_denominator)),
@@ -217,7 +301,7 @@ fn build_video_trak(
         fps_denominator,
         sizes,
         offsets,
-        Some(frame_count),
+        sync_samples,
     )?;
     Ok(track)
 }
@@ -287,7 +371,7 @@ fn build_trak(
     sample_delta: u32,
     sizes: &[u32],
     offsets: &[u32],
-    sync_samples: Option<usize>,
+    sync_samples: Option<&[u32]>,
 ) -> Result<Vec<u8>, CodecError> {
     let stts = {
         let mut payload = Vec::new();
@@ -414,7 +498,13 @@ fn dinf() -> Vec<u8> {
     mp4_box(b"dinf", &dref)
 }
 
-fn video_stsd(width: u16, height: u16) -> Vec<u8> {
+fn video_sample_entry(
+    width: u16,
+    height: u16,
+    kind: &[u8; 4],
+    compressor_name: &[u8; 4],
+    extra: &[u8],
+) -> Vec<u8> {
     let mut entry = Vec::new();
     entry.extend_from_slice(&[0u8; 6]);
     put_u16(&mut entry, 1);
@@ -431,11 +521,24 @@ fn video_stsd(width: u16, height: u16) -> Vec<u8> {
     put_u16(&mut entry, 1);
     let mut compressor = [0u8; 32];
     compressor[0] = 4;
-    compressor[1..5].copy_from_slice(b"MJPG");
+    compressor[1..5].copy_from_slice(compressor_name);
     entry.extend_from_slice(&compressor);
     put_u16(&mut entry, 0x0018);
     put_u16(&mut entry, 0xFFFF);
-    let entry = mp4_box(b"mjpg", &entry);
+    entry.extend_from_slice(extra);
+    mp4_box(kind, &entry)
+}
+
+fn video_stsd(width: u16, height: u16) -> Vec<u8> {
+    let entry = video_sample_entry(width, height, b"mjpg", b"MJPG", &[]);
+    let mut payload = Vec::new();
+    put_u32(&mut payload, 1);
+    payload.extend_from_slice(&entry);
+    full_box(b"stsd", 0, 0, &payload)
+}
+
+fn h264_stsd(width: u16, height: u16, avcc: &[u8]) -> Vec<u8> {
+    let entry = video_sample_entry(width, height, b"avc1", b"H264", avcc);
     let mut payload = Vec::new();
     put_u32(&mut payload, 1);
     payload.extend_from_slice(&entry);
@@ -466,7 +569,7 @@ fn build_stbl(
     stts: &[u8],
     sizes: &[u32],
     offsets: &[u32],
-    sync_samples: Option<usize>,
+    sync_samples: Option<&[u32]>,
 ) -> Result<Vec<u8>, CodecError> {
     let stsc = {
         let mut payload = Vec::new();
@@ -504,19 +607,15 @@ fn build_stbl(
     let mut payload = Vec::new();
     payload.extend_from_slice(stsd);
     payload.extend_from_slice(stts);
-    if let Some(count) = sync_samples {
+    if let Some(indices) = sync_samples {
         let mut sync = Vec::new();
         put_u32(
             &mut sync,
-            u32::try_from(count)
+            u32::try_from(indices.len())
                 .map_err(|_| CodecError::Unsupported("too many sync samples".to_string()))?,
         );
-        for index in 1..=count {
-            put_u32(
-                &mut sync,
-                u32::try_from(index)
-                    .map_err(|_| CodecError::Unsupported("sync index overflows".to_string()))?,
-            );
+        for index in indices {
+            put_u32(&mut sync, *index);
         }
         payload.extend_from_slice(&full_box(b"stss", 0, 0, &sync));
     }
@@ -655,6 +754,18 @@ fn sample_slice<'a>(
 
 /// Decode a NinoCut-style MJPEG/PCM16 MP4 (native codec subset).
 pub fn decode_mjpeg_mp4(bytes: &[u8]) -> Result<(Vec<Frame>, Option<AudioBuffer>), CodecError> {
+    decode_mp4_inner(bytes, false)
+}
+
+/// Decode a NinoCut-style native MP4 (MJPEG or H.264 video, optional PCM16 audio).
+pub fn decode_native_mp4(bytes: &[u8]) -> Result<(Vec<Frame>, Option<AudioBuffer>), CodecError> {
+    decode_mp4_inner(bytes, true)
+}
+
+fn decode_mp4_inner(
+    bytes: &[u8],
+    allow_h264: bool,
+) -> Result<(Vec<Frame>, Option<AudioBuffer>), CodecError> {
     if bytes.len() < 8 || &bytes[4..8] != b"ftyp" {
         return Err(CodecError::Decode("not an MP4 stream".to_string()));
     }
@@ -670,11 +781,11 @@ pub fn decode_mjpeg_mp4(bytes: &[u8]) -> Result<(Vec<Frame>, Option<AudioBuffer>
         if &trak.key != b"trak" {
             continue;
         }
-        parse_track(bytes, trak, &mut frames, &mut audio)?;
+        parse_track(bytes, trak, allow_h264, &mut frames, &mut audio)?;
     }
     if frames.is_empty() {
         return Err(CodecError::Decode(
-            "MP4 contains no MJPEG video frames".to_string(),
+            "MP4 contains no supported video frames".to_string(),
         ));
     }
     Ok((frames, audio))
@@ -683,6 +794,7 @@ pub fn decode_mjpeg_mp4(bytes: &[u8]) -> Result<(Vec<Frame>, Option<AudioBuffer>
 fn parse_track(
     bytes: &[u8],
     trak: BoxRef,
+    allow_h264: bool,
     frames: &mut Vec<Frame>,
     audio: &mut Option<AudioBuffer>,
 ) -> Result<(), CodecError> {
@@ -746,9 +858,79 @@ fn parse_track(
             }
             frames.push(frame);
         }
+    } else if handler == b"vide" && entry_type == b"avc1" {
+        if !allow_h264 {
+            return Err(CodecError::Unsupported(
+                "MP4 H.264 video requires the native MP4 decoder".to_string(),
+            ));
+        }
+        let header_end = entry_start
+            .checked_add(36)
+            .ok_or_else(|| CodecError::Decode("MP4 avc1 sample entry overflows".to_string()))?;
+        if header_end > entry_end {
+            return Err(CodecError::Decode("short MP4 avc1 sample entry".to_string()));
+        }
+        let width = u16::from_be_bytes(
+            bytes[entry_start + 32..entry_start + 34]
+                .try_into()
+                .map_err(|_| CodecError::Decode("truncated MP4 avc1 width".to_string()))?,
+        );
+        let height = u16::from_be_bytes(
+            bytes[entry_start + 34..entry_start + 36]
+                .try_into()
+                .map_err(|_| CodecError::Decode("truncated MP4 avc1 height".to_string()))?,
+        );
+        if width == 0 || height == 0 {
+            return Err(CodecError::Decode(
+                "MP4 avc1 dimensions must be positive".to_string(),
+            ));
+        }
+        let children_start = entry_start
+            .checked_add(86)
+            .ok_or_else(|| CodecError::Decode("MP4 avc1 sample entry overflows".to_string()))?;
+        if children_start > entry_end {
+            return Err(CodecError::Decode("short MP4 avc1 sample entry".to_string()));
+        }
+        let avcc = child_boxes(bytes, children_start, entry_end)?
+            .into_iter()
+            .find(|item| &item.key == b"avcC")
+            .ok_or_else(|| CodecError::Decode("MP4 avc1 is missing avcC".to_string()))?;
+        let avcc_payload = bytes
+            .get(avcc.body_start..avcc.body_end)
+            .ok_or_else(|| CodecError::Decode("truncated MP4 avcC".to_string()))?;
+        let config = crate::h264::parse_avc_config(avcc_payload)?;
+        if ranges.len() > 100_000 {
+            return Err(CodecError::Unsupported(
+                "MP4 has more than 100000 frames".to_string(),
+            ));
+        }
+        let mut annex_b = Vec::new();
+        for sps in &config.sps {
+            annex_b.extend_from_slice(&[0, 0, 0, 1]);
+            annex_b.extend_from_slice(sps);
+        }
+        for pps in &config.pps {
+            annex_b.extend_from_slice(&[0, 0, 0, 1]);
+            annex_b.extend_from_slice(pps);
+        }
+        for (offset, size) in ranges {
+            let sample = sample_slice(bytes, offset, size, "H.264 sample")?;
+            if annex_b.len() as u64 + sample.len() as u64 > MAX_MP4_DECODED_BYTES {
+                return Err(CodecError::Unsupported(
+                    "MP4 H.264 bitstream exceeds the native size budget".to_string(),
+                ));
+            }
+            crate::h264::avcc_sample_to_annex_b(sample, config.length_size, &mut annex_b)?;
+        }
+        let decoded = crate::h264::decode_stream_to_frames(
+            &annex_b,
+            u32::from(width),
+            u32::from(height),
+        )?;
+        frames.extend(decoded);
     } else if handler == b"vide" {
         return Err(CodecError::Unsupported(format!(
-            "MP4 video sample entry '{}' is not supported; native decoding requires MJPEG",
+            "MP4 video sample entry '{}' is not supported; native decoding supports MJPEG and H.264",
             String::from_utf8_lossy(entry_type)
         )));
     } else if handler == b"soun" && entry_type == b"sowt" {
@@ -974,5 +1156,47 @@ mod tests {
     #[test]
     fn mp4_rejects_empty_frames() {
         assert!(encode_mjpeg_mp4(&[], 30, 1, 80, None).is_err());
+    }
+
+    #[test]
+    fn h264_mp4_round_trips_audio_and_is_deterministic() {
+        let mut pixels = vec![0u8; 16 * 16 * 4];
+        for y in 0..16usize {
+            for x in 0..16usize {
+                let index = (y * 16 + x) * 4;
+                pixels[index] = (x * 16) as u8;
+                pixels[index + 1] = (y * 16) as u8;
+                pixels[index + 2] = 128;
+                pixels[index + 3] = 255;
+            }
+        }
+        let first = Frame::new(16, 16, pixels).unwrap();
+        let second = Frame::black(16, 16).unwrap();
+        let audio = AudioBuffer::new(8_000, 1, vec![0, 1, -1, 2]).unwrap();
+        let bytes =
+            super::encode_h264_mp4(&[first.clone(), second.clone()], 30, 1, 80, Some(&audio))
+                .unwrap();
+        let repeated =
+            super::encode_h264_mp4(&[first, second], 30, 1, 80, Some(&audio)).unwrap();
+        assert_eq!(bytes, repeated, "H.264 MP4 output must be deterministic");
+        assert_eq!(&bytes[4..8], b"ftyp");
+        assert!(bytes.windows(4).any(|window| window == b"avc1"));
+        assert!(bytes.windows(4).any(|window| window == b"avcC"));
+        assert!(bytes.windows(4).any(|window| window == b"sowt"));
+        let (frames, decoded_audio) = super::decode_native_mp4(&bytes).unwrap();
+        assert_eq!(frames.len(), 2);
+        assert_eq!((frames[0].width(), frames[0].height()), (16, 16));
+        assert_eq!(decoded_audio.unwrap(), audio);
+        assert!(super::decode_mjpeg_mp4(&bytes).is_err());
+    }
+
+    #[test]
+    fn h264_mp4_round_trips_odd_frame_dimensions() {
+        let frame = Frame::black(7, 5).unwrap();
+        let bytes = super::encode_h264_mp4(&[frame], 30, 1, 60, None).unwrap();
+        let (frames, audio) = super::decode_native_mp4(&bytes).unwrap();
+        assert!(audio.is_none());
+        assert_eq!(frames.len(), 1);
+        assert_eq!((frames[0].width(), frames[0].height()), (7, 5));
     }
 }

@@ -1,8 +1,8 @@
 # ninocut-codec
 
 Native, pure-Rust codec primitives for NinoCut. This is the first stage of
-ADR 0010: the engine owns PNG/APNG, MJPEG AVI/MP4, and PCM WAV I/O without
-FFmpeg.
+ADR 0010: the engine owns PNG/APNG, MJPEG AVI/MP4, H.264 MP4, and PCM WAV
+I/O without FFmpeg.
 
 ## Implemented
 
@@ -13,14 +13,18 @@ FFmpeg.
   optional PCM16 audio stream (including audio extraction to WAV).
 - Motion-JPEG/PCM16 MP4 muxing and decoding/extraction with a rational frame
   rate, two tracks, and checked box/table/sample bounds.
+- H.264/PCM16 MP4 encoding and decoding with `rusty_h264` Constrained
+  Baseline (pure Rust, scalar build), `avc1`/`avcC` sample entries, BT.709
+  limited-range YUV conversion, edge padding for odd dimensions, and checked
+  AVCC/Annex-B parsing.
 - Numbered PNG sequence write/read with sorted order and atomic frame files.
 - Canonical PCM16 WAV encode/decode (1-8 interleaved channels).
 - Magic-byte probing for PNG, WAV, AVI, MP4, and PNG sequence directories.
 
 ## Not implemented yet
 
-- H.264/AAC/VP9/Opus and other compressed video/audio codecs.
-- MP4 beyond the native MJPEG/PCM16 subset; WebM and MKV containers.
+- AAC/VP9/Opus and other compressed audio/video codecs; HEVC and ProRes.
+- MP4 beyond the native MJPEG/H.264/PCM16 subset; WebM and MKV containers.
 - Hardware decode/encode.
 
 Those paths remain on the bundled LGPL FFmpeg sidecar until the native engine

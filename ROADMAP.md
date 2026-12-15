@@ -544,12 +544,15 @@ are the authoring path. From
 Implemented foundation: `ninocut-codec` RGBA8 frames, deterministic PNG,
 PNG sequences and APNG, MJPEG AVI and MJPEG/PCM MP4 with optional PCM16
 soundtracks (AVI and MP4 encode/decode/audio extraction with checked box,
-table, and sample bounds), PCM16 WAV, and magic-byte probing, with typed
-unsupported errors and `codec probe`/`codec apng`/`codec avi`/`codec
-frames`/`codec mp4` CLI commands. Remaining: compressed video/audio codecs
-(H.264/AAC/VP9/Opus), MP4 formats beyond the native MJPEG/PCM subset, and
-WebM/MKV containers, then the coverage/determinism/performance gates before
-removing FFmpeg. From `ideas/2026-12-14-kein-ffmpeg.md`, ADR 0010.
+table, and sample bounds), native H.264/PCM MP4 encode/decode through the
+pure-Rust `rusty_h264` Constrained Baseline encoder/decoder (BT.709 limited
+4:2:0, AVCC/`avcC` sample entries, edge-padded odd dimensions), PCM16 WAV, and
+magic-byte probing, with typed unsupported errors and `codec probe`/`codec
+apng`/`codec avi`/`codec frames`/`codec mp4`/`codec h264` CLI commands.
+Remaining: AAC audio, VP9/Opus WebM, MP4 formats beyond the native
+H.264/MJPEG/PCM subset, and WebM/MKV containers, then the
+coverage/determinism/performance gates before removing FFmpeg. From
+`ideas/2026-12-14-kein-ffmpeg.md`, ADR 0010.
 
 ### M15 - AI audio providers (TTS/STT) (in progress)
 

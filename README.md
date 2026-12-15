@@ -8,7 +8,7 @@
 > **Status: 1.0.0.** The 1.0 gate is closed and the release is built from the
 > tagged tree with SHA-256 and matrix provenance.
 > Concurrent folder-scoped sessions, HTML/CSS-only authoring (Boa removed),
-> native PNG/APNG/MJPEG AVI/MP4/PCM WAV codecs, and an HTTP TTS/STT provider client are
+> native PNG/APNG/MJPEG AVI/MP4/H.264 MP4/PCM WAV codecs, and an HTTP TTS/STT provider client are
 > in place. Remaining: an independent third-party audit; code signing is waived
 > by user decision, and clean Windows validation runs on GitHub-hosted runners. Partial region re-render, split rendering with
 > device-aware workers, and bundled LGPL FFmpeg are implemented. CSS gradients,
@@ -126,7 +126,7 @@ agents / scripts
 | `ninocut-html` | present | HTML/CSS parsing, cascade, flex/grid layout, animation specs |
 | `ninocut-text` | present | Unicode shaping, line layout, glyph rasterization |
 | `ninocut-video` | present | FFmpeg sidecar encoding and media probing |
-| `ninocut-codec` | present | Native PNG/APNG, MJPEG AVI, MJPEG/PCM MP4, and PCM WAV primitives (ADR 0010 foundation) |
+| `ninocut-codec` | present | Native PNG/APNG, MJPEG AVI/MP4, H.264 MP4, and PCM WAV primitives (ADR 0010 foundation) |
 | `ninocut-audio-ai` | present | TTS/STT provider config and HTTP client (M15 first stage) |
 | `ninocut-3d` | present | glTF import, CPU rasterizer, optional wgpu 3D |
 | `ninocut-verify` | present | Technical checks, SSIM/PSNR/pHash, reports, contact sheets |
@@ -153,10 +153,12 @@ Working, tested slices:
   content, and diagnostics for unsupported node kinds.
 - **Native codec foundation:** `ninocut-codec` provides RGBA8 frames,
   deterministic PNG/PNG-sequence, APNG, MJPEG AVI, and MJPEG/PCM MP4
-  encode/decode I/O, PCM16 WAV I/O, and magic-byte probing; `codec probe`,
-  `codec apng`, `codec avi`, `codec frames` (PNG sequence output and
-  `--audio` WAV extraction for MJPEG AVI/MP4), and `codec mp4` expose the
-  foundation. H.264/AAC/WebM remain on FFmpeg until the M14 gates are met.
+  encode/decode I/O, native H.264/PCM MP4 encode/decode via pure-Rust
+  `rusty_h264`, PCM16 WAV I/O, and magic-byte probing; `codec probe`, `codec
+  apng`, `codec avi`, `codec frames` (PNG sequence output and `--audio` WAV
+  extraction for MJPEG AVI/MP4 and H.264 MP4), `codec mp4`, and `codec h264`
+  expose the foundation. AAC, VP9/Opus WebM, and FFmpeg removal remain on the
+  M14 path.
 - **AI audio providers:** `ninocut-audio-ai` validates `ninocut.ai/v1`
   provider configs and `ai providers/tts/stt` talk to user-configured HTTP(S)
   TTS/STT endpoints with optional bearer keys. `ai models resolve` builds a
@@ -479,7 +481,7 @@ crates/ninocut-html/           HTML/CSS compiler and layout
 crates/ninocut-text/           shaping, line layout, glyph rasterization
 crates/ninocut-3d/             glTF/GLB import and 3D model
 crates/ninocut-video/          FFmpeg sidecar export/probe
-crates/ninocut-codec/          native PNG/APNG + MJPEG AVI/MP4 + PCM WAV primitives
+crates/ninocut-codec/          native PNG/APNG + MJPEG AVI/MP4 + H.264 MP4 + PCM WAV primitives
 crates/ninocut-audio-ai/       TTS/STT provider config and HTTP client
 crates/ninocut-verify/         SSIM/PSNR/pHash, checks, reports
 crates/ninocut-plugins/        manifests, capabilities, local registry

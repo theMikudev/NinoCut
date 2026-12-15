@@ -9,6 +9,12 @@ may contain breaking changes.
 
 ### Added
 
+- Native H.264 MP4 (M14): `ninocut-codec` now encodes and decodes
+  Constrained Baseline H.264 in native `avc1`/`avcC` MP4 with optional PCM16
+  audio, using the pure-Rust `rusty_h264` crate. RGBA converts to BT.709
+  limited-range 4:2:0 YUV and back; odd frame dimensions are edge-padded and
+  cropped on decode. The new `codec h264` command encodes a PNG sequence and
+  `codec frames` decodes both MJPEG and H.264 native MP4 files.
 - Cross-platform install layout: engine and updater file names are
   platform-aware (`ninocut`/`ninocut-updater` on Unix), the default root
   resolves through `XDG_DATA_HOME` or `$HOME/.local/share` on Unix, and Unix

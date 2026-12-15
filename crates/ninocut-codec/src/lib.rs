@@ -1,15 +1,17 @@
 //! Native codec primitives for NinoCut.
 //!
 //! This crate is the foundation of ADR 0010: NinoCut-owned, pure-Rust codec
-//! I/O. It currently covers PNG stills/sequences and 16-bit PCM WAV. Video and
-//! audio codecs that still require FFmpeg expose typed unsupported errors and
-//! stay on the documented FFmpeg fallback path.
+//! I/O. It currently covers PNG/APNG stills and sequences, MJPEG AVI/MP4,
+//! H.264 MP4, and 16-bit PCM WAV. Audio codecs and compressed containers that
+//! still require FFmpeg expose typed unsupported errors and stay on the
+//! documented FFmpeg fallback path.
 
 #![forbid(unsafe_code)]
 
 mod apng;
 mod avi;
 mod frame;
+mod h264;
 mod mp4;
 mod png_codec;
 mod probe;
@@ -20,7 +22,7 @@ pub use avi::{
     decode_mjpeg_avi, decode_mjpeg_avi_audio, encode_mjpeg_avi, encode_mjpeg_avi_with_audio,
 };
 pub use frame::Frame;
-pub use mp4::{decode_mjpeg_mp4, encode_mjpeg_mp4};
+pub use mp4::{decode_mjpeg_mp4, decode_native_mp4, encode_h264_mp4, encode_mjpeg_mp4};
 pub use png_codec::{
     decode_apng, decode_png, encode_png, read_png_sequence, write_png_sequence,
 };

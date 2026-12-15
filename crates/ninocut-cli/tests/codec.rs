@@ -82,6 +82,7 @@ fn codec_commands_are_advertised() {
         "codec.avi",
         "codec.apng",
         "codec.mp4",
+        "codec.h264",
         "codec.frames",
     ] {
         let entry = commands
@@ -220,6 +221,72 @@ fn codec_mp4_encodes_a_native_mjpeg_container() {
             .get(..8),
         Some(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a][..])
     );
+    assert!(std::fs::read(&wav_path).unwrap().starts_with(b"RIFF"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn codec_h264_encodes_and_decodes_a_native_mp4() {
+    let root = temp_dir("h264");
+    let input = root.join("frames");
+    let mut pixels = vec![0u8; 16 * 16 * 4];
+    for y in 0..16usize {
+        for x in 0..16usize {
+            let index = (y * 16 + x) * 4;
+            pixels[index] = (x * 16) as u8;
+            pixels[index + 1] = (y * 16) as u8;
+            pixels[index + 2] = 120;
+            pixels[index + 3] = 255;
+        }
+    }
+    let frames = vec![
+        ninocut_codec::Frame::new(16, 16, pixels).unwrap(),
+        ninocut_codec::Frame::black(16, 16).unwrap(),
+    ];
+    ninocut_codec::write_png_sequence(&frames, &input).unwrap();
+    let audio = ninocut_codec::AudioBuffer::new(8_000, 1, vec![0; 800]).unwrap();
+    let wav = root.join("audio.wav");
+    std::fs::write(&wav, ninocut_codec::encode_wav_pcm16(&audio).unwrap()).unwrap();
+    let output = root.join("clip-h264.mp4");
+    let encoded = ok(&run(&[
+        "codec",
+        "h264",
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        "--fps",
+        "30",
+        "--audio",
+        wav.to_str().unwrap(),
+        "--json",
+    ]))
+    .clone();
+    assert_eq!(encoded["frames"], 2);
+    assert_eq!(encoded["audio"], true);
+    assert_eq!(encoded["codec"], "h264");
+    let bytes = std::fs::read(&output).unwrap();
+    assert_eq!(&bytes[4..8], b"ftyp");
+    assert!(bytes.windows(4).any(|window| window == b"avc1"));
+    assert!(bytes.windows(4).any(|window| window == b"avcC"));
+    assert!(bytes.windows(4).any(|window| window == b"sowt"));
+    let probed = ok(&run(&["codec", "probe", output.to_str().unwrap(), "--json"])).clone();
+    assert_eq!(probed["format"], "mp4");
+
+    let extracted = root.join("extracted");
+    let wav_path = root.join("extracted.wav");
+    let decoded = ok(&run(&[
+        "codec",
+        "frames",
+        output.to_str().unwrap(),
+        extracted.to_str().unwrap(),
+        "--audio",
+        wav_path.to_str().unwrap(),
+        "--json",
+    ]))
+    .clone();
+    assert_eq!(decoded["frames"], 2);
+    assert_eq!(decoded["audio"], wav_path.to_str().unwrap());
+    assert!(extracted.join("frame-000000.png").is_file());
+    assert!(extracted.join("frame-000001.png").is_file());
     assert!(std::fs::read(&wav_path).unwrap().starts_with(b"RIFF"));
     std::fs::remove_dir_all(root).unwrap();
 }
