@@ -9,10 +9,13 @@ matrix runs directly on the fresh runner.
 ## Release workflow
 
 `.github/workflows/release.yml` runs on a `v*` tag or manual dispatch. It
-tests, builds `target/release/ninocut.exe`, verifies the install matrix,
-writes `ninocut.exe.sha256`, uploads the build artifact, and publishes a
-GitHub release with both assets. `install --github OWNER/REPO --tag v0.1.0`
-consumes that release.
+tests, builds `target/release/ninocut.exe` with `NINOCUT_SOURCE_COMMIT`
+and `NINOCUT_BUILD_ID`, rejects a binary whose reported commit differs from the
+tag, signs it when `CODESIGN_PFX_BASE64` and `CODESIGN_PASSWORD` secrets exist,
+verifies the install matrix, writes `ninocut.exe.sha256`, uploads the build
+artifact, and publishes a GitHub release with both assets.
+`install --github OWNER/REPO --tag v0.1.1` consumes that release. Unsigned
+builds remain possible and the release record must say so.
 
 ## Jobs in `.github/workflows/ci.yml`
 

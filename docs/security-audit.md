@@ -31,11 +31,11 @@ and font payloads. This is an internal review, not an independent audit.
 - `cargo test --workspace`: 808 tests pass (JS sandbox, WASM host, native
   host/policy, path traversal, install/update/uninstall, schema validation).
 - `cargo check --workspace --all-targets`: clean.
-- Unsafe inventory: 22 occurrences, all in Windows process launch
-  (`process_launch.rs`) or the native plugin FFI boundary
-  (`native/dynamic.rs`) plus the test cdylib fixture. Each block carries a
-  `// SAFETY:` justification; other crates use `#![forbid(unsafe_code)]` where
-  applicable.
+- Unsafe inventory: 17 unsafe blocks/declarations, all in Windows process
+  launch (`process_launch.rs`, 4), the native plugin FFI boundary
+  (`native/dynamic.rs`, 10), or the test cdylib fixture (3). Each block carries
+  a `// SAFETY:` justification; other crates use `#![forbid(unsafe_code)]`
+  where applicable.
 - Install matrix `docs/install-matrix-report.json`: 12/12 steps (fresh install,
   idempotent reinstall, update, failed-update rollback, residue-free uninstall).
 - FFmpeg and the OFL font are embedded/offline. The only HTTP client is

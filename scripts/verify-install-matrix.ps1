@@ -34,7 +34,9 @@ function Record([string]$name, [bool]$ok, [string]$detail) {
     if (-not $ok) { throw "matrix step failed: $name ($detail)" }
 }
 
-$payload1 = New-Payload "p010" "0.1.0" $Exe
+$currentVersion = (& $Exe version --json | ConvertFrom-Json).data.version
+if (-not $currentVersion) { throw "cannot read the release version from $Exe" }
+$payload1 = New-Payload "p010" $currentVersion $Exe
 $payload2 = New-Payload "p020" "0.2.0" $Exe
 $broken = Join-Path $root "broken/ninocut.exe"
 New-Item -ItemType Directory -Force -Path (Split-Path $broken -Parent) | Out-Null
@@ -48,7 +50,7 @@ $engine = Join-Path $installRoot "bin/ninocut.exe"
 $version = Invoke-Ninocut $engine @("version", "--json")
 Record "installed-version" ($version.ExitCode -eq 0 -and $version.Json.ok -eq $true) "version=$($version.Json.data.version)"
 $current = Get-Content (Join-Path $installRoot "current.json") -Raw | ConvertFrom-Json
-Record "current-pointer" ($current.version -eq "0.1.0") "current=$($current.version)"
+Record "current-pointer" ($current.version -eq $currentVersion) "current=$($current.version)"
 
 # 2. Idempotent reinstall
 $firstManifest = Get-Content (Join-Path $installRoot "install-manifest.json") -Raw
@@ -57,7 +59,9 @@ $secondManifest = Get-Content (Join-Path $installRoot "install-manifest.json") -
 Record "idempotent-reinstall" ($r.ExitCode -eq 0 -and $r.Json.ok -eq $true) "already=$($r.Json.data.already_installed) files=$($r.Json.data.managed_files)"
 Record "idempotent-manifest" ($firstManifest -eq $secondManifest) "manifest unchanged"
 
-# 3. Update to 0.2.0
+# 3. Update to 0.2.0. The payload is the same engine with a different app
+# version, so this validates staging, pointer switch, and rollback rather than an
+# A/B engine upgrade.
 $r = Invoke-Ninocut $Exe @("update", "--path", $installRoot, "--version", "0.2.0", "--from", $payload2, "--json")
 Record "update-0.2.0" ($r.ExitCode -eq 0 -and $r.Json.ok -eq $true) "outcome=$($r.Json.data.outcome) from=$($r.Json.data.from) to=$($r.Json.data.to)"
 $current = Get-Content (Join-Path $installRoot "current.json") -Raw | ConvertFrom-Json

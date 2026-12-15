@@ -219,7 +219,7 @@ cargo run -p ninocut-cli -- render start --output frame.png --frame 0 --backend 
 Install a published GitHub release directly (public repo requires no token; private repo uses `GITHUB_TOKEN` or `--github-token`):
 
 ```pwsh
-ninocut install --github OWNER/REPO --tag v0.1.0 --path .\NinoCut --no-path --json
+ninocut install --github theMikudev/NinoCut --tag v0.1.1 --path .\NinoCut --no-path --json
 ```
 
 The CLI fetches `ninocut.exe`, requires the release digest or `ninocut.exe.sha256`, verifies SHA-256, and runs the downloaded installer. The rest of the engine stays offline-first; network access happens only for this explicit command.
