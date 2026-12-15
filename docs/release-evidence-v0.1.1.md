@@ -52,6 +52,9 @@ scripts.
   0.1.0 to 0.1.1 with previous=0.1.0; the installed engine reports 0.1.1 and
   source_commit 21bad34; uninstall removed the root with residue_clean=true.
 - No GitHub token was used.
+- The published v0.1.1 installer writes `app/0.1.1/FFMPEG-SOURCE.txt` with the
+  source URL, source offer, license, and zip hash; `bin/ffplay.exe` is absent
+  while `bin/ffmpeg.exe` is present; uninstall is residue-free.
 
 ## External gates
 
