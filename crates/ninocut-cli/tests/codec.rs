@@ -1,0 +1,87 @@
+//! CLI integration tests for the native codec commands.
+
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::Value;
+
+fn temp_dir(label: &str) -> PathBuf {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "ninocut-codec-cli-{label}-{}-{unique}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&path).unwrap();
+    path
+}
+
+fn run(args: &[&str]) -> Value {
+    let output: Output = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+        .args(args)
+        .output()
+        .expect("run ninocut");
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+        panic!(
+            "invalid JSON: {error}\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })
+}
+
+fn ok(value: &Value) -> &Value {
+    assert_eq!(value["ok"], true, "command failed: {value}");
+    &value["data"]
+}
+
+#[test]
+fn codec_probe_and_apng_round_trip() {
+    let root = temp_dir("apng");
+    let input = root.join("frames");
+    let frames = vec![
+        ninocut_codec::Frame::black(4, 3).unwrap(),
+        ninocut_codec::Frame::black(4, 3).unwrap(),
+    ];
+    ninocut_codec::write_png_sequence(&frames, &input).unwrap();
+
+    let probed = ok(&run(&["codec", "probe", input.to_str().unwrap(), "--json"])).clone();
+    assert_eq!(probed["format"], "png-sequence");
+
+    let output = root.join("clip.apng");
+    let encoded = ok(&run(&[
+        "codec",
+        "apng",
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        "--fps",
+        "30",
+        "--json",
+    ]))
+    .clone();
+    assert_eq!(encoded["frames"], 2);
+    assert_eq!(encoded["fps"], "30/1");
+    let bytes = std::fs::read(&output).unwrap();
+    assert!(bytes.starts_with(&[0x89, b'P', b'N', b'G']));
+    assert!(bytes.windows(4).any(|window| window == b"acTL"));
+
+    let probed = ok(&run(&["codec", "probe", output.to_str().unwrap(), "--json"])).clone();
+    assert_eq!(probed["format"], "png");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn codec_commands_are_advertised() {
+    let capabilities = run(&["capabilities", "--json"]);
+    let commands = ok(&capabilities).as_array().expect("capabilities");
+    for name in ["codec.probe", "codec.apng"] {
+        let entry = commands
+            .iter()
+            .find(|entry| entry["command"] == name)
+            .unwrap_or_else(|| panic!("missing capability {name}"));
+        assert_eq!(entry["implemented"], true, "{name} must be implemented");
+    }
+}

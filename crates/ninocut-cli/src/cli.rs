@@ -62,6 +62,12 @@ pub enum Command {
         tail: usize,
     },
 
+    /// Native codec helpers.
+    Codec {
+        #[command(subcommand)]
+        command: CodecCommand,
+    },
+
     /// Manage projects.
     Project {
         #[command(subcommand)]
@@ -255,6 +261,7 @@ impl Command {
             Self::Version => "version",
             Self::Capabilities => "capabilities",
             Self::Logs { .. } => "logs",
+            Self::Codec { command } => command.path(),
             Self::Project { command } => command.path(),
             Self::Session { command } => command.path(),
             Self::Render { command } => command.path(),
@@ -266,6 +273,38 @@ impl Command {
             Self::Install { .. } => "install",
             Self::Uninstall { .. } => "uninstall",
             Self::Update { .. } => "update",
+        }
+    }
+}
+
+/// Native codec commands.
+#[derive(Debug, Subcommand)]
+pub enum CodecCommand {
+    /// Identify a PNG, WAV, or PNG sequence directory.
+    Probe {
+        /// File or directory to inspect.
+        path: PathBuf,
+    },
+
+    /// Encode a PNG sequence as an animated PNG.
+    Apng {
+        /// Directory containing frame-000000.png, ...
+        input: PathBuf,
+
+        /// Destination APNG file.
+        output: PathBuf,
+
+        /// Frame rate as an integer or fraction, for example 30 or 30000/1001.
+        #[arg(long, default_value = "30", value_name = "RATE")]
+        fps: String,
+    },
+}
+
+impl CodecCommand {
+    fn path(&self) -> &'static str {
+        match self {
+            Self::Probe { .. } => "codec.probe",
+            Self::Apng { .. } => "codec.apng",
         }
     }
 }

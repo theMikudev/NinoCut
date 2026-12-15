@@ -20,8 +20,8 @@ model, CPU/GPU renderer, FFmpeg export, folder-scoped concurrent sessions,
 checkpoints, plugin registry, installer/updater, verification metrics, OTIO,
 glTF import/CPU 3D rasterization, HTML/CSS + text rendering, scene-to-HTML
 export, timeline playback, WASM/native effects, marketplace client, bundled
-fonts, JSON Schemas, resource governor, local daemon, and native PNG/PCM WAV
-codec primitives exist with automated tests.
+fonts, JSON Schemas, resource governor, local daemon, and native PNG/APNG/PCM
+WAV codec primitives exist with automated tests.
 External 1.0 gates remaining: an independent security audit and a code-signing
 certificate; clean Windows validation runs on GitHub-hosted runners. Partial
 region re-render, multi-process split rendering with device-aware worker
@@ -406,6 +406,7 @@ A change is done only when:
 | `version`, `status`, `capabilities` | implemented; every JSON envelope is schema-validated before writing |
 | `start`, `stop`, `logs` | implemented through the local daemon |
 | `session start/list/show/stop` | implemented: folder-scoped concurrent sessions, stable IDs, `--session-id`, legacy session compatibility |
+| `codec probe`, `codec apng` | implemented: native PNG/PNG-sequence/APNG/WAV detection and APNG encoding |
 | `project create/open/close` | implemented with a persisted session; folder containment when a session is selected |
 | `project export-html` | implemented: deterministic, inert scene-to-HTML/CSS export with stable node IDs |
 | `project materialize-html` | implemented: HTML boxes become addressable scene nodes |

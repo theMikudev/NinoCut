@@ -2004,6 +2004,7 @@ dependencies = [
  "ed25519-dalek",
  "getrandom 0.3.4",
  "ninocut-anim",
+ "ninocut-codec",
  "ninocut-core",
  "ninocut-daemon",
  "ninocut-engine",

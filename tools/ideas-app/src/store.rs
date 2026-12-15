@@ -437,17 +437,22 @@ impl Section {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    static TEST_STORE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
     fn temp_store() -> Store {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock after epoch")
             .as_nanos();
+        let counter = TEST_STORE_COUNTER.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!(
-            "nino-ideas-test-{}-{unique}",
+            "nino-ideas-test-{}-{unique}-{counter}",
             std::process::id()
         ));
+        let _ = fs::remove_dir_all(&root);
         Store::new(root).expect("create test store")
     }
 

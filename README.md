@@ -153,8 +153,9 @@ Working, tested slices:
   scene-to-HTML/CSS document with stable `data-node-id` attributes, escaped
   content, and diagnostics for unsupported node kinds.
 - **Native codec foundation:** `ninocut-codec` provides RGBA8 frames,
-  deterministic PNG/PNG-sequence I/O, PCM16 WAV I/O, and magic-byte probing;
-  compressed codecs remain on FFmpeg until the M14 gates are met.
+  deterministic PNG/PNG-sequence and APNG I/O, PCM16 WAV I/O, and magic-byte
+  probing; `codec probe` and `codec apng` expose the foundation. Compressed
+  codecs remain on FFmpeg until the M14 gates are met.
 - **Rendering:** scene or project to PNG or MP4, single frame or range, CPU or
   headless wgpu backend, alpha, transforms, groups, images, text, static HTML
   backgrounds/text, animation evaluation, deterministic frames.

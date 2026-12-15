@@ -37,7 +37,7 @@ verified by SHA-256 before execution.
 
 ## Evidence
 
-- `cargo test --workspace`: 834 tests pass (JS sandbox, WASM host, native
+- `cargo test --workspace`: 838 tests pass (JS sandbox, WASM host, native
   host/policy, path traversal, install/update/uninstall, schema validation).
 - `cargo check --workspace --all-targets`: clean.
 - Unsafe inventory: 17 unsafe blocks/declarations, all in Windows process

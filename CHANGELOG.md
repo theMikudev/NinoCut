@@ -19,7 +19,7 @@ may contain breaking changes.
 - Native codec foundation (M14, ADR 0010 first stage): `ninocut-codec` with
   RGBA8 frames, deterministic PNG/PNG-sequence I/O, PCM16 WAV I/O, and
   magic-byte probing. Compressed codecs and containers still use FFmpeg.
-- Workspace test matrix grew to 834 tests.
+- Workspace test matrix grew to 838 tests.
 
 ## [0.1.1] - 2026-12-15
 

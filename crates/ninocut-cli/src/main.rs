@@ -23,7 +23,7 @@ use clap::{CommandFactory, Parser};
 use serde::{Deserialize, Serialize};
 
 use cli::{
-    CheckpointCommand, Cli, Command, PluginCommand, ProjectCommand, RenderCommand,
+    CheckpointCommand, Cli, CodecCommand, Command, PluginCommand, ProjectCommand, RenderCommand,
     SessionCommand,
 };
 use ninocut_core::{
@@ -147,6 +147,7 @@ fn dispatch(
         } => dispatch_resources(config, frames.as_deref(), min_task_bytes, probe, output),
         Command::Logs { tail } => dispatch_daemon_logs(tail, output),
         Command::Plugin { command } => dispatch_plugin(command, output),
+        Command::Codec { command } => dispatch_codec(command, session_id, output),
         Command::Project { command } => dispatch_project(command, session_id, output),
         Command::Session { command } => dispatch_session(command, session_id, output),
         Command::Checkpoint { command } => dispatch_checkpoint(command, session_id, output),
@@ -310,6 +311,8 @@ fn capabilities() -> Vec<Capability> {
         "project.import-otio",
         "project.materialize-html",
         "project.export-html",
+        "codec.probe",
+        "codec.apng",
         "project.state",
         "project.open",
         "project.close",
@@ -796,6 +799,95 @@ fn active_session(
 fn attach_session(payload: &mut serde_json::Value, session_id: Option<&str>) {
     if let Some(id) = session_id {
         payload["session"] = serde_json::Value::String(id.to_string());
+    }
+}
+
+fn codec_error(error: ninocut_codec::CodecError) -> ErrorInfo {
+    let code = match error.code() {
+        "io" => ErrorCode::Io,
+        "unsupported" => ErrorCode::NotImplemented,
+        _ => ErrorCode::InvalidArgument,
+    };
+    ErrorInfo::new(code, error.to_string())
+}
+
+fn dispatch_codec(
+    command: CodecCommand,
+    session_id: Option<&str>,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    match command {
+        CodecCommand::Probe { path } => {
+            let format = ninocut_codec::probe_path(&path).map_err(codec_error)?;
+            let label = match format {
+                ninocut_codec::ContainerFormat::Png => "png",
+                ninocut_codec::ContainerFormat::PngSequence => "png-sequence",
+                ninocut_codec::ContainerFormat::Wav => "wav",
+                ninocut_codec::ContainerFormat::Unknown => "unknown",
+            };
+            let payload = serde_json::json!({
+                "path": path.display().to_string(),
+                "format": label,
+            });
+            if output.is_json() {
+                output.success("codec.probe", &payload)
+            } else {
+                println!("{}: {label}", path.display());
+                Ok(())
+            }
+        }
+        CodecCommand::Apng {
+            input,
+            output: output_path,
+            fps,
+        } => {
+            let rate = parse_frame_rate(&fps)?;
+            if rate.numerator > u32::from(u16::MAX) || rate.denominator > u32::from(u16::MAX) {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "APNG frame delay exceeds 16-bit numerator/denominator",
+                ));
+            }
+            let frames = ninocut_codec::read_png_sequence(&input).map_err(codec_error)?;
+            let bytes = ninocut_codec::encode_apng(
+                &frames,
+                rate.denominator as u16,
+                rate.numerator as u16,
+            )
+            .map_err(codec_error)?;
+            let destination = match active_session(session_id)? {
+                Some(record) => session::ensure_within(&record.folder, &output_path)?,
+                None => output_path,
+            };
+            if let Some(parent) = destination.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| ErrorInfo::io("create APNG output directory", error))?;
+            }
+            let temporary = destination.with_extension("apng.tmp");
+            std::fs::write(&temporary, &bytes)
+                .map_err(|error| ErrorInfo::io("write APNG", error))?;
+            std::fs::rename(&temporary, &destination)
+                .map_err(|error| ErrorInfo::io("finish APNG", error))?;
+            let mut payload = serde_json::json!({
+                "input": input.display().to_string(),
+                "output": destination.display().to_string(),
+                "frames": frames.len(),
+                "fps": format!("{}/{}", rate.numerator, rate.denominator),
+                "bytes": bytes.len(),
+            });
+            attach_session(&mut payload, session_id);
+            if output.is_json() {
+                output.success("codec.apng", &payload)
+            } else {
+                println!(
+                    "wrote {} frame(s) to {} ({} bytes)",
+                    frames.len(),
+                    destination.display(),
+                    bytes.len()
+                );
+                Ok(())
+            }
+        }
     }
 }
 
