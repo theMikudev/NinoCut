@@ -3,12 +3,13 @@
 This is the release gate record. Update it with command output, not claims.
 The workspace test matrix currently lists 808 tests and passes, and every CLI
 JSON envelope is schema-validated at runtime. All engineering milestones are
-implemented; the remaining gate is external validation (clean Windows VM,
-independent security audit, code-signing certificate).
+implemented; clean Windows validation is covered by GitHub-hosted
+`windows-latest`, and the remaining external gate is an independent security
+audit plus a code-signing certificate.
 
 | Milestone | Evidence | Post-1.0 polish / external gate |
 | --- | --- | --- |
-| M0 portable lifecycle | Public GitHub release `theMikudev/NinoCut v0.1.0` publishes `ninocut.exe` + SHA-256; `install --github theMikudev/NinoCut --tag v0.1.0` downloaded, verified, installed, and uninstalled without a token; release binary (120 MB) self-installs 28 embedded assets incl. LGPL FFmpeg; installed engine renders MP4 with empty PATH; local matrix 12/12 | External: OS-level clean-VM matrix |
+| M0 portable lifecycle | GitHub release `theMikudev/NinoCut v0.1.1` publishes `ninocut.exe`, SHA-256, and `install-matrix-report.json`; clean `windows-latest` run 49512934088 reproduced 12/12 (binary `source_commit` 0b722f9, version 0.1.1); `install --github ... --tag v0.1.1` installed, upgraded from v0.1.0, and uninstalled without a token; self-install ships 28 embedded assets incl. LGPL FFmpeg + source offer; installed engine renders MP4 with empty PATH | External: independent security audit and code-signing certificate (clean VM covered by GitHub Actions) |
 | M1 rendering | CPU/wgpu offscreen renderer; 47 render tests; release 1080p frame 211/214 ms with identical SHA-256; 30-frame 1080p MP4 in 3.6 s at exact 30/1; 128x128 benchmark 1.40 ms/frame | GPU gradient/effect shaders, VRAM budgets, higher-bit PNG |
 | M2 scene graph | 49 scene + 58 animation tests; JSON Schema validated against real serializer output | - |
 | M3 timeline/AV | 12 video tests + scene Video tests; image/video clips, scene Video nodes, fade/wipe, audio mix, `--clip`, 300-frame 50 ms sync test; motion presets | Audio/`volume` on scene Video nodes |
@@ -19,15 +20,13 @@ independent security audit, code-signing certificate).
 | M8 plugins | 76 plugin tests; WASM and native hosts; real cdylib test; signed marketplace; CLI applies WASM effects to rendered frames | HTTP transport; more entrypoint kinds |
 | M9 OTIO | 44 tests; exact rational conversion both directions; CLI import copies media | Wider real-world fixture corpus |
 | M10 AI surface | 38 CLI integration tests; runtime-validated JSON envelopes; 8 schemas; resources probe; MCP stdio bridge; seven skills; end-to-end agent recipe test | More negative contract fixtures |
-| M11 hardening | 13 conformance tests; internal audit (`docs/security-audit.md`); install matrix 12/12; GPU 3D; region partial re-render; split merge; 2-hour soak **completed:true** (`docs/soak-report.json`: 199,817 frames, 0 errors, 0 determinism mismatches, 33.4 MB cache under 32 MiB, max RSS 48.8 MB) | External: OS-level clean-VM matrix, independent security audit, and code-signing certificate (the published binary is unsigned) |
+| M11 hardening | 13 conformance tests; 808 workspace tests; internal audit revised for the 0.1.1 tree (`docs/security-audit.md`); clean-runner install matrix 12/12; GPU 3D; region partial re-render; split merge; 2-hour soak **completed:true** (`docs/soak-report.json`: 180,695 frames, 0 errors, 0 determinism mismatches, 31.86 MiB cache under 32 MiB, peak RSS 47.06 MiB, harness 0d3e99e) | External: independent security audit and code-signing certificate (the published binary is unsigned) |
 
 ## Release gate
 
 All engineering milestones are implemented. Do not label a build 1.0 until
-the external cells are executed on release hardware. The local Windows Sandbox
-is unavailable on this machine, so the OS-level clean-VM matrix must run on a
-separate clean Windows VM. The multi-hour soak runs locally and its report is
-kept in `docs/soak-report.json`; attach it plus the clean-VM matrix and
-independent security audit to the release notes. The published executable is
-unsigned until a code-signing certificate is supplied; the release workflow has
-an optional signing step gated on repository secrets.
+the external cells are executed. Clean Windows validation runs on GitHub-hosted
+`windows-latest` (CI run 49512934088 and the v0.1.1 release workflow).
+Remaining external work: an independent security audit and a code-signing
+certificate. The v0.1.1 executable is unsigned; verify its SHA-256 and
+`install-matrix-report.json`. The 2-hour soak report is `docs/soak-report.json`.

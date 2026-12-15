@@ -199,9 +199,11 @@ may contain breaking changes.
 ### Notes
 
 - This is a pre-`1.0` implementation, not a finished release. Cross-layer
-  per-pixel 3D depth, wipe transitions, GPU textures/lights, dashed/mixed
-  borders, and the external clean-VM/security/signing gates remain; the 2-hour
-  soak passed locally.
+  per-pixel 3D depth, wipe transitions, GPU textures/lights, and dashed/mixed
+  borders remain, as do the external independent-audit and code-signing gates.
+  Clean Windows validation runs on GitHub Actions `windows-latest`; the local
+  2-hour soak completed with 180,695 frames, 0 errors, 0 determinism
+  mismatches, a 31.86 MiB cache, and 47.06 MiB peak RSS.
 - Partial features report warnings instead of silently dropping content. Read
   `capabilities --json` and `ROADMAP.md` for the current truth.
 

@@ -1,5 +1,6 @@
 {
   "backend": "cpu",
+  "build_id": "local-0d3e99e",
   "cache": {
     "budget_bytes": 33554432,
     "bytes": 33408000,
@@ -11,12 +12,13 @@
   "determinism_mismatches": 0,
   "elapsed_seconds": 7200,
   "errors": 0,
-  "frames": 199817,
+  "frames": 180695,
   "height": null,
-  "iterations": 199817,
-  "max_rss_bytes": 48791552,
+  "iterations": 180695,
+  "max_rss_bytes": 49344512,
   "requested_seconds": 7200,
   "schema": "ninocut.soak/v1",
-  "started_unix": 1797313081,
+  "source_commit": "0d3e99edc970f4afc19d31f1121be89a38b2cb42",
+  "started_unix": 1797325974,
   "width": null
 }
