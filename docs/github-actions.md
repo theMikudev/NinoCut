@@ -15,7 +15,7 @@ tag, signs it when `CODESIGN_PFX_BASE64` and `CODESIGN_PASSWORD` secrets exist,
 verifies the install matrix, writes `ninocut.exe.sha256`, uploads the build
 artifact, and publishes a GitHub release with the EXE, SHA-256, and
 `install-matrix-report.json`.
-`install --github OWNER/REPO --tag v0.1.1` consumes that release. Unsigned
+`install --github OWNER/REPO --tag v1.0.0` consumes that release. Unsigned
 builds remain possible; the release notes state whether the build was signed or
 is unsigned.
 

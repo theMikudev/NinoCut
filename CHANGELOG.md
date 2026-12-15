@@ -7,6 +7,8 @@ may contain breaking changes.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-15
+
 ### Added
 
 - Concurrent folder-scoped sessions (M12, ADR 0011): `session start/list/show/stop`,

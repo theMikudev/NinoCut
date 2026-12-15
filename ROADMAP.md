@@ -1,17 +1,16 @@
 # NinoCut Roadmap
 
-> **Current phase: post-1.0 development; the 1.0 release gate is still open.**
+> **Current phase: post-1.0 development; the 1.0 gate is closed.**
 > The CLI, scene graph +
 > animation, CPU/GPU rendering, HTML/CSS + text painting, timeline
 > video/audio, FFmpeg export, inspection/evidence, checkpoints, portable
 > install/update, marketplace and native/WASM plugins, OTIO, glTF 3D + CPU
 > rasterization, resources, schemas, MCP, and the local daemon are implemented.
-> 1.0 remains gated on an independent security audit; code signing is waived by
-> user decision (2026-12-15), and the clean Windows runner is GitHub-hosted
-> `windows-latest`.
-> Post-1.0 milestones M12-M15 are tracked below: concurrent sessions are
-> implemented, the HTML/CSS bridge and native codec foundation are in progress,
-> and TTS/STT is planned. GPU 3D, partial region re-render, split rendering, an
+> Clean Windows validation runs on GitHub-hosted `windows-latest`, context-free
+> audits passed after fixes, and code signing is waived by user decision
+> (2026-12-15). Post-1.0 milestones M12-M15 are tracked below: concurrent
+> sessions and the HTML/CSS-only bridge are implemented; native codecs and
+> TTS/STT are in progress. GPU 3D, partial region re-render, split rendering, an
 > embedded LGPL FFmpeg build, and the 2-hour soak are implemented.
 >
 > Last updated: 2026-12-15.

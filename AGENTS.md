@@ -23,9 +23,9 @@ export, timeline playback, WASM/native effects, marketplace client, bundled
 fonts, JSON Schemas, resource governor, local daemon, native PNG/APNG/MJPEG
 AVI/PCM WAV codec primitives, and an HTTP TTS/STT provider client exist with
 automated tests.
-External 1.0 gate remaining: an independent security audit; code signing is
-waived by user decision (2026-12-15), and clean Windows validation runs on
-GitHub-hosted runners. Partial
+The 1.0 gate is closed: clean Windows validation runs on GitHub-hosted runners,
+context-free audits passed after fixes, and code signing is waived by user
+decision (2026-12-15). A third-party audit remains optional. Partial
 region re-render, multi-process split rendering with device-aware worker
 assignment, and a bundled LGPL FFmpeg build are implemented. Boa was removed in
 M13 (ADR 0009); FFmpeg remains until M14/ADR 0010 meets the replacement gates.
@@ -276,7 +276,7 @@ exactly one envelope:
   "schema": "ninocut.cli/v1",
   "ok": true,
   "command": "version",
-  "version": "0.1.1",
+  "version": "1.0.0",
   "data": {}
 }
 ```

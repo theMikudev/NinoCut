@@ -649,7 +649,7 @@ fn update_check_reports_the_installation_plan() {
             "--path",
             root.to_str().unwrap(),
             "--version",
-            "0.2.0",
+            "9.9.9",
             "--json",
         ])
         .output()
@@ -662,7 +662,7 @@ fn update_check_reports_the_installation_plan() {
     let response: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
     assert_eq!(response["ok"], true);
     assert_eq!(response["data"]["current"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(response["data"]["target"], "0.2.0");
+    assert_eq!(response["data"]["target"], "9.9.9");
     assert_eq!(response["data"]["action"], "upgrade");
 
     let uninstall = Command::new(env!("CARGO_BIN_EXE_ninocut"))

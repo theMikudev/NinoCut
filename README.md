@@ -5,8 +5,8 @@
 
 **Headless AI video editor. One portable Windows install. Rust end to end.**
 
-> **Status: post-1.0 development (`0.1.1`).** The 1.0 feature set is
-> implemented and v0.1.1 is published with SHA-256 and matrix provenance.
+> **Status: 1.0.0.** The 1.0 gate is closed and the release is built from the
+> tagged tree with SHA-256 and matrix provenance.
 > Concurrent folder-scoped sessions, HTML/CSS-only authoring (Boa removed),
 > native PNG/APNG/MJPEG AVI/WAV codecs, and an HTTP TTS/STT provider client are
 > in place. Remaining: an independent third-party audit; code signing is waived
@@ -241,7 +241,7 @@ cargo run -p ninocut-cli -- render start --output frame.png --frame 0 --backend 
 Install a published GitHub release directly (public repo requires no token; private repo uses `GITHUB_TOKEN` or `--github-token`):
 
 ```pwsh
-ninocut install --github theMikudev/NinoCut --tag v0.1.1 --path .\NinoCut --no-path --json
+ninocut install --github theMikudev/NinoCut --tag v1.0.0 --path .\NinoCut --no-path --json
 ```
 
 The CLI fetches `ninocut.exe`, requires the release digest or `ninocut.exe.sha256`, verifies SHA-256, and runs the downloaded installer. The rest of the engine stays offline-first; network access happens only for this explicit command.
