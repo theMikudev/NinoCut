@@ -120,6 +120,12 @@ fn probe_identifies_png_wav_and_sequence() {
     std::fs::write(&wav_path, encode_wav_pcm16(&audio).unwrap()).unwrap();
     assert_eq!(probe_path(&wav_path).unwrap(), ContainerFormat::Wav);
 
+    let avi_bytes = ninocut_codec::encode_mjpeg_avi(&[Frame::black(2, 2).unwrap()], 30, 1, 80)
+        .unwrap();
+    let avi_path = directory.join("one.avi");
+    std::fs::write(&avi_path, avi_bytes).unwrap();
+    assert_eq!(probe_path(&avi_path).unwrap(), ContainerFormat::Avi);
+
     let unknown = directory.join("unknown.bin");
     std::fs::write(&unknown, b"not a codec").unwrap();
     assert_eq!(probe_path(&unknown).unwrap(), ContainerFormat::Unknown);

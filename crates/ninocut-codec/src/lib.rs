@@ -8,12 +8,14 @@
 #![forbid(unsafe_code)]
 
 mod apng;
+mod avi;
 mod frame;
 mod png_codec;
 mod probe;
 mod wav;
 
 pub use apng::encode_apng;
+pub use avi::encode_mjpeg_avi;
 pub use frame::Frame;
 pub use png_codec::{
     decode_apng, decode_png, encode_png, read_png_sequence, write_png_sequence,

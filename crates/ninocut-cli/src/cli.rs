@@ -397,6 +397,23 @@ pub enum CodecCommand {
         path: PathBuf,
     },
 
+    /// Encode a PNG sequence as motion-JPEG AVI.
+    Avi {
+        /// Directory containing frame-000000.png, ...
+        input: PathBuf,
+
+        /// Destination AVI file.
+        output: PathBuf,
+
+        /// Frame rate as an integer or fraction.
+        #[arg(long, default_value = "30", value_name = "RATE")]
+        fps: String,
+
+        /// JPEG quality 1-100.
+        #[arg(long, default_value_t = 80, value_name = "QUALITY")]
+        quality: u8,
+    },
+
     /// Encode a PNG sequence as an animated PNG.
     Apng {
         /// Directory containing frame-000000.png, ...
@@ -415,6 +432,7 @@ impl CodecCommand {
     fn path(&self) -> &'static str {
         match self {
             Self::Probe { .. } => "codec.probe",
+            Self::Avi { .. } => "codec.avi",
             Self::Apng { .. } => "codec.apng",
         }
     }

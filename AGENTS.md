@@ -20,9 +20,9 @@ model, CPU/GPU renderer, FFmpeg export, folder-scoped concurrent sessions,
 checkpoints, plugin registry, installer/updater, verification metrics, OTIO,
 glTF import/CPU 3D rasterization, HTML/CSS + text rendering, scene-to-HTML
 export, timeline playback, WASM/native effects, marketplace client, bundled
-fonts, JSON Schemas, resource governor, local daemon, native PNG/APNG/PCM WAV
-codec primitives, and an HTTP TTS/STT provider client exist with automated
-tests.
+fonts, JSON Schemas, resource governor, local daemon, native PNG/APNG/MJPEG
+AVI/PCM WAV codec primitives, and an HTTP TTS/STT provider client exist with
+automated tests.
 External 1.0 gate remaining: an independent security audit; code signing is
 waived by user decision (2026-12-15), and clean Windows validation runs on
 GitHub-hosted runners. Partial
@@ -187,7 +187,7 @@ when the user provides new context.
 | `crates/ninocut-engine` | present | Project/timeline format, asset resolution, display lists, scene mutation |
 | `crates/ninocut-render` | present | CPU reference rasterizer, headless wgpu renderer, PNG frames |
 | `crates/ninocut-video` | present | FFmpeg sidecar encoding and media probing |
-| `crates/ninocut-codec` | present | Native PNG sequence/APNG and PCM WAV primitives; compressed codecs stay on FFmpeg |
+| `crates/ninocut-codec` | present | Native PNG/APNG/MJPEG AVI/PCM WAV primitives; H.264/AAC stay on FFmpeg |
 | `crates/ninocut-audio-ai` | present | Capability-gated HTTP TTS/STT provider config and client; no model download or local inference yet |
 | `crates/ninocut-verify` | present | Technical checks, SSIM/PSNR/pHash, reports, contact sheets |
 | `crates/ninocut-otio` | present | OpenTimelineIO import/export model |
@@ -412,7 +412,7 @@ A change is done only when:
 | `version`, `status`, `capabilities` | implemented; every JSON envelope is schema-validated before writing |
 | `start`, `stop`, `logs` | implemented through the local daemon |
 | `session start/list/show/stop` | implemented: folder-scoped concurrent sessions, stable IDs, `--session-id`, legacy session compatibility |
-| `codec probe`, `codec apng` | implemented: native PNG/PNG-sequence/APNG/WAV detection and APNG encoding |
+| `codec probe`, `codec apng`, `codec avi` | implemented: native PNG/PNG-sequence/APNG/AVI/WAV detection, APNG encode/decode, MJPEG AVI encode |
 | `ai providers`, `ai tts`, `ai stt` | implemented for configured HTTP(S) TTS/STT endpoints |
 | `ai models list/install` | implemented: SHA-256-verified manifest downloads with atomic publish; local inference pending |
 | `project create/open/close` | implemented with a persisted session; folder containment when a session is selected |

@@ -312,6 +312,7 @@ fn capabilities() -> Vec<Capability> {
         "project.materialize-html",
         "project.export-html",
         "codec.probe",
+        "codec.avi",
         "codec.apng",
         "ai.providers",
         "ai.models.list",
@@ -1045,6 +1046,7 @@ fn dispatch_codec(
                 ninocut_codec::ContainerFormat::Png => "png",
                 ninocut_codec::ContainerFormat::PngSequence => "png-sequence",
                 ninocut_codec::ContainerFormat::Wav => "wav",
+                ninocut_codec::ContainerFormat::Avi => "avi",
                 ninocut_codec::ContainerFormat::Unknown => "unknown",
             };
             let payload = serde_json::json!({
@@ -1055,6 +1057,55 @@ fn dispatch_codec(
                 output.success("codec.probe", &payload)
             } else {
                 println!("{}: {label}", path.display());
+                Ok(())
+            }
+        }
+        CodecCommand::Avi {
+            input,
+            output: output_path,
+            fps,
+            quality,
+        } => {
+            let rate = parse_frame_rate(&fps)?;
+            let frames = ninocut_codec::read_png_sequence(&input).map_err(codec_error)?;
+            let bytes = ninocut_codec::encode_mjpeg_avi(
+                &frames,
+                rate.numerator,
+                rate.denominator,
+                quality,
+            )
+            .map_err(codec_error)?;
+            let destination = match active_session(session_id)? {
+                Some(record) => session::ensure_within(&record.folder, &output_path)?,
+                None => output_path,
+            };
+            if let Some(parent) = destination.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| ErrorInfo::io("create AVI output directory", error))?;
+            }
+            let temporary = destination.with_extension("avi.tmp");
+            std::fs::write(&temporary, &bytes)
+                .map_err(|error| ErrorInfo::io("write AVI", error))?;
+            std::fs::rename(&temporary, &destination)
+                .map_err(|error| ErrorInfo::io("finish AVI", error))?;
+            let mut payload = serde_json::json!({
+                "input": input.display().to_string(),
+                "output": destination.display().to_string(),
+                "frames": frames.len(),
+                "fps": format!("{}/{}", rate.numerator, rate.denominator),
+                "quality": quality,
+                "bytes": bytes.len(),
+            });
+            attach_session(&mut payload, session_id);
+            if output.is_json() {
+                output.success("codec.avi", &payload)
+            } else {
+                println!(
+                    "wrote {} frame(s) to {} ({} bytes)",
+                    frames.len(),
+                    destination.display(),
+                    bytes.len()
+                );
                 Ok(())
             }
         }

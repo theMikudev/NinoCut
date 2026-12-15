@@ -8,6 +8,7 @@ pub enum ContainerFormat {
     Png,
     PngSequence,
     Wav,
+    Avi,
     Unknown,
 }
 
@@ -35,6 +36,8 @@ pub fn probe_path(path: &Path) -> Result<ContainerFormat, CodecError> {
         ContainerFormat::Png
     } else if prefix.len() >= 12 && &prefix[0..4] == b"RIFF" && &prefix[8..12] == b"WAVE" {
         ContainerFormat::Wav
+    } else if prefix.len() >= 12 && &prefix[0..4] == b"RIFF" && &prefix[8..12] == b"AVI " {
+        ContainerFormat::Avi
     } else {
         ContainerFormat::Unknown
     })

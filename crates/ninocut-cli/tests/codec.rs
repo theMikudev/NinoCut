@@ -77,11 +77,43 @@ fn codec_probe_and_apng_round_trip() {
 fn codec_commands_are_advertised() {
     let capabilities = run(&["capabilities", "--json"]);
     let commands = ok(&capabilities).as_array().expect("capabilities");
-    for name in ["codec.probe", "codec.apng"] {
+    for name in ["codec.probe", "codec.avi", "codec.apng"] {
         let entry = commands
             .iter()
             .find(|entry| entry["command"] == name)
             .unwrap_or_else(|| panic!("missing capability {name}"));
         assert_eq!(entry["implemented"], true, "{name} must be implemented");
     }
+}
+
+#[test]
+fn codec_avi_encodes_a_motion_jpeg_container() {
+    let root = temp_dir("avi");
+    let input = root.join("frames");
+    let frames = vec![
+        ninocut_codec::Frame::black(8, 8).unwrap(),
+        ninocut_codec::Frame::black(8, 8).unwrap(),
+    ];
+    ninocut_codec::write_png_sequence(&frames, &input).unwrap();
+    let output = root.join("clip.avi");
+    let encoded = ok(&run(&[
+        "codec",
+        "avi",
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        "--fps",
+        "30",
+        "--quality",
+        "75",
+        "--json",
+    ]))
+    .clone();
+    assert_eq!(encoded["frames"], 2);
+    assert_eq!(encoded["fps"], "30/1");
+    let bytes = std::fs::read(&output).unwrap();
+    assert!(bytes.starts_with(b"RIFF"));
+    assert_eq!(&bytes[8..12], b"AVI ");
+    let probed = ok(&run(&["codec", "probe", output.to_str().unwrap(), "--json"])).clone();
+    assert_eq!(probed["format"], "avi");
+    std::fs::remove_dir_all(root).unwrap();
 }
