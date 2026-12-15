@@ -56,9 +56,17 @@ scripts.
   source URL, source offer, license, and zip hash; `bin/ffplay.exe` is absent
   while `bin/ffmpeg.exe` is present; uninstall is residue-free.
 
+## Audits
+
+- A context-free re-audit of the published v0.1.1 artifacts returned
+  **PASS WITH FINDINGS**: H1 (network-path documentation), H2 (tag/artifact
+  provenance), and M2 (FFmpeg source offer) are fixed; the only open previous
+  finding is M1, code signing. This is a model-run internal audit, not a
+  third-party external audit.
+
 ## External gates
 
-- Independent security audit: external.
+- Independent third-party security audit: external.
 - Code-signing certificate: external; the v0.1.1 executable is unsigned and the
   release notes say so.
 - Clean Windows VM: covered by GitHub-hosted windows-latest runners.
