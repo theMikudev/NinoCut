@@ -2,7 +2,7 @@
 
 - Status: needs clarification
 - Created: 2026-12-15T21:01:26+01:00
-- Updated: 2026-12-15T21:29:17.5349386+01:00
+- Updated: 2026-12-15T21:43:04.4584174+01:00
 
 ## Details
 
@@ -13,8 +13,11 @@ the github should be a product repo so useless test lcolc thins shoudl not be in
 
 ## Triage
 
-Was genau meinst du mit 'useless test lcolc thins': Sollen Testcode/Testordner und/oder Lockfiles (z. B. `Cargo.lock`) aus dem öffentlichen GitHub-Repo entfernt werden, oder nur aus dem Release/der README?
+Testcode und `Cargo.lock` sind für die GitHub-Actions-CI und reproduzierbare Builds laut `AGENTS.md` erforderlich; ich kann sie nicht ohne Regelbruch aus dem öffentlichen Repo entfernen. Soll ich (a) Tests und `Cargo.lock` im Repo behalten und nur Release/README davon freihalten, oder (b) die AGENTS-/CI-Regeln ausdrücklich ändern, sodass Tests nicht mehr ins öffentliche Repo gehören?
 
 ## Conversation
 
+### 2026-12-15 21:36 - user
+
+ja bitte kien brauch das außer du
 
