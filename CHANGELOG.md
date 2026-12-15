@@ -238,6 +238,13 @@ may contain breaking changes.
 
 ## Release history
 
+### 1.0.0 - 2026-12-15
+
+First 1.0 release: closed engineering gate, folder-scoped sessions, HTML/CSS-only
+authoring (Boa removed), native PNG/APNG/MJPEG AVI/WAV codecs, TTS/STT HTTP
+providers with model install/resolve, 841 tests, 12/12 clean-runner matrix, and
+completed 2-hour soak. Tag commit 8c3f8a5; asset SHA-256 a8867bfc....
+
 ### 0.1.0 - 2026-12-15
 
 First tagged Windows release. Superseded by 0.1.1: its security document did

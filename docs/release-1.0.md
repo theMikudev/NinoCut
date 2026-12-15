@@ -11,7 +11,7 @@ optional third-party audit may be requested separately.
 
 | Milestone | Evidence | Post-1.0 polish / external gate |
 | --- | --- | --- |
-| M0 portable lifecycle | GitHub release `theMikudev/NinoCut v0.1.1` publishes `ninocut.exe` (SHA-256 `ad3e8bdd…`), its checksum, and `install-matrix-report.json`; release workflow 49527369753 built from tag commit 21bad34, verified provenance and matrix 12/12, and published; `install --github ... --tag v0.1.1` installed fresh and upgraded v0.1.0 -> v0.1.1 without a token, both uninstalled residue-free; self-install ships 28 embedded assets incl. LGPL FFmpeg + source offer; installed engine renders MP4 with empty PATH | Gate closed: clean VM via GitHub Actions; context-free audit passed; code signing waived; third-party audit optional |
+| M0 portable lifecycle | GitHub release `theMikudev/NinoCut v1.0.0` publishes `ninocut.exe` (SHA-256 `a8867bfc…`), checksum, and `install-matrix-report.json`; release run 49614403250 built from tag commit 8c3f8a5, verified provenance and matrix 12/12, and published; `install --github ... --tag v1.0.0` verified SHA-256, installed 1.0.0 with source_commit 8c3f8a5, and uninstalled residue-free; self-install ships embedded assets incl. LGPL FFmpeg + source offer | Gate closed: clean VM via GitHub Actions; context-free audit passed; code signing waived; third-party audit optional |
 | M1 rendering | CPU/wgpu offscreen renderer; 47 render tests; release 1080p frame 211/214 ms with identical SHA-256; 30-frame 1080p MP4 in 3.6 s at exact 30/1; 128x128 benchmark 1.40 ms/frame | GPU gradient/effect shaders, VRAM budgets, higher-bit PNG |
 | M2 scene graph | 49 scene + 58 animation tests; JSON Schema validated against real serializer output | - |
 | M3 timeline/AV | 12 video tests + scene Video tests; image/video clips, scene Video nodes, fade/wipe, audio mix, `--clip`, 300-frame 50 ms sync test; motion presets | Audio/`volume` on scene Video nodes |
@@ -22,13 +22,13 @@ optional third-party audit may be requested separately.
 | M8 plugins | 76 plugin tests; WASM and native hosts; real cdylib test; signed marketplace; CLI applies WASM effects to rendered frames | HTTP transport; more entrypoint kinds |
 | M9 OTIO | 44 tests; exact rational conversion both directions; CLI import copies media | Wider real-world fixture corpus |
 | M10 AI surface | 38 CLI integration tests; runtime-validated JSON envelopes; 8 schemas; resources probe; MCP stdio bridge; seven skills; end-to-end agent recipe test | More negative contract fixtures |
-| M11 hardening | 13 conformance tests; 808 workspace tests at the v0.1.1 tag (841 after post-1.0 work); internal audit revised for the 0.1.1 tree (`docs/security-audit.md`); clean-runner install matrix 12/12; GPU 3D; region partial re-render; split merge; 2-hour soak **completed:true** (`docs/soak-report.json`: 180,695 frames, 0 errors, 0 determinism mismatches, 31.86 MiB cache under 32 MiB, peak RSS 47.06 MiB, harness 0d3e99e) | Gate closed: context-free audits passed after fixes; code signing waived; SHA-256 and matrix provenance are the published trust path; third-party audit optional |
+| M11 hardening | 13 conformance tests; 841 workspace tests; context-free audits fixed H1/M1-M5/L1-L7 and re-verified; clean-runner install matrix 12/12; GPU 3D; region partial re-render; split merge; 2-hour soak **completed:true** (`docs/soak-report.json`: 180,695 frames, 0 errors, 0 determinism mismatches, 31.86 MiB cache under 32 MiB, peak RSS 47.06 MiB, harness 0d3e99e) | Gate closed: context-free audits passed after fixes; code signing waived; SHA-256 and matrix provenance are the published trust path; third-party audit optional |
 
 ## Release gate
 
 All engineering milestones are implemented and the 1.0 gate is closed. Clean
-Windows validation runs on GitHub-hosted `windows-latest` (CI run 49512934088
-and release run 49527369753). Context-free audits found and verified fixes;
+Windows validation runs on GitHub-hosted `windows-latest` (release run
+49614403250 for v1.0.0). Context-free audits found and verified fixes;
 code signing is waived by user decision (2026-12-15), so releases remain
 unsigned by design and are verified by SHA-256 and matrix provenance. An
 independent third-party audit is optional. The 2-hour soak report is
