@@ -16,6 +16,7 @@ network listener except the loopback daemon, which requires a per-session token.
 | OTIO | JSON validation, rational times, media policy rejects remote and parent-escaping targets |
 | Archives/install payloads | Manifest-driven copy with depth limits; uninstall deletes only manifest-listed paths |
 | Marketplace index/payload | Ed25519 signature per record, locally configured trust keys, BLAKE3 payload verification before any install |
+| GitHub release install | Explicit opt-in `install --github OWNER/REPO`; HTTPS release metadata and asset; GitHub digest or same-release SHA-256 required before executing the downloaded installer; unsigned executable |
 
 ## Resource limits
 
@@ -33,7 +34,9 @@ network listener except the loopback daemon, which requires a per-session token.
   multi-user machines; run it in a single-user context.
 - Plugins and project files are code/data from users; review third-party plugins
   before enabling native ones.
-- No telemetry, no automatic update feed, no runtime downloads.
+- No telemetry and no automatic update feed. The only network operation is
+  the explicit `install --github` command; it downloads and checksum-verifies a
+  release installer, then executes it. Everything else is offline or embedded.
 
 Report a vulnerability privately to the maintainer rather than filing a public
 issue with a working exploit.

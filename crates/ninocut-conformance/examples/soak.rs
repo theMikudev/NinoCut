@@ -243,6 +243,10 @@ fn main() {
                 "errors": errors,
                 "determinism_mismatches": mismatches,
                 "backend": "cpu",
+        "source_commit": std::env::var("NINOCUT_SOURCE_COMMIT").ok(),
+        "build_id": std::env::var("NINOCUT_BUILD_ID").ok(),
+                "source_commit": std::env::var("NINOCUT_SOURCE_COMMIT").ok(),
+                "build_id": std::env::var("NINOCUT_BUILD_ID").ok(),
                 "width": args.width,
                 "height": args.height,
                 "cache": {
@@ -280,6 +284,8 @@ fn main() {
         "errors": errors,
         "determinism_mismatches": mismatches,
         "backend": "cpu",
+        "source_commit": std::env::var("NINOCUT_SOURCE_COMMIT").ok(),
+        "build_id": std::env::var("NINOCUT_BUILD_ID").ok(),
         "width": args.width,
         "height": args.height,
         "cache": {

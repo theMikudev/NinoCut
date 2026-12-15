@@ -1,9 +1,10 @@
 # 1.0 readiness matrix
 
 This is the release gate record. Update it with command output, not claims.
-The workspace test matrix currently lists 802 tests and passes, and every CLI
+The workspace test matrix currently lists 808 tests and passes, and every CLI
 JSON envelope is schema-validated at runtime. All engineering milestones are
-implemented; the remaining gate is external validation.
+implemented; the remaining gate is external validation (clean Windows VM,
+independent security audit, code-signing certificate).
 
 | Milestone | Evidence | Post-1.0 polish / external gate |
 | --- | --- | --- |
@@ -15,10 +16,10 @@ implemented; the remaining gate is external validation.
 | M5 JavaScript/states | 18 runtime tests; DOM mutation; forced hover/focus/active compile + render cache keys; CLI state test; region partial re-render | Real pointer/focus system is out of scope |
 | M6 3D | 97 3D tests; glTF animations, normal/MR/occlusion/emissive maps, point/spot lights, primitives; CPU and wgpu forward rasterizers; engine GPU-3D routing test; region split/paint order | GPU textures/point-spot lights, morph geometry |
 | M7 verification | 46 verify tests; SSIM/PSNR/pHash; technical checks; evidence packs; checkpoint restore tests; CLI evidence test | Video timeline sync checks; more schema fixtures |
-| M8 plugins | 77 plugin tests; WASM and native hosts; real cdylib test; signed marketplace; CLI applies WASM effects to rendered frames | HTTP transport; more entrypoint kinds |
+| M8 plugins | 76 plugin tests; WASM and native hosts; real cdylib test; signed marketplace; CLI applies WASM effects to rendered frames | HTTP transport; more entrypoint kinds |
 | M9 OTIO | 44 tests; exact rational conversion both directions; CLI import copies media | Wider real-world fixture corpus |
 | M10 AI surface | 38 CLI integration tests; runtime-validated JSON envelopes; 8 schemas; resources probe; MCP stdio bridge; seven skills; end-to-end agent recipe test | More negative contract fixtures |
-| M11 hardening | 13 conformance tests; internal audit (`docs/security-audit.md`); install matrix 12/12; GPU 3D; region partial re-render; split merge; 2-hour soak **completed:true** (`docs/soak-report.json`: 199,817 frames, 0 errors, 0 determinism mismatches, 33.4 MB cache under 32 MiB, max RSS 48.8 MB) | External: OS-level clean-VM matrix and independent security audit |
+| M11 hardening | 13 conformance tests; internal audit (`docs/security-audit.md`); install matrix 12/12; GPU 3D; region partial re-render; split merge; 2-hour soak **completed:true** (`docs/soak-report.json`: 199,817 frames, 0 errors, 0 determinism mismatches, 33.4 MB cache under 32 MiB, max RSS 48.8 MB) | External: OS-level clean-VM matrix, independent security audit, and code-signing certificate (the published binary is unsigned) |
 
 ## Release gate
 
@@ -27,4 +28,6 @@ the external cells are executed on release hardware. The local Windows Sandbox
 is unavailable on this machine, so the OS-level clean-VM matrix must run on a
 separate clean Windows VM. The multi-hour soak runs locally and its report is
 kept in `docs/soak-report.json`; attach it plus the clean-VM matrix and
-independent security audit to the release notes.
+independent security audit to the release notes. The published executable is
+unsigned until a code-signing certificate is supplied; the release workflow has
+an optional signing step gated on repository secrets.

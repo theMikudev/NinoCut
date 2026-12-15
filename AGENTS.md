@@ -42,7 +42,9 @@ functionality works.
    FFmpeg is the only bundled native sidecar and is used strictly for codec I/O.
 3. **Self-contained and offline-first.** Every runtime asset - engine, FFmpeg,
    fonts, schemas, skills - lives inside the installation directory. First run
-   must work without network access.
+   must work without network access. The only network exception is the explicit
+   `install --github OWNER/REPO` command, which downloads and checksum-verifies
+   a release installer; there is no automatic update feed.
 4. **Agent-first CLI.** Every capability is reachable from the CLI. `--json`
    output is a stable contract; stdout is never polluted by logs or progress.
 5. **Determinism.** Frame indices are integers, time is rational, and the render
@@ -60,7 +62,8 @@ functionality works.
 11. **Least privilege.** JavaScript and plugins have no ambient network, filesystem,
     or OS access. Capabilities are explicit and revocable.
 12. **Licensing.** Bundled components keep their licenses. FFmpeg ships as an
-    LGPL build with license and source-offer information. No runtime downloads.
+    LGPL build with license and source-offer information. No automatic runtime
+    downloads; `install --github` is the explicit opt-in exception.
 13. **No telemetry by default.** No analytics, tracking, or hidden network calls.
 
 ## 3. ideas.md and ideas/ - user-owned idea intake
@@ -198,20 +201,6 @@ when the user provides new context.
 | `tools/ideas-app` | present | Local loopback server and embedded UI for the idea inbox |
 | `ideas.md` | present | Rules for the user-owned idea inbox |
 | `ideas/` | present | One Markdown file per idea plus `NinoCut Ideas.exe` |
-| `crates/ninocut-render` | planned | wgpu device, render graph, GPU resources, readback |
-| `crates/ninocut-scene` | planned | Scene graph, stable IDs, transforms, materials, serialization |
-| `crates/ninocut-anim` | planned | Timeline, keyframes, easing, transitions, audio sync |
-| `crates/ninocut-html` | planned | HTML/CSS parsing, cascade, layout, text, scene mapping |
-| `crates/ninocut-js` | planned | Embedded JS runtime, DOM subset, deterministic events |
-| `crates/ninocut-video` | planned | Decode/encode orchestration, FFmpeg sidecar, export profiles |
-| `crates/ninocut-3d` | planned | glTF import, PBR, skins, cameras, lights |
-| `crates/ninocut-verify` | planned | Technical checks, frame inspection, SSIM/PSNR, checkpoints |
-| `crates/ninocut-plugins` | planned | Manifests, capabilities, native/WASM hosts |
-| `crates/ninocut-otio` | planned | OpenTimelineIO import/export |
-| `crates/ninocut-install` | planned | Install, PATH registration, uninstall |
-| `crates/ninocut-update` | planned | Release checks, staged updates, rollback |
-| `crates/ninocut-daemon` | planned | Local IPC, job lifecycle, logs, resource reporting |
-
 `ninocut-core` must stay free of CLI, GPU, filesystem-mutating, and
 platform-specific dependencies.
 

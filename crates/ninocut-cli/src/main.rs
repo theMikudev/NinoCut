@@ -3632,6 +3632,10 @@ const BUNDLED_ASSETS: &[(&str, &[u8])] = &[
         "skills/plugin-usage/SKILL.md",
         include_bytes!("../../../skills/plugin-usage/SKILL.md"),
     ),
+    (
+        "FFMPEG-SOURCE.txt",
+        include_bytes!("../../../assets/ffmpeg/README.md"),
+    ),
 ];
 
 fn write_bundled_assets(layout: &InstallLayout, version: &Version) -> Result<usize, ErrorInfo> {
@@ -3684,6 +3688,10 @@ fn write_bundled_ffmpeg(
             layout.version_dir(version).join("FFMPEG-LICENSE.txt")
         } else if let Some(file) = name.strip_prefix("bin/") {
             if file.is_empty() || file.contains('/') || file.contains("..") {
+                continue;
+            }
+            // The reusable player is not part of the engine sidecar surface.
+            if file.eq_ignore_ascii_case("ffplay.exe") {
                 continue;
             }
             bin.join(file)
@@ -3785,13 +3793,16 @@ fn install_from_local(
     manifest
         .write_atomic(&asset_layout)
         .map_err(install_error)?;
+    // Report the final manifest, including bundled assets and FFmpeg, not the
+    // smaller pre-bundle installer payload count.
+    let managed_files = manifest.files.len();
     let payload = serde_json::json!({
         "root": report.root.display().to_string(),
         "version": report.version.to_string(),
         "previous_version": report.previous_version.as_ref().map(ToString::to_string),
         "existing_installation": report.existing_installation,
         "already_installed": report.already_installed,
-        "managed_files": report.managed_files,
+        "managed_files": managed_files,
         "files_copied": report.files_copied,
         "files_unchanged": report.files_unchanged,
         "path_entry": report.path_entry,
@@ -3807,7 +3818,7 @@ fn install_from_local(
             "installed NinoCut {} at {} ({} managed files, {} written, PATH {})",
             report.version,
             report.root.display(),
-            report.managed_files,
+            managed_files,
             report.files_copied,
             if report.path_registered {
                 "registered"

@@ -1,5 +1,8 @@
 # NinoCut
 
+[![CI](https://github.com/theMikudev/NinoCut/actions/workflows/ci.yml/badge.svg)](https://github.com/theMikudev/NinoCut/actions/workflows/ci.yml)
+[![Release](https://github.com/theMikudev/NinoCut/actions/workflows/release.yml/badge.svg)](https://github.com/theMikudev/NinoCut/actions/workflows/release.yml)
+
 **Headless AI video editor. One portable Windows install. Rust end to end.**
 
 > **Status: pre-alpha implementation (`0.1.0`).** The repository now contains a

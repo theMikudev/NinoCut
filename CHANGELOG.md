@@ -160,23 +160,56 @@ may contain breaking changes.
   checkpoints, local and marketplace plugins, `resources`,
   install/uninstall/update, daemon lifecycle, logs, and capability discovery,
   all with JSON envelopes.
-- Idea intake: eight user ideas triaged and accepted; five are in committed
-  milestones and three moved to the post-1.0 backlog after user answers
-  (concurrent folder sessions, HTML/CSS-only authoring, native Rust codecs).
+- GitHub release install: `install --github OWNER/REPO --tag v0.1.1`
+  downloads a release asset over HTTPS, requires the GitHub digest or a
+  same-release SHA-256, verifies it, and runs the downloaded installer. Public
+  repositories need no token; private ones use `GITHUB_TOKEN` or
+  `--github-token`.
+- Build provenance: `version --json` reports `source_commit` and `build_id`
+  when release CI sets them, and the release workflow rejects a binary whose
+  commit does not match the tag.
+- Idea intake: eight user ideas triaged and accepted; four are in committed
+  milestones and four moved to the post-1.0 backlog after user answers
+  (concurrent folder sessions, HTML/CSS-only authoring, native Rust codecs, TTS).
+- GitHub Actions: clean-runner PR tests, install matrix, short soak, and a
+  weekly/manual 2-hour soak; tagged releases publish the EXE and SHA-256.
+- Optional release signing: the release workflow signs the EXE with
+  `signtool` when `CODESIGN_PFX_BASE64` and `CODESIGN_PASSWORD` exist.
+
+### Fixed
+
+- The security model now names `install --github` as the only network path
+  instead of claiming no HTTP client exists, and documents that the downloaded
+  installer is unsigned.
+- Installed FFmpeg now carries `FFMPEG-SOURCE.txt` (source, license, hash), and
+  the installer no longer extracts the unused `ffplay.exe`.
+- The daemon caps the request reader before `read_line`, so an oversized
+  loopback request cannot allocate unbounded memory.
+- Native plugin descriptor strings are read with a bounded scan instead of an
+  unbounded `CStr` scan before the 128-byte check.
+- `install --json` reports the final manifest file count, including bundled
+  assets and FFmpeg, instead of the smaller pre-bundle payload count.
+- Corrected plugin test count (76), CLI integration test count (38), and idea
+  destination counts in the roadmap and release matrix.
 - Seven bundled agent skills under `skills/`: video creation, rendering,
   HTML scenes, motion graphics, 3D scenes, visual inspection, and plugins.
 
 ### Notes
 
-- This is a pre-`1.0` implementation, not a finished release. Partial
-  re-render, GPU 3D and cross-layer per-pixel depth, wipe transitions, bundled
-  clean-VM/security matrix remain; the 2-hour soak passed locally.
+- This is a pre-`1.0` implementation, not a finished release. Cross-layer
+  per-pixel 3D depth, wipe transitions, GPU textures/lights, dashed/mixed
+  borders, and the external clean-VM/security/signing gates remain; the 2-hour
+  soak passed locally.
 - Partial features report warnings instead of silently dropping content. Read
   `capabilities --json` and `ROADMAP.md` for the current truth.
 
 ## Release history
 
-No releases yet. The first tagged release will be `0.1.0`.
+### 0.1.0 - 2026-12-15
+
+First tagged Windows release. Superseded by 0.1.1: its security document did
+not yet describe `install --github`, and its evidence artifacts predated the
+tag.
 
 ## Versioning policy
 

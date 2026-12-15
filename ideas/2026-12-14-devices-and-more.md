@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Created: 2026-12-14T22:56:42+01:00
-- Updated: 2026-12-14T23:29:23+01:00
+- Updated: 2026-12-15T09:07:18.681+00:00
 
 ## Details
 
@@ -14,7 +14,7 @@ add a option to sceld a specif gput, cpu or auto(storges for the task for oyur p
 
 ## Triage
 
-Accepted: added to ROADMAP.md under M1 (backend/device selection) and M11 (per-task device policy).
+Accepted: added to ROADMAP.md under M1 (backend/device selection and per-task device policy) and M11 (device-aware scheduling).
 
 ## Conversation
 

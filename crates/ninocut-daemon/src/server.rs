@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -140,7 +140,10 @@ impl DaemonServer {
 
     fn handle_connection(&self, mut stream: TcpStream) -> DaemonResult<()> {
         let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-        let mut reader = BufReader::new(stream.try_clone()?);
+        // Cap the reader before parsing so an oversized line cannot allocate
+        // unbounded memory ahead of the size check.
+        let mut reader =
+            BufReader::new(stream.try_clone()?).take(MAX_REQUEST_BYTES as u64 + 1);
         let mut line = String::new();
         reader.read_line(&mut line)?;
         if line.len() > MAX_REQUEST_BYTES {

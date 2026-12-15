@@ -141,6 +141,7 @@ fn validate_repository(repository: &str) -> Result<(), String> {
         .ok_or_else(|| "GitHub repository must be OWNER/REPO".to_string())?;
     let valid = |part: &str| {
         !part.is_empty()
+            && !part.contains("..")
             && part
                 .chars()
                 .all(|character| character.is_ascii_alphanumeric() || "-_.".contains(character))
@@ -247,4 +248,89 @@ fn temporary_path() -> PathBuf {
         "ninocut-github-{}-{unique}.exe",
         std::process::id()
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn release(digest: Option<&str>, assets: Vec<(&str, &str)>) -> Release {
+        let mut assets: Vec<ReleaseAsset> = assets
+            .into_iter()
+            .map(|(name, url)| ReleaseAsset {
+                name: name.to_string(),
+                browser_download_url: url.to_string(),
+                digest: None,
+            })
+            .collect();
+        if let Some(value) = digest {
+            if let Some(first) = assets.first_mut() {
+                first.digest = Some(value.to_string());
+            }
+        }
+        Release {
+            tag_name: "v0.1.0".to_string(),
+            assets,
+        }
+    }
+
+    #[test]
+    fn repository_validation_accepts_owner_and_name() {
+        assert!(validate_repository("theMikudev/NinoCut").is_ok());
+        assert!(validate_repository("a/b-c_d.e").is_ok());
+    }
+
+    #[test]
+    fn repository_validation_rejects_malformed_values() {
+        for value in [
+            "",
+            "NinoCut",
+            "/NinoCut",
+            "owner/",
+            "owner/name/extra",
+            "owner/na me",
+            "owner/na..me",
+        ] {
+            assert!(validate_repository(value).is_err(), "{value} must fail");
+        }
+    }
+
+    #[test]
+    fn digest_is_lowercase_hex_sha256() {
+        assert_eq!(
+            hex_digest(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn embedded_digest_must_match_downloaded_bytes() {
+        let bytes = b"payload";
+        let matching = format!("sha256:{}", hex_digest(bytes));
+        let matching_release =
+            release(Some(&matching), vec![("ninocut.exe", "https://example.invalid")]);
+        let asset = matching_release.assets[0].clone();
+        assert!(verify_checksum(&matching_release, &asset, bytes, None).is_ok());
+
+        let mismatch = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
+        let mismatching_release =
+            release(Some(mismatch), vec![("ninocut.exe", "https://example.invalid")]);
+        let asset = mismatching_release.assets[0].clone();
+        assert!(verify_checksum(&mismatching_release, &asset, bytes, None).is_err());
+    }
+
+    #[test]
+    fn missing_digest_and_checksum_asset_is_refused() {
+        let release = release(None, vec![("ninocut.exe", "https://example.invalid")]);
+        let asset = release.assets[0].clone();
+        let error = verify_checksum(&release, &asset, b"payload", None).unwrap_err();
+        assert!(error.contains("ninocut.exe.sha256"), "{error}");
+    }
+
+    #[test]
+    fn temporary_installer_is_an_exe_in_the_temp_directory() {
+        let path = temporary_path();
+        assert_eq!(path.extension().and_then(|value| value.to_str()), Some("exe"));
+        assert_eq!(path.parent(), Some(std::env::temp_dir().as_path()));
+    }
 }

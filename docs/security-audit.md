@@ -18,10 +18,17 @@ and font payloads. This is an internal review, not an independent audit.
 - The daemon binds loopback only and requires a per-session token.
 - The marketplace is file-based; signatures and payload checksums are verified.
 - Uninstall deletes only manifest-listed paths.
+- The engine has no telemetry, analytics, or automatic update feed. The single
+  explicit network path is `install --github OWNER/REPO`: it fetches GitHub
+  release metadata and one asset over HTTPS, requires the GitHub asset digest
+  or a same-release `.sha256` asset, and executes the downloaded installer.
+  The checksum proves transport integrity, not that the release account was not
+  compromised; the downloaded executable is not code-signed. Every other
+  runtime asset is embedded and installed offline.
 
 ## Evidence
 
-- `cargo test --workspace`: 802 tests pass (JS sandbox, WASM host, native
+- `cargo test --workspace`: 808 tests pass (JS sandbox, WASM host, native
   host/policy, path traversal, install/update/uninstall, schema validation).
 - `cargo check --workspace --all-targets`: clean.
 - Unsafe inventory: 22 occurrences, all in Windows process launch
@@ -31,8 +38,9 @@ and font payloads. This is an internal review, not an independent audit.
   applicable.
 - Install matrix `docs/install-matrix-report.json`: 12/12 steps (fresh install,
   idempotent reinstall, update, failed-update rollback, residue-free uninstall).
-- No HTTP client, telemetry, analytics, or runtime download path exists in the
-  engine. FFmpeg and the OFL font are embedded/offline.
+- FFmpeg and the OFL font are embedded/offline. The only HTTP client is
+  `crates/ninocut-cli/src/github_install.rs`, used solely by the explicit
+  `install --github` command; there is no automatic update feed.
 - No credentials or secrets are stored in the repository.
 
 ## Findings
@@ -46,4 +54,8 @@ Residual risks:
   chain and advisory status are not verified by this review.
 - `cargo audit` / `cargo deny` are not available in the offline toolchain, so a
   dependency advisory scan was not run.
+- The `install --github` installer is executed without a code signature.
+  The SHA-256 check catches corruption and tampering in transit, but a
+  compromised GitHub release account or token could publish a matching
+  checksum. Code signing and an independent audit remain external gate items.
 - An independent security audit remains an external 1.0 gate item.

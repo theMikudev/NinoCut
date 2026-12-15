@@ -83,10 +83,14 @@ $r = Invoke-Ninocut $Exe @("uninstall", "--path", $installRoot, "--json")
 Record "uninstall" ($r.ExitCode -eq 0 -and $r.Json.ok -eq $true -and $r.Json.data.residue_clean -eq $true -and $r.Json.data.root_removed -eq $true) "removed=$($r.Json.data.removed_files) failures=$($r.Json.data.failures.Count) residue_clean=$($r.Json.data.residue_clean)"
 Record "no-residue" (-not (Test-Path $installRoot)) "install root removed"
 
+$repoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
+$sourceCommit = if ($env:NINOCUT_SOURCE_COMMIT) { $env:NINOCUT_SOURCE_COMMIT } else { (git -C $repoRoot rev-parse HEAD 2>$null) }
 $matrix = [pscustomobject]@{
     schema = "ninocut.install-matrix/v1"
     generated_unix = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    source_commit = if ($sourceCommit) { $sourceCommit.Trim() } else { $null }
     executable = $Exe
+    executable_sha256 = (Get-FileHash $Exe -Algorithm SHA256).Hash.ToLowerInvariant()
     test_root = $root
     steps = $steps
     ok = $true

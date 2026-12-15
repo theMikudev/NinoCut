@@ -5,9 +5,10 @@
 > video/audio, FFmpeg export, inspection/evidence, checkpoints, portable
 > install/update, marketplace and native/WASM plugins, OTIO, glTF 3D + CPU
 > rasterization, resources, schemas, MCP, and the local daemon are implemented.
-> Remaining: external release validation on a clean Windows VM and an
-> independent security audit. GPU 3D, partial region re-render, split
-> rendering, an embedded LGPL FFmpeg build, and the 2-hour soak are implemented.
+> Remaining: external release validation on a clean Windows VM, an independent
+> security audit, and a code-signing certificate. GPU 3D, partial region
+> re-render, split rendering, an embedded LGPL FFmpeg build, and the 2-hour soak
+> are implemented.
 >
 > Last updated: 2026-12-15.
 
@@ -391,8 +392,8 @@ part of 12 (consolidated product surface).
 - Performance profiling and optimization passes on reference scenes.
 - Determinism suite across repeated runs and supported driver versions.
 - Golden-frame corpus, fuzzing for parsers/importers, security review.
-- Installer/update/uninstall matrix on clean VMs; code signing and release
-  packaging.
+- Installer/update/uninstall matrix on clean VMs and release packaging.
+  Code signing needs an external certificate and remains a release gate item.
 - Complete documentation, schema references, plugin SDK docs, and skills.
 - `1.0` release criteria review.
 
@@ -561,16 +562,16 @@ own wishlist items.
 | Video/audio | 12 video tests + engine/CLI scene Video tests: FFmpeg encode/probe, MP4 decode, audio segment decode, WAV mixing, AAC mux; timeline overlay/mixing, 50 ms sync test; scene Video nodes decode per frame | Video-node audio, more codecs |
 | Verification | 46 tests: SSIM/PSNR/pHash, checks, reports, contact sheets, evidence packs; CLI inspect against PNG/video references and `--evidence` | Video timeline sync checks |
 | OTIO | 44 tests: rational time, tracks/clips/transitions/markers, round trips, `to_timeline`/`from_timeline` | Wider real-world fixture corpus |
-| Plugins | 77 tests: manifests, registry, WASM host, native C ABI host, real cdylib fixture, signed index, marketplace client; CLI renders with a WASM effect | More entrypoint kinds, HTTP transport |
+| Plugins | 76 tests: manifests, registry, WASM host, native C ABI host, real cdylib fixture, signed index, marketplace client; CLI renders with a WASM effect | More entrypoint kinds, HTTP transport |
 | Installer/update | 43 install tests + 18 update tests; GitHub Actions release `v0.1.0` publishes binary + SHA-256; `install --github` verified and installed it without a token; local matrix 12/12 fresh install, idempotent reinstall, update, rollback, residue-free uninstall | OS-level clean-VM matrix, network update feed |
 | Daemon | 7 tests: protocol, jobs, cancellation, loopback server; CLI lifecycle test | Real render executor coverage |
 | 3D | 97 tests: import, PBR, skins, animations, normal/MR/occlusion/emissive maps, point/spot lights, primitives, CPU rasterizer, headless wgpu 3D (depth, base color, directional lighting), engine GPU routing with CPU fallback | Cross-layer per-pixel depth, GPU textures/lights |
 | Schemas | 16 tests: 8 draft 2020-12 schemas, including evidence manifests, validated against real serializer output and negative fixtures; CLI envelopes validate at runtime | More report/schema fixtures |
 | Resources | 50 tests: budget, admission, eviction, queueing, split plans, merge manifests; `resources` CLI test | Real hardware probe and renderer wiring |
 | MCP bridge | 6 crate tests + CLI stdio test: initialize, tools/list, tools/call, errors, newline framing | Optional HTTP/SSE transport |
-| CLI envelopes | Every JSON success/failure envelope is validated against the published schema at runtime; all 36 CLI integration tests pass | More negative schema fixtures |
+| CLI envelopes | Every JSON success/failure envelope is validated against the published schema at runtime; all 38 CLI integration tests pass | More negative schema fixtures |
 | Conformance | 13 tests: 7 golden scenes/12 cases, 10k cache insertions, 1,000-frame repeat loop, 4×500 fuzz mutations, CPU benchmark; split merge byte-identical; 2-hour soak completed (`docs/soak-report.json`: 199,817 frames, 0 errors/mismatches, bounded cache/RSS) | GPU golden hashes |
-| Ideas inbox | 8 user ideas triaged and accepted: 5 in committed milestones, 3 in the post-1.0 backlog (concurrent folder sessions, HTML/CSS-only bridge, native Rust codecs) | No unanswered questions |
+| Ideas inbox | 8 user ideas triaged and accepted: 4 in committed milestones, 4 in the post-1.0 backlog (concurrent folder sessions, HTML/CSS-only bridge, native Rust codecs) | No unanswered questions |
 | Skills | Seven `SKILL.md` files under `skills/`, embedded by self-install | Real-world recipe tests |
 | JavaScript | 18 runtime tests (sandbox, virtual clock, DOM, budgets) + engine scripting tests; `project run-script` CLI test; dirty-region render API | More DOM APIs |
 

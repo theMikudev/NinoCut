@@ -18,7 +18,7 @@ consumes that release.
 
 1. **Windows tests + install matrix** (push/PR/manual)
    - `cargo check --workspace --all-targets`
-   - `cargo test --workspace` (802 tests; GPU tests skip without an adapter)
+   - `cargo test --workspace` (808 tests; GPU tests skip without an adapter)
    - release build of `ninocut`
    - `scripts/verify-install-matrix.ps1` (fresh install, idempotent reinstall,
      update, failed-update rollback, residue-free uninstall)

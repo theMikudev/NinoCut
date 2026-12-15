@@ -36,6 +36,12 @@ pub struct BuildInfo {
     pub os: &'static str,
     pub arch: &'static str,
     pub profile: &'static str,
+    /// Commit the binary was built from; set by release CI.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_commit: Option<&'static str>,
+    /// CI build identifier for traceability.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build_id: Option<&'static str>,
 }
 
 impl BuildInfo {
@@ -52,6 +58,8 @@ impl BuildInfo {
             } else {
                 "release"
             },
+            source_commit: option_env!("NINOCUT_SOURCE_COMMIT"),
+            build_id: option_env!("NINOCUT_BUILD_ID"),
         }
     }
 }

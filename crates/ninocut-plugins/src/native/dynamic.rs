@@ -10,7 +10,7 @@
 //! host treats native plugins as opt-in and verifies the manifest checksum
 //! before calling this loader.
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{c_char, c_void};
 use std::fmt;
 use std::path::Path;
 
@@ -241,15 +241,32 @@ fn read_descriptor_string(
             detail: format!("descriptor {field} is NULL"),
         });
     }
-    // SAFETY: the ABI requires a static NUL-terminated UTF-8 string that lives
-    // as long as the library; non-null was checked above.
-    let text = unsafe { CStr::from_ptr(pointer) }
-        .to_str()
-        .map_err(|error| NativeError::Abi {
+    // Scan at most the documented limit plus one byte so a malformed
+    // descriptor without a terminator cannot cause an unbounded read.
+    let mut length = 0usize;
+    while length <= MAX_DESCRIPTOR_STRING_BYTES {
+        // SAFETY: the ABI requires a static NUL-terminated string in memory
+        // owned by the library; the pointer was checked non-null above. The
+        // loop stops at the documented limit even if the terminator is missing.
+        if unsafe { *pointer.add(length) } == 0 {
+            break;
+        }
+        length += 1;
+    }
+    if length > MAX_DESCRIPTOR_STRING_BYTES {
+        return Err(NativeError::Abi {
             plugin: plugin.to_string(),
-            detail: format!("descriptor {field} is not UTF-8: {error}"),
-        })?;
-    if text.is_empty() || text.len() > MAX_DESCRIPTOR_STRING_BYTES {
+            detail: format!("descriptor {field} must be 1 to 128 bytes"),
+        });
+    }
+    // SAFETY: length counts bytes before the terminator (or the limit), so the
+    // slice stays inside the string the plugin exported.
+    let bytes = unsafe { std::slice::from_raw_parts(pointer.cast::<u8>(), length) };
+    let text = std::str::from_utf8(bytes).map_err(|error| NativeError::Abi {
+        plugin: plugin.to_string(),
+        detail: format!("descriptor {field} is not UTF-8: {error}"),
+    })?;
+    if text.is_empty() {
         return Err(NativeError::Abi {
             plugin: plugin.to_string(),
             detail: format!("descriptor {field} must be 1 to 128 bytes"),
