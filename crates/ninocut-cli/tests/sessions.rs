@@ -550,3 +550,131 @@ fn html_export_is_session_scoped() {
     ]));
     assert!(output.is_file(), "closing a session must not delete exported files");
 }
+
+#[test]
+fn session_output_paths_cannot_escape_the_folder() {
+    let store = Store::new("output-containment");
+    let folder = store.root.join("session-folder");
+    std::fs::create_dir_all(&folder).unwrap();
+    start(&store, &folder, Some("output-1"));
+    ok(&store.run(&[
+        "project",
+        "create",
+        "Output Demo",
+        "--session-id",
+        "output-1",
+        "--json",
+    ]));
+    ok(&store.run(&[
+        "project",
+        "add-node",
+        "rect",
+        "--id",
+        "box",
+        "--session-id",
+        "output-1",
+        "--json",
+    ]));
+
+    let outside = store.root.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let render = store.run(&[
+        "render",
+        "start",
+        "--output",
+        outside.join("escape.png").to_str().unwrap(),
+        "--frame",
+        "0",
+        "--backend",
+        "cpu",
+        "--session-id",
+        "output-1",
+        "--json",
+    ]);
+    assert_eq!(error_code(&render), "invalid_state");
+
+    let capture = store.run(&[
+        "capture",
+        "--frame",
+        "0",
+        "--output",
+        outside.join("caps").to_str().unwrap(),
+        "--session-id",
+        "output-1",
+        "--json",
+    ]);
+    assert_eq!(error_code(&capture), "invalid_state");
+
+    let inspect = store.run(&[
+        "inspect",
+        "--frame",
+        "0",
+        "--output",
+        outside.join("report.json").to_str().unwrap(),
+        "--session-id",
+        "output-1",
+        "--json",
+    ]);
+    assert_eq!(error_code(&inspect), "invalid_state");
+
+    let evidence = store.run(&[
+        "inspect",
+        "--frame",
+        "0",
+        "--evidence",
+        outside.join("evidence").to_str().unwrap(),
+        "--session-id",
+        "output-1",
+        "--json",
+    ]);
+    assert_eq!(error_code(&evidence), "invalid_state");
+    assert!(!outside.join("escape.png").exists());
+    assert!(!outside.join("caps").exists());
+    assert!(!outside.join("report.json").exists());
+    assert!(!outside.join("evidence").exists());
+}
+
+#[test]
+fn project_close_keeps_the_session_and_allows_reopen() {
+    let store = Store::new("project-close");
+    let folder = store.root.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    start(&store, &folder, Some("close-1"));
+    let created = ok(&store.run(&[
+        "project",
+        "create",
+        "Close Demo",
+        "--session-id",
+        "close-1",
+        "--json",
+    ]))
+    .clone();
+    let project = created["project"].as_str().unwrap().to_string();
+
+    let closed = ok(&store.run(&[
+        "project",
+        "close",
+        "--session-id",
+        "close-1",
+        "--json",
+    ]))
+    .clone();
+    assert_eq!(closed["closed"], true);
+    assert_eq!(closed["session"], "close-1");
+
+    let shown = ok(&store.run(&["session", "show", "--id", "close-1", "--json"])).clone();
+    assert_eq!(shown["id"], "close-1");
+    assert_eq!(shown["project"], Value::Null);
+
+    let reopened = ok(&store.run(&[
+        "project",
+        "open",
+        &project,
+        "--session-id",
+        "close-1",
+        "--json",
+    ]))
+    .clone();
+    assert_eq!(reopened["session"], "close-1");
+    assert_eq!(reopened["project"], project);
+}

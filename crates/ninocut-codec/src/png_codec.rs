@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 
 use crate::{CodecError, Frame};
 
+const MAX_DECODED_BYTES: u64 = 1024 * 1024 * 1024;
+
 /// Encode one RGBA8 frame as PNG bytes.
 pub fn encode_png(frame: &Frame) -> Result<Vec<u8>, CodecError> {
     let mut bytes = Vec::new();
@@ -34,6 +36,12 @@ pub fn decode_png(bytes: &[u8]) -> Result<Frame, CodecError> {
     let size = reader
         .output_buffer_size()
         .ok_or_else(|| CodecError::Decode("output buffer size is not representable".to_string()))?;
+    if size as u64 > MAX_DECODED_BYTES {
+        return Err(CodecError::Unsupported(format!(
+            "PNG frame exceeds {} bytes",
+            MAX_DECODED_BYTES
+        )));
+    }
     let mut buffer = vec![0u8; size];
     let info = reader
         .next_frame(&mut buffer)
@@ -53,13 +61,18 @@ pub fn decode_png(bytes: &[u8]) -> Result<Frame, CodecError> {
     )
 }
 
-/// Decode an APNG into its composited frames. A still PNG returns one frame.
+/// Decode full-canvas APNG frames. A still PNG returns one frame. Sub-frame
+/// APNGs are rejected instead of returning uncomposited tiles.
 pub fn decode_apng(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder
         .read_info()
         .map_err(|error| CodecError::Decode(error.to_string()))?;
+    let (canvas_width, canvas_height) = {
+        let info = reader.info();
+        (info.width, info.height)
+    };
     let frame_count = reader
         .info()
         .animation_control
@@ -75,6 +88,12 @@ pub fn decode_apng(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
         let size = reader
             .output_buffer_size()
             .ok_or_else(|| CodecError::Decode("output buffer size is not representable".to_string()))?;
+        if size as u64 > MAX_DECODED_BYTES {
+            return Err(CodecError::Unsupported(format!(
+                "APNG frame exceeds {} bytes",
+                MAX_DECODED_BYTES
+            )));
+        }
         let mut buffer = vec![0u8; size];
         let info = reader
             .next_frame(&mut buffer)
@@ -84,6 +103,11 @@ pub fn decode_apng(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
                 "only 8-bit APNG output is supported, got {:?}",
                 info.bit_depth
             )));
+        }
+        if info.width != canvas_width || info.height != canvas_height {
+            return Err(CodecError::Unsupported(
+                "sub-frame APNG requires compositing and is not supported".to_string(),
+            ));
         }
         frames.push(convert_frame(
             info.width,
@@ -105,7 +129,18 @@ fn convert_frame(
 ) -> Result<Frame, CodecError> {
     let row_bytes = usize::try_from(line_size)
         .map_err(|_| CodecError::Decode("line size overflows usize".to_string()))?;
-    let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
+    let length = usize::try_from(width)
+        .ok()
+        .and_then(|width| usize::try_from(height).ok().map(|height| width * height))
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| CodecError::Unsupported("PNG dimensions overflow".to_string()))?;
+    if length as u64 > MAX_DECODED_BYTES {
+        return Err(CodecError::Unsupported(format!(
+            "PNG frame exceeds {} bytes",
+            MAX_DECODED_BYTES
+        )));
+    }
+    let mut rgba = vec![0u8; length];
     for y in 0..height as usize {
         let row = source
             .get(y * row_bytes..y * row_bytes + row_bytes)

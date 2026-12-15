@@ -121,6 +121,29 @@ impl Provider {
                 self.id
             )));
         }
+        if self
+            .api_key
+            .as_deref()
+            .is_some_and(|key| !key.is_empty())
+            && self.endpoint.starts_with("http://")
+        {
+            let authority = self
+                .endpoint
+                .trim_start_matches("http://")
+                .split('/')
+                .next()
+                .unwrap_or_default();
+            let host = authority
+                .strip_prefix('[')
+                .and_then(|value| value.split(']').next())
+                .unwrap_or_else(|| authority.split(':').next().unwrap_or_default());
+            if !matches!(host, "localhost" | "127.0.0.1" | "::1") {
+                return Err(AiError::Config(format!(
+                    "provider '{}' must use https when sending a bearer key to a non-loopback host",
+                    self.id
+                )));
+            }
+        }
         if self.timeout_ms == 0 || self.timeout_ms > 600_000 {
             return Err(AiError::Config(format!(
                 "provider '{}' timeout_ms must be 1..=600000",
@@ -192,7 +215,10 @@ pub fn save_config(path: &Path, config: &AiConfig) -> Result<(), AiError> {
     }
     let raw = serde_json::to_string_pretty(config)
         .map_err(|error| AiError::Config(error.to_string()))?;
-    let temporary = path.with_extension("json.tmp");
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    let temporary = path.with_extension(format!("json.{unique}.tmp"));
     std::fs::write(&temporary, raw)
         .map_err(|error| AiError::Io(format!("write {}: {error}", temporary.display())))?;
     std::fs::rename(&temporary, path)
@@ -254,5 +280,11 @@ mod tests {
         bad.endpoint = "http://example.com".to_string();
         bad.timeout_ms = 0;
         assert!(bad.validate().is_err());
+        bad.timeout_ms = 1000;
+        assert!(bad.validate().is_err(), "bearer key over plaintext remote HTTP must fail");
+        bad.endpoint = "https://example.com/infer".to_string();
+        assert!(bad.validate().is_ok());
+        bad.endpoint = "http://127.0.0.1:8080/infer".to_string();
+        assert!(bad.validate().is_ok());
     }
 }

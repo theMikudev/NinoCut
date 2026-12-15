@@ -44,15 +44,29 @@ impl ModelManifest {
                 self.schema
             )));
         }
+        let reserved = matches!(
+            self.name.to_ascii_uppercase().as_str(),
+            "CON" | "PRN" | "AUX" | "NUL"
+        ) || {
+            let upper = self.name.to_ascii_uppercase();
+            (upper.starts_with("COM") || upper.starts_with("LPT"))
+                && upper.len() == 4
+                && upper.as_bytes()[3].is_ascii_digit()
+        };
         if self.name.is_empty()
             || self.name.len() > 64
+            || self.name == "."
+            || self.name == ".."
+            || self.name.ends_with('.')
+            || self.name.ends_with(' ')
+            || reserved
             || !self
                 .name
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
         {
             return Err(AiError::Config(format!(
-                "model name '{}' must be 1-64 characters of A-Z, a-z, 0-9, dot, underscore, hyphen",
+                "model name '{}' must be a safe 1-64 character file name",
                 self.name
             )));
         }
@@ -130,6 +144,16 @@ fn download(url: &str) -> Result<Vec<u8>, AiError> {
         )),
         ureq::Error::Transport(error) => AiError::Http(error.to_string()),
     })?;
+    if let Some(length) = response
+        .header("content-length")
+        .and_then(|value| value.parse::<u64>().ok())
+    {
+        if length > MAX_MODEL_FILE_BYTES {
+            return Err(AiError::Http(format!(
+                "model file is {length} bytes, above the 4 GiB limit"
+            )));
+        }
+    }
     let mut bytes = Vec::new();
     response
         .into_reader()
@@ -362,6 +386,12 @@ mod tests {
         manifest.files[0].url = "http://127.0.0.1:1/file".to_string();
         assert!(install_model(&root, &manifest).is_err());
         assert!(!root.join("bad").exists());
+
+        for name in [".", "..", "CON", "trailing."] {
+            let mut invalid = manifest.clone();
+            invalid.name = name.to_string();
+            assert!(invalid.validate().is_err(), "{name} must be rejected");
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 }

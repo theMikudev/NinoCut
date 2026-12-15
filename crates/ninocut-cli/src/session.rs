@@ -224,15 +224,23 @@ pub fn list() -> Result<Vec<SessionRecord>, ErrorInfo> {
         if stem.starts_with('.') {
             continue;
         }
-        let record = read_record(&path)?;
+        let record = match read_record(&path) {
+            Ok(record) => record,
+            Err(error) => {
+                eprintln!(
+                    "warning: skipping unreadable session {}: {}",
+                    path.display(),
+                    error.message
+                );
+                continue;
+            }
+        };
         if record.id != stem {
-            return Err(ErrorInfo::new(
-                ErrorCode::InvalidState,
-                format!(
-                    "session record {} does not match its file name",
-                    path.display()
-                ),
-            ));
+            eprintln!(
+                "warning: skipping session {} because its id does not match the file name",
+                path.display()
+            );
+            continue;
         }
         records.push(record);
     }
@@ -527,7 +535,11 @@ pub fn write_legacy_project(project: &Path) -> Result<(), ErrorInfo> {
     };
     let raw = serde_json::to_string_pretty(&session)
         .map_err(|error| ErrorInfo::new(ErrorCode::Internal, error.to_string()))?;
-    std::fs::write(&path, raw).map_err(|error| ErrorInfo::io("write project session", error))
+    let temporary = path.with_extension("json.tmp");
+    std::fs::write(&temporary, raw)
+        .map_err(|error| ErrorInfo::io("write project session", error))?;
+    std::fs::rename(&temporary, &path)
+        .map_err(|error| ErrorInfo::io("finish project session", error))
 }
 
 /// Remove the legacy single-session store; reports whether it existed.

@@ -26,6 +26,19 @@ fn version_json_matches_the_contract() {
 }
 
 #[test]
+fn status_reports_a_ready_engine() {
+    let output = run(&["status", "--json"]);
+    assert!(output.status.success());
+    let envelope = json(&output);
+    assert_eq!(envelope["ok"], true);
+    assert_eq!(envelope["data"]["engine"]["state"], "ready");
+    assert!(!envelope["data"]["engine"]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("not implemented"));
+}
+
+#[test]
 fn unavailable_daemon_reports_a_state_error() {
     let output = run(&["logs", "--json"]);
     assert_eq!(output.status.code(), Some(30));

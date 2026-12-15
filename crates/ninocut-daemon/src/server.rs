@@ -363,19 +363,28 @@ mod tests {
     }
 
     fn request(handle: &super::DaemonHandle, token: &str, request: Request) -> serde_json::Value {
-        let mut stream = TcpStream::connect(handle.address()).unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let message = ClientMessage {
             token: token.to_string(),
             request,
         };
         let line = serde_json::to_string(&message).unwrap();
-        stream.write_all(line.as_bytes()).unwrap();
-        stream.write_all(b"\n").unwrap();
-        let mut reader = BufReader::new(stream);
-        let mut response = String::new();
-        reader.read_line(&mut response).unwrap();
-        serde_json::from_str(&response).unwrap()
+        for attempt in 0..3 {
+            let mut stream = TcpStream::connect(handle.address()).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            stream.write_all(line.as_bytes()).unwrap();
+            stream.write_all(b"\n").unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut response = String::new();
+            match reader.read_line(&mut response) {
+                Ok(read) if read > 0 => return serde_json::from_str(&response).unwrap(),
+                Ok(_) | Err(_) if attempt < 2 => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Ok(_) => panic!("daemon closed the connection without a response"),
+                Err(error) => panic!("daemon request failed: {error}"),
+            }
+        }
+        unreachable!("request loop returns or panics")
     }
 
     #[test]

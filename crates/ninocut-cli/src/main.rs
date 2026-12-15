@@ -250,8 +250,8 @@ impl Status {
             product: PRODUCT_NAME,
             version: VERSION,
             engine: EngineStatus {
-                state: "unavailable",
-                reason: "the engine runtime is not implemented in this scaffold",
+                state: "ready",
+                reason: "the local engine is available; render, capture, and inspect are implemented",
             },
             installation: InstallationStatus {
                 root: root.display().to_string(),
@@ -313,6 +313,7 @@ fn capabilities() -> Vec<Capability> {
         "project.export-html",
         "codec.probe",
         "codec.avi",
+        "codec.frames",
         "codec.apng",
         "ai.providers",
         "ai.models.list",
@@ -1003,6 +1004,14 @@ fn dispatch_ai(
             let provider = config
                 .provider(&provider, ninocut_audio_ai::ProviderKind::Stt)
                 .map_err(ai_error)?;
+            let metadata = std::fs::metadata(&audio)
+                .map_err(|error| ErrorInfo::io("inspect STT audio", error))?;
+            if metadata.len() > 256 * 1024 * 1024 {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "STT audio exceeds 256 MiB",
+                ));
+            }
             let audio_bytes = std::fs::read(&audio)
                 .map_err(|error| ErrorInfo::io("read STT audio", error))?;
             let text = ninocut_audio_ai::transcribe(provider, &audio_bytes).map_err(ai_error)?;
@@ -1057,6 +1066,37 @@ fn dispatch_codec(
                 output.success("codec.probe", &payload)
             } else {
                 println!("{}: {label}", path.display());
+                Ok(())
+            }
+        }
+        CodecCommand::Frames {
+            input,
+            output: output_path,
+        } => {
+            let bytes = std::fs::read(&input)
+                .map_err(|error| ErrorInfo::io("read AVI", error))?;
+            let frames = ninocut_codec::decode_mjpeg_avi(&bytes).map_err(codec_error)?;
+            let destination = match active_session(session_id)? {
+                Some(record) => session::ensure_within(&record.folder, &output_path)?,
+                None => output_path,
+            };
+            ninocut_codec::write_png_sequence(&frames, &destination).map_err(codec_error)?;
+            let mut payload = serde_json::json!({
+                "input": input.display().to_string(),
+                "output": destination.display().to_string(),
+                "frames": frames.len(),
+                "width": frames.first().map(ninocut_codec::Frame::width),
+                "height": frames.first().map(ninocut_codec::Frame::height),
+            });
+            attach_session(&mut payload, session_id);
+            if output.is_json() {
+                output.success("codec.frames", &payload)
+            } else {
+                println!(
+                    "decoded {} frame(s) to {}",
+                    frames.len(),
+                    destination.display()
+                );
                 Ok(())
             }
         }
@@ -1662,7 +1702,7 @@ fn dispatch_project(
         }
         ProjectCommand::Close => {
             let closed = if let Some(id) = session_id {
-                session::stop(id)?;
+                session::set_project(id, None)?;
                 true
             } else {
                 session::clear_legacy_project()?
@@ -2746,6 +2786,10 @@ fn render_start(
     }
 
     let output_path = output_path.unwrap_or_else(|| project.with_extension("mp4"));
+    let output_path = match active_session(session_id)? {
+        Some(record) => session::ensure_within(&record.folder, &output_path)?,
+        None => output_path,
+    };
     if let Some(parent) = output_path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
@@ -3514,6 +3558,10 @@ fn dispatch_capture(
             .unwrap_or_else(|| PathBuf::from("."))
             .join("captures")
     });
+    let output_directory = match active_session(session_id)? {
+        Some(record) => session::ensure_within(&record.folder, &output_directory)?,
+        None => output_directory,
+    };
     std::fs::create_dir_all(&output_directory)
         .map_err(|error| ErrorInfo::io("create capture directory", error))?;
 
@@ -4515,6 +4563,12 @@ fn dispatch_inspect(
     output: Output,
 ) -> Result<(), ErrorInfo> {
     let project = resolve_project_path(project, session_id)?;
+    let report_path = report_path
+        .map(|path| session_output_path(path, session_id))
+        .transpose()?;
+    let evidence_dir = evidence_dir
+        .map(|path| session_output_path(path, session_id))
+        .transpose()?;
     let input = load_input(&project)?;
     let frame_rate = resolve_frame_rate(fps, input.fps)?;
     let renderer = select_renderer(backend)?;

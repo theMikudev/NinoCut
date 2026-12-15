@@ -418,6 +418,15 @@ pub enum CodecCommand {
         audio: Option<PathBuf>,
     },
 
+    /// Decode an MJPEG AVI into a PNG sequence.
+    Frames {
+        /// Source AVI file.
+        input: PathBuf,
+
+        /// Destination frame directory.
+        output: PathBuf,
+    },
+
     /// Encode a PNG sequence as an animated PNG.
     Apng {
         /// Directory containing frame-000000.png, ...
@@ -437,6 +446,7 @@ impl CodecCommand {
         match self {
             Self::Probe { .. } => "codec.probe",
             Self::Avi { .. } => "codec.avi",
+            Self::Frames { .. } => "codec.frames",
             Self::Apng { .. } => "codec.apng",
         }
     }

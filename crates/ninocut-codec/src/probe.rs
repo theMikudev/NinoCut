@@ -1,3 +1,4 @@
+use std::io::Read;
 use std::path::Path;
 
 use crate::CodecError;
@@ -29,9 +30,13 @@ pub fn probe_path(path: &Path) -> Result<ContainerFormat, CodecError> {
             ContainerFormat::Unknown
         });
     }
-    let prefix = std::fs::read(path)
+    let mut file = std::fs::File::open(path)
+        .map_err(|error| CodecError::Io(format!("open {}: {error}", path.display())))?;
+    let mut prefix = [0u8; 12];
+    let read = file
+        .read(&mut prefix)
         .map_err(|error| CodecError::Io(format!("read {}: {error}", path.display())))?;
-    let prefix = &prefix[..prefix.len().min(12)];
+    let prefix = &prefix[..read];
     Ok(if prefix.starts_with(&PNG_MAGIC) {
         ContainerFormat::Png
     } else if prefix.len() >= 12 && &prefix[0..4] == b"RIFF" && &prefix[8..12] == b"WAVE" {

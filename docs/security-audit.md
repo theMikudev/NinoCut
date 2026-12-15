@@ -45,7 +45,7 @@ verified by SHA-256 before execution.
 
 ## Evidence
 
-- `cargo test --workspace`: 833 tests pass (WASM host, native host/policy,
+- `cargo test --workspace`: 837 tests pass (WASM host, native host/policy,
   path traversal, install/update/uninstall, schema validation).
 - `cargo check --workspace --all-targets`: clean.
 - Unsafe inventory: 17 unsafe blocks/declarations, all in Windows process
@@ -85,6 +85,10 @@ Residual risks:
   chain and advisory status are not verified by this review.
 - `cargo audit` / `cargo deny` are not available in the offline toolchain, so a
   dependency advisory scan was not run.
+- Session record creation and project-pointer updates are check-then-act; two
+  processes writing the same session ID can race, and folder containment is
+  TOCTOU against a symlink swap. The documented model is one writer per session
+  in a single-user installation.
 - The daemon startup token is passed as a hidden child-process argument and is
   also written to the user-scoped endpoint file. A local process listing could
   observe the argument during startup. Accepted for the documented single-user

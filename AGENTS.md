@@ -186,6 +186,8 @@ when the user provides new context.
 | `crates/ninocut-core` | present | Product constants, error model, build info, path helpers |
 | `crates/ninocut-cli` | present | `ninocut` binary, CLI surface, JSON envelopes, capabilities |
 | `crates/ninocut-engine` | present | Project/timeline format, asset resolution, display lists, scene mutation |
+| `crates/ninocut-scene` | present | Scene graph, materials, stable IDs, snapshots |
+| `crates/ninocut-anim` | present | Timeline, keyframes, easing, transitions, sampling |
 | `crates/ninocut-render` | present | CPU reference rasterizer, headless wgpu renderer, PNG frames |
 | `crates/ninocut-video` | present | FFmpeg sidecar encoding and media probing |
 | `crates/ninocut-codec` | present | Native PNG/APNG/MJPEG AVI/PCM WAV primitives; H.264/AAC stay on FFmpeg |

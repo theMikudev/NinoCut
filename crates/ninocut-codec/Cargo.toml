@@ -3,9 +3,10 @@ name = "ninocut-codec"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Native codec primitives for NinoCut (PNG sequences and PCM WAV)."
+description = "Native codec primitives for NinoCut (PNG/APNG, MJPEG AVI, and PCM WAV)."
 publish = false
 
 [dependencies]
+jpeg-decoder = "0.3"
 jpeg-encoder = "0.6"
 png = "0.18"

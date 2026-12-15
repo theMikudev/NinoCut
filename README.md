@@ -5,14 +5,12 @@
 
 **Headless AI video editor. One portable Windows install. Rust end to end.**
 
-> **Status: pre-alpha implementation (`0.1.1`).** The repository now contains a
-> working headless renderer (CPU and wgpu), scene graph and animation model,
-> HTML/CSS + text rendering, FFmpeg export, project sessions, inspection,
-> checkpoints, plugin registry, portable install/update, and a local daemon,
-> all with automated tests. Bundled fonts, JSON Schemas, WASM and native
-> effect hosts, the signed marketplace client, OTIO import, 3D animation and
-> normal maps, and a resource governor are present. Still incomplete: the external
-> clean-VM matrix and independent security audit. Partial region re-render, split rendering with
+> **Status: post-1.0 development (`0.1.1`).** The 1.0 feature set is
+> implemented and v0.1.1 is published with SHA-256 and matrix provenance.
+> Concurrent folder-scoped sessions, HTML/CSS-only authoring (Boa removed),
+> native PNG/APNG/MJPEG AVI/WAV codecs, and an HTTP TTS/STT provider client are
+> in place. Remaining: an independent third-party audit; code signing is waived
+> by user decision, and clean Windows validation runs on GitHub-hosted runners. Partial region re-render, split rendering with
 > device-aware workers, and bundled LGPL FFmpeg are implemented. CSS gradients,
 > transforms, shadows, ellipses, strokes,
 > fades, wipes, an MCP stdio bridge, and WASM frame effects are implemented.

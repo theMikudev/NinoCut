@@ -1,3 +1,6 @@
+use std::io::Cursor;
+
+use jpeg_decoder::PixelFormat;
 use jpeg_encoder::{ColorType, Encoder};
 
 use crate::{AudioBuffer, CodecError, Frame};
@@ -89,16 +92,31 @@ fn encode_avi(
         .checked_mul(u64::from(fps_denominator))
         .and_then(|value| value.checked_div(u64::from(fps_numerator)))
         .ok_or_else(|| CodecError::Encode("frame duration overflows".to_string()))?;
+    if width > i16::MAX as u32 || height > i16::MAX as u32 {
+        return Err(CodecError::Unsupported(
+            "AVI frame rectangles must fit in i16".to_string(),
+        ));
+    }
+    let frame_count = u32::try_from(frames.len())
+        .map_err(|_| CodecError::Unsupported("too many AVI frames".to_string()))?;
+    let max_frame_u32 = u32::try_from(max_frame)
+        .map_err(|_| CodecError::Unsupported("AVI frame exceeds 4 GiB".to_string()))?;
+    let microsec_u32 = u32::try_from(microsec)
+        .map_err(|_| CodecError::InvalidFrame("AVI frame duration exceeds 32 bits".to_string()))?;
+    let width_i16 = i16::try_from(width)
+        .map_err(|_| CodecError::Unsupported("AVI width exceeds i16".to_string()))?;
+    let height_i16 = i16::try_from(height)
+        .map_err(|_| CodecError::Unsupported("AVI height exceeds i16".to_string()))?;
 
     let mut avih = Vec::with_capacity(56);
-    put_u32(&mut avih, u32::try_from(microsec).unwrap_or(0));
-    put_u32(&mut avih, u32::try_from(max_frame).unwrap_or(0));
+    put_u32(&mut avih, microsec_u32);
+    put_u32(&mut avih, max_frame_u32);
     put_u32(&mut avih, 0);
     put_u32(&mut avih, 0x10);
-    put_u32(&mut avih, u32::try_from(frames.len()).unwrap_or(u32::MAX));
+    put_u32(&mut avih, frame_count);
     put_u32(&mut avih, 0);
     put_u32(&mut avih, if audio.is_some() { 2 } else { 1 });
-    put_u32(&mut avih, u32::try_from(max_frame).unwrap_or(0));
+    put_u32(&mut avih, max_frame_u32);
     put_u32(&mut avih, width);
     put_u32(&mut avih, height);
     for _ in 0..4 {
@@ -115,14 +133,14 @@ fn encode_avi(
     put_u32(&mut video_strh, fps_denominator);
     put_u32(&mut video_strh, fps_numerator);
     put_u32(&mut video_strh, 0);
-    put_u32(&mut video_strh, u32::try_from(frames.len()).unwrap_or(u32::MAX));
-    put_u32(&mut video_strh, u32::try_from(max_frame).unwrap_or(0));
+    put_u32(&mut video_strh, frame_count);
+    put_u32(&mut video_strh, max_frame_u32);
     put_u32(&mut video_strh, u32::MAX);
     put_u32(&mut video_strh, 0);
     put_i16(&mut video_strh, 0);
     put_i16(&mut video_strh, 0);
-    put_i16(&mut video_strh, i16::try_from(width).unwrap_or(i16::MAX));
-    put_i16(&mut video_strh, i16::try_from(height).unwrap_or(i16::MAX));
+    put_i16(&mut video_strh, width_i16);
+    put_i16(&mut video_strh, height_i16);
 
     let mut video_strf = Vec::with_capacity(40);
     put_u32(&mut video_strf, 40);
@@ -131,7 +149,7 @@ fn encode_avi(
     put_u16(&mut video_strf, 1);
     put_u16(&mut video_strf, 24);
     video_strf.extend_from_slice(b"MJPG");
-    put_u32(&mut video_strf, u32::try_from(max_frame).unwrap_or(0));
+    put_u32(&mut video_strf, max_frame_u32);
     put_i32(&mut video_strf, 0);
     put_i32(&mut video_strf, 0);
     put_u32(&mut video_strf, 0);
@@ -226,6 +244,104 @@ fn encode_avi(
     Ok(out)
 }
 
+/// Decode the first MJPEG video stream of an AVI into RGBA frames.
+///
+/// Audio and additional streams are ignored. Only MJPEG video and 8-bit
+/// grayscale/RGB JPEG frames are supported.
+pub fn decode_mjpeg_avi(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"AVI " {
+        return Err(CodecError::Decode("not a RIFF/AVI stream".to_string()));
+    }
+    let mut frames = Vec::new();
+    let mut offset = 12usize;
+    while offset + 8 <= bytes.len() {
+        let id = &bytes[offset..offset + 4];
+        let size = u32::from_le_bytes(
+            bytes[offset + 4..offset + 8]
+                .try_into()
+                .map_err(|_| CodecError::Decode("truncated AVI chunk size".to_string()))?,
+        ) as usize;
+        let body_start = offset + 8;
+        let body_end = body_start
+            .checked_add(size)
+            .ok_or_else(|| CodecError::Decode("AVI chunk size overflows".to_string()))?;
+        if body_end > bytes.len() {
+            return Err(CodecError::Decode("truncated AVI chunk".to_string()));
+        }
+        if id == b"LIST" && size >= 4 && &bytes[body_start..body_start + 4] == b"movi" {
+            decode_movi(bytes, body_start + 4, body_end, &mut frames)?;
+        }
+        offset = body_end + (size & 1);
+    }
+    if frames.is_empty() {
+        return Err(CodecError::Decode(
+            "AVI contains no MJPEG video frames".to_string(),
+        ));
+    }
+    Ok(frames)
+}
+
+fn decode_movi(
+    bytes: &[u8],
+    start: usize,
+    end: usize,
+    frames: &mut Vec<Frame>,
+) -> Result<(), CodecError> {
+    let mut offset = start;
+    while offset + 8 <= end {
+        let id = &bytes[offset..offset + 4];
+        let size = u32::from_le_bytes(
+            bytes[offset + 4..offset + 8]
+                .try_into()
+                .map_err(|_| CodecError::Decode("truncated movi chunk size".to_string()))?,
+        ) as usize;
+        let body_start = offset + 8;
+        let body_end = body_start
+            .checked_add(size)
+            .ok_or_else(|| CodecError::Decode("movi chunk size overflows".to_string()))?;
+        if body_end > end {
+            return Err(CodecError::Decode("truncated movi chunk".to_string()));
+        }
+        if id == b"00dc" {
+            frames.push(decode_jpeg(&bytes[body_start..body_end])?);
+        }
+        offset = body_end + (size & 1);
+    }
+    Ok(())
+}
+
+fn decode_jpeg(bytes: &[u8]) -> Result<Frame, CodecError> {
+    let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
+    let pixels = decoder
+        .decode()
+        .map_err(|error| CodecError::Decode(error.to_string()))?;
+    let info = decoder
+        .info()
+        .ok_or_else(|| CodecError::Decode("JPEG has no image info".to_string()))?;
+    let width = u32::from(info.width);
+    let height = u32::from(info.height);
+    let mut rgba = Vec::with_capacity(pixels.len() / 3 * 4);
+    match info.pixel_format {
+        PixelFormat::RGB24 => {
+            for pixel in pixels.chunks_exact(3) {
+                rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
+            }
+        }
+        PixelFormat::L8 => {
+            for value in pixels {
+                rgba.extend_from_slice(&[value, value, value, 255]);
+            }
+        }
+        PixelFormat::L16 | PixelFormat::CMYK32 => {
+            return Err(CodecError::Unsupported(format!(
+                "JPEG pixel format {:?} is not supported",
+                info.pixel_format
+            )));
+        }
+    }
+    Frame::new(width, height, rgba)
+}
+
 fn put_u16(out: &mut Vec<u8>, value: u16) {
     out.extend_from_slice(&value.to_le_bytes());
 }
@@ -288,6 +404,18 @@ mod tests {
     }
 
     #[test]
+    fn avi_video_round_trips_through_the_decoder() {
+        let first = Frame::new(8, 8, vec![255; 8 * 8 * 4]).unwrap();
+        let second = Frame::black(8, 8).unwrap();
+        let bytes = encode_mjpeg_avi(&[first, second], 30, 1, 80).unwrap();
+        let decoded = super::decode_mjpeg_avi(&bytes).unwrap();
+        assert_eq!(decoded.len(), 2);
+        assert_eq!((decoded[0].width(), decoded[0].height()), (8, 8));
+        assert!(decoded[0].rgba()[0] > 200);
+        assert!(decoded[1].rgba()[0] < 30);
+    }
+
+    #[test]
     fn avi_rejects_empty_or_mismatched_frames() {
         assert!(encode_mjpeg_avi(&[], 30, 1, 80).is_err());
         let small = Frame::black(8, 8).unwrap();
@@ -295,5 +423,8 @@ mod tests {
         assert!(encode_mjpeg_avi(&[small, large], 30, 1, 80).is_err());
         assert!(encode_mjpeg_avi(&[Frame::black(8, 8).unwrap()], 0, 1, 80).is_err());
         assert!(encode_mjpeg_avi(&[Frame::black(8, 8).unwrap()], 30, 1, 0).is_err());
+        assert!(encode_mjpeg_avi(&[Frame::black(8, 8).unwrap()], 1, 5_000_000, 80).is_err());
+        let wide = Frame::new(40_000, 1, vec![0; 40_000 * 4]).unwrap();
+        assert!(encode_mjpeg_avi(&[wide], 30, 1, 80).is_err());
     }
 }
