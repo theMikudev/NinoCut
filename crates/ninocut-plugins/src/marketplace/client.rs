@@ -455,6 +455,8 @@ pub fn build_record(
 fn safe_join(root: &Path, relative: &str) -> Result<PathBuf, MarketplaceError> {
     let path = Path::new(relative);
     if relative.trim().is_empty()
+        || relative.contains('\\')
+        || relative.contains(':')
         || path.is_absolute()
         || path.components().any(|component| {
             matches!(
