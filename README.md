@@ -154,13 +154,14 @@ Working, tested slices:
 - **Native codec foundation:** `ninocut-codec` provides RGBA8 frames,
   deterministic PNG/PNG-sequence, APNG, and MJPEG AVI I/O (optionally with a
   PCM16 soundtrack), PCM16 WAV I/O, and magic-byte probing; `codec probe`,
-  `codec apng`, and `codec avi` expose the foundation. H.264/AAC decode and
+  `codec apng`, `codec avi`, and `codec frames` expose the foundation. H.264/AAC decode and
   MP4/WebM remain on FFmpeg until the M14 gates are met.
 - **AI audio providers:** `ninocut-audio-ai` validates `ninocut.ai/v1`
   provider configs and `ai providers/tts/stt` talk to user-configured HTTP(S)
-  TTS/STT endpoints with optional bearer keys. `ai models install/list`
-  downloads SHA-256-verified manifest files atomically. Local inference and
-  curated HuggingFace presets are still planned.
+  TTS/STT endpoints with optional bearer keys. `ai models resolve` builds a
+  manifest from HuggingFace LFS SHA-256 metadata, and `ai models install/list`
+  downloads verified files atomically. Local inference and curated presets are
+  still planned.
 - **Rendering:** scene or project to PNG or MP4, single frame or range, CPU or
   headless wgpu backend, alpha, transforms, groups, images, text, static HTML
   backgrounds/text, animation evaluation, deterministic frames.

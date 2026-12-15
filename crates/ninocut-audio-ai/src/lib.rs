@@ -7,6 +7,7 @@
 
 mod config;
 mod http;
+mod huggingface;
 mod models;
 
 pub use config::{
@@ -14,6 +15,7 @@ pub use config::{
     ProviderSummary,
 };
 pub use http::{synthesize, transcribe, TtsRequest};
+pub use huggingface::resolve_huggingface_manifest;
 pub use models::{install_model, list_models, ModelFile, ModelManifest, InstalledModel};
 
 use serde::{Deserialize, Serialize};

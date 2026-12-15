@@ -318,6 +318,7 @@ fn capabilities() -> Vec<Capability> {
         "ai.providers",
         "ai.models.list",
         "ai.models.install",
+        "ai.models.resolve",
         "ai.tts",
         "ai.stt",
         "project.state",
@@ -859,6 +860,7 @@ fn ai_models_dir(dir: Option<PathBuf>) -> PathBuf {
 
 fn dispatch_ai_models(
     command: cli::AiModelsCommand,
+    session_id: Option<&str>,
     output: Output,
 ) -> Result<(), ErrorInfo> {
     match command {
@@ -914,6 +916,54 @@ fn dispatch_ai_models(
                 Ok(())
             }
         }
+        cli::AiModelsCommand::Resolve {
+            repo,
+            kind,
+            file,
+            output: output_path,
+            endpoint,
+        } => {
+            let kind = match kind.to_ascii_lowercase().as_str() {
+                "tts" => ninocut_audio_ai::ProviderKind::Tts,
+                "stt" => ninocut_audio_ai::ProviderKind::Stt,
+                other => {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!("--kind must be tts or stt, got '{other}'"),
+                    ));
+                }
+            };
+            let manifest = ninocut_audio_ai::resolve_huggingface_manifest(
+                &repo,
+                &file,
+                kind,
+                endpoint.as_deref(),
+            )
+            .map_err(ai_error)?;
+            let destination = session_output_path(output_path, session_id)?;
+            let bytes = serde_json::to_vec_pretty(&manifest).map_err(|error| {
+                ErrorInfo::new(ErrorCode::Internal, format!("serialize model manifest: {error}"))
+            })?;
+            write_output_atomically(&destination, &bytes, "json")?;
+            let mut payload = serde_json::json!({
+                "repo": repo,
+                "name": manifest.name,
+                "kind": kind,
+                "files": manifest.files.len(),
+                "output": destination.display().to_string(),
+            });
+            attach_session(&mut payload, session_id);
+            if output.is_json() {
+                output.success("ai.models.resolve", &payload)
+            } else {
+                println!(
+                    "resolved {} file(s) into {}",
+                    manifest.files.len(),
+                    destination.display()
+                );
+                Ok(())
+            }
+        }
     }
 }
 
@@ -952,7 +1002,7 @@ fn dispatch_ai(
                 Ok(())
             }
         }
-        AiCommand::Models { command } => dispatch_ai_models(command, output),
+        AiCommand::Models { command } => dispatch_ai_models(command, session_id, output),
         AiCommand::Tts {
             provider,
             text,
@@ -1073,6 +1123,14 @@ fn dispatch_codec(
             input,
             output: output_path,
         } => {
+            let metadata = std::fs::metadata(&input)
+                .map_err(|error| ErrorInfo::io("inspect AVI", error))?;
+            if metadata.len() > 2 * 1024 * 1024 * 1024 {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "AVI exceeds the 2 GiB native decode limit",
+                ));
+            }
             let bytes = std::fs::read(&input)
                 .map_err(|error| ErrorInfo::io("read AVI", error))?;
             let frames = ninocut_codec::decode_mjpeg_avi(&bytes).map_err(codec_error)?;

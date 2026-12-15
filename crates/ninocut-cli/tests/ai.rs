@@ -245,3 +245,42 @@ fn ai_models_install_and_list_a_verified_file() {
     assert_eq!(listed["models"][0]["name"], "tiny-tts");
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn ai_models_resolve_a_huggingface_manifest() {
+    let payload = serde_json::json!({
+        "siblings": [
+            {"rfilename": "weights.bin", "lfs": {"oid": "a".repeat(64)}}
+        ]
+    })
+    .to_string()
+    .into_bytes();
+    let (port, server) = serve_once(payload, "application/json");
+    let root = temp_dir("hf");
+    let manifest = root.join("manifest.json");
+    let resolved = ok(&run(&[
+        "ai",
+        "models",
+        "resolve",
+        "--repo",
+        "acme/tiny-tts",
+        "--kind",
+        "tts",
+        "--file",
+        "weights.bin",
+        "--endpoint",
+        &format!("http://127.0.0.1:{port}"),
+        "--output",
+        manifest.to_str().unwrap(),
+        "--json",
+    ]))
+    .clone();
+    assert_eq!(resolved["name"], "tiny-tts");
+    assert_eq!(resolved["files"], 1);
+    let document: Value = serde_json::from_str(&std::fs::read_to_string(&manifest).unwrap()).unwrap();
+    assert_eq!(document["schema"], "ninocut.model/v1");
+    assert_eq!(document["files"][0]["path"], "weights.bin");
+    assert_eq!(document["files"][0]["sha256"], "a".repeat(64));
+    server.join().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}

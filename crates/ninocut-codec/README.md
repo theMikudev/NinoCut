@@ -23,3 +23,7 @@ ADR 0010: the engine owns PNG and PCM WAV I/O without FFmpeg.
 Those paths remain on the bundled LGPL FFmpeg sidecar until the native engine
 meets the coverage, determinism, and performance gates in ADR 0010. Unsupported
 native formats return `CodecError::Unsupported`, never fake success.
+
+Dependencies are bundleable pure-Rust crates: `png` (MIT/Apache-2.0),
+`jpeg-encoder` (MIT/Apache-2.0), and `jpeg-decoder` (MIT/Apache-2.0).
+

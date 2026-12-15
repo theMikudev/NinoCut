@@ -535,7 +535,10 @@ pub fn write_legacy_project(project: &Path) -> Result<(), ErrorInfo> {
     };
     let raw = serde_json::to_string_pretty(&session)
         .map_err(|error| ErrorInfo::new(ErrorCode::Internal, error.to_string()))?;
-    let temporary = path.with_extension("json.tmp");
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    let temporary = path.with_extension(format!("json.{unique}.tmp"));
     std::fs::write(&temporary, raw)
         .map_err(|error| ErrorInfo::io("write project session", error))?;
     std::fs::rename(&temporary, &path)

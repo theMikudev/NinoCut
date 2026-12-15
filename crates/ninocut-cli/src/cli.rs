@@ -366,6 +366,29 @@ pub enum AiModelsCommand {
         #[arg(long, value_name = "DIR")]
         dir: Option<PathBuf>,
     },
+
+    /// Resolve selected files of a HuggingFace repo into a verified manifest.
+    Resolve {
+        /// HuggingFace repo as OWNER/NAME.
+        #[arg(long, value_name = "OWNER/NAME")]
+        repo: String,
+
+        /// Provider kind: tts or stt.
+        #[arg(long, default_value = "tts", value_name = "KIND")]
+        kind: String,
+
+        /// Repo file to include; repeat for more files.
+        #[arg(long = "file", value_name = "PATH", required = true)]
+        file: Vec<String>,
+
+        /// Destination manifest JSON.
+        #[arg(long, value_name = "FILE")]
+        output: PathBuf,
+
+        /// HuggingFace base URL (for a mirror or test server).
+        #[arg(long, value_name = "URL")]
+        endpoint: Option<String>,
+    },
 }
 
 impl AiModelsCommand {
@@ -373,6 +396,7 @@ impl AiModelsCommand {
         match self {
             Self::List { .. } => "ai.models.list",
             Self::Install { .. } => "ai.models.install",
+            Self::Resolve { .. } => "ai.models.resolve",
         }
     }
 }

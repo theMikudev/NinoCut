@@ -94,7 +94,7 @@ impl ModelManifest {
     }
 }
 
-fn safe_relative(value: &str) -> Result<PathBuf, AiError> {
+pub(crate) fn safe_relative(value: &str) -> Result<PathBuf, AiError> {
     if value.is_empty() || value.contains('\\') {
         return Err(AiError::Config(format!(
             "model file path '{value}' is not a safe relative path"
@@ -118,7 +118,7 @@ fn safe_relative(value: &str) -> Result<PathBuf, AiError> {
     Ok(safe)
 }
 
-fn validate_sha256(value: &str) -> Result<(), AiError> {
+pub(crate) fn validate_sha256(value: &str) -> Result<(), AiError> {
     if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(AiError::Config(format!(
             "sha256 '{value}' must be 64 hexadecimal characters"

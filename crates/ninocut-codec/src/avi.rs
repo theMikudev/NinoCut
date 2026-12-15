@@ -248,11 +248,15 @@ fn encode_avi(
 ///
 /// Audio and additional streams are ignored. Only MJPEG video and 8-bit
 /// grayscale/RGB JPEG frames are supported.
+pub const MAX_DECODED_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_DECODED_FRAMES: usize = 100_000;
+
 pub fn decode_mjpeg_avi(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
     if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"AVI " {
         return Err(CodecError::Decode("not a RIFF/AVI stream".to_string()));
     }
     let mut frames = Vec::new();
+    let mut total_bytes = 0u64;
     let mut offset = 12usize;
     while offset + 8 <= bytes.len() {
         let id = &bytes[offset..offset + 4];
@@ -269,7 +273,7 @@ pub fn decode_mjpeg_avi(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
             return Err(CodecError::Decode("truncated AVI chunk".to_string()));
         }
         if id == b"LIST" && size >= 4 && &bytes[body_start..body_start + 4] == b"movi" {
-            decode_movi(bytes, body_start + 4, body_end, &mut frames)?;
+            decode_movi(bytes, body_start + 4, body_end, &mut frames, &mut total_bytes)?;
         }
         offset = body_end + (size & 1);
     }
@@ -286,6 +290,7 @@ fn decode_movi(
     start: usize,
     end: usize,
     frames: &mut Vec<Frame>,
+    total_bytes: &mut u64,
 ) -> Result<(), CodecError> {
     let mut offset = start;
     while offset + 8 <= end {
@@ -303,7 +308,19 @@ fn decode_movi(
             return Err(CodecError::Decode("truncated movi chunk".to_string()));
         }
         if id == b"00dc" {
-            frames.push(decode_jpeg(&bytes[body_start..body_end])?);
+            if frames.len() >= MAX_DECODED_FRAMES {
+                return Err(CodecError::Unsupported(format!(
+                    "AVI has more than {MAX_DECODED_FRAMES} frames"
+                )));
+            }
+            let frame = decode_jpeg(&bytes[body_start..body_end])?;
+            *total_bytes = total_bytes.saturating_add(frame.rgba().len() as u64);
+            if *total_bytes > MAX_DECODED_BYTES {
+                return Err(CodecError::Unsupported(format!(
+                    "decoded AVI exceeds {MAX_DECODED_BYTES} bytes"
+                )));
+            }
+            frames.push(frame);
         }
         offset = body_end + (size & 1);
     }
@@ -312,14 +329,26 @@ fn decode_movi(
 
 fn decode_jpeg(bytes: &[u8]) -> Result<Frame, CodecError> {
     let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
-    let pixels = decoder
-        .decode()
+    decoder
+        .read_info()
         .map_err(|error| CodecError::Decode(error.to_string()))?;
     let info = decoder
         .info()
         .ok_or_else(|| CodecError::Decode("JPEG has no image info".to_string()))?;
     let width = u32::from(info.width);
     let height = u32::from(info.height);
+    let decoded_bytes = u64::from(width)
+        .checked_mul(u64::from(height))
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| CodecError::Unsupported("JPEG dimensions overflow".to_string()))?;
+    if decoded_bytes > MAX_DECODED_BYTES {
+        return Err(CodecError::Unsupported(format!(
+            "JPEG frame exceeds {MAX_DECODED_BYTES} bytes"
+        )));
+    }
+    let pixels = decoder
+        .decode()
+        .map_err(|error| CodecError::Decode(error.to_string()))?;
     let mut rgba = Vec::with_capacity(pixels.len() / 3 * 4);
     match info.pixel_format {
         PixelFormat::RGB24 => {
