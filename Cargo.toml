@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/ninocut-3d",
     "crates/ninocut-anim",
+    "crates/ninocut-audio-ai",
     "crates/ninocut-cli",
     "crates/ninocut-codec",
     "crates/ninocut-conformance",

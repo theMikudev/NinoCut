@@ -19,7 +19,11 @@ may contain breaking changes.
 - Native codec foundation (M14, ADR 0010 first stage): `ninocut-codec` with
   RGBA8 frames, deterministic PNG/PNG-sequence I/O, PCM16 WAV I/O, and
   magic-byte probing. Compressed codecs and containers still use FFmpeg.
-- Workspace test matrix grew to 838 tests.
+- TTS/STT provider client (M15 first stage): `ninocut.ai/v1` config,
+  `ai providers`, `ai tts`, and `ai stt` against user-configured HTTP(S)
+  endpoints with optional bearer keys, redacted reports, and size limits.
+  HuggingFace model download/local inference remains pending.
+- Workspace test matrix grew to 845 tests.
 
 ## [0.1.1] - 2026-12-15
 

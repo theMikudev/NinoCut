@@ -1,0 +1,239 @@
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::AiError;
+
+pub const AI_CONFIG_SCHEMA: &str = "ninocut.ai/v1";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderKind {
+    Tts,
+    Stt,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Provider {
+    pub id: String,
+    pub kind: ProviderKind,
+    pub model: String,
+    pub endpoint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
+    #[serde(default = "default_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+fn default_timeout_ms() -> u64 {
+    60_000
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiConfig {
+    pub schema: String,
+    #[serde(default)]
+    pub providers: Vec<Provider>,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            schema: AI_CONFIG_SCHEMA.to_string(),
+            providers: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProviderSummary {
+    pub id: String,
+    pub kind: ProviderKind,
+    pub model: String,
+    pub endpoint: String,
+    pub language: Option<String>,
+    pub voice: Option<String>,
+    pub has_api_key: bool,
+}
+
+impl Provider {
+    #[must_use]
+    pub fn summary(&self) -> ProviderSummary {
+        ProviderSummary {
+            id: self.id.clone(),
+            kind: self.kind,
+            model: self.model.clone(),
+            endpoint: self.endpoint.clone(),
+            language: self.language.clone(),
+            voice: self.voice.clone(),
+            has_api_key: self.api_key.as_ref().is_some_and(|key| !key.is_empty()),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), AiError> {
+        if self.id.is_empty()
+            || self.id.len() > 64
+            || !self
+                .id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        {
+            return Err(AiError::Config(format!(
+                "provider id '{}' must be 1-64 characters of A-Z, a-z, 0-9, dot, underscore, hyphen",
+                self.id
+            )));
+        }
+        if self.model.trim().is_empty() {
+            return Err(AiError::Config(format!(
+                "provider '{}' has an empty model",
+                self.id
+            )));
+        }
+        if !(self.endpoint.starts_with("http://") || self.endpoint.starts_with("https://")) {
+            return Err(AiError::Config(format!(
+                "provider '{}' endpoint must start with http:// or https://",
+                self.id
+            )));
+        }
+        if self.endpoint.chars().any(char::is_whitespace) {
+            return Err(AiError::Config(format!(
+                "provider '{}' endpoint must not contain whitespace",
+                self.id
+            )));
+        }
+        if self.timeout_ms == 0 || self.timeout_ms > 600_000 {
+            return Err(AiError::Config(format!(
+                "provider '{}' timeout_ms must be 1..=600000",
+                self.id
+            )));
+        }
+        Ok(())
+    }
+}
+
+impl AiConfig {
+    pub fn validate(&self) -> Result<(), AiError> {
+        if self.schema != AI_CONFIG_SCHEMA {
+            return Err(AiError::Config(format!(
+                "unsupported schema '{}'; expected '{AI_CONFIG_SCHEMA}'",
+                self.schema
+            )));
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        for provider in &self.providers {
+            provider.validate()?;
+            if !ids.insert(provider.id.clone()) {
+                return Err(AiError::Config(format!(
+                    "duplicate provider id '{}'",
+                    provider.id
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn provider(&self, id: &str, kind: ProviderKind) -> Result<&Provider, AiError> {
+        let provider = self
+            .providers
+            .iter()
+            .find(|provider| provider.id == id)
+            .ok_or_else(|| AiError::NotFound(format!("'{id}' is not configured")))?;
+        if provider.kind != kind {
+            return Err(AiError::Config(format!(
+                "provider '{id}' is {:?}, not {:?}",
+                provider.kind, kind
+            )));
+        }
+        Ok(provider)
+    }
+}
+
+#[must_use]
+pub fn default_config_path() -> PathBuf {
+    std::env::var_os("NINOCUT_AI_CONFIG")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| ninocut_core::default_install_root().join("ai-providers.json"))
+}
+
+pub fn load_config(path: &Path) -> Result<AiConfig, AiError> {
+    let raw = std::fs::read_to_string(path)
+        .map_err(|error| AiError::Io(format!("read {}: {error}", path.display())))?;
+    let config: AiConfig = serde_json::from_str(&raw)
+        .map_err(|error| AiError::Config(format!("parse {}: {error}", path.display())))?;
+    config.validate()?;
+    Ok(config)
+}
+
+pub fn save_config(path: &Path, config: &AiConfig) -> Result<(), AiError> {
+    config.validate()?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| AiError::Io(format!("create {}: {error}", parent.display())))?;
+    }
+    let raw = serde_json::to_string_pretty(config)
+        .map_err(|error| AiError::Config(error.to_string()))?;
+    let temporary = path.with_extension("json.tmp");
+    std::fs::write(&temporary, raw)
+        .map_err(|error| AiError::Io(format!("write {}: {error}", temporary.display())))?;
+    std::fs::rename(&temporary, path)
+        .map_err(|error| AiError::Io(format!("rename {}: {error}", path.display())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AiConfig, Provider, ProviderKind};
+
+    fn provider(id: &str, kind: ProviderKind) -> Provider {
+        Provider {
+            id: id.to_string(),
+            kind,
+            model: "test-model".to_string(),
+            endpoint: "http://127.0.0.1:8080/infer".to_string(),
+            api_key: Some("secret".to_string()),
+            language: Some("en".to_string()),
+            voice: None,
+            timeout_ms: 1000,
+        }
+    }
+
+    #[test]
+    fn config_validates_ids_kinds_and_redacts_keys() {
+        let config = AiConfig {
+            schema: "ninocut.ai/v1".to_string(),
+            providers: vec![
+                provider("tts-a", ProviderKind::Tts),
+                provider("stt-a", ProviderKind::Stt),
+            ],
+        };
+        config.validate().unwrap();
+        assert!(config.provider("tts-a", ProviderKind::Tts).is_ok());
+        assert!(config.provider("tts-a", ProviderKind::Stt).is_err());
+        let summary = config.provider("tts-a", ProviderKind::Tts).unwrap().summary();
+        assert!(summary.has_api_key);
+        let json = serde_json::to_string(&summary).unwrap();
+        assert!(!json.contains("secret"));
+    }
+
+    #[test]
+    fn duplicate_or_bad_providers_are_rejected() {
+        let duplicate = AiConfig {
+            schema: "ninocut.ai/v1".to_string(),
+            providers: vec![
+                provider("same", ProviderKind::Tts),
+                provider("same", ProviderKind::Stt),
+            ],
+        };
+        assert!(duplicate.validate().is_err());
+
+        let mut bad = provider("bad", ProviderKind::Tts);
+        bad.endpoint = "ftp://example.com".to_string();
+        assert!(bad.validate().is_err());
+        bad.endpoint = "http://example.com".to_string();
+        bad.timeout_ms = 0;
+        assert!(bad.validate().is_err());
+    }
+}

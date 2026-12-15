@@ -1,0 +1,191 @@
+//! CLI integration tests for capability-gated TTS/STT providers.
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::Value;
+
+fn temp_dir(label: &str) -> PathBuf {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "ninocut-ai-cli-{label}-{}-{unique}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&path).unwrap();
+    path
+}
+
+fn serve_once(response: Vec<u8>, content_type: &'static str) -> (u16, thread::JoinHandle<Vec<u8>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut data = Vec::new();
+        let mut buffer = [0u8; 4096];
+        let body = loop {
+            let read = stream.read(&mut buffer).unwrap();
+            if read == 0 {
+                break Vec::new();
+            }
+            data.extend_from_slice(&buffer[..read]);
+            if let Some(end) = data.windows(4).position(|window| window == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&data[..end]);
+                let length = headers
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .and_then(|value| value.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
+                if data.len() >= end + 4 + length {
+                    break data[end + 4..end + 4 + length].to_vec();
+                }
+            }
+        };
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            response.len()
+        );
+        stream.write_all(head.as_bytes()).unwrap();
+        stream.write_all(&response).unwrap();
+        body
+    });
+    (port, handle)
+}
+
+fn run(args: &[&str]) -> Value {
+    let output: Output = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+        .args(args)
+        .output()
+        .expect("run ninocut");
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+        panic!(
+            "invalid JSON: {error}\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })
+}
+
+fn ok(value: &Value) -> &Value {
+    assert_eq!(value["ok"], true, "command failed: {value}");
+    &value["data"]
+}
+
+#[test]
+fn providers_tts_and_stt_work_through_mock_endpoints() {
+    let (tts_port, tts_server) = serve_once(b"RIFFmock-audio".to_vec(), "audio/wav");
+    let (stt_port, stt_server) =
+        serve_once(b"{\"text\":\"hello from stt\"}".to_vec(), "application/json");
+    let root = temp_dir("providers");
+    let config = root.join("ai.json");
+    std::fs::write(
+        &config,
+        serde_json::json!({
+            "schema": "ninocut.ai/v1",
+            "providers": [
+                {
+                    "id": "tts-local",
+                    "kind": "tts",
+                    "model": "kitten",
+                    "endpoint": format!("http://127.0.0.1:{tts_port}/tts"),
+                    "api_key": "secret-key",
+                    "voice": "default",
+                    "timeout_ms": 5000
+                },
+                {
+                    "id": "stt-local",
+                    "kind": "stt",
+                    "model": "whisper-small",
+                    "endpoint": format!("http://127.0.0.1:{stt_port}/stt"),
+                    "timeout_ms": 5000
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let providers = ok(&run(&[
+        "ai",
+        "providers",
+        "--config",
+        config.to_str().unwrap(),
+        "--json",
+    ]))
+    .clone();
+    assert_eq!(providers["count"], 2);
+    assert!(!providers.to_string().contains("secret-key"));
+    assert_eq!(providers["providers"][0]["has_api_key"], true);
+
+    let audio_path = root.join("speech.wav");
+    let tts = ok(&run(&[
+        "ai",
+        "tts",
+        "--provider",
+        "tts-local",
+        "--text",
+        "hello",
+        "--output",
+        audio_path.to_str().unwrap(),
+        "--config",
+        config.to_str().unwrap(),
+        "--json",
+    ]))
+    .clone();
+    assert_eq!(tts["provider"], "tts-local");
+    assert_eq!(tts["bytes"], 14);
+    assert_eq!(std::fs::read(&audio_path).unwrap(), b"RIFFmock-audio");
+    let tts_request = tts_server.join().unwrap();
+    assert!(String::from_utf8_lossy(&tts_request).contains("hello"));
+
+    let input_audio = root.join("input.wav");
+    std::fs::write(&input_audio, b"RIFFinput-audio").unwrap();
+    let text_path = root.join("transcript.txt");
+    let stt = ok(&run(&[
+        "ai",
+        "stt",
+        "--provider",
+        "stt-local",
+        "--audio",
+        input_audio.to_str().unwrap(),
+        "--output",
+        text_path.to_str().unwrap(),
+        "--config",
+        config.to_str().unwrap(),
+        "--json",
+    ]))
+    .clone();
+    assert_eq!(stt["characters"], 14);
+    assert_eq!(std::fs::read_to_string(&text_path).unwrap(), "hello from stt");
+    let stt_request = stt_server.join().unwrap();
+    assert_eq!(stt_request, b"RIFFinput-audio");
+
+    let wrong = run(&[
+        "ai",
+        "tts",
+        "--provider",
+        "stt-local",
+        "--text",
+        "hello",
+        "--output",
+        root.join("bad.wav").to_str().unwrap(),
+        "--config",
+        config.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(wrong["ok"], false);
+    assert_eq!(wrong["error"]["code"], "invalid_argument");
+    std::fs::remove_dir_all(root).unwrap();
+}

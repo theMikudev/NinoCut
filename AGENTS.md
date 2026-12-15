@@ -20,8 +20,9 @@ model, CPU/GPU renderer, FFmpeg export, folder-scoped concurrent sessions,
 checkpoints, plugin registry, installer/updater, verification metrics, OTIO,
 glTF import/CPU 3D rasterization, HTML/CSS + text rendering, scene-to-HTML
 export, timeline playback, WASM/native effects, marketplace client, bundled
-fonts, JSON Schemas, resource governor, local daemon, and native PNG/APNG/PCM
-WAV codec primitives exist with automated tests.
+fonts, JSON Schemas, resource governor, local daemon, native PNG/APNG/PCM WAV
+codec primitives, and an HTTP TTS/STT provider client exist with automated
+tests.
 External 1.0 gates remaining: an independent security audit and a code-signing
 certificate; clean Windows validation runs on GitHub-hosted runners. Partial
 region re-render, multi-process split rendering with device-aware worker
@@ -44,9 +45,10 @@ functionality works.
    FFmpeg is the only bundled native sidecar and is used strictly for codec I/O.
 3. **Self-contained and offline-first.** Every runtime asset - engine, FFmpeg,
    fonts, schemas, skills - lives inside the installation directory. First run
-   must work without network access. The only network exception is the explicit
-   `install --github OWNER/REPO` command, which downloads and checksum-verifies
-   a release installer; there is no automatic update feed.
+   must work without network access. Network is only used by explicit commands:
+   `install --github OWNER/REPO` (checksum-verified release installer) and
+   user-configured TTS/STT endpoints (`ai tts`, `ai stt`). There is no
+   automatic update feed or background network access.
 4. **Agent-first CLI.** Every capability is reachable from the CLI. `--json`
    output is a stable contract; stdout is never polluted by logs or progress.
 5. **Determinism.** Frame indices are integers, time is rational, and the render
@@ -65,7 +67,8 @@ functionality works.
     or OS access. Capabilities are explicit and revocable.
 12. **Licensing.** Bundled components keep their licenses. FFmpeg ships as an
     LGPL build with license and source-offer information. No automatic runtime
-    downloads; `install --github` is the explicit opt-in exception.
+    downloads; `install --github` and configured AI audio endpoints are the
+    explicit opt-in exceptions.
 13. **No telemetry by default.** No analytics, tracking, or hidden network calls.
 
 ## 3. ideas.md and ideas/ - user-owned idea intake
@@ -182,7 +185,8 @@ when the user provides new context.
 | `crates/ninocut-engine` | present | Project/timeline format, asset resolution, display lists, JS scene mutation |
 | `crates/ninocut-render` | present | CPU reference rasterizer, headless wgpu renderer, PNG frames |
 | `crates/ninocut-video` | present | FFmpeg sidecar encoding and media probing |
-| `crates/ninocut-codec` | present | Native PNG sequence and PCM WAV primitives; compressed codecs stay on FFmpeg |
+| `crates/ninocut-codec` | present | Native PNG sequence/APNG and PCM WAV primitives; compressed codecs stay on FFmpeg |
+| `crates/ninocut-audio-ai` | present | Capability-gated HTTP TTS/STT provider config and client; no model download or local inference yet |
 | `crates/ninocut-verify` | present | Technical checks, SSIM/PSNR/pHash, reports, contact sheets |
 | `crates/ninocut-otio` | present | OpenTimelineIO import/export model |
 | `crates/ninocut-install` | present | Portable manifest install, PATH, uninstall |
@@ -407,6 +411,7 @@ A change is done only when:
 | `start`, `stop`, `logs` | implemented through the local daemon |
 | `session start/list/show/stop` | implemented: folder-scoped concurrent sessions, stable IDs, `--session-id`, legacy session compatibility |
 | `codec probe`, `codec apng` | implemented: native PNG/PNG-sequence/APNG/WAV detection and APNG encoding |
+| `ai providers`, `ai tts`, `ai stt` | implemented for configured HTTP(S) TTS/STT endpoints; local model download/inference pending |
 | `project create/open/close` | implemented with a persisted session; folder containment when a session is selected |
 | `project export-html` | implemented: deterministic, inert scene-to-HTML/CSS export with stable node IDs |
 | `project materialize-html` | implemented: HTML boxes become addressable scene nodes |

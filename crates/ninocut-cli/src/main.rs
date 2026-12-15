@@ -23,8 +23,8 @@ use clap::{CommandFactory, Parser};
 use serde::{Deserialize, Serialize};
 
 use cli::{
-    CheckpointCommand, Cli, CodecCommand, Command, PluginCommand, ProjectCommand, RenderCommand,
-    SessionCommand,
+    AiCommand, CheckpointCommand, Cli, CodecCommand, Command, PluginCommand, ProjectCommand,
+    RenderCommand, SessionCommand,
 };
 use ninocut_core::{
     default_install_root, BuildInfo, ErrorCode, ErrorInfo, FrameRate, NodeId, PRODUCT_NAME,
@@ -147,6 +147,7 @@ fn dispatch(
         } => dispatch_resources(config, frames.as_deref(), min_task_bytes, probe, output),
         Command::Logs { tail } => dispatch_daemon_logs(tail, output),
         Command::Plugin { command } => dispatch_plugin(command, output),
+        Command::Ai { command } => dispatch_ai(command, session_id, output),
         Command::Codec { command } => dispatch_codec(command, session_id, output),
         Command::Project { command } => dispatch_project(command, session_id, output),
         Command::Session { command } => dispatch_session(command, session_id, output),
@@ -313,6 +314,9 @@ fn capabilities() -> Vec<Capability> {
         "project.export-html",
         "codec.probe",
         "codec.apng",
+        "ai.providers",
+        "ai.tts",
+        "ai.stt",
         "project.state",
         "project.open",
         "project.close",
@@ -799,6 +803,157 @@ fn active_session(
 fn attach_session(payload: &mut serde_json::Value, session_id: Option<&str>) {
     if let Some(id) = session_id {
         payload["session"] = serde_json::Value::String(id.to_string());
+    }
+}
+
+fn ai_error(error: ninocut_audio_ai::AiError) -> ErrorInfo {
+    let code = match error.code() {
+        "invalid_config" => ErrorCode::InvalidArgument,
+        "not_found" => ErrorCode::NotFound,
+        "http" | "io" => ErrorCode::Io,
+        "unsupported" => ErrorCode::NotImplemented,
+        _ => ErrorCode::InvalidArgument,
+    };
+    ErrorInfo::new(code, error.to_string())
+}
+
+fn ai_config_path(config: Option<PathBuf>) -> PathBuf {
+    config.unwrap_or_else(ninocut_audio_ai::default_config_path)
+}
+
+fn session_output_path(
+    output_path: PathBuf,
+    session_id: Option<&str>,
+) -> Result<PathBuf, ErrorInfo> {
+    match active_session(session_id)? {
+        Some(record) => session::ensure_within(&record.folder, &output_path),
+        None => Ok(output_path),
+    }
+}
+
+fn write_output_atomically(path: &Path, bytes: &[u8], kind: &str) -> Result<(), ErrorInfo> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            ErrorInfo::new(
+                ErrorCode::Io,
+                format!("create {kind} output directory: {error}"),
+            )
+        })?;
+    }
+    let temporary = path.with_extension(format!("{kind}.tmp"));
+    std::fs::write(&temporary, bytes).map_err(|error| {
+        ErrorInfo::new(ErrorCode::Io, format!("write {kind} output: {error}"))
+    })?;
+    std::fs::rename(&temporary, path).map_err(|error| {
+        ErrorInfo::new(ErrorCode::Io, format!("finish {kind} output: {error}"))
+    })
+}
+
+fn dispatch_ai(
+    command: AiCommand,
+    session_id: Option<&str>,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    match command {
+        AiCommand::Providers { config } => {
+            let path = ai_config_path(config);
+            let config = ninocut_audio_ai::load_config(&path).map_err(ai_error)?;
+            let providers: Vec<ninocut_audio_ai::ProviderSummary> = config
+                .providers
+                .iter()
+                .map(ninocut_audio_ai::Provider::summary)
+                .collect();
+            let count = providers.len();
+            let payload = serde_json::json!({
+                "config": path.display().to_string(),
+                "providers": providers,
+                "count": count,
+            });
+            if output.is_json() {
+                output.success("ai.providers", &payload)
+            } else if providers.is_empty() {
+                println!("no AI providers configured in {}", path.display());
+                Ok(())
+            } else {
+                for provider in &providers {
+                    println!(
+                        "{:<24} {:?} {} -> {}",
+                        provider.id, provider.kind, provider.model, provider.endpoint
+                    );
+                }
+                Ok(())
+            }
+        }
+        AiCommand::Tts {
+            provider,
+            text,
+            output: output_path,
+            language,
+            voice,
+            config,
+        } => {
+            let path = ai_config_path(config);
+            let config = ninocut_audio_ai::load_config(&path).map_err(ai_error)?;
+            let provider = config
+                .provider(&provider, ninocut_audio_ai::ProviderKind::Tts)
+                .map_err(ai_error)?;
+            let request = ninocut_audio_ai::TtsRequest {
+                text: &text,
+                language: language.as_deref(),
+                voice: voice.as_deref(),
+            };
+            let audio = ninocut_audio_ai::synthesize(provider, &request).map_err(ai_error)?;
+            let destination = session_output_path(output_path, session_id)?;
+            write_output_atomically(&destination, &audio, "wav")?;
+            let mut payload = serde_json::json!({
+                "provider": provider.id,
+                "model": provider.model,
+                "output": destination.display().to_string(),
+                "bytes": audio.len(),
+                "content_type": if audio.starts_with(b"RIFF") { "audio/wav" } else { "audio/*" },
+            });
+            attach_session(&mut payload, session_id);
+            if output.is_json() {
+                output.success("ai.tts", &payload)
+            } else {
+                println!(
+                    "wrote {} bytes of audio to {}",
+                    audio.len(),
+                    destination.display()
+                );
+                Ok(())
+            }
+        }
+        AiCommand::Stt {
+            provider,
+            audio,
+            output: output_path,
+            config,
+        } => {
+            let path = ai_config_path(config);
+            let config = ninocut_audio_ai::load_config(&path).map_err(ai_error)?;
+            let provider = config
+                .provider(&provider, ninocut_audio_ai::ProviderKind::Stt)
+                .map_err(ai_error)?;
+            let audio_bytes = std::fs::read(&audio)
+                .map_err(|error| ErrorInfo::io("read STT audio", error))?;
+            let text = ninocut_audio_ai::transcribe(provider, &audio_bytes).map_err(ai_error)?;
+            let destination = session_output_path(output_path, session_id)?;
+            write_output_atomically(&destination, text.as_bytes(), "txt")?;
+            let mut payload = serde_json::json!({
+                "provider": provider.id,
+                "model": provider.model,
+                "output": destination.display().to_string(),
+                "characters": text.chars().count(),
+            });
+            attach_session(&mut payload, session_id);
+            if output.is_json() {
+                output.success("ai.stt", &payload)
+            } else {
+                println!("transcribed {} characters to {}", text.chars().count(), destination.display());
+                Ok(())
+            }
+        }
     }
 }
 

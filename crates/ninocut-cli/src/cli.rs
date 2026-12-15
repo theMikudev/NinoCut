@@ -62,6 +62,12 @@ pub enum Command {
         tail: usize,
     },
 
+    /// Capability-gated TTS/STT providers.
+    Ai {
+        #[command(subcommand)]
+        command: AiCommand,
+    },
+
     /// Native codec helpers.
     Codec {
         #[command(subcommand)]
@@ -261,6 +267,7 @@ impl Command {
             Self::Version => "version",
             Self::Capabilities => "capabilities",
             Self::Logs { .. } => "logs",
+            Self::Ai { command } => command.path(),
             Self::Codec { command } => command.path(),
             Self::Project { command } => command.path(),
             Self::Session { command } => command.path(),
@@ -273,6 +280,73 @@ impl Command {
             Self::Install { .. } => "install",
             Self::Uninstall { .. } => "uninstall",
             Self::Update { .. } => "update",
+        }
+    }
+}
+
+/// AI audio provider commands.
+#[derive(Debug, Subcommand)]
+pub enum AiCommand {
+    /// List configured providers with API keys redacted.
+    Providers {
+        /// Provider config file. Defaults to the installation's ai-providers.json.
+        #[arg(long, value_name = "FILE")]
+        config: Option<PathBuf>,
+    },
+
+    /// Synthesize speech through a configured TTS provider.
+    Tts {
+        /// Provider id from the config file.
+        #[arg(long, value_name = "ID")]
+        provider: String,
+
+        /// Text to synthesize.
+        #[arg(long, value_name = "TEXT")]
+        text: String,
+
+        /// Destination audio file.
+        #[arg(long, value_name = "FILE")]
+        output: PathBuf,
+
+        /// Optional language override.
+        #[arg(long, value_name = "LANG")]
+        language: Option<String>,
+
+        /// Optional voice override.
+        #[arg(long, value_name = "VOICE")]
+        voice: Option<String>,
+
+        /// Provider config file.
+        #[arg(long, value_name = "FILE")]
+        config: Option<PathBuf>,
+    },
+
+    /// Transcribe audio through a configured STT provider.
+    Stt {
+        /// Provider id from the config file.
+        #[arg(long, value_name = "ID")]
+        provider: String,
+
+        /// Audio file to transcribe (WAV).
+        #[arg(long, value_name = "FILE")]
+        audio: PathBuf,
+
+        /// Destination text file.
+        #[arg(long, value_name = "FILE")]
+        output: PathBuf,
+
+        /// Provider config file.
+        #[arg(long, value_name = "FILE")]
+        config: Option<PathBuf>,
+    },
+}
+
+impl AiCommand {
+    fn path(&self) -> &'static str {
+        match self {
+            Self::Providers { .. } => "ai.providers",
+            Self::Tts { .. } => "ai.tts",
+            Self::Stt { .. } => "ai.stt",
         }
     }
 }

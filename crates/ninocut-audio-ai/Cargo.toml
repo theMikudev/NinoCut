@@ -1,0 +1,14 @@
+[package]
+name = "ninocut-audio-ai"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Capability-gated TTS/STT provider client for NinoCut."
+publish = false
+
+[dependencies]
+base64 = "0.22"
+ninocut-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq = { version = "2.12", default-features = false, features = ["tls"] }

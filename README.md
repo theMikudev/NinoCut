@@ -128,7 +128,8 @@ agents / scripts
 | `ninocut-text` | present | Unicode shaping, line layout, glyph rasterization |
 | `ninocut-js` | present | Embedded Boa runtime, DOM subset, deterministic timers/events |
 | `ninocut-video` | present | FFmpeg sidecar encoding and media probing |
-| `ninocut-codec` | present | Native PNG sequence and PCM WAV primitives (ADR 0010 foundation) |
+| `ninocut-codec` | present | Native PNG sequence/APNG and PCM WAV primitives (ADR 0010 foundation) |
+| `ninocut-audio-ai` | present | TTS/STT provider config and HTTP client (M15 first stage) |
 | `ninocut-3d` | present | glTF import, CPU rasterizer, optional wgpu 3D |
 | `ninocut-verify` | present | Technical checks, SSIM/PSNR/pHash, reports, contact sheets |
 | `ninocut-plugins` | present | Manifests, registry, WASM/native effects, signed marketplace |
@@ -156,6 +157,10 @@ Working, tested slices:
   deterministic PNG/PNG-sequence and APNG I/O, PCM16 WAV I/O, and magic-byte
   probing; `codec probe` and `codec apng` expose the foundation. Compressed
   codecs remain on FFmpeg until the M14 gates are met.
+- **AI audio providers:** `ninocut-audio-ai` validates `ninocut.ai/v1`
+  provider configs and `ai providers/tts/stt` talk to user-configured HTTP(S)
+  TTS/STT endpoints with optional bearer keys. Model download and local
+  inference are still planned.
 - **Rendering:** scene or project to PNG or MP4, single frame or range, CPU or
   headless wgpu backend, alpha, transforms, groups, images, text, static HTML
   backgrounds/text, animation evaluation, deterministic frames.
@@ -469,7 +474,8 @@ crates/ninocut-html/           HTML/CSS compiler and layout
 crates/ninocut-text/           shaping, line layout, glyph rasterization
 crates/ninocut-3d/             glTF/GLB import and 3D model
 crates/ninocut-video/          FFmpeg sidecar export/probe
-crates/ninocut-codec/          native PNG sequence + PCM WAV primitives
+crates/ninocut-codec/          native PNG sequence/APNG + PCM WAV primitives
+crates/ninocut-audio-ai/       TTS/STT provider config and HTTP client
 crates/ninocut-verify/         SSIM/PSNR/pHash, checks, reports
 crates/ninocut-plugins/        manifests, capabilities, local registry
 crates/ninocut-otio/           OpenTimelineIO import/export

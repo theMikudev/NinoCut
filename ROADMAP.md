@@ -541,11 +541,13 @@ Remaining: compressed video/audio codecs and MP4/WebM/MKV containers, then the
 coverage/determinism/performance gates before removing FFmpeg. From
 `ideas/2026-12-14-kein-ffmpeg.md`, ADR 0010.
 
-### M15 - AI audio providers (TTS/STT) (planned)
+### M15 - AI audio providers (TTS/STT) (in progress)
 
-User-configured local HuggingFace models (for example Kokoro/Kitten TTS, Whisper
-sizes, Parakeet) and remote endpoints with model ID, URL, endpoint type, and
-optional API key. Capability-gated, offline models supported. From
+Implemented: `ninocut.ai/v1` provider config, `ai providers`, `ai tts`,
+`ai stt`, an HTTP(S) endpoint client with optional bearer key, response size
+limits, key redaction, and mock-server tests. Remaining: model download and
+installation from HuggingFace, curated presets (Kokoro/Kitten TTS, Whisper
+sizes, Parakeet), and local inference. From
 `ideas/2026-12-14-tts-and-stt-for-the-ai.md`.
 
 ## 11. Status, idea intake, and change policy

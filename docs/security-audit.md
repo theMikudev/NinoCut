@@ -27,17 +27,22 @@ verified by SHA-256 before execution.
 - Folder-scoped sessions validate IDs, write records atomically, and enforce
   canonical folder containment for project and output paths; stopping a session
   never deletes the folder.
-- The engine has no telemetry, analytics, or automatic update feed. The single
-  explicit network path is `install --github OWNER/REPO`: it fetches GitHub
+- The engine has no telemetry, analytics, or automatic update feed. Explicit
+  network paths are `install --github OWNER/REPO` and configured TTS/STT
+  endpoints used by `ai tts`/`ai stt`. The installer path fetches GitHub
   release metadata and one asset over HTTPS, requires the GitHub asset digest
   or a same-release `.sha256` asset, and executes the downloaded installer.
   The checksum proves transport integrity, not that the release account was not
   compromised; the downloaded executable is not code-signed. Every other
   runtime asset is embedded and installed offline.
+- The AI audio client sends one explicit request to the user-configured
+  HTTP(S) endpoint and stores the optional bearer key only in the user config;
+  `ai providers` reports `has_api_key`, never the key. It does not download
+  models or run background requests.
 
 ## Evidence
 
-- `cargo test --workspace`: 838 tests pass (JS sandbox, WASM host, native
+- `cargo test --workspace`: 845 tests pass (JS sandbox, WASM host, native
   host/policy, path traversal, install/update/uninstall, schema validation).
 - `cargo check --workspace --all-targets`: clean.
 - Unsafe inventory: 17 unsafe blocks/declarations, all in Windows process
