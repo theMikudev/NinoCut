@@ -13,7 +13,7 @@ pub enum ProviderKind {
     Stt,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Provider {
     pub id: String,
     pub kind: ProviderKind,
@@ -58,6 +58,22 @@ pub struct ProviderSummary {
     pub language: Option<String>,
     pub voice: Option<String>,
     pub has_api_key: bool,
+}
+
+impl std::fmt::Debug for Provider {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Provider")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("model", &self.model)
+            .field("endpoint", &self.endpoint)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("language", &self.language)
+            .field("voice", &self.voice)
+            .field("timeout_ms", &self.timeout_ms)
+            .finish()
+    }
 }
 
 impl Provider {
@@ -216,6 +232,9 @@ mod tests {
         assert!(summary.has_api_key);
         let json = serde_json::to_string(&summary).unwrap();
         assert!(!json.contains("secret"));
+        let debug = format!("{:?}", config.provider("tts-a", ProviderKind::Tts).unwrap());
+        assert!(debug.contains("redacted"));
+        assert!(!debug.contains("secret"));
     }
 
     #[test]
