@@ -48,6 +48,12 @@ verified by SHA-256 before execution.
   5-minute soak with 12,737 frames, 0 errors, and 0 determinism mismatches; the
   built binary reports `source_commit` 0b722f9 and `build_id` 49512934088-1,
   and the matrix report derives `source_commit` from that binary.
+- Release `v0.1.1` (tag commit 21bad34, workflow 49527369753) publishes
+  `ninocut.exe` with SHA-256 `ad3e8bdd…`, its checksum, and a matrix report
+  whose `source_commit` and `executable_sha256` match the release asset.
+- 2-hour soak `docs/soak-report.json`: completed, 180,695 frames, 0 errors,
+  0 determinism mismatches, 31.86 MiB cache under the 32 MiB budget, 47.06 MiB
+  peak RSS (harness commit 0d3e99e).
 - FFmpeg and the OFL font are embedded/offline. The only HTTP client is
   `crates/ninocut-cli/src/github_install.rs`, used solely by the explicit
   `install --github` command; there is no automatic update feed.
