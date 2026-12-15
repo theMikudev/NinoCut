@@ -17,6 +17,8 @@ This file records the release gate evidence for v0.1.1.
 ## Tests and clean-runner matrix
 
 - Local cargo test --workspace: 808 tests, 0 failures at commit 21bad34.
+- GitHub Actions windows-latest CI run 49527365924 on tag commit 21bad34:
+  success.
 - GitHub Actions windows-latest CI run 49512934088 (commit 0b722f9):
   full test matrix, install matrix 12/12, short soak 12,737 frames, 0 errors.
 - Release workflow matrix: 12/12, source_commit 21bad34, binary_version 0.1.1,
