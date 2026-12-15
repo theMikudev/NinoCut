@@ -1,0 +1,1118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>NinoCut Ideas</title>
+<style>
+:root {
+  --bg: #0b0e13;
+  --bg-glow: rgba(89, 200, 255, 0.09);
+  --panel: #111722;
+  --panel-2: #161e2b;
+  --panel-3: #1b2433;
+  --border: #243040;
+  --border-soft: #1c2635;
+  --text: #e9eef6;
+  --muted: #94a0b4;
+  --muted-2: #6d7a8e;
+  --accent: #7ee7b0;
+  --accent-dim: rgba(126, 231, 176, 0.12);
+  --blue: #59c8ff;
+  --amber: #ffcc66;
+  --red: #ff7a8a;
+  --shadow: 0 24px 80px rgba(0, 0, 0, 0.45);
+  --radius: 16px;
+  --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --mono: ui-monospace, "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-family: var(--font);
+  background:
+    radial-gradient(900px 500px at 8% -10%, var(--bg-glow), transparent 60%),
+    radial-gradient(700px 450px at 100% 0%, rgba(126, 231, 176, 0.05), transparent 55%),
+    var(--bg);
+  -webkit-font-smoothing: antialiased;
+}
+button, input, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+::selection { background: rgba(126, 231, 176, 0.28); }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #2a3547; border-radius: 20px; border: 2px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-track { background: transparent; }
+
+#app { display: flex; flex-direction: column; height: 100vh; }
+
+.topbar {
+  height: 78px;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 0 26px;
+  border-bottom: 1px solid var(--border-soft);
+  background: rgba(11, 14, 19, 0.72);
+  backdrop-filter: blur(18px);
+  z-index: 5;
+}
+.brand { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.mark {
+  width: 40px; height: 40px; border-radius: 12px;
+  display: grid; place-items: center;
+  background: linear-gradient(145deg, var(--accent), var(--blue));
+  color: #071018;
+  font-weight: 900; font-size: 20px; letter-spacing: -0.04em;
+  box-shadow: 0 8px 26px rgba(126, 231, 176, 0.22);
+}
+.brand h1 { margin: 0; font-size: 17px; letter-spacing: -0.02em; }
+.brand p { margin: 2px 0 0; color: var(--muted-2); font-size: 11.5px; letter-spacing: 0.02em; }
+.top-actions { display: flex; align-items: center; gap: 8px; }
+button.ghost, button.primary, button.danger, button.icon {
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  border-radius: 10px;
+  padding: 9px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  transition: border-color .16s, background .16s, transform .16s, color .16s;
+}
+button.ghost:hover, button.icon:hover { border-color: #35455c; background: var(--panel-3); }
+button.ghost:active, button.primary:active, button.icon:active { transform: translateY(1px); }
+button.primary { background: var(--accent); color: #06130d; border-color: transparent; }
+button.primary:hover { background: #95f0c2; }
+button.danger { color: var(--red); border-color: rgba(255, 122, 138, 0.25); background: rgba(255, 122, 138, 0.07); }
+button.danger:hover { background: rgba(255, 122, 138, 0.13); }
+button:disabled { opacity: .55; cursor: not-allowed; transform: none !important; }
+button.icon { padding: 9px 11px; font-size: 15px; line-height: 1; }
+
+.notice {
+  flex: 0 0 auto;
+  padding: 10px 26px;
+  font-size: 12.5px;
+  color: #1b1205;
+  background: var(--amber);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.2);
+}
+
+.layout {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 344px minmax(0, 1fr);
+}
+
+.sidebar {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border-soft);
+  background: rgba(17, 23, 34, 0.55);
+}
+.sidebar-top { padding: 18px 18px 12px; }
+.search {
+  display: flex; align-items: center; gap: 9px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.search span { color: var(--muted-2); font-size: 13px; }
+.search input {
+  flex: 1; min-width: 0; border: 0; outline: 0; background: transparent;
+  font-size: 13px;
+}
+.search input::placeholder { color: var(--muted-2); }
+.filters {
+  display: flex; flex-wrap: wrap; gap: 6px;
+  padding: 0 18px 14px;
+}
+.filter {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.filter:hover { color: var(--text); background: var(--panel-2); }
+.filter.active { color: var(--text); background: var(--panel-3); border-color: var(--border); }
+.filter .count { color: var(--muted-2); margin-left: 4px; font-weight: 500; }
+
+.idea-list { flex: 1 1 auto; overflow-y: auto; padding: 0 12px 16px; }
+.list-empty { padding: 28px 14px; color: var(--muted-2); font-size: 13px; line-height: 1.6; text-align: center; }
+.idea-card {
+  width: 100%;
+  display: flex; align-items: flex-start; gap: 10px;
+  text-align: left;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 12px;
+  padding: 11px 12px;
+  margin-bottom: 3px;
+  transition: background .14s, border-color .14s;
+}
+.idea-card:hover { background: var(--panel); }
+.idea-card.selected { background: var(--panel-2); border-color: var(--border); }
+.status-dot {
+  width: 7px; height: 7px; border-radius: 50%; margin-top: 6px; flex: 0 0 auto;
+  background: var(--muted-2);
+  box-shadow: 0 0 0 3px rgba(148, 160, 180, 0.08);
+}
+.status-dot.new { background: var(--blue); box-shadow: 0 0 0 3px rgba(89, 200, 255, 0.12); }
+.status-dot.needs-clarification { background: var(--amber); box-shadow: 0 0 0 3px rgba(255, 204, 102, 0.12); }
+.status-dot.accepted { background: var(--accent); box-shadow: 0 0 0 3px rgba(126, 231, 176, 0.12); }
+.status-dot.rejected { background: var(--red); box-shadow: 0 0 0 3px rgba(255, 122, 138, 0.10); }
+.idea-card-main { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.idea-card-title {
+  font-size: 13px; font-weight: 650; line-height: 1.35;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.idea-card-sub { color: var(--muted-2); font-size: 11px; }
+
+.sidebar-foot {
+  flex: 0 0 auto;
+  border-top: 1px solid var(--border-soft);
+  padding: 11px 18px 13px;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  color: var(--muted-2); font-size: 10.5px;
+}
+#dataDir { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+
+main { min-width: 0; min-height: 0; overflow-y: auto; }
+.main-inner { width: min(940px, 100%); margin: 0 auto; padding: 40px 44px 72px; }
+
+.empty-hero {
+  min-height: 60vh;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  text-align: center; gap: 10px; padding: 40px;
+}
+.empty-mark {
+  width: 58px; height: 58px; border-radius: 18px;
+  display: grid; place-items: center;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--accent);
+  font-size: 24px;
+  margin-bottom: 4px;
+}
+.empty-hero h2 { margin: 0; font-size: 20px; letter-spacing: -0.02em; }
+.empty-hero p { margin: 0 0 12px; color: var(--muted); font-size: 13.5px; max-width: 420px; line-height: 1.6; }
+
+.idea-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; }
+.eyebrow { color: var(--muted-2); font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.01em; margin-bottom: 8px; }
+.idea-head h2 { margin: 0 0 10px; font-size: clamp(24px, 3vw, 34px); line-height: 1.14; letter-spacing: -0.035em; }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  border-radius: 999px; padding: 4px 10px;
+  font-size: 10.5px; font-weight: 700; letter-spacing: 0.02em;
+  border: 1px solid var(--border);
+  background: var(--panel-2); color: var(--muted);
+}
+.chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.chip.new { color: var(--blue); border-color: rgba(89, 200, 255, 0.25); background: rgba(89, 200, 255, 0.08); }
+.chip.needs-clarification { color: var(--amber); border-color: rgba(255, 204, 102, 0.25); background: rgba(255, 204, 102, 0.08); }
+.chip.accepted { color: var(--accent); border-color: rgba(126, 231, 176, 0.25); background: rgba(126, 231, 176, 0.08); }
+.chip.rejected { color: var(--red); border-color: rgba(255, 122, 138, 0.25); background: rgba(255, 122, 138, 0.07); }
+
+.tabs {
+  display: flex; gap: 4px;
+  margin: 30px 0 22px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.tab {
+  border: 0; background: transparent; color: var(--muted);
+  padding: 10px 13px 12px;
+  font-size: 12.5px; font-weight: 650;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+}
+.tab:hover { color: var(--text); }
+.tab.active { color: var(--text); border-bottom-color: var(--accent); }
+
+.prose { color: #d3dbe8; font-size: 14px; line-height: 1.72; overflow-wrap: anywhere; }
+.prose > :first-child { margin-top: 0; }
+.prose > :last-child { margin-bottom: 0; }
+.prose h2, .prose h3, .prose h4, .prose h5 { color: var(--text); line-height: 1.3; margin: 1.4em 0 .55em; letter-spacing: -0.01em; }
+.prose h2 { font-size: 19px; } .prose h3 { font-size: 16px; } .prose h4, .prose h5 { font-size: 14px; }
+.prose p { margin: 0 0 .9em; }
+.prose ul { margin: .3em 0 1em; padding-left: 1.25em; }
+.prose li { margin: .22em 0; }
+.prose code { font-family: var(--mono); font-size: .88em; background: var(--panel-3); border: 1px solid var(--border-soft); border-radius: 5px; padding: 1px 5px; }
+.prose pre { background: #0b1018; border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; overflow: auto; }
+.prose pre code { background: transparent; border: 0; padding: 0; font-size: 12px; }
+.prose a { color: var(--blue); text-decoration: none; border-bottom: 1px solid rgba(89, 200, 255, .3); }
+.prose a:hover { border-bottom-color: var(--blue); }
+.prose strong { color: var(--text); }
+
+.section-block { margin-top: 30px; }
+.section-label {
+  display: flex; align-items: center; gap: 8px;
+  color: var(--muted-2); font-size: 10.5px; font-weight: 750;
+  letter-spacing: .09em; text-transform: uppercase;
+  margin: 0 0 11px;
+}
+.section-label::after { content: ""; height: 1px; flex: 1; background: var(--border-soft); }
+
+.conversation { display: flex; flex-direction: column; gap: 12px; margin-bottom: 22px; }
+.message {
+  border: 1px solid var(--border);
+  background: var(--panel);
+  border-radius: 14px;
+  padding: 15px 17px;
+}
+.message.agent { border-color: rgba(126, 231, 176, 0.16); background: linear-gradient(180deg, rgba(126, 231, 176, 0.045), transparent 70%), var(--panel); }
+.message header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 9px; }
+.message .author { font-size: 11px; font-weight: 750; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.message.agent .author { color: var(--accent); }
+.message .date { font-family: var(--mono); font-size: 10px; color: var(--muted-2); }
+.empty-inline { color: var(--muted-2); font-size: 13px; line-height: 1.65; border: 1px dashed var(--border); border-radius: 12px; padding: 20px; text-align: center; }
+
+.composer {
+  border: 1px solid var(--border);
+  background: var(--panel);
+  border-radius: 14px;
+  padding: 12px;
+}
+.composer textarea {
+  width: 100%; min-height: 96px; resize: vertical;
+  border: 0; outline: 0; background: transparent;
+  font-size: 13.5px; line-height: 1.6; color: var(--text);
+}
+.composer textarea::placeholder { color: var(--muted-2); }
+.composer-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 8px; }
+.composer-hint { color: var(--muted-2); font-size: 10.5px; }
+
+.modal {
+  position: fixed; inset: 0; z-index: 50;
+  display: grid; place-items: center;
+  padding: 24px;
+  background: rgba(4, 7, 12, 0.72);
+  backdrop-filter: blur(10px);
+  animation: fade .16s ease-out;
+}
+@keyframes fade { from { opacity: 0; } }
+.modal-card {
+  width: min(700px, 100%);
+  max-height: min(88vh, 900px);
+  overflow-y: auto;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  box-shadow: var(--shadow);
+  padding: 26px;
+  animation: rise .18s ease-out;
+}
+@keyframes rise { from { transform: translateY(8px); opacity: .6; } }
+.modal-card.wide { width: min(900px, 100%); }
+.modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; margin-bottom: 20px; }
+.modal-head h2 { margin: 0; font-size: 20px; letter-spacing: -.02em; }
+.modal-head p { margin: 5px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+.modal-close {
+  border: 1px solid var(--border); background: var(--panel-2);
+  border-radius: 9px; width: 32px; height: 32px; flex: 0 0 auto;
+  color: var(--muted); font-size: 17px; line-height: 1;
+}
+.modal-close:hover { color: var(--text); background: var(--panel-3); }
+.form-grid { display: grid; gap: 14px; }
+.field { display: grid; gap: 7px; }
+.field label { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+.field input, .field textarea {
+  width: 100%;
+  border: 1px solid var(--border);
+  background: #0d131d;
+  border-radius: 10px;
+  padding: 11px 13px;
+  font-size: 13.5px;
+  outline: none;
+  transition: border-color .15s, box-shadow .15s;
+}
+.field textarea { min-height: 108px; resize: vertical; line-height: 1.6; }
+.field input:focus, .field textarea:focus { border-color: rgba(126, 231, 176, 0.45); box-shadow: 0 0 0 3px rgba(126, 231, 176, 0.08); }
+.field input::placeholder, .field textarea::placeholder { color: var(--muted-2); }
+.modal-error { margin-top: 12px; color: var(--red); font-size: 12.5px; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.modal-foot { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border-soft); color: var(--muted-2); font-size: 10.5px; }
+.modal-foot code { font-family: var(--mono); }
+
+.toast {
+  position: fixed; right: 22px; bottom: 22px; z-index: 80;
+  max-width: 380px;
+  padding: 12px 15px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--panel-3);
+  color: var(--text);
+  font-size: 12.5px;
+  box-shadow: 0 16px 50px rgba(0, 0, 0, .4);
+  opacity: 0; transform: translateY(8px); pointer-events: none;
+  transition: opacity .18s, transform .18s;
+}
+.toast.show { opacity: 1; transform: translateY(0); }
+.toast.success { border-color: rgba(126, 231, 176, .3); }
+.toast.error { border-color: rgba(255, 122, 138, .35); color: #ffd9de; }
+
+.goodbye { height: 100vh; display: grid; place-items: center; text-align: center; padding: 30px; }
+.goodbye h1 { font-size: 24px; margin: 0 0 8px; }
+.goodbye p { color: var(--muted); margin: 0; }
+
+@media (max-width: 900px) {
+  .topbar { height: auto; padding: 14px 18px; flex-wrap: wrap; }
+  .layout { grid-template-columns: 1fr; grid-template-rows: minmax(220px, 40vh) 1fr; }
+  .sidebar { border-right: 0; border-bottom: 1px solid var(--border-soft); }
+  .main-inner { padding: 26px 20px 60px; }
+  .idea-head { flex-direction: column; gap: 14px; }
+  .top-actions { width: 100%; justify-content: flex-end; }
+  .modal { padding: 12px; }
+  .modal-card { padding: 20px; border-radius: 16px; }
+}
+</style>
+</head><body>
+<div id="app">
+  <header class="topbar">
+    <div class="brand">
+      <div class="mark">N</div>
+      <div>
+        <h1>NinoCut Ideas</h1>
+        <p>User inbox &middot; local only</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button id="rulesBtn" class="ghost" type="button">Rules</button>
+      <button id="refreshBtn" class="icon" type="button" title="Refresh inbox" aria-label="Refresh inbox">&#8635;</button>
+      <button id="newBtn" class="primary" type="button">+ New idea</button>
+    </div>
+  </header>
+
+  <div id="notice" class="notice" hidden></div>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <label class="search">
+          <span aria-hidden="true">&#9906;</span>
+          <input id="searchInput" type="search" placeholder="Search the inbox..." autocomplete="off" aria-label="Search ideas">
+        </label>
+      </div>
+
+      <div class="filters" id="filters">
+        <button class="filter active" data-filter="all" type="button">All <span class="count" id="countAll">0</span></button>
+        <button class="filter" data-filter="new" type="button">New <span class="count" id="countNew">0</span></button>
+        <button class="filter" data-filter="needs clarification" type="button">Questions <span class="count" id="countQuestions">0</span></button>
+        <button class="filter" data-filter="accepted" type="button">Accepted <span class="count" id="countAccepted">0</span></button>
+        <button class="filter" data-filter="rejected" type="button">Rejected <span class="count" id="countRejected">0</span></button>
+      </div>
+
+      <div class="idea-list" id="ideaList" aria-live="polite"></div>
+
+      <div class="sidebar-foot">
+        <span id="dataDir" title="">ideas/</span>
+        <span id="version"></span>
+      </div>
+    </aside>
+
+    <main id="main">
+      <div class="main-inner">
+        <div class="empty-hero" id="mainEmpty">
+          <div class="empty-mark" aria-hidden="true">&#10022;</div>
+          <h2>No idea selected</h2>
+          <p>Pick an entry from the inbox, or write down a new idea. The app stores every idea as its own Markdown file in the <code>ideas/</code> folder.</p>
+          <button id="emptyNewBtn" class="primary" type="button">+ New idea</button>
+        </div>
+
+        <article id="ideaView" hidden>
+          <div class="idea-head">
+            <div>
+              <div class="eyebrow" id="ideaMeta"></div>
+              <h2 id="ideaTitle"></h2>
+              <span class="chip" id="ideaStatus"></span>
+            </div>
+            <button id="editBtn" class="ghost" type="button">Edit idea</button>
+          </div>
+
+          <div class="tabs" role="tablist" aria-label="Idea sections">
+            <button class="tab active" data-tab="idea" type="button" role="tab" aria-selected="true">Idea</button>
+            <button class="tab" data-tab="triage" type="button" role="tab" aria-selected="false">Triage</button>
+            <button class="tab" data-tab="conversation" type="button" role="tab" aria-selected="false">Conversation</button>
+          </div>
+
+          <section id="tab-idea" role="tabpanel">
+            <div class="prose" id="ideaDetails"></div>
+            <div class="section-block">
+              <div class="section-label">Why it matters</div>
+              <div class="prose" id="ideaWhy"></div>
+            </div>
+          </section>
+
+          <section id="tab-triage" role="tabpanel" hidden>
+            <div class="prose" id="ideaTriage"></div>
+          </section>
+
+          <section id="tab-conversation" role="tabpanel" hidden>
+            <div class="conversation" id="conversationList"></div>
+            <form class="composer" id="replyForm">
+              <textarea id="replyText" placeholder="Write a reply, an answer to a triage question, or more context..." aria-label="Reply"></textarea>
+              <div class="composer-foot">
+                <span class="composer-hint">Ctrl+Enter to send</span>
+                <button class="primary" id="replyBtn" type="submit">Send reply</button>
+              </div>
+            </form>
+          </section>
+        </article>
+      </div>
+    </main>
+  </div>
+</div>
+
+<div class="modal" id="ideaModal" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-head">
+      <div>
+        <h2 id="modalTitle">New idea</h2>
+        <p>One Markdown file per idea. The title becomes the file name.</p>
+      </div>
+      <button class="modal-close" id="closeModalBtn" type="button" aria-label="Close">&times;</button>
+    </div>
+    <form id="ideaForm" class="form-grid">
+      <div class="field">
+        <label for="fieldTitle">Title</label>
+        <input id="fieldTitle" maxlength="120" placeholder="A short name for the idea" autocomplete="off" required>
+      </div>
+      <div class="field">
+        <label for="fieldDetails">Details</label>
+        <textarea id="fieldDetails" placeholder="What should NinoCut do?"></textarea>
+      </div>
+      <div class="field">
+        <label for="fieldWhy">Why it matters</label>
+        <textarea id="fieldWhy" placeholder="What problem does it solve?"></textarea>
+      </div>
+      <div class="modal-error" id="modalError" hidden></div>
+      <div class="modal-actions">
+        <button class="ghost" id="cancelModalBtn" type="button">Cancel</button>
+        <button class="primary" id="submitModal" type="submit">Send idea</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="modal" id="rulesModal" hidden>
+  <div class="modal-card wide" role="dialog" aria-modal="true" aria-labelledby="rulesTitle">
+    <div class="modal-head">
+      <div>
+        <h2 id="rulesTitle">Idea rules</h2>
+        <p>This is <code>ideas.md</code> from the project root. The app never edits it.</p>
+      </div>
+      <button class="modal-close" id="closeRulesBtn" type="button" aria-label="Close">&times;</button>
+    </div>
+    <div class="prose" id="rulesBody"></div>
+    <div class="modal-foot">
+      <span id="rulesPath"></span>
+      <button class="danger" id="quitBtn" type="button">Quit app</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+</body>
+</html><script>
+"use strict";
+
+const TOKEN = "%%IDEAS_TOKEN%%";
+const STATUS_LABELS = {
+  "new": "New",
+  "needs clarification": "Needs clarification",
+  "accepted": "Accepted",
+  "rejected": "Rejected"
+};
+
+const state = {
+  ideas: [],
+  rules: "",
+  rulesPath: "",
+  dataDir: "",
+  version: "",
+  selectedId: null,
+  filter: "all",
+  query: "",
+  tab: "idea",
+  editingId: null
+};
+
+const $ = (id) => document.getElementById(id);
+
+function escapeHtml(value) {
+  return String(value == null ? "" : value).replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    "\"": "&quot;",
+    "'": "&#39;"
+  }[character]));
+}
+
+function statusKey(status) {
+  const value = String(status || "new").trim().toLowerCase();
+  if (value === "needs clarification" || value === "needs-clarification" || value === "clarification") {
+    return "needs clarification";
+  }
+  if (value === "new" || value === "accepted" || value === "rejected") {
+    return value;
+  }
+  return "unknown";
+}
+
+function statusLabel(status) {
+  const key = statusKey(status);
+  return key === "unknown" ? String(status || "Unknown") : STATUS_LABELS[key];
+}
+
+function statusClass(status) {
+  return statusKey(status).replace(/\s+/g, "-");
+}
+
+function formatDate(value) {
+  if (!value) return "unknown";
+  const text = String(value);
+  const match = text.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/);
+  return match ? match[1] + " " + match[2] : text;
+}
+
+function shortDate(value) {
+  if (!value) return "no date";
+  const text = String(value);
+  const match = text.match(/^(\d{4}-\d{2}-\d{2})/);
+  return match ? match[1] : text.slice(0, 10);
+}
+
+async function api(path, options = {}) {
+  const headers = { "X-Ideas-Token": TOKEN };
+  if (options.body !== undefined) headers["Content-Type"] = "application/json";
+  const response = await fetch(path, {
+    method: options.method || "GET",
+    headers,
+    body: options.body,
+    cache: "no-store",
+    credentials: "same-origin"
+  });
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+  if (!response.ok || !payload || payload.ok === false) {
+    const message = payload && payload.error ? payload.error : "Request failed (" + response.status + ").";
+    throw new Error(message);
+  }
+  return payload.data;
+}
+
+function showNotice(message) {
+  const notice = $("notice");
+  notice.textContent = message;
+  notice.hidden = false;
+}
+
+function hideNotice() {
+  $("notice").hidden = true;
+}
+
+let toastTimer = 0;
+function toast(message, kind = "info") {
+  const element = $("toast");
+  element.textContent = message;
+  element.className = "toast show " + kind;
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    element.className = "toast";
+  }, 4200);
+}
+
+function showModalError(message) {
+  const element = $("modalError");
+  element.textContent = message;
+  element.hidden = false;
+}
+
+function currentIdea() {
+  return state.ideas.find((idea) => idea.id === state.selectedId) || null;
+}
+
+async function bootstrap({ initial = false } = {}) {
+  try {
+    const data = await api("/api/bootstrap");
+    state.ideas = Array.isArray(data.ideas) ? data.ideas : [];
+    state.rules = data.rules || "";
+    state.rulesPath = data.rulesPath || "";
+    state.dataDir = data.dataDir || "";
+    state.version = data.version || "";
+
+    if (state.selectedId && !state.ideas.some((idea) => idea.id === state.selectedId)) {
+      state.selectedId = null;
+    }
+    if (!state.selectedId && state.ideas.length > 0) {
+      state.selectedId = state.ideas[0].id;
+    }
+
+    $("dataDir").textContent = state.dataDir || "ideas/";
+    $("dataDir").title = state.dataDir || "";
+    $("version").textContent = state.version ? "v" + state.version : "";
+
+    hideNotice();
+    render();
+    if (initial) {
+      window.setInterval(poll, 15000);
+    }
+    return true;
+  } catch (error) {
+    showNotice("Cannot reach the local Ideas service. " + error.message);
+    return false;
+  }
+}
+
+async function poll() {
+  try {
+    await api("/api/ping", { method: "POST" });
+    if (state.editingId || document.querySelector(".modal:not([hidden])")) {
+      return;
+    }
+    await bootstrap();
+  } catch (error) {
+    showNotice("The local Ideas service is not reachable. " + error.message);
+  }
+}
+
+function visibleIdeas() {
+  const query = state.query.trim().toLowerCase();
+  return state.ideas.filter((idea) => {
+    if (state.filter !== "all" && statusKey(idea.status) !== state.filter) {
+      return false;
+    }
+    if (!query) {
+      return true;
+    }
+    const haystack = [idea.title, idea.details, idea.why, idea.triage, idea.conversation]
+      .join("\n")
+      .toLowerCase();
+    return haystack.includes(query);
+  });
+}
+
+function render() {
+  renderList();
+  renderMain();
+  renderCounts();
+}
+
+function renderList() {
+  const list = $("ideaList");
+  const ideas = visibleIdeas();
+  if (ideas.length === 0) {
+    list.innerHTML = '<div class="list-empty">' + (
+      state.ideas.length === 0
+        ? "No ideas yet.<br>Click <strong>New idea</strong> to write the first one."
+        : "No ideas match this filter."
+    ) + "</div>";
+    return;
+  }
+
+  list.innerHTML = ideas.map((idea) => {
+    const selected = idea.id === state.selectedId ? " selected" : "";
+    return '<button class="idea-card' + selected + '" type="button" data-id="' + escapeHtml(idea.id) + '">' +
+      '<span class="status-dot ' + statusClass(idea.status) + '"></span>' +
+      '<span class="idea-card-main">' +
+        '<span class="idea-card-title">' + escapeHtml(idea.title) + '</span>' +
+        '<span class="idea-card-sub">' + escapeHtml(statusLabel(idea.status)) + ' &middot; ' + escapeHtml(shortDate(idea.updated || idea.created)) + '</span>' +
+      '</span>' +
+    '</button>';
+  }).join("");
+}
+
+function renderCounts() {
+  const counts = { all: state.ideas.length, "new": 0, "needs clarification": 0, accepted: 0, rejected: 0 };
+  for (const idea of state.ideas) {
+    const key = statusKey(idea.status);
+    if (Object.prototype.hasOwnProperty.call(counts, key)) {
+      counts[key] += 1;
+    }
+  }
+  document.querySelectorAll(".filter").forEach((button) => {
+    const key = button.dataset.filter;
+    button.classList.toggle("active", key === state.filter);
+    const count = button.querySelector(".count");
+    if (count) {
+      count.textContent = String(counts[key] == null ? 0 : counts[key]);
+    }
+  });
+}
+
+function renderMain() {
+  const idea = currentIdea();
+  if (!idea) {
+    $("mainEmpty").hidden = false;
+    $("ideaView").hidden = true;
+    return;
+  }
+
+  $("mainEmpty").hidden = true;
+  $("ideaView").hidden = false;
+  $("ideaTitle").textContent = idea.title;
+  $("ideaStatus").className = "chip " + statusClass(idea.status);
+  $("ideaStatus").textContent = statusLabel(idea.status);
+  $("ideaMeta").textContent = idea.id + "  \u00b7  updated " + formatDate(idea.updated || idea.created) +
+    (idea.created ? "  \u00b7  created " + formatDate(idea.created) : "");
+
+  $("ideaDetails").innerHTML = markdown(idea.details || "No details yet.");
+  $("ideaWhy").innerHTML = markdown(idea.why || "Not specified yet.");
+  $("ideaTriage").innerHTML = markdown(idea.triage || "No triage yet. The next agent session will review this idea.");
+  renderConversation(idea);
+  setTab(state.tab);
+}
+
+function conversationEntries(raw) {
+  const text = String(raw || "").trim();
+  if (!text || text === "_No replies yet._") {
+    return [];
+  }
+  const chunks = text.split(/^### /m).filter((chunk) => chunk.trim().length > 0);
+  if (chunks.length === 0) {
+    return [{ date: "", author: "user", body: text }];
+  }
+  return chunks.map((chunk) => {
+    const lines = chunk.split("\n");
+    const heading = (lines.shift() || "").trim();
+    const body = lines.join("\n").trim();
+    const match = heading.match(/^(.*?)\s+-\s+(user|agent)\s*$/i);
+    return {
+      date: match ? match[1].trim() : heading,
+      author: match && match[2].toLowerCase() === "agent" ? "agent" : "user",
+      body
+    };
+  });
+}
+
+function renderConversation(idea) {
+  const container = $("conversationList");
+  const entries = conversationEntries(idea.conversation);
+  if (entries.length === 0) {
+    container.innerHTML = '<div class="empty-inline">No replies yet. Answer a triage question or add context below.</div>';
+    return;
+  }
+  container.innerHTML = entries.map((entry) => (
+    '<article class="message ' + entry.author + '">' +
+      '<header>' +
+        '<span class="author">' + (entry.author === "agent" ? "Triage agent" : "You") + '</span>' +
+        '<span class="date">' + escapeHtml(entry.date) + '</span>' +
+      '</header>' +
+      '<div class="prose">' + markdown(entry.body || "_No text._") + '</div>' +
+    '</article>'
+  )).join("");
+}
+
+function selectIdea(id) {
+  if (!state.ideas.some((idea) => idea.id === id)) return;
+  state.selectedId = id;
+  state.tab = "idea";
+  render();
+  $("main").scrollTop = 0;
+}
+
+function setTab(tab) {
+  if (!["idea", "triage", "conversation"].includes(tab)) {
+    tab = "idea";
+  }
+  state.tab = tab;
+  document.querySelectorAll(".tab").forEach((button) => {
+    const active = button.dataset.tab === tab;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-selected", active ? "true" : "false");
+  });
+  ["idea", "triage", "conversation"].forEach((name) => {
+    const panel = $("tab-" + name);
+    if (panel) {
+      panel.hidden = name !== tab;
+    }
+  });
+}
+
+function openCreateModal() {
+  state.editingId = null;
+  $("modalTitle").textContent = "New idea";
+  $("fieldTitle").value = "";
+  $("fieldDetails").value = "";
+  $("fieldWhy").value = "";
+  $("modalError").hidden = true;
+  $("submitModal").textContent = "Send idea";
+  $("submitModal").disabled = false;
+  $("ideaModal").hidden = false;
+  window.setTimeout(() => $("fieldTitle").focus(), 30);
+}
+
+function openEditModal() {
+  const idea = currentIdea();
+  if (!idea) return;
+  state.editingId = idea.id;
+  $("modalTitle").textContent = "Edit idea";
+  $("fieldTitle").value = idea.title;
+  $("fieldDetails").value = idea.details;
+  $("fieldWhy").value = idea.why;
+  $("modalError").hidden = true;
+  $("submitModal").textContent = "Save changes";
+  $("submitModal").disabled = false;
+  $("ideaModal").hidden = false;
+  window.setTimeout(() => $("fieldTitle").focus(), 30);
+}
+
+function closeIdeaModal() {
+  $("ideaModal").hidden = true;
+  state.editingId = null;
+  $("submitModal").disabled = false;
+}
+
+async function saveIdea(event) {
+  event.preventDefault();
+  const title = $("fieldTitle").value.trim();
+  const details = $("fieldDetails").value;
+  const why = $("fieldWhy").value;
+  if (!title) {
+    showModalError("A title is required.");
+    return;
+  }
+
+  const editingId = state.editingId;
+  $("submitModal").disabled = true;
+  try {
+    const idea = editingId
+      ? await api("/api/ideas/" + encodeURIComponent(editingId), {
+          method: "PUT",
+          body: JSON.stringify({ title, details, why })
+        })
+      : await api("/api/ideas", {
+          method: "POST",
+          body: JSON.stringify({ title, details, why })
+        });
+    closeIdeaModal();
+    state.selectedId = idea.id;
+    await bootstrap();
+    toast(editingId ? "Idea saved." : "Idea added to the inbox.", "success");
+  } catch (error) {
+    showModalError(error.message);
+  } finally {
+    $("submitModal").disabled = false;
+  }
+}
+
+async function sendReply(event) {
+  event.preventDefault();
+  const idea = currentIdea();
+  const text = $("replyText").value.trim();
+  if (!idea) return;
+  if (!text) {
+    toast("Write something first.", "error");
+    return;
+  }
+
+  $("replyBtn").disabled = true;
+  try {
+    await api("/api/ideas/" + encodeURIComponent(idea.id) + "/reply", {
+      method: "POST",
+      body: JSON.stringify({ text })
+    });
+    $("replyText").value = "";
+    await bootstrap();
+    setTab("conversation");
+    toast("Reply saved.", "success");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    $("replyBtn").disabled = false;
+  }
+}
+
+async function refresh() {
+  $("refreshBtn").disabled = true;
+  const ok = await bootstrap();
+  $("refreshBtn").disabled = false;
+  if (ok) {
+    toast("Inbox refreshed.", "info");
+  }
+}
+
+function openRulesModal() {
+  $("rulesBody").innerHTML = state.rules
+    ? markdown(state.rules)
+    : '<p class="empty-inline">No rules file found at <code>' + escapeHtml(state.rulesPath) + '</code>.</p>';
+  $("rulesPath").textContent = state.rulesPath || "";
+  $("rulesModal").hidden = false;
+}
+
+async function quitApp() {
+  if (!window.confirm("Quit the local Ideas app? The window will stop working until you open the EXE again.")) {
+    return;
+  }
+  try {
+    await api("/api/quit", { method: "POST" });
+  } catch {
+    // The server may close the connection before the response is read.
+  }
+  document.body.innerHTML = '<div class="goodbye"><h1>Ideas closed</h1><p>You can close this window. Your Markdown files are safe.</p></div>';
+}
+
+function inlineMarkdown(text) {
+  return text
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+}
+
+function markdown(source) {
+  const text = escapeHtml(String(source == null ? "" : source).replace(/\r\n/g, "\n"));
+  const lines = text.split("\n");
+  const blocks = [];
+  let paragraph = [];
+  let list = null;
+  let code = null;
+
+  const flushParagraph = () => {
+    if (paragraph.length > 0) {
+      blocks.push("<p>" + paragraph.join("<br>") + "</p>");
+      paragraph = [];
+    }
+  };
+  const flushList = () => {
+    if (list) {
+      blocks.push("<ul>" + list.join("") + "</ul>");
+      list = null;
+    }
+  };
+
+  for (const line of lines) {
+    if (code !== null) {
+      if (line.startsWith("```")) {
+        blocks.push("<pre><code>" + code.join("\n") + "</code></pre>");
+        code = null;
+      } else {
+        code.push(line);
+      }
+      continue;
+    }
+    if (line.startsWith("```")) {
+      flushParagraph();
+      flushList();
+      code = [];
+      continue;
+    }
+    if (!line.trim()) {
+      flushParagraph();
+      flushList();
+      continue;
+    }
+
+    const heading = line.match(/^(#{1,4})\s+(.*)$/);
+    if (heading) {
+      flushParagraph();
+      flushList();
+      const level = Math.min(heading[1].length + 1, 5);
+      blocks.push("<h" + level + ">" + inlineMarkdown(heading[2]) + "</h" + level + ">");
+      continue;
+    }
+
+    const item = line.match(/^[-*]\s+(.*)$/);
+    if (item) {
+      flushParagraph();
+      if (!list) list = [];
+      list.push("<li>" + inlineMarkdown(item[1]) + "</li>");
+      continue;
+    }
+
+    flushList();
+    paragraph.push(inlineMarkdown(line));
+  }
+
+  flushParagraph();
+  flushList();
+  if (code !== null) {
+    blocks.push("<pre><code>" + code.join("\n") + "</code></pre>");
+  }
+  return blocks.join("");
+}
+
+function bindEvents() {
+  $("newBtn").addEventListener("click", openCreateModal);
+  $("emptyNewBtn").addEventListener("click", openCreateModal);
+  $("editBtn").addEventListener("click", openEditModal);
+  $("refreshBtn").addEventListener("click", refresh);
+  $("rulesBtn").addEventListener("click", openRulesModal);
+  $("closeRulesBtn").addEventListener("click", () => { $("rulesModal").hidden = true; });
+  $("quitBtn").addEventListener("click", quitApp);
+  $("closeModalBtn").addEventListener("click", closeIdeaModal);
+  $("cancelModalBtn").addEventListener("click", closeIdeaModal);
+  $("ideaForm").addEventListener("submit", saveIdea);
+  $("replyForm").addEventListener("submit", sendReply);
+
+  $("searchInput").addEventListener("input", (event) => {
+    state.query = event.target.value;
+    renderList();
+  });
+
+  $("filters").addEventListener("click", (event) => {
+    const button = event.target.closest(".filter");
+    if (!button) return;
+    state.filter = button.dataset.filter || "all";
+    renderList();
+    renderCounts();
+  });
+
+  $("ideaList").addEventListener("click", (event) => {
+    const card = event.target.closest(".idea-card");
+    if (card && card.dataset.id) selectIdea(card.dataset.id);
+  });
+
+  document.querySelectorAll(".tab").forEach((button) => {
+    button.addEventListener("click", () => setTab(button.dataset.tab));
+  });
+
+  document.querySelectorAll(".modal").forEach((modal) => {
+    modal.addEventListener("mousedown", (event) => {
+      if (event.target !== modal) return;
+      if (modal.id === "ideaModal") closeIdeaModal();
+      else modal.hidden = true;
+    });
+  });
+
+  $("replyText").addEventListener("keydown", (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+      event.preventDefault();
+      $("replyForm").requestSubmit();
+    }
+  });
+
+  $("fieldTitle").addEventListener("input", () => { $("modalError").hidden = true; });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    if (!$("ideaModal").hidden) closeIdeaModal();
+    $("rulesModal").hidden = true;
+  });
+}
+
+function init() {
+  if (TOKEN.startsWith("%%")) {
+    showNotice("This page must be opened through NinoCut Ideas.exe. The local service is not available.");
+    $("newBtn").disabled = true;
+    return;
+  }
+  bindEvents();
+  bootstrap({ initial: true });
+}
+
+document.addEventListener("DOMContentLoaded", init);
+</script>

@@ -1,0 +1,663 @@
+//! Integration tests for shaping, measurement, and rasterization.
+//!
+//! Font-dependent tests use the system fonts available on the machine and skip
+//! with a clear message when none are installed. No font file is redistributed
+//! with the repository; bundled fonts are the installer's responsibility.
+
+use std::path::{Path, PathBuf};
+
+use ninocut_core::{Color, ErrorCode};
+use ninocut_text::{
+    FontBook, FontStyle, FontWeight, GenericFamily, TextAlign, TextError, TextRenderer, TextStyle,
+    TextWarning,
+};
+
+fn system_renderer() -> Option<TextRenderer> {
+    let renderer = TextRenderer::with_system_fonts();
+    if !renderer.fonts().has_fonts() {
+        eprintln!(
+            "skipping font-dependent test: no system fonts are installed \
+             (install Segoe UI or another system font)"
+        );
+        return None;
+    }
+    Some(renderer)
+}
+
+fn base_style(size: f32) -> TextStyle {
+    TextStyle {
+        size,
+        family: "sans-serif".to_string(),
+        line_height: 1.2,
+        ..TextStyle::default()
+    }
+}
+
+#[test]
+fn shapes_and_measures_unicode_text() {
+    let Some(mut renderer) = system_renderer() else {
+        return;
+    };
+    let mut style = base_style(32.0);
+    style.line_height = 1.25;
+    let text = "Hello, NinoCut! Grüße, naïve ünïcode.";
+
+    let layout = renderer.measure(text, &style).unwrap();
+    assert_eq!(layout.line_count(), 1, "warnings: {:?}", layout.warnings);
+    assert!(layout.width > 0.0, "width must be positive");
+    assert!(
+        (layout.height - 32.0 * 1.25).abs() < 0.01,
+        "height was {}",
+        layout.height
+    );
+    assert!(!layout.truncated);
+    assert!(layout.warnings.is_empty(), "{:?}", layout.warnings);
+
+    let line = &layout.lines[0];
+    assert_eq!(line.paragraph, 0);
+    assert_eq!(line.text_start, 0);
+    assert!(line.text_end <= text.len(), "text_end {}", line.text_end);
+    assert!(line.text_end > 0);
+    assert!(line.width > 0.0);
+    assert!(line.glyphs > 0);
+    assert!(
+        line.baseline > 0.0 && line.baseline < layout.height + 0.01,
+        "baseline {} outside {}",
+        line.baseline,
+        layout.height
+    );
+    assert!(line.width <= layout.width + 0.01);
+
+    let bounds = layout.bounds();
+    assert_eq!(bounds.width, layout.width);
+    assert_eq!(bounds.height, layout.height);
+}
+
+#[test]
+fn wraps_at_max_width_and_produces_identical_layouts() {
+    let Some(mut renderer) = system_renderer() else {
+        return;
+    };
+    let mut style = base_style(18.0);
+    style.max_width = Some(140.0);
+    style.line_height = 1.2;
+    let text =
+        "The quick brown fox jumps over the lazy dog while NinoCut renders deterministic text.";
+
+    let first = renderer.layout(text, &style).unwrap();
+    let second = renderer.layout(text, &style).unwrap();
+    assert_eq!(first, second, "two layouts of the same input must match");
+    assert!(
+        first.line_count() >= 3,
+        "expected wrapping, got {} lines",
+        first.line_count()
+    );
+    assert!(!first.truncated);
+    assert!(first.warnings.is_empty(), "{:?}", first.warnings);
+
+    for line in &first.lines {
+        assert!(
+            line.width <= 140.0 + 1.0,
+            "line {} is {} px wide, over the 140 px box",
+            line.paragraph,
+            line.width
+        );
+        assert!(line.width > 0.0);
+        assert!(line.baseline > line.y);
+    }
+
+    let expected_height = first.line_count() as f32 * style.line_height_px();
+    assert!(
+        (first.height - expected_height).abs() < 0.1,
+        "height {} did not match {} lines at {} px",
+        first.height,
+        first.line_count(),
+        style.line_height_px()
+    );
+}
+
+#[test]
+fn trailing_newline_keeps_a_final_empty_line_box() {
+    let Some(mut renderer) = system_renderer() else {
+        return;
+    };
+    let style = base_style(20.0);
+    let layout = renderer.layout("A\n", &style).unwrap();
+    assert_eq!(layout.line_count(), 2, "{:?}", layout.warnings);
+    assert_eq!(layout.lines[1].paragraph, 1);
+    assert_eq!(layout.lines[1].glyphs, 0);
+    assert_eq!(layout.lines[1].width, 0.0);
+    assert!(
+        (layout.height - 2.0 * style.line_height_px()).abs() < 0.01,
+        "height {} should cover the trailing empty line",
+        layout.height
+    );
+}
+
+#[test]
+fn aligns_left_center_right_and_justifies_wrapped_text() {
+    let Some(mut renderer) = system_renderer() else {
+        return;
+    };
+    let text = "Hi\nHello\nA much longer line";
+    let make_style = |align| TextStyle {
+        max_width: Some(300.0),
+        align,
+        ..base_style(20.0)
+    };
+
+    let left = renderer.layout(text, &make_style(TextAlign::Left)).unwrap();
+    let center = renderer.layout(text, &make_style(TextAlign::Center)).unwrap();
+    let right = renderer.layout(text, &make_style(TextAlign::Right)).unwrap();
+    assert_eq!(left.line_count(), 3);
+    assert_eq!(center.line_count(), 3);
+    assert_eq!(right.line_count(), 3);
+
+    let paragraphs = ["Hi", "Hello", "A much longer line"];
+    for (index, paragraph) in paragraphs.iter().enumerate() {
+        let line = &left.lines[index];
+        assert_eq!(line.paragraph, index);
+        assert_eq!(line.text_start, 0);
+        assert_eq!(line.text_end, paragraph.len());
+    }
+
+    for index in 0..left.line_count() {
+        let left_line = &left.lines[index];
+        let center_line = &center.lines[index];
+        let right_line = &right.lines[index];
+
+        assert!(
+            left_line.x.abs() < 0.5,
+            "left line {} starts at {}",
+            index,
+            left_line.x
+        );
+        assert!(
+            (center_line.x + center_line.width * 0.5 - 150.0).abs() < 0.75,
+            "center line {} has box {:?}",
+            index,
+            center_line
+        );
+        assert!(
+            (right_line.x + right_line.width - 300.0).abs() < 0.75,
+            "right line {} has box {:?}",
+            index,
+            right_line
+        );
+    }
+
+    let mut justified_style = base_style(18.0);
+    justified_style.max_width = Some(160.0);
+    justified_style.align = TextAlign::Justify;
+    let justified_text =
+        "The quick brown fox jumps over the lazy dog and keeps running through the forest.";
+    let justified = renderer.layout(justified_text, &justified_style).unwrap();
+    assert!(
+        justified.line_count() >= 3,
+        "expected wrapped lines, got {}",
+        justified.line_count()
+    );
+    let first = &justified.lines[0];
+    assert!(
+        (first.width - 160.0).abs() < 1.0,
+        "justified first line was {} px",
+        first.width
+    );
+    let last = justified.lines.last().expect("at least one line");
+    assert!(
+        last.width < 159.0,
+        "last line must not be justified, was {} px",
+        last.width
+    );
+}
+
+#[test]
+fn render_fitted_uses_the_alignment_box() {
+    let Some(mut renderer) = system_renderer() else {
+        return;
+    };
+    let mut style = base_style(24.0);
+    style.max_width = Some(200.0);
+    style.align = TextAlign::Right;
+
+    let rendered = renderer.render_fitted("Hi", &style).unwrap();
+    assert_eq!(rendered.frame.width(), 200);
+    assert!(rendered.frame.height() > 0);
+
+    let mut visible = 0usize;
+    for (index, pixel) in rendered.frame.pixels().chunks_exact(4).enumerate() {
+        if pixel[3] > 0 {
+            visible += 1;
+            let x = index % rendered.frame.width() as usize;
+            assert!(
+                x > 80,
+                "right-aligned glyph pixel landed at x={x} in a 200 px box"
+            );
+        }
+    }
+    assert!(visible > 0, "right-aligned text must be visible");
+}
+
+#[test]
+fn renders_straight_alpha_glyphs_in_the_requested_color() {
+    let Some(mut renderer) = system_renderer() else {
+        return;
+    };
+    let mut style = base_style(56.0);
+    style.color = Color::from_srgba8(255, 40, 10, 255);
+    style.letter_spacing = 0.35;
+
+    let first = renderer.render("Ag", &style, 96, 96).unwrap();
+    let second = renderer.render("Ag", &style, 96, 96).unwrap();
+    assert_eq!(
+        first.frame.content_hash(),
+        second.frame.content_hash(),
+        "repeated renders must be byte-identical"
+    );
+    assert_eq!(first.layout, second.layout);
+    assert!(first.warnings().is_empty(), "{:?}", first.warnings());
+    assert_eq!(first.frame.width(), 96);
+    assert_eq!(first.frame.height(), 96);
+
+    let mut visible = 0usize;
+    let mut opaque = 0usize;
+    for pixel in first.frame.pixels().chunks_exact(4) {
+        if pixel[3] == 0 {
+            assert_eq!(&pixel[..3], &[0, 0, 0], "background must be transparent black");
+        } else {
+            visible += 1;
+            if pixel[3] == 255 {
+                opaque += 1;
+            }
+            assert_eq!(
+                &pixel[..3],
+                &[255, 40, 10],
+                "straight alpha must keep the unassociated text color"
+            );
+        }
+    }
+    assert!(visible > 0, "text produced no visible pixels");
+    assert!(opaque > 0, "text had no fully covered pixels");
+}
+
+#[test]
+fn multiplies_coverage_by_the_style_alpha() {
+    let Some(mut renderer) = system_renderer() else {
+        return;
+    };
+    let mut style = base_style(48.0);
+    style.color = Color::from_srgba8(255, 255, 255, 128);
+
+    let rendered = renderer.render("A", &style, 64, 64).unwrap();
+    let max_alpha = rendered
+        .frame
+        .pixels()
+        .chunks_exact(4)
+        .map(|pixel| pixel[3])
+        .max()
+        .unwrap_or(0);
+    assert!(max_alpha > 0, "text must be visible");
+    assert!(
+        max_alpha <= 128,
+        "style alpha 128 was exceeded: {max_alpha}"
+    );
+}
+
+#[test]
+fn empty_text_measures_zero_and_renders_transparent() {
+    let Some(mut renderer) = system_renderer() else {
+        return;
+    };
+    let style = base_style(24.0);
+
+    let layout = renderer.layout("", &style).unwrap();
+    assert!(layout.is_empty());
+    assert_eq!(layout.width, 0.0);
+    assert_eq!(layout.height, 0.0);
+    assert!(layout.lines.is_empty());
+    assert!(layout.warnings.is_empty());
+
+    let rendered = renderer.render("", &style, 32, 32).unwrap();
+    assert!(rendered.frame.pixels().iter().all(|byte| *byte == 0));
+
+    let fitted = renderer.render_fitted("", &style).unwrap();
+    assert_eq!((fitted.frame.width(), fitted.frame.height()), (1, 1));
+    assert!(fitted.frame.pixels().iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn reports_missing_fonts_missing_glyphs_and_truncation() {
+    let Some(mut renderer) = system_renderer() else {
+        return;
+    };
+
+    let family = renderer
+        .fonts()
+        .families()
+        .into_iter()
+        .find(|family| family.is_ascii())
+        .expect("a system font with an ASCII family name");
+    let lowered = family.to_ascii_lowercase();
+    let layout = renderer
+        .layout("Case-insensitive family", &TextStyle::new(lowered, 20.0))
+        .unwrap();
+    assert!(
+        !layout
+            .warnings
+            .iter()
+            .any(|warning| matches!(warning, TextWarning::MissingFont { .. })),
+        "a case-insensitive family must resolve, got {:?}",
+        layout.warnings
+    );
+
+    let mut missing_font_style = base_style(24.0);
+    missing_font_style.family = "NinoCut Missing Family 12345".to_string();
+    let layout = renderer.layout("Hello", &missing_font_style).unwrap();
+    assert!(
+        layout.warnings.iter().any(|warning| matches!(
+            warning,
+            TextWarning::MissingFont { family, fallback: Some(_) }
+                if family == "NinoCut Missing Family 12345"
+        )),
+        "expected a missing-font warning, got {:?}",
+        layout.warnings
+    );
+    assert!(layout.width > 0.0, "fallback fonts should still measure");
+
+    let unassigned = "A\u{0378}B";
+    let layout = renderer.layout(unassigned, &base_style(24.0)).unwrap();
+    assert!(
+        layout.warnings.iter().any(|warning| matches!(
+            warning,
+            TextWarning::MissingGlyph { character, codepoint, .. }
+                if *codepoint == 0x0378 && character == "\u{0378}"
+        )),
+        "expected a missing-glyph warning, got {:?}",
+        layout.warnings
+    );
+
+    let mut truncated_style = base_style(20.0);
+    truncated_style.max_lines = Some(2);
+    let layout = renderer
+        .layout("one\ntwo\nthree\nfour", &truncated_style)
+        .unwrap();
+    assert_eq!(layout.line_count(), 2);
+    assert!(layout.truncated);
+    assert!(
+        layout
+            .warnings
+            .contains(&TextWarning::Truncated { hidden_lines: 2 }),
+        "{:?}",
+        layout.warnings
+    );
+    assert!(
+        (layout.height - 2.0 * truncated_style.line_height_px()).abs() < 0.01,
+        "height {} should cover two lines",
+        layout.height
+    );
+
+    let json = serde_json::to_value(&layout.warnings).unwrap();
+    assert_eq!(json[0]["kind"], "truncated");
+}
+
+#[test]
+fn letter_spacing_changes_advance_width() {
+    let Some(mut renderer) = system_renderer() else {
+        return;
+    };
+    let text = "AVATAR";
+    let normal = renderer.layout(text, &base_style(24.0)).unwrap();
+    let mut spaced_style = base_style(24.0);
+    spaced_style.letter_spacing = 2.0;
+    let spaced = renderer.layout(text, &spaced_style).unwrap();
+
+    assert_eq!(normal.line_count(), 1);
+    assert_eq!(spaced.line_count(), 1);
+    assert!(
+        spaced.width > normal.width + 5.0,
+        "letter spacing should widen the line: {} vs {}",
+        spaced.width,
+        normal.width
+    );
+}
+
+#[test]
+fn loads_bundled_style_font_bytes_and_files_into_an_empty_book() {
+    let Some(path) = system_font_file() else {
+        eprintln!("skipping font-loading test: no system .ttf file was found");
+        return;
+    };
+    let bytes = std::fs::read(&path).unwrap();
+
+    let mut bytes_book = FontBook::empty();
+    assert_eq!(bytes_book.face_count(), 0);
+    assert!(bytes_book.families().is_empty());
+    let loaded = bytes_book
+        .load_bytes(&path.display().to_string(), bytes)
+        .unwrap();
+    assert!(loaded.faces >= 1);
+    assert!(!loaded.families.is_empty());
+    assert_eq!(bytes_book.face_count(), loaded.faces);
+    assert!(bytes_book.has_family(&loaded.families[0]));
+    assert!(!bytes_book.has_family("NinoCut Missing Family 12345"));
+
+    let mut file_book = FontBook::empty();
+    let loaded_from_file = file_book.load_file(&path).unwrap();
+    assert_eq!(loaded_from_file.faces, loaded.faces);
+
+    let family = loaded.families[0].clone();
+    let mut renderer = TextRenderer::new(FontBook::empty());
+    let loaded_late = renderer.fonts_mut().load_file(&path).unwrap();
+    assert_eq!(loaded_late.faces, loaded.faces);
+    let mut style = TextStyle::new(family, 24.0);
+    style.max_width = Some(240.0);
+    let layout = renderer.layout("Bundled fonts", &style).unwrap();
+    assert_eq!(layout.line_count(), 1, "{:?}", layout.warnings);
+    assert!(
+        !layout
+            .warnings
+            .iter()
+            .any(|warning| matches!(warning, TextWarning::MissingFont { .. })),
+        "loaded family should resolve, got {:?}",
+        layout.warnings
+    );
+    assert!(layout.width > 0.0);
+
+    let mut generic_book = FontBook::empty();
+    let generic_loaded = generic_book.load_file(&path).unwrap();
+    let generic_family = generic_loaded.families[0].clone();
+    assert!(generic_book.set_generic_family(GenericFamily::SansSerif, &generic_family));
+    let mut generic_renderer = TextRenderer::new(generic_book);
+    let layout = generic_renderer
+        .layout("Mapped generic family", &TextStyle::new("sans-serif", 24.0))
+        .unwrap();
+    assert!(
+        !layout
+            .warnings
+            .iter()
+            .any(|warning| matches!(warning, TextWarning::MissingFont { .. })),
+        "sans-serif must resolve to the mapped bundled font, got {:?}",
+        layout.warnings
+    );
+    assert!(layout.width > 0.0);
+}
+
+#[test]
+fn rejects_invalid_font_bytes_and_invalid_styles() {
+    let mut book = FontBook::empty();
+    let error = book.load_bytes("bogus", vec![0u8; 64]).unwrap_err();
+    assert!(matches!(error, TextError::InvalidFont { .. }), "{error:?}");
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+
+    let cases: Vec<(TextStyle, &'static str)> = vec![
+        (
+            TextStyle {
+                size: 0.0,
+                ..TextStyle::default()
+            },
+            "size",
+        ),
+        (
+            TextStyle {
+                weight: FontWeight(0),
+                ..TextStyle::default()
+            },
+            "weight",
+        ),
+        (
+            TextStyle {
+                line_height: 0.0,
+                ..TextStyle::default()
+            },
+            "line_height",
+        ),
+        (
+            TextStyle {
+                letter_spacing: f32::NAN,
+                ..TextStyle::default()
+            },
+            "letter_spacing",
+        ),
+        (
+            TextStyle {
+                color: Color::new(f32::NAN, 0.0, 0.0, 1.0),
+                ..TextStyle::default()
+            },
+            "color",
+        ),
+        (
+            TextStyle {
+                max_width: Some(0.0),
+                ..TextStyle::default()
+            },
+            "max_width",
+        ),
+        (
+            TextStyle {
+                max_lines: Some(0),
+                ..TextStyle::default()
+            },
+            "max_lines",
+        ),
+    ];
+
+    for (style, expected_field) in cases {
+        match style.validate() {
+            Err(TextError::InvalidStyle { field, .. }) => {
+                assert_eq!(field, expected_field);
+            }
+            other => panic!("expected invalid style for {expected_field}, got {other:?}"),
+        }
+    }
+
+    let mut renderer = TextRenderer::new(FontBook::empty());
+    let error = renderer
+        .render("text", &TextStyle::default(), 0, 32)
+        .unwrap_err();
+    assert!(matches!(error, TextError::InvalidCanvas { .. }));
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+}
+
+#[test]
+fn text_style_serializes_as_stable_json() {
+    let style = TextStyle {
+        family: "Segoe UI".to_string(),
+        size: 18.0,
+        weight: FontWeight::BOLD,
+        style: FontStyle::Italic,
+        color: Color::from_srgba8(10, 20, 30, 255),
+        line_height: 1.4,
+        letter_spacing: 1.5,
+        align: TextAlign::Center,
+        max_width: Some(320.0),
+        max_lines: Some(3),
+    };
+
+    let json = serde_json::to_value(&style).unwrap();
+    assert_eq!(json["family"], "Segoe UI");
+    assert_eq!(json["size"], 18.0);
+    assert_eq!(json["weight"], 700);
+    assert_eq!(json["style"], "italic");
+    assert_eq!(json["align"], "center");
+    assert!((json["line_height"].as_f64().unwrap() - 1.4).abs() < 1e-6);
+    assert!((json["letter_spacing"].as_f64().unwrap() - 1.5).abs() < 1e-6);
+    assert_eq!(json["max_width"], 320.0);
+    assert_eq!(json["max_lines"], 3);
+
+    let round_trip: TextStyle = serde_json::from_value(json).unwrap();
+    assert_eq!(round_trip, style);
+}
+
+#[test]
+fn empty_font_book_reports_no_families() {
+    let book = FontBook::empty();
+    assert_eq!(book.face_count(), 0);
+    assert!(!book.has_fonts());
+    assert!(!book.has_family("Segoe UI"));
+    assert!(!book.has_family("sans-serif"));
+    assert!(book.families().is_empty());
+}
+
+#[test]
+fn empty_font_book_layout_reports_missing_font_without_panicking() {
+    let mut renderer = TextRenderer::new(FontBook::empty());
+    let layout = renderer.layout("Hello", &TextStyle::default()).unwrap();
+    assert!(
+        layout
+            .warnings
+            .iter()
+            .any(|warning| matches!(warning, TextWarning::MissingFont { .. })),
+        "an empty font book must report the missing family, got {:?}",
+        layout.warnings
+    );
+    assert_eq!(layout.line_count(), 0, "{:?}", layout.warnings);
+    assert_eq!(layout.width, 0.0);
+    let rendered = renderer.render("Hello", &TextStyle::default(), 16, 16).unwrap();
+    assert!(rendered.frame.pixels().iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn loads_a_font_directory_in_deterministic_order() {
+    let Some(path) = system_font_file() else {
+        eprintln!("skipping font-directory test: no system .ttf file was found");
+        return;
+    };
+    let directory = std::env::temp_dir().join(format!(
+        "ninocut-text-load-dir-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    let copied = directory.join("bundled-font.ttf");
+    std::fs::copy(&path, &copied).unwrap();
+
+    let mut book = FontBook::empty();
+    let report = book.load_dir(&directory).unwrap();
+    assert_eq!(report.files, 1);
+    assert!(report.faces >= 1);
+    assert!(!report.families.is_empty());
+    assert_eq!(book.face_count(), report.faces);
+    assert!(report.families.iter().all(|family| book.has_family(family)));
+
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+fn system_font_file() -> Option<PathBuf> {
+    let root = std::env::var_os("SYSTEMROOT").or_else(|| std::env::var_os("WINDIR"))?;
+    let fonts = Path::new(&root).join("Fonts");
+    let preferred = fonts.join("segoeui.ttf");
+    if preferred.is_file() {
+        return Some(preferred);
+    }
+    let mut candidates: Vec<PathBuf> = std::fs::read_dir(&fonts)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("ttf"))
+        })
+        .collect();
+    candidates.sort();
+    candidates.into_iter().next()
+}

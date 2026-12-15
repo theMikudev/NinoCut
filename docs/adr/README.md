@@ -1,0 +1,19 @@
+# Architecture decision records
+
+Significant technology choices are recorded here before implementation. Each
+record states context, decision, and consequences. Accepted records describe the
+current design; superseding records must reference the one they replace.
+
+| ADR | Decision |
+| --- | --- |
+| 0001 | CPU reference renderer plus headless wgpu renderer |
+| 0002 | FFmpeg as a bundled sidecar |
+| 0003 | Boa as the embedded JavaScript engine |
+| 0004 | WebAssembly as the default plugin sandbox |
+| 0005 | Rational timeline and scene animation model |
+| 0006 | CPU 3D rasterizer for imported glTF |
+| 0007 | Minimal stdio MCP bridge |
+| 0008 | Headless wgpu forward renderer for 3D |
+| 0009 | HTML/CSS-only authoring bridge (post-1.0) |
+| 0010 | Native Rust codec engine (post-1.0) |
+| 0011 | Concurrent folder-scoped sessions (post-1.0) |

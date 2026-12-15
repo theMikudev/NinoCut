@@ -1,0 +1,9 @@
+# Rust build output
+/target/
+/dist/
+# Local runtime/session files
+*.session.json
+session.json
+# OS noise
+Thumbs.db
+.DS_Store

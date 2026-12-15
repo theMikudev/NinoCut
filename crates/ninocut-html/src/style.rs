@@ -1,0 +1,1077 @@
+//! Computed style values and the documented CSS value model.
+//!
+//! All lengths in a [`ComputedStyle`] are either absolute pixels or
+//! percentages that layout resolves against the containing block. `em` and
+//! `rem` units are resolved during the cascade.
+
+use std::collections::BTreeMap;
+
+use ninocut_core::Color;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// Viewport or content-box size in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Size {
+    /// Width in pixels.
+    pub width: f32,
+    /// Height in pixels.
+    pub height: f32,
+}
+
+impl Size {
+    /// Create a size.
+    #[must_use]
+    pub const fn new(width: f32, height: f32) -> Self {
+        Self { width, height }
+    }
+}
+
+/// Four physical edges (top, right, bottom, left).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Edges<T> {
+    /// Top edge.
+    pub top: T,
+    /// Right edge.
+    pub right: T,
+    /// Bottom edge.
+    pub bottom: T,
+    /// Left edge.
+    pub left: T,
+}
+
+impl<T: Copy> Edges<T> {
+    /// Build edges from four values.
+    #[must_use]
+    pub const fn new(top: T, right: T, bottom: T, left: T) -> Self {
+        Self {
+            top,
+            right,
+            bottom,
+            left,
+        }
+    }
+
+    /// Use the same value on every edge.
+    #[must_use]
+    pub const fn all(value: T) -> Self {
+        Self::new(value, value, value, value)
+    }
+
+    /// Sum of the horizontal edges.
+    #[must_use]
+    pub fn horizontal(&self) -> T
+    where
+        T: std::ops::Add<Output = T>,
+    {
+        self.left + self.right
+    }
+
+    /// Sum of the vertical edges.
+    #[must_use]
+    pub fn vertical(&self) -> T
+    where
+        T: std::ops::Add<Output = T>,
+    {
+        self.top + self.bottom
+    }
+
+    /// Map every edge.
+    #[must_use]
+    pub fn map<U>(self, mut map: impl FnMut(T) -> U) -> Edges<U> {
+        Edges {
+            top: map(self.top),
+            right: map(self.right),
+            bottom: map(self.bottom),
+            left: map(self.left),
+        }
+    }
+}
+
+impl Edges<f32> {
+    /// Horizontal edges as `left + right`.
+    #[must_use]
+    pub fn horizontal_f32(self) -> f32 {
+        self.left + self.right
+    }
+
+    /// Vertical edges as `top + bottom`.
+    #[must_use]
+    pub fn vertical_f32(self) -> f32 {
+        self.top + self.bottom
+    }
+}
+
+/// Four corner values.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Corners<T> {
+    /// Top-left corner.
+    pub top_left: T,
+    /// Top-right corner.
+    pub top_right: T,
+    /// Bottom-right corner.
+    pub bottom_right: T,
+    /// Bottom-left corner.
+    pub bottom_left: T,
+}
+
+/// A CSS length after cascade-time unit resolution.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Dimension {
+    /// `auto`.
+    Auto,
+    /// `none`; only valid for `max-width` and `max-height`.
+    None,
+    /// Absolute pixels.
+    Px(f32),
+    /// Fraction of the corresponding containing-block dimension (0.5 = 50%).
+    Percent(f32),
+}
+
+impl Dimension {
+    /// Zero pixels.
+    pub const ZERO: Self = Self::Px(0.0);
+
+    /// Whether the dimension is `auto`.
+    #[must_use]
+    pub const fn is_auto(self) -> bool {
+        matches!(self, Self::Auto)
+    }
+
+    /// Whether the dimension is `none`.
+    #[must_use]
+    pub const fn is_none(self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    /// Resolve against a base size. `auto` and `none` return `None`.
+    #[must_use]
+    pub fn resolve(self, base: f32) -> Option<f32> {
+        match self {
+            Self::Px(value) => Some(value),
+            Self::Percent(fraction) => Some(base * fraction),
+            Self::Auto | Self::None => None,
+        }
+    }
+
+    /// Resolve, treating `auto` and `none` as zero.
+    #[must_use]
+    pub fn resolve_or_zero(self, base: f32) -> f32 {
+        self.resolve(base).unwrap_or(0.0)
+    }
+
+    /// Clamp negative lengths to zero; keywords are unchanged.
+    #[must_use]
+    pub fn non_negative(self) -> Self {
+        match self {
+            Self::Px(value) => Self::Px(value.max(0.0)),
+            Self::Percent(fraction) => Self::Percent(fraction.max(0.0)),
+            other => other,
+        }
+    }
+}
+
+impl Default for Dimension {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum DimensionRepr {
+    Auto,
+    None,
+    Px { value: f32 },
+    Percent { fraction: f32 },
+}
+
+impl Serialize for Dimension {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let repr = match *self {
+            Self::Auto => DimensionRepr::Auto,
+            Self::None => DimensionRepr::None,
+            Self::Px(value) => DimensionRepr::Px { value },
+            Self::Percent(fraction) => DimensionRepr::Percent { fraction },
+        };
+        repr.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Dimension {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let repr = DimensionRepr::deserialize(deserializer)?;
+        Ok(match repr {
+            DimensionRepr::Auto => Self::Auto,
+            DimensionRepr::None => Self::None,
+            DimensionRepr::Px { value } => Self::Px(value),
+            DimensionRepr::Percent { fraction } => Self::Percent(fraction),
+        })
+    }
+}
+
+/// Display type of an element.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Display {
+    /// Block-level box.
+    Block,
+    /// Inline-level box.
+    #[default]
+    Inline,
+    /// Inline-level block container.
+    InlineBlock,
+    /// Block-level flex container.
+    Flex,
+    /// Block-level grid container.
+    Grid,
+    /// Not rendered.
+    None,
+}
+
+impl Display {
+    /// Whether boxes of this display participate as block-level boxes.
+    #[must_use]
+    pub const fn is_block_level(self) -> bool {
+        matches!(self, Self::Block | Self::Flex | Self::Grid)
+    }
+
+    /// Whether boxes of this display participate in inline layout.
+    #[must_use]
+    pub const fn is_inline_level(self) -> bool {
+        matches!(self, Self::Inline | Self::InlineBlock)
+    }
+}
+
+/// Positioning scheme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Position {
+    /// Normal flow.
+    #[default]
+    Static,
+    /// Normal flow with a visual offset.
+    Relative,
+    /// Out of flow, relative to the nearest positioned ancestor.
+    Absolute,
+    /// Out of flow, relative to the viewport.
+    Fixed,
+}
+
+impl Position {
+    /// Whether the element establishes a containing block for absolute boxes.
+    #[must_use]
+    pub const fn is_positioned(self) -> bool {
+        !matches!(self, Self::Static)
+    }
+
+    /// Whether the element is out of normal flow.
+    #[must_use]
+    pub const fn is_out_of_flow(self) -> bool {
+        matches!(self, Self::Absolute | Self::Fixed)
+    }
+}
+
+/// Box sizing model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BoxSizing {
+    /// Width and height exclude padding and border.
+    #[default]
+    ContentBox,
+    /// Width and height include padding and border.
+    BorderBox,
+}
+
+/// Border line style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BorderStyle {
+    /// No border.
+    #[default]
+    None,
+    /// Solid line.
+    Solid,
+    /// Dashed line.
+    Dashed,
+    /// Dotted line.
+    Dotted,
+}
+
+impl BorderStyle {
+    /// Whether a border with this style is painted and takes up space.
+    #[must_use]
+    pub const fn is_visible(self) -> bool {
+        !matches!(self, Self::None)
+    }
+}
+
+/// One corner radius.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Radius {
+    /// Horizontal radius.
+    pub x: Dimension,
+    /// Vertical radius.
+    pub y: Dimension,
+}
+
+/// Overflow behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Overflow {
+    /// Content may paint outside the box.
+    #[default]
+    Visible,
+    /// Content is clipped.
+    Hidden,
+    /// Content is clipped and scrollable (layout does not implement scrolling).
+    Scroll,
+    /// Clip only when needed (layout does not implement scrolling).
+    Auto,
+}
+
+/// Font style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FontStyle {
+    /// Upright.
+    #[default]
+    Normal,
+    /// Italic.
+    Italic,
+}
+
+/// Computed line height.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum LineHeight {
+    /// `normal`; layout uses 1.2 times the font size.
+    Normal,
+    /// Multiple of the font size.
+    Number(f32),
+    /// Absolute pixels.
+    Px(f32),
+}
+
+impl LineHeight {
+    /// Resolve to pixels using the element font size.
+    #[must_use]
+    pub fn to_px(self, font_size: f32) -> f32 {
+        match self {
+            Self::Normal => font_size * 1.2,
+            Self::Number(factor) => font_size * factor,
+            Self::Px(value) => value,
+        }
+    }
+}
+
+impl Default for LineHeight {
+    fn default() -> Self {
+        Self::Normal
+    }
+}
+
+/// Horizontal text alignment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextAlign {
+    /// Left edge.
+    #[default]
+    Left,
+    /// Horizontal center.
+    Center,
+    /// Right edge.
+    Right,
+    /// Justified (layout currently treats it as left).
+    Justify,
+}
+
+/// Text case transformation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextTransform {
+    /// No transformation.
+    #[default]
+    None,
+    /// Uppercase.
+    Uppercase,
+    /// Lowercase.
+    Lowercase,
+    /// Capitalize the first letter of each word.
+    Capitalize,
+}
+
+/// A linear gradient color stop.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct GradientStop {
+    /// Stop color.
+    pub color: Color,
+    /// Position along the gradient in `0..=1`, or `None` when auto-distributed.
+    pub position: Option<f32>,
+}
+
+/// Linear gradient data; the renderer owns the actual rasterization.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinearGradient {
+    /// Angle in degrees, 0 = to top, 90 = to right.
+    pub angle_deg: f32,
+    /// Color stops in source order.
+    pub stops: Vec<GradientStop>,
+}
+
+/// Shape of a radial gradient.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RadialShape {
+    /// Circle.
+    Circle,
+    /// Ellipse.
+    Ellipse,
+}
+
+/// Radial gradient data.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RadialGradient {
+    /// Circle or ellipse.
+    pub shape: RadialShape,
+    /// Horizontal center offset.
+    pub center_x: Dimension,
+    /// Vertical center offset.
+    pub center_y: Dimension,
+    /// Color stops.
+    pub stops: Vec<GradientStop>,
+}
+
+/// Background image data.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BackgroundImage {
+    /// No background image.
+    #[default]
+    None,
+    /// Linear gradient.
+    LinearGradient(LinearGradient),
+    /// Radial gradient.
+    RadialGradient(RadialGradient),
+}
+
+/// A box shadow.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct BoxShadow {
+    /// Horizontal offset.
+    pub offset_x: f32,
+    /// Vertical offset.
+    pub offset_y: f32,
+    /// Blur radius.
+    pub blur: f32,
+    /// Spread radius.
+    pub spread: f32,
+    /// Shadow color.
+    pub color: Color,
+    /// Inner shadow.
+    pub inset: bool,
+}
+
+/// A text shadow.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TextShadow {
+    /// Horizontal offset.
+    pub offset_x: f32,
+    /// Vertical offset.
+    pub offset_y: f32,
+    /// Blur radius.
+    pub blur: f32,
+    /// Shadow color.
+    pub color: Color,
+}
+
+/// One transform operation.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", content = "value", rename_all = "snake_case")]
+pub enum TransformOp {
+    /// Two-dimensional translation.
+    Translate {
+        /// Horizontal translation.
+        x: Dimension,
+        /// Vertical translation.
+        y: Dimension,
+    },
+    /// Horizontal translation.
+    TranslateX(Dimension),
+    /// Vertical translation.
+    TranslateY(Dimension),
+    /// Two-dimensional scale.
+    Scale {
+        /// Horizontal factor.
+        x: f32,
+        /// Vertical factor.
+        y: f32,
+    },
+    /// Horizontal scale.
+    ScaleX(f32),
+    /// Vertical scale.
+    ScaleY(f32),
+    /// Rotation in degrees, clockwise.
+    Rotate(f32),
+    /// Skew in degrees.
+    Skew {
+        /// Horizontal skew.
+        x: f32,
+        /// Vertical skew.
+        y: f32,
+    },
+}
+
+/// Flex main-axis direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FlexDirection {
+    /// Left to right.
+    #[default]
+    Row,
+    /// Right to left.
+    RowReverse,
+    /// Top to bottom.
+    Column,
+    /// Bottom to top.
+    ColumnReverse,
+}
+
+impl FlexDirection {
+    /// Whether the main axis is horizontal.
+    #[must_use]
+    pub const fn is_row(self) -> bool {
+        matches!(self, Self::Row | Self::RowReverse)
+    }
+
+    /// Whether items are laid out in reverse order.
+    #[must_use]
+    pub const fn is_reverse(self) -> bool {
+        matches!(self, Self::RowReverse | Self::ColumnReverse)
+    }
+}
+
+/// Flex wrapping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FlexWrap {
+    /// Single line.
+    #[default]
+    NoWrap,
+    /// Wrap onto additional lines.
+    Wrap,
+    /// Wrap in reverse cross-axis order.
+    WrapReverse,
+}
+
+/// Main-axis distribution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum JustifyContent {
+    /// Pack at the start.
+    #[default]
+    FlexStart,
+    /// Pack at the end.
+    FlexEnd,
+    /// Center.
+    Center,
+    /// Equal space between items.
+    SpaceBetween,
+    /// Equal space around items.
+    SpaceAround,
+    /// Equal space around and between items.
+    SpaceEvenly,
+}
+
+/// Cross-axis alignment of flex lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AlignContent {
+    /// Pack at the start.
+    #[default]
+    FlexStart,
+    /// Pack at the end.
+    FlexEnd,
+    /// Center.
+    Center,
+    /// Equal space between lines.
+    SpaceBetween,
+    /// Equal space around lines.
+    SpaceAround,
+    /// Stretch lines.
+    Stretch,
+}
+
+/// Cross-axis alignment of a flex item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AlignItems {
+    /// Stretch to the line size.
+    #[default]
+    Stretch,
+    /// Align to the cross-start.
+    FlexStart,
+    /// Align to the cross-end.
+    FlexEnd,
+    /// Center.
+    Center,
+}
+
+/// Per-item cross-axis alignment override.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AlignSelf {
+    /// Use the container `align-items`.
+    #[default]
+    Auto,
+    /// Stretch.
+    Stretch,
+    /// Cross-start.
+    FlexStart,
+    /// Cross-end.
+    FlexEnd,
+    /// Center.
+    Center,
+}
+
+/// Grid auto-placement direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GridAutoFlow {
+    /// Fill rows first.
+    #[default]
+    Row,
+    /// Fill columns first.
+    Column,
+}
+
+/// A grid track size.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum TrackSize {
+    /// Fixed or percentage size.
+    Fixed(Dimension),
+    /// Fraction of leftover space.
+    Fraction(f32),
+    /// Size to content.
+    Auto,
+}
+
+/// One side of a grid placement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum GridPlacement {
+    /// Auto-placed.
+    #[default]
+    Auto,
+    /// Explicit one-based line number.
+    Line(i32),
+    /// Span of N tracks.
+    Span(u32),
+}
+
+/// Start and end placement of a grid area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct GridLine {
+    /// Start line or span.
+    pub start: GridPlacement,
+    /// End line or span.
+    pub end: GridPlacement,
+}
+
+/// Timing function used by transitions and animations.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Easing {
+    /// Linear interpolation.
+    Linear,
+    /// The CSS `ease` curve.
+    Ease,
+    /// The CSS `ease-in` curve.
+    EaseIn,
+    /// The CSS `ease-out` curve.
+    EaseOut,
+    /// The CSS `ease-in-out` curve.
+    EaseInOut,
+    /// Custom cubic Bezier with control points in `0..=1` on the x axis.
+    CubicBezier {
+        /// First control point x.
+        x1: f32,
+        /// First control point y.
+        y1: f32,
+        /// Second control point x.
+        x2: f32,
+        /// Second control point y.
+        y2: f32,
+    },
+}
+
+impl Default for Easing {
+    fn default() -> Self {
+        Self::Ease
+    }
+}
+
+/// Animation iteration count.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum IterationCount {
+    /// A finite number of iterations.
+    Finite(f64),
+    /// Loop forever.
+    Infinite,
+}
+
+/// Animation direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AnimationDirection {
+    /// Forward only.
+    #[default]
+    Normal,
+    /// Backward only.
+    Reverse,
+    /// Alternate forward/backward.
+    Alternate,
+    /// Alternate backward/forward.
+    AlternateReverse,
+}
+
+/// What an animation applies outside its active interval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AnimationFillMode {
+    /// No fill.
+    #[default]
+    None,
+    /// Apply the first keyframe before the start.
+    Backwards,
+    /// Apply the last keyframe after the end.
+    Forwards,
+    /// Apply both.
+    Both,
+}
+
+/// Extracted transition specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransitionSpec {
+    /// CSS property name, or `all`.
+    pub property: String,
+    /// Duration in milliseconds.
+    pub duration_ms: f64,
+    /// Delay in milliseconds.
+    pub delay_ms: f64,
+    /// Timing function.
+    pub easing: Easing,
+}
+
+/// Extracted `animation` specification bound to a `@keyframes` name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnimationSpec {
+    /// Target `@keyframes` name.
+    pub name: String,
+    /// Duration in milliseconds.
+    pub duration_ms: f64,
+    /// Delay in milliseconds.
+    pub delay_ms: f64,
+    /// Timing function.
+    pub easing: Easing,
+    /// Iteration count.
+    pub iterations: IterationCount,
+    /// Playback direction.
+    pub direction: AnimationDirection,
+    /// Fill behavior.
+    pub fill_mode: AnimationFillMode,
+}
+
+/// Text style handed to the [`TextMeasurer`](crate::layout::TextMeasurer).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextStyle {
+    /// Font family list, first match wins.
+    pub font_family: Vec<String>,
+    /// Font size in pixels.
+    pub font_size: f32,
+    /// Weight from 100 to 900.
+    pub font_weight: u16,
+    /// Upright or italic.
+    pub font_style: FontStyle,
+    /// Line height in pixels.
+    pub line_height: f32,
+    /// Paint color.
+    pub color: Color,
+    /// Horizontal alignment of the containing line.
+    pub text_align: TextAlign,
+    /// Case transformation.
+    pub text_transform: TextTransform,
+}
+
+/// Fully computed style for one element.
+///
+/// Fields hold the documented supported subset; unsupported declarations never
+/// reach this structure.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ComputedStyle {
+    /// Display type.
+    pub display: Display,
+    /// Positioning scheme.
+    pub position: Position,
+    /// Box sizing model.
+    pub box_sizing: BoxSizing,
+    /// Preferred width.
+    pub width: Dimension,
+    /// Preferred height.
+    pub height: Dimension,
+    /// Minimum width.
+    pub min_width: Dimension,
+    /// Minimum height.
+    pub min_height: Dimension,
+    /// Maximum width.
+    pub max_width: Dimension,
+    /// Maximum height.
+    pub max_height: Dimension,
+    /// Used margins after cascade; auto remains until layout resolves it.
+    pub margin: Edges<Dimension>,
+    /// Padding.
+    pub padding: Edges<Dimension>,
+    /// Border widths in pixels.
+    pub border_width: Edges<f32>,
+    /// Border styles.
+    pub border_style: Edges<BorderStyle>,
+    /// Border colors.
+    pub border_color: Edges<Color>,
+    /// Corner radii.
+    pub border_radius: Corners<Radius>,
+    /// Text color.
+    pub color: Color,
+    /// Background color.
+    pub background_color: Color,
+    /// Background gradient.
+    pub background_image: BackgroundImage,
+    /// Font families.
+    pub font_family: Vec<String>,
+    /// Font size in pixels.
+    pub font_size: f32,
+    /// Font weight.
+    pub font_weight: u16,
+    /// Font style.
+    pub font_style: FontStyle,
+    /// Line height.
+    pub line_height: LineHeight,
+    /// Text alignment.
+    pub text_align: TextAlign,
+    /// Text case transformation.
+    pub text_transform: TextTransform,
+    /// Opacity in `0..=1`.
+    pub opacity: f32,
+    /// Overflow behavior.
+    pub overflow: Overflow,
+    /// Transform list.
+    pub transform: Vec<TransformOp>,
+    /// Box shadows.
+    pub box_shadows: Vec<BoxShadow>,
+    /// Text shadows.
+    pub text_shadows: Vec<TextShadow>,
+    /// Flex direction.
+    pub flex_direction: FlexDirection,
+    /// Flex wrapping.
+    pub flex_wrap: FlexWrap,
+    /// Main-axis distribution.
+    pub justify_content: JustifyContent,
+    /// Cross-axis alignment.
+    pub align_items: AlignItems,
+    /// Multi-line distribution.
+    pub align_content: AlignContent,
+    /// Per-item alignment.
+    pub align_self: AlignSelf,
+    /// Grow factor.
+    pub flex_grow: f32,
+    /// Shrink factor.
+    pub flex_shrink: f32,
+    /// Flex base size.
+    pub flex_basis: Dimension,
+    /// Row gap.
+    pub row_gap: Dimension,
+    /// Column gap.
+    pub column_gap: Dimension,
+    /// Grid column tracks.
+    pub grid_template_columns: Vec<TrackSize>,
+    /// Grid row tracks.
+    pub grid_template_rows: Vec<TrackSize>,
+    /// Grid auto-placement direction.
+    pub grid_auto_flow: GridAutoFlow,
+    /// Grid column placement.
+    pub grid_column: GridLine,
+    /// Grid row placement.
+    pub grid_row: GridLine,
+    /// Transitions in source order.
+    pub transitions: Vec<TransitionSpec>,
+    /// Animations in source order.
+    pub animations: Vec<AnimationSpec>,
+    /// Resolved custom properties.
+    pub custom_properties: BTreeMap<String, String>,
+    /// Offsets for relatively positioned boxes.
+    pub inset_top: Dimension,
+    /// Right inset.
+    pub inset_right: Dimension,
+    /// Bottom inset.
+    pub inset_bottom: Dimension,
+    /// Left inset.
+    pub inset_left: Dimension,
+}
+
+impl Default for ComputedStyle {
+    fn default() -> Self {
+        Self::initial()
+    }
+}
+
+impl ComputedStyle {
+    /// CSS initial values for the supported subset.
+    #[must_use]
+    pub fn initial() -> Self {
+        Self {
+            display: Display::Inline,
+            position: Position::Static,
+            box_sizing: BoxSizing::ContentBox,
+            width: Dimension::Auto,
+            height: Dimension::Auto,
+            min_width: Dimension::Auto,
+            min_height: Dimension::Auto,
+            max_width: Dimension::None,
+            max_height: Dimension::None,
+            margin: Edges::all(Dimension::Px(0.0)),
+            padding: Edges::all(Dimension::Px(0.0)),
+            border_width: Edges::all(0.0),
+            border_style: Edges::all(BorderStyle::None),
+            border_color: Edges::all(Color::BLACK),
+            border_radius: Corners {
+                top_left: Radius::default(),
+                top_right: Radius::default(),
+                bottom_right: Radius::default(),
+                bottom_left: Radius::default(),
+            },
+            color: Color::BLACK,
+            background_color: Color::TRANSPARENT,
+            background_image: BackgroundImage::None,
+            font_family: vec!["sans-serif".to_owned()],
+            font_size: 16.0,
+            font_weight: 400,
+            font_style: FontStyle::Normal,
+            line_height: LineHeight::Normal,
+            text_align: TextAlign::Left,
+            text_transform: TextTransform::None,
+            opacity: 1.0,
+            overflow: Overflow::Visible,
+            transform: Vec::new(),
+            box_shadows: Vec::new(),
+            text_shadows: Vec::new(),
+            flex_direction: FlexDirection::Row,
+            flex_wrap: FlexWrap::NoWrap,
+            justify_content: JustifyContent::FlexStart,
+            align_items: AlignItems::Stretch,
+            align_content: AlignContent::FlexStart,
+            align_self: AlignSelf::Auto,
+            flex_grow: 0.0,
+            flex_shrink: 1.0,
+            flex_basis: Dimension::Auto,
+            row_gap: Dimension::Px(0.0),
+            column_gap: Dimension::Px(0.0),
+            grid_template_columns: Vec::new(),
+            grid_template_rows: Vec::new(),
+            grid_auto_flow: GridAutoFlow::Row,
+            grid_column: GridLine::default(),
+            grid_row: GridLine::default(),
+            transitions: Vec::new(),
+            animations: Vec::new(),
+            custom_properties: BTreeMap::new(),
+            inset_top: Dimension::Auto,
+            inset_right: Dimension::Auto,
+            inset_bottom: Dimension::Auto,
+            inset_left: Dimension::Auto,
+        }
+    }
+
+    /// Create the initial style with inherited fields taken from a parent.
+    #[must_use]
+    pub fn inherited_from(parent: &Self) -> Self {
+        let mut style = Self::initial();
+        style.color = parent.color;
+        style.font_family = parent.font_family.clone();
+        style.font_size = parent.font_size;
+        style.font_weight = parent.font_weight;
+        style.font_style = parent.font_style;
+        style.line_height = parent.line_height;
+        style.text_align = parent.text_align;
+        style.text_transform = parent.text_transform;
+        style.custom_properties = parent.custom_properties.clone();
+        style
+    }
+
+    /// Effective border width on every edge (zero for `border-style: none`).
+    #[must_use]
+    pub fn effective_border_width(&self) -> Edges<f32> {
+        Edges {
+            top: if self.border_style.top.is_visible() {
+                self.border_width.top
+            } else {
+                0.0
+            },
+            right: if self.border_style.right.is_visible() {
+                self.border_width.right
+            } else {
+                0.0
+            },
+            bottom: if self.border_style.bottom.is_visible() {
+                self.border_width.bottom
+            } else {
+                0.0
+            },
+            left: if self.border_style.left.is_visible() {
+                self.border_width.left
+            } else {
+                0.0
+            },
+        }
+    }
+
+    /// Text style for measurement and text-box creation.
+    #[must_use]
+    pub fn text_style(&self) -> TextStyle {
+        TextStyle {
+            font_family: self.font_family.clone(),
+            font_size: self.font_size,
+            font_weight: self.font_weight,
+            font_style: self.font_style,
+            line_height: self.line_height.to_px(self.font_size),
+            color: self.color,
+            text_align: self.text_align,
+            text_transform: self.text_transform,
+        }
+    }
+
+    /// Whether this style paints a visible background.
+    #[must_use]
+    pub fn has_background(&self) -> bool {
+        !self.background_color.is_transparent() || !matches!(self.background_image, BackgroundImage::None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Dimension, Edges, LineHeight};
+
+    #[test]
+    fn dimensions_resolve() {
+        assert_eq!(Dimension::Px(10.0).resolve(100.0), Some(10.0));
+        assert_eq!(Dimension::Percent(0.5).resolve(100.0), Some(50.0));
+        assert_eq!(Dimension::Auto.resolve(100.0), None);
+        assert_eq!(Dimension::Percent(0.5).resolve_or_zero(200.0), 100.0);
+    }
+
+    #[test]
+    fn edges_sum() {
+        let edges = Edges::new(1.0, 2.0, 3.0, 4.0);
+        assert_eq!(edges.horizontal_f32(), 6.0);
+        assert_eq!(edges.vertical_f32(), 4.0);
+        assert_eq!(LineHeight::Normal.to_px(10.0), 12.0);
+    }
+}

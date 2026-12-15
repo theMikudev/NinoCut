@@ -1,0 +1,168 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ninocut.plugin/v1",
+  "title": "NinoCut plugin manifest",
+  "description": "Plugin manifest serialized by ninocut-plugins::PluginManifest. Every field is emitted by the serializer, including null checksum/signature and null entrypoints. Rust validation additionally requires a non-blank name, a relative entrypoint, at least one capability, and a 64-character BLAKE3 checksum when present.",
+  "type": "object",
+  "required": [
+    "schema",
+    "id",
+    "name",
+    "version",
+    "api_version",
+    "description",
+    "author",
+    "license",
+    "capabilities",
+    "permissions",
+    "entrypoints",
+    "checksum",
+    "signature"
+  ],
+  "properties": {
+    "schema": {
+      "const": "ninocut.plugin/v1"
+    },
+    "id": {
+      "$ref": "#/$defs/node_id"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "$ref": "#/$defs/semver"
+    },
+    "api_version": {
+      "const": 1
+    },
+    "description": {
+      "type": "string"
+    },
+    "author": {
+      "type": "string"
+    },
+    "license": {
+      "type": "string"
+    },
+    "capabilities": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/capability"
+      }
+    },
+    "permissions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/permission"
+      }
+    },
+    "entrypoints": {
+      "$ref": "#/$defs/entrypoints"
+    },
+    "checksum": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "signature": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$",
+      "not": {
+        "pattern": "\\.\\."
+      }
+    },
+    "node_id": {
+      "$ref": "#/$defs/identifier"
+    },
+    "semver": {
+      "type": "string",
+      "description": "Semantic version. The pattern enforces the numeric core plus an optional pre-release/build suffix; full semver precedence is validated by the Rust loader.",
+      "oneOf": [
+        {
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+        },
+        {
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+[-+][0-9A-Za-z.+-]+$"
+        }
+      ]
+    },
+    "capability": {
+      "enum": [
+        "renderer",
+        "effect",
+        "importer",
+        "exporter",
+        "scene_node",
+        "timeline",
+        "inspection",
+        "asset_provider",
+        "codec"
+      ]
+    },
+    "permission": {
+      "enum": [
+        "network",
+        "filesystem_read",
+        "filesystem_write",
+        "process_spawn",
+        "gpu"
+      ]
+    },
+    "entrypoints": {
+      "type": "object",
+      "description": "Both keys are always emitted. Either entrypoint may be null, but the Rust loader requires at least one and rejects absolute or parent-directory paths.",
+      "required": [
+        "native",
+        "wasm"
+      ],
+      "properties": {
+        "native": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "wasm": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

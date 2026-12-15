@@ -1,0 +1,12 @@
+[package]
+name = "ninocut-video"
+description = "FFmpeg codec I/O and export profiles for NinoCut"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ninocut-core.workspace = true
+ninocut-render = { path = "../ninocut-render" }
+serde.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,22 @@
+{
+  "backend": "cpu",
+  "cache": {
+    "budget_bytes": 33554432,
+    "bytes": 33408000,
+    "entries": 145,
+    "max_bytes": 33408000,
+    "max_entries": 145
+  },
+  "completed": true,
+  "determinism_mismatches": 0,
+  "elapsed_seconds": 7200,
+  "errors": 0,
+  "frames": 199817,
+  "height": null,
+  "iterations": 199817,
+  "max_rss_bytes": 48791552,
+  "requested_seconds": 7200,
+  "schema": "ninocut.soak/v1",
+  "started_unix": 1797313081,
+  "width": null
+}

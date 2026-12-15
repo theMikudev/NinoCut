@@ -1,0 +1,1017 @@
+//! Bridge from the HTML/CSS layout tree to native display-list layers.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use ninocut_core::{NodeId, Rect, Vec2, Vec3};
+use ninocut_html::layout::{BoxId, BoxKind, LayoutBox, TextMeasurer, TextMetrics};
+use ninocut_scene::{CornerRadii, Node, NodeKind, Scene, TextAlign as SceneTextAlign, TextStyle as SceneTextStyle};
+use ninocut_html::style::{
+    BackgroundImage, ComputedStyle, GradientStop as HtmlGradientStop, Overflow,
+    RadialShape as HtmlRadialShape, TransformOp, TextAlign as HtmlTextAlign, TextStyle as HtmlTextStyle,
+};
+use ninocut_html::{Compilation, CompileOptions, ForcedStates};
+use ninocut_render::display::{
+    Affine, DisplayList, Gradient, GradientGeometry, GradientStop, Layer, LayerEffect,
+    RadialShape, StrokeShape,
+};
+use ninocut_text::{FontStyle, FontWeight, TextAlign, TextRenderer, TextStyle};
+
+use crate::render::RenderWarning;
+
+/// Forced CSS interaction states for HTML nodes, keyed by HTML scene node id.
+///
+/// An empty map renders exactly like the default scene: every interaction
+/// pseudo-class never matches. The map is part of the HTML compile cache key
+/// and the frame cache key, so a hover compile can never be reused for a
+/// default render, and clearing the map returns to the default pixels.
+pub type HtmlStates = BTreeMap<NodeId, ForcedStates>;
+
+#[derive(Default)]
+pub(crate) struct HtmlCache {
+    entries: BTreeMap<NodeId, CacheEntry>,
+}
+
+struct CacheEntry {
+    markup: String,
+    width: u32,
+    height: u32,
+    states: ForcedStates,
+    compilation: Arc<Compilation>,
+}
+
+impl HtmlCache {
+    fn compilation(
+        &mut self,
+        node: &NodeId,
+        markup: &str,
+        width: u32,
+        height: u32,
+        states: &ForcedStates,
+        text: &Mutex<TextRenderer>,
+    ) -> Result<Arc<Compilation>, String> {
+        if let Some(entry) = self.entries.get(node) {
+            if entry.markup == markup
+                && entry.width == width
+                && entry.height == height
+                && entry.states == *states
+            {
+                return Ok(Arc::clone(&entry.compilation));
+            }
+        }
+        let options = CompileOptions {
+            viewport: ninocut_html::style::Size::new(width as f32, height as f32),
+            ..CompileOptions::default()
+        };
+        let measurer = HtmlMeasurer { text };
+        let compilation = ninocut_html::compile_with_measurer_and_states(
+            markup,
+            &[],
+            &options,
+            &measurer,
+            states,
+        )
+        .map_err(|error| error.to_string())?;
+        let compilation = Arc::new(compilation);
+        self.entries.insert(
+            node.clone(),
+            CacheEntry {
+                markup: markup.to_string(),
+                width,
+                height,
+                states: states.clone(),
+                compilation: Arc::clone(&compilation),
+            },
+        );
+        Ok(compilation)
+    }
+}
+
+struct HtmlMeasurer<'a> {
+    text: &'a Mutex<TextRenderer>,
+}
+
+impl TextMeasurer for HtmlMeasurer<'_> {
+    fn measure(&self, text: &str, style: &HtmlTextStyle) -> TextMetrics {
+        let mut native = native_style(style, None);
+        native.max_width = None;
+        let mut renderer = lock_text(self.text);
+        match renderer.layout(text, &native) {
+            Ok(layout) => {
+                let height = layout.height.max(1.0);
+                let ascent = layout
+                    .lines
+                    .first()
+                    .map_or(style.font_size * 0.8, |line| line.baseline);
+                TextMetrics {
+                    width: layout.width.max(1.0),
+                    height,
+                    ascent,
+                    descent: (height - ascent).max(0.0),
+                }
+            }
+            Err(_) => TextMetrics {
+                width: (text.chars().count() as f32 * style.font_size * 0.6).max(1.0),
+                height: (style.font_size * 1.2).max(1.0),
+                ascent: style.font_size * 0.8,
+                descent: style.font_size * 0.2,
+            },
+        }
+    }
+}
+
+/// Materialize an HTML node into scene nodes and return render warnings for
+/// styling that the native scene graph cannot represent.
+///
+/// Gradients, box shadows, and text shadows are painted by the static HTML
+/// paint path (`append_html`). Materialized boxes and text become plain
+/// rect/text nodes, which have no gradient or shadow fields, so this report
+/// names every dropped field with a typed warning instead of ignoring it.
+pub fn materialize_html_report(
+    scene: &mut Scene,
+    html_node: &NodeId,
+    text: &Mutex<TextRenderer>,
+) -> crate::EngineResult<(Vec<NodeId>, Vec<RenderWarning>)> {
+    let node = scene
+        .node(html_node)
+        .ok_or_else(|| crate::EngineError::invalid(format!("missing HTML node {html_node}")))?;
+    let (markup, size) = match &node.kind {
+        NodeKind::Html { markup, size } => (markup.clone(), *size),
+        _ => {
+            return Err(crate::EngineError::invalid(format!(
+                "node {html_node} is not an HTML node"
+            )));
+        }
+    };
+    if size.x <= 0.0 || size.y <= 0.0 {
+        return Err(crate::EngineError::invalid(
+            "HTML node needs a positive viewport",
+        ));
+    }
+    let existing = scene.children(html_node).unwrap_or(&[]);
+    if !existing.is_empty() {
+        return Ok((existing.to_vec(), Vec::new()));
+    }
+
+    let options = CompileOptions {
+        viewport: ninocut_html::style::Size::new(size.x, size.y),
+        ..CompileOptions::default()
+    };
+    let measurer = HtmlMeasurer { text };
+    let compilation = ninocut_html::compile_with_measurer(&markup, &[], &options, &measurer)
+        .map_err(|error| crate::EngineError::invalid(format!("HTML compilation failed: {error}")))?;
+    let Some(root) = compilation.layout.root else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let mut created = Vec::new();
+    let mut warnings = Vec::new();
+    materialize_box(
+        &compilation,
+        root,
+        scene,
+        html_node,
+        Vec2::ZERO,
+        &mut created,
+        &mut warnings,
+    )?;
+    Ok((created, warnings))
+}
+
+fn push_materialize_warning(warnings: &mut Vec<RenderWarning>, code: &str, field: &str) {
+    warnings.push(RenderWarning {
+        node: None,
+        code: code.to_string(),
+        message: format!(
+            "{field} is parsed but materialized HTML scene nodes cannot paint it; render the HTML node statically instead"
+        ),
+    });
+}
+pub fn materialize_html_system(
+    scene: &mut Scene,
+    html_node: &NodeId,
+) -> crate::EngineResult<Vec<NodeId>> {
+    let text = Mutex::new(TextRenderer::with_system_fonts());
+    materialize_html(scene, html_node, &text)
+}
+
+/// Materialize an HTML node into addressable scene nodes.
+///
+/// Use materialize_html_report to receive the typed warnings for styling that
+/// native scene nodes cannot represent.
+pub fn materialize_html(
+    scene: &mut Scene,
+    html_node: &NodeId,
+    text: &Mutex<TextRenderer>,
+) -> crate::EngineResult<Vec<NodeId>> {
+    materialize_html_report(scene, html_node, text).map(|(created, _)| created)
+}
+
+/// Whether an element id names an element in an HTML node's markup.
+///
+/// The key is the DOM `id` attribute or the `html:` scene id, exactly like
+/// forced-state resolution during compilation. Validation uses the
+/// deterministic text measurer, so no fonts or system state are involved.
+pub fn html_node_has_element(
+    scene: &Scene,
+    html_node: &NodeId,
+    element: &str,
+) -> crate::EngineResult<bool> {
+    if element.trim().is_empty() {
+        return Err(crate::EngineError::invalid("element id must not be empty"));
+    }
+    let node = scene
+        .node(html_node)
+        .ok_or_else(|| crate::EngineError::invalid(format!("missing HTML node {html_node}")))?;
+    let (markup, size) = match &node.kind {
+        NodeKind::Html { markup, size } => (markup.as_str(), *size),
+        _ => {
+            return Err(crate::EngineError::invalid(format!(
+                "node {html_node} is not an HTML node"
+            )));
+        }
+    };
+    if size.x <= 0.0 || size.y <= 0.0 {
+        return Err(crate::EngineError::invalid(
+            "HTML node needs a positive viewport",
+        ));
+    }
+    let options = CompileOptions {
+        viewport: ninocut_html::style::Size::new(size.x, size.y),
+        ..CompileOptions::default()
+    };
+    let compilation = ninocut_html::compile_with_measurer(
+        markup,
+        &[],
+        &options,
+        &ninocut_html::DeterministicTextMeasurer::default(),
+    )
+    .map_err(|error| crate::EngineError::invalid(format!("HTML compilation failed: {error}")))?;
+    Ok(!compilation.dom.elements_by_state_key(element).is_empty())
+}
+
+fn materialize_box(
+    compilation: &Compilation,
+    box_id: BoxId,
+    scene: &mut Scene,
+    parent: &NodeId,
+    parent_origin: Vec2,
+    created: &mut Vec<NodeId>,
+    warnings: &mut Vec<RenderWarning>,
+) -> crate::EngineResult<()> {
+    let Some(layout_box) = compilation.layout.get(box_id) else {
+        return Ok(());
+    };
+    if layout_box.kind == BoxKind::Text {
+        if let Some(style) = text_parent_style(compilation, layout_box) {
+            if !style.text_shadows.is_empty() {
+                push_materialize_warning(
+                    warnings,
+                    "html_materialized_text_shadow_unsupported",
+                    "text-shadow",
+                );
+            }
+        }
+        if let Some(run) = &layout_box.text {
+            for (line_index, line) in run.lines.iter().enumerate() {
+                if line.text.trim().is_empty() {
+                    continue;
+                }
+                let base = format!("{}:text-{line_index}", parent.as_str());
+                let id = unique_id(scene, &base)?;
+                let mut node = Node::new(
+                    id.clone(),
+                    NodeKind::Text {
+                        content: line.text.clone(),
+                        style: scene_text_style(&run.style, line.rect.width.max(1.0)),
+                        box_size: Some(Vec2::new(
+                            line.rect.width.max(1.0),
+                            line.rect.height.max(1.0),
+                        )),
+                    },
+                );
+                node.transform.position = Vec3::new(
+                    line.rect.x - parent_origin.x,
+                    line.rect.y - parent_origin.y,
+                    0.0,
+                );
+                scene.add_node(node)?;
+                scene.reparent(&id, Some(parent), None)?;
+                created.push(id);
+            }
+        }
+        return Ok(());
+    }
+
+    let style = compilation.style(layout_box.dom);
+    let border = layout_box.border_box();
+    let base = layout_box
+        .scene_id
+        .as_ref()
+        .map_or_else(|| format!("html:dom:{}", box_id.index()), |id| id.as_str().to_string());
+    let group_id = unique_id(scene, &base)?;
+    let mut group = Node::group(group_id.clone());
+    group.name = base;
+    group.transform.position = Vec3::new(
+        border.x - parent_origin.x,
+        border.y - parent_origin.y,
+        0.0,
+    );
+    if let Some(style) = style {
+        group.opacity = style.opacity;
+        if !matches!(style.background_image, BackgroundImage::None) {
+            push_materialize_warning(
+                warnings,
+                "html_materialized_background_image_unsupported",
+                "background-image",
+            );
+        }
+        if !style.box_shadows.is_empty() {
+            push_materialize_warning(
+                warnings,
+                "html_materialized_box_shadow_unsupported",
+                "box-shadow",
+            );
+        }
+    }
+    scene.add_node(group)?;
+    scene.reparent(&group_id, Some(parent), None)?;
+    created.push(group_id.clone());
+
+    if let Some(style) = style {
+        if style.background_color.a > 0.0 {
+            let background_id = unique_id(scene, &format!("{group_id}:bg"))?;
+            let mut background = Node::rect(
+                background_id.clone(),
+                Vec2::new(border.width, border.height),
+            );
+            background.material.fill = Some(style.background_color);
+            if let NodeKind::Rect { corner_radii, .. } = &mut background.kind {
+                *corner_radii = CornerRadii::uniform(html_radius(style, border));
+            }
+            scene.add_node(background)?;
+            scene.reparent(&background_id, Some(&group_id), None)?;
+            created.push(background_id);
+        }
+    }
+
+    for child in &layout_box.children {
+        materialize_box(
+            compilation,
+            *child,
+            scene,
+            &group_id,
+            Vec2::new(border.x, border.y),
+            created,
+            warnings,
+        )?;
+    }
+    Ok(())
+}
+
+fn unique_id(scene: &Scene, base: &str) -> crate::EngineResult<NodeId> {
+    for suffix in 0..1000 {
+        let candidate = if suffix == 0 {
+            base.to_string()
+        } else {
+            format!("{base}:{suffix}")
+        };
+        if let Ok(id) = NodeId::new(candidate) {
+            if scene.node(&id).is_none() {
+                return Ok(id);
+            }
+        }
+    }
+    Err(crate::EngineError::invalid("could not allocate a stable HTML node id"))
+}
+
+fn scene_text_style(style: &HtmlTextStyle, width: f32) -> SceneTextStyle {
+    SceneTextStyle {
+        font_family: style
+            .font_family
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "sans-serif".to_string()),
+        font_size: style.font_size,
+        font_weight: style.font_weight,
+        color: style.color,
+        line_height: (style.line_height / style.font_size).max(0.01),
+        letter_spacing: 0.0,
+        align: match style.text_align {
+            HtmlTextAlign::Left => SceneTextAlign::Left,
+            HtmlTextAlign::Center => SceneTextAlign::Center,
+            HtmlTextAlign::Right => SceneTextAlign::Right,
+            HtmlTextAlign::Justify => SceneTextAlign::Justify,
+        },
+        max_width: Some(width.max(1.0)),
+    }
+}
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn append_html(
+    node: &NodeId,
+    markup: &str,
+    forced_states: Option<&ForcedStates>,
+    local_bounds: Rect,
+    world: Affine,
+    opacity: f32,
+    cache: &Mutex<HtmlCache>,
+    text_renderer: &Mutex<TextRenderer>,
+    display: &mut DisplayList,
+    warnings: &mut Vec<RenderWarning>,
+) {
+    if local_bounds.width <= 0.0 || local_bounds.height <= 0.0 {
+        push_warning(
+            warnings,
+            node,
+            "html_empty_box",
+            "HTML node has no positive content box",
+        );
+        return;
+    }
+    let width = local_bounds.width.round().max(1.0) as u32;
+    let height = local_bounds.height.round().max(1.0) as u32;
+    let empty_states = ForcedStates::default();
+    let forced_states = forced_states.unwrap_or(&empty_states);
+    let compilation = {
+        let mut cache = lock_cache(cache);
+        match cache.compilation(node, markup, width, height, forced_states, text_renderer) {
+            Ok(compilation) => compilation,
+            Err(error) => {
+                push_warning(
+                    warnings,
+                    node,
+                    "html_compile_error",
+                    &format!("HTML/CSS compilation failed: {error}"),
+                );
+                return;
+            }
+        }
+    };
+
+    for diagnostic in compilation.diagnostics.iter() {
+        push_warning(
+            warnings,
+            node,
+            &format!("html_{}", diagnostic.code.as_str()),
+            &diagnostic.message,
+        );
+    }
+
+    let Some(root) = compilation.layout.root else {
+        return;
+    };
+    let clip = world.transform_rect(local_bounds);
+    if world.m12.abs() > 1.0e-4 || world.m21.abs() > 1.0e-4 {
+        push_warning(
+            warnings,
+            node,
+            "html_clip_approximated",
+            "HTML overflow clipping is approximated for rotated nodes",
+        );
+    }
+    paint_box(
+        &compilation,
+        root,
+        Vec2::new(local_bounds.x, local_bounds.y),
+        world,
+        opacity,
+        clip,
+        node,
+        text_renderer,
+        display,
+        warnings,
+    );
+}
+
+fn css_transform_affine(
+    style: Option<&ninocut_html::style::ComputedStyle>,
+    layout_box: &LayoutBox,
+    origin: Vec2,
+) -> Affine {
+    let Some(style) = style else {
+        return Affine::IDENTITY;
+    };
+    if style.transform.is_empty() {
+        return Affine::IDENTITY;
+    }
+    let border = layout_box.border_box();
+    let center = Vec2::new(origin.x + border.x + border.width * 0.5, origin.y + border.y + border.height * 0.5);
+    let mut matrix = Affine::IDENTITY;
+    for operation in &style.transform {
+        let local = match *operation {
+            TransformOp::Translate { x, y } => {
+                let dx = x.resolve(border.width).unwrap_or(0.0);
+                let dy = y.resolve(border.height).unwrap_or(0.0);
+                Affine {
+                    tx: dx,
+                    ty: dy,
+                    ..Affine::IDENTITY
+                }
+            }
+            TransformOp::TranslateX(x) => Affine { tx: x.resolve(border.width).unwrap_or(0.0), ..Affine::IDENTITY },
+            TransformOp::TranslateY(y) => Affine { ty: y.resolve(border.height).unwrap_or(0.0), ..Affine::IDENTITY },
+            TransformOp::Scale { x, y } => Affine { m11: x, m22: y, ..Affine::IDENTITY },
+            TransformOp::ScaleX(x) => Affine { m11: x, ..Affine::IDENTITY },
+            TransformOp::ScaleY(y) => Affine { m22: y, ..Affine::IDENTITY },
+            TransformOp::Rotate(degrees) => {
+                let radians = degrees.to_radians();
+                let (sin, cos) = radians.sin_cos();
+                Affine { m11: cos, m12: -sin, m21: sin, m22: cos, ..Affine::IDENTITY }
+            }
+            TransformOp::Skew { x, y } => Affine {
+                m12: x.to_radians().tan(),
+                m21: y.to_radians().tan(),
+                ..Affine::IDENTITY
+            },
+        };
+        matrix = matrix.compose(local);
+    }
+    let to_center = Affine { tx: center.x, ty: center.y, ..Affine::IDENTITY };
+    let from_center = Affine { tx: -center.x, ty: -center.y, ..Affine::IDENTITY };
+    to_center.compose(matrix).compose(from_center)
+}
+#[allow(clippy::too_many_arguments)]
+fn paint_box(
+    compilation: &Compilation,
+    box_id: BoxId,
+    origin: Vec2,
+    world: Affine,
+    parent_opacity: f32,
+    clip: Rect,
+    html_node: &NodeId,
+    text_renderer: &Mutex<TextRenderer>,
+    display: &mut DisplayList,
+    warnings: &mut Vec<RenderWarning>,
+) {
+    let Some(layout_box) = compilation.layout.get(box_id) else {
+        return;
+    };
+    let style = compilation.style(layout_box.dom);
+    let opacity = (parent_opacity * style.map_or(1.0, |style| style.opacity)).clamp(0.0, 1.0);
+    if opacity <= 0.0 {
+        return;
+    }
+    let world = world.compose(css_transform_affine(style, layout_box, origin));
+
+    if let Some(style) = style {
+        paint_box_shadows(
+            style,
+            layout_box,
+            origin,
+            world,
+            opacity,
+            clip,
+            html_node,
+            display,
+            warnings,
+        );
+        if style.background_color.a > 0.0 {
+            let border = layout_box.border_box();
+            let radius = html_radius(style, border);
+            let layer_id = layer_id(layout_box, html_node, "bg");
+            let layer = Layer::rounded(
+                layer_id,
+                Rect::new(
+                    origin.x + border.x,
+                    origin.y + border.y,
+                    border.width,
+                    border.height,
+                ),
+                style.background_color,
+                radius,
+            )
+            .with_affine(world)
+            .with_opacity(opacity)
+            .with_clip(clip);
+            display.push(layer);
+        }
+        // CSS paints the background image over the background color.
+        paint_background_gradient(
+            style, layout_box, origin, world, opacity, clip, html_node, display,
+        );
+        paint_border(
+            style,
+            layout_box,
+            origin,
+            world,
+            opacity,
+            clip,
+            html_node,
+            display,
+            warnings,
+        );
+        if style.overflow != Overflow::Visible {
+            push_warning(
+                warnings,
+                html_node,
+                "html_overflow",
+                "CSS overflow clipping is approximated by the HTML node box",
+            );
+        }
+    }
+    if let Some(text) = &layout_box.text {
+        for (line_index, line) in text.lines.iter().enumerate() {
+            if line.text.trim().is_empty() {
+                continue;
+            }
+            let mut native = native_style(&text.style, Some(line.rect.width.max(1.0)));
+            native.max_width = Some(line.rect.width.max(1.0));
+            let width = line.rect.width.ceil().max(1.0) as u32;
+            let height = line.rect.height.ceil().max(1.0) as u32;
+            if let Some(computed) = text_parent_style(compilation, layout_box) {
+                // Text shadows paint below the glyphs; the first CSS shadow is
+                // on top, so push them back to front.
+                for (shadow_index, shadow) in computed.text_shadows.iter().enumerate().rev() {
+                    if shadow.color.a <= 0.0
+                        || !shadow.offset_x.is_finite()
+                        || !shadow.offset_y.is_finite()
+                        || !shadow.blur.is_finite()
+                    {
+                        continue;
+                    }
+                    let mut shadow_style = native.clone();
+                    shadow_style.color = shadow.color;
+                    let mut renderer = lock_text(text_renderer);
+                    match renderer.render(&line.text, &shadow_style, width, height) {
+                        Ok(rendered) => {
+                            let frame = Arc::new(rendered.frame);
+                            let mut layer = Layer::image(
+                                layer_id(
+                                    layout_box,
+                                    html_node,
+                                    &format!("text-{line_index}-shadow-{shadow_index}"),
+                                ),
+                                Rect::new(
+                                    origin.x + line.rect.x + shadow.offset_x,
+                                    origin.y + line.rect.y + shadow.offset_y,
+                                    frame.width() as f32,
+                                    frame.height() as f32,
+                                ),
+                                frame,
+                            )
+                            .with_affine(world)
+                            .with_opacity(opacity)
+                            .with_clip(clip);
+                            if shadow.blur > 0.0 {
+                                if shadow.blur > ninocut_render::MAX_BLUR_RADIUS {
+                                    push_warning(
+                                        warnings,
+                                        html_node,
+                                        "html_blur_clamped",
+                                        "text-shadow blur exceeds the supported maximum and is clamped",
+                                    );
+                                }
+                                layer = layer.with_effect(LayerEffect::Blur {
+                                    radius: shadow.blur,
+                                });
+                            }
+                            // Text shadows paint below glyphs and inside the
+                            // same clip/opacity as the text they belong to.
+                            display.push(layer);
+                        }
+                        Err(error) => push_warning(
+                            warnings,
+                            html_node,
+                            "html_text_shadow_error",
+                            &format!("HTML text shadow rasterization failed: {error}"),
+                        ),
+                    }
+                }
+            }
+            let mut renderer = lock_text(text_renderer);
+            match renderer.render(&line.text, &native, width, height) {
+                Ok(rendered) => {
+                    if !rendered.warnings().is_empty() {
+                        push_warning(
+                            warnings,
+                            html_node,
+                            "html_text_warning",
+                            "HTML text shaping reported missing glyphs or truncation",
+                        );
+                    }
+                    let frame = Arc::new(rendered.frame);
+                    let layer = Layer::image(
+                        layer_id(layout_box, html_node, &format!("text-{line_index}")),
+                        Rect::new(
+                            origin.x + line.rect.x,
+                            origin.y + line.rect.y,
+                            frame.width() as f32,
+                            frame.height() as f32,
+                        ),
+                        frame,
+                    )
+                    .with_affine(world)
+                    .with_opacity(opacity)
+                    .with_clip(clip);
+                    display.push(layer);
+                }
+                Err(error) => push_warning(
+                    warnings,
+                    html_node,
+                    "html_text_error",
+                    &format!("HTML text rasterization failed: {error}"),
+                ),
+            }
+        }
+    }
+
+    for child in &layout_box.children {
+        paint_box(
+            compilation,
+            *child,
+            origin,
+            world,
+            opacity,
+            clip,
+            html_node,
+            text_renderer,
+            display,
+            warnings,
+        );
+    }
+}
+
+fn paint_border(
+    style: &ComputedStyle,
+    layout_box: &LayoutBox,
+    origin: Vec2,
+    world: Affine,
+    opacity: f32,
+    clip: Rect,
+    html_node: &NodeId,
+    display: &mut DisplayList,
+    warnings: &mut Vec<RenderWarning>,
+) {
+    let widths = style.border_width;
+    if widths.top == 0.0
+        && widths.right == 0.0
+        && widths.bottom == 0.0
+        && widths.left == 0.0
+    {
+        return;
+    }
+    let uniform = (widths.top - widths.right).abs() < 1.0e-4
+        && (widths.top - widths.bottom).abs() < 1.0e-4
+        && (widths.top - widths.left).abs() < 1.0e-4;
+    let solid = style.border_style.top == ninocut_html::style::BorderStyle::Solid
+        && style.border_style.right == ninocut_html::style::BorderStyle::Solid
+        && style.border_style.bottom == ninocut_html::style::BorderStyle::Solid
+        && style.border_style.left == ninocut_html::style::BorderStyle::Solid;
+    let same_color = style.border_color.top == style.border_color.right
+        && style.border_color.top == style.border_color.bottom
+        && style.border_color.top == style.border_color.left;
+    if !uniform || !solid || !same_color {
+        push_warning(
+            warnings,
+            html_node,
+            "html_border",
+            "CSS borders are painted only when all four sides share a solid style, width, and color",
+        );
+        return;
+    }
+    let border = layout_box.border_box();
+    let radius = html_radius(style, border);
+    let layer = Layer::stroke(
+        layer_id(layout_box, html_node, "border"),
+        Rect::new(
+            origin.x + border.x,
+            origin.y + border.y,
+            border.width,
+            border.height,
+        ),
+        style.border_color.top,
+        widths.top,
+        StrokeShape::RoundedRect { radius },
+    )
+    .with_affine(world)
+    .with_opacity(opacity)
+    .with_clip(clip);
+    display.push(layer);
+}
+#[allow(clippy::too_many_arguments)]
+fn paint_box_shadows(
+    style: &ComputedStyle,
+    layout_box: &LayoutBox,
+    origin: Vec2,
+    world: Affine,
+    opacity: f32,
+    clip: Rect,
+    html_node: &NodeId,
+    display: &mut DisplayList,
+    warnings: &mut Vec<RenderWarning>,
+) {
+    if style.box_shadows.is_empty() {
+        return;
+    }
+    let border = layout_box.border_box();
+    let base_radius = html_radius(style, border);
+    let mut warned_inset = false;
+    // CSS paints the first shadow on top; pushing in reverse puts later
+    // shadows at the bottom while all of them stay below the box content.
+    for (index, shadow) in style.box_shadows.iter().enumerate().rev() {
+        if shadow.inset {
+            if !warned_inset {
+                warned_inset = true;
+                push_warning(
+                    warnings,
+                    html_node,
+                    "html_box_shadow_inset",
+                    "inset box-shadow is parsed but not painted; only outer box shadows are supported",
+                );
+            }
+            continue;
+        }
+        if !(shadow.color.a > 0.0) {
+            continue;
+        }
+        let offset_x = finite_or_zero(shadow.offset_x);
+        let offset_y = finite_or_zero(shadow.offset_y);
+        let spread = finite_or_zero(shadow.spread);
+        let width = border.width + spread * 2.0;
+        let height = border.height + spread * 2.0;
+        if !(width > 0.0) || !(height > 0.0) {
+            continue;
+        }
+        let radius = (base_radius + spread)
+            .max(0.0)
+            .min(width.min(height) * 0.5);
+        let mut layer = Layer::rounded(
+            layer_id(layout_box, html_node, &format!("shadow-{index}")),
+            Rect::new(
+                origin.x + border.x + offset_x - spread,
+                origin.y + border.y + offset_y - spread,
+                width,
+                height,
+            ),
+            shadow.color,
+            radius,
+        )
+        .with_affine(world)
+        .with_opacity(opacity)
+        .with_clip(clip);
+        let blur = finite_or_zero(shadow.blur).max(0.0);
+        if blur > 0.0 {
+            if blur > ninocut_render::MAX_BLUR_RADIUS {
+                push_warning(
+                    warnings,
+                    html_node,
+                    "html_blur_clamped",
+                    "box-shadow blur exceeds the supported maximum and is clamped",
+                );
+            }
+            layer = layer.with_effect(LayerEffect::Blur { radius: blur });
+        }
+        display.push(layer);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_background_gradient(
+    style: &ComputedStyle,
+    layout_box: &LayoutBox,
+    origin: Vec2,
+    world: Affine,
+    opacity: f32,
+    clip: Rect,
+    html_node: &NodeId,
+    display: &mut DisplayList,
+) {
+    let border = layout_box.border_box();
+    let gradient = match &style.background_image {
+        BackgroundImage::None => return,
+        BackgroundImage::LinearGradient(linear) => Gradient::new(
+            GradientGeometry::Linear {
+                angle_deg: linear.angle_deg,
+            },
+            gradient_stops(&linear.stops),
+        ),
+        BackgroundImage::RadialGradient(radial) => Gradient::new(
+            GradientGeometry::Radial {
+                shape: match radial.shape {
+                    HtmlRadialShape::Circle => RadialShape::Circle,
+                    HtmlRadialShape::Ellipse => RadialShape::Ellipse,
+                },
+                center: Vec2::new(
+                    radial.center_x.resolve_or_zero(border.width),
+                    radial.center_y.resolve_or_zero(border.height),
+                ),
+            },
+            gradient_stops(&radial.stops),
+        ),
+    };
+    let gradient = gradient.with_radius(html_radius(style, border));
+    display.push(
+        Layer::gradient(
+            layer_id(layout_box, html_node, "bg-image"),
+            Rect::new(
+                origin.x + border.x,
+                origin.y + border.y,
+                border.width,
+                border.height,
+            ),
+            gradient,
+        )
+        .with_affine(world)
+        .with_opacity(opacity)
+        .with_clip(clip),
+    );
+}
+
+fn text_parent_style<'a>(
+    compilation: &'a Compilation,
+    layout_box: &LayoutBox,
+) -> Option<&'a ComputedStyle> {
+    compilation.style(layout_box.dom).or_else(|| {
+        compilation
+            .dom
+            .parent(layout_box.dom)
+            .and_then(|parent| compilation.style(parent))
+    })
+}
+
+fn gradient_stops(stops: &[HtmlGradientStop]) -> Vec<GradientStop> {
+    stops
+        .iter()
+        .map(|stop| GradientStop {
+            color: stop.color,
+            position: stop.position,
+        })
+        .collect()
+}
+
+fn finite_or_zero(value: f32) -> f32 {
+    if value.is_finite() {
+        value
+    } else {
+        0.0
+    }
+}
+fn native_style(style: &HtmlTextStyle, max_width: Option<f32>) -> TextStyle {
+    let line_height_px = style.line_height;
+    TextStyle {
+        family: style
+            .font_family
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "sans-serif".to_string()),
+        size: style.font_size,
+        weight: FontWeight::new(style.font_weight),
+        style: match style.font_style {
+            ninocut_html::style::FontStyle::Italic => FontStyle::Italic,
+            ninocut_html::style::FontStyle::Normal => FontStyle::Normal,
+        },
+        color: style.color,
+        line_height: (line_height_px / style.font_size).max(0.01),
+        letter_spacing: 0.0,
+        align: match style.text_align {
+            HtmlTextAlign::Left => TextAlign::Left,
+            HtmlTextAlign::Center => TextAlign::Center,
+            HtmlTextAlign::Right => TextAlign::Right,
+            HtmlTextAlign::Justify => TextAlign::Justify,
+        },
+        max_width,
+        max_lines: None,
+    }
+}
+
+fn html_radius(style: &ninocut_html::style::ComputedStyle, border: Rect) -> f32 {
+    let x = style.border_radius.top_left.x.resolve_or_zero(border.width);
+    let y = style.border_radius.top_left.y.resolve_or_zero(border.height);
+    let radius = x.min(y).max(0.0);
+    radius.min(border.width.min(border.height) * 0.5)
+}
+
+fn layer_id(layout_box: &ninocut_html::layout::LayoutBox, fallback: &NodeId, suffix: &str) -> NodeId {
+    let base = layout_box
+        .scene_id
+        .as_ref()
+        .map_or_else(|| fallback.to_string(), |id| id.as_str().to_string());
+    NodeId::new(format!("{base}:{suffix}"))
+        .unwrap_or_else(|_| fallback.clone())
+}
+
+fn push_warning(
+    warnings: &mut Vec<RenderWarning>,
+    node: &NodeId,
+    code: &str,
+    message: &str,
+) {
+    warnings.push(RenderWarning {
+        node: Some(node.clone()),
+        code: code.to_string(),
+        message: message.to_string(),
+    });
+}
+
+fn lock_text(text: &Mutex<TextRenderer>) -> MutexGuard<'_, TextRenderer> {
+    match text.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn lock_cache(cache: &Mutex<HtmlCache>) -> MutexGuard<'_, HtmlCache> {
+    match cache.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}

@@ -1,0 +1,4382 @@
+//! NinoCut CLI entry point.
+
+mod cli;
+mod daemon_mode;
+mod evidence;
+mod github_install;
+mod mcp_mode;
+mod otio_import;
+mod output;
+mod process_launch;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command as ProcessCommand, ExitCode, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use clap::error::ErrorKind;
+use clap::{CommandFactory, Parser};
+use serde::{Deserialize, Serialize};
+
+use cli::{CheckpointCommand, Cli, Command, PluginCommand, ProjectCommand, RenderCommand};
+use ninocut_core::{
+    default_install_root, BuildInfo, ErrorCode, ErrorInfo, FrameRate, NodeId, PRODUCT_NAME,
+    VERSION,
+};
+use ninocut_daemon::{ClientMessage, Request, Response};
+use ninocut_engine::{
+    html_node_has_element, AssetMap, EngineError, HtmlStates, InteractionState, Project,
+    RenderOptions, RenderWarning, SceneRenderer, PROJECT_SCHEMA,
+};
+use ninocut_install::{
+    InstallError, InstallLayout, InstallManifest, InstallRequest, Installer, UninstallOptions,
+    Version,
+};
+use ninocut_update::{plan_from_layout, SystemProcessBoundary, UpdateRequest, Updater};
+use ninocut_plugins::{InstalledPlugin, PluginError, PluginRegistry};
+use ninocut_render::Backend;
+use ninocut_scene::{Node, NodeKind, Scene, SceneSnapshot};
+use ninocut_verify::{compare, FrameImage, VerifyError};
+use ninocut_video::{ExportProfile, Ffmpeg, VideoEncoder};
+use output::Output;
+
+fn main() -> ExitCode {
+    if let Some(code) = daemon_mode::maybe_run() {
+        return code;
+    }
+    let raw_args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let json_requested = raw_args.iter().any(|arg| arg == "--json");
+
+    let cli = match Cli::try_parse_from(&raw_args) {
+        Ok(cli) => cli,
+        Err(error) => {
+            match error.kind() {
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => {
+                    let _ = error.print();
+                    return ExitCode::SUCCESS;
+                }
+                _ if json_requested => {
+                    let error_info =
+                        ErrorInfo::new(ErrorCode::InvalidArgument, error.to_string());
+                    Output::new(true).failure("cli", &error_info);
+                }
+                _ => {
+                    let _ = error.print();
+                }
+            }
+            return ExitCode::from(error.exit_code() as u8);
+        }
+    };
+
+    let command = cli.command.path().to_string();
+    let output = Output::new(cli.json);
+    match dispatch(cli.command, output) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            output.failure(&command, &error);
+            ExitCode::from(error.code.exit_code())
+        }
+    }
+}
+
+fn dispatch(command: Command, output: Output) -> Result<(), ErrorInfo> {
+    match command {
+        Command::Version => {
+            let build = BuildInfo::current();
+            if output.is_json() {
+                output.success("version", &build)
+            } else {
+                println!(
+                    "{} {} ({}/{}, {})",
+                    build.product, build.version, build.os, build.arch, build.profile
+                );
+                println!("cli: {}", build.cli);
+                Ok(())
+            }
+        }
+        Command::Mcp => {
+            mcp_mode::run()?;
+            Ok(())
+        }
+        Command::Status => {
+            let status = Status::current();
+            if output.is_json() {
+                output.success("status", &status)
+            } else {
+                status.print();
+                Ok(())
+            }
+        }
+        Command::Capabilities => {
+            let capabilities = capabilities();
+            if output.is_json() {
+                output.success("capabilities", &capabilities)
+            } else {
+                for capability in &capabilities {
+                    let state = if capability.implemented {
+                        "implemented"
+                    } else {
+                        "planned"
+                    };
+                    println!(
+                        "{:<22} {:<12} {}",
+                        capability.command, state, capability.summary
+                    );
+                }
+                Ok(())
+            }
+        }
+        Command::Start => dispatch_daemon_start(output),
+        Command::Stop => dispatch_daemon_stop(output),
+        Command::Resources {
+            config,
+            frames,
+            min_task_bytes,
+            probe,
+        } => dispatch_resources(config, frames.as_deref(), min_task_bytes, probe, output),
+        Command::Logs { tail } => dispatch_daemon_logs(tail, output),
+        Command::Plugin { command } => dispatch_plugin(command, output),
+        Command::Project { command } => dispatch_project(command, output),
+        Command::Checkpoint { command } => dispatch_checkpoint(command, output),
+        Command::Render { command } => dispatch_render(command, output),
+        Command::Install {
+            path,
+            from,
+            github,
+            tag,
+            asset,
+            github_token,
+            no_path,
+        } => dispatch_install(
+            path,
+            from,
+            github,
+            tag,
+            asset,
+            github_token,
+            no_path,
+            output,
+        ),
+        Command::Uninstall {
+            path,
+            keep_user_data,
+        } => dispatch_uninstall(path, keep_user_data, output),
+        Command::Update {
+            check,
+            path,
+            version,
+            from,
+        } => dispatch_update(check, path, version, from, output),
+        Command::Capture {
+            project,
+            frame,
+            range,
+            output: output_dir,
+            fps,
+            backend,
+        } => dispatch_capture(
+            project,
+            frame,
+            range,
+            output_dir,
+            fps.as_deref(),
+            &backend,
+            output,
+        ),
+        Command::Inspect {
+            project,
+            frame,
+            timeline,
+            reference,
+            output: report_path,
+            evidence: evidence_dir,
+            fps,
+            backend,
+        } => dispatch_inspect(
+            project,
+            frame,
+            timeline,
+            reference,
+            report_path,
+            evidence_dir,
+            fps.as_deref(),
+            &backend,
+            output,
+        ),
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct Status {
+    product: &'static str,
+    version: &'static str,
+    engine: EngineStatus,
+    installation: InstallationStatus,
+}
+
+#[derive(Debug, Serialize)]
+struct EngineStatus {
+    state: &'static str,
+    reason: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct InstallationStatus {
+    root: String,
+    exists: bool,
+}
+
+impl Status {
+    fn current() -> Self {
+        let root = default_install_root();
+        let exists = root.is_dir();
+        Self {
+            product: PRODUCT_NAME,
+            version: VERSION,
+            engine: EngineStatus {
+                state: "unavailable",
+                reason: "the engine runtime is not implemented in this scaffold",
+            },
+            installation: InstallationStatus {
+                root: root.display().to_string(),
+                exists,
+            },
+        }
+    }
+
+    fn print(&self) {
+        println!("{} {}", self.product, self.version);
+        println!(
+            "engine:       {} - {}",
+            self.engine.state, self.engine.reason
+        );
+        let suffix = if self.installation.exists {
+            "exists"
+        } else {
+            "not created"
+        };
+        println!(
+            "install root: {} ({})",
+            self.installation.root, suffix
+        );
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct Capability {
+    command: String,
+    summary: String,
+    implemented: bool,
+}
+
+fn capabilities() -> Vec<Capability> {
+    const IMPLEMENTED: &[&str] = &[
+        "version",
+        "status",
+        "capabilities",
+        "plugin.list",
+        "plugin.search",
+        "plugin.install",
+        "plugin.remove",
+        "plugin.enable",
+        "plugin.disable",
+        "plugin.marketplace-refresh",
+        "plugin.marketplace-publish",
+        "plugin.marketplace-search",
+        "plugin.marketplace-install",
+        "render.start",
+        "capture",
+        "inspect",
+        "install",
+        "uninstall",
+        "project.create",
+        "project.run-script",
+        "project.add-node",
+        "project.add-preset",
+        "project.import-otio",
+        "project.materialize-html",
+        "project.state",
+        "project.open",
+        "project.close",
+        "checkpoint.create",
+        "checkpoint.list",
+        "checkpoint.restore",
+        "checkpoint.compare",
+        "update",
+        "start",
+        "stop",
+        "logs",
+        "resources",
+        "mcp",
+        "render.stop",
+        "render.status",
+    ];
+
+    fn walk(command: &clap::Command, prefix: &str, capabilities: &mut Vec<Capability>) {
+        for subcommand in command.get_subcommands() {
+            let path = if prefix.is_empty() {
+                subcommand.get_name().to_string()
+            } else {
+                format!("{prefix}.{}", subcommand.get_name())
+            };
+            capabilities.push(Capability {
+                implemented: IMPLEMENTED.contains(&path.as_str()),
+                command: path.clone(),
+                summary: subcommand
+                    .get_about()
+                    .map(ToString::to_string)
+                    .unwrap_or_default(),
+            });
+            walk(subcommand, &path, capabilities);
+        }
+    }
+
+    let mut capabilities = Vec::new();
+    walk(&Cli::command(), "", &mut capabilities);
+    capabilities
+}
+
+struct LoadedInput {
+    scene: Scene,
+    assets: AssetMap,
+    /// Forced HTML interaction states from the project, empty for scenes.
+    html_states: HtmlStates,
+    fps: Option<FrameRate>,
+    timeline: Option<ninocut_anim::Timeline>,
+    asset_paths: BTreeMap<ninocut_core::AssetId, PathBuf>,
+}
+
+/// Per-render media decoding state: project asset paths, cached FFmpeg
+/// probes, and the optional timeline. Scene video nodes and timeline video
+/// clips share one probe cache so each asset is probed at most once per render
+/// command.
+struct MediaContext {
+    timeline: Option<ninocut_anim::Timeline>,
+    asset_paths: BTreeMap<ninocut_core::AssetId, PathBuf>,
+    ffmpeg: Option<Ffmpeg>,
+    probes: BTreeMap<ninocut_core::AssetId, Option<ninocut_video::VideoInfo>>,
+}
+
+impl MediaContext {
+    fn from_input(input: &LoadedInput) -> Self {
+        Self {
+            timeline: input.timeline.clone(),
+            asset_paths: input.asset_paths.clone(),
+            ffmpeg: None,
+            probes: BTreeMap::new(),
+        }
+    }
+
+    fn overlays(
+        &mut self,
+        frame_index: u64,
+        frame_rate: FrameRate,
+        assets: &AssetMap,
+    ) -> Result<(Vec<ninocut_engine::TimelineOverlay>, Vec<RenderWarning>), ErrorInfo> {
+        let time = ninocut_core::Time::from_frames(frame_index, frame_rate);
+        let samples = match self.timeline.as_ref() {
+            Some(timeline) => {
+                ninocut_engine::sample_timeline(timeline, time).map_err(engine_error)?
+            }
+            None => Vec::new(),
+        };
+        let mut overlays = Vec::new();
+        let mut warnings = Vec::new();
+        for sample in samples {
+            if sample.opacity <= 0.0 {
+                continue;
+            }
+            let Some(asset) = sample.asset.clone() else {
+                warnings.push(RenderWarning {
+                    node: None,
+                    code: "timeline_clip_without_asset".to_string(),
+                    message: format!("clip `{}` has no asset reference", sample.clip),
+                });
+                continue;
+            };
+            let frame = match sample.kind {
+                ninocut_anim::ClipKind::Image => assets.image(&asset).cloned(),
+                ninocut_anim::ClipKind::Video => {
+                    match self.decode_video_frame(&asset, sample.source_time) {
+                        Ok(frame) => frame.map(std::sync::Arc::new),
+                        Err(error) => {
+                            warnings.push(RenderWarning {
+                                node: None,
+                                code: "timeline_video_decode".to_string(),
+                                message: format!("clip `{}`: {error:?}", sample.clip),
+                            });
+                            None
+                        }
+                    }
+                }
+                _ => None,
+            };
+            let Some(frame) = frame else {
+                warnings.push(RenderWarning {
+                    node: None,
+                    code: "timeline_missing_asset".to_string(),
+                    message: format!(
+                        "clip `{}` asset `{asset}` is not available in the asset map",
+                        sample.clip
+                    ),
+                });
+                continue;
+            };
+            let id = match NodeId::new(format!("timeline:{}", sample.clip)) {
+                Ok(id) => id,
+                Err(error) => {
+                    warnings.push(RenderWarning {
+                        node: None,
+                        code: "timeline_invalid_clip_id".to_string(),
+                        message: format!("clip `{}` cannot be an overlay id: {error}", sample.clip),
+                    });
+                    continue;
+                }
+            };
+            let transition = sample
+                .transition
+                .zip(sample.transition_progress)
+                .map(|(kind, visible)| ninocut_engine::timeline::TimelineOverlayTransition {
+                    kind,
+                    visible,
+                });
+            overlays.push(ninocut_engine::TimelineOverlay {
+                id,
+                frame,
+                opacity: sample.opacity,
+                transition,
+            });
+        }
+        Ok((overlays, warnings))
+    }
+
+    fn decode_video_frame(
+        &mut self,
+        asset: &ninocut_core::AssetId,
+        source_time: ninocut_core::Time,
+    ) -> Result<Option<ninocut_render::Frame>, ErrorInfo> {
+        let Some(path) = self.asset_paths.get(asset).cloned() else {
+            return Ok(None);
+        };
+        if self.ffmpeg.is_none() {
+            self.ffmpeg = Some(Ffmpeg::find().map_err(video_error)?);
+        }
+        let info = if let Some(info) = self.probes.get(asset) {
+            info.clone()
+        } else {
+            let probed = self
+                .ffmpeg
+                .as_ref()
+                .map(|ffmpeg| ffmpeg.probe(&path).ok())
+                .unwrap_or(None);
+            self.probes.insert(asset.clone(), probed.clone());
+            probed
+        };
+        let Some(info) = info else {
+            return Ok(None);
+        };
+        let rate = match info.frame_rate {
+            Some(rate) => rate,
+            None => FrameRate::new(30, 1).map_err(|error| {
+                ErrorInfo::new(ErrorCode::Internal, format!("default frame rate: {error}"))
+            })?,
+        };
+        let index = source_time.frame_at(rate).max(0) as u64;
+        let frame = self
+            .ffmpeg
+            .as_ref()
+            .ok_or_else(|| ErrorInfo::new(ErrorCode::Internal, "FFmpeg was not initialized"))?
+            .decode_frame_at(&path, index, rate, info.width, info.height)
+            .map_err(video_error)?;
+        Ok(Some(frame))
+    }
+
+    /// Decode the source frame for every scene video node and insert it into a
+    /// copy of the project asset map used by this render call. Returns `None`
+    /// when the scene has no video nodes, so image-only scenes keep rendering
+    /// against the shared asset map without a clone.
+    ///
+    /// Scene video timing has no per-node start: source time is
+    /// `source_in + (render_time * speed)` counted from render frame 0.
+    /// `source_out` bounds the playable range when present; otherwise the
+    /// probed frame count bounds it. Looped nodes wrap inside that range and
+    /// non-looped nodes clamp to its last frame.
+    fn scene_video_assets(
+        &mut self,
+        input: &LoadedInput,
+        frame_index: u64,
+        frame_rate: FrameRate,
+        warnings: &mut Vec<RenderWarning>,
+    ) -> Result<Option<AssetMap>, ErrorInfo> {
+        if !input
+            .scene
+            .nodes()
+            .any(|node| matches!(node.kind, NodeKind::Video { .. }))
+        {
+            return Ok(None);
+        }
+
+        let mut assets = input.assets.clone();
+        let elapsed = ninocut_core::Time::from_frames(frame_index, frame_rate);
+        let mut assigned: BTreeMap<ninocut_core::AssetId, u64> = BTreeMap::new();
+
+        for node in input.scene.nodes() {
+            let NodeKind::Video {
+                asset,
+                source_in,
+                source_out,
+                speed,
+                looped,
+                ..
+            } = &node.kind
+            else {
+                continue;
+            };
+            // A node whose asset is not declared in the project stays a
+            // missing-video warning from the engine; there is no path to decode.
+            let Some(path) = self.asset_paths.get(asset).cloned() else {
+                continue;
+            };
+            if self.ffmpeg.is_none() {
+                self.ffmpeg = Some(Ffmpeg::find().map_err(video_error)?);
+            }
+
+            let info = if let Some(cached) = self.probes.get(asset) {
+                cached.clone()
+            } else {
+                let probed = self
+                    .ffmpeg
+                    .as_ref()
+                    .map(|ffmpeg| match ffmpeg.probe(&path) {
+                        Ok(info) => Some(info),
+                        Err(error) => {
+                            warnings.push(RenderWarning {
+                                node: Some(node.id.clone()),
+                                code: "scene_video_probe".to_string(),
+                                message: format!(
+                                    "video asset `{asset}` could not be probed: {error}"
+                                ),
+                            });
+                            None
+                        }
+                    })
+                    .unwrap_or(None);
+                self.probes.insert(asset.clone(), probed.clone());
+                probed
+            };
+            let Some(info) = info else {
+                continue;
+            };
+            let rate = info.frame_rate.unwrap_or(frame_rate);
+
+            let seconds = elapsed.as_seconds() * f64::from(*speed);
+            if !seconds.is_finite() {
+                warnings.push(RenderWarning {
+                    node: Some(node.id.clone()),
+                    code: "scene_video_source_time".to_string(),
+                    message: format!("video asset `{asset}` source time is not finite"),
+                });
+                continue;
+            }
+            let offset = match ninocut_core::Time::new(
+                (seconds * 1_000_000.0).round() as i64,
+                1_000_000,
+            ) {
+                Ok(offset) => offset,
+                Err(error) => {
+                    warnings.push(RenderWarning {
+                        node: Some(node.id.clone()),
+                        code: "scene_video_source_time".to_string(),
+                        message: format!("video asset `{asset}` source time: {error}"),
+                    });
+                    continue;
+                }
+            };
+            let Some(source_time) = source_in.checked_add(offset) else {
+                warnings.push(RenderWarning {
+                    node: Some(node.id.clone()),
+                    code: "scene_video_source_time".to_string(),
+                    message: format!("video asset `{asset}` source time overflows"),
+                });
+                continue;
+            };
+
+            let start_frame = source_in.frame_at(rate).max(0) as u64;
+            let mut index = source_time.frame_at(rate).max(0) as u64;
+            let mut end_frame = source_out
+                .map(|time| time.frame_at(rate))
+                .filter(|end| *end > 0)
+                .map(|end| end as u64);
+            if end_frame.is_none() {
+                end_frame = info.frame_count;
+            }
+            if let Some(end) = end_frame {
+                if *looped && end > start_frame {
+                    index = start_frame + (index.saturating_sub(start_frame) % (end - start_frame));
+                } else if end > 0 {
+                    index = index.min(end - 1);
+                }
+            }
+
+            if let Some(previous) = assigned.insert(asset.clone(), index) {
+                if previous != index
+                    && !warnings
+                        .iter()
+                        .any(|warning| warning.code == "scene_video_asset_conflict")
+                {
+                    warnings.push(RenderWarning {
+                        node: None,
+                        code: "scene_video_asset_conflict".to_string(),
+                        message: format!(
+                            "video asset `{asset}` is used by scene nodes at different source frames; the asset map holds one frame per asset, so the last node wins"
+                        ),
+                    });
+                }
+            }
+
+            let decoded = self
+                .ffmpeg
+                .as_ref()
+                .ok_or_else(|| ErrorInfo::new(ErrorCode::Internal, "FFmpeg was not initialized"))?
+                .decode_frame_at(&path, index, rate, info.width, info.height);
+            match decoded {
+                Ok(frame) => {
+                    assets.insert_video_frame(asset.clone(), frame);
+                }
+                Err(error) => warnings.push(RenderWarning {
+                    node: Some(node.id.clone()),
+                    code: "scene_video_decode".to_string(),
+                    message: format!(
+                        "video asset `{asset}` frame {index} at {rate:?} could not be decoded: {error}"
+                    ),
+                }),
+            }
+        }
+
+        Ok(Some(assets))
+    }
+}
+
+fn resolve_project_path(project: Option<PathBuf>) -> Result<PathBuf, ErrorInfo> {
+    let path = match project {
+        Some(path) => path,
+        None => read_session()?.ok_or_else(|| {
+            ErrorInfo::new(
+                ErrorCode::InvalidState,
+                "no project is open; run `ninocut project open <path>` or pass --project",
+            )
+        })?,
+    };
+    resolve_project_file(path)
+}
+
+fn resolve_project_file(path: PathBuf) -> Result<PathBuf, ErrorInfo> {
+    let file = if path.is_dir() {
+        path.join("project.json")
+    } else {
+        path
+    };
+    if !file.is_file() {
+        return Err(ErrorInfo::new(
+            ErrorCode::NotFound,
+            format!("project file does not exist: {}", file.display()),
+        ));
+    }
+    Ok(file)
+}
+
+fn load_input(path: &Path) -> Result<LoadedInput, ErrorInfo> {
+    let raw = std::fs::read_to_string(path)
+        .map_err(|error| ErrorInfo::io("read project or scene", error))?;
+    let value: serde_json::Value = serde_json::from_str(&raw).map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("invalid JSON document: {error}"),
+        )
+    })?;
+    let schema = value
+        .get("schema")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    if schema == PROJECT_SCHEMA {
+        let project = Project::from_json(&raw).map_err(engine_error)?;
+        let directory = path.parent().unwrap_or_else(|| Path::new("."));
+        let (assets, _asset_warnings) = project.load_assets(directory);
+        let asset_paths = project
+            .assets
+            .iter()
+            .map(|(asset, relative)| (asset.clone(), directory.join(relative)))
+            .collect();
+        Ok(LoadedInput {
+            scene: project.scene,
+            assets,
+            html_states: project.html_states,
+            fps: Some(project.fps),
+            timeline: project.timeline,
+            asset_paths,
+        })
+    } else {
+        let scene = Scene::from_json(&raw).map_err(|error| {
+            ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("invalid scene document: {error}"),
+            )
+        })?;
+        Ok(LoadedInput {
+            scene,
+            assets: AssetMap::new(),
+            html_states: HtmlStates::new(),
+            fps: None,
+            timeline: None,
+            asset_paths: BTreeMap::new(),
+        })
+    }
+}
+
+fn resolve_frame_rate(
+    value: Option<&str>,
+    project_fps: Option<FrameRate>,
+) -> Result<FrameRate, ErrorInfo> {
+    match value {
+        Some(value) => parse_frame_rate(value),
+        None => project_fps.map_or_else(
+            || {
+                FrameRate::new(30, 1).map_err(|error| {
+                    ErrorInfo::new(ErrorCode::Internal, format!("default fps: {error}"))
+                })
+            },
+            Ok,
+        ),
+    }
+}
+
+const SESSION_SCHEMA: &str = "ninocut.session/v1";
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Session {
+    schema: String,
+    project: PathBuf,
+}
+
+fn session_path() -> PathBuf {
+    std::env::var_os("NINOCUT_SESSION_FILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_install_root().join("session.json"))
+}
+
+fn read_session() -> Result<Option<PathBuf>, ErrorInfo> {
+    let path = session_path();
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|error| ErrorInfo::io("read project session", error))?;
+    let session: Session = serde_json::from_str(&raw).map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::InvalidState,
+            format!("invalid project session: {error}"),
+        )
+    })?;
+    if session.schema != SESSION_SCHEMA {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidState,
+            format!("unsupported session schema `{}`", session.schema),
+        ));
+    }
+    Ok(Some(session.project))
+}
+
+fn write_session(project: &Path) -> Result<(), ErrorInfo> {
+    let path = session_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| ErrorInfo::io("create session directory", error))?;
+    }
+    let session = Session {
+        schema: SESSION_SCHEMA.to_string(),
+        project: project.to_path_buf(),
+    };
+    let raw = serde_json::to_string_pretty(&session)
+        .map_err(|error| ErrorInfo::new(ErrorCode::Internal, error.to_string()))?;
+    std::fs::write(&path, raw).map_err(|error| ErrorInfo::io("write project session", error))
+}
+
+fn clear_session() -> Result<bool, ErrorInfo> {
+    let path = session_path();
+    if path.is_file() {
+        std::fs::remove_file(&path)
+            .map_err(|error| ErrorInfo::io("remove project session", error))?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+fn dispatch_project(command: ProjectCommand, output: Output) -> Result<(), ErrorInfo> {
+    match command {
+        ProjectCommand::Create { name, path } => {
+            let base = path.unwrap_or_else(|| {
+                std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+            });
+            let directory = base.join(sanitize_project_name(&name));
+            let project_file = directory.join("project.json");
+            if project_file.exists() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidState,
+                    format!("project already exists: {}", project_file.display()),
+                ));
+            }
+            std::fs::create_dir_all(directory.join("assets"))
+                .map_err(|error| ErrorInfo::io("create project assets", error))?;
+            std::fs::create_dir_all(directory.join("renders"))
+                .map_err(|error| ErrorInfo::io("create project renders", error))?;
+            std::fs::create_dir_all(directory.join("checkpoints"))
+                .map_err(|error| ErrorInfo::io("create project checkpoints", error))?;
+            let project = Project::new(name.clone(), 1920.0, 1080.0).map_err(engine_error)?;
+            project.save(&project_file).map_err(engine_error)?;
+            write_session(&project_file)?;
+            let payload = serde_json::json!({
+                "root": directory.display().to_string(),
+                "project": project_file.display().to_string(),
+                "name": project.name,
+                "width": project.scene.width(),
+                "height": project.scene.height(),
+                "fps": format!("{}/{}", project.fps.numerator, project.fps.denominator),
+                "opened": true,
+            });
+            if output.is_json() {
+                output.success("project.create", &payload)
+            } else {
+                println!(
+                    "created project `{}` at {} (opened)",
+                    project.name,
+                    project_file.display()
+                );
+                Ok(())
+            }
+        }
+        ProjectCommand::RunScript {
+            script,
+            frame,
+            project,
+        } => {
+            let project_file = resolve_project_path(project)?;
+            let source = std::fs::read_to_string(&script)
+                .map_err(|error| ErrorInfo::io("read script", error))?;
+            let raw = std::fs::read_to_string(&project_file)
+                .map_err(|error| ErrorInfo::io("read project or scene", error))?;
+            let value: serde_json::Value = serde_json::from_str(&raw).map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("invalid project JSON: {error}"),
+                )
+            })?;
+            let schema = value
+                .get("schema")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            let report = if schema == PROJECT_SCHEMA {
+                let mut project = Project::from_json(&raw).map_err(engine_error)?;
+                let report = ninocut_engine::run_scene_script(&mut project.scene, &source, frame)
+                    .map_err(engine_error)?;
+                project.save(&project_file).map_err(engine_error)?;
+                report
+            } else {
+                let mut scene = Scene::from_json(&raw).map_err(scene_error)?;
+                let report = ninocut_engine::run_scene_script(&mut scene, &source, frame)
+                    .map_err(engine_error)?;
+                std::fs::write(&project_file, scene.to_json_pretty().map_err(scene_error)?)
+                    .map_err(|error| ErrorInfo::io("write scene", error))?;
+                report
+            };
+            let payload = serde_json::json!({
+                "project": project_file.display().to_string(),
+                "script": script.display().to_string(),
+                "frame": frame,
+                "changed_nodes": report.changed_nodes,
+                "console": report.console,
+            });
+            if output.is_json() {
+                output.success("project.run-script", &payload)
+            } else {
+                println!(
+                    "ran {} against {} ({} node(s) changed, {} console line(s))",
+                    script.display(),
+                    project_file.display(),
+                    report.changed_nodes,
+                    report.console.len()
+                );
+                Ok(())
+            }
+        }        ProjectCommand::AddNode {
+            kind,
+            id,
+            position,
+            size,
+            fill,
+            text,
+            project,
+        } => {
+            let project_file = resolve_project_path(project)?;
+            let mut project = Project::load(&project_file).map_err(engine_error)?;
+            let node_id = NodeId::new(id.clone()).map_err(|error| {
+                ErrorInfo::new(ErrorCode::InvalidArgument, format!("invalid node id: {error}"))
+            })?;
+            let position = parse_vec2(&position, "position")?;
+            let size = parse_vec2(&size, "size")?;
+            if size.x <= 0.0 || size.y <= 0.0 {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "size must be positive",
+                ));
+            }
+            let color = parse_color(&fill)?;
+            let node_kind = match kind.as_str() {
+                "rect" => NodeKind::rect(size),
+                "ellipse" => NodeKind::ellipse(ninocut_core::Vec2::new(size.x * 0.5, size.y * 0.5)),
+                "text" => NodeKind::text(text.ok_or_else(|| {
+                    ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        "text nodes require --text",
+                    )
+                })?),
+                other => {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!("unknown node kind `{other}`; use rect, ellipse, or text"),
+                    ));
+                }
+            };
+            let mut node = Node::new(node_id.clone(), node_kind);
+            node.transform.position = ninocut_core::Vec3::new(position.x, position.y, 0.0);
+            if matches!(node.kind, NodeKind::Rect { .. } | NodeKind::Ellipse { .. }) {
+                node.material.fill = Some(color);
+            }
+            project.scene.add_node(node).map_err(|error| {
+                ErrorInfo::new(ErrorCode::InvalidState, format!("add node: {error}"))
+            })?;
+            project.save(&project_file).map_err(engine_error)?;
+            let payload = serde_json::json!({
+                "project": project_file.display().to_string(),
+                "node": node_id.to_string(),
+                "kind": node_id.as_str(),
+                "nodes": project.scene.node_count(),
+            });
+            if output.is_json() {
+                output.success("project.add-node", &payload)
+            } else {
+                println!(
+                    "added {} node `{}` ({} node(s) total)",
+                    node_id,
+                    kind,
+                    project.scene.node_count()
+                );
+                Ok(())
+            }
+        }        ProjectCommand::AddPreset {
+            preset,
+            node,
+            start,
+            duration,
+            from,
+            to,
+            scale,
+            project,
+        } => {
+            let project_file = resolve_project_path(project)?;
+            let mut project = Project::load(&project_file).map_err(engine_error)?;
+            let node_id = NodeId::new(node.clone()).map_err(|error| {
+                ErrorInfo::new(ErrorCode::InvalidArgument, format!("invalid node id: {error}"))
+            })?;
+            if project.scene.node(&node_id).is_none() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::NotFound,
+                    format!("scene node `{node}` does not exist"),
+                ));
+            }
+            if start < 0 || duration <= 0 {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "start must be non-negative and duration must be positive",
+                ));
+            }
+            let start = ninocut_core::Time::from_frames(start as u64, project.fps);
+            let duration = ninocut_core::Time::from_frames(duration as u64, project.fps);
+            let clip_id = ninocut_anim::ClipId::new(format!("preset:{node}:{preset}")).map_err(
+                |error| {
+                    ErrorInfo::new(ErrorCode::InvalidArgument, format!("invalid preset clip id: {error}"))
+                },
+            )?;
+            let clip = match preset.as_str() {
+                "fade-in" => ninocut_anim::fade_in(clip_id.clone(), start, duration),
+                "fade-out" => ninocut_anim::fade_out(clip_id.clone(), start, duration),
+                "slide-in" => {
+                    let from = parse_vec3(from.as_deref().unwrap_or("-100,0,0"))?;
+                    let to = parse_vec3(to.as_deref().unwrap_or("0,0,0"))?;
+                    ninocut_anim::slide_in(clip_id.clone(), start, duration, from, to)
+                }
+                "pop-in" => ninocut_anim::pop_in(
+                    clip_id.clone(),
+                    start,
+                    duration,
+                    scale.unwrap_or(0.8),
+                ),
+                other => {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!("unknown preset `{other}`; use fade-in, fade-out, slide-in, or pop-in"),
+                    ));
+                }
+            }
+            .map_err(|error| {
+                ErrorInfo::new(ErrorCode::InvalidArgument, format!("build preset: {error}"))
+            })?;
+            let clip_name = clip.name.clone();
+            let channel_count = clip.channels.len();
+            project
+                .scene
+                .attach_animation(&node_id, clip)
+                .map_err(|error| {
+                    ErrorInfo::new(ErrorCode::InvalidState, format!("attach preset: {error}"))
+                })?;
+            project.save(&project_file).map_err(engine_error)?;
+            let payload = serde_json::json!({
+                "project": project_file.display().to_string(),
+                "node": node_id.to_string(),
+                "preset": preset,
+                "clip": clip_id.to_string(),
+                "name": clip_name,
+                "channels": channel_count,
+                "start": { "numerator": start.numerator, "denominator": start.denominator },
+                "duration": { "numerator": duration.numerator, "denominator": duration.denominator },
+            });
+            if output.is_json() {
+                output.success("project.add-preset", &payload)
+            } else {
+                println!(
+                    "attached {} preset `{}` to {} ({} channel(s))",
+                    preset, clip_id, node_id, channel_count
+                );
+                Ok(())
+            }
+        }        ProjectCommand::ImportOtio { file, project } => {
+            let project_file = resolve_project_path(project)?;
+            let imported = otio_import::import_into_project(&project_file, &file)
+                .map_err(|message| ErrorInfo::new(ErrorCode::InvalidArgument, message))?;
+            let payload = serde_json::json!({
+                "project": project_file.display().to_string(),
+                "source": file.display().to_string(),
+                "fps": format!(
+                    "{}/{}",
+                    imported.timeline.frame_rate.numerator,
+                    imported.timeline.frame_rate.denominator
+                ),
+                "duration": {
+                    "numerator": imported.timeline.duration.numerator,
+                    "denominator": imported.timeline.duration.denominator,
+                },
+                "tracks": imported.timeline.tracks.len(),
+                "clips": imported
+                    .timeline
+                    .tracks
+                    .iter()
+                    .map(|track| track.clips.len())
+                    .sum::<usize>(),
+                "assets": imported.assets.len(),
+                "copied_media": imported.copied_media,
+                "missing_media": imported.missing_media,
+                "warnings": imported.warnings,
+            });
+            if output.is_json() {
+                output.success("project.import-otio", &payload)
+            } else {
+                println!(
+                    "imported {} track(s) and {} clip(s) from {} into {} ({} asset(s), {} warning(s))",
+                    payload["tracks"],
+                    payload["clips"],
+                    file.display(),
+                    project_file.display(),
+                    payload["assets"],
+                    imported.warnings.len()
+                );
+                Ok(())
+            }
+        }        ProjectCommand::MaterializeHtml { project } => {
+            let project_file = resolve_project_path(project)?;
+            let raw = std::fs::read_to_string(&project_file)
+                .map_err(|error| ErrorInfo::io("read project or scene", error))?;
+            let value: serde_json::Value = serde_json::from_str(&raw).map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("invalid project JSON: {error}"),
+                )
+            })?;
+            let schema = value
+                .get("schema")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            let (html_nodes, created_nodes) = if schema == PROJECT_SCHEMA {
+                let mut project = Project::from_json(&raw).map_err(engine_error)?;
+                let counts = materialize_scene(&mut project.scene)?;
+                project.save(&project_file).map_err(engine_error)?;
+                counts
+            } else {
+                let mut scene = Scene::from_json(&raw).map_err(scene_error)?;
+                let counts = materialize_scene(&mut scene)?;
+                std::fs::write(&project_file, scene.to_json_pretty().map_err(scene_error)?)
+                    .map_err(|error| ErrorInfo::io("write scene", error))?;
+                counts
+            };
+            let payload = serde_json::json!({
+                "project": project_file.display().to_string(),
+                "html_nodes": html_nodes,
+                "created_nodes": created_nodes,
+            });
+            if output.is_json() {
+                output.success("project.materialize-html", &payload)
+            } else {
+                println!(
+                    "materialized {} HTML node(s) into {} native node(s) in {}",
+                    html_nodes,
+                    created_nodes,
+                    project_file.display()
+                );
+                Ok(())
+            }
+        }
+        ProjectCommand::State {
+            node,
+            element,
+            state,
+            clear,
+            project,
+        } => {
+            let project_file = resolve_project_path(project)?;
+            let mut project = Project::load(&project_file).map_err(engine_error)?;
+            let node_id = NodeId::new(node.clone()).map_err(|error| {
+                ErrorInfo::new(ErrorCode::InvalidArgument, format!("invalid node id: {error}"))
+            })?;
+            let Some(scene_node) = project.scene.node(&node_id) else {
+                return Err(ErrorInfo::new(
+                    ErrorCode::NotFound,
+                    format!("scene node `{node}` does not exist"),
+                ));
+            };
+            if !matches!(scene_node.kind, NodeKind::Html { .. }) {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("node `{node}` is not an HTML node"),
+                ));
+            }
+            let state = match state {
+                Some(value) => Some(InteractionState::parse(&value).ok_or_else(|| {
+                    ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!(
+                            "unknown interaction state `{value}`; use hover, focus, or active"
+                        ),
+                    )
+                })?),
+                None => None,
+            };
+            let changed = if clear {
+                // Clearing skips element validation so a stale or renamed
+                // element id can still be removed from the project.
+                project.clear_html_state(&node_id, &element, state)
+            } else {
+                let state = state.ok_or_else(|| {
+                    ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        "a state is required unless --clear is used",
+                    )
+                })?;
+                if !html_node_has_element(&project.scene, &node_id, &element)
+                    .map_err(engine_error)?
+                {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::NotFound,
+                        format!("element `{element}` was not found in HTML node `{node}`"),
+                    ));
+                }
+                project
+                    .force_html_state(&node_id, &element, state)
+                    .map_err(engine_error)?
+            };
+            project.save(&project_file).map_err(engine_error)?;
+            let forced_elements = project
+                .html_states
+                .values()
+                .map(|states| states.len())
+                .sum::<usize>();
+            let states = serde_json::to_value(&project.html_states).map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::Internal,
+                    format!("serialize html states: {error}"),
+                )
+            })?;
+            let payload = serde_json::json!({
+                "project": project_file.display().to_string(),
+                "node": node_id.to_string(),
+                "element": element.clone(),
+                "state": state.map(InteractionState::as_str),
+                "cleared": clear,
+                "changed": changed,
+                "elements": forced_elements,
+                "states": states,
+            });
+            if output.is_json() {
+                output.success("project.state", &payload)
+            } else {
+                let action = if clear { "cleared" } else { "forced" };
+                let state_text = state.map_or_else(
+                    || "all states".to_string(),
+                    |state| state.as_str().to_string(),
+                );
+                println!(
+                    "{} {} on element `{element}` in node `{node_id}` ({} element(s) with forced states)",
+                    action, state_text, forced_elements
+                );
+                Ok(())
+            }
+        }
+        ProjectCommand::Open { project } => {
+            let project_file = resolve_project_file(project)?;
+            let project = Project::load(&project_file).map_err(engine_error)?;
+            write_session(&project_file)?;
+            let payload = serde_json::json!({
+                "project": project_file.display().to_string(),
+                "name": project.name,
+                "width": project.scene.width(),
+                "height": project.scene.height(),
+                "fps": format!("{}/{}", project.fps.numerator, project.fps.denominator),
+                "nodes": project.scene.node_count(),
+                "assets": project.assets.len(),
+                "opened": true,
+            });
+            if output.is_json() {
+                output.success("project.open", &payload)
+            } else {
+                println!(
+                    "opened project `{}` at {} ({} node(s), {} asset(s))",
+                    project.name,
+                    project_file.display(),
+                    project.scene.node_count(),
+                    project.assets.len()
+                );
+                Ok(())
+            }
+        }
+        ProjectCommand::Close => {
+            let closed = clear_session()?;
+            let payload = serde_json::json!({ "closed": closed });
+            if output.is_json() {
+                output.success("project.close", &payload)
+            } else {
+                println!(
+                    "project session {}",
+                    if closed { "closed" } else { "was not open" }
+                );
+                Ok(())
+            }
+        }
+    }
+}
+
+fn materialize_scene(scene: &mut Scene) -> Result<(usize, usize), ErrorInfo> {
+    let ids: Vec<NodeId> = scene.nodes().map(|node| node.id.clone()).collect();
+    let mut html_nodes = 0usize;
+    let mut created_nodes = 0usize;
+    for id in ids {
+        let is_html = scene
+            .node(&id)
+            .is_some_and(|node| matches!(&node.kind, NodeKind::Html { .. }));
+        if !is_html {
+            continue;
+        }
+        html_nodes += 1;
+        let created = ninocut_engine::materialize_html_system(scene, &id).map_err(engine_error)?;
+        created_nodes += created.len();
+    }
+    Ok((html_nodes, created_nodes))
+}
+
+fn parse_vec2(value: &str, label: &str) -> Result<ninocut_core::Vec2, ErrorInfo> {
+    let parts: Vec<&str> = value.split(',').map(str::trim).collect();
+    if parts.len() != 2 {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("{label} must be x,y"),
+        ));
+    }
+    let mut numbers = [0.0f32; 2];
+    for (index, part) in parts.iter().enumerate() {
+        numbers[index] = part.parse::<f32>().map_err(|_| {
+            ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("{label} must be x,y with finite numbers"),
+            )
+        })?;
+        if !numbers[index].is_finite() {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("{label} must be x,y with finite numbers"),
+            ));
+        }
+    }
+    Ok(ninocut_core::Vec2::new(numbers[0], numbers[1]))
+}
+
+fn parse_color(value: &str) -> Result<ninocut_core::Color, ErrorInfo> {
+    let hex = value.trim().strip_prefix('#').ok_or_else(|| {
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "fill color must be #rrggbb or #rgb",
+        )
+    })?;
+    let expand = |part: &str| -> Result<u8, ErrorInfo> {
+        u8::from_str_radix(part, 16).map_err(|_| {
+            ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                "fill color must be #rrggbb or #rgb",
+            )
+        })
+    };
+    let (red, green, blue) = match hex.len() {
+        6 => (
+            expand(&hex[0..2])?,
+            expand(&hex[2..4])?,
+            expand(&hex[4..6])?,
+        ),
+        3 => {
+            let red = expand(&hex[0..1])?;
+            let green = expand(&hex[1..2])?;
+            let blue = expand(&hex[2..3])?;
+            (red * 17, green * 17, blue * 17)
+        }
+        _ => {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                "fill color must be #rrggbb or #rgb",
+            ));
+        }
+    };
+    Ok(ninocut_core::Color::from_srgba8(red, green, blue, 255))
+}
+fn parse_vec3(value: &str) -> Result<ninocut_core::Vec3, ErrorInfo> {
+    let parts: Vec<&str> = value.split(',').map(str::trim).collect();
+    if parts.len() != 3 {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("`{value}` must be x,y,z"),
+        ));
+    }
+    let mut numbers = [0.0f32; 3];
+    for (index, part) in parts.iter().enumerate() {
+        numbers[index] = part.parse::<f32>().map_err(|_| {
+            ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("`{value}` must be x,y,z with finite numbers"),
+            )
+        })?;
+        if !numbers[index].is_finite() {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("`{value}` must be x,y,z with finite numbers"),
+            ));
+        }
+    }
+    Ok(ninocut_core::Vec3::new(numbers[0], numbers[1], numbers[2]))
+}
+fn sanitize_project_name(name: &str) -> String {
+    let mut output = String::new();
+    for character in name.chars() {
+        if character.is_ascii_alphanumeric() || character == '_' || character == '-' {
+            output.push(character);
+        } else if !output.is_empty() && !output.ends_with('-') {
+            output.push('-');
+        }
+    }
+    let trimmed = output.trim_matches('-');
+    if trimmed.is_empty() {
+        "project".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+#[derive(Debug, Deserialize)]
+struct DaemonEndpoint {
+    port: u16,
+    token: String,
+}
+
+fn daemon_endpoint_path() -> PathBuf {
+    std::env::var_os("NINOCUT_DAEMON_ENDPOINT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_install_root().join("run").join("daemon.json"))
+}
+
+fn read_daemon_endpoint() -> Result<DaemonEndpoint, ErrorInfo> {
+    let path = daemon_endpoint_path();
+    if !path.is_file() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidState,
+            "the NinoCut engine daemon is not running; use `ninocut start`",
+        ));
+    }
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|error| ErrorInfo::io("read daemon endpoint", error))?;
+    serde_json::from_str(&raw).map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::InvalidState,
+            format!("invalid daemon endpoint: {error}"),
+        )
+    })
+}
+
+fn daemon_request(request: Request) -> Result<serde_json::Value, ErrorInfo> {
+    daemon_request_with_timeout(request, Duration::from_secs(10))
+}
+
+fn daemon_request_with_timeout(
+    request: Request,
+    read_timeout: Duration,
+) -> Result<serde_json::Value, ErrorInfo> {
+    let endpoint = read_daemon_endpoint()?;
+    let address = SocketAddr::from(([127, 0, 0, 1], endpoint.port));
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2)).map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::InvalidState,
+            format!("cannot connect to the engine daemon: {error}"),
+        )
+    })?;
+    stream
+        .set_read_timeout(Some(read_timeout))
+        .map_err(|error| ErrorInfo::io("configure daemon socket", error))?;
+    let message = ClientMessage {
+        token: endpoint.token,
+        request,
+    };
+    let mut line = serde_json::to_vec(&message).map_err(|error| {
+        ErrorInfo::new(ErrorCode::Internal, format!("serialize daemon request: {error}"))
+    })?;
+    line.push(b'\n');
+    stream
+        .write_all(&line)
+        .map_err(|error| ErrorInfo::io("write daemon request", error))?;
+    stream
+        .flush()
+        .map_err(|error| ErrorInfo::io("flush daemon request", error))?;
+
+    let mut reader = BufReader::new(stream);
+    let mut response_line = String::new();
+    reader
+        .read_line(&mut response_line)
+        .map_err(|error| ErrorInfo::io("read daemon response", error))?;
+    if response_line.trim().is_empty() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidState,
+            "the engine daemon closed the connection without a response",
+        ));
+    }
+    let response: Response = serde_json::from_str(&response_line).map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::InvalidState,
+            format!("invalid daemon response: {error}"),
+        )
+    })?;
+    if !response.ok {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidState,
+            response
+                .error
+                .unwrap_or_else(|| "daemon request failed".to_string()),
+        ));
+    }
+    Ok(response.data.unwrap_or(serde_json::Value::Null))
+}
+
+fn daemon_command(
+    name: &'static str,
+    request: Request,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    let data = daemon_request(request)?;
+    if output.is_json() {
+        output.success(name, &data)
+    } else {
+        let serialized = serde_json::to_string_pretty(&data).unwrap_or_else(|_| data.to_string());
+        println!("{serialized}");
+        Ok(())
+    }
+}
+
+fn dispatch_daemon_start(output: Output) -> Result<(), ErrorInfo> {
+    let endpoint = daemon_endpoint_path();
+    if endpoint.is_file() {
+        if let Ok(data) = daemon_request(Request::Status) {
+            return if output.is_json() {
+                output.success("start", &data)
+            } else {
+                println!("NinoCut engine daemon is already running");
+                Ok(())
+            };
+        }
+        let _ = std::fs::remove_file(&endpoint);
+    }
+
+    let token = make_daemon_token()?;
+    spawn_daemon(&endpoint, &token)?;
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(50));
+        if endpoint.is_file()
+            && daemon_request_with_timeout(Request::Ping, Duration::from_secs(1)).is_ok()
+        {
+            let status = daemon_request(Request::Status)?;
+            return if output.is_json() {
+                output.success("start", &status)
+            } else {
+                println!("NinoCut engine daemon started (pid {})", std::process::id());
+                Ok(())
+            };
+        }
+    }
+    Err(ErrorInfo::new(
+        ErrorCode::InvalidState,
+        "the engine daemon did not publish its endpoint; check the installation and session logs",
+    ))
+}
+
+fn dispatch_daemon_stop(output: Output) -> Result<(), ErrorInfo> {
+    let endpoint = daemon_endpoint_path();
+    if !endpoint.is_file() {
+        let payload = serde_json::json!({"stopped": false, "reason": "not running"});
+        return if output.is_json() {
+            output.success("stop", &payload)
+        } else {
+            println!("engine daemon is not running");
+            Ok(())
+        };
+    }
+    let _ = daemon_request(Request::Shutdown)?;
+    for _ in 0..100 {
+        if !endpoint.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let payload = serde_json::json!({
+        "stopped": true,
+        "endpoint_removed": !endpoint.exists(),
+    });
+    if output.is_json() {
+        output.success("stop", &payload)
+    } else {
+        println!("engine daemon stopped");
+        Ok(())
+    }
+}
+
+fn dispatch_daemon_logs(tail: usize, output: Output) -> Result<(), ErrorInfo> {
+    let data = daemon_request(Request::Logs { tail: Some(tail) })?;
+    if output.is_json() {
+        output.success("logs", &data)
+    } else if let Some(entries) = data.as_array() {
+        for entry in entries {
+            println!(
+                "[{}] {} {}",
+                entry["timestamp"].as_u64().unwrap_or(0),
+                entry["level"].as_str().unwrap_or("info"),
+                entry["message"].as_str().unwrap_or("")
+            );
+        }
+        Ok(())
+    } else {
+        println!("{data}");
+        Ok(())
+    }
+}
+
+fn make_daemon_token() -> Result<String, ErrorInfo> {
+    let mut bytes = [0u8; 24];
+    if getrandom::fill(&mut bytes).is_err() {
+        return Err(ErrorInfo::new(
+            ErrorCode::Internal,
+            "could not generate a daemon token",
+        ));
+    }
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn spawn_daemon(endpoint: &Path, token: &str) -> Result<(), ErrorInfo> {
+    let executable = std::env::current_exe()
+        .map_err(|error| ErrorInfo::io("locate current executable", error))?;
+    let arguments = [
+        "__daemon".to_string(),
+        "--endpoint".to_string(),
+        endpoint.display().to_string(),
+        "--token".to_string(),
+        token.to_string(),
+    ];
+    process_launch::spawn_detached(&executable, &arguments)
+        .map_err(|error| ErrorInfo::io("start engine daemon", error))?;
+    Ok(())
+}
+fn dispatch_resources(
+    config: Option<PathBuf>,
+    frames: Option<&str>,
+    min_task_bytes: u64,
+    probe: bool,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    let config = match config {
+        Some(path) => ninocut_resource::GovernorConfig::load(&path).map_err(|error| {
+            ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("load resource config: {error}"),
+            )
+        })?,
+        None => ninocut_resource::GovernorConfig::default(),
+    };
+    config.validate().map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("invalid resource config: {error}"),
+        )
+    })?;
+    let mut snapshot = ninocut_resource::ResourceSnapshot::from_budget(&config.budget);
+    let mut probe_report = None;
+    if probe {
+        let mut system = sysinfo::System::new();
+        system.refresh_memory();
+        system.refresh_cpu_usage();
+        let available = system.available_memory();
+        snapshot.available_ram_bytes = available;
+        snapshot.cpu_load_percent = system.global_cpu_usage().round().clamp(0.0, 100.0) as u8;
+        probe_report = Some(serde_json::json!({
+            "total_ram_bytes": system.total_memory(),
+            "available_ram_bytes": available,
+            "cpu_load_percent": snapshot.cpu_load_percent,
+        }));
+    }
+    let plan = frames
+        .map(|range| {
+            let (start, end) = parse_frame_range(range)?;
+            let range = ninocut_resource::FrameRange::new(start, end).map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("invalid frame range: {error}"),
+                )
+            })?;
+            let plan = ninocut_resource::SplitPlan::plan(
+                &config.budget,
+                &snapshot,
+                range,
+                min_task_bytes,
+            )
+            .map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("split plan: {error}"),
+                )
+            })?;
+            let manifest = plan.merge_manifest();
+            manifest.verify_complete(plan.total_frames()).map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::InvalidState,
+                    format!("merge manifest verification: {error}"),
+                )
+            })?;
+            Ok::<_, ErrorInfo>(serde_json::json!({
+                "range": { "start": start, "end": end },
+                "total_frames": plan.total_frames(),
+                "chunks": plan.chunks.iter().map(|chunk| serde_json::json!({
+                    "index": chunk.index,
+                    "device": chunk.device_id,
+                    "device_name": chunk.device_name,
+                    "start": chunk.frame_start,
+                    "end": chunk.frame_end,
+                    "frames": chunk.frame_end.saturating_sub(chunk.frame_start),
+                })).collect::<Vec<_>>(),
+                "merge": manifest,
+            }))
+        })
+        .transpose()?;
+    let payload = serde_json::json!({
+        "config": config,
+        "snapshot": snapshot,
+        "plan": plan,
+        "min_task_bytes": min_task_bytes,
+        "probe": probe_report,
+    });
+    if output.is_json() {
+        output.success("resources", &payload)
+    } else {
+        println!(
+            "resource budget: {} CPU thread(s), {} MiB RAM, {} MiB GPU, {} device(s)",
+            config.budget.cpu_threads,
+            config.budget.ram_bytes / (1024 * 1024),
+            config.budget.gpu_bytes / (1024 * 1024),
+            config.budget.devices.len()
+        );
+        if let Some(plan) = &plan {
+            println!(
+                "split plan: {} frame(s) in {} chunk(s)",
+                plan["total_frames"], plan["chunks"].as_array().map_or(0, Vec::len)
+            );
+        }
+        Ok(())
+    }
+}
+fn dispatch_plugin(command: PluginCommand, output: Output) -> Result<(), ErrorInfo> {
+    let registry = PluginRegistry::new(plugin_root()).map_err(plugin_error)?;
+    match command {
+        PluginCommand::List => {
+            let plugins = registry.list().map_err(plugin_error)?;
+            if output.is_json() {
+                output.success("plugin.list", &plugins)
+            } else {
+                print_plugins(&plugins);
+                Ok(())
+            }
+        }
+        PluginCommand::Search { query } => {
+            let plugins = registry.search(&query).map_err(plugin_error)?;
+            if output.is_json() {
+                output.success("plugin.search", &plugins)
+            } else {
+                print_plugins(&plugins);
+                Ok(())
+            }
+        }
+        PluginCommand::Install { plugin } => {
+            let source = PathBuf::from(&plugin);
+            if !source.is_dir() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::NotFound,
+                    format!(
+                        "no local plugin directory at `{plugin}`; use `plugin marketplace-install {plugin}` for signed marketplace plugins"
+                    ),
+                ));
+            }
+            let installed = registry
+                .install_from_dir(&source, false)
+                .map_err(plugin_error)?;
+            if output.is_json() {
+                output.success("plugin.install", &installed)
+            } else {
+                println!(
+                    "installed {} {} from {}",
+                    installed.manifest.id,
+                    installed.manifest.version,
+                    source.display()
+                );
+                Ok(())
+            }
+        }
+        PluginCommand::Remove { plugin } => {
+            registry.remove(&plugin).map_err(plugin_error)?;
+            let payload = serde_json::json!({ "removed": plugin });
+            if output.is_json() {
+                output.success("plugin.remove", &payload)
+            } else {
+                println!("removed {plugin}");
+                Ok(())
+            }
+        }
+        PluginCommand::Enable { plugin } => {
+            let installed = registry.set_enabled(&plugin, true).map_err(plugin_error)?;
+            if output.is_json() {
+                output.success("plugin.enable", &installed)
+            } else {
+                println!(
+                    "enabled {} {}",
+                    installed.manifest.id, installed.manifest.version
+                );
+                Ok(())
+            }
+        }
+        PluginCommand::Disable { plugin } => {
+            let installed = registry.set_enabled(&plugin, false).map_err(plugin_error)?;
+            if output.is_json() {
+                output.success("plugin.disable", &installed)
+            } else {
+                println!(
+                    "disabled {} {}",
+                    installed.manifest.id, installed.manifest.version
+                );
+                Ok(())
+            }
+        }
+        PluginCommand::MarketplaceRefresh {
+            index,
+            cache,
+            trust,
+            trust_file,
+        } => {
+            let client = marketplace_client(cache, &trust, trust_file.as_deref())?;
+            let report = client
+                .refresh(&ninocut_plugins::LocalFile::new(&index))
+                .map_err(marketplace_error)?;
+            let payload = serde_json::json!({
+                "index": report.index.display().to_string(),
+                "accepted": report.accepted,
+                "rejected": report.rejected,
+                "source": index.display().to_string(),
+            });
+            if output.is_json() {
+                output.success("plugin.marketplace-refresh", &payload)
+            } else {
+                println!(
+                    "refreshed marketplace index: {} accepted, {} rejected -> {}",
+                    report.accepted,
+                    report.rejected,
+                    report.index.display()
+                );
+                Ok(())
+            }
+        }
+        PluginCommand::MarketplacePublish {
+            manifest,
+            payload,
+            index,
+            key_id,
+            signing_key,
+            generated,
+        } => {
+            let manifest = ninocut_plugins::PluginManifest::from_path(&manifest)
+                .map_err(plugin_error)?;
+            let mut seed = [0u8; 32];
+            let key_text = signing_key.trim();
+            if key_text.len() != 64 || !key_text.is_ascii() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "signing key must be 64 hexadecimal characters",
+                ));
+            }
+            for (index, byte) in seed.iter_mut().enumerate() {
+                *byte = u8::from_str_radix(&key_text[index * 2..index * 2 + 2], 16).map_err(
+                    |_| {
+                        ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            "signing key must be 64 hexadecimal characters",
+                        )
+                    },
+                )?;
+            }
+            let signing_key = ed25519_dalek::SigningKey::from_bytes(&seed);
+            let cache = index
+                .parent()
+                .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+            let client = ninocut_plugins::MarketplaceClient::new(
+                ninocut_plugins::IndexTrust::new(),
+                cache,
+            );
+            let request = ninocut_plugins::PublishRequest {
+                manifest: &manifest,
+                payload: &payload,
+                key_id: &key_id,
+                signing_key: &signing_key,
+                generated: &generated,
+            };
+            let report = client
+                .publish(&request, &index)
+                .map_err(marketplace_error)?;
+            let payload_json = serde_json::json!({
+                "index": report.index.display().to_string(),
+                "id": report.record.id,
+                "version": report.record.version,
+                "entrypoint": report.record.entrypoint,
+                "checksum": report.record.checksum,
+                "key_id": report.record.key_id,
+                "size": report.record.size,
+            });
+            if output.is_json() {
+                output.success("plugin.marketplace-publish", &payload_json)
+            } else {
+                println!(
+                    "published {} {} to {} (key {}, checksum {})",
+                    report.record.id,
+                    report.record.version,
+                    report.index.display(),
+                    report.record.key_id,
+                    report.record.checksum
+                );
+                Ok(())
+            }
+        }        PluginCommand::MarketplaceSearch {
+            query,
+            capability,
+            cache,
+            trust,
+            trust_file,
+        } => {
+            let client = marketplace_client(cache, &trust, trust_file.as_deref())?;
+            let mut filter = ninocut_plugins::MarketplaceQuery::new(query.clone());
+            if let Some(capability) = capability {
+                let parsed: ninocut_plugins::PluginCapability =
+                    serde_json::from_value(serde_json::Value::String(capability.clone()))
+                        .map_err(|_| {
+                            ErrorInfo::new(
+                                ErrorCode::InvalidArgument,
+                                format!("unknown plugin capability `{capability}`"),
+                            )
+                        })?;
+                filter = filter.with_capability(parsed);
+            }
+            let records = client.search(&filter).map_err(marketplace_error)?;
+            let payload = serde_json::json!({
+                "query": query,
+                "index": client.index_path().display().to_string(),
+                "records": records.iter().map(|record| record.record()).collect::<Vec<_>>(),
+            });
+            if output.is_json() {
+                output.success("plugin.marketplace-search", &payload)
+            } else {
+                println!(
+                    "{} marketplace record(s) for `{}`:",
+                    payload["records"].as_array().map_or(0, Vec::len),
+                    query
+                );
+                for record in &records {
+                    let record = record.record();
+                    println!(
+                        "  {} {} - {} (capabilities: {})",
+                        record.id,
+                        record.version,
+                        record.name,
+                        record
+                            .capabilities
+                            .iter()
+                            .map(|capability| format!("{capability:?}").to_ascii_lowercase())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                }
+                Ok(())
+            }
+        }
+        PluginCommand::MarketplaceInstall {
+            plugin,
+            payload,
+            cache,
+            trust,
+            trust_file,
+        } => {
+            let client = marketplace_client(cache, &trust, trust_file.as_deref())?;
+            let index = client.cached().map_err(marketplace_error)?;
+            let record = index.find(&plugin).ok_or_else(|| {
+                ErrorInfo::new(
+                    ErrorCode::NotFound,
+                    format!("plugin `{plugin}` is not in the verified marketplace cache"),
+                )
+            })?;
+            let directory = payload.unwrap_or_else(|| client.index_path().parent().map_or_else(
+                || client.cache_dir().to_path_buf(),
+                Path::to_path_buf,
+            ));
+            let source = LocalPayloadDir::new(&directory);
+            let installed = client
+                .install_into(record, &source, &registry)
+                .map_err(marketplace_error)?;
+            if output.is_json() {
+                output.success("plugin.marketplace-install", &installed)
+            } else {
+                println!(
+                    "installed {} {} from marketplace payload {}",
+                    installed.manifest.id,
+                    installed.manifest.version,
+                    directory.display()
+                );
+                Ok(())
+            }
+        }    }
+}
+
+struct LocalPayloadDir {
+    directory: PathBuf,
+}
+
+impl LocalPayloadDir {
+    fn new(directory: &Path) -> Self {
+        Self {
+            directory: directory.to_path_buf(),
+        }
+    }
+}
+
+impl ninocut_plugins::PayloadSource for LocalPayloadDir {
+    fn load(
+        &self,
+        record: &ninocut_plugins::VerifiedRecord,
+    ) -> Result<Vec<u8>, ninocut_plugins::MarketplaceError> {
+        use ninocut_plugins::MarketplaceError;
+
+        let data = record.record();
+        let candidates = [
+            format!("{}-{}.wasm", data.id, data.version),
+            format!("{}.wasm", data.id),
+            format!("{}-{}.bin", data.id, data.version),
+            format!("{}.bin", data.checksum),
+        ];
+        for name in candidates {
+            let path = self.directory.join(name);
+            if path.is_file() && record.verify_payload_file(&path).is_ok() {
+                return std::fs::read(&path).map_err(MarketplaceError::Io);
+            }
+        }
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(&self.directory)
+            .map_err(MarketplaceError::Io)?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.is_file())
+            .take(4096)
+            .collect();
+        entries.sort();
+        for path in entries {
+            if record.verify_payload_file(&path).is_ok() {
+                return std::fs::read(&path).map_err(MarketplaceError::Io);
+            }
+        }
+        Err(MarketplaceError::NotFound(format!(
+            "no verified payload for `{}` in {}",
+            data.id,
+            self.directory.display()
+        )))
+    }
+}
+
+fn marketplace_client(
+    cache: Option<PathBuf>,
+    keys: &[String],
+    trust_file: Option<&Path>,
+) -> Result<ninocut_plugins::MarketplaceClient, ErrorInfo> {
+    let mut trust = ninocut_plugins::IndexTrust::new();
+    let file = trust_file.map(Path::to_path_buf).or_else(|| {
+        let default = default_install_root()
+            .join("config")
+            .join("plugin-trust.json");
+        default.is_file().then_some(default)
+    });
+    if let Some(file) = file {
+        let raw = std::fs::read_to_string(&file)
+            .map_err(|error| ErrorInfo::io("read plugin trust file", error))?;
+        trust = ninocut_plugins::IndexTrust::from_json(&raw)
+            .map_err(|error| ErrorInfo::new(ErrorCode::InvalidArgument, error.to_string()))?;
+    }
+    for entry in keys {
+        let Some((key_id, public_key)) = entry.split_once('=') else {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("trust key `{entry}` must use ID=HEX"),
+            ));
+        };
+        trust
+            .add_key_hex(key_id.trim(), public_key.trim())
+            .map_err(|error| ErrorInfo::new(ErrorCode::InvalidArgument, error.to_string()))?;
+    }
+    if trust.is_empty() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "no marketplace trust keys; pass --trust ID=HEX or --trust-file",
+        ));
+    }
+    let cache = cache.unwrap_or_else(|| default_install_root().join("cache").join("marketplace"));
+    Ok(ninocut_plugins::MarketplaceClient::new(trust, cache))
+}
+
+fn marketplace_error(error: ninocut_plugins::MarketplaceError) -> ErrorInfo {
+    ErrorInfo::new(ErrorCode::InvalidState, error.to_string())
+}
+struct PostEffect {
+    effect: ninocut_plugins::WasmEffect,
+    params: Vec<u8>,
+}
+
+impl PostEffect {
+    fn load(plugin: &str, params_hex: &str) -> Result<Self, ErrorInfo> {
+        let registry = PluginRegistry::new(plugin_root()).map_err(plugin_error)?;
+        let installed = registry.get(plugin).map_err(plugin_error)?;
+        let host = ninocut_plugins::WasmHost::new(ninocut_plugins::EffectLimits::default())
+            .map_err(|error| {
+                ErrorInfo::new(ErrorCode::InvalidState, format!("effect host: {error}"))
+            })?;
+        let effect = host.load(&installed, &[]).map_err(|error| {
+            ErrorInfo::new(ErrorCode::InvalidState, format!("load effect: {error}"))
+        })?;
+        let hex = params_hex.trim();
+        if hex.len() % 2 != 0 || !hex.is_ascii() {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                "effect params must be an even number of hexadecimal characters",
+            ));
+        }
+        let mut params = Vec::with_capacity(hex.len() / 2);
+        for index in (0..hex.len()).step_by(2) {
+            params.push(
+                u8::from_str_radix(&hex[index..index + 2], 16).map_err(|_| {
+                    ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        "effect params must be hexadecimal",
+                    )
+                })?,
+            );
+        }
+        Ok(Self { effect, params })
+    }
+
+    fn apply(&mut self, frame: &ninocut_render::Frame) -> Result<ninocut_render::Frame, ErrorInfo> {
+        let input = ninocut_plugins::EffectInput {
+            width: frame.width(),
+            height: frame.height(),
+            rgba: frame.pixels(),
+            params: &self.params,
+        };
+        let output = self.effect.run(&input).map_err(|error| {
+            ErrorInfo::new(ErrorCode::InvalidState, format!("effect failed: {error}"))
+        })?;
+        if output.width != frame.width() || output.height != frame.height() {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidState,
+                "effect changed the frame dimensions",
+            ));
+        }
+        ninocut_render::Frame::from_rgba8(output.width, output.height, output.rgba)
+            .map_err(render_error)
+    }
+}
+#[derive(Debug, Serialize)]
+struct RenderSummary {
+    output: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clip: Option<String>,
+    frames: u64,
+    width: u32,
+    height: u32,
+    fps: String,
+    backend: String,
+    warnings: Vec<RenderWarning>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    split_jobs: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    split_chunks: Option<Vec<SplitChunkSummary>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    split_workers: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    split_devices: Option<Vec<String>>,
+}
+
+fn dispatch_render(command: RenderCommand, output: Output) -> Result<(), ErrorInfo> {
+    match command {
+        RenderCommand::Start {
+            project,
+            output: output_path,
+            audio,
+            clip,
+            quality,
+            effect_plugin,
+            effect_params,
+            frame,
+            frames,
+            width,
+            height,
+            fps,
+            backend,
+            split,
+        } => render_start(
+            project,
+            output_path,
+            audio,
+            quality,
+            clip,
+            effect_plugin,
+            effect_params,
+            frame,
+            frames,
+            width,
+            height,
+            fps.as_deref(),
+            &backend,
+            split,
+            output,
+        ),
+        RenderCommand::Stop => daemon_command("render.stop", Request::RenderStop, output),
+        RenderCommand::Status => daemon_command("render.status", Request::RenderStatus, output),
+    }
+}
+
+fn render_start(
+    project: Option<PathBuf>,
+    output_path: Option<PathBuf>,
+    audio: Option<PathBuf>,
+    quality: Option<String>,
+    clip: Option<String>,
+    effect_plugin: Option<String>,
+    effect_params: String,
+    frame: Option<u64>,
+    frames: Option<String>,
+    width: Option<u32>,
+    height: Option<u32>,
+    fps: Option<&str>,
+    backend: &str,
+    split: Option<u32>,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    let project = resolve_project_path(project)?;
+    let mut input = load_input(&project)?;
+    let frame_rate = resolve_frame_rate(fps, input.fps)?;
+    let scene = &input.scene;
+    let quality = quality.unwrap_or_else(|| "final".to_string());
+    let scale = quality_scale(&quality)?;
+    let base_width = (scene.width() * scale).round().max(1.0) as u32;
+    let base_height = (scene.height() * scale).round().max(1.0) as u32;
+    let (width, height) = match (width, height) {
+        (Some(width), Some(height)) => (width, height),
+        (Some(width), None) => (
+            width,
+            (width as f32 / scene.width() * scene.height()).round().max(1.0) as u32,
+        ),
+        (None, Some(height)) => (
+            (height as f32 / scene.height() * scene.width()).round().max(1.0) as u32,
+            height,
+        ),
+        (None, None) => (base_width, base_height),
+    };
+    if width == 0 || height == 0 {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "output dimensions must be positive",
+        ));
+    }
+
+    let output_path = output_path.unwrap_or_else(|| project.with_extension("mp4"));
+    if let Some(parent) = output_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| ErrorInfo::io("create output directory", error))?;
+        }
+    }
+    let extension = output_path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("mp4")
+        .to_ascii_lowercase();
+
+    let (start, end) = if let Some(clip_id) = clip.as_deref() {
+        let Some(timeline) = input.timeline.as_ref() else {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidState,
+                "--clip requires a project with a timeline",
+            ));
+        };
+        let id = ninocut_anim::ClipId::new(clip_id).map_err(|error| {
+            ErrorInfo::new(ErrorCode::InvalidArgument, format!("invalid clip id: {error}"))
+        })?;
+        let Some((track, found)) = timeline.clip(&id) else {
+            return Err(ErrorInfo::new(
+                ErrorCode::NotFound,
+                format!("timeline clip `{clip_id}` does not exist"),
+            ));
+        };
+        let track_id = track.id.clone();
+        let clip_start = found.start.frame_at(frame_rate).max(0) as u64;
+        let clip_frames = frame_rate.frames_in(found.duration);
+        let (relative_start, relative_end) = if let Some(frames) = frames.as_deref() {
+            parse_frame_range(frames)?
+        } else if let Some(frame) = frame {
+            (frame, frame.saturating_add(1))
+        } else {
+            (0, clip_frames)
+        };
+        if relative_end <= relative_start {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                "frame range must not be empty",
+            ));
+        }
+        let start = clip_start.saturating_add(relative_start);
+        let end = clip_start
+            .saturating_add(relative_end)
+            .min(clip_start.saturating_add(clip_frames));
+        if end <= start {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                "the requested frames lie outside the clip",
+            ));
+        }
+        let mut filtered = timeline.clone();
+        filtered.tracks.retain(|item| item.id == track_id);
+        if let Some(item) = filtered.tracks.first_mut() {
+            item.clips = vec![found.clone()];
+        }
+        input.timeline = Some(filtered);
+        (start, end)
+    } else if let Some(frames) = frames.as_deref() {
+        parse_frame_range(frames)?
+    } else {
+        let start = frame.unwrap_or(0);
+        (start, start.saturating_add(1))
+    };    if end <= start {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "frame range must not be empty",
+        ));
+    }
+    if extension == "png" && end - start != 1 {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "PNG output requires exactly one frame; use an MP4 output for a range",
+        ));
+    }
+    if extension == "png" && audio.is_some() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "audio muxing requires an MP4 output",
+        ));
+    }
+
+    if let Some(jobs) = split {
+        if extension != "mp4" {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                "--split merges worker frames into a video; choose an .mp4 output",
+            ));
+        }
+        if !(2..=MAX_SPLIT_JOBS).contains(&jobs) {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("--split must be between 2 and {MAX_SPLIT_JOBS}"),
+            ));
+        }
+        if clip.is_some() {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                "--split does not support --clip; workers render the whole project",
+            ));
+        }
+        if effect_plugin.is_some() {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                "--split does not support --effect-plugin; render the effect in a separate pass",
+            ));
+        }
+        let scene_width = scene.width().round().max(1.0) as u32;
+        let scene_height = scene.height().round().max(1.0) as u32;
+        if width != scene_width || height != scene_height {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "--split workers render at the native scene size ({scene_width}x{scene_height}); use --quality final or pass --width {scene_width} --height {scene_height}"
+                ),
+            ));
+        }
+        if end - start < u64::from(jobs) {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("--split {jobs} needs at least {jobs} frames in the range"),
+            ));
+        }
+    }
+
+    let renderer = select_renderer(backend)?;
+
+    let options = RenderOptions {
+        width: Some(width),
+        height: Some(height),
+        backend: renderer.backend(),
+    };
+    let mut warnings = Vec::new();
+    let frame_count = end - start;
+    let mut media = MediaContext::from_input(&input);
+    let mut post_effect = effect_plugin
+        .as_deref()
+        .map(|plugin| PostEffect::load(plugin, &effect_params))
+        .transpose()?;
+    let mut split_report: Option<SplitReport> = None;
+
+    if extension == "png" {
+        let rendered = render_timeline_frame(
+            &renderer,
+            &input,
+            &mut media,
+            start,
+            frame_rate,
+            options,
+            &mut warnings,
+        )?;
+        let frame = match post_effect.as_mut() {
+            Some(effect) => effect.apply(&rendered.frame)?,
+            None => rendered.frame,
+        };
+        frame.save_png(&output_path).map_err(render_error)?;
+    } else if extension == "mp4" {
+        let ffmpeg = Ffmpeg::find().map_err(video_error)?;
+        if let Some(jobs) = split {
+            split_report = Some(render_split_mp4(
+                SplitRenderRequest {
+                    jobs,
+                    project: &project,
+                    output: &output_path,
+                    start,
+                    end,
+                    width,
+                    height,
+                    quality: &quality,
+                    backend,
+                    audio: audio.as_deref(),
+                },
+                &input,
+                frame_rate,
+                &ffmpeg,
+                &mut warnings,
+            )?);
+        } else {
+            let mut profile = ExportProfile::new(width, height, frame_rate);
+            profile.crf = quality_crf(&quality);
+            profile.preset = quality_preset(&quality).to_string();
+            let mut timeline_audio = None;
+            let mux_audio = if audio.is_some() {
+                audio.clone()
+            } else if let Some(source) = input.timeline.as_ref() {
+                timeline_audio = mix_timeline_audio(
+                    &input,
+                    source,
+                    start,
+                    end,
+                    frame_rate,
+                    &mut warnings,
+                )?;
+                timeline_audio.clone()
+            } else {
+                None
+            };
+            let mut encoder = match mux_audio.as_deref() {
+                Some(audio) => {
+                    VideoEncoder::start_with_audio(&ffmpeg, &profile, &output_path, audio)
+                        .map_err(video_error)?
+                }
+                None => {
+                    VideoEncoder::start(&ffmpeg, &profile, &output_path).map_err(video_error)?
+                }
+            };
+            for frame_index in start..end {
+                let rendered = render_timeline_frame(
+                    &renderer,
+                    &input,
+                    &mut media,
+                    frame_index,
+                    frame_rate,
+                    options,
+                    &mut warnings,
+                )?;
+                let frame = match post_effect.as_mut() {
+                    Some(effect) => effect.apply(&rendered.frame)?,
+                    None => rendered.frame,
+                };
+                encoder.write_frame(&frame).map_err(video_error)?;
+            }
+            encoder.finish().map_err(video_error)?;
+            if let Some(path) = &timeline_audio {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    } else {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("unsupported output extension `{extension}`; use .png or .mp4"),
+        ));
+    }
+
+    let summary = RenderSummary {
+        output: output_path.display().to_string(),
+        clip: clip.clone(),
+        frames: frame_count,
+        width,
+        height,
+        fps: format!("{}/{}", frame_rate.numerator, frame_rate.denominator),
+        backend: format!("{:?}", renderer.backend()).to_ascii_lowercase(),
+        warnings,
+        split_jobs: split_report.as_ref().map(|report| report.jobs),
+        split_chunks: split_report.as_ref().map(|report| report.chunks.clone()),
+        split_workers: split_report.as_ref().map(|report| report.workers),
+        split_devices: split_report
+            .as_ref()
+            .map(|report| report.devices.clone()),
+    };
+    if output.is_json() {
+        output.success("render.start", &summary)
+    } else {
+        println!(
+            "rendered {} frame(s) to {} ({}x{} @ {}/{} via {})",
+            summary.frames,
+            summary.output,
+            summary.width,
+            summary.height,
+            frame_rate.numerator,
+            frame_rate.denominator,
+            summary.backend
+        );
+        if let Some(report) = &split_report {
+            println!(
+                "split: {} worker process(es) rendered {} chunk(s)",
+                report.workers, report.jobs
+            );
+        }
+        for warning in &summary.warnings {
+            let node = warning
+                .node
+                .as_ref()
+                .map_or_else(|| "scene".to_string(), ToString::to_string);
+            println!("warning [{}] {}: {}", warning.code, node, warning.message);
+        }
+        Ok(())
+    }
+}
+
+
+/// Upper bound on split worker processes per render.
+const MAX_SPLIT_JOBS: u32 = 32;
+
+#[derive(Debug, Clone, Serialize)]
+struct SplitChunkSummary {
+    index: u32,
+    start: u64,
+    end: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct SplitReport {
+    jobs: u32,
+    workers: u32,
+    devices: Vec<String>,
+    chunks: Vec<SplitChunkSummary>,
+}
+
+struct SplitRenderRequest<'a> {
+    jobs: u32,
+    project: &'a Path,
+    output: &'a Path,
+    start: u64,
+    end: u64,
+    width: u32,
+    height: u32,
+    quality: &'a str,
+    backend: &'a str,
+    audio: Option<&'a Path>,
+}
+
+/// Equal contiguous chunks in merge order. The first `remainder` chunks get
+/// one extra frame so the chunks cover the range exactly once.
+fn plan_split_chunks(start: u64, end: u64, jobs: u32) -> Vec<SplitChunkSummary> {
+    let total = end.saturating_sub(start);
+    let jobs = u64::from(jobs).max(1);
+    let base = total / jobs;
+    let remainder = total % jobs;
+    let mut chunks = Vec::with_capacity(jobs as usize);
+    let mut cursor = start;
+    for index in 0..jobs {
+        let count = base + u64::from(index < remainder);
+        let chunk_end = cursor.saturating_add(count);
+        chunks.push(SplitChunkSummary {
+            index: index as u32,
+            start: cursor,
+            end: chunk_end,
+            device: None,
+        });
+        cursor = chunk_end;
+    }
+    chunks
+}
+
+fn frame_file_name(index: u64) -> String {
+    format!("frame-{index:06}.png")
+}
+
+/// Unique per-render work tree, removed when this value is dropped.
+struct SplitTempTree {
+    root: PathBuf,
+}
+
+impl SplitTempTree {
+    fn create() -> Result<Self, ErrorInfo> {
+        static NONCE: AtomicU64 = AtomicU64::new(0);
+        let base = std::env::temp_dir();
+        for _ in 0..16 {
+            let nonce = NONCE.fetch_add(1, Ordering::Relaxed);
+            let root = base.join(format!("ninocut-split-{}-{nonce}", std::process::id()));
+            match std::fs::create_dir(&root) {
+                Ok(()) => return Ok(Self { root }),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(ErrorInfo::io("create split work directory", error)),
+            }
+        }
+        Err(ErrorInfo::new(
+            ErrorCode::Io,
+            "could not create a unique split work directory",
+        ))
+    }
+
+    fn chunk_dir(&self, index: u32) -> PathBuf {
+        self.root.join(format!("chunk-{index:03}"))
+    }
+}
+
+impl Drop for SplitTempTree {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// Running workers that are killed and reaped if the render returns early.
+struct SplitWorkers {
+    pending: Vec<(SplitChunkSummary, PathBuf, std::process::Child)>,
+}
+
+impl SplitWorkers {
+    fn new() -> Self {
+        Self {
+            pending: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, chunk: SplitChunkSummary, directory: PathBuf, child: std::process::Child) {
+        self.pending.push((chunk, directory, child));
+    }
+
+    fn take_next(&mut self) -> Option<(SplitChunkSummary, PathBuf, std::process::Child)> {
+        if self.pending.is_empty() {
+            None
+        } else {
+            Some(self.pending.remove(0))
+        }
+    }
+
+    fn kill_all(&mut self) {
+        for (_, _, mut child) in self.pending.drain(..) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for SplitWorkers {
+    fn drop(&mut self) {
+        self.kill_all();
+    }
+}
+
+fn render_split_mp4(
+    request: SplitRenderRequest<'_>,
+    input: &LoadedInput,
+    frame_rate: FrameRate,
+    ffmpeg: &Ffmpeg,
+    warnings: &mut Vec<RenderWarning>,
+) -> Result<SplitReport, ErrorInfo> {
+    let mut chunks = plan_split_chunks(request.start, request.end, request.jobs);
+    let devices: Vec<String> = std::env::var("NINOCUT_GPU_DEVICES")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|device| !device.is_empty())
+        .map(str::to_string)
+        .collect();
+    let use_devices = !devices.is_empty()
+        && (request.backend.eq_ignore_ascii_case("gpu")
+            || request.backend.eq_ignore_ascii_case("auto"));
+    if use_devices {
+        for chunk in &mut chunks {
+            chunk.device = Some(devices[chunk.index as usize % devices.len()].clone());
+        }
+    }
+    let temp = SplitTempTree::create()?;
+    let mut workers = SplitWorkers::new();
+    let executable = std::env::current_exe()
+        .map_err(|error| ErrorInfo::io("locate the ninocut executable", error))?;
+
+    for chunk in &chunks {
+        let directory = temp.chunk_dir(chunk.index);
+        let mut command = ProcessCommand::new(&executable);
+        command
+            .arg("capture")
+            .arg("--project")
+            .arg(request.project)
+            .arg("--range")
+            .arg(format!("{}:{}", chunk.start, chunk.end))
+            .arg("--output")
+            .arg(&directory)
+            .arg("--fps")
+            .arg(format!(
+                "{}/{}",
+                frame_rate.numerator, frame_rate.denominator
+            ))
+            .arg("--backend")
+            .arg(request.backend)
+            .arg("--json")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(device) = &chunk.device {
+            command.env("NINOCUT_GPU_ADAPTER", device);
+        }
+        let child = command
+            .spawn()
+            .map_err(|error| ErrorInfo::io("start split worker", error))?;
+        workers.push(chunk.clone(), directory, child);
+    }
+
+    while let Some((chunk, directory, child)) = workers.take_next() {
+        let output = child
+            .wait_with_output()
+            .map_err(|error| ErrorInfo::io("wait for split worker", error))?;
+        if !output.status.success() {
+            return Err(split_worker_error(&chunk, &output));
+        }
+        verify_split_worker_summary(&chunk, &output, warnings)?;
+        verify_split_chunk_files(&directory, &chunk)?;
+    }
+
+    // Timeline audio is mixed once for the whole range, never per worker.
+    let mut timeline_audio = None;
+    let mux_audio = if let Some(audio) = request.audio {
+        Some(audio.to_path_buf())
+    } else if let Some(timeline) = input.timeline.as_ref() {
+        timeline_audio =
+            mix_timeline_audio(input, timeline, request.start, request.end, frame_rate, warnings)?;
+        timeline_audio.clone()
+    } else {
+        None
+    };
+
+    let mut profile = ExportProfile::new(request.width, request.height, frame_rate);
+    profile.crf = quality_crf(request.quality);
+    profile.preset = quality_preset(request.quality).to_string();
+    let mut encoder = match mux_audio.as_deref() {
+        Some(audio) => {
+            VideoEncoder::start_with_audio(ffmpeg, &profile, request.output, audio)
+                .map_err(video_error)?
+        }
+        None => VideoEncoder::start(ffmpeg, &profile, request.output).map_err(video_error)?,
+    };
+    for chunk in &chunks {
+        let directory = temp.chunk_dir(chunk.index);
+        for frame_index in chunk.start..chunk.end {
+            let path = directory.join(frame_file_name(frame_index));
+            let frame = load_split_frame(&path)?;
+            encoder.write_frame(&frame).map_err(video_error)?;
+        }
+    }
+    encoder.finish().map_err(video_error)?;
+    if let Some(path) = &timeline_audio {
+        let _ = std::fs::remove_file(path);
+    }
+
+    let workers = u32::try_from(chunks.len()).unwrap_or(u32::MAX);
+    Ok(SplitReport {
+        jobs: request.jobs,
+        workers,
+        devices,
+        chunks,
+    })
+}
+
+fn load_split_frame(path: &Path) -> Result<ninocut_render::Frame, ErrorInfo> {
+    ninocut_render::Frame::load_png(path).map_err(|error| match error {
+        ninocut_render::RenderError::Io(error) => {
+            ErrorInfo::io("read split worker frame", error)
+        }
+        other => ErrorInfo::new(
+            ErrorCode::Internal,
+            format!("decode split worker frame {}: {other}", path.display()),
+        ),
+    })
+}
+
+fn split_worker_error(chunk: &SplitChunkSummary, output: &std::process::Output) -> ErrorInfo {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr.trim();
+    let detail = if stderr.is_empty() {
+        String::new()
+    } else {
+        format!(": {stderr}")
+    };
+    if let Ok(envelope) = serde_json::from_slice::<serde_json::Value>(&output.stdout) {
+        if let Some(error) = envelope.get("error") {
+            let code = error
+                .get("code")
+                .and_then(serde_json::Value::as_str)
+                .map_or(ErrorCode::Internal, worker_error_code);
+            let message = error
+                .get("message")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("the worker reported an error");
+            return ErrorInfo::new(
+                code,
+                format!(
+                    "split worker for frames {}:{} failed: {message}{detail}",
+                    chunk.start, chunk.end
+                ),
+            );
+        }
+    }
+    ErrorInfo::new(
+        ErrorCode::Internal,
+        format!(
+            "split worker for frames {}:{} exited with {}{detail}",
+            chunk.start, chunk.end, output.status
+        ),
+    )
+}
+
+fn worker_error_code(code: &str) -> ErrorCode {
+    match code {
+        "invalid_argument" => ErrorCode::InvalidArgument,
+        "not_found" => ErrorCode::NotFound,
+        "invalid_state" => ErrorCode::InvalidState,
+        "not_implemented" => ErrorCode::NotImplemented,
+        "io" => ErrorCode::Io,
+        _ => ErrorCode::Internal,
+    }
+}
+
+fn verify_split_worker_summary(
+    chunk: &SplitChunkSummary,
+    output: &std::process::Output,
+    warnings: &mut Vec<RenderWarning>,
+) -> Result<(), ErrorInfo> {
+    let envelope: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(|error| {
+            ErrorInfo::new(
+                ErrorCode::Internal,
+                format!(
+                    "split worker for frames {}:{} did not return a JSON summary: {error}",
+                    chunk.start, chunk.end
+                ),
+            )
+        })?;
+    if envelope.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Err(split_worker_error(chunk, output));
+    }
+    let expected = chunk.end - chunk.start;
+    let reported = envelope
+        .pointer("/data/count")
+        .and_then(serde_json::Value::as_u64);
+    if reported != Some(expected) {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidState,
+            format!(
+                "split worker for frames {}:{} reported {} frame(s), expected {expected}",
+                chunk.start,
+                chunk.end,
+                reported.map_or_else(|| "no".to_string(), |count| count.to_string())
+            ),
+        ));
+    }
+    let mut worker_warnings = Vec::new();
+    if let Some(items) = envelope
+        .pointer("/data/warnings")
+        .and_then(serde_json::Value::as_array)
+    {
+        for item in items {
+            let Some(code) = item.get("code").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let Some(message) = item.get("message").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let node = item
+                .get("node")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|name| NodeId::new(name).ok());
+            worker_warnings.push(RenderWarning {
+                node,
+                code: code.to_string(),
+                message: message.to_string(),
+            });
+        }
+    }
+    append_warnings(warnings, worker_warnings);
+    Ok(())
+}
+
+fn verify_split_chunk_files(
+    directory: &Path,
+    chunk: &SplitChunkSummary,
+) -> Result<(), ErrorInfo> {
+    let context = format!(
+        "read split output for frames {}:{}",
+        chunk.start, chunk.end
+    );
+    let entries = std::fs::read_dir(directory).map_err(|error| ErrorInfo::io(&context, error))?;
+    let mut actual = BTreeSet::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| ErrorInfo::io(&context, error))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|error| ErrorInfo::io(&context, error))?;
+        if !file_type.is_file() {
+            continue;
+        }
+        let name = entry.file_name().into_string().map_err(|_| {
+            ErrorInfo::new(
+                ErrorCode::InvalidState,
+                format!(
+                    "split worker for frames {}:{} produced a non-UTF-8 file name",
+                    chunk.start, chunk.end
+                ),
+            )
+        })?;
+        actual.insert(name);
+    }
+    let expected: BTreeSet<String> = (chunk.start..chunk.end).map(frame_file_name).collect();
+    if actual == expected {
+        return Ok(());
+    }
+    let missing_count = expected.difference(&actual).count();
+    let extra_count = actual.difference(&expected).count();
+    let mut details = Vec::new();
+    if missing_count > 0 {
+        let names: Vec<&str> = expected
+            .difference(&actual)
+            .take(4)
+            .map(String::as_str)
+            .collect();
+        details.push(format!(
+            "missing {missing_count} frame(s) ({})",
+            names.join(", ")
+        ));
+    }
+    if extra_count > 0 {
+        let names: Vec<&str> = actual
+            .difference(&expected)
+            .take(4)
+            .map(String::as_str)
+            .collect();
+        details.push(format!(
+            "unexpected {extra_count} file(s) ({})",
+            names.join(", ")
+        ));
+    }
+    Err(ErrorInfo::new(
+        ErrorCode::InvalidState,
+        format!(
+            "split worker for frames {}:{} produced {} file(s), expected {}; {}",
+            chunk.start,
+            chunk.end,
+            actual.len(),
+            expected.len(),
+            details.join("; ")
+        ),
+    ))
+}
+
+#[derive(Debug, Serialize)]
+struct CaptureSummary {
+    output_dir: String,
+    count: u64,
+    files: Vec<String>,
+    width: u32,
+    height: u32,
+    backend: String,
+    warnings: Vec<RenderWarning>,
+}
+
+fn dispatch_capture(
+    project: Option<PathBuf>,
+    frame: Option<u64>,
+    range: Option<String>,
+    output_directory: Option<PathBuf>,
+    fps: Option<&str>,
+    backend: &str,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    let project = resolve_project_path(project)?;
+    let input = load_input(&project)?;
+    let frame_rate = resolve_frame_rate(fps, input.fps)?;
+    let scene = &input.scene;
+    let (start, end) = match range.as_deref() {
+        Some(range) => parse_frame_range(range)?,
+        None => {
+            let start = frame.unwrap_or(0);
+            (start, start.saturating_add(1))
+        }
+    };
+    if end <= start {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "frame range must not be empty",
+        ));
+    }
+
+    let renderer = select_renderer(backend)?;
+    let output_directory = output_directory.unwrap_or_else(|| {
+        project
+            .parent()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("captures")
+    });
+    std::fs::create_dir_all(&output_directory)
+        .map_err(|error| ErrorInfo::io("create capture directory", error))?;
+
+    let width = scene.width().round().max(1.0) as u32;
+    let height = scene.height().round().max(1.0) as u32;
+    let options = RenderOptions {
+        width: Some(width),
+        height: Some(height),
+        backend: renderer.backend(),
+    };
+    let mut files = Vec::new();
+    let mut warnings = Vec::new();
+    let mut media = MediaContext::from_input(&input);
+
+    for frame_index in start..end {
+        let rendered = render_timeline_frame(
+            &renderer,
+            &input,
+            &mut media,
+            frame_index,
+            frame_rate,
+            options,
+            &mut warnings,
+        )?;
+        let path = output_directory.join(frame_file_name(frame_index));
+        rendered.frame.save_png(&path).map_err(render_error)?;
+        files.push(path.display().to_string());
+    }
+
+    let summary = CaptureSummary {
+        output_dir: output_directory.display().to_string(),
+        count: end - start,
+        files,
+        width,
+        height,
+        backend: format!("{:?}", renderer.backend()).to_ascii_lowercase(),
+        warnings,
+    };
+    if output.is_json() {
+        output.success("capture", &summary)
+    } else {
+        println!(
+            "captured {} frame(s) to {} ({}x{} via {})",
+            summary.count, summary.output_dir, summary.width, summary.height, summary.backend
+        );
+        for warning in &summary.warnings {
+            let node = warning
+                .node
+                .as_ref()
+                .map_or_else(|| "scene".to_string(), ToString::to_string);
+            println!("warning [{}] {}: {}", warning.code, node, warning.message);
+        }
+        Ok(())
+    }
+}
+
+fn mix_timeline_audio(
+    input: &LoadedInput,
+    timeline: &ninocut_anim::Timeline,
+    start: u64,
+    end: u64,
+    frame_rate: FrameRate,
+    warnings: &mut Vec<RenderWarning>,
+) -> Result<Option<PathBuf>, ErrorInfo> {
+    const SAMPLE_RATE: u32 = 48_000;
+    const CHANNELS: u16 = 2;
+    let range_start = ninocut_core::Time::from_frames(start, frame_rate).as_seconds();
+    let range_end = ninocut_core::Time::from_frames(end, frame_rate).as_seconds();
+    let duration = range_end - range_start;
+    if duration <= 0.0 {
+        return Ok(None);
+    }
+    let mut mix = ninocut_video::AudioBuffer::silence(SAMPLE_RATE, CHANNELS, duration as f32)
+        .map_err(video_error)?;
+    let mut mixed_clips = 0usize;
+    let ffmpeg = if timeline
+        .tracks
+        .iter()
+        .any(|track| !track.muted && track.kind == ninocut_anim::TrackKind::Audio)
+    {
+        Some(Ffmpeg::find().map_err(video_error)?)
+    } else {
+        None
+    };
+    let Some(ffmpeg) = ffmpeg else {
+        return Ok(None);
+    };
+    for track in &timeline.tracks {
+        if track.muted || track.kind != ninocut_anim::TrackKind::Audio {
+            continue;
+        }
+        for clip in &track.clips {
+            if clip.kind != ninocut_anim::ClipKind::Audio {
+                continue;
+            }
+            let clip_end = clip.end().map_err(|error| {
+                ErrorInfo::new(ErrorCode::InvalidState, format!("timeline clip end: {error}"))
+            })?;
+            let play_start = clip.start.as_seconds().max(range_start);
+            let play_end = clip_end.as_seconds().min(range_end);
+            if play_end <= play_start {
+                continue;
+            }
+            if (clip.speed - 1.0).abs() > f32::EPSILON {
+                warnings.push(RenderWarning {
+                    node: None,
+                    code: "timeline_audio_speed".to_string(),
+                    message: format!(
+                        "audio clip `{}` uses speed {}; only speed 1.0 is mixed",
+                        clip.id, clip.speed
+                    ),
+                });
+                continue;
+            }
+            let Some(asset) = clip.asset.as_ref() else {
+                continue;
+            };
+            let Some(path) = input.asset_paths.get(asset) else {
+                warnings.push(RenderWarning {
+                    node: None,
+                    code: "timeline_audio_missing_asset".to_string(),
+                    message: format!("audio clip `{}` asset `{asset}` is not in the project", clip.id),
+                });
+                continue;
+            };
+            if ffmpeg.audio_codec(path).map_err(video_error)?.is_none() {
+                warnings.push(RenderWarning {
+                    node: None,
+                    code: "timeline_audio_stream".to_string(),
+                    message: format!("audio clip `{}` asset `{asset}` has no audio stream", clip.id),
+                });
+                continue;
+            }
+            let source_start = clip.source_in.as_seconds()
+                + (play_start - clip.start.as_seconds()).max(0.0);
+            let mut source_duration = play_end - play_start;
+            if let Some(source_out) = clip.source_out {
+                let available = source_out.as_seconds() - source_start;
+                if available <= 0.0 {
+                    continue;
+                }
+                source_duration = source_duration.min(available);
+            }
+            let segment = match ffmpeg.decode_audio_segment(
+                path,
+                source_start,
+                source_duration,
+                SAMPLE_RATE,
+                CHANNELS,
+            ) {
+                Ok(mut segment) => {
+                    if let Err(error) = segment.apply_gain(clip.gain) {
+                        warnings.push(RenderWarning {
+                            node: None,
+                            code: "timeline_audio_gain".to_string(),
+                            message: format!("audio clip `{}`: {error}", clip.id),
+                        });
+                        continue;
+                    }
+                    segment
+                }
+                Err(error) => {
+                    warnings.push(RenderWarning {
+                        node: None,
+                        code: "timeline_audio_decode".to_string(),
+                        message: format!("audio clip `{}`: {error}", clip.id),
+                    });
+                    continue;
+                }
+            };
+            let offset = ((play_start - range_start) * f64::from(SAMPLE_RATE)).round().max(0.0)
+                as usize;
+            mix.mix_at(&segment, offset).map_err(video_error)?;
+            mixed_clips += 1;
+        }
+    }
+    if mixed_clips == 0 {
+        return Ok(None);
+    }
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| ErrorInfo::new(ErrorCode::Internal, format!("system clock: {error}")))?
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "ninocut-timeline-audio-{}-{unique}.wav",
+        std::process::id()
+    ));
+    mix.write_wav(&path).map_err(video_error)?;
+    Ok(Some(path))
+}
+fn render_timeline_frame(
+    renderer: &SceneRenderer,
+    input: &LoadedInput,
+    media: &mut MediaContext,
+    frame_index: u64,
+    frame_rate: FrameRate,
+    options: RenderOptions,
+    warnings: &mut Vec<RenderWarning>,
+) -> Result<ninocut_engine::RenderedFrame, ErrorInfo> {
+    let (overlays, extra) = media.overlays(frame_index, frame_rate, &input.assets)?;
+    append_warnings(warnings, extra);
+    // Scene video nodes need the source frame for this playhead inside the
+    // engine asset map. Only scenes with video nodes clone the map.
+    let scene_video_assets = media.scene_video_assets(input, frame_index, frame_rate, warnings)?;
+    let assets = match &scene_video_assets {
+        Some(assets) => assets,
+        None => &input.assets,
+    };
+    let rendered = renderer
+        .render_with_overlays_and_states(
+            &input.scene,
+            assets,
+            &input.html_states,
+            &overlays,
+            frame_index,
+            frame_rate,
+            options,
+        )
+        .map_err(engine_error)?;
+    append_warnings(warnings, rendered.warnings.clone());
+    Ok(rendered)
+}
+fn bundled_font_book() -> Option<ninocut_text::FontBook> {
+    let override_dir = std::env::var_os("NINOCUT_FONTS").map(PathBuf::from);
+    let executable_dir = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf));
+    let mut candidates = Vec::new();
+    if let Some(directory) = override_dir {
+        candidates.push(directory);
+    }
+    if let Some(directory) = executable_dir {
+        candidates.push(directory.join("fonts"));
+        if let Some(root) = directory.parent() {
+            candidates.push(
+                root.join("app")
+                    .join(env!("CARGO_PKG_VERSION"))
+                    .join("fonts"),
+            );
+        }
+    }
+    if let Ok(directory) = std::env::current_dir() {
+        candidates.push(directory.join("assets").join("fonts"));
+    }
+    candidates.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("assets")
+            .join("fonts"),
+    );
+    for directory in candidates {
+        if !directory.is_dir() {
+            continue;
+        }
+        let mut book = ninocut_text::FontBook::empty();
+        match book.load_dir(&directory) {
+            Ok(report) if report.faces > 0 => return Some(book),
+            _ => continue,
+        }
+    }
+    None
+}
+
+fn select_renderer(backend: &str) -> Result<SceneRenderer, ErrorInfo> {
+    let fonts = bundled_font_book();
+    match backend.trim().to_ascii_lowercase().as_str() {
+        "auto" => match fonts {
+            Some(fonts) => SceneRenderer::auto_with_font_book(fonts),
+            None => SceneRenderer::auto(),
+        },
+        "cpu" => match fonts {
+            Some(fonts) => SceneRenderer::with_font_book(Backend::Cpu, fonts),
+            None => SceneRenderer::new(Backend::Cpu),
+        },
+        "gpu" => match fonts {
+            Some(fonts) => SceneRenderer::with_font_book(Backend::Gpu, fonts),
+            None => SceneRenderer::new(Backend::Gpu),
+        },
+        other => {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("unknown render backend `{other}`; use auto, cpu, or gpu"),
+            ));
+        }
+    }
+    .map_err(engine_error)
+}
+
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CheckpointDocument {
+    schema: String,
+    id: String,
+    label: String,
+    created: u64,
+    snapshot: SceneSnapshot,
+}
+
+const CHECKPOINT_SCHEMA: &str = "ninocut.checkpoint/v1";
+
+struct CheckpointTarget {
+    project_file: PathBuf,
+    project: Option<Project>,
+    scene: Scene,
+}
+
+fn dispatch_checkpoint(command: CheckpointCommand, output: Output) -> Result<(), ErrorInfo> {
+    let target = load_checkpoint_target()?;
+    let directory = target
+        .project_file
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("checkpoints");
+    match command {
+        CheckpointCommand::Create { label } => {
+            std::fs::create_dir_all(&directory)
+                .map_err(|error| ErrorInfo::io("create checkpoint directory", error))?;
+            let snapshot = target.scene.snapshot().map_err(scene_error)?;
+            let created = unix_secs();
+            let label = label.unwrap_or_else(|| "checkpoint".to_string());
+            let id = allocate_checkpoint_id(&directory, created);
+            let document = CheckpointDocument {
+                schema: CHECKPOINT_SCHEMA.to_string(),
+                id: id.clone(),
+                label: label.clone(),
+                created,
+                snapshot,
+            };
+            let raw = serde_json::to_string_pretty(&document).map_err(|error| {
+                ErrorInfo::new(ErrorCode::Internal, format!("serialize checkpoint: {error}"))
+            })?;
+            let path = directory.join(format!("{id}.json"));
+            std::fs::write(&path, raw)
+                .map_err(|error| ErrorInfo::io("write checkpoint", error))?;
+            let payload = serde_json::json!({
+                "id": id,
+                "label": label,
+                "created": created,
+                "path": path.display().to_string(),
+                "scene_hash": document.snapshot.scene().content_hash_hex().map_err(scene_error)?,
+                "nodes": document.snapshot.scene().node_count(),
+            });
+            if output.is_json() {
+                output.success("checkpoint.create", &payload)
+            } else {
+                println!("created checkpoint {} ({}) at {}", id, label, path.display());
+                Ok(())
+            }
+        }
+        CheckpointCommand::List => {
+            let checkpoints = list_checkpoints(&directory)?;
+            if output.is_json() {
+                output.success("checkpoint.list", &checkpoints)
+            } else if checkpoints.is_empty() {
+                println!("no checkpoints in {}", directory.display());
+                Ok(())
+            } else {
+                for checkpoint in &checkpoints {
+                    println!(
+                        "{:<28} {:<20} nodes={} hash={}",
+                        checkpoint["id"].as_str().unwrap_or("?"),
+                        checkpoint["label"].as_str().unwrap_or("?"),
+                        checkpoint["nodes"].as_u64().unwrap_or(0),
+                        checkpoint["scene_hash"].as_str().unwrap_or("?")
+                    );
+                }
+                Ok(())
+            }
+        }
+        CheckpointCommand::Restore { id } => {
+            let document = find_checkpoint(&directory, &id)?;
+            let scene = document.snapshot.restore().map_err(scene_error)?;
+            if let Some(mut project) = target.project {
+                project.scene = scene;
+                project.save(&target.project_file).map_err(engine_error)?;
+            } else {
+                std::fs::write(&target.project_file, scene.to_json_pretty().map_err(scene_error)?)
+                    .map_err(|error| ErrorInfo::io("restore scene file", error))?;
+            }
+            let payload = serde_json::json!({
+                "id": id,
+                "label": document.label,
+                "restored": true,
+                "nodes": document.snapshot.scene().node_count(),
+                "project": target.project_file.display().to_string(),
+            });
+            if output.is_json() {
+                output.success("checkpoint.restore", &payload)
+            } else {
+                println!("restored checkpoint {}", id);
+                Ok(())
+            }
+        }
+        CheckpointCommand::Compare { a, b } => {
+            let left = find_checkpoint(&directory, &a)?;
+            let right = find_checkpoint(&directory, &b)?;
+            let left_hash = left.snapshot.scene().content_hash_hex().map_err(scene_error)?;
+            let right_hash = right.snapshot.scene().content_hash_hex().map_err(scene_error)?;
+            let payload = serde_json::json!({
+                "a": {"id": a, "label": left.label, "hash": left_hash, "nodes": left.snapshot.scene().node_count()},
+                "b": {"id": b, "label": right.label, "hash": right_hash, "nodes": right.snapshot.scene().node_count()},
+                "equal": left_hash == right_hash,
+            });
+            if output.is_json() {
+                output.success("checkpoint.compare", &payload)
+            } else {
+                println!(
+                    "checkpoints {} and {} are {}",
+                    a,
+                    b,
+                    if left_hash == right_hash {
+                        "identical"
+                    } else {
+                        "different"
+                    }
+                );
+                Ok(())
+            }
+        }
+    }
+}
+
+fn load_checkpoint_target() -> Result<CheckpointTarget, ErrorInfo> {
+    let project_file = resolve_project_path(None)?;
+    let raw = std::fs::read_to_string(&project_file)
+        .map_err(|error| ErrorInfo::io("read project or scene", error))?;
+    let value: serde_json::Value = serde_json::from_str(&raw).map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("invalid project JSON: {error}"),
+        )
+    })?;
+    let schema = value
+        .get("schema")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    if schema == PROJECT_SCHEMA {
+        let project = Project::from_json(&raw).map_err(engine_error)?;
+        let scene = project.scene.clone();
+        Ok(CheckpointTarget {
+            project_file,
+            project: Some(project),
+            scene,
+        })
+    } else {
+        let scene = Scene::from_json(&raw).map_err(|error| {
+            ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("invalid scene: {error}"),
+            )
+        })?;
+        Ok(CheckpointTarget {
+            project_file,
+            project: None,
+            scene,
+        })
+    }
+}
+
+fn list_checkpoints(directory: &Path) -> Result<Vec<serde_json::Value>, ErrorInfo> {
+    let mut checkpoints = Vec::new();
+    if !directory.is_dir() {
+        return Ok(checkpoints);
+    }
+    for entry in std::fs::read_dir(directory)
+        .map_err(|error| ErrorInfo::io("read checkpoint directory", error))?
+    {
+        let entry = entry.map_err(|error| ErrorInfo::io("read checkpoint entry", error))?;
+        let path = entry.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+            continue;
+        }
+        let document = read_checkpoint(&path)?;
+        checkpoints.push(serde_json::json!({
+            "id": document.id,
+            "label": document.label,
+            "created": document.created,
+            "scene_hash": document.snapshot.scene().content_hash_hex().map_err(scene_error)?,
+            "nodes": document.snapshot.scene().node_count(),
+            "path": path.display().to_string(),
+        }));
+    }
+    checkpoints.sort_by(|left, right| {
+        right["created"]
+            .as_u64()
+            .unwrap_or(0)
+            .cmp(&left["created"].as_u64().unwrap_or(0))
+    });
+    Ok(checkpoints)
+}
+
+fn find_checkpoint(directory: &Path, id: &str) -> Result<CheckpointDocument, ErrorInfo> {
+    if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "invalid checkpoint id",
+        ));
+    }
+    let path = directory.join(format!("{id}.json"));
+    if !path.is_file() {
+        return Err(ErrorInfo::new(
+            ErrorCode::NotFound,
+            format!("checkpoint `{id}` does not exist"),
+        ));
+    }
+    read_checkpoint(&path)
+}
+
+fn read_checkpoint(path: &Path) -> Result<CheckpointDocument, ErrorInfo> {
+    let raw = std::fs::read_to_string(path)
+        .map_err(|error| ErrorInfo::io("read checkpoint", error))?;
+    let document: CheckpointDocument = serde_json::from_str(&raw).map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("invalid checkpoint {}: {error}", path.display()),
+        )
+    })?;
+    if document.schema != CHECKPOINT_SCHEMA {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("unsupported checkpoint schema `{}`", document.schema),
+        ));
+    }
+    Ok(document)
+}
+
+fn allocate_checkpoint_id(directory: &Path, created: u64) -> String {
+    let base = format!("checkpoint-{created}");
+    if !directory.join(format!("{base}.json")).exists() {
+        return base;
+    }
+    for suffix in 2..1000 {
+        let candidate = format!("{base}-{suffix}");
+        if !directory.join(format!("{candidate}.json")).exists() {
+            return candidate;
+        }
+    }
+    format!("{base}-{}", unix_secs())
+}
+
+fn unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+const BUNDLED_ASSETS: &[(&str, &[u8])] = &[
+    (
+        "fonts/NotoSans-Regular.ttf",
+        include_bytes!("../../../assets/fonts/NotoSans-Regular.ttf"),
+    ),
+    ("fonts/OFL.txt", include_bytes!("../../../assets/fonts/OFL.txt")),
+    (
+        "fonts/README.md",
+        include_bytes!("../../../assets/fonts/README.md"),
+    ),
+    (
+        "schemas/scene.schema.json",
+        include_bytes!("../../../schemas/scene.schema.json"),
+    ),
+    (
+        "schemas/project.schema.json",
+        include_bytes!("../../../schemas/project.schema.json"),
+    ),
+    (
+        "schemas/checkpoint.schema.json",
+        include_bytes!("../../../schemas/checkpoint.schema.json"),
+    ),
+    (
+        "schemas/plugin-manifest.schema.json",
+        include_bytes!("../../../schemas/plugin-manifest.schema.json"),
+    ),
+    (
+        "schemas/plugin-index.schema.json",
+        include_bytes!("../../../schemas/plugin-index.schema.json"),
+    ),
+    (
+        "schemas/inspection-report.schema.json",
+        include_bytes!("../../../schemas/inspection-report.schema.json"),
+    ),
+    (
+        "schemas/cli-envelope.schema.json",
+        include_bytes!("../../../schemas/cli-envelope.schema.json"),
+    ),
+    (
+        "skills/video-creation/SKILL.md",
+        include_bytes!("../../../skills/video-creation/SKILL.md"),
+    ),
+    (
+        "skills/rendering/SKILL.md",
+        include_bytes!("../../../skills/rendering/SKILL.md"),
+    ),
+    (
+        "skills/html-scenes/SKILL.md",
+        include_bytes!("../../../skills/html-scenes/SKILL.md"),
+    ),
+    (
+        "skills/motion-graphics/SKILL.md",
+        include_bytes!("../../../skills/motion-graphics/SKILL.md"),
+    ),
+    (
+        "skills/3d-scenes/SKILL.md",
+        include_bytes!("../../../skills/3d-scenes/SKILL.md"),
+    ),
+    (
+        "skills/visual-inspection/SKILL.md",
+        include_bytes!("../../../skills/visual-inspection/SKILL.md"),
+    ),
+    (
+        "skills/plugin-usage/SKILL.md",
+        include_bytes!("../../../skills/plugin-usage/SKILL.md"),
+    ),
+];
+
+fn write_bundled_assets(layout: &InstallLayout, version: &Version) -> Result<usize, ErrorInfo> {
+    let root = layout.version_dir(version);
+    let mut written = 0usize;
+    for (relative, bytes) in BUNDLED_ASSETS {
+        let destination = root.join(relative);
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| ErrorInfo::io("create bundled asset directory", error))?;
+        }
+        std::fs::write(&destination, bytes)
+            .map_err(|error| ErrorInfo::io("write bundled asset", error))?;
+        written += 1;
+    }
+    Ok(written)
+}
+const BUNDLED_FFMPEG_ZIP: &[u8] =
+    include_bytes!("../../../assets/ffmpeg/ffmpeg-lgpl-win64.zip");
+
+fn write_bundled_ffmpeg(
+    layout: &InstallLayout,
+    version: &Version,
+) -> Result<usize, ErrorInfo> {
+    use std::io::Read;
+
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(BUNDLED_FFMPEG_ZIP))
+        .map_err(|error| {
+            ErrorInfo::new(
+                ErrorCode::Internal,
+                format!("embedded FFmpeg zip is invalid: {error}"),
+            )
+        })?;
+    let bin = layout.bin_dir();
+    std::fs::create_dir_all(&bin)
+        .map_err(|error| ErrorInfo::io("create FFmpeg bin directory", error))?;
+    let mut written = 0usize;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|error| {
+            ErrorInfo::new(
+                ErrorCode::Internal,
+                format!("read embedded FFmpeg entry: {error}"),
+            )
+        })?;
+        if !entry.is_file() {
+            continue;
+        }
+        let name = entry.name().replace('\\', "/");
+        let destination = if name == "LICENSE.txt" {
+            layout.version_dir(version).join("FFMPEG-LICENSE.txt")
+        } else if let Some(file) = name.strip_prefix("bin/") {
+            if file.is_empty() || file.contains('/') || file.contains("..") {
+                continue;
+            }
+            bin.join(file)
+        } else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).map_err(|error| {
+            ErrorInfo::io("read embedded FFmpeg file", error)
+        })?;
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| ErrorInfo::io("create FFmpeg destination", error))?;
+        }
+        std::fs::write(&destination, bytes)
+            .map_err(|error| ErrorInfo::io("write embedded FFmpeg file", error))?;
+        written += 1;
+    }
+    if !bin.join("ffmpeg.exe").is_file() || !bin.join("ffprobe.exe").is_file() {
+        return Err(ErrorInfo::new(
+            ErrorCode::Internal,
+            "embedded FFmpeg zip did not contain ffmpeg.exe and ffprobe.exe",
+        ));
+    }
+    Ok(written)
+}
+fn dispatch_install(
+    path: Option<PathBuf>,
+    from: Option<PathBuf>,
+    github: Option<String>,
+    tag: String,
+    asset: String,
+    github_token: Option<String>,
+    no_path: bool,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    if let Some(repository) = github {
+        let destination = path.unwrap_or_else(default_install_root);
+        let request = github_install::GitHubInstallRequest {
+            repository,
+            tag,
+            asset,
+            token: github_token,
+            path: destination.clone(),
+            no_path,
+        };
+        let data = github_install::install(&request).map_err(|message| {
+            ErrorInfo::new(ErrorCode::Io, format!("GitHub install failed: {message}"))
+        })?;
+        if output.is_json() {
+            output.success("install", &data)
+        } else {
+            println!(
+                "installed NinoCut from {} into {}",
+                data["tag"].as_str().unwrap_or("GitHub"),
+                data["data"]["root"].as_str().unwrap_or("the selected path")
+            );
+            Ok(())
+        }
+    } else {
+        install_from_local(path, from, no_path, output)
+    }
+}
+
+fn install_from_local(
+    path: Option<PathBuf>,
+    from: Option<PathBuf>,
+    no_path: bool,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    let layout = match path {
+        Some(path) => InstallLayout::for_root(path),
+        None => InstallLayout::default_location().map_err(install_error)?,
+    };
+    let executable = std::env::current_exe()
+        .map_err(|error| ErrorInfo::io("locate current executable", error))?;
+    let version = Version::parse(VERSION).map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::Internal,
+            format!("invalid build version `{VERSION}`: {error}"),
+        )
+    })?;
+    let mut request = match from {
+        Some(payload) => InstallRequest::from_payload(version, payload),
+        None => InstallRequest::from_running_exe(version, executable),
+    };
+    if no_path {
+        request = request.without_path_registration();
+    }
+
+    let report = Installer::new_system(layout)
+        .install(&request)
+        .map_err(install_error)?;
+    let asset_layout = InstallLayout::for_root(report.root.clone());
+    let mut embedded_assets = write_bundled_assets(&asset_layout, &report.version)?;
+    embedded_assets += write_bundled_ffmpeg(&asset_layout, &report.version)?;
+    let manifest =
+        InstallManifest::scan(&asset_layout, &report.version).map_err(install_error)?;
+    manifest
+        .write_atomic(&asset_layout)
+        .map_err(install_error)?;
+    let payload = serde_json::json!({
+        "root": report.root.display().to_string(),
+        "version": report.version.to_string(),
+        "previous_version": report.previous_version.as_ref().map(ToString::to_string),
+        "existing_installation": report.existing_installation,
+        "already_installed": report.already_installed,
+        "managed_files": report.managed_files,
+        "files_copied": report.files_copied,
+        "files_unchanged": report.files_unchanged,
+        "path_entry": report.path_entry,
+        "path_registered": report.path_registered,
+        "path_changed": report.path_changed,
+        "verified": report.verified,
+        "embedded_assets": embedded_assets,
+    });
+    if output.is_json() {
+        output.success("install", &payload)
+    } else {
+        println!(
+            "installed NinoCut {} at {} ({} managed files, {} written, PATH {})",
+            report.version,
+            report.root.display(),
+            report.managed_files,
+            report.files_copied,
+            if report.path_registered {
+                "registered"
+            } else {
+                "not registered"
+            }
+        );
+        if report.already_installed {
+            println!("the requested version was already installed; files were left unchanged");
+        }
+        if !report.verified {
+            println!("warning: post-install manifest verification failed");
+        }
+        Ok(())
+    }
+}
+
+fn dispatch_uninstall(
+    path: Option<PathBuf>,
+    keep_user_data: bool,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    let layout = match path {
+        Some(path) => InstallLayout::for_root(path),
+        None => InstallLayout::default_location().map_err(install_error)?,
+    };
+    let report = Installer::new_system(layout)
+        .uninstall(&UninstallOptions { keep_user_data })
+        .map_err(install_error)?;
+
+    let stopped: Vec<String> = report
+        .stopped_processes
+        .iter()
+        .map(|process| process.name.clone())
+        .collect();
+    let failures: Vec<String> = report
+        .failures
+        .iter()
+        .map(|failure| format!("{}: {}", failure.path, failure.message))
+        .collect();
+    let payload = serde_json::json!({
+        "root": report.root.display().to_string(),
+        "version": report.version.to_string(),
+        "kept_user_data": report.kept_user_data,
+        "stopped_processes": stopped,
+        "stop_errors": report.stop_errors,
+        "path_entry_present": report.path_entry_present,
+        "path_entry_removed": report.path_entry_removed,
+        "removed_files": report.removed_files.len(),
+        "missing_files": report.missing_files.len(),
+        "preserved_files": report.preserved_files.len(),
+        "failures": failures,
+        "manifest_removed": report.manifest_removed,
+        "root_removed": report.root_removed,
+        "residue_clean": report.residue.is_clean(),
+    });
+    if output.is_json() {
+        output.success("uninstall", &payload)
+    } else {
+        println!(
+            "uninstalled NinoCut {} from {}{}",
+            report.version,
+            report.root.display(),
+            if report.kept_user_data {
+                " (user data preserved)"
+            } else {
+                ""
+            }
+        );
+        println!(
+            "removed {} managed file(s); {} failure(s); residue {}",
+            report.removed_files.len(),
+            report.failures.len(),
+            if report.residue.is_clean() {
+                "clean"
+            } else {
+                "present"
+            }
+        );
+        for failure in &report.failures {
+            println!("warning: {}: {}", failure.path, failure.message);
+        }
+        Ok(())
+    }
+}
+
+fn install_error(error: InstallError) -> ErrorInfo {
+    match error {
+        InstallError::Io { context, source } => {
+            ErrorInfo::new(ErrorCode::Io, format!("{context}: {source}"))
+        }
+        InstallError::NotFound { what } => {
+            ErrorInfo::new(ErrorCode::NotFound, format!("{what} was not found"))
+        }
+        _ => ErrorInfo::new(ErrorCode::InvalidArgument, error.to_string()),
+    }
+}
+fn dispatch_update(
+    check: bool,
+    path: Option<PathBuf>,
+    version: Option<String>,
+    from: Option<PathBuf>,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    let layout = match path {
+        Some(path) => InstallLayout::for_root(path),
+        None => InstallLayout::default_location().map_err(install_error)?,
+    };
+    let target_text = version.unwrap_or_else(|| VERSION.to_string());
+    let target = target_text.parse::<Version>().map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("invalid target version `{target_text}`: {error}"),
+        )
+    })?;
+
+    if check {
+        let plan = plan_from_layout(&layout, &target).map_err(update_error)?;
+        let payload = serde_json::json!({
+            "root": layout.root().display().to_string(),
+            "current": plan.current.as_ref().map(ToString::to_string),
+            "target": plan.target.to_string(),
+            "action": plan.action.as_str(),
+            "requires_changes": plan.requires_changes(),
+        });
+        return if output.is_json() {
+            output.success("update", &payload)
+        } else {
+            println!(
+                "update check: {} -> {} ({})",
+                plan.current
+                    .as_ref()
+                    .map_or_else(|| "not installed".to_string(), ToString::to_string),
+                plan.target,
+                plan.action.as_str()
+            );
+            Ok(())
+        };
+    }
+
+    let Some(source) = from else {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "no release feed is configured; use --check to inspect, or --from <payload> --version <version> to apply a local release",
+        ));
+    };
+    let boundary = SystemProcessBoundary::new();
+    let updater = Updater::new(layout, &boundary);
+    let report = updater
+        .apply(&UpdateRequest::new(target, source))
+        .map_err(update_error)?;
+    let payload = serde_json::json!({
+        "outcome": report.outcome.as_str(),
+        "from": report.from.as_ref().map(ToString::to_string),
+        "to": report.to.to_string(),
+        "engine_pid": report.engine_pid,
+        "removed_versions": report.removed_versions,
+        "cleanup_errors": report.cleanup_errors,
+        "manifest_updated": report.manifest_updated,
+    });
+    if output.is_json() {
+        output.success("update", &payload)
+    } else {
+        println!(
+            "update {}: {} -> {}",
+            report.outcome.as_str(),
+            report
+                .from
+                .as_ref()
+                .map_or_else(|| "not installed".to_string(), ToString::to_string),
+            report.to
+        );
+        if !report.cleanup_errors.is_empty() {
+            for error in &report.cleanup_errors {
+                println!("cleanup warning: {error}");
+            }
+        }
+        Ok(())
+    }
+}
+
+fn update_error(error: ninocut_update::UpdateError) -> ErrorInfo {
+    ErrorInfo::new(ErrorCode::InvalidState, format!("update failed: {error}"))
+}
+fn dispatch_inspect(
+    project: Option<PathBuf>,
+    frame: Option<u64>,
+    timeline: Option<String>,
+    reference: Option<PathBuf>,
+    report_path: Option<PathBuf>,
+    evidence_dir: Option<PathBuf>,
+    fps: Option<&str>,
+    backend: &str,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    let project = resolve_project_path(project)?;
+    let input = load_input(&project)?;
+    let frame_rate = resolve_frame_rate(fps, input.fps)?;
+    let renderer = select_renderer(backend)?;
+    let width = input.scene.width().round().max(1.0) as u32;
+    let height = input.scene.height().round().max(1.0) as u32;
+    let options = RenderOptions {
+        width: Some(width),
+        height: Some(height),
+        backend: renderer.backend(),
+    };
+    let mut warnings = Vec::new();
+    let mut media = MediaContext::from_input(&input);
+    let technical = if evidence_dir.is_some() {
+        Some(evidence::scene_issues(
+            &input.scene,
+            &input.assets,
+            width,
+            height,
+        ))
+    } else {
+        None
+    };
+
+    let (report, human) = if let Some(range) = timeline {
+        if reference.is_some() {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                "reference comparison requires --frame; it cannot be combined with --timeline",
+            ));
+        }
+        let (start, end) = parse_frame_range(&range)?;
+        let mut frames = Vec::new();
+        let mut evidence_frames = Vec::new();
+        for frame_index in start..end {
+            let rendered = render_timeline_frame(
+                &renderer,
+                &input,
+                &mut media,
+                frame_index,
+                frame_rate,
+                options,
+                &mut warnings,
+            )?;
+            let image = FrameImage::from_rgba8(
+                rendered.frame.width(),
+                rendered.frame.height(),
+                rendered.frame.pixels().to_vec(),
+            )
+            .map_err(verify_error)?;
+            let metadata = image.metadata(frame_index).map_err(verify_error)?;
+            frames.push(serde_json::to_value(metadata).map_err(|error| {
+                ErrorInfo::new(ErrorCode::Internal, format!("serialize metadata: {error}"))
+            })?);
+            if let Some(directory) = evidence_dir.as_deref() {
+                let directory = evidence::frame_directory(directory, frame_index);
+                let issues = technical.as_deref().unwrap_or(&[]);
+                let written = evidence::write_frame(&directory, &image, issues, None, frame_index)
+                    .map_err(verify_error)?;
+                evidence_frames.push(evidence::report_json(&directory, &written));
+            }
+        }
+        let count = frames.len();
+        let mut report = serde_json::json!({
+            "schema": "ninocut.inspect/v1",
+            "project": project.display().to_string(),
+            "width": width,
+            "height": height,
+            "timeline": { "start": start, "end": end },
+            "frames": frames,
+            "warnings": warnings,
+        });
+        let mut human = format!("inspected {count} frame(s) from {start}:{end}");
+        if let Some(directory) = evidence_dir.as_deref() {
+            report["evidence"] = serde_json::json!({
+                "directory": directory.display().to_string(),
+                "frames": evidence_frames,
+            });
+            human.push_str(&format!(", evidence {}", directory.display()));
+        }
+        (report, human)
+    } else {
+        let frame_index = frame.unwrap_or(0);
+        let rendered = render_timeline_frame(
+            &renderer,
+            &input,
+            &mut media,
+            frame_index,
+            frame_rate,
+            options,
+            &mut warnings,
+        )?;
+        let image = FrameImage::from_rgba8(
+            rendered.frame.width(),
+            rendered.frame.height(),
+            rendered.frame.pixels().to_vec(),
+        )
+        .map_err(verify_error)?;
+        let metadata = image.metadata(frame_index).map_err(verify_error)?;
+        let mut report = serde_json::json!({
+            "schema": "ninocut.inspect/v1",
+            "project": project.display().to_string(),
+            "width": width,
+            "height": height,
+            "frame": frame_index,
+            "metadata": metadata,
+            "warnings": warnings,
+        });
+        let mut human = format!(
+            "inspected frame {frame_index} ({}x{}, mean luma {:.2}, alpha mean {:.1})",
+            image.width(),
+            image.height(),
+            image.mean_luma(),
+            image.alpha_stats().mean
+        );
+        let mut reference_comparison = None;
+        if let Some(reference) = reference {
+            let reference_image = load_reference(&reference, frame_index, frame_rate)?;
+            let comparison = compare(&image, &reference_image).map_err(verify_error)?;
+            human.push_str(&format!(", SSIM {:.5}", comparison.ssim));
+            report["reference"] = serde_json::json!({
+                "path": reference.display().to_string(),
+                "comparison": &comparison,
+            });
+            reference_comparison = Some((reference_image, comparison));
+        }
+        if let Some(directory) = evidence_dir.as_deref() {
+            let issues = technical.as_deref().unwrap_or(&[]);
+            let pair = reference_comparison
+                .as_ref()
+                .map(|(reference, comparison)| (reference, comparison));
+            let written = evidence::write_frame(directory, &image, issues, pair, frame_index)
+                .map_err(verify_error)?;
+            report["evidence"] = evidence::report_json(directory, &written);
+            human.push_str(&format!(", evidence {}", written.manifest.display()));
+        }
+        (report, human)
+    };
+
+    if let Some(report_path) = report_path {
+        let target = if report_path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+        {
+            report_path
+        } else {
+            std::fs::create_dir_all(&report_path)
+                .map_err(|error| ErrorInfo::io("create report directory", error))?;
+            let name = report
+                .get("frame")
+                .and_then(serde_json::Value::as_u64)
+                .map_or_else(
+                    || "inspection-timeline.json".to_string(),
+                    |frame| format!("inspection-{frame:06}.json"),
+                );
+            report_path.join(name)
+        };
+        let serialized = serde_json::to_string_pretty(&report).map_err(|error| {
+            ErrorInfo::new(ErrorCode::Internal, format!("serialize report: {error}"))
+        })?;
+        std::fs::write(&target, serialized)
+            .map_err(|error| ErrorInfo::io("write inspection report", error))?;
+    }
+
+    if output.is_json() {
+        output.success("inspect", &report)
+    } else {
+        println!("{human}");
+        if let Some(mean) = report
+            .get("metadata")
+            .and_then(|metadata| metadata.get("alpha"))
+            .and_then(|alpha| alpha.get("mean"))
+            .and_then(serde_json::Value::as_f64)
+        {
+            println!("alpha mean: {mean:.3}");
+        }
+        if let Some(warnings) = report.get("warnings").and_then(serde_json::Value::as_array) {
+            println!("warnings: {}", warnings.len());
+        }
+        Ok(())
+    }
+}
+
+fn load_reference(
+    path: &Path,
+    frame_index: u64,
+    frame_rate: FrameRate,
+) -> Result<FrameImage, ErrorInfo> {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if extension == "png" {
+        return FrameImage::load_png(path).map_err(verify_error);
+    }
+    if matches!(extension.as_str(), "mp4" | "mov" | "mkv" | "webm" | "avi") {
+        let ffmpeg = Ffmpeg::find().map_err(video_error)?;
+        let info = ffmpeg.probe(path).map_err(video_error)?;
+        let rate = info.frame_rate.unwrap_or(frame_rate);
+        let frame = ffmpeg
+            .decode_frame_at(path, frame_index, rate, info.width, info.height)
+            .map_err(video_error)?;
+        return FrameImage::from_rgba8(
+            frame.width(),
+            frame.height(),
+            frame.pixels().to_vec(),
+        )
+        .map_err(verify_error);
+    }
+    Err(ErrorInfo::new(
+        ErrorCode::InvalidArgument,
+        "reference must be a PNG or a supported video file",
+    ))
+}
+
+fn verify_error(error: VerifyError) -> ErrorInfo {
+    match error {
+        VerifyError::Io { context, message } => {
+            ErrorInfo::new(ErrorCode::Io, format!("{context}: {message}"))
+        }
+        _ => ErrorInfo::new(ErrorCode::InvalidArgument, error.to_string()),
+    }
+}
+
+fn parse_frame_rate(value: &str) -> Result<FrameRate, ErrorInfo> {
+    let value = value.trim();
+    let (numerator, denominator) = match value.split_once('/') {
+        Some((numerator, denominator)) => {
+            let numerator = numerator.parse::<u32>().map_err(|_| {
+                ErrorInfo::new(ErrorCode::InvalidArgument, "invalid frame rate numerator")
+            })?;
+            let denominator = denominator.parse::<u32>().map_err(|_| {
+                ErrorInfo::new(ErrorCode::InvalidArgument, "invalid frame rate denominator")
+            })?;
+            (numerator, denominator)
+        }
+        None => (
+            value.parse::<u32>().map_err(|_| {
+                ErrorInfo::new(ErrorCode::InvalidArgument, "invalid frame rate")
+            })?,
+            1,
+        ),
+    };
+    FrameRate::new(numerator, denominator).map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("invalid frame rate: {error}"),
+        )
+    })
+}
+
+fn parse_frame_range(value: &str) -> Result<(u64, u64), ErrorInfo> {
+    let (start, end) = value.split_once(':').ok_or_else(|| {
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "frame range must use START:END",
+        )
+    })?;
+    let start = start
+        .parse::<u64>()
+        .map_err(|_| ErrorInfo::new(ErrorCode::InvalidArgument, "invalid frame range start"))?;
+    let end = end
+        .parse::<u64>()
+        .map_err(|_| ErrorInfo::new(ErrorCode::InvalidArgument, "invalid frame range end"))?;
+    if end <= start {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "frame range end must be greater than start",
+        ));
+    }
+    Ok((start, end))
+}
+
+fn quality_scale(quality: &str) -> Result<f32, ErrorInfo> {
+    match quality.to_ascii_lowercase().as_str() {
+        "final" => Ok(1.0),
+        "preview" => Ok(0.5),
+        "draft" => Ok(0.25),
+        other => Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("unknown quality preset `{other}`; use final, preview, or draft"),
+        )),
+    }
+}
+
+fn quality_crf(quality: &str) -> u32 {
+    match quality.to_ascii_lowercase().as_str() {
+        "preview" => 24,
+        "draft" => 30,
+        _ => 18,
+    }
+}
+
+fn quality_preset(quality: &str) -> &'static str {
+    match quality.to_ascii_lowercase().as_str() {
+        "preview" => "fast",
+        "draft" => "ultrafast",
+        _ => "medium",
+    }
+}
+
+fn append_warnings(target: &mut Vec<RenderWarning>, source: Vec<RenderWarning>) {
+    for warning in source {
+        if !target
+            .iter()
+            .any(|existing| existing.code == warning.code && existing.node == warning.node)
+        {
+            target.push(warning);
+        }
+    }
+}
+
+fn scene_error(error: ninocut_scene::SceneError) -> ErrorInfo {
+    ErrorInfo::new(ErrorCode::InvalidArgument, format!("scene error: {error}"))
+}
+
+fn engine_error(error: EngineError) -> ErrorInfo {
+    match error {
+        EngineError::Io(error) => ErrorInfo::io("render", error),
+        _ => ErrorInfo::new(ErrorCode::InvalidArgument, error.to_string()),
+    }
+}
+
+fn render_error(error: ninocut_render::RenderError) -> ErrorInfo {
+    match error {
+        ninocut_render::RenderError::Io(error) => ErrorInfo::io("write rendered frame", error),
+        _ => ErrorInfo::new(ErrorCode::Internal, error.to_string()),
+    }
+}
+
+fn video_error(error: ninocut_video::VideoError) -> ErrorInfo {
+    match error {
+        ninocut_video::VideoError::Io(error) => ErrorInfo::io("video export", error),
+        _ => ErrorInfo::new(ErrorCode::Internal, error.to_string()),
+    }
+}
+
+fn plugin_root() -> PathBuf {
+    std::env::var_os("NINOCUT_PLUGIN_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_install_root().join("plugins"))
+}
+
+fn plugin_error(error: PluginError) -> ErrorInfo {
+    let code = match &error {
+        PluginError::NotFound(_) => ErrorCode::NotFound,
+        PluginError::AlreadyInstalled(_) => ErrorCode::InvalidState,
+        PluginError::Io(_) => ErrorCode::Io,
+        PluginError::Invalid(_) | PluginError::Checksum(_) | PluginError::UnsafePath(_) => {
+            ErrorCode::InvalidArgument
+        }
+    };
+    ErrorInfo::new(code, error.to_string())
+}
+
+fn print_plugins(plugins: &[InstalledPlugin]) {
+    if plugins.is_empty() {
+        println!("No plugins found.");
+        return;
+    }
+    for plugin in plugins {
+        let state = if plugin.enabled { "enabled" } else { "disabled" };
+        let capabilities = plugin
+            .manifest
+            .capabilities
+            .iter()
+            .map(|capability| capability.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        println!(
+            "{:<28} {:<10} {:<9} {}",
+            plugin.manifest.id, plugin.manifest.version, state, capabilities
+        );
+    }
+}

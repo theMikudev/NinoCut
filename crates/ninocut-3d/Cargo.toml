@@ -1,0 +1,18 @@
+[package]
+name = "ninocut-3d"
+description = "glTF import and embedded 3D rendering for NinoCut."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+base64 = "0.13"
+bytemuck = { version = "1", features = ["derive"] }
+gltf = { version = "1.4", default-features = false, features = ["names", "utils", "KHR_lights_punctual"] }
+ninocut-core.workspace = true
+ninocut-render = { path = "../ninocut-render" }
+png = "0.17"
+pollster = "0.3"
+serde.workspace = true
+serde_json.workspace = true
+wgpu = "0.20"

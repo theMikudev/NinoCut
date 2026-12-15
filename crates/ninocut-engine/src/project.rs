@@ -1,0 +1,352 @@
+//! Portable project documents wrapping a scene, frame rate, and asset map.
+
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
+
+use ninocut_core::{AssetId, Color, FrameRate, NodeId};
+use ninocut_html::{ForcedStates, InteractionState};
+use ninocut_scene::{NodeKind, Scene};
+use serde::{Deserialize, Serialize};
+
+use crate::assets::AssetMap;
+use crate::{EngineError, EngineResult};
+
+pub const PROJECT_SCHEMA: &str = "ninocut.project/v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Project {
+    pub schema: String,
+    pub name: String,
+    pub fps: FrameRate,
+    pub scene: Scene,
+    #[serde(default)]
+    pub assets: BTreeMap<AssetId, String>,
+    /// Forced CSS interaction states for HTML nodes, keyed by HTML scene node
+    /// id and then by DOM element id. Omitted from JSON when empty.
+    ///
+    /// Rendering honors the map through
+    /// [`SceneRenderer::render_with_states`](crate::SceneRenderer::render_with_states).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub html_states: BTreeMap<NodeId, ForcedStates>,
+    /// Optional media timeline layered on top of the scene.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline: Option<ninocut_anim::Timeline>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProjectAssetWarning {
+    pub asset: String,
+    pub message: String,
+}
+
+impl Project {
+    pub fn new(name: impl Into<String>, width: f32, height: f32) -> EngineResult<Self> {
+        let name = name.into();
+        if name.trim().is_empty() {
+            return Err(EngineError::invalid("project name must not be empty"));
+        }
+        Ok(Self {
+            schema: PROJECT_SCHEMA.to_string(),
+            name,
+            fps: FrameRate::new(30, 1)?,
+            scene: Scene::new(width, height, Color::BLACK)?,
+            assets: BTreeMap::new(),
+            html_states: BTreeMap::new(),
+            timeline: None,
+        })
+    }
+
+    pub fn load(path: &Path) -> EngineResult<Self> {
+        let raw = std::fs::read_to_string(path)?;
+        Self::from_json(&raw)
+    }
+
+    pub fn from_json(raw: &str) -> EngineResult<Self> {
+        let project: Self = serde_json::from_str(raw).map_err(|error| {
+            EngineError::invalid(format!("invalid project JSON: {error}"))
+        })?;
+        project.validate()?;
+        Ok(project)
+    }
+
+    pub fn validate(&self) -> EngineResult<()> {
+        if self.schema != PROJECT_SCHEMA {
+            return Err(EngineError::invalid(format!(
+                "unsupported project schema `{}`",
+                self.schema
+            )));
+        }
+        if self.name.trim().is_empty() {
+            return Err(EngineError::invalid("project name must not be empty"));
+        }
+        if self.fps.numerator == 0 || self.fps.denominator == 0 {
+            return Err(EngineError::invalid("project frame rate must be positive"));
+        }
+        self.scene.validate()?;
+        if let Some(timeline) = &self.timeline {
+            timeline
+                .validate()
+                .map_err(|error| EngineError::invalid(format!("invalid project timeline: {error}")))?;
+        }
+        for (asset, path) in &self.assets {
+            if !valid_relative_asset_path(path) {
+                return Err(EngineError::invalid(format!(
+                    "asset `{asset}` must use a relative path inside the project"
+                )));
+            }
+        }
+        for (node, forced) in &self.html_states {
+            let Some(scene_node) = self.scene.node(node) else {
+                return Err(EngineError::invalid(format!(
+                    "html_states references missing scene node `{node}`"
+                )));
+            };
+            if !matches!(scene_node.kind, NodeKind::Html { .. }) {
+                return Err(EngineError::invalid(format!(
+                    "html_states node `{node}` is not an HTML node"
+                )));
+            }
+            for (element, states) in forced.iter() {
+                if element.trim().is_empty() {
+                    return Err(EngineError::invalid(format!(
+                        "html_states for `{node}` contains an empty element id"
+                    )));
+                }
+                if states.is_empty() {
+                    return Err(EngineError::invalid(format!(
+                        "html_states for `{node}` element `{element}` has no states"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Forced CSS interaction states declared for one HTML node.
+    #[must_use]
+    pub fn html_states_for(&self, node: &NodeId) -> Option<&ForcedStates> {
+        self.html_states.get(node)
+    }
+
+    /// Force one CSS interaction state on an element inside an HTML node.
+    ///
+    /// The node must exist and be an HTML node. The element id is the DOM `id`
+    /// attribute or the `html:` scene id; callers validate existence with
+    /// [`crate::html_node_has_element`]. Returns whether the state was newly
+    /// added.
+    pub fn force_html_state(
+        &mut self,
+        node: &NodeId,
+        element: impl Into<String>,
+        state: InteractionState,
+    ) -> EngineResult<bool> {
+        let element = element.into();
+        if element.trim().is_empty() {
+            return Err(EngineError::invalid("element id must not be empty"));
+        }
+        let scene_node = self
+            .scene
+            .node(node)
+            .ok_or_else(|| EngineError::invalid(format!("missing HTML node `{node}`")))?;
+        if !matches!(scene_node.kind, NodeKind::Html { .. }) {
+            return Err(EngineError::invalid(format!(
+                "node `{node}` is not an HTML node"
+            )));
+        }
+        Ok(self
+            .html_states
+            .entry(node.clone())
+            .or_default()
+            .insert_state(element, state))
+    }
+
+    /// Clear a forced state, or every forced state for the element when
+    /// `state` is `None`.
+    ///
+    /// Empty maps are dropped, so a cleared project serializes without
+    /// `html_states`. Returns whether anything changed.
+    pub fn clear_html_state(
+        &mut self,
+        node: &NodeId,
+        element: &str,
+        state: Option<InteractionState>,
+    ) -> bool {
+        let Some(node_states) = self.html_states.get_mut(node) else {
+            return false;
+        };
+        let changed = match state {
+            Some(state) => node_states.remove_state(element, state),
+            None => node_states.remove(element).is_some(),
+        };
+        let empty = node_states.is_empty();
+        if empty {
+            self.html_states.remove(node);
+        }
+        changed
+    }
+
+    pub fn to_json_pretty(&self) -> EngineResult<String> {
+        serde_json::to_string_pretty(self)
+            .map_err(|error| EngineError::invalid(format!("serialize project: {error}")))
+    }
+
+    pub fn save(&self, path: &Path) -> EngineResult<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, self.to_json_pretty()?)?;
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn project_file(directory: &Path) -> PathBuf {
+        directory.join("project.json")
+    }
+
+    pub fn load_assets(&self, project_directory: &Path) -> (AssetMap, Vec<ProjectAssetWarning>) {
+        let mut asset_map = AssetMap::new();
+        let mut warnings = Vec::new();
+        for (asset, relative) in &self.assets {
+            let path = project_directory.join(relative);
+            let extension = path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if extension == "png" {
+                match asset_map.load_image(asset.clone(), &path) {
+                    Ok(_) => {}
+                    Err(error) => warnings.push(ProjectAssetWarning {
+                        asset: asset.to_string(),
+                        message: error.to_string(),
+                    }),
+                }
+            } else if matches!(extension.as_str(), "glb" | "gltf") {
+                match asset_map.load_model(asset.clone(), &path) {
+                    Ok(_) => {}
+                    Err(error) => warnings.push(ProjectAssetWarning {
+                        asset: asset.to_string(),
+                        message: error.to_string(),
+                    }),
+                }
+            } else {
+                warnings.push(ProjectAssetWarning {
+                    asset: asset.to_string(),
+                    message: format!(
+                        "unsupported asset type `{extension}`; expected PNG, GLB, or glTF"
+                    ),
+                });
+            }
+        }
+        (asset_map, warnings)
+    }
+}
+
+fn valid_relative_asset_path(value: &str) -> bool {
+    let path = Path::new(value);
+    if path.as_os_str().is_empty() || path.is_absolute() {
+        return false;
+    }
+    !path.components().any(|component| {
+        matches!(
+            component,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use ninocut_core::{AssetId, Color};
+    use ninocut_render::Frame;
+
+    use super::Project;
+
+    #[test]
+    fn project_round_trips_and_loads_assets() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "ninocut-project-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let asset = AssetId::new("logo").unwrap();
+        let image = Frame::filled(2, 2, Color::from_srgba8(10, 20, 30, 255)).unwrap();
+        image.save_png(&root.join("logo.png")).unwrap();
+
+        let mut project = Project::new("Demo", 320.0, 180.0).unwrap();
+        project
+            .assets
+            .insert(asset.clone(), "logo.png".to_string());
+        project.save(&root.join("project.json")).unwrap();
+        let loaded = Project::load(&root.join("project.json")).unwrap();
+        assert_eq!(loaded.name, "Demo");
+        assert_eq!(loaded.scene.width(), 320.0);
+
+        let (assets, warnings) = loaded.load_assets(&root);
+        assert!(warnings.is_empty());
+        assert!(assets.image(&asset).is_some());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn html_states_round_trip_and_clear() {
+        use ninocut_core::{NodeId, Vec2};
+        use ninocut_html::InteractionState;
+        use ninocut_scene::{Node, NodeKind};
+
+        let mut project = Project::new("States", 320.0, 180.0).unwrap();
+        let node_id = NodeId::new("hero").unwrap();
+        project
+            .scene
+            .add_node(Node::new(
+                node_id.clone(),
+                NodeKind::html("<div id=\"card\"></div>", Vec2::new(320.0, 180.0)),
+            ))
+            .unwrap();
+        assert!(project
+            .force_html_state(&node_id, "card", InteractionState::Hover)
+            .unwrap());
+        assert!(!project
+            .force_html_state(&node_id, "card", InteractionState::Hover)
+            .unwrap());
+
+        let json = project.to_json_pretty().unwrap();
+        assert!(json.contains("html_states"), "states must persist: {json}");
+        let mut loaded = Project::from_json(&json).unwrap();
+        assert!(loaded
+            .html_states_for(&node_id)
+            .and_then(|states| states.get("card"))
+            .is_some_and(|states| states.contains(InteractionState::Hover)));
+
+        assert!(loaded.clear_html_state(&node_id, "card", None));
+        assert!(!loaded.clear_html_state(&node_id, "card", None));
+        assert!(loaded.html_states.is_empty());
+        let cleared = loaded.to_json_pretty().unwrap();
+        assert!(!cleared.contains("html_states"));
+
+        let rect_id = NodeId::new("rect").unwrap();
+        project
+            .scene
+            .add_node(Node::rect(rect_id.clone(), Vec2::new(10.0, 10.0)))
+            .unwrap();
+        assert!(project
+            .force_html_state(&rect_id, "card", InteractionState::Focus)
+            .is_err());
+    }
+
+    #[test]
+    fn rejects_escaping_asset_paths() {
+        let mut project = Project::new("Demo", 320.0, 180.0).unwrap();
+        project.assets.insert(
+            AssetId::new("escape").unwrap(),
+            "../outside.png".to_string(),
+        );
+        assert!(project.validate().is_err());
+    }
+}

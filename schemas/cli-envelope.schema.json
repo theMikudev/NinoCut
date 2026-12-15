@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ninocut.cli/v1",
+  "title": "NinoCut CLI envelope",
+  "description": "One stdout document emitted by every `ninocut --json` command. Success and failure shapes are mutually exclusive; `data` is command-specific and may be an object or an array. Additive fields are allowed within v1, matching the CLI schema contract.",
+  "oneOf": [
+    {
+      "title": "Successful command result",
+      "type": "object",
+      "required": [
+        "schema",
+        "ok",
+        "command",
+        "version",
+        "data"
+      ],
+      "properties": {
+        "schema": {
+          "const": "ninocut.cli/v1"
+        },
+        "ok": {
+          "const": true
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "data": {},
+        "error": false
+      },
+      "additionalProperties": true
+    },
+    {
+      "title": "Failed command result",
+      "type": "object",
+      "required": [
+        "schema",
+        "ok",
+        "command",
+        "version",
+        "error"
+      ],
+      "properties": {
+        "schema": {
+          "const": "ninocut.cli/v1"
+        },
+        "ok": {
+          "const": false
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        },
+        "data": false
+      },
+      "additionalProperties": true
+    }
+  ],
+  "$defs": {
+    "error": {
+      "type": "object",
+      "description": "ninocut_core::ErrorInfo. `context` is not emitted by the current CLI; it is reserved for additive v1 context.",
+      "required": [
+        "code",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "invalid_argument",
+            "not_found",
+            "invalid_state",
+            "not_implemented",
+            "io",
+            "internal"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "context": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}

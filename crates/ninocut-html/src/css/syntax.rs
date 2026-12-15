@@ -1,0 +1,361 @@
+//! Token components shared by selectors and property values.
+//!
+//! `cssparser` provides a conforming tokenizer. This module converts its flat
+//! token stream into an owned component tree so selector and value parsers do
+//! not carry parser lifetimes.
+
+use cssparser::{ParseError, Parser, Token};
+
+/// A CSS token or nested block.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Component {
+    Ident(String),
+    AtKeyword(String),
+    Hash(String, bool),
+    String(String),
+    Url(String),
+    Delim(char),
+    Number(f32),
+    Percentage(f32),
+    Dimension(f32, String),
+    Whitespace,
+    Comment,
+    Colon,
+    Semicolon,
+    Comma,
+    IncludeMatch,
+    DashMatch,
+    PrefixMatch,
+    SuffixMatch,
+    SubstringMatch,
+    Function(String, Vec<Component>),
+    Block(BlockKind, Vec<Component>),
+    Invalid,
+}
+
+/// Delimiter of a nested block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BlockKind {
+    Parenthesis,
+    SquareBracket,
+    CurlyBracket,
+}
+
+/// Parse a CSS value or selector into components.
+pub(crate) fn components(input: &str) -> Vec<Component> {
+    let mut parser = Parser::new(input);
+    parse_component_list(&mut parser)
+}
+
+fn parse_component_list(parser: &mut Parser<'_>) -> Vec<Component> {
+    let mut out = Vec::new();
+    loop {
+        let token = match parser.next_including_whitespace_and_comments() {
+            Ok(token) => token.clone(),
+            Err(_) => break,
+        };
+        let component = match token {
+            Token::Ident(value) => Component::Ident(value.to_string()),
+            Token::AtKeyword(value) => Component::AtKeyword(value.to_string()),
+            Token::Hash(value) => Component::Hash(value.to_string(), false),
+            Token::IDHash(value) => Component::Hash(value.to_string(), true),
+            Token::QuotedString(value) => Component::String(value.to_string()),
+            Token::UnquotedUrl(value) => Component::Url(value.to_string()),
+            Token::BadUrl(_) | Token::BadString(_) => Component::Invalid,
+            Token::Delim(character) => Component::Delim(character),
+            Token::Number { value, .. } => Component::Number(value),
+            Token::Percentage { unit_value, .. } => Component::Percentage(unit_value),
+            Token::Dimension { value, unit, .. } => {
+                Component::Dimension(value, unit.to_string())
+            }
+            Token::WhiteSpace(_) => Component::Whitespace,
+            Token::Comment(_) => Component::Comment,
+            Token::Colon => Component::Colon,
+            Token::Semicolon => Component::Semicolon,
+            Token::Comma => Component::Comma,
+            Token::IncludeMatch => Component::IncludeMatch,
+            Token::DashMatch => Component::DashMatch,
+            Token::PrefixMatch => Component::PrefixMatch,
+            Token::SuffixMatch => Component::SuffixMatch,
+            Token::SubstringMatch => Component::SubstringMatch,
+            Token::CDO | Token::CDC => Component::Invalid,
+            Token::Function(name) => {
+                let name = name.to_string();
+                match parser.parse_nested_block(|inner| {
+                    Ok::<_, ParseError<()>>(parse_component_list(inner))
+                }) {
+                    Ok(inner) => Component::Function(name, inner),
+                    Err(_) => Component::Invalid,
+                }
+            }
+            Token::ParenthesisBlock => match parser.parse_nested_block(|inner| {
+                Ok::<_, ParseError<()>>(parse_component_list(inner))
+            }) {
+                Ok(inner) => Component::Block(BlockKind::Parenthesis, inner),
+                Err(_) => Component::Invalid,
+            },
+            Token::SquareBracketBlock => match parser.parse_nested_block(|inner| {
+                Ok::<_, ParseError<()>>(parse_component_list(inner))
+            }) {
+                Ok(inner) => Component::Block(BlockKind::SquareBracket, inner),
+                Err(_) => Component::Invalid,
+            },
+            Token::CurlyBracketBlock => match parser.parse_nested_block(|inner| {
+                Ok::<_, ParseError<()>>(parse_component_list(inner))
+            }) {
+                Ok(inner) => Component::Block(BlockKind::CurlyBracket, inner),
+                Err(_) => Component::Invalid,
+            },
+            Token::CloseParenthesis
+            | Token::CloseSquareBracket
+            | Token::CloseCurlyBracket => Component::Invalid,
+        };
+        out.push(component);
+    }
+    out
+}
+
+/// Remove comments and collapse whitespace runs.
+pub(crate) fn normalize_whitespace(components: &[Component]) -> Vec<Component> {
+    let mut out = Vec::with_capacity(components.len());
+    for component in components {
+        match component {
+            Component::Comment => {}
+            Component::Whitespace => {
+                if !matches!(out.last(), Some(Component::Whitespace)) {
+                    out.push(Component::Whitespace);
+                }
+            }
+            other => out.push(other.clone()),
+        }
+    }
+    out
+}
+
+/// Trim leading and trailing whitespace components.
+pub(crate) fn trim(components: &[Component]) -> &[Component] {
+    let mut start = 0;
+    let mut end = components.len();
+    while start < end && matches!(components.get(start), Some(Component::Whitespace | Component::Comment)) {
+        start += 1;
+    }
+    while end > start
+        && matches!(
+            components.get(end.saturating_sub(1)),
+            Some(Component::Whitespace | Component::Comment)
+        )
+    {
+        end -= 1;
+    }
+    components.get(start..end).unwrap_or(&[])
+}
+
+/// Serialize components back to normalized CSS text.
+pub(crate) fn serialize(components: &[Component]) -> String {
+    let mut out = String::new();
+    for component in components {
+        match component {
+            Component::Ident(value) => out.push_str(value),
+            Component::AtKeyword(value) => {
+                out.push('@');
+                out.push_str(value);
+            }
+            Component::Hash(value, _) => {
+                out.push('#');
+                out.push_str(value);
+            }
+            Component::String(value) => {
+                out.push('"');
+                for character in value.chars() {
+                    match character {
+                        '"' => out.push_str("\\\""),
+                        '\\' => out.push_str("\\\\"),
+                        '\n' => out.push_str("\\a "),
+                        other => out.push(other),
+                    }
+                }
+                out.push('"');
+            }
+            Component::Url(value) => {
+                out.push_str("url(");
+                out.push_str(value);
+                out.push(')');
+            }
+            Component::Delim(character) => out.push(*character),
+            Component::Number(value) => out.push_str(&format_number(*value)),
+            Component::Percentage(fraction) => {
+                out.push_str(&format_number(fraction * 100.0));
+                out.push('%');
+            }
+            Component::Dimension(value, unit) => {
+                out.push_str(&format_number(*value));
+                out.push_str(unit);
+            }
+            Component::Whitespace => out.push(' '),
+            Component::Comment => {}
+            Component::Colon => out.push(':'),
+            Component::Semicolon => out.push(';'),
+            Component::Comma => out.push(','),
+            Component::IncludeMatch => out.push_str("~="),
+            Component::DashMatch => out.push_str("|="),
+            Component::PrefixMatch => out.push_str("^="),
+            Component::SuffixMatch => out.push_str("$="),
+            Component::SubstringMatch => out.push_str("*="),
+            Component::Function(name, inner) => {
+                out.push_str(name);
+                out.push('(');
+                out.push_str(&serialize(inner));
+                out.push(')');
+            }
+            Component::Block(kind, inner) => {
+                let (open, close) = match kind {
+                    BlockKind::Parenthesis => ('(', ')'),
+                    BlockKind::SquareBracket => ('[', ']'),
+                    BlockKind::CurlyBracket => ('{', '}'),
+                };
+                out.push(open);
+                out.push_str(&serialize(inner));
+                out.push(close);
+            }
+            Component::Invalid => out.push_str("/* invalid */"),
+        }
+    }
+    out
+}
+
+/// Format an f32 without a redundant trailing `.0`.
+pub(crate) fn format_number(value: f32) -> String {
+    if value.fract() == 0.0 && value.abs() < 1.0e9 {
+        format!("{}", value as i64)
+    } else {
+        let mut text = format!("{value:.6}");
+        while text.ends_with('0') {
+            text.pop();
+        }
+        if text.ends_with('.') {
+            text.pop();
+        }
+        text
+    }
+}
+
+/// Split components on top-level commas.
+pub(crate) fn split_commas(components: &[Component]) -> Vec<Vec<Component>> {
+    let mut groups = Vec::new();
+    let mut current = Vec::new();
+    for component in components {
+        if matches!(component, Component::Comma) {
+            groups.push(std::mem::take(&mut current));
+        } else {
+            current.push(component.clone());
+        }
+    }
+    groups.push(current);
+    groups
+}
+
+/// Split components on top-level whitespace, dropping empty groups.
+pub(crate) fn split_whitespace(components: &[Component]) -> Vec<Vec<Component>> {
+    let mut groups = Vec::new();
+    let mut current = Vec::new();
+    for component in components {
+        if matches!(component, Component::Whitespace | Component::Comment) {
+            if !current.is_empty() {
+                groups.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(component.clone());
+        }
+    }
+    if !current.is_empty() {
+        groups.push(current);
+    }
+    groups
+}
+
+/// Detect and strip a trailing `!important`.
+pub(crate) fn strip_important(components: Vec<Component>) -> (Vec<Component>, bool) {
+    let mut trimmed = components;
+    while matches!(
+        trimmed.last(),
+        Some(Component::Whitespace | Component::Comment)
+    ) {
+        trimmed.pop();
+    }
+    if !matches!(trimmed.last(), Some(Component::Ident(value)) if value.eq_ignore_ascii_case("important")) {
+        return (trimmed, false);
+    }
+    let mut cursor = trimmed.len().saturating_sub(1);
+    while cursor > 0
+        && matches!(
+            trimmed.get(cursor.saturating_sub(1)),
+            Some(Component::Whitespace | Component::Comment)
+        )
+    {
+        cursor -= 1;
+    }
+    if cursor == 0 || !matches!(trimmed.get(cursor.saturating_sub(1)), Some(Component::Delim('!'))) {
+        return (trimmed, false);
+    }
+    let mut cut = cursor.saturating_sub(1);
+    while cut > 0
+        && matches!(
+            trimmed.get(cut.saturating_sub(1)),
+            Some(Component::Whitespace | Component::Comment)
+        )
+    {
+        cut -= 1;
+    }
+    trimmed.truncate(cut);
+    (trimmed, true)
+}
+
+/// Parse an integer from a single component.
+pub(crate) fn integer(component: &Component) -> Option<i32> {
+    match component {
+        Component::Number(value) if value.fract() == 0.0 && value.abs() <= i32::MAX as f32 => {
+            Some(*value as i32)
+        }
+        _ => None,
+    }
+}
+
+/// Parse a finite number from a single component.
+pub(crate) fn number(component: &Component) -> Option<f32> {
+    match component {
+        Component::Number(value) if value.is_finite() => Some(*value),
+        _ => None,
+    }
+}
+
+/// Case-insensitive identifier check.
+pub(crate) fn is_ident(component: &Component, expected: &str) -> bool {
+    matches!(component, Component::Ident(value) if value.eq_ignore_ascii_case(expected))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{components, serialize, split_commas, strip_important};
+
+    #[test]
+    fn round_trips_components() {
+        let parsed = components("rgb(10, 20, 30) 12px \"text\" #fff");
+        let text = serialize(&parsed);
+        assert!(text.contains("rgb(10, 20, 30)"), "{text}");
+        assert!(text.contains("12px"));
+        assert!(text.contains("#fff"));
+    }
+
+    #[test]
+    fn detects_important() {
+        let (without, important) = strip_important(components("red !important"));
+        assert!(important);
+        assert_eq!(serialize(&without), "red");
+    }
+
+    #[test]
+    fn splits_comma_lists() {
+        let groups = split_commas(&components("a, b(1,2), c"));
+        assert_eq!(groups.len(), 3);
+    }
+}

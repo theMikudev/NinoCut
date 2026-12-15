@@ -1,0 +1,17 @@
+[package]
+name = "ninocut-schemas"
+description = "Versioned JSON Schemas and offline structural validation for NinoCut documents."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+
+[dev-dependencies]
+ninocut-anim = { path = "../ninocut-anim" }
+ninocut-core.workspace = true
+ninocut-engine = { path = "../ninocut-engine" }
+ninocut-plugins = { path = "../ninocut-plugins", default-features = false }
+ninocut-scene = { path = "../ninocut-scene" }
+ninocut-verify = { path = "../ninocut-verify" }

@@ -1,0 +1,1350 @@
+//! Versioned scene container, hierarchy editing, traversal, bounds, and caching.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use ninocut_anim::{AnimationClip, AnimationSample, ClipId};
+use ninocut_core::{AssetId, Color, NodeId, Rect, Time};
+use serde::{Deserialize, Serialize};
+
+use crate::geometry::Affine2;
+use crate::snapshot::SceneSnapshot;
+use crate::validate;
+use crate::{AssetReference, ContentHash, Node, SceneError};
+
+/// Stable schema identifier written into every scene document.
+pub const SCENE_SCHEMA: &str = "ninocut.scene/v1";
+
+/// Free-form, agent-readable scene metadata.
+pub type Metadata = BTreeMap<String, serde_json::Value>;
+
+/// A complete scene: canvas settings, a flat node map, roots, and animations.
+///
+/// Child vectors define z-order: earlier children paint underneath later
+/// siblings, and traversal is pre-order. Node identity is the [`NodeId`] and
+/// never depends on sibling position.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Scene {
+    schema: String,
+    width: f32,
+    height: f32,
+    background: Color,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    metadata: Option<Metadata>,
+    #[serde(default, with = "crate::unique_map")]
+    nodes: BTreeMap<NodeId, Node>,
+    #[serde(default)]
+    roots: Vec<NodeId>,
+    #[serde(default, with = "crate::unique_map")]
+    animations: BTreeMap<NodeId, Vec<AnimationClip>>,
+}
+
+impl Default for Scene {
+    fn default() -> Self {
+        Self {
+            schema: SCENE_SCHEMA.to_owned(),
+            width: 1920.0,
+            height: 1080.0,
+            background: Color::BLACK,
+            metadata: None,
+            nodes: BTreeMap::new(),
+            roots: Vec::new(),
+            animations: BTreeMap::new(),
+        }
+    }
+}
+
+impl Scene {
+    pub fn new(width: f32, height: f32, background: Color) -> Result<Self, SceneError> {
+        validate::dimension(width, "scene width")?;
+        validate::dimension(height, "scene height")?;
+        validate::color(background, "scene background")?;
+        Ok(Self {
+            schema: SCENE_SCHEMA.to_owned(),
+            width,
+            height,
+            background,
+            ..Self::default()
+        })
+    }
+
+    #[must_use]
+    pub fn schema(&self) -> &str {
+        &self.schema
+    }
+
+    #[must_use]
+    pub fn width(&self) -> f32 {
+        self.width
+    }
+
+    #[must_use]
+    pub fn height(&self) -> f32 {
+        self.height
+    }
+
+    #[must_use]
+    pub fn background(&self) -> Color {
+        self.background
+    }
+
+    #[must_use]
+    pub fn metadata(&self) -> Option<&Metadata> {
+        self.metadata.as_ref()
+    }
+
+    pub fn set_dimensions(&mut self, width: f32, height: f32) -> Result<(), SceneError> {
+        validate::dimension(width, "scene width")?;
+        validate::dimension(height, "scene height")?;
+        self.width = width;
+        self.height = height;
+        Ok(())
+    }
+
+    pub fn set_background(&mut self, background: Color) -> Result<(), SceneError> {
+        validate::color(background, "scene background")?;
+        self.background = background;
+        Ok(())
+    }
+
+    pub fn set_metadata(&mut self, metadata: Option<Metadata>) {
+        self.metadata = metadata;
+    }
+
+    #[must_use]
+    pub fn node(&self, id: &NodeId) -> Option<&Node> {
+        self.nodes.get(id)
+    }
+
+    pub fn nodes(&self) -> impl Iterator<Item = &Node> {
+        self.nodes.values()
+    }
+
+    #[must_use]
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    #[must_use]
+    pub fn roots(&self) -> &[NodeId] {
+        &self.roots
+    }
+
+    #[must_use]
+    pub fn children(&self, id: &NodeId) -> Option<&[NodeId]> {
+        self.nodes.get(id).map(|node| node.children.as_slice())
+    }
+
+    /// Validate the complete document.
+    pub fn validate(&self) -> Result<(), SceneError> {
+        if self.schema != SCENE_SCHEMA {
+            return Err(SceneError::InvalidSchema {
+                found: self.schema.clone(),
+                expected: SCENE_SCHEMA,
+            });
+        }
+        validate::dimension(self.width, "scene width")?;
+        validate::dimension(self.height, "scene height")?;
+        validate::color(self.background, "scene background")?;
+
+        for (key, node) in &self.nodes {
+            if key != &node.id {
+                return Err(SceneError::NodeIdMismatch {
+                    key: key.clone(),
+                    node: node.id.clone(),
+                });
+            }
+            NodeId::new(key.as_str()).map_err(|error| SceneError::InvalidNode {
+                id: key.clone(),
+                reason: error.to_string(),
+            })?;
+            node.validate()?;
+        }
+
+        let mut root_set = BTreeSet::new();
+        for root in &self.roots {
+            if !root_set.insert(root.clone()) {
+                return Err(SceneError::DuplicateRoot { id: root.clone() });
+            }
+            let node = self
+                .nodes
+                .get(root)
+                .ok_or_else(|| SceneError::MissingNode { id: root.clone() })?;
+            if let Some(parent) = &node.parent {
+                return Err(SceneError::RootHasParent {
+                    id: root.clone(),
+                    parent: parent.clone(),
+                });
+            }
+        }
+
+        let mut child_set = BTreeSet::new();
+        for (id, node) in &self.nodes {
+            for child in &node.children {
+                let child_node = self
+                    .nodes
+                    .get(child)
+                    .ok_or_else(|| SceneError::MissingNode { id: child.clone() })?;
+                if !child_set.insert(child.clone()) {
+                    return Err(SceneError::DuplicateChild {
+                        parent: id.clone(),
+                        id: child.clone(),
+                    });
+                }
+                if child_node.parent.as_ref() != Some(id) {
+                    return Err(SceneError::ParentMismatch {
+                        id: child.clone(),
+                        expected: Some(id.clone()),
+                        found: child_node.parent.clone(),
+                    });
+                }
+            }
+        }
+
+        for (id, node) in &self.nodes {
+            match &node.parent {
+                Some(parent) => {
+                    if !self.nodes.contains_key(parent) {
+                        return Err(SceneError::MissingParent {
+                            id: id.clone(),
+                            parent: parent.clone(),
+                        });
+                    }
+                    if !child_set.contains(id) {
+                        return Err(SceneError::UnlistedChild {
+                            parent: parent.clone(),
+                            id: id.clone(),
+                        });
+                    }
+                }
+                None => {
+                    if !root_set.contains(id) {
+                        return Err(SceneError::NodeNotRoot { id: id.clone() });
+                    }
+                }
+            }
+        }
+
+        let visited: BTreeSet<NodeId> = self.preorder().into_iter().collect();
+        if visited.len() != self.nodes.len() {
+            for id in self.nodes.keys() {
+                if !visited.contains(id) {
+                    return Err(SceneError::Cycle { id: id.clone() });
+                }
+            }
+        }
+
+        for (node_id, clips) in &self.animations {
+            if !self.nodes.contains_key(node_id) {
+                return Err(SceneError::MissingNode {
+                    id: node_id.clone(),
+                });
+            }
+            let mut clip_ids = BTreeSet::new();
+            for clip in clips {
+                clip.validate()?;
+                if !clip_ids.insert(clip.id.clone()) {
+                    return Err(SceneError::DuplicateAnimation {
+                        node: node_id.clone(),
+                        clip: clip.id.clone(),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Add a single leaf node. Parents are attached by naming an existing node.
+    pub fn add_node(&mut self, node: Node) -> Result<NodeId, SceneError> {
+        node.validate()?;
+        if !node.children.is_empty() {
+            return Err(SceneError::NodeHasChildren { id: node.id.clone() });
+        }
+        let id = node.id.clone();
+        if self.nodes.contains_key(&id) {
+            return Err(SceneError::NodeAlreadyExists { id });
+        }
+        let parent = node.parent.clone();
+        if let Some(parent) = &parent {
+            if !self.nodes.contains_key(parent) {
+                return Err(SceneError::MissingParent {
+                    id: id.clone(),
+                    parent: parent.clone(),
+                });
+            }
+        }
+        if let Some(parent) = &parent {
+            let parent_node = self
+                .nodes
+                .get_mut(parent)
+                .ok_or_else(|| SceneError::MissingParent {
+                    id: id.clone(),
+                    parent: parent.clone(),
+                })?;
+            parent_node.children.push(id.clone());
+        } else {
+            self.roots.push(id.clone());
+        }
+        self.nodes.insert(id.clone(), node);
+        Ok(id)
+    }
+
+    /// Remove a node and every descendant. Returned nodes are in pre-order.
+    pub fn remove_subtree(&mut self, id: &NodeId) -> Result<Vec<Node>, SceneError> {
+        let parent = match self.nodes.get(id) {
+            Some(node) => node.parent.clone(),
+            None => return Err(SceneError::MissingNode { id: id.clone() }),
+        };
+        match &parent {
+            Some(parent) => {
+                if let Some(parent_node) = self.nodes.get_mut(parent) {
+                    parent_node.children.retain(|child| child != id);
+                }
+            }
+            None => self.roots.retain(|root| root != id),
+        }
+        let order = self.subtree_preorder(id);
+        let mut removed = Vec::with_capacity(order.len());
+        for node_id in order {
+            if let Some(node) = self.nodes.remove(&node_id) {
+                self.animations.remove(&node_id);
+                removed.push(node);
+            }
+        }
+        Ok(removed)
+    }
+
+    /// Move a node under a new parent (or to the root list). `index` is the
+    /// final position among the target siblings.
+    pub fn reparent(
+        &mut self,
+        id: &NodeId,
+        new_parent: Option<&NodeId>,
+        index: Option<usize>,
+    ) -> Result<(), SceneError> {
+        if !self.nodes.contains_key(id) {
+            return Err(SceneError::MissingNode { id: id.clone() });
+        }
+        if let Some(parent) = new_parent {
+            if !self.nodes.contains_key(parent) {
+                return Err(SceneError::MissingParent {
+                    id: id.clone(),
+                    parent: parent.clone(),
+                });
+            }
+            if self.is_descendant(parent, id) {
+                return Err(SceneError::Cycle { id: parent.clone() });
+            }
+        }
+
+        let backup = self.clone();
+        let old_parent = self.nodes.get(id).and_then(|node| node.parent.clone());
+        match &old_parent {
+            Some(parent) => {
+                if let Some(parent_node) = self.nodes.get_mut(parent) {
+                    parent_node.children.retain(|child| child != id);
+                }
+            }
+            None => self.roots.retain(|root| root != id),
+        }
+
+        let length = match new_parent {
+            Some(parent) => self
+                .nodes
+                .get(parent)
+                .map(|node| node.children.len())
+                .unwrap_or(0),
+            None => self.roots.len(),
+        };
+        let position = index.unwrap_or(length);
+        if position > length {
+            *self = backup;
+            return Err(SceneError::InvalidIndex {
+                index: position,
+                length,
+            });
+        }
+        match new_parent {
+            Some(parent) => {
+                let parent_node =
+                    self.nodes
+                        .get_mut(parent)
+                        .ok_or_else(|| SceneError::MissingParent {
+                            id: id.clone(),
+                            parent: parent.clone(),
+                        })?;
+                parent_node.children.insert(position, id.clone());
+            }
+            None => self.roots.insert(position, id.clone()),
+        }
+        if let Some(node) = self.nodes.get_mut(id) {
+            node.parent = new_parent.cloned();
+        }
+        if let Err(error) = self.validate() {
+            *self = backup;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Reorder a node within its current sibling list.
+    pub fn reorder_sibling(&mut self, id: &NodeId, index: usize) -> Result<(), SceneError> {
+        let parent = self.nodes.get(id).and_then(|node| node.parent.clone());
+        self.reparent(id, parent.as_ref(), Some(index))
+    }
+
+    /// Transactionally update a node's non-structural fields.
+    ///
+    /// The closure may not change `id`, `parent`, or `children`; hierarchy
+    /// changes go through [`Scene::reparent`]. On failure nothing is changed.
+    pub fn update_node<F>(&mut self, id: &NodeId, update: F) -> Result<(), SceneError>
+    where
+        F: FnOnce(&mut Node) -> Result<(), SceneError>,
+    {
+        let current = self
+            .nodes
+            .get(id)
+            .cloned()
+            .ok_or_else(|| SceneError::MissingNode { id: id.clone() })?;
+        let mut updated = current.clone();
+        update(&mut updated)?;
+        if updated.id != current.id
+            || updated.parent != current.parent
+            || updated.children != current.children
+        {
+            return Err(SceneError::StructuralUpdate { id: id.clone() });
+        }
+        updated.validate()?;
+        let target = self
+            .nodes
+            .get_mut(id)
+            .ok_or_else(|| SceneError::MissingNode { id: id.clone() })?;
+        *target = updated;
+        Ok(())
+    }
+
+    fn is_descendant(&self, node: &NodeId, ancestor: &NodeId) -> bool {
+        let mut current = Some(node.clone());
+        let mut visited = BTreeSet::new();
+        while let Some(candidate) = current {
+            if &candidate == ancestor {
+                return true;
+            }
+            if !visited.insert(candidate.clone()) {
+                return false;
+            }
+            current = self
+                .nodes
+                .get(&candidate)
+                .and_then(|node| node.parent.clone());
+        }
+        false
+    }
+
+    /// Deterministic pre-order traversal of every root.
+    #[must_use]
+    pub fn preorder(&self) -> Vec<NodeId> {
+        let mut result = Vec::with_capacity(self.nodes.len());
+        let mut visited = BTreeSet::new();
+        let mut stack: Vec<NodeId> = self.roots.iter().rev().cloned().collect();
+        while let Some(id) = stack.pop() {
+            if !visited.insert(id.clone()) {
+                continue;
+            }
+            result.push(id.clone());
+            if let Some(node) = self.nodes.get(&id) {
+                for child in node.children.iter().rev() {
+                    stack.push(child.clone());
+                }
+            }
+        }
+        result
+    }
+
+    /// Deterministic pre-order traversal of one subtree.
+    #[must_use]
+    pub fn subtree_preorder(&self, root: &NodeId) -> Vec<NodeId> {
+        let mut result = Vec::new();
+        let mut visited = BTreeSet::new();
+        let mut stack = vec![root.clone()];
+        while let Some(id) = stack.pop() {
+            if !visited.insert(id.clone()) {
+                continue;
+            }
+            result.push(id.clone());
+            if let Some(node) = self.nodes.get(&id) {
+                for child in node.children.iter().rev() {
+                    stack.push(child.clone());
+                }
+            }
+        }
+        result
+    }
+
+    fn world_transforms(&self) -> BTreeMap<NodeId, Affine2> {
+        let mut transforms = BTreeMap::new();
+        for id in self.preorder() {
+            if let Some(node) = self.nodes.get(&id) {
+                let local = Affine2::from_transform(&node.transform);
+                let world = match &node.parent {
+                    Some(parent) => transforms
+                        .get(parent)
+                        .copied()
+                        .unwrap_or(Affine2::IDENTITY)
+                        .compose(local),
+                    None => local,
+                };
+                transforms.insert(id, world);
+            }
+        }
+        transforms
+    }
+
+    /// Axis-aligned world bounds of the node's subtree, ignoring visibility.
+    pub fn world_bounds(&self, id: &NodeId) -> Result<Option<Rect>, SceneError> {
+        if !self.nodes.contains_key(id) {
+            return Err(SceneError::MissingNode { id: id.clone() });
+        }
+        let transforms = self.world_transforms();
+        let order = self.subtree_preorder(id);
+        let mut bounds: BTreeMap<NodeId, Option<Rect>> = BTreeMap::new();
+        for node_id in order.iter().rev() {
+            let node = match self.nodes.get(node_id) {
+                Some(node) => node,
+                None => continue,
+            };
+            let world = transforms
+                .get(node_id)
+                .copied()
+                .unwrap_or(Affine2::IDENTITY);
+            let local = node.local_bounds();
+            let mut current = if local.is_empty() {
+                None
+            } else {
+                Some(world.transform_rect(local))
+            };
+            for child in &node.children {
+                if let Some(Some(child_bounds)) = bounds.get(child) {
+                    current = Some(match current {
+                        Some(existing) => existing.union(*child_bounds),
+                        None => *child_bounds,
+                    });
+                }
+            }
+            bounds.insert(node_id.clone(), current);
+        }
+        Ok(bounds.get(id).copied().flatten())
+    }
+
+    fn effective_visibility(&self) -> BTreeMap<NodeId, bool> {
+        let mut visibility = BTreeMap::new();
+        for id in self.preorder() {
+            if let Some(node) = self.nodes.get(&id) {
+                let parent_visible = node
+                    .parent
+                    .as_ref()
+                    .map(|parent| visibility.get(parent).copied().unwrap_or(false))
+                    .unwrap_or(true);
+                let visible = parent_visible && node.visible && node.opacity > 0.0;
+                visibility.insert(id, visible);
+            }
+        }
+        visibility
+    }
+
+    /// World bounds of the visible part of a subtree.
+    pub fn visible_world_bounds(&self, id: &NodeId) -> Result<Option<Rect>, SceneError> {
+        if !self.nodes.contains_key(id) {
+            return Err(SceneError::MissingNode { id: id.clone() });
+        }
+        let transforms = self.world_transforms();
+        let visibility = self.effective_visibility();
+        let order = self.subtree_preorder(id);
+        let mut bounds: BTreeMap<NodeId, Option<Rect>> = BTreeMap::new();
+        for node_id in order.iter().rev() {
+            let node = match self.nodes.get(node_id) {
+                Some(node) => node,
+                None => continue,
+            };
+            let world = transforms
+                .get(node_id)
+                .copied()
+                .unwrap_or(Affine2::IDENTITY);
+            let visible = visibility.get(node_id).copied().unwrap_or(false);
+            let local = node.local_bounds();
+            let mut current = if visible && !local.is_empty() {
+                Some(world.transform_rect(local))
+            } else {
+                None
+            };
+            for child in &node.children {
+                if let Some(Some(child_bounds)) = bounds.get(child) {
+                    current = Some(match current {
+                        Some(existing) => existing.union(*child_bounds),
+                        None => *child_bounds,
+                    });
+                }
+            }
+            bounds.insert(node_id.clone(), current);
+        }
+        Ok(bounds.get(id).copied().flatten())
+    }
+
+    /// Union of every root's world bounds.
+    pub fn scene_bounds(&self) -> Result<Option<Rect>, SceneError> {
+        let mut total: Option<Rect> = None;
+        for root in &self.roots {
+            if let Some(bounds) = self.world_bounds(root)? {
+                total = Some(match total {
+                    Some(existing) => existing.union(bounds),
+                    None => bounds,
+                });
+            }
+        }
+        Ok(total)
+    }
+
+    /// True when the node, every ancestor, and the node's own opacity allow it
+    /// to be painted.
+    pub fn is_effectively_visible(&self, id: &NodeId) -> Result<bool, SceneError> {
+        if !self.nodes.contains_key(id) {
+            return Err(SceneError::MissingNode { id: id.clone() });
+        }
+        let mut current = Some(id.clone());
+        let mut visited = BTreeSet::new();
+        while let Some(candidate) = current {
+            if !visited.insert(candidate.clone()) {
+                return Err(SceneError::Cycle { id: candidate });
+            }
+            let node = self
+                .nodes
+                .get(&candidate)
+                .ok_or_else(|| SceneError::MissingNode {
+                    id: candidate.clone(),
+                })?;
+            if !node.visible || node.opacity <= 0.0 {
+                return Ok(false);
+            }
+            current = node.parent.clone();
+        }
+        Ok(true)
+    }
+
+    #[must_use]
+    pub fn asset_references(&self) -> Vec<AssetReference> {
+        let mut references = Vec::new();
+        for id in self.preorder() {
+            let node = match self.nodes.get(&id) {
+                Some(node) => node,
+                None => continue,
+            };
+            if let (Some(asset), Some(usage)) = (node.kind.asset(), node.kind.asset_usage()) {
+                references.push(AssetReference {
+                    node: id,
+                    asset: asset.clone(),
+                    usage,
+                });
+            }
+        }
+        references
+    }
+
+    #[must_use]
+    pub fn asset_ids(&self) -> BTreeSet<AssetId> {
+        self.asset_references()
+            .into_iter()
+            .map(|reference| reference.asset)
+            .collect()
+    }
+
+    #[must_use]
+    pub fn animations_for(&self, node: &NodeId) -> &[AnimationClip] {
+        match self.animations.get(node) {
+            Some(clips) => clips.as_slice(),
+            None => &[],
+        }
+    }
+
+    pub fn attach_animation(
+        &mut self,
+        node: &NodeId,
+        clip: AnimationClip,
+    ) -> Result<(), SceneError> {
+        if !self.nodes.contains_key(node) {
+            return Err(SceneError::MissingNode { id: node.clone() });
+        }
+        clip.validate()?;
+        let clips = self.animations.entry(node.clone()).or_default();
+        if clips.iter().any(|existing| existing.id == clip.id) {
+            return Err(SceneError::DuplicateAnimation {
+                node: node.clone(),
+                clip: clip.id.clone(),
+            });
+        }
+        clips.push(clip);
+        Ok(())
+    }
+
+    pub fn detach_animation(
+        &mut self,
+        node: &NodeId,
+        clip: &ClipId,
+    ) -> Result<AnimationClip, SceneError> {
+        let clips = self
+            .animations
+            .get_mut(node)
+            .ok_or_else(|| SceneError::UnknownAnimation {
+                node: node.clone(),
+                clip: clip.clone(),
+            })?;
+        let position = clips
+            .iter()
+            .position(|existing| &existing.id == clip)
+            .ok_or_else(|| SceneError::UnknownAnimation {
+                node: node.clone(),
+                clip: clip.clone(),
+            })?;
+        let removed = clips.remove(position);
+        let empty = clips.is_empty();
+        if empty {
+            self.animations.remove(node);
+        }
+        Ok(removed)
+    }
+
+    pub fn clear_animations(&mut self, node: &NodeId) -> Result<Vec<AnimationClip>, SceneError> {
+        if !self.nodes.contains_key(node) {
+            return Err(SceneError::MissingNode { id: node.clone() });
+        }
+        Ok(self.animations.remove(node).unwrap_or_default())
+    }
+
+    /// Merge every clip attached to the node that is active at `time`.
+    /// Later clips override earlier ones for the same property path.
+    pub fn evaluate_node_animations(
+        &self,
+        node: &NodeId,
+        time: Time,
+    ) -> Result<AnimationSample, SceneError> {
+        if !self.nodes.contains_key(node) {
+            return Err(SceneError::MissingNode { id: node.clone() });
+        }
+        let mut sample = AnimationSample::default();
+        for clip in self.animations_for(node) {
+            if let Some(active) = clip.evaluate_at_time(time)? {
+                sample.merge(active);
+            }
+        }
+        Ok(sample)
+    }
+
+    /// Evaluate every node that has an active animation at `time`.
+    pub fn evaluate_scene_animations(
+        &self,
+        time: Time,
+    ) -> Result<BTreeMap<NodeId, AnimationSample>, SceneError> {
+        let mut samples = BTreeMap::new();
+        for (node, clips) in &self.animations {
+            if !self.nodes.contains_key(node) {
+                return Err(SceneError::MissingNode { id: node.clone() });
+            }
+            let mut sample = AnimationSample::default();
+            for clip in clips {
+                if let Some(active) = clip.evaluate_at_time(time)? {
+                    sample.merge(active);
+                }
+            }
+            if !sample.is_empty() {
+                samples.insert(node.clone(), sample);
+            }
+        }
+        Ok(samples)
+    }
+
+    /// BLAKE3 hash over the canonical scene JSON. This is the cache key input;
+    /// it covers nodes, hierarchy, materials, metadata, and animations.
+    pub fn content_hash(&self) -> Result<ContentHash, SceneError> {
+        self.validate()?;
+        let bytes = serde_json::to_vec(self).map_err(|error| SceneError::Serialization {
+            message: error.to_string(),
+        })?;
+        Ok(ContentHash::of(&bytes))
+    }
+
+    pub fn content_hash_hex(&self) -> Result<String, SceneError> {
+        Ok(self.content_hash()?.to_hex())
+    }
+
+    pub fn to_json(&self) -> Result<String, SceneError> {
+        self.validate()?;
+        serde_json::to_string(self).map_err(|error| SceneError::Serialization {
+            message: error.to_string(),
+        })
+    }
+
+    pub fn to_json_pretty(&self) -> Result<String, SceneError> {
+        self.validate()?;
+        serde_json::to_string_pretty(self).map_err(|error| SceneError::Serialization {
+            message: error.to_string(),
+        })
+    }
+
+    pub fn from_json(json: &str) -> Result<Self, SceneError> {
+        let scene: Self =
+            serde_json::from_str(json).map_err(|error| SceneError::Serialization {
+                message: error.to_string(),
+            })?;
+        scene.validate()?;
+        Ok(scene)
+    }
+
+    pub fn snapshot(&self) -> Result<SceneSnapshot, SceneError> {
+        let hash = self.content_hash()?;
+        Ok(SceneSnapshot::new(self.clone(), hash))
+    }
+
+    pub fn restore_snapshot(&mut self, snapshot: &SceneSnapshot) -> Result<(), SceneError> {
+        let restored = snapshot.restore()?;
+        *self = restored;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use ninocut_anim::{
+        AnimError, AnimationChannel, AnimationClip, ClipId, Keyframe, PropertyPath, AnimValue,
+    };
+    use ninocut_core::{AssetId, Color, FrameRate, NodeId, Rect, Time, Transform, Vec2, Vec3};
+    use serde_json::json;
+
+    use super::{Scene, SCENE_SCHEMA};
+    use crate::{AssetUsage, Node, NodeKind, SceneError};
+
+    fn id(value: &str) -> NodeId {
+        NodeId::new(value).unwrap()
+    }
+
+    fn time(numerator: i64, denominator: i64) -> Time {
+        Time::new(numerator, denominator).unwrap()
+    }
+
+    fn base_scene() -> Scene {
+        Scene::new(800.0, 600.0, Color::BLACK).unwrap()
+    }
+
+    fn tree_scene() -> Scene {
+        let mut scene = base_scene();
+        let mut root = Node::group(id("root"));
+        root.transform.position = Vec3::new(100.0, 50.0, 0.0);
+        scene.add_node(root).unwrap();
+
+        let mut rect = Node::rect(id("rect"), Vec2::new(100.0, 50.0));
+        rect.parent = Some(id("root"));
+        rect.transform.position = Vec3::new(10.0, 20.0, 0.0);
+        scene.add_node(rect).unwrap();
+
+        let mut child = Node::rect(id("child"), Vec2::new(10.0, 10.0));
+        child.parent = Some(id("rect"));
+        scene.add_node(child).unwrap();
+        scene
+    }
+
+    fn opacity_clip(name: &str, start: Time, duration: Time) -> AnimationClip {
+        let channel = AnimationChannel::new(
+            PropertyPath::Opacity,
+            vec![
+                Keyframe::new(Time::ZERO, AnimValue::scalar(0.0)),
+                Keyframe::new(duration, AnimValue::scalar(1.0)),
+            ],
+        )
+        .unwrap();
+        let mut clip = AnimationClip::new(ClipId::new(name).unwrap(), name, duration).unwrap();
+        clip.start = start;
+        clip.add_channel(channel).unwrap();
+        clip
+    }
+
+    #[test]
+    fn new_scenes_use_the_v1_schema_and_validate() {
+        let scene = base_scene();
+        assert_eq!(scene.schema(), SCENE_SCHEMA);
+        assert_eq!(scene.width(), 800.0);
+        assert!(scene.validate().is_ok());
+        assert!(Scene::new(0.0, 100.0, Color::BLACK).is_err());
+        assert!(Scene::new(100.0, 100.0, Color::new(0.0, 0.0, 0.0, 2.0)).is_err());
+    }
+
+    #[test]
+    fn add_lookup_and_remove_work() {
+        let mut scene = tree_scene();
+        assert_eq!(scene.node_count(), 3);
+        assert_eq!(scene.node(&id("rect")).unwrap().name, "rect");
+        assert_eq!(scene.roots(), &[id("root")]);
+        assert_eq!(scene.children(&id("root")).unwrap(), &[id("rect")]);
+
+        let removed = scene.remove_subtree(&id("rect")).unwrap();
+        assert_eq!(
+            removed.iter().map(|node| node.id.clone()).collect::<Vec<_>>(),
+            vec![id("rect"), id("child")]
+        );
+        assert!(scene.node(&id("rect")).is_none());
+        assert!(scene.node(&id("root")).unwrap().children.is_empty());
+        assert!(scene.validate().is_ok());
+    }
+
+    #[test]
+    fn duplicate_ids_and_missing_parents_are_rejected() {
+        let mut scene = base_scene();
+        scene.add_node(Node::group(id("a"))).unwrap();
+        let error = scene.add_node(Node::group(id("a"))).unwrap_err();
+        assert!(matches!(error, SceneError::NodeAlreadyExists { .. }));
+
+        let mut orphan = Node::group(id("orphan"));
+        orphan.parent = Some(id("missing"));
+        let error = scene.add_node(orphan).unwrap_err();
+        assert!(matches!(error, SceneError::MissingParent { .. }));
+    }
+
+    #[test]
+    fn add_node_rejects_nodes_with_children() {
+        let mut scene = base_scene();
+        let mut node = Node::group(id("a"));
+        node.children.push(id("b"));
+        assert!(matches!(
+            scene.add_node(node),
+            Err(SceneError::NodeHasChildren { .. })
+        ));
+    }
+
+    #[test]
+    fn reparenting_moves_children_and_prevents_cycles() {
+        let mut scene = tree_scene();
+        scene
+            .reparent(&id("child"), Some(&id("root")), Some(0))
+            .unwrap();
+        assert_eq!(scene.children(&id("root")).unwrap(), &[id("child"), id("rect")]);
+        assert_eq!(scene.node(&id("child")).unwrap().parent, Some(id("root")));
+        assert!(scene.validate().is_ok());
+
+        let error = scene
+            .reparent(&id("root"), Some(&id("child")), None)
+            .unwrap_err();
+        assert!(matches!(error, SceneError::Cycle { .. }));
+        assert!(scene.validate().is_ok());
+
+        scene.reparent(&id("child"), None, None).unwrap();
+        assert_eq!(scene.roots(), &[id("root"), id("child")]);
+        assert_eq!(scene.node(&id("child")).unwrap().parent, None);
+        assert!(scene.validate().is_ok());
+    }
+
+    #[test]
+    fn reparent_index_is_validated_and_structural_update_is_guarded() {
+        let mut scene = tree_scene();
+        assert!(matches!(
+            scene.reparent(&id("child"), Some(&id("root")), Some(99)),
+            Err(SceneError::InvalidIndex { .. })
+        ));
+        assert!(scene.validate().is_ok());
+        assert_eq!(scene.node(&id("child")).unwrap().parent, Some(id("rect")));
+        assert_eq!(scene.children(&id("rect")).unwrap(), &[id("child")]);
+        assert!(matches!(
+            scene.update_node(&id("rect"), |node| {
+                node.id = id("renamed");
+                Ok(())
+            }),
+            Err(SceneError::StructuralUpdate { .. })
+        ));
+        scene
+            .update_node(&id("rect"), |node| {
+                node.opacity = 0.5;
+                node.name = "Updated".to_owned();
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(scene.node(&id("rect")).unwrap().opacity, 0.5);
+    }
+
+    #[test]
+    fn traversal_is_deterministic_preorder() {
+        let mut scene = tree_scene();
+        let mut second = Node::rect(id("second"), Vec2::new(10.0, 10.0));
+        second.parent = Some(id("root"));
+        scene.add_node(second).unwrap();
+
+        let expected = vec![id("root"), id("rect"), id("child"), id("second")];
+        assert_eq!(scene.preorder(), expected);
+        assert_eq!(scene.preorder(), expected);
+    }
+
+    #[test]
+    fn reordering_siblings_keeps_stable_ids() {
+        let mut scene = tree_scene();
+        let before: Vec<NodeId> = scene.nodes().map(|node| node.id.clone()).collect();
+        scene.reorder_sibling(&id("rect"), 0).unwrap();
+        let after: Vec<NodeId> = scene.nodes().map(|node| node.id.clone()).collect();
+        assert_eq!(before, after);
+        assert_eq!(scene.node(&id("rect")).unwrap().id, id("rect"));
+        assert_eq!(
+            scene.preorder(),
+            vec![id("root"), id("rect"), id("child")]
+        );
+    }
+
+    #[test]
+    fn world_bounds_compose_parent_transforms() {
+        let scene = tree_scene();
+        let bounds = scene.world_bounds(&id("child")).unwrap().unwrap();
+        assert_eq!(bounds, Rect::new(110.0, 70.0, 10.0, 10.0));
+        let rect_bounds = scene.world_bounds(&id("rect")).unwrap().unwrap();
+        assert_eq!(rect_bounds, Rect::new(110.0, 70.0, 100.0, 50.0));
+        assert_eq!(scene.scene_bounds().unwrap().unwrap(), rect_bounds);
+    }
+
+    #[test]
+    fn bounds_include_rotation_and_visibility() {
+        let mut scene = tree_scene();
+        scene
+            .update_node(&id("child"), |node| {
+                node.transform = Transform {
+                    rotation: Vec3::new(0.0, 0.0, 45.0),
+                    ..Transform::identity()
+                };
+                Ok(())
+            })
+            .unwrap();
+        let bounds = scene.world_bounds(&id("child")).unwrap().unwrap();
+        let diagonal = 10.0_f32 * 2.0_f32.sqrt();
+        assert!((bounds.width - diagonal).abs() < 1.0e-4);
+
+        scene
+            .update_node(&id("root"), |node| {
+                node.visible = false;
+                Ok(())
+            })
+            .unwrap();
+        assert!(!scene.is_effectively_visible(&id("child")).unwrap());
+        assert!(scene.visible_world_bounds(&id("root")).unwrap().is_none());
+        assert!(scene.world_bounds(&id("root")).unwrap().is_some());
+    }
+
+    #[test]
+    fn asset_references_are_collected_in_preorder() {
+        let mut scene = base_scene();
+        let mut image = Node::new(
+            id("image"),
+            NodeKind::image(AssetId::new("photo.png").unwrap(), Vec2::new(10.0, 10.0)),
+        );
+        image.parent = None;
+        scene.add_node(image).unwrap();
+
+        let mut video = Node::new(
+            id("video"),
+            NodeKind::video(AssetId::new("clip.mp4").unwrap(), Vec2::new(10.0, 10.0)),
+        );
+        video.parent = Some(id("image"));
+        scene.add_node(video).unwrap();
+
+        let references = scene.asset_references();
+        assert_eq!(references.len(), 2);
+        assert_eq!(references[0].asset, AssetId::new("photo.png").unwrap());
+        assert_eq!(references[0].usage, AssetUsage::Image);
+        assert_eq!(references[1].usage, AssetUsage::Video);
+        assert_eq!(scene.asset_ids().len(), 2);
+    }
+
+    #[test]
+    fn animation_clips_attach_and_evaluate() {
+        let mut scene = tree_scene();
+        scene
+            .attach_animation(&id("rect"), opacity_clip("fade", Time::ZERO, time(1, 1)))
+            .unwrap();
+        assert_eq!(scene.animations_for(&id("rect")).len(), 1);
+
+        let sample = scene
+            .evaluate_node_animations(&id("rect"), time(1, 2))
+            .unwrap();
+        assert_eq!(
+            sample.get(&PropertyPath::Opacity),
+            Some(&AnimValue::scalar(0.5))
+        );
+        let all = scene.evaluate_scene_animations(time(1, 2)).unwrap();
+        assert_eq!(all.len(), 1);
+        assert!(all.contains_key(&id("rect")));
+
+        assert!(matches!(
+            scene.attach_animation(&id("rect"), opacity_clip("fade", Time::ZERO, time(1, 1))),
+            Err(SceneError::DuplicateAnimation { .. })
+        ));
+        let detached = scene
+            .detach_animation(&id("rect"), &ClipId::new("fade").unwrap())
+            .unwrap();
+        assert_eq!(detached.name, "fade");
+        assert!(scene.animations_for(&id("rect")).is_empty());
+    }
+
+    #[test]
+    fn animation_on_missing_node_is_rejected() {
+        let mut scene = base_scene();
+        assert!(matches!(
+            scene.attach_animation(&id("missing"), opacity_clip("fade", Time::ZERO, time(1, 1))),
+            Err(SceneError::MissingNode { .. })
+        ));
+    }
+
+    #[test]
+    fn scene_json_round_trips_losslessly() {
+        let mut scene = tree_scene();
+        scene
+            .update_node(&id("rect"), |node| {
+                node.material.fill = Some(Color::new(1.0, 0.0, 0.0, 1.0));
+                node.blend_mode = ninocut_core::BlendMode::Screen;
+                node.effects.push(crate::Effect::Blur { radius: 4.0 });
+                Ok(())
+            })
+            .unwrap();
+        let mut text = Node::new(
+            id("text"),
+            NodeKind::Text {
+                content: "Hello".to_owned(),
+                style: crate::TextStyle::default(),
+                box_size: Some(Vec2::new(200.0, 60.0)),
+            },
+        );
+        text.parent = Some(id("root"));
+        scene.add_node(text).unwrap();
+        scene
+            .attach_animation(&id("rect"), opacity_clip("fade", Time::ZERO, time(1, 1)))
+            .unwrap();
+        let mut metadata = BTreeMap::new();
+        metadata.insert("title".to_owned(), json!("Round trip"));
+        scene.set_metadata(Some(metadata));
+
+        let json = scene.to_json().unwrap();
+        assert!(json.contains("ninocut.scene/v1"));
+        let back = Scene::from_json(&json).unwrap();
+        assert_eq!(back, scene);
+        assert_eq!(back.content_hash().unwrap(), scene.content_hash().unwrap());
+    }
+
+    #[test]
+    fn content_hash_changes_with_content_and_is_stable() {
+        let scene = tree_scene();
+        let clone = scene.clone();
+        assert_eq!(scene.content_hash().unwrap(), clone.content_hash().unwrap());
+
+        let mut changed = scene.clone();
+        changed
+            .update_node(&id("rect"), |node| {
+                node.transform.position.x += 1.0;
+                Ok(())
+            })
+            .unwrap();
+        assert_ne!(scene.content_hash().unwrap(), changed.content_hash().unwrap());
+        assert_eq!(scene.content_hash_hex().unwrap().len(), 64);
+    }
+
+    #[test]
+    fn schema_and_invalid_hierarchy_are_rejected() {
+        let scene = base_scene();
+        let json = scene.to_json().unwrap();
+        let v2 = json.replace("ninocut.scene/v1", "ninocut.scene/v2");
+        assert!(matches!(
+            Scene::from_json(&v2),
+            Err(SceneError::InvalidSchema { .. })
+        ));
+
+        let missing_parent = json!({
+            "schema": "ninocut.scene/v1",
+            "width": 100.0,
+            "height": 100.0,
+            "background": {"r": 0.0, "g": 0.0, "b": 0.0, "a": 1.0},
+            "nodes": {
+                "a": {"id": "a", "parent": "missing", "kind": "group"}
+            },
+            "roots": []
+        });
+        assert!(Scene::from_json(&missing_parent.to_string()).is_err());
+
+        let duplicate_child = json!({
+            "schema": "ninocut.scene/v1",
+            "width": 100.0,
+            "height": 100.0,
+            "background": {"r": 0.0, "g": 0.0, "b": 0.0, "a": 1.0},
+            "nodes": {
+                "a": {"id": "a", "children": ["c"], "kind": "group"},
+                "b": {"id": "b", "children": ["c"], "kind": "group"},
+                "c": {"id": "c", "parent": "a", "kind": "group"}
+            },
+            "roots": ["a", "b"]
+        });
+        assert!(matches!(
+            Scene::from_json(&duplicate_child.to_string()),
+            Err(SceneError::DuplicateChild { .. })
+        ));
+    }
+
+    #[test]
+    fn cycles_are_rejected() {
+        let cyclic = json!({
+            "schema": "ninocut.scene/v1",
+            "width": 100.0,
+            "height": 100.0,
+            "background": {"r": 0.0, "g": 0.0, "b": 0.0, "a": 1.0},
+            "nodes": {
+                "a": {"id": "a", "parent": "b", "children": ["b"], "kind": "group"},
+                "b": {"id": "b", "parent": "a", "children": ["a"], "kind": "group"}
+            },
+            "roots": []
+        });
+        assert!(matches!(
+            Scene::from_json(&cyclic.to_string()),
+            Err(SceneError::Cycle { .. })
+        ));
+    }
+
+    #[test]
+    fn duplicate_json_node_keys_are_rejected() {
+        let duplicate = r#"{
+            "schema": "ninocut.scene/v1",
+            "width": 100.0,
+            "height": 100.0,
+            "background": {"r": 0.0, "g": 0.0, "b": 0.0, "a": 1.0},
+            "nodes": {
+                "a": {"id": "a", "kind": "group"},
+                "a": {"id": "a", "kind": "group"}
+            },
+            "roots": ["a"]
+        }"#;
+        let error = Scene::from_json(duplicate).unwrap_err();
+        assert!(matches!(error, SceneError::Serialization { .. }));
+        assert!(error.to_string().contains("duplicate"));
+    }
+
+    #[test]
+    fn snapshots_restore_exact_state_and_verify_hashes() {
+        let mut scene = tree_scene();
+        scene
+            .attach_animation(&id("rect"), opacity_clip("fade", Time::ZERO, time(1, 1)))
+            .unwrap();
+        let snapshot = scene.snapshot().unwrap();
+        let original_hash = scene.content_hash().unwrap();
+
+        scene.remove_subtree(&id("rect")).unwrap();
+        assert_ne!(scene.content_hash().unwrap(), original_hash);
+
+        scene.restore_snapshot(&snapshot).unwrap();
+        assert_eq!(scene, *snapshot.scene());
+        assert_eq!(scene.content_hash().unwrap(), original_hash);
+        assert_eq!(snapshot.hash(), &original_hash);
+
+        let json = serde_json::to_string(&snapshot).unwrap();
+        let back: crate::SceneSnapshot = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.restore().unwrap(), scene);
+    }
+
+    #[test]
+    fn snapshot_hash_mismatch_is_detected() {
+        let scene = tree_scene();
+        let snapshot = scene.snapshot().unwrap();
+        let json = serde_json::to_string(&snapshot).unwrap();
+        let tampered = json.replace("\"name\":\"rect\"", "\"name\":\"tampered\"");
+        let back: crate::SceneSnapshot = serde_json::from_str(&tampered).unwrap();
+        assert!(matches!(
+            back.restore(),
+            Err(SceneError::SnapshotHashMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn node_kinds_cover_all_supported_content() {
+        let mut scene = base_scene();
+        let kinds = vec![
+            Node::group(id("group")),
+            Node::rect(id("rect"), Vec2::new(10.0, 10.0)),
+            Node::new(
+                id("ellipse"),
+                NodeKind::Ellipse {
+                    radii: Vec2::new(5.0, 5.0),
+                },
+            ),
+            Node::new(
+                id("image"),
+                NodeKind::image(AssetId::new("a.png").unwrap(), Vec2::new(10.0, 10.0)),
+            ),
+            Node::new(id("text"), NodeKind::text("hi")),
+            Node::new(
+                id("video"),
+                NodeKind::video(AssetId::new("v.mp4").unwrap(), Vec2::new(10.0, 10.0)),
+            ),
+            Node::new(id("html"), NodeKind::html("<p>hi</p>", Vec2::new(10.0, 10.0))),
+            Node::new(
+                id("mesh"),
+                NodeKind::mesh(AssetId::new("model.glb").unwrap()),
+            ),
+        ];
+        for node in kinds {
+            scene.add_node(node).unwrap();
+        }
+        assert_eq!(scene.node_count(), 8);
+        assert!(scene.validate().is_ok());
+        let back = Scene::from_json(&scene.to_json().unwrap()).unwrap();
+        assert_eq!(back, scene);
+    }
+
+    #[test]
+    fn invalid_animation_clips_are_rejected() {
+        let mut scene = tree_scene();
+        let bad = AnimationClip {
+            id: ClipId::new("bad").unwrap(),
+            name: "Bad".to_owned(),
+            start: Time::ZERO,
+            duration: time(1, 1),
+            channels: vec![AnimationChannel {
+                path: PropertyPath::Opacity,
+                keyframes: vec![],
+            }],
+        };
+        let error = scene.attach_animation(&id("rect"), bad).unwrap_err();
+        assert!(matches!(
+            error,
+            SceneError::Animation(AnimError::EmptyKeyframes { .. })
+        ));
+        assert!(scene.animations_for(&id("rect")).is_empty());
+    }
+
+    #[test]
+    fn metadata_is_optional_and_preserved() {
+        let mut scene = base_scene();
+        assert!(scene.metadata().is_none());
+        let mut metadata = BTreeMap::new();
+        metadata.insert("author".to_owned(), json!("agent"));
+        scene.set_metadata(Some(metadata.clone()));
+        assert_eq!(scene.metadata(), Some(&metadata));
+        let back = Scene::from_json(&scene.to_json().unwrap()).unwrap();
+        assert_eq!(back.metadata(), Some(&metadata));
+    }
+
+    #[test]
+    fn frame_rate_type_is_available_for_animation_sampling() {
+        let rate = FrameRate::new(30, 1).unwrap();
+        assert_eq!(rate.frames_in(time(2, 1)), 60);
+    }
+
+    #[test]
+    fn scene_bounds_union_multiple_roots() {
+        let mut scene = base_scene();
+        let mut first = Node::rect(id("first"), Vec2::new(10.0, 10.0));
+        first.transform.position = Vec3::new(0.0, 0.0, 0.0);
+        scene.add_node(first).unwrap();
+        let mut second = Node::rect(id("second"), Vec2::new(10.0, 10.0));
+        second.transform.position = Vec3::new(20.0, 30.0, 0.0);
+        scene.add_node(second).unwrap();
+        assert_eq!(
+            scene.scene_bounds().unwrap().unwrap(),
+            Rect::new(0.0, 0.0, 30.0, 40.0)
+        );
+    }
+}

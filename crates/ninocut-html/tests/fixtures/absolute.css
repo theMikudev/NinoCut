@@ -1,0 +1,7 @@
+body { margin: 0; font-size: 10px; }
+
+#rel { position: relative; width: 200px; height: 100px; margin-left: 50px; margin-top: 20px; }
+#abs { position: absolute; left: 10px; top: 30px; width: 40px; height: 20px; }
+#abs2 { position: absolute; right: 0; bottom: 0; width: 20px; height: 10px; }
+#fixed { position: fixed; left: 5px; top: 5px; width: 10px; height: 10px; }
+#shift { position: relative; left: 10px; top: 5px; width: 30px; height: 10px; }

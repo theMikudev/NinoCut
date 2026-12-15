@@ -1,0 +1,866 @@
+//! End-to-end compilation tests against the fixture suite.
+
+use ninocut_html::{
+    compile, BoxKind, CompileOptions, Compilation, DiagnosticCode, Display, Easing,
+    IterationCount, LayoutBox, NodeId, Severity, Size,
+};
+
+fn options() -> CompileOptions {
+    CompileOptions {
+        viewport: Size::new(400.0, 300.0),
+        root_font_size: 16.0,
+        include_document_styles: true,
+        max_elements: 10_000,
+    }
+}
+
+fn fixture(html: &str, css: &str) -> Compilation {
+    compile(html, &[css], &options()).expect("compile")
+}
+
+fn element(compilation: &Compilation, id: &str) -> NodeId {
+    compilation
+        .element_by_scene_id(&format!("html:{id}"))
+        .unwrap_or_else(|| panic!("missing element html:{id}"))
+}
+
+fn layout_box<'a>(compilation: &'a Compilation, id: &str) -> &'a LayoutBox {
+    compilation
+        .layout_box(element(compilation, id))
+        .unwrap_or_else(|| panic!("missing layout box for html:{id}"))
+}
+
+fn approx(actual: f32, expected: f32) {
+    assert!(
+        (actual - expected).abs() <= 0.05,
+        "expected {expected}, got {actual}"
+    );
+}
+
+fn assert_rect(rect: ninocut_core::Rect, x: f32, y: f32, width: f32, height: f32) {
+    approx(rect.x, x);
+    approx(rect.y, y);
+    approx(rect.width, width);
+    approx(rect.height, height);
+}
+
+#[test]
+fn parses_void_elements_entities_and_paths() {
+    let compilation = compile(
+        "<p>a &amp; b<br>c<img src=x></p>",
+        &[],
+        &options(),
+    )
+    .expect("compile");
+    let p = compilation
+        .dom
+        .elements()
+        .find(|id| compilation.dom.node(*id).and_then(|node| node.local_name()) == Some("p"))
+        .expect("p element");
+    let children: Vec<&str> = compilation
+        .dom
+        .children(p)
+        .iter()
+        .filter_map(|id| compilation.dom.node(*id).and_then(|node| node.local_name()))
+        .collect();
+    assert_eq!(children, vec!["br", "img"]);
+    assert!(compilation.dom.text_content(p).contains("a & b"));
+    assert!(compilation.dom.node(p).expect("node").path.as_str().contains("/p["));
+    assert!(compilation.dom.scene_id(p).is_some());
+
+    let first_paths: Vec<String> = compilation
+        .dom
+        .elements()
+        .map(|id| compilation.dom.node(id).expect("node").path.as_str().to_owned())
+        .collect();
+    let second = compile(
+        "<p>a &amp; b<br>c<img src=x></p>",
+        &[],
+        &options(),
+    )
+    .expect("compile");
+    let second_paths: Vec<String> = second
+        .dom
+        .elements()
+        .map(|id| second.dom.node(id).expect("node").path.as_str().to_owned())
+        .collect();
+    assert_eq!(first_paths, second_paths);
+}
+
+#[test]
+fn recovers_from_malformed_html() {
+    let compilation = fixture(
+        include_str!("fixtures/malformed.html"),
+        include_str!("fixtures/malformed.css"),
+    );
+    let divs = compilation
+        .dom
+        .elements()
+        .filter(|id| compilation.dom.node(*id).and_then(|node| node.local_name()) == Some("div"))
+        .count();
+    assert_eq!(divs, 2);
+    assert!(
+        compilation.dom.text_content(compilation.dom.root()).contains("one")
+    );
+    assert!(compilation
+        .diagnostics
+        .contains_code(DiagnosticCode::UnsupportedElement));
+    assert!(compilation
+        .diagnostics
+        .contains_code(DiagnosticCode::UnsupportedAtRule));
+    assert!(compilation
+        .diagnostics
+        .contains_code(DiagnosticCode::MalformedCss));
+    let float = compilation
+        .diagnostics
+        .with_code(DiagnosticCode::UnsupportedProperty)
+        .find(|diagnostic| diagnostic.message.contains("float"))
+        .expect("float diagnostic");
+    assert_eq!(float.selector.as_deref(), Some(".broken"));
+    assert_eq!(float.stylesheet, Some(0));
+    assert_eq!(float.location.map(|location| location.line), Some(2));
+}
+
+#[test]
+fn stable_scene_ids_and_sanitization() {
+    let compilation = compile(
+        r#"<div id="hero title"></div><div id="hero-title"></div><span id="a/b"></span><section data-ninocut-id="data-id"></section><p id="hero title"></p>"#,
+        &[],
+        &options(),
+    )
+    .expect("compile");
+    let ids: Vec<String> = compilation
+        .dom
+        .elements()
+        .filter_map(|id| compilation.dom.scene_id(id).map(|scene_id| scene_id.as_str().to_owned()))
+        .collect();
+    assert!(ids.contains(&"html:hero-title".to_owned()));
+    assert!(ids.contains(&"html:hero-title-2".to_owned()));
+    assert!(ids.contains(&"html:hero-title-3".to_owned()));
+    assert!(ids.contains(&"html:a-b".to_owned()));
+    assert!(ids.contains(&"html:data-id".to_owned()));
+    assert!(compilation
+        .diagnostics
+        .contains_code(DiagnosticCode::DuplicateId));
+    assert!(compilation
+        .diagnostics
+        .contains_code(DiagnosticCode::SanitizedId));
+    for scene_id in &ids {
+        assert!(scene_id.starts_with("html:"));
+        assert!(!scene_id.contains(".."));
+    }
+    // Elements without explicit ids get a deterministic DOM-derived id.
+    let p = compilation
+        .dom
+        .elements()
+        .find(|id| compilation.dom.node(*id).and_then(|node| node.local_name()) == Some("p"))
+        .expect("p");
+    assert!(compilation
+        .dom
+        .scene_id(p)
+        .expect("id")
+        .as_str()
+        .starts_with("html:hero-title"));
+}
+
+#[test]
+fn cascade_specificity_important_inheritance_and_variables() {
+    let html = r#"<body>
+        <p id="target" class="lead" style="color: orange">Text</p>
+        <span id="varred"></span>
+        <i id="extra"></i>
+        <span id="spec" class="a b"></span>
+        <div id="parent"><span id="inherit"></span></div>
+    </body>"#;
+    let css = r#"
+:root { --accent: #ff0000; --pad: 4px; }
+body { font-family: serif; font-size: 11px; }
+p { color: blue !important; }
+body p { color: purple; }
+.lead { color: green; }
+#target { color: black; font-size: 20px; padding: var(--pad); }
+#varred { color: var(--missing, #00ff00); padding-left: var(--pad); }
+#extra { color: var(--nope); }
+.a { color: red; }
+.b { color: green; }
+body span.a { color: red; }
+#parent { font-size: 14px; }
+} 
+"#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+    let target = compilation.style(element(&compilation, "target")).expect("target style");
+    assert_eq!(target.color.to_srgba8(), [0, 0, 255, 255]);
+    approx(target.font_size, 20.0);
+    approx(target.padding.top.resolve(1.0).expect("padding"), 4.0);
+    approx(target.padding.left.resolve(1.0).expect("padding"), 4.0);
+
+    let varred = compilation.style(element(&compilation, "varred")).expect("style");
+    assert_eq!(varred.color.to_srgba8(), [0, 255, 0, 255]);
+    approx(varred.padding.left.resolve(1.0).expect("padding"), 4.0);
+
+    let spec = compilation.style(element(&compilation, "spec")).expect("style");
+    assert_eq!(spec.color.to_srgba8(), [255, 0, 0, 255]);
+
+    let inherited = compilation.style(element(&compilation, "inherit")).expect("style");
+    approx(inherited.font_size, 14.0);
+    assert_eq!(inherited.font_family, vec!["serif".to_owned()]);
+
+    assert!(compilation
+        .diagnostics
+        .contains_code(DiagnosticCode::UndefinedCustomProperty));
+    let diagnostic = compilation
+        .diagnostics
+        .with_code(DiagnosticCode::UndefinedCustomProperty)
+        .find(|diagnostic| diagnostic.message.contains("--nope"))
+        .expect("undefined var diagnostic");
+    assert_eq!(diagnostic.severity, Severity::Warning);
+    assert!(diagnostic.selector.is_some());
+}
+
+#[test]
+fn block_layout_uses_border_box_and_auto_margins() {
+    let compilation = fixture(
+        include_str!("fixtures/basic.html"),
+        include_str!("fixtures/basic.css"),
+    );
+    let outer = layout_box(&compilation, "outer");
+    approx(outer.margin.left, 50.0);
+    approx(outer.margin.right, 50.0);
+    assert_rect(outer.border_box(), 50.0, 0.0, 300.0, outer.border_box().height);
+    assert_rect(outer.content, 65.0, 15.0, 270.0, outer.content.height);
+    approx(outer.padding.left, 10.0);
+    approx(outer.border.left, 5.0);
+
+    let inner = layout_box(&compilation, "inner");
+    approx(inner.content.x, 70.0);
+    approx(inner.border_box().x, 65.0);
+    approx(inner.content.width, 135.0);
+    approx(inner.content.height, 40.0);
+    approx(inner.border_box().width, 145.0);
+    assert_eq!(
+        compilation.style(element(&compilation, "inner")).expect("style").box_sizing,
+        ninocut_html::BoxSizing::ContentBox
+    );
+}
+
+#[test]
+fn inline_layout_wraps_aligns_and_transforms_text() {
+    let html = r#"<div id="box">aaaaaa bbbbbb cccccc dddddd</div>
+        <div id="upper">hello world</div>
+        <div id="center">aaaa bbbb</div>"#;
+    let css = r#"body { margin: 0; font-size: 10px; }
+        #box, #upper, #center { width: 100px; line-height: 12px; }
+        #upper { text-transform: uppercase; }
+        #center { text-align: center; }"#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+    let text_run = |id: &str| {
+        let parent = layout_box(&compilation, id);
+        let child = *parent.children.first().expect("text child");
+        let text_box = compilation.layout.get(child).expect("text box");
+        assert_eq!(text_box.kind, BoxKind::Text);
+        text_box.text.clone().expect("text run")
+    };
+    let boxed = text_run("box");
+    assert_eq!(boxed.lines.len(), 2);
+    assert_eq!(boxed.lines[0].text, "aaaaaa bbbbbb cccccc");
+    assert_eq!(boxed.lines[1].text, "dddddd");
+    approx(boxed.lines[1].rect.x, 0.0);
+
+    let upper = text_run("upper");
+    assert_eq!(upper.lines[0].text, "HELLO WORLD");
+
+    let center = text_run("center");
+    assert_eq!(center.lines.len(), 1);
+    approx(center.lines[0].rect.width, 45.0);
+    approx(center.lines[0].rect.x, 27.5);
+}
+
+#[test]
+fn flex_row_grow_wrap_and_alignment() {
+    let compilation = fixture(
+        include_str!("fixtures/flex.html"),
+        include_str!("fixtures/flex.css"),
+    );
+    let a = layout_box(&compilation, "a");
+    let b = layout_box(&compilation, "b");
+    approx(a.content.width, 100.0);
+    approx(b.content.width, 200.0);
+    approx(b.content.x, 100.0);
+
+    let wrap_parent = layout_box(&compilation, "wrap");
+    let third = wrap_parent.children.get(2).copied().expect("third item");
+    let third = compilation.layout.get(third).expect("third box");
+    approx(third.content.x, 0.0);
+    approx(third.content.y - wrap_parent.content.y, 30.0);
+    approx(third.content.width, 100.0);
+
+    let just = layout_box(&compilation, "just");
+    let positions: Vec<f32> = just
+        .children
+        .iter()
+        .filter_map(|id| compilation.layout.get(*id))
+        .map(|layout_box| layout_box.content.x)
+        .collect();
+    assert_eq!(positions.len(), 3);
+    approx(positions[0], 0.0);
+    approx(positions[1], 75.0);
+    approx(positions[2], 150.0);
+}
+
+#[test]
+fn grid_tracks_gaps_and_placement() {
+    let compilation = fixture(
+        include_str!("fixtures/grid.html"),
+        include_str!("fixtures/grid.css"),
+    );
+    let grid = layout_box(&compilation, "grid");
+    let element_children = grid
+        .children
+        .iter()
+        .filter(|id| compilation.layout.get(**id).is_some_and(|layout_box| layout_box.kind == BoxKind::Element))
+        .count();
+    assert_eq!(element_children, 3);
+    let a = layout_box(&compilation, "a");
+    approx(a.content.x, 0.0);
+    approx(a.content.y, 0.0);
+    approx(a.content.width, 100.0);
+    approx(a.content.height, 50.0);
+    let b = layout_box(&compilation, "b");
+    approx(b.content.x, 110.0);
+    approx(b.content.width, 190.0);
+    approx(b.content.height, 110.0);
+    let c = layout_box(&compilation, "c");
+    approx(c.content.x, 0.0);
+    approx(c.content.y, 60.0);
+    approx(c.content.height, 50.0);
+}
+
+#[test]
+fn absolute_fixed_and_relative_positioning() {
+    let compilation = fixture(
+        include_str!("fixtures/absolute.html"),
+        include_str!("fixtures/absolute.css"),
+    );
+    let abs = layout_box(&compilation, "abs");
+    assert_rect(abs.content, 60.0, 50.0, 40.0, 20.0);
+    let abs2 = layout_box(&compilation, "abs2");
+    assert_rect(abs2.content, 230.0, 110.0, 20.0, 10.0);
+    let fixed = layout_box(&compilation, "fixed");
+    assert_rect(fixed.content, 5.0, 5.0, 10.0, 10.0);
+    let shift = layout_box(&compilation, "shift");
+    approx(shift.content.x, 10.0);
+    approx(shift.content.y, 125.0);
+}
+
+#[test]
+fn extracts_transitions_animations_and_keyframes() {
+    let compilation = fixture(
+        include_str!("fixtures/animation.html"),
+        include_str!("fixtures/animation.css"),
+    );
+    let style = compilation.style(element(&compilation, "box")).expect("style");
+    assert_eq!(style.transitions.len(), 2);
+    let opacity = &style.transitions[0];
+    assert_eq!(opacity.property, "opacity");
+    approx(opacity.duration_ms as f32, 300.0);
+    approx(opacity.delay_ms as f32, 50.0);
+    assert_eq!(opacity.easing, Easing::EaseIn);
+    let transform = &style.transitions[1];
+    assert_eq!(transform.property, "transform");
+    approx(transform.duration_ms as f32, 1000.0);
+    assert_eq!(transform.easing, Easing::Linear);
+
+    assert_eq!(style.animations.len(), 1);
+    let animation = &style.animations[0];
+    assert_eq!(animation.name, "fade");
+    approx(animation.duration_ms as f32, 2000.0);
+    approx(animation.delay_ms as f32, 100.0);
+    assert_eq!(animation.easing, Easing::EaseOut);
+    assert_eq!(animation.iterations, IterationCount::Infinite);
+    assert_eq!(animation.direction, ninocut_html::AnimationDirection::Alternate);
+    assert_eq!(animation.fill_mode, ninocut_html::AnimationFillMode::Both);
+
+    let keyframes = compilation
+        .animations
+        .keyframes_for("fade")
+        .expect("keyframes");
+    assert_eq!(keyframes.frames.len(), 3);
+    assert_eq!(keyframes.frames[0].offsets, vec![0.0]);
+    assert_eq!(keyframes.frames[1].offsets, vec![0.5]);
+    assert_eq!(keyframes.frames[2].offsets, vec![1.0]);
+    assert_eq!(keyframes.frames[0].declarations.len(), 2);
+    assert_eq!(
+        keyframes.frames[0].declarations[0].property.as_str(),
+        "opacity"
+    );
+    assert_eq!(keyframes.frames[0].declarations[0].value, "0");
+    let parsed = keyframes.frames[0].declarations[0]
+        .parse_value(ninocut_html::ValueContext::default())
+        .expect("parse opacity");
+    assert_eq!(parsed, ninocut_html::PropertyValue::Opacity(0.0));
+    let transform_value = keyframes.frames[0].declarations[1]
+        .parse_value(ninocut_html::ValueContext::default())
+        .expect("parse transform");
+    match transform_value {
+        ninocut_html::PropertyValue::Transform(mut operations) => {
+            assert_eq!(operations.len(), 1);
+            match operations.pop() {
+                Some(ninocut_html::TransformOp::TranslateX(dimension)) => {
+                    assert_eq!(dimension.resolve(1.0), Some(10.0));
+                }
+                other => panic!("unexpected keyframe transform: {other:?}"),
+            }
+        }
+        other => panic!("unexpected keyframe value: {other:?}"),
+    }
+
+    let element_animations = compilation
+        .animations
+        .for_element(element(&compilation, "box"))
+        .expect("element animations");
+    assert_eq!(element_animations.transitions.len(), 2);
+    assert_eq!(element_animations.animations.len(), 1);
+}
+
+#[test]
+fn diagnostics_are_machine_readable_with_locations() {
+    let compilation = compile(
+        "<div id=\"x\"></div>",
+        &[".x { float: left; color: 12px } p::before { content: \"a\" }"],
+        &options(),
+    )
+    .expect("compile");
+    let float = compilation
+        .diagnostics
+        .with_code(DiagnosticCode::UnsupportedProperty)
+        .next()
+        .expect("unsupported property diagnostic");
+    assert_eq!(float.selector.as_deref(), Some(".x"));
+    assert_eq!(float.stylesheet, Some(0));
+    assert_eq!(float.location.map(|location| location.line), Some(1));
+    assert!(compilation
+        .diagnostics
+        .contains_code(DiagnosticCode::InvalidSelector));
+}
+
+#[test]
+fn output_is_deterministic() {
+    let html = include_str!("fixtures/flex.html");
+    let css = include_str!("fixtures/flex.css");
+    let first = fixture(html, css);
+    let second = fixture(html, css);
+    let first_layout = serde_json::to_string(&first.layout).expect("serialize");
+    let second_layout = serde_json::to_string(&second.layout).expect("serialize");
+    assert_eq!(first_layout, second_layout);
+    assert_eq!(
+        serde_json::to_string(&first.diagnostics).expect("serialize"),
+        serde_json::to_string(&second.diagnostics).expect("serialize")
+    );
+    assert_eq!(
+        serde_json::to_string(&first.styles).expect("serialize styles"),
+        serde_json::to_string(&second.styles).expect("serialize styles")
+    );
+    assert_eq!(
+        serde_json::to_string(&first.animations).expect("serialize animations"),
+        serde_json::to_string(&second.animations).expect("serialize animations")
+    );
+    assert_eq!(first.dom, second.dom);
+}
+
+#[test]
+fn block_and_inline_children_mix_without_flattening() {
+    let compilation = compile(
+        "<div id=\"mix\">before<span id=\"mid\">middle</span><div id=\"block\">block</div>after</div>",
+        &[ "body { margin: 0; font-size: 10px } #mix { width: 200px } #block { height: 20px; background: red }" ],
+        &options(),
+    )
+    .expect("compile");
+    let mix = layout_box(&compilation, "mix");
+    let child_kinds: Vec<BoxKind> = mix
+        .children
+        .iter()
+        .filter_map(|id| compilation.layout.get(*id))
+        .map(|layout_box| layout_box.kind)
+        .collect();
+    assert!(child_kinds.contains(&BoxKind::Text));
+    assert!(child_kinds.contains(&BoxKind::Element));
+    let mid = layout_box(&compilation, "mid");
+    assert_eq!(mid.kind, BoxKind::Element);
+    let block = layout_box(&compilation, "block");
+    approx(block.content.height, 20.0);
+}
+
+#[test]
+fn display_none_subtrees_are_not_laid_out() {
+    let compilation = compile(
+        "<div id=\"hidden\" style=\"display: none\"><span id=\"inside\">x</span></div><div id=\"shown\"></div>",
+        &[],
+        &options(),
+    )
+    .expect("compile");
+    assert!(compilation.layout_box(element(&compilation, "hidden")).is_none());
+    assert!(compilation.layout_box(element(&compilation, "inside")).is_none());
+    assert!(compilation.layout_box(element(&compilation, "shown")).is_some());
+    assert_eq!(
+        compilation.style(element(&compilation, "hidden")).expect("style").display,
+        Display::None
+    );
+}
+
+#[test]
+fn options_are_validated() {
+    let mut bad = options();
+    bad.viewport = Size::new(0.0, 100.0);
+    assert!(compile("<p>x</p>", &[], &bad).is_err());
+    let mut bad = options();
+    bad.root_font_size = f32::NAN;
+    assert!(compile("<p>x</p>", &[], &bad).is_err());
+    let mut bad = options();
+    bad.max_elements = 1;
+    assert!(compile("<p>x</p><p>y</p>", &[], &bad).is_err());
+}
+
+#[test]
+fn embedded_style_elements_are_compiled_before_external_sheets() {
+    let html = "<style>#x { color: red }</style><div id=\"x\"></div>";
+    let compilation = compile(html, &["#x { color: blue }"], &options()).expect("compile");
+    let style = compilation.style(element(&compilation, "x")).expect("style");
+    assert_eq!(style.color.to_srgba8(), [0, 0, 255, 255]);
+    assert_eq!(compilation.stylesheets.len(), 2);
+}
+
+#[test]
+fn inline_styles_win_and_important_rules_beat_them() {
+    let css = "p { color: blue !important } .x { color: green }";
+    let compilation = compile(
+        r#"<p id="a" class="x" style="color: orange">a</p><p id="b" style="color: orange">b</p>"#,
+        &[css],
+        &options(),
+    )
+    .expect("compile");
+    assert_eq!(
+        compilation.style(element(&compilation, "a")).expect("style").color.to_srgba8(),
+        [0, 0, 255, 255]
+    );
+    assert_eq!(
+        compilation.style(element(&compilation, "b")).expect("style").color.to_srgba8(),
+        [0, 0, 255, 255]
+    );
+    let compilation = compile(
+        "<p id=\"c\" style=\"color: orange\">c</p>",
+        &[".x { color: green }"],
+        &options(),
+    )
+    .expect("compile");
+    assert_eq!(
+        compilation.style(element(&compilation, "c")).expect("style").color.to_srgba8(),
+        [255, 165, 0, 255]
+    );
+}
+
+#[test]
+fn selector_matching_supports_attributes_pseudos_and_siblings() {
+    let html = r#"<div id="root">
+        <p id="first" class="item" data-kind="a">one</p>
+        <p id="second" class="item">two</p>
+        <span id="third">three</span>
+    </div>"#;
+    let css = r#"
+        div > p:first-child { color: red; }
+        p + p { color: green; }
+        p ~ span { color: blue; }
+        p[data-kind="a"] { background-color: yellow; }
+        #root .item { padding-left: 3px; }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+    let first = compilation.style(element(&compilation, "first")).expect("style");
+    assert_eq!(first.color.to_srgba8(), [255, 0, 0, 255]);
+    assert_eq!(first.background_color.to_srgba8(), [255, 255, 0, 255]);
+    approx(first.padding.left.resolve(1.0).expect("padding"), 3.0);
+    let second = compilation.style(element(&compilation, "second")).expect("style");
+    assert_eq!(second.color.to_srgba8(), [0, 128, 0, 255]);
+    approx(second.padding.left.resolve(1.0).expect("padding"), 3.0);
+    let third = compilation.style(element(&compilation, "third")).expect("style");
+    assert_eq!(third.color.to_srgba8(), [0, 0, 255, 255]);
+}
+
+#[test]
+fn paint_data_gradients_shadows_and_transforms() {
+    let html = "<div id=\"paint\">x</div>";
+    let css = r#"
+        #paint {
+            background-image: linear-gradient(90deg, #ff0000 0%, #0000ff 100%);
+            box-shadow: 0 2px 4px #00000040, inset 0 1px 0 #ffffff;
+            text-shadow: 1px 1px 2px black;
+            border-radius: 8px;
+            transform: translateX(10px) rotate(45deg) scale(2, 3);
+            opacity: 0.5;
+            overflow: hidden;
+        }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+    let style = compilation.style(element(&compilation, "paint")).expect("style");
+    match &style.background_image {
+        ninocut_html::BackgroundImage::LinearGradient(gradient) => {
+            approx(gradient.angle_deg, 90.0);
+            assert_eq!(gradient.stops.len(), 2);
+            assert_eq!(gradient.stops[0].color.to_srgba8(), [255, 0, 0, 255]);
+            assert_eq!(gradient.stops[0].position, Some(0.0));
+            assert_eq!(gradient.stops[1].position, Some(1.0));
+        }
+        other => panic!("unexpected background image: {other:?}"),
+    }
+    assert_eq!(style.box_shadows.len(), 2);
+    assert!(!style.box_shadows[0].inset);
+    approx(style.box_shadows[0].offset_y, 2.0);
+    approx(style.box_shadows[0].blur, 4.0);
+    assert_eq!(style.box_shadows[0].color.to_srgba8(), [0, 0, 0, 64]);
+    assert!(style.box_shadows[1].inset);
+    assert_eq!(style.text_shadows.len(), 1);
+    assert_eq!(style.text_shadows[0].color.to_srgba8(), [0, 0, 0, 255]);
+    assert_eq!(style.border_radius.top_left.x.resolve(1.0), Some(8.0));
+    assert_eq!(style.transform.len(), 3);
+    match style.transform[0] {
+        ninocut_html::TransformOp::TranslateX(dimension) => {
+            assert_eq!(dimension.resolve(1.0), Some(10.0));
+        }
+        other => panic!("unexpected transform: {other:?}"),
+    }
+    match style.transform[1] {
+        ninocut_html::TransformOp::Rotate(degrees) => approx(degrees, 45.0),
+        other => panic!("unexpected transform: {other:?}"),
+    }
+    match style.transform[2] {
+        ninocut_html::TransformOp::Scale { x, y } => {
+            approx(x, 2.0);
+            approx(y, 3.0);
+        }
+        other => panic!("unexpected transform: {other:?}"),
+    }
+    approx(style.opacity, 0.5);
+    assert_eq!(style.overflow, ninocut_html::Overflow::Hidden);
+}
+
+#[test]
+fn font_shorthand_sets_all_font_longhands() {
+    let compilation = compile(
+        "<div id=\"f\">x</div>",
+        &["#f { font: italic 700 20px/1.5 serif, sans-serif; }"],
+        &options(),
+    )
+    .expect("compile");
+    let style = compilation.style(element(&compilation, "f")).expect("style");
+    approx(style.font_size, 20.0);
+    assert_eq!(style.font_weight, 700);
+    assert_eq!(style.font_style, ninocut_html::FontStyle::Italic);
+    assert_eq!(style.line_height, ninocut_html::LineHeight::Number(1.5));
+    assert_eq!(
+        style.font_family,
+        vec!["serif".to_owned(), "sans-serif".to_owned()]
+    );
+}
+
+#[test]
+fn column_flex_distributes_grow_and_gap() {
+    let html = r#"<div id="col"><div id="ca"></div><div id="cb"></div></div>"#;
+    let css = r#"
+        body { margin: 0; }
+        #col { display: flex; flex-direction: column; width: 120px; height: 100px; gap: 10px; }
+        #ca { flex: 1 1 0; width: 50px; }
+        #cb { flex: 3 1 0; width: 50px; }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+    let ca = layout_box(&compilation, "ca");
+    let cb = layout_box(&compilation, "cb");
+    approx(ca.content.height, 22.5);
+    approx(cb.content.height, 67.5);
+    approx(cb.content.y - ca.content.y, 32.5);
+    approx(ca.content.width, 50.0);
+}
+
+#[test]
+fn grid_auto_placement_fills_rows() {
+    let html = r#"<div id="g"><div id="ga"></div><div id="gb"></div><div id="gc"></div></div>"#;
+    let css = r#"
+        body { margin: 0; }
+        #g { display: grid; width: 220px; grid-template-columns: 100px 100px; gap: 10px; }
+        #ga, #gb, #gc { height: 20px; }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+    let ga = layout_box(&compilation, "ga");
+    let gb = layout_box(&compilation, "gb");
+    let gc = layout_box(&compilation, "gc");
+    approx(ga.content.x, 0.0);
+    approx(ga.content.y, 0.0);
+    approx(gb.content.x, 110.0);
+    approx(gb.content.y, 0.0);
+    approx(gc.content.x, 0.0);
+    approx(gc.content.y, 30.0);
+}
+
+struct WideMeasurer;
+
+impl ninocut_html::TextMeasurer for WideMeasurer {
+    fn measure(&self, text: &str, style: &ninocut_html::TextStyle) -> ninocut_html::TextMetrics {
+        let width = text.chars().count() as f32 * style.font_size;
+        ninocut_html::TextMetrics {
+            width,
+            height: style.font_size * 1.2,
+            ascent: style.font_size * 0.8,
+            descent: style.font_size * 0.2,
+        }
+    }
+}
+
+#[test]
+fn custom_text_measurer_changes_line_breaking() {
+    let html = "<div id=\"m\">ab cd</div>";
+    let css = "body { margin: 0; font-size: 10px } #m { width: 40px; line-height: 12px }";
+    let options = options();
+    let compilation = ninocut_html::compile_with_measurer(html, &[css], &options, &WideMeasurer)
+        .expect("compile");
+    let parent = layout_box(&compilation, "m");
+    let text_box = compilation
+        .layout
+        .get(*parent.children.first().expect("text child"))
+        .expect("text box");
+    let run = text_box.text.as_ref().expect("text run");
+    assert_eq!(run.lines.len(), 2);
+    assert_eq!(run.lines[0].text, "ab");
+    assert_eq!(run.lines[1].text, "cd");
+}
+
+#[test]
+fn root_font_size_and_rem_units_follow_the_root_element() {
+    let mut options = options();
+    options.root_font_size = 20.0;
+    let compilation = compile(
+        "<div id=\"r\"><span id=\"s\"></span></div>",
+        &["html { font-size: 2rem } #r { width: 1rem } #s { font-size: 1rem }"],
+        &options,
+    )
+    .expect("compile");
+    let html = compilation
+        .dom
+        .elements()
+        .find(|id| compilation.dom.node(*id).and_then(|node| node.local_name()) == Some("html"))
+        .expect("html");
+    approx(compilation.style(html).expect("style").font_size, 40.0);
+    let root_width = compilation
+        .style(element(&compilation, "r"))
+        .expect("style")
+        .width;
+    assert_eq!(root_width.resolve(1.0), Some(40.0));
+    let span_size = compilation
+        .style(element(&compilation, "s"))
+        .expect("style")
+        .font_size;
+    approx(span_size, 40.0);
+}
+
+#[test]
+fn background_shorthand_sets_color_and_clears_image() {
+    let compilation = compile(
+        "<div id=\"flat\"></div>",
+        &["#flat { background: #112233; background-image: none; }"],
+        &options(),
+    )
+    .expect("compile");
+    let style = compilation.style(element(&compilation, "flat")).expect("style");
+    assert_eq!(style.background_color.to_srgba8(), [17, 34, 51, 255]);
+    assert_eq!(style.background_image, ninocut_html::BackgroundImage::None);
+}
+
+#[test]
+fn inline_important_beats_important_author_rules() {
+    let compilation = compile(
+        "<p id=\"i\" style=\"color: green !important\">x</p>",
+        &["p { color: red !important }"],
+        &options(),
+    )
+    .expect("compile");
+    assert_eq!(
+        compilation
+            .style(element(&compilation, "i"))
+            .expect("style")
+            .color
+            .to_srgba8(),
+        [0, 128, 0, 255]
+    );
+}
+
+#[test]
+fn public_models_serialize_to_json() {
+    let cases = [
+        (
+            include_str!("fixtures/animation.html"),
+            include_str!("fixtures/animation.css"),
+        ),
+        (
+            include_str!("fixtures/grid.html"),
+            include_str!("fixtures/grid.css"),
+        ),
+        (
+            include_str!("fixtures/absolute.html"),
+            include_str!("fixtures/absolute.css"),
+        ),
+        (
+            "<div id=\"paint\">x</div>",
+            "#paint { background-image: radial-gradient(circle at center, #ff0000, #0000ff); box-shadow: 0 1px 2px black; transform: translateX(5px) rotate(15deg); }",
+        ),
+    ];
+    for (html, css) in cases {
+        let compilation = fixture(html, css);
+        serde_json::to_value(&compilation.dom).expect("dom json");
+        serde_json::to_value(&compilation.stylesheets).expect("stylesheets json");
+        serde_json::to_value(&compilation.styles).expect("styles json");
+        serde_json::to_value(&compilation.layout).expect("layout json");
+        serde_json::to_value(&compilation.animations).expect("animations json");
+        serde_json::to_value(&compilation.diagnostics).expect("diagnostics json");
+    }
+    serde_json::to_value(ninocut_html::PropertyValue::Opacity(1.0)).expect("property value json");
+    serde_json::to_value(ninocut_html::Dimension::Percent(0.5)).expect("dimension json");
+    serde_json::to_value(ninocut_html::TransformOp::Rotate(45.0)).expect("transform json");
+    serde_json::to_value(ninocut_html::GridPlacement::Line(2)).expect("placement json");
+    serde_json::to_value(ninocut_html::LineHeight::Number(1.5)).expect("line height json");
+}
+
+#[test]
+fn compiler_builder_reuses_stylesheets() {
+    let mut compiler = ninocut_html::Compiler::new(options());
+    compiler.add_stylesheet("body { margin: 0; }");
+    compiler.add_stylesheets(["#b { color: red; }"]);
+    let compilation = compiler
+        .compile("<div id=\"b\">x</div>")
+        .expect("compile");
+    assert_eq!(compilation.stylesheets.len(), 2);
+    assert_eq!(
+        compilation
+            .style(element(&compilation, "b"))
+            .expect("style")
+            .color
+            .to_srgba8(),
+        [255, 0, 0, 255]
+    );
+}
+
+#[test]
+fn later_stylesheets_win_after_global_source_ordering() {
+    let compilation = compile(
+        "<div id=\"s\" class=\"x\"></div>",
+        &[".x { color: red }", ".x { color: blue }", ".x { color: green }"],
+        &options(),
+    )
+    .expect("compile");
+    assert_eq!(
+        compilation
+            .style(element(&compilation, "s"))
+            .expect("style")
+            .color
+            .to_srgba8(),
+        [0, 128, 0, 255]
+    );
+    assert_eq!(compilation.stylesheets[0].rules[0].source_order, 0);
+    assert_eq!(compilation.stylesheets[1].rules[0].source_order, 1);
+    assert_eq!(compilation.stylesheets[2].rules[0].source_order, 2);
+}

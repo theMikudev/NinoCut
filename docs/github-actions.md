@@ -1,0 +1,39 @@
+# GitHub Actions test VM
+
+GitHub-hosted `windows-latest` runners are the clean Windows VM used for PR and
+release validation. They are created fresh for each job; nothing from a previous
+run survives. They are **not** nested-VM hosts, so Windows Sandbox/Hyper-V inside
+the runner is not available or needed. The install/update/rollback/uninstall
+matrix runs directly on the fresh runner.
+
+## Release workflow
+
+`.github/workflows/release.yml` runs on a `v*` tag or manual dispatch. It
+tests, builds `target/release/ninocut.exe`, verifies the install matrix,
+writes `ninocut.exe.sha256`, uploads the build artifact, and publishes a
+GitHub release with both assets. `install --github OWNER/REPO --tag v0.1.0`
+consumes that release.
+
+## Jobs in `.github/workflows/ci.yml`
+
+1. **Windows tests + install matrix** (push/PR/manual)
+   - `cargo check --workspace --all-targets`
+   - `cargo test --workspace` (802 tests; GPU tests skip without an adapter)
+   - release build of `ninocut`
+   - `scripts/verify-install-matrix.ps1` (fresh install, idempotent reinstall,
+     update, failed-update rollback, residue-free uninstall)
+   - 5-minute soak on PR/push
+   - uploads `docs/install-matrix-report.json`, `docs/soak-report-ci.json`, and
+     the release binary as `ninocut-windows-evidence`
+2. **Two-hour soak** (weekly schedule or manual `workflow_dispatch`)
+   - runs `cargo run -p ninocut-conformance --example soak -- --seconds 7200`
+   - uploads `ninocut-soak-evidence`
+
+## Local vs runner
+
+- Local runs are development feedback; the Windows runner is the OS-level clean
+  machine for the release gate.
+- FFmpeg is installed with Chocolatey on the runner if it is missing.
+- The long soak runs only on schedule/manual dispatch; PR CI stays bounded.
+- Reports are artifacts, not committed by CI. Download the artifact and compare
+  `completed:true`, zero errors/mismatches, cache bytes <= budget.

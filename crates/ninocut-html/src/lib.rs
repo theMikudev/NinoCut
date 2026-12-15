@@ -1,0 +1,379 @@
+#![forbid(unsafe_code)]
+
+//! HTML/CSS compiler foundation for NinoCut.
+//!
+//! The crate parses an HTML document into a deterministic arena DOM, applies a
+//! documented CSS subset (cascade, inheritance, custom properties), computes
+//! styles, lays out a deterministic box tree, and extracts transitions and
+//! keyframes as intermediate animation specs. Turning boxes into scene objects
+//! is the caller's job; nothing here renders pixels.
+//!
+//! # Stable ids
+//!
+//! Every element receives a [\`SceneId\`]. \`data-ninocut-id\` takes precedence
+//! over \`id\`; the value is mapped to the scene-id character set
+//! (letters, digits, \`.\`, \`_\`, \`:\`, \`-\`), runs of separators collapse, leading
+//! and trailing separators are trimmed, and the result is limited to 96
+//! characters. The final id is \`html:<sanitized>\`. Elements without an
+//! explicit id receive \`html:dom:<element-index-path>\` (for example
+//! \`html:dom:0.1.2\`), which is deterministic for a document but changes when
+//! preceding siblings are inserted. Duplicate explicit ids get \`-2\`, \`-3\`, ...
+//! and a \`duplicate_id\` diagnostic.
+//!
+//! # Supported CSS subset
+//!
+//! * Selectors: type, universal, \`.class\`, \`#id\`, attribute selectors, descendant
+//!   and child combinators, adjacent and general sibling combinators, \`:root\`,
+//!   \`:first-child\`, \`:last-child\`, \`:only-child\`, \`:empty\`, \`:nth-child()\`.
+//!   Interaction pseudo-classes (`:hover`, `:focus`, `:active`) match only
+//!   when the caller forces them through [`ForcedStates`]; by default they
+//!   never match.
+//! * Layout: block flow (without margin collapsing), inline flow with a
+//!   pluggable [\`TextMeasurer\`], border-box and content-box sizing, min/max
+//!   sizes, auto horizontal margins, relative/absolute/fixed positioning.
+//! * Flexbox: row/column and reverse directions, wrap, justify-content,
+//!   align-items/self, align-content, gap, grow/shrink, flex-basis. Item
+//!   intrinsic heights are estimated for auto sizing.
+//! * CSS Grid: fixed/percent/fr/auto tracks, \`repeat(<n>, ...)\`, row/column
+//!   gaps, explicit line and \`span\` placement, row-flow auto placement.
+//! * Typography: font family/size/weight/style, line height, text alignment and
+//!   transform; shapes come from the measurer, no font files are loaded here.
+//! * Painting data: colors, linear/radial gradients, box/text shadows,
+//!   transforms, border radius, opacity, overflow, background color.
+//! * Animation: transition longhands and shorthand, animation longhands and
+//!   shorthand, and \`@keyframes\` with offsets and per-frame easing.
+//!
+//! # Documented limitations
+//!
+//! * \`@media\`, \`@import\`, \`@supports\`, \`@font-face\` and other at-rules are
+//!   reported as \`unsupported_at_rule\` and skipped.
+//! * \`url()\` images, multiple background layers, \`calc()\`, tables, floats,
+//!   \`position: sticky\`, pseudo-elements, \`:not\`/\`:is\`/\`:has\`, and
+//!   \`currentColor\` beyond the inherited color are unsupported and diagnosed.
+//! * Margin collapsing is not implemented. Percentage padding and margins
+//!   resolve against the containing block width; percentage heights only
+//!   resolve when the containing block height is definite.
+//! * Each text node is a single box whose fragments span lines; inline element
+//!   boxes are represented by one union box plus per-line fragments.
+//! * Grid \`auto-flow: column\` falls back to row flow with a diagnostic.
+//! * No rendering, font loading, shaping, bidi, or line-breaking rules beyond
+//!   word wrap are part of this crate.
+//!
+//! # Determinism
+//!
+//! Traversals use document order and \`Vec\`s; maps that affect output are
+//! \`BTreeMap\`s. No clock, randomness, environment, or network access is used.
+
+pub mod animation;
+pub mod css;
+pub mod diagnostics;
+pub mod dom;
+pub mod error;
+pub mod html;
+pub mod layout;
+pub mod state;
+pub mod style;
+
+/// Options for one compilation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompileOptions {
+    /// Viewport used as the initial containing block.
+    pub viewport: Size,
+    /// Root font size in pixels before author styles are applied.
+    pub root_font_size: f32,
+    /// Whether \`<style>\` elements in the document are compiled automatically.
+    pub include_document_styles: bool,
+    /// Maximum number of DOM nodes; exceeding it returns a resource error.
+    pub max_elements: usize,
+}
+
+impl Default for CompileOptions {
+    fn default() -> Self {
+        Self {
+            viewport: Size::new(800.0, 600.0),
+            root_font_size: 16.0,
+            include_document_styles: true,
+            max_elements: 100_000,
+        }
+    }
+}
+
+impl CompileOptions {
+    /// Validate option invariants without touching any document.
+    pub fn validate(&self) -> Result<(), CompileError> {
+        if !self.viewport.width.is_finite()
+            || !self.viewport.height.is_finite()
+            || self.viewport.width <= 0.0
+            || self.viewport.height <= 0.0
+        {
+            return Err(CompileError::InvalidViewport {
+                width: self.viewport.width,
+                height: self.viewport.height,
+            });
+        }
+        if !self.root_font_size.is_finite() || self.root_font_size <= 0.0 {
+            return Err(CompileError::InvalidRootFontSize {
+                size: self.root_font_size,
+            });
+        }
+        if self.max_elements == 0 {
+            return Err(CompileError::InvalidOption {
+                name: "max_elements",
+                message: "must be greater than zero".to_owned(),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Result of compiling a document.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Compilation {
+    /// Parsed DOM with stable scene ids.
+    pub dom: Dom,
+    /// Stylesheets in cascade order: document \`<style>\` blocks first, then the
+    /// stylesheets supplied by the caller.
+    pub stylesheets: Vec<Stylesheet>,
+    /// Computed styles indexed by DOM node index; text nodes are \`None\`.
+    pub styles: Vec<Option<ComputedStyle>>,
+    /// Laid-out box tree.
+    pub layout: LayoutTree,
+    /// Extracted transitions, animations, and keyframes.
+    pub animations: AnimationSet,
+    /// All recoverable diagnostics in insertion order.
+    pub diagnostics: Diagnostics,
+}
+
+impl Compilation {
+    /// Computed style for a DOM node.
+    #[must_use]
+    pub fn style(&self, node: NodeId) -> Option<&ComputedStyle> {
+        self.styles.get(node.index()).and_then(Option::as_ref)
+    }
+
+    /// Layout box for a DOM node.
+    #[must_use]
+    pub fn layout_box(&self, node: NodeId) -> Option<&layout::LayoutBox> {
+        self.layout.for_node(node)
+    }
+
+    /// Stable scene id for a DOM node.
+    #[must_use]
+    pub fn scene_id(&self, node: NodeId) -> Option<&SceneId> {
+        self.dom.scene_id(node)
+    }
+
+    /// Element with a given scene id.
+    #[must_use]
+    pub fn element_by_scene_id(&self, scene_id: &str) -> Option<NodeId> {
+        self.dom.element_by_scene_id(scene_id)
+    }
+}
+
+/// Compile with the deterministic test text measurer.
+pub fn compile(
+    html: &str,
+    stylesheets: &[&str],
+    options: &CompileOptions,
+) -> Result<Compilation, CompileError> {
+    compile_with_measurer(html, stylesheets, options, &DeterministicTextMeasurer::default())
+}
+
+/// Compile a document with a caller-provided [\`TextMeasurer\`].
+pub fn compile_with_measurer(
+    html_source: &str,
+    stylesheets: &[&str],
+    options: &CompileOptions,
+    measurer: &dyn TextMeasurer,
+) -> Result<Compilation, CompileError> {
+    compile_with_measurer_and_states(
+        html_source,
+        stylesheets,
+        options,
+        measurer,
+        &state::ForcedStates::default(),
+    )
+}
+
+/// Compile with forced CSS interaction states and the deterministic test
+/// measurer.
+///
+/// ForcedStates names elements whose :hover, :focus, or :active pseudo-classes
+/// match during the cascade. An element id that does not exist is rejected
+/// with CompileError::UnknownElementId. Compiling with an empty map is
+/// identical to compile().
+pub fn compile_with_states(
+    html: &str,
+    stylesheets: &[&str],
+    options: &CompileOptions,
+    states: &state::ForcedStates,
+) -> Result<Compilation, CompileError> {
+    compile_with_measurer_and_states(
+        html,
+        stylesheets,
+        options,
+        &DeterministicTextMeasurer::default(),
+        states,
+    )
+}
+
+/// Compile a document with a caller-provided TextMeasurer and forced CSS
+/// interaction states.
+pub fn compile_with_measurer_and_states(
+    html_source: &str,
+    stylesheets: &[&str],
+    options: &CompileOptions,
+    measurer: &dyn TextMeasurer,
+    states: &state::ForcedStates,
+) -> Result<Compilation, CompileError> {
+    options.validate()?;
+    let mut diagnostics = Diagnostics::default();
+    let dom = html::parse_html(html_source, options.max_elements, &mut diagnostics)?;
+    let forced_states = states.resolve(&dom)?;
+
+    let mut parsed_sheets: Vec<Stylesheet> = Vec::new();
+    if options.include_document_styles {
+        let embedded = html::embedded_styles(&dom);
+        for (index, css) in embedded.iter().enumerate() {
+            parsed_sheets.push(css::parse_stylesheet(css, index, &mut diagnostics));
+        }
+    }
+    for (offset, css) in stylesheets.iter().enumerate() {
+        let index = parsed_sheets.len().saturating_add(offset);
+        parsed_sheets.push(css::parse_stylesheet(css, index, &mut diagnostics));
+    }
+
+    // Source order is global across every stylesheet in cascade order.
+    let mut source_order = 0u32;
+    for stylesheet in &mut parsed_sheets {
+        for rule in &mut stylesheet.rules {
+            rule.source_order = source_order;
+            source_order = source_order.saturating_add(1);
+        }
+        for keyframes in &mut stylesheet.keyframes {
+            keyframes.source_order = source_order;
+            source_order = source_order.saturating_add(1);
+        }
+    }
+
+    let styles = css::cascade::compute_styles(
+        &dom,
+        &parsed_sheets,
+        options.root_font_size,
+        &forced_states,
+        &mut diagnostics,
+    );
+    let layout = layout::layout_document(
+        &dom,
+        &styles,
+        measurer,
+        options.viewport,
+        &mut diagnostics,
+    );
+    let animations = animation::extract(&dom, &styles, &parsed_sheets);
+
+    Ok(Compilation {
+        dom,
+        stylesheets: parsed_sheets,
+        styles,
+        layout,
+        animations,
+        diagnostics,
+    })
+}
+
+/// Builder-style entry point for repeated compilations with the same options
+/// and external stylesheets.
+#[derive(Debug, Clone)]
+pub struct Compiler {
+    options: CompileOptions,
+    stylesheets: Vec<String>,
+}
+
+impl Compiler {
+    /// Create a compiler with options and no external stylesheets.
+    #[must_use]
+    pub fn new(options: CompileOptions) -> Self {
+        Self {
+            options,
+            stylesheets: Vec::new(),
+        }
+    }
+
+    /// Append one external stylesheet after previously added stylesheets.
+    pub fn add_stylesheet(&mut self, css: impl Into<String>) {
+        self.stylesheets.push(css.into());
+    }
+
+    /// Append external stylesheets in order.
+    pub fn add_stylesheets<I>(&mut self, stylesheets: I)
+    where
+        I: IntoIterator,
+        I::Item: Into<String>,
+    {
+        for stylesheet in stylesheets {
+            self.add_stylesheet(stylesheet);
+        }
+    }
+
+    /// Compile with the deterministic test measurer.
+    pub fn compile(&self, html: &str) -> Result<Compilation, CompileError> {
+        self.compile_with_measurer(html, &DeterministicTextMeasurer::default())
+    }
+
+    /// Compile with a custom text measurer.
+    pub fn compile_with_measurer(
+        &self,
+        html: &str,
+        measurer: &dyn TextMeasurer,
+    ) -> Result<Compilation, CompileError> {
+        let refs: Vec<&str> = self.stylesheets.iter().map(String::as_str).collect();
+        compile_with_measurer(html, &refs, &self.options, measurer)
+    }
+
+    /// Compile with forced CSS interaction states.
+    pub fn compile_with_states(
+        &self,
+        html: &str,
+        states: &state::ForcedStates,
+    ) -> Result<Compilation, CompileError> {
+        self.compile_with_measurer_and_states(html, &DeterministicTextMeasurer::default(), states)
+    }
+
+    /// Compile with a custom text measurer and forced CSS interaction states.
+    pub fn compile_with_measurer_and_states(
+        &self,
+        html: &str,
+        measurer: &dyn TextMeasurer,
+        states: &state::ForcedStates,
+    ) -> Result<Compilation, CompileError> {
+        let refs: Vec<&str> = self.stylesheets.iter().map(String::as_str).collect();
+        compile_with_measurer_and_states(html, &refs, &self.options, measurer, states)
+    }
+}
+
+pub use animation::{AnimationSet, ElementAnimations};
+pub use css::selector::{
+    AttributeOperator, AttributeSelector, Combinator, CompoundSelector, PseudoClass, Selector,
+    SelectorPart, Specificity,
+};
+pub use css::values::{
+    is_supported_property, parse_declared_value, PropertyId, PropertyValue, ValueContext,
+};
+pub use css::{Declaration, Keyframe, KeyframeDeclaration, Keyframes, Rule, Stylesheet};
+pub use diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity, SourceLocation};
+pub use dom::{Attribute, Dom, DomNode, DomPath, NodeId, NodeKind, SceneId};
+pub use error::{CompileError, ValueError, ValueErrorKind};
+pub use layout::{
+    BoxId, BoxKind, DeterministicTextMeasurer, LayoutBox, LayoutTree, TextLine, TextMeasurer,
+    TextMetrics, TextRun,
+};
+pub use state::{ForcedStates, InteractionState, ResolvedStates, StateSet};
+pub use style::{
+    AlignContent, AlignItems, AlignSelf, AnimationDirection, AnimationFillMode, AnimationSpec,
+    BackgroundImage, BorderStyle, BoxShadow, BoxSizing, ComputedStyle, Corners, Dimension, Display,
+    Easing, Edges, FlexDirection, FlexWrap, FontStyle, GradientStop, GridAutoFlow, GridLine,
+    GridPlacement, IterationCount, JustifyContent, LineHeight, LinearGradient, Overflow, Position,
+    RadialGradient, RadialShape, Radius, Size, TextAlign, TextShadow, TextTransform, TextStyle,
+    TrackSize, TransformOp, TransitionSpec,
+};

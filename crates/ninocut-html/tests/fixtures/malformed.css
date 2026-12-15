@@ -1,0 +1,5 @@
+.valid { color: red; }
+.broken { color: ; float: left; }
+}
+.unknown { width: 10px; }
+@media screen { .x { color: blue; } }

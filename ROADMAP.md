@@ -1,0 +1,578 @@
+# NinoCut Roadmap
+
+> **Current phase: 1.0 hardening (pre-1.0).** The CLI, scene graph +
+> animation, CPU/GPU rendering, HTML/CSS + text painting, JavaScript, timeline
+> video/audio, FFmpeg export, inspection/evidence, checkpoints, portable
+> install/update, marketplace and native/WASM plugins, OTIO, glTF 3D + CPU
+> rasterization, resources, schemas, MCP, and the local daemon are implemented.
+> Remaining: external release validation on a clean Windows VM and an
+> independent security audit. GPU 3D, partial region re-render, split
+> rendering, an embedded LGPL FFmpeg build, and the 2-hour soak are implemented.
+>
+> Last updated: 2026-12-15.
+
+NinoCut is a headless, AI-native video editor written in Rust. It compiles
+HTML/CSS/JS, 2D motion graphics, video, audio, and glTF 3D content into one
+addressable scene graph and renders it with a custom GPU engine. It is operated
+entirely through a JSON-speaking CLI and ships as a portable, self-contained
+Windows installation.
+
+The roadmap is milestone-based, not date-based. A milestone is complete only
+when its acceptance criteria pass on a clean Windows machine. Features are
+implemented as vertical slices: each milestone leaves the engine usable from the
+CLI for the capability it adds.
+
+## 1. Product constraints
+
+These constraints apply to every milestone:
+
+- **Headless only.** No window, no GUI toolkit, no desktop compositor.
+- **Rust-only runtime.** No Python, Node.js, JVM, or system codec installation.
+  FFmpeg is bundled as a sidecar for codec I/O.
+- **Self-contained installation.** First run works offline; all assets, codecs,
+  fonts, schemas, and skills live inside the installation directory.
+- **Agent-first interface.** Every capability is reachable from the CLI and
+  returns a stable JSON envelope. Human output is optional.
+- **Frame-accurate and deterministic.** Rational time, integer frame indices,
+  fixed timesteps, no wall-clock reads in the render path.
+- **Low memory pressure.** Explicit budgets for CPU RAM and GPU memory, pooled
+  resources, and caches with eviction policies.
+- **Portable lifecycle.** User-level installation, user PATH, staged updates
+  with rollback, and a manifest-driven uninstall with no leftovers.
+- **Verifiable output.** Rendering without inspection is considered incomplete.
+
+## 2. Milestone overview
+
+| Milestone | Outcome |
+| --- | --- |
+| M0 | Foundation, CLI contract, portable install/update/uninstall |
+| M1 | Headless GPU rendering core with deterministic frame export |
+| M2 | Scene graph, stable IDs, keyframes, scene persistence |
+| M3 | Timeline, video/audio pipeline, frame-accurate export |
+| M4 | HTML/CSS compiler producing native scene objects |
+| M5 | Embedded JavaScript runtime and deterministic interaction states |
+| M6 | glTF/GLB import, PBR, skeletal animation, cameras and lights |
+| M7 | Technical and visual verification, reference comparison, checkpoints |
+| M8 | Plugin SDK, WebAssembly host, discovery, marketplace |
+| M9 | OpenTimelineIO import and export |
+| M10 | Complete AI-facing CLI, daemon, capability discovery, bundled skills |
+| M11 | Performance hardening, determinism suite, packaging, `1.0` |
+
+Dependency chain: `M0 -> M1 -> M2 -> M3 -> M7`, with `M4 -> M5` and `M6`
+branching from `M2`, `M8` from `M1/M2`, and `M9` from `M3`. M10 integrates
+continuously; M11 closes the release.
+
+## 3. Milestones
+
+### M0 - Foundation and portable lifecycle
+
+**Outcome:** A clean Windows machine can install NinoCut from one release EXE,
+use the CLI from any terminal, update it safely, and uninstall it completely.
+
+**Deliverables**
+
+- Final crate boundaries, workspace policies, MSRV, formatting and lint rules.
+- Shared error model, logging (`tracing`), configuration, and exit-code map.
+- CLI envelope `ninocut.cli/v1`, capability discovery, daemon protocol spec.
+- Self-contained release EXE with an embedded payload manifest.
+- Installer: default `%LOCALAPPDATA%\NinoCut`, custom `--path`, user PATH
+  registration under `HKCU\Environment`, idempotent re-install detection.
+- Versioned application directories, staged updates, a separate updater helper,
+  atomic switch-over, and rollback on failure.
+- Manifest-driven uninstall: stop processes, remove PATH entries, delete only
+  managed files, optional `--keep-user-data`, residue verification.
+- Bundled FFmpeg sidecar, license texts, fonts, schemas, and skills placeholder.
+- Installer/updater/uninstaller tests in temporary directories and a clean VM.
+
+**Acceptance**
+
+- Copying the release EXE to a clean VM and running `NinoCut.exe install`
+  succeeds without administrator rights.
+- A newly opened terminal resolves `ninocut version --json`.
+- A second install of the same version is detected and does not duplicate files
+  or PATH entries.
+- Interrupting an update at each stage leaves either the old or the new version
+  runnable; the running EXE is never replaced in place.
+- `uninstall` removes all managed files and PATH entries; a residue scan finds
+  nothing outside optional preserved data.
+
+**Covers:** requirement 10 (portable installation).
+
+### M1 - Headless rendering core
+
+**Outcome:** The engine renders deterministic frames and frame sequences on the
+GPU without any window or presentation surface.
+
+**Deliverables**
+
+- `wgpu` device and queue setup for headless DX12/Vulkan operation.
+- Render graph with offscreen color, depth, and alpha targets.
+- 2D layer primitives (solid, rectangle, rounded rectangle, image) and a
+  compositor with premultiplied alpha and linear working color.
+- Frame export (PNG with alpha; higher bit-depth output where supported).
+- Resolution and rational frame-rate profiles; single-frame and range rendering.
+- Resource pools, LRU texture caches, glyph atlas groundwork, memory budgets.
+- Backend and device selection with capability probing: auto/CPU/GPU, DX12/Vulkan
+  backend choice, and per-task overrides for rendering, preview, and AI compute
+  (from `ideas/2026-12-14-devices-and-more.md`).
+- Adaptive resource governor: configurable per-task RAM/VRAM/CPU limits, LRU
+  eviction, throttling, and safe degradation instead of crashes (from
+  `ideas/2026-12-14-ram-and-other-hardware-limits.md`).
+- Deterministic clock abstraction and render environment fingerprint.
+- Benchmark and golden-frame harness.
+
+**Acceptance**
+
+- Rendering a 1080p sequence with alpha produces stable, correct frames.
+- Repeating the same render on the same machine yields identical hashes.
+- Rendering never opens a window or requires a display.
+- Peak CPU/GPU memory stays within the documented budgets for the test scenes.
+
+**Covers:** requirement 1 (core rendering engine).
+
+### M2 - Scene graph and animation data model
+
+**Outcome:** A single scene representation addresses HTML, 2D, 3D, video, and
+native objects, and can be saved, loaded, diffed, and animated.
+
+**Deliverables**
+
+- Versioned scene schema (`ninocut.scene/v1`) with JSON Schema.
+- Stable object IDs derived deterministically, hierarchy, parent/child
+  transforms, position/rotation/scale, visibility, opacity.
+- Materials, effects, and render hints.
+- Keyframe channels, interpolation/easing, and animation clips.
+- Scene load/save, dynamic create/update/delete, and change tracking.
+- Checkpoint hooks for scene state snapshots.
+- Round-trip and schema-compatibility tests.
+
+**Acceptance**
+
+- A scene round-trips through save/load without semantic changes.
+- Every object can be addressed by ID through the CLI or scene API.
+- Reordering siblings does not silently change stable IDs.
+- Animation evaluation at a frame index is pure and repeatable.
+
+**Covers:** requirement 3 (scene graph).
+
+### M3 - Timeline, video, and audio
+
+**Outcome:** Multi-track projects with video, audio, clips, transitions, and
+frame-accurate export, including single-clip export.
+
+**Deliverables**
+
+- Timeline model: tracks, layers, clips, gaps, markers, in/out points.
+- Keyframed transforms, opacity, effects, and speed changes.
+- Transition model and motion-graphics presets.
+- FFmpeg sidecar protocol for decode, encode, and mux; bundled LGPL build.
+- Audio decode, resampling, gain, mixing, and sample-accurate synchronization.
+- Export profiles for resolution, frame rate, codec, bitrate, and alpha.
+- Preview rendering at reduced resolution and quality.
+- `render start/stop/status`, clip export, and frame-range export.
+- A/V sync and long-timeline soak tests.
+
+**Acceptance**
+
+- Exported video has the exact requested frame count and frame rate.
+- Audio stays synchronized within the documented tolerance over a long export.
+- Exporting a single clip matches the same frames in a full-timeline export.
+- Preview and final renders share the same scene evaluation.
+
+**Covers:** requirement 4 (video and animation), part of 1 (export,
+preview), part of 9 (render control).
+
+### M4 - HTML/CSS compiler
+
+**Outcome:** Web frontend structures are parsed and translated into native,
+individually addressable scene objects.
+
+**Deliverables**
+
+- HTML parsing (`html5ever`) with a defined supported element set.
+- CSS parsing and cascade (`cssparser`, `selectors`), specificity, inheritance,
+  custom properties, and computed styles.
+- Layout: block, inline, and text flow; Flexbox; CSS Grid; absolute positioning.
+- Typography: font loading, shaping, line breaking, and text rendering.
+- Gradients, shadows, blur, border radius, clipping, transforms, opacity.
+- Transitions and `@keyframes` translated into native animation channels.
+- Element-to-scene mapping with stable IDs; each element is a separate object.
+- Deterministic state injection for `:hover`, `:focus`, and `:active`.
+- Unsupported-property diagnostics with selectors and source positions.
+
+**Acceptance**
+
+- A fixture suite of HTML/CSS layouts matches reference renders within tolerance.
+- Every visible element has a stable scene ID and can be moved/changed without
+  recompiling the page.
+- Flex and Grid fixtures cover wrapping, alignment, gaps, and nested layouts.
+- Animations evaluate identically to their native keyframe equivalents.
+
+**Covers:** requirement 2 (HTML/CSS compiler and native scene integration).
+
+### M5 - JavaScript runtime and web interactions
+
+**Outcome:** Dynamic web content and interaction states run deterministically in
+a sandboxed, embedded JavaScript runtime.
+
+**Deliverables**
+
+- Embedded pure-Rust JavaScript engine (Boa) with a documented ES subset.
+- DOM subset, style mutation, timers on a virtual clock, and event dispatch.
+- Deterministic `hover`, `focus`, and `active` state simulation without a mouse.
+- Scripted scene mutations tracked for cache invalidation.
+- Resource limits, network disabled by default, explicit capability grants.
+- Fixtures for dynamic layout, state changes, and animation triggers.
+
+**Acceptance**
+
+- The same script and inputs produce the same frame at the same timestamp.
+- JavaScript cannot access the network, filesystem, or OS unless a capability is
+  explicitly granted.
+- State changes trigger correct partial re-render and cache invalidation.
+- A page can combine DOM-driven objects with native 2D and 3D objects.
+
+**Covers:** rest of requirement 2 (JavaScript and interactions), animation
+integration from requirement 3.
+
+### M6 - Embedded 3D engine
+
+**Outcome:** Imported glTF/GLB content renders and composites with 2D, HTML,
+video, and native scene objects.
+
+**Deliverables**
+
+- glTF 2.0 / GLB import: scenes, nodes, meshes, materials, textures, samplers.
+- PBR metallic-roughness shading, normal maps, alpha modes.
+- Skeletal animation: skins, joints, clips, blending with timeline.
+- Cameras (perspective/orthographic) and directional, point, spot lights.
+- Shader pipeline extensions and primitive geometry (cube, sphere, plane).
+- Depth/stencil compositing with 2D and HTML layers.
+- Import validation, missing-asset and unsupported-feature reports.
+
+**Acceptance**
+
+- Reference GLB assets render with correct transforms, materials, and skinning.
+- Imported animations play frame-accurately on the shared timeline.
+- 3D, 2D, and HTML objects composite correctly with depth and alpha.
+- Import errors are machine-readable and reference the affected asset nodes.
+
+**Covers:** requirement 5 (embedded 3D).
+
+### M7 - Visual verification, references, checkpoints
+
+**Outcome:** Every render can be inspected technically and visually, compared
+against references, and restored through checkpoints with machine-readable
+evidence.
+
+**Deliverables**
+
+- Technical analysis: overlaps, out-of-bounds objects, missing assets, invisible
+  objects, invalid transforms, layout problems, animation errors, render errors,
+  alpha-channel checks.
+- Frame inspection: export frames, inspect metadata, contact sheets, sequence
+  comparison.
+- Reference images and videos: side-by-side, overlay, difference maps,
+  time-synchronized comparison, SSIM, PSNR, perceptual hashing.
+- Manual and automatic checkpoints; list, restore, compare, and scene-state
+  snapshots including object and keyframe state.
+- JSON inspection reports with object IDs, bounding boxes, severity levels, and
+  combined technical/visual results.
+- Preview and final quality modes, selective frame rendering.
+- AI evidence packs: crops, bounding boxes, metrics, and report links that a
+  vision model or agent can consume.
+
+**Acceptance**
+
+- Known-bad fixtures produce every expected diagnostic with correct object IDs
+  and bounding boxes.
+- SSIM/PSNR/pHash values match reference implementations on fixed fixtures.
+- A checkpoint restores a scene bit-for-bit at the scene-schema level and
+  reproduces identical renders.
+- Reports validate against their published JSON Schema.
+
+**Covers:** requirement 6 (visual verification).
+
+### M8 - Plugin system and marketplace
+
+**Outcome:** External developers can extend renderers, effects, importers, and
+exporters; agents can discover and install plugins by capability.
+
+**Deliverables**
+
+- Plugin manifest schema: ID, version, ABI, capabilities, permissions, entry
+  points, license, checksum.
+- Native plugin SDK with a versioned C ABI; WebAssembly host (`wasmtime`) as the
+  default sandbox for untrusted plugins.
+- Install, remove, enable, disable, list, search, and capability inspection.
+- Codec provider plugins for additional import/export codecs, declared through
+  manifest capabilities and checked by the host sandbox (from
+  `ideas/2026-12-14-codec-pluigns.md`).
+- Machine-readable plugin descriptions and agent-oriented search metadata.
+- Signed registry index, marketplace client, publish/update flow.
+- Isolation rules, resource limits, and failure containment.
+- OpenFX compatibility research spike with a scoped host design.
+
+**Acceptance**
+
+- A sample native plugin and a sample WASM plugin both load and render.
+- A plugin without a required capability is rejected with a clear error.
+- Installing, disabling, and removing plugins leaves the core install intact.
+- Agent discovery returns matching plugins from capabilities alone.
+- Registry signatures are verified before installation.
+
+**Covers:** requirement 7 (plugins and marketplace).
+
+### M9 - OpenTimelineIO interchange
+
+**Outcome:** Timelines move between NinoCut and other editing tools without
+losing tracks, clips, timing, transitions, or markers.
+
+**Deliverables**
+
+- Own Rust model of the OTIO schema (no C++ runtime dependency).
+- Import and export of timelines, stacks, tracks, clips, gaps, transitions,
+  markers, and rational time values.
+- Media reference mapping and path resolution policy.
+- Namespaced NinoCut metadata for round-trip-only properties.
+- Round-trip fixtures and compatibility tests against OTIO samples.
+
+**Acceptance**
+
+- Imported OTIO timelines render with correct frame placement.
+- Export -> import -> export is stable for the supported feature set.
+- Unsupported constructs produce warnings instead of silent data loss.
+- Time values remain rational and frame-accurate.
+
+**Covers:** requirement 8 (timeline interchange).
+
+### M10 - Complete AI integration and skills
+
+**Outcome:** An agent can discover, drive, and verify the entire engine through
+stable CLI and JSON interfaces, guided by bundled skills.
+
+**Deliverables**
+
+- Full CLI coverage for projects, scenes, assets, render, capture, inspect,
+  checkpoints, plugins, logs, resources, and system control.
+- Engine daemon with a documented local IPC protocol and job lifecycle.
+- Capability and tool discovery (`capabilities`), stable JSON Schemas for every
+  report and scene format.
+- Resource and log endpoints suitable for long-running agent sessions.
+- Optional MCP bridge for agent frameworks that prefer tools over shell calls.
+- Seven bundled skills: video creation, motion graphics, HTML/CSS scenes, 3D
+  scenes, rendering, visual inspection, plugin usage.
+- End-to-end agent recipes and tests.
+
+**Acceptance**
+
+- Every documented capability is reachable without a GUI.
+- Every command supports `--json` and validates against its schema.
+- An agent can complete create -> render -> inspect -> fix -> re-render using
+  only CLI commands and bundled skills.
+- Logs and machine output never mix on stdout.
+
+**Covers:** requirement 9 (AI integration and CLI), requirement 11 (skills),
+part of 12 (consolidated product surface).
+
+### M11 - Performance, determinism, and 1.0
+
+**Outcome:** A hardened, benchmarked, fully portable `1.0` release.
+
+**Deliverables**
+
+- Render cache correctness and invalidation suite; partial re-render.
+- CPU/GPU memory budgets, leak detection, long-running soak tests.
+- Multi-GPU job splitting for rendering and batch work, with deterministic
+  merge and device-aware scheduling (from `ideas/2026-12-14-job-splitting.md`).
+- Adaptive resource governor across CPU/GPU/RAM with per-task limits, eviction,
+  throttling, and removable configuration (from
+  `ideas/2026-12-14-ram-and-other-hardware-limits.md`).
+- Performance profiling and optimization passes on reference scenes.
+- Determinism suite across repeated runs and supported driver versions.
+- Golden-frame corpus, fuzzing for parsers/importers, security review.
+- Installer/update/uninstall matrix on clean VMs; code signing and release
+  packaging.
+- Complete documentation, schema references, plugin SDK docs, and skills.
+- `1.0` release criteria review.
+
+**Acceptance**
+
+- All golden scenes render deterministically on the reference machine.
+- No leaks or unbounded cache growth across a multi-hour soak test.
+- Install, update, rollback, and uninstall pass the full VM matrix.
+- Documented performance targets are met or explicitly revised with evidence.
+- No critical or high-severity security findings remain open.
+
+**Covers:** all requirements; release gate.
+
+## 4. Cross-cutting workstreams
+
+- **Security:** sandboxed JS and WASM plugins, signed plugin manifests, path
+  traversal protection in installers and importers, no network by default.
+- **Licensing:** LGPL FFmpeg build and source offer, font licenses, plugin SDK
+  license, third-party notices inside the installation.
+- **Schemas:** versioned JSON Schemas for CLI envelopes, scenes, reports,
+  checkpoints, and plugin manifests; additive changes within a major version.
+- **Testing:** unit tests, golden frames, determinism repeats, parser fuzzing,
+  installer tests in temporary directories, clean-VM lifecycle tests.
+- **Documentation:** every milestone updates README, ROADMAP, CHANGELOG, and the
+  relevant schema or skill documentation.
+- **Performance:** budgets are defined before optimization; regressions are
+  measured, not guessed.
+
+## 5. Non-goals
+
+- A graphical editor, NLE timeline UI, or interactive preview window.
+- A full 3D modeling, sculpting, or texturing suite. Models are created
+  externally and imported.
+- A general-purpose browser or full website compatibility. The HTML/CSS/JS
+  subset is documented and verified.
+- Cloud rendering or a mandatory online service. Marketplace access is optional;
+  the editor works offline.
+- Mobile, console, or web-hosted versions.
+- Real-time multi-user collaboration.
+- Native project interchange with every NLE. OTIO is the supported bridge.
+
+## 6. Proposed technology decisions
+
+These are starting points; each becomes an ADR before implementation.
+
+| Area | Proposed choice | Rationale |
+| --- | --- | --- |
+| GPU | `wgpu` (DX12/Vulkan) | Headless offscreen rendering, cross-backend, Rust-native |
+| Codecs | Bundled FFmpeg sidecar (LGPL) | Broad, reliable decode/encode without system installs |
+| JavaScript | Boa | Pure Rust, embeddable, sandboxable, deterministic clock control |
+| HTML/CSS | `html5ever`, `cssparser`, `selectors` + own layout | Mature parsing, own layout and paint pipeline |
+| Text | `cosmic-text` / `rustybuzz` / `swash` | Shaping, line breaking, glyph rasterization |
+| 3D | `gltf` crate + custom wgpu renderer | Standards-compliant import, own render path |
+| Hashing | BLAKE3 | Fast content-addressed caches and asset identity |
+| Serialization | `serde` + JSON Schema | Agent-readable formats and validation |
+| CLI | `clap` | Stable, discoverable command surface |
+| Logging | `tracing` | Structured logs to stderr/files, never stdout in JSON mode |
+| Plugins | `wasmtime` + versioned C ABI | Sandbox for untrusted code, native escape hatch |
+| OTIO | Own Rust schema model | No C++ runtime, full control over mapping |
+| Windows | `windows` crate, HKCU PATH, named pipes | User-level install, local IPC |
+
+## 7. Risks and mitigations
+
+| Risk | Mitigation |
+| --- | --- |
+| HTML/CSS/JS scope grows without bound | Publish the supported subset, run a conformance suite, emit warnings |
+| Bit-exact determinism across GPUs is impossible | Define determinism per build/GPU/driver, capture environment, provide hashes |
+| FFmpeg licensing or packaging mistakes | Use an LGPL build, ship license/source offer, legal review at M0 |
+| Memory pressure from video + 3D + web | Explicit budgets, streaming, pools, LRU caches, readback only on demand |
+| Native plugin ABI crashes the engine | Prefer WASM, version C ABI, isolate plugin failures, signing |
+| Updater corrupts an installation | Staged directories, separate updater process, atomic pointer, rollback drills |
+| Marketplace becomes a hard dependency | Static signed index and offline install are always supported |
+| Twelve feature areas delay a usable release | Vertical slices per milestone; each milestone is demonstrable |
+| OCR/AI visual analysis is subjective | Machine metrics and evidence packs first; AI judgment stays advisory |
+
+## 8. Success metrics
+
+- A fresh Windows VM installs, updates, rolls back, and uninstalls without
+  administrator rights and without residue.
+- 100% of released commands support `--json` and validate against published
+  schemas.
+- Golden scenes render byte-identically across repeated runs on the reference
+  machine.
+- Export produces the exact requested frame count and rational frame rate.
+- Frame inspection and reference comparison pass fixed known-good/known-bad
+  fixtures.
+- A sample native plugin and a sample WASM plugin ship and pass security tests.
+- OTIO round-trip tests pass for the supported construct set.
+- An agent completes the create/render/inspect/fix loop using only the CLI and
+  bundled skills.
+- Memory and performance budgets are documented and met for every reference
+  scene.
+
+## 9. Requirement map
+
+| Brief section | Milestones |
+| --- | --- |
+| 1. Core rendering engine | M0, M1, M3, M7, M11 |
+| 2. HTML/CSS/JS compiler | M4, M5 |
+| 3. Scene graph | M2, M5, M6 |
+| 4. Video and animation | M2, M3, M6 |
+| 5. Embedded 3D | M6 |
+| 6. Visual verification | M7 |
+| 7. Plugins and marketplace | M8 |
+| 8. Timeline interchange | M9 |
+| 9. AI integration and CLI | M0, M10 |
+| 10. Portable installation | M0, M11 |
+| 11. AI skills | M10 |
+| 12. Consolidated overview | all milestones |
+
+## 10. Post-1.0 backlog
+
+Validated ideas that are worth keeping but are not committed to `1.0` are
+placed here by triage, with a reference to the corresponding file in
+`ideas/`. This section is filled only from user ideas; agents do not add their
+own wishlist items.
+
+- **AI audio providers (TTS/STT).** User-configured local HuggingFace models
+  (for example Kokoro/Kitten TTS, Whisper sizes, Parakeet) and remote endpoints
+  with model ID, URL, endpoint type, and optional API key. Capability-gated,
+  offline models supported. From `ideas/2026-12-14-tts-and-stt-for-the-ai.md`.
+- **Concurrent folder-scoped sessions.** Every start creates a new session with a
+  required project/export folder; sessions stay alive in parallel, carry stable
+  session IDs, and stop/close requires the ID. From
+  `ideas/2026-12-14-destination-fodler-force.md`.
+- **HTML/CSS-only authoring bridge.** Remove the embedded JavaScript runtime;
+  compile HTML/CSS into native components and export scenes/frames back to HTML
+  for inspection. ADR and migration required. From
+  `ideas/2026-12-14-html-only-as-bridge.md`.
+- **Native Rust codec engine.** Replace the FFmpeg sidecar with NinoCut-owned
+  codecs after coverage, determinism, and performance gates are met. ADR
+  required. From `ideas/2026-12-14-kein-ffmpeg.md`.
+
+## 11. Status, idea intake, and change policy
+
+- New product ideas enter only through `ideas/`, which is owned by the user;
+  the rules are in `ideas.md` and the local UI is `ideas/NinoCut Ideas.exe`.
+  Agents may annotate idea files but never add, delete, reorder, or rewrite
+  user text.
+- Triage: an accepted idea gets a scoped deliverable in the matching milestone,
+  or in the post-1.0 backlog. An ambiguous idea gets one clarifying question in
+  its `Triage` section and stays out of the roadmap until the user answers.
+- Agents check `ideas.md` and every `ideas/*.md` at the start of a work
+  session, before roadmap changes, and whenever the user says an idea was added,
+  edited, or answered.
+- Milestones are numbered, not dated. Dates appear only when a release date is
+  actually committed.
+- A milestone's scope may shrink to protect its acceptance criteria; it may not
+  silently add unreviewed features.
+- Changes to product constraints or technology choices require an ADR and an
+  update to `AGENTS.md`.
+- Every completed milestone updates `CHANGELOG.md` and the status line at the
+  top of this file.
+
+## 12. Implementation log
+
+### 2026-12-15
+
+| Area | Evidence | Remaining |
+| --- | --- | --- |
+| Core contracts | 16 tests: rational time, stable IDs, geometry, linear color | More schema/version fixtures |
+| CLI + projects | 38 integration tests: render/timeline/clip/split, scene Video nodes, capture, inspect+evidence, OTIO, JS, add-node/preset/state, marketplace, WASM effects, MCP, self-install with bundled FFmpeg | More error fixtures |
+| Scene + animation | 58 animation tests + 49 scene tests + 69 engine tests: hierarchy, keyframes, snapshots, HTML/text/gradients/transforms/shadows/borders/states, JS, timeline/CPU+GPU 3D/video compositing, effects, cache budgets, region dirty render | - |
+| Renderer | 47 tests: CPU reference + wgpu Vulkan, ellipses, strokes, gradients, shadows, blur, images, transforms, alpha, region rendering; bounded LRU cache; release CPU 1080p 211/214 ms with identical SHA-256; 30-frame 1080p MP4 in 3.6 s; 128x128 benchmark 1.40 ms/frame release | GPU gradients/effects |
+| HTML/CSS + text | 57 HTML tests + 16 text tests + bundled-font test; materialized nodes; gradients, shadows, transforms, and forced `:hover/:focus/:active` states | Overflow polish, inherited text shadows |
+| Video/audio | 12 video tests + engine/CLI scene Video tests: FFmpeg encode/probe, MP4 decode, audio segment decode, WAV mixing, AAC mux; timeline overlay/mixing, 50 ms sync test; scene Video nodes decode per frame | Video-node audio, more codecs |
+| Verification | 46 tests: SSIM/PSNR/pHash, checks, reports, contact sheets, evidence packs; CLI inspect against PNG/video references and `--evidence` | Video timeline sync checks |
+| OTIO | 44 tests: rational time, tracks/clips/transitions/markers, round trips, `to_timeline`/`from_timeline` | Wider real-world fixture corpus |
+| Plugins | 77 tests: manifests, registry, WASM host, native C ABI host, real cdylib fixture, signed index, marketplace client; CLI renders with a WASM effect | More entrypoint kinds, HTTP transport |
+| Installer/update | 43 install tests + 18 update tests; self-install embeds fonts/schemas/skills and LGPL FFmpeg, renders MP4 with empty PATH; `docs/install-matrix-report.json` 12/12 fresh install, idempotent reinstall, update 0.1.0->0.2.0, failed-update rollback, residue-free uninstall | OS-level clean-VM matrix, network release feed |
+| Daemon | 7 tests: protocol, jobs, cancellation, loopback server; CLI lifecycle test | Real render executor coverage |
+| 3D | 97 tests: import, PBR, skins, animations, normal/MR/occlusion/emissive maps, point/spot lights, primitives, CPU rasterizer, headless wgpu 3D (depth, base color, directional lighting), engine GPU routing with CPU fallback | Cross-layer per-pixel depth, GPU textures/lights |
+| Schemas | 16 tests: 8 draft 2020-12 schemas, including evidence manifests, validated against real serializer output and negative fixtures; CLI envelopes validate at runtime | More report/schema fixtures |
+| Resources | 50 tests: budget, admission, eviction, queueing, split plans, merge manifests; `resources` CLI test | Real hardware probe and renderer wiring |
+| MCP bridge | 6 crate tests + CLI stdio test: initialize, tools/list, tools/call, errors, newline framing | Optional HTTP/SSE transport |
+| CLI envelopes | Every JSON success/failure envelope is validated against the published schema at runtime; all 36 CLI integration tests pass | More negative schema fixtures |
+| Conformance | 13 tests: 7 golden scenes/12 cases, 10k cache insertions, 1,000-frame repeat loop, 4×500 fuzz mutations, CPU benchmark; split merge byte-identical; 2-hour soak completed (`docs/soak-report.json`: 199,817 frames, 0 errors/mismatches, bounded cache/RSS) | GPU golden hashes |
+| Ideas inbox | 8 user ideas triaged and accepted: 5 in committed milestones, 3 in the post-1.0 backlog (concurrent folder sessions, HTML/CSS-only bridge, native Rust codecs) | No unanswered questions |
+| Skills | Seven `SKILL.md` files under `skills/`, embedded by self-install | Real-world recipe tests |
+| JavaScript | 18 runtime tests (sandbox, virtual clock, DOM, budgets) + engine scripting tests; `project run-script` CLI test; dirty-region render API | More DOM APIs |
+
+This log records evidence, not milestone completion. A milestone is complete
+only when its acceptance section says so.

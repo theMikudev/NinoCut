@@ -1,0 +1,404 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ninocut.inspect/v1",
+  "title": "NinoCut CLI inspection report",
+  "description": "Inspection report written by `ninocut inspect` and printed inside the ninocut.cli/v1 envelope. Frame mode reports one frame plus metadata; timeline mode reports a frame range. The two modes are mutually exclusive. `evidence` is present only with --evidence. Note: ninocut-verify::InspectionReport publishes a different library report shape under the same schema string.",
+  "oneOf": [
+    {
+      "title": "Single-frame inspection",
+      "type": "object",
+      "required": [
+        "schema",
+        "project",
+        "width",
+        "height",
+        "frame",
+        "metadata",
+        "warnings"
+      ],
+      "properties": {
+        "schema": {
+          "const": "ninocut.inspect/v1"
+        },
+        "project": {
+          "type": "string",
+          "description": "Resolved project or scene path."
+        },
+        "width": {
+          "$ref": "#/$defs/u32"
+        },
+        "height": {
+          "$ref": "#/$defs/u32"
+        },
+        "frame": {
+          "$ref": "#/$defs/u64"
+        },
+        "metadata": {
+          "$ref": "#/$defs/frame_metadata"
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/render_warning"
+          }
+        },
+        "reference": {
+          "$ref": "#/$defs/reference_comparison"
+        },
+        "evidence": {
+          "$ref": "#/$defs/evidence_frame"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "title": "Timeline-range inspection",
+      "type": "object",
+      "required": [
+        "schema",
+        "project",
+        "width",
+        "height",
+        "timeline",
+        "frames",
+        "warnings"
+      ],
+      "properties": {
+        "schema": {
+          "const": "ninocut.inspect/v1"
+        },
+        "project": {
+          "type": "string"
+        },
+        "width": {
+          "$ref": "#/$defs/u32"
+        },
+        "height": {
+          "$ref": "#/$defs/u32"
+        },
+        "timeline": {
+          "type": "object",
+          "required": [
+            "start",
+            "end"
+          ],
+          "properties": {
+            "start": {
+              "$ref": "#/$defs/u64"
+            },
+            "end": {
+              "$ref": "#/$defs/u64"
+            }
+          },
+          "additionalProperties": false
+        },
+        "frames": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/frame_metadata"
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/render_warning"
+          }
+        },
+        "evidence": {
+          "$ref": "#/$defs/evidence_pack"
+        }
+      },
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "u64": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 18446744073709552000
+    },
+    "phash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{16}$"
+    },
+    "node_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$",
+      "not": {
+        "pattern": "\\.\\."
+      }
+    },
+    "alpha_stats": {
+      "type": "object",
+      "required": [
+        "min",
+        "max",
+        "mean",
+        "transparent_pixels",
+        "partial_pixels",
+        "opaque_pixels",
+        "total_pixels"
+      ],
+      "properties": {
+        "min": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "max": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "mean": {
+          "type": "number"
+        },
+        "transparent_pixels": {
+          "$ref": "#/$defs/u64"
+        },
+        "partial_pixels": {
+          "$ref": "#/$defs/u64"
+        },
+        "opaque_pixels": {
+          "$ref": "#/$defs/u64"
+        },
+        "total_pixels": {
+          "$ref": "#/$defs/u64"
+        }
+      },
+      "additionalProperties": false
+    },
+    "frame_metadata": {
+      "type": "object",
+      "description": "ninocut-verify::FrameMetadata. The perceptual hash is a 16-character lower-case hex string.",
+      "required": [
+        "frame_index",
+        "width",
+        "height",
+        "alpha",
+        "mean_luma",
+        "phash"
+      ],
+      "properties": {
+        "frame_index": {
+          "$ref": "#/$defs/u64"
+        },
+        "width": {
+          "$ref": "#/$defs/u32"
+        },
+        "height": {
+          "$ref": "#/$defs/u32"
+        },
+        "alpha": {
+          "$ref": "#/$defs/alpha_stats"
+        },
+        "mean_luma": {
+          "type": "number"
+        },
+        "phash": {
+          "$ref": "#/$defs/phash"
+        }
+      },
+      "additionalProperties": false
+    },
+    "render_warning": {
+      "type": "object",
+      "description": "ninocut-engine::RenderWarning. `node` is always emitted and is null when the warning is not node-specific.",
+      "required": [
+        "node",
+        "code",
+        "message"
+      ],
+      "properties": {
+        "node": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/node_id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "difference_stats": {
+      "type": "object",
+      "required": [
+        "differing_pixels",
+        "max_delta",
+        "mean_delta",
+        "ratio",
+        "total_pixels"
+      ],
+      "properties": {
+        "differing_pixels": {
+          "$ref": "#/$defs/u64"
+        },
+        "max_delta": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "mean_delta": {
+          "type": "number"
+        },
+        "ratio": {
+          "type": "number"
+        },
+        "total_pixels": {
+          "$ref": "#/$defs/u64"
+        }
+      },
+      "additionalProperties": false
+    },
+    "visual_comparison": {
+      "type": "object",
+      "required": [
+        "reference_phash",
+        "candidate_phash",
+        "phash_distance",
+        "ssim",
+        "windowed_ssim",
+        "difference"
+      ],
+      "properties": {
+        "reference_phash": {
+          "$ref": "#/$defs/phash"
+        },
+        "candidate_phash": {
+          "$ref": "#/$defs/phash"
+        },
+        "phash_distance": {
+          "$ref": "#/$defs/u32"
+        },
+        "ssim": {
+          "type": "number"
+        },
+        "windowed_ssim": {
+          "type": "number"
+        },
+        "psnr_db": {
+          "type": "number",
+          "description": "Omitted when the frames are identical."
+        },
+        "difference": {
+          "$ref": "#/$defs/difference_stats"
+        }
+      },
+      "additionalProperties": false
+    },
+    "reference_comparison": {
+      "type": "object",
+      "required": [
+        "path",
+        "comparison"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "comparison": {
+          "$ref": "#/$defs/visual_comparison"
+        }
+      },
+      "additionalProperties": false
+    },
+    "evidence_summary": {
+      "type": "object",
+      "description": "ninocut-verify::EvidenceSummary counts for one evidence pack.",
+      "required": [
+        "issues",
+        "errors",
+        "warnings",
+        "infos",
+        "crops",
+        "skipped",
+        "max_crops"
+      ],
+      "properties": {
+        "issues": {
+          "$ref": "#/$defs/u32"
+        },
+        "errors": {
+          "$ref": "#/$defs/u32"
+        },
+        "warnings": {
+          "$ref": "#/$defs/u32"
+        },
+        "infos": {
+          "$ref": "#/$defs/u32"
+        },
+        "crops": {
+          "$ref": "#/$defs/u32"
+        },
+        "skipped": {
+          "$ref": "#/$defs/u32"
+        },
+        "max_crops": {
+          "$ref": "#/$defs/u32"
+        }
+      },
+      "additionalProperties": false
+    },
+    "evidence_frame": {
+      "type": "object",
+      "description": "One written evidence pack as reported by the CLI evidence adapter. Paths are display strings.",
+      "required": [
+        "frame_index",
+        "directory",
+        "manifest",
+        "summary"
+      ],
+      "properties": {
+        "frame_index": {
+          "$ref": "#/$defs/u64"
+        },
+        "directory": {
+          "type": "string"
+        },
+        "manifest": {
+          "type": "string"
+        },
+        "summary": {
+          "$ref": "#/$defs/evidence_summary"
+        }
+      },
+      "additionalProperties": false
+    },
+    "evidence_pack": {
+      "type": "object",
+      "description": "Evidence output for a timeline-range inspection.",
+      "required": [
+        "directory",
+        "frames"
+      ],
+      "properties": {
+        "directory": {
+          "type": "string"
+        },
+        "frames": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidence_frame"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

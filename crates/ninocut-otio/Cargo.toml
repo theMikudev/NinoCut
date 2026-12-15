@@ -1,0 +1,12 @@
+[package]
+name = "ninocut-otio"
+description = "OpenTimelineIO import and export for NinoCut."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ninocut-anim = { path = "../ninocut-anim" }
+ninocut-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true

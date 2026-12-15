@@ -1,0 +1,25 @@
+[package]
+name = "ninocut-conformance"
+description = "Golden-frame, cache-soak, and importer-fuzz conformance evidence for NinoCut."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+blake3 = "1"
+ninocut-3d = { path = "../ninocut-3d" }
+ninocut-anim = { path = "../ninocut-anim" }
+ninocut-core.workspace = true
+ninocut-engine = { path = "../ninocut-engine" }
+ninocut-render = { path = "../ninocut-render" }
+ninocut-scene = { path = "../ninocut-scene" }
+ninocut-text = { path = "../ninocut-text" }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+ninocut-html = { path = "../ninocut-html" }
+ninocut-otio = { path = "../ninocut-otio" }
+ninocut-plugins = { path = "../ninocut-plugins" }
+tempfile = "3"
+sysinfo = { version = "0.36", default-features = false, features = ["system"] }

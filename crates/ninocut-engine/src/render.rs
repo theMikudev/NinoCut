@@ -1,0 +1,3389 @@
+//! Scene-to-display-list conversion and rendering.
+
+use std::collections::BTreeMap;
+use std::sync::{Mutex, MutexGuard};
+
+use ninocut_anim::{AnimValue, AnimationSample, PropertyPath};
+use ninocut_core::{BlendMode, Color, FrameIndex, FrameRate, NodeId, Rect, Time, Transform};
+use ninocut_render::display::{Affine, DisplayList, Layer, LayerEffect, StrokeShape};
+use ninocut_render::{Backend, Frame, PixelRect, RenderError, Renderer, MAX_BLUR_RADIUS};
+use ninocut_scene::{CornerRadii, Effect, ImageFit, NodeKind, Scene};
+use ninocut_text::{
+    FontBook, FontStyle, FontWeight, TextAlign as TextCrateAlign, TextRenderer,
+    TextStyle as TextCrateStyle,
+};
+use serde::Serialize;
+
+use crate::assets::AssetMap;
+use crate::cache::{FrameCache, DEFAULT_MAX_BYTES};
+use crate::html_bridge::{self, HtmlCache, HtmlStates};
+use crate::{EngineError, EngineResult};
+
+/// Default frame-cache budget in bytes (256 MiB).
+///
+/// Override it for a renderer with [`SceneRenderer::set_cache_budget`] or by
+/// setting the `NINOCUT_FRAME_CACHE_BYTES` environment variable before the
+/// renderer is constructed. A value of `0` disables frame caching.
+pub const DEFAULT_FRAME_CACHE_BYTES: usize = DEFAULT_MAX_BYTES;
+
+#[derive(Debug, Clone, Copy)]
+pub struct RenderOptions {
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub backend: Backend,
+}
+
+impl Default for RenderOptions {
+    fn default() -> Self {
+        Self {
+            width: None,
+            height: None,
+            backend: Backend::Cpu,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RenderWarning {
+    pub node: Option<NodeId>,
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RenderedFrame {
+    pub frame: Frame,
+    pub warnings: Vec<RenderWarning>,
+    pub backend: Backend,
+}
+
+/// Machine-readable frame-cache memory report for agents, status output, and
+/// conformance evidence.
+///
+/// `bytes` counts RGBA8 frame payload bytes currently retained; `entries` is
+/// the number of cached frames. `within_budget` is the invariant the cache
+/// enforces after every insertion and budget change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct FrameCacheReport {
+    pub budget_bytes: usize,
+    pub bytes: usize,
+    pub entries: usize,
+}
+
+impl FrameCacheReport {
+    #[must_use]
+    pub const fn within_budget(&self) -> bool {
+        self.bytes <= self.budget_bytes
+    }
+}
+
+pub struct SceneRenderer {
+    renderer: Renderer,
+    text: Mutex<TextRenderer>,
+    html: Mutex<HtmlCache>,
+    cache: Mutex<FrameCache>,
+    gpu3d: Mutex<Option<ninocut_3d::GpuSceneRenderer>>,
+}
+
+impl SceneRenderer {
+    pub fn new(backend: Backend) -> EngineResult<Self> {
+        Ok(Self {
+            renderer: Renderer::new(backend)?,
+            text: Mutex::new(TextRenderer::with_system_fonts()),
+            html: Mutex::new(HtmlCache::default()),
+            cache: Mutex::new(FrameCache::with_max_bytes(frame_cache_budget_from_env())),
+            gpu3d: Mutex::new(None),
+        })
+    }
+
+    pub fn auto() -> EngineResult<Self> {
+        Ok(Self {
+            renderer: Renderer::auto()?,
+            text: Mutex::new(TextRenderer::with_system_fonts()),
+            html: Mutex::new(HtmlCache::default()),
+            cache: Mutex::new(FrameCache::with_max_bytes(frame_cache_budget_from_env())),
+            gpu3d: Mutex::new(None),
+        })
+    }
+
+    /// Create a renderer with an explicit bundled font set. Use
+    /// `FontBook::empty()` plus `load_dir` in the installed engine so system
+    /// fonts never affect reference renders.
+    /// Create an auto-selected renderer with an explicit font set.
+    pub fn auto_with_font_book(fonts: FontBook) -> EngineResult<Self> {
+        Ok(Self {
+            renderer: Renderer::auto()?,
+            text: Mutex::new(TextRenderer::new(fonts)),
+            html: Mutex::new(HtmlCache::default()),
+            cache: Mutex::new(FrameCache::with_max_bytes(frame_cache_budget_from_env())),
+            gpu3d: Mutex::new(None),
+        })
+    }
+
+    pub fn with_font_book(backend: Backend, fonts: FontBook) -> EngineResult<Self> {
+        Ok(Self {
+            renderer: Renderer::new(backend)?,
+            text: Mutex::new(TextRenderer::new(fonts)),
+            html: Mutex::new(HtmlCache::default()),
+            cache: Mutex::new(FrameCache::with_max_bytes(frame_cache_budget_from_env())),
+            gpu3d: Mutex::new(None),
+        })
+    }
+
+    /// Create a renderer with an explicit frame-cache budget in bytes.
+    ///
+    /// The budget bounds retained RGBA8 frame payload bytes; least-recently-used
+    /// entries are evicted first. A budget of `0` disables caching.
+    pub fn with_cache_budget(backend: Backend, max_bytes: usize) -> EngineResult<Self> {
+        Ok(Self {
+            renderer: Renderer::new(backend)?,
+            text: Mutex::new(TextRenderer::with_system_fonts()),
+            html: Mutex::new(HtmlCache::default()),
+            cache: Mutex::new(FrameCache::with_max_bytes(max_bytes)),
+            gpu3d: Mutex::new(None),
+        })
+    }
+
+    #[must_use]
+    pub fn backend(&self) -> Backend {
+        self.renderer.backend()
+    }
+
+    #[must_use]
+    pub fn adapter_name(&self) -> Option<&str> {
+        self.renderer.adapter_name()
+    }
+
+    pub fn render(
+        &self,
+        scene: &Scene,
+        assets: &AssetMap,
+        frame_index: FrameIndex,
+        frame_rate: FrameRate,
+        options: RenderOptions,
+    ) -> EngineResult<RenderedFrame> {
+        self.render_with_overlays_and_states(
+            scene,
+            assets,
+            &HtmlStates::new(),
+            &[],
+            frame_index,
+            frame_rate,
+            options,
+        )
+    }
+
+    /// Render a scene while forcing CSS interaction states for HTML nodes.
+    ///
+    /// [`HtmlStates`] maps an HTML node id to the `:hover`, `:focus`, and
+    /// `:active` states the HTML compiler must treat as true. An empty map is
+    /// identical to [`Self::render`]. The states participate in both the HTML
+    /// compile cache key and the frame cache key, so clearing the map returns
+    /// the default pixels.
+    pub fn render_with_states(
+        &self,
+        scene: &Scene,
+        assets: &AssetMap,
+        states: &HtmlStates,
+        frame_index: FrameIndex,
+        frame_rate: FrameRate,
+        options: RenderOptions,
+    ) -> EngineResult<RenderedFrame> {
+        self.render_with_overlays_and_states(
+            scene,
+            assets,
+            states,
+            &[],
+            frame_index,
+            frame_rate,
+            options,
+        )
+    }
+
+    /// Render a scene with decoded timeline/media frames composited on top.
+    pub fn render_with_overlays(
+        &self,
+        scene: &Scene,
+        assets: &AssetMap,
+        overlays: &[crate::timeline::TimelineOverlay],
+        frame_index: FrameIndex,
+        frame_rate: FrameRate,
+        options: RenderOptions,
+    ) -> EngineResult<RenderedFrame> {
+        self.render_with_overlays_and_states(
+            scene,
+            assets,
+            &HtmlStates::new(),
+            overlays,
+            frame_index,
+            frame_rate,
+            options,
+        )
+    }
+
+    /// Render a scene with timeline overlays and forced HTML interaction
+    /// states.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_with_overlays_and_states(
+        &self,
+        scene: &Scene,
+        assets: &AssetMap,
+        html_states: &HtmlStates,
+        overlays: &[crate::timeline::TimelineOverlay],
+        frame_index: FrameIndex,
+        frame_rate: FrameRate,
+        options: RenderOptions,
+    ) -> EngineResult<RenderedFrame> {
+        let setup = self.render_setup(
+            scene,
+            assets,
+            html_states,
+            overlays,
+            frame_index,
+            frame_rate,
+            options,
+        )?;
+        if let Some(cached) = lock_cache(&self.cache).get(&setup.cache_key) {
+            return Ok((*cached).clone());
+        }
+        let (display, warnings) = self.build_display(
+            scene,
+            assets,
+            html_states,
+            overlays,
+            frame_index,
+            frame_rate,
+            setup.width,
+            setup.height,
+        )?;
+        self.finish_full_render(display, setup.cache_key, warnings)
+    }
+
+    /// Re-render only the pixels inside `dirty` and merge them into
+    /// `previous`.
+    ///
+    /// This builds the same display list and cache identity as
+    /// [`Self::render_with_states`], renders only the dirty region on the CPU
+    /// reference path, and returns a full-size frame: pixels outside `dirty`
+    /// are copied byte-for-byte from `previous`, pixels inside come from the
+    /// region render. For scenes without target-sized effects the result is
+    /// byte-identical to a full [`Self::render`] inside and outside `dirty`,
+    /// provided `previous` is the full frame of the same scene state and
+    /// `dirty` covers every changed pixel.
+    ///
+    /// Blur and shadow effects run on target-sized buffers, so a display list
+    /// that contains any effect (or a dirty rectangle that cannot be clamped
+    /// to the target) falls back to a complete render and reports a
+    /// machine-readable [`RenderWarning`] with code
+    /// `partial_render_fallback`. An empty or non-positive dirty rectangle is
+    /// a no-op that returns `previous` unchanged.
+    ///
+    /// Callers can compute a conservative dirty union with
+    /// [`dirty_rect_for_nodes`] and [`node_world_bounds`]. Partial results
+    /// are never inserted into the frame cache because their pixels outside
+    /// the region come from the caller; the full-render fallback does populate
+    /// the cache.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_dirty(
+        &self,
+        scene: &Scene,
+        assets: &AssetMap,
+        states: &HtmlStates,
+        frame_index: FrameIndex,
+        frame_rate: FrameRate,
+        options: RenderOptions,
+        previous: &Frame,
+        dirty: Rect,
+    ) -> EngineResult<RenderedFrame> {
+        let setup = self.render_setup(
+            scene,
+            assets,
+            states,
+            &[],
+            frame_index,
+            frame_rate,
+            options,
+        )?;
+
+        if previous.width() != setup.width || previous.height() != setup.height {
+            let mut rendered = self.render_with_states(
+                scene,
+                assets,
+                states,
+                frame_index,
+                frame_rate,
+                options,
+            )?;
+            rendered.warnings.push(partial_render_fallback(format!(
+                "previous frame is {}x{} but the render target is {}x{}",
+                previous.width(),
+                previous.height(),
+                setup.width,
+                setup.height
+            )));
+            return Ok(rendered);
+        }
+
+        let finite = dirty.x.is_finite()
+            && dirty.y.is_finite()
+            && dirty.width.is_finite()
+            && dirty.height.is_finite();
+        if finite && (dirty.width <= 0.0 || dirty.height <= 0.0) {
+            return Ok(RenderedFrame {
+                frame: previous.clone(),
+                warnings: Vec::new(),
+                backend: self.renderer.backend(),
+            });
+        }
+
+        let (display, mut warnings) = self.build_display(
+            scene,
+            assets,
+            states,
+            &[],
+            frame_index,
+            frame_rate,
+            setup.width,
+            setup.height,
+        )?;
+
+        if !finite {
+            warnings.push(partial_render_fallback(
+                "dirty rectangle coordinates are not finite",
+            ));
+            return self.finish_full_render(display, setup.cache_key, warnings);
+        }
+
+        let region = match PixelRect::from_rect(dirty, setup.width, setup.height) {
+            Ok(region) => region,
+            Err(error) => {
+                warnings.push(partial_render_fallback(error.to_string()));
+                return self.finish_full_render(display, setup.cache_key, warnings);
+            }
+        };
+        if region.is_full(setup.width, setup.height) {
+            return self.finish_full_render(display, setup.cache_key, warnings);
+        }
+
+        match self.renderer.render_region_outcome(&display, dirty) {
+            Ok(outcome) => {
+                push_backend_warnings(&mut warnings, outcome.warnings);
+                let mut frame = previous.clone();
+                frame.blit_from(&outcome.frame, region.x, region.y)?;
+                Ok(RenderedFrame {
+                    frame,
+                    warnings,
+                    backend: outcome.backend,
+                })
+            }
+            Err(RenderError::RegionUnsupported(reason)) => {
+                warnings.push(partial_render_fallback(reason));
+                self.finish_full_render(display, setup.cache_key, warnings)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_setup(
+        &self,
+        scene: &Scene,
+        assets: &AssetMap,
+        html_states: &HtmlStates,
+        overlays: &[crate::timeline::TimelineOverlay],
+        frame_index: FrameIndex,
+        frame_rate: FrameRate,
+        options: RenderOptions,
+    ) -> EngineResult<RenderSetup> {
+        scene.validate()?;
+        if frame_rate.numerator == 0 || frame_rate.denominator == 0 {
+            return Err(EngineError::invalid("frame rate must be positive"));
+        }
+        let width = options
+            .width
+            .unwrap_or_else(|| scene.width().round().max(1.0) as u32);
+        let height = options
+            .height
+            .unwrap_or_else(|| scene.height().round().max(1.0) as u32);
+        if width == 0 || height == 0 {
+            return Err(EngineError::invalid("render size must be positive"));
+        }
+        let cache_key = render_cache_key(
+            scene,
+            assets,
+            html_states,
+            overlays,
+            frame_index,
+            frame_rate,
+            width,
+            height,
+            self.renderer.backend(),
+        )?;
+        Ok(RenderSetup {
+            width,
+            height,
+            cache_key,
+        })
+    }
+
+    /// Build the display list shared by full and partial renders.
+    #[allow(clippy::too_many_arguments)]
+    fn build_display(
+        &self,
+        scene: &Scene,
+        assets: &AssetMap,
+        html_states: &HtmlStates,
+        overlays: &[crate::timeline::TimelineOverlay],
+        frame_index: FrameIndex,
+        frame_rate: FrameRate,
+        width: u32,
+        height: u32,
+    ) -> EngineResult<(DisplayList, Vec<RenderWarning>)> {
+        let time = Time::from_frames(frame_index, frame_rate);
+        let samples = scene.evaluate_scene_animations(time)?;
+        let mut display = DisplayList::new(width, height).with_background(scene.background());
+        let root_affine = Affine {
+            m11: width as f32 / scene.width(),
+            m22: height as f32 / scene.height(),
+            ..Affine::IDENTITY
+        };
+        let mut warnings = Vec::new();
+        for root in scene.roots() {
+            visit(
+                scene,
+                assets,
+                root,
+                root_affine,
+                1.0,
+                true,
+                time,
+                &samples,
+                &self.text,
+                &self.html,
+                html_states,
+                &self.gpu3d,
+                self.renderer.backend() == Backend::Gpu,
+                &mut display,
+                &mut warnings,
+            );
+        }
+
+        for overlay in overlays {
+            if overlay.opacity <= 0.0 {
+                continue;
+            }
+            let image_width = overlay.frame.width() as f32;
+            let image_height = overlay.frame.height() as f32;
+            if image_width <= 0.0 || image_height <= 0.0 {
+                continue;
+            }
+            let scale = (width as f32 / image_width).max(height as f32 / image_height);
+            let drawn_width = image_width * scale;
+            let drawn_height = image_height * scale;
+            let bounds = Rect::new(
+                (width as f32 - drawn_width) * 0.5,
+                (height as f32 - drawn_height) * 0.5,
+                drawn_width,
+                drawn_height,
+            );
+            let mut layer = Layer::image(
+                overlay.id.clone(),
+                bounds,
+                std::sync::Arc::clone(&overlay.frame),
+            )
+            .with_opacity(overlay.opacity.clamp(0.0, 1.0))
+            .with_clip(Rect::new(0.0, 0.0, width as f32, height as f32));
+            if let Some(transition) = &overlay.transition {
+                if transition.kind == ninocut_anim::TransitionKind::Wipe {
+                    let visible = transition.visible.clamp(0.0, 1.0);
+                    layer = layer.with_clip(Rect::new(
+                        0.0,
+                        0.0,
+                        width as f32 * visible,
+                        height as f32,
+                    ));
+                }
+            }
+            display.push(layer);
+        }
+
+        Ok((display, warnings))
+    }
+
+    fn finish_full_render(
+        &self,
+        display: DisplayList,
+        cache_key: String,
+        mut warnings: Vec<RenderWarning>,
+    ) -> EngineResult<RenderedFrame> {
+        let outcome = self.renderer.render_outcome(&display)?;
+        // Backend warnings (for example a GPU-to-CPU fallback) are reported
+        // through the same machine-readable channel as scene warnings.
+        push_backend_warnings(&mut warnings, outcome.warnings);
+        let rendered = RenderedFrame {
+            frame: outcome.frame,
+            warnings,
+            backend: outcome.backend,
+        };
+        lock_cache(&self.cache).insert(cache_key, rendered.clone());
+        Ok(rendered)
+    }
+
+    pub fn clear_cache(&self) {
+        lock_cache(&self.cache).clear();
+    }
+
+    /// Change the frame-cache byte budget immediately, evicting oldest entries
+    /// until the cache fits. `0` disables caching.
+    pub fn set_cache_budget(&self, max_bytes: usize) {
+        lock_cache(&self.cache).set_max_bytes(max_bytes);
+    }
+
+    #[must_use]
+    pub fn cache_budget(&self) -> usize {
+        lock_cache(&self.cache).max_bytes()
+    }
+
+    #[must_use]
+    pub fn cache_bytes(&self) -> usize {
+        lock_cache(&self.cache).bytes()
+    }
+
+    #[must_use]
+    pub fn cache_entries(&self) -> usize {
+        lock_cache(&self.cache).len()
+    }
+
+    /// Memory budget report for agents: budget, retained bytes, and entries.
+    #[must_use]
+    pub fn cache_report(&self) -> FrameCacheReport {
+        let cache = lock_cache(&self.cache);
+        FrameCacheReport {
+            budget_bytes: cache.max_bytes(),
+            bytes: cache.bytes(),
+            entries: cache.len(),
+        }
+    }
+}
+
+struct RenderSetup {
+    width: u32,
+    height: u32,
+    cache_key: String,
+}
+
+/// World-space axis-aligned bounds of one node's painted content, in target
+/// pixels, using the scene's static node transforms.
+///
+/// The result includes the scene-to-target scale that the renderer applies.
+/// Animated transforms are not sampled; callers tracking animation should
+/// union the bounds at the relevant times. [`None`] means the node does not
+/// exist, is invisible, or has no visible subtree. Effects, HTML nodes without
+/// materialized children, and unsized 3D meshes return the whole target
+/// rectangle because their painted extent is not known without rasterizing.
+///
+/// This is a conservative helper for [`SceneRenderer::render_dirty`]: the
+/// dirty rectangle should be the union of the bounds before and after a
+/// mutation.
+pub fn node_world_bounds(
+    scene: &Scene,
+    node: &NodeId,
+    width: u32,
+    height: u32,
+) -> EngineResult<Option<Rect>> {
+    if width == 0 || height == 0 {
+        return Err(EngineError::invalid("render size must be positive"));
+    }
+    if !(scene.width() > 0.0) || !(scene.height() > 0.0) {
+        return Err(EngineError::invalid("scene size must be positive"));
+    }
+    if scene.node(node).is_none() {
+        return Ok(None);
+    }
+    if !node_chain_is_visible(scene, node) {
+        return Ok(None);
+    }
+    let full = Rect::new(0.0, 0.0, width as f32, height as f32);
+    if node_chain_has_effects(scene, node) {
+        return Ok(Some(full));
+    }
+    let root_affine = Affine {
+        m11: width as f32 / scene.width(),
+        m22: height as f32 / scene.height(),
+        ..Affine::IDENTITY
+    };
+    let Some(parent_affine) = ancestor_affine(scene, node, root_affine) else {
+        return Ok(None);
+    };
+    Ok(node_bounds(scene, node, parent_affine, width, height))
+}
+
+/// Union of [`node_world_bounds`] for several nodes, clamped to integer
+/// target pixels with the same floor/ceil rule as
+/// [`PixelRect::from_rect`].
+///
+/// Callers compute the changed area by unioning the result for the scene
+/// before and after a mutation. Nodes missing from the scene are skipped.
+pub fn dirty_rect_for_nodes(
+    scene: &Scene,
+    nodes: &[NodeId],
+    width: u32,
+    height: u32,
+) -> EngineResult<Option<Rect>> {
+    if width == 0 || height == 0 {
+        return Err(EngineError::invalid("render size must be positive"));
+    }
+    let mut union: Option<Rect> = None;
+    for node in nodes {
+        if let Some(bounds) = node_world_bounds(scene, node, width, height)? {
+            union = Some(match union {
+                Some(current) => current.union(bounds),
+                None => bounds,
+            });
+        }
+    }
+    Ok(union.and_then(|bounds| clamp_bounds_to_pixels(bounds, width, height)))
+}
+
+fn clamp_bounds_to_pixels(bounds: Rect, width: u32, height: u32) -> Option<Rect> {
+    if !bounds.x.is_finite()
+        || !bounds.y.is_finite()
+        || !bounds.width.is_finite()
+        || !bounds.height.is_finite()
+    {
+        return Some(Rect::new(0.0, 0.0, width as f32, height as f32));
+    }
+    let max_x = width as f32;
+    let max_y = height as f32;
+    let left = bounds.left().floor().clamp(0.0, max_x);
+    let top = bounds.top().floor().clamp(0.0, max_y);
+    let right = bounds.right().ceil().clamp(0.0, max_x);
+    let bottom = bounds.bottom().ceil().clamp(0.0, max_y);
+    if left >= right || top >= bottom {
+        None
+    } else {
+        Some(Rect::new(left, top, right - left, bottom - top))
+    }
+}
+
+fn node_chain_is_visible(scene: &Scene, node: &NodeId) -> bool {
+    let mut current = Some(node.clone());
+    while let Some(id) = current {
+        let Some(found) = scene.node(&id) else {
+            return false;
+        };
+        if !found.visible || !found.opacity.is_finite() || found.opacity <= 0.0 {
+            return false;
+        }
+        current = found.parent.clone();
+    }
+    true
+}
+
+fn node_chain_has_effects(scene: &Scene, node: &NodeId) -> bool {
+    let mut current = Some(node.clone());
+    while let Some(id) = current {
+        let Some(found) = scene.node(&id) else {
+            return false;
+        };
+        if !found.effects.is_empty() {
+            return true;
+        }
+        current = found.parent.clone();
+    }
+    false
+}
+
+fn ancestor_affine(scene: &Scene, node: &NodeId, root_affine: Affine) -> Option<Affine> {
+    let mut chain = Vec::new();
+    let mut current = scene.node(node)?.parent.clone();
+    while let Some(id) = current {
+        let ancestor = scene.node(&id)?;
+        chain.push(ancestor);
+        current = ancestor.parent.clone();
+    }
+    let mut affine = root_affine;
+    for ancestor in chain.into_iter().rev() {
+        let bounds = ancestor.local_bounds();
+        affine = affine.compose(Affine::from_transform(bounds, ancestor.transform));
+    }
+    Some(affine)
+}
+
+fn node_bounds(
+    scene: &Scene,
+    node: &NodeId,
+    parent_affine: Affine,
+    width: u32,
+    height: u32,
+) -> Option<Rect> {
+    let found = scene.node(node)?;
+    if !found.visible || !found.opacity.is_finite() || found.opacity <= 0.0 {
+        return None;
+    }
+    let local_bounds = found.local_bounds();
+    let world = parent_affine.compose(Affine::from_transform(local_bounds, found.transform));
+    let full = Rect::new(0.0, 0.0, width as f32, height as f32);
+    if !found.effects.is_empty() {
+        return Some(full);
+    }
+    match &found.kind {
+        NodeKind::Group => child_bounds(scene, node, world, width, height),
+        NodeKind::Html { .. } => {
+            if scene.children(node).map_or(true, |children| children.is_empty()) {
+                Some(full)
+            } else {
+                child_bounds(scene, node, world, width, height)
+            }
+        }
+        NodeKind::Mesh3D { size: None, .. } => Some(full),
+        _ => Some(world.transform_rect(local_bounds)),
+    }
+}
+
+fn child_bounds(
+    scene: &Scene,
+    node: &NodeId,
+    parent_affine: Affine,
+    width: u32,
+    height: u32,
+) -> Option<Rect> {
+    let mut union: Option<Rect> = None;
+    for child in scene.children(node).unwrap_or(&[]) {
+        if let Some(bounds) = node_bounds(scene, child, parent_affine, width, height) {
+            union = Some(match union {
+                Some(current) => current.union(bounds),
+                None => bounds,
+            });
+        }
+    }
+    union
+}
+
+/// Read `NINOCUT_FRAME_CACHE_BYTES` for the default constructors. Missing,
+/// non-numeric, and negative values fall back to [`DEFAULT_FRAME_CACHE_BYTES`].
+fn frame_cache_budget_from_env() -> usize {
+    parse_frame_cache_budget(std::env::var("NINOCUT_FRAME_CACHE_BYTES").ok().as_deref())
+}
+
+fn parse_frame_cache_budget(value: Option<&str>) -> usize {
+    value
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map_or(DEFAULT_FRAME_CACHE_BYTES, |value| {
+            usize::try_from(value).unwrap_or(usize::MAX)
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_cache_key(
+    scene: &Scene,
+    assets: &AssetMap,
+    html_states: &HtmlStates,
+    overlays: &[crate::timeline::TimelineOverlay],
+    frame_index: FrameIndex,
+    frame_rate: FrameRate,
+    width: u32,
+    height: u32,
+    backend: Backend,
+) -> EngineResult<String> {
+    let scene_hash = scene.content_hash_hex()?;
+    let asset_hash = assets.content_hash_hex();
+    let numerator = frame_rate.numerator;
+    let denominator = frame_rate.denominator;
+    let mut key = format!(
+        "{scene_hash}:{asset_hash}:{frame_index}:{numerator}/{denominator}:{width}x{height}:{backend:?}"
+    );
+    // Forced interaction states change the compiled HTML, so they are part of
+    // the frame cache key. Length-prefixed element ids keep the encoding
+    // unambiguous for arbitrary attribute values.
+    for (node, forced) in html_states {
+        key.push('|');
+        key.push_str(node.as_str());
+        key.push('=');
+        for (element, states) in forced.iter() {
+            let length = element.len().to_string();
+            key.push_str(&length);
+            key.push(':');
+            key.push_str(element);
+            for state in states.iter() {
+                key.push_str(state.as_str());
+                key.push('+');
+            }
+            key.push(',');
+        }
+    }
+    for overlay in overlays {
+        let hash = overlay.frame.content_hash();
+        let _ = std::fmt::Write::write_fmt(
+            &mut key,
+            format_args!(
+                ":{}:{}:{:08x}",
+                overlay.id.as_str(),
+                overlay.opacity.to_bits(),
+                u32::from_le_bytes([hash[0], hash[1], hash[2], hash[3]])
+            ),
+        );
+    }
+    Ok(key)
+}
+
+fn visit(
+    scene: &Scene,
+    assets: &AssetMap,
+    id: &NodeId,
+    parent_affine: Affine,
+    parent_opacity: f32,
+    parent_visible: bool,
+    time: Time,
+    samples: &BTreeMap<NodeId, AnimationSample>,
+    text_renderer: &Mutex<TextRenderer>,
+    html_cache: &Mutex<HtmlCache>,
+    html_states: &HtmlStates,
+    gpu3d: &Mutex<Option<ninocut_3d::GpuSceneRenderer>>,
+    use_gpu_3d: bool,
+    display: &mut DisplayList,
+    warnings: &mut Vec<RenderWarning>,
+) {
+    let Some(node) = scene.node(id) else {
+        return;
+    };
+
+    let mut transform = node.transform;
+    let mut opacity = node.opacity;
+    let mut visible = node.visible;
+    let mut fill_override = None;
+    if let Some(sample) = samples.get(id) {
+        apply_sample(sample, &mut transform, &mut opacity, &mut visible, &mut fill_override);
+    }
+
+    let effective_visible = parent_visible && visible;
+    let effective_opacity = (parent_opacity * opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    if !effective_visible || effective_opacity <= 0.0 {
+        return;
+    }
+
+    let static_bounds = node.local_bounds();
+    let content_width = static_bounds.width;
+    let content_height = static_bounds.height;
+    let local_bounds = Rect::new(
+        -transform.anchor.x * content_width,
+        -transform.anchor.y * content_height,
+        content_width,
+        content_height,
+    );
+    let local_affine = Affine::from_transform(local_bounds, transform);
+    let world = parent_affine.compose(local_affine);
+
+    let fill = fill_override.or(node.material.fill);
+
+    match &node.kind {
+        NodeKind::Group => {
+            warn_unsupported_stroke(node, id, warnings);
+            warn_container_effects(node, id, warnings);
+        }
+        NodeKind::Rect { corner_radii, .. } => {
+            let radius = uniform_radius(*corner_radii, id, warnings);
+            let effects = layer_effects(&node.effects, id, warnings);
+            push_shape(
+                display,
+                id,
+                node,
+                local_bounds,
+                world,
+                effective_opacity,
+                fill,
+                StrokeShape::RoundedRect { radius },
+                effects,
+                warnings,
+            );
+        }
+        NodeKind::Ellipse { .. } => {
+            let effects = layer_effects(&node.effects, id, warnings);
+            push_shape(
+                display,
+                id,
+                node,
+                local_bounds,
+                world,
+                effective_opacity,
+                fill,
+                StrokeShape::Ellipse,
+                effects,
+                warnings,
+            );
+        }
+        NodeKind::Image { asset, fit, .. } => match assets.image(asset) {
+            Some(image) => {
+                warn_unsupported_stroke(node, id, warnings);
+                let layer_bounds = fitted_bounds(local_bounds, image.width(), image.height(), *fit);
+                let mut layer = Layer::image(id.clone(), layer_bounds, std::sync::Arc::clone(image));
+                if *fit != ImageFit::Fill {
+                    layer = layer.with_clip(world.transform_rect(local_bounds));
+                    if world.m12.abs() > 1.0e-4 || world.m21.abs() > 1.0e-4 {
+                        warning(
+                            warnings,
+                            id,
+                            "clip_approximated",
+                            "axis-aligned image clipping is approximate for rotated nodes",
+                        );
+                    }
+                }
+                let effects = layer_effects(&node.effects, id, warnings);
+                push_layers(
+                    display,
+                    id,
+                    world,
+                    effective_opacity,
+                    node.blend_mode,
+                    effects,
+                    vec![layer],
+                );
+            }
+            None => warning(
+                warnings,
+                id,
+                "missing_asset",
+                "image asset is not available in the asset map",
+            ),
+        },
+        NodeKind::Text { content, style, .. } => {
+            warn_unsupported_stroke(node, id, warnings);
+            if !content.trim().is_empty() && content_width > 0.0 && content_height > 0.0 {
+                let mut text_style = scene_text_style(style);
+                if text_style.max_width.is_none() {
+                    text_style.max_width = Some(content_width.max(1.0));
+                }
+                let width = content_width.round().max(1.0) as u32;
+                let height = content_height.round().max(1.0) as u32;
+                let mut text = lock_text(text_renderer);
+                match text.render(content, &text_style, width, height) {
+                    Ok(rendered) => {
+                        if !rendered.warnings().is_empty() {
+                            warning(
+                                warnings,
+                                id,
+                                "text_warning",
+                                "text shaping produced warnings (missing font or glyph, or truncation)",
+                            );
+                        }
+                        let frame = std::sync::Arc::new(rendered.frame);
+                        let layer = Layer::image(id.clone(), local_bounds, frame);
+                        let effects = layer_effects(&node.effects, id, warnings);
+                        push_layers(
+                            display,
+                            id,
+                            world,
+                            effective_opacity,
+                            node.blend_mode,
+                            effects,
+                            vec![layer],
+                        );
+                    }
+                    Err(error) => warning(
+                        warnings,
+                        id,
+                        "text_error",
+                        &format!("text rasterization failed: {error}"),
+                    ),
+                }
+            }
+        }
+        NodeKind::Video { asset, .. } => {
+            warn_unsupported_stroke(node, id, warnings);
+            // Video nodes carry no fit field, so they follow the same default
+            // as image nodes: cover the node box and clip to it. The CLI
+            // decodes the source frame for the playhead into the asset map
+            // before rendering; the engine itself never touches media files.
+            let fit = ImageFit::Cover;
+            match assets.video_frame(asset) {
+                Some(frame) => {
+                    let layer_bounds =
+                        fitted_bounds(local_bounds, frame.width(), frame.height(), fit);
+                    let mut layer =
+                        Layer::image(id.clone(), layer_bounds, std::sync::Arc::clone(frame));
+                    layer = layer.with_clip(world.transform_rect(local_bounds));
+                    if world.m12.abs() > 1.0e-4 || world.m21.abs() > 1.0e-4 {
+                        warning(
+                            warnings,
+                            id,
+                            "clip_approximated",
+                            "axis-aligned video clipping is approximate for rotated nodes",
+                        );
+                    }
+                    let effects = layer_effects(&node.effects, id, warnings);
+                    push_layers(
+                        display,
+                        id,
+                        world,
+                        effective_opacity,
+                        node.blend_mode,
+                        effects,
+                        vec![layer],
+                    );
+                }
+                None => warning(
+                    warnings,
+                    id,
+                    "missing_video_asset",
+                    "video frame is not available in the asset map; decode the current source frame before rendering",
+                ),
+            }
+        }
+        NodeKind::Html { markup, .. } => {
+            warn_unsupported_stroke(node, id, warnings);
+            if scene
+                .children(id)
+                .map_or(true, |children| children.is_empty())
+            {
+                let effects = layer_effects(&node.effects, id, warnings);
+                let start = display.layers.len();
+                // With effects the layers are rendered into a group and the
+                // group's opacity is applied once at composite time.
+                let opacity = if effects.is_empty() {
+                    effective_opacity
+                } else {
+                    1.0
+                };
+                html_bridge::append_html(
+                    id,
+                    markup,
+                    html_states.get(id),
+                    local_bounds,
+                    world,
+                    opacity,
+                    html_cache,
+                    text_renderer,
+                    display,
+                    warnings,
+                );
+                if !effects.is_empty() && display.layers.len() > start {
+                    let inner = display.layers.split_off(start);
+                    display.push(
+                        Layer::group(id.clone(), inner)
+                            .with_opacity(effective_opacity)
+                            .with_blend(node.blend_mode)
+                            .with_effects(effects),
+                    );
+                }
+            } else {
+                warn_container_effects(node, id, warnings);
+            }
+        }
+        NodeKind::Mesh3D { asset, size } => match assets.model(asset) {
+            Some(model) => {
+                warn_unsupported_stroke(node, id, warnings);
+                let (render_width, render_height, render_bounds) = if size.is_some()
+                    && content_width > 0.0
+                    && content_height > 0.0
+                {
+                    (
+                        content_width.round().max(1.0) as u32,
+                        content_height.round().max(1.0) as u32,
+                        local_bounds,
+                    )
+                } else {
+                    (
+                        scene.width().round().max(1.0) as u32,
+                        scene.height().round().max(1.0) as u32,
+                        Rect::new(0.0, 0.0, scene.width(), scene.height()),
+                    )
+                };
+                let camera_node = model.nodes.iter().position(|node| node.camera.is_some());
+                let camera = camera_node
+                    .and_then(|node| ninocut_3d::ViewCamera::from_scene(model, node).ok())
+                    .or_else(|| {
+                        ninocut_3d::ViewCamera::perspective(
+                            ninocut_3d::Vec3::new(0.0, 0.0, 3.0),
+                            ninocut_3d::Vec3::ZERO,
+                            ninocut_3d::Vec3::new(0.0, 1.0, 0.0),
+                            std::f32::consts::FRAC_PI_3,
+                            0.1,
+                            100.0,
+                        )
+                        .ok()
+                    });
+                match camera {
+                    Some(camera) => {
+                        let options = ninocut_3d::RenderOptions::new(render_width, render_height)
+                            .with_background(Color::TRANSPARENT);
+                        let playback = (!model.animations.is_empty()).then(|| {
+                            ninocut_3d::AnimationPlayback::new(0, time).with_looping(true)
+                        });
+                        let rendered = if use_gpu_3d {
+                            let mut slot = lock_gpu3d(gpu3d);
+                            if slot.is_none() {
+                                match ninocut_3d::GpuSceneRenderer::new() {
+                                    Ok(gpu) => *slot = Some(gpu),
+                                    Err(error) => warning(
+                                        warnings,
+                                        id,
+                                        "gpu_3d_unavailable",
+                                        &format!("GPU 3D renderer unavailable: {error}"),
+                                    ),
+                                }
+                            }
+                            match slot.as_ref() {
+                                Some(gpu) => match gpu.render(
+                                    model,
+                                    &camera,
+                                    &options,
+                                    playback.as_ref(),
+                                ) {
+                                    Ok(output) => Ok(output),
+                                    Err(error) => {
+                                        warning(
+                                            warnings,
+                                            id,
+                                            "gpu_3d_fallback",
+                                            &format!("GPU 3D render failed; using CPU: {error}"),
+                                        );
+                                        ninocut_3d::render_animated_scene(
+                                            model,
+                                            &camera,
+                                            &options,
+                                            playback.as_ref(),
+                                        )
+                                    }
+                                },
+                                None => ninocut_3d::render_animated_scene(
+                                    model,
+                                    &camera,
+                                    &options,
+                                    playback.as_ref(),
+                                ),
+                            }
+                        } else {
+                            ninocut_3d::render_animated_scene(
+                                model,
+                                &camera,
+                                &options,
+                                playback.as_ref(),
+                            )
+                        };
+                        match rendered {
+                            Ok(output) => {
+                                let layer = Layer::image(
+                                    id.clone(),
+                                    render_bounds,
+                                    std::sync::Arc::new(output.into_frame()),
+                                );
+                                let effects = layer_effects(&node.effects, id, warnings);
+                                push_layers(
+                                    display,
+                                    id,
+                                    world,
+                                    effective_opacity,
+                                    node.blend_mode,
+                                    effects,
+                                    vec![layer],
+                                );
+                            }
+                            Err(error) => warning(
+                                warnings,
+                                id,
+                                "3d_render_error",
+                                &format!("3D render failed: {error}"),
+                            ),
+                        }
+                    }
+                    None => warning(
+                        warnings,
+                        id,
+                        "3d_camera_error",
+                        "3D asset has no usable camera and the fallback failed",
+                    ),
+                }
+            }
+            None => warning(
+                warnings,
+                id,
+                "missing_3d_asset",
+                "3D model asset is not available in the asset map",
+            ),
+        },
+    }
+
+    for child in scene.children(id).unwrap_or(&[]) {
+        visit(
+            scene,
+            assets,
+            child,
+            world,
+            effective_opacity,
+            effective_visible,
+            time,
+            samples,
+            text_renderer,
+            html_cache,
+            html_states,
+            gpu3d,
+            use_gpu_3d,
+            display,
+            warnings,
+        );
+    }
+}
+
+fn apply_sample(
+    sample: &AnimationSample,
+    transform: &mut Transform,
+    opacity: &mut f32,
+    visible: &mut bool,
+    fill: &mut Option<Color>,
+) {
+    if let Some(AnimValue::Transform { value }) = sample.get(&PropertyPath::Transform) {
+        *transform = *value;
+    }
+    if let Some(AnimValue::Vec3 { value }) = sample.get(&PropertyPath::Position) {
+        transform.position = *value;
+    }
+    if let Some(AnimValue::Vec3 { value }) = sample.get(&PropertyPath::Rotation) {
+        transform.rotation = *value;
+    }
+    if let Some(AnimValue::Vec3 { value }) = sample.get(&PropertyPath::Scale) {
+        transform.scale = *value;
+    }
+    if let Some(AnimValue::Scalar { value }) = sample.get(&PropertyPath::Opacity) {
+        *opacity = *value;
+    }
+    if let Some(AnimValue::Bool { value }) = sample.get(&PropertyPath::Visible) {
+        *visible = *value;
+    }
+    if let Some(AnimValue::Color { value }) = sample.get(&PropertyPath::FillColor) {
+        *fill = Some(*value);
+    }
+}
+
+fn uniform_radius(
+    radii: CornerRadii,
+    id: &NodeId,
+    warnings: &mut Vec<RenderWarning>,
+) -> f32 {
+    let values = [
+        radii.top_left,
+        radii.top_right,
+        radii.bottom_right,
+        radii.bottom_left,
+    ];
+    let minimum = values.iter().copied().fold(f32::INFINITY, f32::min);
+    let maximum = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    if (maximum - minimum).abs() <= 1.0e-4 {
+        minimum.max(0.0)
+    } else {
+        warning(
+            warnings,
+            id,
+            "approximated_corner_radii",
+            "non-uniform corner radii are rendered with the minimum radius",
+        );
+        minimum.max(0.0)
+    }
+}
+
+/// Map scene effects onto deterministic renderer effects, reporting radii
+/// that the rasterizers clamp.
+fn layer_effects(
+    effects: &[Effect],
+    id: &NodeId,
+    warnings: &mut Vec<RenderWarning>,
+) -> Vec<LayerEffect> {
+    let mut mapped = Vec::with_capacity(effects.len());
+    for effect in effects {
+        match *effect {
+            Effect::Blur { radius } => {
+                warn_clamped_radius(radius, "blur", id, warnings);
+                mapped.push(LayerEffect::Blur { radius });
+            }
+            Effect::Shadow {
+                color,
+                offset,
+                blur,
+            } => {
+                warn_clamped_radius(blur, "shadow blur", id, warnings);
+                mapped.push(LayerEffect::Shadow {
+                    color,
+                    offset,
+                    blur,
+                });
+            }
+        }
+    }
+    mapped
+}
+
+fn warn_clamped_radius(
+    radius: f32,
+    label: &str,
+    id: &NodeId,
+    warnings: &mut Vec<RenderWarning>,
+) {
+    if radius.is_finite() && radius > MAX_BLUR_RADIUS {
+        warning(
+            warnings,
+            id,
+            "effect_radius_clamped",
+            &format!(
+                "{label} radius {radius} is clamped to the supported maximum of {MAX_BLUR_RADIUS} target pixels"
+            ),
+        );
+    }
+}
+
+fn warn_unsupported_stroke(
+    node: &ninocut_scene::Node,
+    id: &NodeId,
+    warnings: &mut Vec<RenderWarning>,
+) {
+    if node.material.stroke.is_some() {
+        warning(
+            warnings,
+            id,
+            "unsupported_stroke",
+            "strokes are only rendered for rect and ellipse nodes; this stroke is skipped",
+        );
+    }
+}
+
+fn warn_container_effects(
+    node: &ninocut_scene::Node,
+    id: &NodeId,
+    warnings: &mut Vec<RenderWarning>,
+) {
+    if !node.effects.is_empty() {
+        warning(
+            warnings,
+            id,
+            "unsupported_effect_on_group",
+            "effects on group or materialized HTML nodes are not rendered; apply them to the node's content",
+        );
+    }
+}
+
+/// Push a node's paint layers. A single paint layer without effects is emitted
+/// directly. Multiple paint layers (fill plus stroke) and nodes with effects
+/// are wrapped in a paint group so that opacity, blend mode, and effects see
+/// the combined content instead of each layer separately.
+fn push_layers(
+    display: &mut DisplayList,
+    id: &NodeId,
+    world: Affine,
+    opacity: f32,
+    blend: BlendMode,
+    effects: Vec<LayerEffect>,
+    layers: Vec<Layer>,
+) {
+    if layers.is_empty() {
+        return;
+    }
+    if effects.is_empty() && layers.len() == 1 {
+        if let Some(layer) = layers.into_iter().next() {
+            display.push(
+                layer
+                    .with_affine(world)
+                    .with_opacity(opacity)
+                    .with_blend(blend),
+            );
+        }
+        return;
+    }
+    // Multiple paint layers (fill + stroke) and effect layers are grouped so
+    // that opacity, blend mode, and effects apply to the combined node content
+    // exactly once.
+    let inner = layers
+        .into_iter()
+        .map(|layer| layer.with_affine(world))
+        .collect();
+    display.push(
+        Layer::group(id.clone(), inner)
+            .with_opacity(opacity)
+            .with_blend(blend)
+            .with_effects(effects),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_shape(
+    display: &mut DisplayList,
+    id: &NodeId,
+    node: &ninocut_scene::Node,
+    bounds: Rect,
+    world: Affine,
+    opacity: f32,
+    fill: Option<Color>,
+    shape: StrokeShape,
+    effects: Vec<LayerEffect>,
+    warnings: &mut Vec<RenderWarning>,
+) {
+    if !(bounds.width > 0.0) || !(bounds.height > 0.0) {
+        warning(
+            warnings,
+            id,
+            "degenerate_shape",
+            "shape has a zero or negative content size and was not drawn",
+        );
+        return;
+    }
+    let mut layers = Vec::new();
+    if let Some(fill) = fill {
+        layers.push(match shape {
+            StrokeShape::RoundedRect { radius } => {
+                Layer::rounded(id.clone(), bounds, fill, radius)
+            }
+            StrokeShape::Ellipse => Layer::ellipse(id.clone(), bounds, fill),
+        });
+    }
+    if let Some(stroke) = stroke_layer(id, bounds, node.material.stroke, shape, warnings) {
+        layers.push(stroke);
+    }
+    if layers.is_empty() {
+        warning(
+            warnings,
+            id,
+            "no_fill",
+            "shape has no fill or stroke material",
+        );
+        return;
+    }
+    push_layers(display, id, world, opacity, node.blend_mode, effects, layers);
+}
+
+fn stroke_layer(
+    id: &NodeId,
+    bounds: Rect,
+    stroke: Option<ninocut_scene::Stroke>,
+    shape: StrokeShape,
+    warnings: &mut Vec<RenderWarning>,
+) -> Option<Layer> {
+    let stroke = stroke?;
+    if !stroke.width.is_finite() || stroke.width < 0.0 {
+        warning(
+            warnings,
+            id,
+            "invalid_stroke",
+            "stroke width must be finite and non-negative; the stroke is skipped",
+        );
+        return None;
+    }
+    if stroke.width == 0.0 || stroke.color.a <= 0.0 {
+        return None;
+    }
+    Some(Layer::stroke(
+        id.clone(),
+        bounds,
+        stroke.color,
+        stroke.width,
+        shape,
+    ))
+}
+
+fn fitted_bounds(bounds: Rect, image_width: u32, image_height: u32, fit: ImageFit) -> Rect {
+    if image_width == 0 || image_height == 0 {
+        return bounds;
+    }
+    let image_width = image_width as f32;
+    let image_height = image_height as f32;
+    let (width, height) = match fit {
+        ImageFit::Fill => return bounds,
+        ImageFit::Contain => {
+            let scale = (bounds.width / image_width).min(bounds.height / image_height);
+            (image_width * scale, image_height * scale)
+        }
+        ImageFit::Cover => {
+            let scale = (bounds.width / image_width).max(bounds.height / image_height);
+            (image_width * scale, image_height * scale)
+        }
+        ImageFit::None => (image_width, image_height),
+    };
+    Rect::new(
+        bounds.x + (bounds.width - width) * 0.5,
+        bounds.y + (bounds.height - height) * 0.5,
+        width,
+        height,
+    )
+}
+
+fn lock_gpu3d(
+    slot: &Mutex<Option<ninocut_3d::GpuSceneRenderer>>,
+) -> MutexGuard<'_, Option<ninocut_3d::GpuSceneRenderer>> {
+    slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn lock_cache(cache: &Mutex<FrameCache>) -> MutexGuard<'_, FrameCache> {
+    match cache.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn lock_text(text: &Mutex<TextRenderer>) -> MutexGuard<'_, TextRenderer> {
+    match text.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn scene_text_style(style: &ninocut_scene::TextStyle) -> TextCrateStyle {
+    TextCrateStyle {
+        family: style.font_family.clone(),
+        size: style.font_size,
+        weight: FontWeight::new(style.font_weight),
+        style: FontStyle::Normal,
+        color: style.color,
+        line_height: style.line_height,
+        letter_spacing: style.letter_spacing,
+        align: match style.align {
+            ninocut_scene::TextAlign::Left => TextCrateAlign::Left,
+            ninocut_scene::TextAlign::Center => TextCrateAlign::Center,
+            ninocut_scene::TextAlign::Right => TextCrateAlign::Right,
+            ninocut_scene::TextAlign::Justify => TextCrateAlign::Justify,
+        },
+        max_width: style.max_width,
+        max_lines: None,
+    }
+}
+
+fn push_backend_warnings(
+    warnings: &mut Vec<RenderWarning>,
+    backend_warnings: Vec<ninocut_render::RenderWarning>,
+) {
+    for backend_warning in backend_warnings {
+        warnings.push(RenderWarning {
+            node: None,
+            code: backend_warning.code,
+            message: backend_warning.message,
+        });
+    }
+}
+
+fn partial_render_fallback(reason: impl Into<String>) -> RenderWarning {
+    RenderWarning {
+        node: None,
+        code: "partial_render_fallback".to_string(),
+        message: format!(
+            "partial re-render was not possible, so the full frame was rendered: {}",
+            reason.into()
+        ),
+    }
+}
+
+fn warning(
+    warnings: &mut Vec<RenderWarning>,
+    node: &NodeId,
+    code: &str,
+    message: &str,
+) {
+    warnings.push(RenderWarning {
+        node: Some(node.clone()),
+        code: code.to_string(),
+        message: message.to_string(),
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use ninocut_anim::{
+        AnimValue, AnimationChannel, AnimationClip, ClipId, Keyframe, PropertyPath,
+    };
+    use ninocut_core::{
+        AssetId, Color, FrameRate, NodeId, Time, Vec2, Vec3,
+    };
+    use ninocut_render::{Backend, Frame};
+    use ninocut_scene::{Node, NodeKind, Scene};
+
+    use super::{
+        dirty_rect_for_nodes, node_world_bounds, parse_frame_cache_budget, RenderOptions,
+        SceneRenderer, DEFAULT_FRAME_CACHE_BYTES,
+    };
+    use crate::assets::AssetMap;
+
+    fn rate() -> FrameRate {
+        FrameRate::new(30, 1).unwrap()
+    }
+
+    fn renderer() -> SceneRenderer {
+        SceneRenderer::new(Backend::Cpu).unwrap()
+    }
+
+    fn red() -> Color {
+        Color::from_srgba8(255, 0, 0, 255)
+    }
+
+    fn black() -> Color {
+        Color::from_srgba8(0, 0, 0, 255)
+    }
+
+    #[test]
+    fn renders_rect_nodes_with_scene_coordinates() {
+        let mut scene = Scene::new(64.0, 64.0, black()).unwrap();
+        let id = NodeId::new("rect").unwrap();
+        let mut node = Node::rect(id.clone(), Vec2::new(20.0, 20.0));
+        node.transform.position = Vec3::new(10.0, 10.0, 0.0);
+        node.material.fill = Some(red());
+        scene.add_node(node).unwrap();
+
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(rendered.frame.pixel(15, 15), Some([255, 0, 0, 255]));
+        assert_eq!(rendered.frame.pixel(50, 50), Some([0, 0, 0, 255]));
+    }
+
+    #[test]
+    fn composes_parent_group_transforms() {
+        let mut scene = Scene::new(64.0, 64.0, black()).unwrap();
+        let group_id = NodeId::new("group").unwrap();
+        let child_id = NodeId::new("child").unwrap();
+        let mut group = Node::group(group_id.clone());
+        group.transform.position = Vec3::new(20.0, 10.0, 0.0);
+        let mut child = Node::rect(child_id.clone(), Vec2::new(20.0, 20.0));
+        child.transform.position = Vec3::new(5.0, 5.0, 0.0);
+        child.material.fill = Some(red());
+        scene.add_node(group).unwrap();
+        scene.add_node(child).unwrap();
+        scene.reparent(&child_id, Some(&group_id), None).unwrap();
+
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(rendered.frame.pixel(30, 20), Some([255, 0, 0, 255]));
+        assert_eq!(rendered.frame.pixel(5, 5), Some([0, 0, 0, 255]));
+    }
+
+    #[test]
+    fn evaluates_opacity_animation_per_frame() {
+        let mut scene = Scene::new(64.0, 64.0, black()).unwrap();
+        let id = NodeId::new("fade").unwrap();
+        let mut node = Node::rect(id.clone(), Vec2::new(64.0, 64.0));
+        node.material.fill = Some(red());
+        scene.add_node(node).unwrap();
+
+        let mut clip = AnimationClip::new(
+            ClipId::new("fade").unwrap(),
+            "fade",
+            Time::new(1, 1).unwrap(),
+        )
+        .unwrap();
+        let channel = AnimationChannel::new(
+            PropertyPath::Opacity,
+            vec![
+                Keyframe::new(Time::ZERO, AnimValue::scalar(1.0)),
+                Keyframe::new(Time::new(1, 1).unwrap(), AnimValue::scalar(0.0)),
+            ],
+        )
+        .unwrap();
+        clip.add_channel(channel).unwrap();
+        scene.attach_animation(&id, clip).unwrap();
+
+        let renderer = renderer();
+        let start = renderer
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(start.frame.pixel(32, 32), Some([255, 0, 0, 255]));
+
+        let end = renderer
+            .render(&scene, &AssetMap::new(), 30, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(end.frame.pixel(32, 32), Some([0, 0, 0, 255]));
+    }
+
+    #[test]
+    fn static_node_opacity_composites_over_the_background() {
+        let mut scene = Scene::new(8.0, 8.0, Color::BLACK).unwrap();
+        let mut node = Node::rect(NodeId::new("dim").unwrap(), Vec2::new(8.0, 8.0));
+        node.material.fill = Some(Color::from_srgba8(0, 255, 0, 255));
+        node.opacity = 0.25;
+        scene.add_node(node).unwrap();
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        let pixel = rendered.frame.pixel(4, 4).unwrap();
+        assert!(
+            (120..150).contains(&pixel[1]),
+            "expected a dimmed green, got {pixel:?}"
+        );
+    }
+    #[test]
+    fn resolves_image_assets() {
+        let mut scene = Scene::new(64.0, 64.0, black()).unwrap();
+        let node_id = NodeId::new("image").unwrap();
+        let asset_id = AssetId::new("asset").unwrap();
+        let node = Node::new(
+            node_id,
+            NodeKind::Image {
+                asset: asset_id.clone(),
+                size: Vec2::new(20.0, 20.0),
+                fit: ninocut_scene::ImageFit::Fill,
+            },
+        );
+        scene.add_node(node).unwrap();
+
+        let mut assets = AssetMap::new();
+        assets.insert_image(asset_id, Frame::filled(2, 2, Color::from_srgba8(0, 255, 0, 255)).unwrap());
+
+        let rendered = renderer()
+            .render(&scene, &assets, 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(rendered.frame.pixel(5, 5), Some([0, 255, 0, 255]));
+        assert!(rendered.warnings.is_empty());
+    }
+
+    #[test]
+    fn renders_scene_video_frames_from_the_asset_map() {
+        let mut scene = Scene::new(16.0, 16.0, black()).unwrap();
+        let asset = AssetId::new("clip").unwrap();
+        let mut node = Node::new(
+            NodeId::new("video").unwrap(),
+            NodeKind::video(asset.clone(), Vec2::new(16.0, 16.0)),
+        );
+        node.transform.position = Vec3::ZERO;
+        scene.add_node(node).unwrap();
+
+        let mut assets = AssetMap::new();
+        assets.insert_video_frame(
+            asset,
+            Frame::filled(2, 2, Color::from_srgba8(0, 0, 255, 255)).unwrap(),
+        );
+
+        let rendered = renderer()
+            .render(&scene, &assets, 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(rendered.frame.pixel(8, 8), Some([0, 0, 255, 255]));
+        assert!(
+            !rendered.warnings.iter().any(|warning| {
+                warning.code == "missing_video_asset" || warning.code == "unsupported_video"
+            }),
+            "{:?}",
+            rendered.warnings
+        );
+    }
+
+    #[test]
+    fn reports_missing_scene_video_frames_instead_of_dropping_them() {
+        let mut scene = Scene::new(16.0, 16.0, black()).unwrap();
+        scene
+            .add_node(Node::new(
+                NodeId::new("video").unwrap(),
+                NodeKind::video(AssetId::new("missing").unwrap(), Vec2::new(16.0, 16.0)),
+            ))
+            .unwrap();
+
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(rendered.frame.pixel(8, 8), Some([0, 0, 0, 255]));
+        assert!(
+            rendered
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "missing_video_asset"),
+            "{:?}",
+            rendered.warnings
+        );
+        assert!(!rendered
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "unsupported_node"));
+    }
+
+    #[test]
+    fn text_nodes_are_rendered_not_silently_dropped() {
+        let mut scene = Scene::new(80.0, 40.0, black()).unwrap();
+        let id = NodeId::new("text").unwrap();
+        let mut node = Node::new(id, NodeKind::text("hello agents"));
+        node.transform.position = Vec3::new(4.0, 4.0, 0.0);
+        scene.add_node(node).unwrap();
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert!(!rendered
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "unsupported_node"));
+    }
+
+    #[test]
+    fn renders_html_text_with_real_shaping() {
+        let mut scene = Scene::new(220.0, 100.0, black()).unwrap();
+        let id = NodeId::new("html-text").unwrap();
+        let markup = r#"<div style="color:#ffffff;font-size:28px;width:180px">NinoCut</div>"#;
+        let node = Node::new(id, NodeKind::html(markup, Vec2::new(220.0, 100.0)));
+        scene.add_node(node).unwrap();
+
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        if rendered
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "text_error" || warning.code == "html_text_error")
+        {
+            eprintln!("system fonts unavailable, skipping HTML text test");
+            return;
+        }
+        let mut lit = 0usize;
+        for y in 0..rendered.frame.height() {
+            for x in 0..rendered.frame.width() {
+                if rendered.frame.pixel(x, y) != Some([0, 0, 0, 255]) {
+                    lit += 1;
+                }
+            }
+        }
+        assert!(lit > 0, "HTML text produced no visible pixels");
+    }
+
+    #[test]
+    fn composites_timeline_overlays_above_the_scene() {
+        use std::sync::Arc;
+        use ninocut_render::Frame;
+
+        use crate::timeline::TimelineOverlay;
+
+        let scene = Scene::new(8.0, 8.0, Color::BLACK).unwrap();
+        let frame = Arc::new(
+            Frame::from_rgba8(2, 2, vec![0, 0, 255, 255].repeat(4)).unwrap(),
+        );
+        let overlay = TimelineOverlay {
+            id: NodeId::new("timeline:intro").unwrap(),
+            frame,
+            opacity: 1.0,
+            transition: None,
+        };
+        let rendered = renderer()
+            .render_with_overlays(
+                &scene,
+                &AssetMap::new(),
+                &[overlay],
+                0,
+                rate(),
+                RenderOptions::default(),
+            )
+            .unwrap();
+        let pixel = rendered.frame.pixel(4, 4).unwrap();
+        assert!(pixel[2] > 240, "overlay blue was {}", pixel[2]);
+    }
+    #[test]
+    fn script_mutations_invalidate_the_render_cache() {
+        let mut scene = Scene::new(8.0, 8.0, Color::BLACK).unwrap();
+        let id = NodeId::new("box").unwrap();
+        let mut rect = Node::rect(id.clone(), Vec2::new(8.0, 8.0));
+        rect.material.fill = Some(Color::WHITE);
+        scene.add_node(rect).unwrap();
+        let renderer = renderer();
+        let first = renderer
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert!(first.frame.pixel(4, 4).unwrap()[3] > 0);
+
+        crate::run_scene_script(
+            &mut scene,
+            "document.getElementById('box').style.opacity = '0';",
+            0,
+        )
+        .unwrap();
+        let second = renderer
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert!(
+            second.frame.pixel(4, 4).unwrap()[0] < 8,
+            "script mutation did not invalidate the cached frame"
+        );
+        assert_eq!(renderer.cache_entries(), 2);
+    }
+
+    #[test]
+    fn composites_an_imported_glb_mesh_node() {
+        fn push_f32(blob: &mut Vec<u8>, values: &[f32]) {
+            for value in values {
+                blob.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        fn align4(blob: &mut Vec<u8>) {
+            while blob.len() % 4 != 0 {
+                blob.push(0);
+            }
+        }
+        let mut bin = Vec::new();
+        push_f32(&mut bin, &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+        let positions_end = bin.len();
+        push_f32(&mut bin, &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
+        let normals_end = bin.len();
+        bin.extend_from_slice(&[0u8, 0, 1, 0, 2, 0]);
+        align4(&mut bin);
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"NORMAL":1}},"indices":2,"material":0}}]}}],"materials":[{{"pbrMetallicRoughness":{{"baseColorFactor":[1.0,0.2,0.1,1.0],"metallicFactor":0.0,"roughnessFactor":0.8}}}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0.0,0.0,0.0],"max":[1.0,1.0,0.0]}},{{"bufferView":1,"componentType":5126,"count":3,"type":"VEC3"}},{{"bufferView":2,"componentType":5123,"count":3,"type":"SCALAR"}}],"bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":36}},{{"buffer":0,"byteOffset":{positions_end},"byteLength":36}},{{"buffer":0,"byteOffset":{normals_end},"byteLength":6}}],"buffers":[{{"byteLength":{}}}]}}"#,
+            bin.len()
+        );
+        let mut json_bytes = json.into_bytes();
+        while json_bytes.len() % 4 != 0 {
+            json_bytes.push(b' ');
+        }
+        let total = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut glb = Vec::with_capacity(total);
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&(total as u32).to_le_bytes());
+        glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"JSON");
+        glb.extend_from_slice(&json_bytes);
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"BIN\0");
+        glb.extend_from_slice(&bin);
+
+        let model = ninocut_3d::import_bytes(&glb, None).unwrap();
+        let mut assets = AssetMap::new();
+        let asset = ninocut_core::AssetId::new("triangle").unwrap();
+        assets.insert_model(asset.clone(), model);
+        let mut scene = Scene::new(16.0, 16.0, Color::BLACK).unwrap();
+        let id = NodeId::new("mesh").unwrap();
+        scene
+            .add_node(Node::new(
+                id,
+                NodeKind::mesh_sized(asset, Vec2::new(16.0, 16.0)),
+            ))
+            .unwrap();
+        let rendered = renderer()
+            .render(&scene, &assets, 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert!(
+            rendered
+                .frame
+                .pixels()
+                .chunks_exact(4)
+                .any(|pixel| pixel[0] > 20),
+            "imported GLB mesh did not render"
+        );
+        assert!(!rendered
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "3d_render_error"));
+    }
+    #[test]
+    fn imported_glb_animation_plays_on_the_shared_timeline() {
+        fn push_f32(blob: &mut Vec<u8>, values: &[f32]) {
+            for value in values {
+                blob.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        fn align4(blob: &mut Vec<u8>) {
+            while blob.len() % 4 != 0 {
+                blob.push(0);
+            }
+        }
+        let mut bin = Vec::new();
+        push_f32(&mut bin, &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+        let positions_end = bin.len();
+        push_f32(&mut bin, &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
+        let normals_end = bin.len();
+        bin.extend_from_slice(&[0u8, 0, 1, 0, 2, 0]);
+        align4(&mut bin);
+        let indices_end = bin.len();
+        push_f32(&mut bin, &[0.0, 1.0]);
+        let times_end = bin.len();
+        push_f32(&mut bin, &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        align4(&mut bin);
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"NORMAL":1}},"indices":2,"material":0}}]}}],"materials":[{{"pbrMetallicRoughness":{{"baseColorFactor":[1.0,0.2,0.1,1.0],"metallicFactor":0.0,"roughnessFactor":0.8}}}}],"animations":[{{"samplers":[{{"input":3,"output":4,"interpolation":"LINEAR"}}],"channels":[{{"sampler":0,"target":{{"node":0,"path":"translation"}}}}]}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0.0,0.0,0.0],"max":[1.0,1.0,0.0]}},{{"bufferView":1,"componentType":5126,"count":3,"type":"VEC3"}},{{"bufferView":2,"componentType":5123,"count":3,"type":"SCALAR"}},{{"bufferView":3,"componentType":5126,"count":2,"type":"SCALAR","min":[0.0],"max":[1.0]}},{{"bufferView":4,"componentType":5126,"count":2,"type":"VEC3"}}],"bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":36}},{{"buffer":0,"byteOffset":{positions_end},"byteLength":36}},{{"buffer":0,"byteOffset":{normals_end},"byteLength":6}},{{"buffer":0,"byteOffset":{indices_end},"byteLength":8}},{{"buffer":0,"byteOffset":{times_end},"byteLength":24}}],"buffers":[{{"byteLength":{}}}]}}"#,
+            bin.len()
+        );
+        let mut json_bytes = json.into_bytes();
+        while json_bytes.len() % 4 != 0 {
+            json_bytes.push(b' ');
+        }
+        let total = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut glb = Vec::with_capacity(total);
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&(total as u32).to_le_bytes());
+        glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"JSON");
+        glb.extend_from_slice(&json_bytes);
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"BIN\0");
+        glb.extend_from_slice(&bin);
+        let model = ninocut_3d::import_bytes(&glb, None).unwrap();
+        assert_eq!(model.animations.len(), 1);
+        let mut assets = AssetMap::new();
+        let asset = ninocut_core::AssetId::new("animated").unwrap();
+        assets.insert_model(asset.clone(), model);
+        let mut scene = Scene::new(16.0, 16.0, Color::BLACK).unwrap();
+        scene
+            .add_node(Node::new(
+                NodeId::new("mesh").unwrap(),
+                NodeKind::mesh_sized(asset, Vec2::new(16.0, 16.0)),
+            ))
+            .unwrap();
+        let renderer = renderer();
+        let first = renderer
+            .render(&scene, &assets, 0, rate(), RenderOptions::default())
+            .unwrap();
+        let later = renderer
+            .render(&scene, &assets, 15, rate(), RenderOptions::default())
+            .unwrap();
+        let diff = first
+            .frame
+            .pixels()
+            .iter()
+            .zip(later.frame.pixels())
+            .filter(|(left, right)| left != right)
+            .count();
+        assert!(
+            diff > 0,
+            "glTF animation did not move the mesh on the shared timeline"
+        );
+        assert!(!later
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "3d_render_error"));
+    }
+    #[test]
+    fn wipe_transition_clips_the_overlay_horizontally() {
+        use std::sync::Arc;
+        use ninocut_render::Frame;
+
+        use crate::timeline::{TimelineOverlay, TimelineOverlayTransition};
+
+        let scene = Scene::new(8.0, 8.0, Color::BLACK).unwrap();
+        let frame = Arc::new(Frame::from_rgba8(2, 2, vec![0, 0, 255, 255].repeat(4)).unwrap());
+        let overlay = TimelineOverlay {
+            id: NodeId::new("timeline:wipe").unwrap(),
+            frame,
+            opacity: 1.0,
+            transition: Some(TimelineOverlayTransition {
+                kind: ninocut_anim::TransitionKind::Wipe,
+                visible: 0.5,
+            }),
+        };
+        let rendered = renderer()
+            .render_with_overlays(
+                &scene,
+                &AssetMap::new(),
+                &[overlay],
+                0,
+                rate(),
+                RenderOptions { width: Some(16), height: Some(16), backend: Backend::Cpu },
+            )
+            .unwrap();
+        let left = rendered.frame.pixel(2, 8).unwrap();
+        let right = rendered.frame.pixel(13, 8).unwrap();
+        assert!(left[2] > 240, "wipe left half was {left:?}");
+        assert!(right[2] < 16, "wipe right half leaked {right:?}");
+    }
+    #[test]
+    fn gpu_backend_routes_mesh3d_through_the_gpu_renderer() {
+        if !ninocut_3d::gpu_available() {
+            eprintln!("GPU unavailable, skipping 3D GPU engine test");
+            return;
+        }
+        let model = ninocut_3d::geometry::plane(2.0, 2.0, 1).unwrap();
+        let mut assets = AssetMap::new();
+        let asset = ninocut_core::AssetId::new("plane").unwrap();
+        assets.insert_model(asset.clone(), model);
+        let mut scene = Scene::new(16.0, 16.0, Color::BLACK).unwrap();
+        scene
+            .add_node(Node::new(
+                NodeId::new("mesh").unwrap(),
+                NodeKind::mesh_sized(asset, Vec2::new(16.0, 16.0)),
+            ))
+            .unwrap();
+        let renderer = SceneRenderer::new(Backend::Gpu).unwrap();
+        let rendered = renderer
+            .render(&scene, &assets, 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert!(
+            !rendered
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "gpu_3d_unavailable"),
+            "GPU 3D was unexpectedly unavailable: {:?}",
+            rendered.warnings
+        );
+        assert!(
+            !rendered
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "gpu_3d_fallback"),
+            "GPU 3D fell back unexpectedly: {:?}",
+            rendered.warnings
+        );
+        assert!(
+            rendered
+                .frame
+                .pixels()
+                .chunks_exact(4)
+                .any(|pixel| pixel[0] > 10 || pixel[1] > 10 || pixel[2] > 10),
+            "GPU 3D produced an empty frame"
+        );
+    }
+    #[test]
+    fn reports_missing_mesh_assets_instead_of_dropping_3d_nodes() {
+        let mut scene = Scene::new(64.0, 64.0, black()).unwrap();
+        let id = NodeId::new("mesh").unwrap();
+        scene
+            .add_node(Node::new(
+                id,
+                NodeKind::mesh_sized(
+                    ninocut_core::AssetId::new("missing").unwrap(),
+                    Vec2::new(64.0, 64.0),
+                ),
+            ))
+            .unwrap();
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert!(rendered
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "missing_3d_asset"));
+    }
+    #[test]
+    fn materializes_html_elements_into_scene_nodes() {
+        use std::sync::Mutex;
+        use ninocut_text::TextRenderer;
+
+        let mut scene = Scene::new(100.0, 100.0, black()).unwrap();
+        let id = NodeId::new("html-materialized").unwrap();
+        let markup =
+            "<div id='card' style='width:40px;height:40px;background-color:#ff0000'></div>";
+        let node = Node::new(id.clone(), NodeKind::html(markup, Vec2::new(100.0, 100.0)));
+        scene.add_node(node).unwrap();
+        let text = Mutex::new(TextRenderer::with_system_fonts());
+        let created = crate::materialize_html(&mut scene, &id, &text).unwrap();
+        assert!(!created.is_empty());
+        assert!(scene
+            .node(&NodeId::new("html:card").unwrap())
+            .is_some());
+
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        let pixel = rendered.frame.pixel(10, 10).unwrap();
+        assert!(pixel[0] > 240, "red was {}", pixel[0]);
+    }
+    #[test]
+    fn forced_hover_states_change_pixels_and_clear_back_to_default() {
+        let mut scene = Scene::new(80.0, 40.0, black()).unwrap();
+        let id = NodeId::new("html-hover").unwrap();
+        let markup = r#"<style>
+            #card { width: 60px; height: 30px; background-color: #0000ff; }
+            #card:hover { background-color: #ff0000; }
+        </style><div id="card"></div>"#;
+        let node = Node::new(id.clone(), NodeKind::html(markup, Vec2::new(80.0, 40.0)));
+        scene.add_node(node).unwrap();
+
+        let renderer = renderer();
+        let default = renderer
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(default.frame.pixel(10, 10), Some([0, 0, 255, 255]));
+
+        let mut forced = crate::ForcedStates::new();
+        forced.insert(
+            "card",
+            crate::StateSet::single(ninocut_html::InteractionState::Hover),
+        );
+        let mut states = crate::HtmlStates::new();
+        states.insert(id.clone(), forced);
+        let hovered = renderer
+            .render_with_states(
+                &scene,
+                &AssetMap::new(),
+                &states,
+                0,
+                rate(),
+                RenderOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(hovered.frame.pixel(10, 10), Some([255, 0, 0, 255]));
+        assert_ne!(
+            hovered.frame.pixels(),
+            default.frame.pixels(),
+            "forcing :hover must change the rendered pixels"
+        );
+
+        let cleared = renderer
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(
+            cleared.frame.pixels(),
+            default.frame.pixels(),
+            "clearing forced states must return the default frame"
+        );
+    }
+
+    #[test]
+    fn renders_html_background_boxes() {
+        let mut scene = Scene::new(200.0, 100.0, black()).unwrap();
+        let id = NodeId::new("html").unwrap();
+        let markup = r#"<div style="width:100px;height:50px;background-color:#ff0000"></div>"#;
+        let node = Node::new(id, NodeKind::html(markup, Vec2::new(200.0, 100.0)));
+        scene.add_node(node).unwrap();
+
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert!(
+            !rendered
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "html_compile_error"),
+            "HTML compilation failed: {:?}",
+            rendered.warnings
+        );
+        let pixel = rendered.frame.pixel(10, 10).unwrap();
+        assert!(pixel[0] > 240, "red was {}", pixel[0]);
+        assert!(pixel[1] < 15, "green was {}", pixel[1]);
+    }
+    #[test]
+    fn renders_html_linear_gradient_backgrounds() {
+        let mut scene = Scene::new(120.0, 60.0, black()).unwrap();
+        let id = NodeId::new("html-linear-gradient").unwrap();
+        let markup = r#"<body style="margin:0"><div style="width:120px;height:60px;background-image:linear-gradient(90deg,#ff0000 0%,#0000ff 100%)"></div></body>"#;
+        let node = Node::new(id, NodeKind::html(markup, Vec2::new(120.0, 60.0)));
+        scene.add_node(node).unwrap();
+
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert!(
+            !rendered.warnings.iter().any(|warning| {
+                warning.code == "html_compile_error"
+                    || warning.code == "html_background_image"
+            }),
+            "gradient background did not paint: {:?}",
+            rendered.warnings
+        );
+        let left = rendered.frame.pixel(4, 30).unwrap();
+        let right = rendered.frame.pixel(115, 30).unwrap();
+        assert!(
+            left[0] > 200 && left[2] < 100,
+            "left pixel was {left:?}"
+        );
+        assert!(
+            right[2] > 200 && right[0] < 100,
+            "right pixel was {right:?}"
+        );
+    }
+
+    #[test]
+    fn renders_html_css_translations() {
+        let mut scene = Scene::new(40.0, 40.0, black()).unwrap();
+        let id = NodeId::new("html-transform").unwrap();
+        let markup = r#"<body style="margin:0"><div style="width:20px;height:20px;background:#ff0000;transform:translateX(20px)"></div></body>"#;
+        let node = Node::new(id, NodeKind::html(markup, Vec2::new(40.0, 40.0)));
+        scene.add_node(node).unwrap();
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert!(
+            !rendered
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "html_transform"),
+            "CSS transform was reported as unsupported"
+        );
+        let left = rendered.frame.pixel(4, 4).unwrap();
+        let shifted = rendered.frame.pixel(28, 4).unwrap();
+        assert!(left[0] < 16, "untransformed area was {left:?}");
+        assert!(shifted[0] > 200, "translated box was {shifted:?}");
+    }
+    #[test]
+    fn renders_uniform_solid_html_borders() {
+        let mut scene = Scene::new(30.0, 30.0, black()).unwrap();
+        let id = NodeId::new("html-border").unwrap();
+        let markup = r#"<body style="margin:0"><div style="width:30px;height:30px;background:#000000;border:4px solid #ff0000"></div></body>"#;
+        let node = Node::new(id, NodeKind::html(markup, Vec2::new(30.0, 30.0)));
+        scene.add_node(node).unwrap();
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert!(
+            !rendered
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "html_border"),
+            "uniform border was reported unsupported: {:?}",
+            rendered.warnings
+        );
+        let edge = rendered.frame.pixel(1, 15).unwrap();
+        let corner = rendered.frame.pixel(1, 1).unwrap();
+        let center = rendered.frame.pixel(15, 15).unwrap();
+        assert!(edge[0] > 200, "border edge was {edge:?}");
+        assert!(corner[0] > 100, "border corner was {corner:?}");
+        assert!(center[0] < 16, "border leaked into the center: {center:?}");
+    }
+    #[test]
+    fn renders_html_radial_gradient_backgrounds() {
+        let mut scene = Scene::new(80.0, 80.0, black()).unwrap();
+        let id = NodeId::new("html-radial-gradient").unwrap();
+        let markup = r#"<body style="margin:0"><div style="width:80px;height:80px;background-image:radial-gradient(circle,#ff0000,#0000ff)"></div></body>"#;
+        let node = Node::new(id, NodeKind::html(markup, Vec2::new(80.0, 80.0)));
+        scene.add_node(node).unwrap();
+
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        let center = rendered.frame.pixel(40, 40).unwrap();
+        let corner = rendered.frame.pixel(1, 1).unwrap();
+        assert!(
+            center[0] > 200 && center[2] < 100,
+            "radial center was {center:?}"
+        );
+        assert!(
+            corner[2] > 180 && corner[0] < 100,
+            "radial corner was {corner:?}"
+        );
+    }
+
+    #[test]
+    fn html_background_color_paints_below_the_gradient() {
+        let mut scene = Scene::new(60.0, 60.0, black()).unwrap();
+        let id = NodeId::new("html-paint-order").unwrap();
+        let markup = r#"<body style="margin:0"><div style="width:60px;height:60px;background-color:#00ff00;background-image:linear-gradient(90deg,transparent,transparent)"></div></body>"#;
+        let node = Node::new(id, NodeKind::html(markup, Vec2::new(60.0, 60.0)));
+        scene.add_node(node).unwrap();
+
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        let pixel = rendered.frame.pixel(30, 30).unwrap();
+        assert!(
+            pixel[1] > 240 && pixel[0] < 20 && pixel[2] < 20,
+            "background color was covered by a transparent image: {pixel:?}"
+        );
+    }
+
+    #[test]
+    fn gradients_honor_border_radius_and_opacity() {
+        let mut scene = Scene::new(80.0, 80.0, black()).unwrap();
+        let id = NodeId::new("html-rounded-gradient").unwrap();
+        let markup = r#"<body style="margin:0"><div style="width:80px;height:80px;border-radius:40px;opacity:0.5;background-image:linear-gradient(90deg,#ff0000,#0000ff)"></div></body>"#;
+        let node = Node::new(id, NodeKind::html(markup, Vec2::new(80.0, 80.0)));
+        scene.add_node(node).unwrap();
+
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        let corner = rendered.frame.pixel(1, 1).unwrap();
+        assert_eq!(
+            corner,
+            [0, 0, 0, 255],
+            "rounded gradient leaked into the corner"
+        );
+        let center = rendered.frame.pixel(40, 40).unwrap();
+        assert!(
+            center[0] < 200,
+            "opacity did not darken the gradient over black: {center:?}"
+        );
+    }
+
+    #[test]
+    fn renders_html_box_shadows_behind_the_box() {
+        let mut scene = Scene::new(80.0, 40.0, black()).unwrap();
+        let id = NodeId::new("html-box-shadow").unwrap();
+        let markup = r#"<body style="margin:0"><div style="width:24px;height:24px;background-color:#ffffff;box-shadow:20px 0 0 #ff0000"></div></body>"#;
+        let node = Node::new(id, NodeKind::html(markup, Vec2::new(80.0, 40.0)));
+        scene.add_node(node).unwrap();
+
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert!(
+            !rendered
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "html_box_shadow"),
+            "box shadow was not painted: {:?}",
+            rendered.warnings
+        );
+        let box_pixel = rendered.frame.pixel(10, 10).unwrap();
+        assert!(
+            box_pixel[0] > 240 && box_pixel[1] > 240,
+            "box was covered by its shadow: {box_pixel:?}"
+        );
+        let shadow_pixel = rendered.frame.pixel(30, 10).unwrap();
+        assert!(
+            shadow_pixel[0] > 240 && shadow_pixel[1] < 20,
+            "shadow pixel was {shadow_pixel:?}"
+        );
+    }
+
+    #[test]
+    fn box_shadow_spread_and_blur_extend_beyond_the_box() {
+        let mut scene = Scene::new(80.0, 60.0, black()).unwrap();
+        let id = NodeId::new("html-box-shadow-spread").unwrap();
+        let markup = r#"<body style="margin:0"><div style="width:20px;height:20px;background-color:#ffffff;box-shadow:0 0 0 6px #ff0000"></div></body>"#;
+        let node = Node::new(id, NodeKind::html(markup, Vec2::new(80.0, 60.0)));
+        scene.add_node(node).unwrap();
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        let spread = rendered.frame.pixel(23, 10).unwrap();
+        assert!(
+            spread[0] > 220 && spread[1] < 30,
+            "spread did not extend the shadow: {spread:?}"
+        );
+
+        let mut blurred = Scene::new(80.0, 60.0, black()).unwrap();
+        let id = NodeId::new("html-box-shadow-blur").unwrap();
+        let markup = r#"<body style="margin:0"><div style="width:20px;height:20px;background-color:#ffffff;box-shadow:0 0 8px #ff0000"></div></body>"#;
+        blurred
+            .add_node(Node::new(
+                id,
+                NodeKind::html(markup, Vec2::new(80.0, 60.0)),
+            ))
+            .unwrap();
+        let rendered = renderer()
+            .render(&blurred, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        let soft = rendered.frame.pixel(24, 10).unwrap();
+        assert!(
+            soft[0] > 0 && soft[0] < 255,
+            "blur did not produce a soft shadow: {soft:?}"
+        );
+    }
+
+    #[test]
+    fn inset_box_shadows_warn_instead_of_disappearing() {
+        let mut scene = Scene::new(60.0, 60.0, black()).unwrap();
+        let id = NodeId::new("html-inset-shadow").unwrap();
+        let markup = r#"<body style="margin:0"><div style="width:40px;height:40px;background-color:#ffffff;box-shadow:inset 0 0 4px #000000"></div></body>"#;
+        let node = Node::new(id, NodeKind::html(markup, Vec2::new(60.0, 60.0)));
+        scene.add_node(node).unwrap();
+
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        let warning = rendered
+            .warnings
+            .iter()
+            .find(|warning| warning.code == "html_box_shadow_inset")
+            .expect("inset shadows must produce a typed warning");
+        assert!(
+            warning.message.contains("inset"),
+            "warning must name the unsupported field: {warning:?}"
+        );
+    }
+
+    #[test]
+    fn renders_html_text_shadows_below_the_glyphs() {
+        let mut scene = Scene::new(240.0, 100.0, black()).unwrap();
+        let id = NodeId::new("html-text-shadow").unwrap();
+        let markup = r#"<body style="margin:0"><div style="width:220px;font-size:48px;color:#ffffff;text-shadow:6px 6px 0 #ff0000">N</div></body>"#;
+        let node = Node::new(id, NodeKind::html(markup, Vec2::new(240.0, 100.0)));
+        scene.add_node(node).unwrap();
+
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        if rendered
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "html_text_error")
+        {
+            eprintln!("system fonts unavailable, skipping HTML text shadow test");
+            return;
+        }
+        let mut white = 0usize;
+        let mut shadow = 0usize;
+        for y in 0..rendered.frame.height() {
+            for x in 0..rendered.frame.width() {
+                let Some(pixel) = rendered.frame.pixel(x, y) else {
+                    continue;
+                };
+                if pixel[0] > 240 && pixel[1] > 240 && pixel[2] > 240 {
+                    white += 1;
+                }
+                if pixel[0] > 150 && pixel[1] < 80 && pixel[2] < 80 {
+                    shadow += 1;
+                }
+            }
+        }
+        assert!(white > 0, "text shadow test produced no glyphs");
+        assert!(shadow > 0, "text shadow produced no red pixels");
+    }
+
+    #[test]
+    fn materialized_html_reports_unpaintable_paint_data() {
+        use std::sync::Mutex;
+
+        use ninocut_text::TextRenderer;
+
+        let mut scene = Scene::new(100.0, 100.0, black()).unwrap();
+        let id = NodeId::new("html-materialized-paint").unwrap();
+        let markup = r#"<div id='card' style='width:60px;height:40px;background-color:#ff0000;background-image:linear-gradient(90deg,#ff0000,#0000ff);box-shadow:0 2px 4px #000000;text-shadow:1px 1px 2px #000000'>Card</div>"#;
+        let node = Node::new(id.clone(), NodeKind::html(markup, Vec2::new(100.0, 100.0)));
+        scene.add_node(node).unwrap();
+        let text = Mutex::new(TextRenderer::with_system_fonts());
+        let (created, warnings) = crate::materialize_html_report(&mut scene, &id, &text).unwrap();
+        assert!(!created.is_empty());
+        let codes: Vec<&str> = warnings.iter().map(|warning| warning.code.as_str()).collect();
+        assert!(
+            codes.contains(&"html_materialized_background_image_unsupported"),
+            "missing gradient warning: {codes:?}"
+        );
+        assert!(
+            codes.contains(&"html_materialized_box_shadow_unsupported"),
+            "missing box-shadow warning: {codes:?}"
+        );
+        assert!(
+            codes.contains(&"html_materialized_text_shadow_unsupported"),
+            "missing text-shadow warning: {codes:?}"
+        );
+        for warning in &warnings {
+            assert!(
+                warning.message.contains("background-image")
+                    || warning.message.contains("box-shadow")
+                    || warning.message.contains("text-shadow"),
+                "warning must name the field: {warning:?}"
+            );
+        }
+    }
+    #[test]
+    fn renders_text_nodes_with_system_fonts() {
+        let mut scene = Scene::new(240.0, 80.0, black()).unwrap();
+        let id = NodeId::new("title").unwrap();
+        let mut node = Node::new(
+            id,
+            NodeKind::Text {
+                content: "NinoCut".to_string(),
+                style: ninocut_scene::TextStyle {
+                    font_size: 32.0,
+                    color: Color::WHITE,
+                    ..Default::default()
+                },
+                box_size: Some(Vec2::new(200.0, 60.0)),
+            },
+        );
+        node.transform.position = Vec3::new(10.0, 10.0, 0.0);
+        scene.add_node(node).unwrap();
+
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        if rendered
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "text_error")
+        {
+            eprintln!("system fonts unavailable, skipping text render test");
+            return;
+        }
+        assert!(
+            !rendered.warnings.iter().any(|warning| warning.code == "text_error"),
+            "text rendering failed: {:?}",
+            rendered.warnings
+        );
+        let mut lit = 0usize;
+        for y in 0..rendered.frame.height() {
+            for x in 0..rendered.frame.width() {
+                if rendered.frame.pixel(x, y) != Some([0, 0, 0, 255]) {
+                    lit += 1;
+                }
+            }
+        }
+        assert!(lit > 0, "text produced no visible pixels");
+    }
+    #[test]
+    fn renders_ellipse_nodes_without_unsupported_warnings() {
+        let mut scene = Scene::new(64.0, 64.0, black()).unwrap();
+        let id = NodeId::new("dot").unwrap();
+        let mut node = Node::new(
+            id,
+            NodeKind::Ellipse {
+                radii: Vec2::new(20.0, 20.0),
+            },
+        );
+        node.transform.position = Vec3::new(12.0, 12.0, 0.0);
+        node.material.fill = Some(red());
+        scene.add_node(node).unwrap();
+
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(rendered.frame.pixel(32, 32), Some([255, 0, 0, 255]));
+        assert_eq!(rendered.frame.pixel(13, 13), Some([0, 0, 0, 255]));
+        assert!(
+            !rendered
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "unsupported_node"),
+            "{:?}",
+            rendered.warnings
+        );
+        assert!(rendered.warnings.is_empty(), "{:?}", rendered.warnings);
+    }
+
+    #[test]
+    fn renders_rect_strokes_without_unsupported_stroke_warnings() {
+        let mut scene = Scene::new(64.0, 64.0, black()).unwrap();
+        let id = NodeId::new("frame").unwrap();
+        let mut node = Node::rect(id, Vec2::new(20.0, 20.0));
+        node.transform.position = Vec3::new(10.0, 10.0, 0.0);
+        node.material.fill = Some(red());
+        node.material.stroke = Some(ninocut_scene::Stroke {
+            color: Color::WHITE,
+            width: 3.0,
+        });
+        scene.add_node(node).unwrap();
+
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(rendered.frame.pixel(20, 20), Some([255, 0, 0, 255]));
+        let stroke = rendered.frame.pixel(11, 20).unwrap();
+        assert!(
+            stroke[0] > 240 && stroke[1] > 240 && stroke[2] > 240,
+            "stroke pixel was {stroke:?}"
+        );
+        assert!(
+            !rendered
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "unsupported_stroke"),
+            "{:?}",
+            rendered.warnings
+        );
+    }
+
+    #[test]
+    fn rounded_rect_strokes_follow_the_corner_radius() {
+        let mut scene = Scene::new(64.0, 64.0, black()).unwrap();
+        let id = NodeId::new("pill").unwrap();
+        let mut node = Node::new(
+            id,
+            NodeKind::Rect {
+                size: Vec2::new(20.0, 20.0),
+                corner_radii: ninocut_scene::CornerRadii::uniform(8.0),
+            },
+        );
+        node.transform.position = Vec3::new(10.0, 10.0, 0.0);
+        node.material.fill = Some(red());
+        node.material.stroke = Some(ninocut_scene::Stroke {
+            color: Color::WHITE,
+            width: 2.0,
+        });
+        scene.add_node(node).unwrap();
+
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        // The rounded corner is clipped away, the straight edge carries the
+        // white stroke, and the center stays red.
+        assert_eq!(rendered.frame.pixel(11, 11), Some([0, 0, 0, 255]));
+        let stroke = rendered.frame.pixel(20, 11).unwrap();
+        assert!(stroke[0] > 240 && stroke[1] > 240, "stroke pixel {stroke:?}");
+        assert_eq!(rendered.frame.pixel(20, 20), Some([255, 0, 0, 255]));
+        assert!(
+            !rendered
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "unsupported_stroke"),
+            "{:?}",
+            rendered.warnings
+        );
+    }
+
+    #[test]
+    fn renders_ellipse_strokes_without_unsupported_warnings() {
+        let mut scene = Scene::new(64.0, 64.0, black()).unwrap();
+        let id = NodeId::new("ring").unwrap();
+        let mut node = Node::new(
+            id,
+            NodeKind::Ellipse {
+                radii: Vec2::new(18.0, 18.0),
+            },
+        );
+        node.transform.position = Vec3::new(14.0, 14.0, 0.0);
+        node.material.fill = Some(red());
+        node.material.stroke = Some(ninocut_scene::Stroke {
+            color: Color::WHITE,
+            width: 3.0,
+        });
+        scene.add_node(node).unwrap();
+
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(rendered.frame.pixel(32, 32), Some([255, 0, 0, 255]));
+        let stroke = rendered.frame.pixel(15, 32).unwrap();
+        assert!(stroke[0] > 240, "stroke pixel was {stroke:?}");
+        assert_eq!(rendered.frame.pixel(13, 32), Some([0, 0, 0, 255]));
+        assert!(
+            !rendered
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "unsupported_stroke"),
+            "{:?}",
+            rendered.warnings
+        );
+    }
+
+    fn effect_scene(effect: Option<ninocut_scene::Effect>) -> Scene {
+        let mut scene = Scene::new(64.0, 64.0, Color::WHITE).unwrap();
+        let id = NodeId::new("card").unwrap();
+        let mut node = Node::rect(id, Vec2::new(20.0, 20.0));
+        node.transform.position = Vec3::new(10.0, 10.0, 0.0);
+        node.material.fill = Some(red());
+        if let Some(effect) = effect {
+            node.effects.push(effect);
+        }
+        scene.add_node(node).unwrap();
+        scene
+    }
+
+    #[test]
+    fn renders_blur_and_shadow_effects_without_unsupported_warnings() {
+        let render = |effect: Option<ninocut_scene::Effect>| {
+            renderer()
+                .render(
+                    &effect_scene(effect),
+                    &AssetMap::new(),
+                    0,
+                    rate(),
+                    RenderOptions::default(),
+                )
+                .unwrap()
+        };
+        let plain = render(None);
+        let blurred = render(Some(ninocut_scene::Effect::Blur { radius: 6.0 }));
+        assert_ne!(plain.frame.content_hash(), blurred.frame.content_hash());
+        assert!(
+            !blurred
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "unsupported_effect"),
+            "{:?}",
+            blurred.warnings
+        );
+
+        let shadowed = render(Some(ninocut_scene::Effect::Shadow {
+            color: Color::from_srgba8(0, 0, 0, 230),
+            offset: Vec2::new(8.0, 8.0),
+            blur: 2.0,
+        }));
+        assert_ne!(plain.frame.content_hash(), shadowed.frame.content_hash());
+        assert!(
+            !shadowed
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "unsupported_effect"),
+            "{:?}",
+            shadowed.warnings
+        );
+        // The shadow falls outside the shape, over the white background.
+        let shadow = shadowed.frame.pixel(36, 36).unwrap();
+        assert!(
+            shadow[0] < 250,
+            "expected a visible shadow, got {shadow:?}"
+        );
+    }
+
+    #[test]
+    fn renders_effects_behind_strokes_as_one_group() {
+        let mut scene = Scene::new(64.0, 64.0, black()).unwrap();
+        let id = NodeId::new("badge").unwrap();
+        let mut node = Node::new(
+            id,
+            NodeKind::Ellipse {
+                radii: Vec2::new(16.0, 16.0),
+            },
+        );
+        node.transform.position = Vec3::new(16.0, 16.0, 0.0);
+        node.material.fill = Some(red());
+        node.material.stroke = Some(ninocut_scene::Stroke {
+            color: Color::WHITE,
+            width: 2.0,
+        });
+        node.effects
+            .push(ninocut_scene::Effect::Blur { radius: 4.0 });
+        scene.add_node(node).unwrap();
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert!(rendered.warnings.is_empty(), "{:?}", rendered.warnings);
+        // Blur spreads the composed fill + stroke beyond the shape outline.
+        assert!(rendered.frame.pixel(15, 32).unwrap()[3] > 0);
+        assert!(rendered.frame.pixel(31, 32).unwrap()[3] > 0);
+    }
+
+    #[test]
+    fn degenerate_shapes_and_absurd_radii_report_warnings_without_panicking() {
+        let mut scene = Scene::new(32.0, 32.0, black()).unwrap();
+        let flat = NodeId::new("flat").unwrap();
+        let mut node = Node::new(
+            flat,
+            NodeKind::Ellipse {
+                radii: Vec2::ZERO,
+            },
+        );
+        node.material.fill = Some(red());
+        scene.add_node(node).unwrap();
+
+        let big = NodeId::new("big-blur").unwrap();
+        let mut node = Node::rect(big, Vec2::new(8.0, 8.0));
+        node.material.fill = Some(red());
+        node.effects
+            .push(ninocut_scene::Effect::Blur { radius: 1000.0 });
+        scene.add_node(node).unwrap();
+
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert!(
+            rendered
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "degenerate_shape"),
+            "{:?}",
+            rendered.warnings
+        );
+        assert!(
+            rendered
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "effect_radius_clamped"),
+            "{:?}",
+            rendered.warnings
+        );
+    }
+
+    #[test]
+    fn zero_width_strokes_and_huge_stroke_widths_render_without_panicking() {
+        for width in [0.0, 1.0e9] {
+            let mut scene = Scene::new(32.0, 32.0, black()).unwrap();
+            let id = NodeId::new("box").unwrap();
+            let mut node = Node::rect(id, Vec2::new(12.0, 12.0));
+            node.transform.position = Vec3::new(4.0, 4.0, 0.0);
+            node.material.fill = Some(red());
+            node.material.stroke = Some(ninocut_scene::Stroke {
+                color: Color::WHITE,
+                width,
+            });
+            scene.add_node(node).unwrap();
+            let rendered = renderer()
+                .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+                .unwrap();
+            assert!(!rendered
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "invalid_stroke"));
+            assert!(rendered.frame.pixel(10, 10).unwrap()[3] > 0);
+        }
+    }
+
+    #[test]
+    fn non_finite_transforms_are_typed_errors() {
+        let mut scene = Scene::new(32.0, 32.0, black()).unwrap();
+        let id = NodeId::new("bad").unwrap();
+        let mut node = Node::rect(id, Vec2::new(8.0, 8.0));
+        node.material.fill = Some(red());
+        node.transform.position = Vec3::new(f32::NAN, 0.0, 0.0);
+        let result = scene.add_node(node);
+        assert!(
+            matches!(result, Err(ninocut_scene::SceneError::InvalidNode { .. })),
+            "non-finite transforms must surface as typed scene errors"
+        );
+    }
+
+    #[test]
+    fn gpu_backend_renders_stroked_shapes_without_a_fallback_warning() {
+        let renderer = match SceneRenderer::new(Backend::Gpu) {
+            Ok(renderer) => renderer,
+            Err(error) => {
+                eprintln!("GPU unavailable, skipping GPU test: {error}");
+                return;
+            }
+        };
+        let mut scene = Scene::new(64.0, 64.0, black()).unwrap();
+        let id = NodeId::new("frame").unwrap();
+        let mut node = Node::rect(id, Vec2::new(20.0, 20.0));
+        node.transform.position = Vec3::new(10.0, 10.0, 0.0);
+        node.material.fill = Some(red());
+        node.material.stroke = Some(ninocut_scene::Stroke {
+            color: Color::WHITE,
+            width: 3.0,
+        });
+        scene.add_node(node).unwrap();
+        let rendered = renderer
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(rendered.backend, Backend::Gpu);
+        assert!(rendered.warnings.is_empty(), "{:?}", rendered.warnings);
+        let stroke = rendered.frame.pixel(11, 20).unwrap();
+        assert!(stroke[0] > 200 && stroke[1] > 200, "stroke pixel {stroke:?}");
+    }
+
+    #[test]
+    fn gpu_backend_reports_a_machine_readable_fallback_for_effects() {
+        let renderer = match SceneRenderer::new(Backend::Gpu) {
+            Ok(renderer) => renderer,
+            Err(error) => {
+                eprintln!("GPU unavailable, skipping GPU test: {error}");
+                return;
+            }
+        };
+        let scene = effect_scene(Some(ninocut_scene::Effect::Blur { radius: 4.0 }));
+        let rendered = renderer
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(rendered.backend, Backend::Cpu);
+        assert!(
+            rendered
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "gpu_cpu_fallback"),
+            "{:?}",
+            rendered.warnings
+        );
+        assert!(!rendered
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "unsupported_effect"));
+    }
+
+    #[test]
+    fn gpu_backend_falls_back_to_the_cpu_reference_for_html_gradients() {
+        let renderer = match SceneRenderer::new(Backend::Gpu) {
+            Ok(renderer) => renderer,
+            Err(error) => {
+                eprintln!("GPU unavailable, skipping GPU test: {error}");
+                return;
+            }
+        };
+        let mut scene = Scene::new(80.0, 40.0, black()).unwrap();
+        let id = NodeId::new("html-gradient-gpu").unwrap();
+        let markup = r#"<body style="margin:0"><div style="width:80px;height:40px;background-image:linear-gradient(90deg,#ff0000,#0000ff)"></div></body>"#;
+        scene
+            .add_node(Node::new(
+                id,
+                NodeKind::html(markup, Vec2::new(80.0, 40.0)),
+            ))
+            .unwrap();
+        let rendered = renderer
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(rendered.backend, Backend::Cpu);
+        assert!(
+            rendered
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "gpu_cpu_fallback"),
+            "gradients must defer to the CPU reference with a typed warning: {:?}",
+            rendered.warnings
+        );
+        let left = rendered.frame.pixel(4, 20).unwrap();
+        let right = rendered.frame.pixel(74, 20).unwrap();
+        assert!(
+            left[0] > right[0],
+            "gradient did not paint on the fallback: left {left:?}, right {right:?}"
+        );
+        assert!(
+            right[2] > left[2],
+            "gradient direction was wrong: left {left:?}, right {right:?}"
+        );
+    }
+    #[test]
+    fn effects_on_group_nodes_are_reported_not_silently_ignored() {
+        let mut scene = Scene::new(32.0, 32.0, black()).unwrap();
+        let id = NodeId::new("group").unwrap();
+        let mut group = Node::group(id);
+        group
+            .effects
+            .push(ninocut_scene::Effect::Blur { radius: 2.0 });
+        scene.add_node(group).unwrap();
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert!(
+            rendered
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "unsupported_effect_on_group"),
+            "{:?}",
+            rendered.warnings
+        );
+    }
+
+    #[test]
+    fn scales_scene_to_requested_output_size() {
+        let mut scene = Scene::new(64.0, 32.0, black()).unwrap();
+        let id = NodeId::new("rect").unwrap();
+        let mut node = Node::rect(id, Vec2::new(10.0, 10.0));
+        node.transform.position = Vec3::new(10.0, 10.0, 0.0);
+        node.material.fill = Some(red());
+        scene.add_node(node).unwrap();
+
+        let rendered = renderer()
+            .render(
+                &scene,
+                &AssetMap::new(),
+                0,
+                rate(),
+                RenderOptions {
+                    width: Some(128),
+                    height: Some(64),
+                    backend: Backend::Cpu,
+                },
+            )
+            .unwrap();
+        assert_eq!(rendered.frame.width(), 128);
+        assert_eq!(rendered.frame.height(), 64);
+        assert_eq!(rendered.frame.pixel(30, 25), Some([255, 0, 0, 255]));
+    }
+
+    fn rect_scene(id: &NodeId, position: Vec3, size: Vec2, fill: Color) -> Scene {
+        let mut scene = Scene::new(64.0, 64.0, black()).unwrap();
+        let mut node = Node::rect(id.clone(), size);
+        node.transform.position = position;
+        node.material.fill = Some(fill);
+        scene.add_node(node).unwrap();
+        scene
+    }
+
+    fn pixel_inside_dirty(x: u32, y: u32, dirty: ninocut_core::Rect) -> bool {
+        let center_x = x as f32 + 0.5;
+        let center_y = y as f32 + 0.5;
+        center_x >= dirty.x
+            && center_x < dirty.x + dirty.width
+            && center_y >= dirty.y
+            && center_y < dirty.y + dirty.height
+    }
+
+    #[test]
+    fn node_world_bounds_compose_parent_transforms() {
+        let mut scene = Scene::new(64.0, 64.0, black()).unwrap();
+        let group_id = NodeId::new("group").unwrap();
+        let child_id = NodeId::new("child").unwrap();
+        let mut group = Node::group(group_id.clone());
+        group.transform.position = Vec3::new(20.0, 10.0, 0.0);
+        let mut child = Node::rect(child_id.clone(), Vec2::new(20.0, 12.0));
+        child.transform.position = Vec3::new(5.0, 6.0, 0.0);
+        child.material.fill = Some(red());
+        scene.add_node(group).unwrap();
+        scene.add_node(child).unwrap();
+        scene.reparent(&child_id, Some(&group_id), None).unwrap();
+
+        let bounds = node_world_bounds(&scene, &child_id, 64, 64)
+            .unwrap()
+            .expect("child has bounds");
+        assert_eq!(bounds, ninocut_core::Rect::new(25.0, 16.0, 20.0, 12.0));
+        let dirty = dirty_rect_for_nodes(&scene, &[child_id.clone()], 64, 64)
+            .unwrap()
+            .expect("child is dirty");
+        assert_eq!(dirty, ninocut_core::Rect::new(25.0, 16.0, 20.0, 12.0));
+
+        let mut scaled = Scene::new(64.0, 64.0, black()).unwrap();
+        let mut scaled_group = Node::group(group_id.clone());
+        scaled_group.transform.position = Vec3::new(20.0, 10.0, 0.0);
+        let mut scaled_child = Node::rect(child_id.clone(), Vec2::new(20.0, 12.0));
+        scaled_child.transform.position = Vec3::new(5.0, 6.0, 0.0);
+        scaled.add_node(scaled_group).unwrap();
+        scaled.add_node(scaled_child).unwrap();
+        scaled.reparent(&child_id, Some(&group_id), None).unwrap();
+        let scaled_bounds = node_world_bounds(&scaled, &group_id, 128, 96)
+            .unwrap()
+            .expect("group has bounds");
+        // The group itself has no content; its bounds are the child union.
+        assert_eq!(
+            scaled_bounds,
+            ninocut_core::Rect::new(50.0, 24.0, 40.0, 18.0)
+        );
+    }
+
+    #[test]
+    fn partial_render_matches_full_for_a_moved_and_resized_rect() {
+        let id = NodeId::new("mover").unwrap();
+        let before = rect_scene(
+            &id,
+            Vec3::new(8.0, 10.0, 0.0),
+            Vec2::new(18.0, 14.0),
+            red(),
+        );
+        let after = rect_scene(
+            &id,
+            Vec3::new(17.0, 15.0, 0.0),
+            Vec2::new(26.0, 21.0),
+            red(),
+        );
+        let renderer = renderer();
+        let first = renderer
+            .render(&before, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        let second = renderer
+            .render(&after, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+
+        let old_dirty = dirty_rect_for_nodes(&before, &[id.clone()], 64, 64)
+            .unwrap()
+            .unwrap();
+        let new_dirty = dirty_rect_for_nodes(&after, &[id.clone()], 64, 64)
+            .unwrap()
+            .unwrap();
+        let dirty = old_dirty.union(new_dirty);
+
+        let entries_before = renderer.cache_entries();
+        let partial = renderer
+            .render_dirty(
+                &after,
+                &AssetMap::new(),
+                &crate::HtmlStates::new(),
+                0,
+                rate(),
+                RenderOptions::default(),
+                &first.frame,
+                dirty,
+            )
+            .unwrap();
+        assert_eq!(partial.frame.pixels(), second.frame.pixels());
+        assert!(
+            !partial
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "partial_render_fallback"),
+            "{:?}",
+            partial.warnings
+        );
+        assert_eq!(
+            renderer.cache_entries(),
+            entries_before,
+            "partial results must not populate the full-frame cache"
+        );
+
+        for y in 0..first.frame.height() {
+            for x in 0..first.frame.width() {
+                if !pixel_inside_dirty(x, y, dirty) {
+                    assert_eq!(
+                        partial.frame.pixel(x, y),
+                        first.frame.pixel(x, y),
+                        "pixel {x},{y} outside the dirty region changed"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn partial_render_matches_full_for_text_and_color_changes() {
+        let color_id = NodeId::new("color").unwrap();
+        let before = rect_scene(
+            &color_id,
+            Vec3::new(10.0, 10.0, 0.0),
+            Vec2::new(24.0, 20.0),
+            red(),
+        );
+        let after = rect_scene(
+            &color_id,
+            Vec3::new(10.0, 10.0, 0.0),
+            Vec2::new(24.0, 20.0),
+            Color::from_srgba8(20, 220, 90, 255),
+        );
+        let renderer = renderer();
+        let first = renderer
+            .render(&before, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        let second = renderer
+            .render(&after, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        let dirty = dirty_rect_for_nodes(&after, &[color_id], 64, 64)
+            .unwrap()
+            .unwrap();
+        let partial = renderer
+            .render_dirty(
+                &after,
+                &AssetMap::new(),
+                &crate::HtmlStates::new(),
+                0,
+                rate(),
+                RenderOptions::default(),
+                &first.frame,
+                dirty,
+            )
+            .unwrap();
+        assert_eq!(partial.frame.pixels(), second.frame.pixels());
+
+        let label = NodeId::new("label").unwrap();
+        let text_before = text_scene(&label, "A");
+        let text_after = text_scene(&label, "NinoCut");
+        let first_text = renderer
+            .render(
+                &text_before,
+                &AssetMap::new(),
+                0,
+                rate(),
+                RenderOptions::default(),
+            )
+            .unwrap();
+        if first_text
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "text_error")
+        {
+            eprintln!("system fonts unavailable, skipping text dirty test");
+            return;
+        }
+        let second_text = renderer
+            .render(
+                &text_after,
+                &AssetMap::new(),
+                0,
+                rate(),
+                RenderOptions::default(),
+            )
+            .unwrap();
+        let old_dirty = dirty_rect_for_nodes(&text_before, &[label.clone()], 96, 40)
+            .unwrap()
+            .unwrap();
+        let new_dirty = dirty_rect_for_nodes(&text_after, &[label], 96, 40)
+            .unwrap()
+            .unwrap();
+        let text_dirty = old_dirty.union(new_dirty);
+        let partial_text = renderer
+            .render_dirty(
+                &text_after,
+                &AssetMap::new(),
+                &crate::HtmlStates::new(),
+                0,
+                rate(),
+                RenderOptions::default(),
+                &first_text.frame,
+                text_dirty,
+            )
+            .unwrap();
+        assert_eq!(partial_text.frame.pixels(), second_text.frame.pixels());
+        for y in 0..first_text.frame.height() {
+            for x in 0..first_text.frame.width() {
+                if !pixel_inside_dirty(x, y, text_dirty) {
+                    assert_eq!(
+                        partial_text.frame.pixel(x, y),
+                        first_text.frame.pixel(x, y),
+                        "text pixel {x},{y} outside the dirty region changed"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn partial_render_matches_full_for_a_scaled_target() {
+        let id = NodeId::new("scaled").unwrap();
+        let before = rect_scene(
+            &id,
+            Vec3::new(6.0, 7.0, 0.0),
+            Vec2::new(14.0, 10.0),
+            red(),
+        );
+        let after = rect_scene(
+            &id,
+            Vec3::new(12.0, 11.0, 0.0),
+            Vec2::new(20.0, 16.0),
+            red(),
+        );
+        let options = RenderOptions {
+            width: Some(128),
+            height: Some(90),
+            backend: Backend::Cpu,
+        };
+        let renderer = renderer();
+        let first = renderer
+            .render(&before, &AssetMap::new(), 0, rate(), options)
+            .unwrap();
+        let second = renderer
+            .render(&after, &AssetMap::new(), 0, rate(), options)
+            .unwrap();
+        let old_dirty = dirty_rect_for_nodes(&before, &[id.clone()], 128, 90)
+            .unwrap()
+            .unwrap();
+        let new_dirty = dirty_rect_for_nodes(&after, &[id.clone()], 128, 90)
+            .unwrap()
+            .unwrap();
+        let dirty = old_dirty.union(new_dirty);
+        let partial = renderer
+            .render_dirty(
+                &after,
+                &AssetMap::new(),
+                &crate::HtmlStates::new(),
+                0,
+                rate(),
+                options,
+                &first.frame,
+                dirty,
+            )
+            .unwrap();
+        assert_eq!(partial.frame.pixels(), second.frame.pixels());
+        for y in 0..first.frame.height() {
+            for x in 0..first.frame.width() {
+                if !pixel_inside_dirty(x, y, dirty) {
+                    assert_eq!(
+                        partial.frame.pixel(x, y),
+                        first.frame.pixel(x, y),
+                        "scaled pixel {x},{y} outside the dirty region changed"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn partial_render_falls_back_for_blur_effects() {
+        let mut scene = Scene::new(32.0, 32.0, black()).unwrap();
+        let id = NodeId::new("soft").unwrap();
+        let mut node = Node::rect(id.clone(), Vec2::new(12.0, 12.0));
+        node.transform.position = Vec3::new(8.0, 8.0, 0.0);
+        node.material.fill = Some(red());
+        node.effects = vec![ninocut_scene::Effect::Blur { radius: 4.0 }];
+        scene.add_node(node).unwrap();
+
+        let renderer = renderer();
+        let full = renderer
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        renderer.clear_cache();
+        let partial = renderer
+            .render_dirty(
+                &scene,
+                &AssetMap::new(),
+                &crate::HtmlStates::new(),
+                0,
+                rate(),
+                RenderOptions::default(),
+                &full.frame,
+                ninocut_core::Rect::new(6.0, 6.0, 16.0, 16.0),
+            )
+            .unwrap();
+        assert_eq!(partial.frame.pixels(), full.frame.pixels());
+        assert!(
+            partial
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "partial_render_fallback"),
+            "{:?}",
+            partial.warnings
+        );
+    }
+
+    fn text_scene(id: &NodeId, content: &str) -> Scene {
+        let mut scene = Scene::new(96.0, 40.0, black()).unwrap();
+        let mut node = Node::new(id.clone(), NodeKind::text(content));
+        node.transform.position = Vec3::new(6.0, 6.0, 0.0);
+        scene.add_node(node).unwrap();
+        scene
+    }
+
+    #[test]
+    fn frame_cache_budget_parser_keeps_the_default_and_accepts_bytes() {
+        assert_eq!(
+            parse_frame_cache_budget(None),
+            DEFAULT_FRAME_CACHE_BYTES
+        );
+        assert_eq!(parse_frame_cache_budget(Some(" 1048576 ")), 1_048_576);
+        assert_eq!(parse_frame_cache_budget(Some("0")), 0);
+        assert_eq!(
+            parse_frame_cache_budget(Some("-1")),
+            DEFAULT_FRAME_CACHE_BYTES
+        );
+        assert_eq!(
+            parse_frame_cache_budget(Some("nope")),
+            DEFAULT_FRAME_CACHE_BYTES
+        );
+    }
+}

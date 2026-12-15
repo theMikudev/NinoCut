@@ -1,0 +1,16 @@
+[package]
+name = "ninocut-html"
+description = "HTML/CSS parsing, cascade, computed styles, layout, and animation extraction for NinoCut."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cssparser = "0.38"
+html5ever = "0.40"
+markup5ever_rcdom = "0.40"
+ninocut-core.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

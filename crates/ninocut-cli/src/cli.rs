@@ -1,0 +1,675 @@
+//! Command-line surface.
+//!
+//! The scaffold parses the complete planned command surface so that command
+//! names and flags are stable early. Commands that are not implemented yet are
+//! rejected by `main::dispatch` with a machine-readable `not_implemented`
+//! error. Arguments are parsed now and consumed as milestones land; until then
+//! the module allows dead code for those fields.
+
+#![allow(dead_code)]
+
+use std::path::PathBuf;
+
+use clap::{ArgGroup, Parser, Subcommand};
+
+/// NinoCut - headless AI video editor.
+#[derive(Debug, Parser)]
+#[command(
+    name = "ninocut",
+    version,
+    about = "NinoCut - headless AI video editor",
+    long_about = "NinoCut is a headless, AI-first video editor built on a custom Rust rendering engine.\n\nThis build is a pre-alpha scaffold: only `version`, `status`, and `capabilities` are implemented.",
+    disable_help_subcommand = true
+)]
+pub struct Cli {
+    /// Emit machine-readable JSON on stdout.
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+/// Top-level commands.
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Start the headless engine daemon.
+    Start,
+
+    /// Stop the headless engine daemon.
+    Stop,
+
+    /// Run the optional MCP stdio bridge for agent frameworks.
+    Mcp,
+
+    /// Report engine and installation status.
+    Status,
+
+    /// Print build and version information.
+    Version,
+
+    /// List CLI commands and their implementation status.
+    Capabilities,
+
+    /// Print recent engine logs.
+    Logs {
+        /// Number of trailing log lines to print.
+        #[arg(long, default_value_t = 200, value_name = "N")]
+        tail: usize,
+    },
+
+    /// Manage projects.
+    Project {
+        #[command(subcommand)]
+        command: ProjectCommand,
+    },
+
+    /// Render projects, clips, and frames.
+    Render {
+        #[command(subcommand)]
+        command: RenderCommand,
+    },
+
+    /// Capture rendered frames.
+    #[command(group(
+        ArgGroup::new("capture_target")
+            .required(true)
+            .args(["frame", "range"])
+    ))]
+    Capture {
+        /// Project or scene file to capture from. Defaults to the open session.
+        #[arg(long, value_name = "FILE")]
+        project: Option<PathBuf>,
+
+        /// Single frame index to capture.
+        #[arg(long, value_name = "FRAME")]
+        frame: Option<u64>,
+
+        /// Frame range as START:END (end exclusive), for example `0:300`.
+        #[arg(long, value_name = "START:END")]
+        range: Option<String>,
+
+        /// Output directory for captured frames.
+        #[arg(long, value_name = "DIR")]
+        output: Option<PathBuf>,
+
+        /// Frame rate as an integer or fraction, for example 30 or 30000/1001.
+        #[arg(long, value_name = "RATE")]
+        fps: Option<String>,
+
+        /// Rendering backend: auto, cpu, or gpu.
+        #[arg(long, default_value = "auto", value_name = "BACKEND")]
+        backend: String,
+    },
+
+    /// Inspect frames, timelines, or reference media.
+    #[command(group(
+        ArgGroup::new("inspect_target")
+            .required(true)
+            .multiple(true)
+            .args(["frame", "timeline", "reference"])
+    ))]
+    Inspect {
+        /// Project or scene file to inspect. Defaults to the open session.
+        #[arg(long, value_name = "FILE")]
+        project: Option<PathBuf>,
+
+        /// Single frame index to inspect.
+        #[arg(long, value_name = "FRAME", conflicts_with = "timeline")]
+        frame: Option<u64>,
+
+        /// Frame range as START:END (end exclusive), for example `0:600`.
+        #[arg(long, value_name = "START:END", conflicts_with = "frame")]
+        timeline: Option<String>,
+
+        /// Reference PNG to compare against.
+        #[arg(long, value_name = "PATH")]
+        reference: Option<PathBuf>,
+
+        /// Output report file or directory.
+        #[arg(long, value_name = "PATH")]
+        output: Option<PathBuf>,
+
+        /// Write an AI evidence pack (crops, full frame, metrics, manifest) into DIR.
+        #[arg(long, value_name = "DIR")]
+        evidence: Option<PathBuf>,
+
+        /// Frame rate as an integer or fraction, for example 30 or 30000/1001.
+        #[arg(long, value_name = "RATE")]
+        fps: Option<String>,
+
+        /// Rendering backend: auto, cpu, or gpu.
+        #[arg(long, default_value = "auto", value_name = "BACKEND")]
+        backend: String,
+    },
+
+    /// Create, list, restore, and compare checkpoints.
+    Checkpoint {
+        #[command(subcommand)]
+        command: CheckpointCommand,
+    },
+
+    /// Report the resource budget and plan a frame split across devices.
+    Resources {
+        /// Governor configuration JSON file. Defaults to the built-in budget.
+        #[arg(long, value_name = "FILE")]
+        config: Option<PathBuf>,
+
+        /// Optional frame range to split, as START:END.
+        #[arg(long, value_name = "START:END")]
+        frames: Option<String>,
+
+        /// Minimum free device bytes needed for a split chunk.
+        #[arg(long, default_value_t = 67_108_864, value_name = "BYTES")]
+        min_task_bytes: u64,
+
+        /// Probe real RAM and CPU load instead of assuming full availability.
+        #[arg(long)]
+        probe: bool,
+    },
+    /// Discover, install, and manage plugins.
+    Plugin {
+        #[command(subcommand)]
+        command: PluginCommand,
+    },
+
+    /// Install NinoCut into a portable directory and register the CLI.
+    Install {
+        /// Install into a custom directory instead of `%LOCALAPPDATA%\NinoCut`.
+        #[arg(long, value_name = "DIR")]
+        path: Option<PathBuf>,
+
+        /// Release payload directory containing bin/ and app/<version>/.
+        #[arg(long, value_name = "DIR", conflicts_with = "github")]
+        from: Option<PathBuf>,
+
+        /// Fetch and install a GitHub release (OWNER/REPO).
+        #[arg(long, value_name = "OWNER/REPO")]
+        github: Option<String>,
+
+        /// GitHub release tag; defaults to the latest release.
+        #[arg(long, default_value = "latest", value_name = "TAG")]
+        tag: String,
+
+        /// Release asset name.
+        #[arg(long, default_value = "ninocut.exe", value_name = "ASSET")]
+        asset: String,
+
+        /// GitHub token for private repositories; defaults to GITHUB_TOKEN.
+        #[arg(long, value_name = "TOKEN")]
+        github_token: Option<String>,
+
+        /// Skip user PATH registration and registry changes.
+        #[arg(long)]
+        no_path: bool,
+    },
+
+    /// Remove the installation, PATH entries, and registrations.
+    Uninstall {
+        /// Installation directory to remove.
+        #[arg(long, value_name = "DIR")]
+        path: Option<PathBuf>,
+
+        /// Keep configuration and user data inside the installation directory.
+        #[arg(long)]
+        keep_user_data: bool,
+    },
+
+    /// Check for updates or apply a local release payload.
+    Update {
+        /// Only check the installation against a target version.
+        #[arg(long)]
+        check: bool,
+
+        /// Installation root. Defaults to the standard location.
+        #[arg(long, value_name = "DIR")]
+        path: Option<PathBuf>,
+
+        /// Target version, for example 0.2.0.
+        #[arg(long, value_name = "VERSION")]
+        version: Option<String>,
+
+        /// Local release payload directory containing bin/ and app/<version>/.
+        #[arg(long, value_name = "DIR")]
+        from: Option<PathBuf>,
+    },
+}
+
+impl Command {
+    pub fn path(&self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Stop => "stop",
+            Self::Mcp => "mcp",
+            Self::Status => "status",
+            Self::Version => "version",
+            Self::Capabilities => "capabilities",
+            Self::Logs { .. } => "logs",
+            Self::Project { command } => command.path(),
+            Self::Render { command } => command.path(),
+            Self::Capture { .. } => "capture",
+            Self::Inspect { .. } => "inspect",
+            Self::Checkpoint { command } => command.path(),
+            Self::Resources { .. } => "resources",
+            Self::Plugin { command } => command.path(),
+            Self::Install { .. } => "install",
+            Self::Uninstall { .. } => "uninstall",
+            Self::Update { .. } => "update",
+        }
+    }
+}
+
+/// Project commands.
+#[derive(Debug, Subcommand)]
+pub enum ProjectCommand {
+    /// Create a new project.
+    Create {
+        /// Project name.
+        name: String,
+
+        /// Directory in which the project is created.
+        #[arg(long, value_name = "DIR")]
+        path: Option<PathBuf>,
+    },
+
+    /// Run a deterministic JavaScript file against the project scene.
+    RunScript {
+        /// JavaScript source file.
+        script: PathBuf,
+
+        /// Virtual frame index passed to the deterministic runtime.
+        #[arg(long, default_value_t = 0, value_name = "FRAME")]
+        frame: u64,
+
+        /// Project or scene file. Defaults to the open session.
+        #[arg(long, value_name = "FILE")]
+        project: Option<PathBuf>,
+    },
+
+    /// Add a primitive node to the project scene.
+    AddNode {
+        /// Node kind: rect, ellipse, or text.
+        kind: String,
+
+        /// Stable node id.
+        #[arg(long, value_name = "ID")]
+        id: String,
+
+        /// Top-left position as x,y.
+        #[arg(long, default_value = "0,0", value_name = "X,Y")]
+        position: String,
+
+        /// Size as width,height.
+        #[arg(long, default_value = "100,100", value_name = "W,H")]
+        size: String,
+
+        /// Fill color as #rrggbb.
+        #[arg(long, default_value = "#ffffff", value_name = "HEX")]
+        fill: String,
+
+        /// Text content (text nodes only).
+        #[arg(long, value_name = "TEXT")]
+        text: Option<String>,
+
+        /// Project file. Defaults to the open session.
+        #[arg(long, value_name = "FILE")]
+        project: Option<PathBuf>,
+    },
+    /// Attach a native motion-graphics preset to a scene node.
+    AddPreset {
+        /// Preset name: fade-in, fade-out, slide-in, or pop-in.
+        preset: String,
+
+        /// Target scene node id.
+        #[arg(long, value_name = "NODE")]
+        node: String,
+
+        /// Clip start in frames.
+        #[arg(long, default_value_t = 0, value_name = "FRAME")]
+        start: i64,
+
+        /// Clip duration in frames.
+        #[arg(long, default_value_t = 30, value_name = "FRAMES")]
+        duration: i64,
+
+        /// Slide source as x,y,z (slide-in only).
+        #[arg(long, value_name = "X,Y,Z")]
+        from: Option<String>,
+
+        /// Slide target as x,y,z (slide-in only).
+        #[arg(long, value_name = "X,Y,Z")]
+        to: Option<String>,
+
+        /// Initial scale (pop-in only).
+        #[arg(long, value_name = "SCALE")]
+        scale: Option<f32>,
+
+        /// Project file. Defaults to the open session.
+        #[arg(long, value_name = "FILE")]
+        project: Option<PathBuf>,
+    },
+    /// Import an OpenTimelineIO timeline into the project.
+    ImportOtio {
+        /// OTIO JSON document.
+        file: PathBuf,
+
+        /// Project file. Defaults to the open session.
+        #[arg(long, value_name = "FILE")]
+        project: Option<PathBuf>,
+    },
+
+    /// Convert HTML nodes into addressable native scene nodes.
+    MaterializeHtml {
+        /// Project or scene file. Defaults to the open session.
+        #[arg(long, value_name = "FILE")]
+        project: Option<PathBuf>,
+    },
+
+    /// Force or clear a CSS interaction state for an HTML element.
+    State {
+        /// HTML scene node id that contains the element.
+        #[arg(long, value_name = "NODE")]
+        node: String,
+
+        /// DOM element id: the id attribute or the html: scene id.
+        #[arg(long, value_name = "ELEMENT")]
+        element: String,
+
+        /// Interaction state: hover, focus, or active.
+        #[arg(long, value_name = "STATE", required_unless_present = "clear")]
+        state: Option<String>,
+
+        /// Clear the given state, or every forced state on the element.
+        #[arg(long)]
+        clear: bool,
+
+        /// Project file. Defaults to the open session.
+        #[arg(long, value_name = "FILE")]
+        project: Option<PathBuf>,
+    },
+
+    /// Open an existing project.
+    Open {
+        /// Path to the project file.
+        project: PathBuf,
+    },
+
+    /// Close the active project.
+    Close,
+}
+
+impl ProjectCommand {
+    fn path(&self) -> &'static str {
+        match self {
+            Self::Create { .. } => "project.create",
+            Self::RunScript { .. } => "project.run-script",
+            Self::AddNode { .. } => "project.add-node",
+            Self::AddPreset { .. } => "project.add-preset",
+            Self::ImportOtio { .. } => "project.import-otio",
+            Self::MaterializeHtml { .. } => "project.materialize-html",
+            Self::State { .. } => "project.state",
+            Self::Open { .. } => "project.open",
+            Self::Close => "project.close",
+        }
+    }
+}
+
+/// Render commands.
+#[derive(Debug, Subcommand)]
+pub enum RenderCommand {
+    /// Start rendering a project.
+    Start {
+        /// Project or scene file to render. Defaults to the open session.
+        project: Option<PathBuf>,
+
+        /// Output file or directory.
+        #[arg(long, value_name = "PATH")]
+        output: Option<PathBuf>,
+
+        /// Optional PCM WAV soundtrack to mux into MP4 output.
+        #[arg(long, value_name = "WAV")]
+        audio: Option<PathBuf>,
+
+        /// Render only one timeline clip by ID.
+        #[arg(long, value_name = "CLIP")]
+        clip: Option<String>,
+
+        /// Apply a WASM effect plugin to every rendered frame.
+        #[arg(long, value_name = "PLUGIN")]
+        effect_plugin: Option<String>,
+
+        /// Effect parameters as hex bytes.
+        #[arg(long, default_value = "", value_name = "HEX")]
+        effect_params: String,
+        /// Render quality preset: final, preview, or draft.
+        #[arg(long, value_name = "PRESET")]
+        quality: Option<String>,
+
+        /// Render a single frame index.
+        #[arg(long, value_name = "FRAME", conflicts_with = "frames")]
+        frame: Option<u64>,
+
+        /// Frame range as START:END (end exclusive).
+        #[arg(long, value_name = "START:END", conflicts_with = "frame")]
+        frames: Option<String>,
+
+        /// Output width override.
+        #[arg(long, value_name = "PIXELS")]
+        width: Option<u32>,
+
+        /// Output height override.
+        #[arg(long, value_name = "PIXELS")]
+        height: Option<u32>,
+
+        /// Frame rate as an integer or fraction, for example 30 or 30000/1001.
+        #[arg(long, value_name = "RATE")]
+        fps: Option<String>,
+
+        /// Rendering backend: auto, cpu, or gpu.
+        #[arg(long, default_value = "auto", value_name = "BACKEND")]
+        backend: String,
+
+        /// Render the range in N parallel worker processes and merge frames in order.
+        #[arg(
+            long,
+            visible_alias = "split-jobs",
+            value_name = "JOBS",
+            conflicts_with = "frame"
+        )]
+        split: Option<u32>,
+    },
+
+    /// Stop the active render job.
+    Stop,
+
+    /// Report render job status.
+    Status,
+}
+
+impl RenderCommand {
+    fn path(&self) -> &'static str {
+        match self {
+            Self::Start { .. } => "render.start",
+            Self::Stop => "render.stop",
+            Self::Status => "render.status",
+        }
+    }
+}
+
+/// Checkpoint commands.
+#[derive(Debug, Subcommand)]
+pub enum CheckpointCommand {
+    /// Create a checkpoint from the current scene state.
+    Create {
+        /// Optional human-readable label.
+        #[arg(long, value_name = "LABEL")]
+        label: Option<String>,
+    },
+
+    /// List checkpoints for the active project.
+    List,
+
+    /// Restore a checkpoint.
+    Restore {
+        /// Checkpoint identifier.
+        id: String,
+    },
+
+    /// Compare two checkpoints.
+    Compare {
+        /// First checkpoint identifier.
+        a: String,
+
+        /// Second checkpoint identifier.
+        b: String,
+    },
+}
+
+impl CheckpointCommand {
+    fn path(&self) -> &'static str {
+        match self {
+            Self::Create { .. } => "checkpoint.create",
+            Self::List => "checkpoint.list",
+            Self::Restore { .. } => "checkpoint.restore",
+            Self::Compare { .. } => "checkpoint.compare",
+        }
+    }
+}
+
+/// Plugin commands.
+#[derive(Debug, Subcommand)]
+pub enum PluginCommand {
+    /// List installed plugins.
+    List,
+
+    /// Search plugin registries.
+    Search {
+        /// Search query, for example `blur`.
+        query: String,
+    },
+
+    /// Install a plugin by id.
+    Install {
+        /// Plugin identifier.
+        plugin: String,
+    },
+
+    /// Remove an installed plugin.
+    Remove {
+        /// Plugin identifier.
+        plugin: String,
+    },
+
+    /// Enable an installed plugin.
+    Enable {
+        /// Plugin identifier.
+        plugin: String,
+    },
+
+    /// Disable an installed plugin.
+    Disable {
+        /// Plugin identifier.
+        plugin: String,
+    },
+
+    /// Refresh a signed marketplace index into the local cache.
+    MarketplaceRefresh {
+        /// Signed `ninocut.plugin-index/v1` JSON file.
+        index: PathBuf,
+
+        /// Marketplace cache directory.
+        #[arg(long, value_name = "DIR")]
+        cache: Option<PathBuf>,
+
+        /// Trust key as ID=64-hex-characters; repeatable.
+        #[arg(long = "trust", value_name = "ID=HEX")]
+        trust: Vec<String>,
+
+        /// JSON trust file with `keys: [{key_id, public_key}]`.
+        #[arg(long, value_name = "FILE")]
+        trust_file: Option<PathBuf>,
+    },
+
+    /// Build, sign, and write a single-record marketplace index.
+    MarketplacePublish {
+        /// Plugin manifest JSON file.
+        manifest: PathBuf,
+
+        /// Payload file whose BLAKE3 digest becomes the record checksum.
+        payload: PathBuf,
+
+        /// Output `ninocut.plugin-index/v1` JSON file.
+        index: PathBuf,
+
+        /// Signature key id recorded in the index.
+        #[arg(long, value_name = "ID")]
+        key_id: String,
+
+        /// Ed25519 signing key as 64 hex characters (32-byte seed).
+        #[arg(long, value_name = "HEX")]
+        signing_key: String,
+
+        /// Timestamp embedded in the index; never read from the clock.
+        #[arg(long, default_value = "1970-01-01T00:00:00Z", value_name = "TEXT")]
+        generated: String,
+    },
+    /// Search the verified marketplace cache.
+    MarketplaceSearch {
+        /// Search query; empty matches everything.
+        query: String,
+
+        /// Require this capability, e.g. effect.
+        #[arg(long, value_name = "CAPABILITY")]
+        capability: Option<String>,
+
+        /// Marketplace cache directory.
+        #[arg(long, value_name = "DIR")]
+        cache: Option<PathBuf>,
+
+        /// Trust key as ID=64-hex-characters; repeatable.
+        #[arg(long = "trust", value_name = "ID=HEX")]
+        trust: Vec<String>,
+
+        /// JSON trust file with `keys: [{key_id, public_key}]`.
+        #[arg(long, value_name = "FILE")]
+        trust_file: Option<PathBuf>,
+    },
+
+    /// Install a verified marketplace plugin by id.
+    MarketplaceInstall {
+        /// Plugin identifier.
+        plugin: String,
+
+        /// Directory containing the verified payload file.
+        #[arg(long, value_name = "DIR")]
+        payload: Option<PathBuf>,
+
+        /// Marketplace cache directory.
+        #[arg(long, value_name = "DIR")]
+        cache: Option<PathBuf>,
+
+        /// Trust key as ID=64-hex-characters; repeatable.
+        #[arg(long = "trust", value_name = "ID=HEX")]
+        trust: Vec<String>,
+
+        /// JSON trust file with `keys: [{key_id, public_key}]`.
+        #[arg(long, value_name = "FILE")]
+        trust_file: Option<PathBuf>,
+    },}
+
+impl PluginCommand {
+    fn path(&self) -> &'static str {
+        match self {
+            Self::List => "plugin.list",
+            Self::Search { .. } => "plugin.search",
+            Self::Install { .. } => "plugin.install",
+            Self::Remove { .. } => "plugin.remove",
+            Self::Enable { .. } => "plugin.enable",
+            Self::Disable { .. } => "plugin.disable",
+            Self::MarketplaceRefresh { .. } => "plugin.marketplace-refresh",
+            Self::MarketplaceSearch { .. } => "plugin.marketplace-search",
+            Self::MarketplacePublish { .. } => "plugin.marketplace-publish",
+            Self::MarketplaceInstall { .. } => "plugin.marketplace-install",
+        }
+    }
+}

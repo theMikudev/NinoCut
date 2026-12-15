@@ -1,0 +1,13 @@
+[package]
+name = "ninocut-scene"
+description = "Scene graph, stable IDs, materials, and serialization for NinoCut."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+blake3 = "1"
+ninocut-anim = { path = "../ninocut-anim" }
+ninocut-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true

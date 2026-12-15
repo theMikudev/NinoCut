@@ -1,0 +1,13 @@
+body { margin: 0; font-size: 10px; }
+
+#box {
+  width: 100px;
+  transition: opacity 300ms ease-in 50ms, transform 1s linear;
+  animation: fade 2s ease-out 100ms infinite alternate both;
+}
+
+@keyframes fade {
+  from { opacity: 0; transform: translateX(10px); }
+  50% { opacity: 1; }
+  to { opacity: 0; }
+}

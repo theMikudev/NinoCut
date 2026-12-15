@@ -1,0 +1,1392 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ninocut.checkpoint/v1",
+  "title": "NinoCut checkpoint",
+  "description": "Checkpoint document written by ninocut checkpoint create. 'snapshot' is a hash-verified ninocut.scene.snapshot/v1 document containing the complete scene. 'created' is Unix time in seconds.",
+  "type": "object",
+  "required": [
+    "schema",
+    "id",
+    "label",
+    "created",
+    "snapshot"
+  ],
+  "properties": {
+    "schema": {
+      "const": "ninocut.checkpoint/v1"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "label": {
+      "type": "string"
+    },
+    "created": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "snapshot": {
+      "$ref": "#/$defs/scene_snapshot"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "scene_snapshot": {
+      "type": "object",
+      "required": [
+        "schema",
+        "hash",
+        "scene"
+      ],
+      "properties": {
+        "schema": {
+          "const": "ninocut.scene.snapshot/v1"
+        },
+        "hash": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{64}$",
+          "description": "BLAKE3 digest of the canonical scene JSON, lower-case hex."
+        },
+        "scene": {
+          "$ref": "#/$defs/scene"
+        }
+      },
+      "additionalProperties": false
+    },
+    "scene": {
+      "type": "object",
+      "required": [
+        "schema",
+        "width",
+        "height",
+        "background",
+        "nodes",
+        "roots",
+        "animations"
+      ],
+      "properties": {
+        "schema": {
+          "const": "ninocut.scene/v1"
+        },
+        "width": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "height": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "background": {
+          "$ref": "#/$defs/color"
+        },
+        "metadata": {
+          "type": "object",
+          "description": "Free-form agent-readable metadata. Values are arbitrary JSON."
+        },
+        "nodes": {
+          "type": "object",
+          "description": "Flat map keyed by stable node ID. Values are full node documents.",
+          "propertyNames": {
+            "$ref": "#/$defs/node_id"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/node"
+          }
+        },
+        "roots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/node_id"
+          },
+          "uniqueItems": true
+        },
+        "animations": {
+          "type": "object",
+          "description": "Animation clips keyed by the node they animate.",
+          "propertyNames": {
+            "$ref": "#/$defs/node_id"
+          },
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/animation_clip"
+            }
+          }
+        }
+      },
+      "additionalProperties": false,
+      "description": "Complete scene document embedded in a project. Same shape as ninocut.scene/v1."
+    },
+    "identifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$",
+      "not": {
+        "pattern": "\\.\\."
+      }
+    },
+    "node_id": {
+      "$ref": "#/$defs/identifier"
+    },
+    "asset_id": {
+      "$ref": "#/$defs/identifier"
+    },
+    "clip_id": {
+      "$ref": "#/$defs/identifier"
+    },
+    "time": {
+      "type": "object",
+      "required": [
+        "numerator",
+        "denominator"
+      ],
+      "properties": {
+        "numerator": {
+          "type": "integer"
+        },
+        "denominator": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "frame_rate": {
+      "type": "object",
+      "required": [
+        "numerator",
+        "denominator"
+      ],
+      "properties": {
+        "numerator": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "denominator": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        }
+      },
+      "additionalProperties": false
+    },
+    "color": {
+      "type": "object",
+      "required": [
+        "r",
+        "g",
+        "b",
+        "a"
+      ],
+      "properties": {
+        "r": {
+          "type": "number"
+        },
+        "g": {
+          "type": "number"
+        },
+        "b": {
+          "type": "number"
+        },
+        "a": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false
+    },
+    "vec2": {
+      "type": "object",
+      "required": [
+        "x",
+        "y"
+      ],
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false
+    },
+    "vec3": {
+      "type": "object",
+      "required": [
+        "x",
+        "y",
+        "z"
+      ],
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "z": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false
+    },
+    "size2": {
+      "type": "object",
+      "required": [
+        "x",
+        "y"
+      ],
+      "properties": {
+        "x": {
+          "type": "number",
+          "minimum": 0
+        },
+        "y": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "transform": {
+      "type": "object",
+      "required": [
+        "position",
+        "rotation",
+        "scale",
+        "anchor"
+      ],
+      "properties": {
+        "position": {
+          "$ref": "#/$defs/vec3"
+        },
+        "rotation": {
+          "$ref": "#/$defs/vec3"
+        },
+        "scale": {
+          "$ref": "#/$defs/vec3"
+        },
+        "anchor": {
+          "$ref": "#/$defs/vec2"
+        }
+      },
+      "additionalProperties": false
+    },
+    "stroke": {
+      "type": "object",
+      "required": [
+        "color",
+        "width"
+      ],
+      "properties": {
+        "color": {
+          "$ref": "#/$defs/color"
+        },
+        "width": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "material": {
+      "type": "object",
+      "description": "Empty when both fill and stroke are absent; absent options are omitted, never null.",
+      "properties": {
+        "fill": {
+          "$ref": "#/$defs/color"
+        },
+        "stroke": {
+          "$ref": "#/$defs/stroke"
+        }
+      },
+      "additionalProperties": false
+    },
+    "corner_radii": {
+      "type": "object",
+      "required": [
+        "top_left",
+        "top_right",
+        "bottom_right",
+        "bottom_left"
+      ],
+      "properties": {
+        "top_left": {
+          "type": "number",
+          "minimum": 0
+        },
+        "top_right": {
+          "type": "number",
+          "minimum": 0
+        },
+        "bottom_right": {
+          "type": "number",
+          "minimum": 0
+        },
+        "bottom_left": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "text_align": {
+      "enum": [
+        "left",
+        "center",
+        "right",
+        "justify"
+      ]
+    },
+    "image_fit": {
+      "enum": [
+        "contain",
+        "cover",
+        "fill",
+        "none"
+      ]
+    },
+    "blend_mode": {
+      "enum": [
+        "normal",
+        "multiply",
+        "screen",
+        "add",
+        "overlay"
+      ]
+    },
+    "text_style": {
+      "type": "object",
+      "required": [
+        "font_family",
+        "font_size",
+        "font_weight",
+        "color",
+        "line_height",
+        "letter_spacing",
+        "align"
+      ],
+      "properties": {
+        "font_family": {
+          "type": "string"
+        },
+        "font_size": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "font_weight": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "color": {
+          "$ref": "#/$defs/color"
+        },
+        "line_height": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "letter_spacing": {
+          "type": "number"
+        },
+        "align": {
+          "$ref": "#/$defs/text_align"
+        },
+        "max_width": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "effect": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "radius"
+          ],
+          "properties": {
+            "type": {
+              "const": "blur"
+            },
+            "radius": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "color",
+            "offset",
+            "blur"
+          ],
+          "properties": {
+            "type": {
+              "const": "shadow"
+            },
+            "color": {
+              "$ref": "#/$defs/color"
+            },
+            "offset": {
+              "$ref": "#/$defs/vec2"
+            },
+            "blur": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "node": {
+      "description": "A node is a closed object: base fields plus exactly one kind's fields. Serde flattens NodeKind into the node object with a 'kind' tag.",
+      "oneOf": [
+        {
+          "title": "Group node",
+          "type": "object",
+          "required": [
+            "id",
+            "name",
+            "children",
+            "transform",
+            "visible",
+            "opacity",
+            "blend_mode",
+            "material",
+            "effects",
+            "kind"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/node_id"
+            },
+            "name": {
+              "type": "string"
+            },
+            "parent": {
+              "$ref": "#/$defs/node_id"
+            },
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/node_id"
+              },
+              "uniqueItems": true
+            },
+            "transform": {
+              "$ref": "#/$defs/transform"
+            },
+            "visible": {
+              "type": "boolean"
+            },
+            "opacity": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "blend_mode": {
+              "$ref": "#/$defs/blend_mode"
+            },
+            "material": {
+              "$ref": "#/$defs/material"
+            },
+            "effects": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/effect"
+              }
+            },
+            "kind": {
+              "const": "group"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "title": "Rectangle node",
+          "type": "object",
+          "required": [
+            "id",
+            "name",
+            "children",
+            "transform",
+            "visible",
+            "opacity",
+            "blend_mode",
+            "material",
+            "effects",
+            "kind",
+            "size",
+            "corner_radii"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/node_id"
+            },
+            "name": {
+              "type": "string"
+            },
+            "parent": {
+              "$ref": "#/$defs/node_id"
+            },
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/node_id"
+              },
+              "uniqueItems": true
+            },
+            "transform": {
+              "$ref": "#/$defs/transform"
+            },
+            "visible": {
+              "type": "boolean"
+            },
+            "opacity": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "blend_mode": {
+              "$ref": "#/$defs/blend_mode"
+            },
+            "material": {
+              "$ref": "#/$defs/material"
+            },
+            "effects": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/effect"
+              }
+            },
+            "kind": {
+              "const": "rect"
+            },
+            "size": {
+              "$ref": "#/$defs/size2"
+            },
+            "corner_radii": {
+              "$ref": "#/$defs/corner_radii"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "title": "Ellipse node",
+          "type": "object",
+          "required": [
+            "id",
+            "name",
+            "children",
+            "transform",
+            "visible",
+            "opacity",
+            "blend_mode",
+            "material",
+            "effects",
+            "kind",
+            "radii"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/node_id"
+            },
+            "name": {
+              "type": "string"
+            },
+            "parent": {
+              "$ref": "#/$defs/node_id"
+            },
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/node_id"
+              },
+              "uniqueItems": true
+            },
+            "transform": {
+              "$ref": "#/$defs/transform"
+            },
+            "visible": {
+              "type": "boolean"
+            },
+            "opacity": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "blend_mode": {
+              "$ref": "#/$defs/blend_mode"
+            },
+            "material": {
+              "$ref": "#/$defs/material"
+            },
+            "effects": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/effect"
+              }
+            },
+            "kind": {
+              "const": "ellipse"
+            },
+            "radii": {
+              "$ref": "#/$defs/size2"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "title": "Image node",
+          "type": "object",
+          "required": [
+            "id",
+            "name",
+            "children",
+            "transform",
+            "visible",
+            "opacity",
+            "blend_mode",
+            "material",
+            "effects",
+            "kind",
+            "asset",
+            "size",
+            "fit"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/node_id"
+            },
+            "name": {
+              "type": "string"
+            },
+            "parent": {
+              "$ref": "#/$defs/node_id"
+            },
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/node_id"
+              },
+              "uniqueItems": true
+            },
+            "transform": {
+              "$ref": "#/$defs/transform"
+            },
+            "visible": {
+              "type": "boolean"
+            },
+            "opacity": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "blend_mode": {
+              "$ref": "#/$defs/blend_mode"
+            },
+            "material": {
+              "$ref": "#/$defs/material"
+            },
+            "effects": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/effect"
+              }
+            },
+            "kind": {
+              "const": "image"
+            },
+            "asset": {
+              "$ref": "#/$defs/asset_id"
+            },
+            "size": {
+              "$ref": "#/$defs/size2"
+            },
+            "fit": {
+              "$ref": "#/$defs/image_fit"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "title": "Text node",
+          "type": "object",
+          "required": [
+            "id",
+            "name",
+            "children",
+            "transform",
+            "visible",
+            "opacity",
+            "blend_mode",
+            "material",
+            "effects",
+            "kind",
+            "content",
+            "style"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/node_id"
+            },
+            "name": {
+              "type": "string"
+            },
+            "parent": {
+              "$ref": "#/$defs/node_id"
+            },
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/node_id"
+              },
+              "uniqueItems": true
+            },
+            "transform": {
+              "$ref": "#/$defs/transform"
+            },
+            "visible": {
+              "type": "boolean"
+            },
+            "opacity": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "blend_mode": {
+              "$ref": "#/$defs/blend_mode"
+            },
+            "material": {
+              "$ref": "#/$defs/material"
+            },
+            "effects": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/effect"
+              }
+            },
+            "kind": {
+              "const": "text"
+            },
+            "content": {
+              "type": "string"
+            },
+            "style": {
+              "$ref": "#/$defs/text_style"
+            },
+            "box_size": {
+              "$ref": "#/$defs/size2"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "title": "Video node",
+          "type": "object",
+          "required": [
+            "id",
+            "name",
+            "children",
+            "transform",
+            "visible",
+            "opacity",
+            "blend_mode",
+            "material",
+            "effects",
+            "kind",
+            "asset",
+            "size",
+            "source_in",
+            "speed",
+            "volume",
+            "looped"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/node_id"
+            },
+            "name": {
+              "type": "string"
+            },
+            "parent": {
+              "$ref": "#/$defs/node_id"
+            },
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/node_id"
+              },
+              "uniqueItems": true
+            },
+            "transform": {
+              "$ref": "#/$defs/transform"
+            },
+            "visible": {
+              "type": "boolean"
+            },
+            "opacity": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "blend_mode": {
+              "$ref": "#/$defs/blend_mode"
+            },
+            "material": {
+              "$ref": "#/$defs/material"
+            },
+            "effects": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/effect"
+              }
+            },
+            "kind": {
+              "const": "video"
+            },
+            "asset": {
+              "$ref": "#/$defs/asset_id"
+            },
+            "size": {
+              "$ref": "#/$defs/size2"
+            },
+            "source_in": {
+              "$ref": "#/$defs/time"
+            },
+            "source_out": {
+              "$ref": "#/$defs/time"
+            },
+            "speed": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "volume": {
+              "type": "number",
+              "minimum": 0
+            },
+            "looped": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "title": "HTML node",
+          "type": "object",
+          "required": [
+            "id",
+            "name",
+            "children",
+            "transform",
+            "visible",
+            "opacity",
+            "blend_mode",
+            "material",
+            "effects",
+            "kind",
+            "markup",
+            "size"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/node_id"
+            },
+            "name": {
+              "type": "string"
+            },
+            "parent": {
+              "$ref": "#/$defs/node_id"
+            },
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/node_id"
+              },
+              "uniqueItems": true
+            },
+            "transform": {
+              "$ref": "#/$defs/transform"
+            },
+            "visible": {
+              "type": "boolean"
+            },
+            "opacity": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "blend_mode": {
+              "$ref": "#/$defs/blend_mode"
+            },
+            "material": {
+              "$ref": "#/$defs/material"
+            },
+            "effects": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/effect"
+              }
+            },
+            "kind": {
+              "const": "html"
+            },
+            "markup": {
+              "type": "string"
+            },
+            "size": {
+              "$ref": "#/$defs/size2"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "title": "3D mesh node",
+          "type": "object",
+          "required": [
+            "id",
+            "name",
+            "children",
+            "transform",
+            "visible",
+            "opacity",
+            "blend_mode",
+            "material",
+            "effects",
+            "kind",
+            "asset"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/node_id"
+            },
+            "name": {
+              "type": "string"
+            },
+            "parent": {
+              "$ref": "#/$defs/node_id"
+            },
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/node_id"
+              },
+              "uniqueItems": true
+            },
+            "transform": {
+              "$ref": "#/$defs/transform"
+            },
+            "visible": {
+              "type": "boolean"
+            },
+            "opacity": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "blend_mode": {
+              "$ref": "#/$defs/blend_mode"
+            },
+            "material": {
+              "$ref": "#/$defs/material"
+            },
+            "effects": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/effect"
+              }
+            },
+            "kind": {
+              "const": "mesh3d"
+            },
+            "asset": {
+              "$ref": "#/$defs/asset_id"
+            },
+            "size": {
+              "$ref": "#/$defs/size2"
+            }
+          },
+          "additionalProperties": false,
+          "description": "A glTF/GLB mesh node rendered by the CPU 3D rasterizer."
+        }
+      ]
+    },
+    "property_path": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "channel"
+          ],
+          "properties": {
+            "channel": {
+              "const": "position"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "channel"
+          ],
+          "properties": {
+            "channel": {
+              "const": "rotation"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "channel"
+          ],
+          "properties": {
+            "channel": {
+              "const": "scale"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "channel"
+          ],
+          "properties": {
+            "channel": {
+              "const": "opacity"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "channel"
+          ],
+          "properties": {
+            "channel": {
+              "const": "visible"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "channel"
+          ],
+          "properties": {
+            "channel": {
+              "const": "fill_color"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "channel"
+          ],
+          "properties": {
+            "channel": {
+              "const": "transform"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "channel",
+            "name"
+          ],
+          "properties": {
+            "channel": {
+              "const": "generic_scalar"
+            },
+            "name": {
+              "$ref": "#/$defs/identifier"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "channel",
+            "name"
+          ],
+          "properties": {
+            "channel": {
+              "const": "generic_color"
+            },
+            "name": {
+              "$ref": "#/$defs/identifier"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "channel",
+            "name"
+          ],
+          "properties": {
+            "channel": {
+              "const": "generic_transform"
+            },
+            "name": {
+              "$ref": "#/$defs/identifier"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "anim_value": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "value"
+          ],
+          "properties": {
+            "type": {
+              "const": "scalar"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "value"
+          ],
+          "properties": {
+            "type": {
+              "const": "bool"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "value"
+          ],
+          "properties": {
+            "type": {
+              "const": "color"
+            },
+            "value": {
+              "$ref": "#/$defs/color"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "value"
+          ],
+          "properties": {
+            "type": {
+              "const": "vec2"
+            },
+            "value": {
+              "$ref": "#/$defs/vec2"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "value"
+          ],
+          "properties": {
+            "type": {
+              "const": "vec3"
+            },
+            "value": {
+              "$ref": "#/$defs/vec3"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "value"
+          ],
+          "properties": {
+            "type": {
+              "const": "transform"
+            },
+            "value": {
+              "$ref": "#/$defs/transform"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "easing": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "const": "linear"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "const": "step"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "x1",
+            "y1",
+            "x2",
+            "y2"
+          ],
+          "properties": {
+            "type": {
+              "const": "cubic_bezier"
+            },
+            "x1": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "y1": {
+              "type": "number"
+            },
+            "x2": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "y2": {
+              "type": "number"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "keyframe": {
+      "type": "object",
+      "required": [
+        "time",
+        "value",
+        "easing"
+      ],
+      "properties": {
+        "time": {
+          "$ref": "#/$defs/time"
+        },
+        "value": {
+          "$ref": "#/$defs/anim_value"
+        },
+        "easing": {
+          "$ref": "#/$defs/easing"
+        }
+      },
+      "additionalProperties": false
+    },
+    "animation_channel": {
+      "type": "object",
+      "required": [
+        "path",
+        "keyframes"
+      ],
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/property_path"
+        },
+        "keyframes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/keyframe"
+          },
+          "minItems": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "animation_clip": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "start",
+        "duration",
+        "channels"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/clip_id"
+        },
+        "name": {
+          "type": "string"
+        },
+        "start": {
+          "$ref": "#/$defs/time"
+        },
+        "duration": {
+          "$ref": "#/$defs/time"
+        },
+        "channels": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/animation_channel"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

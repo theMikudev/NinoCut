@@ -1,0 +1,39 @@
+# Security model
+
+NinoCut is local, offline-first software. The engine is headless and exposes no
+network listener except the loopback daemon, which requires a per-session token.
+
+## Trust boundaries
+
+| Input | Handling |
+| --- | --- |
+| Project/scene JSON | Size/schema validation, asset paths must stay relative and inside the project, unknown fields preserved where safe |
+| HTML/CSS | Parsed as untrusted markup; unsupported constructs produce diagnostics, no network or file URLs are fetched |
+| JavaScript | Boa sandbox: no network, filesystem, modules, workers, canvas, or OS access; virtual clock; seeded RNG; deterministic resource budgets |
+| WASM plugins | wasmtime with an empty-allowlist linker; manifest/capability/permission/checksum checks; memory, table, input/output, module, stack, and fuel limits |
+| Native plugins | Opt-in, in-process, **not sandboxed**; entrypoint containment and BLAKE3 checksum are enforced, but a crashing plugin can crash the host |
+| glTF/GLB | Buffers/images resolved relative to the asset and forbidden from escaping it; typed errors for malformed data; no network URIs |
+| OTIO | JSON validation, rational times, media policy rejects remote and parent-escaping targets |
+| Archives/install payloads | Manifest-driven copy with depth limits; uninstall deletes only manifest-listed paths |
+| Marketplace index/payload | Ed25519 signature per record, locally configured trust keys, BLAKE3 payload verification before any install |
+
+## Resource limits
+
+- WASM: bounded module/input/output/params size, memory, tables, stack, fuel.
+- Native: library/input/output/params/dimension/instance budgets.
+- JavaScript: source, operations, console, timers, events, microtasks, result
+  size, loop/recursion/stack.
+- Frame cache: bounded LRU (default 256 MiB; conformance work adds a configurable
+  budget).
+- Governor: CPU/RAM/GPU admission, queueing, throttling, bounded cache.
+
+## Deliberate non-goals
+
+- The daemon is not exposed beyond loopback and is not authenticated for
+  multi-user machines; run it in a single-user context.
+- Plugins and project files are code/data from users; review third-party plugins
+  before enabling native ones.
+- No telemetry, no automatic update feed, no runtime downloads.
+
+Report a vulnerability privately to the maintainer rather than filing a public
+issue with a working exploit.

@@ -1,0 +1,166 @@
+//! Shared contracts for NinoCut.
+//!
+//! This crate holds product constants, the machine-readable error model,
+//! build metadata, and path helpers used by the CLI and, later, the engine.
+//! It must stay free of CLI, GPU, and platform-specific dependencies.
+
+use std::path::PathBuf;
+
+use serde::Serialize;
+
+pub mod color;
+pub mod id;
+pub mod math;
+pub mod time;
+
+pub use color::{BlendMode, Color};
+pub use id::{AssetId, IdError, NodeId};
+pub use math::{Rect, Transform, Vec2, Vec3};
+pub use time::{FrameIndex, FrameRate, Time, TimeError};
+
+/// Human-facing product name.
+pub const PRODUCT_NAME: &str = "NinoCut";
+/// Name of the command-line binary.
+pub const CLI_NAME: &str = "ninocut";
+/// Version of the machine-readable CLI envelope.
+pub const CLI_SCHEMA: &str = "ninocut.cli/v1";
+/// Crate version compiled into the binary.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Build metadata reported by `ninocut version`.
+#[derive(Debug, Clone, Serialize)]
+pub struct BuildInfo {
+    pub product: &'static str,
+    pub cli: &'static str,
+    pub version: &'static str,
+    pub os: &'static str,
+    pub arch: &'static str,
+    pub profile: &'static str,
+}
+
+impl BuildInfo {
+    #[must_use]
+    pub fn current() -> Self {
+        Self {
+            product: PRODUCT_NAME,
+            cli: CLI_NAME,
+            version: VERSION,
+            os: std::env::consts::OS,
+            arch: std::env::consts::ARCH,
+            profile: if cfg!(debug_assertions) {
+                "debug"
+            } else {
+                "release"
+            },
+        }
+    }
+}
+
+/// Stable error classes shared by every command and consumed by agents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    InvalidArgument,
+    NotFound,
+    InvalidState,
+    NotImplemented,
+    Io,
+    Internal,
+}
+
+impl ErrorCode {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidArgument => "invalid_argument",
+            Self::NotFound => "not_found",
+            Self::InvalidState => "invalid_state",
+            Self::NotImplemented => "not_implemented",
+            Self::Io => "io",
+            Self::Internal => "internal",
+        }
+    }
+
+    /// Process exit code reserved for this error class.
+    #[must_use]
+    pub const fn exit_code(self) -> u8 {
+        match self {
+            // Usage errors normally come from `clap`, which exits with 2.
+            Self::InvalidArgument => 2,
+            Self::NotImplemented => 10,
+            Self::NotFound => 20,
+            Self::InvalidState => 30,
+            Self::Io => 40,
+            Self::Internal => 50,
+        }
+    }
+}
+
+/// Machine-readable failure returned inside the CLI envelope.
+#[derive(Debug, Clone, Serialize)]
+pub struct ErrorInfo {
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+impl ErrorInfo {
+    #[must_use]
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn not_implemented(command: &str) -> Self {
+        Self::new(
+            ErrorCode::NotImplemented,
+            format!(
+                "`{command}` is not implemented in the scaffold; see ROADMAP.md and CHANGELOG.md"
+            ),
+        )
+    }
+
+    #[must_use]
+    pub fn io(context: &str, error: impl std::fmt::Display) -> Self {
+        Self::new(ErrorCode::Io, format!("{context}: {error}"))
+    }
+}
+
+/// Default installation root on Windows: `%LOCALAPPDATA%\NinoCut`.
+///
+/// Falls back to `./NinoCut` only when `LOCALAPPDATA` is unavailable, which can
+/// happen in stripped-down build environments. The installer (M0) will refuse
+/// to install into an unscoped fallback path.
+#[must_use]
+pub fn default_install_root() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        });
+    base.join(PRODUCT_NAME)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ErrorCode;
+
+    #[test]
+    fn exit_codes_are_stable() {
+        assert_eq!(ErrorCode::InvalidArgument.exit_code(), 2);
+        assert_eq!(ErrorCode::NotImplemented.exit_code(), 10);
+        assert_eq!(ErrorCode::NotFound.exit_code(), 20);
+        assert_eq!(ErrorCode::InvalidState.exit_code(), 30);
+        assert_eq!(ErrorCode::Io.exit_code(), 40);
+        assert_eq!(ErrorCode::Internal.exit_code(), 50);
+    }
+
+    #[test]
+    fn error_codes_have_cli_names() {
+        assert_eq!(ErrorCode::NotImplemented.as_str(), "not_implemented");
+        assert_eq!(ErrorCode::InvalidArgument.as_str(), "invalid_argument");
+    }
+}

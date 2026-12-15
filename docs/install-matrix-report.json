@@ -1,0 +1,69 @@
+{
+  "schema": "ninocut.install-matrix/v1",
+  "generated_unix": 1797314852,
+  "executable": "D:\\NinoCut\\target\\release\\ninocut.exe",
+  "test_root": "C:\\Users\\nikla\\AppData\\Local\\Temp\\ninocut-install-matrix-20261215-070721",
+  "steps": [
+    {
+      "step": "fresh-install",
+      "ok": true,
+      "detail": "managed=3 embedded=28"
+    },
+    {
+      "step": "installed-version",
+      "ok": true,
+      "detail": "version=0.1.0"
+    },
+    {
+      "step": "current-pointer",
+      "ok": true,
+      "detail": "current=0.1.0"
+    },
+    {
+      "step": "idempotent-reinstall",
+      "ok": true,
+      "detail": "already=True files=31"
+    },
+    {
+      "step": "idempotent-manifest",
+      "ok": true,
+      "detail": "manifest unchanged"
+    },
+    {
+      "step": "update-0.2.0",
+      "ok": true,
+      "detail": "outcome=updated from=0.1.0 to=0.2.0"
+    },
+    {
+      "step": "update-pointer",
+      "ok": true,
+      "detail": "current=0.2.0"
+    },
+    {
+      "step": "update-marker",
+      "ok": true,
+      "detail": "0.2.0 app present"
+    },
+    {
+      "step": "rollback-keeps-current",
+      "ok": true,
+      "detail": "exit=30 current=0.2.0"
+    },
+    {
+      "step": "rollback-engine-runs",
+      "ok": true,
+      "detail": "installed engine still runs"
+    },
+    {
+      "step": "uninstall",
+      "ok": true,
+      "detail": "removed=32 failures=0 residue_clean=True"
+    },
+    {
+      "step": "no-residue",
+      "ok": true,
+      "detail": "install root removed"
+    }
+  ],
+  "ok": true
+}

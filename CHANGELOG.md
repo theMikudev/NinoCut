@@ -1,0 +1,185 @@
+# Changelog
+
+All notable changes to NinoCut are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/). NinoCut is pre-`1.0`; minor versions
+may contain breaking changes.
+
+## [Unreleased]
+
+### Added
+
+- Initial documentation set: `README.md`, `ROADMAP.md`, `AGENTS.md`,
+  `CHANGELOG.md`, and the idea inbox rules in `ideas.md`.
+- Cargo workspace with `ninocut-core`, `ninocut-cli`, and `ideas-app`.
+- `ninocut` CLI skeleton with the planned command surface: engine lifecycle,
+  projects, rendering, capture, inspection, checkpoints, plugins, installation,
+  updates, and uninstall.
+- Implemented scaffold commands: `version`, `status`, and `capabilities`.
+- Machine-readable CLI envelope `ninocut.cli/v1`, stable error codes, and the
+  reserved exit-code map.
+- CLI integration tests for the JSON contract, stub behavior, capability
+  discovery, and machine-readable usage errors.
+- Local idea inbox app `ideas/NinoCut Ideas.exe`: a Rust loopback server with an
+  embedded HTML/CSS/JS UI, opened in an Edge app window. It lists ideas, creates
+  one Markdown file per idea in `ideas/`, edits title/details/why, and appends
+  replies. It binds only to `127.0.0.1`, uses a per-session token, and never
+  uses the network.
+- Idea file format, status flow (`new`, `needs clarification`, `accepted`,
+  `rejected`), and agent triage workflow defined in `ideas.md` and
+  `AGENTS.md`. The runtime `ideas/` folder contains only the EXE and idea
+  Markdown files; the UI source stays in `tools/ideas-app/`.
+- Store tests for Markdown round-tripping, creation, replies, triage
+  preservation, and file-name slugging.
+- Shared core contracts: rational frame rates/time, stable node/asset IDs,
+  linear color conversion, 2D/3D geometry, and the error/exit-code model.
+- Scene graph (`ninocut.scene/v1`): stable IDs, hierarchy, transforms, opacity,
+  blend modes, materials, text/image/video/HTML/mesh nodes, validation,
+  deterministic traversal, world bounds, BLAKE3 content hashes, snapshots, and
+  asset reference collection.
+- Animation (`ninocut-anim`): keyframe channels for position/rotation/scale,
+  opacity, visibility, fill color, generic channels, linear/step/Bezier easing,
+  clips, rational-time evaluation, timeline tracks/clips/gaps/markers,
+  transitions, and deterministic sampling.
+- Headless rendering: CPU reference rasterizer and wgpu GPU renderer (offscreen
+  Vulkan/DX12), solid/rounded/image layers, transforms, alpha compositing,
+  blend modes, PNG frames, deterministic repeats, a real GPU adapter test, and
+  a bounded LRU frame cache keyed by scene/asset hashes and render settings.
+- Engine orchestration: scene-to-display-list conversion, group transforms,
+  animation evaluation, image assets, text nodes, static HTML backgrounds/text,
+  HTML element materialization into addressable scene nodes, scene scaling,
+  machine-readable warnings, project documents with FPS/assets, and
+  project-aware rendering.
+- Video/audio: FFmpeg sidecar discovery/probing, raw RGBA encoding to MP4,
+  MP4 frame decoding, audio segment decoding, PCM WAV buffers and mixing, AAC
+  soundtrack muxing, and end-to-end render/decode/audio tests.
+- Timeline playback: image and video clips composite over the scene, audio
+  tracks mix into MP4, `render start --clip` exports a single clip, and a
+  300-frame export test verifies audio sync within 50 ms.
+- JavaScript: embedded Boa runtime with a sandboxed DOM subset, virtual timers
+  and animation frames, seeded randomness, resource budgets, and
+  `project run-script` mutating scene text, style, opacity, and visibility.
+- HTML/CSS compiler: html5ever DOM, cascade/specificity/custom properties,
+  flex/grid/block/absolute layout, text measurement hooks, style data,
+  transitions/keyframes extraction, diagnostics, deterministic scene IDs, and
+  `project materialize-html` for native group/rect/text scene nodes.
+- Typography: cosmic-text shaping, Unicode line layout, wrapping/alignment,
+  glyph rasterization, text measurement, font book loading, and deterministic
+  output.
+- Verification: RGBA frame I/O, SSIM/windowed SSIM, PSNR, DCT pHash, difference
+  maps, technical scene checks, severity-sorted reports, contact sheets, and
+  JSON report schemas.
+- OpenTimelineIO: Rust schema model, rational time, tracks/stacks/clips/gaps/
+  transitions/markers, media policy, unknown-field preservation, warnings, and
+  round-trip tests.
+- Plugins: manifest/capability/permission schema, checksum verification, local
+  registry install/search/enable/disable/remove, a sandboxed WASM effect host
+  with fuel/memory/output budgets, signed static marketplace indexes, and CLI
+  integration.
+- 3D: glTF/GLB import with meshes, PBR materials, skins, animations,
+  cameras, and lights; deterministic CPU rasterizer with PNG textures,
+  directional lighting, clipping, and skinning; Mesh3D nodes composite through
+  the engine display list.
+- Painting: filled ellipses, inside strokes, uniform solid CSS borders,
+  CSS linear/radial gradients, box/text shadows, CSS transforms, and a
+  deterministic separable box-blur approximation, with machine-readable
+  GPU-to-CPU fallback warnings.
+- GPU 3D: a headless wgpu forward renderer with depth, base-color/directional
+  lighting, hierarchy transforms, skinning matrices, and animation playback;
+  the engine lazy-initializes it for the GPU backend and falls back to the CPU
+  rasterizer with a typed warning. Textures and point/spot lights remain CPU-only.
+- 3D animation: glTF animation sampling (STEP/LINEAR/CUBICSPLINE), morph
+  weights, normal/metallic-roughness/occlusion/emissive maps, point and spot
+  lights with a deterministic light budget, and cube/plane/sphere primitives.
+  Mesh3D nodes play their first animation on the shared timeline.
+- Marketplace and native plugins: signed-index refresh/search/install/publish,
+  local payload verification, and an opt-in native C ABI effect host. A test
+  builds a real cdylib and runs its effect through the host.
+- Scene video: `NodeKind::Video` now decodes a source frame per render
+  frame, participates in the asset content hash, honors speed/source range and
+  looping, and reports typed warnings for missing frames or asset conflicts.
+- Interaction states: `project state` forces `:hover`, `:focus`, or `:active`
+  on HTML elements, persists them in the project, includes them in render/cache
+  keys, and clears back to byte-identical default output.
+- Conformance: checked-in golden-frame hashes, 10,000-insertion cache bounds,
+  a 1,000-frame repeat loop, deterministic importer fuzz mutations, and a CPU
+  benchmark.
+- Schema enforcement: every JSON CLI envelope is validated against
+  `schemas/cli-envelope.schema.json` before it reaches stdout.
+- Agent bridge and authoring: `mcp` serves MCP over stdio; `project add-node`
+  creates rect/ellipse/text nodes; `project add-preset` attaches fade/slide/pop
+  animation clips; `render start --effect-plugin` applies a sandboxed WASM
+  effect plugin to every frame.
+- Schemas and resources: draft 2020-12 JSON Schemas for documents/reports with
+  validation tests; deterministic resource budget, admission/eviction, and
+  multi-GPU split planning exposed through `resources`.
+- Interchange and evidence: `project import-otio` converts and copies media;
+  `inspect --evidence` writes issue crops, metrics, and manifests.
+- Bundled fonts and self-install: Noto Sans (OFL) ships under `assets/fonts`;
+  `install` from the running EXE embeds fonts, schemas, and all seven skills
+  and records them in the uninstall manifest.
+- Release evidence: `scripts/verify-install-matrix.ps1` records fresh install,
+  idempotent reinstall, version update, failed-update rollback, and residue-free
+  uninstall in `docs/install-matrix-report.json`. A 2-hour soak harness writes
+  periodic cache/RSS/determinism evidence to `docs/soak-report.json`.
+  The 2-hour run completed with 199,817 frames, 0 errors, 0 determinism
+  mismatches, a 33.4 MB cache under the 32 MiB budget, and 48.8 MB peak RSS.
+- Split rendering: `render start --split N` (alias `--split-jobs`) renders
+  contiguous chunks in parallel worker processes, verifies exact frame files,
+  and encodes them in global order with the same audio/quality pipeline.
+  `NINOCUT_GPU_DEVICES` assigns adapters to workers; `NINOCUT_GPU_ADAPTER`
+  selects an adapter by index or name for both 2D and 3D GPU renderers.
+- Partial re-render: `Renderer::render_region` rasterizes only a pixel region
+  byte-identically to a full render; the engine exposes `render_dirty`,
+  `node_world_bounds`, and `dirty_rect_for_nodes`, with a full-render fallback
+  and warning for blur/shadow effects.
+- Bundled FFmpeg: the LGPL FFmpeg shared build (OpenH264) ships inside the CLI,
+  is extracted next to the engine on every install, recorded in the uninstall
+  manifest, and found without PATH. Encoder fallback picks OpenH264/MPEG-4 when
+  libx264 is absent.
+- Portable payload: `scripts/package-release.ps1` builds a release payload with
+  optional LGPL FFmpeg sidecars, fonts, schemas, skills, and docs. A packaged
+  payload was installed into a fresh directory, rendered with the bundled font,
+  and removed by the manifest-driven uninstaller.
+- Portable lifecycle: manifest-driven install from the running EXE or payload,
+  user PATH ownership, idempotent reinstall, staged update helper, rollback,
+  versioned app directories, uninstall with residue checks, and keep-user-data.
+- Local daemon: loopback JSON protocol, token authentication, status/logs,
+  single-active-job queue with progress/cancel, endpoint file, and hidden
+  detached process mode launched without inherited handles.
+- Project sessions: `project create/open/close` with a persisted session file,
+  project-scene/asset loading, and rendering through the open session.
+- Checkpoints: hash-verified scene snapshots created, listed, compared, and
+  restored for project or scene files.
+- CLI: real `render start` (PNG/MP4, timeline clips, single-clip export,
+  optional WAV mux), `capture`, `inspect` (references and evidence packs),
+  projects, HTML materialization, JavaScript execution, OTIO import,
+  checkpoints, local and marketplace plugins, `resources`,
+  install/uninstall/update, daemon lifecycle, logs, and capability discovery,
+  all with JSON envelopes.
+- Idea intake: eight user ideas triaged and accepted; five are in committed
+  milestones and three moved to the post-1.0 backlog after user answers
+  (concurrent folder sessions, HTML/CSS-only authoring, native Rust codecs).
+- Seven bundled agent skills under `skills/`: video creation, rendering,
+  HTML scenes, motion graphics, 3D scenes, visual inspection, and plugins.
+
+### Notes
+
+- This is a pre-`1.0` implementation, not a finished release. Partial
+  re-render, GPU 3D and cross-layer per-pixel depth, wipe transitions, bundled
+  clean-VM/security matrix remain; the 2-hour soak passed locally.
+- Partial features report warnings instead of silently dropping content. Read
+  `capabilities --json` and `ROADMAP.md` for the current truth.
+
+## Release history
+
+No releases yet. The first tagged release will be `0.1.0`.
+
+## Versioning policy
+
+- The CLI envelope and every scene, report, checkpoint, and plugin schema carry
+  their own version string.
+- Within a schema major version, changes are additive. Breaking changes require
+  a new schema version and a migration note.
+- Changelog entries are written for users and agents: what changed, what is now
+  possible, and what broke.

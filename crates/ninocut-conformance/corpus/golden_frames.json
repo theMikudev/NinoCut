@@ -1,0 +1,103 @@
+{
+  "schema": "ninocut.conformance.golden/v1",
+  "renderer": "cpu",
+  "frame_rate": "30/1",
+  "cases": [
+    {
+      "id": "effects@64x64:f0",
+      "scene": "effects",
+      "width": 64,
+      "height": 64,
+      "frame": 0,
+      "blake3": "bdb731b5f853617ef9a571a51bb078d30e702d3b0f28d709f944ef3f0cd234d0"
+    },
+    {
+      "id": "glb-triangle@64x64:f0",
+      "scene": "glb-triangle",
+      "width": 64,
+      "height": 64,
+      "frame": 0,
+      "blake3": "3769c8d136af36049ebcc2e9ec3cf355eb3b45c23475898ff7985d497f9fe9a7"
+    },
+    {
+      "id": "html-gradient@64x64:f0",
+      "scene": "html-gradient",
+      "width": 64,
+      "height": 64,
+      "frame": 0,
+      "blake3": "f59a1bb4cdcddcda3722c57d0cdcf16600a3c87bc22171a7941421dffeaf32da"
+    },
+    {
+      "id": "shape-mosaic@128x128:f0",
+      "scene": "shape-mosaic",
+      "width": 128,
+      "height": 128,
+      "frame": 0,
+      "blake3": "411162bbf81d00e42892b564be46dd0f4e96989dbc614f762b26127be22b229a"
+    },
+    {
+      "id": "shape-mosaic@128x128:f15",
+      "scene": "shape-mosaic",
+      "width": 128,
+      "height": 128,
+      "frame": 15,
+      "blake3": "afdb4413089f3bea58b2566e684d9f0feec32ad710fedce23c86641ff662713a"
+    },
+    {
+      "id": "shape-mosaic@128x128:f30",
+      "scene": "shape-mosaic",
+      "width": 128,
+      "height": 128,
+      "frame": 30,
+      "blake3": "eee23903c76e3774ee1ad1a4477c190744fe2dd961bf2539c8f3cbd2e055aec3"
+    },
+    {
+      "id": "shape-mosaic@64x64:f0",
+      "scene": "shape-mosaic",
+      "width": 64,
+      "height": 64,
+      "frame": 0,
+      "blake3": "654ee3ff03f82bcf563102373f2026a78049f12b262bbcf9c9f3985e72af577e"
+    },
+    {
+      "id": "shape-mosaic@64x64:f15",
+      "scene": "shape-mosaic",
+      "width": 64,
+      "height": 64,
+      "frame": 15,
+      "blake3": "e75ca0ac8692c1ab95c5d657c0df7503c423f0e9e0c9aefca543994c5d0d840c"
+    },
+    {
+      "id": "shape-mosaic@64x64:f30",
+      "scene": "shape-mosaic",
+      "width": 64,
+      "height": 64,
+      "frame": 30,
+      "blake3": "4842d650d199aa5912408bf426282273d229e7f4e5b5d3e2f88e4e0af26f6b13"
+    },
+    {
+      "id": "strokes@64x64:f0",
+      "scene": "strokes",
+      "width": 64,
+      "height": 64,
+      "frame": 0,
+      "blake3": "ad5f9c2ae965d1af37174c4a7ce7ab1ac1e3c09bd794d1193d24e1b3ab04578d"
+    },
+    {
+      "id": "text@128x64:f0",
+      "scene": "text",
+      "width": 128,
+      "height": 64,
+      "frame": 0,
+      "blake3": "88e207ba1199d63be556f198d4ada2217583258a951dbb5006dc1f227db77309"
+    },
+    {
+      "id": "timeline-overlay@64x64:f0",
+      "scene": "timeline-overlay",
+      "width": 64,
+      "height": 64,
+      "frame": 0,
+      "blake3": "6c25f7e4a04df4fdb14cb3cf41230a435c85b16947f518dfc6099ca5db2f109a"
+    }
+  ]
+}

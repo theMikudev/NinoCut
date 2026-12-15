@@ -1,0 +1,11 @@
+[package]
+name = "ninocut-anim"
+description = "Timeline, tracks, keyframes, and easing for NinoCut."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ninocut-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,19 @@
+[package]
+name = "ninocut-text"
+description = "Shaping and text rasterization for NinoCut"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ninocut-core.workspace = true
+ninocut-render = { path = "../ninocut-render" }
+serde.workspace = true
+
+# Text shaping, Unicode line breaking, font discovery, and glyph rasterization
+# in pure Rust. 0.17 is the newest release whose MSRV (1.80) fits the
+# workspace MSRV (1.85); later releases require Rust 1.89.
+cosmic-text = { version = "=0.17.0", default-features = false, features = ["std", "swash"] }
+
+[dev-dependencies]
+serde_json.workspace = true

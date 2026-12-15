@@ -1,0 +1,19 @@
+[package]
+name = "ninocut-install"
+description = "Portable installation, PATH registration, and uninstall for NinoCut."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ninocut-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+blake3 = "1.8"
+sysinfo = { version = "0.36", default-features = false, features = ["system"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+
+[dev-dependencies]
+tempfile = "3"

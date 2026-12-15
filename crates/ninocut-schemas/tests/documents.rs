@@ -1,0 +1,806 @@
+//! Validation tests that build documents through the real Rust types and
+//! check the published schemas accept exactly what the serializers emit.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use ninocut_anim::{
+    AnimValue, AnimationChannel, AnimationClip, ClipId, ClipKind, Easing, Keyframe, Marker,
+    PropertyPath, Timeline, TimelineClip, Track, TrackKind, TrackId, Transition, TransitionKind,
+};
+use ninocut_core::{
+    AssetId, BlendMode, Color, ErrorCode, ErrorInfo, FrameRate, NodeId, Time, Transform, Vec2,
+    Vec3, CLI_SCHEMA, VERSION,
+};
+use ninocut_engine::{InteractionState, Project};
+use ninocut_plugins::{
+    Entrypoints, MarketplaceIndex, PluginCapability, PluginManifest, PluginPermission, PluginRecord,
+    INDEX_SCHEMA, PLUGIN_API_VERSION, PLUGIN_SCHEMA,
+};
+use ninocut_scene::{
+    CornerRadii, Effect, ImageFit, Node, NodeKind, Scene, Stroke, TextAlign, TextStyle,
+};
+use ninocut_schemas::{schema_for, validate_document, SchemaError};
+use serde_json::{json, Value};
+
+fn node_id(value: &str) -> NodeId {
+    NodeId::new(value).expect("valid node id")
+}
+
+fn asset_id(value: &str) -> AssetId {
+    AssetId::new(value).expect("valid asset id")
+}
+
+fn clip_id(value: &str) -> ClipId {
+    ClipId::new(value).expect("valid clip id")
+}
+
+fn track_id(value: &str) -> TrackId {
+    TrackId::new(value).expect("valid track id")
+}
+
+fn time(numerator: i64, denominator: i64) -> Time {
+    Time::new(numerator, denominator).expect("valid time")
+}
+
+fn validate(schema: &str, document: &Value) {
+    if let Err(error) = validate_document(schema, document) {
+        panic!("{schema} rejected a real document: {error}");
+    }
+}
+
+fn without_key(document: &Value, key: &str) -> Value {
+    let mut object = document
+        .as_object()
+        .expect("document is an object")
+        .clone();
+    object.remove(key);
+    Value::Object(object)
+}
+
+fn fixture_scene() -> Scene {
+    let mut scene = Scene::new(1920.0, 1080.0, Color::new(0.02, 0.02, 0.03, 1.0))
+        .expect("scene");
+    let mut metadata = BTreeMap::new();
+    metadata.insert("author".to_string(), json!("schema tests"));
+    metadata.insert(
+        "nested".to_string(),
+        json!({ "tags": ["scene", "schema"], "revision": 3 }),
+    );
+    scene.set_metadata(Some(metadata));
+
+    let mut root = Node::group(node_id("root"));
+    root.transform = Transform {
+        position: Vec3::new(120.0, 80.0, 0.0),
+        rotation: Vec3::new(0.0, 0.0, 15.0),
+        scale: Vec3::new(1.0, 1.0, 1.0),
+        anchor: Vec2::new(0.5, 0.5),
+    };
+    root.blend_mode = BlendMode::Multiply;
+    root.material.fill = Some(Color::WHITE);
+    root.material.stroke = Some(Stroke {
+        color: Color::BLACK,
+        width: 2.0,
+    });
+    root.effects.push(Effect::Blur { radius: 1.5 });
+    root.effects.push(Effect::Shadow {
+        color: Color::new(0.0, 0.0, 0.0, 0.4),
+        offset: Vec2::new(4.0, 6.0),
+        blur: 8.0,
+    });
+    scene.add_node(root).expect("root");
+
+    let mut layer = Node::group(node_id("layer"));
+    layer.parent = Some(node_id("root"));
+    layer.blend_mode = BlendMode::Screen;
+    scene.add_node(layer).expect("layer");
+
+    let mut rect = Node::new(
+        node_id("rect"),
+        NodeKind::Rect {
+            size: Vec2::new(640.0, 360.0),
+            corner_radii: CornerRadii {
+                top_left: 12.0,
+                top_right: 12.0,
+                bottom_right: 4.0,
+                bottom_left: 0.0,
+            },
+        },
+    );
+    rect.parent = Some(node_id("root"));
+    rect.blend_mode = BlendMode::Overlay;
+    rect.material.fill = Some(Color::new(0.9, 0.2, 0.1, 1.0));
+    rect.material.stroke = Some(Stroke {
+        color: Color::WHITE,
+        width: 3.0,
+    });
+    rect.effects.push(Effect::Blur { radius: 2.0 });
+    scene.add_node(rect).expect("rect");
+
+    let mut ellipse = Node::new(
+        node_id("ellipse"),
+        NodeKind::Ellipse {
+            radii: Vec2::new(80.0, 40.0),
+        },
+    );
+    ellipse.parent = Some(node_id("layer"));
+    ellipse.opacity = 0.75;
+    ellipse.material.fill = Some(Color::new(0.1, 0.8, 0.4, 0.5));
+    scene.add_node(ellipse).expect("ellipse");
+
+    let mut image = Node::new(
+        node_id("image"),
+        NodeKind::Image {
+            asset: asset_id("logo"),
+            size: Vec2::new(256.0, 256.0),
+            fit: ImageFit::Fill,
+        },
+    );
+    image.parent = Some(node_id("layer"));
+    image.blend_mode = BlendMode::Add;
+    scene.add_node(image).expect("image");
+
+    let mut text = Node::new(
+        node_id("text"),
+        NodeKind::Text {
+            content: "Schema driven".to_string(),
+            style: TextStyle {
+                font_family: "Inter".to_string(),
+                font_size: 48.0,
+                font_weight: 700,
+                color: Color::WHITE,
+                line_height: 1.1,
+                letter_spacing: -0.5,
+                align: TextAlign::Center,
+                max_width: Some(800.0),
+            },
+            box_size: Some(Vec2::new(800.0, 120.0)),
+        },
+    );
+    text.parent = Some(node_id("root"));
+    scene.add_node(text).expect("text");
+
+    let mut video = Node::new(
+        node_id("video"),
+        NodeKind::Video {
+            asset: asset_id("clip.mp4"),
+            size: Vec2::new(1280.0, 720.0),
+            source_in: time(1, 2),
+            source_out: Some(time(9, 2)),
+            speed: 1.5,
+            volume: 0.65,
+            looped: true,
+        },
+    );
+    video.parent = Some(node_id("root"));
+    video.visible = false;
+    scene.add_node(video).expect("video");
+
+    let mut html = Node::new(
+        node_id("html"),
+        NodeKind::Html {
+            markup: "<div class=\"title\">Hello</div>".to_string(),
+            size: Vec2::new(420.0, 120.0),
+        },
+    );
+    html.parent = Some(node_id("root"));
+    scene.add_node(html).expect("html");
+
+    let mut mesh = Node::new(
+        node_id("mesh"),
+        NodeKind::Mesh3D {
+            asset: asset_id("model.glb"),
+            size: Some(Vec2::new(400.0, 400.0)),
+        },
+    );
+    mesh.parent = Some(node_id("root"));
+    scene.add_node(mesh).expect("mesh");
+
+    let mut clip =
+        AnimationClip::new(clip_id("fade"), "Fade", time(2, 1)).expect("clip");
+    clip.start = time(0, 1);
+    clip.add_channel(
+        AnimationChannel::new(
+            PropertyPath::Opacity,
+            vec![
+                Keyframe::with_easing(time(0, 1), AnimValue::scalar(0.0), Easing::Linear),
+                Keyframe::with_easing(
+                    time(1, 1),
+                    AnimValue::scalar(1.0),
+                    Easing::cubic_bezier(0.42, 0.0, 0.58, 1.0).expect("bezier"),
+                ),
+            ],
+        )
+        .expect("opacity channel"),
+    )
+    .expect("opacity");
+    clip.add_channel(
+        AnimationChannel::new(
+            PropertyPath::Position,
+            vec![
+                Keyframe::with_easing(
+                    time(0, 1),
+                    AnimValue::vec3(Vec3::new(0.0, 0.0, 0.0)),
+                    Easing::Step,
+                ),
+                Keyframe::with_easing(
+                    time(2, 1),
+                    AnimValue::vec3(Vec3::new(100.0, 40.0, 0.0)),
+                    Easing::Linear,
+                ),
+            ],
+        )
+        .expect("position channel"),
+    )
+    .expect("position");
+    clip.add_channel(
+        AnimationChannel::new(
+            PropertyPath::Visible,
+            vec![
+                Keyframe::new(time(0, 1), AnimValue::boolean(true)),
+                Keyframe::new(time(1, 1), AnimValue::boolean(false)),
+            ],
+        )
+        .expect("visible channel"),
+    )
+    .expect("visible");
+    clip.add_channel(
+        AnimationChannel::new(
+            PropertyPath::FillColor,
+            vec![
+                Keyframe::new(
+                    time(0, 1),
+                    AnimValue::color(Color::new(0.0, 0.0, 0.0, 1.0)),
+                ),
+                Keyframe::new(
+                    time(1, 1),
+                    AnimValue::color(Color::new(1.0, 0.5, 0.0, 1.0)),
+                ),
+            ],
+        )
+        .expect("color channel"),
+    )
+    .expect("color");
+    clip.add_channel(
+        AnimationChannel::new(
+            PropertyPath::Transform,
+            vec![
+                Keyframe::new(time(0, 1), AnimValue::transform(Transform::identity())),
+                Keyframe::new(
+                    time(1, 1),
+                    AnimValue::transform(Transform::translation(20.0, 10.0, 0.0)),
+                ),
+            ],
+        )
+        .expect("transform channel"),
+    )
+    .expect("transform");
+    clip.add_channel(
+        AnimationChannel::new(
+            PropertyPath::GenericColor("glow".to_string()),
+            vec![Keyframe::new(
+                time(0, 1),
+                AnimValue::color(Color::new(1.0, 0.8, 0.2, 1.0)),
+            )],
+        )
+        .expect("generic channel"),
+    )
+    .expect("generic");
+    scene
+        .attach_animation(&node_id("rect"), clip)
+        .expect("attach animation");
+
+    scene
+}
+
+fn fixture_timeline() -> Timeline {
+    let mut timeline = Timeline::new(
+        FrameRate::new(30000, 1001).expect("frame rate"),
+        time(10, 1),
+    )
+    .expect("timeline");
+
+    let mut video_track = Track::new(track_id("video.main"), "Video", TrackKind::Video);
+    let mut intro = TimelineClip::new(
+        clip_id("intro"),
+        "Intro",
+        ClipKind::Video,
+        time(0, 1),
+        time(4, 1),
+    )
+    .with_asset(asset_id("clip.mp4"));
+    intro.source_in = time(1, 2);
+    intro.source_out = Some(time(9, 2));
+    intro.speed = 1.25;
+    intro.gain = 0.75;
+    intro.transition_in = Some(
+        Transition::new(TransitionKind::CrossDissolve, time(1, 2)).expect("transition"),
+    );
+    intro.transition_out =
+        Some(Transition::new(TransitionKind::Fade, time(1, 2)).expect("transition"));
+    video_track.clips.push(intro);
+
+    let mut still = TimelineClip::new(
+        clip_id("still"),
+        "Still",
+        ClipKind::Image,
+        time(4, 1),
+        time(2, 1),
+    )
+    .with_asset(asset_id("logo"));
+    still.transition_in =
+        Some(Transition::new(TransitionKind::Wipe, time(1, 2)).expect("transition"));
+    video_track.clips.push(still);
+    timeline.add_track(video_track).expect("video track");
+
+    let mut audio_track = Track::new(track_id("audio.main"), "Audio", TrackKind::Audio);
+    let mut music = TimelineClip::new(
+        clip_id("music"),
+        "Music",
+        ClipKind::Audio,
+        time(1, 1),
+        time(5, 1),
+    )
+    .with_asset(asset_id("music.wav"));
+    music.source_out = Some(time(7, 1));
+    music.gain = 0.5;
+    audio_track.clips.push(music);
+    timeline.add_track(audio_track).expect("audio track");
+
+    let mut text_track = Track::new(track_id("text.main"), "Text", TrackKind::Text);
+    text_track.clips.push(TimelineClip::new(
+        clip_id("title"),
+        "Title",
+        ClipKind::Text,
+        time(0, 1),
+        time(2, 1),
+    ));
+    timeline.add_track(text_track).expect("text track");
+
+    let mut group_track = Track::new(track_id("group.main"), "Groups", TrackKind::Group);
+    group_track.clips.push(TimelineClip::new(
+        clip_id("bundle"),
+        "Bundle",
+        ClipKind::Group,
+        time(0, 1),
+        time(3, 1),
+    ));
+    timeline.add_track(group_track).expect("group track");
+
+    timeline
+        .add_marker(Marker::new(time(1, 1), "intro"))
+        .expect("marker");
+    timeline
+        .add_marker(Marker::new(time(5, 1), "middle"))
+        .expect("marker");
+    timeline
+        .add_marker(Marker::new(time(9, 1), "outro"))
+        .expect("marker");
+    timeline
+        .set_in_out(Some(time(0, 1)), Some(time(9, 1)))
+        .expect("in/out");
+    timeline
+}
+
+fn fixture_project() -> Project {
+    let mut project = Project::new("Schema Fixture", 640.0, 360.0).expect("project");
+    project.scene = fixture_scene();
+    project
+        .assets
+        .insert(asset_id("logo"), "assets/logo.png".to_string());
+    project
+        .assets
+        .insert(asset_id("clip.mp4"), "media/clip.mp4".to_string());
+    project
+        .assets
+        .insert(asset_id("music.wav"), "media/music.wav".to_string());
+    project
+        .assets
+        .insert(asset_id("model.glb"), "models/model.glb".to_string());
+    project.timeline = Some(fixture_timeline());
+    project
+}
+
+fn fixture_manifest() -> PluginManifest {
+    let manifest = PluginManifest {
+        schema: PLUGIN_SCHEMA.to_string(),
+        id: "com.example.blur".to_string(),
+        name: "Blur Pro".to_string(),
+        version: "1.2.3".to_string(),
+        api_version: PLUGIN_API_VERSION,
+        description: "Gaussian blur effect".to_string(),
+        author: "Example".to_string(),
+        license: "MIT".to_string(),
+        capabilities: vec![PluginCapability::Effect, PluginCapability::Renderer],
+        permissions: vec![PluginPermission::Gpu],
+        entrypoints: Entrypoints {
+            native: None,
+            wasm: Some("blur.wasm".to_string()),
+        },
+        checksum: Some("ab".repeat(32)),
+        signature: Some("cd".repeat(64)),
+    };
+    manifest.validate().expect("valid manifest");
+    manifest
+}
+
+fn fixture_index() -> MarketplaceIndex {
+    let record = PluginRecord {
+        id: "com.example.blur".to_string(),
+        name: "Blur Pro".to_string(),
+        version: "1.0.0".to_string(),
+        description: "Gaussian blur".to_string(),
+        author: "Example".to_string(),
+        license: "MIT".to_string(),
+        capabilities: vec![PluginCapability::Effect],
+        permissions: vec![PluginPermission::Gpu],
+        entrypoint: "blur.wasm".to_string(),
+        checksum: "ab".repeat(32),
+        size: Some(1024),
+        key_id: "acme-2026".to_string(),
+        signature: Some("cd".repeat(64)),
+    };
+    MarketplaceIndex {
+        schema: INDEX_SCHEMA.to_string(),
+        generated: "2026-12-15T00:00:00Z".to_string(),
+        plugins: vec![record],
+    }
+}
+
+fn frame_metadata(frame_index: u64) -> Value {
+    json!({
+        "frame_index": frame_index,
+        "width": 640,
+        "height": 360,
+        "alpha": {
+            "min": 0,
+            "max": 255,
+            "mean": 127.5,
+            "transparent_pixels": 10,
+            "partial_pixels": 20,
+            "opaque_pixels": 230,
+            "total_pixels": 260
+        },
+        "mean_luma": 88.25,
+        "phash": "0123456789abcdef"
+    })
+}
+
+#[test]
+fn scene_documents_with_every_node_kind_validate() {
+    let scene = fixture_scene();
+    let document: Value = serde_json::from_str(&scene.to_json().expect("scene JSON"))
+        .expect("scene value");
+    validate("scene", &document);
+
+    let kinds: BTreeSet<&str> = document["nodes"]
+        .as_object()
+        .expect("nodes map")
+        .values()
+        .map(|node| node["kind"].as_str().expect("kind"))
+        .collect();
+    assert_eq!(
+        kinds,
+        BTreeSet::from([
+            "ellipse", "group", "html", "image", "mesh3d", "rect", "text", "video"
+        ])
+    );
+    assert!(document["animations"]
+        .as_object()
+        .expect("animations")
+        .contains_key("rect"));
+
+    let minimal = Scene::default();
+    let minimal_document: Value =
+        serde_json::from_str(&minimal.to_json().expect("minimal scene JSON"))
+            .expect("minimal scene value");
+    validate("scene", &minimal_document);
+    assert!(minimal_document.get("metadata").is_none());
+    assert_eq!(minimal_document["nodes"].as_object().unwrap().len(), 0);
+}
+
+#[test]
+fn project_documents_with_and_without_timeline_validate() {
+    let project = fixture_project();
+    let document: Value =
+        serde_json::from_str(&project.to_json_pretty().expect("project JSON"))
+            .expect("project value");
+    validate("project", &document);
+    assert_eq!(document["schema"], "ninocut.project/v1");
+    assert_eq!(document["timeline"]["tracks"].as_array().unwrap().len(), 4);
+
+    let minimal = Project::new("Minimal", 320.0, 180.0).expect("project");
+    let minimal_document: Value =
+        serde_json::from_str(&minimal.to_json_pretty().expect("minimal JSON"))
+            .expect("minimal value");
+    validate("project", &minimal_document);
+    assert!(minimal_document.get("timeline").is_none());
+
+    let mut timeline_only = Project::new("Timeline Only", 320.0, 180.0).expect("project");
+    timeline_only.timeline = Some(
+        Timeline::new(FrameRate::new(24, 1).expect("rate"), time(4, 1))
+            .expect("empty timeline"),
+    );
+    let timeline_document: Value =
+        serde_json::from_str(&timeline_only.to_json_pretty().expect("timeline JSON"))
+            .expect("timeline value");
+    validate("project", &timeline_document);
+    assert!(timeline_document["timeline"].get("in_point").is_none());
+    assert!(timeline_document["timeline"].get("out_point").is_none());
+    assert_eq!(timeline_document["timeline"]["tracks"].as_array().unwrap().len(), 0);
+    assert_eq!(timeline_document["timeline"]["markers"].as_array().unwrap().len(), 0);
+
+    let mut with_states = fixture_project();
+    with_states
+        .force_html_state(&node_id("html"), "title", InteractionState::Hover)
+        .expect("force hover");
+    let states_document: Value =
+        serde_json::from_str(&with_states.to_json_pretty().expect("states JSON"))
+            .expect("states value");
+    validate("project", &states_document);
+    assert_eq!(states_document["html_states"]["html"]["title"][0], "hover");
+}
+
+#[test]
+fn checkpoint_documents_with_a_real_snapshot_validate() {
+    let scene = fixture_scene();
+    let snapshot = scene.snapshot().expect("snapshot");
+    let schema_id = schema_for("checkpoint").expect("checkpoint schema").id;
+    let document = json!({
+        "schema": schema_id,
+        "id": "checkpoint-1766000000",
+        "label": "before edit",
+        "created": 1_766_000_000u64,
+        "snapshot": serde_json::to_value(&snapshot).expect("snapshot value"),
+    });
+    validate("checkpoint", &document);
+    assert_eq!(
+        document["snapshot"]["schema"],
+        "ninocut.scene.snapshot/v1"
+    );
+    assert_eq!(document["snapshot"]["hash"].as_str().unwrap().len(), 64);
+}
+
+
+#[test]
+fn evidence_manifests_validate() {
+    use ninocut_core::Rect;
+    use ninocut_verify::{
+        EvidenceOptions, EvidencePack, FrameImage, IssueCode, Severity, TechnicalIssue,
+    };
+
+    let frame = FrameImage::filled(8, 8, [10, 20, 30, 255]).expect("frame");
+    let issue = TechnicalIssue::new(IssueCode::OutOfBounds, Severity::Error, "outside")
+        .with_bounds(Rect::new(0.0, 0.0, 8.0, 8.0));
+    let pack = EvidencePack::build(&frame, &[issue], None, EvidenceOptions::default())
+        .expect("evidence pack");
+    let document = serde_json::to_value(pack.manifest()).expect("manifest value");
+    validate("evidence", &document);
+    assert_eq!(document["schema"], "ninocut.evidence/v1");
+    assert_eq!(document["crops"].as_array().unwrap().len(), 1);
+    assert_eq!(document["crops"][0]["severity"], "error");
+}
+#[test]
+fn plugin_manifest_documents_validate() {
+    let manifest = fixture_manifest();
+    let document = serde_json::to_value(&manifest).expect("manifest value");
+    validate("plugin-manifest", &document);
+    assert_eq!(document["entrypoints"]["native"], Value::Null);
+    assert_eq!(document["api_version"], 1);
+
+    let mut nullish = fixture_manifest();
+    nullish.checksum = None;
+    nullish.signature = None;
+    nullish.entrypoints = Entrypoints {
+        native: Some("blur.dll".to_string()),
+        wasm: None,
+    };
+    nullish.validate().expect("nullish manifest is valid");
+    let nullish_document = serde_json::to_value(&nullish).expect("nullish manifest value");
+    validate("plugin-manifest", &nullish_document);
+    assert_eq!(nullish_document["checksum"], Value::Null);
+    assert_eq!(nullish_document["signature"], Value::Null);
+    assert_eq!(nullish_document["entrypoints"]["wasm"], Value::Null);
+}
+
+#[test]
+fn plugin_index_documents_validate() {
+    let index = fixture_index();
+    let document = serde_json::to_value(&index).expect("index value");
+    validate("plugin-index", &document);
+
+    let raw = serde_json::to_string(&index).expect("index JSON");
+    let loaded = MarketplaceIndex::from_json(&raw).expect("loader accepts index");
+    assert_eq!(loaded.plugins.len(), 1);
+
+    let mut unsigned = fixture_index();
+    let record = &mut unsigned.plugins[0];
+    record.size = None;
+    record.key_id = String::new();
+    record.signature = None;
+    record.capabilities.clear();
+    let unsigned_document = serde_json::to_value(&unsigned).expect("unsigned index value");
+    validate("plugin-index", &unsigned_document);
+    assert_eq!(unsigned_document["plugins"][0]["size"], Value::Null);
+    assert_eq!(unsigned_document["plugins"][0]["signature"], Value::Null);
+    assert_eq!(unsigned_document["plugins"][0]["key_id"], "");
+}
+
+#[test]
+fn cli_envelopes_validate_for_success_and_failure() {
+    let success = json!({
+        "schema": CLI_SCHEMA,
+        "ok": true,
+        "command": "version",
+        "version": VERSION,
+        "data": { "product": "NinoCut", "cli": "ninocut" }
+    });
+    validate("cli-envelope", &success);
+
+    let error = ErrorInfo::new(ErrorCode::NotFound, "checkpoint 'missing' does not exist");
+    let failure = json!({
+        "schema": CLI_SCHEMA,
+        "ok": false,
+        "command": "checkpoint.restore",
+        "version": VERSION,
+        "error": serde_json::to_value(&error).expect("error value")
+    });
+    validate("cli-envelope", &failure);
+
+    let listed = json!({
+        "schema": CLI_SCHEMA,
+        "ok": true,
+        "command": "checkpoint.list",
+        "version": VERSION,
+        "data": []
+    });
+    validate("cli-envelope", &listed);
+}
+
+#[test]
+fn inspection_reports_validate_in_both_cli_modes() {
+    let comparison = json!({
+        "reference_phash": "fedcba9876543210",
+        "candidate_phash": "0123456789abcdef",
+        "phash_distance": 12,
+        "ssim": 0.98,
+        "windowed_ssim": 0.97,
+        "difference": {
+            "differing_pixels": 12,
+            "max_delta": 20,
+            "mean_delta": 0.5,
+            "ratio": 0.01,
+            "total_pixels": 230400
+        }
+    });
+    let frame_report = json!({
+        "schema": "ninocut.inspect/v1",
+        "project": "C:/work/demo/project.json",
+        "width": 640,
+        "height": 360,
+        "frame": 0,
+        "metadata": frame_metadata(0),
+        "warnings": [{
+            "node": "video",
+            "code": "timeline_audio_decode",
+            "message": "audio clip could not be decoded"
+        }],
+        "reference": {
+            "path": "C:/work/demo/reference.png",
+            "comparison": comparison
+        },
+        "evidence": {
+            "frame_index": 0,
+            "directory": "C:/work/demo/evidence",
+            "manifest": "C:/work/demo/evidence/evidence.json",
+            "summary": {
+                "issues": 2,
+                "errors": 0,
+                "warnings": 1,
+                "infos": 1,
+                "crops": 2,
+                "skipped": 0,
+                "max_crops": 64
+            }
+        }
+    });
+    validate("inspection-report", &frame_report);
+
+    let timeline_report = json!({
+        "schema": "ninocut.inspect/v1",
+        "project": "C:/work/demo/project.json",
+        "width": 640,
+        "height": 360,
+        "timeline": { "start": 0, "end": 2 },
+        "frames": [frame_metadata(0), frame_metadata(1)],
+        "warnings": [{
+            "node": null,
+            "code": "unsupported_effect",
+            "message": "effect is not supported by the CPU backend"
+        }],
+        "evidence": {
+            "directory": "C:/work/demo/evidence",
+            "frames": [{
+                "frame_index": 0,
+                "directory": "C:/work/demo/evidence/frame-000000",
+                "manifest": "C:/work/demo/evidence/frame-000000/evidence.json",
+                "summary": {
+                    "issues": 0,
+                    "errors": 0,
+                    "warnings": 0,
+                    "infos": 0,
+                    "crops": 0,
+                    "skipped": 0,
+                    "max_crops": 64
+                }
+            }]
+        }
+    });
+    validate("inspection-report", &timeline_report);
+}
+
+#[test]
+fn negative_documents_are_rejected_for_every_schema() {
+    let project: Value = serde_json::from_str(
+        &fixture_project().to_json_pretty().expect("project JSON"),
+    )
+    .expect("project value");
+    let scene: Value = serde_json::from_str(
+        &fixture_scene().to_json().expect("scene JSON"),
+    )
+    .expect("scene value");
+    let manifest = serde_json::to_value(fixture_manifest()).expect("manifest value");
+    let index = serde_json::to_value(fixture_index()).expect("index value");
+    let envelope = json!({
+        "schema": CLI_SCHEMA,
+        "ok": true,
+        "command": "version",
+        "version": VERSION
+    });
+    let frame_report = json!({
+        "schema": "ninocut.inspect/v1",
+        "project": "C:/work/demo/project.json",
+        "width": 640,
+        "height": 360,
+        "frame": 0,
+        "warnings": []
+    });
+
+    let mut wrong_index = index.clone();
+    wrong_index["plugins"] = json!({});
+
+    let cases: &[(&str, &str, &Value)] = &[
+        ("cli-envelope", "success envelope without data", &envelope),
+        ("scene", "scene without width", &without_key(&scene, "width")),
+        ("project", "project without scene", &without_key(&project, "scene")),
+        (
+            "checkpoint",
+            "checkpoint without snapshot",
+            &json!({
+                "schema": schema_for("checkpoint").expect("schema").id,
+                "id": "checkpoint-1",
+                "label": "missing snapshot",
+                "created": 1u64
+            }),
+        ),
+        (
+            "plugin-manifest",
+            "manifest without name",
+            &without_key(&manifest, "name"),
+        ),
+        ("plugin-index", "index with object plugins", &wrong_index),
+        (
+            "inspection-report",
+            "frame report without metadata",
+            &frame_report,
+        ),
+    ];
+
+    for (schema, label, document) in cases {
+        let error = validate_document(schema, document)
+            .expect_err(&format!("{schema} should reject {label}"));
+        assert!(
+            matches!(error, SchemaError::InvalidDocument { .. }),
+            "{schema} returned non-document error for {label}: {error}"
+        );
+    }
+}

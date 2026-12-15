@@ -1,0 +1,2943 @@
+//! Typed parsing of CSS property values, shorthands, and animation lists.
+
+use std::collections::BTreeMap;
+
+use ninocut_core::Color;
+use serde::{Deserialize, Serialize};
+
+use crate::error::ValueError;
+use crate::style::{
+    AlignContent, AlignItems, AlignSelf, AnimationDirection, AnimationFillMode, BackgroundImage,
+    BorderStyle, BoxShadow, BoxSizing, Dimension, Display, Easing, FlexDirection, FlexWrap,
+    FontStyle, GradientStop, GridAutoFlow, GridLine, GridPlacement, IterationCount,
+    JustifyContent, LineHeight, LinearGradient, Overflow, Position, RadialGradient, RadialShape,
+    Radius, TextAlign, TextTransform, TextShadow, TrackSize, TransformOp,
+};
+
+use super::syntax::{
+    integer, is_ident, number, split_commas, split_whitespace, trim, Component,
+};
+
+/// A supported longhand property.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PropertyId {
+    Display,
+    Position,
+    BoxSizing,
+    Width,
+    Height,
+    MinWidth,
+    MinHeight,
+    MaxWidth,
+    MaxHeight,
+    MarginTop,
+    MarginRight,
+    MarginBottom,
+    MarginLeft,
+    PaddingTop,
+    PaddingRight,
+    PaddingBottom,
+    PaddingLeft,
+    BorderTopWidth,
+    BorderRightWidth,
+    BorderBottomWidth,
+    BorderLeftWidth,
+    BorderTopStyle,
+    BorderRightStyle,
+    BorderBottomStyle,
+    BorderLeftStyle,
+    BorderTopColor,
+    BorderRightColor,
+    BorderBottomColor,
+    BorderLeftColor,
+    BorderTopLeftRadius,
+    BorderTopRightRadius,
+    BorderBottomRightRadius,
+    BorderBottomLeftRadius,
+    Color,
+    BackgroundColor,
+    BackgroundImage,
+    FontFamily,
+    FontSize,
+    FontWeight,
+    FontStyle,
+    LineHeight,
+    TextAlign,
+    TextTransform,
+    Opacity,
+    Overflow,
+    Transform,
+    BoxShadow,
+    TextShadow,
+    FlexDirection,
+    FlexWrap,
+    JustifyContent,
+    AlignItems,
+    AlignContent,
+    AlignSelf,
+    FlexGrow,
+    FlexShrink,
+    FlexBasis,
+    RowGap,
+    ColumnGap,
+    GridTemplateColumns,
+    GridTemplateRows,
+    GridAutoFlow,
+    GridColumnStart,
+    GridColumnEnd,
+    GridRowStart,
+    GridRowEnd,
+    TransitionProperty,
+    TransitionDuration,
+    TransitionTimingFunction,
+    TransitionDelay,
+    AnimationName,
+    AnimationDuration,
+    AnimationTimingFunction,
+    AnimationDelay,
+    AnimationIterationCount,
+    AnimationDirection,
+    AnimationFillMode,
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
+impl PropertyId {
+    /// Canonical CSS name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Display => "display",
+            Self::Position => "position",
+            Self::BoxSizing => "box-sizing",
+            Self::Width => "width",
+            Self::Height => "height",
+            Self::MinWidth => "min-width",
+            Self::MinHeight => "min-height",
+            Self::MaxWidth => "max-width",
+            Self::MaxHeight => "max-height",
+            Self::MarginTop => "margin-top",
+            Self::MarginRight => "margin-right",
+            Self::MarginBottom => "margin-bottom",
+            Self::MarginLeft => "margin-left",
+            Self::PaddingTop => "padding-top",
+            Self::PaddingRight => "padding-right",
+            Self::PaddingBottom => "padding-bottom",
+            Self::PaddingLeft => "padding-left",
+            Self::BorderTopWidth => "border-top-width",
+            Self::BorderRightWidth => "border-right-width",
+            Self::BorderBottomWidth => "border-bottom-width",
+            Self::BorderLeftWidth => "border-left-width",
+            Self::BorderTopStyle => "border-top-style",
+            Self::BorderRightStyle => "border-right-style",
+            Self::BorderBottomStyle => "border-bottom-style",
+            Self::BorderLeftStyle => "border-left-style",
+            Self::BorderTopColor => "border-top-color",
+            Self::BorderRightColor => "border-right-color",
+            Self::BorderBottomColor => "border-bottom-color",
+            Self::BorderLeftColor => "border-left-color",
+            Self::BorderTopLeftRadius => "border-top-left-radius",
+            Self::BorderTopRightRadius => "border-top-right-radius",
+            Self::BorderBottomRightRadius => "border-bottom-right-radius",
+            Self::BorderBottomLeftRadius => "border-bottom-left-radius",
+            Self::Color => "color",
+            Self::BackgroundColor => "background-color",
+            Self::BackgroundImage => "background-image",
+            Self::FontFamily => "font-family",
+            Self::FontSize => "font-size",
+            Self::FontWeight => "font-weight",
+            Self::FontStyle => "font-style",
+            Self::LineHeight => "line-height",
+            Self::TextAlign => "text-align",
+            Self::TextTransform => "text-transform",
+            Self::Opacity => "opacity",
+            Self::Overflow => "overflow",
+            Self::Transform => "transform",
+            Self::BoxShadow => "box-shadow",
+            Self::TextShadow => "text-shadow",
+            Self::FlexDirection => "flex-direction",
+            Self::FlexWrap => "flex-wrap",
+            Self::JustifyContent => "justify-content",
+            Self::AlignItems => "align-items",
+            Self::AlignContent => "align-content",
+            Self::AlignSelf => "align-self",
+            Self::FlexGrow => "flex-grow",
+            Self::FlexShrink => "flex-shrink",
+            Self::FlexBasis => "flex-basis",
+            Self::RowGap => "row-gap",
+            Self::ColumnGap => "column-gap",
+            Self::GridTemplateColumns => "grid-template-columns",
+            Self::GridTemplateRows => "grid-template-rows",
+            Self::GridAutoFlow => "grid-auto-flow",
+            Self::GridColumnStart => "grid-column-start",
+            Self::GridColumnEnd => "grid-column-end",
+            Self::GridRowStart => "grid-row-start",
+            Self::GridRowEnd => "grid-row-end",
+            Self::TransitionProperty => "transition-property",
+            Self::TransitionDuration => "transition-duration",
+            Self::TransitionTimingFunction => "transition-timing-function",
+            Self::TransitionDelay => "transition-delay",
+            Self::AnimationName => "animation-name",
+            Self::AnimationDuration => "animation-duration",
+            Self::AnimationTimingFunction => "animation-timing-function",
+            Self::AnimationDelay => "animation-delay",
+            Self::AnimationIterationCount => "animation-iteration-count",
+            Self::AnimationDirection => "animation-direction",
+            Self::AnimationFillMode => "animation-fill-mode",
+            Self::Top => "top",
+            Self::Right => "right",
+            Self::Bottom => "bottom",
+            Self::Left => "left",
+        }
+    }
+
+    /// Parse a canonical longhand name.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        let property = match name {
+            "display" => Self::Display,
+            "position" => Self::Position,
+            "box-sizing" => Self::BoxSizing,
+            "width" => Self::Width,
+            "height" => Self::Height,
+            "min-width" => Self::MinWidth,
+            "min-height" => Self::MinHeight,
+            "max-width" => Self::MaxWidth,
+            "max-height" => Self::MaxHeight,
+            "margin-top" => Self::MarginTop,
+            "margin-right" => Self::MarginRight,
+            "margin-bottom" => Self::MarginBottom,
+            "margin-left" => Self::MarginLeft,
+            "padding-top" => Self::PaddingTop,
+            "padding-right" => Self::PaddingRight,
+            "padding-bottom" => Self::PaddingBottom,
+            "padding-left" => Self::PaddingLeft,
+            "border-top-width" => Self::BorderTopWidth,
+            "border-right-width" => Self::BorderRightWidth,
+            "border-bottom-width" => Self::BorderBottomWidth,
+            "border-left-width" => Self::BorderLeftWidth,
+            "border-top-style" => Self::BorderTopStyle,
+            "border-right-style" => Self::BorderRightStyle,
+            "border-bottom-style" => Self::BorderBottomStyle,
+            "border-left-style" => Self::BorderLeftStyle,
+            "border-top-color" => Self::BorderTopColor,
+            "border-right-color" => Self::BorderRightColor,
+            "border-bottom-color" => Self::BorderBottomColor,
+            "border-left-color" => Self::BorderLeftColor,
+            "border-top-left-radius" => Self::BorderTopLeftRadius,
+            "border-top-right-radius" => Self::BorderTopRightRadius,
+            "border-bottom-right-radius" => Self::BorderBottomRightRadius,
+            "border-bottom-left-radius" => Self::BorderBottomLeftRadius,
+            "color" => Self::Color,
+            "background-color" => Self::BackgroundColor,
+            "background-image" => Self::BackgroundImage,
+            "font-family" => Self::FontFamily,
+            "font-size" => Self::FontSize,
+            "font-weight" => Self::FontWeight,
+            "font-style" => Self::FontStyle,
+            "line-height" => Self::LineHeight,
+            "text-align" => Self::TextAlign,
+            "text-transform" => Self::TextTransform,
+            "opacity" => Self::Opacity,
+            "overflow" => Self::Overflow,
+            "transform" => Self::Transform,
+            "box-shadow" => Self::BoxShadow,
+            "text-shadow" => Self::TextShadow,
+            "flex-direction" => Self::FlexDirection,
+            "flex-wrap" => Self::FlexWrap,
+            "justify-content" => Self::JustifyContent,
+            "align-items" => Self::AlignItems,
+            "align-content" => Self::AlignContent,
+            "align-self" => Self::AlignSelf,
+            "flex-grow" => Self::FlexGrow,
+            "flex-shrink" => Self::FlexShrink,
+            "flex-basis" => Self::FlexBasis,
+            "row-gap" => Self::RowGap,
+            "column-gap" => Self::ColumnGap,
+            "grid-template-columns" => Self::GridTemplateColumns,
+            "grid-template-rows" => Self::GridTemplateRows,
+            "grid-auto-flow" => Self::GridAutoFlow,
+            "grid-column-start" => Self::GridColumnStart,
+            "grid-column-end" => Self::GridColumnEnd,
+            "grid-row-start" => Self::GridRowStart,
+            "grid-row-end" => Self::GridRowEnd,
+            "transition-property" => Self::TransitionProperty,
+            "transition-duration" => Self::TransitionDuration,
+            "transition-timing-function" => Self::TransitionTimingFunction,
+            "transition-delay" => Self::TransitionDelay,
+            "animation-name" => Self::AnimationName,
+            "animation-duration" => Self::AnimationDuration,
+            "animation-timing-function" => Self::AnimationTimingFunction,
+            "animation-delay" => Self::AnimationDelay,
+            "animation-iteration-count" => Self::AnimationIterationCount,
+            "animation-direction" => Self::AnimationDirection,
+            "animation-fill-mode" => Self::AnimationFillMode,
+            "top" => Self::Top,
+            "right" => Self::Right,
+            "bottom" => Self::Bottom,
+            "left" => Self::Left,
+            _ => return None,
+        };
+        Some(property)
+    }
+}
+
+/// Supported shorthand properties.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shorthand {
+    Margin,
+    Padding,
+    BorderWidth,
+    BorderStyle,
+    BorderColor,
+    Border,
+    BorderTop,
+    BorderRight,
+    BorderBottom,
+    BorderLeft,
+    BorderRadius,
+    Background,
+    Font,
+    Flex,
+    FlexFlow,
+    Gap,
+    GridColumn,
+    GridRow,
+    Transition,
+    Animation,
+}
+
+/// Map a shorthand name.
+#[must_use]
+pub(crate) fn shorthand(name: &str) -> Option<Shorthand> {
+    match name {
+        "margin" => Some(Shorthand::Margin),
+        "padding" => Some(Shorthand::Padding),
+        "border-width" => Some(Shorthand::BorderWidth),
+        "border-style" => Some(Shorthand::BorderStyle),
+        "border-color" => Some(Shorthand::BorderColor),
+        "border" => Some(Shorthand::Border),
+        "border-top" => Some(Shorthand::BorderTop),
+        "border-right" => Some(Shorthand::BorderRight),
+        "border-bottom" => Some(Shorthand::BorderBottom),
+        "border-left" => Some(Shorthand::BorderLeft),
+        "border-radius" => Some(Shorthand::BorderRadius),
+        "background" => Some(Shorthand::Background),
+        "font" => Some(Shorthand::Font),
+        "flex" => Some(Shorthand::Flex),
+        "flex-flow" => Some(Shorthand::FlexFlow),
+        "gap" => Some(Shorthand::Gap),
+        "grid-column" => Some(Shorthand::GridColumn),
+        "grid-row" => Some(Shorthand::GridRow),
+        "transition" => Some(Shorthand::Transition),
+        "animation" => Some(Shorthand::Animation),
+        _ => None,
+    }
+}
+
+/// Whether a property name is supported (longhand or shorthand).
+#[must_use]
+pub fn is_supported_property(name: &str) -> bool {
+    PropertyId::from_name(name).is_some() || shorthand(name).is_some()
+}
+
+/// A typed value for one longhand.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum PropertyValue {
+    Display(Display),
+    Position(Position),
+    BoxSizing(BoxSizing),
+    Dimension(Dimension),
+    Radius(Radius),
+    BorderWidth(f32),
+    BorderStyle(BorderStyle),
+    Color(Color),
+    BackgroundImage(BackgroundImage),
+    FontFamily(Vec<String>),
+    FontSize(f32),
+    FontWeight(u16),
+    FontStyle(FontStyle),
+    LineHeight(LineHeight),
+    TextAlign(TextAlign),
+    TextTransform(TextTransform),
+    Opacity(f32),
+    Overflow(Overflow),
+    Transform(Vec<TransformOp>),
+    BoxShadow(Vec<BoxShadow>),
+    TextShadow(Vec<TextShadow>),
+    FlexDirection(FlexDirection),
+    FlexWrap(FlexWrap),
+    JustifyContent(JustifyContent),
+    AlignItems(AlignItems),
+    AlignContent(AlignContent),
+    AlignSelf(AlignSelf),
+    Number(f32),
+    TrackList(Vec<TrackSize>),
+    GridAutoFlow(GridAutoFlow),
+    GridPlacement(GridPlacement),
+    StringList(Vec<String>),
+    DurationList(Vec<f64>),
+    EasingList(Vec<Easing>),
+    IterationList(Vec<IterationCount>),
+    DirectionList(Vec<AnimationDirection>),
+    FillModeList(Vec<AnimationFillMode>),
+}
+
+/// Font and color context for parsing authored values outside the cascade.
+#[derive(Debug, Clone, Copy)]
+pub struct ValueContext {
+    /// Element font size in pixels, used for `em`.
+    pub font_size: f32,
+    /// Parent font size in pixels, used when parsing `font-size`.
+    pub parent_font_size: f32,
+    /// Root font size in pixels, used for `rem`.
+    pub root_font_size: f32,
+    /// Inherited text color, used for `currentColor`.
+    pub current_color: Color,
+}
+
+impl Default for ValueContext {
+    fn default() -> Self {
+        Self {
+            font_size: 16.0,
+            parent_font_size: 16.0,
+            root_font_size: 16.0,
+            current_color: Color::BLACK,
+        }
+    }
+}
+
+/// Parse one supported longhand value from authored CSS text.
+pub fn parse_declared_value(
+    property: PropertyId,
+    value: &str,
+    context: ValueContext,
+) -> Result<PropertyValue, ValueError> {
+    let components = super::syntax::components(value);
+    parse_property(
+        property,
+        &components,
+        ResolveContext {
+            font_size: context.font_size,
+            parent_font_size: context.parent_font_size,
+            root_font_size: context.root_font_size,
+            current_color: context.current_color,
+        },
+    )
+}
+
+/// Context needed to resolve relative units during the cascade.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ResolveContext {
+    /// Element font size in pixels.
+    pub font_size: f32,
+    /// Parent font size in pixels.
+    pub parent_font_size: f32,
+    /// Root element font size in pixels.
+    pub root_font_size: f32,
+    /// Inherited text color, used for `currentColor`.
+    pub current_color: Color,
+}
+
+/// A length token before unit resolution.
+#[derive(Debug, Clone, Copy)]
+enum LengthToken {
+    Px(f32),
+    Em(f32),
+    Rem(f32),
+    Percent(f32),
+}
+
+fn length_token(component: &Component) -> Option<LengthToken> {
+    match component {
+        Component::Number(value) if *value == 0.0 => Some(LengthToken::Px(0.0)),
+        Component::Dimension(value, unit) => {
+            let unit = unit.to_ascii_lowercase();
+            match unit.as_str() {
+                "px" => Some(LengthToken::Px(*value)),
+                "em" => Some(LengthToken::Em(*value)),
+                "rem" => Some(LengthToken::Rem(*value)),
+                _ => None,
+            }
+        }
+        Component::Percentage(fraction) => Some(LengthToken::Percent(*fraction)),
+        _ => None,
+    }
+}
+
+fn resolve_length(token: LengthToken, context: ResolveContext) -> Dimension {
+    match token {
+        LengthToken::Px(value) => Dimension::Px(value),
+        LengthToken::Em(value) => Dimension::Px(value * context.font_size),
+        LengthToken::Rem(value) => Dimension::Px(value * context.root_font_size),
+        LengthToken::Percent(fraction) => Dimension::Percent(fraction),
+    }
+}
+
+fn resolve_absolute(token: LengthToken, context: ResolveContext, property: &str) -> Result<f32, ValueError> {
+    match resolve_length(token, context) {
+        Dimension::Px(value) => Ok(value),
+        Dimension::Percent(_) => Err(ValueError::invalid(
+            property,
+            "percentage is not supported for this property",
+        )),
+        _ => Err(ValueError::invalid(property, "expected a length")),
+    }
+}
+
+fn dimension_value(components: &[Component], context: ResolveContext) -> Option<Dimension> {
+    match trim(components) {
+        [component] => match component {
+            Component::Ident(value) if value.eq_ignore_ascii_case("auto") => Some(Dimension::Auto),
+            Component::Ident(value) if value.eq_ignore_ascii_case("none") => Some(Dimension::None),
+            _ => length_token(component).map(|token| resolve_length(token, context)),
+        },
+        _ => None,
+    }
+}
+
+fn single<'a>(components: &'a [Component]) -> Option<&'a Component> {
+    match trim(components) {
+        [component] => Some(component),
+        _ => None,
+    }
+}
+
+fn keyword(components: &[Component], expected: &str) -> bool {
+    matches!(single(components), Some(Component::Ident(value)) if value.eq_ignore_ascii_case(expected))
+}
+
+fn parse_display(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    let value = match single(components) {
+        Some(Component::Ident(value)) => value.to_ascii_lowercase(),
+        _ => return Err(ValueError::invalid(property, "expected a display keyword")),
+    };
+    let display = match value.as_str() {
+        "block" => Display::Block,
+        "inline" => Display::Inline,
+        "inline-block" => Display::InlineBlock,
+        "flex" => Display::Flex,
+        "grid" => Display::Grid,
+        "none" => Display::None,
+        other => {
+            return Err(ValueError::unsupported(
+                property,
+                format!("display: {other} is outside the supported subset"),
+            ))
+        }
+    };
+    Ok(PropertyValue::Display(display))
+}
+
+fn parse_position(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    match keyword_value(components) {
+        Some("static") => Ok(PropertyValue::Position(Position::Static)),
+        Some("relative") => Ok(PropertyValue::Position(Position::Relative)),
+        Some("absolute") => Ok(PropertyValue::Position(Position::Absolute)),
+        Some("fixed") => Ok(PropertyValue::Position(Position::Fixed)),
+        Some(other) => Err(ValueError::unsupported(
+            property,
+            format!("position: {other} is outside the supported subset"),
+        )),
+        None => Err(ValueError::invalid(property, "expected a position keyword")),
+    }
+}
+
+fn keyword_value(components: &[Component]) -> Option<&str> {
+    match single(components) {
+        Some(Component::Ident(value)) => Some(value.as_str()),
+        _ => None,
+    }
+}
+
+fn parse_box_sizing(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    match keyword_value(components) {
+        Some("content-box") => Ok(PropertyValue::BoxSizing(BoxSizing::ContentBox)),
+        Some("border-box") => Ok(PropertyValue::BoxSizing(BoxSizing::BorderBox)),
+        _ => Err(ValueError::unsupported(
+            property,
+            "expected content-box or border-box",
+        )),
+    }
+}
+
+fn parse_dimension(
+    components: &[Component],
+    context: ResolveContext,
+    property: &str,
+    allow_none: bool,
+) -> Result<PropertyValue, ValueError> {
+    let dimension = dimension_value(components, context)
+        .ok_or_else(|| ValueError::unsupported(property, "expected px, em, rem, % or auto"))?;
+    if dimension.is_none() && !allow_none {
+        return Err(ValueError::invalid(property, "none is not valid here"));
+    }
+    Ok(PropertyValue::Dimension(dimension.non_negative_for_property(property)?))
+}
+
+trait NonNegativeDimension {
+    fn non_negative_for_property(self, property: &str) -> Result<Dimension, ValueError>;
+}
+
+impl NonNegativeDimension for Dimension {
+    fn non_negative_for_property(self, property: &str) -> Result<Dimension, ValueError> {
+        match self {
+            Dimension::Px(value) if value < 0.0 => Err(ValueError::invalid(
+                property,
+                "negative lengths are not supported here",
+            )),
+            Dimension::Percent(fraction) if fraction < 0.0 => Err(ValueError::invalid(
+                property,
+                "negative percentages are not supported here",
+            )),
+            other => Ok(other),
+        }
+    }
+}
+
+fn parse_margin(components: &[Component], context: ResolveContext, property: &str) -> Result<PropertyValue, ValueError> {
+    let component = single(components)
+        .ok_or_else(|| ValueError::unsupported(property, "expected a length or auto"))?;
+    let dimension = margin_token(component, context)
+        .ok_or_else(|| ValueError::unsupported(property, "expected a length or auto"))?;
+    Ok(PropertyValue::Dimension(dimension))
+}
+
+fn parse_border_width(components: &[Component], context: ResolveContext, property: &str) -> Result<PropertyValue, ValueError> {
+    if let Some(word) = keyword_value(components) {
+        let width = match word.to_ascii_lowercase().as_str() {
+            "thin" => 1.0,
+            "medium" => 3.0,
+            "thick" => 5.0,
+            _ => return Err(ValueError::invalid(property, "expected a border width")),
+        };
+        return Ok(PropertyValue::BorderWidth(width));
+    }
+    let component = single(components)
+        .ok_or_else(|| ValueError::invalid(property, "expected a border width"))?;
+    let token = length_token(component)
+        .ok_or_else(|| ValueError::unsupported(property, "expected a pixel, em, or rem width"))?;
+    let width = resolve_absolute(token, context, property)?;
+    if width < 0.0 {
+        return Err(ValueError::invalid(property, "border width must not be negative"));
+    }
+    Ok(PropertyValue::BorderWidth(width))
+}
+
+fn parse_border_style(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    let style = match keyword_value(components).map(str::to_ascii_lowercase) {
+        Some(value) => match value.as_str() {
+            "none" | "hidden" => BorderStyle::None,
+            "solid" => BorderStyle::Solid,
+            "dashed" => BorderStyle::Dashed,
+            "dotted" => BorderStyle::Dotted,
+            other => {
+                return Err(ValueError::unsupported(
+                    property,
+                    format!("border style \"{other}\" is not supported"),
+                ))
+            }
+        },
+        None => return Err(ValueError::invalid(property, "expected a border style")),
+    };
+    Ok(PropertyValue::BorderStyle(style))
+}
+
+fn parse_color(components: &[Component], context: ResolveContext, property: &str) -> Result<Color, ValueError> {
+    color_from_components(components, context).ok_or_else(|| {
+        ValueError::unsupported(property, "color syntax is outside the supported subset")
+    })
+}
+
+fn color_from_components(components: &[Component], context: ResolveContext) -> Option<Color> {
+    let component = single(components)?;
+    match component {
+        Component::Hash(value, _) => parse_hex_color(value),
+        Component::Ident(value) => named_color(value)
+            .or_else(|| {
+                if value.eq_ignore_ascii_case("currentcolor") {
+                    Some(context.current_color)
+                } else if value.eq_ignore_ascii_case("transparent") {
+                    Some(Color::TRANSPARENT)
+                } else {
+                    None
+                }
+            }),
+        Component::Function(name, inner) => {
+            let name = name.to_ascii_lowercase();
+            match name.as_str() {
+                "rgb" | "rgba" => parse_rgb_function(inner),
+                "hsl" | "hsla" => parse_hsl_function(inner),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn clamp_channel(value: f32) -> u8 {
+    let scaled = (value.clamp(0.0, 1.0) * 255.0).round();
+    scaled as u8
+}
+
+fn parse_hex_color(value: &str) -> Option<Color> {
+    let digits: Vec<u8> = value
+        .chars()
+        .map(|character| character.to_digit(16).map(|digit| digit as u8))
+        .collect::<Option<Vec<u8>>>()?;
+    let (r, g, b, a) = match digits.len() {
+        3 => (digits[0] * 17, digits[1] * 17, digits[2] * 17, 255),
+        4 => (
+            digits[0] * 17,
+            digits[1] * 17,
+            digits[2] * 17,
+            digits[3] * 17,
+        ),
+        6 => (
+            digits[0] * 16 + digits[1],
+            digits[2] * 16 + digits[3],
+            digits[4] * 16 + digits[5],
+            255,
+        ),
+        8 => (
+            digits[0] * 16 + digits[1],
+            digits[2] * 16 + digits[3],
+            digits[4] * 16 + digits[5],
+            digits[6] * 16 + digits[7],
+        ),
+        _ => return None,
+    };
+    Some(Color::from_srgba8(r, g, b, a))
+}
+
+fn channel_token(component: &Component) -> Option<(f32, bool)> {
+    match component {
+        Component::Number(value) => Some((*value, false)),
+        Component::Percentage(fraction) => Some((*fraction, true)),
+        _ => None,
+    }
+}
+
+fn parse_rgb_function(inner: &[Component]) -> Option<Color> {
+    let mut values = Vec::new();
+    for group in split_commas(inner) {
+        match trim(&group) {
+            [component] => values.push(channel_token(component)?),
+            _ => return None,
+        }
+    }
+    if values.len() < 3 {
+        return None;
+    }
+    let component = |index: usize| -> f32 {
+        let (value, percent) = values[index];
+        if percent {
+            value
+        } else {
+            value / 255.0
+        }
+    };
+    let alpha = values.get(3).map_or(1.0, |(value, percent)| {
+        if *percent {
+            *value
+        } else {
+            *value / 255.0
+        }
+    });
+    let base = Color::from_srgba8(
+        clamp_channel(component(0)),
+        clamp_channel(component(1)),
+        clamp_channel(component(2)),
+        255,
+    );
+    Some(base.with_alpha(alpha.clamp(0.0, 1.0)))
+}
+
+fn hue_to_rgb(p: f32, q: f32, mut t: f32) -> f32 {
+    if t < 0.0 {
+        t += 1.0;
+    }
+    if t > 1.0 {
+        t -= 1.0;
+    }
+    if t < 1.0 / 6.0 {
+        return p + (q - p) * 6.0 * t;
+    }
+    if t < 0.5 {
+        return q;
+    }
+    if t < 2.0 / 3.0 {
+        return p + (q - p) * (2.0 / 3.0 - t) * 6.0;
+    }
+    p
+}
+
+fn parse_hsl_function(inner: &[Component]) -> Option<Color> {
+    let mut values = Vec::new();
+    for group in split_commas(inner) {
+        match trim(&group) {
+            [component] => values.push((
+                match component {
+                    Component::Number(value) => Some(*value),
+                    Component::Dimension(value, unit) if unit.eq_ignore_ascii_case("deg") => {
+                        Some(*value)
+                    }
+                    _ => None,
+                },
+                match component {
+                    Component::Percentage(fraction) => Some(*fraction),
+                    _ => None,
+                },
+            )),
+            _ => return None,
+        }
+    }
+    if values.len() < 3 {
+        return None;
+    }
+    let hue = values.first()?.0? / 360.0;
+    let saturation = values.get(1)?.1?;
+    let lightness = values.get(2)?.1?;
+    let alpha = values.get(3).and_then(|value| value.0).unwrap_or(1.0);
+    let hue = hue.rem_euclid(1.0);
+    let q = if lightness < 0.5 {
+        lightness * (1.0 + saturation)
+    } else {
+        lightness + saturation - lightness * saturation
+    };
+    let p = 2.0 * lightness - q;
+    let base = Color::from_srgba8(
+        clamp_channel(hue_to_rgb(p, q, hue + 1.0 / 3.0)),
+        clamp_channel(hue_to_rgb(p, q, hue)),
+        clamp_channel(hue_to_rgb(p, q, hue - 1.0 / 3.0)),
+        255,
+    );
+    Some(base.with_alpha(alpha.clamp(0.0, 1.0)))
+}
+
+fn named_color(name: &str) -> Option<Color> {
+    let value = match name.to_ascii_lowercase().as_str() {
+        "black" => (0, 0, 0),
+        "silver" => (192, 192, 192),
+        "gray" => (128, 128, 128),
+        "white" => (255, 255, 255),
+        "maroon" => (128, 0, 0),
+        "red" => (255, 0, 0),
+        "purple" => (128, 0, 128),
+        "fuchsia" => (255, 0, 255),
+        "green" => (0, 128, 0),
+        "lime" => (0, 255, 0),
+        "olive" => (128, 128, 0),
+        "yellow" => (255, 255, 0),
+        "navy" => (0, 0, 128),
+        "blue" => (0, 0, 255),
+        "teal" => (0, 128, 128),
+        "aqua" => (0, 255, 255),
+        "orange" => (255, 165, 0),
+        "rebeccapurple" => (102, 51, 153),
+        "darkgray" => (169, 169, 169),
+        "lightgray" => (211, 211, 211),
+        _ => return None,
+    };
+    Some(Color::from_srgba8(value.0, value.1, value.2, 255))
+}
+
+fn parse_angle(component: &Component) -> Option<f32> {
+    match component {
+        Component::Number(value) => Some(*value),
+        Component::Dimension(value, unit) => match unit.to_ascii_lowercase().as_str() {
+            "deg" => Some(*value),
+            "grad" => Some(*value * 0.9),
+            "rad" => Some(*value * 180.0 / std::f32::consts::PI),
+            "turn" => Some(*value * 360.0),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn parse_easing(components: &[Component], property: &str) -> Result<Easing, ValueError> {
+    match single(components) {
+        Some(Component::Ident(value)) => match value.to_ascii_lowercase().as_str() {
+            "linear" => Ok(Easing::Linear),
+            "ease" => Ok(Easing::Ease),
+            "ease-in" => Ok(Easing::EaseIn),
+            "ease-out" => Ok(Easing::EaseOut),
+            "ease-in-out" => Ok(Easing::EaseInOut),
+            other => Err(ValueError::unsupported(
+                property,
+                format!("timing function \"{other}\" is not supported"),
+            )),
+        },
+        Some(Component::Function(name, inner)) if name.eq_ignore_ascii_case("cubic-bezier") => {
+            let values = split_commas(inner);
+            let mut numbers = Vec::new();
+            for group in values {
+                let number = single(&group).and_then(number).ok_or_else(|| {
+                    ValueError::invalid(property, "cubic-bezier needs four numbers")
+                })?;
+                numbers.push(number);
+            }
+            match numbers.as_slice() {
+                [x1, y1, x2, y2] => Ok(Easing::CubicBezier {
+                    x1: *x1,
+                    y1: *y1,
+                    x2: *x2,
+                    y2: *y2,
+                }),
+                _ => Err(ValueError::invalid(property, "cubic-bezier needs four numbers")),
+            }
+        }
+        Some(Component::Function(name, _)) => Err(ValueError::unsupported(
+            property,
+            format!("timing function {name}() is not supported"),
+        )),
+        _ => Err(ValueError::invalid(property, "expected a timing function")),
+    }
+}
+
+fn parse_time(component: &Component, property: &str) -> Result<f64, ValueError> {
+    match component {
+        Component::Number(value) if *value == 0.0 => Ok(0.0),
+        Component::Dimension(value, unit) => match unit.to_ascii_lowercase().as_str() {
+            "s" => Ok(f64::from(*value) * 1000.0),
+            "ms" => Ok(f64::from(*value)),
+            _ => Err(ValueError::invalid(
+                property,
+                "expected a time in s or ms",
+            )),
+        },
+        _ => Err(ValueError::invalid(property, "expected a time in s or ms")),
+    }
+}
+
+fn parse_gradient_stop(components: &[Component], context: ResolveContext) -> Option<GradientStop> {
+    let groups = split_whitespace(components);
+    let mut color = None;
+    let mut position = None;
+    for group in groups {
+        let component = single(&group)?;
+        if color.is_none() {
+            if let Some(parsed) = color_from_components(&group, context) {
+                color = Some(parsed);
+                continue;
+            }
+        }
+        if position.is_none() {
+            if let Component::Percentage(fraction) = component {
+                position = Some(fraction.clamp(0.0, 1.0));
+                continue;
+            }
+        }
+        return None;
+    }
+    Some(GradientStop {
+        color: color?,
+        position,
+    })
+}
+
+fn parse_linear_gradient(inner: &[Component], context: ResolveContext) -> Option<LinearGradient> {
+    let groups = split_commas(inner);
+    let mut angle_deg = 180.0;
+    let mut start = 0usize;
+    if let Some(first) = groups.first() {
+        let first = trim(first);
+        let words = split_whitespace(first);
+        let is_angle = words.len() == 1
+            && words
+                .first()
+                .and_then(|word| single(word))
+                .and_then(parse_angle)
+                .is_some();
+        let is_direction = matches!(words.first().and_then(|word| single(word)), Some(Component::Ident(value)) if value.eq_ignore_ascii_case("to"));
+        if is_angle {
+            let component = single(first)?;
+            angle_deg = parse_angle(component)?;
+            start = 1;
+        } else if is_direction {
+            angle_deg = direction_angle(&words)?;
+            start = 1;
+        }
+    }
+    let mut stops = Vec::new();
+    for group in groups.iter().skip(start) {
+        if trim(group).is_empty() {
+            continue;
+        }
+        stops.push(parse_gradient_stop(group, context)?);
+    }
+    if stops.len() < 2 {
+        return None;
+    }
+    Some(LinearGradient { angle_deg, stops })
+}
+
+fn direction_angle(words: &[Vec<Component>]) -> Option<f32> {
+    let mut horizontal = 0i32;
+    let mut vertical = 0i32;
+    for word in words.iter().skip(1) {
+        match single(word)? {
+            Component::Ident(value) if value.eq_ignore_ascii_case("left") => horizontal = -1,
+            Component::Ident(value) if value.eq_ignore_ascii_case("right") => horizontal = 1,
+            Component::Ident(value) if value.eq_ignore_ascii_case("top") => vertical = 1,
+            Component::Ident(value) if value.eq_ignore_ascii_case("bottom") => vertical = -1,
+            _ => return None,
+        }
+    }
+    let angle = match (horizontal, vertical) {
+        (0, 0) => return None,
+        (0, 1) => 0.0,
+        (1, 1) => 45.0,
+        (1, 0) => 90.0,
+        (1, -1) => 135.0,
+        (0, -1) => 180.0,
+        (-1, -1) => 225.0,
+        (-1, 0) => 270.0,
+        (-1, 1) => 315.0,
+        _ => return None,
+    };
+    Some(angle)
+}
+
+fn position_keyword(component: &Component, context: ResolveContext) -> Option<Dimension> {
+    if let Some(token) = length_token(component) {
+        return Some(resolve_length(token, context));
+    }
+    match component {
+        Component::Ident(value) if value.eq_ignore_ascii_case("center") => {
+            Some(Dimension::Percent(0.5))
+        }
+        Component::Ident(value) if value.eq_ignore_ascii_case("left") => {
+            Some(Dimension::Percent(0.0))
+        }
+        Component::Ident(value) if value.eq_ignore_ascii_case("top") => {
+            Some(Dimension::Percent(0.0))
+        }
+        Component::Ident(value) if value.eq_ignore_ascii_case("right") => {
+            Some(Dimension::Percent(1.0))
+        }
+        Component::Ident(value) if value.eq_ignore_ascii_case("bottom") => {
+            Some(Dimension::Percent(1.0))
+        }
+        _ => None,
+    }
+}
+
+fn parse_radial_gradient(inner: &[Component], context: ResolveContext) -> Option<RadialGradient> {
+    let groups = split_commas(inner);
+    let mut shape = RadialShape::Ellipse;
+    let mut center_x = Dimension::Percent(0.5);
+    let mut center_y = Dimension::Percent(0.5);
+    let mut start = 0usize;
+    if let Some(first) = groups.first() {
+        let first = trim(first);
+        let words = split_whitespace(first);
+        let has_config = words.iter().any(|word| {
+            matches!(
+                single(word),
+                Some(Component::Ident(value))
+                    if value.eq_ignore_ascii_case("circle")
+                        || value.eq_ignore_ascii_case("ellipse")
+                        || value.eq_ignore_ascii_case("at")
+            )
+        });
+        if has_config {
+            let mut at = false;
+            let mut positions = Vec::new();
+            for word in &words {
+                match single(word)? {
+                    Component::Ident(value) if value.eq_ignore_ascii_case("circle") => {
+                        shape = RadialShape::Circle;
+                    }
+                    Component::Ident(value) if value.eq_ignore_ascii_case("ellipse") => {
+                        shape = RadialShape::Ellipse;
+                    }
+                    Component::Ident(value) if value.eq_ignore_ascii_case("at") => at = true,
+                    component if at => positions.push(position_keyword(component, context)?),
+                    _ => {}
+                }
+            }
+            if let Some(x) = positions.first() {
+                center_x = *x;
+            }
+            if let Some(y) = positions.get(1) {
+                center_y = *y;
+            }
+            start = 1;
+        }
+    }
+    let mut stops = Vec::new();
+    for group in groups.iter().skip(start) {
+        if trim(group).is_empty() {
+            continue;
+        }
+        stops.push(parse_gradient_stop(group, context)?);
+    }
+    if stops.len() < 2 {
+        return None;
+    }
+    Some(RadialGradient {
+        shape,
+        center_x,
+        center_y,
+        stops,
+    })
+}
+
+fn parse_background_image(
+    components: &[Component],
+    context: ResolveContext,
+    property: &str,
+) -> Result<PropertyValue, ValueError> {
+    let component = single(components)
+        .ok_or_else(|| ValueError::invalid(property, "expected an image or none"))?;
+    match component {
+        Component::Ident(value) if value.eq_ignore_ascii_case("none") => {
+            Ok(PropertyValue::BackgroundImage(BackgroundImage::None))
+        }
+        Component::Function(name, inner) if name.eq_ignore_ascii_case("linear-gradient") => {
+            let gradient = parse_linear_gradient(inner, context).ok_or_else(|| {
+                ValueError::unsupported(property, "unsupported linear-gradient() syntax")
+            })?;
+            Ok(PropertyValue::BackgroundImage(BackgroundImage::LinearGradient(gradient)))
+        }
+        Component::Function(name, inner) if name.eq_ignore_ascii_case("radial-gradient") => {
+            let gradient = parse_radial_gradient(inner, context).ok_or_else(|| {
+                ValueError::unsupported(property, "unsupported radial-gradient() syntax")
+            })?;
+            Ok(PropertyValue::BackgroundImage(BackgroundImage::RadialGradient(gradient)))
+        }
+        Component::Function(name, _) => Err(ValueError::unsupported(
+            property,
+            format!("image function {name}() is not supported"),
+        )),
+        _ => Err(ValueError::unsupported(
+            property,
+            "only linear-gradient() and radial-gradient() images are supported",
+        )),
+    }
+}
+
+fn parse_box_shadow(
+    components: &[Component],
+    context: ResolveContext,
+    property: &str,
+) -> Result<PropertyValue, ValueError> {
+    if keyword(components, "none") {
+        return Ok(PropertyValue::BoxShadow(Vec::new()));
+    }
+    let mut shadows = Vec::new();
+    for group in split_commas(components) {
+        let words = split_whitespace(&group);
+        if words.is_empty() {
+            continue;
+        }
+        let mut lengths = Vec::new();
+        let mut color = None;
+        let mut inset = false;
+        for word in words {
+            let component = single(&word).ok_or_else(|| {
+                ValueError::invalid(property, "unexpected box-shadow component")
+            })?;
+            if matches!(component, Component::Ident(value) if value.eq_ignore_ascii_case("inset")) {
+                inset = true;
+                continue;
+            }
+            if color.is_none() {
+                if let Some(parsed) = color_from_components(&word, context) {
+                    color = Some(parsed);
+                    continue;
+                }
+            }
+            if let Some(token) = length_token(component) {
+                lengths.push(resolve_absolute(token, context, property)?);
+                continue;
+            }
+            return Err(ValueError::unsupported(
+                property,
+                "unsupported box-shadow component",
+            ));
+        }
+        if lengths.len() < 2 || lengths.len() > 4 {
+            return Err(ValueError::invalid(
+                property,
+                "box-shadow needs two to four lengths",
+            ));
+        }
+        shadows.push(BoxShadow {
+            offset_x: lengths.first().copied().unwrap_or(0.0),
+            offset_y: lengths.get(1).copied().unwrap_or(0.0),
+            blur: lengths.get(2).copied().unwrap_or(0.0),
+            spread: lengths.get(3).copied().unwrap_or(0.0),
+            color: color.unwrap_or(context.current_color),
+            inset,
+        });
+    }
+    Ok(PropertyValue::BoxShadow(shadows))
+}
+
+fn parse_text_shadow(
+    components: &[Component],
+    context: ResolveContext,
+    property: &str,
+) -> Result<PropertyValue, ValueError> {
+    if keyword(components, "none") {
+        return Ok(PropertyValue::TextShadow(Vec::new()));
+    }
+    let mut shadows = Vec::new();
+    for group in split_commas(components) {
+        let words = split_whitespace(&group);
+        if words.is_empty() {
+            continue;
+        }
+        let mut lengths = Vec::new();
+        let mut color = None;
+        for word in words {
+            let component = single(&word)
+                .ok_or_else(|| ValueError::invalid(property, "unexpected text-shadow component"))?;
+            if color.is_none() {
+                if let Some(parsed) = color_from_components(&word, context) {
+                    color = Some(parsed);
+                    continue;
+                }
+            }
+            if let Some(token) = length_token(component) {
+                lengths.push(resolve_absolute(token, context, property)?);
+                continue;
+            }
+            return Err(ValueError::unsupported(
+                property,
+                "unsupported text-shadow component",
+            ));
+        }
+        if lengths.len() < 2 || lengths.len() > 3 {
+            return Err(ValueError::invalid(
+                property,
+                "text-shadow needs two or three lengths",
+            ));
+        }
+        shadows.push(TextShadow {
+            offset_x: lengths.first().copied().unwrap_or(0.0),
+            offset_y: lengths.get(1).copied().unwrap_or(0.0),
+            blur: lengths.get(2).copied().unwrap_or(0.0),
+            color: color.unwrap_or(context.current_color),
+        });
+    }
+    Ok(PropertyValue::TextShadow(shadows))
+}
+
+fn function_components<'a>(component: &'a Component) -> Option<(&'a str, &'a [Component])> {
+    match component {
+        Component::Function(name, inner) => Some((name.as_str(), inner.as_slice())),
+        _ => None,
+    }
+}
+
+fn parse_transform_arguments(inner: &[Component], property: &str) -> Result<Vec<Vec<Component>>, ValueError> {
+    let groups = split_commas(inner);
+    let mut arguments: Vec<Vec<Component>> = groups
+        .into_iter()
+        .map(|group| {
+            let words = split_whitespace(&group);
+            if words.len() > 1 {
+                words
+            } else {
+                vec![trim(&group).to_vec()]
+            }
+        })
+        .flatten()
+        .map(|group| trim(&group).to_vec())
+        .collect();
+    if arguments.len() > 2 {
+        return Err(ValueError::invalid(
+            property,
+            "transform functions take at most two arguments",
+        ));
+    }
+    arguments.retain(|group| !group.is_empty());
+    Ok(arguments)
+}
+
+fn parse_transform(components: &[Component], context: ResolveContext, property: &str) -> Result<PropertyValue, ValueError> {
+    if keyword(components, "none") {
+        return Ok(PropertyValue::Transform(Vec::new()));
+    }
+    let mut operations = Vec::new();
+    for component in components {
+        match component {
+            Component::Whitespace | Component::Comment => continue,
+            Component::Function(name, inner) => {
+                let lower = name.to_ascii_lowercase();
+                let arguments = parse_transform_arguments(inner, property)?;
+                let operation = match lower.as_str() {
+                    "translate" => {
+                        let x = arguments
+                            .first()
+                            .and_then(|group| single(group))
+                            .and_then(length_token)
+                            .map(|token| resolve_length(token, context))
+                            .ok_or_else(|| ValueError::invalid(property, "translate() needs a length"))?;
+                        let y = arguments
+                            .get(1)
+                            .and_then(|group| single(group))
+                            .and_then(length_token)
+                            .map(|token| resolve_length(token, context))
+                            .unwrap_or(Dimension::Px(0.0));
+                        TransformOp::Translate { x, y }
+                    }
+                    "translatex" => {
+                        let x = arguments
+                            .first()
+                            .and_then(|group| single(group))
+                            .and_then(length_token)
+                            .map(|token| resolve_length(token, context))
+                            .ok_or_else(|| ValueError::invalid(property, "translateX() needs a length"))?;
+                        TransformOp::TranslateX(x)
+                    }
+                    "translatey" => {
+                        let y = arguments
+                            .first()
+                            .and_then(|group| single(group))
+                            .and_then(length_token)
+                            .map(|token| resolve_length(token, context))
+                            .ok_or_else(|| ValueError::invalid(property, "translateY() needs a length"))?;
+                        TransformOp::TranslateY(y)
+                    }
+                    "scale" => {
+                        let x = arguments
+                            .first()
+                            .and_then(|group| single(group))
+                            .and_then(number)
+                            .ok_or_else(|| ValueError::invalid(property, "scale() needs a number"))?;
+                        let y = arguments
+                            .get(1)
+                            .and_then(|group| single(group))
+                            .and_then(number)
+                            .unwrap_or(x);
+                        TransformOp::Scale { x, y }
+                    }
+                    "scalex" => {
+                        let x = arguments
+                            .first()
+                            .and_then(|group| single(group))
+                            .and_then(number)
+                            .ok_or_else(|| ValueError::invalid(property, "scaleX() needs a number"))?;
+                        TransformOp::ScaleX(x)
+                    }
+                    "scaley" => {
+                        let y = arguments
+                            .first()
+                            .and_then(|group| single(group))
+                            .and_then(number)
+                            .ok_or_else(|| ValueError::invalid(property, "scaleY() needs a number"))?;
+                        TransformOp::ScaleY(y)
+                    }
+                    "rotate" => {
+                        let angle = arguments
+                            .first()
+                            .and_then(|group| single(group))
+                            .and_then(parse_angle)
+                            .ok_or_else(|| ValueError::invalid(property, "rotate() needs an angle"))?;
+                        TransformOp::Rotate(angle)
+                    }
+                    "skew" => {
+                        let x = arguments
+                            .first()
+                            .and_then(|group| single(group))
+                            .and_then(parse_angle)
+                            .unwrap_or(0.0);
+                        let y = arguments
+                            .get(1)
+                            .and_then(|group| single(group))
+                            .and_then(parse_angle)
+                            .unwrap_or(0.0);
+                        TransformOp::Skew { x, y }
+                    }
+                    other => {
+                        return Err(ValueError::unsupported(
+                            property,
+                            format!("transform function {other}() is not supported"),
+                        ))
+                    }
+                };
+                operations.push(operation);
+            }
+            _ => {
+                return Err(ValueError::invalid(
+                    property,
+                    "expected a transform function",
+                ))
+            }
+        }
+    }
+    Ok(PropertyValue::Transform(operations))
+}
+
+fn parse_track(group: &[Component], context: ResolveContext, property: &str) -> Result<TrackSize, ValueError> {
+    let group = trim(group);
+    let component = match group {
+        [component] => component,
+        _ => return Err(ValueError::invalid(property, "expected one track size")),
+    };
+    match component {
+        Component::Ident(value)
+            if value.eq_ignore_ascii_case("auto")
+                || value.eq_ignore_ascii_case("min-content")
+                || value.eq_ignore_ascii_case("max-content") =>
+        {
+            Ok(TrackSize::Auto)
+        }
+        Component::Dimension(value, unit) if unit.eq_ignore_ascii_case("fr") => {
+            if *value < 0.0 {
+                Err(ValueError::invalid(property, "fr values must not be negative"))
+            } else {
+                Ok(TrackSize::Fraction(*value))
+            }
+        }
+        Component::Dimension(_, _) | Component::Percentage(_) | Component::Number(_) => {
+            let token = length_token(component)
+                .ok_or_else(|| ValueError::unsupported(property, "unsupported track size"))?;
+            Ok(TrackSize::Fixed(resolve_length(token, context)))
+        }
+        _ => Err(ValueError::invalid(property, "expected a track size")),
+    }
+}
+
+fn parse_track_list(components: &[Component], context: ResolveContext, property: &str) -> Result<PropertyValue, ValueError> {
+    if keyword(components, "none") {
+        return Ok(PropertyValue::TrackList(Vec::new()));
+    }
+    let mut tracks = Vec::new();
+    for group in split_whitespace(components) {
+        if let Some((name, inner)) = group.first().and_then(function_components) {
+            if name.eq_ignore_ascii_case("repeat") {
+                let parts = split_commas(inner);
+                let count = parts
+                    .first()
+                    .and_then(|part| single(part))
+                    .and_then(integer)
+                    .ok_or_else(|| ValueError::unsupported(property, "repeat() needs a fixed count"))?;
+                if count < 0 || count > 1000 {
+                    return Err(ValueError::invalid(property, "repeat() count is out of range"));
+                }
+                let mut repeated = Vec::new();
+                for part in parts.iter().skip(1) {
+                    for track_group in split_whitespace(part) {
+                        repeated.push(parse_track(&track_group, context, property)?);
+                    }
+                }
+                if repeated.is_empty() {
+                    return Err(ValueError::invalid(property, "repeat() has no tracks"));
+                }
+                for _ in 0..count {
+                    tracks.extend(repeated.iter().copied());
+                }
+                continue;
+            }
+        }
+        tracks.push(parse_track(&group, context, property)?);
+    }
+    Ok(PropertyValue::TrackList(tracks))
+}
+
+fn parse_grid_placement(components: &[Component], property: &str) -> Result<GridPlacement, ValueError> {
+    let component = single(components)
+        .ok_or_else(|| ValueError::invalid(property, "expected a grid placement"))?;
+    if is_ident(component, "auto") {
+        return Ok(GridPlacement::Auto);
+    }
+    if let Some(value) = integer(component) {
+        if value == 0 {
+            return Err(ValueError::invalid(property, "grid lines are one-based"));
+        }
+        if value < 0 {
+            return Err(ValueError::unsupported(property, "negative grid lines are not supported"));
+        }
+        return Ok(GridPlacement::Line(value));
+    }
+    let words = split_whitespace(components);
+    if words.len() == 2
+        && words.first().and_then(|word| single(word)).is_some_and(|component| is_ident(component, "span"))
+    {
+        if let Some(count) = words.get(1).and_then(|word| single(word)).and_then(integer) {
+            if count >= 1 {
+                return Ok(GridPlacement::Span(count as u32));
+            }
+        }
+    }
+    Err(ValueError::unsupported(
+        property,
+        "supported grid placements are auto, <line> and span <count>",
+    ))
+}
+
+fn parse_grid_line(components: &[Component], property: &str) -> Result<GridLine, ValueError> {
+    let mut start_components: Vec<Component> = Vec::new();
+    let mut end_components: Vec<Component> = Vec::new();
+    let mut after_slash = false;
+    for component in components {
+        match component {
+            Component::Delim('/') => after_slash = true,
+            Component::Whitespace | Component::Comment => {
+                start_components.push(Component::Whitespace);
+                end_components.push(Component::Whitespace);
+            }
+            other => {
+                if after_slash {
+                    end_components.push(other.clone());
+                } else {
+                    start_components.push(other.clone());
+                }
+            }
+        }
+    }
+    let start = parse_grid_placement(&start_components, property)?;
+    let end = if after_slash {
+        parse_grid_placement(&end_components, property)?
+    } else {
+        GridPlacement::Auto
+    };
+    Ok(GridLine { start, end })
+}
+
+
+fn parse_non_negative_number(components: &[Component], property: &str) -> Result<f32, ValueError> {
+    let value = single(components)
+        .and_then(number)
+        .ok_or_else(|| ValueError::invalid(property, "expected a number"))?;
+    if value < 0.0 || !value.is_finite() {
+        return Err(ValueError::invalid(property, "expected a non-negative number"));
+    }
+    Ok(value)
+}
+
+fn parse_opacity(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    let value = match single(components) {
+        Some(Component::Number(value)) => *value,
+        Some(Component::Percentage(fraction)) => *fraction,
+        _ => return Err(ValueError::invalid(property, "expected a number or percentage")),
+    };
+    Ok(PropertyValue::Opacity(value.clamp(0.0, 1.0)))
+}
+
+fn parse_line_height(components: &[Component], context: ResolveContext, property: &str) -> Result<PropertyValue, ValueError> {
+    let component = single(components)
+        .ok_or_else(|| ValueError::invalid(property, "expected a line height"))?;
+    if is_ident(component, "normal") {
+        return Ok(PropertyValue::LineHeight(LineHeight::Normal));
+    }
+    if let Some(value) = number(component) {
+        return Ok(PropertyValue::LineHeight(LineHeight::Number(value)));
+    }
+    if let Component::Percentage(fraction) = component {
+        return Ok(PropertyValue::LineHeight(LineHeight::Number(*fraction)));
+    }
+    let token = length_token(component)
+        .ok_or_else(|| ValueError::unsupported(property, "unsupported line-height"))?;
+    let value = resolve_absolute(token, context, property)?;
+    if value < 0.0 {
+        return Err(ValueError::invalid(property, "line height must not be negative"));
+    }
+    Ok(PropertyValue::LineHeight(LineHeight::Px(value)))
+}
+
+fn parse_text_align(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    match keyword_value(components).map(|value| value.to_ascii_lowercase()) {
+        Some(value) => match value.as_str() {
+            "left" | "start" => Ok(PropertyValue::TextAlign(TextAlign::Left)),
+            "center" => Ok(PropertyValue::TextAlign(TextAlign::Center)),
+            "right" | "end" => Ok(PropertyValue::TextAlign(TextAlign::Right)),
+            "justify" => Ok(PropertyValue::TextAlign(TextAlign::Justify)),
+            other => Err(ValueError::unsupported(
+                property,
+                format!("text-align: {other} is not supported"),
+            )),
+        },
+        None => Err(ValueError::invalid(property, "expected a text alignment")),
+    }
+}
+
+fn parse_text_transform(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    match keyword_value(components).map(|value| value.to_ascii_lowercase()) {
+        Some(value) => match value.as_str() {
+            "none" => Ok(PropertyValue::TextTransform(TextTransform::None)),
+            "uppercase" => Ok(PropertyValue::TextTransform(TextTransform::Uppercase)),
+            "lowercase" => Ok(PropertyValue::TextTransform(TextTransform::Lowercase)),
+            "capitalize" => Ok(PropertyValue::TextTransform(TextTransform::Capitalize)),
+            other => Err(ValueError::unsupported(
+                property,
+                format!("text-transform: {other} is not supported"),
+            )),
+        },
+        None => Err(ValueError::invalid(property, "expected a text transform")),
+    }
+}
+
+fn parse_overflow(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    match keyword_value(components).map(|value| value.to_ascii_lowercase()) {
+        Some(value) => match value.as_str() {
+            "visible" => Ok(PropertyValue::Overflow(Overflow::Visible)),
+            "hidden" => Ok(PropertyValue::Overflow(Overflow::Hidden)),
+            "scroll" => Ok(PropertyValue::Overflow(Overflow::Scroll)),
+            "auto" => Ok(PropertyValue::Overflow(Overflow::Auto)),
+            other => Err(ValueError::unsupported(
+                property,
+                format!("overflow: {other} is not supported"),
+            )),
+        },
+        None => Err(ValueError::invalid(property, "expected an overflow keyword")),
+    }
+}
+
+fn parse_font_weight(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    match single(components) {
+        Some(Component::Ident(value)) if value.eq_ignore_ascii_case("normal") => {
+            Ok(PropertyValue::FontWeight(400))
+        }
+        Some(Component::Ident(value)) if value.eq_ignore_ascii_case("bold") => {
+            Ok(PropertyValue::FontWeight(700))
+        }
+        Some(Component::Ident(value)) if value.eq_ignore_ascii_case("bolder") => {
+            Ok(PropertyValue::FontWeight(700))
+        }
+        Some(Component::Ident(value)) if value.eq_ignore_ascii_case("lighter") => {
+            Ok(PropertyValue::FontWeight(300))
+        }
+        Some(Component::Number(value)) if (100.0..=900.0).contains(value) && value % 100.0 == 0.0 => {
+            Ok(PropertyValue::FontWeight(*value as u16))
+        }
+        _ => Err(ValueError::invalid(property, "expected a font weight")),
+    }
+}
+
+fn parse_font_style(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    match keyword_value(components).map(|value| value.to_ascii_lowercase()) {
+        Some(value) => match value.as_str() {
+            "normal" => Ok(PropertyValue::FontStyle(FontStyle::Normal)),
+            "italic" | "oblique" => Ok(PropertyValue::FontStyle(FontStyle::Italic)),
+            other => Err(ValueError::unsupported(
+                property,
+                format!("font-style: {other} is not supported"),
+            )),
+        },
+        None => Err(ValueError::invalid(property, "expected a font style")),
+    }
+}
+
+fn parse_font_family(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    let mut families = Vec::new();
+    for group in split_commas(components) {
+        let group = trim(&group);
+        if group.is_empty() {
+            continue;
+        }
+        match group {
+            [Component::String(value)] => families.push(value.clone()),
+            components => {
+                let mut name = String::new();
+                for component in components {
+                    match component {
+                        Component::Ident(value) => {
+                            if !name.is_empty() {
+                                name.push(' ');
+                            }
+                            name.push_str(value);
+                        }
+                        Component::Whitespace => {}
+                        _ => {
+                            return Err(ValueError::unsupported(
+                                property,
+                                "unsupported font-family syntax",
+                            ))
+                        }
+                    }
+                }
+                if name.is_empty() {
+                    return Err(ValueError::invalid(property, "empty font family"));
+                }
+                families.push(name);
+            }
+        }
+    }
+    if families.is_empty() {
+        return Err(ValueError::invalid(property, "expected a font family"));
+    }
+    Ok(PropertyValue::FontFamily(families))
+}
+
+fn parse_font_size(components: &[Component], context: ResolveContext, property: &str) -> Result<PropertyValue, ValueError> {
+    let component = single(components)
+        .ok_or_else(|| ValueError::invalid(property, "expected a font size"))?;
+    if let Component::Ident(value) = component {
+        let size = match value.to_ascii_lowercase().as_str() {
+            "medium" => 16.0,
+            "small" => 13.0,
+            "large" => 18.0,
+            other => {
+                return Err(ValueError::unsupported(
+                    property,
+                    format!("font-size keyword \"{other}\" is not supported"),
+                ))
+            }
+        };
+        return Ok(PropertyValue::FontSize(size));
+    }
+    let token = length_token(component)
+        .ok_or_else(|| ValueError::unsupported(property, "expected px, em, rem, or %"))?;
+    let size = match token {
+        LengthToken::Px(value) => value,
+        LengthToken::Em(value) => value * context.parent_font_size,
+        LengthToken::Rem(value) => value * context.root_font_size,
+        LengthToken::Percent(fraction) => fraction * context.parent_font_size,
+    };
+    if size <= 0.0 {
+        return Err(ValueError::invalid(property, "font size must be positive"));
+    }
+    Ok(PropertyValue::FontSize(size))
+}
+
+fn parse_keyword_list<T: Copy>(
+    components: &[Component],
+    property: &str,
+    lookup: impl Fn(&str) -> Option<T>,
+) -> Result<Vec<T>, ValueError> {
+    let mut values = Vec::new();
+    for group in split_commas(components) {
+        let Some(word) = keyword_value(&group) else {
+            return Err(ValueError::invalid(property, "expected a keyword list"));
+        };
+        let value = lookup(&word.to_ascii_lowercase())
+            .ok_or_else(|| ValueError::unsupported(property, format!("unsupported keyword {word}")))?;
+        values.push(value);
+    }
+    Ok(values)
+}
+
+fn parse_transition_property(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    let mut values = Vec::new();
+    for group in split_commas(components) {
+        match keyword_value(&group) {
+            Some(value) => values.push(value.to_ascii_lowercase()),
+            None => return Err(ValueError::invalid(property, "expected a property name")),
+        }
+    }
+    Ok(PropertyValue::StringList(values))
+}
+
+fn parse_string_list(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    let mut values = Vec::new();
+    for group in split_commas(components) {
+        match trim(&group) {
+            [Component::Ident(value)] => values.push(value.clone()),
+            [Component::String(value)] => values.push(value.clone()),
+            _ => return Err(ValueError::invalid(property, "expected a name list")),
+        }
+    }
+    Ok(PropertyValue::StringList(values))
+}
+
+fn parse_duration_list(
+    components: &[Component],
+    property: &str,
+    allow_negative: bool,
+) -> Result<PropertyValue, ValueError> {
+    let mut values = Vec::new();
+    for group in split_commas(components) {
+        let component = single(&group)
+            .ok_or_else(|| ValueError::invalid(property, "expected a duration"))?;
+        let duration = parse_time(component, property)?;
+        if !allow_negative && duration < 0.0 {
+            return Err(ValueError::invalid(property, "durations must not be negative"));
+        }
+        values.push(duration);
+    }
+    Ok(PropertyValue::DurationList(values))
+}
+
+fn parse_easing_list(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    let mut values = Vec::new();
+    for group in split_commas(components) {
+        values.push(parse_easing(&group, property)?);
+    }
+    Ok(PropertyValue::EasingList(values))
+}
+
+fn parse_iteration_list(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    let mut values = Vec::new();
+    for group in split_commas(components) {
+        let component = single(&group)
+            .ok_or_else(|| ValueError::invalid(property, "expected an iteration count"))?;
+        if is_ident(component, "infinite") {
+            values.push(IterationCount::Infinite);
+            continue;
+        }
+        let value = number(component)
+            .ok_or_else(|| ValueError::invalid(property, "expected a number or infinite"))?;
+        if value < 0.0 {
+            return Err(ValueError::invalid(property, "iteration count must not be negative"));
+        }
+        values.push(IterationCount::Finite(f64::from(value)));
+    }
+    Ok(PropertyValue::IterationList(values))
+}
+
+fn parse_direction_list(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    let values = parse_keyword_list(components, property, |value| match value {
+        "normal" => Some(AnimationDirection::Normal),
+        "reverse" => Some(AnimationDirection::Reverse),
+        "alternate" => Some(AnimationDirection::Alternate),
+        "alternate-reverse" => Some(AnimationDirection::AlternateReverse),
+        _ => None,
+    })?;
+    Ok(PropertyValue::DirectionList(values))
+}
+
+fn parse_fill_mode_list(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    let values = parse_keyword_list(components, property, |value| match value {
+        "none" => Some(AnimationFillMode::None),
+        "forwards" => Some(AnimationFillMode::Forwards),
+        "backwards" => Some(AnimationFillMode::Backwards),
+        "both" => Some(AnimationFillMode::Both),
+        _ => None,
+    })?;
+    Ok(PropertyValue::FillModeList(values))
+}
+
+fn parse_flex_direction(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    match keyword_value(components).map(|value| value.to_ascii_lowercase()) {
+        Some(value) => match value.as_str() {
+            "row" => Ok(PropertyValue::FlexDirection(FlexDirection::Row)),
+            "row-reverse" => Ok(PropertyValue::FlexDirection(FlexDirection::RowReverse)),
+            "column" => Ok(PropertyValue::FlexDirection(FlexDirection::Column)),
+            "column-reverse" => Ok(PropertyValue::FlexDirection(FlexDirection::ColumnReverse)),
+            other => Err(ValueError::unsupported(property, format!("flex-direction: {other}"))),
+        },
+        None => Err(ValueError::invalid(property, "expected a flex direction")),
+    }
+}
+
+fn parse_flex_wrap(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    match keyword_value(components).map(|value| value.to_ascii_lowercase()) {
+        Some(value) => match value.as_str() {
+            "nowrap" => Ok(PropertyValue::FlexWrap(FlexWrap::NoWrap)),
+            "wrap" => Ok(PropertyValue::FlexWrap(FlexWrap::Wrap)),
+            "wrap-reverse" => Ok(PropertyValue::FlexWrap(FlexWrap::WrapReverse)),
+            other => Err(ValueError::unsupported(property, format!("flex-wrap: {other}"))),
+        },
+        None => Err(ValueError::invalid(property, "expected a flex wrap keyword")),
+    }
+}
+
+fn parse_justify(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    match keyword_value(components).map(|value| value.to_ascii_lowercase()) {
+        Some(value) => match value.as_str() {
+            "flex-start" | "start" | "left" => Ok(PropertyValue::JustifyContent(JustifyContent::FlexStart)),
+            "flex-end" | "end" | "right" => Ok(PropertyValue::JustifyContent(JustifyContent::FlexEnd)),
+            "center" => Ok(PropertyValue::JustifyContent(JustifyContent::Center)),
+            "space-between" => Ok(PropertyValue::JustifyContent(JustifyContent::SpaceBetween)),
+            "space-around" => Ok(PropertyValue::JustifyContent(JustifyContent::SpaceAround)),
+            "space-evenly" => Ok(PropertyValue::JustifyContent(JustifyContent::SpaceEvenly)),
+            other => Err(ValueError::unsupported(property, format!("justify-content: {other}"))),
+        },
+        None => Err(ValueError::invalid(property, "expected a justify-content keyword")),
+    }
+}
+
+fn parse_align_items(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    match keyword_value(components).map(|value| value.to_ascii_lowercase()) {
+        Some(value) => match value.as_str() {
+            "stretch" => Ok(PropertyValue::AlignItems(AlignItems::Stretch)),
+            "flex-start" | "start" => Ok(PropertyValue::AlignItems(AlignItems::FlexStart)),
+            "flex-end" | "end" => Ok(PropertyValue::AlignItems(AlignItems::FlexEnd)),
+            "center" => Ok(PropertyValue::AlignItems(AlignItems::Center)),
+            other => Err(ValueError::unsupported(property, format!("align-items: {other}"))),
+        },
+        None => Err(ValueError::invalid(property, "expected an align-items keyword")),
+    }
+}
+
+fn parse_align_content(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    match keyword_value(components).map(|value| value.to_ascii_lowercase()) {
+        Some(value) => match value.as_str() {
+            "flex-start" | "start" => Ok(PropertyValue::AlignContent(AlignContent::FlexStart)),
+            "flex-end" | "end" => Ok(PropertyValue::AlignContent(AlignContent::FlexEnd)),
+            "center" => Ok(PropertyValue::AlignContent(AlignContent::Center)),
+            "space-between" => Ok(PropertyValue::AlignContent(AlignContent::SpaceBetween)),
+            "space-around" => Ok(PropertyValue::AlignContent(AlignContent::SpaceAround)),
+            "stretch" => Ok(PropertyValue::AlignContent(AlignContent::Stretch)),
+            other => Err(ValueError::unsupported(property, format!("align-content: {other}"))),
+        },
+        None => Err(ValueError::invalid(property, "expected an align-content keyword")),
+    }
+}
+
+fn parse_align_self(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    match keyword_value(components).map(|value| value.to_ascii_lowercase()) {
+        Some(value) => match value.as_str() {
+            "auto" => Ok(PropertyValue::AlignSelf(AlignSelf::Auto)),
+            "stretch" => Ok(PropertyValue::AlignSelf(AlignSelf::Stretch)),
+            "flex-start" | "start" => Ok(PropertyValue::AlignSelf(AlignSelf::FlexStart)),
+            "flex-end" | "end" => Ok(PropertyValue::AlignSelf(AlignSelf::FlexEnd)),
+            "center" => Ok(PropertyValue::AlignSelf(AlignSelf::Center)),
+            other => Err(ValueError::unsupported(property, format!("align-self: {other}"))),
+        },
+        None => Err(ValueError::invalid(property, "expected an align-self keyword")),
+    }
+}
+
+fn parse_grid_auto_flow(components: &[Component], property: &str) -> Result<PropertyValue, ValueError> {
+    let words = split_whitespace(components);
+    let mut flow = None;
+    for word in words {
+        match single(&word).and_then(|component| match component {
+            Component::Ident(value) => Some(value.to_ascii_lowercase()),
+            _ => None,
+        }) {
+            Some(value) if value == "row" => flow = Some(GridAutoFlow::Row),
+            Some(value) if value == "column" => flow = Some(GridAutoFlow::Column),
+            Some(value) if value == "dense" => {
+                return Err(ValueError::unsupported(property, "dense auto-placement is not supported"))
+            }
+            _ => return Err(ValueError::invalid(property, "expected row or column")),
+        }
+    }
+    flow.map(PropertyValue::GridAutoFlow)
+        .ok_or_else(|| ValueError::invalid(property, "expected a grid auto-flow"))
+}
+
+fn parse_radius(components: &[Component], context: ResolveContext, property: &str) -> Result<PropertyValue, ValueError> {
+    let token = single(components)
+        .and_then(length_token)
+        .ok_or_else(|| ValueError::invalid(property, "expected a radius"))?;
+    let dimension = resolve_length(token, context);
+    if let Dimension::Px(value) = dimension {
+        if value < 0.0 {
+            return Err(ValueError::invalid(property, "radius must not be negative"));
+        }
+    }
+    Ok(PropertyValue::Radius(Radius { x: dimension, y: dimension }))
+}
+
+/// Parse one longhand value.
+pub(crate) fn parse_property(
+    property: PropertyId,
+    components: &[Component],
+    context: ResolveContext,
+) -> Result<PropertyValue, ValueError> {
+    let name = property.as_str();
+    match property {
+        PropertyId::Display => parse_display(components, name),
+        PropertyId::Position => parse_position(components, name),
+        PropertyId::BoxSizing => parse_box_sizing(components, name),
+        PropertyId::Width | PropertyId::Height => parse_dimension(components, context, name, false),
+        PropertyId::MinWidth | PropertyId::MinHeight => parse_dimension(components, context, name, false),
+        PropertyId::MaxWidth | PropertyId::MaxHeight => parse_dimension(components, context, name, true),
+        PropertyId::MarginTop
+        | PropertyId::MarginRight
+        | PropertyId::MarginBottom
+        | PropertyId::MarginLeft
+        | PropertyId::Top
+        | PropertyId::Right
+        | PropertyId::Bottom
+        | PropertyId::Left => parse_margin(components, context, name),
+        PropertyId::PaddingTop
+        | PropertyId::PaddingRight
+        | PropertyId::PaddingBottom
+        | PropertyId::PaddingLeft => parse_dimension(components, context, name, false),
+        PropertyId::BorderTopWidth
+        | PropertyId::BorderRightWidth
+        | PropertyId::BorderBottomWidth
+        | PropertyId::BorderLeftWidth => parse_border_width(components, context, name),
+        PropertyId::BorderTopStyle
+        | PropertyId::BorderRightStyle
+        | PropertyId::BorderBottomStyle
+        | PropertyId::BorderLeftStyle => parse_border_style(components, name),
+        PropertyId::BorderTopColor
+        | PropertyId::BorderRightColor
+        | PropertyId::BorderBottomColor
+        | PropertyId::BorderLeftColor
+        | PropertyId::Color
+        | PropertyId::BackgroundColor => Ok(PropertyValue::Color(parse_color(components, context, name)?)),
+        PropertyId::BackgroundImage => parse_background_image(components, context, name),
+        PropertyId::FontFamily => parse_font_family(components, name),
+        PropertyId::FontSize => parse_font_size(components, context, name),
+        PropertyId::FontWeight => parse_font_weight(components, name),
+        PropertyId::FontStyle => parse_font_style(components, name),
+        PropertyId::LineHeight => parse_line_height(components, context, name),
+        PropertyId::TextAlign => parse_text_align(components, name),
+        PropertyId::TextTransform => parse_text_transform(components, name),
+        PropertyId::Opacity => parse_opacity(components, name),
+        PropertyId::Overflow => parse_overflow(components, name),
+        PropertyId::Transform => parse_transform(components, context, name),
+        PropertyId::BoxShadow => parse_box_shadow(components, context, name),
+        PropertyId::TextShadow => parse_text_shadow(components, context, name),
+        PropertyId::FlexDirection => parse_flex_direction(components, name),
+        PropertyId::FlexWrap => parse_flex_wrap(components, name),
+        PropertyId::JustifyContent => parse_justify(components, name),
+        PropertyId::AlignItems => parse_align_items(components, name),
+        PropertyId::AlignContent => parse_align_content(components, name),
+        PropertyId::AlignSelf => parse_align_self(components, name),
+        PropertyId::FlexGrow => Ok(PropertyValue::Number(parse_non_negative_number(components, name)?)),
+        PropertyId::FlexShrink => Ok(PropertyValue::Number(parse_non_negative_number(components, name)?)),
+        PropertyId::FlexBasis => {
+            if keyword(components, "auto") {
+                Ok(PropertyValue::Dimension(Dimension::Auto))
+            } else if keyword(components, "content") {
+                Ok(PropertyValue::Dimension(Dimension::Auto))
+            } else {
+                parse_dimension(components, context, name, false)
+            }
+        }
+        PropertyId::RowGap | PropertyId::ColumnGap => parse_dimension(components, context, name, false),
+        PropertyId::GridTemplateColumns | PropertyId::GridTemplateRows => {
+            parse_track_list(components, context, name)
+        }
+        PropertyId::GridAutoFlow => parse_grid_auto_flow(components, name),
+        PropertyId::GridColumnStart
+        | PropertyId::GridColumnEnd
+        | PropertyId::GridRowStart
+        | PropertyId::GridRowEnd => Ok(PropertyValue::GridPlacement(parse_grid_placement(components, name)?)),
+        PropertyId::TransitionProperty => parse_transition_property(components, name),
+        PropertyId::TransitionDuration => parse_duration_list(components, name, false),
+        PropertyId::TransitionDelay => parse_duration_list(components, name, true),
+        PropertyId::TransitionTimingFunction => parse_easing_list(components, name),
+        PropertyId::AnimationName => parse_string_list(components, name),
+        PropertyId::AnimationDuration => parse_duration_list(components, name, false),
+        PropertyId::AnimationDelay => parse_duration_list(components, name, true),
+        PropertyId::AnimationTimingFunction => parse_easing_list(components, name),
+        PropertyId::AnimationIterationCount => parse_iteration_list(components, name),
+        PropertyId::AnimationDirection => parse_direction_list(components, name),
+        PropertyId::AnimationFillMode => parse_fill_mode_list(components, name),
+        PropertyId::BorderTopLeftRadius
+        | PropertyId::BorderTopRightRadius
+        | PropertyId::BorderBottomRightRadius
+        | PropertyId::BorderBottomLeftRadius => parse_radius(components, context, name),
+    }
+}
+
+fn expand_four<T: Copy>(values: &[T]) -> Option<[T; 4]> {
+    match values {
+        [a] => Some([*a, *a, *a, *a]),
+        [a, b] => Some([*a, *b, *a, *b]),
+        [a, b, c] => Some([*a, *b, *c, *b]),
+        [a, b, c, d] => Some([*a, *b, *c, *d]),
+        _ => None,
+    }
+}
+
+fn margin_token(component: &Component, context: ResolveContext) -> Option<Dimension> {
+    if is_ident(component, "auto") {
+        return Some(Dimension::Auto);
+    }
+    length_token(component).map(|token| resolve_length(token, context))
+}
+
+fn non_negative_dimension(dimension: Dimension, property: &str) -> Result<Dimension, ValueError> {
+    match dimension {
+        Dimension::Px(value) if value < 0.0 => {
+            Err(ValueError::invalid(property, "negative values are not supported here"))
+        }
+        Dimension::Percent(fraction) if fraction < 0.0 => {
+            Err(ValueError::invalid(property, "negative values are not supported here"))
+        }
+        other => Ok(other),
+    }
+}
+
+fn parse_four_sides(
+    components: &[Component],
+    context: ResolveContext,
+    property: &str,
+    allow_auto: bool,
+) -> Result<[Dimension; 4], ValueError> {
+    let groups = split_whitespace(components);
+    let mut values = Vec::new();
+    for group in &groups {
+        let component = single(group)
+            .ok_or_else(|| ValueError::invalid(property, "expected one value per side"))?;
+        if allow_auto {
+            let value = margin_token(component, context)
+                .ok_or_else(|| ValueError::unsupported(property, "expected length or auto"))?;
+            values.push(value);
+        } else {
+            let token = length_token(component)
+                .ok_or_else(|| ValueError::unsupported(property, "expected a length"))?;
+            values.push(non_negative_dimension(resolve_length(token, context), property)?);
+        }
+    }
+    expand_four(&values).ok_or_else(|| {
+        ValueError::invalid(property, "expected one to four values")
+    })
+}
+
+#[derive(Debug, Clone, Copy)]
+struct BorderParts {
+    width: f32,
+    style: BorderStyle,
+    color: Color,
+}
+
+fn parse_border_parts(
+    components: &[Component],
+    context: ResolveContext,
+    property: &str,
+) -> Result<BorderParts, ValueError> {
+    let mut parts = BorderParts {
+        width: 3.0,
+        style: BorderStyle::None,
+        color: context.current_color,
+    };
+    let groups = split_whitespace(components);
+    let mut consumed = false;
+    for group in groups {
+        let component = single(&group)
+            .ok_or_else(|| ValueError::invalid(property, "unexpected border component"))?;
+        if let Some(word) = keyword_value(&group) {
+            let lower = word.to_ascii_lowercase();
+            let is_style = matches!(lower.as_str(), "none" | "hidden" | "solid" | "dashed" | "dotted");
+            if is_style {
+                parts.style = match lower.as_str() {
+                    "none" | "hidden" => BorderStyle::None,
+                    "solid" => BorderStyle::Solid,
+                    "dashed" => BorderStyle::Dashed,
+                    _ => BorderStyle::Dotted,
+                };
+                consumed = true;
+                continue;
+            }
+            let width = match lower.as_str() {
+                "thin" => Some(1.0),
+                "medium" => Some(3.0),
+                "thick" => Some(5.0),
+                _ => None,
+            };
+            if let Some(width) = width {
+                parts.width = width;
+                consumed = true;
+                continue;
+            }
+        }
+        if let Some(parsed) = color_from_components(&group, context) {
+            parts.color = parsed;
+            consumed = true;
+            continue;
+        }
+        if let Some(token) = length_token(component) {
+            let width = resolve_absolute(token, context, property)?;
+            if width < 0.0 {
+                return Err(ValueError::invalid(property, "border width must not be negative"));
+            }
+            parts.width = width;
+            consumed = true;
+            continue;
+        }
+        return Err(ValueError::unsupported(
+            property,
+            "unsupported border component",
+        ));
+    }
+    if !consumed {
+        return Err(ValueError::invalid(property, "empty border value"));
+    }
+    Ok(parts)
+}
+
+fn border_side_declarations(
+    sides: &[(PropertyId, PropertyId, PropertyId)],
+    parts: BorderParts,
+) -> Vec<(PropertyId, PropertyValue)> {
+    let mut out = Vec::new();
+    for (width, style, color) in sides {
+        out.push((*width, PropertyValue::BorderWidth(parts.width)));
+        out.push((*style, PropertyValue::BorderStyle(parts.style)));
+        out.push((*color, PropertyValue::Color(parts.color)));
+    }
+    out
+}
+
+fn parse_radius_values(
+    components: &[Component],
+    context: ResolveContext,
+    property: &str,
+) -> Result<Vec<Dimension>, ValueError> {
+    let mut values = Vec::new();
+    for group in split_whitespace(components) {
+        let component = single(&group)
+            .ok_or_else(|| ValueError::invalid(property, "expected a radius"))?;
+        let token = length_token(component)
+            .ok_or_else(|| ValueError::unsupported(property, "expected px, em, rem, or %"))?;
+        let dimension = resolve_length(token, context);
+        let dimension = non_negative_dimension(dimension, property)?;
+        values.push(dimension);
+    }
+    if values.is_empty() || values.len() > 4 {
+        return Err(ValueError::invalid(property, "expected one to four radii"));
+    }
+    Ok(values)
+}
+
+fn parse_border_radius(
+    components: &[Component],
+    context: ResolveContext,
+    property: &str,
+) -> Result<Vec<(PropertyId, PropertyValue)>, ValueError> {
+    let mut horizontal: Vec<Component> = Vec::new();
+    let mut vertical: Vec<Component> = Vec::new();
+    let mut after_slash = false;
+    for component in components {
+        if matches!(component, Component::Delim('/')) {
+            after_slash = true;
+            continue;
+        }
+        if after_slash {
+            vertical.push(component.clone());
+        } else {
+            horizontal.push(component.clone());
+        }
+    }
+    let horizontal = parse_radius_values(&horizontal, context, property)?;
+    let vertical = if after_slash {
+        parse_radius_values(&vertical, context, property)?
+    } else {
+        horizontal.clone()
+    };
+    let horizontal_four = expand_four(&horizontal)
+        .ok_or_else(|| ValueError::invalid(property, "expected one to four radii"))?;
+    let vertical_four = expand_four(&vertical)
+        .ok_or_else(|| ValueError::invalid(property, "expected one to four radii"))?;
+    Ok(vec![
+        (
+            PropertyId::BorderTopLeftRadius,
+            PropertyValue::Radius(Radius {
+                x: horizontal_four[0],
+                y: vertical_four[0],
+            }),
+        ),
+        (
+            PropertyId::BorderTopRightRadius,
+            PropertyValue::Radius(Radius {
+                x: horizontal_four[1],
+                y: vertical_four[1],
+            }),
+        ),
+        (
+            PropertyId::BorderBottomRightRadius,
+            PropertyValue::Radius(Radius {
+                x: horizontal_four[2],
+                y: vertical_four[2],
+            }),
+        ),
+        (
+            PropertyId::BorderBottomLeftRadius,
+            PropertyValue::Radius(Radius {
+                x: horizontal_four[3],
+                y: vertical_four[3],
+            }),
+        ),
+    ])
+}
+
+fn parse_background_shorthand(
+    components: &[Component],
+    context: ResolveContext,
+    property: &str,
+) -> Result<Vec<(PropertyId, PropertyValue)>, ValueError> {
+    let mut color = Color::TRANSPARENT;
+    let mut image = BackgroundImage::None;
+    let groups = split_whitespace(components);
+    if groups.is_empty() {
+        return Err(ValueError::invalid(property, "empty background value"));
+    }
+    for group in groups {
+        let component = single(&group)
+            .ok_or_else(|| ValueError::invalid(property, "unexpected background component"))?;
+        if let Some(parsed) = color_from_components(&group, context) {
+            color = parsed;
+            continue;
+        }
+        if is_ident(component, "none") {
+            image = BackgroundImage::None;
+            continue;
+        }
+        if let Some((name, inner)) = function_components(component) {
+            if name.eq_ignore_ascii_case("linear-gradient") {
+                image = parse_linear_gradient(inner, context)
+                    .map(BackgroundImage::LinearGradient)
+                    .ok_or_else(|| ValueError::unsupported(property, "unsupported gradient"))?;
+                continue;
+            }
+            if name.eq_ignore_ascii_case("radial-gradient") {
+                image = parse_radial_gradient(inner, context)
+                    .map(BackgroundImage::RadialGradient)
+                    .ok_or_else(|| ValueError::unsupported(property, "unsupported gradient"))?;
+                continue;
+            }
+        }
+        return Err(ValueError::unsupported(
+            property,
+            "background positions, repeats, and images are not supported",
+        ));
+    }
+    Ok(vec![
+        (PropertyId::BackgroundColor, PropertyValue::Color(color)),
+        (PropertyId::BackgroundImage, PropertyValue::BackgroundImage(image)),
+    ])
+}
+
+fn parse_font_shorthand(
+    components: &[Component],
+    context: ResolveContext,
+    property: &str,
+) -> Result<Vec<(PropertyId, PropertyValue)>, ValueError> {
+    let groups = split_whitespace(components);
+    let mut font_style = FontStyle::Normal;
+    let mut font_weight = 400u16;
+    let mut font_size: Option<f32> = None;
+    let mut line_height: Option<LineHeight> = None;
+    let mut family_start = None;
+    for (index, group) in groups.iter().enumerate() {
+        if let Some(word) = keyword_value(group) {
+            let lower = word.to_ascii_lowercase();
+            if matches!(lower.as_str(), "italic" | "oblique") {
+                font_style = FontStyle::Italic;
+                continue;
+            }
+            if lower == "bold" || lower == "bolder" {
+                font_weight = 700;
+                continue;
+            }
+            if lower == "lighter" {
+                font_weight = 300;
+                continue;
+            }
+            if lower == "normal" {
+                continue;
+            }
+        }
+        if let Some(value) = single(group).and_then(number) {
+            if (100.0..=900.0).contains(&value) && value % 100.0 == 0.0 {
+                font_weight = value as u16;
+                continue;
+            }
+        }
+        // font-size[/line-height]
+        let mut size_part: Vec<Component> = Vec::new();
+        let mut line_part: Vec<Component> = Vec::new();
+        let mut after_slash = false;
+        for component in group {
+            if matches!(component, Component::Delim('/')) {
+                after_slash = true;
+                continue;
+            }
+            if after_slash {
+                line_part.push(component.clone());
+            } else {
+                size_part.push(component.clone());
+            }
+        }
+        let Some(size_component) = single(&size_part) else {
+            continue;
+        };
+        let token = length_token(size_component).ok_or_else(|| {
+            ValueError::invalid(property, "font shorthand needs a font size")
+        })?;
+        let resolved = match token {
+            LengthToken::Px(value) => value,
+            LengthToken::Em(value) => value * context.parent_font_size,
+            LengthToken::Rem(value) => value * context.root_font_size,
+            LengthToken::Percent(fraction) => fraction * context.parent_font_size,
+        };
+        if resolved <= 0.0 {
+            return Err(ValueError::invalid(property, "font size must be positive"));
+        }
+        font_size = Some(resolved);
+        if after_slash {
+            let component = single(&line_part)
+                .ok_or_else(|| ValueError::invalid(property, "invalid line height"))?;
+            if is_ident(component, "normal") {
+                line_height = Some(LineHeight::Normal);
+            } else if let Some(value) = number(component) {
+                line_height = Some(LineHeight::Number(value));
+            } else if let Component::Percentage(fraction) = component {
+                line_height = Some(LineHeight::Number(*fraction));
+            } else if let Some(token) = length_token(component) {
+                line_height = Some(LineHeight::Px(resolve_absolute(token, context, property)?));
+            } else {
+                return Err(ValueError::invalid(property, "invalid line height"));
+            }
+        }
+        family_start = Some(index + 1);
+        break;
+    }
+    let Some(font_size) = font_size else {
+        return Err(ValueError::invalid(property, "font shorthand needs a font size"));
+    };
+    let Some(start) = family_start else {
+        return Err(ValueError::invalid(property, "font shorthand needs a family"));
+    };
+    let family_components: Vec<Component> = groups
+        .iter()
+        .skip(start)
+        .enumerate()
+        .flat_map(|(index, group)| {
+            let mut out = Vec::new();
+            if index > 0 {
+                out.push(Component::Whitespace);
+            }
+            out.extend(group.iter().cloned());
+            out
+        })
+        .collect();
+    let family = parse_font_family(&family_components, property)?;
+    Ok(vec![
+        (PropertyId::FontStyle, PropertyValue::FontStyle(font_style)),
+        (PropertyId::FontWeight, PropertyValue::FontWeight(font_weight)),
+        (PropertyId::FontSize, PropertyValue::FontSize(font_size)),
+        (PropertyId::FontFamily, family),
+        (
+            PropertyId::LineHeight,
+            PropertyValue::LineHeight(line_height.unwrap_or(LineHeight::Normal)),
+        ),
+    ])
+}
+
+fn parse_flex_shorthand(
+    components: &[Component],
+    context: ResolveContext,
+    property: &str,
+) -> Result<Vec<(PropertyId, PropertyValue)>, ValueError> {
+    let groups = split_whitespace(components);
+    if groups.is_empty() {
+        return Err(ValueError::invalid(property, "empty flex value"));
+    }
+    let mut grow: Option<f32> = None;
+    let mut shrink: Option<f32> = None;
+    let mut basis: Option<Dimension> = None;
+    let mut numeric_seen = 0;
+    for group in &groups {
+        let component = single(group)
+            .ok_or_else(|| ValueError::invalid(property, "unexpected flex component"))?;
+        if let Some(word) = keyword_value(group) {
+            match word.to_ascii_lowercase().as_str() {
+                "none" => {
+                    grow = Some(0.0);
+                    shrink = Some(0.0);
+                    basis = Some(Dimension::Auto);
+                    continue;
+                }
+                "auto" => {
+                    grow = Some(1.0);
+                    shrink = Some(1.0);
+                    basis = Some(Dimension::Auto);
+                    continue;
+                }
+                "initial" => {
+                    grow = Some(0.0);
+                    shrink = Some(1.0);
+                    basis = Some(Dimension::Auto);
+                    continue;
+                }
+                "content" => {
+                    basis = Some(Dimension::Auto);
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if let Some(value) = number(component) {
+            if value < 0.0 {
+                return Err(ValueError::invalid(property, "flex factors must not be negative"));
+            }
+            if basis.is_some() {
+                return Err(ValueError::invalid(property, "unexpected flex factor"));
+            }
+            if numeric_seen == 0 {
+                grow = Some(value);
+                numeric_seen += 1;
+                continue;
+            }
+            if numeric_seen == 1 {
+                shrink = Some(value);
+                numeric_seen += 1;
+                continue;
+            }
+            if value == 0.0 {
+                basis = Some(Dimension::Px(0.0));
+                continue;
+            }
+            return Err(ValueError::invalid(property, "too many flex factors"));
+        }
+        let token = length_token(component)
+            .ok_or_else(|| ValueError::unsupported(property, "unsupported flex value"))?;
+        basis = Some(resolve_length(token, context));
+    }
+    let grow = grow.unwrap_or(0.0);
+    let shrink = shrink.unwrap_or(1.0);
+    let basis = basis.unwrap_or_else(|| {
+        if numeric_seen > 0 {
+            Dimension::Percent(0.0)
+        } else {
+            Dimension::Auto
+        }
+    });
+    Ok(vec![
+        (PropertyId::FlexGrow, PropertyValue::Number(grow)),
+        (PropertyId::FlexShrink, PropertyValue::Number(shrink)),
+        (PropertyId::FlexBasis, PropertyValue::Dimension(basis)),
+    ])
+}
+
+fn is_time_component(component: &Component) -> bool {
+    match component {
+        Component::Number(value) => *value == 0.0,
+        Component::Dimension(_, unit) => {
+            unit.eq_ignore_ascii_case("s") || unit.eq_ignore_ascii_case("ms")
+        }
+        _ => false,
+    }
+}
+
+fn parse_transition_shorthand(
+    components: &[Component],
+    property: &str,
+) -> Result<Vec<(PropertyId, PropertyValue)>, ValueError> {
+    let mut names = Vec::new();
+    let mut durations = Vec::new();
+    let mut easings = Vec::new();
+    let mut delays = Vec::new();
+    for item in split_commas(components) {
+        let words = split_whitespace(&item);
+        if words.is_empty() {
+            return Err(ValueError::invalid(property, "empty transition item"));
+        }
+        let mut name = "all".to_owned();
+        let mut duration = 0.0;
+        let mut delay = 0.0;
+        let mut duration_seen = false;
+        let mut easing = Easing::Ease;
+        for word in &words {
+            let component = single(word)
+                .ok_or_else(|| ValueError::invalid(property, "unexpected transition component"))?;
+            if is_time_component(component) {
+                let time = parse_time(component, property)?;
+                if !duration_seen {
+                    duration = time;
+                    duration_seen = true;
+                } else {
+                    delay = time;
+                }
+                continue;
+            }
+            if let Ok(parsed) = parse_easing(word, property) {
+                easing = parsed;
+                continue;
+            }
+            if let Some(word) = keyword_value(word) {
+                name = word.to_ascii_lowercase();
+                continue;
+            }
+            return Err(ValueError::unsupported(property, "unsupported transition value"));
+        }
+        names.push(name);
+        durations.push(duration);
+        easings.push(easing);
+        delays.push(delay);
+    }
+    Ok(vec![
+        (PropertyId::TransitionProperty, PropertyValue::StringList(names)),
+        (PropertyId::TransitionDuration, PropertyValue::DurationList(durations)),
+        (PropertyId::TransitionTimingFunction, PropertyValue::EasingList(easings)),
+        (PropertyId::TransitionDelay, PropertyValue::DurationList(delays)),
+    ])
+}
+
+fn parse_animation_shorthand(
+    components: &[Component],
+    property: &str,
+) -> Result<Vec<(PropertyId, PropertyValue)>, ValueError> {
+    let mut names = Vec::new();
+    let mut durations = Vec::new();
+    let mut easings = Vec::new();
+    let mut delays = Vec::new();
+    let mut iterations = Vec::new();
+    let mut directions = Vec::new();
+    let mut fills = Vec::new();
+    for item in split_commas(components) {
+        let words = split_whitespace(&item);
+        if words.is_empty() {
+            return Err(ValueError::invalid(property, "empty animation item"));
+        }
+        let mut name = "none".to_owned();
+        let mut duration = 0.0;
+        let mut delay = 0.0;
+        let mut duration_seen = false;
+        let mut easing = Easing::Ease;
+        let mut iteration = IterationCount::Finite(1.0);
+        let mut direction = AnimationDirection::Normal;
+        let mut fill = AnimationFillMode::None;
+        for word in &words {
+            let component = single(word)
+                .ok_or_else(|| ValueError::invalid(property, "unexpected animation component"))?;
+            if is_time_component(component) {
+                let time = parse_time(component, property)?;
+                if !duration_seen {
+                    duration = time;
+                    duration_seen = true;
+                } else {
+                    delay = time;
+                }
+                continue;
+            }
+            if let Some(value) = number(component) {
+                iteration = IterationCount::Finite(f64::from(value));
+                continue;
+            }
+            if let Ok(parsed) = parse_easing(word, property) {
+                easing = parsed;
+                continue;
+            }
+            if let Some(word) = keyword_value(word) {
+                let lower = word.to_ascii_lowercase();
+                match lower.as_str() {
+                    "infinite" => iteration = IterationCount::Infinite,
+                    "normal" => direction = AnimationDirection::Normal,
+                    "reverse" => direction = AnimationDirection::Reverse,
+                    "alternate" => direction = AnimationDirection::Alternate,
+                    "alternate-reverse" => direction = AnimationDirection::AlternateReverse,
+                    "backwards" => fill = AnimationFillMode::Backwards,
+                    "forwards" => fill = AnimationFillMode::Forwards,
+                    "both" => fill = AnimationFillMode::Both,
+                    "none" => name = "none".to_owned(),
+                    _ => name = word.to_owned(),
+                }
+                continue;
+            }
+            return Err(ValueError::unsupported(property, "unsupported animation value"));
+        }
+        names.push(name);
+        durations.push(duration);
+        easings.push(easing);
+        delays.push(delay);
+        iterations.push(iteration);
+        directions.push(direction);
+        fills.push(fill);
+    }
+    Ok(vec![
+        (PropertyId::AnimationName, PropertyValue::StringList(names)),
+        (PropertyId::AnimationDuration, PropertyValue::DurationList(durations)),
+        (PropertyId::AnimationTimingFunction, PropertyValue::EasingList(easings)),
+        (PropertyId::AnimationDelay, PropertyValue::DurationList(delays)),
+        (PropertyId::AnimationIterationCount, PropertyValue::IterationList(iterations)),
+        (PropertyId::AnimationDirection, PropertyValue::DirectionList(directions)),
+        (PropertyId::AnimationFillMode, PropertyValue::FillModeList(fills)),
+    ])
+}
+
+/// Expand a shorthand into longhand declarations.
+pub(crate) fn expand_shorthand(
+    kind: Shorthand,
+    components: &[Component],
+    context: ResolveContext,
+) -> Result<Vec<(PropertyId, PropertyValue)>, ValueError> {
+    match kind {
+        Shorthand::Margin => {
+            let sides = parse_four_sides(components, context, "margin", true)?;
+            Ok(vec![
+                (PropertyId::MarginTop, PropertyValue::Dimension(sides[0])),
+                (PropertyId::MarginRight, PropertyValue::Dimension(sides[1])),
+                (PropertyId::MarginBottom, PropertyValue::Dimension(sides[2])),
+                (PropertyId::MarginLeft, PropertyValue::Dimension(sides[3])),
+            ])
+        }
+        Shorthand::Padding => {
+            let sides = parse_four_sides(components, context, "padding", false)?;
+            Ok(vec![
+                (PropertyId::PaddingTop, PropertyValue::Dimension(sides[0])),
+                (PropertyId::PaddingRight, PropertyValue::Dimension(sides[1])),
+                (PropertyId::PaddingBottom, PropertyValue::Dimension(sides[2])),
+                (PropertyId::PaddingLeft, PropertyValue::Dimension(sides[3])),
+            ])
+        }
+        Shorthand::BorderWidth => {
+            let groups = split_whitespace(components);
+            let mut widths = Vec::new();
+            for group in groups {
+                let component = single(&group)
+                    .ok_or_else(|| ValueError::invalid("border-width", "expected a width"))?;
+                let width = if let Some(word) = keyword_value(&group) {
+                    match word.to_ascii_lowercase().as_str() {
+                        "thin" => 1.0,
+                        "medium" => 3.0,
+                        "thick" => 5.0,
+                        _ => {
+                            return Err(ValueError::invalid("border-width", "expected a width"))
+                        }
+                    }
+                } else {
+                    let token = length_token(component).ok_or_else(|| {
+                        ValueError::unsupported("border-width", "expected a width")
+
+                    })?;
+                    resolve_absolute(token, context, "border-width")?
+                };
+                widths.push(width);
+            }
+            let widths = expand_four(&widths)
+                .ok_or_else(|| ValueError::invalid("border-width", "expected one to four values"))?;
+            Ok(vec![
+                (PropertyId::BorderTopWidth, PropertyValue::BorderWidth(widths[0])),
+                (PropertyId::BorderRightWidth, PropertyValue::BorderWidth(widths[1])),
+                (PropertyId::BorderBottomWidth, PropertyValue::BorderWidth(widths[2])),
+                (PropertyId::BorderLeftWidth, PropertyValue::BorderWidth(widths[3])),
+            ])
+        }
+        Shorthand::BorderStyle => {
+            let groups = split_whitespace(components);
+            let mut styles = Vec::new();
+            for group in groups {
+                match parse_border_style(&group, "border-style")? {
+                    PropertyValue::BorderStyle(style) => styles.push(style),
+                    _ => return Err(ValueError::invalid("border-style", "expected a style")),
+                }
+            }
+            let styles = expand_four(&styles)
+                .ok_or_else(|| ValueError::invalid("border-style", "expected one to four values"))?;
+            Ok(vec![
+                (PropertyId::BorderTopStyle, PropertyValue::BorderStyle(styles[0])),
+                (PropertyId::BorderRightStyle, PropertyValue::BorderStyle(styles[1])),
+                (PropertyId::BorderBottomStyle, PropertyValue::BorderStyle(styles[2])),
+                (PropertyId::BorderLeftStyle, PropertyValue::BorderStyle(styles[3])),
+            ])
+        }
+        Shorthand::BorderColor => {
+            let groups = split_whitespace(components);
+            let mut colors = Vec::new();
+            for group in groups {
+                colors.push(parse_color(&group, context, "border-color")?);
+            }
+            let colors = expand_four(&colors)
+                .ok_or_else(|| ValueError::invalid("border-color", "expected one to four values"))?;
+            Ok(vec![
+                (PropertyId::BorderTopColor, PropertyValue::Color(colors[0])),
+                (PropertyId::BorderRightColor, PropertyValue::Color(colors[1])),
+                (PropertyId::BorderBottomColor, PropertyValue::Color(colors[2])),
+                (PropertyId::BorderLeftColor, PropertyValue::Color(colors[3])),
+            ])
+        }
+        Shorthand::Border => {
+            let parts = parse_border_parts(components, context, "border")?;
+            Ok(border_side_declarations(
+                &[
+                    (
+                        PropertyId::BorderTopWidth,
+                        PropertyId::BorderTopStyle,
+                        PropertyId::BorderTopColor,
+                    ),
+                    (
+                        PropertyId::BorderRightWidth,
+                        PropertyId::BorderRightStyle,
+                        PropertyId::BorderRightColor,
+                    ),
+                    (
+                        PropertyId::BorderBottomWidth,
+                        PropertyId::BorderBottomStyle,
+                        PropertyId::BorderBottomColor,
+                    ),
+                    (
+                        PropertyId::BorderLeftWidth,
+                        PropertyId::BorderLeftStyle,
+                        PropertyId::BorderLeftColor,
+                    ),
+                ],
+                parts,
+            ))
+        }
+        Shorthand::BorderTop => {
+            let parts = parse_border_parts(components, context, "border-top")?;
+            Ok(border_side_declarations(
+                &[(
+                    PropertyId::BorderTopWidth,
+                    PropertyId::BorderTopStyle,
+                    PropertyId::BorderTopColor,
+                )],
+                parts,
+            ))
+        }
+        Shorthand::BorderRight => {
+            let parts = parse_border_parts(components, context, "border-right")?;
+            Ok(border_side_declarations(
+                &[(
+                    PropertyId::BorderRightWidth,
+                    PropertyId::BorderRightStyle,
+                    PropertyId::BorderRightColor,
+                )],
+                parts,
+            ))
+        }
+        Shorthand::BorderBottom => {
+            let parts = parse_border_parts(components, context, "border-bottom")?;
+            Ok(border_side_declarations(
+                &[(
+                    PropertyId::BorderBottomWidth,
+                    PropertyId::BorderBottomStyle,
+                    PropertyId::BorderBottomColor,
+                )],
+                parts,
+            ))
+        }
+        Shorthand::BorderLeft => {
+            let parts = parse_border_parts(components, context, "border-left")?;
+            Ok(border_side_declarations(
+                &[(
+                    PropertyId::BorderLeftWidth,
+                    PropertyId::BorderLeftStyle,
+                    PropertyId::BorderLeftColor,
+                )],
+                parts,
+            ))
+        }
+        Shorthand::BorderRadius => parse_border_radius(components, context, "border-radius"),
+        Shorthand::Background => parse_background_shorthand(components, context, "background"),
+        Shorthand::Font => parse_font_shorthand(components, context, "font"),
+        Shorthand::Flex => parse_flex_shorthand(components, context, "flex"),
+        Shorthand::FlexFlow => {
+            let groups = split_whitespace(components);
+            let mut direction = None;
+            let mut wrap = None;
+            for group in groups {
+                if let Ok(value) = parse_flex_direction(&group, "flex-flow") {
+                    direction = Some(value);
+                } else if let Ok(value) = parse_flex_wrap(&group, "flex-flow") {
+                    wrap = Some(value);
+                } else {
+                    return Err(ValueError::invalid("flex-flow", "expected direction and/or wrap"));
+                }
+            }
+            let mut out = Vec::new();
+            if let Some(value) = direction {
+                out.push((PropertyId::FlexDirection, value));
+            }
+            if let Some(value) = wrap {
+                out.push((PropertyId::FlexWrap, value));
+            }
+            Ok(out)
+        }
+        Shorthand::Gap => {
+            let groups = split_whitespace(components);
+            let mut values = Vec::new();
+            for group in groups {
+                let component = single(&group)
+                    .ok_or_else(|| ValueError::invalid("gap", "expected a length"))?;
+                let token = length_token(component)
+                    .ok_or_else(|| ValueError::unsupported("gap", "expected a length"))?;
+                values.push(resolve_length(token, context));
+            }
+            let (row, column) = match values.as_slice() {
+                [one] => (*one, *one),
+                [row, column] => (*row, *column),
+                _ => return Err(ValueError::invalid("gap", "expected one or two lengths")),
+            };
+            Ok(vec![
+                (PropertyId::RowGap, PropertyValue::Dimension(row)),
+                (PropertyId::ColumnGap, PropertyValue::Dimension(column)),
+            ])
+        }
+        Shorthand::GridColumn | Shorthand::GridRow => {
+            let (property, start, end) = if matches!(kind, Shorthand::GridColumn) {
+                ("grid-column", PropertyId::GridColumnStart, PropertyId::GridColumnEnd)
+            } else {
+                ("grid-row", PropertyId::GridRowStart, PropertyId::GridRowEnd)
+            };
+            let placement = parse_grid_line(components, property)?;
+            Ok(vec![
+                (start, PropertyValue::GridPlacement(placement.start)),
+                (end, PropertyValue::GridPlacement(placement.end)),
+            ])
+        }
+        Shorthand::Transition => parse_transition_shorthand(components, "transition"),
+        Shorthand::Animation => parse_animation_shorthand(components, "animation"),
+    }
+}
+
+/// Resolve `var()` references inside a component list.
+pub(crate) fn substitute_variables(
+    components: &[Component],
+    custom_properties: &BTreeMap<String, String>,
+    depth: usize,
+    errors: &mut Vec<String>,
+) -> Vec<Component> {
+    if depth > 16 {
+        errors.push("custom property substitution exceeded 16 levels".to_owned());
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(components.len());
+    for component in components {
+        match component {
+            Component::Function(name, inner) if name.eq_ignore_ascii_case("var") => {
+                let groups = split_commas(inner);
+                let Some(name_group) = groups.first() else {
+                    errors.push("var() needs a custom property name".to_owned());
+                    continue;
+                };
+                let Some(Component::Ident(property_name)) = single(name_group) else {
+                    errors.push("var() needs a custom property name".to_owned());
+                    continue;
+                };
+                if !property_name.starts_with("--") {
+                    errors.push(format!(
+                        "var() argument \"{property_name}\" is not a custom property"
+                    ));
+                    continue;
+                }
+                if let Some(value) = custom_properties.get(property_name) {
+                    let parsed = super::syntax::components(value);
+                    out.extend(substitute_variables(
+                        &parsed,
+                        custom_properties,
+                        depth + 1,
+                        errors,
+                    ));
+                } else if groups.len() > 1 {
+                    let fallback: Vec<Component> = groups
+                        .iter()
+                        .skip(1)
+                        .enumerate()
+                        .flat_map(|(index, group)| {
+                            let mut group = group.clone();
+                            if index > 0 {
+                                group.insert(0, Component::Comma);
+                            }
+                            group
+                        })
+                        .collect();
+                    out.extend(substitute_variables(
+                        &fallback,
+                        custom_properties,
+                        depth + 1,
+                        errors,
+                    ));
+                } else {
+                    errors.push(format!(
+                        "custom property \"{property_name}\" is not defined"
+                    ));
+                }
+            }
+            Component::Function(name, inner) => {
+                let inner = substitute_variables(inner, custom_properties, depth + 1, errors);
+                out.push(Component::Function(name.clone(), inner));
+            }
+            Component::Block(kind, inner) => {
+                let inner = substitute_variables(inner, custom_properties, depth + 1, errors);
+                out.push(Component::Block(*kind, inner));
+            }
+            other => out.push(other.clone()),
+        }
+    }
+    out
+}
+

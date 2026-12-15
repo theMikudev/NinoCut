@@ -1,0 +1,18 @@
+[package]
+name = "ninocut-update"
+description = "Staged updates, rollback, and the updater helper for NinoCut."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ninocut-core.workspace = true
+ninocut-install = { path = "../ninocut-install" }
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[[bin]]
+name = "ninocut-updater"
+path = "src/bin/ninocut-updater.rs"

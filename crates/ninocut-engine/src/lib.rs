@@ -1,0 +1,98 @@
+//! Scene rendering orchestration for NinoCut.
+//!
+//! This crate turns a validated scene, its evaluated animations, and resolved
+//! assets into a backend-independent display list, then renders it with the CPU
+//! or GPU renderer. Unsupported node kinds are reported as machine-readable
+//! warnings instead of disappearing silently.
+
+use std::fmt;
+use std::io;
+
+pub mod assets;
+mod cache;
+mod html_bridge;
+pub mod project;
+pub mod render;
+pub mod scripting;
+pub mod timeline;
+
+pub use assets::AssetMap;
+pub use html_bridge::{
+    html_node_has_element, materialize_html, materialize_html_report, materialize_html_system,
+    HtmlStates,
+};
+pub use scripting::{run_scene_script, ScriptReport};
+pub use timeline::{
+    sample_timeline, sample_timeline_audio, TimelineClipSample, TimelineOverlay,
+    TimelineOverlayTransition,
+};
+pub use ninocut_html::{ForcedStates, InteractionState, StateSet};
+pub use project::{Project, ProjectAssetWarning, PROJECT_SCHEMA};
+pub use render::{
+    dirty_rect_for_nodes, node_world_bounds, RenderOptions, RenderWarning, RenderedFrame,
+    SceneRenderer,
+};
+
+pub type EngineResult<T> = Result<T, EngineError>;
+
+#[derive(Debug)]
+pub enum EngineError {
+    Invalid(String),
+    Scene(ninocut_scene::SceneError),
+    Anim(ninocut_anim::AnimError),
+    Render(ninocut_render::RenderError),
+    Time(ninocut_core::TimeError),
+    Io(io::Error),
+}
+
+impl EngineError {
+    #[must_use]
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self::Invalid(message.into())
+    }
+}
+
+impl fmt::Display for EngineError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(message) => formatter.write_str(message),
+            Self::Scene(error) => write!(formatter, "scene error: {error}"),
+            Self::Anim(error) => write!(formatter, "animation error: {error}"),
+            Self::Render(error) => write!(formatter, "render error: {error}"),
+            Self::Time(error) => write!(formatter, "time error: {error}"),
+            Self::Io(error) => write!(formatter, "I/O error: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for EngineError {}
+
+impl From<ninocut_scene::SceneError> for EngineError {
+    fn from(error: ninocut_scene::SceneError) -> Self {
+        Self::Scene(error)
+    }
+}
+
+impl From<ninocut_anim::AnimError> for EngineError {
+    fn from(error: ninocut_anim::AnimError) -> Self {
+        Self::Anim(error)
+    }
+}
+
+impl From<ninocut_render::RenderError> for EngineError {
+    fn from(error: ninocut_render::RenderError) -> Self {
+        Self::Render(error)
+    }
+}
+
+impl From<ninocut_core::TimeError> for EngineError {
+    fn from(error: ninocut_core::TimeError) -> Self {
+        Self::Time(error)
+    }
+}
+
+impl From<io::Error> for EngineError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}

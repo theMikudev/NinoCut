@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ninocut.evidence/v1",
+  "title": "NinoCut evidence pack manifest",
+  "description": "Manifest written next to issue crops by ninocut-verify::evidence and inspect --evidence.",
+  "type": "object",
+  "required": ["schema", "frame_index", "width", "height", "metrics", "links", "crops", "skipped", "summary"],
+  "properties": {
+    "schema": { "const": "ninocut.evidence/v1" },
+    "frame_index": { "type": "integer", "minimum": 0 },
+    "width": { "type": "integer", "minimum": 1 },
+    "height": { "type": "integer", "minimum": 1 },
+    "metrics": {
+      "type": "object",
+      "required": ["phash", "mean_luma"],
+      "properties": {
+        "phash": { "type": "string", "pattern": "^[0-9a-f]{16}$" },
+        "mean_luma": { "type": "number" },
+        "reference_phash": { "type": "string", "pattern": "^[0-9a-f]{16}$" },
+        "phash_distance": { "type": "integer", "minimum": 0 },
+        "ssim": { "type": "number" },
+        "windowed_ssim": { "type": "number" },
+        "psnr_db": { "type": "number" },
+        "difference": { "type": "object" }
+      },
+      "additionalProperties": false
+    },
+    "links": {
+      "type": "object",
+      "required": ["manifest", "full_frame"],
+      "properties": {
+        "manifest": { "type": "string", "minLength": 1 },
+        "full_frame": { "type": "string", "minLength": 1 },
+        "difference_map": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": false
+    },
+    "crops": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["index", "code", "severity", "message", "file", "relative_path", "bounds", "bounds_source"],
+        "properties": {
+          "index": { "type": "integer", "minimum": 0 },
+          "code": { "type": "string", "minLength": 1 },
+          "severity": { "enum": ["info", "warning", "error"] },
+          "object_id": { "type": ["string", "null"] },
+          "related_object_ids": { "type": "array", "items": { "type": "string" } },
+          "message": { "type": "string" },
+          "file": { "type": "string", "minLength": 1 },
+          "relative_path": { "type": "string", "minLength": 1 },
+          "bounds": { "$ref": "#/$defs/bounds" },
+          "bounds_source": { "enum": ["issue_bounds", "full_frame_fallback"] }
+        },
+        "additionalProperties": false
+      }
+    },
+    "skipped": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["index", "code", "severity", "message", "reason"],
+        "properties": {
+          "index": { "type": "integer", "minimum": 0 },
+          "code": { "type": "string", "minLength": 1 },
+          "severity": { "enum": ["info", "warning", "error"] },
+          "object_id": { "type": ["string", "null"] },
+          "message": { "type": "string" },
+          "reason": { "enum": ["crop_limit"] }
+        },
+        "additionalProperties": false
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["issues", "errors", "warnings", "infos", "crops", "skipped", "max_crops"],
+      "properties": {
+        "issues": { "type": "integer", "minimum": 0 },
+        "errors": { "type": "integer", "minimum": 0 },
+        "warnings": { "type": "integer", "minimum": 0 },
+        "infos": { "type": "integer", "minimum": 0 },
+        "crops": { "type": "integer", "minimum": 0 },
+        "skipped": { "type": "integer", "minimum": 0 },
+        "max_crops": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "bounds": {
+      "type": "object",
+      "required": ["x", "y", "width", "height"],
+      "properties": {
+        "x": { "type": "integer", "minimum": 0 },
+        "y": { "type": "integer", "minimum": 0 },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    }
+  }
+}

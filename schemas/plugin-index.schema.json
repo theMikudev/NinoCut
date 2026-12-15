@@ -1,0 +1,164 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ninocut.plugin-index/v1",
+  "title": "NinoCut plugin marketplace index",
+  "description": "Static marketplace index serialized by ninocut-plugins::MarketplaceIndex. Every field is always emitted; size and signature may be null. JSON Schema checks the document shape only. Signature, checksum, id, version, entrypoint, and capability validity are semantic checks performed per record by the Rust loader, so an index may contain records that verification later rejects.",
+  "type": "object",
+  "required": [
+    "schema",
+    "generated",
+    "plugins"
+  ],
+  "properties": {
+    "schema": {
+      "const": "ninocut.plugin-index/v1"
+    },
+    "generated": {
+      "type": "string"
+    },
+    "plugins": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/plugin_record"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$",
+      "not": {
+        "pattern": "\\.\\."
+      }
+    },
+    "node_id": {
+      "$ref": "#/$defs/identifier"
+    },
+    "semver": {
+      "type": "string",
+      "description": "Semantic version. The pattern enforces the numeric core plus an optional pre-release/build suffix; full semver precedence is validated by the Rust loader.",
+      "oneOf": [
+        {
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+        },
+        {
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+[-+][0-9A-Za-z.+-]+$"
+        }
+      ]
+    },
+    "capability": {
+      "enum": [
+        "renderer",
+        "effect",
+        "importer",
+        "exporter",
+        "scene_node",
+        "timeline",
+        "inspection",
+        "asset_provider",
+        "codec"
+      ]
+    },
+    "permission": {
+      "enum": [
+        "network",
+        "filesystem_read",
+        "filesystem_write",
+        "process_spawn",
+        "gpu"
+      ]
+    },
+    "plugin_record": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "version",
+        "description",
+        "author",
+        "license",
+        "capabilities",
+        "permissions",
+        "entrypoint",
+        "checksum",
+        "size",
+        "key_id",
+        "signature"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Verified records additionally require a valid NodeId."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "description": "Verified records additionally require a valid semantic version."
+        },
+        "description": {
+          "type": "string"
+        },
+        "author": {
+          "type": "string"
+        },
+        "license": {
+          "type": "string"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/capability"
+          },
+          "description": "May be empty in the document; record verification rejects empty capability lists."
+        },
+        "permissions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/permission"
+          }
+        },
+        "entrypoint": {
+          "type": "string",
+          "description": "Relative payload path inside the plugin directory. Verified records reject empty, absolute, and parent-directory paths."
+        },
+        "checksum": {
+          "type": "string",
+          "description": "BLAKE3 digest. Verified records require exactly 64 hexadecimal characters."
+        },
+        "size": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "key_id": {
+          "type": "string",
+          "description": "Empty when the record is unsigned; verification rejects such records instead of the whole index."
+        },
+        "signature": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "description": "One marketplace record. The serializer emits every field, including null size/signature. Record verification (not JSON Schema) enforces plugin IDs, semantic versions, relative entrypoints, 64-character checksums, non-empty capabilities, trusted key ids, and signatures; rejected records stay in the document."
+    }
+  }
+}
