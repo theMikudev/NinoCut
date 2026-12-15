@@ -154,7 +154,8 @@ Working, tested slices:
 - **Native codec foundation:** `ninocut-codec` provides RGBA8 frames,
   deterministic PNG/PNG-sequence, APNG, and MJPEG AVI I/O (optionally with a
   PCM16 soundtrack), PCM16 WAV I/O, and magic-byte probing; `codec probe`,
-  `codec apng`, `codec avi`, and `codec frames` expose the foundation. H.264/AAC decode and
+  `codec apng`, `codec avi`, and `codec frames` (with `--audio` WAV
+  extraction) expose the foundation. H.264/AAC decode and
   MP4/WebM remain on FFmpeg until the M14 gates are met.
 - **AI audio providers:** `ninocut-audio-ai` validates `ninocut.ai/v1`
   provider configs and `ai providers/tts/stt` talk to user-configured HTTP(S)

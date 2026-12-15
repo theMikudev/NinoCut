@@ -415,7 +415,7 @@ A change is done only when:
 | `version`, `status`, `capabilities` | implemented; every JSON envelope is schema-validated before writing |
 | `start`, `stop`, `logs` | implemented through the local daemon |
 | `session start/list/show/stop` | implemented: folder-scoped concurrent sessions, stable IDs, `--session-id`, legacy session compatibility |
-| `codec probe`, `codec apng`, `codec avi`, `codec frames` | implemented: native PNG/PNG-sequence/APNG/AVI/WAV detection, APNG encode/decode, MJPEG AVI encode/decode with optional PCM audio |
+| `codec probe`, `codec apng`, `codec avi`, `codec frames` | implemented: native PNG/PNG-sequence/APNG/AVI/WAV detection, APNG encode/decode, MJPEG AVI encode/decode and PCM audio extraction |
 | `ai providers`, `ai tts`, `ai stt` | implemented for configured HTTP(S) TTS/STT endpoints |
 | `ai models list/install` | implemented: SHA-256-verified manifest downloads with atomic publish |
 | `ai models resolve` | implemented: HuggingFace LFS SHA-256 manifest resolution; local inference pending |

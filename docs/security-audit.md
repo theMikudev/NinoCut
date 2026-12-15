@@ -45,7 +45,7 @@ verified by SHA-256 before execution.
 
 ## Evidence
 
-- `cargo test --workspace`: 840 tests pass (WASM host, native host/policy,
+- `cargo test --workspace`: 841 tests pass (WASM host, native host/policy,
   path traversal, install/update/uninstall, schema validation).
 - `cargo check --workspace --all-targets`: clean.
 - Unsafe inventory: 17 unsafe blocks/declarations, all in Windows process

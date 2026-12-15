@@ -137,5 +137,21 @@ fn codec_avi_encodes_a_motion_jpeg_container() {
     let bytes = std::fs::read(&output_with_audio).unwrap();
     assert!(bytes.windows(4).any(|window| window == b"auds"));
     assert!(bytes.windows(4).any(|window| window == b"01wb"));
+
+    let extracted = root.join("extracted");
+    let wav_path = root.join("extracted.wav");
+    let decoded = ok(&run(&[
+        "codec",
+        "frames",
+        output_with_audio.to_str().unwrap(),
+        extracted.to_str().unwrap(),
+        "--audio",
+        wav_path.to_str().unwrap(),
+        "--json",
+    ]))
+    .clone();
+    assert_eq!(decoded["frames"], 2);
+    assert_eq!(decoded["audio"], wav_path.to_str().unwrap());
+    assert!(std::fs::read(&wav_path).unwrap().starts_with(b"RIFF"));
     std::fs::remove_dir_all(root).unwrap();
 }

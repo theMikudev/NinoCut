@@ -371,6 +371,168 @@ fn decode_jpeg(bytes: &[u8]) -> Result<Frame, CodecError> {
     Frame::new(width, height, rgba)
 }
 
+/// Extract the PCM16 audio stream from a MJPEG AVI. Video frames are ignored.
+pub fn decode_mjpeg_avi_audio(bytes: &[u8]) -> Result<Option<AudioBuffer>, CodecError> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"AVI " {
+        return Err(CodecError::Decode("not a RIFF/AVI stream".to_string()));
+    }
+    let mut format = None;
+    let mut audio_bytes = Vec::new();
+    let mut offset = 12usize;
+    while offset + 8 <= bytes.len() {
+        let id = &bytes[offset..offset + 4];
+        let size = u32::from_le_bytes(
+            bytes[offset + 4..offset + 8]
+                .try_into()
+                .map_err(|_| CodecError::Decode("truncated AVI chunk size".to_string()))?,
+        ) as usize;
+        let body_start = offset + 8;
+        let body_end = body_start
+            .checked_add(size)
+            .ok_or_else(|| CodecError::Decode("AVI chunk size overflows".to_string()))?;
+        if body_end > bytes.len() {
+            return Err(CodecError::Decode("truncated AVI chunk".to_string()));
+        }
+        if id == b"LIST" && size >= 4 {
+            let kind = &bytes[body_start..body_start + 4];
+            if kind == b"hdrl" {
+                if let Some(found) = find_audio_format(bytes, body_start + 4, body_end)? {
+                    format = Some(found);
+                }
+            } else if kind == b"movi" {
+                collect_audio_chunks(bytes, body_start + 4, body_end, &mut audio_bytes)?;
+            }
+        }
+        offset = body_end + (size & 1);
+    }
+    let Some((channels, sample_rate)) = format else {
+        return Ok(None);
+    };
+    if audio_bytes.is_empty() {
+        return Ok(None);
+    }
+    if audio_bytes.len() % 2 != 0 {
+        return Err(CodecError::Decode("odd AVI audio chunk size".to_string()));
+    }
+    let samples = audio_bytes
+        .chunks_exact(2)
+        .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    AudioBuffer::new(sample_rate, channels, samples).map(Some)
+}
+
+fn find_audio_format(
+    bytes: &[u8],
+    start: usize,
+    end: usize,
+) -> Result<Option<(u16, u32)>, CodecError> {
+    let mut offset = start;
+    let mut audio_stream = false;
+    let mut format = None;
+    while offset + 8 <= end {
+        let id = &bytes[offset..offset + 4];
+        let size = u32::from_le_bytes(
+            bytes[offset + 4..offset + 8]
+                .try_into()
+                .map_err(|_| CodecError::Decode("truncated strl chunk size".to_string()))?,
+        ) as usize;
+        let body_start = offset + 8;
+        let body_end = body_start
+            .checked_add(size)
+            .ok_or_else(|| CodecError::Decode("strl chunk size overflows".to_string()))?;
+        if body_end > end {
+            return Err(CodecError::Decode("truncated strl chunk".to_string()));
+        }
+        if id == b"LIST" && size >= 4 {
+            let kind = &bytes[body_start..body_start + 4];
+            if kind == b"strl" {
+                let (found, is_audio) =
+                    find_stream_format(bytes, body_start + 4, body_end)?;
+                if let Some(found) = found {
+                    format = Some(found);
+                }
+                audio_stream = is_audio;
+            }
+        }
+        offset = body_end + (size & 1);
+    }
+    let _ = audio_stream;
+    Ok(format)
+}
+
+fn find_stream_format(
+    bytes: &[u8],
+    start: usize,
+    end: usize,
+) -> Result<(Option<(u16, u32)>, bool), CodecError> {
+    let mut offset = start;
+    let mut is_audio = false;
+    let mut format = None;
+    while offset + 8 <= end {
+        let id = &bytes[offset..offset + 4];
+        let size = u32::from_le_bytes(
+            bytes[offset + 4..offset + 8]
+                .try_into()
+                .map_err(|_| CodecError::Decode("truncated stream chunk size".to_string()))?,
+        ) as usize;
+        let body_start = offset + 8;
+        let body_end = body_start
+            .checked_add(size)
+            .ok_or_else(|| CodecError::Decode("stream chunk size overflows".to_string()))?;
+        if body_end > end {
+            return Err(CodecError::Decode("truncated stream chunk".to_string()));
+        }
+        if id == b"strh" && size >= 4 && &bytes[body_start..body_start + 4] == b"auds" {
+            is_audio = true;
+        }
+        if id == b"strf" && is_audio && size >= 18 {
+            let tag = u16::from_le_bytes([bytes[body_start], bytes[body_start + 1]]);
+            let channels =
+                u16::from_le_bytes([bytes[body_start + 2], bytes[body_start + 3]]);
+            let sample_rate = u32::from_le_bytes(
+                bytes[body_start + 4..body_start + 8]
+                    .try_into()
+                    .map_err(|_| CodecError::Decode("truncated audio rate".to_string()))?,
+            );
+            let bits = u16::from_le_bytes([bytes[body_start + 14], bytes[body_start + 15]]);
+            if tag == 1 && bits == 16 && channels > 0 {
+                format = Some((channels, sample_rate));
+            }
+        }
+        offset = body_end + (size & 1);
+    }
+    Ok((format, is_audio))
+}
+
+fn collect_audio_chunks(
+    bytes: &[u8],
+    start: usize,
+    end: usize,
+    audio: &mut Vec<u8>,
+) -> Result<(), CodecError> {
+    let mut offset = start;
+    while offset + 8 <= end {
+        let id = &bytes[offset..offset + 4];
+        let size = u32::from_le_bytes(
+            bytes[offset + 4..offset + 8]
+                .try_into()
+                .map_err(|_| CodecError::Decode("truncated movi chunk size".to_string()))?,
+        ) as usize;
+        let body_start = offset + 8;
+        let body_end = body_start
+            .checked_add(size)
+            .ok_or_else(|| CodecError::Decode("movi chunk size overflows".to_string()))?;
+        if body_end > end {
+            return Err(CodecError::Decode("truncated movi chunk".to_string()));
+        }
+        if id == b"01wb" {
+            audio.extend_from_slice(&bytes[body_start..body_end]);
+        }
+        offset = body_end + (size & 1);
+    }
+    Ok(())
+}
+
 fn put_u16(out: &mut Vec<u8>, value: u16) {
     out.extend_from_slice(&value.to_le_bytes());
 }
@@ -442,6 +604,15 @@ mod tests {
         assert_eq!((decoded[0].width(), decoded[0].height()), (8, 8));
         assert!(decoded[0].rgba()[0] > 200);
         assert!(decoded[1].rgba()[0] < 30);
+    }
+
+    #[test]
+    fn avi_audio_round_trips() {
+        let frame = Frame::black(8, 8).unwrap();
+        let audio = AudioBuffer::new(8_000, 1, vec![0, 1, -1, 2]).unwrap();
+        let bytes = encode_mjpeg_avi_with_audio(&[frame], 30, 1, 80, &audio).unwrap();
+        let decoded = super::decode_mjpeg_avi_audio(&bytes).unwrap().unwrap();
+        assert_eq!(decoded, audio);
     }
 
     #[test]

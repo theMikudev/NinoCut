@@ -449,6 +449,10 @@ pub enum CodecCommand {
 
         /// Destination frame directory.
         output: PathBuf,
+
+        /// Optional destination WAV for the AVI's PCM audio stream.
+        #[arg(long, value_name = "FILE")]
+        audio: Option<PathBuf>,
     },
 
     /// Encode a PNG sequence as an animated PNG.

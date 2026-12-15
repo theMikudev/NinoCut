@@ -1122,6 +1122,7 @@ fn dispatch_codec(
         CodecCommand::Frames {
             input,
             output: output_path,
+            audio: audio_output,
         } => {
             let metadata = std::fs::metadata(&input)
                 .map_err(|error| ErrorInfo::io("inspect AVI", error))?;
@@ -1139,12 +1140,29 @@ fn dispatch_codec(
                 None => output_path,
             };
             ninocut_codec::write_png_sequence(&frames, &destination).map_err(codec_error)?;
+            let audio_path = if let Some(audio_output) = audio_output {
+                let destination = session_output_path(audio_output, session_id)?;
+                let audio = ninocut_codec::decode_mjpeg_avi_audio(&bytes)
+                    .map_err(codec_error)?
+                    .ok_or_else(|| {
+                        ErrorInfo::new(
+                            ErrorCode::NotFound,
+                            "AVI has no PCM16 audio stream".to_string(),
+                        )
+                    })?;
+                let wav = ninocut_codec::encode_wav_pcm16(&audio).map_err(codec_error)?;
+                write_output_atomically(&destination, &wav, "wav")?;
+                Some(destination.display().to_string())
+            } else {
+                None
+            };
             let mut payload = serde_json::json!({
                 "input": input.display().to_string(),
                 "output": destination.display().to_string(),
                 "frames": frames.len(),
                 "width": frames.first().map(ninocut_codec::Frame::width),
                 "height": frames.first().map(ninocut_codec::Frame::height),
+                "audio": audio_path,
             });
             attach_session(&mut payload, session_id);
             if output.is_json() {

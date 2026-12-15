@@ -15,7 +15,9 @@ mod probe;
 mod wav;
 
 pub use apng::encode_apng;
-pub use avi::{decode_mjpeg_avi, encode_mjpeg_avi, encode_mjpeg_avi_with_audio};
+pub use avi::{
+    decode_mjpeg_avi, decode_mjpeg_avi_audio, encode_mjpeg_avi, encode_mjpeg_avi_with_audio,
+};
 pub use frame::Frame;
 pub use png_codec::{
     decode_apng, decode_png, encode_png, read_png_sequence, write_png_sequence,
