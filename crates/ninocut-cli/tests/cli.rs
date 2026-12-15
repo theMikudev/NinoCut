@@ -1739,66 +1739,69 @@ fn self_install_embeds_fonts_schemas_and_skills() {
     assert!(app.join("schemas").join("scene.schema.json").is_file());
     assert!(app.join("skills").join("rendering").join("SKILL.md").is_file());
     let bin = install_root.join("bin");
-    assert!(bin.join("ffmpeg.exe").is_file());
-    assert!(bin.join("ffprobe.exe").is_file());
-    assert!(app.join("FFMPEG-LICENSE.txt").is_file());
-    assert!(std::fs::read_dir(&bin)
-        .unwrap()
-        .filter_map(Result::ok)
-        .any(|entry| entry.file_name().to_string_lossy().starts_with("avcodec-")));
+    if cfg!(windows) {
+        let bin = install_root.join("bin");
+        assert!(bin.join("ffmpeg.exe").is_file());
+        assert!(bin.join("ffprobe.exe").is_file());
+        assert!(app.join("FFMPEG-LICENSE.txt").is_file());
+        assert!(std::fs::read_dir(&bin)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| entry.file_name().to_string_lossy().starts_with("avcodec-")));
 
-    // The installed engine must find and run its bundled FFmpeg without PATH.
-    let project_root = root.join("video-project");
-    std::fs::create_dir_all(&project_root).unwrap();
-    let installed_engine = bin.join(ninocut_install::ENGINE_FILE);
-    let session = root.join("session.json");
-    let create = Command::new(&installed_engine)
-        .args([
-            "project",
-            "create",
-            "Bundled Codecs",
-            "--path",
-            project_root.to_str().unwrap(),
-            "--json",
-        ])
-        .env("NINOCUT_SESSION_FILE", &session)
-        .env("PATH", "")
-        .output()
-        .expect("installed project create");
-    assert!(
-        create.status.success(),
-        "installed project create failed: {}",
-        String::from_utf8_lossy(&create.stdout)
-    );
-    let video_project = std::fs::read_dir(&project_root)
-        .unwrap()
-        .filter_map(Result::ok)
-        .map(|entry| entry.path().join("project.json"))
-        .find(|path| path.is_file())
-        .expect("installed project file");
-    let video = root.join("bundled.mp4");
-    let render = Command::new(&installed_engine)
-        .args([
-            "render",
-            "start",
-            video_project.to_str().unwrap(),
-            "--output",
-            video.to_str().unwrap(),
-            "--frames",
-            "0:3",
-            "--backend",
-            "cpu",
-            "--json",
-        ])
-        .env("PATH", "")
-        .output()
-        .expect("installed render with bundled FFmpeg");
-    assert!(
-        render.status.success(),
-        "installed render failed: {}",
-        String::from_utf8_lossy(&render.stdout)
-    );
-    assert!(video.metadata().unwrap().len() > 0);
+        // The installed engine must find and run its bundled FFmpeg without PATH.
+        let project_root = root.join("video-project");
+        std::fs::create_dir_all(&project_root).unwrap();
+        let installed_engine = bin.join(ninocut_install::ENGINE_FILE);
+        let session = root.join("session.json");
+        let create = Command::new(&installed_engine)
+            .args([
+                "project",
+                "create",
+                "Bundled Codecs",
+                "--path",
+                project_root.to_str().unwrap(),
+                "--json",
+            ])
+            .env("NINOCUT_SESSION_FILE", &session)
+            .env("PATH", "")
+            .output()
+            .expect("installed project create");
+        assert!(
+            create.status.success(),
+            "installed project create failed: {}",
+            String::from_utf8_lossy(&create.stdout)
+        );
+        let video_project = std::fs::read_dir(&project_root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path().join("project.json"))
+            .find(|path| path.is_file())
+            .expect("installed project file");
+        let video = root.join("bundled.mp4");
+        let render = Command::new(&installed_engine)
+            .args([
+                "render",
+                "start",
+                video_project.to_str().unwrap(),
+                "--output",
+                video.to_str().unwrap(),
+                "--frames",
+                "0:3",
+                "--backend",
+                "cpu",
+                "--json",
+            ])
+            .env("PATH", "")
+            .output()
+            .expect("installed render with bundled FFmpeg");
+        assert!(
+            render.status.success(),
+            "installed render failed: {}",
+            String::from_utf8_lossy(&render.stdout)
+        );
+        assert!(video.metadata().unwrap().len() > 0);
+    }
 
     let uninstall = Command::new(env!("CARGO_BIN_EXE_ninocut"))
         .args([

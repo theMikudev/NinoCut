@@ -4356,9 +4356,11 @@ fn write_bundled_assets(layout: &InstallLayout, version: &Version) -> Result<usi
     }
     Ok(written)
 }
+#[cfg(windows)]
 const BUNDLED_FFMPEG_ZIP: &[u8] =
     include_bytes!("../../../assets/ffmpeg/ffmpeg-lgpl-win64.zip");
 
+#[cfg(windows)]
 fn write_bundled_ffmpeg(
     layout: &InstallLayout,
     version: &Version,
@@ -4420,6 +4422,16 @@ fn write_bundled_ffmpeg(
         ));
     }
     Ok(written)
+}
+
+// Linux packaging gains native codec support with M14; until then the
+// self-installer does not ship the Windows FFmpeg sidecar on Unix.
+#[cfg(not(windows))]
+fn write_bundled_ffmpeg(
+    _layout: &InstallLayout,
+    _version: &Version,
+) -> Result<usize, ErrorInfo> {
+    Ok(0)
 }
 fn dispatch_install(
     path: Option<PathBuf>,

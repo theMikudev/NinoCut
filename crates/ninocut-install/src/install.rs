@@ -658,7 +658,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let layout = InstallLayout::for_root(temp.path().join("NinoCut"));
         let registry = MemoryPathRegistry::new();
-        let running = temp.path().join("NinoCut");
+        let running = temp.path().join("release-exe");
         fs::write(&running, b"release-exe").unwrap();
 
         let installer = Installer::new(layout.clone(), &registry, &NoProcessTable);
