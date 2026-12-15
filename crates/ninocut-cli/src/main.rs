@@ -8,6 +8,7 @@ mod mcp_mode;
 mod otio_import;
 mod output;
 mod process_launch;
+mod session;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
@@ -21,15 +22,18 @@ use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
 use serde::{Deserialize, Serialize};
 
-use cli::{CheckpointCommand, Cli, Command, PluginCommand, ProjectCommand, RenderCommand};
+use cli::{
+    CheckpointCommand, Cli, Command, PluginCommand, ProjectCommand, RenderCommand,
+    SessionCommand,
+};
 use ninocut_core::{
     default_install_root, BuildInfo, ErrorCode, ErrorInfo, FrameRate, NodeId, PRODUCT_NAME,
     VERSION,
 };
 use ninocut_daemon::{ClientMessage, Request, Response};
 use ninocut_engine::{
-    html_node_has_element, AssetMap, EngineError, HtmlStates, InteractionState, Project,
-    RenderOptions, RenderWarning, SceneRenderer, PROJECT_SCHEMA,
+    html_node_has_element, scene_to_html, AssetMap, EngineError, HtmlStates, InteractionState,
+    Project, RenderOptions, RenderWarning, SceneRenderer, PROJECT_SCHEMA,
 };
 use ninocut_install::{
     InstallError, InstallLayout, InstallManifest, InstallRequest, Installer, UninstallOptions,
@@ -73,7 +77,7 @@ fn main() -> ExitCode {
 
     let command = cli.command.path().to_string();
     let output = Output::new(cli.json);
-    match dispatch(cli.command, output) {
+    match dispatch(cli.command, cli.session_id.as_deref(), output) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             output.failure(&command, &error);
@@ -82,7 +86,11 @@ fn main() -> ExitCode {
     }
 }
 
-fn dispatch(command: Command, output: Output) -> Result<(), ErrorInfo> {
+fn dispatch(
+    command: Command,
+    session_id: Option<&str>,
+    output: Output,
+) -> Result<(), ErrorInfo> {
     match command {
         Command::Version => {
             let build = BuildInfo::current();
@@ -139,9 +147,10 @@ fn dispatch(command: Command, output: Output) -> Result<(), ErrorInfo> {
         } => dispatch_resources(config, frames.as_deref(), min_task_bytes, probe, output),
         Command::Logs { tail } => dispatch_daemon_logs(tail, output),
         Command::Plugin { command } => dispatch_plugin(command, output),
-        Command::Project { command } => dispatch_project(command, output),
-        Command::Checkpoint { command } => dispatch_checkpoint(command, output),
-        Command::Render { command } => dispatch_render(command, output),
+        Command::Project { command } => dispatch_project(command, session_id, output),
+        Command::Session { command } => dispatch_session(command, session_id, output),
+        Command::Checkpoint { command } => dispatch_checkpoint(command, session_id, output),
+        Command::Render { command } => dispatch_render(command, session_id, output),
         Command::Install {
             path,
             from,
@@ -184,6 +193,7 @@ fn dispatch(command: Command, output: Output) -> Result<(), ErrorInfo> {
             output_dir,
             fps.as_deref(),
             &backend,
+            session_id,
             output,
         ),
         Command::Inspect {
@@ -204,6 +214,7 @@ fn dispatch(command: Command, output: Output) -> Result<(), ErrorInfo> {
             evidence_dir,
             fps.as_deref(),
             &backend,
+            session_id,
             output,
         ),
     }
@@ -298,9 +309,14 @@ fn capabilities() -> Vec<Capability> {
         "project.add-preset",
         "project.import-otio",
         "project.materialize-html",
+        "project.export-html",
         "project.state",
         "project.open",
         "project.close",
+        "session.start",
+        "session.list",
+        "session.show",
+        "session.stop",
         "checkpoint.create",
         "checkpoint.list",
         "checkpoint.restore",
@@ -660,10 +676,28 @@ impl MediaContext {
     }
 }
 
-fn resolve_project_path(project: Option<PathBuf>) -> Result<PathBuf, ErrorInfo> {
+fn resolve_project_path(
+    project: Option<PathBuf>,
+    session_id: Option<&str>,
+) -> Result<PathBuf, ErrorInfo> {
+    if let Some(id) = session_id {
+        let record = session::load(id)?;
+        let project = match project {
+            Some(project) => project,
+            None => record.project.ok_or_else(|| {
+                ErrorInfo::new(
+                    ErrorCode::InvalidState,
+                    format!(
+                        "session `{id}` has no open project; run `ninocut project open <path> --session-id {id}` or pass --project"
+                    ),
+                )
+            })?,
+        };
+        return resolve_project_file(session::ensure_within(&record.folder, &project)?);
+    }
     let path = match project {
         Some(path) => path,
-        None => read_session()?.ok_or_else(|| {
+        None => session::read_legacy_project()?.ok_or_else(|| {
             ErrorInfo::new(
                 ErrorCode::InvalidState,
                 "no project is open; run `ninocut project open <path>` or pass --project",
@@ -753,75 +787,36 @@ fn resolve_frame_rate(
     }
 }
 
-const SESSION_SCHEMA: &str = "ninocut.session/v1";
-
-#[derive(Debug, Serialize, Deserialize)]
-struct Session {
-    schema: String,
-    project: PathBuf,
+fn active_session(
+    session_id: Option<&str>,
+) -> Result<Option<session::SessionRecord>, ErrorInfo> {
+    session_id.map(session::load).transpose()
 }
 
-fn session_path() -> PathBuf {
-    std::env::var_os("NINOCUT_SESSION_FILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| default_install_root().join("session.json"))
-}
-
-fn read_session() -> Result<Option<PathBuf>, ErrorInfo> {
-    let path = session_path();
-    if !path.is_file() {
-        return Ok(None);
-    }
-    let raw = std::fs::read_to_string(&path)
-        .map_err(|error| ErrorInfo::io("read project session", error))?;
-    let session: Session = serde_json::from_str(&raw).map_err(|error| {
-        ErrorInfo::new(
-            ErrorCode::InvalidState,
-            format!("invalid project session: {error}"),
-        )
-    })?;
-    if session.schema != SESSION_SCHEMA {
-        return Err(ErrorInfo::new(
-            ErrorCode::InvalidState,
-            format!("unsupported session schema `{}`", session.schema),
-        ));
-    }
-    Ok(Some(session.project))
-}
-
-fn write_session(project: &Path) -> Result<(), ErrorInfo> {
-    let path = session_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| ErrorInfo::io("create session directory", error))?;
-    }
-    let session = Session {
-        schema: SESSION_SCHEMA.to_string(),
-        project: project.to_path_buf(),
-    };
-    let raw = serde_json::to_string_pretty(&session)
-        .map_err(|error| ErrorInfo::new(ErrorCode::Internal, error.to_string()))?;
-    std::fs::write(&path, raw).map_err(|error| ErrorInfo::io("write project session", error))
-}
-
-fn clear_session() -> Result<bool, ErrorInfo> {
-    let path = session_path();
-    if path.is_file() {
-        std::fs::remove_file(&path)
-            .map_err(|error| ErrorInfo::io("remove project session", error))?;
-        Ok(true)
-    } else {
-        Ok(false)
+fn attach_session(payload: &mut serde_json::Value, session_id: Option<&str>) {
+    if let Some(id) = session_id {
+        payload["session"] = serde_json::Value::String(id.to_string());
     }
 }
 
-fn dispatch_project(command: ProjectCommand, output: Output) -> Result<(), ErrorInfo> {
+fn dispatch_project(
+    command: ProjectCommand,
+    session_id: Option<&str>,
+    output: Output,
+) -> Result<(), ErrorInfo> {
     match command {
         ProjectCommand::Create { name, path } => {
-            let base = path.unwrap_or_else(|| {
-                std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-            });
+            let active = active_session(session_id)?;
+            let base = match (path, active.as_ref()) {
+                (Some(path), Some(record)) => session::ensure_within(&record.folder, &path)?,
+                (Some(path), None) => path,
+                (None, Some(record)) => record.folder.clone(),
+                (None, None) => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            };
             let directory = base.join(sanitize_project_name(&name));
+            if let Some(record) = active.as_ref() {
+                session::ensure_within(&record.folder, &directory)?;
+            }
             let project_file = directory.join("project.json");
             if project_file.exists() {
                 return Err(ErrorInfo::new(
@@ -837,8 +832,13 @@ fn dispatch_project(command: ProjectCommand, output: Output) -> Result<(), Error
                 .map_err(|error| ErrorInfo::io("create project checkpoints", error))?;
             let project = Project::new(name.clone(), 1920.0, 1080.0).map_err(engine_error)?;
             project.save(&project_file).map_err(engine_error)?;
-            write_session(&project_file)?;
-            let payload = serde_json::json!({
+            match active.as_ref() {
+                Some(record) => {
+                    session::set_project(&record.id, Some(&project_file))?;
+                }
+                None => session::write_legacy_project(&project_file)?,
+            }
+            let mut payload = serde_json::json!({
                 "root": directory.display().to_string(),
                 "project": project_file.display().to_string(),
                 "name": project.name,
@@ -847,6 +847,7 @@ fn dispatch_project(command: ProjectCommand, output: Output) -> Result<(), Error
                 "fps": format!("{}/{}", project.fps.numerator, project.fps.denominator),
                 "opened": true,
             });
+            attach_session(&mut payload, session_id);
             if output.is_json() {
                 output.success("project.create", &payload)
             } else {
@@ -863,7 +864,7 @@ fn dispatch_project(command: ProjectCommand, output: Output) -> Result<(), Error
             frame,
             project,
         } => {
-            let project_file = resolve_project_path(project)?;
+            let project_file = resolve_project_path(project, session_id)?;
             let source = std::fs::read_to_string(&script)
                 .map_err(|error| ErrorInfo::io("read script", error))?;
             let raw = std::fs::read_to_string(&project_file)
@@ -920,7 +921,7 @@ fn dispatch_project(command: ProjectCommand, output: Output) -> Result<(), Error
             text,
             project,
         } => {
-            let project_file = resolve_project_path(project)?;
+            let project_file = resolve_project_path(project, session_id)?;
             let mut project = Project::load(&project_file).map_err(engine_error)?;
             let node_id = NodeId::new(id.clone()).map_err(|error| {
                 ErrorInfo::new(ErrorCode::InvalidArgument, format!("invalid node id: {error}"))
@@ -986,7 +987,7 @@ fn dispatch_project(command: ProjectCommand, output: Output) -> Result<(), Error
             scale,
             project,
         } => {
-            let project_file = resolve_project_path(project)?;
+            let project_file = resolve_project_path(project, session_id)?;
             let mut project = Project::load(&project_file).map_err(engine_error)?;
             let node_id = NodeId::new(node.clone()).map_err(|error| {
                 ErrorInfo::new(ErrorCode::InvalidArgument, format!("invalid node id: {error}"))
@@ -1063,7 +1064,7 @@ fn dispatch_project(command: ProjectCommand, output: Output) -> Result<(), Error
                 Ok(())
             }
         }        ProjectCommand::ImportOtio { file, project } => {
-            let project_file = resolve_project_path(project)?;
+            let project_file = resolve_project_path(project, session_id)?;
             let imported = otio_import::import_into_project(&project_file, &file)
                 .map_err(|message| ErrorInfo::new(ErrorCode::InvalidArgument, message))?;
             let payload = serde_json::json!({
@@ -1104,8 +1105,50 @@ fn dispatch_project(command: ProjectCommand, output: Output) -> Result<(), Error
                 );
                 Ok(())
             }
-        }        ProjectCommand::MaterializeHtml { project } => {
-            let project_file = resolve_project_path(project)?;
+        }        ProjectCommand::ExportHtml {
+            output: output_path,
+            project,
+        } => {
+            let project_file = resolve_project_path(project, session_id)?;
+            let input = load_input(&project_file)?;
+            let html = scene_to_html(&input.scene).map_err(|message| {
+                ErrorInfo::new(ErrorCode::InvalidArgument, message)
+            })?;
+            let destination = match active_session(session_id)? {
+                Some(record) => session::ensure_within(&record.folder, &output_path)?,
+                None => output_path,
+            };
+            if let Some(parent) = destination.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| ErrorInfo::io("create HTML output directory", error))?;
+            }
+            let temporary = destination.with_extension("html.tmp");
+            std::fs::write(&temporary, html.as_bytes())
+                .map_err(|error| ErrorInfo::io("write HTML export", error))?;
+            std::fs::rename(&temporary, &destination)
+                .map_err(|error| ErrorInfo::io("finish HTML export", error))?;
+            let mut payload = serde_json::json!({
+                "project": project_file.display().to_string(),
+                "output": destination.display().to_string(),
+                "nodes": input.scene.node_count(),
+                "scene_hash": input.scene.content_hash_hex().map_err(scene_error)?,
+                "bytes": html.len(),
+            });
+            attach_session(&mut payload, session_id);
+            if output.is_json() {
+                output.success("project.export-html", &payload)
+            } else {
+                println!(
+                    "exported {} node(s) to {} ({} bytes)",
+                    input.scene.node_count(),
+                    destination.display(),
+                    html.len()
+                );
+                Ok(())
+            }
+        }
+        ProjectCommand::MaterializeHtml { project } => {
+            let project_file = resolve_project_path(project, session_id)?;
             let raw = std::fs::read_to_string(&project_file)
                 .map_err(|error| ErrorInfo::io("read project or scene", error))?;
             let value: serde_json::Value = serde_json::from_str(&raw).map_err(|error| {
@@ -1154,7 +1197,7 @@ fn dispatch_project(command: ProjectCommand, output: Output) -> Result<(), Error
             clear,
             project,
         } => {
-            let project_file = resolve_project_path(project)?;
+            let project_file = resolve_project_path(project, session_id)?;
             let mut project = Project::load(&project_file).map_err(engine_error)?;
             let node_id = NodeId::new(node.clone()).map_err(|error| {
                 ErrorInfo::new(ErrorCode::InvalidArgument, format!("invalid node id: {error}"))
@@ -1243,10 +1286,22 @@ fn dispatch_project(command: ProjectCommand, output: Output) -> Result<(), Error
             }
         }
         ProjectCommand::Open { project } => {
-            let project_file = resolve_project_file(project)?;
+            let project_file = match session_id {
+                Some(id) => {
+                    let record = session::load(id)?;
+                    let project_file = resolve_project_file(project)?;
+                    session::ensure_within(&record.folder, &project_file)?
+                }
+                None => resolve_project_file(project)?,
+            };
             let project = Project::load(&project_file).map_err(engine_error)?;
-            write_session(&project_file)?;
-            let payload = serde_json::json!({
+            match session_id {
+                Some(id) => {
+                    session::set_project(id, Some(&project_file))?;
+                }
+                None => session::write_legacy_project(&project_file)?,
+            }
+            let mut payload = serde_json::json!({
                 "project": project_file.display().to_string(),
                 "name": project.name,
                 "width": project.scene.width(),
@@ -1256,6 +1311,7 @@ fn dispatch_project(command: ProjectCommand, output: Output) -> Result<(), Error
                 "assets": project.assets.len(),
                 "opened": true,
             });
+            attach_session(&mut payload, session_id);
             if output.is_json() {
                 output.success("project.open", &payload)
             } else {
@@ -1270,14 +1326,111 @@ fn dispatch_project(command: ProjectCommand, output: Output) -> Result<(), Error
             }
         }
         ProjectCommand::Close => {
-            let closed = clear_session()?;
-            let payload = serde_json::json!({ "closed": closed });
+            let closed = if let Some(id) = session_id {
+                session::stop(id)?;
+                true
+            } else {
+                session::clear_legacy_project()?
+            };
+            let mut payload = serde_json::json!({ "closed": closed });
+            attach_session(&mut payload, session_id);
             if output.is_json() {
                 output.success("project.close", &payload)
             } else {
+                match session_id {
+                    Some(id) => println!("project session {id} closed"),
+                    None => println!(
+                        "project session {}",
+                        if closed { "closed" } else { "was not open" }
+                    ),
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+fn require_session_id(id: Option<&str>) -> Result<&str, ErrorInfo> {
+    id.map(str::trim).filter(|id| !id.is_empty()).ok_or_else(|| {
+        ErrorInfo::new(
+            ErrorCode::InvalidState,
+            "a session id is required; pass --id <ID> or --session-id <ID>",
+        )
+    })
+}
+
+fn dispatch_session(
+    command: SessionCommand,
+    session_id: Option<&str>,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    match command {
+        SessionCommand::Start { folder, id } => {
+            let record = session::start(&folder, id.as_deref())?;
+            let summary = record.summary();
+            if output.is_json() {
+                output.success("session.start", &summary)
+            } else {
+                println!("started session {} in {}", summary.id, summary.folder);
+                println!("project: {}", summary.project.as_deref().unwrap_or("none"));
+                Ok(())
+            }
+        }
+        SessionCommand::List => {
+            let sessions: Vec<session::SessionSummary> = session::list()?
+                .iter()
+                .map(session::SessionRecord::summary)
+                .collect();
+            let count = sessions.len();
+            let payload = serde_json::json!({
+                "sessions": sessions,
+                "count": count,
+            });
+            if output.is_json() {
+                output.success("session.list", &payload)
+            } else if sessions.is_empty() {
+                println!("no live sessions");
+                Ok(())
+            } else {
+                for item in &sessions {
+                    println!(
+                        "{:<34} {:<20} {}",
+                        item.id,
+                        item.project.as_deref().unwrap_or("no project"),
+                        item.folder
+                    );
+                }
+                Ok(())
+            }
+        }
+        SessionCommand::Show { id } => {
+            let id = require_session_id(id.as_deref().or(session_id))?;
+            let summary = session::load(id)?.summary();
+            if output.is_json() {
+                output.success("session.show", &summary)
+            } else {
+                println!("session:  {}", summary.id);
+                println!("folder:   {}", summary.folder);
+                println!("project:  {}", summary.project.as_deref().unwrap_or("none"));
+                println!("created:  {}", summary.created_unix);
+                Ok(())
+            }
+        }
+        SessionCommand::Stop { id } => {
+            let id = require_session_id(id.as_deref().or(session_id))?;
+            let record = session::stop(id)?;
+            let payload = serde_json::json!({
+                "stopped": true,
+                "session": record.id,
+                "folder": record.folder.display().to_string(),
+            });
+            if output.is_json() {
+                output.success("session.stop", &payload)
+            } else {
                 println!(
-                    "project session {}",
-                    if closed { "closed" } else { "was not open" }
+                    "stopped session {} (folder kept at {})",
+                    record.id,
+                    record.folder.display()
                 );
                 Ok(())
             }
@@ -2168,7 +2321,11 @@ struct RenderSummary {
     split_devices: Option<Vec<String>>,
 }
 
-fn dispatch_render(command: RenderCommand, output: Output) -> Result<(), ErrorInfo> {
+fn dispatch_render(
+    command: RenderCommand,
+    session_id: Option<&str>,
+    output: Output,
+) -> Result<(), ErrorInfo> {
     match command {
         RenderCommand::Start {
             project,
@@ -2200,6 +2357,7 @@ fn dispatch_render(command: RenderCommand, output: Output) -> Result<(), ErrorIn
             fps.as_deref(),
             &backend,
             split,
+            session_id,
             output,
         ),
         RenderCommand::Stop => daemon_command("render.stop", Request::RenderStop, output),
@@ -2222,9 +2380,10 @@ fn render_start(
     fps: Option<&str>,
     backend: &str,
     split: Option<u32>,
+    session_id: Option<&str>,
     output: Output,
 ) -> Result<(), ErrorInfo> {
-    let project = resolve_project_path(project)?;
+    let project = resolve_project_path(project, session_id)?;
     let mut input = load_input(&project)?;
     let frame_rate = resolve_frame_rate(fps, input.fps)?;
     let scene = &input.scene;
@@ -2991,9 +3150,10 @@ fn dispatch_capture(
     output_directory: Option<PathBuf>,
     fps: Option<&str>,
     backend: &str,
+    session_id: Option<&str>,
     output: Output,
 ) -> Result<(), ErrorInfo> {
-    let project = resolve_project_path(project)?;
+    let project = resolve_project_path(project, session_id)?;
     let input = load_input(&project)?;
     let frame_rate = resolve_frame_rate(fps, input.fps)?;
     let scene = &input.scene;
@@ -3326,8 +3486,12 @@ struct CheckpointTarget {
     scene: Scene,
 }
 
-fn dispatch_checkpoint(command: CheckpointCommand, output: Output) -> Result<(), ErrorInfo> {
-    let target = load_checkpoint_target()?;
+fn dispatch_checkpoint(
+    command: CheckpointCommand,
+    session_id: Option<&str>,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    let target = load_checkpoint_target(session_id)?;
     let directory = target
         .project_file
         .parent()
@@ -3442,8 +3606,8 @@ fn dispatch_checkpoint(command: CheckpointCommand, output: Output) -> Result<(),
     }
 }
 
-fn load_checkpoint_target() -> Result<CheckpointTarget, ErrorInfo> {
-    let project_file = resolve_project_path(None)?;
+fn load_checkpoint_target(session_id: Option<&str>) -> Result<CheckpointTarget, ErrorInfo> {
+    let project_file = resolve_project_path(None, session_id)?;
     let raw = std::fs::read_to_string(&project_file)
         .map_err(|error| ErrorInfo::io("read project or scene", error))?;
     let value: serde_json::Value = serde_json::from_str(&raw).map_err(|error| {
@@ -4012,9 +4176,10 @@ fn dispatch_inspect(
     evidence_dir: Option<PathBuf>,
     fps: Option<&str>,
     backend: &str,
+    session_id: Option<&str>,
     output: Output,
 ) -> Result<(), ErrorInfo> {
-    let project = resolve_project_path(project)?;
+    let project = resolve_project_path(project, session_id)?;
     let input = load_input(&project)?;
     let frame_rate = resolve_frame_rate(fps, input.fps)?;
     let renderer = select_renderer(backend)?;

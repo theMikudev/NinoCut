@@ -14,6 +14,7 @@ network listener except the loopback daemon, which requires a per-session token.
 | Native plugins | Opt-in, in-process, **not sandboxed**; entrypoint containment and BLAKE3 checksum are enforced, but a crashing plugin can crash the host |
 | glTF/GLB | Buffers/images resolved relative to the asset and forbidden from escaping it; typed errors for malformed data; no network URIs |
 | OTIO | JSON validation, rational times, media policy rejects remote and parent-escaping targets |
+| Session store | v2 session IDs are validated; records are written atomically; project/output paths must stay inside the session folder through lexical normalization and canonicalized ancestor checks; stopping a session never deletes its folder |
 | Archives/install payloads | Manifest-driven copy with depth limits; uninstall deletes only manifest-listed paths |
 | Marketplace index/payload | Ed25519 signature per record, locally configured trust keys, BLAKE3 payload verification before any install |
 | GitHub release install | Explicit opt-in `install --github OWNER/REPO`; HTTPS release metadata and asset; GitHub digest or same-release SHA-256 required before executing the downloaded installer; unsigned executable |

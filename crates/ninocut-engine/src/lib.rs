@@ -11,6 +11,7 @@ use std::io;
 pub mod assets;
 mod cache;
 mod html_bridge;
+pub mod html_export;
 pub mod project;
 pub mod render;
 pub mod scripting;
@@ -21,6 +22,7 @@ pub use html_bridge::{
     html_node_has_element, materialize_html, materialize_html_report, materialize_html_system,
     HtmlStates,
 };
+pub use html_export::scene_to_html;
 pub use scripting::{run_scene_script, ScriptReport};
 pub use timeline::{
     sample_timeline, sample_timeline_audio, TimelineClipSample, TimelineOverlay,

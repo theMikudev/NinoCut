@@ -128,6 +128,7 @@ agents / scripts
 | `ninocut-text` | present | Unicode shaping, line layout, glyph rasterization |
 | `ninocut-js` | present | Embedded Boa runtime, DOM subset, deterministic timers/events |
 | `ninocut-video` | present | FFmpeg sidecar encoding and media probing |
+| `ninocut-codec` | present | Native PNG sequence and PCM WAV primitives (ADR 0010 foundation) |
 | `ninocut-3d` | present | glTF import, CPU rasterizer, optional wgpu 3D |
 | `ninocut-verify` | present | Technical checks, SSIM/PSNR/pHash, reports, contact sheets |
 | `ninocut-plugins` | present | Manifests, registry, WASM/native effects, signed marketplace |
@@ -144,8 +145,16 @@ agents / scripts
 
 Working, tested slices:
 
-- **Projects and sessions:** `project create/open/close`, a persisted session,
-  project files with scene/FPS/assets, relative asset loading.
+- **Projects and sessions:** `project create/open/close`, project files with
+  scene/FPS/assets, relative asset loading, and folder-scoped concurrent
+  sessions through `session start/list/show/stop`, `--session-id`, stable IDs,
+  and output/project containment. The legacy `session.json` remains supported.
+- **HTML/CSS bridge:** `project export-html` writes a deterministic, inert
+  scene-to-HTML/CSS document with stable `data-node-id` attributes, escaped
+  content, and diagnostics for unsupported node kinds.
+- **Native codec foundation:** `ninocut-codec` provides RGBA8 frames,
+  deterministic PNG/PNG-sequence I/O, PCM16 WAV I/O, and magic-byte probing;
+  compressed codecs remain on FFmpeg until the M14 gates are met.
 - **Rendering:** scene or project to PNG or MP4, single frame or range, CPU or
   headless wgpu backend, alpha, transforms, groups, images, text, static HTML
   backgrounds/text, animation evaluation, deterministic frames.
@@ -199,11 +208,12 @@ Working, tested slices:
   envelopes, plugin manifests/indexes, and inspection reports, with tests that
   validate real serializer output.
 
-Still incomplete or partial: external clean-VM validation and an independent
-security audit.
-Partial region re-render, split rendering, and bundled LGPL FFmpeg are
-implemented. 3D renders with its own z-buffer and composites as a layer in 2D
-paint order.
+Still incomplete: an independent third-party security audit and a code-signing
+certificate; clean Windows validation runs on GitHub-hosted runners. Post-1.0
+M13 (HTML/CSS-only bridge), M14 (compressed native codecs), and M15 (TTS/STT)
+remain partial or planned. Partial region re-render, split rendering, and bundled
+LGPL FFmpeg are implemented. 3D renders with its own z-buffer and composites as
+a layer in 2D paint order.
 
 Build and run:
 
@@ -212,7 +222,9 @@ cargo build --workspace
 cargo test --workspace
 cargo run -p ninocut-cli -- version --json
 cargo run -p ninocut-cli -- capabilities --json
-cargo run -p ninocut-cli -- project create demo --path . --json
+cargo run -p ninocut-cli -- session start --folder .\work --json
+cargo run -p ninocut-cli -- project create demo --session-id <ID> --json
+cargo run -p ninocut-cli -- project export-html --output .\work\inspect.html --session-id <ID> --json
 cargo run -p ninocut-cli -- render start --output frame.png --frame 0 --backend cpu --json
 ```
 
@@ -273,10 +285,16 @@ ninocut stop
 ninocut status
 ninocut version
 
-# Projects
-ninocut project create my-project
-ninocut project open my-project.ninocut
-ninocut project close
+# Concurrent folder-scoped sessions
+ninocut session start --folder .\work --json
+ninocut session list --json
+ninocut session stop --id <ID> --json
+
+# Projects (inside a session)
+ninocut project create my-project --session-id <ID>
+ninocut project open my-project.ninocut --session-id <ID>
+ninocut project export-html --output inspect.html --session-id <ID>
+ninocut project close --session-id <ID>
 
 # Rendering
 ninocut render start project.ninocut --output out.mp4
@@ -450,6 +468,7 @@ crates/ninocut-html/           HTML/CSS compiler and layout
 crates/ninocut-text/           shaping, line layout, glyph rasterization
 crates/ninocut-3d/             glTF/GLB import and 3D model
 crates/ninocut-video/          FFmpeg sidecar export/probe
+crates/ninocut-codec/          native PNG sequence + PCM WAV primitives
 crates/ninocut-verify/         SSIM/PSNR/pHash, checks, reports
 crates/ninocut-plugins/        manifests, capabilities, local registry
 crates/ninocut-otio/           OpenTimelineIO import/export

@@ -1,0 +1,158 @@
+use crate::CodecError;
+
+/// Interleaved signed 16-bit PCM audio.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioBuffer {
+    sample_rate: u32,
+    channels: u16,
+    samples: Vec<i16>,
+}
+
+impl AudioBuffer {
+    /// Create a PCM buffer. Samples are interleaved by channel.
+    pub fn new(sample_rate: u32, channels: u16, samples: Vec<i16>) -> Result<Self, CodecError> {
+        if sample_rate == 0 {
+            return Err(CodecError::InvalidFrame(
+                "sample rate must be greater than zero".to_string(),
+            ));
+        }
+        if channels == 0 || channels > 8 {
+            return Err(CodecError::InvalidFrame(
+                "channel count must be 1 to 8".to_string(),
+            ));
+        }
+        if samples.len() % usize::from(channels) != 0 {
+            return Err(CodecError::InvalidFrame(
+                "sample count is not a whole number of frames".to_string(),
+            ));
+        }
+        Ok(Self {
+            sample_rate,
+            channels,
+            samples,
+        })
+    }
+
+    /// Sample rate in Hz.
+    #[must_use]
+    pub const fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    /// Channel count.
+    #[must_use]
+    pub const fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    /// Interleaved samples.
+    #[must_use]
+    pub fn samples(&self) -> &[i16] {
+        &self.samples
+    }
+}
+
+/// Encode interleaved PCM16 as a canonical RIFF/WAVE byte stream.
+pub fn encode_wav_pcm16(audio: &AudioBuffer) -> Result<Vec<u8>, CodecError> {
+    let data_bytes = audio
+        .samples
+        .len()
+        .checked_mul(2)
+        .and_then(|value| u32::try_from(value).ok())
+        .ok_or_else(|| CodecError::Encode("WAV data exceeds 4 GiB".to_string()))?;
+    let block_align = audio
+        .channels
+        .checked_mul(2)
+        .ok_or_else(|| CodecError::Encode("channel block size overflows".to_string()))?;
+    let byte_rate = audio
+        .sample_rate
+        .checked_mul(u32::from(block_align))
+        .ok_or_else(|| CodecError::Encode("byte rate overflows".to_string()))?;
+    let riff_size = 36u32
+        .checked_add(data_bytes)
+        .ok_or_else(|| CodecError::Encode("RIFF size overflows".to_string()))?;
+    let mut bytes = Vec::with_capacity(44 + data_bytes as usize);
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&riff_size.to_le_bytes());
+    bytes.extend_from_slice(b"WAVE");
+    bytes.extend_from_slice(b"fmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&audio.channels.to_le_bytes());
+    bytes.extend_from_slice(&audio.sample_rate.to_le_bytes());
+    bytes.extend_from_slice(&byte_rate.to_le_bytes());
+    bytes.extend_from_slice(&block_align.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_bytes.to_le_bytes());
+    for sample in &audio.samples {
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    Ok(bytes)
+}
+
+/// Decode a canonical or chunked RIFF/WAVE PCM16 stream.
+pub fn decode_wav_pcm16(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err(CodecError::Decode("not a RIFF/WAVE stream".to_string()));
+    }
+    let mut offset = 12usize;
+    let mut format = None;
+    let mut data = None;
+    while offset + 8 <= bytes.len() {
+        let id = &bytes[offset..offset + 4];
+        let size = u32::from_le_bytes(
+            bytes[offset + 4..offset + 8]
+                .try_into()
+                .map_err(|_| CodecError::Decode("truncated chunk size".to_string()))?,
+        ) as usize;
+        let body_start = offset + 8;
+        let body_end = body_start
+            .checked_add(size)
+            .ok_or_else(|| CodecError::Decode("chunk size overflows".to_string()))?;
+        if body_end > bytes.len() {
+            return Err(CodecError::Decode("truncated WAV chunk".to_string()));
+        }
+        match id {
+            b"fmt " => {
+                if size < 16 {
+                    return Err(CodecError::Decode("short fmt chunk".to_string()));
+                }
+                let format_tag = u16::from_le_bytes([bytes[body_start], bytes[body_start + 1]]);
+                let channels =
+                    u16::from_le_bytes([bytes[body_start + 2], bytes[body_start + 3]]);
+                let sample_rate = u32::from_le_bytes(
+                    bytes[body_start + 4..body_start + 8]
+                        .try_into()
+                        .map_err(|_| CodecError::Decode("truncated sample rate".to_string()))?,
+                );
+                let bits = u16::from_le_bytes([bytes[body_start + 14], bytes[body_start + 15]]);
+                if format_tag != 1 {
+                    return Err(CodecError::Unsupported(format!(
+                        "WAV format tag {format_tag} is not PCM"
+                    )));
+                }
+                if bits != 16 {
+                    return Err(CodecError::Unsupported(format!(
+                        "WAV bit depth {bits} is not 16"
+                    )));
+                }
+                format = Some((channels, sample_rate));
+            }
+            b"data" => data = Some(&bytes[body_start..body_end]),
+            _ => {}
+        }
+        offset = body_end + (size & 1);
+    }
+    let (channels, sample_rate) = format
+        .ok_or_else(|| CodecError::Decode("WAV has no fmt chunk".to_string()))?;
+    let data = data.ok_or_else(|| CodecError::Decode("WAV has no data chunk".to_string()))?;
+    if data.len() % 2 != 0 {
+        return Err(CodecError::Decode("odd WAV data chunk size".to_string()));
+    }
+    let samples: Vec<i16> = data
+        .chunks_exact(2)
+        .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    AudioBuffer::new(sample_rate, channels, samples)
+}

@@ -1,0 +1,22 @@
+# ninocut-codec
+
+Native, pure-Rust codec primitives for NinoCut. This is the first stage of
+ADR 0010: the engine owns PNG and PCM WAV I/O without FFmpeg.
+
+## Implemented
+
+- RGBA8 `Frame` with validated dimensions.
+- Deterministic PNG encode/decode, including RGB/gray input normalization.
+- Numbered PNG sequence write/read with sorted order and atomic frame files.
+- Canonical PCM16 WAV encode/decode (1-8 interleaved channels).
+- Magic-byte probing for PNG, WAV, and PNG sequence directories.
+
+## Not implemented yet
+
+- H.264/AAC and other compressed video/audio codecs.
+- Container muxing beyond WAV (MP4/WebM/MKV).
+- Hardware decode/encode.
+
+Those paths remain on the bundled LGPL FFmpeg sidecar until the native engine
+meets the coverage, determinism, and performance gates in ADR 0010. Unsupported
+native formats return `CodecError::Unsupported`, never fake success.

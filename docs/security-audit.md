@@ -24,6 +24,9 @@ verified by SHA-256 before execution.
 - The daemon binds loopback only and requires a per-session token.
 - The marketplace is file-based; signatures and payload checksums are verified.
 - Uninstall deletes only manifest-listed paths.
+- Folder-scoped sessions validate IDs, write records atomically, and enforce
+  canonical folder containment for project and output paths; stopping a session
+  never deletes the folder.
 - The engine has no telemetry, analytics, or automatic update feed. The single
   explicit network path is `install --github OWNER/REPO`: it fetches GitHub
   release metadata and one asset over HTTPS, requires the GitHub asset digest
@@ -34,7 +37,7 @@ verified by SHA-256 before execution.
 
 ## Evidence
 
-- `cargo test --workspace`: 808 tests pass (JS sandbox, WASM host, native
+- `cargo test --workspace`: 834 tests pass (JS sandbox, WASM host, native
   host/policy, path traversal, install/update/uninstall, schema validation).
 - `cargo check --workspace --all-targets`: clean.
 - Unsafe inventory: 17 unsafe blocks/declarations, all in Windows process

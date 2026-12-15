@@ -11,13 +11,25 @@ pub enum Request {
     Ping,
     Status,
     Shutdown,
-    ProjectOpen { path: String },
-    ProjectClose,
+    ProjectOpen {
+        path: String,
+        /// Folder-scoped session that owns this project (ADR 0011).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+    },
+    ProjectClose {
+        /// Folder-scoped session to close; omitted for the legacy session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+    },
     RenderStart {
         project: String,
         output: String,
         #[serde(default)]
         settings: Value,
+        /// Folder-scoped session that owns this render (ADR 0011).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
     },
     RenderStop,
     RenderStatus,
@@ -76,10 +88,52 @@ mod tests {
             project: "project.json".to_string(),
             output: "out.mp4".to_string(),
             settings: serde_json::json!({"resolution": "1920x1080"}),
+            session_id: Some("session-1".to_string()),
         };
         let json = serde_json::to_string(&request).unwrap();
         let parsed: Request = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, request);
+    }
+
+#[test]
+    fn session_ids_are_optional_for_old_and_new_json() {
+        let opened: Request = serde_json::from_str(
+            r#"{"command":"project_open","path":"project.json"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            opened,
+            Request::ProjectOpen {
+                path: "project.json".to_string(),
+                session_id: None,
+            }
+        );
+        let closed: Request = serde_json::from_str(r#"{"command":"project_close"}"#).unwrap();
+        assert_eq!(
+            closed,
+            Request::ProjectClose { session_id: None }
+        );
+        let rendered: Request = serde_json::from_str(
+            r#"{"command":"render_start","project":"project.json","output":"out.mp4"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            rendered,
+            Request::RenderStart {
+                project: "project.json".to_string(),
+                output: "out.mp4".to_string(),
+                settings: serde_json::Value::Null,
+                session_id: None,
+            }
+        );
+
+        let scoped = Request::ProjectOpen {
+            path: "project.json".to_string(),
+            session_id: Some("session-1".to_string()),
+        };
+        let json = serde_json::to_string(&scoped).unwrap();
+        assert!(json.contains("\"session_id\":\"session-1\""));
+        assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), scoped);
     }
 
     #[test]

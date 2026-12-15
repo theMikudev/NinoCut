@@ -183,7 +183,7 @@ impl DaemonServer {
                 self.log("info", "shutdown requested");
                 Response::ok(json!("shutting down"))
             }
-            Request::ProjectOpen { path } => {
+            Request::ProjectOpen { path, .. } => {
                 if path.trim().is_empty() {
                     return Response::error("project path must not be empty");
                 }
@@ -191,7 +191,7 @@ impl DaemonServer {
                 self.log("info", format!("project opened: {path}"));
                 Response::ok(json!({"project": path}))
             }
-            Request::ProjectClose => {
+            Request::ProjectClose { .. } => {
                 self.jobs.set_project(None);
                 self.log("info", "project closed");
                 Response::ok(json!(null))
@@ -200,6 +200,7 @@ impl DaemonServer {
                 project,
                 output,
                 settings,
+                ..
             } => match self.jobs.start(crate::jobs::RenderJob {
                 project,
                 output,
@@ -412,6 +413,7 @@ mod tests {
                 project: "project.json".to_string(),
                 output: "out.mp4".to_string(),
                 settings: json!({}),
+                session_id: None,
             },
         );
         assert_eq!(started["ok"], true);

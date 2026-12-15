@@ -15,18 +15,20 @@ GPU renderer, compiles HTML/CSS/JS into native scene objects, embeds glTF 3D,
 and is driven entirely through a JSON-speaking CLI. The release is a portable,
 self-contained Windows installation that can update and uninstall itself.
 
-**Current phase: active implementation, pre-1.0.** The CLI, scene graph,
-animation data model, CPU/GPU renderer, FFmpeg export, project sessions,
+**Current phase: post-1.0 development.** The CLI, scene graph, animation data
+model, CPU/GPU renderer, FFmpeg export, folder-scoped concurrent sessions,
 checkpoints, plugin registry, installer/updater, verification metrics, OTIO,
-glTF import/CPU 3D rasterization, HTML/CSS + text rendering, timeline playback,
-WASM/native effects, marketplace client, bundled fonts, JSON Schemas, resource
-governor, and local daemon exist with automated tests.
-Still incomplete: the external clean-VM matrix and independent security audit.
-Partial region re-render, multi-process split rendering with device-aware worker
+glTF import/CPU 3D rasterization, HTML/CSS + text rendering, scene-to-HTML
+export, timeline playback, WASM/native effects, marketplace client, bundled
+fonts, JSON Schemas, resource governor, local daemon, and native PNG/PCM WAV
+codec primitives exist with automated tests.
+External 1.0 gates remaining: an independent security audit and a code-signing
+certificate; clean Windows validation runs on GitHub-hosted runners. Partial
+region re-render, multi-process split rendering with device-aware worker
 assignment, and a bundled LGPL FFmpeg build are implemented. 1.0 still ships
-Boa and FFmpeg; ADRs 0009/0010 schedule their removal post-1.0. 3D renders with
-its own depth buffer and then composites as a layer in 2D paint order; 2D/HTML
-layers have no shared depth.
+Boa and FFmpeg; M13/M14 and ADRs 0009/0010 track their removal and replacement.
+3D renders with its own depth buffer and then composites as a layer in 2D paint
+order; 2D/HTML layers have no shared depth.
 
 Always describe the real state. A feature with a warning path or a partial
 subset is not "complete"; say which part is missing. Never claim unimplemented
@@ -180,6 +182,7 @@ when the user provides new context.
 | `crates/ninocut-engine` | present | Project/timeline format, asset resolution, display lists, JS scene mutation |
 | `crates/ninocut-render` | present | CPU reference rasterizer, headless wgpu renderer, PNG frames |
 | `crates/ninocut-video` | present | FFmpeg sidecar encoding and media probing |
+| `crates/ninocut-codec` | present | Native PNG sequence and PCM WAV primitives; compressed codecs stay on FFmpeg |
 | `crates/ninocut-verify` | present | Technical checks, SSIM/PSNR/pHash, reports, contact sheets |
 | `crates/ninocut-otio` | present | OpenTimelineIO import/export model |
 | `crates/ninocut-install` | present | Portable manifest install, PATH, uninstall |
@@ -402,7 +405,9 @@ A change is done only when:
 | --- | --- |
 | `version`, `status`, `capabilities` | implemented; every JSON envelope is schema-validated before writing |
 | `start`, `stop`, `logs` | implemented through the local daemon |
-| `project create/open/close` | implemented with a persisted session |
+| `session start/list/show/stop` | implemented: folder-scoped concurrent sessions, stable IDs, `--session-id`, legacy session compatibility |
+| `project create/open/close` | implemented with a persisted session; folder containment when a session is selected |
+| `project export-html` | implemented: deterministic, inert scene-to-HTML/CSS export with stable node IDs |
 | `project materialize-html` | implemented: HTML boxes become addressable scene nodes |
 | `project run-script` | implemented: deterministic Boa script mutates scene text/style/opacity/visibility |
 | `project add-node` | implemented: rect, ellipse, and text nodes from CLI flags |

@@ -1,6 +1,6 @@
 # ADR 0011: Concurrent folder-scoped sessions (post-1.0)
 
-- Status: accepted for post-1.0, not implemented in 1.0
+- Status: implemented in post-1.0 development (M12); 1.0 release did not include it
 - Date: 2026-12-15
 - Source: `ideas/2026-12-14-destination-fodler-force.md`
 

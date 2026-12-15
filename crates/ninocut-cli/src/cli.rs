@@ -26,6 +26,10 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub json: bool,
 
+    /// Select a folder-scoped session created by `session start`.
+    #[arg(long = "session-id", global = true, value_name = "ID")]
+    pub session_id: Option<String>,
+
     #[command(subcommand)]
     pub command: Command,
 }
@@ -62,6 +66,12 @@ pub enum Command {
     Project {
         #[command(subcommand)]
         command: ProjectCommand,
+    },
+
+    /// Manage folder-scoped concurrent sessions.
+    Session {
+        #[command(subcommand)]
+        command: SessionCommand,
     },
 
     /// Render projects, clips, and frames.
@@ -246,6 +256,7 @@ impl Command {
             Self::Capabilities => "capabilities",
             Self::Logs { .. } => "logs",
             Self::Project { command } => command.path(),
+            Self::Session { command } => command.path(),
             Self::Render { command } => command.path(),
             Self::Capture { .. } => "capture",
             Self::Inspect { .. } => "inspect",
@@ -358,6 +369,17 @@ pub enum ProjectCommand {
         project: Option<PathBuf>,
     },
 
+    /// Export the project scene as an inert HTML/CSS document.
+    ExportHtml {
+        /// Destination HTML file. Must stay inside the session folder when a session is selected.
+        #[arg(long, value_name = "FILE")]
+        output: PathBuf,
+
+        /// Project or scene file. Defaults to the open session.
+        #[arg(long, value_name = "FILE")]
+        project: Option<PathBuf>,
+    },
+
     /// Convert HTML nodes into addressable native scene nodes.
     MaterializeHtml {
         /// Project or scene file. Defaults to the open session.
@@ -406,10 +428,54 @@ impl ProjectCommand {
             Self::AddNode { .. } => "project.add-node",
             Self::AddPreset { .. } => "project.add-preset",
             Self::ImportOtio { .. } => "project.import-otio",
+            Self::ExportHtml { .. } => "project.export-html",
             Self::MaterializeHtml { .. } => "project.materialize-html",
             Self::State { .. } => "project.state",
             Self::Open { .. } => "project.open",
             Self::Close => "project.close",
+        }
+    }
+}
+
+/// Session commands.
+#[derive(Debug, Subcommand)]
+pub enum SessionCommand {
+    /// Start a new folder-scoped session.
+    Start {
+        /// Folder that owns this session's projects and outputs.
+        #[arg(long, value_name = "DIR")]
+        folder: PathBuf,
+
+        /// Explicit session id: 1-64 characters of A-Z, a-z, 0-9, dot, underscore, hyphen.
+        #[arg(long, value_name = "ID")]
+        id: Option<String>,
+    },
+
+    /// List live sessions.
+    List,
+
+    /// Show one session.
+    Show {
+        /// Session id; defaults to the global --session-id.
+        #[arg(long, value_name = "ID")]
+        id: Option<String>,
+    },
+
+    /// Stop one session and forget its project.
+    Stop {
+        /// Session id; defaults to the global --session-id.
+        #[arg(long, value_name = "ID")]
+        id: Option<String>,
+    },
+}
+
+impl SessionCommand {
+    fn path(&self) -> &'static str {
+        match self {
+            Self::Start { .. } => "session.start",
+            Self::List => "session.list",
+            Self::Show { .. } => "session.show",
+            Self::Stop { .. } => "session.stop",
         }
     }
 }

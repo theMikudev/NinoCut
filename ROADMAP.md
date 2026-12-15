@@ -1,14 +1,17 @@
 # NinoCut Roadmap
 
-> **Current phase: 1.0 hardening (pre-1.0).** The CLI, scene graph +
+> **Current phase: post-1.0 development; the 1.0 release gate is still open.**
+> The CLI, scene graph +
 > animation, CPU/GPU rendering, HTML/CSS + text painting, JavaScript, timeline
 > video/audio, FFmpeg export, inspection/evidence, checkpoints, portable
 > install/update, marketplace and native/WASM plugins, OTIO, glTF 3D + CPU
 > rasterization, resources, schemas, MCP, and the local daemon are implemented.
-> Remaining: an independent security audit and a code-signing certificate. The
-> clean Windows runner is GitHub-hosted `windows-latest`. GPU 3D, partial region
-> re-render, split rendering, an embedded LGPL FFmpeg build, and the 2-hour soak
-> are implemented.
+> 1.0 remains gated on an independent security audit and a code-signing
+> certificate; the clean Windows runner is GitHub-hosted `windows-latest`.
+> Post-1.0 milestones M12-M15 are tracked below: concurrent sessions are
+> implemented, the HTML/CSS bridge and native codec foundation are in progress,
+> and TTS/STT is planned. GPU 3D, partial region re-render, split rendering, an
+> embedded LGPL FFmpeg build, and the 2-hour soak are implemented.
 >
 > Last updated: 2026-12-15.
 
@@ -504,28 +507,45 @@ These are starting points; each becomes an ADR before implementation.
 | 11. AI skills | M10 |
 | 12. Consolidated overview | all milestones |
 
-## 10. Post-1.0 backlog
+## 10. Post-1.0 milestones and backlog
 
 Validated ideas that are worth keeping but are not committed to `1.0` are
 placed here by triage, with a reference to the corresponding file in
 `ideas/`. This section is filled only from user ideas; agents do not add their
-own wishlist items.
+own wishlist items. M12-M15 extend the roadmap after 1.0.
 
-- **AI audio providers (TTS/STT).** User-configured local HuggingFace models
-  (for example Kokoro/Kitten TTS, Whisper sizes, Parakeet) and remote endpoints
-  with model ID, URL, endpoint type, and optional API key. Capability-gated,
-  offline models supported. From `ideas/2026-12-14-tts-and-stt-for-the-ai.md`.
-- **Concurrent folder-scoped sessions.** Every start creates a new session with a
-  required project/export folder; sessions stay alive in parallel, carry stable
-  session IDs, and stop/close requires the ID. From
-  `ideas/2026-12-14-destination-fodler-force.md`.
-- **HTML/CSS-only authoring bridge.** Remove the embedded JavaScript runtime;
-  compile HTML/CSS into native components and export scenes/frames back to HTML
-  for inspection. ADR and migration required. From
-  `ideas/2026-12-14-html-only-as-bridge.md`.
-- **Native Rust codec engine.** Replace the FFmpeg sidecar with NinoCut-owned
-  codecs after coverage, determinism, and performance gates are met. ADR
-  required. From `ideas/2026-12-14-kein-ffmpeg.md`.
+### M12 - Concurrent folder-scoped sessions (implemented)
+
+Every start creates a new session with a required folder; sessions stay alive in
+parallel, carry stable IDs, and stop/close requires the ID. Project, render,
+capture, inspect, checkpoint, and HTML export commands accept `--session-id`
+and keep project/output paths inside the session folder. The legacy
+`session.json` remains readable. From
+`ideas/2026-12-14-destination-fodler-force.md`, ADR 0011.
+
+### M13 - HTML/CSS-only authoring bridge (in progress)
+
+Implemented: deterministic scene-to-HTML/CSS export and
+`project export-html`; the export is inert, escaped, carries stable
+`data-node-id`s, and never inlines HTML-node markup. Remaining: remove the Boa
+runtime, finish the migration of JS-authored scenes, and cover every native
+node kind without diagnostic loss. From
+`ideas/2026-12-14-html-only-as-bridge.md`, ADR 0009.
+
+### M14 - Native Rust codec engine (in progress)
+
+Implemented foundation: `ninocut-codec` RGBA8 frames, deterministic PNG and
+PNG sequences, PCM16 WAV, and magic-byte probing, with typed unsupported errors.
+Remaining: compressed video/audio codecs and MP4/WebM/MKV containers, then the
+coverage/determinism/performance gates before removing FFmpeg. From
+`ideas/2026-12-14-kein-ffmpeg.md`, ADR 0010.
+
+### M15 - AI audio providers (TTS/STT) (planned)
+
+User-configured local HuggingFace models (for example Kokoro/Kitten TTS, Whisper
+sizes, Parakeet) and remote endpoints with model ID, URL, endpoint type, and
+optional API key. Capability-gated, offline models supported. From
+`ideas/2026-12-14-tts-and-stt-for-the-ai.md`.
 
 ## 11. Status, idea intake, and change policy
 

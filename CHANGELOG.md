@@ -7,6 +7,20 @@ may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- Concurrent folder-scoped sessions (M12, ADR 0011): `session start/list/show/stop`,
+  stable session IDs, a `sessions/` store, global `--session-id`, folder
+  containment for project and output paths, and legacy `session.json`
+  compatibility.
+- Scene-to-HTML export (M13, ADR 0009 first stage): `project export-html`
+  writes an inert, deterministic HTML/CSS document with stable `data-node-id`
+  attributes, escaped text/styles, and diagnostics for unsupported node kinds.
+- Native codec foundation (M14, ADR 0010 first stage): `ninocut-codec` with
+  RGBA8 frames, deterministic PNG/PNG-sequence I/O, PCM16 WAV I/O, and
+  magic-byte probing. Compressed codecs and containers still use FFmpeg.
+- Workspace test matrix grew to 834 tests.
+
 ## [0.1.1] - 2026-12-15
 
 ### Added

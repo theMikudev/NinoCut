@@ -1,0 +1,10 @@
+[package]
+name = "ninocut-codec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Native codec primitives for NinoCut (PNG sequences and PCM WAV)."
+publish = false
+
+[dependencies]
+png = "0.18"

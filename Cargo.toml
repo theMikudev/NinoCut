@@ -4,6 +4,7 @@ members = [
     "crates/ninocut-3d",
     "crates/ninocut-anim",
     "crates/ninocut-cli",
+    "crates/ninocut-codec",
     "crates/ninocut-conformance",
     "crates/ninocut-core",
     "crates/ninocut-daemon",

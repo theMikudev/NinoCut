@@ -1,6 +1,6 @@
 # ADR 0009: HTML/CSS-only authoring bridge (post-1.0)
 
-- Status: accepted for post-1.0, not implemented in 1.0
+- Status: in progress (M13). Scene-to-HTML export and `project export-html` are implemented; Boa removal and the JS migration remain
 - Date: 2026-12-15
 - Source: `ideas/2026-12-14-html-only-as-bridge.md`
 

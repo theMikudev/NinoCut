@@ -1,0 +1,61 @@
+//! Native codec primitives for NinoCut.
+//!
+//! This crate is the foundation of ADR 0010: NinoCut-owned, pure-Rust codec
+//! I/O. It currently covers PNG stills/sequences and 16-bit PCM WAV. Video and
+//! audio codecs that still require FFmpeg expose typed unsupported errors and
+//! stay on the documented FFmpeg fallback path.
+
+#![forbid(unsafe_code)]
+
+mod frame;
+mod png_codec;
+mod probe;
+mod wav;
+
+pub use frame::Frame;
+pub use png_codec::{decode_png, encode_png, read_png_sequence, write_png_sequence};
+pub use probe::{probe_path, ContainerFormat};
+pub use wav::{decode_wav_pcm16, encode_wav_pcm16, AudioBuffer};
+
+/// Typed failure from a native codec operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CodecError {
+    /// Frame dimensions and pixel buffer length disagree.
+    InvalidFrame(String),
+    /// Input could not be decoded.
+    Decode(String),
+    /// Output could not be encoded.
+    Encode(String),
+    /// The format or feature is not implemented natively yet.
+    Unsupported(String),
+    /// Filesystem or stream I/O failed.
+    Io(String),
+}
+
+impl CodecError {
+    /// Stable machine-readable error code.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidFrame(_) => "invalid_frame",
+            Self::Decode(_) => "decode",
+            Self::Encode(_) => "encode",
+            Self::Unsupported(_) => "unsupported",
+            Self::Io(_) => "io",
+        }
+    }
+}
+
+impl std::fmt::Display for CodecError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidFrame(message) => write!(formatter, "invalid frame: {message}"),
+            Self::Decode(message) => write!(formatter, "decode failed: {message}"),
+            Self::Encode(message) => write!(formatter, "encode failed: {message}"),
+            Self::Unsupported(message) => write!(formatter, "unsupported: {message}"),
+            Self::Io(message) => write!(formatter, "I/O failed: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for CodecError {}
