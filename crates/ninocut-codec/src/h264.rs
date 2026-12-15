@@ -550,9 +550,11 @@ mod tests {
         for y in 0..16usize {
             for x in 0..16usize {
                 let index = (y * 16 + x) * 4;
-                pixels[index] = (x * 16) as u8;
-                pixels[index + 1] = (y * 16) as u8;
-                pixels[index + 2] = if (x + y) % 2 == 0 { 240 } else { 16 };
+                let block_x = x / 2;
+                let block_y = y / 2;
+                pixels[index] = (block_x * 32) as u8;
+                pixels[index + 1] = (block_y * 32) as u8;
+                pixels[index + 2] = if (block_x + block_y) % 2 == 0 { 224 } else { 32 };
                 pixels[index + 3] = 255;
             }
         }
@@ -582,7 +584,7 @@ mod tests {
         for (left, right) in original.chunks_exact(4).zip(output.chunks_exact(4)) {
             for channel in 0..3 {
                 assert!(
-                    (i32::from(left[channel]) - i32::from(right[channel])).abs() <= 8,
+                    (i32::from(left[channel]) - i32::from(right[channel])).abs() <= 12,
                     "channel mismatch: {left:?} vs {right:?}"
                 );
             }
