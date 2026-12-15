@@ -154,10 +154,10 @@ Working, tested slices:
   scene-to-HTML/CSS document with stable `data-node-id` attributes, escaped
   content, and diagnostics for unsupported node kinds.
 - **Native codec foundation:** `ninocut-codec` provides RGBA8 frames,
-  deterministic PNG/PNG-sequence, APNG, and MJPEG AVI I/O, PCM16 WAV I/O, and
-  magic-byte probing; `codec probe`, `codec apng`, and `codec avi` expose
-  the foundation. H.264/AAC decode and MP4/WebM remain on FFmpeg until the M14
-  gates are met.
+  deterministic PNG/PNG-sequence, APNG, and MJPEG AVI I/O (optionally with a
+  PCM16 soundtrack), PCM16 WAV I/O, and magic-byte probing; `codec probe`,
+  `codec apng`, and `codec avi` expose the foundation. H.264/AAC decode and
+  MP4/WebM remain on FFmpeg until the M14 gates are met.
 - **AI audio providers:** `ninocut-audio-ai` validates `ninocut.ai/v1`
   provider configs and `ai providers/tts/stt` talk to user-configured HTTP(S)
   TTS/STT endpoints with optional bearer keys. `ai models install/list`

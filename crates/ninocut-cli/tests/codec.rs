@@ -110,10 +110,32 @@ fn codec_avi_encodes_a_motion_jpeg_container() {
     .clone();
     assert_eq!(encoded["frames"], 2);
     assert_eq!(encoded["fps"], "30/1");
+    assert_eq!(encoded["audio"], false);
     let bytes = std::fs::read(&output).unwrap();
     assert!(bytes.starts_with(b"RIFF"));
     assert_eq!(&bytes[8..12], b"AVI ");
     let probed = ok(&run(&["codec", "probe", output.to_str().unwrap(), "--json"])).clone();
     assert_eq!(probed["format"], "avi");
+
+    let audio = ninocut_codec::AudioBuffer::new(8_000, 1, vec![0; 8000]).unwrap();
+    let wav = root.join("audio.wav");
+    std::fs::write(&wav, ninocut_codec::encode_wav_pcm16(&audio).unwrap()).unwrap();
+    let output_with_audio = root.join("clip-audio.avi");
+    let encoded = ok(&run(&[
+        "codec",
+        "avi",
+        input.to_str().unwrap(),
+        output_with_audio.to_str().unwrap(),
+        "--fps",
+        "30",
+        "--audio",
+        wav.to_str().unwrap(),
+        "--json",
+    ]))
+    .clone();
+    assert_eq!(encoded["audio"], true);
+    let bytes = std::fs::read(&output_with_audio).unwrap();
+    assert!(bytes.windows(4).any(|window| window == b"auds"));
+    assert!(bytes.windows(4).any(|window| window == b"01wb"));
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -412,6 +412,10 @@ pub enum CodecCommand {
         /// JPEG quality 1-100.
         #[arg(long, default_value_t = 80, value_name = "QUALITY")]
         quality: u8,
+
+        /// Optional PCM16 WAV soundtrack to mux into the AVI.
+        #[arg(long, value_name = "FILE")]
+        audio: Option<PathBuf>,
     },
 
     /// Encode a PNG sequence as an animated PNG.

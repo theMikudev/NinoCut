@@ -1065,15 +1065,33 @@ fn dispatch_codec(
             output: output_path,
             fps,
             quality,
+            audio,
         } => {
             let rate = parse_frame_rate(&fps)?;
             let frames = ninocut_codec::read_png_sequence(&input).map_err(codec_error)?;
-            let bytes = ninocut_codec::encode_mjpeg_avi(
-                &frames,
-                rate.numerator,
-                rate.denominator,
-                quality,
-            )
+            let audio_buffer = audio
+                .as_ref()
+                .map(|path| {
+                    let raw = std::fs::read(path)
+                        .map_err(|error| ErrorInfo::io("read AVI audio", error))?;
+                    ninocut_codec::decode_wav_pcm16(&raw).map_err(codec_error)
+                })
+                .transpose()?;
+            let bytes = match audio_buffer.as_ref() {
+                Some(audio) => ninocut_codec::encode_mjpeg_avi_with_audio(
+                    &frames,
+                    rate.numerator,
+                    rate.denominator,
+                    quality,
+                    audio,
+                ),
+                None => ninocut_codec::encode_mjpeg_avi(
+                    &frames,
+                    rate.numerator,
+                    rate.denominator,
+                    quality,
+                ),
+            }
             .map_err(codec_error)?;
             let destination = match active_session(session_id)? {
                 Some(record) => session::ensure_within(&record.folder, &output_path)?,
@@ -1094,6 +1112,7 @@ fn dispatch_codec(
                 "frames": frames.len(),
                 "fps": format!("{}/{}", rate.numerator, rate.denominator),
                 "quality": quality,
+                "audio": audio.is_some(),
                 "bytes": bytes.len(),
             });
             attach_session(&mut payload, session_id);

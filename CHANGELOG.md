@@ -18,8 +18,8 @@ may contain breaking changes.
   attributes, escaped text/styles, and diagnostics for unsupported node kinds.
 - Native codec foundation (M14, ADR 0010 first stage): `ninocut-codec` with
   RGBA8 frames, deterministic PNG/PNG-sequence, APNG encode/decode, MJPEG AVI
-  encode, PCM16 WAV I/O, and magic-byte probing. H.264/AAC and MP4/WebM still
-  use FFmpeg.
+  encode (optionally with a PCM16 soundtrack), PCM16 WAV I/O, and magic-byte
+  probing. H.264/AAC and MP4/WebM still use FFmpeg.
 - TTS/STT provider client (M15 first stage): `ninocut.ai/v1` config,
   `ai providers`, `ai tts`, and `ai stt` against user-configured HTTP(S)
   endpoints with optional bearer keys, redacted reports, and size limits.
@@ -31,7 +31,7 @@ may contain breaking changes.
 - AI model installer: `ai models install/list` downloads model files from a
   JSON manifest, verifies SHA-256, rejects traversal/duplicate paths, publishes
   atomically, and lists installed models. Local inference remains pending.
-- Workspace test matrix is 832 tests after removing the JS suite.
+- Workspace test matrix is 833 tests after removing the JS suite.
 
 ## [0.1.1] - 2026-12-15
 
