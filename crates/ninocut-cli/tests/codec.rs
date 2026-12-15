@@ -262,12 +262,14 @@ fn codec_h264_encodes_and_decodes_a_native_mp4() {
     .clone();
     assert_eq!(encoded["frames"], 2);
     assert_eq!(encoded["audio"], true);
+    assert_eq!(encoded["audio_codec"], "aac");
     assert_eq!(encoded["codec"], "h264");
     let bytes = std::fs::read(&output).unwrap();
     assert_eq!(&bytes[4..8], b"ftyp");
     assert!(bytes.windows(4).any(|window| window == b"avc1"));
     assert!(bytes.windows(4).any(|window| window == b"avcC"));
-    assert!(bytes.windows(4).any(|window| window == b"sowt"));
+    assert!(bytes.windows(4).any(|window| window == b"mp4a"));
+    assert!(bytes.windows(4).any(|window| window == b"esds"));
     let probed = ok(&run(&["codec", "probe", output.to_str().unwrap(), "--json"])).clone();
     assert_eq!(probed["format"], "mp4");
 

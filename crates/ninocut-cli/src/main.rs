@@ -1203,6 +1203,7 @@ fn dispatch_codec(
             fps,
             quality,
             audio,
+            audio_codec,
         } => {
             let rate = parse_frame_rate(&fps)?;
             let frames = ninocut_codec::read_png_sequence(&input).map_err(codec_error)?;
@@ -1214,14 +1215,39 @@ fn dispatch_codec(
                     ninocut_codec::decode_wav_pcm16(&raw).map_err(codec_error)
                 })
                 .transpose()?;
-            let bytes = ninocut_codec::encode_h264_mp4(
-                &frames,
-                rate.numerator,
-                rate.denominator,
-                quality,
-                audio_buffer.as_ref(),
-            )
-            .map_err(codec_error)?;
+            let audio_codec = audio_codec.to_ascii_lowercase();
+            let bytes = match (audio_buffer.as_ref(), audio_codec.as_str()) {
+                (None, _) => ninocut_codec::encode_h264_mp4(
+                    &frames,
+                    rate.numerator,
+                    rate.denominator,
+                    quality,
+                    None,
+                )
+                .map_err(codec_error)?,
+                (Some(buffer), "aac") => ninocut_codec::encode_h264_aac_mp4(
+                    &frames,
+                    rate.numerator,
+                    rate.denominator,
+                    quality,
+                    buffer,
+                )
+                .map_err(codec_error)?,
+                (Some(buffer), "pcm") => ninocut_codec::encode_h264_mp4(
+                    &frames,
+                    rate.numerator,
+                    rate.denominator,
+                    quality,
+                    Some(buffer),
+                )
+                .map_err(codec_error)?,
+                (Some(_), other) => {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!("--audio-codec must be aac or pcm, got '{other}'"),
+                    ));
+                }
+            };
             let destination = match active_session(session_id)? {
                 Some(record) => session::ensure_within(&record.folder, &output_path)?,
                 None => output_path,
@@ -1242,6 +1268,7 @@ fn dispatch_codec(
                 "fps": format!("{}/{}", rate.numerator, rate.denominator),
                 "quality": quality,
                 "audio": audio.is_some(),
+                "audio_codec": if audio.is_some() { Some(audio_codec.as_str()) } else { None },
                 "codec": "h264",
                 "bytes": bytes.len(),
             });

@@ -421,7 +421,7 @@ pub enum CodecCommand {
         path: PathBuf,
     },
 
-    /// Encode a PNG sequence as a native H.264/PCM MP4.
+    /// Encode a PNG sequence as a native H.264 MP4 with AAC-LC or PCM audio.
     H264 {
         /// Directory containing frame-000000.png, ...
         input: PathBuf,
@@ -440,6 +440,10 @@ pub enum CodecCommand {
         /// Optional PCM16 WAV soundtrack to mux into the MP4.
         #[arg(long, value_name = "FILE")]
         audio: Option<PathBuf>,
+
+        /// Audio codec for --audio: aac (native AAC-LC) or pcm (sowt PCM16).
+        #[arg(long, default_value = "aac", value_name = "CODEC")]
+        audio_codec: String,
     },
 
     /// Encode a PNG sequence as a native MJPEG MP4.

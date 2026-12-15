@@ -1,7 +1,7 @@
 # ninocut-codec
 
 Native, pure-Rust codec primitives for NinoCut. This is the first stage of
-ADR 0010: the engine owns PNG/APNG, MJPEG AVI/MP4, H.264 MP4, and PCM WAV
+ADR 0010: the engine owns PNG/APNG, MJPEG AVI/MP4, H.264/AAC MP4, and PCM WAV
 I/O without FFmpeg.
 
 ## Implemented
@@ -17,13 +17,16 @@ I/O without FFmpeg.
   Baseline (pure Rust, scalar build), `avc1`/`avcC` sample entries, BT.709
   limited-range YUV conversion, edge padding for odd dimensions, and checked
   AVCC/Annex-B parsing.
+- AAC-LC encoding and decoding with `rusty_aac` (pure Rust, scalar build),
+  `mp4a`/`esds` AudioSpecificConfig descriptors, and MP4 edit-list priming
+  skip and duration trim.
 - Numbered PNG sequence write/read with sorted order and atomic frame files.
 - Canonical PCM16 WAV encode/decode (1-8 interleaved channels).
 - Magic-byte probing for PNG, WAV, AVI, MP4, and PNG sequence directories.
 
 ## Not implemented yet
 
-- AAC/VP9/Opus and other compressed audio/video codecs; HEVC and ProRes.
+- VP9/Opus and other compressed audio/video codecs; HEVC and ProRes; HE-AAC/SBR output.
 - MP4 beyond the native MJPEG/H.264/PCM16 subset; WebM and MKV containers.
 - Hardware decode/encode.
 

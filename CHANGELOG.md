@@ -9,6 +9,11 @@ may contain breaking changes.
 
 ### Added
 
+- Native AAC-LC audio (M14): `ninocut-codec` encodes PCM16 to AAC-LC
+  access units with `rusty_aac` and muxes `mp4a`/`esds` audio into native
+  H.264 MP4 files with an edit list for encoder priming and exact duration.
+  `codec h264 --audio-codec aac|pcm` selects native AAC or PCM16 audio, and
+  `codec frames` decodes AAC-LC back to PCM16 WAV.
 - Native H.264 MP4 (M14): `ninocut-codec` now encodes and decodes
   Constrained Baseline H.264 in native `avc1`/`avcC` MP4 with optional PCM16
   audio, using the pure-Rust `rusty_h264` crate. RGBA converts to BT.709
