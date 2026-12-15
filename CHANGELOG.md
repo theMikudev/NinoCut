@@ -7,6 +7,8 @@ may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-15
+
 ### Added
 
 - Initial documentation set: `README.md`, `ROADMAP.md`, `AGENTS.md`,

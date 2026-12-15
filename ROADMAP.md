@@ -571,7 +571,7 @@ own wishlist items.
 | MCP bridge | 6 crate tests + CLI stdio test: initialize, tools/list, tools/call, errors, newline framing | Optional HTTP/SSE transport |
 | CLI envelopes | Every JSON success/failure envelope is validated against the published schema at runtime; all 38 CLI integration tests pass | More negative schema fixtures |
 | Conformance | 13 tests: 7 golden scenes/12 cases, 10k cache insertions, 1,000-frame repeat loop, 4×500 fuzz mutations, CPU benchmark; split merge byte-identical; 2-hour soak completed (`docs/soak-report.json`: 199,817 frames, 0 errors/mismatches, bounded cache/RSS) | GPU golden hashes |
-| Ideas inbox | 8 user ideas triaged and accepted: 4 in committed milestones, 4 in the post-1.0 backlog (concurrent folder sessions, HTML/CSS-only bridge, native Rust codecs) | No unanswered questions |
+| Ideas inbox | 8 user ideas triaged and accepted: 4 in committed milestones, 4 in the post-1.0 backlog (concurrent folder sessions, HTML/CSS-only bridge, native Rust codecs, TTS/STT) | No unanswered questions |
 | Skills | Seven `SKILL.md` files under `skills/`, embedded by self-install | Real-world recipe tests |
 | JavaScript | 18 runtime tests (sandbox, virtual clock, DOM, budgets) + engine scripting tests; `project run-script` CLI test; dirty-region render API | More DOM APIs |
 

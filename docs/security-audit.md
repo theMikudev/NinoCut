@@ -6,8 +6,9 @@ and font payloads. This is an internal review, not an independent audit.
 
 Revision: after the first v0.1.0 audit, the GitHub release install path and its
 trust boundary are documented here, and the release evidence was rebuilt from
-commit 603910c. The `install --github` path was exercised against the public
-v0.1.0 release and verified by SHA-256 before execution.
+the 0.1.1 tree (soak harness 0d3e99e; test fix 0635dd0). The
+`install --github` path was exercised against the public v0.1.0 release and
+verified by SHA-256 before execution.
 
 ## Threat boundaries
 
@@ -43,6 +44,9 @@ v0.1.0 release and verified by SHA-256 before execution.
   where applicable.
 - Install matrix `docs/install-matrix-report.json`: 12/12 steps (fresh install,
   idempotent reinstall, update, failed-update rollback, residue-free uninstall).
+  GitHub Actions `windows-latest` run 49508786115 reproduced 12/12 and a
+  5-minute soak with 7,538 frames, 0 errors, and 0 determinism mismatches; the
+  built binary reports `source_commit` 0635dd0 and `build_id` 49508786115-1.
 - FFmpeg and the OFL font are embedded/offline. The only HTTP client is
   `crates/ninocut-cli/src/github_install.rs`, used solely by the explicit
   `install --github` command; there is no automatic update feed.
@@ -50,7 +54,11 @@ v0.1.0 release and verified by SHA-256 before execution.
 
 ## Findings
 
-No critical or high-severity issue was identified in this internal review.
+No critical or high-severity issue remains in the revised tree. The first audit
+found two: the security record denied the GitHub download/execute path, and the
+v0.1.0 tag did not match its release evidence. This revision documents the
+network path and the v0.1.1 release process builds from the tagged tree with
+`source_commit`/SHA-256 provenance.
 
 Residual risks:
 

@@ -13,9 +13,11 @@ tests, builds `target/release/ninocut.exe` with `NINOCUT_SOURCE_COMMIT`
 and `NINOCUT_BUILD_ID`, rejects a binary whose reported commit differs from the
 tag, signs it when `CODESIGN_PFX_BASE64` and `CODESIGN_PASSWORD` secrets exist,
 verifies the install matrix, writes `ninocut.exe.sha256`, uploads the build
-artifact, and publishes a GitHub release with both assets.
+artifact, and publishes a GitHub release with the EXE, SHA-256, and
+`install-matrix-report.json`.
 `install --github OWNER/REPO --tag v0.1.1` consumes that release. Unsigned
-builds remain possible and the release record must say so.
+builds remain possible; the release notes state whether the build was signed or
+is unsigned.
 
 ## Jobs in `.github/workflows/ci.yml`
 
@@ -40,3 +42,7 @@ builds remain possible and the release record must say so.
 - The long soak runs only on schedule/manual dispatch; PR CI stays bounded.
 - Reports are artifacts, not committed by CI. Download the artifact and compare
   `completed:true`, zero errors/mismatches, cache bytes <= budget.
+- The release artifact `ninocut-windows-release` contains the EXE, its SHA-256,
+  and `docs/install-matrix-report.json`. Check that the report's
+  `source_commit` equals the tag commit and `executable_sha256` equals the
+  downloaded asset hash before treating it as release evidence.

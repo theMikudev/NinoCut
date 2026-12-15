@@ -78,6 +78,18 @@ jobs:
             -Exe (Resolve-Path target/release/ninocut.exe) `
             -Report docs/install-matrix-report.json
 
+      - name: Verify matrix provenance
+        shell: pwsh
+        run: |
+          $report = Get-Content docs/install-matrix-report.json -Raw | ConvertFrom-Json
+          if ($report.source_commit -ne "${{ github.sha }}") {
+            throw "matrix source_commit '$($report.source_commit)' does not match '${{ github.sha }}'"
+          }
+          $hash = (Get-FileHash target/release/ninocut.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($report.executable_sha256 -ne $hash) {
+            throw "matrix executable_sha256 does not match the built EXE"
+          }
+
       - name: Create checksum
         shell: pwsh
         run: |
@@ -103,10 +115,23 @@ jobs:
           if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+') { throw "release tag must look like v0.1.1, got $tag" }
           $json = & target/release/ninocut.exe version --json | ConvertFrom-Json
           if ("v$($json.data.version)" -ne $tag) { throw "binary version v$($json.data.version) does not match tag $tag" }
+          $sha = "${{ github.sha }}"
+          $remoteTag = git ls-remote --tags origin "refs/tags/$tag" 2>$null
+          if (-not $remoteTag) {
+            git tag $tag $sha
+            git push origin $tag
+          } else {
+            git fetch --force origin "refs/tags/$tag:refs/tags/$tag" 2>$null
+            $tagCommit = (git rev-list -n 1 $tag 2>$null | Select-Object -First 1)
+            if ($tagCommit -ne $sha) { throw "tag $tag points to $tagCommit, not $sha" }
+          }
+          $signNote = if ($env:CODESIGN_PFX_BASE64) { "Signed with the repository code-signing certificate." } else { "This executable is unsigned. Verify the published SHA-256 and install-matrix-report.json." }
           gh release create $tag `
             target/release/ninocut.exe `
             target/release/ninocut.exe.sha256 `
+            docs/install-matrix-report.json `
             --repo "${{ github.repository }}" `
             --title "NinoCut $tag" `
             --generate-notes `
+            --notes $signNote `
             --latest

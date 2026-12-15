@@ -1,0 +1,24 @@
+{
+  "backend": "cpu",
+  "build_id": "49508786115-1",
+  "cache": {
+    "budget_bytes": 33554432,
+    "bytes": 33408000,
+    "entries": 145,
+    "max_bytes": 33408000,
+    "max_entries": 145
+  },
+  "completed": true,
+  "determinism_mismatches": 0,
+  "elapsed_seconds": 300,
+  "errors": 0,
+  "frames": 7538,
+  "height": null,
+  "iterations": 7538,
+  "max_rss_bytes": 49242112,
+  "requested_seconds": 300,
+  "schema": "ninocut.soak/v1",
+  "source_commit": "0635dd0c3876008ab113741f8b2c9ccea85b4810",
+  "started_unix": 1797327705,
+  "width": null
+}

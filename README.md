@@ -512,7 +512,8 @@ need a Rust toolchain.
 ## License and third-party components
 
 The license for NinoCut itself has not been chosen yet. Bundled components keep
-their own licenses. In particular, the planned FFmpeg sidecar will be an LGPL
-build with its license and source-offer information shipped inside the
-installation. Fonts, codecs, and plugin SDKs will ship with attribution and
-license texts. No runtime component is downloaded from the network.
+their own licenses. The embedded FFmpeg sidecar is an LGPL build with its
+license and source-offer information shipped inside the installation. Fonts,
+codecs, and plugin SDKs ship with attribution and license texts. No runtime
+component is downloaded automatically; `install --github` is the explicit
+opt-in exception that fetches a release installer.

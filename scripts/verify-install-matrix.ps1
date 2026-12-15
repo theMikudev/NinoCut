@@ -34,7 +34,9 @@ function Record([string]$name, [bool]$ok, [string]$detail) {
     if (-not $ok) { throw "matrix step failed: $name ($detail)" }
 }
 
-$currentVersion = (& $Exe version --json | ConvertFrom-Json).data.version
+$versionJson = & $Exe version --json | ConvertFrom-Json
+$currentVersion = $versionJson.data.version
+$binarySourceCommit = $versionJson.data.source_commit
 if (-not $currentVersion) { throw "cannot read the release version from $Exe" }
 $payload1 = New-Payload "p010" $currentVersion $Exe
 $payload2 = New-Payload "p020" "0.2.0" $Exe
@@ -88,11 +90,16 @@ Record "uninstall" ($r.ExitCode -eq 0 -and $r.Json.ok -eq $true -and $r.Json.dat
 Record "no-residue" (-not (Test-Path $installRoot)) "install root removed"
 
 $repoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
-$sourceCommit = if ($env:NINOCUT_SOURCE_COMMIT) { $env:NINOCUT_SOURCE_COMMIT } else { (git -C $repoRoot rev-parse HEAD 2>$null) }
+$gitCommit = (git -C $repoRoot rev-parse HEAD 2>$null)
+if ($env:NINOCUT_SOURCE_COMMIT -and $binarySourceCommit -and $env:NINOCUT_SOURCE_COMMIT -ne $binarySourceCommit) {
+    throw "binary source_commit $binarySourceCommit does not match NINOCUT_SOURCE_COMMIT $env:NINOCUT_SOURCE_COMMIT"
+}
+$sourceCommit = if ($binarySourceCommit) { $binarySourceCommit } elseif ($env:NINOCUT_SOURCE_COMMIT) { $env:NINOCUT_SOURCE_COMMIT } else { $gitCommit }
 $matrix = [pscustomobject]@{
     schema = "ninocut.install-matrix/v1"
     generated_unix = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     source_commit = if ($sourceCommit) { $sourceCommit.Trim() } else { $null }
+    binary_version = $currentVersion
     executable = $Exe
     executable_sha256 = (Get-FileHash $Exe -Algorithm SHA256).Hash.ToLowerInvariant()
     test_root = $root

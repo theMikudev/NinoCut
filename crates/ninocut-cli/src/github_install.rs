@@ -4,7 +4,7 @@
 //! offline-first. The downloaded installer is verified against the release
 //! asset digest or a `*.sha256` asset before it is executed.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
@@ -92,8 +92,17 @@ pub fn install(request: &GitHubInstallRequest) -> Result<serde_json::Value, Stri
     verify_checksum(&release, asset, &bytes, token.as_deref())?;
 
     let temporary = temporary_path();
-    std::fs::write(&temporary, &bytes)
-        .map_err(|error| format!("write downloaded installer: {error}"))?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|error| format!("create downloaded installer: {error}"))?;
+    if let Err(error) = file.write_all(&bytes) {
+        drop(file);
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("write downloaded installer: {error}"));
+    }
+    drop(file);
     let mut command = Command::new(&temporary);
     command
         .arg("install")
@@ -103,9 +112,13 @@ pub fn install(request: &GitHubInstallRequest) -> Result<serde_json::Value, Stri
     if request.no_path {
         command.arg("--no-path");
     }
-    let output = command
-        .output()
-        .map_err(|error| format!("run downloaded installer: {error}"))?;
+    let output = match command.output() {
+        Ok(output) => output,
+        Err(error) => {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(format!("run downloaded installer: {error}"));
+        }
+    };
     let _ = std::fs::remove_file(&temporary);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let envelope: serde_json::Value = serde_json::from_str(stdout.trim()).map_err(|error| {
@@ -163,8 +176,11 @@ fn get_json(url: &str, token: Option<&str>) -> Result<Release, String> {
     let response = request(url, token)
         .call()
         .map_err(|error| format!("GitHub API request: {error}"))?;
-    let text = response
-        .into_string()
+    let mut text = String::new();
+    response
+        .into_reader()
+        .take(2 * 1024 * 1024)
+        .read_to_string(&mut text)
         .map_err(|error| format!("GitHub release body: {error}"))?;
     serde_json::from_str(&text).map_err(|error| format!("GitHub release JSON: {error}"))
 }
