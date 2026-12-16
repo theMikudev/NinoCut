@@ -99,6 +99,7 @@
 ## Commits and repository hygiene
 
 - Create a Git commit when each logical implementation change is finished and ready for CI. Do not leave finished changes uncommitted.
+- Keep branches temporary. Create a branch only for as long as an in-progress change needs it, merge it back into `main` when complete, and delete the old local and remote branch immediately afterward. At completion only `main` should remain; do not leave stale feature, debug, or experiment branches.
 - Do not commit partial or in-progress work as though it were complete.
 - If GitHub Actions reports a failure after the commit, fix the cause and commit the follow-up change; do not hide or bypass the failure.
 - Keep commits focused on the completed change. Do not include unrelated user changes, generated files, secrets, credentials, logs, caches, or build outputs.
