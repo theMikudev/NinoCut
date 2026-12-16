@@ -188,8 +188,8 @@ fn svg_contains_expected_labels_values_and_dimensions() {
     assert!(svg.contains(">100.0<"));
     assert!(svg.contains(">100.0%<"));
     assert!(svg.contains("Per instance @ 100"));
-    assert!(svg.contains("10.0 MiB / 25.0% CPU"));
-    assert!(svg.contains("40.0 MiB / 100.0% CPU"));
+    assert!(svg.contains("idle 10.0 MiB RSS, active 40.0 MiB RSS"));
+    assert!(svg.contains("machine CPU load: idle 25.0%, active 100.0%"));
     assert!(svg.contains("GPU memory: n/a on this runner"));
     assert!(svg.ends_with("</svg>\n"));
 }
