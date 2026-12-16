@@ -1,0 +1,66 @@
+name: Plugin Marketplace Index
+
+on:
+  schedule:
+    - cron: "0 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: plugin-marketplace-index
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  rebuild-marketplace-index:
+    name: Rebuild plugin marketplace index
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Verify required tools
+        run: |
+          command -v curl
+          command -v jq
+          curl --version
+          jq --version
+
+      - name: Rebuild marketplace.json
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./.github/scripts/index-plugin-marketplace.sh
+
+      - name: Validate marketplace.json
+        run: |
+          jq -e '
+            type == "object"
+            and .schema == "ninocut.marketplace-index/v1"
+            and (.plugins | type == "array")
+            and all(.plugins[];
+              type == "object"
+              and ((keys | sort) == ["name", "repository"])
+              and (.name | type == "string" and length > 0)
+              and (.repository | type == "string" and test("^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"))
+            )
+            and ((.plugins | map(.repository) | length) == (.plugins | map(.repository) | unique | length))
+            and (.plugins == (.plugins | sort_by([.name, .repository])))
+          ' marketplace.json >/dev/null
+
+      - name: Commit and push marketplace.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet -- marketplace.json; then
+            echo "Plugin marketplace index is unchanged; nothing to commit."
+            exit 0
+          fi
+          git add -- marketplace.json
+          git commit -m "chore: update plugin marketplace index" -- marketplace.json
+          git pull --rebase origin main
+          git push origin HEAD:main

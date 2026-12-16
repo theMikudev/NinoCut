@@ -104,6 +104,38 @@ artifact, and commits the updated graph and data to `main` when changed. The
 SVG embeds the newest release version dynamically and is shown in the README
 below the soak/After Effects comparison statistics.
 
+## Plugin Marketplace Index workflow (`.github/workflows/plugin-marketplace.yml`)
+
+Runs hourly (`cron: "0 * * * *"`) and on manual `workflow_dispatch`.
+The workflow checks out `main` and completely rebuilds `marketplace.json` at the
+repository root from the GitHub Search API query
+`https://api.github.com/search/repositories?q=topic%3ANinoCut-marketplace&per_page=100&page=N`
+(request headers include `Accept: application/vnd.github+json`,
+`X-GitHub-Api-Version: 2022-11-28`, and a `User-Agent`; `GITHUB_TOKEN` is sent
+as `Authorization: Bearer`).
+
+- **Pagination:** requests `per_page=100`, stops when a page returns fewer than
+  100 items, and caps at 10 pages (GitHub's 1000-result search limit).
+- **Rate-limit budget:** sleeps at least 6 seconds between search requests
+  (`MARKETPLACE_SLEEP_SECONDS`, default 6), respecting GitHub's 10 search
+  requests/minute budget for up to 1000 repositories/minute. Transient errors
+  and 403/429 rate-limit responses use bounded retries and honor
+  `Retry-After` (and `x-ratelimit-reset`) with a bounded wait.
+- **Output:** only repositories with non-empty `name` and `html_url` are
+  included, deduplicated by repository link, and sorted deterministically by
+  `name` then `repository` under schema `ninocut.marketplace-index/v1`. The
+  script writes `marketplace.json` atomically (temporary file plus rename) and
+  prints a summary line with request, page, and plugin counts.
+- **Validation and commit:** the workflow validates the generated JSON
+  (schema, entry shape, unique repositories, sorted order). When
+  `marketplace.json` changed, it commits only that file to `main` as
+  `github-actions[bot]` with message
+  `chore: update plugin marketplace index` and pushes to `main`; unchanged
+  runs finish without a commit.
+- **Permissions:** `contents: write` with the workflow `github.token`;
+  concurrency group `plugin-marketplace-index` serializes runs without
+  cancelling an in-progress run, and the job timeout is 20 minutes.
+
 ## Local vs runner
 
 - Local runs are development feedback; GitHub Actions is authoritative for
