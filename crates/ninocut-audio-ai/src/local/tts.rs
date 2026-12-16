@@ -109,13 +109,6 @@ impl OnnxInput {
         }
     }
 
-    fn datum_type(&self) -> DatumType {
-        match self.data {
-            OnnxData::I64(_) => DatumType::I64,
-            OnnxData::F32(_) => DatumType::F32,
-        }
-    }
-
     fn len(&self) -> usize {
         match &self.data {
             OnnxData::I64(data) => data.len(),
@@ -176,7 +169,7 @@ pub(super) fn run_onnx_model(
 
     let mut ordered: Vec<&OnnxInput> = Vec::with_capacity(inputs.len());
     let mut used = vec![false; inputs.len()];
-    for (index, outlet) in outlets.iter().enumerate() {
+    for outlet in &outlets {
         let node_name = model.node(outlet.node).name.clone();
         let input_index = inputs
             .iter()
@@ -203,14 +196,6 @@ pub(super) fn run_onnx_model(
                 input.len()
             )));
         }
-        model
-            .set_input_fact(
-                index,
-                InferenceFact::dt_shape(input.datum_type(), input.shape.clone()),
-            )
-            .map_err(|error| {
-                protocol_error(&format!("set ONNX input fact '{}'", input.name), error)
-            })?;
         ordered.push(input);
     }
 

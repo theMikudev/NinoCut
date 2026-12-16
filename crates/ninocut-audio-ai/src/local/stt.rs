@@ -803,29 +803,14 @@ mod parakeet {
         decoder_model
             .set_output_names(["outputs", "output_states_1", "output_states_2"])
             .map_err(|error| map_failure("bind decoder_joint-model.onnx outputs", error))?;
-        set_input_facts(
-            &mut decoder_model,
+        validate_inputs(
+            &decoder_model,
             &[
-                (
-                    "encoder_outputs",
-                    fact(DatumType::F32, &[1, ENCODER_DIM, 1]),
-                ),
-                ("targets", fact(DatumType::I32, &[1, 1])),
-                ("target_length", fact(DatumType::I32, &[1])),
-                (
-                    "input_states_1",
-                    fact(
-                        DatumType::F32,
-                        &[DECODER_STATE_LAYERS, 1, DECODER_HIDDEN],
-                    ),
-                ),
-                (
-                    "input_states_2",
-                    fact(
-                        DatumType::F32,
-                        &[DECODER_STATE_LAYERS, 1, DECODER_HIDDEN],
-                    ),
-                ),
+                "encoder_outputs",
+                "targets",
+                "target_length",
+                "input_states_1",
+                "input_states_2",
             ],
         )?;
         let decoder_plan = decoder_model
@@ -1110,41 +1095,26 @@ mod parakeet {
         Ok(tokens)
     }
 
-    fn fact(datum_type: DatumType, shape: &[usize]) -> InferenceFact {
-        InferenceFact::dt_shape(datum_type, shape.iter().copied())
-    }
-
-    fn set_input_facts(
-        model: &mut InferenceModel,
-        inputs: &[(&str, InferenceFact)],
-    ) -> Result<(), AiError> {
+    fn validate_inputs(model: &InferenceModel, expected: &[&str]) -> Result<(), AiError> {
         let input_names: Vec<String> = model
             .input_outlets()
             .map_err(|error| map_failure("inspect ONNX model inputs", error))?
             .iter()
             .map(|outlet| model.node(outlet.node).name.clone())
             .collect();
-        if input_names.len() != inputs.len() {
+        if input_names.len() != expected.len() {
             return Err(AiError::Protocol(format!(
                 "unexpected ONNX input count: expected {}, found {} ({input_names:?})",
-                inputs.len(),
+                expected.len(),
                 input_names.len()
             )));
         }
-        let mut assignments: Vec<(usize, InferenceFact)> = Vec::with_capacity(inputs.len());
-        for &(name, ref value) in inputs {
-            let index = input_names
-                .iter()
-                .position(|candidate| candidate.as_str() == name)
-                .ok_or_else(|| {
-                    AiError::Protocol(format!("ONNX model is missing input '{name}'"))
-                })?;
-            assignments.push((index, InferenceFact::clone(value)));
-        }
-        for (index, value) in assignments {
-            model
-                .set_input_fact(index, value)
-                .map_err(|error| map_failure("set ONNX input shape", error))?;
+        for name in expected {
+            if !input_names.iter().any(|candidate| candidate == name) {
+                return Err(AiError::Protocol(format!(
+                    "ONNX model is missing input '{name}'"
+                )));
+            }
         }
         Ok(())
     }
@@ -1161,13 +1131,7 @@ mod parakeet {
         inference_model
             .set_output_names(["features", "features_lens"])
             .map_err(|error| map_failure("bind nemo128.onnx outputs", error))?;
-        set_input_facts(
-            &mut inference_model,
-            &[
-                ("waveforms", fact(DatumType::F32, &[1, sample_count])),
-                ("waveforms_lens", fact(DatumType::I64, &[1])),
-            ],
-        )?;
+        validate_inputs(&inference_model, &["waveforms", "waveforms_lens"])?;
         let plan = inference_model
             .into_optimized()
             .map_err(|error| map_failure("optimize nemo128.onnx", error))?
@@ -1245,16 +1209,7 @@ mod parakeet {
         inference_model
             .set_output_names(["outputs", "encoded_lengths"])
             .map_err(|error| map_failure("bind encoder-model.onnx outputs", error))?;
-        set_input_facts(
-            &mut inference_model,
-            &[
-                (
-                    "audio_signal",
-                    fact(DatumType::F32, &[1, NEMO_FEATURES, frames]),
-                ),
-                ("length", fact(DatumType::I64, &[1])),
-            ],
-        )?;
+        validate_inputs(&inference_model, &["audio_signal", "length"])?;
         let plan = inference_model
             .into_optimized()
             .map_err(|error| map_failure("optimize encoder-model.onnx", error))?

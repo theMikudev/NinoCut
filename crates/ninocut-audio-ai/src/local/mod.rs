@@ -11,6 +11,11 @@ mod tts;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+/// tract and candle recurse through model graphs; the 1 MiB default Windows
+/// main-thread stack overflows on the curated ONNX/TTS graphs, so bundled
+/// inference runs on a scoped worker thread with a larger stack.
+const INFERENCE_STACK_BYTES: usize = 64 * 1024 * 1024;
+
 use sha2::{Digest, Sha256};
 
 use crate::http::TtsRequest;
@@ -162,32 +167,52 @@ fn hash_file(path: &Path) -> Result<String, AiError> {
 }
 
 /// Run bundled TTS for a `runtime = "bundled"` provider.
+fn run_in_inference_worker<T: Send>(
+    task: impl FnOnce() -> Result<T, AiError> + Send,
+) -> Result<T, AiError> {
+    std::thread::scope(|scope| {
+        let handle = std::thread::Builder::new()
+            .name("ninocut-local-inference".to_string())
+            .stack_size(INFERENCE_STACK_BYTES)
+            .spawn_scoped(scope, task)
+            .map_err(|error| AiError::Io(format!("spawn local inference worker: {error}")))?;
+        handle
+            .join()
+            .map_err(|_| AiError::Protocol("bundled local inference worker panicked".to_string()))?
+    })
+}
+
+/// Run bundled TTS for a `runtime = "bundled"` provider.
 pub(crate) fn synthesize_local(
     provider: &Provider,
     request: &TtsRequest<'_>,
 ) -> Result<Vec<u8>, AiError> {
-    let root = default_models_root();
-    let model = load_model(&root, &provider.model, ProviderKind::Tts)?;
-    match model.runtime.as_str() {
-        "kokoro-onnx" | "kitten-onnx" => tts::synthesize(&model, request),
-        other => Err(AiError::Unsupported(format!(
-            "model '{}' uses unsupported bundled TTS runtime '{other}'",
-            model.manifest.name
-        ))),
-    }
+    run_in_inference_worker(|| {
+        let root = default_models_root();
+        let model = load_model(&root, &provider.model, ProviderKind::Tts)?;
+        match model.runtime.as_str() {
+            "kokoro-onnx" | "kitten-onnx" => tts::synthesize(&model, request),
+            other => Err(AiError::Unsupported(format!(
+                "model '{}' uses unsupported bundled TTS runtime '{other}'",
+                model.manifest.name
+            ))),
+        }
+    })
 }
 
 /// Run bundled STT for a `runtime = "bundled"` provider.
 pub(crate) fn transcribe_local(provider: &Provider, audio: &[u8]) -> Result<String, AiError> {
-    let root = default_models_root();
-    let model = load_model(&root, &provider.model, ProviderKind::Stt)?;
-    match model.runtime.as_str() {
-        "whisper-candle" | "parakeet-onnx" => stt::transcribe(&model, audio),
-        other => Err(AiError::Unsupported(format!(
-            "model '{}' uses unsupported bundled STT runtime '{other}'",
-            model.manifest.name
-        ))),
-    }
+    run_in_inference_worker(|| {
+        let root = default_models_root();
+        let model = load_model(&root, &provider.model, ProviderKind::Stt)?;
+        match model.runtime.as_str() {
+            "whisper-candle" | "parakeet-onnx" => stt::transcribe(&model, audio),
+            other => Err(AiError::Unsupported(format!(
+                "model '{}' uses unsupported bundled STT runtime '{other}'",
+                model.manifest.name
+            ))),
+        }
+    })
 }
 
 /// Decode a PCM16 WAV input and downmix it to mono f32 samples in [-1, 1].
@@ -269,7 +294,10 @@ pub(crate) fn encode_mono_wav_f32(samples: &[f32], sample_rate: u32) -> Result<V
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_wav_mono_f32, encode_mono_wav_f32, load_model, resample_linear};
+    use super::{
+        decode_wav_mono_f32, encode_mono_wav_f32, load_model, resample_linear,
+        run_in_inference_worker,
+    };
     use crate::models::{MODEL_SCHEMA, ModelFile, ModelManifest};
     use crate::{AiError, ProviderKind};
     use sha2::{Digest, Sha256};
@@ -391,6 +419,21 @@ mod tests {
         assert_eq!(decoded.len(), samples.len());
         assert!((decoded[1] - 0.5).abs() < 0.001);
         assert!((decoded[2] + 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn inference_worker_propagates_results_errors_and_panics() {
+        assert_eq!(
+            run_in_inference_worker(|| Ok::<u32, AiError>(7)).unwrap(),
+            7
+        );
+        let error = run_in_inference_worker::<()>(|| {
+            Err(AiError::Config("bad input".to_string()))
+        })
+        .unwrap_err();
+        assert_eq!(error.code(), "invalid_config");
+        let panic = run_in_inference_worker::<()>(|| panic!("test panic")).unwrap_err();
+        assert!(matches!(panic, AiError::Protocol(_)));
     }
 
     #[test]
