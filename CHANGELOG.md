@@ -7,6 +7,8 @@ may contain breaking changes.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-16
+
 ### Removed
 
 - Removed the optional `mcp` command, `ninocut-mcp` crate, and MCP stdio
@@ -413,6 +415,18 @@ may contain breaking changes.
   `capabilities --json` and `ROADMAP.md` for the current truth.
 
 ## Release history
+
+### 1.1.0 - 2026-12-16
+
+Post-1.0 milestones M18-M21: current-frame HTML export with parity metadata
+and per-node raster fallback, normal-editor engine model extensions (node
+masks, native gradients, vector paths, color-adjust/glow effects, timeline
+clip fades, track gain/pan/solo, slide/dip transitions, deterministic 48 kHz
+engine audio mixing), folder-owned session watcher with strict session IDs and
+resume, and the full AI-agent-first editor CLI under strict sessions. Also
+includes the vendored tract-linalg FMA store fix for cross-CPU local AI
+inference, the bundled skills zip release asset, the restyled usage benchmark
+card, and the temporary-branch cleanup rule.
 
 ### 1.0.0 - 2026-12-15
 

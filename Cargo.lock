@@ -2157,7 +2157,7 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "ninocut-3d"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.13.1",
  "bytemuck",
@@ -2173,7 +2173,7 @@ dependencies = [
 
 [[package]]
 name = "ninocut-anim"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ninocut-core",
  "serde",
@@ -2182,7 +2182,7 @@ dependencies = [
 
 [[package]]
 name = "ninocut-audio-ai"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "candle-core",
@@ -2202,7 +2202,7 @@ dependencies = [
 
 [[package]]
 name = "ninocut-cli"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "clap",
  "ed25519-dalek",
@@ -2234,7 +2234,7 @@ dependencies = [
 
 [[package]]
 name = "ninocut-codec"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "jpeg-decoder",
  "jpeg-encoder",
@@ -2247,7 +2247,7 @@ dependencies = [
 
 [[package]]
 name = "ninocut-conformance"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "blake3",
  "ninocut-3d",
@@ -2268,7 +2268,7 @@ dependencies = [
 
 [[package]]
 name = "ninocut-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2276,7 +2276,7 @@ dependencies = [
 
 [[package]]
 name = "ninocut-daemon"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ninocut-core",
  "serde",
@@ -2285,7 +2285,7 @@ dependencies = [
 
 [[package]]
 name = "ninocut-engine"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ninocut-3d",
  "ninocut-anim",
@@ -2300,7 +2300,7 @@ dependencies = [
 
 [[package]]
 name = "ninocut-html"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "cssparser",
  "html5ever",
@@ -2312,7 +2312,7 @@ dependencies = [
 
 [[package]]
 name = "ninocut-install"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "blake3",
  "ninocut-core",
@@ -2325,7 +2325,7 @@ dependencies = [
 
 [[package]]
 name = "ninocut-otio"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ninocut-anim",
  "ninocut-core",
@@ -2335,7 +2335,7 @@ dependencies = [
 
 [[package]]
 name = "ninocut-plugins"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "blake3",
  "ed25519-dalek",
@@ -2349,7 +2349,7 @@ dependencies = [
 
 [[package]]
 name = "ninocut-render"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -2363,7 +2363,7 @@ dependencies = [
 
 [[package]]
 name = "ninocut-resource"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2371,7 +2371,7 @@ dependencies = [
 
 [[package]]
 name = "ninocut-scene"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "blake3",
  "ninocut-anim",
@@ -2382,7 +2382,7 @@ dependencies = [
 
 [[package]]
 name = "ninocut-schemas"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ninocut-anim",
  "ninocut-core",
@@ -2395,7 +2395,7 @@ dependencies = [
 
 [[package]]
 name = "ninocut-text"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "cosmic-text",
  "ninocut-core",
@@ -2406,7 +2406,7 @@ dependencies = [
 
 [[package]]
 name = "ninocut-update"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ninocut-core",
  "ninocut-install",
@@ -2416,7 +2416,7 @@ dependencies = [
 
 [[package]]
 name = "ninocut-verify"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ninocut-core",
  "png 0.18.1",
