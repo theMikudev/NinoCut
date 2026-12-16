@@ -122,14 +122,10 @@ fn run_hidden_mode(raw_args: &[std::ffi::OsString]) -> Option<ExitCode> {
             }
         }
         "__updater" => {
-            let args: Vec<String> = raw_args
-                .iter()
-                .skip(2)
-                .map(|argument| argument.to_string_lossy().into_owned())
-                .collect();
+            let args: Vec<std::ffi::OsString> = raw_args.iter().skip(2).cloned().collect();
             let source = args
                 .iter()
-                .position(|argument| argument == "--source")
+                .position(|argument| argument.to_str() == Some("--source"))
                 .and_then(|index| args.get(index + 1))
                 .map(PathBuf::from);
             let code = ninocut_update::helper::main_entry(args);
