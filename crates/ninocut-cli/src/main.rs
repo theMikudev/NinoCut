@@ -8,6 +8,7 @@ mod mcp_mode;
 mod otio_import;
 mod output;
 mod process_launch;
+mod resource_runtime;
 mod session;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -51,7 +52,11 @@ fn main() -> ExitCode {
     if let Some(code) = daemon_mode::maybe_run() {
         return code;
     }
-    let raw_args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let mut raw_args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some(code) = run_hidden_mode(&raw_args) {
+        return code;
+    }
+    raw_args = preprocess_setup_arguments(raw_args);
     let json_requested = raw_args.iter().any(|arg| arg == "--json");
 
     let cli = match Cli::try_parse_from(&raw_args) {
@@ -84,6 +89,96 @@ fn main() -> ExitCode {
             ExitCode::from(error.code.exit_code())
         }
     }
+}
+
+/// Run internal helper modes used by the installer and updater before
+/// normal CLI parsing.
+fn run_hidden_mode(raw_args: &[std::ffi::OsString]) -> Option<ExitCode> {
+    let mode = raw_args.get(1).and_then(|value| value.to_str())?;
+    match mode {
+        "__export-assets" => {
+            let directory = raw_args.get(2).map(PathBuf::from).unwrap_or_default();
+            if directory.as_os_str().is_empty() {
+                eprintln!("ninocut: __export-assets requires a directory");
+                return Some(ExitCode::from(
+                    ErrorCode::InvalidArgument.exit_code() as u8,
+                ));
+            }
+            match write_bundled_assets_to_dir(&directory) {
+                Ok(written) => {
+                    println!(
+                        "{}",
+                        serde_json::json!({ "ok": true, "data": { "written": written } })
+                    );
+                    Some(ExitCode::SUCCESS)
+                }
+                Err(error) => {
+                    println!(
+                        "{}",
+                        serde_json::json!({ "ok": false, "error": error })
+                    );
+                    Some(ExitCode::from(error.code.exit_code() as u8))
+                }
+            }
+        }
+        "__updater" => {
+            let args: Vec<String> = raw_args
+                .iter()
+                .skip(2)
+                .map(|argument| argument.to_string_lossy().into_owned())
+                .collect();
+            let source = args
+                .iter()
+                .position(|argument| argument == "--source")
+                .and_then(|index| args.get(index + 1))
+                .map(PathBuf::from);
+            let code = ninocut_update::helper::main_entry(args);
+            if code == 0 {
+                if let Some(source) = source {
+                    let _ = std::fs::remove_dir_all(source);
+                }
+            }
+            Some(ExitCode::from(code as u8))
+        }
+        _ => None,
+    }
+}
+
+/// The setup executable is the same engine binary under the release installer
+/// name. With no arguments or with install flags it defaults to `install`.
+fn preprocess_setup_arguments(mut raw_args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    let Some(program) = raw_args.first() else {
+        return raw_args;
+    };
+    let stem = Path::new(program)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("");
+    if !stem.eq_ignore_ascii_case("NinoCut-Setup") && !stem.eq_ignore_ascii_case("ninocut-setup") {
+        return raw_args;
+    }
+    if raw_args.len() == 1 {
+        raw_args.push("install".into());
+        return raw_args;
+    }
+    let install_flags = [
+        "--path",
+        "--no-path",
+        "--json",
+        "--from",
+        "--github",
+        "--tag",
+        "--asset",
+        "--github-token",
+    ];
+    if raw_args
+        .get(1)
+        .and_then(|value| value.to_str())
+        .is_some_and(|first| install_flags.contains(&first))
+    {
+        raw_args.insert(1, "install".into());
+    }
+    raw_args
 }
 
 fn dispatch(
@@ -144,7 +239,14 @@ fn dispatch(
             frames,
             min_task_bytes,
             probe,
-        } => dispatch_resources(config, frames.as_deref(), min_task_bytes, probe, output),
+        } => dispatch_resources(
+            config,
+            frames.as_deref(),
+            min_task_bytes,
+            probe,
+            session_id,
+            output,
+        ),
         Command::Logs { tail } => dispatch_daemon_logs(tail, output),
         Command::Plugin { command } => dispatch_plugin(command, output),
         Command::Ai { command } => dispatch_ai(command, session_id, output),
@@ -180,7 +282,8 @@ fn dispatch(
             path,
             version,
             from,
-        } => dispatch_update(check, path, version, from, output),
+            github,
+        } => dispatch_update(check, path, version, from, github, output),
         Command::Capture {
             project,
             frame,
@@ -491,7 +594,7 @@ impl MediaContext {
             return Ok(None);
         };
         if self.ffmpeg.is_none() {
-            self.ffmpeg = Some(Ffmpeg::find().map_err(video_error)?);
+            self.ffmpeg = Some(find_ffmpeg().map_err(video_error)?);
         }
         let info = if let Some(info) = self.probes.get(asset) {
             info.clone()
@@ -570,7 +673,7 @@ impl MediaContext {
                 continue;
             };
             if self.ffmpeg.is_none() {
-                self.ffmpeg = Some(Ffmpeg::find().map_err(video_error)?);
+                self.ffmpeg = Some(find_ffmpeg().map_err(video_error)?);
             }
 
             let info = if let Some(cached) = self.probes.get(asset) {
@@ -1985,14 +2088,52 @@ fn dispatch_session(
     output: Output,
 ) -> Result<(), ErrorInfo> {
     match command {
-        SessionCommand::Start { folder, id } => {
-            let record = session::start(&folder, id.as_deref())?;
+        SessionCommand::Start {
+            folder,
+            id,
+            no_limit,
+            limit_ram,
+            min_ram,
+            sample_seconds,
+        } => {
+            let min_ram_bytes = match min_ram.as_deref() {
+                Some(value) => resource_runtime::parse_byte_size(value)?,
+                None => resource_runtime::default_min_ram_bytes(),
+            };
+            let resource_limit = if no_limit {
+                ninocut_resource::AdaptiveConfig {
+                    mode: ninocut_resource::LimitMode::Unlimited,
+                    min_ram_bytes,
+                    fixed_ram_bytes: None,
+                    sample_interval_seconds: sample_seconds,
+                }
+            } else if let Some(value) = limit_ram.as_deref() {
+                ninocut_resource::AdaptiveConfig {
+                    mode: ninocut_resource::LimitMode::Fixed,
+                    min_ram_bytes,
+                    fixed_ram_bytes: Some(resource_runtime::parse_byte_size(value)?),
+                    sample_interval_seconds: sample_seconds,
+                }
+            } else {
+                ninocut_resource::AdaptiveConfig {
+                    mode: ninocut_resource::LimitMode::Auto,
+                    min_ram_bytes,
+                    fixed_ram_bytes: None,
+                    sample_interval_seconds: sample_seconds,
+                }
+            };
+            let record = session::start_with_limit(&folder, id.as_deref(), resource_limit)?;
             let summary = record.summary();
             if output.is_json() {
                 output.success("session.start", &summary)
             } else {
                 println!("started session {} in {}", summary.id, summary.folder);
                 println!("project: {}", summary.project.as_deref().unwrap_or("none"));
+                println!(
+                    "resource limit: {} (sample interval {}s)",
+                    summary.resource_limit.mode.as_str(),
+                    summary.resource_limit.sample_interval_seconds
+                );
                 Ok(())
             }
         }
@@ -2033,6 +2174,15 @@ fn dispatch_session(
                 println!("folder:   {}", summary.folder);
                 println!("project:  {}", summary.project.as_deref().unwrap_or("none"));
                 println!("created:  {}", summary.created_unix);
+                println!(
+                    "resources: {} (min {} MiB, sample {}s)",
+                    summary.resource_limit.mode.as_str(),
+                    summary.resource_limit.min_ram_bytes / (1024 * 1024),
+                    summary.resource_limit.sample_interval_seconds
+                );
+                if let Some(fixed) = summary.resource_limit.fixed_ram_bytes {
+                    println!("fixed RAM: {} MiB", fixed / (1024 * 1024));
+                }
                 Ok(())
             }
         }
@@ -2402,6 +2552,7 @@ fn dispatch_resources(
     frames: Option<&str>,
     min_task_bytes: u64,
     probe: bool,
+    session_id: Option<&str>,
     output: Output,
 ) -> Result<(), ErrorInfo> {
     let config = match config {
@@ -2477,12 +2628,29 @@ fn dispatch_resources(
             }))
         })
         .transpose()?;
+    let adaptive_config = match session_id {
+        Some(id) => Some(session::load(id)?.resource_limit),
+        None => None,
+    };
+    let adaptive = if probe || adaptive_config.is_some() {
+        let effective = adaptive_config.clone().unwrap_or_default();
+        let active_sessions = session::list()
+            .map(|records| u32::try_from(records.len()).unwrap_or(u32::MAX))
+            .unwrap_or(1)
+            .max(1);
+        let measurement = resource_runtime::measure_now(active_sessions)?;
+        Some(effective.evaluate(&measurement))
+    } else {
+        None
+    };
     let payload = serde_json::json!({
         "config": config,
         "snapshot": snapshot,
         "plan": plan,
         "min_task_bytes": min_task_bytes,
         "probe": probe_report,
+        "adaptive_config": adaptive_config,
+        "adaptive": adaptive,
     });
     if output.is_json() {
         output.success("resources", &payload)
@@ -2498,6 +2666,15 @@ fn dispatch_resources(
             println!(
                 "split plan: {} frame(s) in {} chunk(s)",
                 plan["total_frames"], plan["chunks"].as_array().map_or(0, Vec::len)
+            );
+        }
+        if let Some(adaptive) = &adaptive {
+            println!(
+                "adaptive limit: {} (effective RAM {:?} bytes, pressure {}, throttle {}%)",
+                adaptive.mode.as_str(),
+                adaptive.effective_ram_bytes,
+                adaptive.pressure.as_str(),
+                adaptive.throttle_percent
             );
         }
         Ok(())
@@ -2939,6 +3116,8 @@ struct RenderSummary {
     split_workers: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     split_devices: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limiter: Option<resource_runtime::LimiterReport>,
 }
 
 fn dispatch_render(
@@ -3030,8 +3209,9 @@ fn render_start(
         ));
     }
 
+    let session_record = active_session(session_id)?;
     let output_path = output_path.unwrap_or_else(|| project.with_extension("mp4"));
-    let output_path = match active_session(session_id)? {
+    let output_path = match &session_record {
         Some(record) => session::ensure_within(&record.folder, &output_path)?,
         None => output_path,
     };
@@ -3164,6 +3344,10 @@ fn render_start(
     }
 
     let renderer = select_renderer(backend)?;
+    let mut limiter = resource_runtime::SampledLimiter::for_record(session_record.as_ref())?;
+    if let Some(limiter) = limiter.as_mut() {
+        limiter.start(&renderer)?;
+    }
 
     let options = RenderOptions {
         width: Some(width),
@@ -3195,7 +3379,7 @@ fn render_start(
         };
         frame.save_png(&output_path).map_err(render_error)?;
     } else if extension == "mp4" {
-        let ffmpeg = Ffmpeg::find().map_err(video_error)?;
+        let ffmpeg = find_ffmpeg().map_err(video_error)?;
         if let Some(jobs) = split {
             split_report = Some(render_split_mp4(
                 SplitRenderRequest {
@@ -3245,6 +3429,7 @@ fn render_start(
                 }
             };
             for frame_index in start..end {
+                let frame_started = std::time::Instant::now();
                 let rendered = render_timeline_frame(
                     &renderer,
                     &input,
@@ -3259,6 +3444,9 @@ fn render_start(
                     None => rendered.frame,
                 };
                 encoder.write_frame(&frame).map_err(video_error)?;
+                if let Some(limiter) = limiter.as_mut() {
+                    limiter.throttle_after_frame(&renderer, frame_started.elapsed())?;
+                }
             }
             encoder.finish().map_err(video_error)?;
             if let Some(path) = &timeline_audio {
@@ -3287,6 +3475,7 @@ fn render_start(
         split_devices: split_report
             .as_ref()
             .map(|report| report.devices.clone()),
+        limiter: limiter.as_ref().map(resource_runtime::SampledLimiter::report),
     };
     if output.is_json() {
         output.success("render.start", &summary)
@@ -3765,6 +3954,8 @@ struct CaptureSummary {
     height: u32,
     backend: String,
     warnings: Vec<RenderWarning>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limiter: Option<resource_runtime::LimiterReport>,
 }
 
 fn dispatch_capture(
@@ -3796,6 +3987,11 @@ fn dispatch_capture(
     }
 
     let renderer = select_renderer(backend)?;
+    let session_record = active_session(session_id)?;
+    let mut limiter = resource_runtime::SampledLimiter::for_record(session_record.as_ref())?;
+    if let Some(limiter) = limiter.as_mut() {
+        limiter.start(&renderer)?;
+    }
     let output_directory = output_directory.unwrap_or_else(|| {
         project
             .parent()
@@ -3803,7 +3999,7 @@ fn dispatch_capture(
             .unwrap_or_else(|| PathBuf::from("."))
             .join("captures")
     });
-    let output_directory = match active_session(session_id)? {
+    let output_directory = match &session_record {
         Some(record) => session::ensure_within(&record.folder, &output_directory)?,
         None => output_directory,
     };
@@ -3822,6 +4018,7 @@ fn dispatch_capture(
     let mut media = MediaContext::from_input(&input);
 
     for frame_index in start..end {
+        let frame_started = std::time::Instant::now();
         let rendered = render_timeline_frame(
             &renderer,
             &input,
@@ -3834,6 +4031,9 @@ fn dispatch_capture(
         let path = output_directory.join(frame_file_name(frame_index));
         rendered.frame.save_png(&path).map_err(render_error)?;
         files.push(path.display().to_string());
+        if let Some(limiter) = limiter.as_mut() {
+            limiter.throttle_after_frame(&renderer, frame_started.elapsed())?;
+        }
     }
 
     let summary = CaptureSummary {
@@ -3844,6 +4044,7 @@ fn dispatch_capture(
         height,
         backend: format!("{:?}", renderer.backend()).to_ascii_lowercase(),
         warnings,
+        limiter: limiter.as_ref().map(resource_runtime::SampledLimiter::report),
     };
     if output.is_json() {
         output.success("capture", &summary)
@@ -3887,7 +4088,7 @@ fn mix_timeline_audio(
         .iter()
         .any(|track| !track.muted && track.kind == ninocut_anim::TrackKind::Audio)
     {
-        Some(Ffmpeg::find().map_err(video_error)?)
+        Some(find_ffmpeg().map_err(video_error)?)
     } else {
         None
     };
@@ -4068,7 +4269,16 @@ fn bundled_font_book() -> Option<ninocut_text::FontBook> {
             _ => continue,
         }
     }
-    None
+    // Portable single-EXE fallback: load the embedded OFL font without
+    // requiring any files next to the executable.
+    let mut book = ninocut_text::FontBook::empty();
+    book.load_bytes(
+        "NotoSans-Regular.ttf",
+        include_bytes!("../../../assets/fonts/NotoSans-Regular.ttf").to_vec(),
+    )
+    .ok()
+    .filter(|_| book.has_fonts())
+    .map(|_| book)
 }
 
 fn select_renderer(backend: &str) -> Result<SceneRenderer, ErrorInfo> {
@@ -4431,7 +4641,10 @@ const BUNDLED_ASSETS: &[(&str, &[u8])] = &[
 ];
 
 fn write_bundled_assets(layout: &InstallLayout, version: &Version) -> Result<usize, ErrorInfo> {
-    let root = layout.version_dir(version);
+    write_bundled_assets_to_dir(&layout.version_dir(version))
+}
+
+fn write_bundled_assets_to_dir(root: &Path) -> Result<usize, ErrorInfo> {
     let mut written = 0usize;
     for (relative, bytes) in BUNDLED_ASSETS {
         let destination = root.join(relative);
@@ -4450,9 +4663,9 @@ const BUNDLED_FFMPEG_ZIP: &[u8] =
     include_bytes!("../../../assets/ffmpeg/ffmpeg-lgpl-win64.zip");
 
 #[cfg(windows)]
-fn write_bundled_ffmpeg(
-    layout: &InstallLayout,
-    version: &Version,
+fn extract_ffmpeg_zip(
+    bin: &Path,
+    license_destination: Option<&Path>,
 ) -> Result<usize, ErrorInfo> {
     use std::io::Read;
 
@@ -4463,8 +4676,7 @@ fn write_bundled_ffmpeg(
                 format!("embedded FFmpeg zip is invalid: {error}"),
             )
         })?;
-    let bin = layout.bin_dir();
-    std::fs::create_dir_all(&bin)
+    std::fs::create_dir_all(bin)
         .map_err(|error| ErrorInfo::io("create FFmpeg bin directory", error))?;
     let mut written = 0usize;
     for index in 0..archive.len() {
@@ -4479,7 +4691,10 @@ fn write_bundled_ffmpeg(
         }
         let name = entry.name().replace('\\', "/");
         let destination = if name == "LICENSE.txt" {
-            layout.version_dir(version).join("FFMPEG-LICENSE.txt")
+            match license_destination {
+                Some(path) => path.to_path_buf(),
+                None => continue,
+            }
         } else if let Some(file) = name.strip_prefix("bin/") {
             if file.is_empty() || file.contains('/') || file.contains("..") {
                 continue;
@@ -4511,6 +4726,74 @@ fn write_bundled_ffmpeg(
         ));
     }
     Ok(written)
+}
+
+#[cfg(windows)]
+fn write_bundled_ffmpeg(
+    layout: &InstallLayout,
+    version: &Version,
+) -> Result<usize, ErrorInfo> {
+    extract_ffmpeg_zip(
+        &layout.bin_dir(),
+        Some(&layout.version_dir(version).join("FFMPEG-LICENSE.txt")),
+    )
+}
+
+/// Extract the embedded FFmpeg sidecar for portable single-EXE use into the
+/// user cache directory. The extracted directory is reused across runs.
+#[cfg(windows)]
+fn embedded_ffmpeg_dir() -> Result<PathBuf, ErrorInfo> {
+    let cache = default_install_root()
+        .join("cache")
+        .join("ffmpeg-lgpl-win64");
+    if cache.join("ffmpeg.exe").is_file() && cache.join("ffprobe.exe").is_file() {
+        return Ok(cache);
+    }
+    let parent = cache.parent().ok_or_else(|| {
+        ErrorInfo::new(ErrorCode::Internal, "FFmpeg cache path has no parent")
+    })?;
+    std::fs::create_dir_all(parent)
+        .map_err(|error| ErrorInfo::io("create embedded FFmpeg cache", error))?;
+    static EXTRACT_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nonce = EXTRACT_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temporary = parent.join(format!(
+        ".ffmpeg-extract-{}-{nonce}",
+        std::process::id()
+    ));
+    if temporary.exists() {
+        let _ = std::fs::remove_dir_all(&temporary);
+    }
+    if let Err(error) = extract_ffmpeg_zip(&temporary, None) {
+        let _ = std::fs::remove_dir_all(&temporary);
+        return Err(error);
+    }
+    match std::fs::rename(&temporary, &cache) {
+        Ok(()) => Ok(cache),
+        Err(_) if cache.join("ffmpeg.exe").is_file() && cache.join("ffprobe.exe").is_file() => {
+            let _ = std::fs::remove_dir_all(&temporary);
+            Ok(cache)
+        }
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&temporary);
+            Err(ErrorInfo::io("publish embedded FFmpeg cache", error))
+        }
+    }
+}
+
+fn find_ffmpeg() -> Result<Ffmpeg, ninocut_video::VideoError> {
+    if let Ok(ffmpeg) = Ffmpeg::find() {
+        return Ok(ffmpeg);
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(directory) = embedded_ffmpeg_dir() {
+            let ffmpeg = Ffmpeg::from_program(directory.join("ffmpeg.exe"));
+            if ffmpeg.version().is_ok() {
+                return Ok(ffmpeg);
+            }
+        }
+    }
+    Ffmpeg::find()
 }
 
 // Linux packaging gains native codec support with M14; until then the
@@ -4725,56 +5008,209 @@ fn dispatch_update(
     path: Option<PathBuf>,
     version: Option<String>,
     from: Option<PathBuf>,
+    github: String,
     output: Output,
 ) -> Result<(), ErrorInfo> {
     let layout = match path {
         Some(path) => InstallLayout::for_root(path),
         None => InstallLayout::default_location().map_err(install_error)?,
     };
-    let target_text = version.unwrap_or_else(|| VERSION.to_string());
-    let target = target_text.parse::<Version>().map_err(|error| {
-        ErrorInfo::new(
-            ErrorCode::InvalidArgument,
-            format!("invalid target version `{target_text}`: {error}"),
-        )
-    })?;
 
-    if check {
-        let plan = plan_from_layout(&layout, &target).map_err(update_error)?;
-        let payload = serde_json::json!({
-            "root": layout.root().display().to_string(),
-            "current": plan.current.as_ref().map(ToString::to_string),
-            "target": plan.target.to_string(),
-            "action": plan.action.as_str(),
-            "requires_changes": plan.requires_changes(),
-        });
-        return if output.is_json() {
-            output.success("update", &payload)
-        } else {
-            println!(
-                "update check: {} -> {} ({})",
-                plan.current
-                    .as_ref()
-                    .map_or_else(|| "not installed".to_string(), ToString::to_string),
-                plan.target,
-                plan.action.as_str()
-            );
-            Ok(())
-        };
+    if let Some(source) = from {
+        let target_text = version.unwrap_or_else(|| VERSION.to_string());
+        let target = parse_version(&target_text)?;
+        if check {
+            return output_update_check(&layout, &target, None, None, output);
+        }
+        let boundary = SystemProcessBoundary::new();
+        let updater = Updater::new(layout, &boundary);
+        let report = updater
+            .apply(&UpdateRequest::new(target, source))
+            .map_err(update_error)?;
+        return output_update_report(&report, output);
     }
 
-    let Some(source) = from else {
-        return Err(ErrorInfo::new(
-            ErrorCode::InvalidArgument,
-            "no release feed is configured; use --check to inspect, or --from <payload> --version <version> to apply a local release",
-        ));
+    let token = std::env::var("GITHUB_TOKEN")
+        .ok()
+        .filter(|value| !value.trim().is_empty());
+    let (tag, target) = match version {
+        Some(text) => {
+            let target = parse_version(&text)?;
+            (format!("v{target}"), target)
+        }
+        None => {
+            let tag = github_install::latest_release_tag(&github, token.as_deref())
+                .map_err(|message| {
+                    ErrorInfo::new(ErrorCode::Io, format!("GitHub update check failed: {message}"))
+                })?;
+            let text = tag.trim_start_matches('v').to_string();
+            let target = parse_version(&text)?;
+            (tag, target)
+        }
     };
-    let boundary = SystemProcessBoundary::new();
-    let updater = Updater::new(layout, &boundary);
-    let report = updater
-        .apply(&UpdateRequest::new(target, source))
-        .map_err(update_error)?;
-    let payload = serde_json::json!({
+
+    if check {
+        return output_update_check(&layout, &target, Some(&github), Some(&tag), output);
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (&github, &tag, &target, &token);
+        return Err(ErrorInfo::new(
+            ErrorCode::NotImplemented,
+            "automatic GitHub updates are supported for Windows executables; update Linux installations with the .deb package",
+        ));
+    }
+
+    #[cfg(windows)]
+    {
+        let preferred = vec![
+            "NinoCut-Portable.exe".to_string(),
+            "NinoCut-Setup.exe".to_string(),
+            "ninocut.exe".to_string(),
+        ];
+        let downloaded = github_install::fetch_release_asset(
+            &github,
+            &tag,
+            &preferred,
+            token.as_deref(),
+        )
+        .map_err(|message| {
+            ErrorInfo::new(ErrorCode::Io, format!("GitHub update download failed: {message}"))
+        })?;
+
+        let temp_root = unique_update_temp_path();
+        let payload_root = temp_root.join("payload");
+        let payload_bin = payload_root.join("bin");
+        let payload_app = payload_root.join("app").join(target.directory_name());
+        let cleanup = |keep: bool| {
+            if !keep {
+                let _ = std::fs::remove_dir_all(&temp_root);
+            }
+        };
+        let prepared = (|| -> Result<PathBuf, ErrorInfo> {
+            std::fs::create_dir_all(&payload_bin)
+                .map_err(|error| ErrorInfo::io("create update payload bin directory", error))?;
+            std::fs::create_dir_all(&payload_app)
+                .map_err(|error| ErrorInfo::io("create update payload app directory", error))?;
+            let engine = payload_bin.join(ninocut_install::ENGINE_FILE);
+            std::fs::write(&engine, &downloaded.bytes)
+                .map_err(|error| ErrorInfo::io("write update engine", error))?;
+            let export = ProcessCommand::new(&engine)
+                .arg("__export-assets")
+                .arg(&payload_app)
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|error| ErrorInfo::io("extract update assets", error))?;
+            if !export.status.success() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidState,
+                    format!(
+                        "downloaded update could not export its assets: {}",
+                        String::from_utf8_lossy(&export.stderr).trim()
+                    ),
+                ));
+            }
+            Ok(engine)
+        })();
+        if let Err(error) = prepared {
+            cleanup(false);
+            return Err(error);
+        }
+        let request = UpdateRequest::new(target.clone(), payload_root);
+        let current = std::env::current_exe()
+            .map_err(|error| ErrorInfo::io("locate current executable", error))?;
+        let running_installed_engine =
+            ninocut_install::paths_equal(&current, &layout.engine_path());
+        if running_installed_engine {
+            let helper = temp_root.join(ninocut_install::UPDATER_FILE);
+            if let Err(error) = std::fs::copy(&current, &helper) {
+                cleanup(false);
+                return Err(ErrorInfo::io("copy updater helper", error));
+            }
+            let command = ninocut_update::build_helper_command(
+                &layout,
+                &request,
+                std::process::id(),
+            );
+            let mut arguments = vec!["__updater".to_string()];
+            arguments.extend(command.args);
+            if let Err(error) = process_launch::spawn_detached(&helper, &arguments) {
+                cleanup(false);
+                return Err(ErrorInfo::io("start updater helper", error));
+            }
+            let payload = serde_json::json!({
+                "outcome": "scheduled",
+                "from": plan_from_layout(&layout, &target)
+                    .ok()
+                    .and_then(|plan| plan.current.as_ref().map(ToString::to_string)),
+                "to": target.to_string(),
+                "engine_pid": serde_json::Value::Null,
+                "removed_versions": Vec::<String>::new(),
+                "cleanup_errors": Vec::<String>::new(),
+                "manifest_updated": false,
+                "restart_required": true,
+                "repository": github,
+                "tag": downloaded.tag,
+                "asset": downloaded.asset,
+                "sha256": downloaded.sha256,
+            });
+            return if output.is_json() {
+                output.success("update", &payload)
+            } else {
+                println!(
+                    "update scheduled: {} -> {} (helper process started; it applies after this process exits)",
+                    payload["from"].as_str().unwrap_or("not installed"),
+                    target
+                );
+                Ok(())
+            };
+        }
+
+        let boundary = SystemProcessBoundary::new();
+        let updater = Updater::new(layout, &boundary);
+        let report = match updater.apply(&request) {
+            Ok(report) => report,
+            Err(error) => {
+                cleanup(false);
+                return Err(update_error(error));
+            }
+        };
+        cleanup(false);
+        let mut payload = update_report_json(&report);
+        if let Some(object) = payload.as_object_mut() {
+            object.insert("repository".to_string(), serde_json::json!(github));
+            object.insert("tag".to_string(), serde_json::json!(downloaded.tag));
+            object.insert("asset".to_string(), serde_json::json!(downloaded.asset));
+            object.insert("sha256".to_string(), serde_json::json!(downloaded.sha256));
+        }
+        return output_update_payload(&report, &payload, output);
+    }
+}
+
+fn parse_version(text: &str) -> Result<Version, ErrorInfo> {
+    text.parse::<Version>().map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("invalid target version `{text}`: {error}"),
+        )
+    })
+}
+
+fn unique_update_temp_path() -> PathBuf {
+    static UPDATE_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    let nonce = UPDATE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "ninocut-update-{}-{unique}-{nonce}",
+        std::process::id()
+    ))
+}
+
+fn update_report_json(report: &ninocut_update::UpdateReport) -> serde_json::Value {
+    serde_json::json!({
         "outcome": report.outcome.as_str(),
         "from": report.from.as_ref().map(ToString::to_string),
         "to": report.to.to_string(),
@@ -4782,9 +5218,24 @@ fn dispatch_update(
         "removed_versions": report.removed_versions,
         "cleanup_errors": report.cleanup_errors,
         "manifest_updated": report.manifest_updated,
-    });
+    })
+}
+
+fn output_update_report(
+    report: &ninocut_update::UpdateReport,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    let payload = update_report_json(report);
+    output_update_payload(report, &payload, output)
+}
+
+fn output_update_payload(
+    report: &ninocut_update::UpdateReport,
+    payload: &serde_json::Value,
+    output: Output,
+) -> Result<(), ErrorInfo> {
     if output.is_json() {
-        output.success("update", &payload)
+        output.success("update", payload)
     } else {
         println!(
             "update {}: {} -> {}",
@@ -4800,6 +5251,45 @@ fn dispatch_update(
                 println!("cleanup warning: {error}");
             }
         }
+        Ok(())
+    }
+}
+
+fn output_update_check(
+    layout: &InstallLayout,
+    target: &Version,
+    repository: Option<&str>,
+    tag: Option<&str>,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    let plan = plan_from_layout(layout, target).map_err(update_error)?;
+    let mut payload = serde_json::json!({
+        "root": layout.root().display().to_string(),
+        "current": plan.current.as_ref().map(ToString::to_string),
+        "target": plan.target.to_string(),
+        "action": plan.action.as_str(),
+        "requires_changes": plan.requires_changes(),
+    });
+    if let Some(object) = payload.as_object_mut() {
+        if let Some(repository) = repository {
+            object.insert("feed".to_string(), serde_json::json!("github"));
+            object.insert("repository".to_string(), serde_json::json!(repository));
+        }
+        if let Some(tag) = tag {
+            object.insert("tag".to_string(), serde_json::json!(tag));
+        }
+    }
+    if output.is_json() {
+        output.success("update", &payload)
+    } else {
+        println!(
+            "update check: {} -> {} ({})",
+            plan.current
+                .as_ref()
+                .map_or_else(|| "not installed".to_string(), ToString::to_string),
+            plan.target,
+            plan.action.as_str()
+        );
         Ok(())
     }
 }
@@ -5023,7 +5513,7 @@ fn load_reference(
         return FrameImage::load_png(path).map_err(verify_error);
     }
     if matches!(extension.as_str(), "mp4" | "mov" | "mkv" | "webm" | "avi") {
-        let ffmpeg = Ffmpeg::find().map_err(video_error)?;
+        let ffmpeg = find_ffmpeg().map_err(video_error)?;
         let info = ffmpeg.probe(path).map_err(video_error)?;
         let rate = info.frame_rate.unwrap_or(frame_rate);
         let frame = ffmpeg

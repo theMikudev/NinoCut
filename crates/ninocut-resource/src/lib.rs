@@ -27,6 +27,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod adaptive;
 pub mod budget;
 pub mod config;
 pub mod error;
@@ -34,6 +35,11 @@ pub mod governor;
 pub mod ids;
 pub mod split;
 
+pub use adaptive::{
+    AdaptiveConfig, AdaptiveLimiterState, AdaptiveMeasurement, AdaptivePlan,
+    DEFAULT_CACHE_BUDGET_BYTES, DEFAULT_MIN_RAM_BYTES, DEFAULT_SAMPLE_INTERVAL_SECONDS,
+    LimitMode, ResourcePressure,
+};
 pub use budget::{
     DEFAULT_THROUGHPUT_WEIGHT, GpuBackend, GpuDevice, GpuFreeMemory, Priority, Reserves,
     ResourceBudget, ResourceSnapshot, TaskDemand,

@@ -24,6 +24,7 @@ use std::fmt;
 
 pub mod golden;
 pub mod mutate;
+pub mod usage_benchmark;
 
 pub use golden::{
     bundled_font_dir, case_map, case_specs, corpus_path, frame_rate, generate_corpus,

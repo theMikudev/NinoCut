@@ -561,13 +561,18 @@ placeholders) to run a user-installed model CLI offline. Remaining: bundled
 model runtime and curated presets (Kokoro/Kitten TTS, Whisper sizes,
 Parakeet).
 
-### M16 - Release artifact set (accepted)
+### M16 - Release artifact set (implemented)
 
-GitHub releases publish
-one Windows installer EXE, one 100% portable Windows EXE, and Linux support
-with one portable archive (`tar.gz`) and one installer package (`.deb`).
-Checksum and provenance verification stay in the release workflow; other
-release assets are omitted. Implementation pending.
+GitHub releases publish exactly one Windows installer EXE
+(`NinoCut-Setup.exe`), one 100% portable Windows EXE
+(`NinoCut-Portable.exe`), and Linux support with one portable archive
+(`tar.gz`) and one installer package (`.deb`). Checksum and provenance
+verification stay in the release workflow; other release assets are omitted.
+The setup executable defaults to `install` and accepts `--path` directly;
+installed copies update from the latest GitHub release through the separate
+updater helper. A usage benchmark workflow runs after every successful release
+and commits the measured idle/active RAM and CPU graph with the newest release
+version.
 
 ### M17 - Repository and GitHub presentation (implemented)
 

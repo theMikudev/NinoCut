@@ -41,8 +41,10 @@ if (-not $currentVersion) { throw "cannot read the release version from $Exe" }
 $parsedVersion = [version]$currentVersion
 $targetVersion = "{0}.{1}.0" -f $parsedVersion.Major, ($parsedVersion.Minor + 1)
 $brokenVersion = "{0}.{1}.0" -f $parsedVersion.Major, ($parsedVersion.Minor + 2)
+$scheduledVersion = "{0}.{1}.0" -f $parsedVersion.Major, ($parsedVersion.Minor + 3)
 $payload1 = New-Payload "p010" $currentVersion $Exe
 $payload2 = New-Payload "p020" $targetVersion $Exe
+$payload4 = New-Payload "p040" $scheduledVersion $Exe
 $broken = Join-Path $root "broken/ninocut.exe"
 New-Item -ItemType Directory -Force -Path (Split-Path $broken -Parent) | Out-Null
 Copy-Item "$env:SystemRoot\System32\where.exe" $broken -Force
@@ -73,10 +75,21 @@ $current = Get-Content (Join-Path $installRoot "current.json") -Raw | ConvertFro
 Record "update-pointer" ($current.version -eq $targetVersion) "current=$($current.version)"
 Record "update-marker" (Test-Path (Join-Path $installRoot "app/$targetVersion/release-marker.txt")) "$targetVersion app present"
 
-# 4. Failed update to the next version must keep the target version
+# 3b. Self-update from the installed engine must schedule the separate helper
+# process instead of replacing the running executable in place.
+$r = Invoke-Ninocut $engine @("update", "--path", $installRoot, "--version", $scheduledVersion, "--from", $payload4, "--json")
+Record "self-update-scheduled" ($r.ExitCode -eq 0 -and $r.Json.ok -eq $true -and $r.Json.data.outcome -eq "scheduled") "outcome=$($r.Json.data.outcome)"
+$deadline = (Get-Date).AddSeconds(30)
+do {
+    Start-Sleep -Milliseconds 300
+    $current = Get-Content (Join-Path $installRoot "current.json") -Raw | ConvertFrom-Json
+} while ($current.version -ne $scheduledVersion -and (Get-Date) -lt $deadline)
+Record "self-update-applied" ($current.version -eq $scheduledVersion) "current=$($current.version)"
+
+# 4. Failed update to the next version must keep the active version
 $r = Invoke-Ninocut $Exe @("update", "--path", $installRoot, "--version", $brokenVersion, "--from", $payload3, "--json")
 $current = Get-Content (Join-Path $installRoot "current.json") -Raw | ConvertFrom-Json
-Record "rollback-keeps-current" ($r.ExitCode -ne 0 -and $r.Json.ok -eq $false -and $current.version -eq $targetVersion) "exit=$($r.ExitCode) current=$($current.version)"
+Record "rollback-keeps-current" ($r.ExitCode -ne 0 -and $r.Json.ok -eq $false -and $current.version -eq $scheduledVersion) "exit=$($r.ExitCode) current=$($current.version)"
 $version = Invoke-Ninocut $engine @("version", "--json")
 Record "rollback-engine-runs" ($version.ExitCode -eq 0 -and $version.Json.ok -eq $true) "installed engine still runs"
 
@@ -91,6 +104,31 @@ Start-Sleep -Milliseconds 500
 $r = Invoke-Ninocut $Exe @("uninstall", "--path", $installRoot, "--json")
 Record "uninstall" ($r.ExitCode -eq 0 -and $r.Json.ok -eq $true -and $r.Json.data.residue_clean -eq $true -and $r.Json.data.root_removed -eq $true) "removed=$($r.Json.data.removed_files) failures=$($r.Json.data.failures.Count) residue_clean=$($r.Json.data.residue_clean)"
 Record "no-residue" (-not (Test-Path $installRoot)) "install root removed"
+
+# 6. Portable single-EXE copy works without any sidecar files or install
+# directories next to it.
+$portableDir = Join-Path $root "portable"
+New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
+$portable = Join-Path $portableDir "NinoCut-Portable.exe"
+Copy-Item $Exe $portable -Force
+$r = Invoke-Ninocut $portable @("version", "--json")
+Record "portable-version" ($r.ExitCode -eq 0 -and $r.Json.ok -eq $true -and $r.Json.data.version -eq $currentVersion) "version=$($r.Json.data.version)"
+$r = Invoke-Ninocut $portable @("capabilities", "--json")
+Record "portable-capabilities" ($r.ExitCode -eq 0 -and $r.Json.ok -eq $true) "commands=$($r.Json.data.Count)"
+
+# 7. Setup executable defaults to install and accepts a simple --path target.
+$setupDir = Join-Path $root "setup"
+$setupRoot = Join-Path $root "setup-install"
+New-Item -ItemType Directory -Force -Path $setupDir | Out-Null
+$setup = Join-Path $setupDir "NinoCut-Setup.exe"
+Copy-Item $Exe $setup -Force
+$r = Invoke-Ninocut $setup @("--path", $setupRoot, "--no-path", "--json")
+Record "setup-path-install" ($r.ExitCode -eq 0 -and $r.Json.ok -eq $true -and $r.Json.data.root -eq $setupRoot) "root=$($r.Json.data.root)"
+$setupEngine = Join-Path $setupRoot "bin/ninocut.exe"
+$r = Invoke-Ninocut $setupEngine @("version", "--json")
+Record "setup-installed-version" ($r.ExitCode -eq 0 -and $r.Json.ok -eq $true -and $r.Json.data.version -eq $currentVersion) "version=$($r.Json.data.version)"
+$r = Invoke-Ninocut $Exe @("uninstall", "--path", $setupRoot, "--json")
+Record "setup-uninstall" ($r.ExitCode -eq 0 -and $r.Json.ok -eq $true -and $r.Json.data.root_removed -eq $true) "root_removed=$($r.Json.data.root_removed)"
 
 $repoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
 $gitCommit = (git -C $repoRoot rev-parse HEAD 2>$null)

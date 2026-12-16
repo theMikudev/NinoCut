@@ -9,6 +9,33 @@ may contain breaking changes.
 
 ### Added
 
+- Adaptive per-session resource limiter: `session start` now defaults to auto
+  mode (periodic system/process sampling, minimum allocation floor, fair share
+  across live sessions), supports `--no-limit`, `--limit-ram SIZE`,
+  `--min-ram SIZE`, and `--sample-seconds N`, and persists the policy in the
+  session record. `resources --session-id` evaluates the live plan, and
+  render/capture reports include a limiter section; under memory pressure the
+  frame cache is evicted down to the adaptive budget and frame pacing is
+  throttled without changing rendered output.
+- Simple installation and update flow: `NinoCut-Setup.exe` is the same engine
+  binary under the installer name and defaults to `install` (including direct
+  `--path DIR` targeting), `NinoCut-Portable.exe` runs as a single
+  self-contained portable EXE with embedded fonts and on-demand extraction of
+  the embedded FFmpeg sidecar, and `ninocut update` fetches the latest GitHub
+  release automatically (checking the latest tag with `--check`, downloading
+  and verification-staging the release asset, and scheduling the separate
+  updater helper when launched from an installed engine).
+- Release artifact set (M16): GitHub releases publish exactly four files:
+  `NinoCut-Setup.exe`, `NinoCut-Portable.exe`,
+  `NinoCut-<version>-linux-x86_64.tar.gz`, and
+  `ninocut_<version>_amd64.deb`. Checksums and provenance stay verified inside
+  the release workflow.
+- Automated usage benchmark: a `Usage Benchmark` workflow runs after every
+  successful `Release` workflow (and on manual dispatch), launches 10, 50, and
+  100 concurrent NinoCut instances idle and under active render load on a clean
+  Windows runner, measures RAM/CPU/GPU usage, commits
+  `docs/usage-benchmark.json` and a custom SVG graph with the latest release
+  version, and embeds the graph below the README statistics.
 - Repository and GitHub automation (M17): MIT license, professional README with
   badges and Star History, repository metadata/topics, issue and PR templates,
   contributing/security/code-of-conduct guides, code owners, Dependabot, a

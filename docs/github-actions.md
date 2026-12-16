@@ -14,10 +14,11 @@ manual dispatch, and the weekly two-hour soak schedule.
    - `cargo test --workspace`
 2. **Windows tests + install matrix** (`windows-latest`)
    - `cargo check --workspace --all-targets`
-   - `cargo test --workspace` (851 tests; GPU tests skip without an adapter)
+   - `cargo test --workspace` (GPU tests skip without an adapter)
    - release build of `ninocut`
    - `scripts/verify-install-matrix.ps1` (fresh install, idempotent reinstall,
-     update, failed-update rollback, residue-free uninstall)
+     staged update, installed-engine helper self-update, failed-update rollback,
+     setup `--path` install, portable single-EXE check, residue-free uninstall)
    - 5-minute soak on PR/push
    - uploads `docs/install-matrix-report.json`, `docs/soak-report-ci.json`, and
      `target/release/ninocut.exe` as `ninocut-windows-evidence`
@@ -42,20 +43,27 @@ Jobs:
 1. **Build Windows release** — runs tests, builds `ninocut.exe` with
    `NINOCUT_SOURCE_COMMIT`/`NINOCUT_BUILD_ID`, verifies provenance, optionally
    signs with `CODESIGN_PFX_BASE64`/`CODESIGN_PASSWORD`, verifies the install
-   matrix and its provenance, writes `ninocut.exe.sha256` and `version.txt`,
-   and uploads `windows-release`.
+   matrix and its provenance, stages `NinoCut-Setup.exe` and
+   `NinoCut-Portable.exe` (identical engine binary under the installer and
+   portable names), writes internal SHA-256 verification files and
+   `version.txt`, and uploads `windows-release`.
 2. **Build Linux release** — builds the release CLI, verifies provenance, runs
    `scripts/package-release-linux.sh`, and uploads `linux-release` containing
    `NinoCut-<version>-linux-x86_64.tar.gz`, `ninocut_<version>_amd64.deb`, and
-   their SHA-256 files.
+   internal SHA-256 verification files.
 3. **Publish GitHub release** — depends on both build jobs and only runs if both
-   succeed. It downloads all artifacts, verifies checksums, validates the tag
-   (real tags must match the binary version; placeholder tags are allowed for
-   test releases), ensures an existing tag points at the built commit, and
-   creates the release with the provided description and all release files.
+   succeed. It downloads all artifacts, verifies checksums in a temporary
+   verification directory, validates the tag (real tags must match the binary
+   version; placeholder tags are allowed for test releases), ensures an existing
+   tag points at the built commit, and creates the release with exactly four
+   assets: `NinoCut-Setup.exe`, `NinoCut-Portable.exe`,
+   `NinoCut-<version>-linux-x86_64.tar.gz`, and
+   `ninocut_<version>_amd64.deb`. Checksum and provenance files stay internal.
 
-`install --github OWNER/REPO --tag v1.0.0` consumes the Windows release. Unsigned
-builds are allowed because code signing is waived by user decision.
+`ninocut install --github OWNER/REPO` consumes the Windows release
+automatically; `ninocut update` fetches the latest GitHub release and stages
+verified assets. Unsigned builds are allowed because code signing is waived by
+user decision.
 
 ## Pull request review workflow (`.github/workflows/pr-review.yml`)
 
@@ -81,6 +89,18 @@ and uses read-only checkout/review tools:
    Malformed or missing AI output fails the workflow without changing the PR.
 
 Review rules live in [AGENTS.md](../AGENTS.md#pull-request-review-agent).
+
+## Usage benchmark workflow (`.github/workflows/usage-benchmark.yml`)
+
+Triggered by `workflow_run` when the `Release` workflow completes successfully,
+and by manual `workflow_dispatch`. On a clean `windows-latest` runner it builds
+the release CLI, resolves the latest release tag, launches 10, 50, and 100
+concurrent NinoCut instances both idle and under active render load, measures
+aggregate RAM, CPU, and GPU memory (where exposed), writes
+`docs/usage-benchmark.json` and `docs/usage-benchmark.svg`, uploads them as an
+artifact, and commits the updated graph and data to `main` when changed. The
+SVG embeds the newest release version dynamically and is shown in the README
+below the soak/After Effects comparison statistics.
 
 ## Local vs runner
 

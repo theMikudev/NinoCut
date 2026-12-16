@@ -104,18 +104,15 @@ jobs:
             throw "matrix executable_sha256 does not match the built EXE"
           }
 
-      - name: Create checksum
-        shell: pwsh
-        run: |
-          $hash = (Get-FileHash target/release/ninocut.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  ninocut.exe" | Set-Content target/release/ninocut.exe.sha256 -Encoding ascii
-
       - name: Stage Windows release artifacts
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist/windows | Out-Null
-          Copy-Item target/release/ninocut.exe dist/windows/
-          Copy-Item target/release/ninocut.exe.sha256 dist/windows/
+          Copy-Item target/release/ninocut.exe dist/windows/NinoCut-Setup.exe
+          Copy-Item target/release/ninocut.exe dist/windows/NinoCut-Portable.exe
+          $hash = (Get-FileHash target/release/ninocut.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  NinoCut-Setup.exe" | Set-Content dist/windows/NinoCut-Setup.exe.sha256 -Encoding ascii
+          "$hash  NinoCut-Portable.exe" | Set-Content dist/windows/NinoCut-Portable.exe.sha256 -Encoding ascii
           Copy-Item target/release/version.txt dist/windows/
           Copy-Item docs/install-matrix-report.json dist/windows/
 
@@ -206,15 +203,22 @@ jobs:
           test -f downloaded/version.txt
           version="$(tr -d '\r\n' < downloaded/version.txt)"
           if [ -z "$version" ]; then echo "missing binary version" >&2; exit 1; fi
-          mkdir -p release-assets
-          cp downloaded/ninocut.exe release-assets/
-          cp downloaded/ninocut.exe.sha256 release-assets/
-          cp downloaded/install-matrix-report.json release-assets/
+          mkdir -p release-verify release-assets
+          cp downloaded/*.sha256 release-verify/
+          cp downloaded/NinoCut-Setup.exe release-verify/
+          cp downloaded/NinoCut-Portable.exe release-verify/
+          cp downloaded/NinoCut-*-linux-x86_64.tar.gz release-verify/
+          cp downloaded/ninocut_*_amd64.deb release-verify/
+          (cd release-verify && sha256sum -c *.sha256)
+          cp downloaded/NinoCut-Setup.exe release-assets/
+          cp downloaded/NinoCut-Portable.exe release-assets/
           cp downloaded/NinoCut-*-linux-x86_64.tar.gz release-assets/
-          cp downloaded/NinoCut-*-linux-x86_64.tar.gz.sha256 release-assets/
           cp downloaded/ninocut_*_amd64.deb release-assets/
-          cp downloaded/ninocut_*_amd64.deb.sha256 release-assets/
-          (cd release-assets && sha256sum -c *.sha256)
+          if [ "$(find release-assets -maxdepth 1 -type f | wc -l)" -ne 4 ]; then
+            echo "release must contain exactly four assets" >&2
+            ls -la release-assets >&2
+            exit 1
+          fi
 
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
             tag="${INPUT_TAG:-v0.0.0-placeholder}"
@@ -236,7 +240,7 @@ jobs:
 
           if [ -n "${INPUT_DESCRIPTION:-}" ]; then
             printf '%s\n' "$INPUT_DESCRIPTION" > release-body.md
-            printf '\n\n---\n\nThis build is unsigned. Verify the published SHA-256 checksums and install-matrix-report.json.\n' >> release-body.md
+            printf '\n\n---\n\nThis build is unsigned. Verify the SHA-256 digest of downloaded assets shown by the GitHub release.\n' >> release-body.md
           else
             : > release-body.md
           fi

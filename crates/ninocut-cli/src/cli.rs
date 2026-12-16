@@ -213,8 +213,8 @@ pub enum Command {
         #[arg(long, default_value = "latest", value_name = "TAG")]
         tag: String,
 
-        /// Release asset name.
-        #[arg(long, default_value = "ninocut.exe", value_name = "ASSET")]
+        /// Release asset name, or "auto" for the platform installer.
+        #[arg(long, default_value = "auto", value_name = "ASSET")]
         asset: String,
 
         /// GitHub token for private repositories; defaults to GITHUB_TOKEN.
@@ -247,13 +247,17 @@ pub enum Command {
         #[arg(long, value_name = "DIR")]
         path: Option<PathBuf>,
 
-        /// Target version, for example 0.2.0.
+        /// Target version, for example 0.2.0. Defaults to the latest GitHub release.
         #[arg(long, value_name = "VERSION")]
         version: Option<String>,
 
         /// Local release payload directory containing bin/ and app/<version>/.
         #[arg(long, value_name = "DIR")]
         from: Option<PathBuf>,
+
+        /// GitHub repository used for automatic updates when --from is omitted.
+        #[arg(long, default_value = "theMikudev/NinoCut", value_name = "OWNER/REPO")]
+        github: String,
     },
 }
 
@@ -716,6 +720,22 @@ pub enum SessionCommand {
         /// Explicit session id: 1-64 characters of A-Z, a-z, 0-9, dot, underscore, hyphen.
         #[arg(long, value_name = "ID")]
         id: Option<String>,
+
+        /// Disable adaptive resource limits for this session.
+        #[arg(long, conflicts_with = "limit_ram")]
+        no_limit: bool,
+
+        /// Fixed per-session RAM limit, for example 512MiB or 2GiB.
+        #[arg(long, value_name = "SIZE", conflicts_with = "no_limit")]
+        limit_ram: Option<String>,
+
+        /// Minimum RAM allocation in auto mode (default 64MiB).
+        #[arg(long, value_name = "SIZE")]
+        min_ram: Option<String>,
+
+        /// Seconds between adaptive samples in auto/fixed mode (default 180).
+        #[arg(long, default_value_t = 180, value_name = "SECONDS")]
+        sample_seconds: u64,
     },
 
     /// List live sessions.

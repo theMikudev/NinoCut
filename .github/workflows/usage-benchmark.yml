@@ -1,0 +1,96 @@
+name: Usage Benchmark
+
+on:
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
+  workflow_dispatch:
+
+concurrency:
+  group: usage-benchmark
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  usage-benchmark:
+    name: Automated usage benchmark (Windows)
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Build release CLI
+        run: cargo build --release -p ninocut-cli
+
+      - name: Resolve latest release tag
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = ""
+          try {
+            $raw = & gh release view --repo $env:GITHUB_REPOSITORY --json tagName --jq '.tagName' 2>$null
+            if ($LASTEXITCODE -eq 0 -and $null -ne $raw) {
+              $tag = ($raw | Out-String).Trim()
+            }
+          } catch {
+            $tag = ""
+          }
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            $tag = "v0.0.0"
+          }
+          Add-Content -Path $env:GITHUB_ENV -Value "NINOCUT_RELEASE_TAG=$tag" -Encoding utf8
+          Write-Host "using release tag $tag"
+
+      - name: Run usage benchmark
+        shell: pwsh
+        run: cargo run -q --release -p ninocut-conformance --example usage_benchmark -- --exe target/release/ninocut.exe --version $env:NINOCUT_RELEASE_TAG --json-out docs/usage-benchmark.json --svg-out docs/usage-benchmark.svg --counts 10,50,100 --warmup-seconds 3 --sample-seconds 4
+
+      - name: Upload usage benchmark artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: usage-benchmark
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            docs/usage-benchmark.json
+            docs/usage-benchmark.svg
+
+      - name: Commit usage benchmark report
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- docs/usage-benchmark.json docs/usage-benchmark.svg
+          if ($LASTEXITCODE -ne 0) { throw "git add failed" }
+          $pending = git status --porcelain -- docs/usage-benchmark.json docs/usage-benchmark.svg
+          if ($LASTEXITCODE -ne 0) { throw "git status failed" }
+          if ([string]::IsNullOrWhiteSpace(($pending | Out-String))) {
+            Write-Host "usage benchmark report is unchanged"
+            exit 0
+          }
+          git commit -m "docs: update usage benchmark report"
+          if ($LASTEXITCODE -ne 0) { throw "git commit failed" }
+          git pull --rebase origin main
+          if ($LASTEXITCODE -ne 0) { throw "git pull --rebase failed" }
+          git push origin HEAD:main
+          if ($LASTEXITCODE -ne 0) { throw "git push failed" }

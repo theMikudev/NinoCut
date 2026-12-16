@@ -9,7 +9,7 @@ use ninocut_daemon::{
     DaemonConfig, DaemonServer, JobExecutor, JobReporter, RenderJob,
 };
 use ninocut_engine::RenderOptions;
-use ninocut_video::{ExportProfile, Ffmpeg, VideoEncoder};
+use ninocut_video::{ExportProfile, VideoEncoder};
 
 use crate::{load_input, parse_frame_range, resolve_frame_rate, select_renderer, LoadedInput};
 
@@ -147,7 +147,7 @@ impl JobExecutor for RenderExecutor {
                 .save_png(&output)
                 .map_err(|error| error.to_string())?;
         } else if extension == "mp4" {
-            let ffmpeg = Ffmpeg::find().map_err(|error| error.to_string())?;
+            let ffmpeg = crate::find_ffmpeg().map_err(|error| error.to_string())?;
             let profile = ExportProfile::new(width, height, frame_rate);
             let mut encoder = VideoEncoder::start(&ffmpeg, &profile, &output)
                 .map_err(|error| error.to_string())?;

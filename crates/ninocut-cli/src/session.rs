@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 
 use ninocut_core::{default_install_root, ErrorCode, ErrorInfo};
+use ninocut_resource::AdaptiveConfig;
 
 /// Schema identifier of one folder-scoped session record.
 pub const SESSION_SCHEMA: &str = "ninocut.session/v2";
@@ -56,6 +57,9 @@ pub struct SessionRecord {
     pub project: Option<PathBuf>,
     /// Creation time in Unix seconds.
     pub created_unix: u64,
+    /// Per-session adaptive resource limit configuration.
+    #[serde(default)]
+    pub resource_limit: AdaptiveConfig,
 }
 
 /// Stable, serializable projection of a session for CLI output.
@@ -65,6 +69,7 @@ pub struct SessionSummary {
     pub folder: String,
     pub project: Option<String>,
     pub created_unix: u64,
+    pub resource_limit: AdaptiveConfig,
 }
 
 impl SessionRecord {
@@ -78,6 +83,7 @@ impl SessionRecord {
                 .as_ref()
                 .map(|path| path.display().to_string()),
             created_unix: self.created_unix,
+            resource_limit: self.resource_limit.clone(),
         }
     }
 }
@@ -150,9 +156,18 @@ pub fn generate_id(created_unix: u64) -> String {
     )
 }
 
-/// Start a new folder-scoped session now.
+/// Start a new folder-scoped session now with default auto limits.
 pub fn start(folder: &Path, id: Option<&str>) -> Result<SessionRecord, ErrorInfo> {
     start_at(folder, id, now_unix())
+}
+
+/// Start a new folder-scoped session with explicit resource limit settings.
+pub fn start_with_limit(
+    folder: &Path,
+    id: Option<&str>,
+    resource_limit: AdaptiveConfig,
+) -> Result<SessionRecord, ErrorInfo> {
+    start_with_config(folder, id, now_unix(), resource_limit)
 }
 
 /// Start a new folder-scoped session with a caller-provided clock.
@@ -163,6 +178,22 @@ pub fn start_at(
     id: Option<&str>,
     created_unix: u64,
 ) -> Result<SessionRecord, ErrorInfo> {
+    start_with_config(folder, id, created_unix, AdaptiveConfig::default())
+}
+
+/// Start a new folder-scoped session with a caller-provided clock and limit.
+pub fn start_with_config(
+    folder: &Path,
+    id: Option<&str>,
+    created_unix: u64,
+    resource_limit: AdaptiveConfig,
+) -> Result<SessionRecord, ErrorInfo> {
+    resource_limit.validate().map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("invalid session resource limit: {error}"),
+        )
+    })?;
     let folder = display_path(&canonical_folder(folder, true)?);
     let id = match id {
         Some(id) => {
@@ -185,6 +216,7 @@ pub fn start_at(
         folder,
         project: None,
         created_unix,
+        resource_limit,
     };
     save(&record)?;
     Ok(record)

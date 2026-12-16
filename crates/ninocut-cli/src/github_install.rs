@@ -40,6 +40,121 @@ struct ReleaseAsset {
     digest: Option<String>,
 }
 
+/// Verified release asset bytes downloaded for an automatic update.
+#[derive(Debug, Clone)]
+pub struct GitHubReleaseAsset {
+    pub repository: String,
+    pub tag: String,
+    pub asset: String,
+    pub sha256: String,
+    pub bytes: Vec<u8>,
+}
+
+fn resolve_token(token: Option<&str>) -> Option<String> {
+    token
+        .map(str::to_owned)
+        .or_else(|| std::env::var("GITHUB_TOKEN").ok())
+        .filter(|token| !token.trim().is_empty())
+}
+
+fn select_asset<'a>(
+    release: &'a Release,
+    requested: &str,
+) -> Result<&'a ReleaseAsset, String> {
+    if requested != "auto" {
+        return release
+            .assets
+            .iter()
+            .find(|asset| asset.name == requested)
+            .ok_or_else(|| missing_asset(release, requested));
+    }
+    let version = release.tag_name.trim_start_matches('v');
+    #[cfg(windows)]
+    let _ = version;
+    #[cfg(windows)]
+    let candidates = vec![
+        "NinoCut-Setup.exe".to_string(),
+        "NinoCut-Portable.exe".to_string(),
+        "ninocut.exe".to_string(),
+    ];
+    #[cfg(not(windows))]
+    let candidates = vec![format!("NinoCut-{version}-linux-x86_64.tar.gz")];
+    release
+        .assets
+        .iter()
+        .find(|asset| candidates.iter().any(|name| name == &asset.name))
+        .ok_or_else(|| missing_asset(release, "auto"))
+}
+
+fn missing_asset(release: &Release, requested: &str) -> String {
+    format!(
+        "release {} has no asset `{}`; assets: {}",
+        release.tag_name,
+        requested,
+        release
+            .assets
+            .iter()
+            .map(|asset| asset.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+}
+
+fn load_release(repository: &str, tag: &str, token: Option<&str>) -> Result<Release, String> {
+    validate_repository(repository)?;
+    let api = if tag == "latest" {
+        format!("https://api.github.com/repos/{repository}/releases/latest")
+    } else {
+        format!("https://api.github.com/repos/{repository}/releases/tags/{tag}")
+    };
+    get_json(&api, token)
+}
+
+/// Return the tag name of the latest GitHub release.
+pub fn latest_release_tag(repository: &str, token: Option<&str>) -> Result<String, String> {
+    let token = resolve_token(token);
+    let release = load_release(repository, "latest", token.as_deref())?;
+    Ok(release.tag_name)
+}
+
+/// Download and verify the first preferred asset present in a release.
+pub fn fetch_release_asset(
+    repository: &str,
+    tag: &str,
+    preferred_assets: &[String],
+    token: Option<&str>,
+) -> Result<GitHubReleaseAsset, String> {
+    let token = resolve_token(token);
+    let release = load_release(repository, tag, token.as_deref())?;
+    let asset = preferred_assets
+        .iter()
+        .find_map(|name| release.assets.iter().find(|asset| &asset.name == name))
+        .ok_or_else(|| {
+            let requested = if preferred_assets.is_empty() {
+                "any supported asset".to_string()
+            } else {
+                preferred_assets.join(", ")
+            };
+            missing_asset(&release, &requested)
+        })?;
+    let bytes = download(&asset.browser_download_url, token.as_deref())?;
+    if bytes.len() as u64 > MAX_ASSET_BYTES {
+        return Err(format!(
+            "release asset is {} bytes, above the {} byte limit",
+            bytes.len(),
+            MAX_ASSET_BYTES
+        ));
+    }
+    verify_checksum(&release, asset, &bytes, token.as_deref())?;
+    Ok(GitHubReleaseAsset {
+        repository: repository.to_string(),
+        tag: release.tag_name,
+        asset: asset.name.clone(),
+        sha256: hex_digest(&bytes),
+        bytes,
+    })
+}
+
 pub fn install(request: &GitHubInstallRequest) -> Result<serde_json::Value, String> {
     validate_repository(&request.repository)?;
     let tag = if request.tag == "latest" {
@@ -47,40 +162,9 @@ pub fn install(request: &GitHubInstallRequest) -> Result<serde_json::Value, Stri
     } else {
         request.tag.clone()
     };
-    let api = if tag == "latest" {
-        format!(
-            "https://api.github.com/repos/{}/releases/latest",
-            request.repository
-        )
-    } else {
-        format!(
-            "https://api.github.com/repos/{}/releases/tags/{tag}",
-            request.repository
-        )
-    };
-    let token = request
-        .token
-        .clone()
-        .or_else(|| std::env::var("GITHUB_TOKEN").ok())
-        .filter(|token| !token.trim().is_empty());
-    let release: Release = get_json(&api, token.as_deref())?;
-    let asset = release
-        .assets
-        .iter()
-        .find(|asset| asset.name == request.asset)
-        .ok_or_else(|| {
-            format!(
-                "release {} has no asset `{}`; assets: {}",
-                release.tag_name,
-                request.asset,
-                release
-                    .assets
-                    .iter()
-                    .map(|asset| asset.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        })?;
+    let token = resolve_token(request.token.as_deref());
+    let release = load_release(&request.repository, &tag, token.as_deref())?;
+    let asset = select_asset(&release, &request.asset)?;
     let bytes = download(&asset.browser_download_url, token.as_deref())?;
     if bytes.len() as u64 > MAX_ASSET_BYTES {
         return Err(format!(
@@ -341,6 +425,37 @@ mod tests {
         let asset = release.assets[0].clone();
         let error = verify_checksum(&release, &asset, b"payload", None).unwrap_err();
         assert!(error.contains("ninocut.exe.sha256"), "{error}");
+    }
+
+    #[test]
+    fn auto_asset_selection_uses_the_platform_installer() {
+        let release = Release {
+            tag_name: "v2.3.4".to_string(),
+            assets: vec![
+                ReleaseAsset {
+                    name: "install-matrix-report.json".to_string(),
+                    browser_download_url: "https://example.invalid/report".to_string(),
+                    digest: None,
+                },
+                ReleaseAsset {
+                    name: "NinoCut-Setup.exe".to_string(),
+                    browser_download_url: "https://example.invalid/setup".to_string(),
+                    digest: None,
+                },
+                ReleaseAsset {
+                    name: "NinoCut-2.3.4-linux-x86_64.tar.gz".to_string(),
+                    browser_download_url: "https://example.invalid/linux".to_string(),
+                    digest: None,
+                },
+            ],
+        };
+        let selected = select_asset(&release, "auto").unwrap();
+        #[cfg(windows)]
+        assert_eq!(selected.name, "NinoCut-Setup.exe");
+        #[cfg(not(windows))]
+        assert_eq!(selected.name, "NinoCut-2.3.4-linux-x86_64.tar.gz");
+        assert!(select_asset(&release, "missing.exe").is_err());
+        assert_eq!(select_asset(&release, "NinoCut-Setup.exe").unwrap().name, "NinoCut-Setup.exe");
     }
 
     #[test]
