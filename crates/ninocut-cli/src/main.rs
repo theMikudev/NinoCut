@@ -103,12 +103,69 @@ fn run_cli() -> ExitCode {
         }
     };
 
-    let command = cli.command.path().to_string();
     let output = Output::new(cli.json);
-    match dispatch(cli.command, cli.session_id.as_deref(), output) {
+    if cli.get_skills {
+        if cli.command.is_some() {
+            let error = ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                "--get-skills cannot be combined with a subcommand",
+            );
+            output.failure("get-skills", &error);
+            return ExitCode::from(error.code.exit_code());
+        }
+        let Some(directory) = cli.dir.as_deref() else {
+            let error = ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                "--get-skills requires --dir <PATH>",
+            );
+            output.failure("get-skills", &error);
+            return ExitCode::from(error.code.exit_code());
+        };
+        return match write_skills_to_dir(directory) {
+            Ok(report) => {
+                if output.is_json() {
+                    match output.success("get-skills", &report) {
+                        Ok(()) => ExitCode::SUCCESS,
+                        Err(error) => {
+                            output.failure("get-skills", &error);
+                            ExitCode::from(error.code.exit_code())
+                        }
+                    }
+                } else {
+                    println!(
+                        "wrote {} skill files into {}",
+                        report.written, report.dir
+                    );
+                    ExitCode::SUCCESS
+                }
+            }
+            Err(error) => {
+                output.failure("get-skills", &error);
+                ExitCode::from(error.code.exit_code())
+            }
+        };
+    }
+    if cli.dir.is_some() {
+        let error = ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "--dir requires --get-skills",
+        );
+        output.failure("cli", &error);
+        return ExitCode::from(error.code.exit_code());
+    }
+    let Some(command) = cli.command else {
+        let error = ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "a subcommand is required (or use --get-skills --dir \"path\" for skills)",
+        );
+        output.failure("cli", &error);
+        return ExitCode::from(error.code.exit_code());
+    };
+    let command_name = command.path().to_string();
+    match dispatch(command, cli.session_id.as_deref(), output) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            output.failure(&command, &error);
+            output.failure(&command_name, &error);
             ExitCode::from(error.code.exit_code())
         }
     }
@@ -554,6 +611,11 @@ fn capabilities() -> Vec<Capability> {
 
     let mut capabilities = Vec::new();
     walk(&Cli::command(), "", &mut capabilities);
+    capabilities.push(Capability {
+        implemented: true,
+        command: "get-skills".to_string(),
+        summary: "Write bundled agent skills into --dir and exit".to_string(),
+    });
     capabilities
 }
 
@@ -4967,6 +5029,57 @@ const BUNDLED_ASSETS: &[(&str, &[u8])] = &[
         include_bytes!("../../../skills/editor-cli/SKILL.md"),
     ),
 ];
+
+#[derive(Debug, Serialize)]
+struct SkillExtractionReport {
+    dir: String,
+    written: usize,
+    skills: Vec<String>,
+    files: Vec<String>,
+}
+
+fn write_skills_to_dir(directory: &Path) -> Result<SkillExtractionReport, ErrorInfo> {
+    if directory.as_os_str().is_empty() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "--get-skills requires a non-empty --dir <PATH>",
+        ));
+    }
+    std::fs::create_dir_all(directory)
+        .map_err(|error| ErrorInfo::io("create skills directory", error))?;
+    let mut written = 0usize;
+    let mut files = Vec::new();
+    let mut skills = BTreeSet::new();
+    for (relative, bytes) in BUNDLED_ASSETS {
+        let Some(skill_relative) = relative.strip_prefix("skills/") else {
+            continue;
+        };
+        let destination = directory.join(skill_relative);
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| ErrorInfo::io("create skill directory", error))?;
+        }
+        std::fs::write(&destination, bytes)
+            .map_err(|error| ErrorInfo::io("write skill file", error))?;
+        if let Some((skill, _)) = skill_relative.split_once('/') {
+            skills.insert(skill.to_string());
+        }
+        files.push(skill_relative.to_string());
+        written += 1;
+    }
+    let readme = include_bytes!("../../../skills/README.md");
+    std::fs::write(directory.join("README.md"), readme)
+        .map_err(|error| ErrorInfo::io("write skills README", error))?;
+    files.push("README.md".to_string());
+    written += 1;
+    let resolved = std::fs::canonicalize(directory).unwrap_or_else(|_| directory.to_path_buf());
+    Ok(SkillExtractionReport {
+        dir: resolved.display().to_string(),
+        written,
+        skills: skills.into_iter().collect(),
+        files,
+    })
+}
 
 fn write_bundled_assets(layout: &InstallLayout, version: &Version) -> Result<usize, ErrorInfo> {
     write_bundled_assets_to_dir(&layout.version_dir(version))

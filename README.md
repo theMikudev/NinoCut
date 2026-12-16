@@ -158,6 +158,7 @@ are handled by the `Release` workflow.
 
 ```bash
 ninocut capabilities --json
+ninocut --get-skills --dir ./skills --json   # bundled agent skills for this agent
 mkdir -p work   # session start requires an existing folder
 ninocut session start --folder ./work --json
 ninocut project create demo --session-id <ID> --json

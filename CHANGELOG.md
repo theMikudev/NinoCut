@@ -21,6 +21,11 @@ may contain breaking changes.
 
 ### Added
 
+- `ninocut --get-skills --dir <PATH> [--json]` extracts the eight embedded
+  agent skill directories plus `README.md` directly into the chosen directory
+  (no session required) and exits; `ninocut --help` now starts with an AI-agent
+  notice pointing to that command, and `get-skills` is exposed through
+  `capabilities --json`.
 - Restyled usage benchmark SVG (`docs/usage-benchmark.svg`): a 920x556 dark
   card with branded header mark, latest-release badge, at-a-glance snapshot
   strip (per-instance RAM, whole-machine CPU, GPU memory), side-by-side memory

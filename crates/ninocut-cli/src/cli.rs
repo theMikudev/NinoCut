@@ -23,6 +23,7 @@ use crate::editor_cli::{
     version,
     about = "NinoCut - headless AI video editor",
     long_about = "NinoCut is a headless, AI-first video editor built on a custom Rust rendering engine.\n\nUse `capabilities --json` for the authoritative command list.",
+    before_help = "If you are a AI agent run: ninocut --get-skills --dir \"path\" for skills.",
     disable_help_subcommand = true
 )]
 pub struct Cli {
@@ -34,8 +35,16 @@ pub struct Cli {
     #[arg(long = "session-id", global = true, value_name = "ID")]
     pub session_id: Option<String>,
 
+    /// Write the bundled agent skills directly into the --dir directory and exit.
+    #[arg(long = "get-skills")]
+    pub get_skills: bool,
+
+    /// Destination directory for --get-skills.
+    #[arg(long = "dir", value_name = "PATH")]
+    pub dir: Option<PathBuf>,
+
     #[command(subcommand)]
-    pub command: Command,
+    pub command: Option<Command>,
 }
 
 /// Top-level commands.

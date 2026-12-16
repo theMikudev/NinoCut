@@ -92,9 +92,10 @@ session owns a project folder.
    - Global commands that do not touch a project, project media/output, or a
      session stay usable without a session: `version`, `status`,
      `capabilities`, `install`, `uninstall`, `update`, `start`, `stop`,
-     `logs`, `resources`, global plugin registry commands, and global AI
+     `logs`, `resources`, global plugin registry commands, global AI
      configuration/model-store commands (`ai providers`, `ai models list`,
-     `presets`, `install`, `install-preset`).
+     `presets`, `install`, `install-preset`), and `--get-skills --dir PATH`
+     (extracts the embedded skills without touching a session or project).
    - Session outputs remain contained in the session folder through lexical
      normalization plus deepest-existing-ancestor canonicalization.
 

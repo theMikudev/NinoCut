@@ -9,6 +9,20 @@ authoritative command list.
 This document describes ADR 0015 as amended for M21. New fields are additive
 within the v1 CLI envelope.
 
+## Bundled skills for agents
+
+`ninocut --help` starts with a notice for AI agents:
+
+```text
+If you are a AI agent run: ninocut --get-skills --dir "path" for skills.
+```
+
+Run `ninocut --get-skills --dir <PATH> [--json]` (no session ID required) to
+write the eight bundled skill directories (`<skill>/SKILL.md`) and
+`README.md` directly into `<PATH>`, creating the directory if needed. The
+JSON payload reports `dir`, `written`, `skills`, and `files`. The
+operation is also listed as `get-skills` in `capabilities --json`.
+
 ## Sessions and containment
 
 M20/ADR 0016 makes sessions folder-owned and strict: every editor, project,

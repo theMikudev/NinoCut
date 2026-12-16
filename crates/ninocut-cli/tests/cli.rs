@@ -101,6 +101,77 @@ fn capabilities_mix_implemented_and_planned_commands() {
     assert_eq!(find("plugin.marketplace-search")["implemented"], true);
     assert_eq!(find("plugin.marketplace-install")["implemented"], true);
     assert_eq!(find("resources")["implemented"], true);
+    assert_eq!(find("get-skills")["implemented"], true);
+}
+
+#[test]
+fn get_skills_writes_bundled_skills_and_help_has_agent_notice() {
+    let root = common::unique_root("get-skills");
+    let destination = root.join("agent-skills");
+    let output = run(&[
+        "--get-skills",
+        "--dir",
+        destination.to_str().expect("destination path UTF-8"),
+        "--json",
+    ]);
+    assert!(output.status.success(), "get-skills must succeed");
+    let envelope = json(&output);
+    assert_eq!(envelope["schema"], "ninocut.cli/v1");
+    assert_eq!(envelope["ok"], true);
+    assert_eq!(envelope["command"], "get-skills");
+    assert_eq!(envelope["data"]["written"], 9);
+    let skills = envelope["data"]["skills"]
+        .as_array()
+        .expect("skills array");
+    assert_eq!(skills.len(), 8);
+    for skill in [
+        "3d-scenes",
+        "editor-cli",
+        "html-scenes",
+        "motion-graphics",
+        "plugin-usage",
+        "rendering",
+        "video-creation",
+        "visual-inspection",
+    ] {
+        let file = destination.join(skill).join("SKILL.md");
+        assert!(file.is_file(), "missing extracted skill {skill}");
+        assert!(
+            std::fs::read_to_string(&file)
+                .expect("read skill")
+                .starts_with("---")
+        );
+    }
+    assert!(destination.join("README.md").is_file());
+
+    let help = run(&["--help"]);
+    assert!(help.status.success());
+    let help_text = String::from_utf8_lossy(&help.stdout);
+    let notice = help_text
+        .find("If you are a AI agent run: ninocut --get-skills --dir \"path\" for skills.")
+        .expect("help notice missing");
+    let usage = help_text.find("Usage:").expect("usage section missing");
+    assert!(notice < usage, "help notice must be at the top");
+    assert!(help_text.contains("--get-skills"));
+    assert!(help_text.contains("--dir <PATH>"));
+
+    let missing_dir = run(&["--get-skills", "--json"]);
+    assert_eq!(missing_dir.status.code(), Some(2));
+    let envelope = json(&missing_dir);
+    assert_eq!(envelope["ok"], false);
+    assert_eq!(envelope["error"]["code"], "invalid_argument");
+
+    let stray_dir = run(&[
+        "--dir",
+        destination.to_str().expect("destination path UTF-8"),
+        "--json",
+    ]);
+    assert_eq!(stray_dir.status.code(), Some(2));
+    let envelope = json(&stray_dir);
+    assert_eq!(envelope["ok"], false);
+    assert_eq!(envelope["error"]["code"], "invalid_argument");
+
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]

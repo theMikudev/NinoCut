@@ -40,6 +40,8 @@ a session. A small per-session watcher autosaves about every 3 seconds and on
 stop; `session show`/list report `status: "watcher_dead"` if it was killed.
 
 The installer copies these into `<install>/skills/`; each GitHub release also
-attaches the same `skills/` tree as `NinoCut-<version>-skills.zip`.
+attaches the same `skills/` tree as `NinoCut-<version>-skills.zip`. With any
+NinoCut binary, `ninocut --get-skills --dir <PATH>` extracts all skills (and
+this README) directly into `<PATH>` without requiring a session.
 Repository-level agent rules live in `AGENTS.md`; roadmap scope is in
 `ROADMAP.md`.
