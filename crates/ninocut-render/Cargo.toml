@@ -9,7 +9,7 @@ rust-version.workspace = true
 blake3 = "1"
 bytemuck = { version = "1", features = ["derive"] }
 ninocut-core.workspace = true
-png = "0.17"
+png = "0.18"
 pollster = "0.3"
 serde.workspace = true
 wgpu = "0.20"

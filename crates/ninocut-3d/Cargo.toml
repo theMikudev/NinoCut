@@ -11,7 +11,7 @@ bytemuck = { version = "1", features = ["derive"] }
 gltf = { version = "1.4", default-features = false, features = ["names", "utils", "KHR_lights_punctual"] }
 ninocut-core.workspace = true
 ninocut-render = { path = "../ninocut-render" }
-png = "0.17"
+png = "0.18"
 pollster = "0.3"
 serde.workspace = true
 serde_json.workspace = true
