@@ -1,4 +1,7 @@
-<h1 align="center">NinoCut</h1>
+<h1 align="center">
+  <img src="https://github.com/theMikudev/NinoCut/blob/65b79378850f4e961984020a9c30bb4e443ea5c1/assets/icon.png" width="44" height="44" align="top">
+  NinoCut
+</h1>
 
 <p align="center">
   <a href="https://github.com/theMikudev/NinoCut/releases"><img src="https://img.shields.io/github/v/release/theMikudev/NinoCut?style=flat-square&label=latest%20release" alt="Latest release" /></a>
