@@ -308,6 +308,7 @@ pub(crate) fn patch_kitten_model(proto: &mut pb::ModelProto) -> Result<(), AiErr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tract_onnx::tract_core::framework::Framework;
 
     fn value_info(
         name: &str,

@@ -1093,7 +1093,6 @@ fn synthesize_kitten(
 mod tests {
     use super::*;
     use std::io::Write;
-    use tract_onnx::prelude::*;
 
     #[test]
     fn kitten_symbol_table_and_token_ids() {
