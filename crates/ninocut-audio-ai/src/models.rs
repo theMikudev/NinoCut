@@ -145,9 +145,8 @@ pub(crate) fn validate_sha256(value: &str) -> Result<(), AiError> {
     Ok(())
 }
 
-fn hex_digest(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn download_to_file(
@@ -205,7 +204,7 @@ fn download_to_file(
         AiError::Io(format!("flush {}: {error}", destination.display()))
     })?;
     let digest = hasher.finalize();
-    let hex = hex_digest(&digest[..]);
+    let hex = hex_encode(&digest[..]);
     if !hex.eq_ignore_ascii_case(expected_sha256) {
         return Err(AiError::Protocol(format!(
             "model file '{}' SHA-256 is {hex}, expected {expected_sha256}",
@@ -350,7 +349,8 @@ mod tests {
     }
 
     fn sha(bytes: &[u8]) -> String {
-        super::hex_digest(bytes)
+        use sha2::{Digest, Sha256};
+        super::hex_encode(&Sha256::digest(bytes)[..])
     }
 
     #[test]
