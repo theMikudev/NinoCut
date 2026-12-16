@@ -110,10 +110,9 @@
 
 ## Releases and publishing
 
-- Never create, publish, tag, or otherwise initiate a release unless the user explicitly instructs you to do so.
-- Do not infer release permission from a version change, a completed milestone, a changelog entry, a successful workflow, or the existence of release artifacts.
+- You may create, publish, tag, or otherwise initiate a release when all applicable tests pass, the release build succeeds, the built artifact is verified working, and you judge that the repository is at a good release point. Do not release when any required check is failing, incomplete, or unverified.
 - Run release builds and release publishing through GitHub Actions only.
-- Do not publish packages, binaries, containers, or other public artifacts outside an explicitly requested release.
+- Do not publish packages, binaries, containers, or other public artifacts outside such a release.
 
 ## Pull request review agent
 
