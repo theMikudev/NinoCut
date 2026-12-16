@@ -739,7 +739,7 @@ expanded surface safe on Windows debug builds.
 | CLI envelopes | Every JSON success/failure envelope is validated against the published schema at runtime; all 38 CLI integration tests pass | More negative schema fixtures |
 | Conformance | 13 tests: 7 golden scenes/12 cases, 10k cache insertions, 1,000-frame repeat loop, 4×500 fuzz mutations, CPU benchmark; split merge byte-identical; 2-hour soak completed (`docs/soak-report.json`: 180,695 frames, 0 errors/mismatches, 31.86 MiB cache, 47.06 MiB RSS) | GPU golden hashes |
 | Scope intake | User requirements tracked into M12-M17: concurrent folder sessions, HTML/CSS-only bridge, native Rust codecs, TTS/STT, release artifacts, and repository presentation | Remaining M14/M15/M16 work tracked above |
-| Skills | Seven `SKILL.md` files under `skills/`, embedded by self-install | Real-world recipe tests |
+| Skills | Eight `SKILL.md` files under `skills/`, embedded by self-install | Real-world recipe tests |
 | JavaScript | 18 runtime tests (sandbox, virtual clock, DOM, budgets) + engine scripting tests; `project run-script` CLI test; dirty-region render API | More DOM APIs |
 
 ### 2026-12-16

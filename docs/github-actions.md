@@ -56,7 +56,7 @@ Jobs:
    version; placeholder tags are allowed for test releases), ensures an existing
    tag points at the built commit, archives the checked-out `skills/` tree
    with `git archive --format=zip` as `NinoCut-<version>-skills.zip`
-   (verifying `skills/README.md` and all seven `SKILL.md` entries), and
+   (verifying `skills/README.md` and all eight `SKILL.md` entries), and
    creates the release with exactly five assets: `NinoCut-Setup.exe`,
    `NinoCut-Portable.exe`, `NinoCut-<version>-linux-x86_64.tar.gz`,
    `ninocut_<version>_amd64.deb`, and `NinoCut-<version>-skills.zip`.

@@ -128,7 +128,7 @@ may contain breaking changes.
   `NinoCut-<version>-linux-x86_64.tar.gz`,
   `ninocut_<version>_amd64.deb`, and `NinoCut-<version>-skills.zip` (the
   bundled `skills/` tree, archived deterministically from the release commit
-  and validated for `skills/README.md` and all seven `SKILL.md` entries).
+  and validated for `skills/README.md` and all eight `SKILL.md` entries).
   Checksums and provenance stay verified inside the release workflow.
 - Automated usage benchmark: a `Usage Benchmark` workflow runs after every
   successful `Release` workflow (and on manual dispatch), launches 10, 50, and
