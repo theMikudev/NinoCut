@@ -22,6 +22,7 @@ const VP9_KEYFRAME_INTERVAL: u32 = 250;
 const VP9_SPEED: u32 = 4;
 
 /// Encoded VP9 packets and stream metadata for WebM muxing.
+#[derive(Debug)]
 pub(crate) struct Vp9Encoded {
     /// Raw VP9 packets in display order.
     pub packets: Vec<Vec<u8>>,

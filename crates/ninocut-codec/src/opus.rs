@@ -26,6 +26,7 @@ const MAX_OPUS_DECODED_BYTES: u64 = 1024 * 1024 * 1024;
 const OPUS_ENCODER_BUFFER: usize = 4000;
 
 /// Encoded Opus packets and stream metadata for WebM muxing.
+#[derive(Debug)]
 pub(crate) struct OpusEncoded {
     /// Raw Opus packets in presentation order.
     pub packets: Vec<Vec<u8>>,

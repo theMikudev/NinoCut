@@ -2031,7 +2031,7 @@ mod tests {
         assert_eq!(encoded.packets.len(), 3);
         let frame = test_frame(16, 16);
         let bytes = encode_vp9_opus_webm(&[frame], 30, 1, 80, &audio, 70).unwrap();
-        let discard = [DISCARD_PADDING >> 8, DISCARD_PADDING as u8];
+        let discard = [(DISCARD_PADDING >> 8) as u8, DISCARD_PADDING as u8];
         assert!(bytes
             .windows(discard.len())
             .any(|window| window == discard));
