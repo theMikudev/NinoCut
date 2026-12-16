@@ -1284,11 +1284,22 @@ mod tests {
                 id("mesh"),
                 NodeKind::mesh(AssetId::new("model.glb").unwrap()),
             ),
+            Node::new(
+                id("path"),
+                NodeKind::path(vec![
+                    crate::PathCommand::MoveTo {
+                        to: Vec2::new(0.0, 0.0),
+                    },
+                    crate::PathCommand::LineTo {
+                        to: Vec2::new(10.0, 10.0),
+                    },
+                ]),
+            ),
         ];
         for node in kinds {
             scene.add_node(node).unwrap();
         }
-        assert_eq!(scene.node_count(), 8);
+        assert_eq!(scene.node_count(), 9);
         assert!(scene.validate().is_ok());
         let back = Scene::from_json(&scene.to_json().unwrap()).unwrap();
         assert_eq!(back, scene);
@@ -1346,5 +1357,97 @@ mod tests {
             scene.scene_bounds().unwrap().unwrap(),
             Rect::new(0.0, 0.0, 30.0, 40.0)
         );
+    }
+
+    #[test]
+    fn legacy_scene_json_deserializes_and_reserializes_without_new_fields() {
+        let legacy = json!({
+            "schema": "ninocut.scene/v1",
+            "width": 100.0,
+            "height": 50.0,
+            "background": {"r": 0.0, "g": 0.0, "b": 0.0, "a": 1.0},
+            "nodes": {
+                "rect": {
+                    "id": "rect",
+                    "name": "rect",
+                    "children": [],
+                    "transform": {"position": {"x": 0.0, "y": 0.0, "z": 0.0}, "rotation": {"x": 0.0, "y": 0.0, "z": 0.0}, "scale": {"x": 1.0, "y": 1.0, "z": 1.0}, "anchor": {"x": 0.0, "y": 0.0}},
+                    "visible": true,
+                    "opacity": 1.0,
+                    "blend_mode": "normal",
+                    "material": {"fill": {"r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0}, "stroke": {"color": {"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0}, "width": 2.0}},
+                    "effects": [{"type": "blur", "radius": 3.0}],
+                    "kind": "rect",
+                    "size": {"x": 10.0, "y": 10.0},
+                    "corner_radii": {"top_left": 0.0, "top_right": 0.0, "bottom_right": 0.0, "bottom_left": 0.0}
+                }
+            },
+            "roots": ["rect"],
+            "animations": {}
+        });
+        let scene = Scene::from_json(&legacy.to_string()).unwrap();
+        let serialized = scene.to_json().unwrap();
+        assert!(!serialized.contains("masks"));
+        assert!(!serialized.contains("fill_gradient"));
+        assert!(!serialized.contains("stroke_gradient"));
+        assert!(!serialized.contains("future"));
+        let back = Scene::from_json(&serialized).unwrap();
+        assert_eq!(back, scene);
+        assert_eq!(
+            scene.content_hash().unwrap(),
+            back.content_hash().unwrap()
+        );
+
+        let mut with_unknown = legacy.clone();
+        with_unknown["future_top_level"] = json!({"kept_in_source_only": true});
+        let loaded = Scene::from_json(&with_unknown.to_string()).unwrap();
+        assert_eq!(loaded, scene);
+    }
+
+    #[test]
+    fn masks_and_paths_change_content_hash_and_round_trip() {
+        let mut scene = tree_scene();
+        let base_hash = scene.content_hash().unwrap();
+        scene
+            .update_node(&id("rect"), |node| {
+                node.masks.push(crate::Mask::new(
+                    crate::MaskId::new("focus").unwrap(),
+                    crate::MaskShape::Ellipse {
+                        center: Vec2::new(50.0, 25.0),
+                        radii: Vec2::new(20.0, 10.0),
+                    },
+                ));
+                Ok(())
+            })
+            .unwrap();
+        assert_ne!(scene.content_hash().unwrap(), base_hash);
+        let json = scene.to_json().unwrap();
+        assert!(json.contains("\"masks\""));
+        let back = Scene::from_json(&json).unwrap();
+        assert_eq!(back, scene);
+
+        let mut gradient = scene.clone();
+        gradient
+            .update_node(&id("rect"), |node| {
+                node.material.fill = None;
+                node.material.fill_gradient = Some(crate::Gradient::linear(
+                    90.0,
+                    vec![
+                        crate::GradientStop {
+                            color: Color::new(1.0, 0.0, 0.0, 1.0),
+                            position: Some(0.0),
+                        },
+                        crate::GradientStop {
+                            color: Color::new(0.0, 0.0, 1.0, 1.0),
+                            position: Some(1.0),
+                        },
+                    ],
+                ));
+                Ok(())
+            })
+            .unwrap();
+        let json = gradient.to_json().unwrap();
+        assert!(json.contains("\"fill_gradient\""));
+        assert_eq!(Scene::from_json(&json).unwrap(), gradient);
     }
 }

@@ -25,12 +25,16 @@ ninocut inspect --project scene.json --timeline 0:10 --backend cpu --json
   features. `cpu` is the deterministic reference.
 - `preview` halves dimensions; `draft` quarters them.
 
-Rendered today: groups, rects/rounded corners, images, text, static HTML
-backgrounds/text, transforms, opacity, blend modes, animation channels, PNG
-alpha.
+Rendered today: groups, rects/rounded corners, ellipses, vector paths, images,
+text, native linear/radial gradients, node masks, static HTML
+backgrounds/text, transforms, opacity, blend modes, blur/shadow/glow/color
+adjust, animation channels, PNG alpha, and deterministic 48 kHz stereo
+timeline audio mixing.
 
-Partial: gradients/shadows/CSS transform painting, JavaScript, 3D scene
-compositing, video/audio timeline layers. Warnings name the gap.
+Partial: GPU-native masks/gradients/paths/effects (the GPU backend reports
+`gpu_cpu_fallback` and uses the CPU reference), CSS transform painting,
+JavaScript, 3D scene compositing, video/audio timeline layers. Warnings name
+the gap.
 
 Frames are cached by scene hash, asset hash, frame index, FPS, size, and
 backend. Cache memory is bounded; old frames are evicted.

@@ -21,13 +21,20 @@
 //!   `coverage(d) - coverage(d + width)`; the inner outline is approximated by
 //!   offsetting the signed distance, which is exact on straight edges and for
 //!   circles where the corner radius is at least the stroke width.
-//! * Gradient layers fill a rounded-rect shape with the same analytic
-//!   coverage, so rounded corners are antialiased identically to a solid fill.
-//!   Stops are resolved once per layer and sampled in premultiplied linear
-//!   colour space; geometry is documented on [`GradientGeometry`].
+//! * Gradient layers fill a rounded-rect or ellipse shape with the same
+//!   analytic coverage, so rounded corners and ellipses are antialiased
+//!   identically to solid fills. Stops are resolved once per layer and sampled
+//!   in premultiplied linear colour space; geometry is documented on
+//!   [`GradientGeometry`].
+//! * Vector path layers use flattened polylines: fill coverage is analytic
+//!   signed-distance coverage relative to the nearest edge with the requested
+//!   fill rule, and strokes are centered round-cap/round-join distance bands.
+//! * Masks multiply a layer's composed alpha in target space using each
+//!   mask's stored shape-to-target affine, before effects run. A layer with
+//!   masks always paints through an offscreen buffer.
 //! * Effects are evaluated on a node's composed content through a target-sized
 //!   offscreen buffer, so they cannot leak outside the render target. See
-//!   [`LayerEffect`] for the deterministic kernel.
+//!   [`LayerEffect`] for the deterministic kernels.
 
 use std::sync::Arc;
 
@@ -197,7 +204,17 @@ pub enum GradientGeometry {
     },
 }
 
-/// A gradient paint that fills a rounded rectangle.
+/// Outline a gradient layer is clipped to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GradientShape {
+    /// Rounded rectangle using [`Gradient::radius`].
+    #[default]
+    RoundedRect,
+    /// Ellipse inscribed in the layer bounds.
+    Ellipse,
+}
+
+/// A gradient paint that fills a rounded rectangle or ellipse.
 ///
 /// Stops are interpolated in premultiplied linear color space: each stop color
 /// is multiplied by its alpha, the four channels are interpolated linearly, and
@@ -210,8 +227,10 @@ pub struct Gradient {
     pub geometry: GradientGeometry,
     /// Color stops in source order.
     pub stops: Vec<GradientStop>,
-    /// Rounded-rect clip radius in local pixels; zero paints a square box.
+    /// Rounded-rect clip radius in local pixels; ignored for ellipse shape.
     pub radius: f32,
+    /// Shape coverage applied to the gradient.
+    pub shape: GradientShape,
 }
 
 impl Gradient {
@@ -222,6 +241,7 @@ impl Gradient {
             geometry,
             stops,
             radius: 0.0,
+            shape: GradientShape::RoundedRect,
         }
     }
 
@@ -229,6 +249,13 @@ impl Gradient {
     #[must_use]
     pub fn with_radius(mut self, radius: f32) -> Self {
         self.radius = radius;
+        self
+    }
+
+    /// Set the outline (rounded rectangle or ellipse).
+    #[must_use]
+    pub fn with_shape(mut self, shape: GradientShape) -> Self {
+        self.shape = shape;
         self
     }
 
@@ -496,18 +523,101 @@ fn rect_is_finite(rect: Rect) -> bool {
 ///   target pixels (`f32::round`, half away from zero), and composites it
 ///   behind the content. Because the buffer is exactly the render target, a
 ///   shadow can never leak outside the target.
+/// * [`LayerEffect::ColorAdjust`] transforms straight-alpha RGB in linear
+///   working space in order: multiply by `brightness`, contrast around 0.5
+///   with `contrast`, saturation around Rec.709 luma with `saturation`, then
+///   clamp RGB to 0..=1; alpha is unchanged. Neutral values are 1.0.
+/// * [`LayerEffect::Glow`] blurs content alpha with the blur kernel, tints it
+///   with `color` and scales the tinted alpha by `intensity`, then composites
+///   the halo behind the content (zero offset).
 ///
-/// Effects are evaluated in declaration order. A blur replaces the current
-/// content with its blurred version; a shadow is inserted *behind* the content
-/// at that point in the list. A zero radius is a no-op.
+/// Effects are evaluated in declaration order. A blur or color adjust replaces
+/// the current content; a shadow or glow is inserted *behind* the content at
+/// that point in the list. A zero radius is a no-op.
 ///
 /// Effects are applied to a layer's *composed* content. When a node emits more
 /// than one paint layer (for example fill plus stroke), wrap them in a
-/// [`LayerContent::Group`] so the effects see the combined result.
+/// [`LayerContent::Group`] so the effects see the combined result. Masks are
+/// applied to the composed content before effects.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LayerEffect {
     Blur { radius: f32 },
     Shadow { color: Color, offset: Vec2, blur: f32 },
+    ColorAdjust { brightness: f32, contrast: f32, saturation: f32 },
+    Glow { color: Color, radius: f32, intensity: f32 },
+}
+
+/// Paint of a vector path layer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Paint {
+    /// Solid straight-alpha working-space colour.
+    Solid(Color),
+    /// Native gradient sampled in layer-local bounds coordinates.
+    Gradient(Gradient),
+}
+
+/// Fill rule for vector path coverage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FillRule {
+    #[default]
+    NonZero,
+    EvenOdd,
+}
+
+/// One flattened contour in layer-local coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PathContour {
+    pub points: Vec<Vec2>,
+    pub closed: bool,
+}
+
+/// Flattened vector path geometry in layer-local coordinates.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PathShape {
+    pub contours: Vec<PathContour>,
+    pub fill_rule: FillRule,
+}
+
+/// Geometry of a node mask in mask-local coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MaskShape {
+    Rect {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        corner_radius: f32,
+    },
+    Ellipse {
+        center: Vec2,
+        radii: Vec2,
+    },
+    Polygon {
+        points: Vec<Vec2>,
+    },
+}
+
+/// How one mask combines with earlier enabled masks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MaskCombine {
+    #[default]
+    Add,
+    Subtract,
+    Intersect,
+}
+
+/// One deterministic node mask, stored with its shape-local-to-target
+/// affine so renderers can evaluate it at target pixel centres. Feather is in
+/// mask-local units.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerMask {
+    pub shape: MaskShape,
+    /// Maps mask-shape local coordinates to target pixels.
+    pub affine: Affine,
+    pub feather: f32,
+    pub invert: bool,
+    pub opacity: f32,
+    pub mode: MaskCombine,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -575,6 +685,8 @@ pub struct Layer {
     pub clip: Option<Rect>,
     /// Post-processing applied to this layer's composed content.
     pub effects: Vec<LayerEffect>,
+    /// Optional masks in target space (applied before effects).
+    pub masks: Vec<LayerMask>,
     pub content: LayerContent,
 }
 
@@ -591,10 +703,26 @@ pub enum LayerContent {
         width: f32,
         shape: StrokeShape,
     },
-    /// A linear or radial gradient filling a rounded rectangle inscribed in
-    /// `bounds`. Coverage follows the same analytic antialiasing as a filled
-    /// rounded rectangle, so the gradient is clipped by `radius`.
+    /// A linear or radial gradient filling the outline selected by
+    /// [`Gradient::shape`] inside `bounds`, with the same analytic coverage as
+    /// solid shapes.
     Gradient(Gradient),
+    /// Inside stroke painted with a gradient. Coverage follows the solid
+    /// stroke band for `shape`; colour is sampled at layer-local points.
+    GradientStroke {
+        gradient: Gradient,
+        width: f32,
+        shape: StrokeShape,
+    },
+    /// Vector path fill. Geometry is in layer-local coordinates and `bounds`
+    /// is the path bounding box used for gradient mapping and pixel bounds.
+    PathFill { shape: PathShape, paint: Paint },
+    /// Vector path stroke centered on the outline with round caps and joins.
+    PathStroke {
+        shape: PathShape,
+        width: f32,
+        paint: Paint,
+    },
     /// A nested paint scope. The child layers are painted into an offscreen
     /// buffer in order, this layer's effects are applied to the combined
     /// result, and the result is composited with this layer's opacity, blend
@@ -616,6 +744,7 @@ impl Layer {
             blend: BlendMode::Normal,
             clip: None,
             effects: Vec::new(),
+            masks: Vec::new(),
             content: LayerContent::Solid(color),
         }
     }
@@ -632,6 +761,7 @@ impl Layer {
             blend: BlendMode::Normal,
             clip: None,
             effects: Vec::new(),
+            masks: Vec::new(),
             content: LayerContent::RoundedRect {
                 fill: color,
                 radius,
@@ -651,6 +781,7 @@ impl Layer {
             blend: BlendMode::Normal,
             clip: None,
             effects: Vec::new(),
+            masks: Vec::new(),
             content: LayerContent::Image(image),
         }
     }
@@ -667,6 +798,7 @@ impl Layer {
             blend: BlendMode::Normal,
             clip: None,
             effects: Vec::new(),
+            masks: Vec::new(),
             content: LayerContent::Ellipse { fill },
         }
     }
@@ -690,6 +822,7 @@ impl Layer {
             blend: BlendMode::Normal,
             clip: None,
             effects: Vec::new(),
+            masks: Vec::new(),
             content: LayerContent::Stroke {
                 color,
                 width,
@@ -711,7 +844,82 @@ impl Layer {
             blend: BlendMode::Normal,
             clip: None,
             effects: Vec::new(),
+            masks: Vec::new(),
             content: LayerContent::Gradient(gradient),
+        }
+    }
+
+    /// A gradient-painted inside stroke along `bounds`.
+    #[must_use]
+    pub fn gradient_stroke(
+        id: NodeId,
+        bounds: Rect,
+        gradient: Gradient,
+        width: f32,
+        shape: StrokeShape,
+    ) -> Self {
+        Self {
+            id,
+            bounds,
+            transform: Transform::identity(),
+            affine: None,
+            opacity: 1.0,
+            visible: true,
+            blend: BlendMode::Normal,
+            clip: None,
+            effects: Vec::new(),
+            masks: Vec::new(),
+            content: LayerContent::GradientStroke {
+                gradient,
+                width,
+                shape,
+            },
+        }
+    }
+
+    /// A vector path fill layer.
+    #[must_use]
+    pub fn path_fill(id: NodeId, bounds: Rect, shape: PathShape, paint: Paint) -> Self {
+        Self {
+            id,
+            bounds,
+            transform: Transform::identity(),
+            affine: None,
+            opacity: 1.0,
+            visible: true,
+            blend: BlendMode::Normal,
+            clip: None,
+            effects: Vec::new(),
+            masks: Vec::new(),
+            content: LayerContent::PathFill { shape, paint },
+        }
+    }
+
+    /// A vector path stroke layer (centered round stroke).
+    #[must_use]
+    pub fn path_stroke(
+        id: NodeId,
+        bounds: Rect,
+        shape: PathShape,
+        width: f32,
+        paint: Paint,
+    ) -> Self {
+        Self {
+            id,
+            bounds,
+            transform: Transform::identity(),
+            affine: None,
+            opacity: 1.0,
+            visible: true,
+            blend: BlendMode::Normal,
+            clip: None,
+            effects: Vec::new(),
+            masks: Vec::new(),
+            content: LayerContent::PathStroke {
+                shape,
+                width,
+                paint,
+            },
         }
     }
 
@@ -728,6 +936,7 @@ impl Layer {
             blend: BlendMode::Normal,
             clip: None,
             effects: Vec::new(),
+            masks: Vec::new(),
             content: LayerContent::Group(layers),
         }
     }
@@ -771,6 +980,18 @@ impl Layer {
     #[must_use]
     pub fn with_effect(mut self, effect: LayerEffect) -> Self {
         self.effects.push(effect);
+        self
+    }
+
+    #[must_use]
+    pub fn with_masks(mut self, masks: Vec<LayerMask>) -> Self {
+        self.masks = masks;
+        self
+    }
+
+    #[must_use]
+    pub fn with_mask(mut self, mask: LayerMask) -> Self {
+        self.masks.push(mask);
         self
     }
 

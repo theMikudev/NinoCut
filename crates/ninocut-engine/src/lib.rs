@@ -29,8 +29,9 @@ pub use html_frame_export::{
     HtmlNodeParity, HtmlParity, HtmlParityCounts, HTML_FRAME_SCHEMA, HTML_NODE_SCHEMA,
 };
 pub use timeline::{
-    sample_timeline, sample_timeline_audio, TimelineClipSample, TimelineOverlay,
-    TimelineOverlayTransition,
+    mix_timeline_audio, sample_timeline, sample_timeline_audio, TimelineAudioBuffer,
+    TimelineAudioMix, TimelineClipSample, TimelineOverlay, TimelineOverlayTransition,
+    TIMELINE_AUDIO_CHANNELS, TIMELINE_AUDIO_SAMPLE_RATE,
 };
 pub use ninocut_html::{ForcedStates, InteractionState, StateSet};
 pub use project::{Project, ProjectAssetWarning, PROJECT_SCHEMA};

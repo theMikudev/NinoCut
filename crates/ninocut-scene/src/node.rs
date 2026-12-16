@@ -4,6 +4,9 @@ use ninocut_core::{AssetId, BlendMode, Color, NodeId, Rect, Time, Transform, Vec
 use serde::{Deserialize, Serialize};
 
 use crate::asset::AssetUsage;
+use crate::gradient::{Gradient, StrokeGradient};
+use crate::mask::{Mask, MAX_MASKS_PER_NODE};
+use crate::path::{flatten_path, validate_path, PathCommand, PathFillRule};
 use crate::validate;
 use crate::SceneError;
 
@@ -157,10 +160,18 @@ pub struct Material {
     pub fill: Option<Color>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stroke: Option<Stroke>,
+    /// Native gradient fill. Mutually exclusive with `fill`; omitted when
+    /// absent so solid-only material JSON is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_gradient: Option<Gradient>,
+    /// Native gradient stroke. Mutually exclusive with `stroke`; omitted when
+    /// absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_gradient: Option<StrokeGradient>,
 }
 
 impl Material {
-    fn validate(&self) -> Result<(), SceneError> {
+    fn validate(&self, id: &NodeId) -> Result<(), SceneError> {
         if let Some(fill) = self.fill {
             validate::color(fill, "material fill")?;
         }
@@ -172,6 +183,24 @@ impl Material {
                     reason: "width must be finite and non-negative",
                 });
             }
+        }
+        if self.fill.is_some() && self.fill_gradient.is_some() {
+            return Err(SceneError::InvalidNode {
+                id: id.clone(),
+                reason: "material may not set both fill and fill_gradient".to_owned(),
+            });
+        }
+        if self.stroke.is_some() && self.stroke_gradient.is_some() {
+            return Err(SceneError::InvalidNode {
+                id: id.clone(),
+                reason: "material may not set both stroke and stroke_gradient".to_owned(),
+            });
+        }
+        if let Some(gradient) = &self.fill_gradient {
+            gradient.validate(id, "fill_gradient")?;
+        }
+        if let Some(stroke) = &self.stroke_gradient {
+            stroke.validate(id)?;
         }
         Ok(())
     }
@@ -189,6 +218,24 @@ pub enum Effect {
         offset: Vec2,
         blur: f32,
     },
+    ColorAdjust {
+        #[serde(default = "default_one")]
+        brightness: f32,
+        #[serde(default = "default_one")]
+        contrast: f32,
+        #[serde(default = "default_one")]
+        saturation: f32,
+    },
+    Glow {
+        color: Color,
+        radius: f32,
+        #[serde(default = "default_one")]
+        intensity: f32,
+    },
+}
+
+const fn default_one() -> f32 {
+    1.0
 }
 
 impl Effect {
@@ -208,6 +255,24 @@ impl Effect {
                     });
                 }
                 validate::non_negative(blur, id, "shadow blur")
+            }
+            Self::ColorAdjust {
+                brightness,
+                contrast,
+                saturation,
+            } => {
+                validate::non_negative(brightness, id, "color_adjust brightness")?;
+                validate::non_negative(contrast, id, "color_adjust contrast")?;
+                validate::non_negative(saturation, id, "color_adjust saturation")
+            }
+            Self::Glow {
+                color,
+                radius,
+                intensity,
+            } => {
+                validate::color(color, "glow color")?;
+                validate::non_negative(radius, id, "glow radius")?;
+                validate::non_negative(intensity, id, "glow intensity")
             }
         }
     }
@@ -264,6 +329,13 @@ pub enum NodeKind {
         asset: AssetId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         size: Option<Vec2>,
+    },
+    Path {
+        commands: Vec<PathCommand>,
+        #[serde(default)]
+        closed: bool,
+        #[serde(default)]
+        fill_rule: PathFillRule,
     },
 }
 
@@ -351,6 +423,35 @@ impl NodeKind {
     }
 
     #[must_use]
+    pub fn path(commands: Vec<PathCommand>) -> Self {
+        Self::Path {
+            commands,
+            closed: false,
+            fill_rule: PathFillRule::NonZero,
+        }
+    }
+
+    /// Build a closed polygon path from points (a star is just a polygon
+    /// point list). Returns a path with a move plus line commands and close.
+    #[must_use]
+    pub fn polygon(points: &[Vec2]) -> Self {
+        let mut commands = Vec::with_capacity(points.len() + 2);
+        for (index, point) in points.iter().enumerate() {
+            if index == 0 {
+                commands.push(PathCommand::MoveTo { to: *point });
+            } else {
+                commands.push(PathCommand::LineTo { to: *point });
+            }
+        }
+        commands.push(PathCommand::Close);
+        Self::Path {
+            commands,
+            closed: true,
+            fill_rule: PathFillRule::NonZero,
+        }
+    }
+
+    #[must_use]
     pub const fn kind_name(&self) -> &'static str {
         match self {
             Self::Group => "group",
@@ -361,6 +462,7 @@ impl NodeKind {
             Self::Video { .. } => "video",
             Self::Html { .. } => "html",
             Self::Mesh3D { .. } => "mesh3d",
+            Self::Path { .. } => "path",
         }
     }
 
@@ -456,6 +558,7 @@ impl NodeKind {
                 }
                 Ok(())
             }
+            Self::Path { commands, .. } => validate_path(commands, id),
         }
     }
 
@@ -478,6 +581,27 @@ impl NodeKind {
                 Some(size) => *size,
                 None => approximate_text_size(content, style),
             },
+            Self::Path { commands, closed, .. } => {
+                let bounds = flatten_path(commands, *closed)
+                    .bounds()
+                    .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
+                Vec2::new(bounds.width, bounds.height)
+            }
+        }
+    }
+
+    /// Axis-aligned content bounds in intrinsic node-local coordinates before
+    /// the node anchor is applied. Only path nodes may have a non-zero origin.
+    #[must_use]
+    pub fn intrinsic_bounds(&self) -> Rect {
+        match self {
+            Self::Path { commands, closed, .. } => flatten_path(commands, *closed)
+                .bounds()
+                .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0)),
+            _ => {
+                let size = self.content_size();
+                Rect::new(0.0, 0.0, size.x, size.y)
+            }
         }
     }
 }
@@ -522,6 +646,9 @@ pub struct Node {
     pub material: Material,
     #[serde(default)]
     pub effects: Vec<Effect>,
+    /// Optional node masks in node-local coordinates; omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub masks: Vec<Mask>,
     #[serde(flatten)]
     pub kind: NodeKind,
 }
@@ -548,6 +675,7 @@ impl Node {
             blend_mode: BlendMode::Normal,
             material: Material::default(),
             effects: Vec::new(),
+            masks: Vec::new(),
             kind,
         }
     }
@@ -630,24 +758,58 @@ impl Node {
                 reason: format!("opacity must be within 0..=1, got {}", self.opacity),
             });
         }
-        self.material.validate()?;
+        self.material.validate(&self.id)?;
         for effect in &self.effects {
             effect.validate(&self.id)?;
         }
+        if self.masks.len() > MAX_MASKS_PER_NODE {
+            return Err(SceneError::InvalidNode {
+                id: self.id.clone(),
+                reason: format!(
+                    "node has {} masks; the maximum is {MAX_MASKS_PER_NODE}",
+                    self.masks.len()
+                ),
+            });
+        }
+        let mut mask_ids = std::collections::BTreeSet::new();
+        for mask in &self.masks {
+            if !mask_ids.insert(mask.id.clone()) {
+                return Err(SceneError::InvalidNode {
+                    id: self.id.clone(),
+                    reason: format!("mask id '{}' is listed more than once", mask.id),
+                });
+            }
+            mask.validate(&self.id)?;
+        }
         self.kind.validate(&self.id)
+    }
+
+    /// Axis-aligned content bounds in intrinsic node-local coordinates,
+    /// before the anchor shift. Path nodes return their flattened geometry
+    /// bounds; other kinds start at the origin.
+    #[must_use]
+    pub fn intrinsic_bounds(&self) -> Rect {
+        self.kind.intrinsic_bounds()
+    }
+
+    /// Axis-aligned content bounds for an explicit anchor (used with animated
+    /// transform anchors).
+    #[must_use]
+    pub fn local_bounds_for_anchor(&self, anchor: Vec2) -> Rect {
+        let intrinsic = self.intrinsic_bounds();
+        Rect::new(
+            intrinsic.x - anchor.x * intrinsic.width,
+            intrinsic.y - anchor.y * intrinsic.height,
+            intrinsic.width,
+            intrinsic.height,
+        )
     }
 
     /// Axis-aligned content bounds in the node's local coordinate space.
     /// Group bounds come from their children and are therefore empty here.
     #[must_use]
     pub fn local_bounds(&self) -> Rect {
-        let size = self.kind.content_size();
-        Rect::new(
-            -self.transform.anchor.x * size.x,
-            -self.transform.anchor.y * size.y,
-            size.x,
-            size.y,
-        )
+        self.local_bounds_for_anchor(self.transform.anchor)
     }
 }
 
@@ -745,5 +907,127 @@ mod tests {
         let mut node = Node::rect(NodeId::new("rect").unwrap(), Vec2::new(10.0, 10.0));
         node.material.fill = Some(Color::new(1.0, 1.0, 1.0, 2.0));
         assert!(node.validate().is_err());
+    }
+
+    #[test]
+    fn material_gradient_fields_validate_and_conflict() {
+        use crate::gradient::{Gradient, GradientStop};
+
+        let mut node = Node::rect(NodeId::new("rect").unwrap(), Vec2::new(10.0, 10.0));
+        node.material.fill_gradient = Some(Gradient::linear(
+            90.0,
+            vec![
+                GradientStop {
+                    color: Color::new(1.0, 0.0, 0.0, 1.0),
+                    position: Some(0.0),
+                },
+                GradientStop {
+                    color: Color::new(0.0, 0.0, 1.0, 1.0),
+                    position: Some(1.0),
+                },
+            ],
+        ));
+        node.validate().unwrap();
+        node.material.fill = Some(Color::WHITE);
+        assert!(node.validate().is_err());
+    }
+
+    #[test]
+    fn new_effects_validate_parameters() {
+        let mut node = Node::rect(NodeId::new("rect").unwrap(), Vec2::new(10.0, 10.0));
+        node.effects.push(super::Effect::ColorAdjust {
+            brightness: 1.0,
+            contrast: 1.0,
+            saturation: 1.0,
+        });
+        node.effects.push(super::Effect::Glow {
+            color: Color::WHITE,
+            radius: 4.0,
+            intensity: 1.0,
+        });
+        node.validate().unwrap();
+        node.effects[0] = super::Effect::ColorAdjust {
+            brightness: -1.0,
+            contrast: 1.0,
+            saturation: 1.0,
+        };
+        assert!(node.validate().is_err());
+        node.effects[0] = super::Effect::Glow {
+            color: Color::WHITE,
+            radius: -1.0,
+            intensity: 1.0,
+        };
+        assert!(node.validate().is_err());
+    }
+
+    #[test]
+    fn masks_validate_stable_ids_and_duplicates() {
+        use crate::mask::{Mask, MaskId, MaskShape};
+
+        let mut node = Node::rect(NodeId::new("rect").unwrap(), Vec2::new(20.0, 20.0));
+        let mask = Mask::new(
+            MaskId::new("focus").unwrap(),
+            MaskShape::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                corner_radius: 2.0,
+            },
+        );
+        node.masks.push(mask.clone());
+        node.validate().unwrap();
+        node.masks.push(mask);
+        assert!(node.validate().is_err());
+        let invalid: Mask = serde_json::from_value(serde_json::json!({
+            "id": "../bad",
+            "shape": {"type": "ellipse", "center": {"x": 0.0, "y": 0.0}, "radii": {"x": 1.0, "y": 1.0}}
+        }))
+        .unwrap();
+        node.masks = vec![invalid];
+        assert!(node.validate().is_err());
+        node.masks.clear();
+        node.validate().unwrap();
+    }
+
+    #[test]
+    fn path_nodes_use_flattened_intrinsic_bounds_and_anchor() {
+        use crate::path::PathCommand;
+
+        let node = Node::new(
+            NodeId::new("path").unwrap(),
+            NodeKind::path(vec![
+                PathCommand::MoveTo {
+                    to: Vec2::new(-10.0, 5.0),
+                },
+                PathCommand::LineTo {
+                    to: Vec2::new(10.0, 15.0),
+                },
+            ]),
+        );
+        node.validate().unwrap();
+        let intrinsic = node.intrinsic_bounds();
+        assert_eq!(intrinsic.x, -10.0);
+        assert_eq!(intrinsic.y, 5.0);
+        assert_eq!(intrinsic.width, 20.0);
+        assert_eq!(intrinsic.height, 10.0);
+        let mut anchored = node.clone();
+        anchored.transform.anchor = Vec2::new(0.5, 0.5);
+        let bounds = anchored.local_bounds();
+        assert_eq!(bounds.x, -20.0);
+        assert_eq!(bounds.y, 0.0);
+        assert_eq!(bounds.width, 20.0);
+    }
+
+    #[test]
+    fn unknown_node_fields_are_ignored_for_forward_compatibility() {
+        let mut value = serde_json::to_value(Node::rect(
+            NodeId::new("rect").unwrap(),
+            Vec2::new(10.0, 10.0),
+        ))
+        .unwrap();
+        value["future_field"] = serde_json::json!({"anything": true});
+        let back: Node = serde_json::from_value(value).unwrap();
+        assert_eq!(back.id.as_str(), "rect");
     }
 }

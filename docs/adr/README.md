@@ -18,4 +18,5 @@ current design; superseding records must reference the one they replace.
 | 0010 | Native Rust codec engine (post-1.0) |
 | 0011 | Concurrent folder-scoped sessions (post-1.0) |
 | 0012 | Bundled pure-Rust AI audio inference runtime (post-1.0) |
+| 0013 | Normal-editor scene/timeline model extensions (post-1.0) |
 | 0014 | HTML frame export with per-node raster fallback and parity reporting (post-1.0) |

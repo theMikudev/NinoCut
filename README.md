@@ -71,15 +71,17 @@ current release version.
 ## Features
 
 - **Rendering:** headless GPU (`wgpu`) renderer with CPU fallback, alpha,
-  transforms, groups, images, text, gradients, shadows, blur, and deterministic
-  frame output.
+  transforms, groups, images, text, native linear/radial gradients, vector
+  paths, node masks, shadows, blur, glow, color adjust, and deterministic frame
+  output.
 - **HTML/CSS authoring bridge + frame export:** HTML/CSS compiles into
   individually addressable scene nodes; `project export-html` exports the current
   frame as standalone inert HTML with per-object elements, machine-readable
   animation metadata comments, parity classes, and NinoCut per-node raster
   fallback tiles (never a whole-frame screenshot).
-- **Scene graph + animation:** stable IDs, keyframes, easing, clips, transitions,
-  timeline tracks, audio mixing, and frame-accurate export.
+- **Scene graph + animation:** stable IDs, keyframes, easing, clips, clip
+  fades, track gain/pan/solo, slide/dip transitions, timeline tracks,
+  deterministic 48 kHz stereo audio mixing, and frame-accurate export.
 - **3D:** glTF/GLB import, PBR materials, skins, animations, cameras, lights, CPU
   rasterizer, and optional headless `wgpu` 3D renderer.
 - **Native codecs:** PNG/APNG sequences, MJPEG AVI/MP4, H.264/AAC-LC MP4,

@@ -14,8 +14,9 @@ pub mod gpu;
 
 pub use cpu::CpuRenderer;
 pub use display::{
-    resolve_gradient_stops, sample_gradient_stops, DisplayList, Gradient, GradientGeometry,
-    GradientStop, Layer, LayerContent, LayerEffect, RadialShape, RenderTarget, StrokeShape,
+    resolve_gradient_stops, sample_gradient_stops, DisplayList, FillRule, Gradient,
+    GradientGeometry, GradientShape, GradientStop, Layer, LayerContent, LayerEffect, LayerMask,
+    MaskCombine, MaskShape, Paint, PathContour, PathShape, RadialShape, RenderTarget, StrokeShape,
 };
 pub use frame::{Frame, PixelRect};
 pub use gpu::GpuRenderer;

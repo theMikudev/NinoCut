@@ -1425,6 +1425,10 @@ fn import_transition_kind(
         }
         "Fade" | "Custom_Fade" | "SMPTE_Fade" => TransitionKind::Fade,
         "Wipe" | "Custom_Wipe" | "SMPTE_Wipe" => TransitionKind::Wipe,
+        "Slide" | "Custom_Slide" | "SMPTE_Slide" => TransitionKind::Slide,
+        "DipToColor" | "Custom_DipToColor" | "SMPTE_DipToColor" | "Dip to Color" => {
+            TransitionKind::DipToColor
+        }
         _ => {
             warnings.push(OtioWarning::new(
                 WarningCode::UnknownTransitionType,
@@ -1721,6 +1725,8 @@ fn transition_kind_label(kind: TransitionKind) -> &'static str {
         TransitionKind::CrossDissolve => "SMPTE_Dissolve",
         TransitionKind::Fade => "Fade",
         TransitionKind::Wipe => "Wipe",
+        TransitionKind::Slide => "Slide",
+        TransitionKind::DipToColor => "DipToColor",
     }
 }
 #[cfg(test)]

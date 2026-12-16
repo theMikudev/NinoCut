@@ -26,10 +26,11 @@
 //!   marker elements with `data-unsupported`.
 //! - HTML node markup is never inlined, so scene-authored `<script>` can never
 //!   reach the export.
-//! - Strokes, blur/shadow effects, non-normal blend modes, and X/Y rotation have
-//!   no faithful CSS mapping and are not painted.
-//! - The native scene model has no gradient material (gradients only exist
-//!   inside HTML nodes), so only solid fills are exported.
+//! - Strokes, native gradients, masks, blur/shadow/glow/color-adjust effects,
+//!   non-normal blend modes, and X/Y rotation have no faithful CSS mapping and
+//!   are not painted; diagnostics report each skipped feature.
+//! - Vector path nodes and video/HTML/3D markers keep only an inert geometry
+//!   marker element.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -275,16 +276,32 @@ fn write_node(
                 "node {id} is a 3D mesh node and has no HTML/CSS representation; the export keeps its geometry as an empty marker"
             ));
         }
+        NodeKind::Path { .. } => {
+            attributes.push_str(" data-unsupported=\"path\"");
+            diagnostics.push(format!(
+                "node {id} is a vector path node and has no HTML/CSS representation; the export keeps its geometry as an empty marker"
+            ));
+        }
     }
 
-    if node.material.stroke.is_some() {
+    if node.material.stroke.is_some() || node.material.stroke_gradient.is_some() {
         diagnostics.push(format!(
             "node {id} has a stroke; the HTML/CSS export does not emit strokes"
         ));
     }
+    if node.material.fill_gradient.is_some() {
+        diagnostics.push(format!(
+            "node {id} has a gradient fill; the HTML/CSS export paints only solid fills"
+        ));
+    }
     if !node.effects.is_empty() {
         diagnostics.push(format!(
-            "node {id} has effects; blur and shadow are not exported"
+            "node {id} has effects; blur, shadow, glow, and color adjust are not exported"
+        ));
+    }
+    if !node.masks.is_empty() {
+        diagnostics.push(format!(
+            "node {id} has masks; the HTML/CSS export does not emit masks"
         ));
     }
     if node.blend_mode != BlendMode::Normal {

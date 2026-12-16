@@ -8,8 +8,11 @@
 mod asset;
 mod error;
 mod geometry;
+mod gradient;
 mod hash;
+mod mask;
 mod node;
+mod path;
 mod scene;
 mod snapshot;
 pub(crate) mod unique_map;
@@ -18,9 +21,19 @@ mod validate;
 pub use asset::{AssetReference, AssetUsage};
 pub use error::SceneError;
 pub use geometry::Affine2;
+pub use gradient::{
+    Gradient, GradientKind, GradientStop, RadialShape, StrokeGradient, MAX_GRADIENT_STOPS,
+};
 pub use hash::{ContentHash, ContentHashError};
+pub use mask::{
+    Mask, MaskId, MaskMode, MaskShape, MAX_MASKS_PER_NODE, MAX_MASK_POLYGON_POINTS,
+};
 pub use node::{
     CornerRadii, Effect, ImageFit, Material, Node, NodeKind, Stroke, TextAlign, TextStyle,
+};
+pub use path::{
+    flatten_path, FlattenedPath, PathCommand, PathContour, PathFillRule, MAX_PATH_COMMANDS,
+    PATH_CUBIC_SEGMENTS,
 };
 pub use scene::{Metadata, Scene, SCENE_SCHEMA};
 pub use snapshot::{SceneSnapshot, SNAPSHOT_SCHEMA};

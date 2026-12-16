@@ -31,7 +31,23 @@ may contain breaking changes.
   `schemas/html-frame-export.schema.json` (`ninocut.htmlframe/v1`). Exports
   remain inert and offline with PNG data URIs and no scripts or remote URLs.
   Browser byte-parity is not claimed; parity is reported per node/feature.
-
+- Normal-editor engine model extensions (M19, ADR 0013): scenes gain additive
+  node masks (`masks`: rect/ellipse/polygon shapes with transform, feather,
+  invert, opacity, combine modes and stable ids), native linear/radial gradient
+  fills and strokes (`material.fill_gradient`, `material.stroke_gradient`),
+  a vector `path` node kind (move/line/cubic/close commands, nonzero/even-odd
+  fill rules, deterministic 16-segment cubic flattening, centered round
+  strokes), and `color_adjust` plus `glow` effects. Timeline clips gain
+  `fade_in`/`fade_out` durations, tracks gain `gain`/`pan`/`solo`, transitions
+  gain `slide` and `dip_to_color`, and `ninocut-engine` adds the deterministic
+  48 kHz stereo `mix_timeline_audio` mixer (caller-supplied PCM16 buffers,
+  clip/track gain, pan, fade envelopes, mono/stereo linear resampling,
+  deterministic clamping and PCM16 conversion). `PropertyPath::GenericBool`
+  and documented generic channel names animate mask, gradient, and effect
+  parameters through the renderer. All additions preserve existing scene,
+  project, snapshot, and timeline JSON defaults and content hashes; scene,
+  project, and checkpoint schemas are updated together. GPU-selected renderers
+  report `gpu_cpu_fallback` for the new CPU-reference features.
 - Native input media decoding and FFmpeg removal (M14): scene video nodes,
   timeline video/audio clips, and inspect video references now decode through
   `ninocut-codec` (native MP4 MJPEG/H.264 + AAC/PCM, MJPEG AVI, VP9/Opus

@@ -348,6 +348,16 @@ impl GpuRenderer {
                         "gradient fills require CPU fallback",
                     ));
                 }
+                LayerContent::GradientStroke { .. } => {
+                    return Err(RenderError::gpu(
+                        "gradient strokes require CPU fallback",
+                    ));
+                }
+                LayerContent::PathFill { .. } | LayerContent::PathStroke { .. } => {
+                    return Err(RenderError::gpu(
+                        "vector path layers require CPU fallback",
+                    ));
+                }
                 LayerContent::Group(_) => {
                     return Err(RenderError::gpu(
                         "paint groups (combined effect content) require CPU fallback",
@@ -586,7 +596,12 @@ fn collect_gpu_layers<'a>(
         return Err("non-normal blend requires CPU fallback".to_string());
     }
     if !layer.effects.is_empty() {
-        return Err("layer effects (blur/shadow) require CPU fallback".to_string());
+        return Err(
+            "layer effects (blur/shadow/glow/color adjust) require CPU fallback".to_string(),
+        );
+    }
+    if !layer.masks.is_empty() {
+        return Err("layer masks require CPU fallback".to_string());
     }
     match &layer.content {
         LayerContent::Group(children) => {

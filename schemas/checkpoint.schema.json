@@ -301,6 +301,12 @@
         },
         "stroke": {
           "$ref": "#/$defs/stroke"
+        },
+        "fill_gradient": {
+          "$ref": "#/$defs/gradient"
+        },
+        "stroke_gradient": {
+          "$ref": "#/$defs/stroke_gradient"
         }
       },
       "additionalProperties": false
@@ -445,6 +451,28 @@
             }
           },
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "brightness", "contrast", "saturation"],
+          "properties": {
+            "type": { "const": "color_adjust" },
+            "brightness": { "type": "number", "minimum": 0 },
+            "contrast": { "type": "number", "minimum": 0 },
+            "saturation": { "type": "number", "minimum": 0 }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "color", "radius", "intensity"],
+          "properties": {
+            "type": { "const": "glow" },
+            "color": { "$ref": "#/$defs/color" },
+            "radius": { "type": "number", "minimum": 0 },
+            "intensity": { "type": "number", "minimum": 0 }
+          },
+          "additionalProperties": false
         }
       ]
     },
@@ -504,6 +532,13 @@
               "type": "array",
               "items": {
                 "$ref": "#/$defs/effect"
+              }
+            },
+            "masks": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "$ref": "#/$defs/mask"
               }
             },
             "kind": {
@@ -567,6 +602,13 @@
               "type": "array",
               "items": {
                 "$ref": "#/$defs/effect"
+              }
+            },
+            "masks": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "$ref": "#/$defs/mask"
               }
             },
             "kind": {
@@ -637,6 +679,13 @@
                 "$ref": "#/$defs/effect"
               }
             },
+            "masks": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "$ref": "#/$defs/mask"
+              }
+            },
             "kind": {
               "const": "ellipse"
             },
@@ -702,6 +751,13 @@
               "type": "array",
               "items": {
                 "$ref": "#/$defs/effect"
+              }
+            },
+            "masks": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "$ref": "#/$defs/mask"
               }
             },
             "kind": {
@@ -774,6 +830,13 @@
               "type": "array",
               "items": {
                 "$ref": "#/$defs/effect"
+              }
+            },
+            "masks": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "$ref": "#/$defs/mask"
               }
             },
             "kind": {
@@ -850,6 +913,13 @@
               "type": "array",
               "items": {
                 "$ref": "#/$defs/effect"
+              }
+            },
+            "masks": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "$ref": "#/$defs/mask"
               }
             },
             "kind": {
@@ -938,6 +1008,13 @@
                 "$ref": "#/$defs/effect"
               }
             },
+            "masks": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "$ref": "#/$defs/mask"
+              }
+            },
             "kind": {
               "const": "html"
             },
@@ -1006,6 +1083,13 @@
                 "$ref": "#/$defs/effect"
               }
             },
+            "masks": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "$ref": "#/$defs/mask"
+              }
+            },
             "kind": {
               "const": "mesh3d"
             },
@@ -1018,6 +1102,45 @@
           },
           "additionalProperties": false,
           "description": "A glTF/GLB mesh node rendered by the CPU 3D rasterizer."
+        },
+        {
+          "title": "Vector path node",
+          "type": "object",
+          "required": ["id", "name", "children", "transform", "visible", "opacity", "blend_mode", "material", "effects", "kind", "commands", "closed", "fill_rule"],
+          "properties": {
+            "id": { "$ref": "#/$defs/node_id" },
+            "name": { "type": "string" },
+            "parent": { "$ref": "#/$defs/node_id" },
+            "children": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/node_id" },
+              "uniqueItems": true
+            },
+            "transform": { "$ref": "#/$defs/transform" },
+            "visible": { "type": "boolean" },
+            "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+            "blend_mode": { "$ref": "#/$defs/blend_mode" },
+            "material": { "$ref": "#/$defs/material" },
+            "effects": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/effect" }
+            },
+            "masks": {
+              "type": "array",
+              "maxItems": 64,
+              "items": { "$ref": "#/$defs/mask" }
+            },
+            "kind": { "const": "path" },
+            "commands": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 4096,
+              "items": { "$ref": "#/$defs/path_command" }
+            },
+            "closed": { "type": "boolean" },
+            "fill_rule": { "$ref": "#/$defs/path_fill_rule" }
+          },
+          "additionalProperties": false
         }
       ]
     },
@@ -1154,8 +1277,180 @@
             }
           },
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["channel", "name"],
+          "properties": {
+            "channel": { "const": "generic_bool" },
+            "name": { "$ref": "#/$defs/identifier" }
+          },
+          "additionalProperties": false
         }
       ]
+    },
+    "mask_id": {
+      "$ref": "#/$defs/identifier"
+    },
+    "mask_shape": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["type", "x", "y", "width", "height", "corner_radius"],
+          "properties": {
+            "type": { "const": "rect" },
+            "x": { "type": "number" },
+            "y": { "type": "number" },
+            "width": { "type": "number", "minimum": 0 },
+            "height": { "type": "number", "minimum": 0 },
+            "corner_radius": { "type": "number", "minimum": 0 }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "center", "radii"],
+          "properties": {
+            "type": { "const": "ellipse" },
+            "center": { "$ref": "#/$defs/vec2" },
+            "radii": { "$ref": "#/$defs/size2" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "points"],
+          "properties": {
+            "type": { "const": "polygon" },
+            "points": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 4096,
+              "items": { "$ref": "#/$defs/vec2" }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "mask_mode": {
+      "enum": ["add", "subtract", "intersect"]
+    },
+    "mask": {
+      "type": "object",
+      "required": ["id", "name", "enabled", "shape", "transform", "feather", "invert", "opacity", "mode"],
+      "properties": {
+        "id": { "$ref": "#/$defs/mask_id" },
+        "name": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "shape": { "$ref": "#/$defs/mask_shape" },
+        "transform": { "$ref": "#/$defs/transform" },
+        "feather": { "type": "number", "minimum": 0 },
+        "invert": { "type": "boolean" },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "mode": { "$ref": "#/$defs/mask_mode" }
+      },
+      "additionalProperties": false
+    },
+    "gradient_stop": {
+      "type": "object",
+      "required": ["color"],
+      "properties": {
+        "color": { "$ref": "#/$defs/color" },
+        "position": { "type": "number", "minimum": 0, "maximum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "radial_shape": {
+      "enum": ["circle", "ellipse"]
+    },
+    "gradient": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "angle_deg", "stops"],
+          "properties": {
+            "kind": { "const": "linear" },
+            "angle_deg": { "type": "number" },
+            "stops": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 256,
+              "items": { "$ref": "#/$defs/gradient_stop" }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "shape", "center", "stops"],
+          "properties": {
+            "kind": { "const": "radial" },
+            "shape": { "$ref": "#/$defs/radial_shape" },
+            "center": { "$ref": "#/$defs/vec2" },
+            "stops": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 256,
+              "items": { "$ref": "#/$defs/gradient_stop" }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "stroke_gradient": {
+      "type": "object",
+      "required": ["width", "gradient"],
+      "properties": {
+        "width": { "type": "number", "minimum": 0 },
+        "gradient": { "$ref": "#/$defs/gradient" }
+      },
+      "additionalProperties": false
+    },
+    "path_command": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["cmd", "to"],
+          "properties": {
+            "cmd": { "const": "move_to" },
+            "to": { "$ref": "#/$defs/vec2" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["cmd", "to"],
+          "properties": {
+            "cmd": { "const": "line_to" },
+            "to": { "$ref": "#/$defs/vec2" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["cmd", "control1", "control2", "to"],
+          "properties": {
+            "cmd": { "const": "cubic_to" },
+            "control1": { "$ref": "#/$defs/vec2" },
+            "control2": { "$ref": "#/$defs/vec2" },
+            "to": { "$ref": "#/$defs/vec2" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["cmd"],
+          "properties": {
+            "cmd": { "const": "close" }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "path_fill_rule": {
+      "enum": ["non_zero", "even_odd"]
     },
     "anim_value": {
       "oneOf": [

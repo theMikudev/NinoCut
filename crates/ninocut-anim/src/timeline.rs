@@ -68,6 +68,8 @@ pub enum TransitionKind {
     CrossDissolve,
     Fade,
     Wipe,
+    Slide,
+    DipToColor,
 }
 
 /// A transition attached to one edge of a clip.
@@ -110,10 +112,20 @@ pub struct TimelineClip {
     /// Linear gain applied to audio clips. 1.0 is unity.
     #[serde(default = "default_gain")]
     pub gain: f32,
+    /// Linear fade-in duration at the clip start. Omitted when zero.
+    #[serde(default = "crate::time_util::zero_time", skip_serializing_if = "is_zero_time")]
+    pub fade_in: Time,
+    /// Linear fade-out duration at the clip end. Omitted when zero.
+    #[serde(default = "crate::time_util::zero_time", skip_serializing_if = "is_zero_time")]
+    pub fade_out: Time,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition_in: Option<Transition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition_out: Option<Transition>,
+}
+
+fn is_zero_time(time: &Time) -> bool {
+    time.numerator == 0
 }
 
 const fn default_speed() -> f32 {
@@ -144,6 +156,8 @@ impl TimelineClip {
             source_out: None,
             speed: 1.0,
             gain: 1.0,
+            fade_in: Time::ZERO,
+            fade_out: Time::ZERO,
             transition_in: None,
             transition_out: None,
         }
@@ -178,6 +192,48 @@ impl TimelineClip {
         Ok(compare(time, end) == Ordering::Less)
     }
 
+    /// Linear fade envelope in `0.0..=1.0` at a clip-local time in seconds.
+    ///
+    /// During a non-zero `fade_in`, the factor ramps linearly from 0 at the
+    /// clip start to 1 at `fade_in`; during a non-zero `fade_out`, it ramps
+    /// linearly from 1 at `duration - fade_out` down to 0 at the clip end.
+    /// Validated clips have non-overlapping fades. Outside the clip range the
+    /// result is clamped to 0..=1. Non-finite input and malformed durations
+    /// return 1.0 so rendering remains deterministic instead of panicking.
+    #[must_use]
+    pub fn fade_gain_at_local_seconds(&self, local_seconds: f64) -> f32 {
+        if !local_seconds.is_finite() {
+            return 1.0;
+        }
+        let duration = self.duration.as_seconds();
+        if !duration.is_finite() || duration <= 0.0 {
+            return 1.0;
+        }
+        let fade_in = self.fade_in.as_seconds();
+        let fade_out = self.fade_out.as_seconds();
+        let mut gain = 1.0f64;
+        if fade_in.is_finite() && fade_in > 0.0 && local_seconds < fade_in {
+            gain = gain.min((local_seconds / fade_in).clamp(0.0, 1.0));
+        }
+        if fade_out.is_finite() && fade_out > 0.0 {
+            let fade_out_start = duration - fade_out;
+            if local_seconds > fade_out_start {
+                gain = gain.min(((duration - local_seconds) / fade_out).clamp(0.0, 1.0));
+            }
+        }
+        if local_seconds < 0.0 || local_seconds > duration {
+            gain = 0.0;
+        }
+        gain as f32
+    }
+
+    /// Linear fade envelope at a timeline time; see
+    /// [`Self::fade_gain_at_local_seconds`].
+    #[must_use]
+    pub fn fade_gain_at(&self, time: Time) -> f32 {
+        self.fade_gain_at_local_seconds(time.as_seconds() - self.start.as_seconds())
+    }
+
     pub fn source_range(&self) -> Result<Option<TimeRange>, AnimError> {
         let source_out = match self.source_out {
             Some(source_out) => source_out,
@@ -209,6 +265,21 @@ impl TimelineClip {
             return Err(AnimError::InvalidClip {
                 id: self.id.to_string(),
                 reason: "audio gain must be finite and non-negative".to_owned(),
+            });
+        }
+        validate_non_negative(self.fade_in, "timeline clip fade_in")?;
+        validate_non_negative(self.fade_out, "timeline clip fade_out")?;
+        let fade_total = self
+            .fade_in
+            .checked_add(self.fade_out)
+            .ok_or_else(|| AnimError::InvalidClip {
+                id: self.id.to_string(),
+                reason: "clip fade durations overflow".to_owned(),
+            })?;
+        if compare(fade_total, self.duration) == Ordering::Greater {
+            return Err(AnimError::InvalidClip {
+                id: self.id.to_string(),
+                reason: "combined fade durations are longer than the clip".to_owned(),
             });
         }
         if let Some(source_out) = self.source_out {
@@ -283,8 +354,30 @@ pub struct Track {
     pub muted: bool,
     #[serde(default)]
     pub locked: bool,
+    /// Linear track gain for audio mixing. 1.0 is unity; omitted at unity.
+    #[serde(default = "default_gain", skip_serializing_if = "is_unity_gain")]
+    pub gain: f32,
+    /// Stereo balance in -1..=1. 0 is center; omitted at center.
+    #[serde(default, skip_serializing_if = "is_center_pan")]
+    pub pan: f32,
+    /// When any non-muted track of a media kind is soloed, only soloed tracks
+    /// of that kind are sampled or mixed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub solo: bool,
     #[serde(default)]
     pub clips: Vec<TimelineClip>,
+}
+
+fn is_unity_gain(gain: &f32) -> bool {
+    *gain == 1.0
+}
+
+fn is_center_pan(pan: &f32) -> bool {
+    *pan == 0.0
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl Track {
@@ -296,6 +389,9 @@ impl Track {
             kind,
             muted: false,
             locked: false,
+            gain: 1.0,
+            pan: 0.0,
+            solo: false,
             clips: Vec::new(),
         }
     }
@@ -303,6 +399,18 @@ impl Track {
     pub fn validate(&self, timeline_duration: Time) -> Result<(), AnimError> {
         self.id.validate()?;
         validate_non_negative(timeline_duration, "timeline duration")?;
+        if !self.gain.is_finite() || self.gain < 0.0 {
+            return Err(AnimError::InvalidClip {
+                id: self.id.to_string(),
+                reason: "track gain must be finite and non-negative".to_owned(),
+            });
+        }
+        if !self.pan.is_finite() || !(-1.0..=1.0).contains(&self.pan) {
+            return Err(AnimError::InvalidClip {
+                id: self.id.to_string(),
+                reason: "track pan must be finite and within -1..=1".to_owned(),
+            });
+        }
         let mut seen = std::collections::BTreeSet::new();
         let mut previous: Option<(&ClipId, Time)> = None;
         let mut previous_start: Option<Time> = None;
@@ -1007,5 +1115,83 @@ mod tests {
         assert_eq!(gaps[0].duration, time(2, 1));
         assert_eq!(gaps[1].start, time(4, 1));
         assert_eq!(gaps[1].duration, time(6, 1));
+    }
+
+    #[test]
+    fn clip_fades_validate_and_ramp_linearly() {
+        let mut clip = video_clip("fade", time(1, 1), time(4, 1));
+        clip.fade_in = time(1, 1);
+        clip.fade_out = time(2, 1);
+        clip.validate().unwrap();
+        assert_eq!(clip.fade_gain_at(time(1, 1)), 0.0);
+        assert!((clip.fade_gain_at(time(3, 2)) - 0.5).abs() < 1.0e-6);
+        assert_eq!(clip.fade_gain_at(time(3, 1)), 1.0);
+        assert!((clip.fade_gain_at(time(4, 1)) - 0.5).abs() < 1.0e-6);
+        assert!((clip.fade_gain_at(time(9, 2)) - 0.25).abs() < 1.0e-6);
+        assert_eq!(clip.fade_gain_at(time(5, 1)), 0.0);
+
+        let mut too_long = video_clip("long", time(0, 1), time(1, 1));
+        too_long.fade_in = time(3, 4);
+        too_long.fade_out = time(1, 2);
+        assert!(too_long.validate().is_err());
+        too_long.fade_out = time(1, 4);
+        too_long.validate().unwrap();
+
+        let mut negative = video_clip("negative", time(0, 1), time(1, 1));
+        negative.fade_in = time(-1, 2);
+        assert!(negative.validate().is_err());
+    }
+
+    #[test]
+    fn track_gain_pan_and_solo_validate_and_omit_defaults() {
+        let mut timeline = base_timeline();
+        let track = timeline.track(&track_id()).unwrap();
+        assert_eq!(track.gain, 1.0);
+        assert_eq!(track.pan, 0.0);
+        assert!(!track.solo);
+        let json = timeline.to_json().unwrap();
+        assert!(!json.contains("\"gain\""));
+        assert!(!json.contains("\"pan\""));
+        assert!(!json.contains("\"solo\""));
+        assert!(!json.contains("\"fade_in\""));
+
+        timeline.tracks[0].gain = 0.5;
+        timeline.tracks[0].pan = -0.25;
+        timeline.tracks[0].solo = true;
+        timeline.tracks[0].clips.push(video_clip("a", time(0, 1), time(1, 1)));
+        let clip = &mut timeline.tracks[0].clips[0];
+        clip.fade_in = time(1, 4);
+        clip.fade_out = time(1, 4);
+        let json = timeline.to_json().unwrap();
+        assert!(json.contains("\"fade_in\""));
+        assert!(json.contains("\"fade_out\""));
+        let loaded = Timeline::from_json(&json).unwrap();
+        assert_eq!(loaded, timeline);
+
+        timeline.tracks[0].gain = -1.0;
+        assert!(timeline.validate().is_err());
+        timeline.tracks[0].gain = 1.0;
+        timeline.tracks[0].pan = 1.5;
+        assert!(timeline.validate().is_err());
+        timeline.tracks[0].pan = 0.0;
+        timeline.validate().unwrap();
+    }
+
+    #[test]
+    fn slide_and_dip_to_color_transition_kinds_round_trip() {
+        let mut timeline = base_timeline();
+        let mut clip = video_clip("slide", time(0, 1), time(2, 1));
+        clip.transition_in = Some(
+            Transition::new(TransitionKind::Slide, time(1, 2)).unwrap(),
+        );
+        clip.transition_out = Some(
+            Transition::new(TransitionKind::DipToColor, time(1, 2)).unwrap(),
+        );
+        timeline.add_clip(&track_id(), clip).unwrap();
+        let json = timeline.to_json().unwrap();
+        assert!(json.contains("slide"));
+        assert!(json.contains("dip_to_color"));
+        let loaded = Timeline::from_json(&json).unwrap();
+        assert_eq!(loaded, timeline);
     }
 }

@@ -25,6 +25,7 @@ pub enum PropertyPath {
     GenericScalar(String),
     GenericColor(String),
     GenericTransform(String),
+    GenericBool(String),
 }
 
 impl PropertyPath {
@@ -39,6 +40,7 @@ impl PropertyPath {
             Self::GenericScalar(_) => ValueKind::Scalar,
             Self::GenericColor(_) => ValueKind::Color,
             Self::GenericTransform(_) => ValueKind::Transform,
+            Self::GenericBool(_) => ValueKind::Bool,
         }
     }
 
@@ -46,7 +48,8 @@ impl PropertyPath {
         let name = match self {
             Self::GenericScalar(name)
             | Self::GenericColor(name)
-            | Self::GenericTransform(name) => name,
+            | Self::GenericTransform(name)
+            | Self::GenericBool(name) => name,
             _ => return Ok(()),
         };
         valid_identifier(name).map_err(|reason| AnimError::InvalidChannelName {
@@ -69,6 +72,7 @@ impl fmt::Display for PropertyPath {
             Self::GenericScalar(name) => write!(formatter, "generic.scalar:{name}"),
             Self::GenericColor(name) => write!(formatter, "generic.color:{name}"),
             Self::GenericTransform(name) => write!(formatter, "generic.transform:{name}"),
+            Self::GenericBool(name) => write!(formatter, "generic.bool:{name}"),
         }
     }
 }
@@ -91,6 +95,10 @@ mod tests {
             PropertyPath::GenericScalar("glow".to_owned()).expected_kind(),
             ValueKind::Scalar
         );
+        assert_eq!(
+            PropertyPath::GenericBool("mask.focus.enabled".to_owned()).expected_kind(),
+            ValueKind::Bool
+        );
     }
 
     #[test]
@@ -102,6 +110,9 @@ mod tests {
         assert!(PropertyPath::GenericColor("bad name".to_owned())
             .validate()
             .is_err());
+        assert!(PropertyPath::GenericBool("mask.focus.enabled".to_owned())
+            .validate()
+            .is_ok());
     }
 
     #[test]

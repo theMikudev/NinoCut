@@ -28,7 +28,10 @@ use std::sync::Arc;
 
 use ninocut_core::{BlendMode, Color, Rect, Transform, Vec2};
 
-use crate::display::{Affine, DisplayList, Layer, LayerContent, LayerEffect, StrokeShape};
+use crate::display::{
+    Affine, DisplayList, FillRule, Gradient, GradientShape, GradientStop, Layer, LayerContent,
+    LayerEffect, LayerMask, MaskCombine, MaskShape, Paint, PathShape, StrokeShape,
+};
 use crate::{Frame, PixelRect, RenderError, RenderResult};
 
 /// Maximum integer box radius used by the three-pass blur approximation.
@@ -192,10 +195,12 @@ fn paint_layer(layer: &Layer, canvas: &mut Canvas, depth: usize, allow_effects: 
     let is_group = matches!(layer.content, LayerContent::Group(_));
     let flatten = is_group
         && layer.effects.is_empty()
+        && layer.masks.is_empty()
         && layer.clip.is_none()
         && layer.blend == BlendMode::Normal
         && (layer.opacity - 1.0).abs() <= 1.0e-4;
-    let offscreen = !layer.effects.is_empty() || (is_group && !flatten);
+    let offscreen =
+        !layer.effects.is_empty() || !layer.masks.is_empty() || (is_group && !flatten);
     if !offscreen {
         match &layer.content {
             LayerContent::Group(children) => {
@@ -225,6 +230,9 @@ fn paint_layer(layer: &Layer, canvas: &mut Canvas, depth: usize, allow_effects: 
         }
         _ => paint_content(layer, &mut scratch, 1.0),
     }
+    if !layer.masks.is_empty() {
+        apply_masks(&mut scratch, &layer.masks);
+    }
     if !layer.effects.is_empty() {
         let width = scratch.region.width as usize;
         let height = scratch.region.height as usize;
@@ -236,6 +244,24 @@ fn paint_layer(layer: &Layer, canvas: &mut Canvas, depth: usize, allow_effects: 
 /// Paint one non-group layer (no effects) into `canvas`.
 fn paint_content(layer: &Layer, canvas: &mut Canvas, opacity: f32) {
     let bounds = layer.bounds;
+    match &layer.content {
+        LayerContent::PathFill { shape, paint } => {
+            paint_path_layer(layer, shape, PathPaint::Fill, paint, canvas, opacity);
+            return;
+        }
+        LayerContent::PathStroke { shape, width, paint } => {
+            paint_path_layer(
+                layer,
+                shape,
+                PathPaint::Stroke(*width),
+                paint,
+                canvas,
+                opacity,
+            );
+            return;
+        }
+        _ => {}
+    }
     if !rect_is_finite(bounds) || bounds.width <= 0.0 || bounds.height <= 0.0 {
         return;
     }
@@ -249,6 +275,9 @@ fn paint_content(layer: &Layer, canvas: &mut Canvas, opacity: f32) {
     };
     let gradient = match &layer.content {
         LayerContent::Gradient(gradient) => Some((gradient, gradient.resolved_stops())),
+        LayerContent::GradientStroke { gradient, .. } => {
+            Some((gradient, gradient.resolved_stops()))
+        }
         _ => None,
     };
 
@@ -271,14 +300,37 @@ fn paint_content(layer: &Layer, canvas: &mut Canvas, opacity: f32) {
             };
             (sanitize_color(*color), shape)
         }
+        LayerContent::GradientStroke {
+            gradient,
+            width,
+            shape,
+        } => {
+            if !width.is_finite() || *width <= 0.0 {
+                return;
+            }
+            let shape = match shape {
+                StrokeShape::RoundedRect { radius } => Shape::RoundedRectStroke {
+                    radius: sanitize_radius(*radius),
+                    width: *width,
+                },
+                StrokeShape::Ellipse => Shape::EllipseStroke { width: *width },
+            };
+            let _ = gradient;
+            (Color::WHITE, shape)
+        }
         LayerContent::Image(_) => (Color::WHITE, Shape::RoundedRect { radius: 0.0 }),
         LayerContent::Gradient(gradient) => (
             Color::WHITE,
-            Shape::RoundedRect {
-                radius: sanitize_radius(gradient.radius),
+            match gradient.shape {
+                GradientShape::RoundedRect => Shape::RoundedRect {
+                    radius: sanitize_radius(gradient.radius),
+                },
+                GradientShape::Ellipse => Shape::Ellipse,
             },
         ),
-        LayerContent::Group(_) => return,
+        LayerContent::PathFill { .. }
+        | LayerContent::PathStroke { .. }
+        | LayerContent::Group(_) => return,
     };
 
     let bounds_aabb = placement.aabb(bounds);
@@ -322,6 +374,337 @@ fn paint_content(layer: &Layer, canvas: &mut Canvas, opacity: f32) {
 
             let index = canvas.index(x, y);
             canvas.pixels[index] = composite(canvas.pixels[index], source, layer.blend);
+        }
+    }
+}
+
+
+#[derive(Debug, Clone, Copy)]
+enum PathPaint {
+    Fill,
+    Stroke(f32),
+}
+
+fn clip_allows(clip: Option<Rect>, center_x: f32, center_y: f32) -> bool {
+    match clip {
+        Some(clip) => {
+            clip_is_finite(clip)
+                && center_x >= clip.left()
+                && center_x <= clip.right()
+                && center_y >= clip.top()
+                && center_y <= clip.bottom()
+        }
+        None => true,
+    }
+}
+
+fn paint_path_layer(
+    layer: &Layer,
+    shape: &PathShape,
+    mode: PathPaint,
+    paint: &Paint,
+    canvas: &mut Canvas,
+    opacity: f32,
+) {
+    let bounds = layer.bounds;
+    if !rect_is_finite(bounds) {
+        return;
+    }
+    let stroke_half = match mode {
+        PathPaint::Stroke(width) => {
+            if !width.is_finite() || width <= 0.0 {
+                return;
+            }
+            width * 0.5
+        }
+        PathPaint::Fill => 0.0,
+    };
+    let Some(placement) = Placement::new(bounds, layer.transform, layer.affine) else {
+        return;
+    };
+    let local_aabb = if stroke_half > 0.0 {
+        Rect::new(
+            bounds.x - stroke_half,
+            bounds.y - stroke_half,
+            bounds.width + stroke_half * 2.0,
+            bounds.height + stroke_half * 2.0,
+        )
+    } else {
+        bounds
+    };
+    let target_aabb = placement.aabb(local_aabb);
+    let Some((start_x, start_y, end_x, end_y)) = pixel_bounds(target_aabb, canvas.region) else {
+        return;
+    };
+    let resolved_stops = match paint {
+        Paint::Gradient(gradient) => Some(gradient.resolved_stops()),
+        Paint::Solid(_) => None,
+    };
+
+    for y in start_y..end_y {
+        for x in start_x..end_x {
+            let center_x = x as f32 + 0.5;
+            let center_y = y as f32 + 0.5;
+            if !clip_allows(layer.clip, center_x, center_y) {
+                continue;
+            }
+            let (local_x, local_y) = placement.target_to_local(center_x, center_y);
+            let coverage = match mode {
+                PathPaint::Fill => path_fill_coverage(shape, local_x, local_y),
+                PathPaint::Stroke(width) => path_stroke_coverage(shape, width, local_x, local_y),
+            };
+            if !(coverage > 0.0) {
+                continue;
+            }
+            let mut source = match paint {
+                Paint::Solid(color) => sanitize_color(*color).to_array(),
+                Paint::Gradient(gradient) => {
+                    let parameter = gradient.geometry.parameter_at(bounds, local_x, local_y);
+                    let stops = resolved_stops.as_deref().unwrap_or(&[]);
+                    crate::display::sample_gradient_stops(stops, parameter).to_array()
+                }
+            };
+            source[3] = (source[3] * opacity * coverage).clamp(0.0, 1.0);
+            if source[3] <= 0.0 {
+                continue;
+            }
+            let index = canvas.index(x, y);
+            canvas.pixels[index] = composite(canvas.pixels[index], source, layer.blend);
+        }
+    }
+}
+
+fn distance_point_to_segment(x: f32, y: f32, a: Vec2, b: Vec2) -> f32 {
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let length_squared = dx * dx + dy * dy;
+    let t = if length_squared > 1.0e-12 {
+        (((x - a.x) * dx + (y - a.y) * dy) / length_squared).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let point_x = a.x + dx * t;
+    let point_y = a.y + dy * t;
+    let delta_x = x - point_x;
+    let delta_y = y - point_y;
+    let distance = (delta_x * delta_x + delta_y * delta_y).sqrt();
+    if distance.is_finite() {
+        distance
+    } else {
+        f32::INFINITY
+    }
+}
+
+fn polygon_winding(points: &[Vec2], x: f32, y: f32) -> i32 {
+    let count = points.len();
+    if count < 3 {
+        return 0;
+    }
+    let mut winding = 0i32;
+    for index in 0..count {
+        let a = points[index];
+        let b = points[(index + 1) % count];
+        let cross = (b.x - a.x) * (y - a.y) - (x - a.x) * (b.y - a.y);
+        if a.y <= y {
+            if b.y > y && cross > 0.0 {
+                winding = winding.saturating_add(1);
+            }
+        } else if b.y <= y && cross < 0.0 {
+            winding = winding.saturating_sub(1);
+        }
+    }
+    winding
+}
+
+fn polygon_edge_distance(points: &[Vec2], x: f32, y: f32) -> f32 {
+    let count = points.len();
+    if count < 2 {
+        return f32::INFINITY;
+    }
+    let mut nearest = f32::INFINITY;
+    for index in 0..count {
+        let a = points[index];
+        let b = points[(index + 1) % count];
+        let distance = distance_point_to_segment(x, y, a, b);
+        if distance < nearest {
+            nearest = distance;
+        }
+    }
+    nearest
+}
+
+fn path_fill_coverage(shape: &PathShape, x: f32, y: f32) -> f32 {
+    if !x.is_finite() || !y.is_finite() || shape.contours.is_empty() {
+        return 0.0;
+    }
+    let mut winding = 0i32;
+    let mut nearest = f32::INFINITY;
+    for contour in &shape.contours {
+        if contour.points.len() < 3 {
+            continue;
+        }
+        winding = winding.saturating_add(polygon_winding(&contour.points, x, y));
+        let distance = polygon_edge_distance(&contour.points, x, y);
+        if distance < nearest {
+            nearest = distance;
+        }
+    }
+    if !nearest.is_finite() {
+        return 0.0;
+    }
+    let inside = match shape.fill_rule {
+        FillRule::NonZero => winding != 0,
+        FillRule::EvenOdd => winding % 2 != 0,
+    };
+    let signed = if inside { -nearest } else { nearest };
+    (0.5 - signed).clamp(0.0, 1.0)
+}
+
+fn path_stroke_coverage(shape: &PathShape, width: f32, x: f32, y: f32) -> f32 {
+    if !width.is_finite() || width <= 0.0 || !x.is_finite() || !y.is_finite() {
+        return 0.0;
+    }
+    let mut nearest = f32::INFINITY;
+    for contour in &shape.contours {
+        let count = contour.points.len();
+        if count < 2 {
+            continue;
+        }
+        let edge_count = if contour.closed { count } else { count - 1 };
+        for index in 0..edge_count {
+            let a = contour.points[index];
+            let b = contour.points[(index + 1) % count];
+            let distance = distance_point_to_segment(x, y, a, b);
+            if distance < nearest {
+                nearest = distance;
+            }
+        }
+    }
+    if !nearest.is_finite() {
+        return 0.0;
+    }
+    ((width * 0.5 + 0.5) - nearest).clamp(0.0, 1.0)
+}
+
+fn mask_distance_coverage(distance: f32, feather: f32) -> f32 {
+    if !distance.is_finite() {
+        return if distance.is_sign_negative() { 1.0 } else { 0.0 };
+    }
+    if feather.is_finite() && feather > 0.0 {
+        (0.5 - distance / feather).clamp(0.0, 1.0)
+    } else {
+        (0.5 - distance).clamp(0.0, 1.0)
+    }
+}
+
+fn mask_shape_coverage(shape: &MaskShape, feather: f32, x: f32, y: f32) -> f32 {
+    if !x.is_finite() || !y.is_finite() {
+        return 0.0;
+    }
+    let distance = match shape {
+        MaskShape::Rect {
+            x: rect_x,
+            y: rect_y,
+            width,
+            height,
+            corner_radius,
+        } => rounded_distance(
+            x,
+            y,
+            Rect::new(*rect_x, *rect_y, *width, *height),
+            sanitize_radius(*corner_radius),
+        ),
+        MaskShape::Ellipse { center, radii } => ellipse_distance(
+            x,
+            y,
+            Rect::new(
+                center.x - radii.x,
+                center.y - radii.y,
+                radii.x * 2.0,
+                radii.y * 2.0,
+            ),
+        ),
+        MaskShape::Polygon { points } => {
+            if points.len() < 3 {
+                return 0.0;
+            }
+            let inside = polygon_winding(points, x, y) != 0;
+            let distance = polygon_edge_distance(points, x, y);
+            if !distance.is_finite() {
+                return 0.0;
+            }
+            if inside {
+                -distance
+            } else {
+                distance
+            }
+        }
+    };
+    mask_distance_coverage(distance, feather)
+}
+
+fn single_mask_coverage(mask: &LayerMask, target_x: f32, target_y: f32) -> f32 {
+    if !affine_is_finite(mask.affine) {
+        return 0.0;
+    }
+    let Some(inverse) = mask.affine.inverse() else {
+        return 0.0;
+    };
+    let point = inverse.transform_point(Vec2::new(target_x, target_y));
+    let raw = mask_shape_coverage(&mask.shape, mask.feather, point.x, point.y);
+    let inverted = if mask.invert { 1.0 - raw } else { raw };
+    let opacity = if mask.opacity.is_finite() {
+        mask.opacity.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (inverted * opacity).clamp(0.0, 1.0)
+}
+
+fn mask_stack_coverage(masks: &[LayerMask], target_x: f32, target_y: f32) -> f32 {
+    let mut combined = 0.0f32;
+    let mut initialized = false;
+    for mask in masks {
+        let alpha = single_mask_coverage(mask, target_x, target_y);
+        if !initialized {
+            combined = alpha;
+            initialized = true;
+        } else {
+            combined = match mask.mode {
+                MaskCombine::Add => combined + alpha * (1.0 - combined),
+                MaskCombine::Subtract => combined * (1.0 - alpha),
+                MaskCombine::Intersect => combined * alpha,
+            };
+        }
+        combined = combined.clamp(0.0, 1.0);
+    }
+    if initialized {
+        combined
+    } else {
+        1.0
+    }
+}
+
+fn apply_masks(canvas: &mut Canvas, masks: &[LayerMask]) {
+    if masks.is_empty() {
+        return;
+    }
+    let region = canvas.region;
+    for y in region.y..region.bottom() {
+        for x in region.x..region.right() {
+            let center_x = x as f32 + 0.5;
+            let center_y = y as f32 + 0.5;
+            let coverage = mask_stack_coverage(masks, center_x, center_y);
+            let index = canvas.index(x, y);
+            if coverage <= 0.0 {
+                canvas.pixels[index] = [0.0; 4];
+            } else if coverage < 1.0 {
+                let alpha = (canvas.pixels[index][3] * coverage).clamp(0.0, 1.0);
+                canvas.pixels[index][3] = alpha;
+                if alpha <= 0.0 {
+                    canvas.pixels[index] = [0.0; 4];
+                }
+            }
         }
     }
 }
@@ -544,9 +927,86 @@ fn apply_effects(
             LayerEffect::Shadow { color, offset, blur } => {
                 pixels = composite_shadow(&pixels, width, height, color, offset, blur);
             }
+            LayerEffect::ColorAdjust {
+                brightness,
+                contrast,
+                saturation,
+            } => apply_color_adjust(&mut pixels, brightness, contrast, saturation),
+            LayerEffect::Glow {
+                color,
+                radius,
+                intensity,
+            } => {
+                pixels = composite_glow(&pixels, width, height, color, radius, intensity);
+            }
         }
     }
     pixels
+}
+
+fn sanitize_unit_or_neutral(value: f32) -> f32 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        1.0
+    }
+}
+
+/// Apply linear working-space brightness, contrast, and Rec.709 saturation to
+/// straight-alpha pixels. RGB is clamped per effect; alpha is unchanged.
+fn apply_color_adjust(
+    pixels: &mut [[f32; 4]],
+    brightness: f32,
+    contrast: f32,
+    saturation: f32,
+) {
+    let brightness = sanitize_unit_or_neutral(brightness);
+    let contrast = sanitize_unit_or_neutral(contrast);
+    let saturation = sanitize_unit_or_neutral(saturation);
+    for pixel in pixels.iter_mut() {
+        let red = (pixel[0] * brightness - 0.5) * contrast + 0.5;
+        let green = (pixel[1] * brightness - 0.5) * contrast + 0.5;
+        let blue = (pixel[2] * brightness - 0.5) * contrast + 0.5;
+        let luma = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+        pixel[0] = (luma + (red - luma) * saturation).clamp(0.0, 1.0);
+        pixel[1] = (luma + (green - luma) * saturation).clamp(0.0, 1.0);
+        pixel[2] = (luma + (blue - luma) * saturation).clamp(0.0, 1.0);
+        pixel[3] = pixel[3].clamp(0.0, 1.0);
+    }
+}
+
+/// Composite a tinted, intensity-scaled blur of the content alpha behind the
+/// content (zero-offset glow).
+fn composite_glow(
+    content: &[[f32; 4]],
+    width: usize,
+    height: usize,
+    color: Color,
+    radius: f32,
+    intensity: f32,
+) -> Vec<[f32; 4]> {
+    let mut mask: Vec<f32> = content
+        .iter()
+        .map(|pixel| pixel[3].clamp(0.0, 1.0))
+        .collect();
+    blur_alpha(&mut mask, width, height, radius);
+    let color = sanitize_color(color);
+    let red = color.r.clamp(0.0, 1.0);
+    let green = color.g.clamp(0.0, 1.0);
+    let blue = color.b.clamp(0.0, 1.0);
+    let tint = color.a.clamp(0.0, 1.0);
+    let intensity = if intensity.is_finite() {
+        intensity.max(0.0)
+    } else {
+        0.0
+    };
+    let mut output = Vec::with_capacity(content.len());
+    for (index, pixel) in content.iter().enumerate() {
+        let halo_alpha = (mask[index].clamp(0.0, 1.0) * tint * intensity).clamp(0.0, 1.0);
+        let glow = [red, green, blue, halo_alpha];
+        output.push(composite(glow, *pixel, BlendMode::Normal));
+    }
+    output
 }
 
 /// Replace `content` with `content` composited over its blurred, tinted,
@@ -1736,5 +2196,218 @@ mod tests {
             CpuRenderer::render_region(&nested, crate::PixelRect::new(0, 0, 8, 8)),
             Err(crate::RenderError::RegionUnsupported(_))
         ));
+    }
+
+    #[test]
+    fn masks_clip_composed_content_and_support_feather_and_invert() {
+        use crate::display::{Affine, LayerMask, MaskCombine, MaskShape};
+
+        let mask = LayerMask {
+            shape: MaskShape::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 16.0,
+                height: 32.0,
+                corner_radius: 0.0,
+            },
+            affine: Affine {
+                tx: 16.0,
+                ..Affine::IDENTITY
+            },
+            feather: 0.0,
+            invert: false,
+            opacity: 1.0,
+            mode: MaskCombine::Add,
+        };
+        let list = DisplayList::new(32, 32).with_layer(
+            Layer::solid(id("masked"), Rect::new(0.0, 0.0, 32.0, 32.0), Color::WHITE)
+                .with_mask(mask.clone()),
+        );
+        let frame = CpuRenderer::render(&list).unwrap();
+        assert_eq!(frame.pixel(8, 16).unwrap()[3], 0);
+        assert_eq!(frame.pixel(24, 16).unwrap()[3], 255);
+
+        let inverted = DisplayList::new(32, 32).with_layer(
+            Layer::solid(id("inverted"), Rect::new(0.0, 0.0, 32.0, 32.0), Color::WHITE)
+                .with_mask(LayerMask {
+                    invert: true,
+                    opacity: 0.5,
+                    ..mask
+                }),
+        );
+        let frame = CpuRenderer::render(&inverted).unwrap();
+        assert!((120..=135).contains(&frame.pixel(8, 16).unwrap()[3]));
+        assert_eq!(frame.pixel(24, 16).unwrap()[3], 0);
+
+        // Masked region rendering stays byte-identical to a full-render crop.
+        let region = crate::PixelRect::new(0, 0, 16, 32);
+        let region_frame = CpuRenderer::render_region(&list, region).unwrap();
+        assert_eq!(region_frame.pixels(), frame_crop(&list, region).pixels());
+    }
+
+    fn frame_crop(display: &DisplayList, region: crate::PixelRect) -> Frame {
+        CpuRenderer::render(display).unwrap().crop(region).unwrap()
+    }
+
+    #[test]
+    fn path_fill_and_round_stroke_render() {
+        use crate::display::{FillRule, Paint, PathContour, PathShape};
+
+        let shape = PathShape {
+            contours: vec![PathContour {
+                points: vec![
+                    ninocut_core::Vec2::new(0.0, 0.0),
+                    ninocut_core::Vec2::new(32.0, 0.0),
+                    ninocut_core::Vec2::new(16.0, 32.0),
+                ],
+                closed: true,
+            }],
+            fill_rule: FillRule::NonZero,
+        };
+        let list = DisplayList::new(32, 32)
+            .with_layer(Layer::path_fill(
+                id("triangle"),
+                Rect::new(0.0, 0.0, 32.0, 32.0),
+                shape.clone(),
+                Paint::Solid(Color::from_srgba8(255, 0, 0, 255)),
+            ))
+            .with_layer(
+                Layer::path_stroke(
+                    id("outline"),
+                    Rect::new(0.0, 0.0, 32.0, 32.0),
+                    shape,
+                    2.0,
+                    Paint::Solid(Color::from_srgba8(0, 255, 0, 255)),
+                )
+                .with_opacity(0.0),
+            );
+        let frame = CpuRenderer::render(&list).unwrap();
+        let inside = frame.pixel(16, 8).unwrap();
+        assert!(inside[0] > 240 && inside[3] > 240, "inside was {inside:?}");
+        assert_eq!(frame.pixel(2, 30).unwrap()[3], 0);
+
+        let stroke_shape = PathShape {
+            contours: vec![PathContour {
+                points: vec![
+                    ninocut_core::Vec2::new(4.0, 16.0),
+                    ninocut_core::Vec2::new(28.0, 16.0),
+                ],
+                closed: false,
+            }],
+            fill_rule: FillRule::NonZero,
+        };
+        let stroke = DisplayList::new(32, 32).with_layer(Layer::path_stroke(
+            id("line"),
+            Rect::new(4.0, 16.0, 24.0, 0.0),
+            stroke_shape,
+            4.0,
+            Paint::Solid(Color::from_srgba8(0, 0, 255, 255)),
+        ));
+        let frame = CpuRenderer::render(&stroke).unwrap();
+        assert!(frame.pixel(16, 16).unwrap()[2] > 240);
+        assert_eq!(frame.pixel(16, 24).unwrap()[3], 0);
+    }
+
+    #[test]
+    fn gradient_shape_ellipse_and_gradient_stroke_render() {
+        use crate::display::{
+            Gradient, GradientGeometry, GradientShape, GradientStop, Layer as DisplayLayer,
+            RadialShape, StrokeShape,
+        };
+
+        let stops = |from: Color, to: Color| {
+            vec![
+                GradientStop {
+                    color: from,
+                    position: Some(0.0),
+                },
+                GradientStop {
+                    color: to,
+                    position: Some(1.0),
+                },
+            ]
+        };
+        let ellipse = DisplayLayer::gradient(
+            id("ellipse-gradient"),
+            Rect::new(0.0, 0.0, 32.0, 32.0),
+            Gradient::new(
+                GradientGeometry::Linear { angle_deg: 90.0 },
+                stops(Color::from_srgba8(255, 0, 0, 255), Color::from_srgba8(0, 0, 255, 255)),
+            )
+            .with_shape(GradientShape::Ellipse),
+        );
+        let frame = CpuRenderer::render(&DisplayList::new(32, 32).with_layer(ellipse)).unwrap();
+        assert_eq!(frame.pixel(0, 0).unwrap()[3], 0);
+        assert!(frame.pixel(16, 16).unwrap()[3] > 240);
+
+        let radial = DisplayLayer::gradient(
+            id("radial"),
+            Rect::new(0.0, 0.0, 32.0, 32.0),
+            Gradient::new(
+                GradientGeometry::Radial {
+                    shape: RadialShape::Circle,
+                    center: ninocut_core::Vec2::new(16.0, 16.0),
+                },
+                stops(Color::WHITE, Color::TRANSPARENT),
+            ),
+        );
+        let frame = CpuRenderer::render(&DisplayList::new(32, 32).with_layer(radial)).unwrap();
+        assert!(frame.pixel(16, 16).unwrap()[3] > 240);
+        assert!(frame.pixel(31, 31).unwrap()[3] < 10);
+
+        let stroke = DisplayLayer::gradient_stroke(
+            id("gradient-stroke"),
+            Rect::new(0.0, 0.0, 32.0, 32.0),
+            Gradient::new(
+                GradientGeometry::Linear { angle_deg: 90.0 },
+                stops(Color::from_srgba8(255, 0, 0, 255), Color::from_srgba8(0, 0, 255, 255)),
+            ),
+            4.0,
+            StrokeShape::RoundedRect { radius: 0.0 },
+        );
+        let frame = CpuRenderer::render(&DisplayList::new(32, 32).with_layer(stroke)).unwrap();
+        assert!(frame.pixel(1, 16).unwrap()[3] > 200);
+        assert!(frame.pixel(16, 16).unwrap()[3] < 5);
+    }
+
+    #[test]
+    fn color_adjust_and_glow_effects_are_deterministic() {
+        use crate::display::{Layer as DisplayLayer, LayerEffect};
+
+        let adjusted = DisplayList::new(8, 8).with_layer(
+            DisplayLayer::solid(
+                id("adjusted"),
+                Rect::new(0.0, 0.0, 8.0, 8.0),
+                Color::from_srgba8(200, 40, 40, 255),
+            )
+            .with_effects(vec![LayerEffect::ColorAdjust {
+                brightness: 1.0,
+                contrast: 1.0,
+                saturation: 0.0,
+            }]),
+        );
+        let frame = CpuRenderer::render(&adjusted).unwrap();
+        let pixel = frame.pixel(4, 4).unwrap();
+        assert!(pixel[0] == pixel[1] && pixel[1] == pixel[2], "not grayscale: {pixel:?}");
+        assert_eq!(pixel[3], 255);
+
+        let glow_list = DisplayList::new(32, 32).with_layer(
+            DisplayLayer::ellipse(
+                id("dot"),
+                Rect::new(12.0, 12.0, 8.0, 8.0),
+                Color::WHITE,
+            )
+            .with_effect(LayerEffect::Glow {
+                color: Color::from_srgba8(255, 0, 0, 255),
+                radius: 6.0,
+                intensity: 1.0,
+            }),
+        );
+        let first = CpuRenderer::render(&glow_list).unwrap();
+        let second = CpuRenderer::render(&glow_list).unwrap();
+        assert_eq!(first.pixels(), second.pixels());
+        assert_eq!(first.pixel(16, 16).unwrap(), [255, 255, 255, 255]);
+        let halo = first.pixel(7, 16).unwrap();
+        assert!(halo[0] > 40 && halo[3] > 10, "halo was {halo:?}");
     }
 }

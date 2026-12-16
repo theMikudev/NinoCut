@@ -5,9 +5,18 @@ use std::sync::{Mutex, MutexGuard};
 
 use ninocut_anim::{AnimValue, AnimationSample, PropertyPath};
 use ninocut_core::{BlendMode, Color, FrameIndex, FrameRate, NodeId, Rect, Time, Transform};
-use ninocut_render::display::{Affine, DisplayList, Layer, LayerEffect, StrokeShape};
+use ninocut_render::display::{
+    Affine, DisplayList, FillRule as RenderFillRule, Gradient as RenderGradient,
+    GradientGeometry, GradientShape, GradientStop as RenderGradientStop, Layer, LayerMask,
+    LayerEffect, MaskCombine, MaskShape as RenderMaskShape, Paint as RenderPaint,
+    PathContour as RenderPathContour, PathShape as RenderPathShape,
+    RadialShape as RenderRadialShape, StrokeShape,
+};
 use ninocut_render::{Backend, Frame, PixelRect, RenderError, Renderer, MAX_BLUR_RADIUS};
-use ninocut_scene::{CornerRadii, Effect, ImageFit, NodeKind, Scene};
+use ninocut_scene::{
+    flatten_path, CornerRadii, Effect, Gradient as SceneGradient, GradientKind as SceneGradientKind,
+    ImageFit, Mask, MaskMode, NodeKind, PathFillRule, RadialShape as SceneRadialShape, Scene,
+};
 use ninocut_text::{
     FontBook, FontStyle, FontWeight, TextAlign as TextCrateAlign, TextRenderer,
     TextStyle as TextCrateStyle,
@@ -43,7 +52,7 @@ impl Default for RenderOptions {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RenderWarning {
     pub node: Option<NodeId>,
     pub code: String,
@@ -517,24 +526,40 @@ impl SceneRenderer {
                 drawn_width,
                 drawn_height,
             );
-            let mut layer = Layer::image(
+            let full_target = Rect::new(0.0, 0.0, width as f32, height as f32);
+            let mut bounds = bounds;
+            let mut overlay_opacity = overlay.opacity.clamp(0.0, 1.0);
+            let mut clip_rect = full_target;
+            if let Some(transition) = &overlay.transition {
+                let visible = transition.visible.clamp(0.0, 1.0);
+                match transition.kind {
+                    ninocut_anim::TransitionKind::Wipe => {
+                        clip_rect = Rect::new(0.0, 0.0, width as f32 * visible, height as f32);
+                    }
+                    ninocut_anim::TransitionKind::Slide => {
+                        bounds.x += (1.0 - visible) * width as f32;
+                    }
+                    ninocut_anim::TransitionKind::DipToColor => {
+                        overlay_opacity = (overlay_opacity * visible).clamp(0.0, 1.0);
+                        let dip_id = NodeId::new(format!("{}:dip", overlay.id))
+                            .unwrap_or_else(|_| overlay.id.clone());
+                        display.push(Layer::rounded(
+                            dip_id,
+                            full_target,
+                            Color::BLACK,
+                            0.0,
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            let layer = Layer::image(
                 overlay.id.clone(),
                 bounds,
                 std::sync::Arc::clone(&overlay.frame),
             )
-            .with_opacity(overlay.opacity.clamp(0.0, 1.0))
-            .with_clip(Rect::new(0.0, 0.0, width as f32, height as f32));
-            if let Some(transition) = &overlay.transition {
-                if transition.kind == ninocut_anim::TransitionKind::Wipe {
-                    let visible = transition.visible.clamp(0.0, 1.0);
-                    layer = layer.with_clip(Rect::new(
-                        0.0,
-                        0.0,
-                        width as f32 * visible,
-                        height as f32,
-                    ));
-                }
-            }
+            .with_opacity(overlay_opacity)
+            .with_clip(clip_rect);
             display.push(layer);
         }
 
@@ -882,9 +907,19 @@ fn visit(
     let mut transform = node.transform;
     let mut opacity = node.opacity;
     let mut visible = node.visible;
-    let mut fill_override = None;
+    let mut material = node.material.clone();
+    let mut masks = node.masks.clone();
+    let mut animated_effects = node.effects.clone();
     if let Some(sample) = samples.get(id) {
-        apply_sample(sample, &mut transform, &mut opacity, &mut visible, &mut fill_override);
+        apply_sample(
+            sample,
+            &mut transform,
+            &mut opacity,
+            &mut visible,
+            &mut material,
+            &mut masks,
+            &mut animated_effects,
+        );
     }
 
     let effective_visible = parent_visible && visible;
@@ -893,59 +928,148 @@ fn visit(
         return;
     }
 
-    let static_bounds = node.local_bounds();
-    let content_width = static_bounds.width;
-    let content_height = static_bounds.height;
-    let local_bounds = Rect::new(
-        -transform.anchor.x * content_width,
-        -transform.anchor.y * content_height,
-        content_width,
-        content_height,
-    );
+    let local_bounds = node.local_bounds_for_anchor(transform.anchor);
+    let content_width = local_bounds.width;
+    let content_height = local_bounds.height;
     let local_affine = Affine::from_transform(local_bounds, transform);
     let world = parent_affine.compose(local_affine);
-
-    let fill = fill_override.or(node.material.fill);
+    let layer_masks = build_layer_masks(&masks, &world);
+    let has_children = scene
+        .children(id)
+        .is_some_and(|children| !children.is_empty());
+    let wrap_subtree = !layer_masks.is_empty() && has_children;
+    let node_masks: &[LayerMask] = if wrap_subtree { &[] } else { &layer_masks };
+    let mask_start = wrap_subtree.then(|| display.layers.len());
 
     match &node.kind {
         NodeKind::Group => {
-            warn_unsupported_stroke(node, id, warnings);
-            warn_container_effects(node, id, warnings);
+            warn_unsupported_stroke(&material, id, warnings);
+            warn_container_effects(&animated_effects, id, warnings);
         }
         NodeKind::Rect { corner_radii, .. } => {
             let radius = uniform_radius(*corner_radii, id, warnings);
-            let effects = layer_effects(&node.effects, id, warnings);
+            let effects = layer_effects(&animated_effects, id, warnings);
             push_shape(
                 display,
                 id,
-                node,
                 local_bounds,
                 world,
                 effective_opacity,
-                fill,
+                node.blend_mode,
+                &material,
                 StrokeShape::RoundedRect { radius },
                 effects,
+                node_masks,
                 warnings,
             );
         }
         NodeKind::Ellipse { .. } => {
-            let effects = layer_effects(&node.effects, id, warnings);
+            let effects = layer_effects(&animated_effects, id, warnings);
             push_shape(
                 display,
                 id,
-                node,
                 local_bounds,
                 world,
                 effective_opacity,
-                fill,
+                node.blend_mode,
+                &material,
                 StrokeShape::Ellipse,
                 effects,
+                node_masks,
                 warnings,
             );
         }
+        NodeKind::Path {
+            commands,
+            closed,
+            fill_rule,
+        } => {
+            let effects = layer_effects(&animated_effects, id, warnings);
+            let flattened = flatten_path(commands, *closed);
+            let intrinsic = node.intrinsic_bounds();
+            let shift_x = local_bounds.x - intrinsic.x;
+            let shift_y = local_bounds.y - intrinsic.y;
+            let contours: Vec<RenderPathContour> = flattened
+                .contours
+                .iter()
+                .map(|contour| RenderPathContour {
+                    points: contour
+                        .points
+                        .iter()
+                        .map(|point| {
+                            ninocut_core::Vec2::new(point.x + shift_x, point.y + shift_y)
+                        })
+                        .collect(),
+                    closed: contour.closed,
+                })
+                .collect();
+            let render_shape = RenderPathShape {
+                contours,
+                fill_rule: match fill_rule {
+                    PathFillRule::NonZero => RenderFillRule::NonZero,
+                    PathFillRule::EvenOdd => RenderFillRule::EvenOdd,
+                },
+            };
+            let mut layers = Vec::new();
+            if let Some(gradient) = &material.fill_gradient {
+                layers.push(Layer::path_fill(
+                    id.clone(),
+                    local_bounds,
+                    render_shape.clone(),
+                    RenderPaint::Gradient(scene_gradient_to_render(gradient)),
+                ));
+            } else if let Some(fill) = material.fill {
+                layers.push(Layer::path_fill(
+                    id.clone(),
+                    local_bounds,
+                    render_shape.clone(),
+                    RenderPaint::Solid(fill),
+                ));
+            }
+            if let Some(stroke) = &material.stroke_gradient {
+                if stroke.width.is_finite() && stroke.width > 0.0 {
+                    layers.push(Layer::path_stroke(
+                        id.clone(),
+                        local_bounds,
+                        render_shape.clone(),
+                        stroke.width,
+                        RenderPaint::Gradient(scene_gradient_to_render(&stroke.gradient)),
+                    ));
+                }
+            } else if let Some(stroke) = material.stroke {
+                if stroke.width.is_finite() && stroke.width > 0.0 && stroke.color.a > 0.0 {
+                    layers.push(Layer::path_stroke(
+                        id.clone(),
+                        local_bounds,
+                        render_shape.clone(),
+                        stroke.width,
+                        RenderPaint::Solid(stroke.color),
+                    ));
+                }
+            }
+            if layers.is_empty() {
+                warning(
+                    warnings,
+                    id,
+                    "no_fill",
+                    "path has no fill or stroke material",
+                );
+            } else {
+                push_layers(
+                    display,
+                    id,
+                    world,
+                    effective_opacity,
+                    node.blend_mode,
+                    effects,
+                    node_masks,
+                    layers,
+                );
+            }
+        }
         NodeKind::Image { asset, fit, .. } => match assets.image(asset) {
             Some(image) => {
-                warn_unsupported_stroke(node, id, warnings);
+                warn_unsupported_stroke(&material, id, warnings);
                 let layer_bounds = fitted_bounds(local_bounds, image.width(), image.height(), *fit);
                 let mut layer = Layer::image(id.clone(), layer_bounds, std::sync::Arc::clone(image));
                 if *fit != ImageFit::Fill {
@@ -959,7 +1083,7 @@ fn visit(
                         );
                     }
                 }
-                let effects = layer_effects(&node.effects, id, warnings);
+                let effects = layer_effects(&animated_effects, id, warnings);
                 push_layers(
                     display,
                     id,
@@ -967,6 +1091,7 @@ fn visit(
                     effective_opacity,
                     node.blend_mode,
                     effects,
+                    node_masks,
                     vec![layer],
                 );
             }
@@ -978,7 +1103,7 @@ fn visit(
             ),
         },
         NodeKind::Text { content, style, .. } => {
-            warn_unsupported_stroke(node, id, warnings);
+            warn_unsupported_stroke(&material, id, warnings);
             if !content.trim().is_empty() && content_width > 0.0 && content_height > 0.0 {
                 let mut text_style = scene_text_style(style);
                 if text_style.max_width.is_none() {
@@ -999,7 +1124,7 @@ fn visit(
                         }
                         let frame = std::sync::Arc::new(rendered.frame);
                         let layer = Layer::image(id.clone(), local_bounds, frame);
-                        let effects = layer_effects(&node.effects, id, warnings);
+                        let effects = layer_effects(&animated_effects, id, warnings);
                         push_layers(
                             display,
                             id,
@@ -1007,6 +1132,7 @@ fn visit(
                             effective_opacity,
                             node.blend_mode,
                             effects,
+                            node_masks,
                             vec![layer],
                         );
                     }
@@ -1020,7 +1146,7 @@ fn visit(
             }
         }
         NodeKind::Video { asset, .. } => {
-            warn_unsupported_stroke(node, id, warnings);
+            warn_unsupported_stroke(&material, id, warnings);
             // Video nodes carry no fit field, so they follow the same default
             // as image nodes: cover the node box and clip to it. The CLI
             // decodes the source frame for the playhead into the asset map
@@ -1041,7 +1167,7 @@ fn visit(
                             "axis-aligned video clipping is approximate for rotated nodes",
                         );
                     }
-                    let effects = layer_effects(&node.effects, id, warnings);
+                    let effects = layer_effects(&animated_effects, id, warnings);
                     push_layers(
                         display,
                         id,
@@ -1049,6 +1175,7 @@ fn visit(
                         effective_opacity,
                         node.blend_mode,
                         effects,
+                        node_masks,
                         vec![layer],
                     );
                 }
@@ -1061,19 +1188,17 @@ fn visit(
             }
         }
         NodeKind::Html { markup, .. } => {
-            warn_unsupported_stroke(node, id, warnings);
-            if scene
-                .children(id)
-                .map_or(true, |children| children.is_empty())
-            {
-                let effects = layer_effects(&node.effects, id, warnings);
+            warn_unsupported_stroke(&material, id, warnings);
+            if !has_children {
+                let effects = layer_effects(&animated_effects, id, warnings);
                 let start = display.layers.len();
-                // With effects the layers are rendered into a group and the
-                // group's opacity is applied once at composite time.
-                let opacity = if effects.is_empty() {
-                    effective_opacity
-                } else {
+                let needs_group = !effects.is_empty() || !node_masks.is_empty();
+                // With effects or masks the layers are rendered into a group
+                // and the group's opacity is applied once at composite time.
+                let opacity = if needs_group {
                     1.0
+                } else {
+                    effective_opacity
                 };
                 html_bridge::append_html(
                     id,
@@ -1087,22 +1212,23 @@ fn visit(
                     display,
                     warnings,
                 );
-                if !effects.is_empty() && display.layers.len() > start {
+                if needs_group && display.layers.len() > start {
                     let inner = display.layers.split_off(start);
                     display.push(
                         Layer::group(id.clone(), inner)
                             .with_opacity(effective_opacity)
                             .with_blend(node.blend_mode)
-                            .with_effects(effects),
+                            .with_effects(effects)
+                            .with_masks(node_masks.to_vec()),
                     );
                 }
             } else {
-                warn_container_effects(node, id, warnings);
+                warn_container_effects(&animated_effects, id, warnings);
             }
         }
         NodeKind::Mesh3D { asset, size } => match assets.model(asset) {
             Some(model) => {
-                warn_unsupported_stroke(node, id, warnings);
+                warn_unsupported_stroke(&material, id, warnings);
                 let (render_width, render_height, render_bounds) = if size.is_some()
                     && content_width > 0.0
                     && content_height > 0.0
@@ -1198,7 +1324,7 @@ fn visit(
                                     render_bounds,
                                     std::sync::Arc::new(output.into_frame()),
                                 );
-                                let effects = layer_effects(&node.effects, id, warnings);
+                                let effects = layer_effects(&animated_effects, id, warnings);
                                 push_layers(
                                     display,
                                     id,
@@ -1206,6 +1332,7 @@ fn visit(
                                     effective_opacity,
                                     node.blend_mode,
                                     effects,
+                                    node_masks,
                                     vec![layer],
                                 );
                             }
@@ -1253,6 +1380,114 @@ fn visit(
             warnings,
         );
     }
+
+    if let Some(start) = mask_start {
+        if display.layers.len() > start {
+            let inner = display.layers.split_off(start);
+            display.push(
+                Layer::group(id.clone(), inner)
+                    .with_opacity(1.0)
+                    .with_masks(layer_masks),
+            );
+        }
+    }
+}
+
+fn render_affine_is_finite(affine: &Affine) -> bool {
+    affine.m11.is_finite()
+        && affine.m12.is_finite()
+        && affine.m21.is_finite()
+        && affine.m22.is_finite()
+        && affine.tx.is_finite()
+        && affine.ty.is_finite()
+}
+
+fn build_layer_masks(masks: &[Mask], world: &Affine) -> Vec<LayerMask> {
+    let mut result = Vec::new();
+    for mask in masks {
+        if !mask.enabled {
+            continue;
+        }
+        let shape_affine = Affine::from_transform(mask.shape.bounds(), mask.transform);
+        let affine = (*world).compose(shape_affine);
+        if !render_affine_is_finite(&affine) {
+            continue;
+        }
+        let shape = match &mask.shape {
+            ninocut_scene::MaskShape::Rect {
+                x,
+                y,
+                width,
+                height,
+                corner_radius,
+            } => RenderMaskShape::Rect {
+                x: *x,
+                y: *y,
+                width: *width,
+                height: *height,
+                corner_radius: *corner_radius,
+            },
+            ninocut_scene::MaskShape::Ellipse { center, radii } => {
+                RenderMaskShape::Ellipse {
+                    center: *center,
+                    radii: *radii,
+                }
+            }
+            ninocut_scene::MaskShape::Polygon { points } => {
+                RenderMaskShape::Polygon {
+                    points: points.clone(),
+                }
+            }
+        };
+        result.push(LayerMask {
+            shape,
+            affine,
+            feather: mask.feather,
+            invert: mask.invert,
+            opacity: mask.opacity,
+            mode: match mask.mode {
+                MaskMode::Add => MaskCombine::Add,
+                MaskMode::Subtract => MaskCombine::Subtract,
+                MaskMode::Intersect => MaskCombine::Intersect,
+            },
+        });
+    }
+    result
+}
+
+fn scene_gradient_to_render(gradient: &SceneGradient) -> RenderGradient {
+    let geometry = match gradient.kind {
+        SceneGradientKind::Linear { angle_deg } => GradientGeometry::Linear { angle_deg },
+        SceneGradientKind::Radial { shape, center } => GradientGeometry::Radial {
+            shape: match shape {
+                SceneRadialShape::Circle => RenderRadialShape::Circle,
+                SceneRadialShape::Ellipse => RenderRadialShape::Ellipse,
+            },
+            center,
+        },
+    };
+    let stops = gradient
+        .stops
+        .iter()
+        .map(|stop| RenderGradientStop {
+            color: stop.color,
+            position: stop.position,
+        })
+        .collect();
+    RenderGradient::new(geometry, stops)
+}
+
+fn sanitize_animated_color(color: Color) -> Color {
+    if color.r.is_finite() && color.g.is_finite() && color.b.is_finite() && color.a.is_finite() {
+        Color::new(
+            color.r.clamp(0.0, 1.0),
+            color.g.clamp(0.0, 1.0),
+            color.b.clamp(0.0, 1.0),
+            color.a.clamp(0.0, 1.0),
+        )
+    } else {
+        Color::TRANSPARENT
+    }
 }
 
 pub(crate) fn apply_sample(
@@ -1260,7 +1495,9 @@ pub(crate) fn apply_sample(
     transform: &mut Transform,
     opacity: &mut f32,
     visible: &mut bool,
-    fill: &mut Option<Color>,
+    material: &mut ninocut_scene::Material,
+    masks: &mut Vec<Mask>,
+    effects: &mut Vec<Effect>,
 ) {
     if let Some(AnimValue::Transform { value }) = sample.get(&PropertyPath::Transform) {
         *transform = *value;
@@ -1281,7 +1518,199 @@ pub(crate) fn apply_sample(
         *visible = *value;
     }
     if let Some(AnimValue::Color { value }) = sample.get(&PropertyPath::FillColor) {
-        *fill = Some(*value);
+        if material.fill_gradient.is_none() {
+            material.fill = Some(sanitize_animated_color(*value));
+        }
+    }
+    for (path, value) in sample.iter() {
+        match path {
+            PropertyPath::GenericScalar(name) => {
+                if let AnimValue::Scalar { value } = value {
+                    apply_generic_scalar(name, *value, material, masks, effects);
+                }
+            }
+            PropertyPath::GenericColor(name) => {
+                if let AnimValue::Color { value } = value {
+                    apply_generic_color(name, sanitize_animated_color(*value), material, effects);
+                }
+            }
+            PropertyPath::GenericBool(name) => {
+                if let AnimValue::Bool { value } = value {
+                    apply_generic_bool(name, *value, masks);
+                }
+            }
+            PropertyPath::GenericTransform(name) => {
+                if let AnimValue::Transform { value } = value {
+                    if let Some(mask_id) = name
+                        .strip_prefix("mask.")
+                        .and_then(|rest| rest.strip_suffix(".transform"))
+                    {
+                        if let Some(mask) =
+                            masks.iter_mut().find(|mask| mask.id.as_str() == mask_id)
+                        {
+                            mask.transform = *value;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn split_mask_channel(name: &str) -> Option<(&str, &str)> {
+    let rest = name.strip_prefix("mask.")?;
+    rest.rsplit_once('.')
+}
+
+fn split_effect_channel(name: &str) -> Option<(usize, &str)> {
+    let rest = name.strip_prefix("effect.")?;
+    let (index, field) = rest.split_once('.')?;
+    let index = index.parse::<usize>().ok()?;
+    Some((index, field))
+}
+
+fn split_gradient_stop_channel<'a>(
+    name: &'a str,
+    prefix: &str,
+) -> Option<(usize, &'a str)> {
+    let rest = name.strip_prefix(prefix)?;
+    let (index, field) = rest.split_once('.')?;
+    let index = index.parse::<usize>().ok()?;
+    Some((index, field))
+}
+
+fn apply_generic_scalar(
+    name: &str,
+    value: f32,
+    material: &mut ninocut_scene::Material,
+    masks: &mut Vec<Mask>,
+    effects: &mut Vec<Effect>,
+) {
+    if !value.is_finite() {
+        return;
+    }
+    if let Some((mask_id, field)) = split_mask_channel(name) {
+        if let Some(mask) = masks.iter_mut().find(|mask| mask.id.as_str() == mask_id) {
+            match field {
+                "opacity" => mask.opacity = value.clamp(0.0, 1.0),
+                "feather" => mask.feather = value.max(0.0),
+                _ => {}
+            }
+        }
+        return;
+    }
+    if let Some((index, field)) = split_effect_channel(name) {
+        if let Some(effect) = effects.get_mut(index) {
+            match (effect, field) {
+                (Effect::Blur { radius }, "radius") => *radius = value.max(0.0),
+                (Effect::Shadow { blur, .. }, "blur") => *blur = value.max(0.0),
+                (Effect::Shadow { offset, .. }, "offset_x") => offset.x = value,
+                (Effect::Shadow { offset, .. }, "offset_y") => offset.y = value,
+                (Effect::Glow { radius, .. }, "radius") => *radius = value.max(0.0),
+                (Effect::Glow { intensity, .. }, "intensity") => {
+                    *intensity = value.max(0.0)
+                }
+                (Effect::ColorAdjust { brightness, .. }, "brightness") => {
+                    *brightness = value.max(0.0)
+                }
+                (Effect::ColorAdjust { contrast, .. }, "contrast") => {
+                    *contrast = value.max(0.0)
+                }
+                (Effect::ColorAdjust { saturation, .. }, "saturation") => {
+                    *saturation = value.max(0.0)
+                }
+                _ => {}
+            }
+        }
+        return;
+    }
+    if name == "gradient.angle" {
+        if let Some(gradient) = &mut material.fill_gradient {
+            if let SceneGradientKind::Linear { angle_deg } = &mut gradient.kind {
+                *angle_deg = value;
+            }
+        }
+        return;
+    }
+    if name == "stroke.gradient.angle" {
+        if let Some(stroke) = &mut material.stroke_gradient {
+            if let SceneGradientKind::Linear { angle_deg } = &mut stroke.gradient.kind {
+                *angle_deg = value;
+            }
+        }
+        return;
+    }
+    if let Some((index, field)) = split_gradient_stop_channel(name, "gradient.stop.") {
+        if field == "position" {
+            if let Some(gradient) = &mut material.fill_gradient {
+                if let Some(stop) = gradient.stops.get_mut(index) {
+                    stop.position = Some(value.clamp(0.0, 1.0));
+                }
+            }
+        }
+        return;
+    }
+    if let Some((index, field)) =
+        split_gradient_stop_channel(name, "stroke.gradient.stop.")
+    {
+        if field == "position" {
+            if let Some(stroke) = &mut material.stroke_gradient {
+                if let Some(stop) = stroke.gradient.stops.get_mut(index) {
+                    stop.position = Some(value.clamp(0.0, 1.0));
+                }
+            }
+        }
+    }
+}
+
+fn apply_generic_color(
+    name: &str,
+    value: Color,
+    material: &mut ninocut_scene::Material,
+    effects: &mut Vec<Effect>,
+) {
+    if let Some((index, field)) = split_effect_channel(name) {
+        if field == "color" {
+            if let Some(effect) = effects.get_mut(index) {
+                match effect {
+                    Effect::Shadow { color, .. } | Effect::Glow { color, .. } => *color = value,
+                    _ => {}
+                }
+            }
+        }
+        return;
+    }
+    if let Some((index, field)) = split_gradient_stop_channel(name, "gradient.stop.") {
+        if field == "color" {
+            if let Some(gradient) = &mut material.fill_gradient {
+                if let Some(stop) = gradient.stops.get_mut(index) {
+                    stop.color = value;
+                }
+            }
+        }
+        return;
+    }
+    if let Some((index, field)) = split_gradient_stop_channel(name, "stroke.gradient.stop.") {
+        if field == "color" {
+            if let Some(stroke) = &mut material.stroke_gradient {
+                if let Some(stop) = stroke.gradient.stops.get_mut(index) {
+                    stop.color = value;
+                }
+            }
+        }
+    }
+}
+
+fn apply_generic_bool(name: &str, value: bool, masks: &mut [Mask]) {
+    if let Some((mask_id, field)) = split_mask_channel(name) {
+        if let Some(mask) = masks.iter_mut().find(|mask| mask.id.as_str() == mask_id) {
+            match field {
+                "invert" => mask.invert = value,
+                "enabled" => mask.enabled = value,
+                _ => {}
+            }
+        }
     }
 }
 
@@ -1337,6 +1766,27 @@ fn layer_effects(
                     blur,
                 });
             }
+            Effect::ColorAdjust {
+                brightness,
+                contrast,
+                saturation,
+            } => mapped.push(LayerEffect::ColorAdjust {
+                brightness,
+                contrast,
+                saturation,
+            }),
+            Effect::Glow {
+                color,
+                radius,
+                intensity,
+            } => {
+                warn_clamped_radius(radius, "glow", id, warnings);
+                mapped.push(LayerEffect::Glow {
+                    color,
+                    radius,
+                    intensity,
+                });
+            }
         }
     }
     mapped
@@ -1361,26 +1811,26 @@ fn warn_clamped_radius(
 }
 
 fn warn_unsupported_stroke(
-    node: &ninocut_scene::Node,
+    material: &ninocut_scene::Material,
     id: &NodeId,
     warnings: &mut Vec<RenderWarning>,
 ) {
-    if node.material.stroke.is_some() {
+    if material.stroke.is_some() || material.stroke_gradient.is_some() {
         warning(
             warnings,
             id,
             "unsupported_stroke",
-            "strokes are only rendered for rect and ellipse nodes; this stroke is skipped",
+            "strokes are only rendered for rect, ellipse, and path nodes; this stroke is skipped",
         );
     }
 }
 
 fn warn_container_effects(
-    node: &ninocut_scene::Node,
+    effects: &[Effect],
     id: &NodeId,
     warnings: &mut Vec<RenderWarning>,
 ) {
-    if !node.effects.is_empty() {
+    if !effects.is_empty() {
         warning(
             warnings,
             id,
@@ -1401,6 +1851,7 @@ fn push_layers(
     opacity: f32,
     blend: BlendMode,
     effects: Vec<LayerEffect>,
+    masks: &[LayerMask],
     layers: Vec<Layer>,
 ) {
     if layers.is_empty() {
@@ -1412,7 +1863,8 @@ fn push_layers(
                 layer
                     .with_affine(world)
                     .with_opacity(opacity)
-                    .with_blend(blend),
+                    .with_blend(blend)
+                    .with_masks(masks.to_vec()),
             );
         }
         return;
@@ -1428,7 +1880,8 @@ fn push_layers(
         Layer::group(id.clone(), inner)
             .with_opacity(opacity)
             .with_blend(blend)
-            .with_effects(effects),
+            .with_effects(effects)
+            .with_masks(masks.to_vec()),
     );
 }
 
@@ -1436,13 +1889,14 @@ fn push_layers(
 fn push_shape(
     display: &mut DisplayList,
     id: &NodeId,
-    node: &ninocut_scene::Node,
     bounds: Rect,
     world: Affine,
     opacity: f32,
-    fill: Option<Color>,
+    blend: BlendMode,
+    material: &ninocut_scene::Material,
     shape: StrokeShape,
     effects: Vec<LayerEffect>,
+    masks: &[LayerMask],
     warnings: &mut Vec<RenderWarning>,
 ) {
     if !(bounds.width > 0.0) || !(bounds.height > 0.0) {
@@ -1455,7 +1909,17 @@ fn push_shape(
         return;
     }
     let mut layers = Vec::new();
-    if let Some(fill) = fill {
+    if let Some(gradient) = &material.fill_gradient {
+        let gradient = match shape {
+            StrokeShape::RoundedRect { radius } => {
+                scene_gradient_to_render(gradient).with_radius(radius)
+            }
+            StrokeShape::Ellipse => {
+                scene_gradient_to_render(gradient).with_shape(GradientShape::Ellipse)
+            }
+        };
+        layers.push(Layer::gradient(id.clone(), bounds, gradient));
+    } else if let Some(fill) = material.fill {
         layers.push(match shape {
             StrokeShape::RoundedRect { radius } => {
                 Layer::rounded(id.clone(), bounds, fill, radius)
@@ -1463,7 +1927,24 @@ fn push_shape(
             StrokeShape::Ellipse => Layer::ellipse(id.clone(), bounds, fill),
         });
     }
-    if let Some(stroke) = stroke_layer(id, bounds, node.material.stroke, shape, warnings) {
+    if let Some(stroke_gradient) = &material.stroke_gradient {
+        if !stroke_gradient.width.is_finite() || stroke_gradient.width < 0.0 {
+            warning(
+                warnings,
+                id,
+                "invalid_stroke",
+                "stroke width must be finite and non-negative; the stroke is skipped",
+            );
+        } else if stroke_gradient.width > 0.0 {
+            layers.push(Layer::gradient_stroke(
+                id.clone(),
+                bounds,
+                scene_gradient_to_render(&stroke_gradient.gradient),
+                stroke_gradient.width,
+                shape,
+            ));
+        }
+    } else if let Some(stroke) = stroke_layer(id, bounds, material.stroke, shape, warnings) {
         layers.push(stroke);
     }
     if layers.is_empty() {
@@ -1475,7 +1956,9 @@ fn push_shape(
         );
         return;
     }
-    push_layers(display, id, world, opacity, node.blend_mode, effects, layers);
+    push_layers(
+        display, id, world, opacity, blend, effects, masks, layers,
+    );
 }
 
 fn stroke_layer(
@@ -3416,5 +3899,324 @@ mod tests {
             parse_frame_cache_budget(Some("nope")),
             DEFAULT_FRAME_CACHE_BYTES
         );
+    }
+
+    #[test]
+    fn native_gradients_render_on_rects_and_ellipses() {
+        use ninocut_scene::{Gradient, GradientStop};
+
+        let stops = || {
+            vec![
+                GradientStop {
+                    color: red(),
+                    position: Some(0.0),
+                },
+                GradientStop {
+                    color: Color::from_srgba8(0, 0, 255, 255),
+                    position: Some(1.0),
+                },
+            ]
+        };
+        let mut scene = Scene::new(32.0, 32.0, black()).unwrap();
+        let id = NodeId::new("gradient-rect").unwrap();
+        let mut rect = Node::rect(id.clone(), Vec2::new(32.0, 16.0));
+        rect.material.fill_gradient = Some(Gradient::linear(90.0, stops()));
+        scene.add_node(rect).unwrap();
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        let left = rendered.frame.pixel(2, 8).unwrap();
+        let right = rendered.frame.pixel(29, 8).unwrap();
+        assert!(left[0] > 200 && left[2] < 80, "left was {left:?}");
+        assert!(right[2] > 200 && right[0] < 80, "right was {right:?}");
+        assert!(rendered.warnings.is_empty(), "{:?}", rendered.warnings);
+
+        let mut ellipse_scene = Scene::new(32.0, 32.0, black()).unwrap();
+        let ellipse_id = NodeId::new("gradient-ellipse").unwrap();
+        let mut ellipse = Node::new(
+            ellipse_id,
+            NodeKind::Ellipse {
+                radii: Vec2::new(16.0, 16.0),
+            },
+        );
+        ellipse.material.fill_gradient = Some(Gradient::linear(90.0, stops()));
+        ellipse_scene.add_node(ellipse).unwrap();
+        let rounded = renderer()
+            .render(
+                &ellipse_scene,
+                &AssetMap::new(),
+                0,
+                rate(),
+                RenderOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(rounded.frame.pixel(0, 0), Some([0, 0, 0, 255]));
+        let center = rounded.frame.pixel(16, 16).unwrap();
+        assert!(center[0] > 100 && center[2] > 100, "center was {center:?}");
+    }
+
+    #[test]
+    fn node_masks_clip_scene_content() {
+        use ninocut_scene::{Mask, MaskId, MaskShape};
+
+        let mut scene = Scene::new(32.0, 32.0, black()).unwrap();
+        let id = NodeId::new("masked").unwrap();
+        let mut rect = Node::rect(id.clone(), Vec2::new(32.0, 32.0));
+        rect.material.fill = Some(red());
+        rect.masks.push(Mask::new(
+            MaskId::new("right-half").unwrap(),
+            MaskShape::Rect {
+                x: 16.0,
+                y: 0.0,
+                width: 16.0,
+                height: 32.0,
+                corner_radius: 0.0,
+            },
+        ));
+        scene.add_node(rect).unwrap();
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(rendered.frame.pixel(8, 16), Some([0, 0, 0, 255]));
+        assert_eq!(rendered.frame.pixel(24, 16), Some([255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn path_nodes_render_fill_and_centered_stroke() {
+        use ninocut_scene::{NodeKind, PathCommand, PathFillRule};
+
+        let mut scene = Scene::new(32.0, 32.0, black()).unwrap();
+        let id = NodeId::new("path").unwrap();
+        let mut path = Node::new(
+            id.clone(),
+            NodeKind::Path {
+                commands: vec![
+                    PathCommand::MoveTo {
+                        to: Vec2::new(0.0, 0.0),
+                    },
+                    PathCommand::LineTo {
+                        to: Vec2::new(32.0, 0.0),
+                    },
+                    PathCommand::LineTo {
+                        to: Vec2::new(16.0, 32.0),
+                    },
+                    PathCommand::Close,
+                ],
+                closed: true,
+                fill_rule: PathFillRule::NonZero,
+            },
+        );
+        path.material.fill = Some(red());
+        scene.add_node(path).unwrap();
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        let inside = rendered.frame.pixel(16, 8).unwrap();
+        assert!(inside[0] > 200, "inside was {inside:?}");
+        assert_eq!(rendered.frame.pixel(2, 30), Some([0, 0, 0, 255]));
+        assert!(
+            !rendered
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "unsupported_stroke"),
+            "{:?}",
+            rendered.warnings
+        );
+    }
+
+    #[test]
+    fn glow_and_color_adjust_effects_render() {
+        use ninocut_scene::Effect;
+
+        let mut scene = Scene::new(32.0, 32.0, black()).unwrap();
+        let id = NodeId::new("adjusted").unwrap();
+        let mut rect = Node::rect(id.clone(), Vec2::new(8.0, 8.0));
+        rect.transform.position = Vec3::new(4.0, 4.0, 0.0);
+        rect.material.fill = Some(red());
+        rect.effects.push(Effect::ColorAdjust {
+            brightness: 1.0,
+            contrast: 1.0,
+            saturation: 0.0,
+        });
+        scene.add_node(rect).unwrap();
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        let pixel = rendered.frame.pixel(8, 8).unwrap();
+        assert!(
+            pixel[0] == pixel[1] && pixel[1] == pixel[2],
+            "not grayscale: {pixel:?}"
+        );
+
+        let mut glow_scene = Scene::new(32.0, 32.0, black()).unwrap();
+        let glow_id = NodeId::new("glow").unwrap();
+        let mut dot = Node::new(
+            glow_id,
+            NodeKind::Ellipse {
+                radii: Vec2::new(4.0, 4.0),
+            },
+        );
+        dot.transform.position = Vec3::new(12.0, 12.0, 0.0);
+        dot.material.fill = Some(Color::WHITE);
+        dot.effects.push(Effect::Glow {
+            color: Color::from_srgba8(255, 0, 0, 255),
+            radius: 6.0,
+            intensity: 1.0,
+        });
+        glow_scene.add_node(dot).unwrap();
+        let glow = renderer()
+            .render(
+                &glow_scene,
+                &AssetMap::new(),
+                0,
+                rate(),
+                RenderOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(glow.frame.pixel(16, 16), Some([255, 255, 255, 255]));
+        let halo = glow.frame.pixel(6, 16).unwrap();
+        assert!(halo[0] > 30, "halo was {halo:?}");
+    }
+
+    #[test]
+    fn slide_and_dip_to_color_overlay_transitions_render() {
+        use std::sync::Arc;
+        use ninocut_anim::TransitionKind;
+        use ninocut_render::Frame;
+
+        let scene = Scene::new(16.0, 16.0, black()).unwrap();
+        let frame = Arc::new(
+            Frame::from_rgba8(2, 2, vec![0, 0, 255, 255].repeat(4)).unwrap(),
+        );
+        let slide = crate::timeline::TimelineOverlay {
+            id: NodeId::new("timeline:slide").unwrap(),
+            frame: Arc::clone(&frame),
+            opacity: 1.0,
+            transition: Some(crate::timeline::TimelineOverlayTransition {
+                kind: TransitionKind::Slide,
+                visible: 0.5,
+            }),
+        };
+        let rendered = renderer()
+            .render_with_overlays(
+                &scene,
+                &AssetMap::new(),
+                &[slide],
+                0,
+                rate(),
+                RenderOptions { width: Some(16), height: Some(16), backend: Backend::Cpu },
+            )
+            .unwrap();
+        assert_eq!(rendered.frame.pixel(4, 8), Some([0, 0, 0, 255]));
+        let right = rendered.frame.pixel(12, 8).unwrap();
+        assert!(right[2] > 240, "slide right was {right:?}");
+
+        let dip = crate::timeline::TimelineOverlay {
+            id: NodeId::new("timeline:dip").unwrap(),
+            frame,
+            opacity: 1.0,
+            transition: Some(crate::timeline::TimelineOverlayTransition {
+                kind: TransitionKind::DipToColor,
+                visible: 0.5,
+            }),
+        };
+        let rendered = renderer()
+            .render_with_overlays(
+                &scene,
+                &AssetMap::new(),
+                &[dip],
+                0,
+                rate(),
+                RenderOptions { width: Some(16), height: Some(16), backend: Backend::Cpu },
+            )
+            .unwrap();
+        let dipped = rendered.frame.pixel(8, 8).unwrap();
+        assert_eq!(dipped[3], 255);
+        assert!(dipped[2] > 100 && dipped[2] < 240, "dipped was {dipped:?}");
+    }
+
+    #[test]
+    fn generic_channels_animate_masks_gradients_and_effects() {
+        use ninocut_scene::{Effect, Gradient, GradientStop, Mask, MaskId, MaskShape};
+
+        let mut scene = Scene::new(16.0, 16.0, black()).unwrap();
+        let id = NodeId::new("animated").unwrap();
+        let mut rect = Node::rect(id.clone(), Vec2::new(16.0, 16.0));
+        rect.material.fill_gradient = Some(Gradient::linear(
+            0.0,
+            vec![
+                GradientStop {
+                    color: red(),
+                    position: Some(0.0),
+                },
+                GradientStop {
+                    color: Color::from_srgba8(0, 0, 255, 255),
+                    position: Some(1.0),
+                },
+            ],
+        ));
+        rect.effects.push(Effect::ColorAdjust {
+            brightness: 1.0,
+            contrast: 1.0,
+            saturation: 1.0,
+        });
+        rect.masks.push(Mask::new(
+            MaskId::new("mask").unwrap(),
+            MaskShape::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 16.0,
+                height: 16.0,
+                corner_radius: 0.0,
+            },
+        ));
+        scene.add_node(rect).unwrap();
+        let mut clip = AnimationClip::new(
+            ClipId::new("animate").unwrap(),
+            "Animate",
+            Time::new(1, 1).unwrap(),
+        )
+        .unwrap();
+        clip.add_channel(
+            AnimationChannel::new(
+                PropertyPath::GenericColor("gradient.stop.0.color".to_owned()),
+                vec![
+                    Keyframe::new(
+                        Time::ZERO,
+                        AnimValue::color(Color::from_srgba8(0, 255, 0, 255)),
+                    ),
+                    Keyframe::new(
+                        Time::new(1, 1).unwrap(),
+                        AnimValue::color(Color::from_srgba8(0, 0, 255, 255)),
+                    ),
+                ],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        clip.add_channel(
+            AnimationChannel::new(
+                PropertyPath::GenericScalar("mask.mask.opacity".to_owned()),
+                vec![
+                    Keyframe::new(Time::ZERO, AnimValue::scalar(0.0)),
+                    Keyframe::new(Time::new(1, 1).unwrap(), AnimValue::scalar(1.0)),
+                ],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        scene.attach_animation(&id, clip).unwrap();
+
+        let renderer = renderer();
+        let first = renderer
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(first.frame.pixel(8, 8), Some([0, 0, 0, 255]));
+        let later = renderer
+            .render(&scene, &AssetMap::new(), 15, rate(), RenderOptions::default())
+            .unwrap();
+        let pixel = later.frame.pixel(8, 8).unwrap();
+        assert!(pixel[0] < 80 && pixel[2] > 60, "later was {pixel:?}");
+        assert_ne!(first.frame.pixels(), later.frame.pixels());
     }
 }

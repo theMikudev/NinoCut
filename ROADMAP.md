@@ -8,12 +8,15 @@
 > rasterization, resources, schemas, and the local daemon are implemented.
 > Clean Windows validation runs on GitHub-hosted `windows-latest`, context-free
 > audits passed after fixes, and code signing is waived by user decision
-> (2026-12-15). Post-1.0 milestones M12-M18 are implemented: concurrent
-> sessions, the HTML/CSS-only bridge, native codecs, and the bundled offline
-> TTS/STT runtime; M16 release-artifact scope is accepted, M17 repository
-> presentation and GitHub automation, and M18 current-frame HTML export with
-> per-node raster fallback and parity metadata. GPU 3D, partial region
-> re-render, split rendering, and the 2-hour soak are implemented.
+> (2026-12-15). Post-1.0 milestones M12-M19 are implemented: concurrent
+> sessions, the HTML/CSS-only bridge, native codecs, the bundled offline
+> TTS/STT runtime; M16 release-artifact scope and M17 repository presentation
+> and GitHub automation; M18 current-frame HTML export with per-node raster
+> fallback and parity metadata; and M19 normal-editor engine model extensions
+> (masks, native gradients, vector paths, glow/color-adjust effects, clip
+> fades, track gain/pan/solo, slide/dip transitions, deterministic 48 kHz
+> timeline mixer). GPU 3D, partial region re-render, split rendering, and the
+> 2-hour soak are implemented.
 >
 > Last updated: 2026-12-16.
 
@@ -635,6 +638,22 @@ for future-frame prediction. Exported HTML contains no scripts, raw scene
 markup, or remote URLs. Schema `schemas/html-frame-export.schema.json`
 (`ninocut.htmlframe/v1`) covers the CLI payload. Browser byte-parity is not
 claimed or verified by offline tests; ADR 0014.
+
+### M19 - Normal-editor engine model extensions (implemented)
+
+Engine-only normal-editor primitives: additive node masks (rect/ellipse/
+polygon shapes, transform, feather, invert, opacity, combine modes),
+native linear and radial gradient fills/strokes with premultiplied linear
+interpolation matching HTML gradients, additive `path` node kind with
+polyline/cubic commands and nonzero/even-odd fill rules plus centered round
+strokes, `color_adjust` and `glow` effects, clip `fade_in`/`fade_out`, track
+`gain`/`pan`/`solo`, `slide` and `dip_to_color` transitions, `GenericBool` and
+generic-channel animation of masks/gradients/effects, `ninocut-engine`
+deterministic 48 kHz stereo timeline mixing, and synchronized scene/project/
+checkpoint schemas. CPU reference implements all features deterministically;
+GPU-selected rendering reports `gpu_cpu_fallback` for CPU-reference-only
+layers. Existing scene/project/timeline JSON and content hashes are preserved.
+ADR 0013. CLI authoring for these fields is tracked for the CLI layer.
 
 ## 11. Status and change policy
 

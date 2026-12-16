@@ -17,7 +17,8 @@ use ninocut_plugins::{
     INDEX_SCHEMA, PLUGIN_API_VERSION, PLUGIN_SCHEMA,
 };
 use ninocut_scene::{
-    CornerRadii, Effect, ImageFit, Node, NodeKind, Scene, Stroke, TextAlign, TextStyle,
+    CornerRadii, Effect, Gradient, GradientStop, ImageFit, Mask, MaskId, MaskShape, Node,
+    NodeKind, PathCommand, PathFillRule, Scene, Stroke, TextAlign, TextStyle,
 };
 use ninocut_schemas::{schema_for, validate_document, SchemaError};
 use serde_json::{json, Value};
@@ -86,6 +87,26 @@ fn fixture_scene() -> Scene {
         color: Color::new(0.0, 0.0, 0.0, 0.4),
         offset: Vec2::new(4.0, 6.0),
         blur: 8.0,
+    });
+    root.effects.push(Effect::ColorAdjust {
+        brightness: 1.1,
+        contrast: 0.9,
+        saturation: 1.2,
+    });
+    root.effects.push(Effect::Glow {
+        color: Color::new(1.0, 0.6, 0.2, 0.8),
+        radius: 5.0,
+        intensity: 1.5,
+    });
+    root.masks.push(Mask {
+        feather: 2.0,
+        ..Mask::new(
+            MaskId::new("root-mask").expect("mask id"),
+            MaskShape::Ellipse {
+                center: Vec2::new(640.0, 360.0),
+                radii: Vec2::new(600.0, 320.0),
+            },
+        )
     });
     scene.add_node(root).expect("root");
 
@@ -195,6 +216,73 @@ fn fixture_scene() -> Scene {
     mesh.parent = Some(node_id("root"));
     scene.add_node(mesh).expect("mesh");
 
+    let mut path = Node::new(
+        node_id("path"),
+        NodeKind::Path {
+            commands: vec![
+                PathCommand::MoveTo {
+                    to: Vec2::new(0.0, 0.0),
+                },
+                PathCommand::LineTo {
+                    to: Vec2::new(120.0, 0.0),
+                },
+                PathCommand::CubicTo {
+                    control1: Vec2::new(160.0, 0.0),
+                    control2: Vec2::new(160.0, 80.0),
+                    to: Vec2::new(120.0, 80.0),
+                },
+                PathCommand::Close,
+            ],
+            closed: true,
+            fill_rule: PathFillRule::EvenOdd,
+        },
+    );
+    path.parent = Some(node_id("root"));
+    path.material.fill_gradient = Some(Gradient::linear(
+        90.0,
+        vec![
+            GradientStop {
+                color: Color::new(1.0, 0.0, 0.0, 1.0),
+                position: Some(0.0),
+            },
+            GradientStop {
+                color: Color::new(0.0, 0.0, 1.0, 0.5),
+                position: None,
+            },
+        ],
+    ));
+    path.material.stroke_gradient = Some(ninocut_scene::StrokeGradient {
+        width: 3.0,
+        gradient: Gradient::radial(
+            ninocut_scene::RadialShape::Circle,
+            Vec2::new(60.0, 40.0),
+            vec![
+                GradientStop {
+                    color: Color::WHITE,
+                    position: Some(0.0),
+                },
+                GradientStop {
+                    color: Color::BLACK,
+                    position: Some(1.0),
+                },
+            ],
+        ),
+    });
+    path.masks.push(Mask {
+        invert: true,
+        ..Mask::new(
+            MaskId::new("path-mask").expect("mask id"),
+            MaskShape::Polygon {
+                points: vec![
+                    Vec2::new(0.0, 0.0),
+                    Vec2::new(120.0, 0.0),
+                    Vec2::new(60.0, 80.0),
+                ],
+            },
+        )
+    });
+    scene.add_node(path).expect("path");
+
     let mut clip =
         AnimationClip::new(clip_id("fade"), "Fade", time(2, 1)).expect("clip");
     clip.start = time(0, 1);
@@ -276,6 +364,14 @@ fn fixture_scene() -> Scene {
     .expect("transform");
     clip.add_channel(
         AnimationChannel::new(
+            PropertyPath::GenericBool("mask.root-mask.enabled".to_string()),
+            vec![Keyframe::new(time(0, 1), AnimValue::boolean(true))],
+        )
+        .expect("generic bool channel"),
+    )
+    .expect("generic bool");
+    clip.add_channel(
+        AnimationChannel::new(
             PropertyPath::GenericColor("glow".to_string()),
             vec![Keyframe::new(
                 time(0, 1),
@@ -312,6 +408,8 @@ fn fixture_timeline() -> Timeline {
     intro.source_out = Some(time(9, 2));
     intro.speed = 1.25;
     intro.gain = 0.75;
+    intro.fade_in = time(1, 4);
+    intro.fade_out = time(1, 4);
     intro.transition_in = Some(
         Transition::new(TransitionKind::CrossDissolve, time(1, 2)).expect("transition"),
     );
@@ -329,7 +427,23 @@ fn fixture_timeline() -> Timeline {
     .with_asset(asset_id("logo"));
     still.transition_in =
         Some(Transition::new(TransitionKind::Wipe, time(1, 2)).expect("transition"));
+    still.transition_out =
+        Some(Transition::new(TransitionKind::Slide, time(1, 2)).expect("transition"));
     video_track.clips.push(still);
+    let mut outro = TimelineClip::new(
+        clip_id("outro"),
+        "Outro",
+        ClipKind::Image,
+        time(6, 1),
+        time(4, 1),
+    )
+    .with_asset(asset_id("logo"));
+    outro.transition_in =
+        Some(Transition::new(TransitionKind::DipToColor, time(1, 2)).expect("transition"));
+    video_track.clips.push(outro);
+    video_track.gain = 0.8;
+    video_track.pan = -0.25;
+    video_track.solo = true;
     timeline.add_track(video_track).expect("video track");
 
     let mut audio_track = Track::new(track_id("audio.main"), "Audio", TrackKind::Audio);
@@ -481,7 +595,7 @@ fn scene_documents_with_every_node_kind_validate() {
     assert_eq!(
         kinds,
         BTreeSet::from([
-            "ellipse", "group", "html", "image", "mesh3d", "rect", "text", "video"
+            "ellipse", "group", "html", "image", "mesh3d", "path", "rect", "text", "video"
         ])
     );
     assert!(document["animations"]
