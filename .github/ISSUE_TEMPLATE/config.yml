@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/theMikudev/NinoCut/security/advisories/new
+    about: Report security issues privately instead of opening a public issue.
+  - name: Questions and discussions
+    url: https://github.com/theMikudev/NinoCut/discussions
+    about: Ask questions and discuss ideas with the maintainer and community.

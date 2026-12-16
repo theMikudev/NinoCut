@@ -23,13 +23,15 @@ members = [
     "crates/ninocut-update",
     "crates/ninocut-verify",
     "crates/ninocut-video",
-    "tools/ideas-app",
 ]
 
 [workspace.package]
 version = "1.0.0"
 edition = "2024"
 rust-version = "1.85"
+license = "MIT"
+repository = "https://github.com/theMikudev/NinoCut"
+homepage = "https://github.com/theMikudev/NinoCut#readme"
 
 [workspace.dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

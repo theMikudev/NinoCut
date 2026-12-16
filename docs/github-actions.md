@@ -1,52 +1,95 @@
-# GitHub Actions test VM
+# GitHub Actions
 
-GitHub-hosted `windows-latest` runners are the clean Windows VM used for PR and
-release validation. They are created fresh for each job; nothing from a previous
-run survives. They are **not** nested-VM hosts, so Windows Sandbox/Hyper-V inside
-the runner is not available or needed. The install/update/rollback/uninstall
-matrix runs directly on the fresh runner.
+GitHub Actions is the authoritative CI and release environment. Hosted runners
+are clean for every job and do not require a real local Windows installation.
 
-## Release workflow
+## Continuous integration (`.github/workflows/ci.yml`)
 
-`.github/workflows/release.yml` runs on a `v*` tag or manual dispatch. It
-tests, builds `target/release/ninocut.exe` with `NINOCUT_SOURCE_COMMIT`
-and `NINOCUT_BUILD_ID`, rejects a binary whose reported commit differs from the
-tag, signs it when `CODESIGN_PFX_BASE64` and `CODESIGN_PASSWORD` secrets exist,
-verifies the install matrix, writes `ninocut.exe.sha256`, uploads the build
-artifact, and publishes a GitHub release with the EXE, SHA-256, and
-`install-matrix-report.json`.
-`install --github OWNER/REPO --tag v1.0.0` consumes that release. Unsigned
-builds remain possible; the release notes state whether the build was signed or
-is unsigned.
+Runs on pull requests (`opened`, `synchronize`, `reopened`), pushes to `main`,
+manual dispatch, and the weekly two-hour soak schedule.
 
-## Jobs in `.github/workflows/ci.yml`
-
-1. **Linux check and tests** (push/PR/manual)
+1. **Linux check and tests** (`ubuntu-latest`)
+   - installs FFmpeg for codec tests
    - `cargo check --workspace --all-targets`
-   - `cargo test --workspace` on `ubuntu-latest` with FFmpeg installed for
-     codec tests
-2. **Windows tests + install matrix** (push/PR/manual)
+   - `cargo test --workspace`
+2. **Windows tests + install matrix** (`windows-latest`)
    - `cargo check --workspace --all-targets`
-   - `cargo test --workspace` (855 tests; GPU tests skip without an adapter)
+   - `cargo test --workspace` (851 tests; GPU tests skip without an adapter)
    - release build of `ninocut`
    - `scripts/verify-install-matrix.ps1` (fresh install, idempotent reinstall,
      update, failed-update rollback, residue-free uninstall)
    - 5-minute soak on PR/push
    - uploads `docs/install-matrix-report.json`, `docs/soak-report-ci.json`, and
-     the release binary as `ninocut-windows-evidence`
+     `target/release/ninocut.exe` as `ninocut-windows-evidence`
 3. **Two-hour soak** (weekly schedule or manual `workflow_dispatch`)
    - runs `cargo run -p ninocut-conformance --example soak -- --seconds 7200`
    - uploads `ninocut-soak-evidence`
 
+## Release workflow (`.github/workflows/release.yml`)
+
+Triggers on `v*` tag pushes and manual `workflow_dispatch`.
+
+Manual inputs:
+
+- `tag` — release tag (`vX.Y.Z`) or the default placeholder
+  `v0.0.0-placeholder`, which is expanded to a unique
+  `v0.0.0-placeholder-<run_number>` tag for test releases.
+- `description` — Markdown text attached to the GitHub release. Empty input (or
+  a tag push) falls back to generated release notes.
+
+Jobs:
+
+1. **Build Windows release** — runs tests, builds `ninocut.exe` with
+   `NINOCUT_SOURCE_COMMIT`/`NINOCUT_BUILD_ID`, verifies provenance, optionally
+   signs with `CODESIGN_PFX_BASE64`/`CODESIGN_PASSWORD`, verifies the install
+   matrix and its provenance, writes `ninocut.exe.sha256` and `version.txt`,
+   and uploads `windows-release`.
+2. **Build Linux release** — builds the release CLI, verifies provenance, runs
+   `scripts/package-release-linux.sh`, and uploads `linux-release` containing
+   `NinoCut-<version>-linux-x86_64.tar.gz`, `ninocut_<version>_amd64.deb`, and
+   their SHA-256 files.
+3. **Publish GitHub release** — depends on both build jobs and only runs if both
+   succeed. It downloads all artifacts, verifies checksums, validates the tag
+   (real tags must match the binary version; placeholder tags are allowed for
+   test releases), ensures an existing tag points at the built commit, and
+   creates the release with the provided description and all release files.
+
+`install --github OWNER/REPO --tag v1.0.0` consumes the Windows release. Unsigned
+builds are allowed because code signing is waived by user decision.
+
+## Pull request review workflow (`.github/workflows/pr-review.yml`)
+
+Triggered by `workflow_run` when the `CI` workflow completes for a pull request,
+so it sees both successful and failed test results. The job has a 5-hour timeout
+and uses read-only checkout/review tools:
+
+1. Checks out the trusted default branch into `base/` and the pull request head
+   into `pr/` (with persisted credentials disabled).
+2. `.github/scripts/pr-review-collect.sh` collects PR metadata, diff, changed
+   files, CI job results, and failure log excerpts. Trusted rules and the review
+   prompt are copied from `base/`, never from the PR branch.
+3. Installs pinned CLI `@opencode/cli@2.4.4` and configures the `tokenrouter`
+   provider (`https://api.tokenrouter.com/v1`) with model
+   `deepseek/deepseek-v4.1-flash-1214-free` and the repository secret
+   `TOKENROUTER_API_KEY`. Shell, edit, and network permissions are denied for
+   the reviewer.
+4. Runs `opencode run --standalone --format json` and parses one JSON decision.
+5. `.github/scripts/pr-review-apply.sh` applies the decision:
+   - `close_harmful` — closes the PR with no comment.
+   - `request_changes` — posts a concrete review comment.
+   - `looks_good` — posts a review summary and assigns `TheMikudev`.
+   Malformed or missing AI output fails the workflow without changing the PR.
+
+Review rules live in [AGENTS.md](../AGENTS.md#pull-request-review-agent).
+
 ## Local vs runner
 
-- Local runs are development feedback; the Windows runner is the OS-level clean
-  machine for the release gate.
-- FFmpeg is installed with Chocolatey on the runner if it is missing.
-- The long soak runs only on schedule/manual dispatch; PR CI stays bounded.
-- Reports are artifacts, not committed by CI. Download the artifact and compare
-  `completed:true`, zero errors/mismatches, cache bytes <= budget.
-- The release artifact `ninocut-windows-release` contains the EXE, its SHA-256,
-  and `docs/install-matrix-report.json`. Check that the report's
-  `source_commit` equals the tag commit and `executable_sha256` equals the
-  downloaded asset hash before treating it as release evidence.
+- Local runs are development feedback; GitHub Actions is authoritative for
+  builds, tests, and releases.
+- FFmpeg is installed on runners for tests that still exercise legacy FFmpeg
+  paths; native codec tests do not require it.
+- Reports are artifacts, not committed by CI. Download an artifact and compare
+  `completed:true`, zero errors/mismatches, and cache bytes within budget.
+- The release artifacts `windows-release` and `linux-release` contain the files
+  published to GitHub; check `source_commit` and `executable_sha256` in
+  `install-matrix-report.json` before treating them as release evidence.

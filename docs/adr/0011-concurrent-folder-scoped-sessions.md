@@ -2,7 +2,7 @@
 
 - Status: implemented in post-1.0 development (M12); 1.0 release did not include it
 - Date: 2026-12-15
-- Source: `ideas/2026-12-14-destination-fodler-force.md`
+- Source: user requirement
 
 ## Context
 

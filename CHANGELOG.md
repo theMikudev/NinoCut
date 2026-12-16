@@ -9,6 +9,12 @@ may contain breaking changes.
 
 ### Added
 
+- Repository and GitHub automation (M17): MIT license, professional README with
+  badges and Star History, repository metadata/topics, issue and PR templates,
+  contributing/security/code-of-conduct guides, code owners, Dependabot, a
+  Windows+Linux release workflow with manual tag/description inputs, and an
+  automated OpenCode PR review workflow. Pull request review rules were added to
+  `AGENTS.md`.
 - Native AAC-LC audio (M14): `ninocut-codec` encodes PCM16 to AAC-LC
   access units with `rusty_aac` and muxes `mp4a`/`esds` audio into native
   H.264 MP4 files with an edit list for encoder priming and exact duration.
@@ -68,8 +74,8 @@ may contain breaking changes.
 ### Added
 
 - Initial documentation set: `README.md`, `ROADMAP.md`, `AGENTS.md`,
-  `CHANGELOG.md`, and the idea inbox rules in `ideas.md`.
-- Cargo workspace with `ninocut-core`, `ninocut-cli`, and `ideas-app`.
+  and `CHANGELOG.md`.
+- Cargo workspace with `ninocut-core` and `ninocut-cli`.
 - `ninocut` CLI skeleton with the planned command surface: engine lifecycle,
   projects, rendering, capture, inspection, checkpoints, plugins, installation,
   updates, and uninstall.
@@ -78,17 +84,6 @@ may contain breaking changes.
   reserved exit-code map.
 - CLI integration tests for the JSON contract, stub behavior, capability
   discovery, and machine-readable usage errors.
-- Local idea inbox app `ideas/NinoCut Ideas.exe`: a Rust loopback server with an
-  embedded HTML/CSS/JS UI, opened in an Edge app window. It lists ideas, creates
-  one Markdown file per idea in `ideas/`, edits title/details/why, and appends
-  replies. It binds only to `127.0.0.1`, uses a per-session token, and never
-  uses the network.
-- Idea file format, status flow (`new`, `needs clarification`, `accepted`,
-  `rejected`), and agent triage workflow defined in `ideas.md` and
-  `AGENTS.md`. The runtime `ideas/` folder contains only the EXE and idea
-  Markdown files; the UI source stays in `tools/ideas-app/`.
-- Store tests for Markdown round-tripping, creation, replies, triage
-  preservation, and file-name slugging.
 - Shared core contracts: rational frame rates/time, stable node/asset IDs,
   linear color conversion, 2D/3D geometry, and the error/exit-code model.
 - Scene graph (`ninocut.scene/v1`): stable IDs, hierarchy, transforms, opacity,
@@ -226,9 +221,9 @@ may contain breaking changes.
 - Build provenance: `version --json` reports `source_commit` and `build_id`
   when release CI sets them, and the release workflow rejects a binary whose
   commit does not match the tag.
-- Idea intake: eight user ideas triaged and accepted; four are in committed
-  milestones and four moved to the post-1.0 backlog after user answers
-  (concurrent folder sessions, HTML/CSS-only authoring, native Rust codecs, TTS).
+- Scope planning: eight user requirements accepted; four landed in 1.0
+  milestones and four moved to the post-1.0 backlog (concurrent folder sessions,
+  HTML/CSS-only authoring, native Rust codecs, TTS).
 - GitHub Actions: clean-runner PR tests, install matrix, short soak, and a
   weekly/manual 2-hour soak; tagged releases publish the EXE and SHA-256.
 - Optional release signing: the release workflow signs the EXE with
@@ -249,7 +244,7 @@ may contain breaking changes.
   unbounded `CStr` scan before the 128-byte check.
 - `install --json` reports the final manifest file count, including bundled
   assets and FFmpeg, instead of the smaller pre-bundle payload count.
-- Corrected plugin test count (76), CLI integration test count (38), and idea
+- Corrected plugin test count (76), CLI integration test count (38), and
   destination counts in the roadmap and release matrix.
 
 ### Notes

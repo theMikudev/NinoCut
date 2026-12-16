@@ -8,9 +8,10 @@
 > rasterization, resources, schemas, MCP, and the local daemon are implemented.
 > Clean Windows validation runs on GitHub-hosted `windows-latest`, context-free
 > audits passed after fixes, and code signing is waived by user decision
-> (2026-12-15). Post-1.0 milestones M12-M16 are tracked below: concurrent
+> (2026-12-15). Post-1.0 milestones M12-M17 are tracked below: concurrent
 > sessions and the HTML/CSS-only bridge are implemented; native codecs and
-> TTS/STT are in progress; M16 release-artifact scope is accepted. GPU 3D,
+> TTS/STT are in progress; M16 release-artifact scope is accepted; M17
+> repository presentation and GitHub automation are implemented. GPU 3D,
 > partial region re-render, split rendering, an embedded LGPL FFmpeg build, and
 > the 2-hour soak are implemented.
 >
@@ -118,11 +119,9 @@ GPU without any window or presentation surface.
 - Resolution and rational frame-rate profiles; single-frame and range rendering.
 - Resource pools, LRU texture caches, glyph atlas groundwork, memory budgets.
 - Backend and device selection with capability probing: auto/CPU/GPU, DX12/Vulkan
-  backend choice, and per-task overrides for rendering, preview, and AI compute
-  (from `ideas/2026-12-14-devices-and-more.md`).
+  backend choice, and per-task overrides for rendering, preview, and AI compute.
 - Adaptive resource governor: configurable per-task RAM/VRAM/CPU limits, LRU
-  eviction, throttling, and safe degradation instead of crashes (from
-  `ideas/2026-12-14-ram-and-other-hardware-limits.md`).
+  eviction, throttling, and safe degradation instead of crashes.
 - Deterministic clock abstraction and render environment fingerprint.
 - Benchmark and golden-frame harness.
 
@@ -315,8 +314,7 @@ exporters; agents can discover and install plugins by capability.
   default sandbox for untrusted plugins.
 - Install, remove, enable, disable, list, search, and capability inspection.
 - Codec provider plugins for additional import/export codecs, declared through
-  manifest capabilities and checked by the host sandbox (from
-  `ideas/2026-12-14-codec-pluigns.md`).
+  manifest capabilities and checked by the host sandbox.
 - Machine-readable plugin descriptions and agent-oriented search metadata.
 - Signed registry index, marketplace client, publish/update flow.
 - Isolation rules, resource limits, and failure containment.
@@ -393,10 +391,9 @@ part of 12 (consolidated product surface).
 - Render cache correctness and invalidation suite; partial re-render.
 - CPU/GPU memory budgets, leak detection, long-running soak tests.
 - Multi-GPU job splitting for rendering and batch work, with deterministic
-  merge and device-aware scheduling (from `ideas/2026-12-14-job-splitting.md`).
+  merge and device-aware scheduling.
 - Adaptive resource governor across CPU/GPU/RAM with per-task limits, eviction,
-  throttling, and removable configuration (from
-  `ideas/2026-12-14-ram-and-other-hardware-limits.md`).
+  throttling, and removable configuration.
 - Performance profiling and optimization passes on reference scenes.
 - Determinism suite across repeated runs and supported driver versions.
 - Golden-frame corpus, fuzzing for parsers/importers, security review.
@@ -515,10 +512,9 @@ These are starting points; each becomes an ADR before implementation.
 
 ## 10. Post-1.0 milestones and backlog
 
-Validated ideas that are worth keeping but are not committed to `1.0` are
-placed here by triage, with a reference to the corresponding file in
-`ideas/`. This section is filled only from user ideas; agents do not add their
-own wishlist items. M12-M16 extend the roadmap after 1.0.
+Post-1.0 scope is tracked here in milestone order. Every milestone below
+records its implemented slice, remaining work, and acceptance evidence.
+M12-M17 extend the roadmap after 1.0.
 
 ### M12 - Concurrent folder-scoped sessions (implemented)
 
@@ -526,8 +522,7 @@ Every start creates a new session with a required folder; sessions stay alive in
 parallel, carry stable IDs, and stop/close requires the ID. Project, render,
 capture, inspect, checkpoint, and HTML export commands accept `--session-id`
 and keep project/output paths inside the session folder. The legacy
-`session.json` remains readable. From
-`ideas/2026-12-14-destination-fodler-force.md`, ADR 0011.
+`session.json` remains readable. ADR 0011.
 
 ### M13 - HTML/CSS-only authoring bridge (implemented)
 
@@ -536,8 +531,7 @@ is inert, escaped, carries stable `data-node-id`s, and never inlines
 HTML-node markup. The Boa runtime and `ninocut-js` crate were removed;
 `project run-script` parses the legacy command and returns typed
 `not_implemented`. HTML/CSS, native presets, and explicit interaction states
-are the authoring path. From
-`ideas/2026-12-14-html-only-as-bridge.md`, ADR 0009.
+are the authoring path. ADR 0009.
 
 ### M14 - Native Rust codec engine (in progress)
 
@@ -552,7 +546,7 @@ priming/trim, PCM16 WAV, and magic-byte probing, with typed unsupported errors
 and `codec probe`/`codec apng`/`codec avi`/`codec frames`/`codec mp4`/`codec
 h264` CLI commands. Remaining: VP9/Opus WebM, remaining MP4 formats and
 WebM/MKV containers, then the coverage/determinism/performance gates before
-removing FFmpeg. From `ideas/2026-12-14-kein-ffmpeg.md`, ADR 0010.
+removing FFmpeg. ADR 0010.
 
 ### M15 - AI audio providers (TTS/STT) (in progress)
 
@@ -565,29 +559,26 @@ HuggingFace repo's LFS SHA-256 metadata. Providers can also use a local
 command bridge (`command: [program, args...]` with text/input/output
 placeholders) to run a user-installed model CLI offline. Remaining: bundled
 model runtime and curated presets (Kokoro/Kitten TTS, Whisper sizes,
-Parakeet). From
-`ideas/2026-12-14-tts-and-stt-for-the-ai.md`.
+Parakeet).
 
 ### M16 - Release artifact set (accepted)
 
-Accepted from `ideas/2026-12-15-relaesing.md`: GitHub releases publish
+GitHub releases publish
 one Windows installer EXE, one 100% portable Windows EXE, and Linux support
 with one portable archive (`tar.gz`) and one installer package (`.deb`).
 Checksum and provenance verification stay in the release workflow; other
 release assets are omitted. Implementation pending.
 
-## 11. Status, idea intake, and change policy
+### M17 - Repository and GitHub presentation (implemented)
 
-- New product ideas enter only through `ideas/`, which is owned by the user;
-  the rules are in `ideas.md` and the local UI is `ideas/NinoCut Ideas.exe`.
-  Agents may annotate idea files but never add, delete, reorder, or rewrite
-  user text.
-- Triage: an accepted idea gets a scoped deliverable in the matching milestone,
-  or in the post-1.0 backlog. An ambiguous idea gets one clarifying question in
-  its `Triage` section and stays out of the roadmap until the user answers.
-- Agents check `ideas.md` and every `ideas/*.md` at the start of a work
-  session, before roadmap changes, and whenever the user says an idea was added,
-  edited, or answered.
+Professional README with badges and Star History, repository description and
+topics, issue/PR templates, contributing/security/code-of-conduct guides, code
+owners, dependency updates, and automated PR review. Test code and
+`Cargo.lock` stay in the repository because `AGENTS.md` requires Windows/Linux
+CI and reproducible builds; they are excluded from release artifacts.
+
+## 11. Status and change policy
+
 - Milestones are numbered, not dated. Dates appear only when a release date is
   actually committed.
 - A milestone's scope may shrink to protect its acceptance criteria; it may not
@@ -620,7 +611,7 @@ release assets are omitted. Implementation pending.
 | MCP bridge | 6 crate tests + CLI stdio test: initialize, tools/list, tools/call, errors, newline framing | Optional HTTP/SSE transport |
 | CLI envelopes | Every JSON success/failure envelope is validated against the published schema at runtime; all 38 CLI integration tests pass | More negative schema fixtures |
 | Conformance | 13 tests: 7 golden scenes/12 cases, 10k cache insertions, 1,000-frame repeat loop, 4×500 fuzz mutations, CPU benchmark; split merge byte-identical; 2-hour soak completed (`docs/soak-report.json`: 180,695 frames, 0 errors/mismatches, 31.86 MiB cache, 47.06 MiB RSS) | GPU golden hashes |
-| Ideas inbox | 8 user ideas triaged and accepted: 4 in committed milestones, 4 in the post-1.0 backlog (concurrent folder sessions, HTML/CSS-only bridge, native Rust codecs, TTS/STT) | No unanswered questions |
+| Scope intake | User requirements tracked into M12-M17: concurrent folder sessions, HTML/CSS-only bridge, native Rust codecs, TTS/STT, release artifacts, and repository presentation | Remaining M14/M15/M16 work tracked above |
 | Skills | Seven `SKILL.md` files under `skills/`, embedded by self-install | Real-world recipe tests |
 | JavaScript | 18 runtime tests (sandbox, virtual clock, DOM, budgets) + engine scripting tests; `project run-script` CLI test; dirty-region render API | More DOM APIs |
 

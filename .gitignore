@@ -4,6 +4,10 @@
 # Local runtime/session files
 *.session.json
 session.json
+# Local-only agent workspace (not part of the product repository)
+/ideas/
+/ideas.md
+/tools/ideas-app/
 # OS noise
 Thumbs.db
 .DS_Store

@@ -1,7 +1,7 @@
 # 1.0 readiness matrix
 
 This is the release gate record. Update it with command output, not claims.
-The workspace test matrix currently lists 855 tests and passes, and every CLI
+The workspace test matrix currently lists 851 tests and passes, and every CLI
 JSON envelope is schema-validated at runtime. All engineering milestones are
 implemented; clean Windows validation is covered by GitHub-hosted
 `windows-latest`. Context-free audits (fresh subagent sessions) found and
@@ -22,7 +22,7 @@ optional third-party audit may be requested separately.
 | M8 plugins | 76 plugin tests; WASM and native hosts; real cdylib test; signed marketplace; CLI applies WASM effects to rendered frames | HTTP transport; more entrypoint kinds |
 | M9 OTIO | 44 tests; exact rational conversion both directions; CLI import copies media | Wider real-world fixture corpus |
 | M10 AI surface | 38 CLI integration tests; runtime-validated JSON envelopes; 8 schemas; resources probe; MCP stdio bridge; seven skills; end-to-end agent recipe test | More negative contract fixtures |
-| M11 hardening | 13 conformance tests; 855 workspace tests; context-free audits fixed H1/M1-M5/L1-L7 and re-verified; clean-runner install matrix 12/12; GPU 3D; region partial re-render; split merge; 2-hour soak **completed:true** (`docs/soak-report.json`: 180,695 frames, 0 errors, 0 determinism mismatches, 31.86 MiB cache under 32 MiB, peak RSS 47.06 MiB, harness 0d3e99e) | Gate closed: context-free audits passed after fixes; code signing waived; SHA-256 and matrix provenance are the published trust path; third-party audit optional |
+| M11 hardening | 13 conformance tests; 851 workspace tests; context-free audits fixed H1/M1-M5/L1-L7 and re-verified; clean-runner install matrix 12/12; GPU 3D; region partial re-render; split merge; 2-hour soak **completed:true** (`docs/soak-report.json`: 180,695 frames, 0 errors, 0 determinism mismatches, 31.86 MiB cache under 32 MiB, peak RSS 47.06 MiB, harness 0d3e99e) | Gate closed: context-free audits passed after fixes; code signing waived; SHA-256 and matrix provenance are the published trust path; third-party audit optional |
 
 ## Release gate
 

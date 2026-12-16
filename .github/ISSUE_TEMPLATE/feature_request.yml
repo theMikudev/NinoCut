@@ -1,0 +1,39 @@
+name: Feature request
+description: Propose a capability or improvement for NinoCut
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe the problem and the smallest useful change. Product ideas are
+        also triaged through the repository's agent workflow; not every request
+        is in the current roadmap scope.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to do and what blocks you today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the desired behavior, CLI shape, or output.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any workarounds or simpler options.
+    validations:
+      required: false
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Project constraints
+      description: Note how this fits NinoCut's headless, deterministic, offline-first, Rust-only design.
+    validations:
+      required: false

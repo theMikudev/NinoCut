@@ -6,16 +6,28 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag, for example v0.1.1"
-        required: true
-        default: "v0.1.1"
+        description: "Release tag (vX.Y.Z), or v0.0.0-placeholder for an automatically numbered placeholder release"
+        required: false
+        default: "v0.0.0-placeholder"
+      description:
+        description: "Release description (Markdown) attached to the GitHub release; empty falls back to generated notes"
+        required: false
+        default: ""
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 permissions:
   contents: write
 
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
 jobs:
-  release:
-    name: Build and publish Windows release
+  build-windows:
+    name: Build Windows release
     runs-on: windows-latest
     timeout-minutes: 90
     env:
@@ -56,7 +68,9 @@ jobs:
           if ($json.data.source_commit -ne "${{ github.sha }}") {
             throw "built binary reports commit '$($json.data.source_commit)', expected '${{ github.sha }}'"
           }
-          Write-Host "source_commit=$($json.data.source_commit) build_id=$($json.data.build_id)"
+          $version = $json.data.version
+          [IO.File]::WriteAllText((Join-Path (Get-Location) "target/release/version.txt"), "$version`n")
+          Write-Host "version=$version source_commit=$($json.data.source_commit) build_id=$($json.data.build_id)"
 
       - name: Sign release CLI (optional)
         if: env.CODESIGN_PFX_BASE64 != ''
@@ -96,42 +110,169 @@ jobs:
           $hash = (Get-FileHash target/release/ninocut.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  ninocut.exe" | Set-Content target/release/ninocut.exe.sha256 -Encoding ascii
 
-      - name: Upload build artifact
+      - name: Stage Windows release artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/windows | Out-Null
+          Copy-Item target/release/ninocut.exe dist/windows/
+          Copy-Item target/release/ninocut.exe.sha256 dist/windows/
+          Copy-Item target/release/version.txt dist/windows/
+          Copy-Item docs/install-matrix-report.json dist/windows/
+
+      - name: Upload Windows build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ninocut-windows-release
+          name: windows-release
           if-no-files-found: error
-          path: |
-            target/release/ninocut.exe
-            target/release/ninocut.exe.sha256
-            docs/install-matrix-report.json
+          path: dist/windows/*
 
-      - name: Publish GitHub release
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
+  build-linux:
+    name: Build Linux release
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      NINOCUT_SOURCE_COMMIT: ${{ github.sha }}
+      NINOCUT_BUILD_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Build release CLI
+        run: cargo build --release -p ninocut-cli
+
+      - name: Verify build provenance
+        shell: bash
         run: |
-          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
-          if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+') { throw "release tag must look like v0.1.1, got $tag" }
-          $json = & target/release/ninocut.exe version --json | ConvertFrom-Json
-          if ("v$($json.data.version)" -ne $tag) { throw "binary version v$($json.data.version) does not match tag $tag" }
-          $sha = "${{ github.sha }}"
-          $remoteTag = git ls-remote --tags origin "refs/tags/$tag" 2>$null
-          if (-not $remoteTag) {
-            git tag $tag $sha
-            git push origin $tag
-          } else {
-            git fetch --force origin "refs/tags/$tag:refs/tags/$tag" 2>$null
-            $tagCommit = (git rev-list -n 1 $tag 2>$null | Select-Object -First 1)
-            if ($tagCommit -ne $sha) { throw "tag $tag points to $tagCommit, not $sha" }
-          }
-          $signNote = if ($env:CODESIGN_PFX_BASE64) { "Signed with the repository code-signing certificate." } else { "This executable is unsigned. Verify the published SHA-256 and install-matrix-report.json." }
-          gh release create $tag `
-            target/release/ninocut.exe `
-            target/release/ninocut.exe.sha256 `
-            docs/install-matrix-report.json `
-            --repo "${{ github.repository }}" `
-            --title "NinoCut $tag" `
-            --generate-notes `
-            --notes $signNote `
-            --latest
+          set -euo pipefail
+          json="$(target/release/ninocut version --json)"
+          echo "$json" | jq -e '.ok == true' >/dev/null
+          actual="$(echo "$json" | jq -r '.data.source_commit')"
+          if [ "$actual" != "${GITHUB_SHA}" ]; then
+            echo "built binary reports commit '$actual', expected '${GITHUB_SHA}'" >&2
+            exit 1
+          fi
+          version="$(echo "$json" | jq -r '.data.version')"
+          printf '%s\n' "$version" > target/release/version.txt
+          echo "version=$version source_commit=$actual build_id=$(echo "$json" | jq -r '.data.build_id')"
+
+      - name: Package Linux artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(cat target/release/version.txt)"
+          bash scripts/package-release-linux.sh "$version" dist/release
+
+      - name: Upload Linux build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-release
+          if-no-files-found: error
+          path: dist/release/*
+
+  publish:
+    name: Publish GitHub release
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      INPUT_TAG: ${{ inputs.tag }}
+      INPUT_DESCRIPTION: ${{ inputs.description }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: downloaded
+          merge-multiple: true
+
+      - name: Validate and prepare release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f downloaded/version.txt
+          version="$(tr -d '\r\n' < downloaded/version.txt)"
+          if [ -z "$version" ]; then echo "missing binary version" >&2; exit 1; fi
+          mkdir -p release-assets
+          cp downloaded/ninocut.exe release-assets/
+          cp downloaded/ninocut.exe.sha256 release-assets/
+          cp downloaded/install-matrix-report.json release-assets/
+          cp downloaded/NinoCut-*-linux-x86_64.tar.gz release-assets/
+          cp downloaded/NinoCut-*-linux-x86_64.tar.gz.sha256 release-assets/
+          cp downloaded/ninocut_*_amd64.deb release-assets/
+          cp downloaded/ninocut_*_amd64.deb.sha256 release-assets/
+          (cd release-assets && sha256sum -c *.sha256)
+
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            tag="${INPUT_TAG:-v0.0.0-placeholder}"
+            if [ "$tag" = "v0.0.0-placeholder" ]; then
+              tag="v0.0.0-placeholder-${GITHUB_RUN_NUMBER}"
+            fi
+          else
+            tag="${GITHUB_REF_NAME}"
+          fi
+          if [[ ! "$tag" =~ ^v0\.0\.0-placeholder-[0-9]+$ ]] && [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]; then
+            echo "release tag must look like v1.2.3 or v0.0.0-placeholder, got '$tag'" >&2
+            exit 1
+          fi
+          if [[ "$tag" != v0.0.0-placeholder-* ]] && [ "v${version}" != "$tag" ]; then
+            echo "binary version v${version} does not match release tag '$tag'" >&2
+            exit 1
+          fi
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+
+          if [ -n "${INPUT_DESCRIPTION:-}" ]; then
+            printf '%s\n' "$INPUT_DESCRIPTION" > release-body.md
+            printf '\n\n---\n\nThis build is unsigned. Verify the published SHA-256 checksums and install-matrix-report.json.\n' >> release-body.md
+          else
+            : > release-body.md
+          fi
+
+      - name: Verify tag target
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$TAG"
+          if [[ "$tag" != v0.0.0-placeholder-* ]]; then
+            existing="$(git ls-remote --tags origin "refs/tags/$tag" || true)"
+            if [ -n "$existing" ]; then
+              tag_sha="$(git ls-remote --tags origin "refs/tags/$tag^{}" | awk '{print $1}' || true)"
+              if [ -z "$tag_sha" ]; then
+                tag_sha="$(git ls-remote --tags origin "refs/tags/$tag" | awk '{print $1}' || true)"
+              fi
+              if [ "$tag_sha" != "$GITHUB_SHA" ]; then
+                echo "tag $tag points to ${tag_sha:-unknown}, not $GITHUB_SHA" >&2
+                exit 1
+              fi
+            fi
+          fi
+
+      - name: Publish release
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$TAG"
+          args=(--repo "$REPO" --title "NinoCut $tag" --latest)
+          if [ -s release-body.md ]; then
+            args+=(--notes-file release-body.md)
+          else
+            args+=(--generate-notes)
+          fi
+          if ! git ls-remote --tags origin "refs/tags/$tag" | grep -q .; then
+            gh release create "$tag" release-assets/* "${args[@]}" --target "$GITHUB_SHA"
+          else
+            gh release create "$tag" release-assets/* "${args[@]}"
+          fi

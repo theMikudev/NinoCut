@@ -2,7 +2,7 @@
 
 - Status: in progress (M14). `ninocut-codec` implements PNG/APNG, PNG sequences, MJPEG AVI/MP4, H.264/AAC-LC MP4, and PCM16 WAV; VP9/Opus, WebM/MKV and remaining compressed-profile coverage still use FFmpeg
 - Date: 2026-12-15
-- Source: `ideas/2026-12-14-kein-ffmpeg.md`
+- Source: user requirement
 
 ## Context
 

@@ -1,0 +1,122 @@
+name: PR Review
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: pr-review-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: AI pull request review
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Checkout trusted default branch
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: base
+          persist-credentials: false
+
+      - name: Checkout pull request head
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.event.workflow_run.head_repository.full_name || github.repository }}
+          ref: ${{ github.event.workflow_run.head_sha }}
+          path: pr
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Collect pull request and CI context
+        id: collect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          WORKFLOW_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+        run: bash .github/scripts/pr-review-collect.sh
+
+      - name: Install OpenCode CLI
+        if: steps.collect.outputs.skip != 'true'
+        run: npm install --no-fund --no-audit --global @opencode/cli@2.4.4
+
+      - name: Configure OpenCode provider
+        if: steps.collect.outputs.skip != 'true'
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.config/opencode"
+          cat > "$HOME/.config/opencode/opencode.json" <<'EOF'
+          {
+            "$schema": "https://opencode.ai/config.json",
+            "model": "tokenrouter/deepseek/deepseek-v4.1-flash-1214-free",
+            "providers": {
+              "tokenrouter": {
+                "name": "TokenRouter",
+                "env": ["TOKENROUTER_API_KEY"],
+                "package": "@opencode/ai/providers/openai-compatible",
+                "settings": {
+                  "baseURL": "https://api.tokenrouter.com/v1"
+                },
+                "models": {
+                  "deepseek/deepseek-v4.1-flash-1214-free": {
+                    "modelID": "deepseek/deepseek-v4.1-flash-1214-free",
+                    "name": "DeepSeek V4.1 Flash 1214 Free",
+                    "limit": {
+                      "context": 1000000,
+                      "output": 32000
+                    },
+                    "capabilities": {
+                      "tools": true,
+                      "input": ["text"],
+                      "output": ["text"]
+                    }
+                  }
+                }
+              }
+            },
+            "permissions": [
+              { "action": "*", "resource": "*", "effect": "deny" },
+              { "action": "read", "resource": "**", "effect": "allow" },
+              { "action": "glob", "resource": "**", "effect": "allow" },
+              { "action": "grep", "resource": "**", "effect": "allow" }
+            ]
+          }
+          EOF
+
+      - name: Run OpenCode reviewer
+        if: steps.collect.outputs.skip != 'true'
+        env:
+          TOKENROUTER_API_KEY: ${{ secrets.TOKENROUTER_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          if ! timeout 17400 opencode run --standalone --format json \
+            --model "tokenrouter/deepseek/deepseek-v4.1-flash-1214-free" \
+            --title "NinoCut pull request review" \
+            "$(cat review/prompt.md)" \
+            > review/opencode.jsonl 2> review/opencode.stderr; then
+            echo "OpenCode reviewer failed" >&2
+            tail -c 8000 review/opencode.stderr >&2 || true
+            exit 1
+          fi
+
+      - name: Apply review decision
+        if: steps.collect.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: bash .github/scripts/pr-review-apply.sh
