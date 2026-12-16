@@ -137,9 +137,8 @@ MIT. No third-party assets or notices are bundled.
 
 ## 2. SDK package and `Build.exe` / `build`
 
-Download `NinoCut-Plugin-SDK.zip` (or the versioned
-`NinoCut-<version>-plugin-sdk.zip`) from a NinoCut GitHub Release and extract
-it. The flat layout is:
+Download `NinoCut-<version>-plugin-sdk.zip` from a NinoCut GitHub Release
+and extract it. The flat layout is:
 
 ```text
 Build.exe                  Windows builder
@@ -409,7 +408,8 @@ The CLI `--effect-params` option accepts:
    ```powershell
    ninocut render start project.json --output out.mp4 --frames 0:120 `
      --effect-plugin com.example.brightness `
-     --effect-params '{"brightness":0.2,"contrast":1.1}' --json
+     --effect-params '{"brightness":0.2,"contrast":1.1}' `
+     --session-id <ID> --json
    ```
 
    Unknown names or non-numeric values are rejected by the CLI; omitted
@@ -437,17 +437,18 @@ ninocut plugin list --json
 ```
 
 `--version` is optional for local installs; when omitted, the local version is
-derived/recorded by the CLI. Local install works offline without the
-marketplace. Set `NINOCUT_PLUGIN_ROOT` to isolate the plugin registry during
-tests or automation (if supported by your NinoCut build) and inspect the JSON
-envelope returned by each command.
+recorded as `0.0.0-local`. Local install works offline without the marketplace.
+Set `NINOCUT_PLUGIN_ROOT` to isolate the plugin registry during tests or
+automation, and inspect the JSON envelope returned by each command.
 
-Apply the effect while rendering:
+Apply the effect while rendering an active session (replace `<ID>` with the
+session id from `ninocut session start`):
 
 ```powershell
 ninocut render start project.json --output out.mp4 --frames 0:120 `
   --effect-plugin com.example.brightness `
-  --effect-params '{"brightness":0.2,"contrast":1.1}' --json
+  --effect-params '{"brightness":0.2,"contrast":1.1}' `
+  --session-id <ID> --json
 ```
 
 Useful lifecycle commands:
@@ -458,9 +459,10 @@ ninocut plugin enable com.example.brightness --json
 ninocut plugin remove com.example.brightness --json
 ```
 
-If you use sessions, pass `--session-id <ID>` where your NinoCut version
-requires it; the plugin flags stay on `render start`. Render output can be
-checked with the usual NinoCut inspection/verification commands, and
+This NinoCut version requires an active `--session-id <ID>` on `render start`
+and other session-scoped project/render commands; plugin registry and
+marketplace commands are global and do not take a session id. Render output can
+be checked with the usual NinoCut inspection/verification commands, and
 `--check --json` from the builder is the fastest pre-build test loop.
 
 ## 6. Publishing releases
@@ -527,16 +529,16 @@ ninocut plugin marketplace-refresh --json
 ninocut plugin search brightness --json
 
 # Inspect a plugin from the local cache and its repository metadata
-ninocut plugin info com.example.brightness --json
+ninocut plugin marketplace-info ninocut-brightness --json
 
 # List valid releases/tags with a plugin.wasm asset, newest semver first
-ninocut plugin versions com.example.brightness --json
+ninocut plugin marketplace-versions ninocut-brightness --json
 
 # Install the latest release, or a specific vX.Y.Z tag
-ninocut plugin marketplace-install com.example.brightness --json
-ninocut plugin marketplace-install com.example.brightness --version v1.0.0 --json
+ninocut plugin marketplace-install ninocut-brightness --json
+ninocut plugin marketplace-install ninocut-brightness --version v1.0.0 --json
 
-# Update an installed marketplace plugin; enabled state is preserved
+# Update an installed marketplace plugin by installed plugin id; enabled state is preserved
 ninocut plugin marketplace-update com.example.brightness --json
 ninocut plugin marketplace-update com.example.brightness --version v1.1.0 --json
 ```
@@ -625,7 +627,7 @@ local id, version/tag, repository, checksum, and enabled state. Local
 | `operator ... requires bool operands` | `&&`, `||`, and `!` accept only bool expressions such as comparisons; use `clamp`/`mix` for numeric conditional math and a ternary for branching. |
 | Output looks wrong for transparent pixels | Input channels are premultiplied alpha normalized `0..1`. Remember that RGB edits may need to respect premultiplication and alpha. |
 | Build fails with `cannot write` / permission error | Ensure the output directory is writable and the output path is not a directory or open/locked file. `--check` writes nothing. |
-| `plugin versions` shows no versions / `marketplace-install` fails | The tag must look like `vX.Y.Z` and the release must contain a `plugin.wasm` asset. Check the repository topic `NinoCut-marketplace` and refresh the index. |
+| `marketplace-versions` shows no versions / `marketplace-install` fails | The tag must look like `vX.Y.Z` and the release must contain a `plugin.wasm` asset. Check the repository topic `NinoCut-marketplace` and refresh the index. |
 | New release not found in marketplace | Run `ninocut plugin marketplace-refresh --json` explicitly; the index workflow runs hourly and network access is never automatic. |
 | `--effect-params` JSON rejected | Pass a JSON object with declared float parameter names and numeric values, e.g. `{"brightness":0.2}`. The raw hex blob form is also accepted. |
 | Plugin fails to load/run | Confirm the builder produced `plugin.wasm` from the current sources, install/enable it locally, inspect the typed CLI error, and check parameter sizes/dimensions against host limits. |

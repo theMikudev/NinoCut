@@ -139,7 +139,8 @@ declared parameter names to numbers:
 # JSON parameter object (packed as little-endian f32 in declared order; omitted
 # parameters use their declared defaults)
 ninocut render start project.json --output out.mp4 --frames 0:120 `
-  --effect-plugin com.example.brightness --effect-params '{"brightness":0.2}' --json
+  --effect-plugin com.example.brightness --effect-params '{"brightness":0.2}' `
+  --session-id <ID> --json
 
 # Legacy hex blob
 ninocut render start project.json --output out.png --frame 0 `

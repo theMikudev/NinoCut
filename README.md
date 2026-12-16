@@ -103,7 +103,8 @@ current release version.
   models, curated pinned presets, and SHA-256-verified model installation.
 - **Agent skills:** editor CLI, video creation, rendering, HTML scenes, motion
   graphics, 3D scenes, visual inspection, and plugin usage. Each release also
-  attaches the bundled `skills/` tree as `NinoCut-<version>-skills.zip`.
+  attaches the bundled `skills/` tree as `NinoCut-<version>-skills.zip`
+  and the plugin SDK as `NinoCut-<version>-plugin-sdk.zip`.
 
 ## Installation
 

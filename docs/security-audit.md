@@ -1,6 +1,6 @@
 # Internal security audit
 
-Date: 2026-12-15 (revised 2026-12-16 for M14/M15)
+Date: 2026-12-15 (revised 2026-12-17 for M22 plugin marketplace/SDK)
 Scope: repository source, CLI surface, plugins, install/update, daemon, native
 media codecs, bundled offline AI inference, and font payloads. This is an
 internal review, not an independent audit.
@@ -17,14 +17,22 @@ verified by SHA-256 before execution.
   payloads are untrusted input.
 - The embedded JavaScript runtime was removed in M13 (ADR 0009); the
   `project run-script` command is a typed `not_implemented` stub.
-- WASM effects run in wasmtime with an empty-allowlist linker; only
+- Plugins are effect-only, sandboxed WASM modules validated against
+  `ninocut.plugin/v2` (`type: "effect"`, exactly one effect, finite float
+  params) and run in wasmtime with an empty-allowlist linker; only
   `env.ninocut_trace(i32,i32)` is linked; memory/table/module/input/output/
-  params/stack/fuel limits apply.
-- Native plugins are opt-in and run in-process; they are checked for entrypoint
-  containment and BLAKE3 checksum but are **not sandboxed**.
+  params/stack/fuel limits apply. Native DLL plugins, web plugins, and plugin
+  capability/permission grants were removed in M22.
+- The plugin marketplace uses explicit GitHub HTTPS CLI commands. Refresh
+  compares the main index Git blob `sha` against the local cache before
+  downloading; releases accept only `v<semver>` tags with a fixed
+  `plugin.wasm` asset; downloads are size-capped and verify the GitHub asset
+  SHA-256 digest when present plus BLAKE3 before atomic install/update with
+  rollback. The hourly index workflow rebuilds `marketplace.json` from topic
+  `NinoCut-marketplace` with 10 search requests/minute pacing and a 1000-result
+  cap.
 - The daemon and per-session watcher bind loopback only and require a random
   per-process token.
-- The marketplace is file-based; signatures and payload checksums are verified.
 - Uninstall deletes only manifest-listed paths.
 - Sessions require an active ID, enforce one live session/project per folder
   with an exclusive lock, keep durable state/snapshots under `<folder>/.ninocut`,
@@ -65,11 +73,10 @@ verified by SHA-256 before execution.
 - `cargo test --workspace`: 851 tests pass (WASM host, native host/policy,
   path traversal, install/update/uninstall, schema validation).
 - `cargo check --workspace --all-targets`: clean.
-- Unsafe inventory: 17 unsafe blocks/declarations, all in Windows process
-  launch (`process_launch.rs`, 4), the native plugin FFI boundary
-  (`native/dynamic.rs`, 10), or the test cdylib fixture (3). Each block carries
-  a `// SAFETY:` justification; other crates use `#![forbid(unsafe_code)]`
-  where applicable.
+- Unsafe inventory: 4 unsafe blocks, all in Windows process launch
+  (`process_launch.rs`), each with a `// SAFETY:` justification. Native plugin
+  FFI and its test cdylib fixture were removed in M22; other crates use
+  `#![forbid(unsafe_code)]` where applicable.
 - Install matrix `docs/install-matrix-report.json`: 12/12 steps (fresh install,
   idempotent reinstall, update, failed-update rollback, residue-free uninstall).
   GitHub Actions `windows-latest` run 49512934088 reproduced 12/12 and a
@@ -98,7 +105,9 @@ network path and the v0.1.1 release process builds from the tagged tree with
 
 Residual risks:
 
-- Native plugins have host privileges; only enable reviewed libraries.
+- Effect plugins execute in the WASM sandbox, but third-party shader logic can
+  still consume CPU/fuel or produce unwanted visual output; install reviewed
+  metadata/releases and check reported repository, tag, and checksums.
 - AI model weights are downloaded from pinned upstream URLs and verified by
   SHA-256 before install and again at load time; they are not re-signed. tract
   and candle parse untrusted model bytes, so a panic or DoS bug in a parser

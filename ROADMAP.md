@@ -609,7 +609,8 @@ one 100% portable Windows EXE (`NinoCut-Portable.exe`), Linux support with
 one portable archive (`tar.gz`) and one installer package (`.deb`), and the
 bundled agent skills as `NinoCut-<version>-skills.zip` (repository
 `skills/` tree). Checksum and provenance verification stay in the release
-workflow; other release assets are omitted.
+workflow; other release assets are omitted apart from the M22 plugin SDK zip
+(`NinoCut-<version>-plugin-sdk.zip`).
 The setup executable defaults to `install` and accepts `--path` directly;
 installed copies update from the latest GitHub release through the separate
 updater helper. A usage benchmark workflow runs after every successful release

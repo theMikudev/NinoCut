@@ -1,8 +1,10 @@
 # NinoCut Plugin SDK
 
-This SDK contains everything needed to build a self-contained NinoCut effect
+The packaged SDK (`NinoCut-<version>-plugin-sdk.zip` attached to every NinoCut
+GitHub Release) contains everything needed to build a self-contained effect
 plugin: `Build.exe` (Windows), `build` (Linux), and `template/` with a working
-`marketplace.json`, `README.md`, and `effect.ncut`.
+`marketplace.json`, `README.md`, and `effect.ncut`. This repository folder holds
+the builder source, template, and packaging inputs.
 
 **Read `TUTORIAL.md` (or [`docs/plugin-development.md`](../docs/plugin-development.md)
 in the NinoCut repository) before writing or publishing a plugin.** It is the full

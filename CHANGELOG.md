@@ -28,7 +28,8 @@ may contain breaking changes.
   compiles the deterministic mini-shader DSL (constants, expressions,
   comparisons/ternary, params, neighbor `sample_*`, math builtins) to WAT/WASM
   in-process, a template project, tutorial `docs/plugin-development.md`, and
-  a release SDK zip asset.
+  `NinoCut-<version>-plugin-sdk.zip` as the sixth release asset (containing
+  prebuilt `Build.exe`/`build`, `README.md`, `TUTORIAL.md`, and the template).
 
 ### Removed
 

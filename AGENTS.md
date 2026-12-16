@@ -31,7 +31,7 @@
 - Make uninstall manifest-driven. Never delete files outside the installation manifest or otherwise remove arbitrary user paths.
 - Never let a running executable delete or overwrite itself. Use a separate updater process for replacement and rollback.
 - Treat render output as verifiable. Rendering features must provide appropriate inspection, frame-export, and machine-readable reporting capabilities.
-- Apply least privilege. Plugins and other extensions receive only explicitly declared capabilities. Do not grant ambient filesystem, network, process, or operating-system access.
+- Apply least privilege. Plugins are effect-only, sandboxed WebAssembly modules with no ambient filesystem, network, process, clock, or randomness access, and no permission/capability grants.
 - Preserve third-party licenses and required notices for bundled components. Do not add automatic runtime downloads.
 - Do not add telemetry, analytics, tracking, or hidden network requests by default.
 - Keep `ninocut-core` free of CLI, GPU, filesystem-mutating, and platform-specific dependencies.
@@ -79,10 +79,10 @@
 - Stage updates separately from the active installation. Use a separate updater process for atomic replacement, restart, and rollback.
 - Uninstall only manifest-listed installation files. Preserve user data when the relevant keep-data option is selected.
 - Test installer, updater, and uninstaller behavior in temporary directories and clean environments.
-- Require plugin manifests to declare their identity, version, ABI, capabilities, permissions, entry points, license, checksum, and signature as applicable.
-- Give plugins only the capabilities they declare. Keep WebAssembly as the default plugin sandbox; native plugin loading must remain explicitly opt-in.
-- Verify plugin signatures and checksums before installation. Reject unsigned plugins unless the user explicitly enables local development plugins.
-- Keep marketplace access optional. Local-file plugin installation must remain available without network access.
+- Require effect-only plugin repositories to declare `marketplace.json` (schema `ninocut.plugin/v2`, `type: "effect"`, exactly one effect, validated finite float params), a README, and `effect.ncut`. Releases must use tags `v<semver>` and a fixed `plugin.wasm` asset.
+- Keep plugins effect-only and sandboxed in WebAssembly (`ninocut.effect/v1`). Do not add native DLL loading, Web/JS plugin runtimes, plugin capability or permission grants, or non-effect plugin kinds.
+- Verify downloaded `plugin.wasm` size, WASM header, GitHub SHA-256 asset digest when present, and BLAKE3 before atomic install/update with rollback. Local development plugin installs use the same metadata and WASM validation.
+- Keep marketplace access optional and explicit. Local-file plugin installation must remain available without network access. The hourly GitHub Actions marketplace index job is the only automatic plugin network job; the SDK builder must remain self-contained with no runtime, compiler, or network dependency.
 - Treat archives, project files, HTML/CSS/JavaScript, glTF assets, fonts, and plugin payloads as untrusted input. Defend against path traversal and decompression bombs.
 - Do not promote experimental or research-only integrations to supported features without an approved scope and defined host boundary.
 

@@ -31,7 +31,7 @@ GitHub topic `NinoCut-marketplace` to the repository.
 ```powershell
 ninocut plugin install . --version 1.0.0 --json
 ninocut plugin enable com.example.brightness --json
-ninocut render start project.json --output out.mp4 --frames 0:120 --effect-plugin com.example.brightness --effect-params '{"brightness":0.2,"contrast":1.1}' --json
+ninocut render start project.json --output out.mp4 --frames 0:120 --effect-plugin com.example.brightness --effect-params '{"brightness":0.2,"contrast":1.1}' --session-id <ID> --json
 ```
 
 See `TUTORIAL.md` (or `docs/plugin-development.md` in the NinoCut repository)

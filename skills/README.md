@@ -12,7 +12,7 @@ the current implementation honestly, including warnings and limits.
 | `motion-graphics` | Native 2D transforms and keyframe workflow |
 | `3d-scenes` | glTF/GLB import and current composition limits |
 | `visual-inspection` | Frame metadata, SSIM/PSNR/pHash, checkpoints |
-| `plugin-usage` | Local plugin registry and capability model |
+| `plugin-usage` | Effect-only plugin marketplace, local registry, SDK workflow |
 
 ## Sessions
 

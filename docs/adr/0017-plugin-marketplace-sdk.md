@@ -107,12 +107,12 @@ Schema `ninocut.marketplace-index/v1`:
   (default `<install-root>/cache/marketplace`, env `NINOCUT_PLUGIN_CACHE`).
 - `plugin search <query> [--cache DIR]`: search the locally cached index by
   name/repository (case-insensitive substring), no network.
-- `plugin info <name-or-repository>`: resolve from local cache (name,
-  `owner/repo`, or repository URL; ambiguous duplicate names error listing
-  candidates), then fetch and validate that repo's root `marketplace.json`
-  and return metadata + repository link. Include latest valid release/tag if
-  fetched or keep versions in `plugin versions`.
-- `plugin versions <name-or-repository>`: fetch GitHub Releases for the repo,
+- `plugin marketplace-info <name-or-repository>`: resolve from local cache
+  (name, `owner/repo`, or repository URL; ambiguous duplicate names error
+  listing candidates), then fetch and validate that repo's root
+  `marketplace.json` and return metadata + repository link. Latest release
+  details stay in `plugin marketplace-versions`.
+- `plugin marketplace-versions <name-or-repository>`: fetch GitHub Releases for the repo,
   accept only release tags matching `v<semver>` (`v1.2.3`,
   optional prerelease/build), filter releases with a `plugin.wasm` asset,
   sort semver descending; top entry is marked `latest` (highest stable
@@ -140,9 +140,9 @@ Schema `ninocut.marketplace-index/v1`:
     `README.md`, `effect.ncut`).
   - `sdk/builder/` Rust workspace member `ninocut-plugin-builder`, pure Rust
     (no runtime/toolchain/network dependencies beyond compiled-in crates).
-  - Packaged SDK zip `NinoCut-Plugin-SDK.zip` attached to releases and kept
-    in `sdk/` contains `Build.exe` (Windows), `build` (Linux), README,
-    `TUTORIAL.md`, and the template.
+  - Release packaging builds the SDK zip `NinoCut-<version>-plugin-sdk.zip`
+    (attached to every release) with `Build.exe` (Windows), `build` (Linux),
+    README, `TUTORIAL.md`, and the template.
 - Builder usage: `Build.exe [--dir PATH] [--out PATH] [--check] [--json]`.
   Defaults to current directory; requires `marketplace.json`, README
   (`README.md` or `readme.md`), and `effect.ncut`; validates metadata,

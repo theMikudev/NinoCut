@@ -1,6 +1,6 @@
 # ADR 0004: WebAssembly as the default plugin sandbox
 
-- Status: accepted
+- Status: accepted; runtime and native-host parts amended by ADR 0017 (effect-only WASM plugins, no native host, no capability grants)
 - Date: 2026-12-15
 
 ## Context

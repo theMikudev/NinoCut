@@ -24,10 +24,12 @@ coordinate disclosure after a fix is available.
 ## Security model
 
 NinoCut is offline-first. Runtime network access is limited to explicit
-user-initiated commands (`install --github`, configured AI audio endpoints, and
-explicit model downloads). Plugins receive only declared capabilities, and
-untrusted inputs such as project files, archives, HTML/CSS, glTF assets, and
-plugin payloads are bounded and validated.
+user-initiated commands (`install --github`, configured AI audio endpoints,
+explicit model downloads, and explicit plugin marketplace commands). Plugins are
+effect-only, sandboxed WebAssembly modules with no capability or permission
+grants and no native DLL or web plugin paths. Untrusted inputs such as project
+files, archives, HTML/CSS, glTF assets, and plugin payloads are bounded and
+validated.
 
 See [docs/security.md](docs/security.md) for trust boundaries and resource
 limits and [docs/security-audit.md](docs/security-audit.md) for audit findings
