@@ -71,6 +71,9 @@ pub const INSPECTION_REPORT_SCHEMA: &str =
     include_str!("../../../schemas/inspection-report.schema.json");
 /// Raw JSON text of the ninocut.evidence/v1 schema.
 pub const EVIDENCE_SCHEMA: &str = include_str!("../../../schemas/evidence.schema.json");
+/// Raw JSON text of the ninocut.htmlframe/v1 export payload schema.
+pub const HTML_FRAME_EXPORT_SCHEMA: &str =
+    include_str!("../../../schemas/html-frame-export.schema.json");
 
 /// One embedded schema document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,6 +163,13 @@ pub const ALL_SCHEMAS: &[SchemaDocument] = &[
         id: "ninocut.evidence/v1",
         title: "NinoCut evidence pack manifest",
         json: EVIDENCE_SCHEMA,
+    },
+    SchemaDocument {
+        name: "html-frame-export",
+        file: "html-frame-export.schema.json",
+        id: "ninocut.htmlframe/v1",
+        title: "NinoCut HTML frame export payload",
+        json: HTML_FRAME_EXPORT_SCHEMA,
     },
 ];
 

@@ -59,20 +59,7 @@ impl HtmlCache {
                 return Ok(Arc::clone(&entry.compilation));
             }
         }
-        let options = CompileOptions {
-            viewport: ninocut_html::style::Size::new(width as f32, height as f32),
-            ..CompileOptions::default()
-        };
-        let measurer = HtmlMeasurer { text };
-        let compilation = ninocut_html::compile_with_measurer_and_states(
-            markup,
-            &[],
-            &options,
-            &measurer,
-            states,
-        )
-        .map_err(|error| error.to_string())?;
-        let compilation = Arc::new(compilation);
+        let compilation = compile_html_document(markup, width, height, states, text)?;
         self.entries.insert(
             node.clone(),
             CacheEntry {
@@ -85,6 +72,36 @@ impl HtmlCache {
         );
         Ok(compilation)
     }
+}
+
+/// Compile an HTML fragment with the engine's text measurer and forced states.
+fn compile_html_document(
+    markup: &str,
+    width: u32,
+    height: u32,
+    states: &ForcedStates,
+    text: &Mutex<TextRenderer>,
+) -> Result<Arc<Compilation>, String> {
+    let options = CompileOptions {
+        viewport: ninocut_html::style::Size::new(width as f32, height as f32),
+        ..CompileOptions::default()
+    };
+    let measurer = HtmlMeasurer { text };
+    ninocut_html::compile_with_measurer_and_states(markup, &[], &options, &measurer, states)
+        .map(Arc::new)
+        .map_err(|error| error.to_string())
+}
+
+/// Compile an HTML node for the frame exporter. Uses the same viewport,
+/// text measurer, and forced states as [`append_html`].
+pub(crate) fn compile_for_export(
+    markup: &str,
+    width: u32,
+    height: u32,
+    states: &ForcedStates,
+    text: &Mutex<TextRenderer>,
+) -> Result<Arc<Compilation>, String> {
+    compile_html_document(markup, width, height, states, text)
 }
 
 struct HtmlMeasurer<'a> {
@@ -482,7 +499,7 @@ pub(crate) fn append_html(
     );
 }
 
-fn css_transform_affine(
+pub(crate) fn css_transform_affine(
     style: Option<&ninocut_html::style::ComputedStyle>,
     layout_box: &LayoutBox,
     origin: Vec2,
@@ -973,7 +990,7 @@ fn native_style(style: &HtmlTextStyle, max_width: Option<f32>) -> TextStyle {
     }
 }
 
-fn html_radius(style: &ninocut_html::style::ComputedStyle, border: Rect) -> f32 {
+pub(crate) fn html_radius(style: &ninocut_html::style::ComputedStyle, border: Rect) -> f32 {
     let x = style.border_radius.top_left.x.resolve_or_zero(border.width);
     let y = style.border_radius.top_left.y.resolve_or_zero(border.height);
     let radius = x.min(y).max(0.0);

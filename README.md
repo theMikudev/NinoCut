@@ -73,8 +73,11 @@ current release version.
 - **Rendering:** headless GPU (`wgpu`) renderer with CPU fallback, alpha,
   transforms, groups, images, text, gradients, shadows, blur, and deterministic
   frame output.
-- **HTML/CSS authoring bridge:** HTML/CSS compiles into individually addressable
-  scene nodes; `project export-html` creates an inert deterministic HTML view.
+- **HTML/CSS authoring bridge + frame export:** HTML/CSS compiles into
+  individually addressable scene nodes; `project export-html` exports the current
+  frame as standalone inert HTML with per-object elements, machine-readable
+  animation metadata comments, parity classes, and NinoCut per-node raster
+  fallback tiles (never a whole-frame screenshot).
 - **Scene graph + animation:** stable IDs, keyframes, easing, clips, transitions,
   timeline tracks, audio mixing, and frame-accurate export.
 - **3D:** glTF/GLB import, PBR materials, skins, animations, cameras, lights, CPU

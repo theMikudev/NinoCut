@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ninocut.htmlframe/v1",
+  "title": "NinoCut HTML frame export payload",
+  "description": "Data object returned by ninocut project export-html --json and the embedded ninocut:frame document comment. Describes a complete current-frame HTML export with per-object parity counts and warnings.",
+  "type": "object",
+  "required": [
+    "schema",
+    "frame",
+    "fps",
+    "time",
+    "width",
+    "height",
+    "backend",
+    "scene_hash",
+    "nodes",
+    "overlays",
+    "parity",
+    "warnings"
+  ],
+  "properties": {
+    "schema": { "const": "ninocut.htmlframe/v1" },
+    "project": { "type": "string", "minLength": 1 },
+    "output": { "type": "string", "minLength": 1 },
+    "session": { "type": "string", "minLength": 1 },
+    "frame": { "type": "integer", "minimum": 0 },
+    "fps": { "type": "string", "pattern": "^[1-9][0-9]*/[1-9][0-9]*$" },
+    "time": { "$ref": "#/$defs/time" },
+    "width": { "type": "integer", "minimum": 1 },
+    "height": { "type": "integer", "minimum": 1 },
+    "backend": { "enum": ["cpu", "gpu"] },
+    "scene_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "nodes": { "type": "integer", "minimum": 0 },
+    "overlays": { "type": "integer", "minimum": 0 },
+    "bytes": { "type": "integer", "minimum": 0 },
+    "parity": { "$ref": "#/$defs/parity_counts" },
+    "warnings": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/warning" }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "time": {
+      "type": "object",
+      "required": ["numerator", "denominator"],
+      "properties": {
+        "numerator": { "type": "integer", "minimum": 0 },
+        "denominator": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "parity_counts": {
+      "type": "object",
+      "required": ["exact", "approximate", "raster_fallback", "unsupported"],
+      "properties": {
+        "exact": { "type": "integer", "minimum": 0 },
+        "approximate": { "type": "integer", "minimum": 0 },
+        "raster_fallback": { "type": "integer", "minimum": 0 },
+        "unsupported": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "warning": {
+      "type": "object",
+      "required": ["node", "code", "message"],
+      "properties": {
+        "node": { "type": ["string", "null"] },
+        "code": { "type": "string", "minLength": 1 },
+        "message": { "type": "string" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

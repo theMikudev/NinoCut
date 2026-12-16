@@ -259,6 +259,37 @@ impl SceneRenderer {
         self.finish_full_render(display, setup.cache_key, warnings)
     }
 
+    /// Export the complete frame at `options.frame` as an inert, standalone
+    /// HTML document.
+    ///
+    /// Uses the same evaluated animations, HTML compilation, media assets,
+    /// fonts, timeline overlays, and renderer backend as [`Self::render`].
+    /// Objects become addressable elements with metadata comments; features
+    /// that browsers cannot reproduce byte-for-byte use NinoCut-rendered
+    /// per-node raster tiles and are reported as `raster_fallback`. Never
+    /// embeds a whole-frame image.
+    pub fn export_html_frame(
+        &self,
+        scene: &Scene,
+        assets: &AssetMap,
+        html_states: &HtmlStates,
+        overlays: &[crate::timeline::TimelineOverlay],
+        options: crate::html_frame_export::HtmlFrameExportOptions,
+    ) -> EngineResult<crate::html_frame_export::HtmlFrameExport> {
+        crate::html_frame_export::export_html_frame(
+            self,
+            scene,
+            assets,
+            html_states,
+            overlays,
+            options,
+        )
+    }
+
+    pub(crate) fn text_renderer(&self) -> &Mutex<TextRenderer> {
+        &self.text
+    }
+
     /// Re-render only the pixels inside `dirty` and merge them into
     /// `previous`.
     ///
@@ -1224,7 +1255,7 @@ fn visit(
     }
 }
 
-fn apply_sample(
+pub(crate) fn apply_sample(
     sample: &AnimationSample,
     transform: &mut Transform,
     opacity: &mut f32,
@@ -1476,7 +1507,7 @@ fn stroke_layer(
     ))
 }
 
-fn fitted_bounds(bounds: Rect, image_width: u32, image_height: u32, fit: ImageFit) -> Rect {
+pub(crate) fn fitted_bounds(bounds: Rect, image_width: u32, image_height: u32, fit: ImageFit) -> Rect {
     if image_width == 0 || image_height == 0 {
         return bounds;
     }

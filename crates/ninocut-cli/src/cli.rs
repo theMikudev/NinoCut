@@ -681,7 +681,7 @@ pub enum ProjectCommand {
         project: Option<PathBuf>,
     },
 
-    /// Export the project scene as an inert HTML/CSS document.
+    /// Export the complete current frame as a standalone inert HTML document.
     ExportHtml {
         /// Destination HTML file. Must stay inside the session folder when a session is selected.
         #[arg(long, value_name = "FILE")]
@@ -690,6 +690,18 @@ pub enum ProjectCommand {
         /// Project or scene file. Defaults to the open session.
         #[arg(long, value_name = "FILE")]
         project: Option<PathBuf>,
+
+        /// Zero-based frame index to export (default 0).
+        #[arg(long, value_name = "FRAME", default_value_t = 0)]
+        frame: u64,
+
+        /// Frame rate as an integer or fraction, for example 30 or 30000/1001.
+        #[arg(long, value_name = "RATE")]
+        fps: Option<String>,
+
+        /// Rendering backend: auto, cpu, or gpu.
+        #[arg(long, default_value = "auto", value_name = "BACKEND")]
+        backend: String,
     },
 
     /// Convert HTML nodes into addressable native scene nodes.

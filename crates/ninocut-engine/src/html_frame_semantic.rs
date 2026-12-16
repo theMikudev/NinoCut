@@ -1,0 +1,590 @@
+//! Semantic DOM reconstruction for HTML scene nodes in HTML frame export.
+//!
+//! The exporter uses the NinoCut HTML compiler's own layout boxes and computed
+//! paint data, not browser layout. Every compiler box becomes a fixed,
+//! absolutely positioned HTML element in document preorder. Scene-authored
+//! attributes, event handlers, scripts, and URLs are never copied.
+
+use std::fmt::Write as _;
+
+use ninocut_core::{Rect, Vec2};
+use ninocut_html::layout::{BoxId, BoxKind};
+use ninocut_html::style::{
+    BackgroundImage, BorderStyle, FontStyle as HtmlFontStyle, GradientStop as HtmlGradientStop,
+    LinearGradient, RadialGradient, RadialShape as HtmlRadialShape, TextAlign as HtmlTextAlign,
+    TextStyle as HtmlTextStyle,
+};
+use ninocut_html::Compilation;
+use ninocut_render::display::Affine;
+use ninocut_render::{resolve_gradient_stops, GradientStop as RenderGradientStop};
+
+use crate::html_bridge;
+use crate::html_export::{css_color, css_string, escape_html, number, px};
+use crate::html_frame_export::{HtmlFeatureParity, HtmlParity};
+use crate::EngineResult;
+
+/// HTML generated for one semantic HTML node.
+pub(crate) struct HtmlSemanticResult {
+    pub html: String,
+    pub features: Vec<HtmlFeatureParity>,
+}
+
+/// Reconstruct the painted boxes of a compiled HTML node as inert DOM.
+pub(crate) fn render_semantic_html(
+    compilation: &Compilation,
+    _local_bounds: Rect,
+    node_opacity: f32,
+) -> EngineResult<HtmlSemanticResult> {
+    let Some(root) = compilation.layout.root else {
+        return Ok(HtmlSemanticResult {
+            html: String::new(),
+            features: Vec::new(),
+        });
+    };
+    let mut out = String::new();
+    let mut features = Vec::new();
+    walk_boxes(
+        compilation,
+        root,
+        Affine::IDENTITY,
+        node_opacity,
+        None,
+        &mut out,
+        &mut features,
+    )?;
+    Ok(HtmlSemanticResult {
+        html: out,
+        features,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_boxes(
+    compilation: &Compilation,
+    box_id: BoxId,
+    parent_world: Affine,
+    parent_opacity: f32,
+    parent_html_id: Option<&str>,
+    out: &mut String,
+    features: &mut Vec<HtmlFeatureParity>,
+) -> EngineResult<()> {
+    let Some(layout_box) = compilation.layout.get(box_id) else {
+        return Ok(());
+    };
+    let style = compilation.style(layout_box.dom);
+    let box_opacity =
+        (parent_opacity * style.map_or(1.0, |style| style.opacity)).clamp(0.0, 1.0);
+    if box_opacity <= 0.0 {
+        return Ok(());
+    }
+    let world = parent_world.compose(html_bridge::css_transform_affine(
+        style,
+        layout_box,
+        Vec2::ZERO,
+    ));
+
+    let mut child_parent_id = parent_html_id.map(str::to_owned);
+
+    if let Some(text) = &layout_box.text {
+        let parent_style = style.or_else(|| {
+            compilation
+                .dom
+                .parent(layout_box.dom)
+                .and_then(|parent| compilation.style(parent))
+        });
+        let shadows = parent_style.map(|style| style.text_shadows.as_slice()).unwrap_or(&[]);
+        for line in &text.lines {
+            if line.text.trim().is_empty() {
+                continue;
+            }
+            emit_text_line(
+                compilation,
+                layout_box,
+                line,
+                &text.style,
+                shadows,
+                world,
+                box_opacity,
+                parent_html_id,
+                out,
+                features,
+            )?;
+        }
+    }
+
+    if layout_box.kind == BoxKind::Element {
+        if let Some(style) = style {
+            let border = layout_box.border_box();
+            if border.width > 0.0 && border.height > 0.0 {
+                emit_element(
+                    compilation,
+                    layout_box,
+                    style,
+                    border,
+                    world,
+                    box_opacity,
+                    parent_html_id,
+                    out,
+                    features,
+                )?;
+            }
+            if let Some(scene_id) = compilation.dom.scene_id(layout_box.dom) {
+                child_parent_id = Some(scene_id.as_str().to_owned());
+            }
+        }
+    }
+
+    for child in &layout_box.children {
+        walk_boxes(
+            compilation,
+            *child,
+            world,
+            box_opacity,
+            child_parent_id.as_deref(),
+            out,
+            features,
+        )?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_element(
+    compilation: &Compilation,
+    layout_box: &ninocut_html::layout::LayoutBox,
+    style: &ninocut_html::style::ComputedStyle,
+    border: Rect,
+    world: Affine,
+    opacity: f32,
+    parent_html_id: Option<&str>,
+    out: &mut String,
+    features: &mut Vec<HtmlFeatureParity>,
+) -> EngineResult<()> {
+    let dom_node = compilation.dom.node(layout_box.dom);
+    let source_tag = dom_node.and_then(|node| node.local_name()).unwrap_or("div");
+    let tag = safe_tag(source_tag);
+    let scene_id = layout_box
+        .scene_id
+        .as_ref()
+        .or_else(|| dom_node.and_then(|node| node.scene_id.as_ref()))
+        .map(|id| id.as_str());
+    let dom_path = compilation.dom.path(layout_box.dom).map(|path| path.as_str());
+
+    let mut css = Css::new();
+    css.push("position", "absolute");
+    css.push("left", "0");
+    css.push("top", "0");
+    css.push("width", &px(border.width));
+    css.push("height", &px(border.height));
+    css.push("margin", "0");
+    css.push("padding", "0");
+    css.push("box-sizing", "border-box");
+    css.push("display", "block");
+    css.push("overflow", "visible");
+    css.push("transform-origin", "0 0");
+    css.push("transform", &matrix_at(world, border.x, border.y));
+    css.push("opacity", &number(opacity));
+    if opacity < 1.0 {
+        add_feature(
+            features,
+            "html.opacity",
+            HtmlParity::Approximate,
+            "HTML element opacity is composited by the browser in sRGB; NinoCut composites in linear light",
+        );
+    }
+    if !style.transform.is_empty() {
+        add_feature(
+            features,
+            "html.transform",
+            HtmlParity::Approximate,
+            "HTML transforms are emitted as NinoCut's composed affine matrix; browser antialiasing may differ",
+        );
+    }
+
+    if style.background_color.a > 0.0 {
+        css.push("background-color", &css_color(style.background_color));
+        add_feature(
+            features,
+            "html.background",
+            HtmlParity::Approximate,
+            "HTML backgrounds use browser sRGB/antialiasing; NinoCut paints rounded rectangles in linear light",
+        );
+    }
+    match &style.background_image {
+        BackgroundImage::None => {}
+        BackgroundImage::LinearGradient(linear) => {
+            css.push(
+                "background-image",
+                &linear_gradient_css(linear),
+            );
+            css.push("background-origin", "border-box");
+            css.push("background-clip", "border-box");
+            css.push("background-repeat", "no-repeat");
+            add_feature(
+                features,
+                "html.gradient",
+                HtmlParity::Approximate,
+                "HTML gradients use CSS stop interpolation; NinoCut interpolates stops premultiplied in linear light",
+            );
+        }
+        BackgroundImage::RadialGradient(radial) => {
+            css.push(
+                "background-image",
+                &radial_gradient_css(radial, border),
+            );
+            css.push("background-origin", "border-box");
+            css.push("background-clip", "border-box");
+            css.push("background-repeat", "no-repeat");
+            add_feature(
+                features,
+                "html.gradient",
+                HtmlParity::Approximate,
+                "HTML gradients use CSS stop interpolation; NinoCut interpolates stops premultiplied in linear light",
+            );
+        }
+    }
+
+    if let Some(width) = uniform_border_width(style) {
+        if width > 0.0 {
+            css.push(
+                "border",
+                &format!("{}px solid {}", number(width), css_color(style.border_color.top)),
+            );
+            add_feature(
+                features,
+                "html.border",
+                HtmlParity::Approximate,
+                "uniform solid borders are emitted as CSS borders; inside-stroke antialiasing may differ",
+            );
+        }
+    }
+    let radius = html_bridge::html_radius(style, border);
+    if radius > 0.0 {
+        css.push("border-radius", &px(radius));
+        add_feature(
+            features,
+            "html.border_radius",
+            HtmlParity::Approximate,
+            "NinoCut paints corner antialiasing with analytic coverage; browser corners may differ",
+        );
+    }
+
+    let mut shadows = Vec::new();
+    for shadow in &style.box_shadows {
+        if shadow.inset
+            || !(shadow.color.a > 0.0)
+            || !shadow.offset_x.is_finite()
+            || !shadow.offset_y.is_finite()
+            || !shadow.blur.is_finite()
+            || !shadow.spread.is_finite()
+        {
+            continue;
+        }
+        let width = border.width + shadow.spread * 2.0;
+        let height = border.height + shadow.spread * 2.0;
+        if !(width > 0.0) || !(height > 0.0) {
+            continue;
+        }
+        let blur = shadow.blur.max(0.0).min(ninocut_render::MAX_BLUR_RADIUS);
+        shadows.push(format!(
+            "{}px {}px {}px {}px {}",
+            number(shadow.offset_x),
+            number(shadow.offset_y),
+            number(blur),
+            number(shadow.spread),
+            css_color(shadow.color)
+        ));
+        add_feature(
+            features,
+            "html.box_shadow",
+            HtmlParity::Approximate,
+            "outer box shadows use CSS blur; NinoCut uses three box-blur passes and clamps radius at 128px",
+        );
+    }
+    if !shadows.is_empty() {
+        css.push("box-shadow", &shadows.join(", "));
+    }
+
+    let _ = write!(
+        out,
+        "<{tag} data-part=\"html-element\" data-source-tag=\"{}\"",
+        escape_html(source_tag)
+    );
+    if let Some(scene_id) = scene_id {
+        let _ = write!(out, " data-ninocut-id=\"{}\"", escape_html(scene_id));
+    }
+    if let Some(parent) = parent_html_id {
+        let _ = write!(out, " data-parent-ninocut-id=\"{}\"", escape_html(parent));
+    }
+    if let Some(path) = dom_path {
+        let _ = write!(out, " data-dom-path=\"{}\"", escape_html(path));
+    }
+    let _ = writeln!(out, " style=\"{}\"></{tag}>", escape_html(&css.finish()));
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_text_line(
+    compilation: &Compilation,
+    layout_box: &ninocut_html::layout::LayoutBox,
+    line: &ninocut_html::layout::TextLine,
+    style: &HtmlTextStyle,
+    shadows: &[ninocut_html::style::TextShadow],
+    world: Affine,
+    opacity: f32,
+    parent_html_id: Option<&str>,
+    out: &mut String,
+    features: &mut Vec<HtmlFeatureParity>,
+) -> EngineResult<()> {
+    let mut css = Css::new();
+    css.push("position", "absolute");
+    css.push("left", "0");
+    css.push("top", "0");
+    css.push("width", &px(line.rect.width.max(1.0)));
+    css.push("height", &px(line.rect.height.max(1.0)));
+    css.push("margin", "0");
+    css.push("padding", "0");
+    css.push("box-sizing", "border-box");
+    css.push("display", "block");
+    css.push("overflow", "visible");
+    css.push("transform-origin", "0 0");
+    css.push("transform", &matrix_at(world, line.rect.x, line.rect.y));
+    css.push("opacity", &number(opacity));
+    let family = style
+        .font_family
+        .first()
+        .map(String::as_str)
+        .unwrap_or("sans-serif");
+    css.push("font-family", &css_string(family));
+    css.push("font-size", &px(style.font_size));
+    css.push("font-weight", &style.font_weight.to_string());
+    css.push(
+        "font-style",
+        match style.font_style {
+            HtmlFontStyle::Italic => "italic",
+            HtmlFontStyle::Normal => "normal",
+        },
+    );
+    css.push("line-height", &px(style.line_height.max(0.01)));
+    css.push("letter-spacing", "0px");
+    css.push("color", &css_color(style.color));
+    css.push("text-align", text_align_css(style.text_align));
+    css.push("white-space", "pre");
+
+    let mut shadow_css = Vec::new();
+    for shadow in shadows {
+        if shadow.color.a <= 0.0
+            || !shadow.offset_x.is_finite()
+            || !shadow.offset_y.is_finite()
+            || !shadow.blur.is_finite()
+        {
+            continue;
+        }
+        let blur = shadow.blur.max(0.0).min(ninocut_render::MAX_BLUR_RADIUS);
+        shadow_css.push(format!(
+            "{}px {}px {}px {}",
+            number(shadow.offset_x),
+            number(shadow.offset_y),
+            number(blur),
+            css_color(shadow.color)
+        ));
+        add_feature(
+            features,
+            "html.text_shadow",
+            HtmlParity::Approximate,
+            "text shadows use CSS blur; NinoCut uses three box-blur passes and clamps radius at 128px",
+        );
+    }
+    if !shadow_css.is_empty() {
+        css.push("text-shadow", &shadow_css.join(", "));
+    }
+
+    add_feature(
+        features,
+        "html.text",
+        HtmlParity::Approximate,
+        "HTML text is real DOM text positioned from NinoCut layout; browser shaping and glyph rasterization differ from swash",
+    );
+    add_feature(
+        features,
+        "html.box",
+        HtmlParity::Approximate,
+        "HTML boxes are reconstructed from NinoCut compiler layout; browser antialiasing may differ",
+    );
+
+    let parent_scene_id = compilation.dom.scene_id(layout_box.dom).map(|id| id.as_str()).or(parent_html_id);
+    let _ = write!(out, "<div data-part=\"html-text\" data-source-tag=\"text\"");
+    if let Some(parent) = parent_scene_id {
+        let _ = write!(out, " data-parent-ninocut-id=\"{}\"", escape_html(parent));
+    }
+    if let Some(path) = compilation.dom.path(layout_box.dom) {
+        let _ = write!(out, " data-dom-path=\"{}\"", escape_html(path.as_str()));
+    }
+    let _ = writeln!(
+        out,
+        " style=\"{}\">{}</div>",
+        escape_html(&css.finish()),
+        escape_html(&line.text)
+    );
+    Ok(())
+}
+
+fn safe_tag(source: &str) -> &'static str {
+    match source.to_ascii_lowercase().as_str() {
+        "span" => "span",
+        "p" => "p",
+        "h1" => "h1",
+        "h2" => "h2",
+        "h3" => "h3",
+        "h4" => "h4",
+        "h5" => "h5",
+        "h6" => "h6",
+        "ul" => "ul",
+        "ol" => "ol",
+        "li" => "li",
+        "section" => "section",
+        "article" => "article",
+        "header" => "header",
+        "footer" => "footer",
+        "main" => "main",
+        "nav" => "nav",
+        "aside" => "aside",
+        "figure" => "figure",
+        "figcaption" => "figcaption",
+        "blockquote" => "blockquote",
+        "pre" => "pre",
+        "code" => "code",
+        "strong" => "strong",
+        "em" => "em",
+        "b" => "b",
+        "i" => "i",
+        "u" => "u",
+        "s" => "s",
+        "small" => "small",
+        "sub" => "sub",
+        "sup" => "sup",
+        "hr" => "hr",
+        _ => "div",
+    }
+}
+
+fn uniform_border_width(style: &ninocut_html::style::ComputedStyle) -> Option<f32> {
+    let widths = style.border_width;
+    let uniform = (widths.top - widths.right).abs() < 1.0e-4
+        && (widths.top - widths.bottom).abs() < 1.0e-4
+        && (widths.top - widths.left).abs() < 1.0e-4;
+    let solid = style.border_style.top == BorderStyle::Solid
+        && style.border_style.right == BorderStyle::Solid
+        && style.border_style.bottom == BorderStyle::Solid
+        && style.border_style.left == BorderStyle::Solid;
+    let same_color = style.border_color.top == style.border_color.right
+        && style.border_color.top == style.border_color.bottom
+        && style.border_color.top == style.border_color.left;
+    (uniform && solid && same_color && widths.top > 0.0).then_some(widths.top)
+}
+
+fn gradient_stops_css(stops: &[HtmlGradientStop]) -> String {
+    let converted: Vec<RenderGradientStop> = stops
+        .iter()
+        .map(|stop| RenderGradientStop {
+            color: stop.color,
+            position: stop.position,
+        })
+        .collect();
+    let resolved = resolve_gradient_stops(&converted);
+    resolved
+        .iter()
+        .map(|stop| {
+            format!(
+                "{} {}%",
+                css_color(stop.color),
+                number(stop.position.unwrap_or(0.0) * 100.0)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn linear_gradient_css(gradient: &LinearGradient) -> String {
+    format!(
+        "linear-gradient({}deg, {})",
+        number(gradient.angle_deg),
+        gradient_stops_css(&gradient.stops)
+    )
+}
+
+fn radial_gradient_css(gradient: &RadialGradient, border: Rect) -> String {
+    let shape = match gradient.shape {
+        HtmlRadialShape::Circle => "circle",
+        HtmlRadialShape::Ellipse => "ellipse",
+    };
+    let center_x = gradient.center_x.resolve_or_zero(border.width);
+    let center_y = gradient.center_y.resolve_or_zero(border.height);
+    format!(
+        "radial-gradient({shape} farthest-corner at {}px {}px, {})",
+        number(center_x),
+        number(center_y),
+        gradient_stops_css(&gradient.stops)
+    )
+}
+
+fn text_align_css(align: HtmlTextAlign) -> &'static str {
+    match align {
+        HtmlTextAlign::Left => "left",
+        HtmlTextAlign::Center => "center",
+        HtmlTextAlign::Right => "right",
+        HtmlTextAlign::Justify => "justify",
+    }
+}
+
+fn matrix_at(affine: Affine, x: f32, y: f32) -> String {
+    let tx = affine.m11 * x + affine.m21 * y + affine.tx;
+    let ty = affine.m12 * x + affine.m22 * y + affine.ty;
+    format!(
+        "matrix({},{},{},{},{},{})",
+        number(affine.m11),
+        number(affine.m12),
+        number(affine.m21),
+        number(affine.m22),
+        number(tx),
+        number(ty)
+    )
+}
+
+fn add_feature(
+    features: &mut Vec<HtmlFeatureParity>,
+    feature: &str,
+    parity: HtmlParity,
+    detail: &str,
+) {
+    if features.iter().any(|entry| entry.feature == feature) {
+        return;
+    }
+    features.push(HtmlFeatureParity {
+        feature: feature.to_owned(),
+        parity,
+        detail: detail.to_owned(),
+    });
+}
+
+struct Css(String);
+
+impl Css {
+    fn new() -> Self {
+        Self(String::new())
+    }
+
+    fn push(&mut self, property: &str, value: &str) {
+        if value.is_empty() {
+            return;
+        }
+        self.0.push_str(property);
+        self.0.push(':');
+        self.0.push_str(value);
+        self.0.push(';');
+    }
+
+    fn finish(self) -> String {
+        self.0
+    }
+}

@@ -8,10 +8,11 @@
 > rasterization, resources, schemas, and the local daemon are implemented.
 > Clean Windows validation runs on GitHub-hosted `windows-latest`, context-free
 > audits passed after fixes, and code signing is waived by user decision
-> (2026-12-15). Post-1.0 milestones M12-M17 are implemented: concurrent
+> (2026-12-15). Post-1.0 milestones M12-M18 are implemented: concurrent
 > sessions, the HTML/CSS-only bridge, native codecs, and the bundled offline
-> TTS/STT runtime; M16 release-artifact scope is accepted and M17 repository
-> presentation and GitHub automation are implemented. GPU 3D, partial region
+> TTS/STT runtime; M16 release-artifact scope is accepted, M17 repository
+> presentation and GitHub automation, and M18 current-frame HTML export with
+> per-node raster fallback and parity metadata. GPU 3D, partial region
 > re-render, split rendering, and the 2-hour soak are implemented.
 >
 > Last updated: 2026-12-16.
@@ -513,7 +514,7 @@ These are starting points; each becomes an ADR before implementation.
 
 Post-1.0 scope is tracked here in milestone order. Every milestone below
 records its implemented slice, remaining work, and acceptance evidence.
-M12-M17 extend the roadmap after 1.0.
+M12-M18 extend the roadmap after 1.0.
 
 ### M12 - Concurrent folder-scoped sessions (implemented)
 
@@ -525,9 +526,10 @@ and keep project/output paths inside the session folder. The legacy
 
 ### M13 - HTML/CSS-only authoring bridge (implemented)
 
-Deterministic scene-to-HTML/CSS export and `project export-html`; the export
+Deterministic static scene-to-HTML/CSS export (`scene_to_html`); the export
 is inert, escaped, carries stable `data-node-id`s, and never inlines
-HTML-node markup. The Boa runtime and `ninocut-js` crate were removed;
+HTML-node markup. The CLI `project export-html` path was later replaced by the
+current-frame export in M18 (ADR 0014). The Boa runtime and `ninocut-js` crate were removed;
 `project run-script` parses the legacy command and returns typed
 `not_implemented`. HTML/CSS, native presets, and explicit interaction states
 are the authoring path. ADR 0009.
@@ -614,6 +616,25 @@ topics, issue/PR templates, contributing/security/code-of-conduct guides, code
 owners, dependency updates, and automated PR review. Test code and
 `Cargo.lock` stay in the repository because `AGENTS.md` requires Windows/Linux
 CI and reproducible builds; they are excluded from release artifacts.
+
+### M18 - Current-frame HTML export with parity metadata (implemented)
+
+`SceneRenderer::export_html_frame` and `project export-html` (`--frame`,
+`--fps`, `--backend`) export the complete frame at an integer playhead through
+the real render/media/font/HTML-state/overlay pipeline as a standalone inert
+HTML document. Scene nodes and timeline overlays remain individually
+addressable elements with stable data attributes. Shapes, images, and HTML
+nodes use semantic DOM/CSS; native text, video, Mesh3D, native effects,
+non-normal blends, and timeline overlays use NinoCut-rendered per-node PNG
+tiles cropped to the node (never a whole-frame image). Every node reports
+`exact`/`approximate`/`raster_fallback`/`unsupported` parity and named
+feature details; the CLI payload reports counts and warnings. Document and
+node JSON comments carry the sampled frame state and all attached animation
+clips/channels/keyframes/easing plus the current segment and merged samples
+for future-frame prediction. Exported HTML contains no scripts, raw scene
+markup, or remote URLs. Schema `schemas/html-frame-export.schema.json`
+(`ninocut.htmlframe/v1`) covers the CLI payload. Browser byte-parity is not
+claimed or verified by offline tests; ADR 0014.
 
 ## 11. Status and change policy
 

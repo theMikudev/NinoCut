@@ -1,7 +1,7 @@
 //! RGBA8 frame buffers and PNG I/O.
 
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Cursor, Read};
+use std::io::{BufReader, Cursor, Read};
 use std::path::Path;
 
 use ninocut_core::{Color, Rect};
@@ -267,20 +267,28 @@ impl Frame {
         *hasher.finalize().as_bytes()
     }
 
+    /// Encode the frame as RGBA8 PNG bytes.
+    pub fn encode_png(&self) -> RenderResult<Vec<u8>> {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, self.width, self.height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder
+                .write_header()
+                .map_err(|error| RenderError::png(error.to_string()))?;
+            writer
+                .write_image_data(&self.pixels)
+                .map_err(|error| RenderError::png(error.to_string()))?;
+            writer
+                .finish()
+                .map_err(|error| RenderError::png(error.to_string()))?;
+        }
+        Ok(bytes)
+    }
+
     pub fn save_png(&self, path: &Path) -> RenderResult<()> {
-        let file = File::create(path)?;
-        let mut encoder = png::Encoder::new(BufWriter::new(file), self.width, self.height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder
-            .write_header()
-            .map_err(|error| RenderError::png(error.to_string()))?;
-        writer
-            .write_image_data(&self.pixels)
-            .map_err(|error| RenderError::png(error.to_string()))?;
-        writer
-            .finish()
-            .map_err(|error| RenderError::png(error.to_string()))?;
+        std::fs::write(path, self.encode_png()?)?;
         Ok(())
     }
 

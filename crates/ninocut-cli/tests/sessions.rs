@@ -523,7 +523,12 @@ fn html_export_is_session_scoped() {
     ]))
     .clone();
     assert_eq!(exported["session"], "export-1");
+    assert_eq!(exported["schema"], "ninocut.htmlframe/v1");
+    assert_eq!(exported["frame"], 0);
+    assert_eq!(exported["fps"], "30/1");
     assert!(exported["nodes"].as_u64().unwrap() >= 1);
+    assert!(exported["parity"]["exact"].as_u64().unwrap() >= 1);
+    assert!(exported["warnings"].is_array());
     let html = std::fs::read_to_string(&output).expect("HTML export exists");
     assert!(html.contains("data-node-id=\"box\""));
     assert!(!html.contains("<script"));

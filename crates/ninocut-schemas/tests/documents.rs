@@ -739,6 +739,42 @@ fn inspection_reports_validate_in_both_cli_modes() {
 }
 
 #[test]
+fn html_frame_export_payload_matches_schema() {
+    let payload = json!({
+        "schema": "ninocut.htmlframe/v1",
+        "project": "C:/work/demo/project.json",
+        "output": "C:/work/demo/frame.html",
+        "frame": 12,
+        "fps": "30/1",
+        "time": { "numerator": 2, "denominator": 5 },
+        "width": 640,
+        "height": 360,
+        "backend": "cpu",
+        "nodes": 4,
+        "overlays": 1,
+        "bytes": 2048,
+        "scene_hash": "a".repeat(64),
+        "parity": {
+            "exact": 1,
+            "approximate": 1,
+            "raster_fallback": 3,
+            "unsupported": 0
+        },
+        "warnings": [{
+            "node": "label",
+            "code": "text_warning",
+            "message": "text shaping produced warnings"
+        }],
+        "session": "demo-session"
+    });
+    validate("html-frame-export", &payload);
+    assert_eq!(
+        schema_for("html-frame-export").expect("html frame schema").id,
+        "ninocut.htmlframe/v1"
+    );
+}
+
+#[test]
 fn negative_documents_are_rejected_for_every_schema() {
     let project: Value = serde_json::from_str(
         &fixture_project().to_json_pretty().expect("project JSON"),
@@ -792,6 +828,23 @@ fn negative_documents_are_rejected_for_every_schema() {
             "inspection-report",
             "frame report without metadata",
             &frame_report,
+        ),
+        (
+            "html-frame-export",
+            "HTML frame export without parity counts",
+            &json!({
+                "schema": "ninocut.htmlframe/v1",
+                "frame": 0,
+                "fps": "30/1",
+                "time": { "numerator": 0, "denominator": 1 },
+                "width": 640,
+                "height": 360,
+                "backend": "cpu",
+                "scene_hash": "a".repeat(64),
+                "nodes": 1,
+                "overlays": 0,
+                "warnings": []
+            }),
         ),
     ];
 

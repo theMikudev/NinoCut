@@ -378,7 +378,7 @@ fn image_url(asset: &str) -> String {
 }
 
 /// Quote a CSS string value, escaping the characters that could end it early.
-fn css_string(value: &str) -> String {
+pub(crate) fn css_string(value: &str) -> String {
     let mut quoted = String::with_capacity(value.len() + 2);
     quoted.push('"');
     for character in value.chars() {
@@ -394,7 +394,7 @@ fn css_string(value: &str) -> String {
 }
 
 /// Escape text and attribute values so no value can inject markup.
-fn escape_html(value: &str) -> String {
+pub(crate) fn escape_html(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     for character in value.chars() {
         match character {
@@ -411,13 +411,13 @@ fn escape_html(value: &str) -> String {
 
 /// A CSS colour. Scene colours are linear; CSS is sRGB, so convert exactly like
 /// a PNG export would.
-fn css_color(color: Color) -> String {
+pub(crate) fn css_color(color: Color) -> String {
     let [red, green, blue, _] = color.to_srgba8();
     format!("rgba({red}, {green}, {blue}, {})", number(color.a))
 }
 
 /// Stable CSS number formatting: no exponent notation, no `-0`, no locale.
-fn number(value: f32) -> String {
+pub(crate) fn number(value: f32) -> String {
     if !value.is_finite() || value == 0.0 {
         // Validation rejects non-finite geometry before export, so this is a
         // defensive fallback that keeps invalid CSS out of the document.
@@ -426,7 +426,7 @@ fn number(value: f32) -> String {
     format!("{value}")
 }
 
-fn px(value: f32) -> String {
+pub(crate) fn px(value: f32) -> String {
     format!("{}px", number(value))
 }
 

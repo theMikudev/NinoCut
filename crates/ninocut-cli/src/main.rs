@@ -32,8 +32,8 @@ use ninocut_core::{
 };
 use ninocut_daemon::{ClientMessage, Request, Response};
 use ninocut_engine::{
-    html_node_has_element, scene_to_html, AssetMap, EngineError, HtmlStates, InteractionState,
-    Project, RenderOptions, RenderWarning, SceneRenderer, PROJECT_SCHEMA,
+    html_node_has_element, AssetMap, EngineError, HtmlFrameExportOptions, HtmlStates,
+    InteractionState, Project, RenderOptions, RenderWarning, SceneRenderer, PROJECT_SCHEMA,
 };
 use ninocut_install::{
     InstallError, InstallLayout, InstallManifest, InstallRequest, Installer, UninstallOptions,
@@ -2097,15 +2097,40 @@ fn dispatch_project(
                 );
                 Ok(())
             }
-        }        ProjectCommand::ExportHtml {
+        }
+        ProjectCommand::ExportHtml {
             output: output_path,
             project,
+            frame,
+            fps,
+            backend,
         } => {
             let project_file = resolve_project_path(project, session_id)?;
             let input = load_input(&project_file)?;
-            let html = scene_to_html(&input.scene).map_err(|message| {
-                ErrorInfo::new(ErrorCode::InvalidArgument, message)
-            })?;
+            let frame_rate = resolve_frame_rate(fps.as_deref(), input.fps)?;
+            let renderer = select_renderer(&backend)?;
+            let mut warnings = Vec::new();
+            let mut media = MediaContext::from_input(&input);
+            let (overlays, overlay_warnings) =
+                media.overlays(frame, frame_rate, &input.assets)?;
+            append_warnings(&mut warnings, overlay_warnings);
+            let scene_video_assets =
+                media.scene_video_assets(&input, frame, frame_rate, &mut warnings)?;
+            let assets = match &scene_video_assets {
+                Some(assets) => assets,
+                None => &input.assets,
+            };
+            let export = renderer.export_html_frame(
+                &input.scene,
+                assets,
+                &input.html_states,
+                &overlays,
+                HtmlFrameExportOptions::new(frame, frame_rate),
+            )
+            .map_err(engine_error)?;
+            let html = export.html;
+            let report = export.report;
+            append_warnings(&mut warnings, report.warnings.clone());
             let destination = match active_session(session_id)? {
                 Some(record) => session::ensure_within(&record.folder, &output_path)?,
                 None => output_path,
@@ -2120,19 +2145,38 @@ fn dispatch_project(
             std::fs::rename(&temporary, &destination)
                 .map_err(|error| ErrorInfo::io("finish HTML export", error))?;
             let mut payload = serde_json::json!({
+                "schema": report.schema,
                 "project": project_file.display().to_string(),
                 "output": destination.display().to_string(),
-                "nodes": input.scene.node_count(),
-                "scene_hash": input.scene.content_hash_hex().map_err(scene_error)?,
+                "frame": report.frame,
+                "fps": format!("{}/{}", report.fps.numerator, report.fps.denominator),
+                "time": {
+                    "numerator": report.time.numerator,
+                    "denominator": report.time.denominator,
+                },
+                "width": report.width,
+                "height": report.height,
+                "backend": report.backend,
+                "nodes": report.nodes,
+                "overlays": report.overlays,
+                "scene_hash": report.scene_hash,
                 "bytes": html.len(),
+                "parity": report.parity,
+                "warnings": warnings,
             });
             attach_session(&mut payload, session_id);
             if output.is_json() {
                 output.success("project.export-html", &payload)
             } else {
                 println!(
-                    "exported {} node(s) to {} ({} bytes)",
-                    input.scene.node_count(),
+                    "exported frame {} ({} node(s), {} overlay(s), parity exact={} approximate={} raster_fallback={} unsupported={}) to {} ({} bytes)",
+                    report.frame,
+                    report.nodes,
+                    report.overlays,
+                    report.parity.exact,
+                    report.parity.approximate,
+                    report.parity.raster_fallback,
+                    report.parity.unsupported,
                     destination.display(),
                     html.len()
                 );
@@ -5042,6 +5086,10 @@ const BUNDLED_ASSETS: &[(&str, &[u8])] = &[
     (
         "schemas/inspection-report.schema.json",
         include_bytes!("../../../schemas/inspection-report.schema.json"),
+    ),
+    (
+        "schemas/html-frame-export.schema.json",
+        include_bytes!("../../../schemas/html-frame-export.schema.json"),
     ),
     (
         "schemas/cli-envelope.schema.json",

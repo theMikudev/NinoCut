@@ -12,6 +12,8 @@ pub mod assets;
 mod cache;
 mod html_bridge;
 pub mod html_export;
+pub mod html_frame_export;
+mod html_frame_semantic;
 pub mod project;
 pub mod render;
 pub mod timeline;
@@ -22,6 +24,10 @@ pub use html_bridge::{
     HtmlStates,
 };
 pub use html_export::scene_to_html;
+pub use html_frame_export::{
+    HtmlFeatureParity, HtmlFrameExport, HtmlFrameExportOptions, HtmlFrameExportReport,
+    HtmlNodeParity, HtmlParity, HtmlParityCounts, HTML_FRAME_SCHEMA, HTML_NODE_SCHEMA,
+};
 pub use timeline::{
     sample_timeline, sample_timeline_audio, TimelineClipSample, TimelineOverlay,
     TimelineOverlayTransition,

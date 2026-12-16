@@ -15,6 +15,23 @@ may contain breaking changes.
 
 ### Added
 
+- Current-frame HTML export with parity metadata (M18, ADR 0014):
+  `project export-html` now exports the complete frame at `--frame` (default
+  0), `--fps`, and `--backend` through the real animation, asset, HTML-state,
+  font, and timeline-overlay pipeline. Scene nodes and overlays remain
+  individually addressable elements with stable data attributes; shapes,
+  images, and HTML nodes use semantic DOM/CSS while incompatible content
+  (native text, video, Mesh3D, native effects, non-normal blends, timeline
+  overlays, and HTML nodes with native effects/blend) uses cropped per-node
+  NinoCut PNG tiles, never a whole-frame image. Deterministic
+  `ninocut:frame`/`ninocut:node` JSON comments carry sampled state, all
+  animation clips/channels/keyframes/easing, and predictive segment details.
+  The CLI JSON payload adds `schema`, `frame`, `fps`, `time`, `width`,
+  `height`, `backend`, `overlays`, `parity` counts, and `warnings`; see
+  `schemas/html-frame-export.schema.json` (`ninocut.htmlframe/v1`). Exports
+  remain inert and offline with PNG data URIs and no scripts or remote URLs.
+  Browser byte-parity is not claimed; parity is reported per node/feature.
+
 - Native input media decoding and FFmpeg removal (M14): scene video nodes,
   timeline video/audio clips, and inspect video references now decode through
   `ninocut-codec` (native MP4 MJPEG/H.264 + AAC/PCM, MJPEG AVI, VP9/Opus
