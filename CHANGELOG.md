@@ -15,6 +15,11 @@ may contain breaking changes.
 
 ### Added
 
+- Native MP4 render export (M14): `render start` MP4 output and daemon render
+  jobs now encode native H.264 with AAC-LC (or no audio) through
+  `ninocut-codec` instead of FFmpeg; normal and `--split` renders remain
+  byte-identical. FFmpeg is now only a fallback for decoding input media assets
+  and timeline audio sources.
 - Native VP9/Opus WebM (M14): `ninocut-codec` now encodes and decodes native
   VP9 video and Opus audio in a deterministic in-repo WebM/EBML subset using the
   pure-Rust `rusty_vp9` 0.3.0 and `rusty-opus` 1.2.1 crates. New `codec webm`

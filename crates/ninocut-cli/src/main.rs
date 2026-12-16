@@ -44,7 +44,7 @@ use ninocut_plugins::{InstalledPlugin, PluginError, PluginRegistry};
 use ninocut_render::Backend;
 use ninocut_scene::{Node, NodeKind, Scene, SceneSnapshot};
 use ninocut_verify::{compare, FrameImage, VerifyError};
-use ninocut_video::{ExportProfile, Ffmpeg, VideoEncoder};
+use ninocut_video::Ffmpeg;
 use output::Output;
 
 fn main() -> ExitCode {
@@ -3297,6 +3297,30 @@ fn dispatch_render(
     }
 }
 
+/// Owns a temporary mixed timeline WAV and removes it on drop, including
+/// error paths.
+struct TemporaryAudio {
+    path: Option<PathBuf>,
+}
+
+impl TemporaryAudio {
+    fn new(path: Option<PathBuf>) -> Self {
+        Self { path }
+    }
+
+    fn as_path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+}
+
+impl Drop for TemporaryAudio {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 fn render_start(
     project: Option<PathBuf>,
     output_path: Option<PathBuf>,
@@ -3512,7 +3536,6 @@ fn render_start(
         };
         frame.save_png(&output_path).map_err(render_error)?;
     } else if extension == "mp4" {
-        let ffmpeg = find_ffmpeg().map_err(video_error)?;
         if let Some(jobs) = split {
             split_report = Some(render_split_mp4(
                 SplitRenderRequest {
@@ -3521,46 +3544,28 @@ fn render_start(
                     output: &output_path,
                     start,
                     end,
-                    width,
-                    height,
                     quality: &quality,
                     backend,
                     audio: audio.as_deref(),
                 },
                 &input,
                 frame_rate,
-                &ffmpeg,
                 &mut warnings,
             )?);
         } else {
-            let mut profile = ExportProfile::new(width, height, frame_rate);
-            profile.crf = quality_crf(&quality);
-            profile.preset = quality_preset(&quality).to_string();
-            let mut timeline_audio = None;
-            let mux_audio = if audio.is_some() {
-                audio.clone()
+            let timeline_audio = TemporaryAudio::new(if audio.is_some() {
+                None
             } else if let Some(source) = input.timeline.as_ref() {
-                timeline_audio = mix_timeline_audio(
-                    &input,
-                    source,
-                    start,
-                    end,
-                    frame_rate,
-                    &mut warnings,
-                )?;
-                timeline_audio.clone()
+                mix_timeline_audio(&input, source, start, end, frame_rate, &mut warnings)?
             } else {
                 None
+            });
+            let mux_audio: Option<&Path> = if audio.is_some() {
+                audio.as_deref()
+            } else {
+                timeline_audio.as_path()
             };
-            let mut encoder = match mux_audio.as_deref() {
-                Some(audio) => {
-                    VideoEncoder::start_with_audio(&ffmpeg, &profile, &output_path, audio)
-                        .map_err(video_error)?
-                }
-                None => {
-                    VideoEncoder::start(&ffmpeg, &profile, &output_path).map_err(video_error)?
-                }
-            };
+            let mut frames = Vec::new();
             for frame_index in start..end {
                 let frame_started = std::time::Instant::now();
                 let rendered = render_timeline_frame(
@@ -3576,15 +3581,12 @@ fn render_start(
                     Some(effect) => effect.apply(&rendered.frame)?,
                     None => rendered.frame,
                 };
-                encoder.write_frame(&frame).map_err(video_error)?;
+                frames.push(frame);
                 if let Some(limiter) = limiter.as_mut() {
                     limiter.throttle_after_frame(&renderer, frame_started.elapsed())?;
                 }
             }
-            encoder.finish().map_err(video_error)?;
-            if let Some(path) = &timeline_audio {
-                let _ = std::fs::remove_file(path);
-            }
+            encode_native_mp4(&frames, frame_rate, &quality, mux_audio, &output_path)?;
         }
     } else {
         return Err(ErrorInfo::new(
@@ -3667,8 +3669,6 @@ struct SplitRenderRequest<'a> {
     output: &'a Path,
     start: u64,
     end: u64,
-    width: u32,
-    height: u32,
     quality: &'a str,
     backend: &'a str,
     audio: Option<&'a Path>,
@@ -3778,7 +3778,6 @@ fn render_split_mp4(
     request: SplitRenderRequest<'_>,
     input: &LoadedInput,
     frame_rate: FrameRate,
-    ffmpeg: &Ffmpeg,
     warnings: &mut Vec<RenderWarning>,
 ) -> Result<SplitReport, ErrorInfo> {
     let mut chunks = plan_split_chunks(request.start, request.end, request.jobs);
@@ -3845,39 +3844,42 @@ fn render_split_mp4(
     }
 
     // Timeline audio is mixed once for the whole range, never per worker.
-    let mut timeline_audio = None;
-    let mux_audio = if let Some(audio) = request.audio {
-        Some(audio.to_path_buf())
+    let timeline_audio = TemporaryAudio::new(if request.audio.is_some() {
+        None
     } else if let Some(timeline) = input.timeline.as_ref() {
-        timeline_audio =
-            mix_timeline_audio(input, timeline, request.start, request.end, frame_rate, warnings)?;
-        timeline_audio.clone()
+        mix_timeline_audio(
+            input,
+            timeline,
+            request.start,
+            request.end,
+            frame_rate,
+            warnings,
+        )?
     } else {
         None
+    });
+    let mux_audio: Option<&Path> = if request.audio.is_some() {
+        request.audio
+    } else {
+        timeline_audio.as_path()
     };
 
-    let mut profile = ExportProfile::new(request.width, request.height, frame_rate);
-    profile.crf = quality_crf(request.quality);
-    profile.preset = quality_preset(request.quality).to_string();
-    let mut encoder = match mux_audio.as_deref() {
-        Some(audio) => {
-            VideoEncoder::start_with_audio(ffmpeg, &profile, request.output, audio)
-                .map_err(video_error)?
-        }
-        None => VideoEncoder::start(ffmpeg, &profile, request.output).map_err(video_error)?,
-    };
+    let mut frames = Vec::new();
     for chunk in &chunks {
         let directory = temp.chunk_dir(chunk.index);
         for frame_index in chunk.start..chunk.end {
             let path = directory.join(frame_file_name(frame_index));
             let frame = load_split_frame(&path)?;
-            encoder.write_frame(&frame).map_err(video_error)?;
+            frames.push(frame);
         }
     }
-    encoder.finish().map_err(video_error)?;
-    if let Some(path) = &timeline_audio {
-        let _ = std::fs::remove_file(path);
-    }
+    encode_native_mp4(
+        &frames,
+        frame_rate,
+        request.quality,
+        mux_audio,
+        request.output,
+    )?;
 
     let workers = u32::try_from(chunks.len()).unwrap_or(u32::MAX);
     Ok(SplitReport {
@@ -5810,20 +5812,108 @@ fn quality_scale(quality: &str) -> Result<f32, ErrorInfo> {
     }
 }
 
-fn quality_crf(quality: &str) -> u32 {
+/// Map a render quality preset to the native H.264/AAC quality (1-100).
+fn native_quality(quality: &str) -> Result<u8, ErrorInfo> {
     match quality.to_ascii_lowercase().as_str() {
-        "preview" => 24,
-        "draft" => 30,
-        _ => 18,
+        "final" => Ok(85),
+        "preview" => Ok(60),
+        "draft" => Ok(40),
+        other => Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("unknown quality preset `{other}`; use final, preview, or draft"),
+        )),
     }
 }
 
-fn quality_preset(quality: &str) -> &'static str {
-    match quality.to_ascii_lowercase().as_str() {
-        "preview" => "fast",
-        "draft" => "ultrafast",
-        _ => "medium",
+/// Encode rendered RGBA8 frames into an H.264 MP4 (AAC-LC audio when a PCM16
+/// WAV soundtrack is supplied) using the native pure-Rust codecs, then publish
+/// the result atomically.
+pub(crate) fn encode_native_mp4(
+    frames: &[ninocut_render::Frame],
+    rate: FrameRate,
+    quality: &str,
+    audio_wav: Option<&Path>,
+    output: &Path,
+) -> Result<(), ErrorInfo> {
+    if frames.is_empty() {
+        return Err(ErrorInfo::new(
+            ErrorCode::Internal,
+            "native MP4 export requires at least one frame",
+        ));
     }
+    let quality = native_quality(quality)?;
+    let codec_frames = frames
+        .iter()
+        .enumerate()
+        .map(|(index, frame)| {
+            ninocut_codec::Frame::new(frame.width(), frame.height(), frame.pixels().to_vec())
+                .map_err(|error| {
+                    ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!("frame {index} cannot be encoded as MP4: {error}"),
+                    )
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let audio = audio_wav
+        .map(|path| {
+            let bytes = std::fs::read(path)
+                .map_err(|error| ErrorInfo::io("read MP4 audio soundtrack", error))?;
+            ninocut_codec::decode_wav_pcm16(&bytes).map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "MP4 audio soundtrack {} must be a PCM16 WAV file: {error}",
+                        path.display()
+                    ),
+                )
+            })
+        })
+        .transpose()?;
+    let bytes = match audio.as_ref() {
+        Some(audio) => ninocut_codec::encode_h264_aac_mp4(
+            &codec_frames,
+            rate.numerator,
+            rate.denominator,
+            quality,
+            audio,
+        ),
+        None => ninocut_codec::encode_h264_mp4(
+            &codec_frames,
+            rate.numerator,
+            rate.denominator,
+            quality,
+            None,
+        ),
+    }
+    .map_err(|error| match error {
+        ninocut_codec::CodecError::Unsupported(message) => ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("native MP4 export: {message}"),
+        ),
+        ninocut_codec::CodecError::Encode(message) => ErrorInfo::new(
+            ErrorCode::Internal,
+            format!("native MP4 export: {message}"),
+        ),
+        other => ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("native MP4 export: {other}"),
+        ),
+    })?;
+    if let Some(parent) = output.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| ErrorInfo::io("create MP4 output directory", error))?;
+        }
+    }
+    let temporary = output.with_extension("mp4.tmp");
+    std::fs::write(&temporary, &bytes)
+        .map_err(|error| ErrorInfo::io("write MP4 output", error))?;
+    if let Err(error) = std::fs::rename(&temporary, output) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(ErrorInfo::io("finish MP4 output", error));
+    }
+    Ok(())
 }
 
 fn append_warnings(target: &mut Vec<RenderWarning>, source: Vec<RenderWarning>) {

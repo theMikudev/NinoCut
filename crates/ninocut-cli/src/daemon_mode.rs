@@ -9,7 +9,6 @@ use ninocut_daemon::{
     DaemonConfig, DaemonServer, JobExecutor, JobReporter, RenderJob,
 };
 use ninocut_engine::RenderOptions;
-use ninocut_video::{ExportProfile, VideoEncoder};
 
 use crate::{load_input, parse_frame_range, resolve_frame_rate, select_renderer, LoadedInput};
 
@@ -147,10 +146,7 @@ impl JobExecutor for RenderExecutor {
                 .save_png(&output)
                 .map_err(|error| error.to_string())?;
         } else if extension == "mp4" {
-            let ffmpeg = crate::find_ffmpeg().map_err(|error| error.to_string())?;
-            let profile = ExportProfile::new(width, height, frame_rate);
-            let mut encoder = VideoEncoder::start(&ffmpeg, &profile, &output)
-                .map_err(|error| error.to_string())?;
+            let mut frames = Vec::new();
             for (offset, frame_index) in (start..end).enumerate() {
                 if reporter.is_cancelled() {
                     return Ok(());
@@ -159,11 +155,10 @@ impl JobExecutor for RenderExecutor {
                 let rendered = renderer
                     .render(&scene, &assets, frame_index, frame_rate, options)
                     .map_err(|error| error.to_string())?;
-                encoder
-                    .write_frame(&rendered.frame)
-                    .map_err(|error| error.to_string())?;
+                frames.push(rendered.frame);
             }
-            encoder.finish().map_err(|error| error.to_string())?;
+            crate::encode_native_mp4(&frames, frame_rate, "final", None, &output)
+                .map_err(|error| error.message)?;
         } else {
             return Err(format!("unsupported output extension `{extension}`"));
         }

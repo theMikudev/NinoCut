@@ -546,9 +546,10 @@ priming/trim, native VP9 video and Opus audio in a deterministic WebM/EBML
 subset through `rusty_vp9` and `rusty-opus`, PCM16 WAV, and magic-byte
 probing, with typed unsupported errors and `codec probe`/`codec apng`/`codec
 avi`/`codec frames`/`codec mp4`/`codec h264`/`codec webm` CLI commands.
-Remaining: remaining MP4 formats and MKV containers, then the
-coverage/determinism/performance gates and removing the FFmpeg fallback. ADR
-0010.
+MP4 render export and daemon render jobs now use native H.264/AAC-LC
+encoding; split and single renders stay byte-identical. Remaining: native input
+media/timeline audio decoding, remaining MP4/MKV coverage, and final FFmpeg
+sidecar removal. ADR 0010.
 
 ### M15 - AI audio providers (TTS/STT) (in progress)
 

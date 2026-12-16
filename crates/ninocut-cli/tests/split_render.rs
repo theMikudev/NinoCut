@@ -3,7 +3,7 @@ use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ninocut_anim::{AnimValue, AnimationChannel, AnimationClip, ClipId, Keyframe, PropertyPath};
-use ninocut_core::{Color, FrameRate, NodeId, Time, Vec2, Vec3};
+use ninocut_core::{Color, NodeId, Time, Vec2, Vec3};
 use ninocut_scene::{Node, Scene};
 
 fn unique_root(label: &str) -> PathBuf {
@@ -90,14 +90,6 @@ fn static_scene() -> Scene {
 
 #[test]
 fn render_split_matches_single_process_output() {
-    let ffmpeg = match ninocut_video::Ffmpeg::find() {
-        Ok(ffmpeg) => ffmpeg,
-        Err(error) => {
-            eprintln!("FFmpeg unavailable, skipping split render test: {error}");
-            return;
-        }
-    };
-
     let root = unique_root("split-render");
     // Exercise worker arguments that contain spaces.
     let project_dir = root.join("project dir with spaces");
@@ -164,39 +156,51 @@ fn render_split_matches_single_process_output() {
         "split work directories must be removed after success"
     );
 
-    let normal_info = ffmpeg.probe(&normal_path).expect("probe single-process output");
-    let split_info = ffmpeg.probe(&split_path).expect("probe split output");
-    assert_eq!(normal_info.frame_count, Some(30));
-    assert_eq!(split_info.frame_count, Some(30));
-    for info in [&normal_info, &split_info] {
-        assert_eq!(info.width, 16);
-        assert_eq!(info.height, 16);
+    let normal_bytes = std::fs::read(&normal_path).expect("read single-process output");
+    let split_bytes = std::fs::read(&split_path).expect("read split output");
+    assert!(
+        normal_bytes.len() > 12,
+        "single-process MP4 output must not be empty"
+    );
+    assert_eq!(&normal_bytes[4..8], b"ftyp");
+    assert!(normal_bytes.windows(4).any(|window| window == b"avc1"));
+    assert_eq!(
+        normal_bytes, split_bytes,
+        "split output must be byte-identical to single-process output"
+    );
+
+    let (normal_frames, normal_audio) =
+        ninocut_codec::decode_native_mp4(&normal_bytes).expect("decode single-process output");
+    let (split_frames, split_audio) =
+        ninocut_codec::decode_native_mp4(&split_bytes).expect("decode split output");
+    assert!(normal_audio.is_none());
+    assert!(split_audio.is_none());
+    assert_eq!(normal_frames.len(), 30);
+    assert_eq!(split_frames.len(), 30);
+    for frame in normal_frames.iter().chain(split_frames.iter()) {
+        assert_eq!(frame.width(), 16);
+        assert_eq!(frame.height(), 16);
     }
 
-    let rate = FrameRate::new(30, 1).expect("frame rate");
     let mut decoded = Vec::new();
-    for index in [0u64, 15, 29] {
-        let left = ffmpeg
-            .decode_frame_at(&normal_path, index, rate, 16, 16)
-            .expect("decode single-process frame");
-        let right = ffmpeg
-            .decode_frame_at(&split_path, index, rate, 16, 16)
-            .expect("decode split frame");
+    for index in [0usize, 15, 29] {
+        let left = &normal_frames[index];
+        let right = &split_frames[index];
         assert_eq!(
-            left.pixels(),
-            right.pixels(),
+            left.rgba(),
+            right.rgba(),
             "frame {index} differs between single-process and split output"
         );
         decoded.push(left);
     }
     assert_ne!(
-        decoded[0].pixels(),
-        decoded[1].pixels(),
+        decoded[0].rgba(),
+        decoded[1].rgba(),
         "the test scene must animate so merge order is observable"
     );
     assert_ne!(
-        decoded[1].pixels(),
-        decoded[2].pixels(),
+        decoded[1].rgba(),
+        decoded[2].rgba(),
         "the test scene must animate so merge order is observable"
     );
 
@@ -205,10 +209,6 @@ fn render_split_matches_single_process_output() {
 
 #[test]
 fn render_split_reports_typed_failures() {
-    if ninocut_video::Ffmpeg::find().is_err() {
-        eprintln!("FFmpeg unavailable, skipping split failure test");
-        return;
-    }
     let root = unique_root("split-errors");
     let scene_path = root.join("scene.json");
     std::fs::write(

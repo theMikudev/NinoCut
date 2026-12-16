@@ -156,13 +156,6 @@ Every command supports `--json`; `capabilities --json` is the authoritative
 command list. Full guides live in [docs/](docs/) and
 [ROADMAP.md](ROADMAP.md).
 
-## Contributing
-
-NinoCut is maintained by theMikudev. See [CONTRIBUTING.md](CONTRIBUTING.md) for
-the development workflow, [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for
-collaboration expectations, and [SECURITY.md](SECURITY.md) for reporting
-security issues.
-
 ## Star history
 
 <a href="https://www.star-history.com/#theMikudev/NinoCut&Date">

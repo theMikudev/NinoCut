@@ -226,11 +226,6 @@ fn render_start_exports_an_mp4_range() {
     use ninocut_core::{Color, NodeId, Vec2, Vec3};
     use ninocut_scene::{Node, Scene};
 
-    if ninocut_video::Ffmpeg::find().is_err() {
-        eprintln!("FFmpeg unavailable, skipping CLI MP4 test");
-        return;
-    }
-
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -274,6 +269,11 @@ fn render_start_exports_an_mp4_range() {
     assert_eq!(response["ok"], true);
     assert_eq!(response["data"]["frames"], 3);
     assert!(output_path.metadata().unwrap().len() > 0);
+    let bytes = std::fs::read(&output_path).unwrap();
+    assert!(bytes.len() > 12);
+    assert_eq!(&bytes[4..8], b"ftyp");
+    assert!(bytes.windows(4).any(|window| window == b"avc1"));
+    assert!(bytes.windows(4).any(|window| window == b"avcC"));
 
     let _ = std::fs::remove_dir_all(root);
 }
@@ -885,10 +885,6 @@ fn render_muxes_a_wav_soundtrack() {
     use ninocut_core::{Color, NodeId, Vec2};
     use ninocut_scene::{Node, Scene};
 
-    if ninocut_video::Ffmpeg::find().is_err() {
-        eprintln!("FFmpeg unavailable, skipping CLI audio test");
-        return;
-    }
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -933,11 +929,18 @@ fn render_muxes_a_wav_soundtrack() {
         "audio render failed: {}",
         String::from_utf8_lossy(&render.stderr)
     );
-    let ffmpeg = ninocut_video::Ffmpeg::find().unwrap();
-    assert_eq!(
-        ffmpeg.audio_codec(&output).unwrap().as_deref(),
-        Some("aac")
-    );
+    let bytes = std::fs::read(&output).unwrap();
+    assert!(bytes.len() > 12);
+    assert_eq!(&bytes[4..8], b"ftyp");
+    assert!(bytes.windows(4).any(|window| window == b"avc1"));
+    assert!(bytes.windows(4).any(|window| window == b"avcC"));
+    assert!(bytes.windows(4).any(|window| window == b"mp4a"));
+    assert!(bytes.windows(4).any(|window| window == b"esds"));
+    let (frames, audio) = ninocut_codec::decode_native_mp4(&bytes).unwrap();
+    assert_eq!(frames.len(), 6);
+    let audio = audio.expect("native MP4 must contain audio");
+    assert_eq!(audio.sample_rate(), 48_000);
+    assert_eq!(audio.channels(), 2);
     let _ = std::fs::remove_dir_all(root);
 }
 
