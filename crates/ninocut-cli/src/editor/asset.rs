@@ -1,0 +1,628 @@
+//! Project asset management: list, import, remove, relink, and info.
+
+use std::io::{BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use ninocut_core::{AssetId, ErrorCode, ErrorInfo};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+use crate::editor::common::{
+    finish, load_project, parse_asset_id, project_payload, save_project,
+};
+use crate::editor_cli::AssetCommand;
+use crate::output::Output;
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+const SUPPORTED_ASSET_EXTENSIONS: &[&str] = &["png", "glb", "gltf", "mp4", "webm", "avi", "wav"];
+
+fn extension_of(path: &str) -> Option<String> {
+    Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+}
+
+fn asset_kind(relative: &str) -> &'static str {
+    match extension_of(relative).as_deref() {
+        Some("png") => "image",
+        Some("glb" | "gltf") => "mesh",
+        Some("mp4") => "video_mp4",
+        Some("webm") => "video_webm",
+        Some("avi") => "video_avi",
+        Some("wav") => "audio_wav",
+        _ => "unsupported",
+    }
+}
+
+fn ensure_supported_extension(relative: &str, label: &str) -> Result<(), ErrorInfo> {
+    let extension = extension_of(relative).ok_or_else(|| {
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("{label} `{relative}` has no file extension; expected png, glb, gltf, mp4, webm, avi, or wav"),
+        )
+    })?;
+    if !SUPPORTED_ASSET_EXTENSIONS.contains(&extension.as_str()) {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "{label} `{relative}` has unsupported extension `{extension}`; expected png, glb, gltf, mp4, webm, avi, or wav"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn normalize_relative_path(value: &str) -> Result<String, ErrorInfo> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "asset path must not be empty",
+        ));
+    }
+    if trimmed.starts_with('/') || trimmed.starts_with('\\') {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "asset path must be relative",
+        ));
+    }
+    let normalized = trimmed.replace('\\', "/");
+    let mut parts = Vec::new();
+    for part in normalized.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                "asset path must contain only normal relative path segments",
+            ));
+        }
+        if part.contains(':') || part.chars().any(char::is_control) {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                "asset path contains characters that are not portable",
+            ));
+        }
+        parts.push(part);
+    }
+    if parts.is_empty() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "asset path must not be empty",
+        ));
+    }
+    Ok(parts.join("/"))
+}
+
+fn validate_filename(value: &str) -> Result<String, ErrorInfo> {
+    let name = value.trim();
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.starts_with('.')
+        || name.contains('/')
+        || name.contains('\\')
+        || name.chars().any(char::is_control)
+        || name.chars().any(|character| matches!(character, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+    {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("invalid asset file name `{value}`: use one portable file name without path separators"),
+        ));
+    }
+    ensure_supported_extension(name, "asset file name")?;
+    Ok(name.to_owned())
+}
+
+fn sanitize_source_filename(source: &Path) -> Result<String, ErrorInfo> {
+    let raw = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("source file has no portable file name: {}", source.display()),
+            )
+        })?;
+    let extension = extension_of(raw).ok_or_else(|| {
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("source file has no extension; expected png, glb, gltf, mp4, webm, avi, or wav: {}", source.display()),
+        )
+    })?;
+    if !SUPPORTED_ASSET_EXTENSIONS.contains(&extension.as_str()) {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "unsupported asset extension `{extension}`; expected png, glb, gltf, mp4, webm, avi, or wav"
+            ),
+        ));
+    }
+    let stem = Path::new(raw)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("asset");
+    let mut sanitized = String::new();
+    for character in stem.chars() {
+        if character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-') {
+            sanitized.push(character);
+        } else {
+            sanitized.push('-');
+        }
+    }
+    let sanitized = sanitized.trim_matches(|character| character == '.' || character == '-' || character == '_');
+    let sanitized = if sanitized.is_empty() {
+        "asset"
+    } else {
+        sanitized
+    };
+    let candidate = format!("{sanitized}.{extension}");
+    validate_filename(&candidate)
+}
+
+fn canonical_project_dir(project_file: &Path) -> Result<PathBuf, ErrorInfo> {
+    let directory = project_file.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::canonicalize(directory)
+        .map_err(|error| ErrorInfo::io("resolve project directory", error))
+}
+
+fn resolve_relative_in_project(
+    project_dir: &Path,
+    relative: &str,
+    must_exist: bool,
+) -> Result<PathBuf, ErrorInfo> {
+    if must_exist {
+        let candidate = project_dir.join(relative);
+        let canonical_dir = std::fs::canonicalize(project_dir)
+            .map_err(|error| ErrorInfo::io("resolve project directory", error))?;
+        let canonical = std::fs::canonicalize(&candidate).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                ErrorInfo::new(
+                    ErrorCode::NotFound,
+                    format!("asset file does not exist: {}", candidate.display()),
+                )
+            } else {
+                ErrorInfo::io("resolve asset file", error)
+            }
+        })?;
+        if !crate::session::is_within(&canonical_dir, &canonical) {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidState,
+                format!("asset file escapes the project directory: {relative}"),
+            ));
+        }
+        Ok(candidate)
+    } else {
+        Ok(project_dir.join(relative))
+    }
+}
+
+fn hash_file(path: &Path) -> Result<(String, u64), ErrorInfo> {
+    let file = std::fs::File::open(path)
+        .map_err(|error| ErrorInfo::io("open asset file", error))?;
+    let mut reader = BufReader::new(file);
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    let mut size = 0u64;
+    loop {
+        let read = reader
+            .read(&mut buffer)
+            .map_err(|error| ErrorInfo::io("read asset file", error))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        size += read as u64;
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    Ok((hex, size))
+}
+
+fn copy_atomically(source: &Path, destination: &Path) -> Result<(), ErrorInfo> {
+    let parent = destination.parent().ok_or_else(|| {
+        ErrorInfo::new(ErrorCode::InvalidArgument, "asset destination has no parent directory")
+    })?;
+    std::fs::create_dir_all(parent)
+        .map_err(|error| ErrorInfo::io("create project assets directory", error))?;
+    let name = destination
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("asset");
+    let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temporary = parent.join(format!(
+        ".{name}.tmp-{}-{counter}",
+        std::process::id()
+    ));
+    let result = (|| -> Result<(), ErrorInfo> {
+        let source_file = std::fs::File::open(source)
+            .map_err(|error| ErrorInfo::io("open asset source", error))?;
+        let mut reader = BufReader::new(source_file);
+        let temp_file = std::fs::File::create(&temporary)
+            .map_err(|error| ErrorInfo::io("create temporary asset file", error))?;
+        let mut writer = std::io::BufWriter::new(temp_file);
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            let read = reader
+                .read(&mut buffer)
+                .map_err(|error| ErrorInfo::io("read asset source", error))?;
+            if read == 0 {
+                break;
+            }
+            writer
+                .write_all(&buffer[..read])
+                .map_err(|error| ErrorInfo::io("write temporary asset file", error))?;
+        }
+        writer
+            .flush()
+            .map_err(|error| ErrorInfo::io("flush temporary asset file", error))?;
+        writer
+            .get_ref()
+            .sync_all()
+            .map_err(|error| ErrorInfo::io("sync temporary asset file", error))?;
+        drop(writer);
+        std::fs::rename(&temporary, destination)
+            .map_err(|error| ErrorInfo::io("finish asset import", error))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
+
+fn asset_references(project: &ninocut_engine::Project, asset: &AssetId) -> Vec<serde_json::Value> {
+    let mut references = Vec::new();
+    for reference in project.scene.asset_references() {
+        if &reference.asset == asset {
+            references.push(json!({
+                "kind": "node",
+                "node": reference.node.to_string(),
+                "usage": reference.usage,
+            }));
+        }
+    }
+    if let Some(timeline) = &project.timeline {
+        for track in &timeline.tracks {
+            for clip in &track.clips {
+                if clip.asset.as_ref() == Some(asset) {
+                    references.push(json!({
+                        "kind": "timeline_clip",
+                        "track": track.id.to_string(),
+                        "clip": clip.id.to_string(),
+                    }));
+                }
+            }
+        }
+    }
+    references
+}
+
+fn entry_json(
+    project: &ninocut_engine::Project,
+    project_dir: &Path,
+    asset: &AssetId,
+    relative: &str,
+) -> Result<serde_json::Value, ErrorInfo> {
+    let path = project_dir.join(relative);
+    let metadata = std::fs::metadata(&path).ok();
+    let exists = metadata.as_ref().is_some_and(std::fs::Metadata::is_file);
+    let size_bytes = metadata.filter(std::fs::Metadata::is_file).map(|m| m.len());
+    let sha256 = if exists {
+        Some(hash_file(&path)?.0)
+    } else {
+        None
+    };
+    Ok(json!({
+        "id": asset.to_string(),
+        "path": relative,
+        "absolute_path": path.display().to_string(),
+        "kind": asset_kind(relative),
+        "exists": exists,
+        "size_bytes": size_bytes,
+        "sha256": sha256,
+        "references": asset_references(project, asset),
+    }))
+}
+
+pub fn dispatch(
+    command: AssetCommand,
+    session_id: Option<&str>,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    match command {
+        AssetCommand::List {
+            project: project_arg,
+        } => {
+            let (project_file, project) = load_project(project_arg.project, session_id)?;
+            let project_dir = project_file.parent().unwrap_or_else(|| Path::new("."));
+            let mut assets = Vec::new();
+            for (asset, relative) in &project.assets {
+                assets.push(entry_json(&project, project_dir, asset, relative)?);
+            }
+            let count = assets.len();
+            let mut payload = project_payload(&project_file, session_id);
+            payload["assets"] = json!(assets);
+            payload["count"] = json!(count);
+            if output.is_json() {
+                output.success("asset.list", &payload)
+            } else if assets.is_empty() {
+                println!("no assets in {}", project_file.display());
+                Ok(())
+            } else {
+                for entry in &assets {
+                    println!(
+                        "{} {} ({}) exists={} size={} refs={}",
+                        entry["id"].as_str().unwrap_or("?"),
+                        entry["path"].as_str().unwrap_or("?"),
+                        entry["kind"].as_str().unwrap_or("?"),
+                        entry["exists"],
+                        entry["size_bytes"],
+                        entry["references"].as_array().map_or(0, Vec::len)
+                    );
+                }
+                Ok(())
+            }
+        }
+        AssetCommand::Import {
+            source,
+            id,
+            filename,
+            overwrite,
+            project: project_arg,
+        } => {
+            let (project_file, mut project) = load_project(project_arg.project, session_id)?;
+            let record = crate::active_session(session_id)?;
+            let source = crate::session::ensure_within(&record.folder, &source)?;
+            let asset_id = parse_asset_id(&id)?;
+            let source_metadata = std::fs::metadata(&source).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    ErrorInfo::new(
+                        ErrorCode::NotFound,
+                        format!("asset source does not exist: {}", source.display()),
+                    )
+                } else {
+                    ErrorInfo::io("read asset source metadata", error)
+                }
+            })?;
+            if !source_metadata.is_file() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("asset source is not a regular file: {}", source.display()),
+                ));
+            }
+            let file_name = match filename {
+                Some(value) => validate_filename(&value)?,
+                None => sanitize_source_filename(&source)?,
+            };
+            let relative = format!("assets/{file_name}");
+            if let Some(existing) = project.assets.get(&asset_id) {
+                if existing != &relative && !overwrite {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidState,
+                        format!(
+                            "asset `{asset_id}` already maps to `{existing}`; pass --overwrite to replace the mapping"
+                        ),
+                    ));
+                }
+            }
+            let project_dir = project_file.parent().unwrap_or_else(|| Path::new("."));
+            let destination = project_dir.join("assets").join(&file_name);
+            let canonical_source = std::fs::canonicalize(&source)
+                .map_err(|error| ErrorInfo::io("resolve asset source", error))?;
+            let destination_exists = destination.is_file();
+            let same_as_source = destination_exists
+                && std::fs::canonicalize(&destination)
+                    .map(|canonical| canonical == canonical_source)
+                    .unwrap_or(false);
+            let (source_sha256, source_size) = hash_file(&source)?;
+            let mut copied = false;
+            let mut reused = false;
+            let mut overwritten = false;
+            if same_as_source {
+                reused = true;
+            } else if destination_exists {
+                let (existing_sha256, existing_size) = hash_file(&destination)?;
+                if existing_sha256 == source_sha256 && existing_size == source_size {
+                    reused = true;
+                } else if !overwrite {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidState,
+                        format!(
+                            "asset destination `{}` already exists with different content; pass --overwrite or --filename",
+                            destination.display()
+                        ),
+                    ));
+                } else {
+                    copy_atomically(&source, &destination)?;
+                    copied = true;
+                    overwritten = true;
+                }
+            } else {
+                copy_atomically(&source, &destination)?;
+                copied = true;
+            }
+            let previous_path = project.assets.insert(asset_id.clone(), relative.clone());
+            save_project(&project_file, &project, session_id)?;
+            let mut payload = project_payload(&project_file, session_id);
+            payload["id"] = json!(asset_id.to_string());
+            payload["path"] = json!(relative);
+            payload["absolute_path"] = json!(destination.display().to_string());
+            payload["source"] = json!(source.display().to_string());
+            payload["kind"] = json!(asset_kind(&relative));
+            payload["size_bytes"] = json!(source_size);
+            payload["sha256"] = json!(source_sha256);
+            payload["copied"] = json!(copied);
+            payload["reused"] = json!(reused);
+            payload["overwritten"] = json!(overwritten);
+            payload["previous_path"] = json!(previous_path);
+            payload["assets"] = json!(project.assets.len());
+            finish(
+                output,
+                "asset.import",
+                payload,
+                format!(
+                    "imported asset `{asset_id}` from {} to {}{}",
+                    source.display(),
+                    relative,
+                    if copied {
+                        if overwritten { " (overwritten)" } else { "" }
+                    } else {
+                        " (reused existing bytes)"
+                    }
+                ),
+            )
+        }
+        AssetCommand::Remove {
+            asset,
+            delete_file,
+            force,
+            project: project_arg,
+        } => {
+            let (project_file, mut project) = load_project(project_arg.project, session_id)?;
+            let asset_id = parse_asset_id(&asset)?;
+            let relative = project.assets.get(&asset_id).cloned().ok_or_else(|| {
+                ErrorInfo::new(
+                    ErrorCode::NotFound,
+                    format!("asset `{asset_id}` does not exist"),
+                )
+            })?;
+            let references = asset_references(&project, &asset_id);
+            if !references.is_empty() && !force {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidState,
+                    format!(
+                        "asset `{asset_id}` is referenced {} time(s); pass --force to remove the mapping anyway",
+                        references.len()
+                    ),
+                ));
+            }
+            project.assets.remove(&asset_id);
+            let mut deleted = false;
+            let mut delete_skipped = None;
+            if delete_file {
+                let still_used = project.assets.values().any(|other| other == &relative);
+                if still_used {
+                    delete_skipped = Some("another asset id maps to the same file");
+                } else if !relative.starts_with("assets/") {
+                    delete_skipped = Some("mapped path is outside the assets/ directory");
+                } else {
+                    let project_dir = project_file.parent().unwrap_or_else(|| Path::new("."));
+                    let assets_dir = canonical_project_dir(&project_file)?.join("assets");
+                    let candidate = resolve_relative_in_project(project_dir, &relative, true)?;
+                    let canonical = std::fs::canonicalize(&candidate)
+                        .map_err(|error| ErrorInfo::io("resolve asset file", error))?;
+                    if !crate::session::is_within(&assets_dir, &canonical) {
+                        delete_skipped = Some("mapped path escapes the assets/ directory");
+                    } else {
+                        std::fs::remove_file(&canonical)
+                            .map_err(|error| ErrorInfo::io("delete asset file", error))?;
+                        deleted = true;
+                    }
+                }
+            }
+            save_project(&project_file, &project, session_id)?;
+            let mut payload = project_payload(&project_file, session_id);
+            payload["id"] = json!(asset_id.to_string());
+            payload["removed"] = json!(true);
+            payload["path"] = json!(relative);
+            payload["references"] = json!(references);
+            payload["deleted_file"] = json!(deleted);
+            payload["delete_skipped"] = json!(delete_skipped);
+            payload["assets"] = json!(project.assets.len());
+            finish(
+                output,
+                "asset.remove",
+                payload,
+                format!(
+                    "removed asset `{asset_id}`{}",
+                    if deleted { " and deleted its file" } else { "" }
+                ),
+            )
+        }
+        AssetCommand::Relink {
+            asset,
+            path,
+            project: project_arg,
+        } => {
+            let (project_file, mut project) = load_project(project_arg.project, session_id)?;
+            let asset_id = parse_asset_id(&asset)?;
+            if !project.assets.contains_key(&asset_id) {
+                return Err(ErrorInfo::new(
+                    ErrorCode::NotFound,
+                    format!("asset `{asset_id}` does not exist"),
+                ));
+            }
+            let relative = normalize_relative_path(&path)?;
+            ensure_supported_extension(&relative, "asset path")?;
+            let project_dir = project_file.parent().unwrap_or_else(|| Path::new("."));
+            let resolved = resolve_relative_in_project(project_dir, &relative, true)?;
+            if !resolved.is_file() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::NotFound,
+                    format!("asset file does not exist: {}", resolved.display()),
+                ));
+            }
+            let previous = project
+                .assets
+                .insert(asset_id.clone(), relative.clone());
+            save_project(&project_file, &project, session_id)?;
+            let mut payload = project_payload(&project_file, session_id);
+            payload["id"] = json!(asset_id.to_string());
+            payload["path"] = json!(relative);
+            payload["previous_path"] = json!(previous);
+            payload["absolute_path"] = json!(resolved.display().to_string());
+            payload["relinked"] = json!(true);
+            finish(
+                output,
+                "asset.relink",
+                payload,
+                format!("relinked asset `{asset_id}` to {relative}"),
+            )
+        }
+        AssetCommand::Info {
+            asset,
+            project: project_arg,
+        } => {
+            let (project_file, project) = load_project(project_arg.project, session_id)?;
+            let asset_id = parse_asset_id(&asset)?;
+            let relative = project.assets.get(&asset_id).cloned().ok_or_else(|| {
+                ErrorInfo::new(
+                    ErrorCode::NotFound,
+                    format!("asset `{asset_id}` does not exist"),
+                )
+            })?;
+            let project_dir = project_file.parent().unwrap_or_else(|| Path::new("."));
+            let entry = entry_json(&project, project_dir, &asset_id, &relative)?;
+            let mut payload = project_payload(&project_file, session_id);
+            payload["asset"] = entry.clone();
+            payload["references"] = entry["references"].clone();
+            if let (Some(target), Some(source)) = (payload.as_object_mut(), entry.as_object()) {
+                for (key, value) in source {
+                    if key != "references" {
+                        target.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+            if output.is_json() {
+                output.success("asset.info", &payload)
+            } else {
+                println!(
+                    "asset `{}` {} ({}) exists={} size={} sha256={}",
+                    asset_id,
+                    relative,
+                    asset_kind(&relative),
+                    entry["exists"],
+                    entry["size_bytes"],
+                    entry["sha256"]
+                );
+                Ok(())
+            }
+        }
+    }
+}

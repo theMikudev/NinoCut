@@ -8,16 +8,17 @@
 > rasterization, resources, schemas, and the local daemon are implemented.
 > Clean Windows validation runs on GitHub-hosted `windows-latest`, context-free
 > audits passed after fixes, and code signing is waived by user decision
-> (2026-12-15). Post-1.0 milestones M12-M20 are implemented: concurrent
+> (2026-12-15). Post-1.0 milestones M12-M21 are implemented: concurrent
 > sessions, the HTML/CSS-only bridge, native codecs, the bundled offline
 > TTS/STT runtime; M16 release-artifact scope and M17 repository presentation
 > and GitHub automation; M18 current-frame HTML export with per-node raster
 > fallback and parity metadata; M19 normal-editor engine model extensions
 > (masks, native gradients, vector paths, glow/color-adjust effects, clip
 > fades, track gain/pan/solo, slide/dip transitions, deterministic 48 kHz
-> timeline mixer); and M20 folder-owned session state, watcher autosave, strict
-> active session IDs, and resume. GPU 3D, partial region re-render, split
-> rendering, and the 2-hour soak are implemented.
+> timeline mixer); M20 folder-owned session state, watcher autosave, strict
+> active session IDs, and resume; and M21 the full AI-agent-first editor CLI.
+> GPU 3D, partial region re-render, split rendering, and the 2-hour soak are
+> implemented.
 >
 > Last updated: 2026-12-16.
 
@@ -658,11 +659,11 @@ deterministic 48 kHz stereo timeline mixing, and synchronized scene/project/
 checkpoint schemas. CPU reference implements all features deterministically;
 GPU-selected rendering reports `gpu_cpu_fallback` for CPU-reference-only
 layers. Existing scene/project/timeline JSON and content hashes are preserved.
-ADR 0013. CLI authoring for these fields is tracked for the CLI layer.
+ADR 0013. CLI authoring for these fields is delivered by M21.
 Current-frame HTML export consumes these features (ADR 0014 amendment): SVG
 paths, per-node tiles for masks/native gradients/effects, generic/Bool
 animation metadata, and clip fade/track gain-pan-solo/slide/dip timeline
-metadata. CLI authoring for the new fields remains a separate layer.
+metadata.
 
 ### M20 - Folder-owned session watcher and strict session IDs (implemented)
 
@@ -678,6 +679,30 @@ reported by `session list/show`; project saves are atomic temp+fsync+rename;
 every project/media/output command (including `project export-html --frame/--fps/
 --backend`) requires an active session ID; legacy implicit `session.json`
 fallback and v2 global records were removed. ADR 0016.
+
+### M21 - Full AI-agent-first editor CLI under strict sessions (implemented)
+
+Completed ADR 0015 for the M18/M19/M20 engine and session model. Every editor
+command requires an active folder-owned session ID, resolves the project via
+the shared strict helper, contains project, asset-source, file-input, and
+output paths inside the session folder, saves atomically, and notifies the
+session watcher. Added first-class CLI support for M19 node masks (`node mask
+add|update|remove|list` plus show/bounds exposure), native linear/radial
+`fill_gradient`/`stroke_gradient` with JSON or structured flags and mutual
+exclusion validation, vector `path` nodes with commands JSON/file, closed and
+fill-rule fields, `color_adjust` and `glow` effects, `generic.bool:<name>`
+animation and documented M19 generic channel names, clip `fade_in`/`fade_out`,
+track `gain`/`pan`/`solo`, transitions `slide`/`dip_to_color`, and CLI
+timeline MP4 mixing delegated to the deterministic engine mixer. `project
+export-html` is covered with `--frame`/`--fps`/`--backend` under strict
+session containment and M19 scene features, with tests asserting stable
+payload fields rather than pinning HTML parity classes. Updated capabilities,
+`docs/editor-cli.md`, ADR 0015 amendment, README, skills, and integration
+tests (`tests/editor_cli.rs` plus `tests/editor_cli_m21.rs`) covering all
+commands, typed errors, strict-session failures, containment, roundtrips,
+deterministic JSON, and decoded audio output changes for gain/pan/fade/solo.
+The CLI runs parsing/dispatch on a 16 MiB-stack worker thread to keep the
+expanded surface safe on Windows debug builds.
 
 ## 11. Status and change policy
 
@@ -716,6 +741,12 @@ fallback and v2 global records were removed. ADR 0016.
 | Scope intake | User requirements tracked into M12-M17: concurrent folder sessions, HTML/CSS-only bridge, native Rust codecs, TTS/STT, release artifacts, and repository presentation | Remaining M14/M15/M16 work tracked above |
 | Skills | Seven `SKILL.md` files under `skills/`, embedded by self-install | Real-world recipe tests |
 | JavaScript | 18 runtime tests (sandbox, virtual clock, DOM, budgets) + engine scripting tests; `project run-script` CLI test; dirty-region render API | More DOM APIs |
+
+### 2026-12-16
+
+| Area | Evidence | Remaining |
+| --- | --- | --- |
+| Editor CLI (M21) | `tests/editor_cli.rs` and `tests/editor_cli_m21.rs`: 16 integration tests cover all command groups including masks, gradients, paths, color-adjust/glow effects, generic-bool animation, timeline fades/track mixer fields/transitions, rendered MP4 audio gain/pan/fade/solo behavior, HTML frame export, strict-session `invalid_state` for every command, containment, roundtrips, and deterministic JSON; workspace check and CLI/engine/scene/anim tests verified on Linux and Windows through the branch-only GitHub Actions workflow for ADR 0015 | Future engine primitives need additive CLI flags |
 
 This log records evidence, not milestone completion. A milestone is complete
 only when its acceptance section says so.

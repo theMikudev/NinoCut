@@ -12,26 +12,13 @@ and keep project/media/output paths inside that folder.
 HTML/CSS is an authoring bridge to native layers, not a browser. Unsupported
 properties appear in render warnings.
 
-Add a `kind: "html"` node to the scene:
+Every project/editor command requires an active folder-owned session ID; pass paths inside the session folder (or omit `--project` to use the session's open project)
+(`ninocut session start --folder <existing-dir> --json`; keep `<ID>`).
+Create an `html` node with explicit CLI flags (inline markup or a
+size-limited UTF-8 `--markup-file` inside the session folder):
 
-```json
-{
-  "id": "card",
-  "transform": {
-    "position": { "x": 40.0, "y": 40.0, "z": 0.0 },
-    "rotation": { "x": 0.0, "y": 0.0, "z": 0.0 },
-    "scale": { "x": 1.0, "y": 1.0, "z": 1.0 },
-    "anchor": { "x": 0.0, "y": 0.0 }
-  },
-  "visible": true,
-  "opacity": 1.0,
-  "blend_mode": "normal",
-  "material": {},
-  "effects": [],
-  "kind": "html",
-  "markup": "<div style='width:320px;height:180px;background:#101820;color:#7ee7b0;font-size:32px;padding:24px'>NinoCut</div>",
-  "size": { "x": 320.0, "y": 180.0 }
-}
+```pwsh
+ninocut node create --kind html --id card --markup "<div id='card' style='width:320px;height:180px;background:#101820;color:#7ee7b0;font-size:32px;padding:24px'>NinoCut</div>" --size 320,180 --session-id <ID> --json
 ```
 
 `size` is the viewport; layout starts at the node's local origin. The node
@@ -56,14 +43,26 @@ To turn every HTML box into an addressable native scene node (group +
 background rect + text nodes with `html:<id>` IDs), run:
 
 ```pwsh
-ninocut project materialize-html --session-id <ID> --project project.json --json
+ninocut project materialize-html --session-id <ID> --json
+```
+
+Create or update HTML nodes through the CLI (markup can be inline or read
+from a size-limited UTF-8 file; under a session the file must stay in the
+session folder):
+
+```pwsh
+ninocut node create --kind html --id html-card --markup-file scene.html --size 320,180 --session-id <ID> --json
+ninocut node update html-card --markup-file scene.html --session-id <ID> --json
 ```
 
 To force a deterministic interaction style without a mouse:
 
 ```pwsh
-ninocut project state --session-id <ID> --node html-card --element card --state hover --project project.json --json
-ninocut project state --session-id <ID> --node html-card --element card --state hover --clear --project project.json --json
+ninocut project state --session-id <ID> --node html-card --element card --state hover --json
+ninocut project state --session-id <ID> --node html-card --element card --state hover --clear --json
+```
+
+ninocut project state --session-id <ID> --list --node html-card --json
 ```
 
 Forced states affect static HTML rendering, capture, inspect, and
@@ -81,7 +80,7 @@ through the real renderer pipeline (animations, decoded images/videos, HTML
 states, fonts, timeline overlays, and the selected backend):
 
 ```pwsh
-ninocut project export-html --session-id <ID> --project project.json --frame 45 --fps 30 --backend cpu --output .\frame-045.html --json
+ninocut project export-html --session-id <ID> --frame 45 --fps 30 --backend cpu --output .\frame-045.html --json
 ```
 
 `--frame` defaults to 0; `--fps` defaults to the project fps (30/1 for a bare

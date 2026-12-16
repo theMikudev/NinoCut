@@ -1,0 +1,45 @@
+//! AI-agent-first editor CLI handlers.
+
+pub mod animation;
+pub mod asset;
+pub mod common;
+pub mod node;
+pub mod project;
+pub mod timeline;
+
+use ninocut_core::ErrorInfo;
+
+use crate::editor_cli::{AnimationCommand, AssetCommand, NodeCommand, TimelineCommand};
+use crate::output::Output;
+
+pub fn dispatch_node(
+    command: NodeCommand,
+    session_id: Option<&str>,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    node::dispatch(command, session_id, output)
+}
+
+pub fn dispatch_asset(
+    command: AssetCommand,
+    session_id: Option<&str>,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    asset::dispatch(command, session_id, output)
+}
+
+pub fn dispatch_animation(
+    command: AnimationCommand,
+    session_id: Option<&str>,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    animation::dispatch(command, session_id, output)
+}
+
+pub fn dispatch_timeline(
+    command: TimelineCommand,
+    session_id: Option<&str>,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    timeline::dispatch(command, session_id, output)
+}

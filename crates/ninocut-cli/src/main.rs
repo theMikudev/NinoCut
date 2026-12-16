@@ -2,6 +2,8 @@
 
 mod cli;
 mod daemon_mode;
+mod editor;
+mod editor_cli;
 mod evidence;
 mod github_install;
 mod otio_import;
@@ -35,7 +37,7 @@ use ninocut_daemon::{ClientMessage, Request, Response};
 use ninocut_engine::{
     html_node_has_element, AssetMap, EngineError, HtmlFrameExportOptions, HtmlStates,
     HtmlTimelineMetadata, InteractionState, Project, RenderOptions, RenderWarning, SceneRenderer,
-    PROJECT_SCHEMA,
+    TimelineAudioBuffer, PROJECT_SCHEMA,
 };
 use ninocut_install::{
     InstallError, InstallLayout, InstallManifest, InstallRequest, Installer, UninstallOptions,
@@ -44,7 +46,7 @@ use ninocut_install::{
 use ninocut_update::{plan_from_layout, SystemProcessBoundary, UpdateRequest, Updater};
 use ninocut_plugins::{InstalledPlugin, PluginError, PluginRegistry};
 use ninocut_render::Backend;
-use ninocut_scene::{Node, NodeKind, Scene, SceneSnapshot};
+use ninocut_scene::{NodeKind, Scene, SceneSnapshot};
 use ninocut_verify::{compare, FrameImage, VerifyError};
 use output::Output;
 
@@ -52,6 +54,24 @@ fn main() -> ExitCode {
     if let Some(code) = session_watcher::maybe_run() {
         return code;
     }
+    // The Windows main thread reserves a 1 MiB stack in debug builds. The
+    // clap builder for the complete command surface plus dispatch frames can
+    // exceed that, so run the CLI on a dedicated thread with a deterministic
+    // larger stack, matching the inference worker's Windows approach.
+    match std::thread::Builder::new()
+        .name("ninocut-main".to_owned())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(run_cli)
+    {
+        Ok(handle) => match handle.join() {
+            Ok(code) => code,
+            Err(payload) => std::panic::resume_unwind(payload),
+        },
+        Err(_) => run_cli(),
+    }
+}
+
+fn run_cli() -> ExitCode {
     if let Some(code) = daemon_mode::maybe_run() {
         return code;
     }
@@ -255,6 +275,10 @@ fn dispatch(
         Command::Ai { command } => dispatch_ai(command, session_id, output),
         Command::Codec { command } => dispatch_codec(command, session_id, output),
         Command::Project { command } => dispatch_project(command, session_id, output),
+        Command::Node { command } => editor::dispatch_node(command, session_id, output),
+        Command::Asset { command } => editor::dispatch_asset(command, session_id, output),
+        Command::Animation { command } => editor::dispatch_animation(command, session_id, output),
+        Command::Timeline { command } => editor::dispatch_timeline(command, session_id, output),
         Command::Session { command } => dispatch_session(command, session_id, output),
         Command::Checkpoint { command } => dispatch_checkpoint(command, session_id, output),
         Command::Render { command } => dispatch_render(command, session_id, output),
@@ -435,6 +459,62 @@ fn capabilities() -> Vec<Capability> {
         "project.state",
         "project.open",
         "project.close",
+        "project.info",
+        "project.update",
+        "project.validate",
+        "project.save",
+        "node.create",
+        "node.list",
+        "node.show",
+        "node.bounds",
+        "node.tree",
+        "node.update",
+        "node.delete",
+        "node.duplicate",
+        "node.reparent",
+        "node.reorder",
+        "node.effect.add",
+        "node.effect.update",
+        "node.effect.remove",
+        "node.effect.list",
+        "node.mask.add",
+        "node.mask.update",
+        "node.mask.remove",
+        "node.mask.list",
+        "asset.list",
+        "asset.import",
+        "asset.remove",
+        "asset.relink",
+        "asset.info",
+        "animation.clip.add",
+        "animation.clip.remove",
+        "animation.clip.list",
+        "animation.clip.show",
+        "animation.channel.add",
+        "animation.channel.remove",
+        "animation.channel.list",
+        "animation.keyframe.add",
+        "animation.keyframe.update",
+        "animation.keyframe.remove",
+        "animation.keyframe.list",
+        "timeline.info",
+        "timeline.create",
+        "timeline.set-duration",
+        "timeline.set-in-out",
+        "timeline.track.add",
+        "timeline.track.update",
+        "timeline.track.remove",
+        "timeline.track.list",
+        "timeline.clip.add",
+        "timeline.clip.update",
+        "timeline.clip.remove",
+        "timeline.clip.list",
+        "timeline.transition.set",
+        "timeline.transition.clear",
+        "timeline.marker.add",
+        "timeline.marker.update",
+        "timeline.marker.remove",
+        "timeline.marker.list",
         "session.start",
         "session.list",
         "session.show",
@@ -1926,67 +2006,9 @@ fn dispatch_project(
             fill,
             text,
             project,
-        } => {
-            let session_id_value = session_required(session_id)?;
-            let project_file = resolve_project_path(project, session_id)?;
-            let mut project = Project::load(&project_file).map_err(engine_error)?;
-            let node_id = NodeId::new(id.clone()).map_err(|error| {
-                ErrorInfo::new(ErrorCode::InvalidArgument, format!("invalid node id: {error}"))
-            })?;
-            let position = parse_vec2(&position, "position")?;
-            let size = parse_vec2(&size, "size")?;
-            if size.x <= 0.0 || size.y <= 0.0 {
-                return Err(ErrorInfo::new(
-                    ErrorCode::InvalidArgument,
-                    "size must be positive",
-                ));
-            }
-            let color = parse_color(&fill)?;
-            let node_kind = match kind.as_str() {
-                "rect" => NodeKind::rect(size),
-                "ellipse" => NodeKind::ellipse(ninocut_core::Vec2::new(size.x * 0.5, size.y * 0.5)),
-                "text" => NodeKind::text(text.ok_or_else(|| {
-                    ErrorInfo::new(
-                        ErrorCode::InvalidArgument,
-                        "text nodes require --text",
-                    )
-                })?),
-                other => {
-                    return Err(ErrorInfo::new(
-                        ErrorCode::InvalidArgument,
-                        format!("unknown node kind {other}; use rect, ellipse, or text"),
-                    ));
-                }
-            };
-            let mut node = Node::new(node_id.clone(), node_kind);
-            node.transform.position = ninocut_core::Vec3::new(position.x, position.y, 0.0);
-            if matches!(node.kind, NodeKind::Rect { .. } | NodeKind::Ellipse { .. }) {
-                node.material.fill = Some(color);
-            }
-            project.scene.add_node(node).map_err(|error| {
-                ErrorInfo::new(ErrorCode::InvalidState, format!("add node: {error}"))
-            })?;
-            project.save(&project_file).map_err(engine_error)?;
-            session::notify_project_changed(session_id_value)?;
-            let mut payload = serde_json::json!({
-                "project": project_file.display().to_string(),
-                "node": node_id.to_string(),
-                "kind": node_id.as_str(),
-                "nodes": project.scene.node_count(),
-            });
-            attach_session(&mut payload, session_id);
-            if output.is_json() {
-                output.success("project.add-node", &payload)
-            } else {
-                println!(
-                    "added {} node '{}' ({} node(s) total)",
-                    node_id,
-                    kind,
-                    project.scene.node_count()
-                );
-                Ok(())
-            }
-        }
+        } => editor::node::legacy_add_node(
+            kind, id, position, size, fill, text, project, session_id, output,
+        ),
         ProjectCommand::AddPreset {
             preset,
             node,
@@ -2268,96 +2290,22 @@ fn dispatch_project(
             element,
             state,
             clear,
+            list,
             project,
-        } => {
-            let session_id_value = session_required(session_id)?;
-            let project_file = resolve_project_path(project, session_id)?;
-            let mut project = Project::load(&project_file).map_err(engine_error)?;
-            let node_id = NodeId::new(node.clone()).map_err(|error| {
-                ErrorInfo::new(ErrorCode::InvalidArgument, format!("invalid node id: {error}"))
-            })?;
-            let Some(scene_node) = project.scene.node(&node_id) else {
-                return Err(ErrorInfo::new(
-                    ErrorCode::NotFound,
-                    format!("scene node {node} does not exist"),
-                ));
-            };
-            if !matches!(scene_node.kind, NodeKind::Html { .. }) {
-                return Err(ErrorInfo::new(
-                    ErrorCode::InvalidArgument,
-                    format!("node {node} is not an HTML node"),
-                ));
-            }
-            let state = match state {
-                Some(value) => Some(InteractionState::parse(&value).ok_or_else(|| {
-                    ErrorInfo::new(
-                        ErrorCode::InvalidArgument,
-                        format!(
-                            "unknown interaction state {value}; use hover, focus, or active"
-                        ),
-                    )
-                })?),
-                None => None,
-            };
-            let changed = if clear {
-                project.clear_html_state(&node_id, &element, state)
-            } else {
-                let state = state.ok_or_else(|| {
-                    ErrorInfo::new(
-                        ErrorCode::InvalidArgument,
-                        "a state is required unless --clear is used",
-                    )
-                })?;
-                if !html_node_has_element(&project.scene, &node_id, &element)
-                    .map_err(engine_error)?
-                {
-                    return Err(ErrorInfo::new(
-                        ErrorCode::NotFound,
-                        format!("element {element} was not found in HTML node {node}"),
-                    ));
-                }
-                project
-                    .force_html_state(&node_id, &element, state)
-                    .map_err(engine_error)?
-            };
-            project.save(&project_file).map_err(engine_error)?;
-            session::notify_project_changed(session_id_value)?;
-            let forced_elements = project
-                .html_states
-                .values()
-                .map(|states| states.len())
-                .sum::<usize>();
-            let states = serde_json::to_value(&project.html_states).map_err(|error| {
-                ErrorInfo::new(
-                    ErrorCode::Internal,
-                    format!("serialize html states: {error}"),
-                )
-            })?;
-            let mut payload = serde_json::json!({
-                "project": project_file.display().to_string(),
-                "node": node_id.to_string(),
-                "element": element.clone(),
-                "state": state.map(InteractionState::as_str),
-                "cleared": clear,
-                "changed": changed,
-                "elements": forced_elements,
-                "states": states,
-            });
-            attach_session(&mut payload, session_id);
-            if output.is_json() {
-                output.success("project.state", &payload)
-            } else {
-                let action = if clear { "cleared" } else { "forced" };
-                let state_text = state.map_or_else(
-                    || "all states".to_string(),
-                    |state| state.as_str().to_string(),
-                );
-                println!(
-                    "{} {} on element {} in node {} ({} element(s) with forced states)",
-                    action, state_text, element, node_id, forced_elements
-                );
-                Ok(())
-            }
+        } => editor::project::state(
+            node, element, state, clear, list, project, session_id, output,
+        ),
+        ProjectCommand::Info { project } => {
+            editor::project::info(project, session_id, output)
+        }
+        ProjectCommand::Update { edit, project } => {
+            editor::project::update(edit, project, session_id, output)
+        }
+        ProjectCommand::Validate { project } => {
+            editor::project::validate(project, session_id, output)
+        }
+        ProjectCommand::Save { project } => {
+            editor::project::save(project, session_id, output)
         }
         ProjectCommand::Open { project } => {
             let record = active_session(session_id)?;
@@ -4468,116 +4416,6 @@ fn dispatch_capture(
     }
 }
 
-const TIMELINE_AUDIO_SAMPLE_RATE: u32 = 48_000;
-const TIMELINE_AUDIO_CHANNELS: u16 = 2;
-
-fn build_timeline_audio_segment(
-    source: &ninocut_codec::AudioBuffer,
-    start_seconds: f64,
-    duration_seconds: f64,
-) -> Result<Vec<f32>, String> {
-    let output_rate = f64::from(TIMELINE_AUDIO_SAMPLE_RATE);
-    let channels = usize::from(source.channels());
-    if channels == 0 || channels > 2 {
-        return Err(format!(
-            "audio source has {channels} channel(s); only mono and stereo are supported"
-        ));
-    }
-    let source_rate = source.sample_rate();
-    if source_rate == 0 {
-        return Err("audio source sample rate must be positive".to_string());
-    }
-    if !start_seconds.is_finite() || start_seconds < 0.0 {
-        return Err("audio start must be finite and non-negative".to_string());
-    }
-    if !duration_seconds.is_finite() || duration_seconds <= 0.0 {
-        return Err("audio duration must be finite and positive".to_string());
-    }
-    let source_samples = source.samples();
-    if source_samples.len() % channels != 0 {
-        return Err("audio sample count is not a whole number of frames".to_string());
-    }
-    let source_frames = source_samples.len() / channels;
-    if source_frames == 0 {
-        return Err("audio source has no samples".to_string());
-    }
-    let start_position = start_seconds * f64::from(source_rate);
-    if !start_position.is_finite() || start_position >= source_frames as f64 {
-        return Err("audio segment starts outside the source audio".to_string());
-    }
-    let start_frame = start_position.floor() as usize;
-    let desired_frames = (duration_seconds * output_rate).round();
-    if !desired_frames.is_finite()
-        || desired_frames < 1.0
-        || desired_frames > usize::MAX as f64
-    {
-        return Err("audio segment duration is out of range".to_string());
-    }
-    let desired_frames = desired_frames as usize;
-    let available_source = source_frames - start_frame;
-    let max_frames = ((available_source as f64) * output_rate / f64::from(source_rate)).floor();
-    if !max_frames.is_finite() || max_frames < 1.0 || max_frames > usize::MAX as f64 {
-        return Err("audio segment has no samples".to_string());
-    }
-    let output_frames = desired_frames.min(max_frames as usize);
-    let mut segment = Vec::with_capacity(output_frames.saturating_mul(2));
-    let source_rate_f64 = f64::from(source_rate);
-    for frame in 0..output_frames {
-        let position = start_position + frame as f64 * source_rate_f64 / output_rate;
-        let index_floor = position.floor();
-        if !index_floor.is_finite() || index_floor < 0.0 {
-            return Err("audio resampling position is out of range".to_string());
-        }
-        let index = if index_floor >= source_frames as f64 {
-            source_frames - 1
-        } else {
-            index_floor as usize
-        };
-        let next = (index + 1).min(source_frames - 1);
-        let fraction = if index == next {
-            0.0
-        } else {
-            (position - index as f64) as f32
-        };
-        let base = index * channels;
-        let next_base = next * channels;
-        let left_current = f32::from(source_samples[base]) / 32768.0;
-        let left_next = f32::from(source_samples[next_base]) / 32768.0;
-        let left = left_current + (left_next - left_current) * fraction;
-        if channels == 1 {
-            segment.push(left);
-            segment.push(left);
-        } else {
-            let right_current = f32::from(source_samples[base + 1]) / 32768.0;
-            let right_next = f32::from(source_samples[next_base + 1]) / 32768.0;
-            let right = right_current + (right_next - right_current) * fraction;
-            segment.push(left);
-            segment.push(right);
-        }
-    }
-    Ok(segment)
-}
-
-fn mix_timeline_segment(mix: &mut [f32], segment: &[f32], offset_frames: usize, gain: f32) {
-    for (frame, pair) in segment.chunks_exact(2).enumerate() {
-        let target_frame = offset_frames.saturating_add(frame);
-        let Some(base) = target_frame.checked_mul(2) else {
-            break;
-        };
-        let Some(last) = base.checked_add(1) else {
-            break;
-        };
-        if last >= mix.len() {
-            break;
-        }
-        for channel in 0..2usize {
-            let value = (pair[channel] * gain).clamp(-1.0, 1.0);
-            let target = base + channel;
-            mix[target] = (mix[target] + value).clamp(-1.0, 1.0);
-        }
-    }
-}
-
 fn mix_timeline_audio(
     input: &LoadedInput,
     timeline: &ninocut_anim::Timeline,
@@ -4587,163 +4425,84 @@ fn mix_timeline_audio(
     frame_rate: FrameRate,
     warnings: &mut Vec<RenderWarning>,
 ) -> Result<Option<PathBuf>, ErrorInfo> {
-    const SAMPLE_RATE: u32 = TIMELINE_AUDIO_SAMPLE_RATE;
-    const CHANNELS: u16 = TIMELINE_AUDIO_CHANNELS;
-    let range_start = ninocut_core::Time::from_frames(start, frame_rate).as_seconds();
-    let range_end = ninocut_core::Time::from_frames(end, frame_rate).as_seconds();
-    let duration = range_end - range_start;
-    if !duration.is_finite() || duration <= 0.0 {
+    let start_time = ninocut_core::Time::from_frames(start, frame_rate);
+    let end_time = ninocut_core::Time::from_frames(end, frame_rate);
+    if end_time.as_seconds() <= start_time.as_seconds() {
         return Ok(None);
     }
-    let frame_count = (duration * f64::from(SAMPLE_RATE)).round();
-    if !frame_count.is_finite() || frame_count < 0.0 || frame_count > usize::MAX as f64 {
-        return Err(ErrorInfo::new(
-            ErrorCode::InvalidState,
-            "timeline audio duration is out of range".to_string(),
-        ));
-    }
-    let mut mix = vec![0.0f32; (frame_count as usize).saturating_mul(usize::from(CHANNELS))];
-    if !timeline
-        .tracks
-        .iter()
-        .any(|track| !track.muted && track.kind == ninocut_anim::TrackKind::Audio)
-    {
-        return Ok(None);
-    }
-    let mut mixed_clips = 0usize;
-    for track in &timeline.tracks {
-        if track.muted || track.kind != ninocut_anim::TrackKind::Audio {
-            continue;
-        }
-        for clip in &track.clips {
-            if clip.kind != ninocut_anim::ClipKind::Audio {
-                continue;
-            }
-            let clip_end = clip.end().map_err(|error| {
-                ErrorInfo::new(ErrorCode::InvalidState, format!("timeline clip end: {error}"))
-            })?;
-            let play_start = clip.start.as_seconds().max(range_start);
-            let play_end = clip_end.as_seconds().min(range_end);
-            if play_end <= play_start {
-                continue;
-            }
-            if (clip.speed - 1.0).abs() > f32::EPSILON {
-                warnings.push(RenderWarning {
-                    node: None,
-                    code: "timeline_audio_speed".to_string(),
-                    message: format!(
-                        "audio clip `{}` uses speed {}; only speed 1.0 is mixed",
-                        clip.id, clip.speed
-                    ),
-                });
-                continue;
-            }
-            let Some(asset) = clip.asset.as_ref() else {
-                continue;
-            };
-            let Some(path) = input.asset_paths.get(asset) else {
-                warnings.push(RenderWarning {
-                    node: None,
-                    code: "timeline_audio_missing_asset".to_string(),
-                    message: format!("audio clip `{}` asset `{asset}` is not in the project", clip.id),
-                });
-                continue;
+    let mut source_warnings: Vec<RenderWarning> = Vec::new();
+    let mix = {
+        let asset_paths = &input.asset_paths;
+        ninocut_engine::mix_timeline_audio(timeline, start_time, end_time, |asset| {
+            let Some(path) = asset_paths.get(asset) else {
+                return None;
             };
             let (probe, _) = media.probe_asset(asset, path);
             let info = match probe {
                 Ok(info) => info,
                 Err(message) => {
-                    warnings.push(RenderWarning {
+                    source_warnings.push(RenderWarning {
                         node: None,
                         code: "timeline_audio_decode".to_string(),
-                        message: format!("audio clip `{}`: {message}", clip.id),
+                        message: format!("audio asset `{asset}`: {message}"),
                     });
-                    continue;
+                    return None;
                 }
             };
             if !info.has_audio {
-                warnings.push(RenderWarning {
+                source_warnings.push(RenderWarning {
                     node: None,
                     code: "timeline_audio_stream".to_string(),
-                    message: format!("audio clip `{}` asset `{asset}` has no audio stream", clip.id),
+                    message: format!("audio asset `{asset}` has no audio stream"),
                 });
-                continue;
+                return None;
             }
-            let source_audio = match media.audio_for(asset, path) {
-                Ok(Some(audio)) => audio,
+            match media.audio_for(asset, path) {
+                Ok(Some(audio)) => Some(TimelineAudioBuffer::new(
+                    audio.sample_rate(),
+                    audio.channels(),
+                    audio.samples().to_vec(),
+                )),
                 Ok(None) => {
-                    warnings.push(RenderWarning {
+                    source_warnings.push(RenderWarning {
                         node: None,
                         code: "timeline_audio_stream".to_string(),
-                        message: format!(
-                            "audio clip `{}` asset `{asset}` has no audio stream",
-                            clip.id
-                        ),
+                        message: format!("audio asset `{asset}` has no audio stream"),
                     });
-                    continue;
+                    None
                 }
-                Err(error) => {
-                    warnings.push(RenderWarning {
+                Err(message) => {
+                    source_warnings.push(RenderWarning {
                         node: None,
                         code: "timeline_audio_decode".to_string(),
-                        message: format!("audio clip `{}`: {error}", clip.id),
+                        message: format!("audio asset `{asset}`: {message}"),
                     });
-                    continue;
+                    None
                 }
-            };
-            let source_start = clip.source_in.as_seconds()
-                + (play_start - clip.start.as_seconds()).max(0.0);
-            let mut source_duration = play_end - play_start;
-            if let Some(source_out) = clip.source_out {
-                let available = source_out.as_seconds() - source_start;
-                if available <= 0.0 {
-                    continue;
-                }
-                source_duration = source_duration.min(available);
             }
-            let segment =
-                match build_timeline_audio_segment(&source_audio, source_start, source_duration) {
-                    Ok(segment) => segment,
-                    Err(error) => {
-                        warnings.push(RenderWarning {
-                            node: None,
-                            code: "timeline_audio_decode".to_string(),
-                            message: format!("audio clip `{}`: {error}", clip.id),
-                        });
-                        continue;
-                    }
-                };
-            if !clip.gain.is_finite() || clip.gain < 0.0 {
-                warnings.push(RenderWarning {
-                    node: None,
-                    code: "timeline_audio_gain".to_string(),
-                    message: format!(
-                        "audio clip `{}`: audio gain must be finite and non-negative",
-                        clip.id
-                    ),
-                });
-                continue;
-            }
-            let offset = ((play_start - range_start) * f64::from(SAMPLE_RATE)).round().max(0.0)
-                as usize;
-            mix_timeline_segment(&mut mix, &segment, offset, clip.gain);
-            mixed_clips += 1;
-        }
-    }
+        })
+        .map_err(engine_error)?
+    };
+    append_warnings(warnings, source_warnings);
+    let Some(mix) = mix else {
+        return Ok(None);
+    };
+    let mixed_clips = mix.mixed_clips;
+    let sample_rate = mix.sample_rate;
+    let channels = mix.channels;
+    let pcm = mix.to_pcm16();
+    append_warnings(warnings, mix.warnings);
     if mixed_clips == 0 {
         return Ok(None);
     }
-    let mut pcm = Vec::with_capacity(mix.len());
-    for sample in mix {
-        let value = (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round();
-        pcm.push(value as i16);
-    }
-    let audio = ninocut_codec::AudioBuffer::new(SAMPLE_RATE, CHANNELS, pcm).map_err(|error| {
-        ErrorInfo::new(
-            ErrorCode::Internal,
-            format!("timeline audio buffer: {error}"),
-        )
-    })?;
+    let audio = ninocut_codec::AudioBuffer::new(sample_rate, channels, pcm).map_err(
+        |error| {
+            ErrorInfo::new(
+                ErrorCode::Internal,
+                format!("timeline audio buffer: {error}"),
+            )
+        },
+    )?;
     let wav = ninocut_codec::encode_wav_pcm16(&audio).map_err(|error| {
         ErrorInfo::new(
             ErrorCode::Internal,
@@ -4761,6 +4520,7 @@ fn mix_timeline_audio(
     std::fs::write(&path, wav).map_err(|error| ErrorInfo::io("write timeline audio", error))?;
     Ok(Some(path))
 }
+
 fn render_timeline_frame(
     renderer: &SceneRenderer,
     input: &LoadedInput,
@@ -5201,6 +4961,10 @@ const BUNDLED_ASSETS: &[(&str, &[u8])] = &[
     (
         "skills/plugin-usage/SKILL.md",
         include_bytes!("../../../skills/plugin-usage/SKILL.md"),
+    ),
+    (
+        "skills/editor-cli/SKILL.md",
+        include_bytes!("../../../skills/editor-cli/SKILL.md"),
     ),
 ];
 

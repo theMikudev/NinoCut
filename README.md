@@ -79,9 +79,12 @@ current release version.
   GenericBool/generic channels, clip fades, track gain/pan/solo, and
   slide/dip-to-color transitions), parity classes, and NinoCut per-node raster
   fallback tiles (never a whole-frame screenshot).
-- **Scene graph + animation:** stable IDs, keyframes, easing, clips, clip
-  fades, track gain/pan/solo, slide/dip transitions, timeline tracks,
-  deterministic 48 kHz stereo audio mixing, and frame-accurate export.
+- **Scene graph + animation:** stable IDs, masks, native gradients, vector
+  paths, keyframes, easing, clips, clip fades, track gain/pan/solo, slide/dip
+  transitions, timeline tracks, deterministic 48 kHz stereo audio mixing, and
+  frame-accurate export, all CLI-authorable through the agent-first `node`,
+  `asset`, `animation`, `timeline`, and `project` JSON commands under strict
+  session IDs.
 - **3D:** glTF/GLB import, PBR materials, skins, animations, cameras, lights, CPU
   rasterizer, and optional headless `wgpu` 3D renderer.
 - **Native codecs:** PNG/APNG sequences, MJPEG AVI/MP4, H.264/AAC-LC MP4,
@@ -95,9 +98,9 @@ current release version.
 - **AI audio:** TTS/STT HTTP providers, local command bridge, bundled offline
   inference runtime for verified Kokoro/Kitten TTS and Whisper/Parakeet STT
   models, curated pinned presets, and SHA-256-verified model installation.
-- **Agent skills:** video creation, rendering, HTML scenes, motion graphics, 3D
-  scenes, visual inspection, and plugin usage. Each release also attaches the
-  bundled `skills/` tree as `NinoCut-<version>-skills.zip`.
+- **Agent skills:** editor CLI, video creation, rendering, HTML scenes, motion
+  graphics, 3D scenes, visual inspection, and plugin usage. Each release also
+  attaches the bundled `skills/` tree as `NinoCut-<version>-skills.zip`.
 
 ## Installation
 
@@ -158,9 +161,18 @@ ninocut capabilities --json
 mkdir -p work   # session start requires an existing folder
 ninocut session start --folder ./work --json
 ninocut project create demo --session-id <ID> --json
+ninocut asset import ./logo.png --id logo --session-id <ID> --json
+ninocut node create --kind rect --id card --size 320,180 --fill "#1d3557" --corner-radius 16 --session-id <ID> --json
+ninocut node mask add card --id focus --shape rect --x 8 --y 8 --width 120 --height 80 --session-id <ID> --json
+ninocut animation clip add card --id fade --duration-frames 30 --session-id <ID> --json
+ninocut animation channel add card fade --path opacity --frame 0 --value 0 --session-id <ID> --json
+ninocut animation keyframe add card fade --path opacity --frame 30 --value 1 --session-id <ID> --json
+ninocut project validate --session-id <ID> --json
 ninocut render start --session-id <ID> --output frame.png --frame 0 --backend cpu --json
 ninocut inspect --session-id <ID> --frame 0 --evidence ./evidence --json
 ```
+
+The editor command reference lives in [docs/editor-cli.md](docs/editor-cli.md).
 
 Every command supports `--json`; `capabilities --json` is the authoritative
 command list. Full guides live in [docs/](docs/) and

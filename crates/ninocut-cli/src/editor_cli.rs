@@ -1,0 +1,1560 @@
+//! Clap definitions for the editor CLI command groups.
+//!
+//! Handlers live in `crate::editor`; this module only defines the stable
+//! argument surface.
+
+use std::path::PathBuf;
+
+use clap::{Args, Subcommand};
+
+pub use crate::editor::common::ProjectArg;
+
+/// Shared node property edit flags used by `node create` and `node update`.
+#[derive(Debug, Clone, Args)]
+pub struct NodeEditArgs {
+    /// Display name.
+    #[arg(long, value_name = "NAME")]
+    pub name: Option<String>,
+
+    /// Transform position as x,y,z.
+    #[arg(long, value_name = "X,Y,Z", allow_hyphen_values = true)]
+    pub position: Option<String>,
+
+    /// Transform rotation in degrees as x,y,z.
+    #[arg(long, value_name = "X,Y,Z", allow_hyphen_values = true)]
+    pub rotation: Option<String>,
+
+    /// Transform scale as x,y,z.
+    #[arg(long, value_name = "X,Y,Z", allow_hyphen_values = true)]
+    pub scale: Option<String>,
+
+    /// Transform anchor as x,y (normalized 0..1).
+    #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+    pub anchor: Option<String>,
+
+    /// Visibility (true or false).
+    #[arg(long, value_name = "BOOL")]
+    pub visible: Option<bool>,
+
+    /// Node opacity within 0..=1.
+    #[arg(long, value_name = "OPACITY", allow_hyphen_values = true)]
+    pub opacity: Option<f32>,
+
+    /// Blend mode: normal, multiply, screen, add, or overlay.
+    #[arg(long, value_name = "MODE")]
+    pub blend_mode: Option<String>,
+
+    /// Material fill color as #rgb, #rrggbb, or #rrggbbaa.
+    #[arg(long, value_name = "HEX")]
+    pub fill: Option<String>,
+
+    /// Remove the material fill.
+    #[arg(long)]
+    pub clear_fill: bool,
+
+    /// Stroke color as #rgb, #rrggbb, or #rrggbbaa.
+    #[arg(long, value_name = "HEX")]
+    pub stroke_color: Option<String>,
+
+    /// Stroke width in pixels.
+    #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+    pub stroke_width: Option<f32>,
+
+    /// Remove the material stroke.
+    #[arg(long)]
+    pub clear_stroke: bool,
+
+    /// Shape/media bounding size as width,height.
+    #[arg(long, value_name = "W,H")]
+    pub size: Option<String>,
+
+    /// Remove the optional mesh3d size.
+    #[arg(long)]
+    pub clear_size: bool,
+
+    /// Uniform rect corner radius in pixels.
+    #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+    pub corner_radius: Option<f32>,
+
+    /// Rect top-left corner radius.
+    #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+    pub corner_top_left: Option<f32>,
+
+    /// Rect top-right corner radius.
+    #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+    pub corner_top_right: Option<f32>,
+
+    /// Rect bottom-right corner radius.
+    #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+    pub corner_bottom_right: Option<f32>,
+
+    /// Rect bottom-left corner radius.
+    #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+    pub corner_bottom_left: Option<f32>,
+
+    /// Asset id for image, video, or mesh3d nodes.
+    #[arg(long, value_name = "ASSET")]
+    pub asset: Option<String>,
+
+    /// Image fit: contain, cover, fill, or none.
+    #[arg(long, value_name = "FIT")]
+    pub fit: Option<String>,
+
+    /// Video source-in rational seconds (NUM/DEN or decimal).
+    #[arg(long, value_name = "TIME")]
+    pub source_in: Option<String>,
+
+    /// Video source-in frame index at the project frame rate.
+    #[arg(long, value_name = "FRAME")]
+    pub source_in_frame: Option<u64>,
+
+    /// Video source-out rational seconds (NUM/DEN or decimal).
+    #[arg(long, value_name = "TIME")]
+    pub source_out: Option<String>,
+
+    /// Video source-out frame index at the project frame rate.
+    #[arg(long, value_name = "FRAME")]
+    pub source_out_frame: Option<u64>,
+
+    /// Remove the video source-out bound.
+    #[arg(long)]
+    pub clear_source_out: bool,
+
+    /// Video playback speed.
+    #[arg(long, value_name = "SPEED", allow_hyphen_values = true)]
+    pub speed: Option<f32>,
+
+    /// Video volume.
+    #[arg(long, value_name = "VOLUME", allow_hyphen_values = true)]
+    pub volume: Option<f32>,
+
+    /// Video loop flag (true or false).
+    #[arg(long, value_name = "BOOL")]
+    pub looped: Option<bool>,
+
+    /// Text content (alias: --text).
+    #[arg(long, visible_alias = "text", value_name = "TEXT")]
+    pub content: Option<String>,
+
+    /// Font family name.
+    #[arg(long, value_name = "FAMILY")]
+    pub font_family: Option<String>,
+
+    /// Font size in pixels.
+    #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+    pub font_size: Option<f32>,
+
+    /// Font weight 1..=1000.
+    #[arg(long, value_name = "WEIGHT")]
+    pub font_weight: Option<u16>,
+
+    /// Text color as #rgb, #rrggbb, or #rrggbbaa.
+    #[arg(long, value_name = "HEX")]
+    pub text_color: Option<String>,
+
+    /// Line height multiplier.
+    #[arg(long, value_name = "FACTOR", allow_hyphen_values = true)]
+    pub line_height: Option<f32>,
+
+    /// Letter spacing in pixels.
+    #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+    pub letter_spacing: Option<f32>,
+
+    /// Text alignment: left, center, right, or justify.
+    #[arg(long, value_name = "ALIGN")]
+    pub text_align: Option<String>,
+
+    /// Maximum text width in pixels.
+    #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+    pub max_width: Option<f32>,
+
+    /// Remove the text maximum width.
+    #[arg(long)]
+    pub clear_max_width: bool,
+
+    /// Text box size as width,height.
+    #[arg(long, value_name = "W,H")]
+    pub box_size: Option<String>,
+
+    /// Remove the text box size.
+    #[arg(long)]
+    pub clear_box: bool,
+
+    /// Inline HTML markup for an html node.
+    #[arg(long, value_name = "HTML")]
+    pub markup: Option<String>,
+
+    /// Read HTML markup from a UTF-8 file (size-limited; contained in the active session folder).
+    #[arg(long, value_name = "FILE")]
+    pub markup_file: Option<PathBuf>,
+
+    /// Native gradient fill as JSON (linear/radial kind, stops, angle or radial center/shape).
+    #[arg(long, value_name = "JSON")]
+    pub fill_gradient: Option<String>,
+    /// Remove the native gradient fill.
+    #[arg(long)]
+    pub clear_fill_gradient: bool,
+    /// Structured fill gradient kind: linear or radial.
+    #[arg(long, value_name = "KIND")]
+    pub fill_gradient_kind: Option<String>,
+    /// Structured linear fill gradient angle in degrees (CSS convention).
+    #[arg(long, value_name = "DEGREES", allow_hyphen_values = true)]
+    pub fill_gradient_angle: Option<f32>,
+    /// Structured radial fill gradient shape: circle or ellipse.
+    #[arg(long, value_name = "SHAPE")]
+    pub fill_gradient_shape: Option<String>,
+    /// Structured radial fill gradient center as x,y.
+    #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+    pub fill_gradient_center: Option<String>,
+    /// Structured gradient stop as #color or #color@position; repeat for each stop.
+    #[arg(long = "fill-gradient-stop", value_name = "COLOR[@POSITION]")]
+    pub fill_gradient_stops: Vec<String>,
+
+    /// Native gradient stroke as JSON (width plus gradient, or structured width flag).
+    #[arg(long, value_name = "JSON")]
+    pub stroke_gradient: Option<String>,
+    /// Remove the native gradient stroke.
+    #[arg(long)]
+    pub clear_stroke_gradient: bool,
+    /// Structured stroke gradient kind: linear or radial.
+    #[arg(long, value_name = "KIND")]
+    pub stroke_gradient_kind: Option<String>,
+    /// Structured linear stroke gradient angle in degrees.
+    #[arg(long, value_name = "DEGREES", allow_hyphen_values = true)]
+    pub stroke_gradient_angle: Option<f32>,
+    /// Structured radial stroke gradient shape: circle or ellipse.
+    #[arg(long, value_name = "SHAPE")]
+    pub stroke_gradient_shape: Option<String>,
+    /// Structured radial stroke gradient center as x,y.
+    #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+    pub stroke_gradient_center: Option<String>,
+    /// Structured stroke gradient width in pixels.
+    #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+    pub stroke_gradient_width: Option<f32>,
+    /// Structured gradient stop for the stroke gradient; repeat for each stop.
+    #[arg(long = "stroke-gradient-stop", value_name = "COLOR[@POSITION]")]
+    pub stroke_gradient_stops: Vec<String>,
+
+    /// Path commands as a JSON array (move_to/line_to/cubic_to/close).
+    #[arg(long, value_name = "JSON")]
+    pub commands: Option<String>,
+    /// Read path commands JSON from a UTF-8 file (size-limited; contained in the active session folder).
+    #[arg(long, value_name = "FILE")]
+    pub commands_file: Option<PathBuf>,
+    /// Whether the path strokes as closed (true or false).
+    #[arg(long, value_name = "BOOL")]
+    pub closed: Option<bool>,
+    /// Path fill rule: nonzero or even_odd.
+    #[arg(long, value_name = "RULE")]
+    pub fill_rule: Option<String>,
+}
+
+impl NodeEditArgs {
+    /// True when any non-boolean edit field or change flag was supplied.
+    pub fn has_changes(&self) -> bool {
+        self.name.is_some()
+            || self.position.is_some()
+            || self.rotation.is_some()
+            || self.scale.is_some()
+            || self.anchor.is_some()
+            || self.visible.is_some()
+            || self.opacity.is_some()
+            || self.blend_mode.is_some()
+            || self.fill.is_some()
+            || self.clear_fill
+            || self.stroke_color.is_some()
+            || self.stroke_width.is_some()
+            || self.clear_stroke
+            || self.size.is_some()
+            || self.clear_size
+            || self.corner_radius.is_some()
+            || self.corner_top_left.is_some()
+            || self.corner_top_right.is_some()
+            || self.corner_bottom_right.is_some()
+            || self.corner_bottom_left.is_some()
+            || self.asset.is_some()
+            || self.fit.is_some()
+            || self.source_in.is_some()
+            || self.source_in_frame.is_some()
+            || self.source_out.is_some()
+            || self.source_out_frame.is_some()
+            || self.clear_source_out
+            || self.speed.is_some()
+            || self.volume.is_some()
+            || self.looped.is_some()
+            || self.content.is_some()
+            || self.font_family.is_some()
+            || self.font_size.is_some()
+            || self.font_weight.is_some()
+            || self.text_color.is_some()
+            || self.line_height.is_some()
+            || self.letter_spacing.is_some()
+            || self.text_align.is_some()
+            || self.max_width.is_some()
+            || self.clear_max_width
+            || self.box_size.is_some()
+            || self.clear_box
+            || self.markup.is_some()
+            || self.markup_file.is_some()
+            || self.fill_gradient.is_some()
+            || self.clear_fill_gradient
+            || self.fill_gradient_kind.is_some()
+            || self.fill_gradient_angle.is_some()
+            || self.fill_gradient_shape.is_some()
+            || self.fill_gradient_center.is_some()
+            || !self.fill_gradient_stops.is_empty()
+            || self.stroke_gradient.is_some()
+            || self.clear_stroke_gradient
+            || self.stroke_gradient_kind.is_some()
+            || self.stroke_gradient_angle.is_some()
+            || self.stroke_gradient_shape.is_some()
+            || self.stroke_gradient_center.is_some()
+            || self.stroke_gradient_width.is_some()
+            || !self.stroke_gradient_stops.is_empty()
+            || self.commands.is_some()
+            || self.commands_file.is_some()
+            || self.closed.is_some()
+            || self.fill_rule.is_some()
+    }
+}
+
+/// Top-level `node` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum NodeCommand {
+    /// Create a scene node of any existing kind.
+    Create {
+        /// Node kind: group, rect, ellipse, image, text, video, html, or mesh3d.
+        #[arg(long, value_name = "KIND")]
+        kind: String,
+        /// Stable node id.
+        #[arg(long, value_name = "ID")]
+        id: String,
+        /// Optional parent node id.
+        #[arg(long, value_name = "ID")]
+        parent: Option<String>,
+        #[command(flatten)]
+        edit: NodeEditArgs,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// List scene nodes in deterministic pre-order.
+    List {
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Show one node with bounds and effective properties.
+    Show {
+        /// Node id.
+        node: String,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Report bounds and effective properties for one node.
+    Bounds {
+        /// Node id.
+        node: String,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Show the scene hierarchy as a nested tree.
+    Tree {
+        /// Optional subtree root node id.
+        #[arg(long, value_name = "ID")]
+        node: Option<String>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Update node properties transactionally.
+    Update {
+        /// Node id.
+        node: String,
+        #[command(flatten)]
+        edit: NodeEditArgs,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Delete a node and its descendants.
+    Delete {
+        /// Node id.
+        node: String,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Duplicate a node subtree with explicit deterministic ids.
+    Duplicate {
+        /// Existing node id.
+        node: String,
+        /// New root id; descendants become NEW_ID:ORIGINAL_ID.
+        #[arg(long = "new-id", value_name = "ID")]
+        new_id: String,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Move a node under a new parent or to the root list.
+    Reparent {
+        /// Node id.
+        node: String,
+        /// New parent node id.
+        #[arg(long, value_name = "ID", conflicts_with = "to_root")]
+        parent: Option<String>,
+        /// Move the node to the root list.
+        #[arg(long = "to-root")]
+        to_root: bool,
+        /// Final index among the target siblings; omitted appends.
+        #[arg(long, value_name = "INDEX")]
+        index: Option<usize>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Reorder a node within its current sibling list.
+    Reorder {
+        /// Node id.
+        node: String,
+        /// New zero-based sibling index.
+        #[arg(long, value_name = "INDEX")]
+        index: usize,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Add, update, remove, or list node effects.
+    Effect {
+        #[command(subcommand)]
+        command: NodeEffectCommand,
+    },
+    /// Add, update, remove, or list node masks.
+    Mask {
+        #[command(subcommand)]
+        command: NodeMaskCommand,
+    },
+}
+
+impl NodeCommand {
+    pub fn path(&self) -> &'static str {
+        match self {
+            Self::Create { .. } => "node.create",
+            Self::List { .. } => "node.list",
+            Self::Show { .. } => "node.show",
+            Self::Bounds { .. } => "node.bounds",
+            Self::Tree { .. } => "node.tree",
+            Self::Update { .. } => "node.update",
+            Self::Delete { .. } => "node.delete",
+            Self::Duplicate { .. } => "node.duplicate",
+            Self::Reparent { .. } => "node.reparent",
+            Self::Reorder { .. } => "node.reorder",
+            Self::Effect { command } => command.path(),
+            Self::Mask { command } => command.path(),
+        }
+    }
+}
+
+/// Node mask subcommands.
+#[derive(Debug, Subcommand)]
+pub enum NodeMaskCommand {
+    /// Append a rect, ellipse, or polygon mask to a node.
+    Add {
+        /// Target node id.
+        node: String,
+        /// Stable mask id.
+        #[arg(long, value_name = "ID")]
+        id: String,
+        /// Mask name (defaults to the id).
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        /// Enabled flag (true or false; default true).
+        #[arg(long, value_name = "BOOL")]
+        enabled: Option<bool>,
+        /// Mask shape: rect, ellipse, or polygon.
+        #[arg(long, value_name = "TYPE")]
+        shape: Option<String>,
+        /// Full mask shape JSON (mutually exclusive with --shape and coordinate flags).
+        #[arg(long, value_name = "JSON")]
+        shape_json: Option<String>,
+        /// Rect left coordinate.
+        #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+        x: Option<f32>,
+        /// Rect top coordinate.
+        #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+        y: Option<f32>,
+        /// Rect width.
+        #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+        width: Option<f32>,
+        /// Rect height.
+        #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+        height: Option<f32>,
+        /// Rect corner radius.
+        #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+        corner_radius: Option<f32>,
+        /// Ellipse center as x,y.
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+        center: Option<String>,
+        /// Ellipse radii as x,y.
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+        radii: Option<String>,
+        /// Polygon points as JSON array or x,y;x,y;... coordinates.
+        #[arg(long, value_name = "POINTS")]
+        points: Option<String>,
+        /// Mask transform position as x,y,z.
+        #[arg(long, value_name = "X,Y,Z", allow_hyphen_values = true)]
+        position: Option<String>,
+        /// Mask transform rotation in degrees as x,y,z.
+        #[arg(long, value_name = "X,Y,Z", allow_hyphen_values = true)]
+        rotation: Option<String>,
+        /// Mask transform scale as x,y,z.
+        #[arg(long, value_name = "X,Y,Z", allow_hyphen_values = true)]
+        scale: Option<String>,
+        /// Mask transform anchor as x,y.
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+        anchor: Option<String>,
+        /// Mask feather distance in pixels.
+        #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+        feather: Option<f32>,
+        /// Invert mask coverage (true or false).
+        #[arg(long, value_name = "BOOL")]
+        invert: Option<bool>,
+        /// Mask opacity within 0..=1.
+        #[arg(long, value_name = "OPACITY", allow_hyphen_values = true)]
+        opacity: Option<f32>,
+        /// Mask combine mode: add, subtract, or intersect.
+        #[arg(long, value_name = "MODE")]
+        mode: Option<String>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Update a mask by stable id.
+    Update {
+        /// Target node id.
+        node: String,
+        /// Mask id.
+        #[arg(long, value_name = "ID")]
+        id: String,
+        /// Mask name.
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        /// Enabled flag (true or false).
+        #[arg(long, value_name = "BOOL")]
+        enabled: Option<bool>,
+        /// Replace or change shape type: rect, ellipse, or polygon.
+        #[arg(long, value_name = "TYPE")]
+        shape: Option<String>,
+        /// Replace shape with full mask shape JSON.
+        #[arg(long, value_name = "JSON")]
+        shape_json: Option<String>,
+        /// Rect left coordinate.
+        #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+        x: Option<f32>,
+        /// Rect top coordinate.
+        #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+        y: Option<f32>,
+        /// Rect width.
+        #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+        width: Option<f32>,
+        /// Rect height.
+        #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+        height: Option<f32>,
+        /// Rect corner radius.
+        #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+        corner_radius: Option<f32>,
+        /// Ellipse center as x,y.
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+        center: Option<String>,
+        /// Ellipse radii as x,y.
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+        radii: Option<String>,
+        /// Polygon points as JSON array or x,y;x,y;... coordinates.
+        #[arg(long, value_name = "POINTS")]
+        points: Option<String>,
+        /// Mask transform position as x,y,z.
+        #[arg(long, value_name = "X,Y,Z", allow_hyphen_values = true)]
+        position: Option<String>,
+        /// Mask transform rotation in degrees as x,y,z.
+        #[arg(long, value_name = "X,Y,Z", allow_hyphen_values = true)]
+        rotation: Option<String>,
+        /// Mask transform scale as x,y,z.
+        #[arg(long, value_name = "X,Y,Z", allow_hyphen_values = true)]
+        scale: Option<String>,
+        /// Mask transform anchor as x,y.
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+        anchor: Option<String>,
+        /// Mask feather distance in pixels.
+        #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+        feather: Option<f32>,
+        /// Invert mask coverage (true or false).
+        #[arg(long, value_name = "BOOL")]
+        invert: Option<bool>,
+        /// Mask opacity within 0..=1.
+        #[arg(long, value_name = "OPACITY", allow_hyphen_values = true)]
+        opacity: Option<f32>,
+        /// Mask combine mode: add, subtract, or intersect.
+        #[arg(long, value_name = "MODE")]
+        mode: Option<String>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Remove a mask by stable id.
+    Remove {
+        /// Target node id.
+        node: String,
+        /// Mask id.
+        #[arg(long, value_name = "ID")]
+        id: String,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// List masks attached to a node.
+    List {
+        /// Target node id.
+        node: String,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+}
+
+impl NodeMaskCommand {
+    pub fn path(&self) -> &'static str {
+        match self {
+            Self::Add { .. } => "node.mask.add",
+            Self::Update { .. } => "node.mask.update",
+            Self::Remove { .. } => "node.mask.remove",
+            Self::List { .. } => "node.mask.list",
+        }
+    }
+}
+
+/// Node effect subcommands.
+#[derive(Debug, Subcommand)]
+pub enum NodeEffectCommand {
+    /// Append a Blur or Shadow effect to a node.
+    Add {
+        /// Target node id.
+        node: String,
+        /// Effect type: blur or shadow.
+        #[arg(long = "type", value_name = "TYPE")]
+        effect_type: String,
+        /// Blur radius (blur effect).
+        #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+        radius: Option<f32>,
+        /// Shadow color as #rgb, #rrggbb, or #rrggbbaa.
+        #[arg(long, value_name = "HEX")]
+        color: Option<String>,
+        /// Shadow offset as x,y.
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+        offset: Option<String>,
+        /// Shadow blur radius.
+        #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+        blur: Option<f32>,
+        /// Color-adjust brightness multiplier (1.0 is identity).
+        #[arg(long, value_name = "FACTOR", allow_hyphen_values = true)]
+        brightness: Option<f32>,
+        /// Color-adjust contrast multiplier (1.0 is identity).
+        #[arg(long, value_name = "FACTOR", allow_hyphen_values = true)]
+        contrast: Option<f32>,
+        /// Color-adjust saturation multiplier (1.0 is identity).
+        #[arg(long, value_name = "FACTOR", allow_hyphen_values = true)]
+        saturation: Option<f32>,
+        /// Glow intensity multiplier (1.0 is identity).
+        #[arg(long, value_name = "FACTOR", allow_hyphen_values = true)]
+        intensity: Option<f32>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Update one effect by its zero-based index.
+    Update {
+        /// Target node id.
+        node: String,
+        /// Effect index.
+        #[arg(long, value_name = "INDEX")]
+        index: usize,
+        /// Blur radius (blur effect).
+        #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+        radius: Option<f32>,
+        /// Shadow color (shadow effect).
+        #[arg(long, value_name = "HEX")]
+        color: Option<String>,
+        /// Shadow offset as x,y (shadow effect).
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+        offset: Option<String>,
+        /// Shadow blur radius (shadow effect).
+        #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+        blur: Option<f32>,
+        /// Color-adjust brightness multiplier (color_adjust effect).
+        #[arg(long, value_name = "FACTOR", allow_hyphen_values = true)]
+        brightness: Option<f32>,
+        /// Color-adjust contrast multiplier (color_adjust effect).
+        #[arg(long, value_name = "FACTOR", allow_hyphen_values = true)]
+        contrast: Option<f32>,
+        /// Color-adjust saturation multiplier (color_adjust effect).
+        #[arg(long, value_name = "FACTOR", allow_hyphen_values = true)]
+        saturation: Option<f32>,
+        /// Glow intensity multiplier (glow effect).
+        #[arg(long, value_name = "FACTOR", allow_hyphen_values = true)]
+        intensity: Option<f32>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Remove one effect by its zero-based index.
+    Remove {
+        /// Target node id.
+        node: String,
+        /// Effect index.
+        #[arg(long, value_name = "INDEX")]
+        index: usize,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// List effects attached to a node.
+    List {
+        /// Target node id.
+        node: String,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+}
+
+impl NodeEffectCommand {
+    pub fn path(&self) -> &'static str {
+        match self {
+            Self::Add { .. } => "node.effect.add",
+            Self::Update { .. } => "node.effect.update",
+            Self::Remove { .. } => "node.effect.remove",
+            Self::List { .. } => "node.effect.list",
+        }
+    }
+}
+
+/// Asset management commands.
+#[derive(Debug, Subcommand)]
+pub enum AssetCommand {
+    /// List project assets and their resolved state.
+    List {
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Copy a source file into the project asset folder and map an asset id.
+    Import {
+        /// Source file to copy.
+        source: PathBuf,
+        /// Asset id to map.
+        #[arg(long, value_name = "ID")]
+        id: String,
+        /// Destination file name inside assets/ (defaults to sanitized source name).
+        #[arg(long, value_name = "NAME")]
+        filename: Option<String>,
+        /// Overwrite an existing destination with different bytes.
+        #[arg(long)]
+        overwrite: bool,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Remove an asset mapping and optionally its project file.
+    Remove {
+        /// Asset id.
+        asset: String,
+        /// Also delete the mapped project asset file when unreferenced.
+        #[arg(long)]
+        delete_file: bool,
+        /// Remove even when scene nodes or timeline clips reference the asset.
+        #[arg(long)]
+        force: bool,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Point an asset id at another existing project-relative file.
+    Relink {
+        /// Asset id.
+        asset: String,
+        /// Existing relative path inside the project directory (for example assets/logo.png).
+        #[arg(long, value_name = "RELATIVE_PATH")]
+        path: String,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Show one asset entry with size, hash, and references.
+    Info {
+        /// Asset id.
+        asset: String,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+}
+
+impl AssetCommand {
+    pub fn path(&self) -> &'static str {
+        match self {
+            Self::List { .. } => "asset.list",
+            Self::Import { .. } => "asset.import",
+            Self::Remove { .. } => "asset.remove",
+            Self::Relink { .. } => "asset.relink",
+            Self::Info { .. } => "asset.info",
+        }
+    }
+}
+
+/// Animation authoring commands.
+#[derive(Debug, Subcommand)]
+pub enum AnimationCommand {
+    /// Animation clip commands.
+    Clip {
+        #[command(subcommand)]
+        command: AnimationClipCommand,
+    },
+    /// Animation channel commands.
+    Channel {
+        #[command(subcommand)]
+        command: AnimationChannelCommand,
+    },
+    /// Animation keyframe commands.
+    Keyframe {
+        #[command(subcommand)]
+        command: AnimationKeyframeCommand,
+    },
+}
+
+impl AnimationCommand {
+    pub fn path(&self) -> &'static str {
+        match self {
+            Self::Clip { command } => command.path(),
+            Self::Channel { command } => command.path(),
+            Self::Keyframe { command } => command.path(),
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AnimationClipCommand {
+    /// Attach a new empty animation clip to a node.
+    Add {
+        /// Target node id.
+        node: String,
+        /// Stable clip id.
+        #[arg(long, value_name = "ID")]
+        id: String,
+        /// Clip name (defaults to the clip id).
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        /// Clip start rational seconds (NUM/DEN or decimal); defaults to zero.
+        #[arg(long, value_name = "TIME")]
+        start: Option<String>,
+        /// Clip start frame index at the project frame rate.
+        #[arg(long, value_name = "FRAME")]
+        start_frame: Option<u64>,
+        /// Clip duration rational seconds (NUM/DEN or decimal).
+        #[arg(long, value_name = "TIME")]
+        duration: Option<String>,
+        /// Clip duration in frames at the project frame rate.
+        #[arg(long, value_name = "FRAMES")]
+        duration_frames: Option<u64>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Detach and remove an animation clip.
+    Remove {
+        /// Target node id.
+        node: String,
+        /// Clip id.
+        clip: String,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// List animation clips, optionally for one node.
+    List {
+        /// Restrict to one node id.
+        #[arg(long, value_name = "NODE")]
+        node: Option<String>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Show one animation clip.
+    Show {
+        /// Target node id.
+        node: String,
+        /// Clip id.
+        clip: String,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+}
+
+impl AnimationClipCommand {
+    pub fn path(&self) -> &'static str {
+        match self {
+            Self::Add { .. } => "animation.clip.add",
+            Self::Remove { .. } => "animation.clip.remove",
+            Self::List { .. } => "animation.clip.list",
+            Self::Show { .. } => "animation.clip.show",
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AnimationChannelCommand {
+    /// Add a channel with its first keyframe (channels cannot be empty).
+    Add {
+        /// Target node id.
+        node: String,
+        /// Clip id.
+        clip: String,
+        /// Property path (for example transform.position, opacity, visible, fill_color, generic.scalar:name).
+        #[arg(long, value_name = "PATH")]
+        path: String,
+        /// Keyframe time rational seconds (NUM/DEN or decimal).
+        #[arg(long, value_name = "TIME")]
+        time: Option<String>,
+        /// Keyframe frame index at the project frame rate.
+        #[arg(long, value_name = "FRAME")]
+        frame: Option<u64>,
+        /// Typed keyframe value.
+        #[arg(long, value_name = "VALUE")]
+        value: String,
+        /// Easing: linear, step, or cubic-bezier:x1,y1,x2,y2.
+        #[arg(long, value_name = "EASING")]
+        easing: Option<String>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Remove a channel from a clip.
+    Remove {
+        /// Target node id.
+        node: String,
+        /// Clip id.
+        clip: String,
+        /// Property path.
+        #[arg(long, value_name = "PATH")]
+        path: String,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// List channels of a clip.
+    List {
+        /// Target node id.
+        node: String,
+        /// Clip id.
+        clip: String,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+}
+
+impl AnimationChannelCommand {
+    pub fn path(&self) -> &'static str {
+        match self {
+            Self::Add { .. } => "animation.channel.add",
+            Self::Remove { .. } => "animation.channel.remove",
+            Self::List { .. } => "animation.channel.list",
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AnimationKeyframeCommand {
+    /// Add a keyframe to an existing channel.
+    Add {
+        /// Target node id.
+        node: String,
+        /// Clip id.
+        clip: String,
+        /// Property path.
+        #[arg(long, value_name = "PATH")]
+        path: String,
+        /// Keyframe time rational seconds (NUM/DEN or decimal).
+        #[arg(long, value_name = "TIME")]
+        time: Option<String>,
+        /// Keyframe frame index at the project frame rate.
+        #[arg(long, value_name = "FRAME")]
+        frame: Option<u64>,
+        /// Typed keyframe value.
+        #[arg(long, value_name = "VALUE")]
+        value: String,
+        /// Easing: linear, step, or cubic-bezier:x1,y1,x2,y2.
+        #[arg(long, value_name = "EASING")]
+        easing: Option<String>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Update a keyframe identified by exact time.
+    Update {
+        /// Target node id.
+        node: String,
+        /// Clip id.
+        clip: String,
+        /// Property path.
+        #[arg(long, value_name = "PATH")]
+        path: String,
+        /// Existing keyframe time rational seconds (NUM/DEN or decimal).
+        #[arg(long, value_name = "TIME")]
+        time: Option<String>,
+        /// Existing keyframe frame index at the project frame rate.
+        #[arg(long, value_name = "FRAME")]
+        frame: Option<u64>,
+        /// New keyframe time rational seconds.
+        #[arg(long = "new-time", value_name = "TIME")]
+        new_time: Option<String>,
+        /// New keyframe frame index at the project frame rate.
+        #[arg(long = "new-frame", value_name = "FRAME")]
+        new_frame: Option<u64>,
+        /// New typed value.
+        #[arg(long, value_name = "VALUE")]
+        value: Option<String>,
+        /// New easing: linear, step, or cubic-bezier:x1,y1,x2,y2.
+        #[arg(long, value_name = "EASING")]
+        easing: Option<String>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Remove a keyframe identified by exact time.
+    Remove {
+        /// Target node id.
+        node: String,
+        /// Clip id.
+        clip: String,
+        /// Property path.
+        #[arg(long, value_name = "PATH")]
+        path: String,
+        /// Keyframe time rational seconds (NUM/DEN or decimal).
+        #[arg(long, value_name = "TIME")]
+        time: Option<String>,
+        /// Keyframe frame index at the project frame rate.
+        #[arg(long, value_name = "FRAME")]
+        frame: Option<u64>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// List keyframes of a clip or one channel.
+    List {
+        /// Target node id.
+        node: String,
+        /// Clip id.
+        clip: String,
+        /// Optional property path filter.
+        #[arg(long, value_name = "PATH")]
+        path: Option<String>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+}
+
+impl AnimationKeyframeCommand {
+    pub fn path(&self) -> &'static str {
+        match self {
+            Self::Add { .. } => "animation.keyframe.add",
+            Self::Update { .. } => "animation.keyframe.update",
+            Self::Remove { .. } => "animation.keyframe.remove",
+            Self::List { .. } => "animation.keyframe.list",
+        }
+    }
+}
+
+/// Timeline authoring commands.
+#[derive(Debug, Subcommand)]
+pub enum TimelineCommand {
+    /// Show the project timeline or report that it is absent.
+    Info {
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Create a timeline on the project.
+    Create {
+        /// Timeline duration rational seconds (NUM/DEN or decimal).
+        #[arg(long, value_name = "TIME")]
+        duration: Option<String>,
+        /// Timeline duration in frames at the timeline frame rate.
+        #[arg(long, value_name = "FRAMES")]
+        duration_frames: Option<u64>,
+        /// Timeline frame rate; defaults to the project frame rate.
+        #[arg(long, value_name = "RATE")]
+        fps: Option<String>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Set the timeline duration (creates the timeline from the project frame rate if absent).
+    SetDuration {
+        /// Timeline duration rational seconds (NUM/DEN or decimal).
+        #[arg(long, value_name = "TIME")]
+        duration: Option<String>,
+        /// Timeline duration in frames at the timeline frame rate.
+        #[arg(long, value_name = "FRAMES")]
+        duration_frames: Option<u64>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Set or clear timeline in/out points.
+    SetInOut {
+        /// In point rational seconds.
+        #[arg(long = "in", value_name = "TIME")]
+        in_time: Option<String>,
+        /// In point frame index.
+        #[arg(long, value_name = "FRAME")]
+        in_frame: Option<u64>,
+        /// Out point rational seconds.
+        #[arg(long = "out", value_name = "TIME")]
+        out_time: Option<String>,
+        /// Out point frame index.
+        #[arg(long, value_name = "FRAME")]
+        out_frame: Option<u64>,
+        /// Clear the in point.
+        #[arg(long)]
+        clear_in: bool,
+        /// Clear the out point.
+        #[arg(long)]
+        clear_out: bool,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Track commands.
+    Track {
+        #[command(subcommand)]
+        command: TimelineTrackCommand,
+    },
+    /// Clip commands.
+    Clip {
+        #[command(subcommand)]
+        command: TimelineClipCommand,
+    },
+    /// Transition commands.
+    Transition {
+        #[command(subcommand)]
+        command: TimelineTransitionCommand,
+    },
+    /// Marker commands.
+    Marker {
+        #[command(subcommand)]
+        command: TimelineMarkerCommand,
+    },
+}
+
+impl TimelineCommand {
+    pub fn path(&self) -> &'static str {
+        match self {
+            Self::Info { .. } => "timeline.info",
+            Self::Create { .. } => "timeline.create",
+            Self::SetDuration { .. } => "timeline.set-duration",
+            Self::SetInOut { .. } => "timeline.set-in-out",
+            Self::Track { command } => command.path(),
+            Self::Clip { command } => command.path(),
+            Self::Transition { command } => command.path(),
+            Self::Marker { command } => command.path(),
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TimelineTrackCommand {
+    /// Add a track to the timeline.
+    Add {
+        /// Stable track id.
+        #[arg(long, value_name = "ID")]
+        id: String,
+        /// Track name (defaults to the id).
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        /// Track kind: video, audio, text, or group.
+        #[arg(long, value_name = "KIND")]
+        kind: String,
+        /// Muted flag (true or false).
+        #[arg(long, value_name = "BOOL")]
+        muted: Option<bool>,
+        /// Locked flag (true or false).
+        #[arg(long, value_name = "BOOL")]
+        locked: Option<bool>,
+        /// Linear track gain for audio mixing (1.0 is unity).
+        #[arg(long, value_name = "GAIN", allow_hyphen_values = true)]
+        gain: Option<f32>,
+        /// Stereo pan in -1..=1 (0.0 is center).
+        #[arg(long, value_name = "PAN", allow_hyphen_values = true)]
+        pan: Option<f32>,
+        /// Solo flag (true or false).
+        #[arg(long, value_name = "BOOL")]
+        solo: Option<bool>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Update a track's name, muted, locked, gain, pan, or solo flags.
+    Update {
+        /// Track id.
+        track: String,
+        /// New name.
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        /// Muted flag (true or false).
+        #[arg(long, value_name = "BOOL")]
+        muted: Option<bool>,
+        /// Locked flag (true or false).
+        #[arg(long, value_name = "BOOL")]
+        locked: Option<bool>,
+        /// Linear track gain for audio mixing (1.0 is unity).
+        #[arg(long, value_name = "GAIN", allow_hyphen_values = true)]
+        gain: Option<f32>,
+        /// Stereo pan in -1..=1 (0.0 is center).
+        #[arg(long, value_name = "PAN", allow_hyphen_values = true)]
+        pan: Option<f32>,
+        /// Solo flag (true or false).
+        #[arg(long, value_name = "BOOL")]
+        solo: Option<bool>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Remove a track and its clips.
+    Remove {
+        /// Track id.
+        track: String,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// List timeline tracks.
+    List {
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+}
+
+impl TimelineTrackCommand {
+    pub fn path(&self) -> &'static str {
+        match self {
+            Self::Add { .. } => "timeline.track.add",
+            Self::Update { .. } => "timeline.track.update",
+            Self::Remove { .. } => "timeline.track.remove",
+            Self::List { .. } => "timeline.track.list",
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TimelineClipCommand {
+    /// Add a clip to a track.
+    Add {
+        /// Track id.
+        track: String,
+        /// Stable clip id.
+        #[arg(long, value_name = "ID")]
+        id: String,
+        /// Clip name (defaults to the id).
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        /// Clip kind: video, audio, text, group, or image.
+        #[arg(long, value_name = "KIND")]
+        kind: String,
+        /// Asset id (required for media clips and stored for any clip when supplied).
+        #[arg(long, value_name = "ASSET")]
+        asset: Option<String>,
+        /// Clip start rational seconds (defaults to zero).
+        #[arg(long, value_name = "TIME")]
+        start: Option<String>,
+        /// Clip start frame index.
+        #[arg(long, value_name = "FRAME")]
+        start_frame: Option<u64>,
+        /// Clip duration rational seconds.
+        #[arg(long, value_name = "TIME")]
+        duration: Option<String>,
+        /// Clip duration in frames.
+        #[arg(long, value_name = "FRAMES")]
+        duration_frames: Option<u64>,
+        /// Source in point rational seconds.
+        #[arg(long, value_name = "TIME")]
+        source_in: Option<String>,
+        /// Source in frame index.
+        #[arg(long, value_name = "FRAME")]
+        source_in_frame: Option<u64>,
+        /// Source out point rational seconds (exclusive).
+        #[arg(long, value_name = "TIME")]
+        source_out: Option<String>,
+        /// Source out frame index (exclusive).
+        #[arg(long, value_name = "FRAME")]
+        source_out_frame: Option<u64>,
+        /// Playback speed.
+        #[arg(long, value_name = "SPEED", allow_hyphen_values = true)]
+        speed: Option<f32>,
+        /// Linear audio gain.
+        #[arg(long, value_name = "GAIN", allow_hyphen_values = true)]
+        gain: Option<f32>,
+        /// Clip fade-in duration rational seconds.
+        #[arg(long, value_name = "TIME")]
+        fade_in: Option<String>,
+        /// Clip fade-in duration in frames.
+        #[arg(long, value_name = "FRAMES")]
+        fade_in_frames: Option<u64>,
+        /// Clip fade-out duration rational seconds.
+        #[arg(long, value_name = "TIME")]
+        fade_out: Option<String>,
+        /// Clip fade-out duration in frames.
+        #[arg(long, value_name = "FRAMES")]
+        fade_out_frames: Option<u64>,
+        /// Transition-in kind: cross_dissolve, fade, wipe, slide, or dip_to_color.
+        #[arg(long, value_name = "KIND")]
+        transition_in_kind: Option<String>,
+        /// Transition-in duration rational seconds.
+        #[arg(long, value_name = "TIME")]
+        transition_in_duration: Option<String>,
+        /// Transition-in duration in frames.
+        #[arg(long, value_name = "FRAMES")]
+        transition_in_duration_frames: Option<u64>,
+        /// Transition-out kind: cross_dissolve, fade, wipe, slide, or dip_to_color.
+        #[arg(long, value_name = "KIND")]
+        transition_out_kind: Option<String>,
+        /// Transition-out duration rational seconds.
+        #[arg(long, value_name = "TIME")]
+        transition_out_duration: Option<String>,
+        /// Transition-out duration in frames.
+        #[arg(long, value_name = "FRAMES")]
+        transition_out_duration_frames: Option<u64>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Update a clip's fields or move it to another track.
+    Update {
+        /// Clip id.
+        clip: String,
+        /// Move the clip to this track id.
+        #[arg(long, value_name = "TRACK")]
+        track: Option<String>,
+        /// New clip name.
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        /// New clip kind: video, audio, text, group, or image.
+        #[arg(long, value_name = "KIND")]
+        kind: Option<String>,
+        /// New asset id.
+        #[arg(long, value_name = "ASSET", conflicts_with = "clear_asset")]
+        asset: Option<String>,
+        /// Clear the clip asset.
+        #[arg(long)]
+        clear_asset: bool,
+        /// New clip start rational seconds.
+        #[arg(long, value_name = "TIME")]
+        start: Option<String>,
+        /// New clip start frame index.
+        #[arg(long, value_name = "FRAME")]
+        start_frame: Option<u64>,
+        /// New clip duration rational seconds.
+        #[arg(long, value_name = "TIME")]
+        duration: Option<String>,
+        /// New clip duration in frames.
+        #[arg(long, value_name = "FRAMES")]
+        duration_frames: Option<u64>,
+        /// New source in rational seconds.
+        #[arg(long, value_name = "TIME")]
+        source_in: Option<String>,
+        /// New source in frame index.
+        #[arg(long, value_name = "FRAME")]
+        source_in_frame: Option<u64>,
+        /// New source out rational seconds.
+        #[arg(long, value_name = "TIME")]
+        source_out: Option<String>,
+        /// New source out frame index.
+        #[arg(long, value_name = "FRAME")]
+        source_out_frame: Option<u64>,
+        /// Clear the source out bound.
+        #[arg(long)]
+        clear_source_out: bool,
+        /// New playback speed.
+        #[arg(long, value_name = "SPEED", allow_hyphen_values = true)]
+        speed: Option<f32>,
+        /// New linear audio gain.
+        #[arg(long, value_name = "GAIN", allow_hyphen_values = true)]
+        gain: Option<f32>,
+        /// New clip fade-in duration rational seconds.
+        #[arg(long, value_name = "TIME")]
+        fade_in: Option<String>,
+        /// New clip fade-in duration in frames.
+        #[arg(long, value_name = "FRAMES")]
+        fade_in_frames: Option<u64>,
+        /// Clear the clip fade-in.
+        #[arg(long)]
+        clear_fade_in: bool,
+        /// New clip fade-out duration rational seconds.
+        #[arg(long, value_name = "TIME")]
+        fade_out: Option<String>,
+        /// New clip fade-out duration in frames.
+        #[arg(long, value_name = "FRAMES")]
+        fade_out_frames: Option<u64>,
+        /// Clear the clip fade-out.
+        #[arg(long)]
+        clear_fade_out: bool,
+        /// New transition-in kind.
+        #[arg(long, value_name = "KIND")]
+        transition_in_kind: Option<String>,
+        /// New transition-in duration rational seconds.
+        #[arg(long, value_name = "TIME")]
+        transition_in_duration: Option<String>,
+        /// New transition-in duration in frames.
+        #[arg(long, value_name = "FRAMES")]
+        transition_in_duration_frames: Option<u64>,
+        /// Clear the transition-in.
+        #[arg(long)]
+        clear_transition_in: bool,
+        /// New transition-out kind.
+        #[arg(long, value_name = "KIND")]
+        transition_out_kind: Option<String>,
+        /// New transition-out duration rational seconds.
+        #[arg(long, value_name = "TIME")]
+        transition_out_duration: Option<String>,
+        /// New transition-out duration in frames.
+        #[arg(long, value_name = "FRAMES")]
+        transition_out_duration_frames: Option<u64>,
+        /// Clear the transition-out.
+        #[arg(long)]
+        clear_transition_out: bool,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Remove a timeline clip.
+    Remove {
+        /// Clip id.
+        clip: String,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// List timeline clips, optionally for one track.
+    List {
+        /// Restrict to one track id.
+        #[arg(long, value_name = "TRACK")]
+        track: Option<String>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+}
+
+impl TimelineClipCommand {
+    pub fn path(&self) -> &'static str {
+        match self {
+            Self::Add { .. } => "timeline.clip.add",
+            Self::Update { .. } => "timeline.clip.update",
+            Self::Remove { .. } => "timeline.clip.remove",
+            Self::List { .. } => "timeline.clip.list",
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TimelineTransitionCommand {
+    /// Set or update one edge transition of a clip.
+    Set {
+        /// Clip id.
+        clip: String,
+        /// Clip edge: in or out.
+        #[arg(long, value_name = "EDGE")]
+        edge: String,
+        /// Transition kind: cross_dissolve, fade, wipe, slide, or dip_to_color.
+        #[arg(long, value_name = "KIND")]
+        kind: String,
+        /// Transition duration rational seconds.
+        #[arg(long, value_name = "TIME")]
+        duration: Option<String>,
+        /// Transition duration in frames.
+        #[arg(long, value_name = "FRAMES")]
+        duration_frames: Option<u64>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Clear one edge transition of a clip.
+    Clear {
+        /// Clip id.
+        clip: String,
+        /// Clip edge: in or out.
+        #[arg(long, value_name = "EDGE")]
+        edge: String,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+}
+
+impl TimelineTransitionCommand {
+    pub fn path(&self) -> &'static str {
+        match self {
+            Self::Set { .. } => "timeline.transition.set",
+            Self::Clear { .. } => "timeline.transition.clear",
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TimelineMarkerCommand {
+    /// Add a marker.
+    Add {
+        /// Marker time rational seconds.
+        #[arg(long, value_name = "TIME")]
+        time: Option<String>,
+        /// Marker frame index.
+        #[arg(long, value_name = "FRAME")]
+        frame: Option<u64>,
+        /// Marker name.
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Update a marker identified by exact time.
+    Update {
+        /// Existing marker time rational seconds.
+        #[arg(long, value_name = "TIME")]
+        time: Option<String>,
+        /// Existing marker frame index.
+        #[arg(long, value_name = "FRAME")]
+        frame: Option<u64>,
+        /// New marker time rational seconds.
+        #[arg(long = "new-time", value_name = "TIME")]
+        new_time: Option<String>,
+        /// New marker frame index.
+        #[arg(long = "new-frame", value_name = "FRAME")]
+        new_frame: Option<u64>,
+        /// New marker name.
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Remove a marker identified by exact time.
+    Remove {
+        /// Marker time rational seconds.
+        #[arg(long, value_name = "TIME")]
+        time: Option<String>,
+        /// Marker frame index.
+        #[arg(long, value_name = "FRAME")]
+        frame: Option<u64>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// List timeline markers.
+    List {
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+}
+
+impl TimelineMarkerCommand {
+    pub fn path(&self) -> &'static str {
+        match self {
+            Self::Add { .. } => "timeline.marker.add",
+            Self::Update { .. } => "timeline.marker.update",
+            Self::Remove { .. } => "timeline.marker.remove",
+            Self::List { .. } => "timeline.marker.list",
+        }
+    }
+}
+
+/// Project update flags used by `project update`.
+#[derive(Debug, Clone, Args)]
+pub struct ProjectEditArgs {
+    /// New project name.
+    #[arg(long, value_name = "NAME")]
+    pub name: Option<String>,
+    /// New project frame rate as an integer or fraction (for example 30 or 30000/1001).
+    #[arg(long, value_name = "RATE")]
+    pub fps: Option<String>,
+    /// New scene width in pixels.
+    #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+    pub width: Option<f32>,
+    /// New scene height in pixels.
+    #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+    pub height: Option<f32>,
+    /// New scene background color as #rgb, #rrggbb, or #rrggbbaa.
+    #[arg(long, value_name = "HEX")]
+    pub background: Option<String>,
+    /// Replace scene metadata with a JSON object.
+    #[arg(long, value_name = "JSON", conflicts_with = "metadata_file")]
+    pub metadata: Option<String>,
+    /// Replace scene metadata from a JSON object file.
+    #[arg(long, value_name = "FILE", conflicts_with = "metadata")]
+    pub metadata_file: Option<PathBuf>,
+    /// Remove scene metadata.
+    #[arg(long, conflicts_with_all = ["metadata", "metadata_file"])]
+    pub clear_metadata: bool,
+}

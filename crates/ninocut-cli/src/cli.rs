@@ -12,13 +12,17 @@ use std::path::PathBuf;
 
 use clap::{ArgGroup, Parser, Subcommand};
 
+use crate::editor_cli::{
+    AnimationCommand, AssetCommand, NodeCommand, ProjectArg, ProjectEditArgs, TimelineCommand,
+};
+
 /// NinoCut - headless AI video editor.
 #[derive(Debug, Parser)]
 #[command(
     name = "ninocut",
     version,
     about = "NinoCut - headless AI video editor",
-    long_about = "NinoCut is a headless, AI-first video editor built on a custom Rust rendering engine.\n\nThis build is a pre-alpha scaffold: only `version`, `status`, and `capabilities` are implemented.",
+    long_about = "NinoCut is a headless, AI-first video editor built on a custom Rust rendering engine.\n\nUse `capabilities --json` for the authoritative command list.",
     disable_help_subcommand = true
 )]
 pub struct Cli {
@@ -75,6 +79,30 @@ pub enum Command {
     Project {
         #[command(subcommand)]
         command: ProjectCommand,
+    },
+
+    /// Create, inspect, and edit scene nodes.
+    Node {
+        #[command(subcommand)]
+        command: NodeCommand,
+    },
+
+    /// Import and manage project assets.
+    Asset {
+        #[command(subcommand)]
+        command: AssetCommand,
+    },
+
+    /// Author animation clips, channels, and keyframes.
+    Animation {
+        #[command(subcommand)]
+        command: AnimationCommand,
+    },
+
+    /// Author timeline tracks, clips, transitions, and markers.
+    Timeline {
+        #[command(subcommand)]
+        command: TimelineCommand,
     },
 
     /// Manage folder-scoped concurrent sessions.
@@ -270,6 +298,10 @@ impl Command {
             Self::Ai { command } => command.path(),
             Self::Codec { command } => command.path(),
             Self::Project { command } => command.path(),
+            Self::Node { command } => command.path(),
+            Self::Asset { command } => command.path(),
+            Self::Animation { command } => command.path(),
+            Self::Timeline { command } => command.path(),
             Self::Session { command } => command.path(),
             Self::Render { command } => command.path(),
             Self::Capture { .. } => "capture",
@@ -711,27 +743,57 @@ pub enum ProjectCommand {
         project: Option<PathBuf>,
     },
 
-    /// Force or clear a CSS interaction state for an HTML element.
+    /// Force, clear, or list CSS interaction states for an HTML element.
     State {
-        /// HTML scene node id that contains the element.
+        /// HTML scene node id (required unless --list is used).
         #[arg(long, value_name = "NODE")]
-        node: String,
+        node: Option<String>,
 
-        /// DOM element id: the id attribute or the html: scene id.
+        /// DOM element id: the id attribute or the html: scene id (required unless --list is used).
         #[arg(long, value_name = "ELEMENT")]
-        element: String,
+        element: Option<String>,
 
         /// Interaction state: hover, focus, or active.
-        #[arg(long, value_name = "STATE", required_unless_present = "clear")]
+        #[arg(long, value_name = "STATE")]
         state: Option<String>,
 
         /// Clear the given state, or every forced state on the element.
         #[arg(long)]
         clear: bool,
 
+        /// List forced states, optionally filtered by --node, --element, and --state.
+        #[arg(long)]
+        list: bool,
+
         /// Project file. Defaults to the open session.
         #[arg(long, value_name = "FILE")]
         project: Option<PathBuf>,
+    },
+
+    /// Show project and scene summary information.
+    Info {
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+
+    /// Update project name, frame rate, dimensions, background, or metadata.
+    Update {
+        #[command(flatten)]
+        edit: ProjectEditArgs,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+
+    /// Validate a project and emit machine-readable diagnostics.
+    Validate {
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+
+    /// Validate and re-save a project atomically.
+    Save {
+        #[command(flatten)]
+        project: ProjectArg,
     },
 
     /// Open an existing project.
@@ -755,6 +817,10 @@ impl ProjectCommand {
             Self::ExportHtml { .. } => "project.export-html",
             Self::MaterializeHtml { .. } => "project.materialize-html",
             Self::State { .. } => "project.state",
+            Self::Info { .. } => "project.info",
+            Self::Update { .. } => "project.update",
+            Self::Validate { .. } => "project.validate",
+            Self::Save { .. } => "project.save",
             Self::Open { .. } => "project.open",
             Self::Close => "project.close",
         }

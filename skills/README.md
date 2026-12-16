@@ -5,6 +5,7 @@ the current implementation honestly, including warnings and limits.
 
 | Skill | Use |
 | --- | --- |
+| `editor-cli` | Agent-first JSON authoring under strict sessions: nodes, masks, gradients, paths, effects, assets, animation, timeline, validation, HTML export |
 | `video-creation` | Project → scene → MP4, verification loop |
 | `rendering` | Backends, ranges, quality, caching, output contract |
 | `html-scenes` | HTML/CSS authoring bridge and supported subset |

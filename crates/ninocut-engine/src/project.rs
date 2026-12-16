@@ -194,6 +194,8 @@ impl Project {
             .map_err(|error| EngineError::invalid(format!("serialize project: {error}")))
     }
 
+    /// Write the project atomically: serialize, write a unique sibling
+    /// temporary file, sync it, and rename it over the destination.
     pub fn save(&self, path: &Path) -> EngineResult<()> {
         let raw = self.to_json_pretty()?;
         if let Some(parent) = path.parent() {
@@ -363,6 +365,53 @@ mod tests {
         assert!(project
             .force_html_state(&rect_id, "card", InteractionState::Focus)
             .is_err());
+    }
+
+    #[test]
+    fn save_is_atomic_and_survives_concurrent_writers() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "ninocut-project-atomic-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("project.json");
+        let project = Project::new("Atomic", 64.0, 64.0).unwrap();
+        project.save(&path).unwrap();
+        let loaded = Project::load(&path).unwrap();
+        assert_eq!(loaded.name, "Atomic");
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "atomic save must not leave temp files");
+
+        let mut handles = Vec::new();
+        for index in 0..4 {
+            let path = path.clone();
+            handles.push(std::thread::spawn(move || {
+                let mut project = Project::new(format!("Writer {index}"), 64.0, 64.0).unwrap();
+                for _ in 0..20 {
+                    project.save(&path).unwrap();
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let final_project = Project::load(&path).expect("concurrent writes leave valid JSON");
+        assert!(final_project.name.starts_with("Writer "));
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "concurrent saves must not leave temp files");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

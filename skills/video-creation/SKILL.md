@@ -19,38 +19,18 @@ Use this skill to turn a scene or project into a video and verify it without a G
    `--session-id <ID>`; commands without `--project` use that session's open
    project. Only one session and one project are allowed per folder.
 
-2. Author the `scene` inside `project.json`. A minimal scene:
-   ```json
-   {
-     "schema": "ninocut.scene/v1",
-     "width": 640.0,
-     "height": 360.0,
-     "background": { "r": 0.0, "g": 0.0, "b": 0.0, "a": 1.0 },
-     "nodes": {},
-     "roots": [],
-     "animations": {}
-   }
+2. Author the scene with explicit CLI commands (no JSON hand-editing is
+   required). Use `project info`/`project update` for project settings,
+   `asset import` to copy media into `assets/`, `node create`/`node update`
+   for all node kinds, `animation ...` for keyframes, and `timeline ...` for
+   tracks/clips/transitions/markers:
+   ```pwsh
+   ninocut project update --width 640 --height 360 --fps 30 --background "#000000" --session-id <ID> --json
+   ninocut node create --kind rect --id box --position 16,16,0 --size 32,32 --fill "#ff0000" --session-id <ID> --json
+   ninocut project validate --session-id <ID> --json
    ```
-   Add nodes with stable IDs and list roots. A red rect:
-   ```json
-   {
-     "id": "box",
-     "transform": {
-       "position": { "x": 16.0, "y": 16.0, "z": 0.0 },
-       "rotation": { "x": 0.0, "y": 0.0, "z": 0.0 },
-       "scale": { "x": 1.0, "y": 1.0, "z": 1.0 },
-       "anchor": { "x": 0.0, "y": 0.0 }
-     },
-     "visible": true,
-     "opacity": 1.0,
-     "blend_mode": "normal",
-     "material": { "fill": { "r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0 } },
-     "effects": [],
-     "kind": "rect",
-     "size": { "x": 32.0, "y": 32.0 },
-     "corner_radii": { "top_left": 0.0, "top_right": 0.0, "bottom_right": 0.0, "bottom_left": 0.0 }
-   }
-   ```
+   IDs are explicit and stable. For detailed command syntax and JSON shapes see
+   `docs/editor-cli.md` and the bundled `editor-cli` skill.
 
 3. Render (add `--session-id <ID>` to all commands):
    ```pwsh

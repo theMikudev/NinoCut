@@ -20,5 +20,5 @@ current design; superseding records must reference the one they replace.
 | 0012 | Bundled pure-Rust AI audio inference runtime (post-1.0) |
 | 0013 | Normal-editor scene/timeline model extensions (post-1.0) |
 | 0014 | HTML frame export with per-node raster fallback and parity reporting (post-1.0) |
-| 0015 | Reserved for editor CLI (post-1.0; ADR pending) |
+| 0015 | AI-agent-first editor CLI, amended for M21 full editor CLI under strict sessions (post-1.0) |
 | 0016 | Folder-owned session state, strict session IDs, per-session watcher (amends/supersedes 0011) |
