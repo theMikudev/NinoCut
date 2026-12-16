@@ -13,17 +13,7 @@ pub const USAGE_BENCHMARK_SCHEMA: &str = "ninocut.usage-benchmark/v1";
 /// Nominal width of the rendered SVG card.
 pub const USAGE_BENCHMARK_SVG_WIDTH: u32 = 920;
 /// Nominal height of the rendered SVG card.
-pub const USAGE_BENCHMARK_SVG_HEIGHT: u32 = 540;
-
-const COLOR_BACKGROUND: &str = "#0d1117";
-const COLOR_PANEL: &str = "#161b22";
-const COLOR_BORDER: &str = "#30363d";
-const COLOR_GRID: &str = "#21262d";
-const COLOR_TEXT: &str = "#f0f6fc";
-const COLOR_SECONDARY: &str = "#8b949e";
-const COLOR_ACCENT: &str = "#79c0ff";
-const COLOR_IDLE: &str = "#3fb950";
-const COLOR_ACTIVE: &str = "#f78166";
+pub const USAGE_BENCHMARK_SVG_HEIGHT: u32 = 556;
 
 /// Top-level usage benchmark report serialized to JSON.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -321,17 +311,69 @@ pub fn xml_escape(input: &str) -> String {
     output
 }
 
-fn truncate_chars(input: &str, max_chars: usize) -> String {
-    let count = input.chars().count();
-    if count <= max_chars {
-        return input.to_string();
+fn group_digits(digits: &str) -> String {
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, character) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(character);
     }
-    if max_chars <= 3 {
-        return input.chars().take(max_chars).collect();
+    grouped
+}
+
+fn group_numeric(value: &str) -> String {
+    let (sign, rest) = match value.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", value),
+    };
+    match rest.split_once('.') {
+        Some((integer, fraction)) => format!("{sign}{}.{fraction}", group_digits(integer)),
+        None => format!("{sign}{}", group_digits(rest)),
     }
-    let mut output: String = input.chars().take(max_chars - 3).collect();
-    output.push_str("...");
-    output
+}
+
+fn format_grouped_integer(value: f64) -> String {
+    let rounded = if value.is_finite() { value.round() as i64 } else { 0 };
+    let sign = if rounded < 0 { "-" } else { "" };
+    format!("{sign}{}", group_digits(&rounded.unsigned_abs().to_string()))
+}
+
+fn percentage_number(value: f64) -> String {
+    let formatted = format_percent(value);
+    formatted.trim_end_matches('%').to_string()
+}
+
+fn join_counts_or(counts: &[u32]) -> String {
+    match counts {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [first, second] => format!("{first} or {second}"),
+        many => {
+            let split = many.len() - 1;
+            let last = many[split];
+            format!(
+                "{} or {last}",
+                many[..split].iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
+            )
+        }
+    }
+}
+
+fn join_counts_and(counts: &[u32]) -> String {
+    match counts {
+        [] => "no".to_string(),
+        [one] => one.to_string(),
+        [first, second] => format!("{first} and {second}"),
+        many => {
+            let split = many.len() - 1;
+            let last = many[split];
+            format!(
+                "{} and {last}",
+                many[..split].iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
+            )
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -349,17 +391,16 @@ struct PanelGroup {
     active_label: String,
 }
 
-fn panel_groups(report: &UsageBenchmarkReport, kind: PanelKind) -> Vec<PanelGroup> {
-    let labels: Vec<u32> = if report.counts.is_empty() {
-        report
-            .results
-            .iter()
-            .map(|result| result.instances)
-            .collect()
+fn report_counts(report: &UsageBenchmarkReport) -> Vec<u32> {
+    if report.counts.is_empty() {
+        report.results.iter().map(|result| result.instances).collect()
     } else {
         report.counts.clone()
-    };
-    labels
+    }
+}
+
+fn panel_groups(report: &UsageBenchmarkReport, kind: PanelKind) -> Vec<PanelGroup> {
+    report_counts(report)
         .into_iter()
         .map(|count| {
             let result = report.result_for(count);
@@ -372,8 +413,8 @@ fn panel_groups(report: &UsageBenchmarkReport, kind: PanelKind) -> Vec<PanelGrou
                     label: count.to_string(),
                     idle_value: sanitize_non_negative(idle_rss as f64 / (1024.0 * 1024.0)),
                     active_value: sanitize_non_negative(active_rss as f64 / (1024.0 * 1024.0)),
-                    idle_label: format_mib(idle_rss),
-                    active_label: format_mib(active_rss),
+                    idle_label: group_numeric(&format_mib(idle_rss)),
+                    active_label: group_numeric(&format_mib(active_rss)),
                 },
                 PanelKind::Cpu => PanelGroup {
                     label: count.to_string(),
@@ -387,7 +428,7 @@ fn panel_groups(report: &UsageBenchmarkReport, kind: PanelKind) -> Vec<PanelGrou
         .collect()
 }
 
-fn panel_scale_max(groups: &[PanelGroup], kind: PanelKind) -> f64 {
+fn chart_scale_max(groups: &[PanelGroup], kind: PanelKind) -> f64 {
     match kind {
         PanelKind::Cpu => 100.0,
         PanelKind::Memory => {
@@ -396,133 +437,196 @@ fn panel_scale_max(groups: &[PanelGroup], kind: PanelKind) -> f64 {
                 .flat_map(|group| [group.idle_value, group.active_value])
                 .fold(0.0f64, f64::max);
             if max.is_finite() && max > 0.0 {
-                max * 1.18
+                (max / 2000.0).ceil() * 2000.0
             } else {
-                1.0
+                2000.0
             }
         }
     }
 }
 
-fn draw_bar(
-    svg: &mut String,
-    x: f64,
-    width: f64,
-    value: f64,
-    scale_max: f64,
-    plot_bottom: f64,
-    plot_height: f64,
-    color: &str,
-    label: &str,
-) {
+fn bar_top(value: f64, scale_max: f64, plot_height: f64, baseline: f64) -> f64 {
     let safe_value = sanitize_non_negative(value);
+    if safe_value <= 0.0 {
+        return baseline;
+    }
     let scale = if scale_max.is_finite() && scale_max > 0.0 {
         scale_max
     } else {
         1.0
     };
-    let bar_height = ((safe_value / scale) * plot_height).clamp(0.0, plot_height);
-    if bar_height > 0.0 {
-        let bar_y = plot_bottom - bar_height;
-        let _ = writeln!(
-            svg,
-            r##"  <rect x="{x:.1}" y="{bar_y:.1}" width="{width:.1}" height="{bar_height:.1}" rx="3" fill="{color}"/>"##
-        );
-    }
-    let label_y = plot_bottom - bar_height - 6.0;
-    let center = x + width / 2.0;
-    let _ = writeln!(
-        svg,
-        r##"  <text x="{center:.1}" y="{label_y:.1}" text-anchor="middle" fill="{COLOR_TEXT}" font-size="10" font-weight="600">{}</text>"##,
-        xml_escape(label)
-    );
+    let raw_height = (safe_value / scale) * plot_height;
+    let height = raw_height.clamp(3.0, plot_height);
+    baseline - height
 }
 
-fn render_panel(
+fn rounded_bar_path(x: f64, top: f64, width: f64, baseline: f64) -> String {
+    let height = (baseline - top).max(0.0);
+    let radius = 7.0_f64.min(height / 2.0).min(width / 2.0);
+    format!(
+        "M{x:.1} {baseline:.1}V{:.1}Q{x:.1} {top:.1} {:.1} {top:.1}H{:.1}Q{:.1} {top:.1} {:.1} {:.1}V{baseline:.1}Z",
+        top + radius,
+        x + radius,
+        x + width - radius,
+        x + width,
+        x + width,
+        top + radius
+    )
+}
+
+fn render_framed_label(
     svg: &mut String,
     x: f64,
     y: f64,
-    width: f64,
-    height: f64,
-    title: &str,
+    delay: f64,
+    text: &str,
+) {
+    let escaped = xml_escape(text);
+    let _ = writeln!(
+        svg,
+        r##"<text class="val" style="animation-delay:{delay:.2}s" x="{x:.1}" y="{y:.1}" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">{escaped}</text>"##
+    );
+    let _ = writeln!(
+        svg,
+        r##"<text class="val" style="animation-delay:{delay:.2}s" x="{x:.1}" y="{y:.1}" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">{escaped}</text>"##
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_chart(
+    svg: &mut String,
+    plot_left: f64,
+    plot_right: f64,
+    tick_label_x: f64,
     kind: PanelKind,
     groups: &[PanelGroup],
 ) {
-    let _ = writeln!(
-        svg,
-        r##"  <rect x="{x:.1}" y="{y:.1}" width="{width:.1}" height="{height:.1}" rx="12" fill="{COLOR_PANEL}" stroke="{COLOR_BORDER}" stroke-width="1"/>"##
-    );
-    let _ = writeln!(
-        svg,
-        r##"  <text x="{:.1}" y="{:.1}" fill="{COLOR_TEXT}" font-size="15" font-weight="600">{}</text>"##,
-        x + 18.0,
-        y + 28.0,
-        xml_escape(title)
-    );
-    let plot_left = x + 24.0;
-    let plot_right = x + width - 24.0;
-    let plot_top = y + 62.0;
-    let plot_bottom = y + height - 44.0;
-    let plot_height = plot_bottom - plot_top;
-    if plot_height <= 0.0 || plot_right <= plot_left {
-        return;
-    }
+    let baseline = 484.0;
+    let plot_top = 308.0;
+    let plot_height = baseline - plot_top;
+    let scale_max = chart_scale_max(groups, kind);
     for step in 1..=4 {
-        let grid_y = plot_bottom - plot_height * (step as f64 / 4.0);
+        let ratio = f64::from(step) / 4.0;
+        let grid_y = baseline - plot_height * ratio;
         let _ = writeln!(
             svg,
-            r##"  <line x1="{plot_left:.1}" y1="{grid_y:.1}" x2="{plot_right:.1}" y2="{grid_y:.1}" stroke="{COLOR_GRID}" stroke-width="1" stroke-dasharray="3 4"/>"##
+            r##"<line x1="{plot_left:.0}" y1="{grid_y:.1}" x2="{plot_right:.0}" y2="{grid_y:.1}" stroke="#2a2a2e" stroke-width="1" stroke-dasharray="3 5"/>"##
+        );
+        let raw_tick = format_grouped_integer(scale_max * ratio);
+        let tick_label = match kind {
+            PanelKind::Cpu => format!("{raw_tick}%"),
+            PanelKind::Memory => raw_tick,
+        };
+        let _ = writeln!(
+            svg,
+            r##"<text x="{tick_label_x:.0}" y="{:.1}" text-anchor="end" font-size="11.5" fill="#9a9aa3">{}</text>"##,
+            grid_y + 4.0,
+            xml_escape(&tick_label)
         );
     }
+    let zero_label = match kind {
+        PanelKind::Cpu => "0%",
+        PanelKind::Memory => "0",
+    };
     let _ = writeln!(
         svg,
-        r##"  <line x1="{plot_left:.1}" y1="{plot_bottom:.1}" x2="{plot_right:.1}" y2="{plot_bottom:.1}" stroke="{COLOR_BORDER}" stroke-width="1"/>"##
+        r##"<text x="{tick_label_x:.0}" y="488.0" text-anchor="end" font-size="11.5" fill="#9a9aa3">{zero_label}</text>"##
+    );
+    let _ = writeln!(
+        svg,
+        r##"<line x1="{plot_left:.0}" y1="{baseline:.0}" x2="{plot_right:.0}" y2="{baseline:.0}" stroke="#4a4a50" stroke-width="1.2"/>"##
     );
     if groups.is_empty() {
+        let center = (plot_left + plot_right) / 2.0;
         let _ = writeln!(
             svg,
-            r##"  <text x="{:.1}" y="{:.1}" text-anchor="middle" fill="{COLOR_SECONDARY}" font-size="12">No data</text>"##,
-            (plot_left + plot_right) / 2.0,
-            (plot_top + plot_bottom) / 2.0
+            r##"<text x="{center:.1}" y="410.0" text-anchor="middle" font-size="12.5" fill="#9a9aa3">No data</text>"##
         );
         return;
     }
-    let scale_max = panel_scale_max(groups, kind);
     let group_width = (plot_right - plot_left) / groups.len() as f64;
-    let bar_width = (group_width * 0.24).clamp(8.0, 30.0);
-    let bar_gap = (bar_width * 0.28).clamp(3.0, 10.0);
-    let group_label_y = plot_bottom + 22.0;
+    let bar_width = ((group_width - 6.0) / 2.0).clamp(4.0, 42.0);
+    let gap = 6.0_f64.min((group_width - bar_width).max(0.0));
+    let pair_width = bar_width * 2.0 + gap;
+    let center_for = |index: usize| plot_left + group_width * (index as f64 + 0.5);
+    let positions = |index: usize| {
+        let center = center_for(index);
+        let idle_x = center - pair_width / 2.0;
+        let active_x = idle_x + bar_width + gap;
+        (center, idle_x, active_x)
+    };
     for (index, group) in groups.iter().enumerate() {
-        let center = plot_left + group_width * (index as f64 + 0.5);
-        let idle_x = center - bar_gap / 2.0 - bar_width;
-        let active_x = center + bar_gap / 2.0;
-        draw_bar(
+        if group.active_value > 0.0 {
+            let (_, _, active_x) = positions(index);
+            let top = bar_top(group.active_value, scale_max, plot_height, baseline);
+            let delay = 0.22 + index as f64 * 0.13;
+            let _ = writeln!(
+                svg,
+                r##"<path class="bar" style="animation-delay:{delay:.2}s" d="{}" fill="#c4313c" opacity=".42" filter="url(#fGlow)"/>"##,
+                rounded_bar_path(active_x, top, bar_width, baseline)
+            );
+        }
+    }
+    for (index, group) in groups.iter().enumerate() {
+        let (_, idle_x, active_x) = positions(index);
+        if group.idle_value > 0.0 {
+            let top = bar_top(group.idle_value, scale_max, plot_height, baseline);
+            let delay = 0.15 + index as f64 * 0.13;
+            let _ = writeln!(
+                svg,
+                r##"<path class="bar" style="animation-delay:{delay:.2}s" d="{}" fill="url(#gIdle)"/>"##,
+                rounded_bar_path(idle_x, top, bar_width, baseline)
+            );
+        }
+        if group.active_value > 0.0 {
+            let top = bar_top(group.active_value, scale_max, plot_height, baseline);
+            let delay = 0.22 + index as f64 * 0.13;
+            let _ = writeln!(
+                svg,
+                r##"<path class="bar" style="animation-delay:{delay:.2}s" d="{}" fill="url(#gActive)"/>"##,
+                rounded_bar_path(active_x, top, bar_width, baseline)
+            );
+        }
+    }
+    for (index, group) in groups.iter().enumerate() {
+        let (_, idle_x, active_x) = positions(index);
+        let idle_top = bar_top(group.idle_value, scale_max, plot_height, baseline);
+        let active_top = bar_top(group.active_value, scale_max, plot_height, baseline);
+        render_framed_label(
             svg,
-            idle_x,
-            bar_width,
-            group.idle_value,
-            scale_max,
-            plot_bottom,
-            plot_height,
-            COLOR_IDLE,
+            idle_x + bar_width / 2.0,
+            idle_top - 8.0,
+            0.70 + index as f64 * 0.13,
             &group.idle_label,
         );
-        draw_bar(
+        render_framed_label(
             svg,
-            active_x,
-            bar_width,
-            group.active_value,
-            scale_max,
-            plot_bottom,
-            plot_height,
-            COLOR_ACTIVE,
+            active_x + bar_width / 2.0,
+            active_top - 8.0,
+            0.77 + index as f64 * 0.13,
             &group.active_label,
         );
+    }
+    for (index, group) in groups.iter().enumerate() {
+        let center = center_for(index);
         let _ = writeln!(
             svg,
-            r##"  <text x="{center:.1}" y="{group_label_y:.1}" text-anchor="middle" fill="{COLOR_SECONDARY}" font-size="12">{}</text>"##,
+            r##"<text x="{center:.1}" y="508" text-anchor="middle" font-size="15" font-weight="700" fill="#d8d8dc">{}</text>"##,
             xml_escape(&group.label)
         );
+    }
+    let axis_center = (plot_left + plot_right) / 2.0;
+    let _ = writeln!(
+        svg,
+        r##"<text x="{axis_center:.1}" y="527" text-anchor="middle" font-size="12" fill="#9a9aa3">instances running</text>"##
+    );
+}
+
+fn describe_gpu(gpu_bytes: Option<u64>) -> (String, &'static str) {
+    match gpu_bytes {
+        Some(0) => ("0.0".to_string(), "None used"),
+        Some(bytes) => (format_mib(bytes), "Reported"),
+        None => ("n/a".to_string(), "n/a on this runner"),
     }
 }
 
@@ -534,151 +638,258 @@ fn render_panel(
 pub fn render_usage_svg(report: &UsageBenchmarkReport) -> String {
     let width = USAGE_BENCHMARK_SVG_WIDTH;
     let height = USAGE_BENCHMARK_SVG_HEIGHT;
-    let mut svg = String::new();
-    let _ = writeln!(
-        svg,
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-label="NinoCut usage benchmark" font-family="Segoe UI, Ubuntu, Cantarell, Noto Sans, sans-serif">"#
-    );
-    let _ = writeln!(
-        svg,
-        r##"  <rect x="0" y="0" width="{width}" height="{height}" fill="{COLOR_BACKGROUND}"/>"##
-    );
-    let _ = writeln!(
-        svg,
-        r##"  <rect x="1" y="1" width="{}" height="{}" rx="16" fill="{COLOR_BACKGROUND}" stroke="{COLOR_BORDER}" stroke-width="1"/>"##,
-        width - 2,
-        height - 2
-    );
-    let _ = writeln!(
-        svg,
-        r##"  <text x="32" y="46" fill="{COLOR_TEXT}" font-size="26" font-weight="700">NinoCut usage benchmark</text>"##
-    );
-
-    let version_text = if report.version.trim().is_empty() {
+    let version = if report.version.trim().is_empty() {
         "unknown".to_string()
     } else {
         report.version.trim().to_string()
     };
-    let badge_raw = truncate_chars(&format!("latest release {version_text}"), 36);
-    let badge_chars = badge_raw.chars().count() as f64;
-    let badge_width = (badge_chars * 7.0 + 28.0).clamp(150.0, 300.0);
-    let badge_x = f64::from(width) - 32.0 - badge_width;
-    let badge_text_x = f64::from(width) - 46.0;
-    let _ = writeln!(
-        svg,
-        r##"  <rect x="{badge_x:.1}" y="22" width="{badge_width:.1}" height="28" rx="14" fill="{COLOR_PANEL}" stroke="{COLOR_ACCENT}" stroke-width="1"/>"##
-    );
-    let _ = writeln!(
-        svg,
-        r##"  <text x="{badge_text_x:.1}" y="40" text-anchor="end" fill="{COLOR_ACCENT}" font-size="12" font-weight="600">{}</text>"##,
-        xml_escape(&badge_raw)
-    );
-
-    let counts_text = if report.counts.is_empty() {
-        "none".to_string()
+    let date = format_utc_date(report.generated_unix);
+    let counts = report_counts(report);
+    let counts_or = join_counts_or(&counts);
+    let counts_and = join_counts_and(&counts);
+    let subtitle = if counts.is_empty() {
+        "Memory and CPU cost of running instances, idle and under load".to_string()
     } else {
-        report
-            .counts
+        format!("Memory and CPU cost of running {counts_or} instances, idle and under load")
+    };
+    let primary = report.primary_result();
+    let gpu_bytes = report.latest_gpu_memory_bytes();
+    let (gpu_value, gpu_caption) = describe_gpu(gpu_bytes);
+    let mut desc = format!(
+        "Latest release {version}, measured {date} UTC with {counts_and} instances."
+    );
+    if !report.results.is_empty() {
+        let memory = report
+            .results
             .iter()
-            .map(u32::to_string)
+            .map(|result| {
+                format!(
+                    "{} vs {} MiB at {}",
+                    format_mib(result.idle.rss_total_bytes),
+                    format_mib(result.active.rss_total_bytes),
+                    result.instances
+                )
+            })
             .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let subtitle = format!(
-        "Instances per scenario: {}  ·  {} UTC",
-        counts_text,
-        format_utc_date(report.generated_unix)
-    );
-    let _ = writeln!(
-        svg,
-        r##"  <text x="32" y="74" fill="{COLOR_SECONDARY}" font-size="13">{}</text>"##,
-        xml_escape(&subtitle)
-    );
-
-    let panel_y = 96.0;
-    let panel_height = 350.0;
-    let panel_width = 418.0;
-    let left_x = 32.0;
-    let right_x = left_x + panel_width + 20.0;
-    let memory_groups = panel_groups(report, PanelKind::Memory);
-    let cpu_groups = panel_groups(report, PanelKind::Cpu);
-    render_panel(
-        &mut svg,
-        left_x,
-        panel_y,
-        panel_width,
-        panel_height,
-        "Memory (total RSS, MiB)",
-        PanelKind::Memory,
-        &memory_groups,
-    );
-    render_panel(
-        &mut svg,
-        right_x,
-        panel_y,
-        panel_width,
-        panel_height,
-        "CPU load (% of machine)",
-        PanelKind::Cpu,
-        &cpu_groups,
-    );
-
-    let legend_y = 468.0;
-    let _ = writeln!(
-        svg,
-        r##"  <rect x="380" y="{:.1}" width="12" height="12" rx="3" fill="{COLOR_IDLE}"/>"##,
-        legend_y - 10.0
-    );
-    let _ = writeln!(
-        svg,
-        r##"  <text x="400" y="{legend_y:.1}" fill="{COLOR_SECONDARY}" font-size="12">Idle</text>"##
-    );
-    let _ = writeln!(
-        svg,
-        r##"  <rect x="466" y="{:.1}" width="12" height="12" rx="3" fill="{COLOR_ACTIVE}"/>"##,
-        legend_y - 10.0
-    );
-    let _ = writeln!(
-        svg,
-        r##"  <text x="486" y="{legend_y:.1}" fill="{COLOR_SECONDARY}" font-size="12">Active load</text>"##
-    );
-
-    let gpu_text = match report.latest_gpu_memory_bytes() {
-        Some(bytes) => format!("GPU memory: {} MiB", format_mib(bytes)),
-        None => "GPU memory: n/a on this runner".to_string(),
-    };
-    let footer = match report.primary_result() {
-        Some(result) => format!(
-            "Per instance @ {}: idle {} MiB RSS, active {} MiB RSS · machine CPU load: idle {}, active {} · {}",
+            .join(", ");
+        let cpu = report
+            .results
+            .iter()
+            .map(|result| {
+                format!(
+                    "{} vs {} at {}",
+                    format_percent(result.idle.cpu_percent_of_machine),
+                    format_percent(result.active.cpu_percent_of_machine),
+                    result.instances
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        desc.push_str(&format!(" Total memory, idle versus active load: {memory}."));
+        desc.push_str(&format!(" Machine CPU load, idle versus active: {cpu}."));
+    }
+    if let Some(result) = primary {
+        desc.push_str(&format!(
+            " Per instance at {} instances: {} MiB idle, {} MiB active.",
             result.instances,
             format_mib(result.idle.rss_per_instance_bytes),
-            format_mib(result.active.rss_per_instance_bytes),
-            format_percent(result.idle.cpu_percent_of_machine),
-            format_percent(result.active.cpu_percent_of_machine),
-            gpu_text
-        ),
-        None => format!("No benchmark results · {gpu_text}"),
+            format_mib(result.active.rss_per_instance_bytes)
+        ));
+    }
+    let gpu_desc = match gpu_bytes {
+        Some(bytes) => format!("{} MiB.", format_mib(bytes)),
+        None => "n/a.".to_string(),
     };
-    let footer_size = if footer.chars().count() > 130 {
-        9.5
-    } else {
-        11.0
+    desc.push_str(&format!(" GPU memory: {gpu_desc}"));
+
+    let mut svg = String::new();
+    let _ = writeln!(
+        svg,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-labelledby="t d">"#
+    );
+    let _ = writeln!(svg, r#"<title id="t">NinoCut usage benchmark</title>"#);
+    let _ = writeln!(svg, r#"<desc id="d">{}</desc>"#, xml_escape(&desc));
+    svg.push_str(r##"<defs>
+  <style>
+    text{font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif}
+    .num{font-variant-numeric:tabular-nums}
+    .bar{transform-box:fill-box;transform-origin:50% 100%;animation:grow .9s cubic-bezier(.2,.8,.2,1) both}
+    .val{animation:fade .5s ease-out both}
+    @keyframes grow{from{transform:scaleY(0)}to{transform:scaleY(1)}}
+    @keyframes fade{from{opacity:0}to{opacity:1}}
+    @media (prefers-reduced-motion:reduce){.bar,.val{animation:none}}
+  </style>
+  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#141416"/><stop offset="1" stop-color="#1f1f22"/></linearGradient>
+  <radialGradient id="glowIce" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(60 0) scale(520 360)"><stop offset="0" stop-color="#9a9aa4" stop-opacity=".14"/><stop offset="1" stop-color="#9a9aa4" stop-opacity="0"/></radialGradient>
+  <radialGradient id="glowEmber" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(900 556) scale(520 340)"><stop offset="0" stop-color="#b3202e" stop-opacity=".26"/><stop offset="1" stop-color="#b3202e" stop-opacity="0"/></radialGradient>
+  <linearGradient id="gIdle" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8a8a94"/><stop offset="1" stop-color="#4a4a52"/></linearGradient>
+  <linearGradient id="gActive" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d13a46"/><stop offset="1" stop-color="#8c1a26"/></linearGradient>
+  <linearGradient id="gMark" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2c2c31"/><stop offset="1" stop-color="#151517"/></linearGradient>
+  <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#9a9aa4"/></pattern>
+  <linearGradient id="dotFade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".9"/><stop offset=".35" stop-color="#fff" stop-opacity="0"/></linearGradient>
+  <mask id="dotMask"><rect width="920" height="556" fill="url(#dotFade)"/></mask>
+  <filter id="fGlow" filterUnits="userSpaceOnUse" x="0" y="0" width="920" height="556"><feGaussianBlur stdDeviation="9"/></filter>
+  <clipPath id="card"><rect x="1" y="1" width="918" height="554" rx="20"/></clipPath>
+</defs>
+
+<g clip-path="url(#card)">
+  <rect width="920" height="556" fill="url(#bg)"/>
+  <rect width="920" height="556" fill="url(#glowIce)"/>
+  <rect width="920" height="556" fill="url(#glowEmber)"/>
+  <rect width="920" height="556" fill="url(#dots)" opacity=".13" mask="url(#dotMask)"/>
+</g>
+<rect x="1" y="1" width="918" height="554" rx="20" fill="none" stroke="#303035" stroke-width="1.2"/>
+
+<!-- header -->
+<g transform="translate(36 28)">
+  <rect width="36" height="36" rx="10" fill="url(#gMark)" stroke="#3a3a40" stroke-width="1"/>
+  <rect x="9" y="9" width="5" height="18" rx="2.5" fill="#5c5c64"/>
+  <rect x="22" y="9" width="5" height="18" rx="2.5" fill="#5c5c64"/>
+  <path d="M11.5 11.5 L24.5 24.5" stroke="#b3202e" stroke-width="5" stroke-linecap="round" fill="none"/>
+  <path d="M11.5 11.5 L24.5 24.5" stroke="#e5484d" stroke-opacity=".55" stroke-width="1.4" stroke-linecap="round" fill="none"/>
+</g>
+"##);
+    let _ = writeln!(
+        svg,
+        r##"<text x="84" y="50" font-size="28" font-weight="800" fill="#f2f2f4" letter-spacing="-0.4">NinoCut usage benchmark</text>"##
+    );
+    let _ = writeln!(
+        svg,
+        r##"<text x="84" y="73" font-size="14" fill="#9a9aa3">{}</text>"##,
+        xml_escape(&subtitle)
+    );
+    let _ = writeln!(
+        svg,
+        r##"<rect x="722" y="26" width="162" height="28" rx="14" fill="#1f1f23" stroke="#c4313c" stroke-opacity=".55"/>"##
+    );
+    let _ = writeln!(
+        svg,
+        r##"<text x="738" y="44.5" font-size="12.5" fill="#9a9aa3">Latest release</text>"##
+    );
+    let _ = writeln!(
+        svg,
+        r##"<text x="826" y="44.5" font-size="12.5" font-weight="700" fill="#ffffff">{}</text>"##,
+        xml_escape(&version)
+    );
+    let _ = writeln!(
+        svg,
+        r##"<text x="884" y="74" text-anchor="end" font-size="12" fill="#9a9aa3">Measured {date} UTC</text>"##
+    );
+
+    let at_label = match primary {
+        Some(result) => format!("At {} instances", result.instances),
+        None => "No data".to_string(),
+    };
+    let (per_idle, per_active, cpu_idle, cpu_active) = match primary {
+        Some(result) => (
+            format_mib(result.idle.rss_per_instance_bytes),
+            format_mib(result.active.rss_per_instance_bytes),
+            percentage_number(result.idle.cpu_percent_of_machine),
+            percentage_number(result.active.cpu_percent_of_machine),
+        ),
+        None => (
+            "0.0".to_string(),
+            "0.0".to_string(),
+            "0.0".to_string(),
+            "0.0".to_string(),
+        ),
+    };
+    svg.push_str(r##"<!-- snapshot strip -->
+<rect x="36" y="108" width="848" height="96" rx="16" fill="#ffffff" fill-opacity=".035" stroke="#303035"/>
+"##);
+    let _ = writeln!(
+        svg,
+        r##"<text x="60" y="136" font-size="15" font-weight="700" fill="#f2f2f4">{}</text>"##,
+        xml_escape(&at_label)
+    );
+    svg.push_str(r##"<text x="60" y="158" font-size="12.5" fill="#9a9aa3">RAM is per instance.</text>
+<text x="60" y="176" font-size="12.5" fill="#9a9aa3">CPU is for the whole machine.</text>
+<line x1="262" y1="124" x2="262" y2="188" stroke="#303035"/>
+<line x1="506" y1="124" x2="506" y2="188" stroke="#303035"/>
+<line x1="750" y1="124" x2="750" y2="188" stroke="#303035"/>
+"##);
+    let _ = writeln!(
+        svg,
+        r##"<text x="286" y="132" font-size="12.5" fill="#9a9aa3">RAM per instance</text>"##
+    );
+    let _ = writeln!(
+        svg,
+        r##"<text x="286" y="166" font-size="26" font-weight="700" fill="#b4b4bc" class="num">{per_idle}<tspan font-size="13" font-weight="600" dx="5">MiB</tspan></text>"##
+    );
+    let _ = writeln!(
+        svg,
+        r##"<text x="392" y="166" font-size="26" font-weight="700" fill="#ee5a60" class="num">{per_active}<tspan font-size="13" font-weight="600" dx="5">MiB</tspan></text>"##
+    );
+    svg.push_str(r##"<text x="286" y="186" font-size="12.5" font-weight="600" fill="#b4b4bc">Idle</text>
+<text x="392" y="186" font-size="12.5" font-weight="600" fill="#ee5a60">Active load</text>
+"##);
+    let _ = writeln!(
+        svg,
+        r##"<text x="530" y="132" font-size="12.5" fill="#9a9aa3">CPU load, whole machine</text>"##
+    );
+    let _ = writeln!(
+        svg,
+        r##"<text x="530" y="166" font-size="26" font-weight="700" fill="#b4b4bc" class="num">{cpu_idle}<tspan font-size="13" font-weight="600" dx="1">%</tspan></text>"##
+    );
+    let _ = writeln!(
+        svg,
+        r##"<text x="636" y="166" font-size="26" font-weight="700" fill="#ee5a60" class="num">{cpu_active}<tspan font-size="13" font-weight="600" dx="1">%</tspan></text>"##
+    );
+    svg.push_str(r##"<text x="530" y="186" font-size="12.5" font-weight="600" fill="#b4b4bc">Idle</text>
+<text x="636" y="186" font-size="12.5" font-weight="600" fill="#ee5a60">Active load</text>
+"##);
+    let _ = writeln!(
+        svg,
+        r##"<text x="774" y="132" font-size="12.5" fill="#9a9aa3">GPU memory</text>"##
+    );
+    let gpu_markup = match gpu_bytes {
+        Some(_) => format!(
+            r#"{}<tspan font-size="13" font-weight="600" dx="5">MiB</tspan>"#,
+            xml_escape(&gpu_value)
+        ),
+        None => xml_escape(&gpu_value),
     };
     let _ = writeln!(
         svg,
-        r##"  <text x="32" y="508" fill="{COLOR_SECONDARY}" font-size="{footer_size:.1}">{}</text>"##,
-        xml_escape(&footer)
+        r##"<text x="774" y="166" font-size="26" font-weight="700" fill="#f2f2f4" class="num">{gpu_markup}</text>"##
     );
-    let _ = writeln!(svg, "</svg>");
+    let _ = writeln!(
+        svg,
+        r##"<text x="774" y="186" font-size="12.5" fill="#9a9aa3">{}</text>"##,
+        xml_escape(gpu_caption)
+    );
+
+    svg.push_str(r##"<!-- charts -->
+<g>
+  <circle cx="730" cy="245" r="5" fill="url(#gIdle)"/>
+  <text x="742" y="250" font-size="13" fill="#d8d8dc">Idle</text>
+  <circle cx="796" cy="245" r="5" fill="url(#gActive)"/>
+  <text x="808" y="250" font-size="13" fill="#d8d8dc">Active load</text>
+</g>
+<line x1="460" y1="238" x2="460" y2="533" stroke="#303035"/>
+"##);
+    svg.push_str(r##"<text x="36" y="250" font-size="18" font-weight="700" fill="#f2f2f4">Memory</text>
+<text x="36" y="270" font-size="12.5" fill="#9a9aa3">Total RAM (RSS) across all instances, in MiB</text>
+"##);
+    let memory_groups = panel_groups(report, PanelKind::Memory);
+    render_chart(&mut svg, 92.0, 444.0, 82.0, PanelKind::Memory, &memory_groups);
+    svg.push_str(r##"<text x="484" y="250" font-size="18" font-weight="700" fill="#f2f2f4">CPU load</text>
+<text x="484" y="270" font-size="12.5" fill="#9a9aa3">Share of the whole machine, in %</text>
+"##);
+    let cpu_groups = panel_groups(report, PanelKind::Cpu);
+    render_chart(&mut svg, 532.0, 884.0, 522.0, PanelKind::Cpu, &cpu_groups);
+    svg.push_str("</svg>
+");
     svg
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        aggregate_measurement, format_mib, format_percent, format_utc_date, render_usage_svg,
-        xml_escape, CountResult, MeasurementSample, RunnerInfo, UsageBenchmarkReport,
-        UsageMeasurement, USAGE_BENCHMARK_SCHEMA,
+        aggregate_measurement, format_grouped_integer, format_mib, format_percent,
+        format_utc_date, group_numeric, render_usage_svg, xml_escape, CountResult,
+        MeasurementSample, RunnerInfo, UsageBenchmarkReport, UsageMeasurement,
+        USAGE_BENCHMARK_SCHEMA,
     };
 
     fn measurement(instances: u32, rss: u64, cpu: f64) -> UsageMeasurement {
@@ -750,6 +961,9 @@ mod tests {
         assert_eq!(format_percent(f64::NAN), "0.0%");
         assert_eq!(format_utc_date(0), "1970-01-01");
         assert_eq!(format_utc_date(1_700_000_000), "2023-11-14");
+        assert_eq!(group_numeric("1520.6"), "1,520.6");
+        assert_eq!(group_numeric("86.5"), "86.5");
+        assert_eq!(format_grouped_integer(8000.0), "8,000");
         assert_eq!(xml_escape("a<b>&\"'"), "a&lt;b&gt;&amp;&quot;&apos;");
     }
 
@@ -784,19 +998,26 @@ mod tests {
     fn svg_contains_expected_labels_and_values() {
         let svg = render_usage_svg(&report());
         assert!(svg.starts_with("<svg "));
-        assert!(svg.contains(r#"width="920" height="540""#));
-        assert!(svg.contains("#0d1117"));
-        assert!(svg.contains("latest release v1.2.3"));
-        assert!(svg.contains("Memory (total RSS, MiB)"));
-        assert!(svg.contains("CPU load (% of machine)"));
+        assert!(svg.contains(r#"width="920" height="556""#));
+        assert!(svg.contains("#141416"));
+        assert!(svg.contains("Latest release"));
+        assert!(svg.contains(">v1.2.3<"));
+        assert!(svg.contains("Memory"));
+        assert!(svg.contains("Total RAM (RSS) across all instances, in MiB"));
+        assert!(svg.contains("CPU load"));
+        assert!(svg.contains("Share of the whole machine, in %"));
         assert!(svg.contains(">10<"));
         assert!(svg.contains(">50<"));
         assert!(svg.contains(">100<"));
         assert!(svg.contains("Idle"));
         assert!(svg.contains("Active load"));
-        assert!(svg.contains("2023-11-14 UTC"));
-        assert!(svg.contains("Per instance @ 100"));
-        assert!(svg.contains("GPU memory: n/a on this runner"));
+        assert!(svg.contains("Measured 2023-11-14 UTC"));
+        assert!(svg.contains("At 100 instances"));
+        assert!(svg.contains("RAM per instance"));
+        assert!(svg.contains("GPU memory"));
+        assert!(svg.contains("n/a on this runner"));
+        assert!(svg.contains("@keyframes grow"));
+        assert!(svg.contains("animation-delay:0.70s"));
         assert!(svg.ends_with("</svg>\n"));
     }
 
@@ -811,6 +1032,7 @@ mod tests {
         assert!(!svg.contains("<&"));
         assert!(svg.contains("No data"));
         assert!(!svg.contains("NaN"));
-        assert!(svg.contains("GPU memory: n/a on this runner"));
+        assert!(svg.contains("GPU memory"));
+        assert!(svg.contains("n/a on this runner"));
     }
 }

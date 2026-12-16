@@ -19,6 +19,12 @@ may contain breaking changes.
 
 ### Added
 
+- Restyled usage benchmark SVG (`docs/usage-benchmark.svg`): a 920x556 dark
+  card with branded header mark, latest-release badge, at-a-glance snapshot
+  strip (per-instance RAM, whole-machine CPU, GPU memory), side-by-side memory
+  and CPU charts, gradient bars with glow, animated bars and value labels,
+  masked dot texture, and grouped numeric labels. The deterministic SVG
+  generator emits the same design for future benchmark runs.
 - M19 engine features in current-frame HTML export (ADR 0014 amendment):
   `path` nodes emit semantic inline SVG `<path>` geometry with documented
   `approximate` parity and per-node raster fallback for effects/masks/degenerate

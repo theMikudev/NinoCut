@@ -171,26 +171,34 @@ fn svg_contains_expected_labels_values_and_dimensions() {
         "viewBox=\"0 0 {USAGE_BENCHMARK_SVG_WIDTH} {USAGE_BENCHMARK_SVG_HEIGHT}\""
     );
     assert!(svg.contains(view_box.as_str()));
-    assert!(svg.contains("#0d1117"));
-    assert!(svg.contains("#3fb950"));
-    assert!(svg.contains("#f78166"));
+    assert!(svg.contains("#141416"));
+    assert!(svg.contains("#b3202e"));
+    assert!(svg.contains("@keyframes grow"));
     assert!(svg.contains("NinoCut usage benchmark"));
-    assert!(svg.contains("latest release v1.2.3"));
-    assert!(svg.contains("2023-11-14 UTC"));
-    assert!(svg.contains("10, 50, 100"));
-    assert!(svg.contains("Memory (total RSS, MiB)"));
-    assert!(svg.contains("CPU load (% of machine)"));
+    assert!(svg.contains("Latest release"));
+    assert!(svg.contains(">v1.2.3<"));
+    assert!(svg.contains("Measured 2023-11-14 UTC"));
+    assert!(svg.contains("10, 50 or 100"));
+    assert!(svg.contains("Memory"));
+    assert!(svg.contains("Total RAM (RSS) across all instances, in MiB"));
+    assert!(svg.contains("CPU load"));
+    assert!(svg.contains("Share of the whole machine, in %"));
     assert!(svg.contains(">10<"));
     assert!(svg.contains(">50<"));
     assert!(svg.contains(">100<"));
     assert!(svg.contains(">Idle<"));
     assert!(svg.contains(">Active load<"));
-    assert!(svg.contains(">100.0<"));
-    assert!(svg.contains(">100.0%<"));
-    assert!(svg.contains("Per instance @ 100"));
-    assert!(svg.contains("idle 10.0 MiB RSS, active 40.0 MiB RSS"));
-    assert!(svg.contains("machine CPU load: idle 25.0%, active 100.0%"));
-    assert!(svg.contains("GPU memory: n/a on this runner"));
+    assert!(svg.contains("At 100 instances"));
+    assert!(svg.contains("RAM per instance"));
+    assert!(svg.contains(">10.0<tspan"));
+    assert!(svg.contains(">40.0<tspan"));
+    assert!(svg.contains(">25.0<tspan"));
+    assert!(svg.contains(">100.0<tspan"));
+    assert!(svg.contains(">4,000.0<"));
+    assert!(svg.contains(">3,000<"));
+    assert!(svg.contains("GPU memory"));
+    assert!(svg.contains("n/a on this runner"));
+    assert!(svg.contains("animation-delay:0.70s"));
     assert!(svg.ends_with("</svg>\n"));
 }
 
@@ -199,8 +207,8 @@ fn svg_escapes_dynamic_text_and_reports_gpu_memory() {
     let mut report = sample_report();
     report.version = "v1.0.0<&\">".to_string();
     let svg = render_usage_svg(&report);
-    assert!(svg.contains("latest release v1.0.0&lt;&amp;&quot;&gt;"));
-    assert!(!svg.contains("latest release v1.0.0<"));
+    assert!(svg.contains("v1.0.0&lt;&amp;&quot;&gt;"));
+    assert!(!svg.contains("v1.0.0<"));
     assert!(!svg.contains("<script"));
 }
 
@@ -212,9 +220,9 @@ fn svg_handles_missing_or_zero_results_and_gpu_values() {
     assert!(svg.starts_with("<svg "));
     assert!(svg.ends_with("</svg>\n"));
     assert!(svg.contains(">0.0<"));
-    assert!(svg.contains(">0.0%<"));
-    assert!(svg.contains("No benchmark results"));
-    assert!(svg.contains("GPU memory: n/a on this runner"));
+    assert!(svg.contains(">0.0<tspan"));
+    assert!(svg.contains("No data"));
+    assert!(svg.contains("n/a on this runner"));
     assert!(!svg.contains("NaN"));
     assert!(!svg.contains("inf"));
     assert!(!svg.contains("null"));
