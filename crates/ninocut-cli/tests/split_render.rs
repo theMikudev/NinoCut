@@ -1,3 +1,5 @@
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -24,6 +26,7 @@ fn json(output: &Output) -> serde_json::Value {
 }
 
 fn render(
+    session: &common::TestSession,
     scene: &Path,
     output: &Path,
     frames: &str,
@@ -45,8 +48,8 @@ fn render(
         "--json",
     ];
     args.extend_from_slice(extra);
-    let mut command = Command::new(env!("CARGO_BIN_EXE_ninocut"));
-    command.args(args);
+    let mut command = session.command();
+    command.args(args).arg("--session-id").arg(&session.id);
     for (key, value) in environment {
         command.env(key, value);
     }
@@ -90,7 +93,8 @@ fn static_scene() -> Scene {
 
 #[test]
 fn render_split_matches_single_process_output() {
-    let root = unique_root("split-render");
+    let session = common::TestSession::new("split-render");
+    let root = session.root.clone();
     // Exercise worker arguments that contain spaces.
     let project_dir = root.join("project dir with spaces");
     std::fs::create_dir_all(&project_dir).expect("create project dir");
@@ -104,7 +108,7 @@ fn render_split_matches_single_process_output() {
     let normal_path = project_dir.join("normal.mp4");
     let split_path = project_dir.join("split.mp4");
 
-    let normal = render(&scene_path, &normal_path, "0:30", &[], &[]);
+    let normal = render(&session, &scene_path, &normal_path, "0:30", &[], &[]);
     assert!(
         normal.status.success(),
         "single-process render failed: {}",
@@ -115,18 +119,13 @@ fn render_split_matches_single_process_output() {
     assert_eq!(normal_json["data"]["frames"], 30);
     assert!(normal_json["data"].get("split_jobs").is_none());
 
-    let split_temp = root.join("split temp");
-    std::fs::create_dir_all(&split_temp).expect("create split temp root");
     let split = render(
+        &session,
         &scene_path,
         &split_path,
         "0:30",
         &["--split", "2"],
-        &[
-            ("TEMP", split_temp.as_path()),
-            ("TMP", split_temp.as_path()),
-            ("TMPDIR", split_temp.as_path()),
-        ],
+        &[],
     );
     assert!(
         split.status.success(),
@@ -148,13 +147,16 @@ fn render_split_matches_single_process_output() {
     assert_eq!(chunks[1]["index"], 1);
     assert_eq!(chunks[1]["start"], 15);
     assert_eq!(chunks[1]["end"], 30);
-    assert!(
-        std::fs::read_dir(&split_temp)
-            .expect("read split temp root")
-            .next()
-            .is_none(),
-        "split work directories must be removed after success"
-    );
+    let split_work = root.join(".ninocut").join("tmp");
+    if split_work.is_dir() {
+        assert!(
+            std::fs::read_dir(&split_work)
+                .expect("read split work root")
+                .next()
+                .is_none(),
+            "split work directories must be removed after success"
+        );
+    }
 
     let normal_bytes = std::fs::read(&normal_path).expect("read single-process output");
     let split_bytes = std::fs::read(&split_path).expect("read split output");
@@ -204,12 +206,12 @@ fn render_split_matches_single_process_output() {
         "the test scene must animate so merge order is observable"
     );
 
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn render_split_reports_typed_failures() {
-    let root = unique_root("split-errors");
+    let session = common::TestSession::new("split-errors");
+    let root = session.root.clone();
     let scene_path = root.join("scene.json");
     std::fs::write(
         &scene_path,
@@ -218,11 +220,12 @@ fn render_split_reports_typed_failures() {
     .expect("write scene");
     let output_path = root.join("out.mp4");
 
-    let single_job = render(&scene_path, &output_path, "0:2", &["--split", "1"], &[]);
+    let single_job = render(&session, &scene_path, &output_path, "0:2", &["--split", "1"], &[]);
     assert_eq!(single_job.status.code(), Some(2));
     assert_eq!(json(&single_job)["error"]["code"], "invalid_argument");
 
     let too_many_jobs = render(
+        &session,
         &scene_path,
         &output_path,
         "0:1",
@@ -236,6 +239,7 @@ fn render_split_reports_typed_failures() {
     );
 
     let alias = render(
+        &session,
         &scene_path,
         &output_path,
         "0:2",
@@ -246,24 +250,24 @@ fn render_split_reports_typed_failures() {
     assert_eq!(json(&alias)["error"]["code"], "invalid_argument");
 
     let png_output = root.join("out.png");
-    let png = render(&scene_path, &png_output, "0:1", &["--split", "2"], &[]);
+    let png = render(&session, &scene_path, &png_output, "0:1", &["--split", "2"], &[]);
     assert_eq!(png.status.code(), Some(2));
     assert_eq!(json(&png)["error"]["code"], "invalid_argument");
 
-    // A temp path that cannot hold the split work tree must surface a typed
-    // I/O error instead of panicking or leaving a partial render behind.
-    let not_a_directory = root.join("temp-file");
-    std::fs::write(&not_a_directory, b"not a directory").expect("write temp blocker");
+    // A work path that cannot hold the split tree must surface a typed I/O
+    // error instead of panicking or leaving a partial render behind.
+    let work_blocker = root.join(".ninocut").join("tmp");
+    if work_blocker.is_dir() {
+        let _ = std::fs::remove_dir_all(&work_blocker);
+    }
+    std::fs::write(&work_blocker, b"not a directory").expect("write work blocker");
     let blocked = render(
+        &session,
         &scene_path,
         &output_path,
         "0:2",
         &["--split", "2"],
-        &[
-            ("TEMP", not_a_directory.as_path()),
-            ("TMP", not_a_directory.as_path()),
-            ("TMPDIR", not_a_directory.as_path()),
-        ],
+        &[],
     );
     assert_eq!(
         blocked.status.code(),
@@ -274,5 +278,4 @@ fn render_split_reports_typed_failures() {
     assert_eq!(json(&blocked)["error"]["code"], "io");
     assert!(!output_path.exists(), "failed split must not write an output");
 
-    let _ = std::fs::remove_dir_all(&root);
 }

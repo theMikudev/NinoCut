@@ -1,7 +1,9 @@
 # Security model
 
 NinoCut is local, offline-first software. The engine is headless and exposes no
-network listener except the loopback daemon, which requires a per-session token.
+network listener except loopback-only IPC for the daemon and per-session watcher,
+each authenticated by a random per-process token stored in a user/folder-scoped
+endpoint file.
 
 ## Trust boundaries
 
@@ -13,7 +15,7 @@ network listener except the loopback daemon, which requires a per-session token.
 | Native plugins | Opt-in, in-process, **not sandboxed**; entrypoint containment and BLAKE3 checksum are enforced, but a crashing plugin can crash the host |
 | glTF/GLB | Buffers/images resolved relative to the asset and forbidden from escaping it; typed errors for malformed data; no network URIs |
 | OTIO | JSON validation, rational times, media policy rejects remote and parent-escaping targets |
-| Session store | v2 session IDs are validated; records are written atomically; project/output paths must stay inside the session folder through lexical normalization and canonicalized ancestor checks; stopping a session never deletes its folder; per-session adaptive limits validate sizes/modes and sample only local process/system metrics |
+| Session store | v3 session IDs are validated and required for every project/media/output command; one live session and one project per canonical folder via exclusive lock; durable state, snapshots, and watcher IPC live under `<folder>/.ninocut/`; project/state/snapshot writes are atomic temp+fsync+rename; paths must stay inside the session folder through lexical normalization and canonicalized ancestor checks; the watcher binds loopback with a random token and validates project documents before saving; stopping a session waits for a final save and never deletes its folder or project files; per-session adaptive limits validate sizes/modes and sample only local process/system metrics |
 | Archives/install payloads | Manifest-driven copy with depth limits; uninstall deletes only manifest-listed paths; media inputs are parsed by native codec parsers with checked bounds, depth/iteration limits, size caps, and typed errors |
 | Marketplace index/payload | Ed25519 signature per record, locally configured trust keys, BLAKE3 payload verification before any install |
 | GitHub release install/update | Explicit opt-in `install --github OWNER/REPO` and `update`; HTTPS release metadata and asset; GitHub asset digest or same-release SHA-256 required before executing/installing the download; size limits; installed self-update schedules a separate updater helper instead of replacing the running executable; unsigned executable |

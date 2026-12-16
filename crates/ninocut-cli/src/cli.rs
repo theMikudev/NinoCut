@@ -766,13 +766,17 @@ impl ProjectCommand {
 pub enum SessionCommand {
     /// Start a new folder-scoped session.
     Start {
-        /// Folder that owns this session's projects and outputs.
+        /// Existing project folder that owns this session's projects and outputs.
         #[arg(long, value_name = "DIR")]
-        folder: PathBuf,
+        folder: Option<PathBuf>,
 
         /// Explicit session id: 1-64 characters of A-Z, a-z, 0-9, dot, underscore, hyphen.
         #[arg(long, value_name = "ID")]
         id: Option<String>,
+
+        /// Optional human/agent-readable label for this session.
+        #[arg(long, value_name = "LABEL")]
+        label: Option<String>,
 
         /// Disable adaptive resource limits for this session.
         #[arg(long, conflicts_with = "limit_ram")]
@@ -801,7 +805,18 @@ pub enum SessionCommand {
         id: Option<String>,
     },
 
-    /// Stop one session and forget its project.
+    /// Update session metadata such as its label.
+    Update {
+        /// Session id; defaults to the global --session-id.
+        #[arg(long, value_name = "ID")]
+        id: Option<String>,
+
+        /// New session label.
+        #[arg(long, value_name = "LABEL")]
+        label: String,
+    },
+
+    /// Stop one session after a final save; project files stay in the folder.
     Stop {
         /// Session id; defaults to the global --session-id.
         #[arg(long, value_name = "ID")]
@@ -815,6 +830,7 @@ impl SessionCommand {
             Self::Start { .. } => "session.start",
             Self::List => "session.list",
             Self::Show { .. } => "session.show",
+            Self::Update { .. } => "session.update",
             Self::Stop { .. } => "session.stop",
         }
     }

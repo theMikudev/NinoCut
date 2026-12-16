@@ -7,9 +7,12 @@ description: Verify NinoCut frames with metadata, alpha checks, reference compar
 
 ## Frame and timeline checks
 
+Start a session in an existing folder and pass its id to every command
+(`session start --folder <DIR> --json`; there is no implicit session):
+
 ```pwsh
-ninocut inspect --project scene.json --frame 120 --backend cpu --json
-ninocut inspect --project scene.json --timeline 0:300 --backend cpu --json
+ninocut inspect --session-id <ID> --project scene.json --frame 120 --backend cpu --json
+ninocut inspect --session-id <ID> --project scene.json --timeline 0:300 --backend cpu --json
 ```
 
 The report includes frame dimensions, alpha statistics, mean luma, perceptual
@@ -21,7 +24,7 @@ frame in the range.
 Render a reference PNG, then compare:
 
 ```pwsh
-ninocut inspect --project scene.json --frame 0 --reference reference.png --backend cpu --json
+ninocut inspect --session-id <ID> --project scene.json --frame 0 --reference reference.png --backend cpu --json
 ```
 
 The report contains:
@@ -37,8 +40,8 @@ unsupported reference containers return a typed error.
 ## Evidence packs
 
 ```pwsh
-ninocut inspect --project project.json --frame 0 --evidence .\evidence --backend cpu --json
-ninocut inspect --project project.json --timeline 0:60 --evidence .\evidence --backend cpu --json
+ninocut inspect --session-id <ID> --project project.json --frame 0 --evidence .\evidence --backend cpu --json
+ninocut inspect --session-id <ID> --project project.json --timeline 0:60 --evidence .\evidence --backend cpu --json
 ```
 
 Technical checks run against the real scene. A pack contains `evidence.json`,
@@ -49,10 +52,10 @@ bounds to give a vision model only the relevant crops.
 ## Checkpoints
 
 ```pwsh
-ninocut checkpoint create --label before-grade --json
-ninocut checkpoint list --json
-ninocut checkpoint compare <id-a> <id-b> --json
-ninocut checkpoint restore <id> --json
+ninocut checkpoint create --session-id <ID> --label before-grade --json
+ninocut checkpoint list --session-id <ID> --json
+ninocut checkpoint compare --session-id <ID> <id-a> <id-b> --json
+ninocut checkpoint restore --session-id <ID> <id> --json
 ```
 
 Checkpoints are hash-verified scene snapshots. Restoring rewrites the project

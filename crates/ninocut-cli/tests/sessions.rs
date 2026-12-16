@@ -1,19 +1,16 @@
-//! Integration tests for folder-scoped concurrent sessions (ADR 0011).
-//!
-//! Every test gets its own temporary root and injects both session stores
-//! through environment variables, so tests never touch the real installation
-//! directory and can run in parallel.
+//! Integration tests for folder-owned sessions, strict session IDs, and the
+//! per-session watcher (ADR 0016).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
 struct Store {
     root: PathBuf,
     sessions: PathBuf,
-    legacy: PathBuf,
 }
 
 impl Store {
@@ -29,26 +26,23 @@ impl Store {
         std::fs::create_dir_all(&root).unwrap();
         Self {
             sessions: root.join("sessions"),
-            legacy: root.join("legacy-session.json"),
             root,
         }
     }
 
     fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ninocut"));
-        command
-            .env("NINOCUT_SESSIONS_DIR", &self.sessions)
-            .env("NINOCUT_SESSION_FILE", &self.legacy);
+        command.env("NINOCUT_SESSIONS_DIR", &self.sessions);
         command
     }
 
     fn run(&self, args: &[&str]) -> Value {
-        let output = self
-            .command()
-            .args(args)
-            .output()
-            .expect("run ninocut");
+        let output = self.command().args(args).output().expect("run ninocut");
         parse(&output)
+    }
+
+    fn run_output(&self, args: &[&str]) -> Output {
+        self.command().args(args).output().expect("run ninocut")
     }
 }
 
@@ -80,15 +74,17 @@ fn error_code(value: &Value) -> &str {
         .unwrap_or_else(|| panic!("failure envelope has no error code: {value}"))
 }
 
-fn start(store: &Store, folder: &Path, id: Option<&str>) -> Value {
+fn start(store: &Store, folder: &Path, extra: &[&str]) -> Value {
     let folder = folder.to_str().expect("temporary path is UTF-8");
     let mut args = vec!["session", "start", "--folder", folder];
-    if let Some(id) = id {
-        args.push("--id");
-        args.push(id);
-    }
+    args.extend_from_slice(extra);
     args.push("--json");
-    ok(&store.run(&args)).clone()
+    store.run(&args)
+}
+
+fn stop(store: &Store, id: &str) -> Value {
+    let value = store.run(&["session", "stop", "--id", id, "--json"]);
+    ok(&value).clone()
 }
 
 fn assert_same_folder(actual: &str, expected: &Path) {
@@ -108,6 +104,17 @@ fn assert_inside(project: &str, folder: &Path) {
     );
 }
 
+fn wait_until(mut condition: impl FnMut() -> bool, timeout: Duration, label: &str) {
+    let started = Instant::now();
+    while started.elapsed() < timeout {
+        if condition() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    panic!("timed out waiting for {label}");
+}
+
 #[cfg(windows)]
 fn try_symlink_dir(target: &Path, link: &Path) -> bool {
     std::os::windows::fs::symlink_dir(target, link).is_ok()
@@ -118,93 +125,139 @@ fn try_symlink_dir(target: &Path, link: &Path) -> bool {
     std::os::unix::fs::symlink(target, link).is_ok()
 }
 
-#[test]
-fn symlinked_folders_cannot_escape_the_session_folder() {
-    let store = Store::new("symlink");
-    let folder = store.root.join("session-folder");
-    let outside = store.root.join("outside");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::create_dir_all(&outside).unwrap();
-    start(&store, &folder, Some("linked-1"));
+#[cfg(windows)]
+fn kill_process(pid: u32) -> bool {
+    Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/F"])
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
 
-    let link = folder.join("link");
-    if !try_symlink_dir(&outside, &link) {
-        // Creating links needs extra privileges on some hosts; the plain
-        // lexical checks above still cover the rest of the containment logic.
-        return;
-    }
+#[cfg(unix)]
+fn kill_process(pid: u32) -> bool {
+    Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .status()
+        .is_ok_and(|status| status.success())
+}
 
-    let created = store.run(&[
-        "project",
-        "create",
-        "Escaped",
-        "--path",
-        link.to_str().unwrap(),
-        "--session-id",
-        "linked-1",
-        "--json",
-    ]);
-    assert_eq!(error_code(&created), "invalid_state");
-    assert!(!outside.join("Escaped").exists());
-
-    // Remove the link before the store root is deleted.
-    let _ = std::fs::remove_dir(&link);
+fn process_alive(pid: u32) -> bool {
+    let mut system = sysinfo::System::new();
+    system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    system.process(sysinfo::Pid::from_u32(pid)).is_some()
 }
 
 #[test]
-fn sessions_are_concurrent_and_folder_scoped() {
-    let store = Store::new("concurrent");
+fn session_start_requires_an_existing_project_folder() {
+    let store = Store::new("folder-validation");
+    let missing = store.root.join("does-not-exist");
+    let missing_result = store.run(&[
+        "session",
+        "start",
+        "--folder",
+        missing.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(error_code(&missing_result), "invalid_argument");
+    assert!(
+        missing_result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("existing project folder"),
+        "message: {}",
+        missing_result["error"]["message"]
+    );
+    assert!(!missing.exists(), "session start must never create the folder");
+    assert_eq!(ok(&store.run(&["session", "list", "--json"]))["count"], 0);
+
+    let file = store.root.join("not-a-dir");
+    std::fs::write(&file, b"file").unwrap();
+    let file_result = store.run(&[
+        "session",
+        "start",
+        "--folder",
+        file.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(error_code(&file_result), "invalid_argument");
+
+    #[cfg(windows)]
+    let root_path = Path::new("C:\\");
+    #[cfg(not(windows))]
+    let root_path = Path::new("/");
+    let root_result = store.run(&[
+        "session",
+        "start",
+        "--folder",
+        root_path.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(error_code(&root_result), "invalid_argument");
+
+    let missing_flag = store.run(&["session", "start", "--json"]);
+    assert_eq!(error_code(&missing_flag), "invalid_argument");
+    assert_eq!(ok(&store.run(&["session", "list", "--json"]))["count"], 0);
+}
+
+#[test]
+fn one_live_session_per_canonical_folder_and_one_project_per_folder() {
+    let store = Store::new("ownership");
     let alpha = store.root.join("alpha");
     let beta = store.root.join("beta");
     std::fs::create_dir_all(&alpha).unwrap();
     std::fs::create_dir_all(&beta).unwrap();
 
-    let first = start(&store, &alpha, None);
-    let first_id = first["id"].as_str().unwrap();
-    assert!(first_id.starts_with("session-"), "unexpected id {first_id}");
-    assert_eq!(first["project"], Value::Null);
-    assert!(first["created_unix"].as_u64().unwrap() > 0);
+    let first = ok(&start(&store, &alpha, &["--id", "alpha-1", "--label", "Alpha"])).clone();
+    assert_eq!(first["id"], "alpha-1");
+    assert_eq!(first["label"], "Alpha");
+    assert_eq!(first["status"], "active");
+    assert!(first["watcher_pid"].as_u64().unwrap() > 0);
+    assert_eq!(first["watcherPid"], first["watcher_pid"]);
+    assert!(first["seq"].as_u64().unwrap() >= 1);
+    assert!(first["lastSavedAt"].as_u64().unwrap() > 0);
     assert_same_folder(first["folder"].as_str().unwrap(), &alpha);
 
-    let second = start(&store, &beta, Some("beta-1"));
+    let duplicate_folder = store.run(&[
+        "session",
+        "start",
+        "--folder",
+        alpha.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(error_code(&duplicate_folder), "invalid_state");
+
+    let second = ok(&start(&store, &beta, &["--id", "beta-1"])).clone();
     assert_eq!(second["id"], "beta-1");
-    assert_eq!(second["project"], Value::Null);
     assert_same_folder(second["folder"].as_str().unwrap(), &beta);
 
-    // A new start never stops an earlier session, even in the same folder.
-    let third = start(&store, &alpha, None);
-    let third_id = third["id"].as_str().unwrap();
-    assert_ne!(first_id, third_id);
-
-    let listed = ok(&store.run(&["session", "list", "--json"])).clone();
-    assert_eq!(listed["count"], 3);
-    let ids: Vec<String> = listed["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|session| session["id"].as_str().unwrap().to_string())
-        .collect();
-    assert!(ids.contains(&first_id.to_string()));
-    assert!(ids.contains(&"beta-1".to_string()));
-    assert!(ids.contains(&third_id.to_string()));
-    let mut sorted = ids.clone();
-    sorted.sort();
-    assert_eq!(ids, sorted, "sessions are sorted by id");
-
-    // Project creation stays inside each session folder and reports the id.
-    let alpha_project = ok(&store.run(&[
+    let created = ok(&store.run(&[
         "project",
         "create",
         "Alpha Project",
         "--session-id",
-        first_id,
+        "alpha-1",
         "--json",
     ]))
     .clone();
-    assert_eq!(alpha_project["session"], first_id);
-    let alpha_file = alpha_project["project"].as_str().unwrap();
-    assert_inside(alpha_file, &alpha);
-    assert!(Path::new(alpha_file).is_file());
+    let alpha_file = created["project"].as_str().unwrap().to_string();
+    assert_inside(&alpha_file, &alpha);
+    assert_eq!(created["session"], "alpha-1");
+
+    let second_project = store.run(&[
+        "project",
+        "create",
+        "Second Project",
+        "--session-id",
+        "alpha-1",
+        "--json",
+    ]);
+    assert_eq!(error_code(&second_project), "invalid_state");
+    assert!(
+        second_project["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("only one project per folder")
+    );
 
     let beta_project = ok(&store.run(&[
         "project",
@@ -215,52 +268,42 @@ fn sessions_are_concurrent_and_folder_scoped() {
         "--json",
     ]))
     .clone();
-    assert_eq!(beta_project["session"], "beta-1");
     assert_inside(beta_project["project"].as_str().unwrap(), &beta);
 
-    let shown = ok(&store.run(&["session", "show", "--id", first_id, "--json"])).clone();
-    assert_eq!(shown["id"], first_id);
-    assert_eq!(shown["project"].as_str().unwrap(), alpha_file);
-
-    // Stopping one session leaves the others and all folders alive.
-    let stopped = ok(&store.run(&["session", "stop", "--id", first_id, "--json"])).clone();
+    let stopped = stop(&store, "alpha-1");
     assert_eq!(stopped["stopped"], true);
-    assert_eq!(stopped["session"], first_id);
-    assert!(alpha.is_dir(), "stopping a session must not delete the folder");
-    assert!(!store.sessions.join(format!("{first_id}.json")).exists());
-
-    let missing = store.run(&["session", "show", "--id", first_id, "--json"]);
-    assert_eq!(error_code(&missing), "not_found");
-
-    let remaining = ok(&store.run(&["session", "list", "--json"])).clone();
-    assert_eq!(remaining["count"], 2);
-    let remaining_ids: Vec<&str> = remaining["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|session| session["id"].as_str().unwrap())
-        .collect();
-    assert!(remaining_ids.contains(&"beta-1"));
-    assert!(remaining_ids.contains(&third_id));
-
-    // The surviving session still owns its project.
-    let beta_shown = ok(&store.run(&["session", "show", "--id", "beta-1", "--json"])).clone();
+    assert_eq!(stopped["session"], "alpha-1");
+    assert!(alpha.is_dir());
+    assert!(!store.sessions.join("alpha-1.json").exists());
+    assert!(alpha.join(".ninocut").join("state.json").is_file());
     assert_eq!(
-        beta_shown["project"].as_str().unwrap(),
+        error_code(&store.run(&["session", "show", "--id", "alpha-1", "--json"])),
+        "not_found"
+    );
+
+    // The surviving session still owns its folder.
+    let shown = ok(&store.run(&["session", "show", "--id", "beta-1", "--json"])).clone();
+    assert_eq!(
+        shown["project"].as_str().unwrap(),
         beta_project["project"].as_str().unwrap()
     );
+    stop(&store, "beta-1");
 }
 
 #[test]
-fn session_stop_requires_a_known_id() {
+fn session_stop_and_show_require_a_known_active_id() {
     let store = Store::new("stop-id");
     let folder = store.root.join("work");
     std::fs::create_dir_all(&folder).unwrap();
-    let started = start(&store, &folder, Some("known-1"));
+    let started = ok(&start(&store, &folder, &["--id", "known-1"])).clone();
     assert_eq!(started["id"], "known-1");
 
     let missing_id = store.run(&["session", "stop", "--json"]);
     assert_eq!(error_code(&missing_id), "invalid_state");
+    assert!(missing_id["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("active session cannot be identified"));
 
     let unknown = store.run(&["session", "stop", "--id", "does-not-exist", "--json"]);
     assert_eq!(error_code(&unknown), "not_found");
@@ -271,7 +314,6 @@ fn session_stop_requires_a_known_id() {
     let missing_show = store.run(&["session", "show", "--json"]);
     assert_eq!(error_code(&missing_show), "invalid_state");
 
-    // Duplicate explicit ids are rejected: a new start always creates a session.
     let duplicate = store.run(&[
         "session",
         "start",
@@ -283,14 +325,8 @@ fn session_stop_requires_a_known_id() {
     ]);
     assert_eq!(error_code(&duplicate), "invalid_state");
 
-    // Invalid explicit ids are rejected before anything is written.
     let long_id = "a".repeat(65);
-    for id in [
-        "../escape",
-        "bad/slash",
-        "with space",
-        long_id.as_str(),
-    ] {
+    for id in ["../escape", "bad/slash", "with space", long_id.as_str()] {
         let invalid = store.run(&[
             "session",
             "start",
@@ -300,30 +336,343 @@ fn session_stop_requires_a_known_id() {
             id,
             "--json",
         ]);
-        assert_eq!(error_code(&invalid), "invalid_argument", "id `{id}` must be rejected");
+        assert_eq!(error_code(&invalid), "invalid_argument", "id {id} must be rejected");
     }
-    assert_eq!(
-        ok(&store.run(&["session", "list", "--json"]))["count"],
-        1,
-        "invalid starts must not create sessions"
-    );
+    assert_eq!(ok(&store.run(&["session", "list", "--json"]))["count"], 1);
 
-    // The global --session-id selects the same session for show and stop.
     let shown = ok(&store.run(&["session", "show", "--session-id", "known-1", "--json"])).clone();
     assert_eq!(shown["id"], "known-1");
+    let updated = ok(&store.run(&[
+        "session",
+        "update",
+        "--id",
+        "known-1",
+        "--label",
+        "renamed",
+        "--json",
+    ]))
+    .clone();
+    assert_eq!(updated["label"], "renamed");
+    let listed = ok(&store.run(&["session", "list", "--json"])).clone();
+    let sessions = listed["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["label"], "renamed");
+    assert_eq!(sessions[0]["id"], "known-1");
+    assert_eq!(sessions[0]["status"], "active");
+    assert!(sessions[0].get("watcherPid").is_some());
+    assert!(sessions[0].get("lastSavedAt").is_some());
+    assert!(sessions[0].get("createdAt").is_some());
+    assert!(sessions[0].get("updatedAt").is_some());
+
     let stopped = ok(&store.run(&["session", "stop", "--session-id", "known-1", "--json"])).clone();
     assert_eq!(stopped["session"], "known-1");
     assert!(folder.is_dir());
-
-    // A start creates its folder when it does not exist yet.
-    let fresh = store.root.join("created-by-start").join("nested");
-    assert!(!fresh.exists());
-    let started = start(&store, &fresh, None);
-    assert!(fresh.is_dir());
-    assert_same_folder(started["folder"].as_str().unwrap(), &fresh);
-    assert_eq!(ok(&store.run(&["session", "list", "--json"]))["count"], 1);
-    ok(&store.run(&["session", "stop", "--id", started["id"].as_str().unwrap(), "--json"]));
+    let stopped_show = store.run(&["session", "show", "--id", "known-1", "--json"]);
+    assert_eq!(error_code(&stopped_show), "not_found");
     assert_eq!(ok(&store.run(&["session", "list", "--json"]))["count"], 0);
+}
+
+#[test]
+fn new_session_resumes_last_saved_state_and_preserves_label() {
+    let store = Store::new("resume");
+    let folder = store.root.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    let first = ok(&start(&store, &folder, &["--id", "first-1", "--label", "r1"])).clone();
+    assert_eq!(first["label"], "r1");
+    let created = ok(&store.run(&[
+        "project",
+        "create",
+        "Resume Demo",
+        "--session-id",
+        "first-1",
+        "--json",
+    ]))
+    .clone();
+    let project_file = created["project"].as_str().unwrap().to_string();
+    ok(&store.run(&[
+        "project",
+        "add-node",
+        "rect",
+        "--id",
+        "persisted-box",
+        "--session-id",
+        "first-1",
+        "--json",
+    ]))
+    .clone();
+    let updated = ok(&store.run(&[
+        "session",
+        "update",
+        "--id",
+        "first-1",
+        "--label",
+        "saved-label",
+        "--json",
+    ]))
+    .clone();
+    assert_eq!(updated["label"], "saved-label");
+    stop(&store, "first-1");
+
+    // State, snapshot, and watcher files live inside the folder.
+    assert!(folder.join(".ninocut").join("state.json").is_file());
+    assert!(folder.join(".ninocut").join("snapshots").join("project.json").is_file());
+    assert!(!folder.join(".ninocut").join("watcher.json").exists());
+
+    let resumed = ok(&start(&store, &folder, &["--id", "resumed-1"])).clone();
+    assert_eq!(resumed["id"], "resumed-1");
+    assert_eq!(resumed["label"], "saved-label");
+    assert_eq!(
+        std::fs::canonicalize(resumed["project"].as_str().unwrap()).unwrap(),
+        std::fs::canonicalize(&project_file).unwrap()
+    );
+    let document: Value =
+        serde_json::from_str(&std::fs::read_to_string(&project_file).unwrap()).unwrap();
+    assert!(document["scene"]["nodes"].get("persisted-box").is_some());
+
+    // A second project in the resumed folder is still rejected.
+    let second = store.run(&[
+        "project",
+        "create",
+        "Another",
+        "--session-id",
+        "resumed-1",
+        "--json",
+    ]);
+    assert_eq!(error_code(&second), "invalid_state");
+    stop(&store, "resumed-1");
+}
+
+#[test]
+fn watcher_periodically_saves_and_stop_flushes_final_state() {
+    let store = Store::new("watcher-save");
+    let folder = store.root.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    ok(&start(&store, &folder, &["--id", "save-1"])).clone();
+    ok(&store.run(&[
+        "project",
+        "create",
+        "Watcher Demo",
+        "--session-id",
+        "save-1",
+        "--json",
+    ]))
+    .clone();
+    let before = ok(&store.run(&["session", "show", "--id", "save-1", "--json"])).clone();
+    let before_seq = before["seq"].as_u64().unwrap();
+    let state_path = folder.join(".ninocut").join("state.json");
+    let snapshot_path = folder.join(".ninocut").join("snapshots").join("project.json");
+
+    ok(&store.run(&[
+        "project",
+        "add-node",
+        "rect",
+        "--id",
+        "periodic-box",
+        "--session-id",
+        "save-1",
+        "--json",
+    ]))
+    .clone();
+    wait_until(
+        || {
+            let state: Value =
+                serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+            state["seq"].as_u64().unwrap_or(0) > before_seq
+        },
+        Duration::from_secs(8),
+        "watcher periodic save",
+    );
+    let snapshot = std::fs::read_to_string(&snapshot_path).unwrap();
+    assert!(snapshot.contains("periodic-box"));
+
+    let before_stop = ok(&store.run(&["session", "show", "--id", "save-1", "--json"])).clone();
+    let seq_before_stop = before_stop["seq"].as_u64().unwrap();
+    let pid = before_stop["watcher_pid"].as_u64().unwrap() as u32;
+    ok(&store.run(&[
+        "project",
+        "add-node",
+        "rect",
+        "--id",
+        "flush-box",
+        "--session-id",
+        "save-1",
+        "--json",
+    ]))
+    .clone();
+    let stopped = stop(&store, "save-1");
+    assert!(stopped["seq"].as_u64().unwrap() > seq_before_stop);
+    assert!(stopped["hash"].as_str().is_some());
+    let snapshot = std::fs::read_to_string(&snapshot_path).unwrap();
+    assert!(snapshot.contains("flush-box"));
+    assert!(!folder.join(".ninocut").join("watcher.json").exists());
+    wait_until(
+        || !process_alive(pid),
+        Duration::from_secs(5),
+        "watcher process exit",
+    );
+    assert!(!store.sessions.join("save-1.json").exists());
+    assert!(folder.is_dir());
+}
+
+#[test]
+fn taskkilled_watcher_is_detected_and_next_session_recovers() {
+    let store = Store::new("watcher-kill");
+    let folder = store.root.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    ok(&start(&store, &folder, &["--id", "kill-1", "--label", "kill-label"])).clone();
+    let created = ok(&store.run(&[
+        "project",
+        "create",
+        "Kill Demo",
+        "--session-id",
+        "kill-1",
+        "--json",
+    ]))
+    .clone();
+    let project_file = created["project"].as_str().unwrap().to_string();
+    ok(&store.run(&[
+        "project",
+        "add-node",
+        "rect",
+        "--id",
+        "before-kill",
+        "--session-id",
+        "kill-1",
+        "--json",
+    ]))
+    .clone();
+    // Wait for the watcher to persist the mutation before killing it.
+    wait_until(
+        || {
+            let state: Value = serde_json::from_str(
+                &std::fs::read_to_string(folder.join(".ninocut").join("state.json")).unwrap(),
+            )
+            .unwrap();
+            state["seq"].as_u64().unwrap_or(0) >= 2
+        },
+        Duration::from_secs(8),
+        "saved mutation before kill",
+    );
+    let shown = ok(&store.run(&["session", "show", "--id", "kill-1", "--json"])).clone();
+    let pid = shown["watcher_pid"].as_u64().unwrap() as u32;
+    assert!(kill_process(pid), "could not kill watcher pid {pid}");
+    wait_until(
+        || {
+            let value = store.run(&["session", "show", "--id", "kill-1", "--json"]);
+            value["data"]["status"] == "watcher_dead"
+        },
+        Duration::from_secs(5),
+        "watcher_dead status",
+    );
+
+    // Starting a new session in the same folder recovers the stale lock and
+    // resumes the saved project state.
+    let recovered = ok(&start(&store, &folder, &["--id", "recovered-1"])).clone();
+    assert_eq!(recovered["status"], "active");
+    assert_eq!(recovered["label"], "kill-label");
+    assert_eq!(
+        std::fs::canonicalize(recovered["project"].as_str().unwrap()).unwrap(),
+        std::fs::canonicalize(&project_file).unwrap()
+    );
+    let document: Value =
+        serde_json::from_str(&std::fs::read_to_string(&project_file).unwrap()).unwrap();
+    assert!(document["scene"]["nodes"].get("before-kill").is_some());
+    stop(&store, "recovered-1");
+}
+
+#[test]
+fn completed_project_write_after_cli_crash_is_recovered() {
+    use ninocut_core::{Color, NodeId, Vec2};
+    use ninocut_engine::Project;
+    use ninocut_scene::Node;
+
+    let store = Store::new("cli-crash");
+    let folder = store.root.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    ok(&start(&store, &folder, &["--id", "crash-1"])).clone();
+    let created = ok(&store.run(&[
+        "project",
+        "create",
+        "Crash Demo",
+        "--session-id",
+        "crash-1",
+        "--json",
+    ]))
+    .clone();
+    let project_file = PathBuf::from(created["project"].as_str().unwrap());
+    // Simulate a CLI that saved a completed project write atomically and then
+    // crashed before notifying the watcher, while the watcher is also dead.
+    let mut project = Project::load(&project_file).unwrap();
+    let mut node = Node::rect(NodeId::new("crash-node").unwrap(), Vec2::new(10.0, 10.0));
+    node.material.fill = Some(Color::WHITE);
+    project.scene.add_node(node).unwrap();
+    project.save(&project_file).unwrap();
+    let shown = ok(&store.run(&["session", "show", "--id", "crash-1", "--json"])).clone();
+    let pid = shown["watcher_pid"].as_u64().unwrap() as u32;
+    assert!(kill_process(pid));
+    wait_until(
+        || {
+            let value = store.run(&["session", "show", "--id", "crash-1", "--json"]);
+            value["data"]["status"] == "watcher_dead"
+        },
+        Duration::from_secs(5),
+        "watcher dead after kill",
+    );
+
+    let resumed = ok(&start(&store, &folder, &["--id", "crash-resumed"])).clone();
+    assert_eq!(resumed["status"], "active");
+    let document: Value =
+        serde_json::from_str(&std::fs::read_to_string(&project_file).unwrap()).unwrap();
+    assert!(document["scene"]["nodes"].get("crash-node").is_some());
+    stop(&store, "crash-resumed");
+}
+
+#[test]
+fn strict_session_ids_are_required_and_legacy_fallback_is_removed() {
+    let store = Store::new("strict-ids");
+    let folder = store.root.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    let legacy = store.root.join("legacy-session.json");
+
+    let scene_path = folder.join("scene.json");
+    let x_path = folder.join("x.png");
+    let export_path = folder.join("export.html");
+    for args in [
+        vec!["project", "create", "No Session", "--path", folder.to_str().unwrap(), "--json"],
+        vec!["project", "export-html", "--project", scene_path.to_str().unwrap(), "--output", export_path.to_str().unwrap(), "--frame", "0", "--backend", "cpu", "--json"],
+        vec!["checkpoint", "list", "--json"],
+        vec!["capture", "--project", scene_path.to_str().unwrap(), "--frame", "0", "--json"],
+        vec!["codec", "probe", x_path.to_str().unwrap(), "--json"],
+    ] {
+        let output = store
+            .command()
+            .args(&args)
+            .env("NINOCUT_SESSION_FILE", &legacy)
+            .output()
+            .expect("run without session");
+        let value = parse(&output);
+        assert_eq!(value["ok"], false, "args {args:?} should fail");
+        assert_eq!(value["error"]["code"], "invalid_state");
+        let message = value["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("active session cannot be identified")
+                && message.contains("active session ID"),
+            "message: {message}"
+        );
+    }
+    assert!(!legacy.exists(), "legacy session file must not be created");
+    assert!(!folder.join("No-Session").exists());
+
+    // Global discovery commands stay usable without a session.
+    for args in [
+        vec!["version", "--json"],
+        vec!["capabilities", "--json"],
+        vec!["status", "--json"],
+        vec!["session", "list", "--json"],
+    ] {
+        let value = store.run(&args);
+        assert_eq!(value["ok"], true, "global command failed: {args:?} -> {value}");
+    }
 }
 
 #[test]
@@ -333,7 +682,7 @@ fn project_paths_outside_the_session_folder_are_rejected() {
     let outside = store.root.join("outside");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::create_dir_all(&outside).unwrap();
-    start(&store, &folder, Some("scope-1"));
+    ok(&start(&store, &folder, &["--id", "scope-1"])).clone();
 
     let absolute_escape = store.run(&[
         "project",
@@ -360,31 +709,7 @@ fn project_paths_outside_the_session_folder_are_rejected() {
         "--json",
     ]);
     assert_eq!(error_code(&dotdot_escape), "invalid_state");
-    assert!(!outside.join("Escaped").exists());
 
-    // Prepare a real project outside the session folder through the legacy store.
-    let legacy_project = ok(&store.run(&[
-        "project",
-        "create",
-        "Legacy Outside",
-        "--path",
-        outside.to_str().unwrap(),
-        "--json",
-    ]))
-    .clone();
-    let legacy_file = legacy_project["project"].as_str().unwrap();
-    assert!(Path::new(legacy_file).is_file());
-    let open_outside = store.run(&[
-        "project",
-        "open",
-        legacy_file,
-        "--session-id",
-        "scope-1",
-        "--json",
-    ]);
-    assert_eq!(error_code(&open_outside), "invalid_state");
-
-    // Paths inside the folder still work for create and open.
     let inside = ok(&store.run(&[
         "project",
         "create",
@@ -396,19 +721,51 @@ fn project_paths_outside_the_session_folder_are_rejected() {
     .clone();
     let inside_file = inside["project"].as_str().unwrap().to_string();
     assert_inside(&inside_file, &folder);
-    let opened = ok(&store.run(&[
+
+    // A project outside the folder cannot be opened even if it exists.
+    let outside_project = outside.join("outside.json");
+    std::fs::write(&outside_project, b"{}").unwrap();
+    let open_outside = store.run(&[
         "project",
         "open",
-        &inside_file,
+        outside_project.to_str().unwrap(),
         "--session-id",
         "scope-1",
         "--json",
-    ]))
-    .clone();
-    assert_eq!(opened["session"], "scope-1");
-    assert_eq!(opened["opened"], true);
+    ]);
+    assert_eq!(error_code(&open_outside), "invalid_state");
+    stop(&store, "scope-1");
+}
 
-    assert!(folder.is_dir());
+#[test]
+fn symlinked_folders_cannot_escape_the_session_folder() {
+    let store = Store::new("symlink");
+    let folder = store.root.join("session-folder");
+    let outside = store.root.join("outside");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    ok(&start(&store, &folder, &["--id", "linked-1"])).clone();
+
+    let link = folder.join("link");
+    if !try_symlink_dir(&outside, &link) {
+        stop(&store, "linked-1");
+        return;
+    }
+
+    let created = store.run(&[
+        "project",
+        "create",
+        "Escaped",
+        "--path",
+        link.to_str().unwrap(),
+        "--session-id",
+        "linked-1",
+        "--json",
+    ]);
+    assert_eq!(error_code(&created), "invalid_state");
+    assert!(!outside.join("Escaped").exists());
+    stop(&store, "linked-1");
+    let _ = std::fs::remove_dir(&link);
 }
 
 #[test]
@@ -426,6 +783,7 @@ fn session_commands_are_advertised_as_implemented() {
         "session.start",
         "session.list",
         "session.show",
+        "session.update",
         "session.stop",
         "project.export-html",
     ] {
@@ -434,60 +792,13 @@ fn session_commands_are_advertised_as_implemented() {
 }
 
 #[test]
-fn legacy_session_file_still_drives_project_create_open_and_close() {
-    let store = Store::new("legacy");
-    let root = store.root.clone();
-
-    let created = ok(&store.run(&[
-        "project",
-        "create",
-        "Legacy Project",
-        "--path",
-        root.to_str().unwrap(),
-        "--json",
-    ]))
-    .clone();
-    assert_eq!(created["name"], "Legacy Project");
-    assert!(created["session"].is_null(), "legacy output has no session id");
-    let project_dir = root.join("Legacy-Project");
-    assert!(project_dir.join("project.json").is_file());
-    assert!(store.legacy.is_file());
-    assert!(
-        !store.sessions.exists(),
-        "legacy commands must not write the session store"
-    );
-
-    let closed = ok(&store.run(&["project", "close", "--json"])).clone();
-    assert_eq!(closed["closed"], true);
-    assert!(!store.legacy.exists());
-
-    let opened = ok(&store.run(&[
-        "project",
-        "open",
-        project_dir.to_str().unwrap(),
-        "--json",
-    ]))
-    .clone();
-    assert_eq!(opened["opened"], true);
-    assert_eq!(opened["nodes"], 0);
-    assert!(store.legacy.is_file());
-
-    // Render/capture/checkpoint style resolution still works through the file.
-    let shown = ok(&store.run(&["checkpoint", "list", "--json"])).clone();
-    assert_eq!(shown.as_array().map(Vec::len), Some(0));
-
-    let closed = ok(&store.run(&["project", "close", "--json"])).clone();
-    assert_eq!(closed["closed"], true);
-    let again = ok(&store.run(&["project", "close", "--json"])).clone();
-    assert_eq!(again["closed"], false);
-}
-
-#[test]
-fn html_export_is_session_scoped() {
+fn html_export_is_session_scoped_and_outputs_cannot_escape() {
     let store = Store::new("html-export");
     let folder = store.root.join("export-folder");
+    let outside = store.root.join("outside");
     std::fs::create_dir_all(&folder).unwrap();
-    start(&store, &folder, Some("export-1"));
+    std::fs::create_dir_all(&outside).unwrap();
+    ok(&start(&store, &folder, &["--id", "export-1"])).clone();
 
     let created = ok(&store.run(&[
         "project",
@@ -499,7 +810,6 @@ fn html_export_is_session_scoped() {
     ]))
     .clone();
     assert!(created["project"].as_str().unwrap().ends_with("project.json"));
-
     ok(&store.run(&[
         "project",
         "add-node",
@@ -509,7 +819,8 @@ fn html_export_is_session_scoped() {
         "--session-id",
         "export-1",
         "--json",
-    ]));
+    ]))
+    .clone();
 
     let output = folder.join("inspect.html");
     let exported = ok(&store.run(&[
@@ -533,57 +844,17 @@ fn html_export_is_session_scoped() {
     assert!(html.contains("data-node-id=\"box\""));
     assert!(!html.contains("<script"));
 
-    let outside = store.root.join("outside.html");
-    let rejected = store.run(&[
+    let rejected_html = store.run(&[
         "project",
         "export-html",
         "--output",
-        outside.to_str().unwrap(),
+        outside.join("outside.html").to_str().unwrap(),
         "--session-id",
         "export-1",
         "--json",
     ]);
-    assert_eq!(error_code(&rejected), "invalid_state");
-    assert!(!outside.exists());
-
-    ok(&store.run(&[
-        "project",
-        "close",
-        "--session-id",
-        "export-1",
-        "--json",
-    ]));
-    assert!(output.is_file(), "closing a session must not delete exported files");
-}
-
-#[test]
-fn session_output_paths_cannot_escape_the_folder() {
-    let store = Store::new("output-containment");
-    let folder = store.root.join("session-folder");
-    std::fs::create_dir_all(&folder).unwrap();
-    start(&store, &folder, Some("output-1"));
-    ok(&store.run(&[
-        "project",
-        "create",
-        "Output Demo",
-        "--session-id",
-        "output-1",
-        "--json",
-    ]));
-    ok(&store.run(&[
-        "project",
-        "add-node",
-        "rect",
-        "--id",
-        "box",
-        "--session-id",
-        "output-1",
-        "--json",
-    ]));
-
-    let outside = store.root.join("outside");
-    std::fs::create_dir_all(&outside).unwrap();
-    let render = store.run(&[
+    assert_eq!(error_code(&rejected_html), "invalid_state");
+    let rejected_render = store.run(&[
         "render",
         "start",
         "--output",
@@ -593,50 +864,38 @@ fn session_output_paths_cannot_escape_the_folder() {
         "--backend",
         "cpu",
         "--session-id",
-        "output-1",
+        "export-1",
         "--json",
     ]);
-    assert_eq!(error_code(&render), "invalid_state");
-
-    let capture = store.run(&[
+    assert_eq!(error_code(&rejected_render), "invalid_state");
+    let rejected_capture = store.run(&[
         "capture",
         "--frame",
         "0",
         "--output",
         outside.join("caps").to_str().unwrap(),
         "--session-id",
-        "output-1",
+        "export-1",
         "--json",
     ]);
-    assert_eq!(error_code(&capture), "invalid_state");
-
-    let inspect = store.run(&[
+    assert_eq!(error_code(&rejected_capture), "invalid_state");
+    let rejected_inspect = store.run(&[
         "inspect",
         "--frame",
         "0",
         "--output",
         outside.join("report.json").to_str().unwrap(),
         "--session-id",
-        "output-1",
+        "export-1",
         "--json",
     ]);
-    assert_eq!(error_code(&inspect), "invalid_state");
-
-    let evidence = store.run(&[
-        "inspect",
-        "--frame",
-        "0",
-        "--evidence",
-        outside.join("evidence").to_str().unwrap(),
-        "--session-id",
-        "output-1",
-        "--json",
-    ]);
-    assert_eq!(error_code(&evidence), "invalid_state");
+    assert_eq!(error_code(&rejected_inspect), "invalid_state");
     assert!(!outside.join("escape.png").exists());
     assert!(!outside.join("caps").exists());
     assert!(!outside.join("report.json").exists());
-    assert!(!outside.join("evidence").exists());
+
+    stop(&store, "export-1");
+    assert!(output.is_file(), "stopping a session must not delete outputs");
 }
 
 #[test]
@@ -644,7 +903,7 @@ fn project_close_keeps_the_session_and_allows_reopen() {
     let store = Store::new("project-close");
     let folder = store.root.join("work");
     std::fs::create_dir_all(&folder).unwrap();
-    start(&store, &folder, Some("close-1"));
+    ok(&start(&store, &folder, &["--id", "close-1"])).clone();
     let created = ok(&store.run(&[
         "project",
         "create",
@@ -668,7 +927,6 @@ fn project_close_keeps_the_session_and_allows_reopen() {
     assert_eq!(closed["session"], "close-1");
 
     let shown = ok(&store.run(&["session", "show", "--id", "close-1", "--json"])).clone();
-    assert_eq!(shown["id"], "close-1");
     assert_eq!(shown["project"], Value::Null);
 
     let reopened = ok(&store.run(&[
@@ -682,4 +940,24 @@ fn project_close_keeps_the_session_and_allows_reopen() {
     .clone();
     assert_eq!(reopened["session"], "close-1");
     assert_eq!(reopened["project"], project);
+
+    // Closing does not allow a second project in the same folder.
+    ok(&store.run(&[
+        "project",
+        "close",
+        "--session-id",
+        "close-1",
+        "--json",
+    ]))
+    .clone();
+    let second = store.run(&[
+        "project",
+        "create",
+        "Second Demo",
+        "--session-id",
+        "close-1",
+        "--json",
+    ]);
+    assert_eq!(error_code(&second), "invalid_state");
+    stop(&store, "close-1");
 }

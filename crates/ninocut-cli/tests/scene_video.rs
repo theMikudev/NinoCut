@@ -2,6 +2,8 @@
 //! current source frame natively, the engine composites it like an image, and
 //! repeated renders are byte-identical.
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -11,8 +13,9 @@ use ninocut_engine::Project;
 use ninocut_render::Frame;
 use ninocut_scene::{Node, NodeKind};
 
-fn run_render(project: &Path, frame: u64, output: &Path) -> serde_json::Value {
-    let result = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+fn run_render(session: &common::TestSession, project: &Path, frame: u64, output: &Path) -> serde_json::Value {
+    let result = session
+        .command()
         .args([
             "render",
             "start",
@@ -25,6 +28,8 @@ fn run_render(project: &Path, frame: u64, output: &Path) -> serde_json::Value {
             "cpu",
             "--json",
         ])
+        .arg("--session-id")
+        .arg(&session.id)
         .output()
         .expect("run render");
     assert!(
@@ -38,14 +43,8 @@ fn run_render(project: &Path, frame: u64, output: &Path) -> serde_json::Value {
 
 #[test]
 fn renders_scene_video_nodes_and_repeats_byte_identically() {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system clock after the Unix epoch")
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "ninocut-cli-scene-video-{}-{unique}",
-        std::process::id()
-    ));
+    let session = common::TestSession::new("scene-video");
+    let root = session.root.clone();
     std::fs::create_dir_all(root.join("assets")).expect("create asset directory");
 
     let video_path = root.join("assets").join("clip.mp4");
@@ -82,7 +81,7 @@ fn renders_scene_video_nodes_and_repeats_byte_identically() {
     project.save(&project_path).expect("save project");
 
     let first = root.join("frame-15-a.png");
-    let response = run_render(&project_path, 15, &first);
+    let response = run_render(&session, &project_path, 15, &first);
     assert_eq!(response["ok"], true, "render envelope: {response}");
     let warnings = response["data"]["warnings"]
         .as_array()
@@ -102,7 +101,7 @@ fn renders_scene_video_nodes_and_repeats_byte_identically() {
     assert_eq!(pixel[3], 255);
 
     let second = root.join("frame-15-b.png");
-    let again = run_render(&project_path, 15, &second);
+    let again = run_render(&session, &project_path, 15, &second);
     assert_eq!(again["ok"], true, "second render envelope: {again}");
     let first_bytes = std::fs::read(&first).expect("read first render");
     let second_bytes = std::fs::read(&second).expect("read second render");
@@ -111,5 +110,4 @@ fn renders_scene_video_nodes_and_repeats_byte_identically() {
         "two renders of the same video frame must be byte-identical"
     );
 
-    let _ = std::fs::remove_dir_all(root);
 }

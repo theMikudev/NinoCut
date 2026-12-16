@@ -5,17 +5,21 @@ description: Render NinoCut scenes and projects to PNG/MP4 with the correct back
 
 # NinoCut Rendering
 
+Every render/capture/inspect command requires an active session id from
+`ninocut session start --folder <existing-dir> --json`; outputs and media must
+stay inside that folder. Add `--session-id <ID>` to each command:
+
 ```pwsh
-ninocut render start scene.json --output frame.png --frame 0 --backend cpu --json
-ninocut render start project.json --output out.mp4 --frames 0:300 --fps 30000/1001 --json
-ninocut render start scene.json --output out.mp4 --frames 0:300 --audio soundtrack.wav --json
+ninocut render start --session-id <ID> scene.json --output frame.png --frame 0 --backend cpu --json
+ninocut render start --session-id <ID> project.json --output out.mp4 --frames 0:300 --fps 30000/1001 --json
+ninocut render start --session-id <ID> scene.json --output out.mp4 --frames 0:300 --audio soundtrack.wav --json
 # split into two parallel worker processes and merge in frame order:
-ninocut render start project.json --output out.mp4 --frames 0:300 --split 2 --json
+ninocut render start --session-id <ID> project.json --output out.mp4 --frames 0:300 --split 2 --json
 # assign known adapters to workers (names or indices):
 $env:NINOCUT_GPU_DEVICES="NVIDIA RTX 5060 Ti,NVIDIA RTX 4090"
-ninocut render start project.json --output out.mp4 --frames 0:300 --split 2 --backend gpu --json
-ninocut capture --project scene.json --range 0:10 --output .\frames --backend cpu --json
-ninocut inspect --project scene.json --timeline 0:10 --backend cpu --json
+ninocut render start --session-id <ID> project.json --output out.mp4 --frames 0:300 --split 2 --backend gpu --json
+ninocut capture --session-id <ID> --project scene.json --range 0:10 --output .\frames --backend cpu --json
+ninocut inspect --session-id <ID> --project scene.json --timeline 0:10 --backend cpu --json
 ```
 
 - Frame ranges are `START:END`, end-exclusive.

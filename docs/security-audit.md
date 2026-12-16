@@ -22,12 +22,15 @@ verified by SHA-256 before execution.
   params/stack/fuel limits apply.
 - Native plugins are opt-in and run in-process; they are checked for entrypoint
   containment and BLAKE3 checksum but are **not sandboxed**.
-- The daemon binds loopback only and requires a per-session token.
+- The daemon and per-session watcher bind loopback only and require a random
+  per-process token.
 - The marketplace is file-based; signatures and payload checksums are verified.
 - Uninstall deletes only manifest-listed paths.
-- Folder-scoped sessions validate IDs, write records atomically, and enforce
-  canonical folder containment for project and output paths; stopping a session
-  never deletes the folder.
+- Sessions require an active ID, enforce one live session/project per folder
+  with an exclusive lock, keep durable state/snapshots under `<folder>/.ninocut`,
+  write state atomically, validate project documents in the watcher, and enforce
+  canonical folder containment for project, media, and output paths; stopping a
+  session waits for a final save and never deletes the folder or project files.
 - The engine has no telemetry, analytics, or automatic update feed. Explicit
   network paths are `install --github OWNER/REPO` and configured TTS/STT
   endpoints used by `ai tts`/`ai stt`. The installer path fetches GitHub
@@ -102,10 +105,13 @@ Residual risks:
   would affect the process.
 - `cargo audit` / `cargo deny` are not available in the offline toolchain, so a
   dependency advisory scan was not run.
-- Session record creation and project-pointer updates are check-then-act; two
-  processes writing the same session ID can race, and folder containment is
-  TOCTOU against a symlink swap. The documented model is one writer per session
-  in a single-user installation.
+- Session folder claims use an atomic exclusive lock with stale-lock recovery;
+  project-pointer/state updates are serialized through the per-session watcher
+  (or direct recovery save if the watcher is dead). Containment remains
+  check-then-use against a symlink swap during a command; the documented model
+  is one writer per session in a single-user installation. The watcher token is
+  passed as a hidden child-process argument and written to the folder-scoped
+  endpoint file, similar to the daemon token.
 - The daemon startup token is passed as a hidden child-process argument and is
   also written to the user-scoped endpoint file. A local process listing could
   observe the argument during startup. Accepted for the documented single-user

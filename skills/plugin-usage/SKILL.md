@@ -44,7 +44,7 @@ native-only plugin.
 To apply an installed WASM effect to every rendered frame:
 
 ```pwsh
-ninocut render start project.json --output out.mp4 --frames 0:120 --effect-plugin com.example.blur --effect-params 04 --json
+ninocut render start --session-id <ID> project.json --output out.mp4 --frames 0:120 --effect-plugin com.example.blur --effect-params 04 --json
 ```
 
 The plugin must be enabled, declare the `effect` capability, and have every

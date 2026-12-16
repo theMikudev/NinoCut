@@ -173,6 +173,29 @@ fn run(args: &Args) -> Result<(), String> {
     let scene_path = root.path().join("scene.json");
     fs::write(&scene_path, build_scene()?)
         .map_err(|error| format!("write {}: {error}", scene_path.display()))?;
+    let sessions_dir = root.path().join(".sessions");
+    let session_id = "usage-benchmark";
+    let start_session = Command::new(&args.exe)
+        .args([
+            "session",
+            "start",
+            "--folder",
+            root.path()
+                .to_str()
+                .ok_or_else(|| "temp root path is not UTF-8".to_string())?,
+            "--id",
+            session_id,
+            "--json",
+        ])
+        .env("NINOCUT_SESSIONS_DIR", &sessions_dir)
+        .output()
+        .map_err(|error| format!("start benchmark session: {error}"))?;
+    if !start_session.status.success() {
+        return Err(format!(
+            "start benchmark session failed: {}",
+            String::from_utf8_lossy(&start_session.stdout)
+        ));
+    }
     let (runner, logical_cpus) = collect_runner_info()?;
     eprintln!(
         "usage-benchmark: runner {} {} with {} logical CPUs and {} MiB RAM",
@@ -195,6 +218,8 @@ fn run(args: &Args) -> Result<(), String> {
         let active = measure_active(
             args,
             root.path(),
+            &sessions_dir,
+            session_id,
             &scene_path,
             count,
             logical_cpus,
@@ -226,6 +251,17 @@ fn run(args: &Args) -> Result<(), String> {
     write_output(&args.svg_out, &svg)?;
     for line in report.summary_lines() {
         eprintln!("{line}");
+    }
+    let stop_session = Command::new(&args.exe)
+        .args(["session", "stop", "--id", session_id, "--json"])
+        .env("NINOCUT_SESSIONS_DIR", &sessions_dir)
+        .output()
+        .map_err(|error| format!("stop benchmark session: {error}"))?;
+    if !stop_session.status.success() {
+        return Err(format!(
+            "stop benchmark session failed: {}",
+            String::from_utf8_lossy(&stop_session.stdout)
+        ));
     }
     eprintln!(
         "usage-benchmark: wrote {} and {}",
@@ -471,6 +507,8 @@ fn measure_idle(
 fn measure_active(
     args: &Args,
     root: &Path,
+    sessions_dir: &Path,
+    session_id: &str,
     scene_path: &Path,
     count: u32,
     logical_cpus: u32,
@@ -486,7 +524,10 @@ fn measure_active(
             .map_err(|error| format!("create {}: {error}", output_dir.display()))?;
         let mut command = Command::new(&args.exe);
         command
+            .env("NINOCUT_SESSIONS_DIR", sessions_dir)
             .arg("capture")
+            .arg("--session-id")
+            .arg(session_id)
             .arg("--project")
             .arg(scene_path)
             .arg("--range")

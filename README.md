@@ -30,11 +30,13 @@ to drive.
 - **Own codecs optimized for video editing.** Native pure-Rust PNG/APNG, MJPEG
   AVI/MP4, H.264/AAC-LC MP4, VP9/Opus WebM, and PCM16 WAV I/O are built
   directly into the engine.
-- **Concurrent sessions + adaptive resource limiter.** Multiple folder-scoped
-  sessions run at once; each session samples system and process usage in auto
-  mode with a minimum allocation floor, or uses a custom fixed limit or
-  `--no-limit`, evicting caches and throttling work before the PC runs out of
-  resources.
+- **Folder-owned sessions + adaptive resource limiter.** Each session needs an
+  existing project folder (one live session and one project per folder), keeps
+  state/snapshots in `<folder>/.ninocut/`, runs a small per-session watcher that
+  autosaves, and requires the returned session ID on every project/media/output
+  command. Sessions sample system and process usage in auto mode with a minimum
+  allocation floor, or use a custom fixed limit or `--no-limit`, evicting caches
+  and throttling work before the PC runs out of resources.
 - **Extensible.** Sandboxed WebAssembly effects, opt-in native plugins, a signed
   marketplace client, and bundled agent skills — including 3D scene and
   rendering workflows.
@@ -86,10 +88,10 @@ current release version.
   rasterizer, and optional headless `wgpu` 3D renderer.
 - **Native codecs:** PNG/APNG sequences, MJPEG AVI/MP4, H.264/AAC-LC MP4,
   VP9/Opus WebM, PCM16 WAV, and magic-byte probing.
-- **Sessions + resource governor:** concurrent folder-scoped sessions, adaptive
-  auto limits with periodic sampling and a minimum allocation floor, custom
-  fixed limits, `--no-limit` sessions, cache eviction, throttling, and
-  multi-GPU split planning.
+- **Sessions + resource governor:** existing-folder sessions with strict IDs,
+  labels, resume, watcher autosave, adaptive auto limits with periodic sampling
+  and a minimum allocation floor, custom fixed limits, `--no-limit` sessions,
+  cache eviction, throttling, and multi-GPU split planning.
 - **Plugins + marketplace:** WASM effect host, opt-in native ABI host, signed
   marketplace indexes.
 - **AI audio:** TTS/STT HTTP providers, local command bridge, bundled offline
@@ -155,10 +157,11 @@ are handled by the `Release` workflow.
 
 ```bash
 ninocut capabilities --json
+mkdir -p work   # session start requires an existing folder
 ninocut session start --folder ./work --json
 ninocut project create demo --session-id <ID> --json
-ninocut render start --output frame.png --frame 0 --backend cpu --json
-ninocut inspect --frame 0 --evidence ./evidence --json
+ninocut render start --session-id <ID> --output frame.png --frame 0 --backend cpu --json
+ninocut inspect --session-id <ID> --frame 0 --evidence ./evidence --json
 ```
 
 Every command supports `--json`; `capabilities --json` is the authoritative

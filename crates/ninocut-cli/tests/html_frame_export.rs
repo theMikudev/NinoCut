@@ -1,40 +1,15 @@
 //! CLI coverage for current-frame HTML export.
 
+mod common;
+
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use ninocut_anim::{AnimValue, AnimationChannel, AnimationClip, ClipId, Keyframe, PropertyPath};
 use ninocut_core::{Color, NodeId, Time, Vec2, Vec3};
 use ninocut_scene::{Node, Scene};
 use serde_json::Value;
 
-fn unique_root(label: &str) -> PathBuf {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock")
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "ninocut-cli-{label}-{}-{unique}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&root).expect("create root");
-    root
-}
 
-fn run(args: &[&str]) -> Value {
-    let output = Command::new(env!("CARGO_BIN_EXE_ninocut"))
-        .args(args)
-        .output()
-        .expect("run ninocut");
-    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
-        panic!(
-            "invalid JSON stdout: {error}\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        )
-    })
-}
 
 fn animated_scene() -> Scene {
     let mut scene = Scene::new(32.0, 32.0, Color::from_srgba8(0, 0, 0, 255)).expect("scene");
@@ -73,10 +48,11 @@ fn write_scene(root: &Path) -> PathBuf {
 
 #[test]
 fn export_html_exports_requested_frame_with_animation_metadata() {
-    let root = unique_root("html-frame");
+    let session = common::TestSession::new("html-frame");
+    let root = session.root.clone();
     let scene = write_scene(&root);
     let output = root.join("frame-15.html");
-    let result = run(&[
+    let result = session.run_session_json(&[
         "project",
         "export-html",
         "--project",
@@ -120,10 +96,11 @@ fn export_html_exports_requested_frame_with_animation_metadata() {
 
 #[test]
 fn export_html_defaults_to_frame_zero_and_default_frame_rate() {
-    let root = unique_root("html-frame-default");
+    let session = common::TestSession::new("html-frame-default");
+    let root = session.root.clone();
     let scene = write_scene(&root);
     let output = root.join("frame-0.html");
-    let result = run(&[
+    let result = session.run_session_json(&[
         "project",
         "export-html",
         "--project",

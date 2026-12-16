@@ -1,3 +1,5 @@
+mod common;
+
 use std::process::{Command, Output};
 
 fn run(args: &[&str]) -> Output {
@@ -191,15 +193,8 @@ fn render_start_writes_a_png_from_a_scene() {
     use ninocut_core::{Color, NodeId, Vec2, Vec3};
     use ninocut_scene::{Node, Scene};
 
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "ninocut-cli-render-{}-{unique}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let session = common::TestSession::new("cli-render-png");
+    let root = session.root.clone();
 
     let mut scene = Scene::new(32.0, 32.0, Color::from_srgba8(0, 0, 0, 255)).unwrap();
     let mut node = Node::rect(NodeId::new("rect").unwrap(), Vec2::new(16.0, 16.0));
@@ -210,7 +205,7 @@ fn render_start_writes_a_png_from_a_scene() {
     std::fs::write(&scene_path, scene.to_json_pretty().unwrap()).unwrap();
     let output_path = root.join("frame.png");
 
-    let run = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+    let run = session.command()
         .args([
             "render",
             "start",
@@ -223,7 +218,7 @@ fn render_start_writes_a_png_from_a_scene() {
             "cpu",
             "--json",
         ])
-        .output()
+        .arg("--session-id").arg(&session.id).output()
         .expect("run render");
     assert!(
         run.status.success(),
@@ -240,7 +235,6 @@ fn render_start_writes_a_png_from_a_scene() {
     assert_eq!(frame.pixel(10, 10), Some([255, 0, 0, 255]));
     assert_eq!(frame.pixel(1, 1), Some([0, 0, 0, 255]));
 
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -250,15 +244,8 @@ fn render_start_exports_an_mp4_range() {
     use ninocut_core::{Color, NodeId, Vec2, Vec3};
     use ninocut_scene::{Node, Scene};
 
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "ninocut-cli-mp4-{}-{unique}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let session = common::TestSession::new("cli-render-mp4");
+    let root = session.root.clone();
 
     let mut scene = Scene::new(32.0, 32.0, Color::from_srgba8(5, 10, 15, 255)).unwrap();
     let mut node = Node::rect(NodeId::new("box").unwrap(), Vec2::new(8.0, 8.0));
@@ -269,7 +256,7 @@ fn render_start_exports_an_mp4_range() {
     std::fs::write(&scene_path, scene.to_json_pretty().unwrap()).unwrap();
     let output_path = root.join("out.mp4");
 
-    let run = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+    let run = session.command()
         .args([
             "render",
             "start",
@@ -282,7 +269,7 @@ fn render_start_exports_an_mp4_range() {
             "cpu",
             "--json",
         ])
-        .output()
+        .arg("--session-id").arg(&session.id).output()
         .expect("run render");
     assert!(
         run.status.success(),
@@ -299,7 +286,6 @@ fn render_start_exports_an_mp4_range() {
     assert!(bytes.windows(4).any(|window| window == b"avc1"));
     assert!(bytes.windows(4).any(|window| window == b"avcC"));
 
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -309,15 +295,8 @@ fn capture_writes_png_frames() {
     use ninocut_core::{Color, NodeId, Vec2};
     use ninocut_scene::{Node, Scene};
 
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "ninocut-cli-capture-{}-{unique}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let session = common::TestSession::new("cli-capture");
+    let root = session.root.clone();
 
     let mut scene = Scene::new(16.0, 16.0, Color::from_srgba8(0, 0, 0, 255)).unwrap();
     let mut node = Node::rect(NodeId::new("fill").unwrap(), Vec2::new(16.0, 16.0));
@@ -327,7 +306,7 @@ fn capture_writes_png_frames() {
     std::fs::write(&scene_path, scene.to_json_pretty().unwrap()).unwrap();
     let output_dir = root.join("captures");
 
-    let run = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+    let run = session.command()
         .args([
             "capture",
             "--project",
@@ -340,7 +319,7 @@ fn capture_writes_png_frames() {
             "cpu",
             "--json",
         ])
-        .output()
+        .arg("--session-id").arg(&session.id).output()
         .expect("run capture");
     assert!(
         run.status.success(),
@@ -358,7 +337,6 @@ fn capture_writes_png_frames() {
     .unwrap();
     assert_eq!(frame.pixel(8, 8), Some([0, 255, 0, 255]));
 
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -368,15 +346,8 @@ fn inspect_compares_a_rendered_frame_to_a_png_reference() {
     use ninocut_core::{Color, NodeId, Vec2};
     use ninocut_scene::{Node, Scene};
 
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "ninocut-cli-inspect-{}-{unique}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let session = common::TestSession::new("cli-inspect");
+    let root = session.root.clone();
 
     let mut scene = Scene::new(16.0, 16.0, Color::from_srgba8(0, 0, 0, 255)).unwrap();
     let mut node = Node::rect(NodeId::new("fill").unwrap(), Vec2::new(16.0, 16.0));
@@ -391,7 +362,7 @@ fn inspect_compares_a_rendered_frame_to_a_png_reference() {
         .save_png(&reference_path)
         .unwrap();
 
-    let run = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+    let run = session.command()
         .args([
             "inspect",
             "--project",
@@ -404,7 +375,7 @@ fn inspect_compares_a_rendered_frame_to_a_png_reference() {
             "cpu",
             "--json",
         ])
-        .output()
+        .arg("--session-id").arg(&session.id).output()
         .expect("run inspect");
     assert!(
         run.status.success(),
@@ -423,7 +394,7 @@ fn inspect_compares_a_rendered_frame_to_a_png_reference() {
         .unwrap();
     assert!(ssim > 0.999, "SSIM was {ssim}");
 
-    let timeline = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+    let timeline = session.command()
         .args([
             "inspect",
             "--project",
@@ -434,14 +405,13 @@ fn inspect_compares_a_rendered_frame_to_a_png_reference() {
             "cpu",
             "--json",
         ])
-        .output()
+        .arg("--session-id").arg(&session.id).output()
         .expect("run timeline inspect");
     assert!(timeline.status.success());
     let timeline_response: serde_json::Value =
         serde_json::from_slice(&timeline.stdout).unwrap();
     assert_eq!(timeline_response["data"]["frames"].as_array().unwrap().len(), 2);
 
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -505,94 +475,51 @@ fn install_and_uninstall_are_manifest_driven() {
 
 #[test]
 fn project_create_open_and_close_use_a_session() {
-    use std::time::{SystemTime, UNIX_EPOCH};
+    let session = common::TestSession::new("cli-project");
+    let root = session.root.clone();
 
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "ninocut-cli-project-{}-{unique}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
-    let session = root.join("session.json");
-
-    let create = Command::new(env!("CARGO_BIN_EXE_ninocut"))
-        .args([
-            "project",
-            "create",
-            "Demo Project",
-            "--path",
-            root.to_str().unwrap(),
-            "--json",
-        ])
-        .env("NINOCUT_SESSION_FILE", &session)
-        .output()
-        .expect("run project create");
+    let create = session.run_session(&[
+        "project", "create", "Demo Project", "--path", root.to_str().unwrap(), "--json",
+    ]);
     assert!(
         create.status.success(),
         "project create failed: {}",
         String::from_utf8_lossy(&create.stderr)
     );
-    let created: serde_json::Value = serde_json::from_slice(&create.stdout).unwrap();
+    let created = common::json(&create);
     assert_eq!(created["ok"], true);
     assert_eq!(created["data"]["name"], "Demo Project");
+    assert_eq!(created["data"]["session"], session.id);
     let project_dir = root.join("Demo-Project");
     assert!(project_dir.join("project.json").is_file());
-    assert!(session.is_file());
 
-    let close = Command::new(env!("CARGO_BIN_EXE_ninocut"))
-        .args(["project", "close", "--json"])
-        .env("NINOCUT_SESSION_FILE", &session)
-        .output()
-        .expect("run project close");
+    let close = session.run_session(&["project", "close", "--json"]);
     assert!(close.status.success());
-    let closed: serde_json::Value = serde_json::from_slice(&close.stdout).unwrap();
+    let closed = common::json(&close);
     assert_eq!(closed["data"]["closed"], true);
-    assert!(!session.exists());
+    let shown = session.run_json(&["session", "show", "--id", &session.id, "--json"]);
+    assert_eq!(shown["data"]["project"], serde_json::Value::Null);
 
-    let open = Command::new(env!("CARGO_BIN_EXE_ninocut"))
-        .args([
-            "project",
-            "open",
-            project_dir.to_str().unwrap(),
-            "--json",
-        ])
-        .env("NINOCUT_SESSION_FILE", &session)
-        .output()
-        .expect("run project open");
+    let open = session.run_session(&[
+        "project", "open", project_dir.to_str().unwrap(), "--json",
+    ]);
     assert!(
         open.status.success(),
         "project open failed: {}",
         String::from_utf8_lossy(&open.stderr)
     );
-    let opened: serde_json::Value = serde_json::from_slice(&open.stdout).unwrap();
+    let opened = common::json(&open);
     assert_eq!(opened["data"]["opened"], true);
     assert_eq!(opened["data"]["nodes"], 0);
-    assert!(session.is_file());
-
-    let _ = std::fs::remove_dir_all(root);
 }
-
 #[test]
 fn render_uses_the_open_project_session_and_assets() {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
     use ninocut_core::{Color, NodeId, Vec2};
     use ninocut_engine::Project;
     use ninocut_scene::Node;
 
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "ninocut-cli-session-render-{}-{unique}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
-    let session = root.join("session.json");
+    let session = common::TestSession::new("cli-session-render");
+    let root = session.root.clone();
     let project_file = root.join("project.json");
 
     let mut project = Project::new("Session Render", 32.0, 32.0).unwrap();
@@ -601,34 +528,15 @@ fn render_uses_the_open_project_session_and_assets() {
     project.scene.add_node(node).unwrap();
     project.save(&project_file).unwrap();
 
-    let open = Command::new(env!("CARGO_BIN_EXE_ninocut"))
-        .args([
-            "project",
-            "open",
-            project_file.to_str().unwrap(),
-            "--json",
-        ])
-        .env("NINOCUT_SESSION_FILE", &session)
-        .output()
-        .expect("open project");
-    assert!(open.status.success());
+    let open = session.run_session(&[
+        "project", "open", project_file.to_str().unwrap(), "--json",
+    ]);
+    assert!(open.status.success(), "open failed: {}", String::from_utf8_lossy(&open.stderr));
 
     let output_path = root.join("frame.png");
-    let render = Command::new(env!("CARGO_BIN_EXE_ninocut"))
-        .args([
-            "render",
-            "start",
-            "--output",
-            output_path.to_str().unwrap(),
-            "--frame",
-            "0",
-            "--backend",
-            "cpu",
-            "--json",
-        ])
-        .env("NINOCUT_SESSION_FILE", &session)
-        .output()
-        .expect("render session project");
+    let render = session.run_session(&[
+        "render", "start", "--output", output_path.to_str().unwrap(), "--frame", "0", "--backend", "cpu", "--json",
+    ]);
     assert!(
         render.status.success(),
         "render failed: {}",
@@ -636,10 +544,7 @@ fn render_uses_the_open_project_session_and_assets() {
     );
     let frame = ninocut_render::Frame::load_png(&output_path).unwrap();
     assert_eq!(frame.pixel(16, 16), Some([255, 0, 0, 255]));
-
-    let _ = std::fs::remove_dir_all(root);
 }
-
 #[test]
 fn update_check_reports_the_installation_plan() {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -699,33 +604,12 @@ fn update_check_reports_the_installation_plan() {
 
 #[test]
 fn checkpoints_capture_list_compare_and_restore() {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "ninocut-cli-checkpoints-{}-{unique}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
-    let session = root.join("session.json");
-    let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_ninocut"))
-            .args(args)
-            .env("NINOCUT_SESSION_FILE", &session)
-            .output()
-            .expect("run checkpoint command")
-    };
+    let session = common::TestSession::new("cli-checkpoints");
+    let root = session.root.clone();
+    let run = |args: &[&str]| session.run_session(args);
 
     let create_project = run(&[
-        "project",
-        "create",
-        "Checkpoint Demo",
-        "--path",
-        root.to_str().unwrap(),
-        "--json",
+        "project", "create", "Checkpoint Demo", "--path", root.to_str().unwrap(), "--json",
     ]);
     assert!(create_project.status.success());
 
@@ -735,18 +619,18 @@ fn checkpoints_capture_list_compare_and_restore() {
         "checkpoint create failed: {}",
         String::from_utf8_lossy(&create.stderr)
     );
-    let created: serde_json::Value = serde_json::from_slice(&create.stdout).unwrap();
+    let created = common::json(&create);
     let id = created["data"]["id"].as_str().unwrap().to_string();
     assert_eq!(created["data"]["label"], "before");
 
     let list = run(&["checkpoint", "list", "--json"]);
     assert!(list.status.success());
-    let listed: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
+    let listed = common::json(&list);
     assert_eq!(listed["data"].as_array().unwrap().len(), 1);
 
     let compare = run(&["checkpoint", "compare", &id, &id, "--json"]);
     assert!(compare.status.success());
-    let compared: serde_json::Value = serde_json::from_slice(&compare.stdout).unwrap();
+    let compared = common::json(&compare);
     assert_eq!(compared["data"]["equal"], true);
 
     let restore = run(&["checkpoint", "restore", &id, "--json"]);
@@ -755,12 +639,9 @@ fn checkpoints_capture_list_compare_and_restore() {
         "checkpoint restore failed: {}",
         String::from_utf8_lossy(&restore.stderr)
     );
-    let restored: serde_json::Value = serde_json::from_slice(&restore.stdout).unwrap();
+    let restored = common::json(&restore);
     assert_eq!(restored["data"]["restored"], true);
-
-    let _ = std::fs::remove_dir_all(root);
 }
-
 #[test]
 fn daemon_start_logs_and_stop_work_over_the_local_protocol() {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -832,15 +713,8 @@ fn inspect_compares_against_a_video_reference() {
     use ninocut_core::{Color, NodeId, Vec2};
     use ninocut_scene::{Node, Scene};
 
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "ninocut-cli-video-ref-{}-{unique}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let session = common::TestSession::new("cli-video-ref");
+    let root = session.root.clone();
 
     let mut scene = Scene::new(64.0, 64.0, Color::from_srgba8(0, 0, 0, 255)).unwrap();
     let mut node = Node::rect(NodeId::new("fill").unwrap(), Vec2::new(64.0, 64.0));
@@ -850,7 +724,7 @@ fn inspect_compares_against_a_video_reference() {
     std::fs::write(&scene_path, scene.to_json_pretty().unwrap()).unwrap();
     let reference = root.join("reference.mp4");
 
-    let render = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+    let render = session.command()
         .args([
             "render",
             "start",
@@ -863,11 +737,11 @@ fn inspect_compares_against_a_video_reference() {
             "cpu",
             "--json",
         ])
-        .output()
+        .arg("--session-id").arg(&session.id).output()
         .expect("render reference");
     assert!(render.status.success());
 
-    let inspect = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+    let inspect = session.command()
         .args([
             "inspect",
             "--project",
@@ -880,7 +754,7 @@ fn inspect_compares_against_a_video_reference() {
             "cpu",
             "--json",
         ])
-        .output()
+        .arg("--session-id").arg(&session.id).output()
         .expect("inspect video reference");
     assert!(
         inspect.status.success(),
@@ -894,7 +768,6 @@ fn inspect_compares_against_a_video_reference() {
         .unwrap();
     assert!(ssim > 0.9, "video reference SSIM was {ssim}");
 
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -904,15 +777,8 @@ fn render_muxes_a_wav_soundtrack() {
     use ninocut_core::{Color, NodeId, Vec2};
     use ninocut_scene::{Node, Scene};
 
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "ninocut-cli-audio-{}-{unique}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let session = common::TestSession::new("cli-audio");
+    let root = session.root.clone();
     let audio = root.join("tone.wav");
     write_tone_wav(&audio, 48_000, 2, 0.2, 440.0, 0.2);
     let mut scene = Scene::new(16.0, 16.0, Color::from_srgba8(5, 10, 15, 255)).unwrap();
@@ -923,7 +789,7 @@ fn render_muxes_a_wav_soundtrack() {
     std::fs::write(&scene_path, scene.to_json_pretty().unwrap()).unwrap();
     let output = root.join("audio.mp4");
 
-    let render = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+    let render = session.command()
         .args([
             "render",
             "start",
@@ -938,7 +804,7 @@ fn render_muxes_a_wav_soundtrack() {
             "cpu",
             "--json",
         ])
-        .output()
+        .arg("--session-id").arg(&session.id).output()
         .expect("render with audio");
     assert!(
         render.status.success(),
@@ -957,7 +823,6 @@ fn render_muxes_a_wav_soundtrack() {
     let audio = audio.expect("native MP4 must contain audio");
     assert_eq!(audio.sample_rate(), 48_000);
     assert_eq!(audio.channels(), 2);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -967,15 +832,8 @@ fn materialize_html_command_creates_addressable_scene_nodes() {
     use ninocut_core::{Color, NodeId, Vec2};
     use ninocut_scene::{Node, NodeKind, Scene};
 
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "ninocut-cli-html-materialize-{}-{unique}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let session = common::TestSession::new("cli-html-materialize");
+    let root = session.root.clone();
     let scene_path = root.join("scene.json");
     let mut scene = Scene::new(100.0, 100.0, Color::from_srgba8(0, 0, 0, 255)).unwrap();
     let html_id = NodeId::new("html").unwrap();
@@ -990,7 +848,7 @@ fn materialize_html_command_creates_addressable_scene_nodes() {
         .unwrap();
     std::fs::write(&scene_path, scene.to_json_pretty().unwrap()).unwrap();
 
-    let materialize = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+    let materialize = session.command()
         .args([
             "project",
             "materialize-html",
@@ -998,7 +856,7 @@ fn materialize_html_command_creates_addressable_scene_nodes() {
             scene_path.to_str().unwrap(),
             "--json",
         ])
-        .output()
+        .arg("--session-id").arg(&session.id).output()
         .expect("materialize html");
     assert!(
         materialize.status.success(),
@@ -1013,7 +871,7 @@ fn materialize_html_command_creates_addressable_scene_nodes() {
     assert!(saved.contains("html:card"));
 
     let output = root.join("frame.png");
-    let render = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+    let render = session.command()
         .args([
             "render",
             "start",
@@ -1026,14 +884,13 @@ fn materialize_html_command_creates_addressable_scene_nodes() {
             "cpu",
             "--json",
         ])
-        .output()
+        .arg("--session-id").arg(&session.id).output()
         .expect("render materialized scene");
     assert!(render.status.success());
     let frame = ninocut_render::Frame::load_png(&output).unwrap();
     let pixel = frame.pixel(10, 10).unwrap();
     assert!(pixel[0] > 240, "materialized red was {}", pixel[0]);
 
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -1201,15 +1058,8 @@ fn render_honors_timeline_image_clips() {
     use ninocut_engine::Project;
     use ninocut_render::Frame;
 
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "ninocut-cli-timeline-{}-{unique}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let session = common::TestSession::new("cli-timeline");
+    let root = session.root.clone();
     let asset = AssetId::new("overlay").unwrap();
     Frame::filled(2, 2, Color::from_srgba8(0, 0, 255, 255))
         .unwrap()
@@ -1243,7 +1093,7 @@ fn render_honors_timeline_image_clips() {
     project.save(&project_path).unwrap();
 
     let before = root.join("before.png");
-    let before_run = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+    let before_run = session.command()
         .args([
             "render",
             "start",
@@ -1256,7 +1106,7 @@ fn render_honors_timeline_image_clips() {
             "cpu",
             "--json",
         ])
-        .output()
+        .arg("--session-id").arg(&session.id).output()
         .expect("render before clip");
     assert!(
         before_run.status.success(),
@@ -1268,7 +1118,7 @@ fn render_honors_timeline_image_clips() {
     assert!(before_pixel[2] < 16, "scene before clip was {:?}", before_pixel);
 
     let during = root.join("during.png");
-    let during_run = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+    let during_run = session.command()
         .args([
             "render",
             "start",
@@ -1281,7 +1131,7 @@ fn render_honors_timeline_image_clips() {
             "cpu",
             "--json",
         ])
-        .output()
+        .arg("--session-id").arg(&session.id).output()
         .expect("render during clip");
     assert!(
         during_run.status.success(),
@@ -1298,7 +1148,6 @@ fn render_honors_timeline_image_clips() {
         during_pixel
     );
 
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -1309,15 +1158,8 @@ fn render_composites_timeline_video_and_mixes_audio() {
     use ninocut_core::{AssetId, FrameRate, Time};
     use ninocut_engine::Project;
 
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "ninocut-cli-timeline-media-{}-{unique}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let session = common::TestSession::new("cli-timeline-media");
+    let root = session.root.clone();
 
     let rate = FrameRate::new(30, 1).unwrap();
     let clip_path = root.join("clip.mp4");
@@ -1373,7 +1215,7 @@ fn render_composites_timeline_video_and_mixes_audio() {
     project.save(&project_path).unwrap();
 
     let output = root.join("out.mp4");
-    let run = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+    let run = session.command()
         .args([
             "render",
             "start",
@@ -1386,7 +1228,7 @@ fn render_composites_timeline_video_and_mixes_audio() {
             "cpu",
             "--json",
         ])
-        .output()
+        .arg("--session-id").arg(&session.id).output()
         .expect("render timeline media");
     assert!(
         run.status.success(),
@@ -1416,7 +1258,6 @@ fn render_composites_timeline_video_and_mixes_audio() {
         .iter()
         .any(|sample| i32::from(*sample).abs() > 300));
 
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -1428,15 +1269,8 @@ fn single_clip_export_matches_full_timeline_frames() {
     use ninocut_engine::Project;
     use ninocut_render::Frame;
 
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "ninocut-cli-clip-export-{}-{unique}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let session = common::TestSession::new("cli-clip-export");
+    let root = session.root.clone();
     let blue = AssetId::new("blue").unwrap();
     let red = AssetId::new("red").unwrap();
     Frame::filled(2, 2, Color::from_srgba8(0, 0, 255, 255))
@@ -1482,7 +1316,7 @@ fn single_clip_export_matches_full_timeline_frames() {
     project.save(&project_path).unwrap();
 
     let full = root.join("full.png");
-    let full_run = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+    let full_run = session.command()
         .args([
             "render",
             "start",
@@ -1495,7 +1329,7 @@ fn single_clip_export_matches_full_timeline_frames() {
             "cpu",
             "--json",
         ])
-        .output()
+        .arg("--session-id").arg(&session.id).output()
         .expect("full render");
     assert!(
         full_run.status.success(),
@@ -1504,7 +1338,7 @@ fn single_clip_export_matches_full_timeline_frames() {
     );
 
     let intro = root.join("intro.png");
-    let intro_run = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+    let intro_run = session.command()
         .args([
             "render",
             "start",
@@ -1519,7 +1353,7 @@ fn single_clip_export_matches_full_timeline_frames() {
             "cpu",
             "--json",
         ])
-        .output()
+        .arg("--session-id").arg(&session.id).output()
         .expect("clip render");
     assert!(
         intro_run.status.success(),
@@ -1533,7 +1367,7 @@ fn single_clip_export_matches_full_timeline_frames() {
     assert!(intro_pixel[2] > 240 && intro_pixel[0] < 16, "{intro_pixel:?}");
 
     let badge = root.join("badge.png");
-    let badge_run = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+    let badge_run = session.command()
         .args([
             "render",
             "start",
@@ -1548,7 +1382,7 @@ fn single_clip_export_matches_full_timeline_frames() {
             "cpu",
             "--json",
         ])
-        .output()
+        .arg("--session-id").arg(&session.id).output()
         .expect("badge render");
     assert!(badge_run.status.success());
     let full_frame = Frame::load_png(&full).unwrap();
@@ -1559,7 +1393,6 @@ fn single_clip_export_matches_full_timeline_frames() {
         "single-clip export must match the full timeline frame"
     );
 
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -1570,15 +1403,8 @@ fn long_export_keeps_audio_synchronized() {
     use ninocut_core::{AssetId, FrameRate, Time};
     use ninocut_engine::Project;
 
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "ninocut-cli-sync-{}-{unique}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let session = common::TestSession::new("cli-sync");
+    let root = session.root.clone();
     let tone = AssetId::new("tone").unwrap();
     write_tone_wav(&root.join("tone.wav"), 48_000, 2, 10.0, 440.0, 0.3);
 
@@ -1603,7 +1429,7 @@ fn long_export_keeps_audio_synchronized() {
     project.save(&project_path).unwrap();
 
     let output = root.join("sync.mp4");
-    let run = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+    let run = session.command()
         .args([
             "render",
             "start",
@@ -1616,7 +1442,7 @@ fn long_export_keeps_audio_synchronized() {
             "cpu",
             "--json",
         ])
-        .output()
+        .arg("--session-id").arg(&session.id).output()
         .expect("long export");
     assert!(
         run.status.success(),
@@ -1649,7 +1475,6 @@ fn long_export_keeps_audio_synchronized() {
         tail.iter().any(|sample| i32::from(*sample).abs() > 300),
         "audio is silent at the end of the export"
     );
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -1659,15 +1484,8 @@ fn inspect_evidence_pack_crops_out_of_bounds_objects() {
     use ninocut_core::{Color, NodeId, Vec2};
     use ninocut_scene::{Node, Scene};
 
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "ninocut-cli-evidence-{}-{unique}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let session = common::TestSession::new("cli-evidence");
+    let root = session.root.clone();
     let scene_path = root.join("scene.json");
     let mut scene = Scene::new(64.0, 64.0, Color::BLACK).unwrap();
     let mut rect = Node::rect(NodeId::new("escape").unwrap(), Vec2::new(400.0, 400.0));
@@ -1677,7 +1495,7 @@ fn inspect_evidence_pack_crops_out_of_bounds_objects() {
     std::fs::write(&scene_path, scene.to_json_pretty().unwrap()).unwrap();
     let evidence_dir = root.join("evidence");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+    let output = session.command()
         .args([
             "inspect",
             "--project",
@@ -1690,7 +1508,7 @@ fn inspect_evidence_pack_crops_out_of_bounds_objects() {
             "cpu",
             "--json",
         ])
-        .output()
+        .arg("--session-id").arg(&session.id).output()
         .expect("inspect evidence");
     assert!(
         output.status.success(),
@@ -1709,7 +1527,6 @@ fn inspect_evidence_pack_crops_out_of_bounds_objects() {
         serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
     assert_eq!(manifest["schema"], "ninocut.evidence/v1");
     assert!(evidence_dir.join("frame.png").is_file());
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -1779,15 +1596,8 @@ fn project_state_forces_and_clears_html_hover_states() {
     use ninocut_engine::Project;
     use ninocut_scene::{Node, NodeKind};
 
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "ninocut-cli-state-{}-{unique}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let session = common::TestSession::new("cli-state");
+    let root = session.root.clone();
     let project_file = root.join("project.json");
 
     let markup = r#"<style>
@@ -1806,7 +1616,7 @@ fn project_state_forces_and_clears_html_hover_states() {
 
     let render_pixels = |name: &str| -> Vec<u8> {
         let path = root.join(name);
-        let render = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+        let render = session.command()
             .args([
                 "render",
                 "start",
@@ -1819,7 +1629,7 @@ fn project_state_forces_and_clears_html_hover_states() {
                 "cpu",
                 "--json",
             ])
-            .output()
+            .arg("--session-id").arg(&session.id).output()
             .expect("run render");
         assert!(
             render.status.success(),
@@ -1845,7 +1655,7 @@ fn project_state_forces_and_clears_html_hover_states() {
     };
     assert_eq!(pixel(&default_pixels, 10, 10), [0, 0, 255, 255]);
 
-    let set = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+    let set = session.command()
         .args([
             "project",
             "state",
@@ -1859,7 +1669,7 @@ fn project_state_forces_and_clears_html_hover_states() {
             "hover",
             "--json",
         ])
-        .output()
+        .arg("--session-id").arg(&session.id).output()
         .expect("run project state");
     assert!(
         set.status.success(),
@@ -1889,7 +1699,7 @@ fn project_state_forces_and_clears_html_hover_states() {
     );
     assert_eq!(pixel(&hover_pixels, 10, 10), [255, 0, 0, 255]);
 
-    let clear = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+    let clear = session.command()
         .args([
             "project",
             "state",
@@ -1902,7 +1712,7 @@ fn project_state_forces_and_clears_html_hover_states() {
             "--clear",
             "--json",
         ])
-        .output()
+        .arg("--session-id").arg(&session.id).output()
         .expect("run project state clear");
     assert!(
         clear.status.success(),
@@ -1929,7 +1739,7 @@ fn project_state_forces_and_clears_html_hover_states() {
         "clearing forced states must return the default PNG bytes"
     );
 
-    let missing = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+    let missing = session.command()
         .args([
             "project",
             "state",
@@ -1943,13 +1753,12 @@ fn project_state_forces_and_clears_html_hover_states() {
             "focus",
             "--json",
         ])
-        .output()
+        .arg("--session-id").arg(&session.id).output()
         .expect("run project state with an unknown element");
     assert_eq!(missing.status.code(), Some(20));
     let missing_envelope: serde_json::Value = serde_json::from_slice(&missing.stdout).unwrap();
     assert_eq!(missing_envelope["ok"], false);
     assert_eq!(missing_envelope["error"]["code"], "not_found");
 
-    let _ = std::fs::remove_dir_all(root);
 }
 

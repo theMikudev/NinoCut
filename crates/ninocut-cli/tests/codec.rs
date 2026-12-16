@@ -1,5 +1,7 @@
 //! CLI integration tests for the native codec commands.
 
+mod common;
+
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -19,9 +21,26 @@ fn temp_dir(label: &str) -> PathBuf {
     path
 }
 
-fn run(args: &[&str]) -> Value {
+fn run_global(args: &[&str]) -> Value {
     let output: Output = Command::new(env!("CARGO_BIN_EXE_ninocut"))
         .args(args)
+        .output()
+        .expect("run ninocut");
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+        panic!(
+            "invalid JSON: {error}\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })
+}
+
+fn run(session: &common::TestSession, args: &[&str]) -> Value {
+    let output: Output = session
+        .command()
+        .args(args)
+        .arg("--session-id")
+        .arg(&session.id)
         .output()
         .expect("run ninocut");
     serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
@@ -40,7 +59,8 @@ fn ok(value: &Value) -> &Value {
 
 #[test]
 fn codec_probe_and_apng_round_trip() {
-    let root = temp_dir("apng");
+    let session = common::TestSession::new("codec-apng");
+    let root = session.root.clone();
     let input = root.join("frames");
     let frames = vec![
         ninocut_codec::Frame::black(4, 3).unwrap(),
@@ -48,11 +68,11 @@ fn codec_probe_and_apng_round_trip() {
     ];
     ninocut_codec::write_png_sequence(&frames, &input).unwrap();
 
-    let probed = ok(&run(&["codec", "probe", input.to_str().unwrap(), "--json"])).clone();
+    let probed = ok(&run(&session, &["codec", "probe", input.to_str().unwrap(), "--json"])).clone();
     assert_eq!(probed["format"], "png-sequence");
 
     let output = root.join("clip.apng");
-    let encoded = ok(&run(&[
+    let encoded = ok(&run(&session, &[
         "codec",
         "apng",
         input.to_str().unwrap(),
@@ -68,14 +88,13 @@ fn codec_probe_and_apng_round_trip() {
     assert!(bytes.starts_with(&[0x89, b'P', b'N', b'G']));
     assert!(bytes.windows(4).any(|window| window == b"acTL"));
 
-    let probed = ok(&run(&["codec", "probe", output.to_str().unwrap(), "--json"])).clone();
+    let probed = ok(&run(&session, &["codec", "probe", output.to_str().unwrap(), "--json"])).clone();
     assert_eq!(probed["format"], "png");
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn codec_commands_are_advertised() {
-    let capabilities = run(&["capabilities", "--json"]);
+    let capabilities = run_global(&["capabilities", "--json"]);
     let commands = ok(&capabilities).as_array().expect("capabilities");
     for name in [
         "codec.probe",
@@ -96,7 +115,8 @@ fn codec_commands_are_advertised() {
 
 #[test]
 fn codec_avi_encodes_a_motion_jpeg_container() {
-    let root = temp_dir("avi");
+    let session = common::TestSession::new("codec-avi");
+    let root = session.root.clone();
     let input = root.join("frames");
     let frames = vec![
         ninocut_codec::Frame::black(8, 8).unwrap(),
@@ -104,7 +124,7 @@ fn codec_avi_encodes_a_motion_jpeg_container() {
     ];
     ninocut_codec::write_png_sequence(&frames, &input).unwrap();
     let output = root.join("clip.avi");
-    let encoded = ok(&run(&[
+    let encoded = ok(&run(&session, &[
         "codec",
         "avi",
         input.to_str().unwrap(),
@@ -122,14 +142,14 @@ fn codec_avi_encodes_a_motion_jpeg_container() {
     let bytes = std::fs::read(&output).unwrap();
     assert!(bytes.starts_with(b"RIFF"));
     assert_eq!(&bytes[8..12], b"AVI ");
-    let probed = ok(&run(&["codec", "probe", output.to_str().unwrap(), "--json"])).clone();
+    let probed = ok(&run(&session, &["codec", "probe", output.to_str().unwrap(), "--json"])).clone();
     assert_eq!(probed["format"], "avi");
 
     let audio = ninocut_codec::AudioBuffer::new(8_000, 1, vec![0; 8000]).unwrap();
     let wav = root.join("audio.wav");
     std::fs::write(&wav, ninocut_codec::encode_wav_pcm16(&audio).unwrap()).unwrap();
     let output_with_audio = root.join("clip-audio.avi");
-    let encoded = ok(&run(&[
+    let encoded = ok(&run(&session, &[
         "codec",
         "avi",
         input.to_str().unwrap(),
@@ -148,7 +168,7 @@ fn codec_avi_encodes_a_motion_jpeg_container() {
 
     let extracted = root.join("extracted");
     let wav_path = root.join("extracted.wav");
-    let decoded = ok(&run(&[
+    let decoded = ok(&run(&session, &[
         "codec",
         "frames",
         output_with_audio.to_str().unwrap(),
@@ -159,14 +179,14 @@ fn codec_avi_encodes_a_motion_jpeg_container() {
     ]))
     .clone();
     assert_eq!(decoded["frames"], 2);
-    assert_eq!(decoded["audio"], wav_path.to_str().unwrap());
+    assert_eq!(decoded["audio"], common::display_canonical(&wav_path));
     assert!(std::fs::read(&wav_path).unwrap().starts_with(b"RIFF"));
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn codec_mp4_encodes_a_native_mjpeg_container() {
-    let root = temp_dir("mp4");
+    let session = common::TestSession::new("codec-mp4");
+    let root = session.root.clone();
     let input = root.join("frames");
     let frames = vec![
         ninocut_codec::Frame::new(16, 16, vec![255; 16 * 16 * 4]).unwrap(),
@@ -177,7 +197,7 @@ fn codec_mp4_encodes_a_native_mjpeg_container() {
     let wav = root.join("audio.wav");
     std::fs::write(&wav, ninocut_codec::encode_wav_pcm16(&audio).unwrap()).unwrap();
     let output = root.join("clip.mp4");
-    let encoded = ok(&run(&[
+    let encoded = ok(&run(&session, &[
         "codec",
         "mp4",
         input.to_str().unwrap(),
@@ -193,12 +213,12 @@ fn codec_mp4_encodes_a_native_mjpeg_container() {
     assert_eq!(encoded["audio"], true);
     let bytes = std::fs::read(&output).unwrap();
     assert_eq!(&bytes[4..8], b"ftyp");
-    let probed = ok(&run(&["codec", "probe", output.to_str().unwrap(), "--json"])).clone();
+    let probed = ok(&run(&session, &["codec", "probe", output.to_str().unwrap(), "--json"])).clone();
     assert_eq!(probed["format"], "mp4");
 
     let extracted = root.join("extracted");
     let wav_path = root.join("extracted.wav");
-    let decoded = ok(&run(&[
+    let decoded = ok(&run(&session, &[
         "codec",
         "frames",
         output.to_str().unwrap(),
@@ -209,7 +229,7 @@ fn codec_mp4_encodes_a_native_mjpeg_container() {
     ]))
     .clone();
     assert_eq!(decoded["frames"], 2);
-    assert_eq!(decoded["audio"], wav_path.to_str().unwrap());
+    assert_eq!(decoded["audio"], common::display_canonical(&wav_path));
     assert_eq!(
         std::fs::read(extracted.join("frame-000000.png"))
             .unwrap()
@@ -223,12 +243,12 @@ fn codec_mp4_encodes_a_native_mjpeg_container() {
         Some(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a][..])
     );
     assert!(std::fs::read(&wav_path).unwrap().starts_with(b"RIFF"));
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn codec_h264_encodes_and_decodes_a_native_mp4() {
-    let root = temp_dir("h264");
+    let session = common::TestSession::new("codec-h264");
+    let root = session.root.clone();
     let input = root.join("frames");
     let mut pixels = vec![0u8; 16 * 16 * 4];
     for y in 0..16usize {
@@ -249,7 +269,7 @@ fn codec_h264_encodes_and_decodes_a_native_mp4() {
     let wav = root.join("audio.wav");
     std::fs::write(&wav, ninocut_codec::encode_wav_pcm16(&audio).unwrap()).unwrap();
     let output = root.join("clip-h264.mp4");
-    let encoded = ok(&run(&[
+    let encoded = ok(&run(&session, &[
         "codec",
         "h264",
         input.to_str().unwrap(),
@@ -271,12 +291,12 @@ fn codec_h264_encodes_and_decodes_a_native_mp4() {
     assert!(bytes.windows(4).any(|window| window == b"avcC"));
     assert!(bytes.windows(4).any(|window| window == b"mp4a"));
     assert!(bytes.windows(4).any(|window| window == b"esds"));
-    let probed = ok(&run(&["codec", "probe", output.to_str().unwrap(), "--json"])).clone();
+    let probed = ok(&run(&session, &["codec", "probe", output.to_str().unwrap(), "--json"])).clone();
     assert_eq!(probed["format"], "mp4");
 
     let extracted = root.join("extracted");
     let wav_path = root.join("extracted.wav");
-    let decoded = ok(&run(&[
+    let decoded = ok(&run(&session, &[
         "codec",
         "frames",
         output.to_str().unwrap(),
@@ -287,16 +307,16 @@ fn codec_h264_encodes_and_decodes_a_native_mp4() {
     ]))
     .clone();
     assert_eq!(decoded["frames"], 2);
-    assert_eq!(decoded["audio"], wav_path.to_str().unwrap());
+    assert_eq!(decoded["audio"], common::display_canonical(&wav_path));
     assert!(extracted.join("frame-000000.png").is_file());
     assert!(extracted.join("frame-000001.png").is_file());
     assert!(std::fs::read(&wav_path).unwrap().starts_with(b"RIFF"));
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn codec_webm_encodes_and_decodes_native_vp9_opus() {
-    let root = temp_dir("webm");
+    let session = common::TestSession::new("codec-webm");
+    let root = session.root.clone();
     let input = root.join("frames");
     let mut pixels = vec![0u8; 32 * 32 * 4];
     for y in 0..32usize {
@@ -320,7 +340,7 @@ fn codec_webm_encodes_and_decodes_native_vp9_opus() {
     let wav = root.join("audio.wav");
     std::fs::write(&wav, ninocut_codec::encode_wav_pcm16(&audio).unwrap()).unwrap();
     let output = root.join("clip.webm");
-    let encoded = ok(&run(&[
+    let encoded = ok(&run(&session, &[
         "codec",
         "webm",
         input.to_str().unwrap(),
@@ -341,12 +361,12 @@ fn codec_webm_encodes_and_decodes_native_vp9_opus() {
     assert!(bytes.windows(4).any(|window| window == b"webm"));
     assert!(bytes.windows(5).any(|window| window == b"V_VP9"));
     assert!(bytes.windows(6).any(|window| window == b"A_OPUS"));
-    let probed = ok(&run(&["codec", "probe", output.to_str().unwrap(), "--json"])).clone();
+    let probed = ok(&run(&session, &["codec", "probe", output.to_str().unwrap(), "--json"])).clone();
     assert_eq!(probed["format"], "webm");
 
     let extracted = root.join("extracted");
     let wav_path = root.join("extracted.wav");
-    let decoded = ok(&run(&[
+    let decoded = ok(&run(&session, &[
         "codec",
         "frames",
         output.to_str().unwrap(),
@@ -357,10 +377,9 @@ fn codec_webm_encodes_and_decodes_native_vp9_opus() {
     ]))
     .clone();
     assert_eq!(decoded["frames"], 2);
-    assert_eq!(decoded["audio"], wav_path.to_str().unwrap());
+    assert_eq!(decoded["audio"], common::display_canonical(&wav_path));
     assert!(extracted.join("frame-000000.png").is_file());
     assert!(extracted.join("frame-000001.png").is_file());
     assert!(std::fs::read(&wav_path).unwrap().starts_with(b"RIFF"));
-    std::fs::remove_dir_all(root).unwrap();
 }
 

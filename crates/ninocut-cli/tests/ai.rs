@@ -2,6 +2,8 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
+mod common;
+
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::thread;
@@ -83,12 +85,30 @@ fn ok(value: &Value) -> &Value {
     &value["data"]
 }
 
+fn run_session(session: &common::TestSession, args: &[&str]) -> Value {
+    let output: Output = session
+        .command()
+        .args(args)
+        .arg("--session-id")
+        .arg(&session.id)
+        .output()
+        .expect("run ninocut");
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+        panic!(
+            "invalid JSON: {error}\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })
+}
+
 #[test]
 fn providers_tts_and_stt_work_through_mock_endpoints() {
     let (tts_port, tts_server) = serve_once(b"RIFFmock-audio".to_vec(), "audio/wav");
     let (stt_port, stt_server) =
         serve_once(b"{\"text\":\"hello from stt\"}".to_vec(), "application/json");
-    let root = temp_dir("providers");
+    let session = common::TestSession::new("ai-providers");
+    let root = session.root.clone();
     let config = root.join("ai.json");
     std::fs::write(
         &config,
@@ -117,7 +137,7 @@ fn providers_tts_and_stt_work_through_mock_endpoints() {
     )
     .unwrap();
 
-    let providers = ok(&run(&[
+    let providers = ok(&run_session(&session, &[
         "ai",
         "providers",
         "--config",
@@ -130,7 +150,7 @@ fn providers_tts_and_stt_work_through_mock_endpoints() {
     assert_eq!(providers["providers"][0]["has_api_key"], true);
 
     let audio_path = root.join("speech.wav");
-    let tts = ok(&run(&[
+    let tts = ok(&run_session(&session, &[
         "ai",
         "tts",
         "--provider",
@@ -153,7 +173,7 @@ fn providers_tts_and_stt_work_through_mock_endpoints() {
     let input_audio = root.join("input.wav");
     std::fs::write(&input_audio, b"RIFFinput-audio").unwrap();
     let text_path = root.join("transcript.txt");
-    let stt = ok(&run(&[
+    let stt = ok(&run_session(&session, &[
         "ai",
         "stt",
         "--provider",
@@ -172,7 +192,7 @@ fn providers_tts_and_stt_work_through_mock_endpoints() {
     let stt_request = stt_server.join().unwrap();
     assert_eq!(stt_request, b"RIFFinput-audio");
 
-    let wrong = run(&[
+    let wrong = run_session(&session, &[
         "ai",
         "tts",
         "--provider",
@@ -187,7 +207,6 @@ fn providers_tts_and_stt_work_through_mock_endpoints() {
     ]);
     assert_eq!(wrong["ok"], false);
     assert_eq!(wrong["error"]["code"], "invalid_argument");
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -281,9 +300,10 @@ fn ai_models_resolve_a_huggingface_manifest() {
     .to_string()
     .into_bytes();
     let (port, server) = serve_once(payload, "application/json");
-    let root = temp_dir("hf");
+    let session = common::TestSession::new("ai-hf");
+    let root = session.root.clone();
     let manifest = root.join("manifest.json");
-    let resolved = ok(&run(&[
+    let resolved = ok(&run_session(&session, &[
         "ai",
         "models",
         "resolve",
@@ -307,13 +327,13 @@ fn ai_models_resolve_a_huggingface_manifest() {
     assert_eq!(document["files"][0]["path"], "weights.bin");
     assert_eq!(document["files"][0]["sha256"], "a".repeat(64));
     server.join().unwrap();
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 
 #[test]
 fn bundled_provider_reports_mode_and_missing_model_is_typed() {
-    let root = temp_dir("bundled");
+    let session = common::TestSession::new("ai-bundled");
+    let root = session.root.clone();
     let models = root.join("models");
     std::fs::create_dir_all(&models).unwrap();
     let config = root.join("ai.json");
@@ -339,8 +359,11 @@ fn bundled_provider_reports_mode_and_missing_model_is_typed() {
     )
     .unwrap();
     let command = |args: &[&str]| -> Value {
-        let output = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+        let output = session
+            .command()
             .args(args)
+            .arg("--session-id")
+            .arg(&session.id)
             .env("NINOCUT_MODELS_DIR", &models)
             .output()
             .expect("run ninocut");
@@ -425,6 +448,5 @@ fn bundled_provider_reports_mode_and_missing_model_is_typed() {
     ]);
     assert_eq!(invalid["ok"], false);
     assert_eq!(invalid["error"]["code"], "invalid_argument");
-    std::fs::remove_dir_all(root).unwrap();
 }
 

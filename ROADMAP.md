@@ -8,15 +8,16 @@
 > rasterization, resources, schemas, and the local daemon are implemented.
 > Clean Windows validation runs on GitHub-hosted `windows-latest`, context-free
 > audits passed after fixes, and code signing is waived by user decision
-> (2026-12-15). Post-1.0 milestones M12-M19 are implemented: concurrent
+> (2026-12-15). Post-1.0 milestones M12-M20 are implemented: concurrent
 > sessions, the HTML/CSS-only bridge, native codecs, the bundled offline
 > TTS/STT runtime; M16 release-artifact scope and M17 repository presentation
 > and GitHub automation; M18 current-frame HTML export with per-node raster
-> fallback and parity metadata; and M19 normal-editor engine model extensions
+> fallback and parity metadata; M19 normal-editor engine model extensions
 > (masks, native gradients, vector paths, glow/color-adjust effects, clip
 > fades, track gain/pan/solo, slide/dip transitions, deterministic 48 kHz
-> timeline mixer). GPU 3D, partial region re-render, split rendering, and the
-> 2-hour soak are implemented.
+> timeline mixer); and M20 folder-owned session state, watcher autosave, strict
+> active session IDs, and resume. GPU 3D, partial region re-render, split
+> rendering, and the 2-hour soak are implemented.
 >
 > Last updated: 2026-12-16.
 
@@ -517,15 +518,15 @@ These are starting points; each becomes an ADR before implementation.
 
 Post-1.0 scope is tracked here in milestone order. Every milestone below
 records its implemented slice, remaining work, and acceptance evidence.
-M12-M18 extend the roadmap after 1.0.
+M12-M20 extend the roadmap after 1.0.
 
-### M12 - Concurrent folder-scoped sessions (implemented)
+### M12 - Concurrent folder-scoped sessions (implemented; hardened in M20)
 
 Every start creates a new session with a required folder; sessions stay alive in
 parallel, carry stable IDs, and stop/close requires the ID. Project, render,
 capture, inspect, checkpoint, and HTML export commands accept `--session-id`
-and keep project/output paths inside the session folder. The legacy
-`session.json` remains readable. ADR 0011.
+and keep project/output paths inside the session folder. ADR 0011 is
+superseded by ADR 0016 (M20).
 
 ### M13 - HTML/CSS-only authoring bridge (implemented)
 
@@ -654,6 +655,21 @@ checkpoint schemas. CPU reference implements all features deterministically;
 GPU-selected rendering reports `gpu_cpu_fallback` for CPU-reference-only
 layers. Existing scene/project/timeline JSON and content hashes are preserved.
 ADR 0013. CLI authoring for these fields is tracked for the CLI layer.
+
+### M20 - Folder-owned session watcher and strict session IDs (implemented)
+
+Session hardening (ADR 0016, amending and superseding ADR 0011): `session start
+--folder DIR` requires an existing non-root project folder and never creates
+it; one live session and one project are allowed per canonical folder; durable
+state, project snapshots, and watcher IPC live under `<folder>/.ninocut/`; a
+per-session hidden Rust watcher autosaves dirty state about every 3 seconds,
+flushes on stop, and exits only after a successful final save; dead watchers
+and stale locks are detected and recovered; new sessions resume saved project
+state with integrity checks; `--label` and `session update` metadata are
+reported by `session list/show`; project saves are atomic temp+fsync+rename;
+every project/media/output command (including `project export-html --frame/--fps/
+--backend`) requires an active session ID; legacy implicit `session.json`
+fallback and v2 global records were removed. ADR 0016.
 
 ## 11. Status and change policy
 

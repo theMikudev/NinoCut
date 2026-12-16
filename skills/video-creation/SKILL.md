@@ -9,12 +9,15 @@ Use this skill to turn a scene or project into a video and verify it without a G
 
 ## Workflow
 
-1. Create/open a project:
+1. Start a session in an existing project folder and create/open a project:
    ```pwsh
-   ninocut project create "My Video" --path D:\Projects --json
-   ninocut project open D:\Projects\My-Video\project.json --json
+   ninocut session start --folder D:\Projects\My-Video --json
+   ninocut project create "My Video" --session-id <ID> --json
+   ninocut project open D:\Projects\My-Video\project.json --session-id <ID> --json
    ```
-   Commands without `--project` use the open session.
+   Keep the returned `id`. Every project/media/output command needs
+   `--session-id <ID>`; commands without `--project` use that session's open
+   project. Only one session and one project are allowed per folder.
 
 2. Author the `scene` inside `project.json`. A minimal scene:
    ```json
@@ -49,27 +52,31 @@ Use this skill to turn a scene or project into a video and verify it without a G
    }
    ```
 
-3. Render:
+3. Render (add `--session-id <ID>` to all commands):
    ```pwsh
-   ninocut render start --output out.mp4 --frames 0:150 --fps 30 --quality final --json
+   ninocut render start --session-id <ID> --output out.mp4 --frames 0:150 --fps 30 --quality final --json
    # optional soundtrack:
-   ninocut render start --output out.mp4 --frames 0:150 --audio soundtrack.wav --json
-  # export one timeline clip (absolute placement preserved internally):
-  ninocut render start --output clip.mp4 --clip intro --json
+   ninocut render start --session-id <ID> --output out.mp4 --frames 0:150 --audio soundtrack.wav --json
+   # export one timeline clip (absolute placement preserved internally):
+   ninocut render start --session-id <ID> --output clip.mp4 --clip intro --json
    ```
    `START:END` is end-exclusive. Use `--backend cpu` for a deterministic
    reference; `auto` uses wgpu when available. A `.png` output renders one frame.
 
 4. Verify:
    ```pwsh
-   ninocut capture --range 0:3 --output .\captures --backend cpu --json
-   ninocut inspect --frame 0 --reference reference.png --backend cpu --json
+   ninocut capture --session-id <ID> --range 0:3 --output .\captures --backend cpu --json
+   ninocut inspect --session-id <ID> --frame 0 --reference reference.png --backend cpu --json
    ```
 
 5. Checkpoint before changes:
    ```pwsh
-   ninocut checkpoint create --label before-grade --json
-   ninocut checkpoint list --json
+   ninocut checkpoint create --session-id <ID> --label before-grade --json
+   ninocut checkpoint list --session-id <ID> --json
+   ```
+6. Stop when done (final save is written first; project files remain):
+   ```pwsh
+   ninocut session stop --id <ID> --json
    ```
 
 ## Rules

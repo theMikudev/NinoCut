@@ -1,6 +1,8 @@
 //! End-to-end coverage that MP4 render/export uses the native pure-Rust
 //! codecs and succeeds without an FFmpeg binary.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -27,9 +29,12 @@ fn json(output: &Output) -> serde_json::Value {
 
 /// Run the CLI with PATH pointing at an empty directory and without
 /// `NINOCUT_FFMPEG`, so locating any external FFmpeg binary fails.
-fn run_without_ffmpeg(empty_path: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_ninocut"))
+fn run_without_ffmpeg(session: &common::TestSession, empty_path: &Path, args: &[&str]) -> Output {
+    session
+        .command()
         .args(args)
+        .arg("--session-id")
+        .arg(&session.id)
         .env("PATH", empty_path)
         .env_remove("NINOCUT_FFMPEG")
         .output()
@@ -59,7 +64,8 @@ fn write_tone_wav(path: &Path) {
 
 #[test]
 fn render_mp4_with_audio_works_without_ffmpeg() {
-    let root = unique_root("native-render-audio");
+    let session = common::TestSession::new("native-render-audio");
+    let root = session.root.clone();
     let empty_path = root.join("empty-path");
     std::fs::create_dir_all(&empty_path).expect("create empty PATH directory");
     let scene_path = write_scene(&root);
@@ -68,6 +74,7 @@ fn render_mp4_with_audio_works_without_ffmpeg() {
     let output_path = root.join("out.mp4");
 
     let render = run_without_ffmpeg(
+        &session,
         &empty_path,
         &[
             "render",
@@ -109,6 +116,7 @@ fn render_mp4_with_audio_works_without_ffmpeg() {
     let extracted = root.join("extracted");
     let extracted_wav = root.join("extracted.wav");
     let decode = run_without_ffmpeg(
+        &session,
         &empty_path,
         &[
             "codec",
@@ -137,7 +145,7 @@ fn render_mp4_with_audio_works_without_ffmpeg() {
     assert_eq!(decoded["data"]["height"], 32);
     assert_eq!(
         decoded["data"]["audio"],
-        extracted_wav.to_str().expect("extracted audio path must be UTF-8")
+        common::display_canonical(&extracted_wav)
     );
     assert!(extracted.join("frame-000000.png").is_file());
     assert!(extracted.join("frame-000001.png").is_file());
@@ -145,18 +153,19 @@ fn render_mp4_with_audio_works_without_ffmpeg() {
     assert!(wav.starts_with(b"RIFF"));
     assert_eq!(&wav[8..12], b"WAVE");
 
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn render_mp4_without_audio_works_without_ffmpeg() {
-    let root = unique_root("native-render-silent");
+    let session = common::TestSession::new("native-render-silent");
+    let root = session.root.clone();
     let empty_path = root.join("empty-path");
     std::fs::create_dir_all(&empty_path).expect("create empty PATH directory");
     let scene_path = write_scene(&root);
     let output_path = root.join("out.mp4");
 
     let render = run_without_ffmpeg(
+        &session,
         &empty_path,
         &[
             "render",
@@ -194,5 +203,4 @@ fn render_mp4_without_audio_works_without_ffmpeg() {
     assert_eq!(frames.len(), 2);
     assert!(audio.is_none());
 
-    let _ = std::fs::remove_dir_all(&root);
 }

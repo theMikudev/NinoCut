@@ -2,6 +2,8 @@
 //! overlays, timeline audio mixing, and video references) is fully native and
 //! works with no FFmpeg binary discoverable through PATH or NINOCUT_FFMPEG.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -26,9 +28,12 @@ fn unique_root(label: &str) -> (PathBuf, PathBuf) {
     (root, empty_path)
 }
 
-fn run_without_ffmpeg(empty_path: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_ninocut"))
+fn run_without_ffmpeg(session: &common::TestSession, empty_path: &Path, args: &[&str]) -> Output {
+    session
+        .command()
         .args(args)
+        .arg("--session-id")
+        .arg(&session.id)
         .env("PATH", empty_path)
         .env_remove("NINOCUT_FFMPEG")
         .output()
@@ -78,7 +83,10 @@ fn tone_audio(sample_rate: u32, channels: u16, seconds: f32) -> ninocut_codec::A
 
 #[test]
 fn scene_video_h264_renders_without_ffmpeg() {
-    let (root, empty_path) = unique_root("native-media-scene-video");
+    let session = common::TestSession::new("native-media-scene-video");
+    let root = session.root.clone();
+    let empty_path = root.join("empty-path");
+    std::fs::create_dir_all(&empty_path).expect("create empty PATH directory");
     let clip_path = root.join("clip.mp4");
     let frames = vec![
         solid_frame(16, 16, [255, 0, 0, 255]),
@@ -107,6 +115,7 @@ fn scene_video_h264_renders_without_ffmpeg() {
 
     let first = root.join("frame-0.png");
     let render = run_without_ffmpeg(
+        &session,
         &empty_path,
         &[
             "render",
@@ -146,6 +155,7 @@ fn scene_video_h264_renders_without_ffmpeg() {
 
     let second = root.join("frame-2.png");
     let render = run_without_ffmpeg(
+        &session,
         &empty_path,
         &[
             "render",
@@ -173,12 +183,14 @@ fn scene_video_h264_renders_without_ffmpeg() {
         "video frames at different source times must differ"
     );
 
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
 fn timeline_aac_audio_renders_without_ffmpeg() {
-    let (root, empty_path) = unique_root("native-media-timeline-audio");
+    let session = common::TestSession::new("native-media-timeline-audio");
+    let root = session.root.clone();
+    let empty_path = root.join("empty-path");
+    std::fs::create_dir_all(&empty_path).expect("create empty PATH directory");
     let clip_path = root.join("clip-aac.mp4");
     let video_frames = vec![
         solid_frame(16, 16, [20, 160, 40, 255]),
@@ -214,6 +226,7 @@ fn timeline_aac_audio_renders_without_ffmpeg() {
 
     let output = root.join("out.mp4");
     let render = run_without_ffmpeg(
+        &session,
         &empty_path,
         &[
             "render",
@@ -258,12 +271,14 @@ fn timeline_aac_audio_renders_without_ffmpeg() {
         "timeline audio output is silent"
     );
 
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
 fn inspect_video_reference_works_without_ffmpeg() {
-    let (root, empty_path) = unique_root("native-media-reference");
+    let session = common::TestSession::new("native-media-reference");
+    let root = session.root.clone();
+    let empty_path = root.join("empty-path");
+    std::fs::create_dir_all(&empty_path).expect("create empty PATH directory");
     let mut scene = Scene::new(32.0, 32.0, Color::from_srgba8(0, 0, 0, 255)).expect("scene");
     let mut node = Node::rect(NodeId::new("fill").expect("node id"), Vec2::new(32.0, 32.0));
     node.material.fill = Some(Color::from_srgba8(255, 0, 0, 255));
@@ -283,6 +298,7 @@ fn inspect_video_reference_works_without_ffmpeg() {
     std::fs::write(&reference, reference_bytes).expect("write reference video");
 
     let inspect = run_without_ffmpeg(
+        &session,
         &empty_path,
         &[
             "inspect",
@@ -305,5 +321,4 @@ fn inspect_video_reference_works_without_ffmpeg() {
         .expect("reference SSIM");
     assert!(ssim > 0.9, "video reference SSIM was {ssim}");
 
-    let _ = std::fs::remove_dir_all(root);
 }

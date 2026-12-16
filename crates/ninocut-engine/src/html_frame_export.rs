@@ -883,6 +883,17 @@ impl FrameExporter<'_> {
                         );
                     }
                 }
+                NodeKind::Path { .. } => {
+                    representation = "raster_fallback";
+                    add_feature(
+                        &mut parity,
+                        "path",
+                        HtmlParity::RasterFallback,
+                        "vector path node is rendered into a per-node PNG tile",
+                    );
+                    add_effect_features(&mut parity, &node);
+                    self.fallback_body(&node, &eval, ancestors, &mut inner)?;
+                }
             }
         }
 
@@ -1151,6 +1162,8 @@ fn transition_json(transition: &TimelineOverlayTransition) -> Value {
         TransitionKind::CrossDissolve => "cross_dissolve",
         TransitionKind::Fade => "fade",
         TransitionKind::Wipe => "wipe",
+        TransitionKind::Slide => "slide",
+        TransitionKind::DipToColor => "dip_to_color",
     };
     json!({"kind": kind, "visible": transition.visible})
 }
@@ -1306,16 +1319,26 @@ fn evaluate_node(
     let mut transform = node.transform;
     let mut opacity = node.opacity;
     let mut visible = node.visible;
-    let mut fill_override = None;
+    let mut material = node.material.clone();
+    let mut masks = node.masks.clone();
+    let mut effects = node.effects.clone();
     if let Some(sample) = sample {
-        apply_sample(sample, &mut transform, &mut opacity, &mut visible, &mut fill_override);
+        apply_sample(
+            sample,
+            &mut transform,
+            &mut opacity,
+            &mut visible,
+            &mut material,
+            &mut masks,
+            &mut effects,
+        );
     }
     let effective_visible = parent_visible && visible;
     let effective_opacity = (parent_opacity * opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
     let local_bounds = node.local_bounds();
     let local_affine = Affine::from_transform(local_bounds, transform);
     let world = parent_affine.compose(local_affine);
-    let fill = fill_override.or(node.material.fill);
+    let fill = material.fill;
     Evaluated {
         transform,
         opacity,
@@ -1735,6 +1758,7 @@ fn node_kind_name(kind: &NodeKind) -> &'static str {
         NodeKind::Video { .. } => "video",
         NodeKind::Html { .. } => "html",
         NodeKind::Mesh3D { .. } => "mesh3d",
+        NodeKind::Path { .. } => "path",
     }
 }
 

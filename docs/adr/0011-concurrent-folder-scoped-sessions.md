@@ -1,6 +1,6 @@
 # ADR 0011: Concurrent folder-scoped sessions (post-1.0)
 
-- Status: implemented in post-1.0 development (M12); 1.0 release did not include it
+- Status: superseded by ADR 0016 (2026-12-16); originally implemented in post-1.0 development (M12); 1.0 release did not include it
 - Date: 2026-12-15
 - Source: user requirement
 

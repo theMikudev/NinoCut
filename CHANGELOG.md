@@ -12,6 +12,10 @@ may contain breaking changes.
 - Removed the optional `mcp` command, `ninocut-mcp` crate, and MCP stdio
   bridge. Agents use the JSON CLI directly, for example through PowerShell,
   instead of an MCP layer.
+- Removed the legacy implicit single-project session file (`session.json` /
+  `NINOCUT_SESSION_FILE`), the no-ID project fallback, and the v2 global
+  session record store. Session-scoped commands now fail typed unless an active
+  session ID is supplied.
 
 ### Added
 
@@ -66,6 +70,17 @@ may contain breaking changes.
   command encodes PNG sequences with optional Opus WAV audio; `codec frames`
   decodes native WebM to PNG frames and WAV audio; `codec probe` reports
   `webm`.
+- Folder-owned session hardening (M20, ADR 0016): `session start --folder DIR`
+  requires an existing non-root directory and never creates it; one live session
+  and one project per canonical folder; durable state/snapshots live under
+  `<folder>/.ninocut/`; a per-session Rust watcher (`__session-watch`, loopback
+  token IPC, no new runtime) autosaves dirty state about every 3 seconds and
+  flushes on stop; `session stop` waits for a successful final save and exits;
+  dead watchers are detected and recovered; new sessions resume saved state;
+  `--label` and `session update --id ID --label LABEL` add metadata reported by
+  `session list/show` with watcher pid/status and save time/seq/hash; project
+  saves are atomic temp+fsync+rename; `render/capture/codec/ai` output and
+  media paths stay inside the session folder.
 - Adaptive per-session resource limiter: `session start` now defaults to auto
   mode (periodic system/process sampling, minimum allocation floor, fair share
   across live sessions), supports `--no-limit`, `--limit-ram SIZE`,

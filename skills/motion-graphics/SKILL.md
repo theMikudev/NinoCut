@@ -31,14 +31,16 @@ documented in ADR 0013 (for example `mask.focus.opacity`,
 2. Add keyframes through the API or JSON. Use linear/step/Bezier easing; use
    checkpoint snapshots before risky changes.
 3. Preview individual frames:
+   Start a session in an existing folder (`session start --folder DIR`) and
+   pass `--session-id <ID>` to each command:
    ```pwsh
-   ninocut capture --project scene.json --frame 0 --output .\frames --backend cpu --json
-   ninocut inspect --project scene.json --timeline 0:120 --backend cpu --json
+   ninocut capture --session-id <ID> --project scene.json --frame 0 --output .\frames --backend cpu --json
+   ninocut inspect --session-id <ID> --project scene.json --timeline 0:120 --backend cpu --json
    ```
 4. Render a range to MP4 and compare key frames against references:
    ```pwsh
-   ninocut render start --output draft.mp4 --frames 0:120 --fps 30 --quality preview --json
-   ninocut inspect --frame 30 --reference expected-030.png --backend cpu --json
+   ninocut render start --session-id <ID> --output draft.mp4 --frames 0:120 --fps 30 --quality preview --json
+   ninocut inspect --session-id <ID> --frame 30 --reference expected-030.png --backend cpu --json
    ```
 
 ## Quality rules

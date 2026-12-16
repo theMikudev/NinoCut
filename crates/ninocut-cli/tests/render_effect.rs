@@ -1,3 +1,5 @@
+mod common;
+
 const EFFECT_WAT: &str = r#"
 (module
   (memory (export "memory") 2 8)
@@ -59,15 +61,8 @@ use ninocut_scene::Node;
 
 #[test]
 fn render_applies_a_sandboxed_wasm_effect_plugin() {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "ninocut-cli-effect-{}-{unique}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let session = common::TestSession::new("effect");
+    let root = session.root.clone();
     let plugin_source = root.join("plugin");
     std::fs::create_dir_all(&plugin_source).unwrap();
     std::fs::write(plugin_source.join("xor.wasm"), EFFECT_WAT.as_bytes()).unwrap();
@@ -106,7 +101,8 @@ fn render_applies_a_sandboxed_wasm_effect_plugin() {
     project.save(&project_path).unwrap();
 
     let output_path = root.join("effect.png");
-    let output = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+    let output = session
+        .command()
         .env("NINOCUT_PLUGIN_ROOT", &plugin_root)
         .args([
             "render",
@@ -124,6 +120,8 @@ fn render_applies_a_sandboxed_wasm_effect_plugin() {
             "ff",
             "--json",
         ])
+        .arg("--session-id")
+        .arg(&session.id)
         .output()
         .expect("render with effect");
     assert!(
@@ -136,5 +134,4 @@ fn render_applies_a_sandboxed_wasm_effect_plugin() {
     assert!(pixel[0] < 16, "red was not XORed: {pixel:?}");
     assert!(pixel[1] > 240 && pixel[2] > 240, "expected cyan, got {pixel:?}");
     assert_eq!(pixel[3], 255);
-    let _ = std::fs::remove_dir_all(root);
 }

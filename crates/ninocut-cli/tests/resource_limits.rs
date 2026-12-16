@@ -9,7 +9,6 @@ use serde_json::Value;
 struct Store {
     root: PathBuf,
     sessions: PathBuf,
-    legacy: PathBuf,
 }
 
 impl Store {
@@ -25,16 +24,13 @@ impl Store {
         std::fs::create_dir_all(&root).unwrap();
         Self {
             sessions: root.join("sessions"),
-            legacy: root.join("legacy-session.json"),
             root,
         }
     }
 
     fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ninocut"));
-        command
-            .env("NINOCUT_SESSIONS_DIR", &self.sessions)
-            .env("NINOCUT_SESSION_FILE", &self.legacy);
+        command.env("NINOCUT_SESSIONS_DIR", &self.sessions);
         command
     }
 
@@ -91,8 +87,12 @@ fn make_scene(folder: &Path) -> PathBuf {
 #[test]
 fn session_start_defaults_to_auto_and_persists_custom_limits() {
     let store = Store::new("config");
-    let folder = store.root.join("work");
+    let folder = store.root.join("auto-work");
+    let fixed_folder = store.root.join("fixed-work");
+    let unlimited_folder = store.root.join("unlimited-work");
     std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&fixed_folder).unwrap();
+    std::fs::create_dir_all(&unlimited_folder).unwrap();
 
     let auto = ok(&start(&store, &folder, &["--id", "auto-1"])).clone();
     assert_eq!(auto["resource_limit"]["mode"], "auto");
@@ -101,7 +101,7 @@ fn session_start_defaults_to_auto_and_persists_custom_limits() {
 
     let fixed = ok(&start(
         &store,
-        &folder,
+        &fixed_folder,
         &[
             "--id",
             "fixed-1",
@@ -121,7 +121,7 @@ fn session_start_defaults_to_auto_and_persists_custom_limits() {
 
     let unlimited = ok(&start(
         &store,
-        &folder,
+        &unlimited_folder,
         &["--id", "unlimited-1", "--no-limit"],
     ))
     .clone();
@@ -137,7 +137,7 @@ fn session_start_defaults_to_auto_and_persists_custom_limits() {
         "session",
         "start",
         "--folder",
-        folder.to_str().unwrap(),
+        fixed_folder.to_str().unwrap(),
         "--id",
         "conflict-1",
         "--no-limit",
@@ -148,13 +148,13 @@ fn session_start_defaults_to_auto_and_persists_custom_limits() {
     assert_eq!(error_code(&conflict), "invalid_argument");
     let bad_size = start(
         &store,
-        &folder,
+        &fixed_folder,
         &["--id", "bad-1", "--limit-ram", "lots"],
     );
     assert_eq!(error_code(&bad_size), "invalid_argument");
     let bad_interval = start(
         &store,
-        &folder,
+        &fixed_folder,
         &["--id", "bad-2", "--sample-seconds", "0"],
     );
     assert_eq!(error_code(&bad_interval), "invalid_argument");
@@ -165,8 +165,10 @@ fn session_start_defaults_to_auto_and_persists_custom_limits() {
 #[test]
 fn resources_command_evaluates_the_session_limit() {
     let store = Store::new("evaluate");
-    let folder = store.root.join("work");
+    let folder = store.root.join("fixed-work");
+    let open_folder = store.root.join("open-work");
     std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&open_folder).unwrap();
 
     ok(&start(
         &store,
@@ -183,7 +185,7 @@ fn resources_command_evaluates_the_session_limit() {
     assert_eq!(fixed["adaptive"]["mode"], "fixed");
     assert_eq!(fixed["adaptive"]["effective_ram_bytes"], 512 * 1024 * 1024);
 
-    ok(&start(&store, &folder, &["--id", "open-eval", "--no-limit"]));
+    ok(&start(&store, &open_folder, &["--id", "open-eval", "--no-limit"]));
     let unlimited = ok(&store.run(&[
         "resources",
         "--session-id",
@@ -202,9 +204,12 @@ fn resources_command_evaluates_the_session_limit() {
 #[test]
 fn render_and_capture_report_the_session_limiter() {
     let store = Store::new("render");
-    let folder = store.root.join("work");
+    let folder = store.root.join("fixed-work");
+    let free_folder = store.root.join("free-work");
     std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&free_folder).unwrap();
     let scene = make_scene(&folder);
+    let free_scene = make_scene(&free_folder);
 
     ok(&start(
         &store,
@@ -251,13 +256,13 @@ fn render_and_capture_report_the_session_limiter() {
     assert_eq!(captured["limiter"]["mode"], "fixed");
     assert_eq!(captured["count"], 3);
 
-    ok(&start(&store, &folder, &["--id", "free-render", "--no-limit"]));
+    ok(&start(&store, &free_folder, &["--id", "free-render", "--no-limit"]));
     let free = ok(&store.run(&[
         "render",
         "start",
-        scene.to_str().unwrap(),
+        free_scene.to_str().unwrap(),
         "--output",
-        folder.join("free.png").to_str().unwrap(),
+        free_folder.join("free.png").to_str().unwrap(),
         "--frame",
         "0",
         "--backend",
@@ -268,27 +273,4 @@ fn render_and_capture_report_the_session_limiter() {
     ]))
     .clone();
     assert!(free.get("limiter").is_none());
-}
-
-#[test]
-fn older_session_records_default_to_auto_limits() {
-    let store = Store::new("compat");
-    let folder = store.root.join("work");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::create_dir_all(&store.sessions).unwrap();
-    let record = serde_json::json!({
-        "schema": "ninocut.session/v2",
-        "id": "legacy-limit",
-        "folder": folder.display().to_string(),
-        "project": null,
-        "created_unix": 1
-    });
-    std::fs::write(
-        store.sessions.join("legacy-limit.json"),
-        record.to_string(),
-    )
-    .unwrap();
-    let shown = ok(&store.run(&["session", "show", "--id", "legacy-limit", "--json"])).clone();
-    assert_eq!(shown["resource_limit"]["mode"], "auto");
-    assert_eq!(shown["resource_limit"]["sample_interval_seconds"], 180);
 }

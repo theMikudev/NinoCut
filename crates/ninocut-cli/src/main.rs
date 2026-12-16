@@ -9,6 +9,7 @@ mod output;
 mod process_launch;
 mod resource_runtime;
 mod session;
+mod session_watcher;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
@@ -47,6 +48,9 @@ use ninocut_verify::{compare, FrameImage, VerifyError};
 use output::Output;
 
 fn main() -> ExitCode {
+    if let Some(code) = session_watcher::maybe_run() {
+        return code;
+    }
     if let Some(code) = daemon_mode::maybe_run() {
         return code;
     }
@@ -433,6 +437,7 @@ fn capabilities() -> Vec<Capability> {
         "session.start",
         "session.list",
         "session.show",
+        "session.update",
         "session.stop",
         "checkpoint.create",
         "checkpoint.list",
@@ -929,35 +934,33 @@ impl MediaContext {
     }
 }
 
+fn session_required(session_id: Option<&str>) -> Result<&str, ErrorInfo> {
+    session_id.map(str::trim).filter(|id| !id.is_empty()).ok_or_else(|| {
+        ErrorInfo::new(
+            ErrorCode::InvalidState,
+            "the active session cannot be identified: this command requires an active session ID; pass --session-id <ID> returned by `ninocut session start --folder DIR` or `ninocut session list`",
+        )
+    })
+}
+
 fn resolve_project_path(
     project: Option<PathBuf>,
     session_id: Option<&str>,
 ) -> Result<PathBuf, ErrorInfo> {
-    if let Some(id) = session_id {
-        let record = session::load(id)?;
-        let project = match project {
-            Some(project) => project,
-            None => record.project.ok_or_else(|| {
-                ErrorInfo::new(
-                    ErrorCode::InvalidState,
-                    format!(
-                        "session `{id}` has no open project; run `ninocut project open <path> --session-id {id}` or pass --project"
-                    ),
-                )
-            })?,
-        };
-        return resolve_project_file(session::ensure_within(&record.folder, &project)?);
-    }
-    let path = match project {
-        Some(path) => path,
-        None => session::read_legacy_project()?.ok_or_else(|| {
+    let id = session_required(session_id)?;
+    let record = session::load(id)?;
+    let project = match project {
+        Some(project) => project,
+        None => record.project.ok_or_else(|| {
             ErrorInfo::new(
                 ErrorCode::InvalidState,
-                "no project is open; run `ninocut project open <path>` or pass --project",
+                format!(
+                    "session `{id}` has no open project; run `ninocut project open <path> --session-id {id}` or pass --project"
+                ),
             )
         })?,
     };
-    resolve_project_file(path)
+    resolve_project_file(session::ensure_within(&record.folder, &project)?)
 }
 
 fn resolve_project_file(path: PathBuf) -> Result<PathBuf, ErrorInfo> {
@@ -1040,10 +1043,9 @@ fn resolve_frame_rate(
     }
 }
 
-fn active_session(
-    session_id: Option<&str>,
-) -> Result<Option<session::SessionRecord>, ErrorInfo> {
-    session_id.map(session::load).transpose()
+fn active_session(session_id: Option<&str>) -> Result<session::SessionRecord, ErrorInfo> {
+    let id = session_required(session_id)?;
+    session::load(id)
 }
 
 fn attach_session(payload: &mut serde_json::Value, session_id: Option<&str>) {
@@ -1071,10 +1073,8 @@ fn session_output_path(
     output_path: PathBuf,
     session_id: Option<&str>,
 ) -> Result<PathBuf, ErrorInfo> {
-    match active_session(session_id)? {
-        Some(record) => session::ensure_within(&record.folder, &output_path),
-        None => Ok(output_path),
-    }
+    let record = active_session(session_id)?;
+    session::ensure_within(&record.folder, &output_path)
 }
 
 fn write_output_atomically(path: &Path, bytes: &[u8], kind: &str) -> Result<(), ErrorInfo> {
@@ -1218,6 +1218,7 @@ fn dispatch_ai_models(
             output: output_path,
             endpoint,
         } => {
+            let session_id = session_required(session_id)?;
             let kind = match kind.to_ascii_lowercase().as_str() {
                 "tts" => ninocut_audio_ai::ProviderKind::Tts,
                 "stt" => ninocut_audio_ai::ProviderKind::Stt,
@@ -1235,7 +1236,7 @@ fn dispatch_ai_models(
                 endpoint.as_deref(),
             )
             .map_err(ai_error)?;
-            let destination = session_output_path(output_path, session_id)?;
+            let destination = session_output_path(output_path, Some(session_id))?;
             let bytes = serde_json::to_vec_pretty(&manifest).map_err(|error| {
                 ErrorInfo::new(ErrorCode::Internal, format!("serialize model manifest: {error}"))
             })?;
@@ -1247,7 +1248,7 @@ fn dispatch_ai_models(
                 "files": manifest.files.len(),
                 "output": destination.display().to_string(),
             });
-            attach_session(&mut payload, session_id);
+            attach_session(&mut payload, Some(session_id));
             if output.is_json() {
                 output.success("ai.models.resolve", &payload)
             } else {
@@ -1306,6 +1307,7 @@ fn dispatch_ai(
             voice,
             config,
         } => {
+            let session_id = session_required(session_id)?;
             let path = ai_config_path(config);
             let config = ninocut_audio_ai::load_config(&path).map_err(ai_error)?;
             let provider = config
@@ -1317,7 +1319,7 @@ fn dispatch_ai(
                 voice: voice.as_deref(),
             };
             let audio = ninocut_audio_ai::synthesize(provider, &request).map_err(ai_error)?;
-            let destination = session_output_path(output_path, session_id)?;
+            let destination = session_output_path(output_path, Some(session_id))?;
             write_output_atomically(&destination, &audio, "wav")?;
             let mut payload = serde_json::json!({
                 "provider": provider.id,
@@ -1326,7 +1328,7 @@ fn dispatch_ai(
                 "bytes": audio.len(),
                 "content_type": if audio.starts_with(b"RIFF") { "audio/wav" } else { "audio/*" },
             });
-            attach_session(&mut payload, session_id);
+            attach_session(&mut payload, Some(session_id));
             if output.is_json() {
                 output.success("ai.tts", &payload)
             } else {
@@ -1344,6 +1346,9 @@ fn dispatch_ai(
             output: output_path,
             config,
         } => {
+            let session_id = session_required(session_id)?;
+            let record = active_session(Some(session_id))?;
+            let audio = session::ensure_within(&record.folder, &audio)?;
             let path = ai_config_path(config);
             let config = ninocut_audio_ai::load_config(&path).map_err(ai_error)?;
             let provider = config
@@ -1360,7 +1365,7 @@ fn dispatch_ai(
             let audio_bytes = std::fs::read(&audio)
                 .map_err(|error| ErrorInfo::io("read STT audio", error))?;
             let text = ninocut_audio_ai::transcribe(provider, &audio_bytes).map_err(ai_error)?;
-            let destination = session_output_path(output_path, session_id)?;
+            let destination = session_output_path(output_path, Some(session_id))?;
             write_output_atomically(&destination, text.as_bytes(), "txt")?;
             let mut payload = serde_json::json!({
                 "provider": provider.id,
@@ -1368,7 +1373,7 @@ fn dispatch_ai(
                 "output": destination.display().to_string(),
                 "characters": text.chars().count(),
             });
-            attach_session(&mut payload, session_id);
+            attach_session(&mut payload, Some(session_id));
             if output.is_json() {
                 output.success("ai.stt", &payload)
             } else {
@@ -1393,8 +1398,11 @@ fn dispatch_codec(
     session_id: Option<&str>,
     output: Output,
 ) -> Result<(), ErrorInfo> {
+    let session_id_value = session_required(session_id)?;
+    let record = active_session(session_id)?;
     match command {
         CodecCommand::Probe { path } => {
+            let path = session::ensure_within(&record.folder, &path)?;
             let format = ninocut_codec::probe_path(&path).map_err(codec_error)?;
             let label = match format {
                 ninocut_codec::ContainerFormat::Png => "png",
@@ -1406,10 +1414,11 @@ fn dispatch_codec(
                 ninocut_codec::ContainerFormat::Matroska => "matroska",
                 ninocut_codec::ContainerFormat::Unknown => "unknown",
             };
-            let payload = serde_json::json!({
+            let mut payload = serde_json::json!({
                 "path": path.display().to_string(),
                 "format": label,
             });
+            attach_session(&mut payload, Some(session_id_value));
             if output.is_json() {
                 output.success("codec.probe", &payload)
             } else {
@@ -1422,6 +1431,10 @@ fn dispatch_codec(
             output: output_path,
             audio: audio_output,
         } => {
+            let input = session::ensure_within(&record.folder, &input)?;
+            let audio_output = audio_output
+                .map(|path| session::ensure_within(&record.folder, &path))
+                .transpose()?;
             let metadata = std::fs::metadata(&input)
                 .map_err(|error| ErrorInfo::io("inspect media", error))?;
             if metadata.len() > 2 * 1024 * 1024 * 1024 {
@@ -1456,13 +1469,10 @@ fn dispatch_codec(
                     ));
                 }
             };
-            let destination = match active_session(session_id)? {
-                Some(record) => session::ensure_within(&record.folder, &output_path)?,
-                None => output_path,
-            };
+            let destination = session::ensure_within(&record.folder, &output_path)?;
             ninocut_codec::write_png_sequence(&frames, &destination).map_err(codec_error)?;
             let audio_path = if let Some(audio_output) = audio_output {
-                let destination = session_output_path(audio_output, session_id)?;
+                let destination = session_output_path(audio_output, Some(session_id_value))?;
                 let audio = decoded_audio.ok_or_else(|| {
                     ErrorInfo::new(
                         ErrorCode::NotFound,
@@ -1483,7 +1493,7 @@ fn dispatch_codec(
                 "height": frames.first().map(ninocut_codec::Frame::height),
                 "audio": audio_path,
             });
-            attach_session(&mut payload, session_id);
+            attach_session(&mut payload, Some(session_id_value));
             if output.is_json() {
                 output.success("codec.frames", &payload)
             } else {
@@ -1503,8 +1513,12 @@ fn dispatch_codec(
             audio,
             audio_codec,
         } => {
+            let input = session::ensure_within(&record.folder, &input)?;
             let rate = parse_frame_rate(&fps)?;
             let frames = ninocut_codec::read_png_sequence(&input).map_err(codec_error)?;
+            let audio = audio
+                .map(|path| session::ensure_within(&record.folder, &path))
+                .transpose()?;
             let audio_buffer = audio
                 .as_ref()
                 .map(|path| {
@@ -1546,10 +1560,7 @@ fn dispatch_codec(
                     ));
                 }
             };
-            let destination = match active_session(session_id)? {
-                Some(record) => session::ensure_within(&record.folder, &output_path)?,
-                None => output_path,
-            };
+            let destination = session::ensure_within(&record.folder, &output_path)?;
             if let Some(parent) = destination.parent() {
                 std::fs::create_dir_all(parent)
                     .map_err(|error| ErrorInfo::io("create H.264 MP4 output directory", error))?;
@@ -1570,7 +1581,7 @@ fn dispatch_codec(
                 "codec": "h264",
                 "bytes": bytes.len(),
             });
-            attach_session(&mut payload, session_id);
+            attach_session(&mut payload, Some(session_id_value));
             if output.is_json() {
                 output.success("codec.h264", &payload)
             } else {
@@ -1591,8 +1602,12 @@ fn dispatch_codec(
             audio,
             audio_quality,
         } => {
+            let input = session::ensure_within(&record.folder, &input)?;
             let rate = parse_frame_rate(&fps)?;
             let frames = ninocut_codec::read_png_sequence(&input).map_err(codec_error)?;
+            let audio = audio
+                .map(|path| session::ensure_within(&record.folder, &path))
+                .transpose()?;
             let audio_buffer = audio
                 .as_ref()
                 .map(|path| {
@@ -1619,10 +1634,7 @@ fn dispatch_codec(
                 )
                 .map_err(codec_error)?,
             };
-            let destination = match active_session(session_id)? {
-                Some(record) => session::ensure_within(&record.folder, &output_path)?,
-                None => output_path,
-            };
+            let destination = session::ensure_within(&record.folder, &output_path)?;
             if let Some(parent) = destination.parent() {
                 std::fs::create_dir_all(parent)
                     .map_err(|error| ErrorInfo::io("create WebM output directory", error))?;
@@ -1644,7 +1656,7 @@ fn dispatch_codec(
                 "codec": "vp9",
                 "bytes": bytes.len(),
             });
-            attach_session(&mut payload, session_id);
+            attach_session(&mut payload, Some(session_id_value));
             if output.is_json() {
                 output.success("codec.webm", &payload)
             } else {
@@ -1664,8 +1676,12 @@ fn dispatch_codec(
             quality,
             audio,
         } => {
+            let input = session::ensure_within(&record.folder, &input)?;
             let rate = parse_frame_rate(&fps)?;
             let frames = ninocut_codec::read_png_sequence(&input).map_err(codec_error)?;
+            let audio = audio
+                .map(|path| session::ensure_within(&record.folder, &path))
+                .transpose()?;
             let audio_buffer = audio
                 .as_ref()
                 .map(|path| {
@@ -1682,10 +1698,7 @@ fn dispatch_codec(
                 audio_buffer.as_ref(),
             )
             .map_err(codec_error)?;
-            let destination = match active_session(session_id)? {
-                Some(record) => session::ensure_within(&record.folder, &output_path)?,
-                None => output_path,
-            };
+            let destination = session::ensure_within(&record.folder, &output_path)?;
             if let Some(parent) = destination.parent() {
                 std::fs::create_dir_all(parent)
                     .map_err(|error| ErrorInfo::io("create MP4 output directory", error))?;
@@ -1704,7 +1717,7 @@ fn dispatch_codec(
                 "audio": audio.is_some(),
                 "bytes": bytes.len(),
             });
-            attach_session(&mut payload, session_id);
+            attach_session(&mut payload, Some(session_id_value));
             if output.is_json() {
                 output.success("codec.mp4", &payload)
             } else {
@@ -1724,8 +1737,12 @@ fn dispatch_codec(
             quality,
             audio,
         } => {
+            let input = session::ensure_within(&record.folder, &input)?;
             let rate = parse_frame_rate(&fps)?;
             let frames = ninocut_codec::read_png_sequence(&input).map_err(codec_error)?;
+            let audio = audio
+                .map(|path| session::ensure_within(&record.folder, &path))
+                .transpose()?;
             let audio_buffer = audio
                 .as_ref()
                 .map(|path| {
@@ -1750,10 +1767,7 @@ fn dispatch_codec(
                 ),
             }
             .map_err(codec_error)?;
-            let destination = match active_session(session_id)? {
-                Some(record) => session::ensure_within(&record.folder, &output_path)?,
-                None => output_path,
-            };
+            let destination = session::ensure_within(&record.folder, &output_path)?;
             if let Some(parent) = destination.parent() {
                 std::fs::create_dir_all(parent)
                     .map_err(|error| ErrorInfo::io("create AVI output directory", error))?;
@@ -1772,7 +1786,7 @@ fn dispatch_codec(
                 "audio": audio.is_some(),
                 "bytes": bytes.len(),
             });
-            attach_session(&mut payload, session_id);
+            attach_session(&mut payload, Some(session_id_value));
             if output.is_json() {
                 output.success("codec.avi", &payload)
             } else {
@@ -1790,6 +1804,7 @@ fn dispatch_codec(
             output: output_path,
             fps,
         } => {
+            let input = session::ensure_within(&record.folder, &input)?;
             let rate = parse_frame_rate(&fps)?;
             if rate.numerator > u32::from(u16::MAX) || rate.denominator > u32::from(u16::MAX) {
                 return Err(ErrorInfo::new(
@@ -1804,10 +1819,7 @@ fn dispatch_codec(
                 rate.numerator as u16,
             )
             .map_err(codec_error)?;
-            let destination = match active_session(session_id)? {
-                Some(record) => session::ensure_within(&record.folder, &output_path)?,
-                None => output_path,
-            };
+            let destination = session::ensure_within(&record.folder, &output_path)?;
             if let Some(parent) = destination.parent() {
                 std::fs::create_dir_all(parent)
                     .map_err(|error| ErrorInfo::io("create APNG output directory", error))?;
@@ -1824,7 +1836,7 @@ fn dispatch_codec(
                 "fps": format!("{}/{}", rate.numerator, rate.denominator),
                 "bytes": bytes.len(),
             });
-            attach_session(&mut payload, session_id);
+            attach_session(&mut payload, Some(session_id_value));
             if output.is_json() {
                 output.success("codec.apng", &payload)
             } else {
@@ -1847,17 +1859,23 @@ fn dispatch_project(
 ) -> Result<(), ErrorInfo> {
     match command {
         ProjectCommand::Create { name, path } => {
-            let active = active_session(session_id)?;
-            let base = match (path, active.as_ref()) {
-                (Some(path), Some(record)) => session::ensure_within(&record.folder, &path)?,
-                (Some(path), None) => path,
-                (None, Some(record)) => record.folder.clone(),
-                (None, None) => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            let record = active_session(session_id)?;
+            if let Some(existing) = record.project.as_ref().or(record.project_file.as_ref()) {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidState,
+                    format!(
+                        "project folder {} already has a project at {}; only one project per folder is allowed; reopen it with project open or use a different folder",
+                        record.folder.display(),
+                        existing.display()
+                    ),
+                ));
+            }
+            let base = match path {
+                Some(path) => session::ensure_within(&record.folder, &path)?,
+                None => record.folder.clone(),
             };
             let directory = base.join(sanitize_project_name(&name));
-            if let Some(record) = active.as_ref() {
-                session::ensure_within(&record.folder, &directory)?;
-            }
+            session::ensure_within(&record.folder, &directory)?;
             let project_file = directory.join("project.json");
             if project_file.exists() {
                 return Err(ErrorInfo::new(
@@ -1873,12 +1891,7 @@ fn dispatch_project(
                 .map_err(|error| ErrorInfo::io("create project checkpoints", error))?;
             let project = Project::new(name.clone(), 1920.0, 1080.0).map_err(engine_error)?;
             project.save(&project_file).map_err(engine_error)?;
-            match active.as_ref() {
-                Some(record) => {
-                    session::set_project(&record.id, Some(&project_file))?;
-                }
-                None => session::write_legacy_project(&project_file)?,
-            }
+            session::set_project(&record.id, Some(&project_file))?;
             let mut payload = serde_json::json!({
                 "root": directory.display().to_string(),
                 "project": project_file.display().to_string(),
@@ -1893,7 +1906,7 @@ fn dispatch_project(
                 output.success("project.create", &payload)
             } else {
                 println!(
-                    "created project `{}` at {} (opened)",
+                    "created project '{}' at {} (opened)",
                     project.name,
                     project_file.display()
                 );
@@ -1913,6 +1926,7 @@ fn dispatch_project(
             text,
             project,
         } => {
+            let session_id_value = session_required(session_id)?;
             let project_file = resolve_project_path(project, session_id)?;
             let mut project = Project::load(&project_file).map_err(engine_error)?;
             let node_id = NodeId::new(id.clone()).map_err(|error| {
@@ -1939,7 +1953,7 @@ fn dispatch_project(
                 other => {
                     return Err(ErrorInfo::new(
                         ErrorCode::InvalidArgument,
-                        format!("unknown node kind `{other}`; use rect, ellipse, or text"),
+                        format!("unknown node kind {other}; use rect, ellipse, or text"),
                     ));
                 }
             };
@@ -1952,24 +1966,27 @@ fn dispatch_project(
                 ErrorInfo::new(ErrorCode::InvalidState, format!("add node: {error}"))
             })?;
             project.save(&project_file).map_err(engine_error)?;
-            let payload = serde_json::json!({
+            session::notify_project_changed(session_id_value)?;
+            let mut payload = serde_json::json!({
                 "project": project_file.display().to_string(),
                 "node": node_id.to_string(),
                 "kind": node_id.as_str(),
                 "nodes": project.scene.node_count(),
             });
+            attach_session(&mut payload, session_id);
             if output.is_json() {
                 output.success("project.add-node", &payload)
             } else {
                 println!(
-                    "added {} node `{}` ({} node(s) total)",
+                    "added {} node '{}' ({} node(s) total)",
                     node_id,
                     kind,
                     project.scene.node_count()
                 );
                 Ok(())
             }
-        }        ProjectCommand::AddPreset {
+        }
+        ProjectCommand::AddPreset {
             preset,
             node,
             start,
@@ -1979,6 +1996,7 @@ fn dispatch_project(
             scale,
             project,
         } => {
+            let session_id_value = session_required(session_id)?;
             let project_file = resolve_project_path(project, session_id)?;
             let mut project = Project::load(&project_file).map_err(engine_error)?;
             let node_id = NodeId::new(node.clone()).map_err(|error| {
@@ -1987,7 +2005,7 @@ fn dispatch_project(
             if project.scene.node(&node_id).is_none() {
                 return Err(ErrorInfo::new(
                     ErrorCode::NotFound,
-                    format!("scene node `{node}` does not exist"),
+                    format!("scene node {node} does not exist"),
                 ));
             }
             if start < 0 || duration <= 0 {
@@ -2020,7 +2038,7 @@ fn dispatch_project(
                 other => {
                     return Err(ErrorInfo::new(
                         ErrorCode::InvalidArgument,
-                        format!("unknown preset `{other}`; use fade-in, fade-out, slide-in, or pop-in"),
+                        format!("unknown preset {other}; use fade-in, fade-out, slide-in, or pop-in"),
                     ));
                 }
             }
@@ -2036,7 +2054,8 @@ fn dispatch_project(
                     ErrorInfo::new(ErrorCode::InvalidState, format!("attach preset: {error}"))
                 })?;
             project.save(&project_file).map_err(engine_error)?;
-            let payload = serde_json::json!({
+            session::notify_project_changed(session_id_value)?;
+            let mut payload = serde_json::json!({
                 "project": project_file.display().to_string(),
                 "node": node_id.to_string(),
                 "preset": preset,
@@ -2046,20 +2065,26 @@ fn dispatch_project(
                 "start": { "numerator": start.numerator, "denominator": start.denominator },
                 "duration": { "numerator": duration.numerator, "denominator": duration.denominator },
             });
+            attach_session(&mut payload, session_id);
             if output.is_json() {
                 output.success("project.add-preset", &payload)
             } else {
                 println!(
-                    "attached {} preset `{}` to {} ({} channel(s))",
+                    "attached {} preset '{}' to {} ({} channel(s))",
                     preset, clip_id, node_id, channel_count
                 );
                 Ok(())
             }
-        }        ProjectCommand::ImportOtio { file, project } => {
+        }
+        ProjectCommand::ImportOtio { file, project } => {
+            let session_id_value = session_required(session_id)?;
+            let record = active_session(session_id)?;
+            let file = session::ensure_within(&record.folder, &file)?;
             let project_file = resolve_project_path(project, session_id)?;
             let imported = otio_import::import_into_project(&project_file, &file)
                 .map_err(|message| ErrorInfo::new(ErrorCode::InvalidArgument, message))?;
-            let payload = serde_json::json!({
+            session::notify_project_changed(session_id_value)?;
+            let mut payload = serde_json::json!({
                 "project": project_file.display().to_string(),
                 "source": file.display().to_string(),
                 "fps": format!(
@@ -2083,6 +2108,7 @@ fn dispatch_project(
                 "missing_media": imported.missing_media,
                 "warnings": imported.warnings,
             });
+            attach_session(&mut payload, session_id);
             if output.is_json() {
                 output.success("project.import-otio", &payload)
             } else {
@@ -2105,6 +2131,7 @@ fn dispatch_project(
             fps,
             backend,
         } => {
+            let record = active_session(session_id)?;
             let project_file = resolve_project_path(project, session_id)?;
             let input = load_input(&project_file)?;
             let frame_rate = resolve_frame_rate(fps.as_deref(), input.fps)?;
@@ -2131,10 +2158,7 @@ fn dispatch_project(
             let html = export.html;
             let report = export.report;
             append_warnings(&mut warnings, report.warnings.clone());
-            let destination = match active_session(session_id)? {
-                Some(record) => session::ensure_within(&record.folder, &output_path)?,
-                None => output_path,
-            };
+            let destination = session::ensure_within(&record.folder, &output_path)?;
             if let Some(parent) = destination.parent() {
                 std::fs::create_dir_all(parent)
                     .map_err(|error| ErrorInfo::io("create HTML output directory", error))?;
@@ -2184,6 +2208,7 @@ fn dispatch_project(
             }
         }
         ProjectCommand::MaterializeHtml { project } => {
+            let session_id_value = session_required(session_id)?;
             let project_file = resolve_project_path(project, session_id)?;
             let raw = std::fs::read_to_string(&project_file)
                 .map_err(|error| ErrorInfo::io("read project or scene", error))?;
@@ -2205,15 +2230,16 @@ fn dispatch_project(
             } else {
                 let mut scene = Scene::from_json(&raw).map_err(scene_error)?;
                 let counts = materialize_scene(&mut scene)?;
-                std::fs::write(&project_file, scene.to_json_pretty().map_err(scene_error)?)
-                    .map_err(|error| ErrorInfo::io("write scene", error))?;
+                session::write_atomic(&project_file, scene.to_json_pretty().map_err(scene_error)?.as_bytes())?;
                 counts
             };
-            let payload = serde_json::json!({
+            session::notify_project_changed(session_id_value)?;
+            let mut payload = serde_json::json!({
                 "project": project_file.display().to_string(),
                 "html_nodes": html_nodes,
                 "created_nodes": created_nodes,
             });
+            attach_session(&mut payload, session_id);
             if output.is_json() {
                 output.success("project.materialize-html", &payload)
             } else {
@@ -2233,6 +2259,7 @@ fn dispatch_project(
             clear,
             project,
         } => {
+            let session_id_value = session_required(session_id)?;
             let project_file = resolve_project_path(project, session_id)?;
             let mut project = Project::load(&project_file).map_err(engine_error)?;
             let node_id = NodeId::new(node.clone()).map_err(|error| {
@@ -2241,13 +2268,13 @@ fn dispatch_project(
             let Some(scene_node) = project.scene.node(&node_id) else {
                 return Err(ErrorInfo::new(
                     ErrorCode::NotFound,
-                    format!("scene node `{node}` does not exist"),
+                    format!("scene node {node} does not exist"),
                 ));
             };
             if !matches!(scene_node.kind, NodeKind::Html { .. }) {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
-                    format!("node `{node}` is not an HTML node"),
+                    format!("node {node} is not an HTML node"),
                 ));
             }
             let state = match state {
@@ -2255,15 +2282,13 @@ fn dispatch_project(
                     ErrorInfo::new(
                         ErrorCode::InvalidArgument,
                         format!(
-                            "unknown interaction state `{value}`; use hover, focus, or active"
+                            "unknown interaction state {value}; use hover, focus, or active"
                         ),
                     )
                 })?),
                 None => None,
             };
             let changed = if clear {
-                // Clearing skips element validation so a stale or renamed
-                // element id can still be removed from the project.
                 project.clear_html_state(&node_id, &element, state)
             } else {
                 let state = state.ok_or_else(|| {
@@ -2277,7 +2302,7 @@ fn dispatch_project(
                 {
                     return Err(ErrorInfo::new(
                         ErrorCode::NotFound,
-                        format!("element `{element}` was not found in HTML node `{node}`"),
+                        format!("element {element} was not found in HTML node {node}"),
                     ));
                 }
                 project
@@ -2285,6 +2310,7 @@ fn dispatch_project(
                     .map_err(engine_error)?
             };
             project.save(&project_file).map_err(engine_error)?;
+            session::notify_project_changed(session_id_value)?;
             let forced_elements = project
                 .html_states
                 .values()
@@ -2296,7 +2322,7 @@ fn dispatch_project(
                     format!("serialize html states: {error}"),
                 )
             })?;
-            let payload = serde_json::json!({
+            let mut payload = serde_json::json!({
                 "project": project_file.display().to_string(),
                 "node": node_id.to_string(),
                 "element": element.clone(),
@@ -2306,6 +2332,7 @@ fn dispatch_project(
                 "elements": forced_elements,
                 "states": states,
             });
+            attach_session(&mut payload, session_id);
             if output.is_json() {
                 output.success("project.state", &payload)
             } else {
@@ -2315,28 +2342,32 @@ fn dispatch_project(
                     |state| state.as_str().to_string(),
                 );
                 println!(
-                    "{} {} on element `{element}` in node `{node_id}` ({} element(s) with forced states)",
-                    action, state_text, forced_elements
+                    "{} {} on element {} in node {} ({} element(s) with forced states)",
+                    action, state_text, element, node_id, forced_elements
                 );
                 Ok(())
             }
         }
         ProjectCommand::Open { project } => {
-            let project_file = match session_id {
-                Some(id) => {
-                    let record = session::load(id)?;
-                    let project_file = resolve_project_file(project)?;
-                    session::ensure_within(&record.folder, &project_file)?
+            let record = active_session(session_id)?;
+            let project_file = resolve_project_file(project)?;
+            let project_file = session::ensure_within(&record.folder, &project_file)?;
+            if let Some(existing) = record.project_file.as_ref() {
+                let existing_canonical = std::fs::canonicalize(existing).unwrap_or_else(|_| existing.clone());
+                let new_canonical = std::fs::canonicalize(&project_file).unwrap_or_else(|_| project_file.clone());
+                if existing_canonical != new_canonical {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidState,
+                        format!(
+                            "project folder {} already has a project at {}; only one project per folder is allowed",
+                            record.folder.display(),
+                            existing.display()
+                        ),
+                    ));
                 }
-                None => resolve_project_file(project)?,
-            };
-            let project = Project::load(&project_file).map_err(engine_error)?;
-            match session_id {
-                Some(id) => {
-                    session::set_project(id, Some(&project_file))?;
-                }
-                None => session::write_legacy_project(&project_file)?,
             }
+            let project = Project::load(&project_file).map_err(engine_error)?;
+            session::set_project(&record.id, Some(&project_file))?;
             let mut payload = serde_json::json!({
                 "project": project_file.display().to_string(),
                 "name": project.name,
@@ -2352,7 +2383,7 @@ fn dispatch_project(
                 output.success("project.open", &payload)
             } else {
                 println!(
-                    "opened project `{}` at {} ({} node(s), {} asset(s))",
+                    "opened project '{}' at {} ({} node(s), {} asset(s))",
                     project.name,
                     project_file.display(),
                     project.scene.node_count(),
@@ -2362,24 +2393,15 @@ fn dispatch_project(
             }
         }
         ProjectCommand::Close => {
-            let closed = if let Some(id) = session_id {
-                session::set_project(id, None)?;
-                true
-            } else {
-                session::clear_legacy_project()?
-            };
+            let record = active_session(session_id)?;
+            let closed = record.project.is_some();
+            session::set_project(&record.id, None)?;
             let mut payload = serde_json::json!({ "closed": closed });
             attach_session(&mut payload, session_id);
             if output.is_json() {
                 output.success("project.close", &payload)
             } else {
-                match session_id {
-                    Some(id) => println!("project session {id} closed"),
-                    None => println!(
-                        "project session {}",
-                        if closed { "closed" } else { "was not open" }
-                    ),
-                }
+                println!("project session {} {}", record.id, if closed { "closed" } else { "was not open" });
                 Ok(())
             }
         }
@@ -2387,12 +2409,7 @@ fn dispatch_project(
 }
 
 fn require_session_id(id: Option<&str>) -> Result<&str, ErrorInfo> {
-    id.map(str::trim).filter(|id| !id.is_empty()).ok_or_else(|| {
-        ErrorInfo::new(
-            ErrorCode::InvalidState,
-            "a session id is required; pass --id <ID> or --session-id <ID>",
-        )
-    })
+    session_required(id)
 }
 
 fn dispatch_session(
@@ -2404,6 +2421,7 @@ fn dispatch_session(
         SessionCommand::Start {
             folder,
             id,
+            label,
             no_limit,
             limit_ram,
             min_ram,
@@ -2435,13 +2453,24 @@ fn dispatch_session(
                     sample_interval_seconds: sample_seconds,
                 }
             };
-            let record = session::start_with_limit(&folder, id.as_deref(), resource_limit)?;
+            let record = session::start_with_limit(
+                folder.as_deref(),
+                id.as_deref(),
+                label.as_deref(),
+                resource_limit,
+            )?;
             let summary = record.summary();
             if output.is_json() {
                 output.success("session.start", &summary)
             } else {
                 println!("started session {} in {}", summary.id, summary.folder);
+                println!("label: {}", summary.label.as_deref().unwrap_or("none"));
                 println!("project: {}", summary.project.as_deref().unwrap_or("none"));
+                println!(
+                    "status: {} watcher pid: {}",
+                    summary.status,
+                    summary.watcher_pid.map_or_else(|| "none".to_string(), |pid| pid.to_string())
+                );
                 println!(
                     "resource limit: {} (sample interval {}s)",
                     summary.resource_limit.mode.as_str(),
@@ -2468,8 +2497,11 @@ fn dispatch_session(
             } else {
                 for item in &sessions {
                     println!(
-                        "{:<34} {:<20} {}",
+                        "{}  label={}  status={}  watcher={}  project={}  folder={}",
                         item.id,
+                        item.label.as_deref().unwrap_or("none"),
+                        item.status,
+                        item.watcher_pid.map_or_else(|| "none".to_string(), |pid| pid.to_string()),
                         item.project.as_deref().unwrap_or("no project"),
                         item.folder
                     );
@@ -2484,9 +2516,22 @@ fn dispatch_session(
                 output.success("session.show", &summary)
             } else {
                 println!("session:  {}", summary.id);
+                println!("label:    {}", summary.label.as_deref().unwrap_or("none"));
                 println!("folder:   {}", summary.folder);
                 println!("project:  {}", summary.project.as_deref().unwrap_or("none"));
+                println!("status:   {}", summary.status);
+                println!(
+                    "watcher:  {}",
+                    summary.watcher_pid.map_or_else(|| "none".to_string(), |pid| pid.to_string())
+                );
+                println!(
+                    "saved:    unix={} seq={} hash={}",
+                    summary.last_saved_unix,
+                    summary.seq,
+                    summary.hash.as_deref().unwrap_or("none")
+                );
                 println!("created:  {}", summary.created_unix);
+                println!("updated:  {}", summary.updated_unix);
                 println!(
                     "resources: {} (min {} MiB, sample {}s)",
                     summary.resource_limit.mode.as_str(),
@@ -2499,14 +2544,25 @@ fn dispatch_session(
                 Ok(())
             }
         }
+        SessionCommand::Update { id, label } => {
+            let id = require_session_id(id.as_deref().or(session_id))?;
+            let summary = session::update_label(id, Some(&label))?.summary();
+            if output.is_json() {
+                output.success("session.update", &summary)
+            } else {
+                println!("updated session {} label to {}", summary.id, label);
+                Ok(())
+            }
+        }
         SessionCommand::Stop { id } => {
             let id = require_session_id(id.as_deref().or(session_id))?;
             let record = session::stop(id)?;
-            let payload = serde_json::json!({
-                "stopped": true,
-                "session": record.id,
-                "folder": record.folder.display().to_string(),
-            });
+            let summary = record.summary();
+            let mut payload = serde_json::to_value(&summary).map_err(|error| {
+                ErrorInfo::new(ErrorCode::Internal, format!("serialize session stop: {error}"))
+            })?;
+            payload["stopped"] = serde_json::Value::Bool(true);
+            payload["session"] = serde_json::Value::String(record.id.clone());
             if output.is_json() {
                 output.success("session.stop", &payload)
             } else {
@@ -3472,8 +3528,14 @@ fn dispatch_render(
             session_id,
             output,
         ),
-        RenderCommand::Stop => daemon_command("render.stop", Request::RenderStop, output),
-        RenderCommand::Status => daemon_command("render.status", Request::RenderStatus, output),
+        RenderCommand::Stop => {
+            active_session(session_id)?;
+            daemon_command("render.stop", Request::RenderStop, output)
+        }
+        RenderCommand::Status => {
+            active_session(session_id)?;
+            daemon_command("render.status", Request::RenderStatus, output)
+        },
     }
 }
 
@@ -3520,6 +3582,10 @@ fn render_start(
     output: Output,
 ) -> Result<(), ErrorInfo> {
     let project = resolve_project_path(project, session_id)?;
+    let session_record = active_session(session_id)?;
+    let audio = audio
+        .map(|path| session::ensure_within(&session_record.folder, &path))
+        .transpose()?;
     let mut input = load_input(&project)?;
     let frame_rate = resolve_frame_rate(fps, input.fps)?;
     let scene = &input.scene;
@@ -3546,12 +3612,8 @@ fn render_start(
         ));
     }
 
-    let session_record = active_session(session_id)?;
     let output_path = output_path.unwrap_or_else(|| project.with_extension("mp4"));
-    let output_path = match &session_record {
-        Some(record) => session::ensure_within(&record.folder, &output_path)?,
-        None => output_path,
-    };
+    let output_path = session::ensure_within(&session_record.folder, &output_path)?;
     if let Some(parent) = output_path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
@@ -3681,7 +3743,7 @@ fn render_start(
     }
 
     let renderer = select_renderer(backend)?;
-    let mut limiter = resource_runtime::SampledLimiter::for_record(session_record.as_ref())?;
+    let mut limiter = resource_runtime::SampledLimiter::for_record(Some(&session_record))?;
     if let Some(limiter) = limiter.as_mut() {
         limiter.start(&renderer)?;
     }
@@ -3720,6 +3782,7 @@ fn render_start(
             split_report = Some(render_split_mp4(
                 SplitRenderRequest {
                     jobs,
+                    session_id: session_required(session_id)?,
                     project: &project,
                     output: &output_path,
                     start,
@@ -3727,6 +3790,7 @@ fn render_start(
                     quality: &quality,
                     backend,
                     audio: audio.as_deref(),
+                    work_root: &session_record.folder,
                 },
                 &input,
                 &mut media,
@@ -3854,6 +3918,7 @@ struct SplitReport {
 
 struct SplitRenderRequest<'a> {
     jobs: u32,
+    session_id: &'a str,
     project: &'a Path,
     output: &'a Path,
     start: u64,
@@ -3861,6 +3926,7 @@ struct SplitRenderRequest<'a> {
     quality: &'a str,
     backend: &'a str,
     audio: Option<&'a Path>,
+    work_root: &'a Path,
 }
 
 /// Equal contiguous chunks in merge order. The first `remainder` chunks get
@@ -3896,9 +3962,11 @@ struct SplitTempTree {
 }
 
 impl SplitTempTree {
-    fn create() -> Result<Self, ErrorInfo> {
+    fn create(folder: &Path) -> Result<Self, ErrorInfo> {
         static NONCE: AtomicU64 = AtomicU64::new(0);
-        let base = std::env::temp_dir();
+        let base = folder.join(session::SESSION_DIR).join("tmp");
+        std::fs::create_dir_all(&base)
+            .map_err(|error| ErrorInfo::io("create split work directory", error))?;
         for _ in 0..16 {
             let nonce = NONCE.fetch_add(1, Ordering::Relaxed);
             let root = base.join(format!("ninocut-split-{}-{nonce}", std::process::id()));
@@ -3986,7 +4054,7 @@ fn render_split_mp4(
             chunk.device = Some(devices[chunk.index as usize % devices.len()].clone());
         }
     }
-    let temp = SplitTempTree::create()?;
+    let temp = SplitTempTree::create(request.work_root)?;
     let mut workers = SplitWorkers::new();
     let executable = std::env::current_exe()
         .map_err(|error| ErrorInfo::io("locate the ninocut executable", error))?;
@@ -3996,6 +4064,8 @@ fn render_split_mp4(
         let mut command = ProcessCommand::new(&executable);
         command
             .arg("capture")
+            .arg("--session-id")
+            .arg(request.session_id)
             .arg("--project")
             .arg(request.project)
             .arg("--range")
@@ -4294,6 +4364,7 @@ fn dispatch_capture(
     session_id: Option<&str>,
     output: Output,
 ) -> Result<(), ErrorInfo> {
+    let session_record = active_session(session_id)?;
     let project = resolve_project_path(project, session_id)?;
     let input = load_input(&project)?;
     let frame_rate = resolve_frame_rate(fps, input.fps)?;
@@ -4313,8 +4384,7 @@ fn dispatch_capture(
     }
 
     let renderer = select_renderer(backend)?;
-    let session_record = active_session(session_id)?;
-    let mut limiter = resource_runtime::SampledLimiter::for_record(session_record.as_ref())?;
+    let mut limiter = resource_runtime::SampledLimiter::for_record(Some(&session_record))?;
     if let Some(limiter) = limiter.as_mut() {
         limiter.start(&renderer)?;
     }
@@ -4325,10 +4395,7 @@ fn dispatch_capture(
             .unwrap_or_else(|| PathBuf::from("."))
             .join("captures")
     });
-    let output_directory = match &session_record {
-        Some(record) => session::ensure_within(&record.folder, &output_directory)?,
-        None => output_directory,
-    };
+    let output_directory = session::ensure_within(&session_record.folder, &output_directory)?;
     std::fs::create_dir_all(&output_directory)
         .map_err(|error| ErrorInfo::io("create capture directory", error))?;
 
@@ -4883,9 +4950,10 @@ fn dispatch_checkpoint(
                 project.scene = scene;
                 project.save(&target.project_file).map_err(engine_error)?;
             } else {
-                std::fs::write(&target.project_file, scene.to_json_pretty().map_err(scene_error)?)
-                    .map_err(|error| ErrorInfo::io("restore scene file", error))?;
+                let raw = scene.to_json_pretty().map_err(scene_error)?;
+                session::write_atomic(&target.project_file, raw.as_bytes())?;
             }
+            session::notify_project_changed(session_required(session_id)?)?;
             let payload = serde_json::json!({
                 "id": id,
                 "label": document.label,
@@ -5721,7 +5789,11 @@ fn dispatch_inspect(
     session_id: Option<&str>,
     output: Output,
 ) -> Result<(), ErrorInfo> {
+    let record = active_session(session_id)?;
     let project = resolve_project_path(project, session_id)?;
+    let reference = reference
+        .map(|path| session::ensure_within(&record.folder, &path))
+        .transpose()?;
     let report_path = report_path
         .map(|path| session_output_path(path, session_id))
         .transpose()?;

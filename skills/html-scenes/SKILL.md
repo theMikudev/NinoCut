@@ -5,6 +5,10 @@ description: Author native NinoCut scenes from HTML/CSS, understand the supporte
 
 # NinoCut HTML/CSS Scenes
 
+Every project/render/inspect command requires an active session id returned by
+`ninocut session start --folder <existing-dir> --json`; pass `--session-id <ID>`
+and keep project/media/output paths inside that folder.
+
 HTML/CSS is an authoring bridge to native layers, not a browser. Unsupported
 properties appear in render warnings.
 
@@ -52,14 +56,14 @@ To turn every HTML box into an addressable native scene node (group +
 background rect + text nodes with `html:<id>` IDs), run:
 
 ```pwsh
-ninocut project materialize-html --project project.json --json
+ninocut project materialize-html --session-id <ID> --project project.json --json
 ```
 
 To force a deterministic interaction style without a mouse:
 
 ```pwsh
-ninocut project state --node html-card --element card --state hover --project project.json --json
-ninocut project state --node html-card --element card --state hover --clear --project project.json --json
+ninocut project state --session-id <ID> --node html-card --element card --state hover --project project.json --json
+ninocut project state --session-id <ID> --node html-card --element card --state hover --clear --project project.json --json
 ```
 
 Forced states affect static HTML rendering, capture, inspect, and
@@ -77,7 +81,7 @@ through the real renderer pipeline (animations, decoded images/videos, HTML
 states, fonts, timeline overlays, and the selected backend):
 
 ```pwsh
-ninocut project export-html --project project.json --frame 45 --fps 30 --backend cpu --output .\frame-045.html --json
+ninocut project export-html --session-id <ID> --project project.json --frame 45 --fps 30 --backend cpu --output .\frame-045.html --json
 ```
 
 `--frame` defaults to 0; `--fps` defaults to the project fps (30/1 for a bare

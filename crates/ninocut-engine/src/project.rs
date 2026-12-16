@@ -1,7 +1,9 @@
 //! Portable project documents wrapping a scene, frame rate, and asset map.
 
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ninocut_core::{AssetId, Color, FrameRate, NodeId};
 use ninocut_html::{ForcedStates, InteractionState};
@@ -12,6 +14,8 @@ use crate::assets::AssetMap;
 use crate::{EngineError, EngineResult};
 
 pub const PROJECT_SCHEMA: &str = "ninocut.project/v1";
+
+static SAVE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {
@@ -191,10 +195,31 @@ impl Project {
     }
 
     pub fn save(&self, path: &Path) -> EngineResult<()> {
+        let raw = self.to_json_pretty()?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(path, self.to_json_pretty()?)?;
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("project.json");
+        let counter = SAVE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temporary = path.with_file_name(format!(
+            ".{name}.tmp-{}-{counter}",
+            std::process::id()
+        ));
+        let written = (|| -> std::io::Result<()> {
+            let mut file = std::fs::File::create(&temporary)?;
+            file.write_all(raw.as_bytes())?;
+            file.write_all(b"\n")?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&temporary, path)
+        })();
+        if let Err(error) = written {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(error.into());
+        }
         Ok(())
     }
 
