@@ -339,8 +339,8 @@ fn codec_webm_encodes_and_decodes_native_vp9_opus() {
     let bytes = std::fs::read(&output).unwrap();
     assert!(bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]));
     assert!(bytes.windows(4).any(|window| window == b"webm"));
-    assert!(bytes.windows(4).any(|window| window == b"V_VP9"));
-    assert!(bytes.windows(4).any(|window| window == b"A_OPUS"));
+    assert!(bytes.windows(5).any(|window| window == b"V_VP9"));
+    assert!(bytes.windows(6).any(|window| window == b"A_OPUS"));
     let probed = ok(&run(&["codec", "probe", output.to_str().unwrap(), "--json"])).clone();
     assert_eq!(probed["format"], "webm");
 
