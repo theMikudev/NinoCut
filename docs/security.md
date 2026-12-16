@@ -11,13 +11,13 @@ endpoint file.
 | --- | --- |
 | Project/scene JSON | Size/schema validation, asset paths must stay relative and inside the project, unknown fields preserved where safe |
 | HTML/CSS | Parsed as untrusted markup; unsupported constructs produce diagnostics, no network or file URLs are fetched |
-| WASM plugins | wasmtime with an empty-allowlist linker; manifest/capability/permission/checksum checks; memory, table, input/output, module, stack, and fuel limits |
-| Native plugins | Opt-in, in-process, **not sandboxed**; entrypoint containment and BLAKE3 checksum are enforced, but a crashing plugin can crash the host |
+| WASM plugins (effect-only) | wasmtime with an empty-allowlist linker; `ninocut.plugin/v2` metadata validated (type `effect`, exactly one effect, typed float params); fixed `plugin.wasm` entrypoint containment and BLAKE3 checksum; memory, table, input/output, module, stack, and fuel limits. No native DLL or web plugins exist |
+| Plugin marketplace | Explicit CLI GitHub HTTPS commands only (`plugin marketplace-refresh/info/versions/install/update`); GitHub contents API `sha` compared against the local cache before download; releases accept only `v<semver>` tags with `plugin.wasm`; bounded downloads/timeouts; GitHub SHA-256 asset digest when present plus BLAKE3 verified before atomic install/update with rollback; cache lives under the install root. The maintainer-only hourly GitHub Action rebuilds the main `marketplace.json` from topic `NinoCut-marketplace` with 10 search requests/minute pagination (>=6s spacing) |
 | glTF/GLB | Buffers/images resolved relative to the asset and forbidden from escaping it; typed errors for malformed data; no network URIs |
 | OTIO | JSON validation, rational times, media policy rejects remote and parent-escaping targets |
 | Session store | v3 session IDs are validated and required for every project/media/output command; one live session and one project per canonical folder via exclusive lock; durable state, snapshots, and watcher IPC live under `<folder>/.ninocut/`; project/state/snapshot writes are atomic temp+fsync+rename; paths must stay inside the session folder through lexical normalization and canonicalized ancestor checks; the watcher binds loopback with a random token and validates project documents before saving; stopping a session waits for a final save and never deletes its folder or project files; per-session adaptive limits validate sizes/modes and sample only local process/system metrics |
 | Archives/install payloads | Manifest-driven copy with depth limits; uninstall deletes only manifest-listed paths; media inputs are parsed by native codec parsers with checked bounds, depth/iteration limits, size caps, and typed errors |
-| Marketplace index/payload | Ed25519 signature per record, locally configured trust keys, BLAKE3 payload verification before any install |
+| Marketplace index/payload | Main `marketplace.json` index schema-validated; plugin repo `marketplace.json` validated before install/update; release `plugin.wasm` size-capped, GitHub digest SHA-256 (when provided) and BLAKE3 verified, WASM header checked, installed atomically |
 | GitHub release install/update | Explicit opt-in `install --github OWNER/REPO` and `update`; HTTPS release metadata and asset; GitHub asset digest or same-release SHA-256 required before executing/installing the download; size limits; installed self-update schedules a separate updater helper instead of replacing the running executable; unsigned executable |
 | Portable assets | Portable EXE loads the embedded OFL font from memory; all input/output media decoding uses native Rust codecs with no external sidecar; no network access |
 | AI audio providers | Explicit `ai tts`/`ai stt` commands only; user-configured HTTP(S) endpoint, optional bearer key stored in the user config and redacted from reports; response size limits; no background access |
@@ -27,9 +27,9 @@ endpoint file.
 ## Resource limits
 
 - WASM: bounded module/input/output/params size, memory, tables, stack, fuel.
-- Native: library/input/output/params/dimension/instance budgets.
-- JavaScript: source, operations, console, timers, events, microtasks, result
-  size, loop/recursion/stack.
+- Plugin marketplace: bounded index/metadata/module download sizes, HTTP
+  connect/total timeouts, cache under the install root, and hourly indexer
+  search request/page caps with retry limits.
 - Frame cache: bounded LRU (default 256 MiB; conformance work adds a configurable
   budget).
 - Sessions: adaptive auto limits sample process/system RAM and CPU, keep a
@@ -42,15 +42,19 @@ endpoint file.
 
 - The daemon is not exposed beyond loopback and is not authenticated for
   multi-user machines; run it in a single-user context.
-- Plugins and project files are code/data from users; review third-party plugins
-  before enabling native ones.
+- Plugins and project files are code/data from users; review third-party effect
+  plugins before enabling them. All runtime plugins are sandboxed WASM; native
+  DLL loading and web plugins are deliberately unsupported.
 - No telemetry and no background network access. Network is used only by
   explicit commands: `install --github` and `update` (digest/checksum-verified
   release downloads), configured HTTP TTS/STT endpoints (`ai tts`/`ai stt`),
-  and SHA-256-verified model manifest/preset downloads (`ai models install`,
-  `ai models install-preset`, `ai models resolve`). Bundled inference
-  (`runtime: "bundled"`), local command providers, and all other commands are
-  offline.
+  SHA-256-verified model manifest/preset downloads (`ai models install`,
+  `ai models install-preset`, `ai models resolve`), and explicit plugin
+  marketplace GitHub commands (`plugin marketplace-refresh`,
+  `marketplace-info`, `marketplace-versions`, `marketplace-install`,
+  `marketplace-update`). The maintainer GitHub Action runs hourly only to
+  rebuild `marketplace.json`. Bundled inference (`runtime: "bundled"`), local
+  command providers, local plugin commands, and all other commands are offline.
 
 Report a vulnerability privately to the maintainer rather than filing a public
 issue with a working exploit.
