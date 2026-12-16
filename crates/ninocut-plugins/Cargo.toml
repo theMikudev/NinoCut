@@ -17,7 +17,7 @@ native = ["dep:libloading"]
 [dependencies]
 blake3 = "1"
 # Ed25519 verification for the signed marketplace index.
-ed25519-dalek = "2.2"
+ed25519-dalek = "3.0"
 # Dynamic library loading for the opt-in native effect host.
 libloading = { version = "0.8", optional = true }
 ninocut-core.workspace = true
