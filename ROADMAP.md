@@ -557,9 +557,12 @@ downloads SHA-256-verified files from a manifest into a staging directory and
 publishes atomically; `ai models resolve` builds a manifest from a
 HuggingFace repo's LFS SHA-256 metadata. Providers can also use a local
 command bridge (`command: [program, args...]` with text/input/output
-placeholders) to run a user-installed model CLI offline. Remaining: bundled
-model runtime and curated presets (Kokoro/Kitten TTS, Whisper sizes,
-Parakeet).
+placeholders) to run a user-installed model CLI offline. Curated presets
+(`ai models presets`, `ai models install-preset <id>`) cover Kokoro-82M,
+Kitten TTS Nano 0.8, Whisper tiny/base/small/medium/large-v3, and Parakeet TDT
+0.6B v2; the HuggingFace resolver reads live `lfs.sha256` metadata with
+`?blobs=true`. Remaining: bundled inference runtime (execution currently uses
+the explicit local command or HTTP bridge).
 
 ### M16 - Release artifact set (implemented)
 

@@ -157,6 +157,7 @@ pub fn generate_id(created_unix: u64) -> String {
 }
 
 /// Start a new folder-scoped session now with default auto limits.
+#[allow(dead_code)]
 pub fn start(folder: &Path, id: Option<&str>) -> Result<SessionRecord, ErrorInfo> {
     start_at(folder, id, now_unix())
 }
@@ -173,6 +174,7 @@ pub fn start_with_limit(
 /// Start a new folder-scoped session with a caller-provided clock.
 ///
 /// A new start always creates a new record; it never stops an existing session.
+#[allow(dead_code)]
 pub fn start_at(
     folder: &Path,
     id: Option<&str>,

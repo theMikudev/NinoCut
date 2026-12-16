@@ -5166,8 +5166,14 @@ fn dispatch_update(
         let request = UpdateRequest::new(target.clone(), payload_root);
         let current = std::env::current_exe()
             .map_err(|error| ErrorInfo::io("locate current executable", error))?;
-        let running_installed_engine =
-            ninocut_install::paths_equal(&current, &layout.engine_path());
+        let engine_path = layout.engine_path();
+        let running_installed_engine = match (
+            std::fs::canonicalize(&current),
+            std::fs::canonicalize(&engine_path),
+        ) {
+            (Ok(current), Ok(engine)) => current == engine,
+            _ => ninocut_install::paths_equal(&current, &engine_path),
+        };
         if running_installed_engine {
             let helper = temp_root.join(ninocut_install::UPDATER_FILE);
             if let Err(error) = std::fs::copy(&current, &helper) {
