@@ -22,3 +22,4 @@ current design; superseding records must reference the one they replace.
 | 0014 | HTML frame export with per-node raster fallback and parity reporting (post-1.0) |
 | 0015 | AI-agent-first editor CLI, amended for M21 full editor CLI under strict sessions (post-1.0) |
 | 0016 | Folder-owned session state, strict session IDs, per-session watcher (amends/supersedes 0011) |
+| 0017 | GitHub-hosted effect-plugin marketplace, effect-only WASM plugins, and SDK |
