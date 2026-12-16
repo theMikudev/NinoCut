@@ -109,7 +109,7 @@ jobs:
 
       - name: Upload reports and release binary
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ninocut-windows-evidence
           if-no-files-found: warn
@@ -147,7 +147,7 @@ jobs:
 
       - name: Upload soak report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ninocut-soak-evidence
           if-no-files-found: warn

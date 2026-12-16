@@ -117,7 +117,7 @@ jobs:
           Copy-Item docs/install-matrix-report.json dist/windows/
 
       - name: Upload Windows build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-release
           if-no-files-found: error
@@ -167,7 +167,7 @@ jobs:
           bash scripts/package-release-linux.sh "$version" dist/release
 
       - name: Upload Linux build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: linux-release
           if-no-files-found: error

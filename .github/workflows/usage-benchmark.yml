@@ -66,7 +66,7 @@ jobs:
         run: cargo run -q --release -p ninocut-conformance --example usage_benchmark -- --exe target/release/ninocut.exe --version $env:NINOCUT_RELEASE_TAG --json-out docs/usage-benchmark.json --svg-out docs/usage-benchmark.svg --counts 10,50,100 --warmup-seconds 3 --sample-seconds 4
 
       - name: Upload usage benchmark artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: usage-benchmark
           if-no-files-found: error
