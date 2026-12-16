@@ -17,3 +17,4 @@ current design; superseding records must reference the one they replace.
 | 0009 | HTML/CSS-only authoring bridge (post-1.0) |
 | 0010 | Native Rust codec engine (post-1.0) |
 | 0011 | Concurrent folder-scoped sessions (post-1.0) |
+| 0012 | Bundled pure-Rust AI audio inference runtime (post-1.0) |

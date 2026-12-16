@@ -60,12 +60,25 @@ may contain breaking changes.
   Windows runner, measures RAM/CPU/GPU usage, commits
   `docs/usage-benchmark.json` and a custom SVG graph with the latest release
   version, and embeds the graph below the README statistics.
-- AI audio presets and resolver fix: `ai models presets` lists curated
-  Kokoro-82M, Kitten TTS Nano 0.8, Whisper tiny/base/small/medium/large-v3, and
-  Parakeet TDT 0.6B v2 presets; `ai models install-preset <id>` resolves,
-  downloads, SHA-256 verifies, and installs a preset through the HuggingFace
-  manifest. The HuggingFace resolver now requests `?blobs=true` and reads the
-  live LFS `sha256` metadata shape (while keeping legacy `oid` support).
+- Bundled offline AI audio inference runtime (M15): providers can set the
+  additive field `runtime: "bundled"` to run an installed model locally with
+  no network or subprocess. Kokoro-82M and Kitten TTS Nano 0.8 ONNX run through
+  `tract-onnx` with `misaki-rs` US gold grapheme-to-phoneme conversion
+  (no espeak/native dependency); Kitten's pinned alignment subgraph is
+  rewritten to standard ONNX operators after exact graph validation and its
+  random nodes receive fixed seeds. Whisper tiny/base/small/medium/large-v3 run
+  through `candle` CPU safetensors loading with a local Slaney mel filterbank
+  and byte-level BPE greedy decoder; Parakeet TDT 0.6B v2 runs through
+  `tract-onnx` with the NeMo log-mel frontend (ONNX with deterministic
+  pure-Rust fallback), external-data encoder, and TDT greedy decoder. TTS
+  returns 24 kHz mono PCM16 WAV; STT accepts PCM16 WAV and resamples to 16 kHz.
+  Model loads re-verify manifest schema, kind, runtime, identity, safe paths,
+  and every file's SHA-256. `ai models presets`/`install-preset` cover the
+  curated Kokoro, Kitten, Whisper, and Parakeet presets with pinned repository
+  paths and SHA-256 hashes (no metadata API round trip); `ai models install`
+  now streams downloads to staging files instead of buffering whole files in
+  memory. The HuggingFace resolver requests `?blobs=true` and reads the live
+  LFS `sha256` metadata shape (while keeping legacy `oid` support). ADR 0012.
 - Repository and GitHub automation (M17): MIT license, professional README with
   badges and Star History, repository metadata/topics, issue and PR templates,
   contributing/security/code-of-conduct guides, code owners, Dependabot, a

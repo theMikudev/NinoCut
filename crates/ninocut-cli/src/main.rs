@@ -1123,8 +1123,12 @@ fn dispatch_ai_models(
             } else {
                 for model in &models {
                     println!(
-                        "{:<24} {:?} {} file(s) -> {}",
-                        model.name, model.kind, model.files, model.dir
+                        "{:<24} {:?} runtime={} {} file(s) -> {}",
+                        model.name,
+                        model.kind,
+                        model.runtime.as_deref().unwrap_or("-"),
+                        model.files,
+                        model.dir
                     );
                 }
                 Ok(())
@@ -1155,13 +1159,8 @@ fn dispatch_ai_models(
             endpoint,
         } => {
             let preset = ninocut_audio_ai::find_preset(&preset).map_err(ai_error)?;
-            let manifest = ninocut_audio_ai::resolve_huggingface_manifest(
-                &preset.repo,
-                &preset.files,
-                preset.kind,
-                endpoint.as_deref(),
-            )
-            .map_err(ai_error)?;
+            let manifest = ninocut_audio_ai::resolve_preset_manifest(&preset, endpoint.as_deref())
+                .map_err(ai_error)?;
             let root = ai_models_dir(dir);
             let installed =
                 ninocut_audio_ai::install_model(&root, &manifest).map_err(ai_error)?;

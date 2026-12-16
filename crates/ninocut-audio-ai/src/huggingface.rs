@@ -163,6 +163,7 @@ pub fn resolve_huggingface_manifest(
         name,
         kind,
         license: None,
+        runtime: None,
         files: manifest_files,
     };
     manifest.validate()?;

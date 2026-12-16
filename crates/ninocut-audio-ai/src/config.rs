@@ -30,6 +30,10 @@ pub struct Provider {
     /// Local command bridge: program and args with {text}/{input}/{output} placeholders.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub command: Vec<String>,
+    /// Set to `bundled` to run an installed model with the bundled local
+    /// pure-Rust inference runtime instead of HTTP or a command bridge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
 }
 
 fn default_timeout_ms() -> u64 {
@@ -77,6 +81,7 @@ impl std::fmt::Debug for Provider {
             .field("voice", &self.voice)
             .field("timeout_ms", &self.timeout_ms)
             .field("command", &self.command)
+            .field("runtime", &self.runtime)
             .finish()
     }
 }
@@ -89,7 +94,13 @@ impl Provider {
             kind: self.kind,
             model: self.model.clone(),
             endpoint: self.endpoint.clone(),
-            mode: if self.command.is_empty() { "http" } else { "command" },
+            mode: if self.runtime.as_deref() == Some("bundled") {
+                "bundled"
+            } else if self.command.is_empty() {
+                "http"
+            } else {
+                "command"
+            },
             language: self.language.clone(),
             voice: self.voice.clone(),
             has_api_key: self.api_key.as_ref().is_some_and(|key| !key.is_empty()),
@@ -114,6 +125,37 @@ impl Provider {
                 "provider '{}' has an empty model",
                 self.id
             )));
+        }
+        if let Some(runtime) = self.runtime.as_deref() {
+            if runtime != "bundled" {
+                return Err(AiError::Config(format!(
+                    "provider '{}' has unknown runtime '{runtime}'; expected 'bundled'",
+                    self.id
+                )));
+            }
+            if !self.command.is_empty() {
+                return Err(AiError::Config(format!(
+                    "provider '{}' bundled runtime must not also define a command",
+                    self.id
+                )));
+            }
+            if self
+                .api_key
+                .as_deref()
+                .is_some_and(|key| !key.is_empty())
+            {
+                return Err(AiError::Config(format!(
+                    "provider '{}' bundled runtime must not carry an api_key",
+                    self.id
+                )));
+            }
+            if self.timeout_ms == 0 || self.timeout_ms > 600_000 {
+                return Err(AiError::Config(format!(
+                    "provider '{}' timeout_ms must be 1..=600000",
+                    self.id
+                )));
+            }
+            return Ok(());
         }
         if !self.command.is_empty() {
             if self.command[0].trim().is_empty() {
@@ -265,6 +307,7 @@ mod tests {
             voice: None,
             timeout_ms: 1000,
             command: Vec::new(),
+            runtime: None,
         }
     }
 
@@ -319,6 +362,19 @@ mod tests {
         assert!(local.validate().is_ok());
         local.api_key = Some("secret".to_string());
         assert!(local.validate().is_err());
-
+        let mut bundled = provider("local", ProviderKind::Tts);
+        bundled.endpoint = String::new();
+        bundled.api_key = None;
+        bundled.runtime = Some("bundled".to_string());
+        assert_eq!(bundled.summary().mode, "bundled");
+        assert!(bundled.validate().is_ok());
+        bundled.api_key = Some("secret".to_string());
+        assert!(bundled.validate().is_err());
+        bundled.api_key = None;
+        bundled.runtime = Some("magic".to_string());
+        assert!(bundled.validate().is_err());
+        bundled.runtime = Some("bundled".to_string());
+        bundled.command = vec!["echo".to_string()];
+        assert!(bundled.validate().is_err());
     }
 }

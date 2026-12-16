@@ -1,4 +1,4 @@
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -24,6 +24,9 @@ pub struct ModelManifest {
     pub kind: ProviderKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
+    /// Bundled runtime engine identifier for local inference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
     pub files: Vec<ModelFile>,
 }
 
@@ -31,6 +34,8 @@ pub struct ModelManifest {
 pub struct InstalledModel {
     pub name: String,
     pub kind: ProviderKind,
+    /// Bundled runtime engine declared by the model manifest.
+    pub runtime: Option<String>,
     pub dir: String,
     pub files: usize,
     pub license: Option<String>,
@@ -69,6 +74,19 @@ impl ModelManifest {
                 "model name '{}' must be a safe 1-64 character file name",
                 self.name
             )));
+        }
+        if let Some(runtime) = &self.runtime {
+            if runtime.is_empty()
+                || runtime.len() > 64
+                || !runtime
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+            {
+                return Err(AiError::Config(format!(
+                    "model runtime '{}' must be 1-64 characters of A-Z, a-z, 0-9, dot, underscore, hyphen",
+                    runtime
+                )));
+            }
         }
         if self.files.is_empty() {
             return Err(AiError::Config("model manifest has no files".to_string()));
@@ -132,7 +150,11 @@ fn hex_digest(bytes: &[u8]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn download(url: &str) -> Result<Vec<u8>, AiError> {
+fn download_to_file(
+    url: &str,
+    destination: &Path,
+    expected_sha256: &str,
+) -> Result<(), AiError> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(300))
@@ -154,16 +176,43 @@ fn download(url: &str) -> Result<Vec<u8>, AiError> {
             )));
         }
     }
-    let mut bytes = Vec::new();
-    response
+    let mut reader = response
         .into_reader()
-        .take(MAX_MODEL_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| AiError::Http(error.to_string()))?;
-    if bytes.len() as u64 > MAX_MODEL_FILE_BYTES {
-        return Err(AiError::Http("model file exceeds 4 GiB".to_string()));
+        .take(MAX_MODEL_FILE_BYTES + 1);
+    let mut file = std::fs::File::create(destination).map_err(|error| {
+        AiError::Io(format!("create {}: {error}", destination.display()))
+    })?;
+    let mut hasher = Sha256::new();
+    let mut total = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = reader
+            .read(&mut buffer)
+            .map_err(|error| AiError::Http(error.to_string()))?;
+        if read == 0 {
+            break;
+        }
+        total = total.saturating_add(read as u64);
+        if total > MAX_MODEL_FILE_BYTES {
+            return Err(AiError::Http("model file exceeds 4 GiB".to_string()));
+        }
+        hasher.update(&buffer[..read]);
+        file.write_all(&buffer[..read]).map_err(|error| {
+            AiError::Io(format!("write {}: {error}", destination.display()))
+        })?;
     }
-    Ok(bytes)
+    file.flush().map_err(|error| {
+        AiError::Io(format!("flush {}: {error}", destination.display()))
+    })?;
+    let digest = hasher.finalize();
+    let hex = hex_digest(&digest[..]);
+    if !hex.eq_ignore_ascii_case(expected_sha256) {
+        return Err(AiError::Protocol(format!(
+            "model file '{}' SHA-256 is {hex}, expected {expected_sha256}",
+            destination.display()
+        )));
+    }
+    Ok(())
 }
 
 /// Install a model manifest into a model root.
@@ -198,23 +247,13 @@ pub fn install_model(base_dir: &Path, manifest: &ModelManifest) -> Result<Instal
     let result = (|| -> Result<InstalledModel, AiError> {
         for file in &manifest.files {
             let relative = safe_relative(&file.path)?;
-            let bytes = download(&file.url)?;
-            let digest = hex_digest(&bytes);
-            if !digest.eq_ignore_ascii_case(&file.sha256) {
-                return Err(AiError::Protocol(format!(
-                    "model file '{}' SHA-256 is {digest}, expected {}",
-                    file.path, file.sha256
-                )));
-            }
             let destination = staging.join(&relative);
             if let Some(parent) = destination.parent() {
                 std::fs::create_dir_all(parent).map_err(|error| {
                     AiError::Io(format!("create {}: {error}", parent.display()))
                 })?;
             }
-            std::fs::write(&destination, bytes).map_err(|error| {
-                AiError::Io(format!("write {}: {error}", destination.display()))
-            })?;
+            download_to_file(&file.url, &destination, &file.sha256)?;
         }
         let manifest_bytes = serde_json::to_vec_pretty(manifest)
             .map_err(|error| AiError::Config(error.to_string()))?;
@@ -227,6 +266,7 @@ pub fn install_model(base_dir: &Path, manifest: &ModelManifest) -> Result<Instal
         Ok(InstalledModel {
             name: manifest.name.clone(),
             kind: manifest.kind,
+            runtime: manifest.runtime.clone(),
             dir: target.display().to_string(),
             files: manifest.files.len(),
             license: manifest.license.clone(),
@@ -270,6 +310,7 @@ pub fn list_models(base_dir: &Path) -> Result<Vec<InstalledModel>, AiError> {
         models.push(InstalledModel {
             name: manifest.name,
             kind: manifest.kind,
+            runtime: manifest.runtime,
             dir: path.display().to_string(),
             files: manifest.files.len(),
             license: manifest.license,
@@ -333,6 +374,7 @@ mod tests {
             name: "tiny-model".to_string(),
             kind: ProviderKind::Tts,
             license: Some("test".to_string()),
+            runtime: None,
             files: vec![
                 ModelFile {
                     path: "weights.bin".to_string(),
@@ -373,6 +415,7 @@ mod tests {
             name: "bad".to_string(),
             kind: ProviderKind::Stt,
             license: None,
+            runtime: None,
             files: vec![ModelFile {
                 path: "../escape".to_string(),
                 url: "http://example.invalid/a".to_string(),

@@ -1,13 +1,15 @@
-//! Capability-gated TTS/STT provider client for NinoCut.
+//! Capability-gated TTS/STT providers for NinoCut.
 //!
-//! This is the first stage of roadmap M15. It does not download or run models;
-//! it talks to a user-configured HTTP endpoint (a local model server or an
-//! explicitly configured remote service). Commands are explicit, the API key is
-//! redacted from every report, and no background network access exists.
+//! Providers run through an explicit HTTP(S) endpoint, a user-configured local
+//! command bridge, or the bundled offline pure-Rust inference runtime for
+//! verified installed models (Kokoro/Kitten TTS, Whisper/Parakeet STT).
+//! Commands are explicit, the API key is redacted from every report, and no
+//! background network access exists.
 
 mod config;
 mod http;
 mod huggingface;
+pub mod local;
 mod models;
 mod presets;
 
@@ -17,8 +19,9 @@ pub use config::{
 };
 pub use http::{synthesize, transcribe, TtsRequest};
 pub use huggingface::resolve_huggingface_manifest;
+pub use local::default_models_root;
 pub use models::{install_model, list_models, ModelFile, ModelManifest, InstalledModel};
-pub use presets::{curated_presets, find_preset, ModelPreset};
+pub use presets::{curated_presets, find_preset, resolve_preset_manifest, ModelPreset, PresetFile};
 
 use serde::{Deserialize, Serialize};
 

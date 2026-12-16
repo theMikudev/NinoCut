@@ -1,8 +1,9 @@
 # Internal security audit
 
-Date: 2026-12-15
-Scope: repository source, CLI surface, plugins, install/update, daemon, FFmpeg
-and font payloads. This is an internal review, not an independent audit.
+Date: 2026-12-15 (revised 2026-12-16 for M14/M15)
+Scope: repository source, CLI surface, plugins, install/update, daemon, native
+media codecs, bundled offline AI inference, and font payloads. This is an
+internal review, not an independent audit.
 
 Revision: after the first v0.1.0 audit, the GitHub release install path and its
 trust boundary are documented here, and the release evidence was rebuilt from
@@ -42,6 +43,14 @@ verified by SHA-256 before execution.
   `ai providers` reports `has_api_key`, never the key. `ai models install`
   downloads only user-supplied manifest files, verifies SHA-256, rejects
   traversal, and publishes atomically. No background requests run.
+- Bundled AI inference runs only for explicit `runtime: "bundled"` providers.
+  Before loading, the engine validates the model directory name, manifest
+  schema/kind/runtime/identity, safe relative paths, and re-verifies the
+  SHA-256 of every manifest file. Inference executed through pure-Rust
+  tract/candle on CPU with no network, subprocess, or FFI; the Kitten ONNX
+  graph rewrite is gated on exact pinned-layout validation and random nodes
+  receive fixed seeds. Malformed model/WAV input is bounded and returns typed
+  errors.
 
 ## Evidence
 
@@ -65,9 +74,10 @@ verified by SHA-256 before execution.
 - 2-hour soak `docs/soak-report.json`: completed, 180,695 frames, 0 errors,
   0 determinism mismatches, 31.86 MiB cache under the 32 MiB budget, 47.06 MiB
   peak RSS (harness commit 0d3e99e).
-- FFmpeg and the OFL font are embedded/offline. The only HTTP client is
-  `crates/ninocut-cli/src/github_install.rs`, used solely by the explicit
-  `install --github` command; there is no automatic update feed.
+- The OFL font is embedded. Media codecs are native Rust (M14 removed the
+  FFmpeg sidecar). Network access exists only in explicit commands: release
+  install/update, configured HTTP AI providers, and SHA-256-verified model
+  manifest/preset download/resolve. Bundled AI inference is offline.
 - No credentials or secrets are stored in the repository.
 
 ## Findings
@@ -81,8 +91,10 @@ network path and the v0.1.1 release process builds from the tagged tree with
 Residual risks:
 
 - Native plugins have host privileges; only enable reviewed libraries.
-- The FFmpeg payload is a prebuilt LGPL shared build; its independent supply
-  chain and advisory status are not verified by this review.
+- AI model weights are downloaded from pinned upstream URLs and verified by
+  SHA-256 before install and again at load time; they are not re-signed. tract
+  and candle parse untrusted model bytes, so a panic or DoS bug in a parser
+  would affect the process.
 - `cargo audit` / `cargo deny` are not available in the offline toolchain, so a
   dependency advisory scan was not run.
 - Session record creation and project-pointer updates are check-then-act; two

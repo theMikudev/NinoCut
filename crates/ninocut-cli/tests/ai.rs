@@ -309,3 +309,122 @@ fn ai_models_resolve_a_huggingface_manifest() {
     server.join().unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }
+
+
+#[test]
+fn bundled_provider_reports_mode_and_missing_model_is_typed() {
+    let root = temp_dir("bundled");
+    let models = root.join("models");
+    std::fs::create_dir_all(&models).unwrap();
+    let config = root.join("ai.json");
+    std::fs::write(
+        &config,
+        serde_json::json!({
+            "schema": "ninocut.ai/v1",
+            "providers": [{
+                "id": "local-tts",
+                "kind": "tts",
+                "model": "kokoro-82m",
+                "endpoint": "",
+                "runtime": "bundled"
+            }, {
+                "id": "local-stt",
+                "kind": "stt",
+                "model": "parakeet-tdt-0.6b-v2",
+                "endpoint": "",
+                "runtime": "bundled"
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let command = |args: &[&str]| -> Value {
+        let output = Command::new(env!("CARGO_BIN_EXE_ninocut"))
+            .args(args)
+            .env("NINOCUT_MODELS_DIR", &models)
+            .output()
+            .expect("run ninocut");
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+            panic!(
+                "invalid JSON: {error}\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+        })
+    };
+    let providers = command(&[
+        "ai",
+        "providers",
+        "--config",
+        config.to_str().unwrap(),
+        "--json",
+    ]);
+    let providers = ok(&providers);
+    assert_eq!(providers["providers"][0]["mode"], "bundled");
+    assert_eq!(providers["providers"][0]["has_api_key"], false);
+    assert_eq!(providers["providers"][1]["mode"], "bundled");
+
+    let audio = root.join("out.wav");
+    let tts = command(&[
+        "ai",
+        "tts",
+        "--provider",
+        "local-tts",
+        "--text",
+        "hello",
+        "--output",
+        audio.to_str().unwrap(),
+        "--config",
+        config.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(tts["ok"], false);
+    assert_eq!(tts["error"]["code"], "not_found");
+
+    let wav = root.join("input.wav");
+    std::fs::write(&wav, b"RIFF-not-inspected-model-missing").unwrap();
+    let transcript = root.join("out.txt");
+    let stt = command(&[
+        "ai",
+        "stt",
+        "--provider",
+        "local-stt",
+        "--audio",
+        wav.to_str().unwrap(),
+        "--output",
+        transcript.to_str().unwrap(),
+        "--config",
+        config.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(stt["ok"], false);
+    assert_eq!(stt["error"]["code"], "not_found");
+
+    let invalid_config = root.join("invalid.json");
+    std::fs::write(
+        &invalid_config,
+        serde_json::json!({
+            "schema": "ninocut.ai/v1",
+            "providers": [{
+                "id": "bad",
+                "kind": "tts",
+                "model": "kokoro-82m",
+                "endpoint": "",
+                "runtime": "magic"
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let invalid = command(&[
+        "ai",
+        "providers",
+        "--config",
+        invalid_config.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(invalid["ok"], false);
+    assert_eq!(invalid["error"]["code"], "invalid_argument");
+    std::fs::remove_dir_all(root).unwrap();
+}
+

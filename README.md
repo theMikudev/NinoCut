@@ -84,9 +84,9 @@ current release version.
   multi-GPU split planning.
 - **Plugins + marketplace:** WASM effect host, opt-in native ABI host, signed
   marketplace indexes.
-- **AI audio:** TTS/STT HTTP providers, local command bridge, curated
-  Kokoro/Kitten/Whisper/Parakeet model presets, and verified model installation
-  from manifests/HuggingFace metadata.
+- **AI audio:** TTS/STT HTTP providers, local command bridge, bundled offline
+  inference runtime for verified Kokoro/Kitten TTS and Whisper/Parakeet STT
+  models, curated pinned presets, and SHA-256-verified model installation.
 - **Agent skills:** video creation, rendering, HTML scenes, motion graphics, 3D
   scenes, visual inspection, and plugin usage.
 

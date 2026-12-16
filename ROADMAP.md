@@ -8,14 +8,13 @@
 > rasterization, resources, schemas, and the local daemon are implemented.
 > Clean Windows validation runs on GitHub-hosted `windows-latest`, context-free
 > audits passed after fixes, and code signing is waived by user decision
-> (2026-12-15). Post-1.0 milestones M12-M17 are tracked below: concurrent
-> sessions and the HTML/CSS-only bridge are implemented; native codecs and
-> TTS/STT are in progress; M16 release-artifact scope is accepted; M17
-> repository presentation and GitHub automation are implemented. GPU 3D,
-> partial region re-render, split rendering, an embedded LGPL FFmpeg build, and
-> the 2-hour soak are implemented.
+> (2026-12-15). Post-1.0 milestones M12-M17 are implemented: concurrent
+> sessions, the HTML/CSS-only bridge, native codecs, and the bundled offline
+> TTS/STT runtime; M16 release-artifact scope is accepted and M17 repository
+> presentation and GitHub automation are implemented. GPU 3D, partial region
+> re-render, split rendering, and the 2-hour soak are implemented.
 >
-> Last updated: 2026-12-15.
+> Last updated: 2026-12-16.
 
 NinoCut is a headless, AI-native video editor written in Rust. It compiles
 HTML/CSS/JS, 2D motion graphics, video, audio, and glTF 3D content into one
@@ -555,21 +554,32 @@ FFmpeg sidecar archive, installer extraction, legacy `ninocut-video` crate,
 CI FFmpeg dependency, and CLI runtime FFmpeg dependency were removed. ADR
 0010.
 
-### M15 - AI audio providers (TTS/STT) (in progress)
+### M15 - AI audio providers (TTS/STT) (implemented)
 
 Implemented: `ninocut.ai/v1` provider config, `ai providers`, `ai tts`,
 `ai stt`, an HTTP(S) endpoint client with optional bearer key, response size
 limits, key redaction, and mock-server tests. `ai models install/list`
-downloads SHA-256-verified files from a manifest into a staging directory and
-publishes atomically; `ai models resolve` builds a manifest from a
-HuggingFace repo's LFS SHA-256 metadata. Providers can also use a local
-command bridge (`command: [program, args...]` with text/input/output
-placeholders) to run a user-installed model CLI offline. Curated presets
-(`ai models presets`, `ai models install-preset <id>`) cover Kokoro-82M,
-Kitten TTS Nano 0.8, Whisper tiny/base/small/medium/large-v3, and Parakeet TDT
-0.6B v2; the HuggingFace resolver reads live `lfs.sha256` metadata with
-`?blobs=true`. Remaining: bundled inference runtime (execution currently uses
-the explicit local command or HTTP bridge).
+streams SHA-256-verified files into a staging directory and publishes
+atomically; `ai models resolve` builds a manifest from a HuggingFace repo's
+LFS SHA-256 metadata. Providers can also use a local command bridge
+(`command: [program, args...]` with text/input/output placeholders) to run a
+user-installed model CLI offline.
+
+The bundled offline runtime executes verified installed models when a provider
+sets `runtime: "bundled"`: Kokoro-82M ONNX (style voice selection, 510-token
+chunking, misaki US gold G2P), Kitten TTS Nano 0.8 ONNX (NPZ voices, IPA
+tokenizer, validated alignment-graph rewrite, fixed random seeds), Whisper
+tiny/base/small/medium/large-v3 (candle CPU safetensors, local mel filterbank,
+byte-level BPE greedy decoding in 30-second chunks), and Parakeet TDT 0.6B v2
+ONNX (NeMo log-mel frontend with ONNX/fallback, encoder with external data,
+TDT greedy decoder). TTS emits 24 kHz mono PCM16 WAV; STT accepts PCM16 WAV,
+downmixes to mono, and resamples to 16 kHz. Every model load checks the
+manifest schema, kind, runtime, model identity, file paths, and SHA-256 of
+every manifest file. Curated presets (`ai models presets`,
+`ai models install-preset <id>`) cover Kokoro-82M, Kitten TTS Nano 0.8,
+Whisper tiny/base/small/medium/large-v3, and Parakeet TDT 0.6B v2 with pinned
+repository paths and SHA-256 hashes, so preset installation needs no metadata
+API call. ADR 0012.
 
 ### M16 - Release artifact set (implemented)
 

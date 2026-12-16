@@ -34,6 +34,9 @@ pub fn synthesize(provider: &Provider, request: &TtsRequest<'_>) -> Result<Vec<u
     if request.text.trim().is_empty() {
         return Err(AiError::Config("TTS text must not be empty".to_string()));
     }
+    if provider.runtime.as_deref() == Some("bundled") {
+        return crate::local::synthesize_local(provider, request);
+    }
     if !provider.command.is_empty() {
         return synthesize_command(provider, request);
     }
@@ -96,6 +99,9 @@ pub fn transcribe(provider: &Provider, audio: &[u8]) -> Result<String, AiError> 
     }
     if audio.len() as u64 > MAX_AUDIO_BYTES {
         return Err(AiError::Config("STT audio exceeds 256 MiB".to_string()));
+    }
+    if provider.runtime.as_deref() == Some("bundled") {
+        return crate::local::transcribe_local(provider, audio);
     }
     if !provider.command.is_empty() {
         return transcribe_command(provider, audio);
@@ -372,6 +378,7 @@ mod tests {
             voice: Some("voice-a".to_string()),
             timeout_ms: 5000,
             command: Vec::new(),
+            runtime: None,
         }
     }
 
@@ -442,6 +449,7 @@ mod tests {
             voice: None,
             timeout_ms: 5000,
             command: vec!["cmd".to_string(), "/C".to_string(), "echo".to_string(), "hello".to_string()],
+            runtime: None,
         };
         assert_eq!(transcribe(&stt, b"audio").unwrap(), "hello");
         let tts = Provider {
@@ -454,6 +462,7 @@ mod tests {
             voice: None,
             timeout_ms: 5000,
             command: vec!["cmd".to_string(), "/C".to_string(), "echo".to_string(), "RIFFcmd".to_string()],
+            runtime: None,
         };
         let audio = synthesize(
             &tts,

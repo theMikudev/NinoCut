@@ -19,7 +19,8 @@ network listener except the loopback daemon, which requires a per-session token.
 | GitHub release install/update | Explicit opt-in `install --github OWNER/REPO` and `update`; HTTPS release metadata and asset; GitHub asset digest or same-release SHA-256 required before executing/installing the download; size limits; installed self-update schedules a separate updater helper instead of replacing the running executable; unsigned executable |
 | Portable assets | Portable EXE loads the embedded OFL font from memory; all input/output media decoding uses native Rust codecs with no external sidecar; no network access |
 | AI audio providers | Explicit `ai tts`/`ai stt` commands only; user-configured HTTP(S) endpoint, optional bearer key stored in the user config and redacted from reports; response size limits; no background access |
-| AI model download | Explicit `ai models install` and `ai models install-preset`; HuggingFace metadata requires a SHA-256 for every selected file; manifest files must use HTTP(S), are SHA-256 verified, path-checked, size-limited, staged, and atomically published; no background download |
+| Bundled AI inference | Explicit `runtime: "bundled"` providers only; installed model directory name validated, manifest schema/kind/runtime/identity checked, every manifest file path normalized and SHA-256 re-verified before loading; ONNX/safetensors bytes and WAV input are treated as untrusted with size caps (256 MiB audio, 64 KiB TTS text, 4 GiB per model file); pure-Rust tract/candle execution on CPU with no network, subprocess, or FFI; Kitten graph rewrite is applied only after exact pinned-layout validation; seeded random nodes keep TTS deterministic |
+| AI model download | Explicit `ai models install` and `ai models install-preset`; curated presets carry pinned SHA-256 hashes (no metadata API needed), and `ai models resolve` requires a SHA-256 for every selected file; manifest files must use HTTP(S), are path-checked, streamed to staging files with a 4 GiB cap, verified incrementally by SHA-256, and atomically published; no background download |
 
 ## Resource limits
 
@@ -43,9 +44,11 @@ network listener except the loopback daemon, which requires a per-session token.
   before enabling native ones.
 - No telemetry and no background network access. Network is used only by
   explicit commands: `install --github` and `update` (digest/checksum-verified
-  release downloads), configured TTS/STT endpoints (`ai tts`/`ai stt`), and
-  SHA-256-verified model manifest/preset downloads (`ai models install`,
-  `ai models install-preset`). Everything else is offline or embedded.
+  release downloads), configured HTTP TTS/STT endpoints (`ai tts`/`ai stt`),
+  and SHA-256-verified model manifest/preset downloads (`ai models install`,
+  `ai models install-preset`, `ai models resolve`). Bundled inference
+  (`runtime: "bundled"`), local command providers, and all other commands are
+  offline.
 
 Report a vulnerability privately to the maintainer rather than filing a public
 issue with a working exploit.
