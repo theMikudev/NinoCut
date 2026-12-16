@@ -588,7 +588,10 @@ Curated presets (`ai models presets`, `ai models install-preset <id>`) cover
 Kokoro-82M, Kitten TTS Nano 0.8, Whisper tiny/base/small/medium/large-v3, and
 Parakeet TDT 0.6B v2 with immutable commit-revision URLs and SHA-256 hashes, so
 preset installation needs no metadata API call and cannot drift with upstream
-branch updates. ADR 0012.
+branch updates. Real-model smoke verified deterministic Kitten/Kokoro WAV
+hashes, Whisper/Parakeet transcripts, and identical Parakeet output on
+AVX-512, FMA/AVX2-only (AMD EPYC 7763), and QEMU Haswell (no AVX-512) CPUs.
+ADR 0012.
 
 ### M16 - Release artifact set (implemented)
 
