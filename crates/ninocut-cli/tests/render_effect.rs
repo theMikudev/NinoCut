@@ -71,7 +71,14 @@ use ninocut_plugins::{
 use ninocut_render::Frame;
 use ninocut_scene::Node;
 
-fn render_effect(project_path: &std::path::Path, output_path: &std::path::Path, plugin_root: &std::path::Path, session: &common::TestSession, params: &str) {
+fn render_effect_with_plugin(
+    project_path: &std::path::Path,
+    output_path: &std::path::Path,
+    plugin_root: &std::path::Path,
+    session: &common::TestSession,
+    plugin_id: &str,
+    params: &str,
+) {
     let output = session
         .command()
         .env("NINOCUT_PLUGIN_ROOT", plugin_root)
@@ -86,7 +93,7 @@ fn render_effect(project_path: &std::path::Path, output_path: &std::path::Path, 
             "--backend",
             "cpu",
             "--effect-plugin",
-            "com.example.xor",
+            plugin_id,
             "--effect-params",
             params,
             "--json",
@@ -100,6 +107,23 @@ fn render_effect(project_path: &std::path::Path, output_path: &std::path::Path, 
         "effect render failed: stdout={} stderr={}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn render_effect(
+    project_path: &std::path::Path,
+    output_path: &std::path::Path,
+    plugin_root: &std::path::Path,
+    session: &common::TestSession,
+    params: &str,
+) {
+    render_effect_with_plugin(
+        project_path,
+        output_path,
+        plugin_root,
+        session,
+        "com.example.xor",
+        params,
     );
 }
 
@@ -164,5 +188,68 @@ fn render_applies_a_sandboxed_wasm_effect_plugin_with_hex_and_json_params() {
     let pixel = frame.pixel(4, 4).unwrap();
     assert!(pixel[0] < 16, "red was not XORed with JSON params: {pixel:?}");
     assert!(pixel[1] > 240 && pixel[2] > 240, "expected cyan, got {pixel:?}");
+    assert_eq!(pixel[3], 255);
+}
+
+#[test]
+fn sdk_built_template_plugin_installs_and_renders_with_json_params() {
+    use ninocut_plugin_builder::builder::{build, BuildRequest};
+
+    let session = common::TestSession::new("sdk-effect");
+    let root = session.root.clone();
+    let plugin_source = root.join("plugin");
+    std::fs::create_dir_all(&plugin_source).unwrap();
+    let template = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/template");
+    for name in ["marketplace.json", "README.md", "effect.ncut"] {
+        std::fs::copy(template.join(name), plugin_source.join(name)).unwrap();
+    }
+    let outcome = build(&BuildRequest {
+        dir: plugin_source.clone(),
+        out: None,
+        check: false,
+    })
+    .expect("build SDK template plugin");
+    assert!(plugin_source.join("plugin.wasm").is_file());
+    assert_eq!(outcome.metadata.id, "com.example.brightness");
+
+    let plugin_root = root.join("plugins");
+    let install = session
+        .command()
+        .env("NINOCUT_PLUGIN_ROOT", &plugin_root)
+        .args(["plugin", "install"])
+        .arg(&plugin_source)
+        .args(["--version", "1.0.0", "--json"])
+        .output()
+        .expect("install SDK plugin");
+    assert!(
+        install.status.success(),
+        "plugin install failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&install.stdout),
+        String::from_utf8_lossy(&install.stderr)
+    );
+    let installed = common::json(&install);
+    assert_eq!(common::ok(&installed)["id"], "com.example.brightness");
+
+    let mut project = Project::new("SDK Effect", 8.0, 8.0).unwrap();
+    let mut rect = Node::rect(NodeId::new("box").unwrap(), Vec2::new(8.0, 8.0));
+    rect.material.fill = Some(Color::from_srgba8(255, 0, 0, 255));
+    project.scene.add_node(rect).unwrap();
+    let project_path = root.join("project.json");
+    project.save(&project_path).unwrap();
+
+    let output_path = root.join("sdk-effect.png");
+    render_effect_with_plugin(
+        &project_path,
+        &output_path,
+        &plugin_root,
+        &session,
+        "com.example.brightness",
+        r#"{"brightness":0.2,"contrast":1.0}"#,
+    );
+    let frame = Frame::load_png(&output_path).unwrap();
+    let pixel = frame.pixel(4, 4).unwrap();
+    assert!(pixel[0] >= 250, "red channel should stay bright: {pixel:?}");
+    assert!((48..=54).contains(&pixel[1]), "unexpected green channel: {pixel:?}");
+    assert!((48..=54).contains(&pixel[2]), "unexpected blue channel: {pixel:?}");
     assert_eq!(pixel[3], 255);
 }

@@ -36,6 +36,7 @@ zip = { version = "2.2", default-features = false, features = ["deflate"] }
 sysinfo = { version = "0.36", default-features = false, features = ["system"] }
 
 [dev-dependencies]
+ninocut-plugin-builder = { path = "../../sdk/builder" }
 wat = "1"
 
 [target.'cfg(windows)'.dependencies]

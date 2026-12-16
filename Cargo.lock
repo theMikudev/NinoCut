@@ -2135,6 +2135,7 @@ dependencies = [
  "ninocut-engine",
  "ninocut-install",
  "ninocut-otio",
+ "ninocut-plugin-builder",
  "ninocut-plugins",
  "ninocut-render",
  "ninocut-resource",
