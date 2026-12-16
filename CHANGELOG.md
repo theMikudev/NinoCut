@@ -15,6 +15,12 @@ may contain breaking changes.
 
 ### Added
 
+- Native VP9/Opus WebM (M14): `ninocut-codec` now encodes and decodes native
+  VP9 video and Opus audio in a deterministic in-repo WebM/EBML subset using the
+  pure-Rust `rusty_vp9` 0.3.0 and `rusty-opus` 1.2.1 crates. New `codec webm`
+  command encodes PNG sequences with optional Opus WAV audio; `codec frames`
+  decodes native WebM to PNG frames and WAV audio; `codec probe` reports
+  `webm`.
 - Adaptive per-session resource limiter: `session start` now defaults to auto
   mode (periodic system/process sampling, minimum allocation floor, fair share
   across live sessions), supports `--no-limit`, `--limit-ram SIZE`,

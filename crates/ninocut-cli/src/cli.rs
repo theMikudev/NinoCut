@@ -465,6 +465,31 @@ pub enum CodecCommand {
         audio_codec: String,
     },
 
+    /// Encode a PNG sequence as a native VP9/Opus WebM.
+    Webm {
+        /// Directory containing frame-000000.png, ...
+        input: PathBuf,
+
+        /// Destination WebM file.
+        output: PathBuf,
+
+        /// Frame rate as an integer or fraction.
+        #[arg(long, default_value = "30", value_name = "RATE")]
+        fps: String,
+
+        /// Quality 1-100 mapped to VP9 video quality (higher is better).
+        #[arg(long, default_value_t = 80, value_name = "QUALITY")]
+        quality: u8,
+
+        /// Optional PCM16 WAV soundtrack to encode as native Opus.
+        #[arg(long, value_name = "FILE")]
+        audio: Option<PathBuf>,
+
+        /// Opus audio quality 1-100 (higher is better).
+        #[arg(long, default_value_t = 80, value_name = "QUALITY")]
+        audio_quality: u8,
+    },
+
     /// Encode a PNG sequence as a native MJPEG MP4.
     Mp4 {
         /// Directory containing frame-000000.png, ...
@@ -539,6 +564,7 @@ impl CodecCommand {
         match self {
             Self::Probe { .. } => "codec.probe",
             Self::H264 { .. } => "codec.h264",
+            Self::Webm { .. } => "codec.webm",
             Self::Mp4 { .. } => "codec.mp4",
             Self::Avi { .. } => "codec.avi",
             Self::Frames { .. } => "codec.frames",

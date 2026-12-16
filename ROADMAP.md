@@ -542,11 +542,13 @@ table, and sample bounds), native H.264/PCM MP4 encode/decode through the
 pure-Rust `rusty_h264` Constrained Baseline encoder/decoder (BT.709 limited
 4:2:0, AVCC/`avcC` sample entries, edge-padded odd dimensions), native
 AAC-LC audio through `rusty_aac` with `mp4a`/`esds` entries and edit-list
-priming/trim, PCM16 WAV, and magic-byte probing, with typed unsupported errors
-and `codec probe`/`codec apng`/`codec avi`/`codec frames`/`codec mp4`/`codec
-h264` CLI commands. Remaining: VP9/Opus WebM, remaining MP4 formats and
-WebM/MKV containers, then the coverage/determinism/performance gates before
-removing FFmpeg. ADR 0010.
+priming/trim, native VP9 video and Opus audio in a deterministic WebM/EBML
+subset through `rusty_vp9` and `rusty-opus`, PCM16 WAV, and magic-byte
+probing, with typed unsupported errors and `codec probe`/`codec apng`/`codec
+avi`/`codec frames`/`codec mp4`/`codec h264`/`codec webm` CLI commands.
+Remaining: remaining MP4 formats and MKV containers, then the
+coverage/determinism/performance gates and removing the FFmpeg fallback. ADR
+0010.
 
 ### M15 - AI audio providers (TTS/STT) (in progress)
 

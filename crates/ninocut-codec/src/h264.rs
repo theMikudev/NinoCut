@@ -249,69 +249,10 @@ pub(crate) fn decode_stream_to_frames(
     Ok(frames)
 }
 
-fn clamp_channel(value: i32) -> u8 {
-    value.clamp(0, 255) as u8
-}
-
 /// Convert one RGBA frame to a 4:2:0 YUV frame at the padded even size.
 fn rgba_to_yuv(frame: &Frame, padded_width: usize, padded_height: usize) -> Result<YuvFrame, CodecError> {
-    if padded_width == 0 || padded_height == 0 || padded_width % 2 != 0 || padded_height % 2 != 0 {
-        return Err(CodecError::InvalidFrame(
-            "H.264 frame dimensions must be positive and even after padding".to_string(),
-        ));
-    }
-    let chroma_width = padded_width / 2;
-    let chroma_height = padded_height / 2;
-    let luma_len = padded_width
-        .checked_mul(padded_height)
-        .ok_or_else(|| CodecError::Unsupported("H.264 frame dimensions overflow".to_string()))?;
-    let chroma_len = chroma_width
-        .checked_mul(chroma_height)
-        .ok_or_else(|| CodecError::Unsupported("H.264 frame dimensions overflow".to_string()))?;
-    let mut y = vec![0u8; luma_len];
-    let mut u = vec![128u8; chroma_len];
-    let mut v = vec![128u8; chroma_len];
-    let width = frame.width();
-    let height = frame.height();
-    let rgba = frame.rgba();
-    let sample = |x: usize, y: usize| -> [u8; 3] {
-        let sx = x.min(width as usize - 1);
-        let sy = y.min(height as usize - 1);
-        let index = (sy * width as usize + sx) * 4;
-        [rgba[index], rgba[index + 1], rgba[index + 2]]
-    };
-    for cy in 0..chroma_height {
-        for cx in 0..chroma_width {
-            let base_x = cx * 2;
-            let base_y = cy * 2;
-            let mut sum_r = 0i32;
-            let mut sum_g = 0i32;
-            let mut sum_b = 0i32;
-            for dy in 0..2 {
-                for dx in 0..2 {
-                    let [r, g, b] = sample(base_x + dx, base_y + dy);
-                    let ri = i32::from(r);
-                    let gi = i32::from(g);
-                    let bi = i32::from(b);
-                    sum_r += ri;
-                    sum_g += gi;
-                    sum_b += bi;
-                    let y_full = (54 * ri + 183 * gi + 19 * bi + 128) >> 8;
-                    let luma = 16 + ((219 * y_full + 127).div_euclid(255));
-                    y[(base_y + dy) * padded_width + base_x + dx] = clamp_channel(luma);
-                }
-            }
-            let r = sum_r / 4;
-            let g = sum_g / 4;
-            let b = sum_b / 4;
-            let cb_full = (-29 * r - 99 * g + 128 * b + 128) >> 8;
-            let cr_full = (128 * r - 116 * g - 12 * b + 128) >> 8;
-            let cb = 128 + ((224 * cb_full + 127).div_euclid(255));
-            let cr = 128 + ((224 * cr_full + 127).div_euclid(255));
-            u[cy * chroma_width + cx] = clamp_channel(cb);
-            v[cy * chroma_width + cx] = clamp_channel(cr);
-        }
-    }
+    let ([y, u, v], _strides) =
+        crate::yuv::rgba_to_yuv420(frame, padded_width, padded_height, "H.264")?;
     Ok(YuvFrame {
         width: padded_width,
         height: padded_height,
@@ -322,38 +263,16 @@ fn rgba_to_yuv(frame: &Frame, padded_width: usize, padded_height: usize) -> Resu
 }
 
 fn yuv_to_rgba(yuv: &YuvFrame, width: u32, height: u32) -> Result<Frame, CodecError> {
-    let width_usize = width as usize;
-    let height_usize = height as usize;
-    if yuv.width < width_usize || yuv.height < height_usize {
-        return Err(CodecError::Decode(format!(
-            "H.264 frame is {}x{}, smaller than declared {width}x{height}",
-            yuv.width, yuv.height
-        )));
-    }
-    if !yuv.is_valid() {
-        return Err(CodecError::Decode(
-            "H.264 decoder returned an invalid YUV frame".to_string(),
-        ));
-    }
     let chroma_stride = yuv.width / 2;
-    let mut rgba = vec![255u8; width_usize * height_usize * 4];
-    for row in 0..height_usize {
-        for col in 0..width_usize {
-            let luma = i32::from(yuv.y[row * yuv.width + col]);
-            let c = luma - 16;
-            let d = i32::from(yuv.u[(row / 2) * chroma_stride + col / 2]) - 128;
-            let e = i32::from(yuv.v[(row / 2) * chroma_stride + col / 2]) - 128;
-            let r = (298 * c + 459 * e + 128) >> 8;
-            let g = (298 * c - 55 * d - 136 * e + 128) >> 8;
-            let b = (298 * c + 541 * d + 128) >> 8;
-            let index = (row * width_usize + col) * 4;
-            rgba[index] = clamp_channel(r);
-            rgba[index + 1] = clamp_channel(g);
-            rgba[index + 2] = clamp_channel(b);
-            rgba[index + 3] = 255;
-        }
-    }
-    Frame::new(width, height, rgba)
+    crate::yuv::yuv420_to_rgba(
+        [yuv.y.as_slice(), yuv.u.as_slice(), yuv.v.as_slice()],
+        [yuv.width, chroma_stride, chroma_stride],
+        yuv.width,
+        yuv.height,
+        width,
+        height,
+        "H.264",
+    )
 }
 
 /// Encode frames with `rusty_h264` and return AVCC samples plus stream config.

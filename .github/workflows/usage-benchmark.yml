@@ -90,6 +90,10 @@ jobs:
           }
           git commit -m "docs: update usage benchmark report"
           if ($LASTEXITCODE -ne 0) { throw "git commit failed" }
+          # Cargo may rewrite lockfile line endings or tracked generated files
+          # during the release build; discard those before rebasing the report.
+          git reset --hard HEAD
+          if ($LASTEXITCODE -ne 0) { throw "git reset failed" }
           git pull --rebase origin main
           if ($LASTEXITCODE -ne 0) { throw "git pull --rebase failed" }
           git push origin HEAD:main

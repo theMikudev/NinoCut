@@ -11,10 +11,34 @@ pub enum ContainerFormat {
     Wav,
     Avi,
     Mp4,
+    Webm,
     Unknown,
 }
 
 const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+const EBML_MAGIC: [u8; 4] = [0x1a, 0x45, 0xdf, 0xa3];
+const PROBE_PREFIX_BYTES: usize = 4096;
+
+fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
+    if prefix.starts_with(&PNG_MAGIC) {
+        ContainerFormat::Png
+    } else if prefix.len() >= 12 && &prefix[0..4] == b"RIFF" && &prefix[8..12] == b"WAVE" {
+        ContainerFormat::Wav
+    } else if prefix.len() >= 12 && &prefix[0..4] == b"RIFF" && &prefix[8..12] == b"AVI " {
+        ContainerFormat::Avi
+    } else if prefix.len() >= 8 && &prefix[4..8] == b"ftyp" {
+        ContainerFormat::Mp4
+    } else if prefix.starts_with(&EBML_MAGIC) {
+        match crate::webm::probe_ebml_doctype(prefix) {
+            crate::webm::DocTypeProbe::Webm | crate::webm::DocTypeProbe::Incomplete => {
+                ContainerFormat::Webm
+            }
+            crate::webm::DocTypeProbe::Other => ContainerFormat::Unknown,
+        }
+    } else {
+        ContainerFormat::Unknown
+    }
+}
 
 /// Identify a file or numbered PNG sequence by magic bytes.
 pub fn probe_path(path: &Path) -> Result<ContainerFormat, CodecError> {
@@ -33,20 +57,72 @@ pub fn probe_path(path: &Path) -> Result<ContainerFormat, CodecError> {
     }
     let mut file = std::fs::File::open(path)
         .map_err(|error| CodecError::Io(format!("open {}: {error}", path.display())))?;
-    let mut prefix = [0u8; 12];
-    let read = file
-        .read(&mut prefix)
-        .map_err(|error| CodecError::Io(format!("read {}: {error}", path.display())))?;
+    let mut prefix = [0u8; PROBE_PREFIX_BYTES];
+    let mut read = 0usize;
+    while read < prefix.len() {
+        match file.read(&mut prefix[read..]) {
+            Ok(0) => break,
+            Ok(count) => read += count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                return Err(CodecError::Io(format!("read {}: {error}", path.display())));
+            }
+        }
+    }
     let prefix = &prefix[..read];
-    Ok(if prefix.starts_with(&PNG_MAGIC) {
-        ContainerFormat::Png
-    } else if prefix.len() >= 12 && &prefix[0..4] == b"RIFF" && &prefix[8..12] == b"WAVE" {
-        ContainerFormat::Wav
-    } else if prefix.len() >= 12 && &prefix[0..4] == b"RIFF" && &prefix[8..12] == b"AVI " {
-        ContainerFormat::Avi
-    } else if prefix.len() >= 8 && &prefix[4..8] == b"ftyp" {
-        ContainerFormat::Mp4
-    } else {
-        ContainerFormat::Unknown
-    })
+    Ok(classify_prefix(prefix))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ContainerFormat, classify_prefix};
+
+    fn ebml_prefix_with_doctype(doc_type: &[u8]) -> Vec<u8> {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&[0x42, 0x82, 0x80 | (doc_type.len() as u8)]);
+        payload.extend_from_slice(doc_type);
+        let mut out = vec![0x1a, 0x45, 0xdf, 0xa3, 0x80 | (payload.len() as u8)];
+        out.extend_from_slice(&payload);
+        out
+    }
+
+    #[test]
+    fn classifies_container_prefixes() {
+        assert_eq!(classify_prefix(&[]), ContainerFormat::Unknown);
+        assert_eq!(
+            classify_prefix(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]),
+            ContainerFormat::Png
+        );
+        let mut riff = vec![0u8; 12];
+        riff[0..4].copy_from_slice(b"RIFF");
+        riff[8..12].copy_from_slice(b"WAVE");
+        assert_eq!(classify_prefix(&riff), ContainerFormat::Wav);
+        riff[8..12].copy_from_slice(b"AVI ");
+        assert_eq!(classify_prefix(&riff), ContainerFormat::Avi);
+        let mut mp4 = vec![0u8; 12];
+        mp4[4..8].copy_from_slice(b"ftyp");
+        assert_eq!(classify_prefix(&mp4), ContainerFormat::Mp4);
+        assert_eq!(classify_prefix(b"not a container"), ContainerFormat::Unknown);
+    }
+
+    #[test]
+    fn classifies_webm_and_rejects_other_ebml_doctypes() {
+        assert_eq!(
+            classify_prefix(&ebml_prefix_with_doctype(b"webm")),
+            ContainerFormat::Webm
+        );
+        assert_eq!(
+            classify_prefix(&ebml_prefix_with_doctype(b"WEBM")),
+            ContainerFormat::Webm
+        );
+        assert_eq!(
+            classify_prefix(&ebml_prefix_with_doctype(b"matroska")),
+            ContainerFormat::Unknown
+        );
+        // Truncated EBML header after the magic falls back to Webm by magic.
+        assert_eq!(
+            classify_prefix(&[0x1a, 0x45, 0xdf, 0xa3, 0x84]),
+            ContainerFormat::Webm
+        );
+    }
 }

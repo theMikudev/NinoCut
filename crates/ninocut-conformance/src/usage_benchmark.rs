@@ -649,11 +649,11 @@ pub fn render_usage_svg(report: &UsageBenchmarkReport) -> String {
     };
     let footer = match report.primary_result() {
         Some(result) => format!(
-            "Per instance @ {}: idle {} MiB / {} CPU · active {} MiB / {} CPU · {}",
+            "Per instance @ {}: idle {} MiB RSS, active {} MiB RSS · machine CPU load: idle {}, active {} · {}",
             result.instances,
             format_mib(result.idle.rss_per_instance_bytes),
-            format_percent(result.idle.cpu_percent_of_machine),
             format_mib(result.active.rss_per_instance_bytes),
+            format_percent(result.idle.cpu_percent_of_machine),
             format_percent(result.active.cpu_percent_of_machine),
             gpu_text
         ),

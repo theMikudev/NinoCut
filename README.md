@@ -25,8 +25,8 @@ to drive.
   stable envelopes, capability discovery, concurrent sessions, and bundled
   skills mean fewer round trips and fewer tokens.
 - **Own codecs optimized for video editing.** Native pure-Rust PNG/APNG, MJPEG
-  AVI/MP4, H.264/AAC-LC MP4, and PCM16 WAV I/O are built directly into the
-  engine.
+  AVI/MP4, H.264/AAC-LC MP4, VP9/Opus WebM, and PCM16 WAV I/O are built
+  directly into the engine.
 - **Concurrent sessions + adaptive resource limiter.** Multiple folder-scoped
   sessions run at once; each session samples system and process usage in auto
   mode with a minimum allocation floor, or uses a custom fixed limit or
@@ -76,8 +76,8 @@ current release version.
   timeline tracks, audio mixing, and frame-accurate export.
 - **3D:** glTF/GLB import, PBR materials, skins, animations, cameras, lights, CPU
   rasterizer, and optional headless `wgpu` 3D renderer.
-- **Native codecs:** PNG/APNG sequences, MJPEG AVI/MP4, H.264/AAC-LC MP4, PCM16
-  WAV, and magic-byte probing.
+- **Native codecs:** PNG/APNG sequences, MJPEG AVI/MP4, H.264/AAC-LC MP4,
+  VP9/Opus WebM, PCM16 WAV, and magic-byte probing.
 - **Sessions + resource governor:** concurrent folder-scoped sessions, adaptive
   auto limits with periodic sampling and a minimum allocation floor, custom
   fixed limits, `--no-limit` sessions, cache eviction, throttling, and

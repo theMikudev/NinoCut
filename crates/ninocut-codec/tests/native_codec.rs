@@ -2,8 +2,9 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ninocut_codec::{
-    decode_png, decode_wav_pcm16, encode_png, encode_wav_pcm16, probe_path, read_png_sequence,
-    write_png_sequence, AudioBuffer, CodecError, ContainerFormat, Frame,
+    decode_native_webm, decode_png, decode_wav_pcm16, encode_png, encode_vp9_opus_webm,
+    encode_vp9_webm, encode_wav_pcm16, probe_path, read_png_sequence, write_png_sequence,
+    AudioBuffer, CodecError, ContainerFormat, Frame,
 };
 
 fn temp_dir(label: &str) -> PathBuf {
@@ -131,3 +132,70 @@ fn probe_identifies_png_wav_and_sequence() {
     assert_eq!(probe_path(&unknown).unwrap(), ContainerFormat::Unknown);
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn webm_vp9_opus_round_trips_and_probes() {
+    let mut pixels = vec![0u8; 32 * 32 * 4];
+    for y in 0..32usize {
+        for x in 0..32usize {
+            let index = (y * 32 + x) * 4;
+            pixels[index] = if x < 16 { 48 } else { 208 };
+            pixels[index + 1] = if y < 16 { 64 } else { 192 };
+            pixels[index + 2] = if (x < 16) == (y < 16) { 200 } else { 72 };
+            pixels[index + 3] = 255;
+        }
+    }
+    let frame = Frame::new(32, 32, pixels).unwrap();
+    let frames = vec![frame.clone(), frame];
+
+    let video_only = encode_vp9_webm(&frames, 30, 1, 90).unwrap();
+    let video_only_again = encode_vp9_webm(&frames, 30, 1, 90).unwrap();
+    assert_eq!(
+        video_only, video_only_again,
+        "WebM encoding must be deterministic"
+    );
+    let (decoded_frames, decoded_audio) = decode_native_webm(&video_only).unwrap();
+    assert_eq!(decoded_frames.len(), 2);
+    assert!(decoded_audio.is_none());
+    assert_eq!(decoded_frames[0].width(), 32);
+    assert_eq!(decoded_frames[0].height(), 32);
+    let original = frames[0].rgba();
+    let output = decoded_frames[0].rgba();
+    for (left, right) in original.chunks_exact(4).zip(output.chunks_exact(4)) {
+        for channel in 0..3 {
+            assert!(
+                (i32::from(left[channel]) - i32::from(right[channel])).abs() <= 32,
+                "channel mismatch: {left:?} vs {right:?}"
+            );
+        }
+    }
+
+    let mut samples = Vec::new();
+    for index in 0..4800usize {
+        let left = (index as f32 * 440.0 / 48_000.0 * std::f32::consts::TAU).sin();
+        let right = (index as f32 * 660.0 / 48_000.0 * std::f32::consts::TAU).sin();
+        samples.push((left * 10_000.0).round() as i16);
+        samples.push((right * 10_000.0).round() as i16);
+    }
+    let audio = AudioBuffer::new(48_000, 2, samples).unwrap();
+    let with_audio = encode_vp9_opus_webm(&frames, 30, 1, 85, &audio, 75).unwrap();
+    let with_audio_again = encode_vp9_opus_webm(&frames, 30, 1, 85, &audio, 75).unwrap();
+    assert_eq!(
+        with_audio, with_audio_again,
+        "WebM encoding must be deterministic"
+    );
+    let (decoded_frames, decoded_audio) = decode_native_webm(&with_audio).unwrap();
+    assert_eq!(decoded_frames.len(), 2);
+    let decoded_audio = decoded_audio.unwrap();
+    assert_eq!(decoded_audio.sample_rate(), 48_000);
+    assert_eq!(decoded_audio.channels(), 2);
+    assert_eq!(decoded_audio.samples().len(), audio.samples().len());
+    assert!(decoded_audio.samples().iter().any(|sample| *sample != 0));
+
+    let directory = temp_dir("webm");
+    let webm_path = directory.join("one.webm");
+    std::fs::write(&webm_path, &with_audio).unwrap();
+    assert_eq!(probe_path(&webm_path).unwrap(), ContainerFormat::Webm);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+

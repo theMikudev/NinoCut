@@ -2,9 +2,9 @@
 //!
 //! This crate is the foundation of ADR 0010: NinoCut-owned, pure-Rust codec
 //! I/O. It currently covers PNG/APNG stills and sequences, MJPEG AVI/MP4,
-//! H.264 MP4 with AAC-LC or PCM16 audio, and 16-bit PCM WAV. Compressed
-//! containers/codecs that still require FFmpeg expose typed unsupported errors
-//! and stay on the documented FFmpeg fallback path.
+//! H.264 MP4 with AAC-LC or PCM16 audio, native VP9/Opus WebM, and 16-bit PCM
+//! WAV. Compressed containers/codecs that still require FFmpeg expose typed
+//! unsupported errors and stay on the documented FFmpeg fallback path.
 
 #![forbid(unsafe_code)]
 
@@ -14,9 +14,13 @@ mod avi;
 mod frame;
 mod h264;
 mod mp4;
+mod opus;
 mod png_codec;
 mod probe;
+mod vp9;
 mod wav;
+mod webm;
+mod yuv;
 
 pub use apng::encode_apng;
 pub use avi::{
@@ -31,6 +35,7 @@ pub use png_codec::{
 };
 pub use probe::{probe_path, ContainerFormat};
 pub use wav::{decode_wav_pcm16, encode_wav_pcm16, AudioBuffer};
+pub use webm::{decode_native_webm, encode_vp9_opus_webm, encode_vp9_webm};
 
 /// Typed failure from a native codec operation.
 #[derive(Debug, Clone, PartialEq, Eq)]

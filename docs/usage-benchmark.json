@@ -1,0 +1,94 @@
+{
+  "schema": "ninocut.usage-benchmark/v1",
+  "version": "v1.0.0",
+  "source_commit": "6ac71af9609dcdb1b614deef95e8ffbe3e114756",
+  "generated_unix": 1797382789,
+  "runner": {
+    "os": "windows",
+    "arch": "x86_64",
+    "cpu_threads": 4,
+    "total_ram_bytes": 17174360064
+  },
+  "counts": [
+    10,
+    50,
+    100
+  ],
+  "results": [
+    {
+      "instances": 10,
+      "idle": {
+        "instances": 10,
+        "alive": 10,
+        "rss_total_bytes": 90112000,
+        "rss_per_instance_bytes": 9011200,
+        "rss_peak_total_bytes": 90112000,
+        "cpu_process_percent_sum": 0.0,
+        "cpu_percent_of_machine": 0.0,
+        "cpu_system_percent": 2.02,
+        "gpu_memory_bytes": 0
+      },
+      "active": {
+        "instances": 10,
+        "alive": 10,
+        "rss_total_bytes": 2041064960,
+        "rss_per_instance_bytes": 204106496,
+        "rss_peak_total_bytes": 2685464576,
+        "cpu_process_percent_sum": 275.5,
+        "cpu_percent_of_machine": 68.87,
+        "cpu_system_percent": 83.94,
+        "gpu_memory_bytes": 0
+      }
+    },
+    {
+      "instances": 50,
+      "idle": {
+        "instances": 50,
+        "alive": 50,
+        "rss_total_bytes": 444829696,
+        "rss_per_instance_bytes": 8896593,
+        "rss_peak_total_bytes": 444829696,
+        "cpu_process_percent_sum": 1.57,
+        "cpu_percent_of_machine": 0.39,
+        "cpu_system_percent": 2.32,
+        "gpu_memory_bytes": 0
+      },
+      "active": {
+        "instances": 50,
+        "alive": 50,
+        "rss_total_bytes": 3713483776,
+        "rss_per_instance_bytes": 74269675,
+        "rss_peak_total_bytes": 4523171840,
+        "cpu_process_percent_sum": 238.0,
+        "cpu_percent_of_machine": 59.5,
+        "cpu_system_percent": 74.62,
+        "gpu_memory_bytes": 0
+      }
+    },
+    {
+      "instances": 100,
+      "idle": {
+        "instances": 100,
+        "alive": 100,
+        "rss_total_bytes": 889741312,
+        "rss_per_instance_bytes": 8897413,
+        "rss_peak_total_bytes": 889741312,
+        "cpu_process_percent_sum": 5.82,
+        "cpu_percent_of_machine": 1.45,
+        "cpu_system_percent": 2.57,
+        "gpu_memory_bytes": 0
+      },
+      "active": {
+        "instances": 100,
+        "alive": 100,
+        "rss_total_bytes": 4363816960,
+        "rss_per_instance_bytes": 43638169,
+        "rss_peak_total_bytes": 6146146304,
+        "cpu_process_percent_sum": 266.2,
+        "cpu_percent_of_machine": 66.55,
+        "cpu_system_percent": 83.71,
+        "gpu_memory_bytes": 0
+      }
+    }
+  ]
+}

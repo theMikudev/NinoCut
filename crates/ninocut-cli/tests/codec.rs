@@ -83,6 +83,7 @@ fn codec_commands_are_advertised() {
         "codec.apng",
         "codec.mp4",
         "codec.h264",
+        "codec.webm",
         "codec.frames",
     ] {
         let entry = commands
@@ -292,3 +293,74 @@ fn codec_h264_encodes_and_decodes_a_native_mp4() {
     assert!(std::fs::read(&wav_path).unwrap().starts_with(b"RIFF"));
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn codec_webm_encodes_and_decodes_native_vp9_opus() {
+    let root = temp_dir("webm");
+    let input = root.join("frames");
+    let mut pixels = vec![0u8; 32 * 32 * 4];
+    for y in 0..32usize {
+        for x in 0..32usize {
+            let index = (y * 32 + x) * 4;
+            pixels[index] = (x * 8) as u8;
+            pixels[index + 1] = (y * 8) as u8;
+            pixels[index + 2] = 140;
+            pixels[index + 3] = 255;
+        }
+    }
+    let frames = vec![
+        ninocut_codec::Frame::new(32, 32, pixels).unwrap(),
+        ninocut_codec::Frame::black(32, 32).unwrap(),
+    ];
+    ninocut_codec::write_png_sequence(&frames, &input).unwrap();
+    let samples = (0..9_600)
+        .map(|index| ((index as f32 * 0.05).sin() * 8_000.0) as i16)
+        .collect();
+    let audio = ninocut_codec::AudioBuffer::new(48_000, 1, samples).unwrap();
+    let wav = root.join("audio.wav");
+    std::fs::write(&wav, ninocut_codec::encode_wav_pcm16(&audio).unwrap()).unwrap();
+    let output = root.join("clip.webm");
+    let encoded = ok(&run(&[
+        "codec",
+        "webm",
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        "--fps",
+        "30",
+        "--audio",
+        wav.to_str().unwrap(),
+        "--json",
+    ]))
+    .clone();
+    assert_eq!(encoded["frames"], 2);
+    assert_eq!(encoded["audio"], true);
+    assert_eq!(encoded["audio_codec"], "opus");
+    assert_eq!(encoded["codec"], "vp9");
+    let bytes = std::fs::read(&output).unwrap();
+    assert!(bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]));
+    assert!(bytes.windows(4).any(|window| window == b"webm"));
+    assert!(bytes.windows(4).any(|window| window == b"V_VP9"));
+    assert!(bytes.windows(4).any(|window| window == b"A_OPUS"));
+    let probed = ok(&run(&["codec", "probe", output.to_str().unwrap(), "--json"])).clone();
+    assert_eq!(probed["format"], "webm");
+
+    let extracted = root.join("extracted");
+    let wav_path = root.join("extracted.wav");
+    let decoded = ok(&run(&[
+        "codec",
+        "frames",
+        output.to_str().unwrap(),
+        extracted.to_str().unwrap(),
+        "--audio",
+        wav_path.to_str().unwrap(),
+        "--json",
+    ]))
+    .clone();
+    assert_eq!(decoded["frames"], 2);
+    assert_eq!(decoded["audio"], wav_path.to_str().unwrap());
+    assert!(extracted.join("frame-000000.png").is_file());
+    assert!(extracted.join("frame-000001.png").is_file());
+    assert!(std::fs::read(&wav_path).unwrap().starts_with(b"RIFF"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+

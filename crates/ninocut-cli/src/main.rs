@@ -121,14 +121,22 @@ fn run_hidden_mode(raw_args: &[std::ffi::OsString]) -> Option<ExitCode> {
             }
         }
         "__updater" => {
-            let args: Vec<std::ffi::OsString> = raw_args.iter().skip(2).cloned().collect();
+            let mut cleanup_source = false;
+            let mut args: Vec<std::ffi::OsString> = Vec::new();
+            for argument in raw_args.iter().skip(2) {
+                if argument.to_str() == Some("--cleanup-source") {
+                    cleanup_source = true;
+                } else {
+                    args.push(argument.clone());
+                }
+            }
             let source = args
                 .iter()
                 .position(|argument| argument.to_str() == Some("--source"))
                 .and_then(|index| args.get(index + 1))
                 .map(PathBuf::from);
             let code = ninocut_update::helper::main_entry(args);
-            if code == 0 {
+            if code == 0 && cleanup_source {
                 if let Some(source) = source {
                     let _ = std::fs::remove_dir_all(source);
                 }
@@ -407,6 +415,7 @@ fn capabilities() -> Vec<Capability> {
         "project.export-html",
         "codec.probe",
         "codec.h264",
+        "codec.webm",
         "codec.mp4",
         "codec.avi",
         "codec.frames",
@@ -1258,6 +1267,7 @@ fn dispatch_codec(
                 ninocut_codec::ContainerFormat::Wav => "wav",
                 ninocut_codec::ContainerFormat::Avi => "avi",
                 ninocut_codec::ContainerFormat::Mp4 => "mp4",
+                ninocut_codec::ContainerFormat::Webm => "webm",
                 ninocut_codec::ContainerFormat::Unknown => "unknown",
             };
             let payload = serde_json::json!({
@@ -1300,10 +1310,13 @@ fn dispatch_codec(
                 ninocut_codec::ContainerFormat::Mp4 => {
                     ninocut_codec::decode_native_mp4(&bytes).map_err(codec_error)?
                 }
+                ninocut_codec::ContainerFormat::Webm => {
+                    ninocut_codec::decode_native_webm(&bytes).map_err(codec_error)?
+                }
                 _ => {
                     return Err(ErrorInfo::new(
                         ErrorCode::InvalidArgument,
-                        "codec frames accepts MJPEG AVI or native MP4 (MJPEG/H.264 with optional PCM16 audio)",
+                        "codec frames accepts MJPEG AVI, native MP4 (MJPEG/H.264 with optional PCM16/AAC audio), or native VP9/Opus WebM",
                     ));
                 }
             };
@@ -1427,6 +1440,80 @@ fn dispatch_codec(
             } else {
                 println!(
                     "wrote {} H.264 frame(s) to {} ({} bytes)",
+                    frames.len(),
+                    destination.display(),
+                    bytes.len()
+                );
+                Ok(())
+            }
+        }
+        CodecCommand::Webm {
+            input,
+            output: output_path,
+            fps,
+            quality,
+            audio,
+            audio_quality,
+        } => {
+            let rate = parse_frame_rate(&fps)?;
+            let frames = ninocut_codec::read_png_sequence(&input).map_err(codec_error)?;
+            let audio_buffer = audio
+                .as_ref()
+                .map(|path| {
+                    let raw = std::fs::read(path)
+                        .map_err(|error| ErrorInfo::io("read WebM audio", error))?;
+                    ninocut_codec::decode_wav_pcm16(&raw).map_err(codec_error)
+                })
+                .transpose()?;
+            let bytes = match audio_buffer.as_ref() {
+                Some(buffer) => ninocut_codec::encode_vp9_opus_webm(
+                    &frames,
+                    rate.numerator,
+                    rate.denominator,
+                    quality,
+                    buffer,
+                    audio_quality,
+                )
+                .map_err(codec_error)?,
+                None => ninocut_codec::encode_vp9_webm(
+                    &frames,
+                    rate.numerator,
+                    rate.denominator,
+                    quality,
+                )
+                .map_err(codec_error)?,
+            };
+            let destination = match active_session(session_id)? {
+                Some(record) => session::ensure_within(&record.folder, &output_path)?,
+                None => output_path,
+            };
+            if let Some(parent) = destination.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| ErrorInfo::io("create WebM output directory", error))?;
+            }
+            let temporary = destination.with_extension("webm.tmp");
+            std::fs::write(&temporary, &bytes)
+                .map_err(|error| ErrorInfo::io("write WebM", error))?;
+            std::fs::rename(&temporary, &destination)
+                .map_err(|error| ErrorInfo::io("finish WebM", error))?;
+            let mut payload = serde_json::json!({
+                "input": input.display().to_string(),
+                "output": destination.display().to_string(),
+                "frames": frames.len(),
+                "fps": format!("{}/{}", rate.numerator, rate.denominator),
+                "quality": quality,
+                "audio": audio.is_some(),
+                "audio_codec": if audio.is_some() { Some("opus") } else { None },
+                "audio_quality": if audio.is_some() { Some(audio_quality) } else { None },
+                "codec": "vp9",
+                "bytes": bytes.len(),
+            });
+            attach_session(&mut payload, session_id);
+            if output.is_json() {
+                output.success("codec.webm", &payload)
+            } else {
+                println!(
+                    "wrote {} VP9 frame(s) to {} ({} bytes)",
                     frames.len(),
                     destination.display(),
                     bytes.len()
@@ -4921,6 +5008,20 @@ fn install_from_local(
     let asset_layout = InstallLayout::for_root(report.root.clone());
     let mut embedded_assets = write_bundled_assets(&asset_layout, &report.version)?;
     embedded_assets += write_bundled_ffmpeg(&asset_layout, &report.version)?;
+    // Keep a separate updater helper next to the engine so self-updates never
+    // replace the running executable in place. The helper is the same binary
+    // entered through the hidden __updater mode.
+    let current_exe = std::env::current_exe()
+        .map_err(|error| ErrorInfo::io("locate current executable", error))?;
+    let updater_path = asset_layout.updater_path();
+    if !ninocut_install::paths_equal(&current_exe, &updater_path) {
+        if let Some(parent) = updater_path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| ErrorInfo::io("create updater helper directory", error))?;
+        }
+        std::fs::copy(&current_exe, &updater_path)
+            .map_err(|error| ErrorInfo::io("write updater helper", error))?;
+    }
     let manifest =
         InstallManifest::scan(&asset_layout, &report.version).map_err(install_error)?;
     manifest
@@ -5068,6 +5169,10 @@ fn dispatch_update(
         if check {
             return output_update_check(&layout, &target, None, None, output);
         }
+        if running_from_installed_engine(&layout)? {
+            schedule_installed_update(&layout, &target, source, false)?;
+            return output_update_scheduled(&layout, &target, None, None, None, None, output);
+        }
         let boundary = SystemProcessBoundary::new();
         let updater = Updater::new(layout, &boundary);
         let report = updater
@@ -5126,7 +5231,7 @@ fn dispatch_update(
         })?;
 
         let temp_root = unique_update_temp_path();
-        let payload_root = temp_root.join("payload");
+        let payload_root = temp_root.clone();
         let payload_bin = payload_root.join("bin");
         let payload_app = payload_root.join("app").join(target.directory_name());
         let cleanup = |keep: bool| {
@@ -5163,62 +5268,23 @@ fn dispatch_update(
             cleanup(false);
             return Err(error);
         }
-        let request = UpdateRequest::new(target.clone(), payload_root);
-        let current = std::env::current_exe()
-            .map_err(|error| ErrorInfo::io("locate current executable", error))?;
-        let engine_path = layout.engine_path();
-        let running_installed_engine = match (
-            std::fs::canonicalize(&current),
-            std::fs::canonicalize(&engine_path),
-        ) {
-            (Ok(current), Ok(engine)) => current == engine,
-            _ => ninocut_install::paths_equal(&current, &engine_path),
-        };
-        if running_installed_engine {
-            let helper = temp_root.join(ninocut_install::UPDATER_FILE);
-            if let Err(error) = std::fs::copy(&current, &helper) {
+        if running_from_installed_engine(&layout)? {
+            if let Err(error) = schedule_installed_update(&layout, &target, payload_root, true) {
                 cleanup(false);
-                return Err(ErrorInfo::io("copy updater helper", error));
+                return Err(error);
             }
-            let command = ninocut_update::build_helper_command(
+            return output_update_scheduled(
                 &layout,
-                &request,
-                std::process::id(),
+                &target,
+                Some(&github),
+                Some(&downloaded.tag),
+                Some(&downloaded.asset),
+                Some(&downloaded.sha256),
+                output,
             );
-            let mut arguments = vec!["__updater".to_string()];
-            arguments.extend(command.args);
-            if let Err(error) = process_launch::spawn_detached(&helper, &arguments) {
-                cleanup(false);
-                return Err(ErrorInfo::io("start updater helper", error));
-            }
-            let payload = serde_json::json!({
-                "outcome": "scheduled",
-                "from": plan_from_layout(&layout, &target)
-                    .ok()
-                    .and_then(|plan| plan.current.as_ref().map(ToString::to_string)),
-                "to": target.to_string(),
-                "engine_pid": serde_json::Value::Null,
-                "removed_versions": Vec::<String>::new(),
-                "cleanup_errors": Vec::<String>::new(),
-                "manifest_updated": false,
-                "restart_required": true,
-                "repository": github,
-                "tag": downloaded.tag,
-                "asset": downloaded.asset,
-                "sha256": downloaded.sha256,
-            });
-            return if output.is_json() {
-                output.success("update", &payload)
-            } else {
-                println!(
-                    "update scheduled: {} -> {} (helper process started; it applies after this process exits)",
-                    payload["from"].as_str().unwrap_or("not installed"),
-                    target
-                );
-                Ok(())
-            };
         }
 
+        let request = UpdateRequest::new(target.clone(), payload_root);
         let boundary = SystemProcessBoundary::new();
         let updater = Updater::new(layout, &boundary);
         let report = match updater.apply(&request) {
@@ -5237,6 +5303,96 @@ fn dispatch_update(
             object.insert("sha256".to_string(), serde_json::json!(downloaded.sha256));
         }
         return output_update_payload(&report, &payload, output);
+    }
+}
+
+fn running_from_installed_engine(layout: &InstallLayout) -> Result<bool, ErrorInfo> {
+    let current = std::env::current_exe()
+        .map_err(|error| ErrorInfo::io("locate current executable", error))?;
+    let engine_path = layout.engine_path();
+    Ok(
+        match (
+            std::fs::canonicalize(&current),
+            std::fs::canonicalize(&engine_path),
+        ) {
+            (Ok(current), Ok(engine)) => current == engine,
+            _ => ninocut_install::paths_equal(&current, &engine_path),
+        },
+    )
+}
+
+fn schedule_installed_update(
+    layout: &InstallLayout,
+    target: &Version,
+    source: PathBuf,
+    cleanup_source: bool,
+) -> Result<(), ErrorInfo> {
+    let current = std::env::current_exe()
+        .map_err(|error| ErrorInfo::io("locate current executable", error))?;
+    let helper_path = layout.updater_path();
+    if let Some(parent) = helper_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| ErrorInfo::io("create updater helper directory", error))?;
+    }
+    std::fs::copy(&current, &helper_path)
+        .map_err(|error| ErrorInfo::io("write updater helper", error))?;
+    let request = UpdateRequest::new(target.clone(), source);
+    let command = ninocut_update::build_helper_command(layout, &request, std::process::id());
+    let mut arguments = vec!["__updater".to_string()];
+    arguments.extend(command.args);
+    if cleanup_source {
+        arguments.push("--cleanup-source".to_string());
+    }
+    process_launch::spawn_detached(&helper_path, &arguments)
+        .map_err(|error| ErrorInfo::io("start updater helper", error))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn output_update_scheduled(
+    layout: &InstallLayout,
+    target: &Version,
+    repository: Option<&str>,
+    tag: Option<&str>,
+    asset: Option<&str>,
+    sha256: Option<&str>,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    let current = plan_from_layout(layout, target)
+        .ok()
+        .and_then(|plan| plan.current.as_ref().map(ToString::to_string));
+    let mut payload = serde_json::json!({
+        "outcome": "scheduled",
+        "from": current,
+        "to": target.to_string(),
+        "engine_pid": serde_json::Value::Null,
+        "removed_versions": Vec::<String>::new(),
+        "cleanup_errors": Vec::<String>::new(),
+        "manifest_updated": false,
+        "restart_required": true,
+    });
+    if let Some(object) = payload.as_object_mut() {
+        if let Some(repository) = repository {
+            object.insert("repository".to_string(), serde_json::json!(repository));
+        }
+        if let Some(tag) = tag {
+            object.insert("tag".to_string(), serde_json::json!(tag));
+        }
+        if let Some(asset) = asset {
+            object.insert("asset".to_string(), serde_json::json!(asset));
+        }
+        if let Some(sha256) = sha256 {
+            object.insert("sha256".to_string(), serde_json::json!(sha256));
+        }
+    }
+    if output.is_json() {
+        output.success("update", &payload)
+    } else {
+        println!(
+            "update scheduled: {} -> {} (helper process started; it applies after this process exits)",
+            payload["from"].as_str().unwrap_or("not installed"),
+            target
+        );
+        Ok(())
     }
 }
 
