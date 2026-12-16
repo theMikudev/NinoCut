@@ -19,6 +19,23 @@ may contain breaking changes.
 
 ### Added
 
+- M19 engine features in current-frame HTML export (ADR 0014 amendment):
+  `path` nodes emit semantic inline SVG `<path>` geometry with documented
+  `approximate` parity and per-node raster fallback for effects/masks/degenerate
+  bounds/zero-area; enabled node masks, native gradient fills/strokes on
+  rect/ellipse nodes, `color_adjust`/`glow` effects, and non-normal blends use
+  per-node NinoCut PNG tiles with `masks`, `masks_ancestor` (descendants of a
+  masked node), `fill_gradient`, `stroke_gradient`, `effect.color_adjust`,
+  `effect.glow`, `effect.blur`, `effect.shadow`, and `blend_mode` features.
+  Generic scalar/color/transform/bool channels (including `PropertyPath::GenericBool`
+  mask flags) appear in animation comments and sampled values. New
+  `SceneRenderer::export_html_frame_with_timeline` / `HtmlTimelineMetadata`
+  attach track mute/locked/solo/gain/pan and active video/audio clip
+  timing/fade/gain/transition metadata to the document comment, report
+  (`timeline` optional field), overlay comments, and CLI payload; `slide` and
+  `dip_to_color` transitions are rendered into overlay tiles with transition
+  metadata. Schema `ninocut.htmlframe/v1` allows optional `timeline`.
+
 - Current-frame HTML export with parity metadata (M18, ADR 0014):
   `project export-html` now exports the complete frame at `--frame` (default
   0), `--fps`, and `--backend` through the real animation, asset, HTML-state,

@@ -879,6 +879,22 @@ fn html_frame_export_payload_matches_schema() {
             "code": "text_warning",
             "message": "text shaping produced warnings"
         }],
+        "timeline": {
+            "solo_rule": "muted tracks are always skipped",
+            "tracks": [{
+                "id": "v1",
+                "name": "Video",
+                "kind": "video",
+                "muted": false,
+                "locked": false,
+                "solo": true,
+                "gain": 0.5,
+                "pan": 0.0,
+                "included_by_mute_and_solo": true
+            }],
+            "active_video_clips": [],
+            "active_audio_clips": []
+        },
         "session": "demo-session"
     });
     validate("html-frame-export", &payload);

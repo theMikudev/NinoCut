@@ -75,7 +75,9 @@ current release version.
 - **HTML/CSS authoring bridge + frame export:** HTML/CSS compiles into
   individually addressable scene nodes; `project export-html` exports the current
   frame as standalone inert HTML with per-object elements, machine-readable
-  animation metadata comments, parity classes, and NinoCut per-node raster
+  animation metadata comments (including masks, gradients, paths, effects,
+  GenericBool/generic channels, clip fades, track gain/pan/solo, and
+  slide/dip-to-color transitions), parity classes, and NinoCut per-node raster
   fallback tiles (never a whole-frame screenshot).
 - **Scene graph + animation:** stable IDs, keyframes, easing, clips, clip
   fades, track gain/pan/solo, slide/dip transitions, timeline tracks,

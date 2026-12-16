@@ -34,7 +34,8 @@ use ninocut_core::{
 use ninocut_daemon::{ClientMessage, Request, Response};
 use ninocut_engine::{
     html_node_has_element, AssetMap, EngineError, HtmlFrameExportOptions, HtmlStates,
-    InteractionState, Project, RenderOptions, RenderWarning, SceneRenderer, PROJECT_SCHEMA,
+    HtmlTimelineMetadata, InteractionState, Project, RenderOptions, RenderWarning, SceneRenderer,
+    PROJECT_SCHEMA,
 };
 use ninocut_install::{
     InstallError, InstallLayout, InstallManifest, InstallRequest, Installer, UninstallOptions,
@@ -2147,14 +2148,23 @@ fn dispatch_project(
                 Some(assets) => assets,
                 None => &input.assets,
             };
-            let export = renderer.export_html_frame(
-                &input.scene,
-                assets,
-                &input.html_states,
-                &overlays,
-                HtmlFrameExportOptions::new(frame, frame_rate),
-            )
-            .map_err(engine_error)?;
+            let time = ninocut_core::Time::from_frames(frame, frame_rate);
+            let timeline_metadata = match input.timeline.as_ref() {
+                Some(timeline) => Some(
+                    HtmlTimelineMetadata::from_timeline(timeline, time).map_err(engine_error)?,
+                ),
+                None => None,
+            };
+            let export = renderer
+                .export_html_frame_with_timeline(
+                    &input.scene,
+                    assets,
+                    &input.html_states,
+                    &overlays,
+                    HtmlFrameExportOptions::new(frame, frame_rate),
+                    timeline_metadata.as_ref(),
+                )
+                .map_err(engine_error)?;
             let html = export.html;
             let report = export.report;
             append_warnings(&mut warnings, report.warnings.clone());
@@ -2187,6 +2197,7 @@ fn dispatch_project(
                 "bytes": html.len(),
                 "parity": report.parity,
                 "warnings": warnings,
+                "timeline": report.timeline,
             });
             attach_session(&mut payload, session_id);
             if output.is_json() {

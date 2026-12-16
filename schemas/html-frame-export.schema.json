@@ -37,6 +37,10 @@
     "warnings": {
       "type": "array",
       "items": { "$ref": "#/$defs/warning" }
+    },
+    "timeline": {
+      "type": ["object", "null"],
+      "description": "Optional project timeline snapshot at the exported frame: tracks with mute/locked/solo/gain/pan and active video/audio clips with timing, fade, gain, source time, and transition window metadata. Null for scene-only exports or projects without a timeline."
     }
   },
   "additionalProperties": false,

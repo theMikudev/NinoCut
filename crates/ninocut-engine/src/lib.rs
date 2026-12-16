@@ -14,6 +14,7 @@ mod html_bridge;
 pub mod html_export;
 pub mod html_frame_export;
 mod html_frame_semantic;
+pub mod html_frame_timeline;
 pub mod project;
 pub mod render;
 pub mod timeline;
@@ -27,6 +28,10 @@ pub use html_export::scene_to_html;
 pub use html_frame_export::{
     HtmlFeatureParity, HtmlFrameExport, HtmlFrameExportOptions, HtmlFrameExportReport,
     HtmlNodeParity, HtmlParity, HtmlParityCounts, HTML_FRAME_SCHEMA, HTML_NODE_SCHEMA,
+};
+pub use html_frame_timeline::{
+    HtmlClipMetadata, HtmlTimelineMetadata, HtmlTrackMetadata, HtmlTransitionMetadata,
+    SOLO_RULE as HTML_TIMELINE_SOLO_RULE,
 };
 pub use timeline::{
     mix_timeline_audio, sample_timeline, sample_timeline_audio, TimelineAudioBuffer,

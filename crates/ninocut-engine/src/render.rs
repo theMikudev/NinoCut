@@ -285,13 +285,38 @@ impl SceneRenderer {
         overlays: &[crate::timeline::TimelineOverlay],
         options: crate::html_frame_export::HtmlFrameExportOptions,
     ) -> EngineResult<crate::html_frame_export::HtmlFrameExport> {
-        crate::html_frame_export::export_html_frame(
+        crate::html_frame_export::export_html_frame_with_timeline(
             self,
             scene,
             assets,
             html_states,
             overlays,
             options,
+            None,
+        )
+    }
+
+    /// Export the complete frame as HTML and attach project timeline metadata
+    /// (clip fades/gains, track gain/pan/solo, transition windows) to the
+    /// document and timeline overlay comments.
+    #[allow(clippy::too_many_arguments)]
+    pub fn export_html_frame_with_timeline(
+        &self,
+        scene: &Scene,
+        assets: &AssetMap,
+        html_states: &HtmlStates,
+        overlays: &[crate::timeline::TimelineOverlay],
+        options: crate::html_frame_export::HtmlFrameExportOptions,
+        timeline: Option<&crate::html_frame_timeline::HtmlTimelineMetadata>,
+    ) -> EngineResult<crate::html_frame_export::HtmlFrameExport> {
+        crate::html_frame_export::export_html_frame_with_timeline(
+            self,
+            scene,
+            assets,
+            html_states,
+            overlays,
+            options,
+            timeline,
         )
     }
 

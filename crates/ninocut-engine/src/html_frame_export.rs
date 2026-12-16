@@ -14,19 +14,25 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use ninocut_anim::{AnimationChannel, AnimationSample, PropertyPath, TransitionKind};
+use ninocut_anim::{AnimationChannel, AnimationSample, PropertyPath};
 use ninocut_core::{
     BlendMode, Color, FrameIndex, FrameRate, NodeId, Rect, Time, Transform, Vec2, Vec3,
 };
 use ninocut_render::display::Affine;
-use ninocut_render::{Backend, Frame};
-use ninocut_scene::{ImageFit, Node, NodeKind, Scene};
+use ninocut_render::{
+    resolve_gradient_stops, Backend, Frame, GradientStop as RenderGradientStop,
+};
+use ninocut_scene::{
+    flatten_path, Effect, Gradient, GradientKind, ImageFit, Mask, Material, Node, NodeKind,
+    PathCommand, PathFillRule, RadialShape as SceneRadialShape, Scene,
+};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
 use crate::assets::AssetMap;
 use crate::html_bridge::{self, HtmlStates};
 use crate::html_export::{css_color, escape_html, number, px};
+use crate::html_frame_timeline::{transition_kind_name, HtmlTimelineMetadata};
 use crate::render::{apply_sample, fitted_bounds, RenderOptions, RenderWarning, SceneRenderer};
 use crate::timeline::{TimelineOverlay, TimelineOverlayTransition};
 use crate::{EngineError, EngineResult};
@@ -147,6 +153,9 @@ pub struct HtmlFrameExportReport {
     pub parity: HtmlParityCounts,
     pub node_parity: Vec<HtmlNodeParity>,
     pub warnings: Vec<RenderWarning>,
+    /// Project timeline state when exported through
+    /// `SceneRenderer::export_html_frame_with_timeline`.
+    pub timeline: Option<HtmlTimelineMetadata>,
 }
 
 /// Result of a current-frame HTML export.
@@ -156,12 +165,14 @@ pub struct HtmlFrameExport {
     pub report: HtmlFrameExportReport,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Evaluated {
     transform: Transform,
     opacity: f32,
     visible: bool,
-    fill: Option<Color>,
+    material: Material,
+    masks: Vec<Mask>,
+    effects: Vec<Effect>,
     local_bounds: Rect,
     local_affine: Affine,
     world: Affine,
@@ -177,6 +188,7 @@ struct Ancestor {
     opacity: f32,
     visible: bool,
     local_bounds: Rect,
+    masks: Vec<Mask>,
 }
 
 struct Tile {
@@ -204,15 +216,17 @@ struct FrameExporter<'a> {
     overlays: usize,
     node_parity: Vec<HtmlNodeParity>,
     counts: HtmlParityCounts,
+    timeline: Option<&'a HtmlTimelineMetadata>,
 }
 
-pub(crate) fn export_html_frame(
+pub(crate) fn export_html_frame_with_timeline(
     renderer: &SceneRenderer,
     scene: &Scene,
     assets: &AssetMap,
     html_states: &HtmlStates,
     overlays: &[TimelineOverlay],
     options: HtmlFrameExportOptions,
+    timeline: Option<&HtmlTimelineMetadata>,
 ) -> EngineResult<HtmlFrameExport> {
     if options.frame_rate.numerator == 0 || options.frame_rate.denominator == 0 {
         return Err(EngineError::invalid("frame rate must be positive"));
@@ -271,6 +285,7 @@ pub(crate) fn export_html_frame(
         overlays: overlays.len(),
         node_parity: Vec::new(),
         counts: HtmlParityCounts::default(),
+        timeline,
     };
 
     let mut ancestors = Vec::new();
@@ -292,6 +307,10 @@ pub(crate) fn export_html_frame(
     let overlays_count = exporter.overlays;
     let warnings = exporter.warnings.clone();
     let body = std::mem::take(&mut exporter.body);
+    let timeline_value = match timeline {
+        Some(metadata) => to_json(metadata)?,
+        None => Value::Null,
+    };
     let doc_meta = json!({
         "schema": HTML_FRAME_SCHEMA,
         "frame": options.frame,
@@ -305,10 +324,12 @@ pub(crate) fn export_html_frame(
         "overlays": overlays_count,
         "parity": counts,
         "warnings": warnings.clone(),
+        "timeline": timeline_value,
         "limitations": [
             "Browser rendering is not verified byte-identical to NinoCut raster output.",
             "Per-node raster fallback tiles cover only that node; browser compositing of semi-transparent tiles in sRGB can differ from NinoCut linear-light compositing.",
             "Non-normal blend modes on raster fallback tiles use CSS mix-blend-mode as an approximation.",
+            "Path nodes use semantic SVG and are approximate; masks, native gradients on non-path shapes, new effects, and non-normal blends use per-node NinoCut tiles.",
             "HTML node text, gradients, shadows, and opacity use browser primitives and may differ from NinoCut paint."
         ]
     });
@@ -333,7 +354,7 @@ pub(crate) fn export_html_frame(
     html.push_str(";\">\n<div id=\"ninocut-scene\" class=\"ninocut-frame\"");
     let _ = write!(
         html,
-        " data-ninocut-export=\"frame\" data-schema=\"{}\" data-frame=\"{}\" data-fps=\"{}/{}\" data-time=\"{}/{}\" data-width=\"{}\" data-height=\"{}\" data-backend=\"{}\" data-scene-hash=\"{}\" data-nodes=\"{}\" data-overlays=\"{}\" data-parity-exact=\"{}\" data-parity-approximate=\"{}\" data-parity-raster-fallback=\"{}\" data-parity-unsupported=\"{}\"",
+        " data-ninocut-export=\"frame\" data-schema=\"{}\" data-frame=\"{}\" data-fps=\"{}/{}\" data-time=\"{}/{}\" data-width=\"{}\" data-height=\"{}\" data-backend=\"{}\" data-scene-hash=\"{}\" data-nodes=\"{}\" data-overlays=\"{}\" data-timeline=\"{}\" data-parity-exact=\"{}\" data-parity-approximate=\"{}\" data-parity-raster-fallback=\"{}\" data-parity-unsupported=\"{}\"",
         HTML_FRAME_SCHEMA,
         options.frame,
         options.frame_rate.numerator,
@@ -346,6 +367,7 @@ pub(crate) fn export_html_frame(
         escape_html(&scene_hash),
         nodes,
         overlays_count,
+        timeline.is_some(),
         counts.exact,
         counts.approximate,
         counts.raster_fallback,
@@ -369,6 +391,7 @@ pub(crate) fn export_html_frame(
         parity: counts,
         node_parity: exporter.node_parity,
         warnings,
+        timeline: timeline.cloned(),
     };
     Ok(HtmlFrameExport { html, report })
 }
@@ -437,15 +460,20 @@ impl FrameExporter<'_> {
                         HtmlParity::Exact,
                         "group has no own paint; children are emitted in scene paint order",
                     );
+                    add_mask_features(&mut parity, &eval, ancestors);
                 }
                 NodeKind::Rect { corner_radii, .. } => {
-                    if !node.effects.is_empty() || node.blend_mode != BlendMode::Normal {
-                        add_effect_features(&mut parity, &node);
+                    if base_fallback_required(&eval, &node, ancestors)
+                        || has_material_gradient(&eval.material)
+                    {
+                        add_effect_features(&mut parity, &node, &eval);
+                        add_mask_features(&mut parity, &eval, ancestors);
+                        add_material_gradient_features(&mut parity, &eval.material);
                         add_feature(
                             &mut parity,
                             "shape",
                             HtmlParity::RasterFallback,
-                            "rect with native effects or non-normal blend is rendered into a per-node PNG tile",
+                            "rect with native effects, masks, native gradients, or non-normal blend is rendered into a per-node PNG tile",
                         );
                         representation = "raster_fallback";
                         self.fallback_body(&node, &eval, ancestors, &mut inner)?;
@@ -479,13 +507,17 @@ impl FrameExporter<'_> {
                     }
                 }
                 NodeKind::Ellipse { .. } => {
-                    if !node.effects.is_empty() || node.blend_mode != BlendMode::Normal {
-                        add_effect_features(&mut parity, &node);
+                    if base_fallback_required(&eval, &node, ancestors)
+                        || has_material_gradient(&eval.material)
+                    {
+                        add_effect_features(&mut parity, &node, &eval);
+                        add_mask_features(&mut parity, &eval, ancestors);
+                        add_material_gradient_features(&mut parity, &eval.material);
                         add_feature(
                             &mut parity,
                             "shape",
                             HtmlParity::RasterFallback,
-                            "ellipse with native effects or non-normal blend is rendered into a per-node PNG tile",
+                            "ellipse with native effects, masks, native gradients, or non-normal blend is rendered into a per-node PNG tile",
                         );
                         representation = "raster_fallback";
                         self.fallback_body(&node, &eval, ancestors, &mut inner)?;
@@ -514,8 +546,9 @@ impl FrameExporter<'_> {
                         );
                     }
                     extra.insert("image".to_owned(), Value::Object(meta));
-                    if !node.effects.is_empty() || node.blend_mode != BlendMode::Normal {
-                        add_effect_features(&mut parity, &node);
+                    if base_fallback_required(&eval, &node, ancestors) {
+                        add_effect_features(&mut parity, &node, &eval);
+                        add_mask_features(&mut parity, &eval, ancestors);
                         if image.is_none() {
                             add_feature(
                                 &mut parity,
@@ -529,7 +562,7 @@ impl FrameExporter<'_> {
                                 &mut parity,
                                 "image",
                                 HtmlParity::RasterFallback,
-                                "image with native effects or non-normal blend is rendered into a per-node PNG tile",
+                                "image with native effects, masks, or non-normal blend is rendered into a per-node PNG tile",
                             );
                             representation = "raster_fallback";
                             self.fallback_body(&node, &eval, ancestors, &mut inner)?;
@@ -642,7 +675,8 @@ impl FrameExporter<'_> {
                             HtmlParity::RasterFallback,
                             "native text is shaped by cosmic-text and rasterized by swash into a per-node PNG tile; hidden semantic text is kept in the element",
                         );
-                        add_effect_features(&mut parity, &node);
+                        add_effect_features(&mut parity, &node, &eval);
+                        add_mask_features(&mut parity, &eval, ancestors);
                         self.fallback_body(&node, &eval, ancestors, &mut inner)?;
                         let _ = write!(
                             inner,
@@ -691,7 +725,8 @@ impl FrameExporter<'_> {
                             HtmlParity::RasterFallback,
                             "the decoded source frame for this playhead is cover-fitted and embedded as a per-node PNG tile",
                         );
-                        add_effect_features(&mut parity, &node);
+                        add_effect_features(&mut parity, &node, &eval);
+                        add_mask_features(&mut parity, &eval, ancestors);
                         self.fallback_body(&node, &eval, ancestors, &mut inner)?;
                         extra.insert(
                             "video_frame_hash".to_owned(),
@@ -727,7 +762,8 @@ impl FrameExporter<'_> {
                             HtmlParity::Exact,
                             "scene children render; the HTML node's own markup is ignored by the renderer",
                         );
-                    } else if !node.effects.is_empty() || node.blend_mode != BlendMode::Normal {
+                        add_mask_features(&mut parity, &eval, ancestors);
+                    } else if base_fallback_required(&eval, &node, ancestors) {
                         meta.insert("mode".to_owned(), json!("raster_fallback"));
                         extra.insert("html".to_owned(), Value::Object(meta));
                         representation = "raster_fallback";
@@ -735,9 +771,10 @@ impl FrameExporter<'_> {
                             &mut parity,
                             "html",
                             HtmlParity::RasterFallback,
-                            "HTML node with native effects or non-normal blend is rendered into a per-node PNG tile",
+                            "HTML node with native effects, masks, or non-normal blend is rendered into a per-node PNG tile",
                         );
-                        add_effect_features(&mut parity, &node);
+                        add_effect_features(&mut parity, &node, &eval);
+                        add_mask_features(&mut parity, &eval, ancestors);
                         self.fallback_body(&node, &eval, ancestors, &mut inner)?;
                     } else if eval.local_bounds.width <= 0.0 || eval.local_bounds.height <= 0.0 {
                         meta.insert("mode".to_owned(), json!("empty"));
@@ -871,7 +908,8 @@ impl FrameExporter<'_> {
                             HtmlParity::RasterFallback,
                             "NinoCut's 3D render of the model at this playhead is embedded as a per-node PNG tile; no per-triangle DOM geometry is emitted",
                         );
-                        add_effect_features(&mut parity, &node);
+                        add_effect_features(&mut parity, &node, &eval);
+                        add_mask_features(&mut parity, &eval, ancestors);
                         self.fallback_body(&node, &eval, ancestors, &mut inner)?;
                     } else {
                         representation = "unsupported";
@@ -883,16 +921,76 @@ impl FrameExporter<'_> {
                         );
                     }
                 }
-                NodeKind::Path { .. } => {
-                    representation = "raster_fallback";
-                    add_feature(
-                        &mut parity,
-                        "path",
-                        HtmlParity::RasterFallback,
-                        "vector path node is rendered into a per-node PNG tile",
+                NodeKind::Path {
+                    commands,
+                    closed,
+                    fill_rule,
+                } => {
+                    let flattened = flatten_path(commands, *closed);
+                    let mut meta = Map::new();
+                    meta.insert("commands".to_owned(), to_json(commands)?);
+                    meta.insert("closed".to_owned(), json!(closed));
+                    meta.insert("fill_rule".to_owned(), to_json(fill_rule)?);
+                    meta.insert(
+                        "intrinsic_bounds".to_owned(),
+                        rect_json(node.intrinsic_bounds()),
                     );
-                    add_effect_features(&mut parity, &node);
-                    self.fallback_body(&node, &eval, ancestors, &mut inner)?;
+                    meta.insert("bounds".to_owned(), rect_json(eval.local_bounds));
+                    meta.insert(
+                        "flattened_bounds".to_owned(),
+                        flattened.bounds().map_or(Value::Null, rect_json),
+                    );
+                    meta.insert(
+                        "contours".to_owned(),
+                        Value::Array(
+                            flattened
+                                .contours
+                                .iter()
+                                .map(|contour| {
+                                    json!({
+                                        "closed": contour.closed,
+                                        "points": contour.points.len()
+                                    })
+                                })
+                                .collect(),
+                        ),
+                    );
+                    extra.insert("path".to_owned(), Value::Object(meta));
+                    let has_fill = eval.material.fill_gradient.is_some()
+                        || eval.material.fill.is_some_and(|fill| fill.a > 0.0);
+                    let has_stroke = eval.material.stroke_gradient.as_ref().is_some_and(|stroke| {
+                        stroke.width.is_finite() && stroke.width > 0.0
+                    }) || eval.material.stroke.is_some_and(|stroke| {
+                        stroke.width.is_finite()
+                            && stroke.width > 0.0
+                            && stroke.color.a > 0.0
+                    });
+                    if !has_fill && !has_stroke {
+                        representation = "empty";
+                        add_feature(
+                            &mut parity,
+                            "shape",
+                            HtmlParity::Exact,
+                            "path has no visible fill or stroke material; nothing is painted",
+                        );
+                    } else if base_fallback_required(&eval, &node, ancestors)
+                        || eval.local_bounds.width <= 0.0
+                        || eval.local_bounds.height <= 0.0
+                    {
+                        add_effect_features(&mut parity, &node, &eval);
+                        add_mask_features(&mut parity, &eval, ancestors);
+                        add_feature(
+                            &mut parity,
+                            "path",
+                            HtmlParity::RasterFallback,
+                            "vector path with native effects, masks, non-normal blend, or zero-area bounds is rendered into a per-node PNG tile",
+                        );
+                        representation = "raster_fallback";
+                        self.fallback_body(&node, &eval, ancestors, &mut inner)?;
+                    } else {
+                        representation = "semantic_svg";
+                        emit_path_svg(&node, &eval, paint_index, &mut inner, &mut parity)?;
+                    }
                 }
             }
         }
@@ -949,16 +1047,34 @@ impl FrameExporter<'_> {
         meta.insert("local_matrix".to_owned(), affine_json(eval.local_affine));
         meta.insert("world_matrix".to_owned(), affine_json(eval.world));
         meta.insert("blend_mode".to_owned(), json!(blend_name(node.blend_mode)));
-        meta.insert("effects".to_owned(), to_json(&node.effects)?);
+        meta.insert("effects".to_owned(), to_json(&eval.effects)?);
         meta.insert(
             "material".to_owned(),
             json!({
-                "fill": eval.fill.map_or(Value::Null, color_json),
-                "stroke": node.material.stroke.map_or(Value::Null, |stroke| json!({
+                "fill": eval.material.fill.map_or(Value::Null, color_json),
+                "stroke": eval.material.stroke.map_or(Value::Null, |stroke| json!({
                     "color": color_json(stroke.color),
                     "width": stroke.width
-                }))
+                })),
+                "fill_gradient": match &eval.material.fill_gradient {
+                    Some(gradient) => gradient_metadata(gradient),
+                    None => Value::Null,
+                },
+                "stroke_gradient": match &eval.material.stroke_gradient {
+                    Some(stroke) => json!({
+                        "width": stroke.width,
+                        "gradient": gradient_metadata(&stroke.gradient)
+                    }),
+                    None => Value::Null,
+                }
             }),
+        );
+        meta.insert("masks".to_owned(), to_json(&eval.masks)?);
+        let enabled_masks = eval.masks.iter().filter(|mask| mask.enabled).count();
+        meta.insert("enabled_masks".to_owned(), json!(enabled_masks));
+        meta.insert(
+            "ancestor_masks_active".to_owned(),
+            json!(ancestor_masks_active(ancestors)),
         );
         meta.insert("representation".to_owned(), json!(representation));
         meta.insert(
@@ -1011,10 +1127,11 @@ impl FrameExporter<'_> {
         let animated = !self.scene.animations_for(&node.id).is_empty();
         let _ = write!(
             wrapper,
-            " data-paint-index=\"{}\" data-rendered=\"{}\" data-animated=\"{}\" data-representation=\"{}\" data-parity=\"{}\" style=\"{}\"",
+            " data-paint-index=\"{}\" data-rendered=\"{}\" data-animated=\"{}\" data-masks=\"{}\" data-representation=\"{}\" data-parity=\"{}\" style=\"{}\"",
             paint_index,
             eval.rendered,
             animated,
+            enabled_masks,
             representation,
             overall.as_str(),
             escape_html(&wrapper_style)
@@ -1030,6 +1147,7 @@ impl FrameExporter<'_> {
             opacity: eval.opacity,
             visible: eval.visible,
             local_bounds: eval.local_bounds,
+            masks: eval.masks.clone(),
         };
         ancestors.push(ancestor);
         self.write_children(
@@ -1066,12 +1184,17 @@ impl FrameExporter<'_> {
                 HtmlParity::RasterFallback,
                 "timeline overlay is cover-fitted, clipped, and faded by NinoCut into a per-node PNG tile",
             );
-            if overlay.transition.is_some() {
+            if let Some(transition) = &overlay.transition {
+                let detail = format!(
+                    "{} transition (sampled visible/progress {}) is baked into this per-node tile; future timeline frames are not exported",
+                    transition_kind_name(transition.kind),
+                    number(transition.visible.clamp(0.0, 1.0))
+                );
                 add_feature(
                     &mut parity,
                     "timeline_transition",
                     HtmlParity::Approximate,
-                    "transition opacity/wipe is included in the per-node tile; future timeline frames are not exported",
+                    &detail,
                 );
             } else {
                 add_feature(
@@ -1107,6 +1230,32 @@ impl FrameExporter<'_> {
             .transition
             .as_ref()
             .map_or(Value::Null, transition_json);
+        let timeline_meta = match self.timeline {
+            Some(timeline) => {
+                let clip_metadata = timeline.active_video_clip(clip_id);
+                let clip_value = match clip_metadata {
+                    Some(clip) => to_json(clip)?,
+                    None => Value::Null,
+                };
+                let track_value = match clip_metadata.and_then(|clip| timeline.track(&clip.track)) {
+                    Some(track) => to_json(track)?,
+                    None => Value::Null,
+                };
+                json!({
+                    "clip": clip_id,
+                    "sampled_current_only": true,
+                    "available": clip_metadata.is_some(),
+                    "metadata": clip_value,
+                    "track": track_value
+                })
+            }
+            None => json!({
+                "clip": clip_id,
+                "sampled_current_only": true,
+                "available": false,
+                "note": "no project timeline metadata was attached to this export"
+            }),
+        };
         let meta = json!({
             "schema": HTML_NODE_SCHEMA,
             "id": id.as_str(),
@@ -1126,12 +1275,9 @@ impl FrameExporter<'_> {
             "warnings": self.warnings_for(&id),
             "animation": {
                 "animated": false,
-                "note": "timeline clips are sampled overlay sources, not scene animation channels; this export records the current overlay frame and transition state only"
+                "note": "timeline clips are sampled overlay sources, not scene animation channels; this export records the current overlay frame, clip/track gain/fade state, and transition state only"
             },
-            "timeline": {
-                "clip": clip_id,
-                "sampled_current_only": true
-            }
+            "timeline": timeline_meta
         });
         let comment = json_in_comment(&meta)?;
         let mut style = String::from(
@@ -1158,14 +1304,21 @@ impl FrameExporter<'_> {
 }
 
 fn transition_json(transition: &TimelineOverlayTransition) -> Value {
-    let kind = match transition.kind {
-        TransitionKind::CrossDissolve => "cross_dissolve",
-        TransitionKind::Fade => "fade",
-        TransitionKind::Wipe => "wipe",
-        TransitionKind::Slide => "slide",
-        TransitionKind::DipToColor => "dip_to_color",
+    let kind = transition_kind_name(transition.kind);
+    let effect = match transition.kind {
+        ninocut_anim::TransitionKind::Wipe => "clip x to target_width * visible",
+        ninocut_anim::TransitionKind::Slide => "translate overlay x by (1 - visible) * target_width; opacity unchanged",
+        ninocut_anim::TransitionKind::DipToColor => "opaque black backdrop; overlay opacity multiplied by visible",
+        ninocut_anim::TransitionKind::CrossDissolve | ninocut_anim::TransitionKind::Fade => {
+            "overlay opacity multiplied by visible"
+        }
     };
-    json!({"kind": kind, "visible": transition.visible})
+    json!({
+        "kind": kind,
+        "visible": transition.visible,
+        "progress": transition.visible,
+        "effect": effect
+    })
 }
 
 impl FrameExporter<'_> {
@@ -1238,6 +1391,7 @@ impl FrameExporter<'_> {
             group.transform = ancestor_group_transform(ancestor.transform, ancestor.local_bounds);
             group.opacity = ancestor.opacity;
             group.visible = ancestor.visible;
+            group.masks = ancestor.masks.clone();
             temp.add_node(group)?;
             parent = Some(ancestor.id.clone());
         }
@@ -1247,7 +1401,9 @@ impl FrameExporter<'_> {
         leaf.transform = eval.transform;
         leaf.opacity = eval.opacity;
         leaf.visible = eval.visible;
-        leaf.material.fill = eval.fill;
+        leaf.material = eval.material.clone();
+        leaf.masks = eval.masks.clone();
+        leaf.effects = eval.effects.clone();
         temp.add_node(leaf)?;
         let rendered = self.renderer.render(
             &temp,
@@ -1335,15 +1491,16 @@ fn evaluate_node(
     }
     let effective_visible = parent_visible && visible;
     let effective_opacity = (parent_opacity * opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
-    let local_bounds = node.local_bounds();
+    let local_bounds = node.local_bounds_for_anchor(transform.anchor);
     let local_affine = Affine::from_transform(local_bounds, transform);
     let world = parent_affine.compose(local_affine);
-    let fill = material.fill;
     Evaluated {
         transform,
         opacity,
         visible,
-        fill,
+        material,
+        masks,
+        effects,
         local_bounds,
         local_affine,
         world,
@@ -1351,6 +1508,25 @@ fn evaluate_node(
         effective_visible,
         rendered: effective_visible && effective_opacity > 0.0,
     }
+}
+
+fn has_enabled_masks(masks: &[Mask]) -> bool {
+    masks.iter().any(|mask| mask.enabled)
+}
+
+fn ancestor_masks_active(ancestors: &[Ancestor]) -> bool {
+    ancestors.iter().any(|ancestor| has_enabled_masks(&ancestor.masks))
+}
+
+fn has_material_gradient(material: &Material) -> bool {
+    material.fill_gradient.is_some() || material.stroke_gradient.is_some()
+}
+
+fn base_fallback_required(eval: &Evaluated, node: &Node, ancestors: &[Ancestor]) -> bool {
+    ancestor_masks_active(ancestors)
+        || has_enabled_masks(&eval.masks)
+        || !eval.effects.is_empty()
+        || node.blend_mode != BlendMode::Normal
 }
 
 fn ancestor_group_transform(transform: Transform, local_bounds: Rect) -> Transform {
@@ -1389,11 +1565,12 @@ fn emit_shape(
     } else if radius > 0.0 {
         css.push("border-radius", &px(radius));
     }
-    let fill = eval.fill.filter(|fill| fill.a > 0.0);
+    let _ = node;
+    let fill = eval.material.fill.filter(|fill| fill.a > 0.0);
     if let Some(fill) = fill {
         css.push("background-color", &css_color(fill));
     }
-    let stroke = node.material.stroke.filter(|stroke| {
+    let stroke = eval.material.stroke.filter(|stroke| {
         stroke.width.is_finite() && stroke.width > 0.0 && stroke.color.a > 0.0
     });
     if let Some(stroke) = stroke {
@@ -1464,14 +1641,44 @@ fn emit_shape(
     Ok(())
 }
 
-fn add_effect_features(parity: &mut Vec<HtmlFeatureParity>, node: &Node) {
-    if !node.effects.is_empty() {
-        add_feature(
-            parity,
-            "effects",
-            HtmlParity::RasterFallback,
-            "native NinoCut blur/shadow effects are evaluated at target resolution inside a per-node PNG tile",
+fn add_effect_features(parity: &mut Vec<HtmlFeatureParity>, node: &Node, eval: &Evaluated) {
+    if !eval.effects.is_empty() {
+        let names: Vec<&str> = eval
+            .effects
+            .iter()
+            .map(|effect| match effect {
+                Effect::Blur { .. } => "blur",
+                Effect::Shadow { .. } => "shadow",
+                Effect::ColorAdjust { .. } => "color_adjust",
+                Effect::Glow { .. } => "glow",
+            })
+            .collect();
+        let detail = format!(
+            "native NinoCut effects ({}) are evaluated at target resolution inside a per-node PNG tile",
+            names.join(", ")
         );
+        add_feature(parity, "effects", HtmlParity::RasterFallback, &detail);
+        for effect in &eval.effects {
+            let (feature, detail) = match effect {
+                Effect::Blur { .. } => (
+                    "effect.blur",
+                    "blur uses NinoCut's target-sized three-pass box blur inside the per-node tile",
+                ),
+                Effect::Shadow { .. } => (
+                    "effect.shadow",
+                    "shadow is blurred, integer-offset, and composited behind node content inside the per-node tile",
+                ),
+                Effect::ColorAdjust { .. } => (
+                    "effect.color_adjust",
+                    "color_adjust (brightness, contrast, saturation) is applied in linear working space inside the per-node tile",
+                ),
+                Effect::Glow { .. } => (
+                    "effect.glow",
+                    "glow blurs and tints the alpha halo behind node content inside the per-node tile",
+                ),
+            };
+            add_feature(parity, feature, HtmlParity::RasterFallback, detail);
+        }
     }
     if node.blend_mode != BlendMode::Normal {
         add_feature(
@@ -1481,6 +1688,320 @@ fn add_effect_features(parity: &mut Vec<HtmlFeatureParity>, node: &Node) {
             "per-node raster fallback tile uses CSS mix-blend-mode; browser sRGB blending is not identical to NinoCut linear-light blending",
         );
     }
+}
+
+fn add_mask_features(
+    parity: &mut Vec<HtmlFeatureParity>,
+    eval: &Evaluated,
+    ancestors: &[Ancestor],
+) {
+    let enabled = eval.masks.iter().filter(|mask| mask.enabled).count();
+    if enabled > 0 {
+        let detail = format!(
+            "{enabled} enabled mask(s) are applied by NinoCut at target resolution inside each affected per-node PNG tile; shape, transform, feather, invert, opacity, and add/subtract/intersect modes remain exact in the tile"
+        );
+        add_feature(parity, "masks", HtmlParity::RasterFallback, &detail);
+    }
+    let ancestor_enabled = ancestors
+        .iter()
+        .any(|ancestor| has_enabled_masks(&ancestor.masks));
+    if ancestor_enabled {
+        add_feature(
+            parity,
+            "masks_ancestor",
+            HtmlParity::RasterFallback,
+            "an enabled ancestor mask is baked into this node's per-node PNG tile; no CSS mask approximation is emitted",
+        );
+    }
+}
+
+fn add_material_gradient_features(parity: &mut Vec<HtmlFeatureParity>, material: &Material) {
+    if material.fill_gradient.is_some() {
+        add_feature(
+            parity,
+            "fill_gradient",
+            HtmlParity::RasterFallback,
+            "native gradient fill is rendered by NinoCut (premultiplied linear interpolation) into a per-node PNG tile instead of a browser CSS gradient",
+        );
+    }
+    if material.stroke_gradient.is_some() {
+        add_feature(
+            parity,
+            "stroke_gradient",
+            HtmlParity::RasterFallback,
+            "native gradient stroke is rendered by NinoCut into a per-node PNG tile instead of a browser gradient approximation",
+        );
+    }
+}
+
+fn svg_gradient_def(id: &str, gradient: &Gradient, width: f32, height: f32) -> String {
+    let converted: Vec<RenderGradientStop> = gradient
+        .stops
+        .iter()
+        .map(|stop| RenderGradientStop {
+            color: stop.color,
+            position: stop.position,
+        })
+        .collect();
+    let resolved = resolve_gradient_stops(&converted);
+    let mut stops = String::new();
+    for stop in &resolved {
+        let [red, green, blue, _] = stop.color.to_srgba8();
+        let _ = write!(
+            stops,
+            "<stop offset=\"{}%\" stop-color=\"rgb({}, {}, {})\" stop-opacity=\"{}\"/>",
+            number(stop.position.unwrap_or(0.0) * 100.0),
+            red,
+            green,
+            blue,
+            number(stop.color.a.clamp(0.0, 1.0))
+        );
+    }
+    match gradient.kind {
+        GradientKind::Linear { angle_deg } => {
+            let radians = angle_deg.to_radians();
+            let (sin, cos) = radians.sin_cos();
+            let direction_x = sin;
+            let direction_y = -cos;
+            let length = (width * sin.abs() + height * cos.abs()).max(1.0e-6);
+            let center_x = width * 0.5;
+            let center_y = height * 0.5;
+            let x1 = center_x - direction_x * length * 0.5;
+            let y1 = center_y - direction_y * length * 0.5;
+            let x2 = center_x + direction_x * length * 0.5;
+            let y2 = center_y + direction_y * length * 0.5;
+            format!(
+                "<linearGradient id=\"{id}\" gradientUnits=\"userSpaceOnUse\" color-interpolation=\"linearRGB\" x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\">{stops}</linearGradient>",
+                number(x1),
+                number(y1),
+                number(x2),
+                number(y2)
+            )
+        }
+        GradientKind::Radial { shape, center } => {
+            let half_width = width.abs() * 0.5;
+            let half_height = height.abs() * 0.5;
+            let corners = [(0.0, 0.0), (width, 0.0), (width, height), (0.0, height)];
+            let mut farthest_squared = 0.0f32;
+            let mut ratio_squared = 0.0f32;
+            for (corner_x, corner_y) in corners {
+                let dx = corner_x - center.x;
+                let dy = corner_y - center.y;
+                farthest_squared = farthest_squared.max(dx * dx + dy * dy);
+                if half_width > 1.0e-6 && half_height > 1.0e-6 {
+                    let nx = dx / half_width;
+                    let ny = dy / half_height;
+                    ratio_squared = ratio_squared.max(nx * nx + ny * ny);
+                }
+            }
+            let (radius_x, radius_y) = match shape {
+                SceneRadialShape::Circle => {
+                    let radius = farthest_squared.sqrt().max(1.0e-6);
+                    (radius, radius)
+                }
+                SceneRadialShape::Ellipse => {
+                    let scale = ratio_squared.sqrt().max(1.0e-6);
+                    (
+                        (scale * half_width).max(1.0e-6),
+                        (scale * half_height).max(1.0e-6),
+                    )
+                }
+            };
+            format!(
+                "<radialGradient id=\"{id}\" gradientUnits=\"userSpaceOnUse\" color-interpolation=\"linearRGB\" cx=\"0\" cy=\"0\" r=\"1\" gradientTransform=\"translate({} {}) scale({} {})\">{stops}</radialGradient>",
+                number(center.x),
+                number(center.y),
+                number(radius_x),
+                number(radius_y)
+            )
+        }
+    }
+}
+
+fn svg_path_data(commands: &[PathCommand], offset_x: f32, offset_y: f32) -> String {
+    let mut data = String::new();
+    for command in commands {
+        match *command {
+            PathCommand::MoveTo { to } => {
+                let _ = write!(
+                    data,
+                    "M {} {} ",
+                    number(to.x - offset_x),
+                    number(to.y - offset_y)
+                );
+            }
+            PathCommand::LineTo { to } => {
+                let _ = write!(
+                    data,
+                    "L {} {} ",
+                    number(to.x - offset_x),
+                    number(to.y - offset_y)
+                );
+            }
+            PathCommand::CubicTo {
+                control1,
+                control2,
+                to,
+            } => {
+                let _ = write!(
+                    data,
+                    "C {} {} {} {} {} {} ",
+                    number(control1.x - offset_x),
+                    number(control1.y - offset_y),
+                    number(control2.x - offset_x),
+                    number(control2.y - offset_y),
+                    number(to.x - offset_x),
+                    number(to.y - offset_y)
+                );
+            }
+            PathCommand::Close => data.push_str("Z "),
+        }
+    }
+    data.trim_end().to_owned()
+}
+
+fn emit_path_svg(
+    node: &Node,
+    eval: &Evaluated,
+    paint_index: usize,
+    inner: &mut String,
+    parity: &mut Vec<HtmlFeatureParity>,
+) -> EngineResult<()> {
+    let NodeKind::Path {
+        commands,
+        closed,
+        fill_rule,
+    } = &node.kind
+    else {
+        return Err(EngineError::invalid("emit_path_svg requires a path node"));
+    };
+    let intrinsic = node.intrinsic_bounds();
+    let width = eval.local_bounds.width;
+    let height = eval.local_bounds.height;
+    let fill_gradient = eval.material.fill_gradient.as_ref();
+    let stroke_gradient = eval.material.stroke_gradient.as_ref();
+    let fill_id = format!("ng{paint_index}f");
+    let stroke_id = format!("ng{paint_index}s");
+    let mut defs = String::new();
+    if let Some(gradient) = fill_gradient {
+        defs.push_str(&svg_gradient_def(&fill_id, gradient, width, height));
+    }
+    if let Some(stroke) = stroke_gradient {
+        defs.push_str(&svg_gradient_def(&stroke_id, &stroke.gradient, width, height));
+    }
+    let fill_value = if fill_gradient.is_some() {
+        Some(format!("url(#{fill_id})"))
+    } else {
+        eval.material
+            .fill
+            .filter(|fill| fill.a > 0.0)
+            .map(css_color)
+    };
+    let stroke_info = if let Some(stroke) = stroke_gradient {
+        if stroke.width.is_finite() && stroke.width > 0.0 {
+            Some((format!("url(#{stroke_id})"), stroke.width))
+        } else {
+            None
+        }
+    } else {
+        eval.material.stroke.and_then(|stroke| {
+            (stroke.width.is_finite() && stroke.width > 0.0 && stroke.color.a > 0.0)
+                .then_some((css_color(stroke.color), stroke.width))
+        })
+    };
+    add_feature(
+        parity,
+        "path",
+        HtmlParity::Approximate,
+        "semantic SVG <path> mirrors NinoCut vector commands and fill rule; browser cubic flattening, antialiasing, and gradient interpolation can differ",
+    );
+    if fill_value.is_some() {
+        add_feature(
+            parity,
+            "fill",
+            HtmlParity::Approximate,
+            "SVG vector fill approximates NinoCut's analytic edge-distance coverage and linear compositing",
+        );
+    }
+    if let Some(gradient) = fill_gradient {
+        let _ = gradient;
+        add_feature(
+            parity,
+            "gradient",
+            HtmlParity::Approximate,
+            "SVG gradient mirrors native linear/radial geometry; browser interpolation may differ from NinoCut premultiplied linear stops",
+        );
+    }
+    if stroke_info.is_some() {
+        add_feature(
+            parity,
+            "stroke",
+            HtmlParity::Approximate,
+            "SVG round centered stroke approximates NinoCut's nearest-segment stroke coverage",
+        );
+    }
+    if stroke_gradient.is_some() && stroke_info.is_some() {
+        add_feature(
+            parity,
+            "gradient",
+            HtmlParity::Approximate,
+            "SVG gradient mirrors native linear/radial geometry; browser interpolation may differ from NinoCut premultiplied linear stops",
+        );
+    }
+    if fill_value.is_none() && stroke_info.is_none() {
+        add_feature(
+            parity,
+            "shape",
+            HtmlParity::Exact,
+            "path has no visible fill or stroke; nothing is painted",
+        );
+    }
+    if eval.effective_opacity < 1.0 {
+        add_feature(
+            parity,
+            "opacity",
+            HtmlParity::Approximate,
+            "CSS/SVG opacity composites in sRGB; NinoCut composites in linear light",
+        );
+    }
+
+    let mut css = Css::new();
+    css.push("position", "absolute");
+    css.push("left", "0");
+    css.push("top", "0");
+    css.push("overflow", "visible");
+    css.push("transform-origin", "0 0");
+    css.push("transform", &matrix_at(eval.world, eval.local_bounds.x, eval.local_bounds.y));
+    css.push("opacity", &number(eval.effective_opacity));
+    let data = svg_path_data(commands, intrinsic.x, intrinsic.y);
+    let fill_rule_value = match fill_rule {
+        PathFillRule::NonZero => "nonzero",
+        PathFillRule::EvenOdd => "evenodd",
+    };
+    let fill_attribute = fill_value.as_deref().unwrap_or("none");
+    let (stroke_attribute, stroke_width_attribute) = match &stroke_info {
+        Some((value, width)) => (value.as_str(), format!(" stroke-width=\"{}\"", number(*width))),
+        None => ("none", String::new()),
+    };
+    let closed_attr = if *closed { "true" } else { "false" };
+    let defs_markup = if defs.is_empty() {
+        String::new()
+    } else {
+        format!("<defs>{defs}</defs>")
+    };
+    let _ = write!(
+        inner,
+        "<svg data-part=\"paint\" data-kind=\"path\" data-path-closed=\"{closed_attr}\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\" style=\"{}\" fill-rule=\"{fill_rule_value}\"><title>NinoCut vector path</title>{defs_markup}<path d=\"{}\" fill=\"{}\" fill-rule=\"{fill_rule_value}\" stroke=\"{}\"{stroke_width_attribute} stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>",
+        number(width),
+        number(height),
+        number(width),
+        number(height),
+        escape_html(&css.finish()),
+        escape_html(&data),
+        escape_html(fill_attribute),
+        escape_html(stroke_attribute)
+    );
+    Ok(())
 }
 
 fn image_can_be_exact(frame: &Frame, eval: &Evaluated, fitted: Rect) -> bool {
@@ -1817,6 +2338,60 @@ fn color_json(color: Color) -> Value {
         "linear": [color.r, color.g, color.b, color.a],
         "srgb8": color.to_srgba8(),
         "css": css_color(color)
+    })
+}
+
+fn rect_json(rect: Rect) -> Value {
+    json!([rect.x, rect.y, rect.width, rect.height])
+}
+
+fn gradient_metadata(gradient: &Gradient) -> Value {
+    let converted: Vec<RenderGradientStop> = gradient
+        .stops
+        .iter()
+        .map(|stop| RenderGradientStop {
+            color: stop.color,
+            position: stop.position,
+        })
+        .collect();
+    let resolved = resolve_gradient_stops(&converted);
+    let kind = match gradient.kind {
+        GradientKind::Linear { angle_deg } => json!({
+            "type": "linear",
+            "angle_deg": angle_deg
+        }),
+        GradientKind::Radial { shape, center } => json!({
+            "type": "radial",
+            "shape": match shape {
+                SceneRadialShape::Circle => "circle",
+                SceneRadialShape::Ellipse => "ellipse",
+            },
+            "center": {"x": center.x, "y": center.y}
+        }),
+    };
+    let stops: Vec<Value> = gradient
+        .stops
+        .iter()
+        .map(|stop| {
+            json!({
+                "color": color_json(stop.color),
+                "position": stop.position
+            })
+        })
+        .collect();
+    let resolved_stops: Vec<Value> = resolved
+        .iter()
+        .map(|stop| {
+            json!({
+                "color": color_json(stop.color),
+                "position": stop.position.unwrap_or(0.0)
+            })
+        })
+        .collect();
+    json!({
+        "kind": kind,
+        "stops": stops,
+        "resolved_stops": resolved_stops
     })
 }
 

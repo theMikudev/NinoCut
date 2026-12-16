@@ -108,7 +108,44 @@ document has a `<!-- ninocut:frame {json} -->` comment. Comments use safe JSON
   including cubic-bezier control points), current segment, linear/eased
   progress, and merged sampled values;
 - per-node parity features and kind-specific data (text content/style, image
-  fit, video timing, HTML forced states, model/timeline details).
+  fit, video timing, HTML forced states, model details, path commands,
+  evaluated masks, gradient kind/stops/resolved stops, and timeline clip/track
+  metadata);
+- timeline metadata when the project has a timeline: `tracks` (mute, locked,
+  solo, gain, pan, mute/solo inclusion), `active_video_clips` and
+  `active_audio_clips` (start/duration/end, source time, clip gain, track gain,
+  fade-in/fade-out, sampled fade gain, effective gain, sampled opacity, and
+  transition-in/out specs with active window/progress).
+
+M19 engine features are integrated as follows:
+
+- **Path nodes:** semantic inline `<svg><path>` with the node's commands,
+  fill rule (`nonzero`/`evenodd`), native gradient defs, and round centered
+  strokes; report `semantic_svg` with `approximate` parity for `path`/`fill`/
+  `stroke`/`gradient`. Paths with native effects, enabled masks (own or
+  ancestor), non-normal blends, or zero-area bounds use per-node tiles.
+- **Masks:** any enabled mask forces per-node raster fallback (`masks`); a
+  masked node with children applies the mask to its own tile and each
+  descendant tile separately (`masks_ancestor` for descendants). Disabled
+  masks are recorded but do not force fallback. Mask ids/shapes/transform/
+  feather/invert/opacity/mode are in `masks` metadata.
+- **Native gradients on rect/ellipse nodes:** per-node raster fallback with
+  `fill_gradient`/`stroke_gradient` features (evaluated kind/stops are in
+  `material`), because browser gradients do not interpolate premultiplied
+  linear stops like NinoCut.
+- **Effects:** `color_adjust` and `glow` join blur/shadow in per-node tiles;
+  feature names include `effects`, `effect.blur`, `effect.shadow`,
+  `effect.color_adjust`, and `effect.glow`. Non-normal blends stay
+  `raster_fallback` with `blend_mode: approximate` and CSS `mix-blend-mode`.
+- **Generic animation channels:** `GenericBool` (for example
+  `mask.<id>.enabled` / `.invert`) and generic scalar/color/transform channels
+  (mask/effect/gradient parameters) appear in animation comments with
+  keyframes, easing, current segment, and merged sampled values.
+- **Timeline transitions:** `slide` shifts the overlay tile by
+  `(1 - visible) * target_width` without opacity multiplication;
+  `dip_to_color` includes the opaque black backdrop and `opacity * visible` in
+  the overlay tile. Overlay comments carry the active transition kind,
+  visible/progress value, effect description, and matching clip/track metadata.
 
 Read the JSON payload's `parity` counts and the per-node `parity.features`.
 Classes are `exact`, `approximate`, `raster_fallback`, and `unsupported`:
@@ -119,10 +156,11 @@ Classes are `exact`, `approximate`, `raster_fallback`, and `unsupported`:
 - **approximate:** semantic DOM/CSS whose browser antialiasing, sRGB
   compositing, text shaping, gradients, or shadows can differ from NinoCut.
 - **raster_fallback:** incompatible node content (native text, video, Mesh3D,
-  effects, non-normal blend modes, timeline overlays, or HTML with native
-  effects/blend) is rendered by NinoCut into a **per-node** PNG tile cropped to
-  that node's pixels. The object wrapper, metadata, and comments remain; the
-  whole frame is never one image.
+  effects including `color_adjust`/`glow`, enabled masks, rect/ellipse native
+  gradients, non-normal blend modes, timeline overlays, or HTML with native
+  effects/blend/masks) is rendered by NinoCut into a **per-node** PNG tile
+  cropped to that node's pixels. The object wrapper, metadata, and comments
+  remain; the whole frame is never one image.
 - **unsupported:** missing media/3D assets or HTML compile errors painted
   nothing; read `warnings`.
 

@@ -638,7 +638,11 @@ clips/channels/keyframes/easing plus the current segment and merged samples
 for future-frame prediction. Exported HTML contains no scripts, raw scene
 markup, or remote URLs. Schema `schemas/html-frame-export.schema.json`
 (`ninocut.htmlframe/v1`) covers the CLI payload. Browser byte-parity is not
-claimed or verified by offline tests; ADR 0014.
+claimed or verified by offline tests; ADR 0014. M19 engine features are
+integrated through the ADR 0014 M19 amendment: semantic SVG paths, per-node
+raster tiles for masks/native gradients/new effects, GenericBool and generic
+channel metadata, and timeline track/clip/transition metadata including slide
+and dip-to-color.
 
 ### M19 - Normal-editor engine model extensions (implemented)
 
@@ -655,6 +659,10 @@ checkpoint schemas. CPU reference implements all features deterministically;
 GPU-selected rendering reports `gpu_cpu_fallback` for CPU-reference-only
 layers. Existing scene/project/timeline JSON and content hashes are preserved.
 ADR 0013. CLI authoring for these fields is tracked for the CLI layer.
+Current-frame HTML export consumes these features (ADR 0014 amendment): SVG
+paths, per-node tiles for masks/native gradients/effects, generic/Bool
+animation metadata, and clip fade/track gain-pan-solo/slide/dip timeline
+metadata. CLI authoring for the new fields remains a separate layer.
 
 ### M20 - Folder-owned session watcher and strict session IDs (implemented)
 

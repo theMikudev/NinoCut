@@ -1,6 +1,6 @@
 # ADR 0014: HTML frame export and parity reporting
 
-- Status: implemented (M18). `SceneRenderer::export_html_frame`, `project export-html --frame/--fps/--backend`, per-node parity reporting, JSON metadata comments, `schemas/html-frame-export.schema.json`, tests, docs, and `skills/html-scenes` are in place. Browser screenshot byte-parity is not claimed or verified.
+- Status: implemented (M18), amended for M19 engine features. `SceneRenderer::export_html_frame`, `SceneRenderer::export_html_frame_with_timeline`, `project export-html --frame/--fps/--backend`, per-node parity reporting, JSON metadata comments, `schemas/html-frame-export.schema.json`, tests, docs, and `skills/html-scenes` are in place. Browser screenshot byte-parity is not claimed or verified.
 - Date: 2026-12-16
 - Source: user requirement
 
@@ -86,3 +86,62 @@ to a rendered NinoCut frame.
 - Export requires the same media decoding, fonts, HTML states, and overlays as
   rendering, so the CLI reuses `MediaContext`, the selected renderer, and the
   project font book. No new runtime dependency is required.
+
+## Amendment: M19 engine model integration
+
+M19 (ADR 0013) added node masks, native material gradients, `path` nodes,
+`color_adjust` and `glow` effects, clip fades, track gain/pan/solo,
+`slide`/`dip_to_color` transitions, and `GenericBool` animation channels.
+The HTML export integrates them without changing the hybrid boundary:
+
+- **Path nodes** are semantic inline SVG `<path>` elements reconstructed from
+  the node's commands (cubic segments kept as SVG cubic commands, shifted to
+  path-local coordinates), with native solid/gradient fills and round centered
+  strokes. They report `semantic_svg` and `approximate` parity for `path`,
+  `fill`, `stroke`, and `gradient`; browser cubic flattening, antialiasing,
+  and gradient interpolation can differ from NinoCut. Paths with native
+  effects, enabled masks (own or ancestor), non-normal blends, or zero-area
+  bounds use the existing per-node raster fallback. Empty-material paths are
+  classified `empty`/`exact`.
+- **Native gradients on rect/ellipse nodes** using `fill_gradient` or
+  `stroke_gradient` use per-node raster fallback and feature names
+  `fill_gradient` / `stroke_gradient` with
+  `raster_fallback` parity rather than browser CSS gradient approximations.
+  Evaluated gradient kind, angle/shape/center, stops, and resolved stop
+  positions are recorded in node metadata.
+- **Masks** always use per-node raster fallback (`masks` feature) when any
+  enabled mask affects the node. A masked node with children applies its mask
+  to its own content tile and forces each descendant into its own per-node tile
+  with `masks_ancestor`; the temporary scene preserves the ancestor group and
+  mask chain, so every object remains individually addressable and no whole-
+  frame image is created. Disabled masks are recorded in metadata but do not
+  force fallback. Animated mask flags (`GenericBool`), opacity/feather
+  (`GenericScalar`), and transforms (`GenericTransform`) are reflected in the
+  evaluated node metadata.
+- **Effects:** `color_adjust` and `glow` join blur/shadow in per-node raster
+  fallback. Feature names include the general `effects` plus
+  `effect.blur`, `effect.shadow`, `effect.color_adjust`, and `effect.glow`.
+  Non-normal blend modes remain `raster_fallback` with an `approximate`
+  `blend_mode` feature using CSS `mix-blend-mode`.
+- **Animation metadata** includes `GenericBool` and all generic scalar/color/
+  transform channels (including mask flags, gradient stop edits, and effect
+  parameters) with all keyframes, values, easing, segments, and merged sampled
+  values matching `evaluate_node_animations`.
+- **Timeline metadata:** `SceneRenderer::export_html_frame_with_timeline`
+  accepts an optional `HtmlTimelineMetadata` snapshot (built by
+  `HtmlTimelineMetadata::from_timeline`). The CLI constructs it from the
+  project timeline and attaches it to the document comment, the report
+  (`timeline: Option<HtmlTimelineMetadata>`), and the JSON payload. It records
+  tracks (mute, locked, solo, gain, pan, mute/solo inclusion), active video and
+  audio clips (start/duration/end, source time, clip gain, track gain, fade-in/
+  fade-out durations, sampled fade gain, effective gain, sampled opacity), and
+  transition specifications/state. Overlay node comments embed the matching
+  clip and track metadata. `slide` translates the rendered overlay tile right
+  by `(1 - visible) * target_width` without opacity multiplication;
+  `dip_to_color` renders the opaque black backdrop and `opacity * visible`
+  overlay into the overlay's per-node tile. Both keep overall
+  `raster_fallback` parity with an `approximate` `timeline_transition`
+  feature because future timeline frames are not exported.
+- **Schema/CLI:** the `ninocut.htmlframe/v1` payload schema adds optional
+  `timeline` (object or null). Existing payload fields and node/comment schema
+  identifiers are unchanged; no new command or required field is introduced.
