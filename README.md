@@ -14,7 +14,7 @@
 
 <p align="center"><strong>Headless, deterministic AI-native video editor in Rust — JSON CLI, GPU renderer, native codecs, and agent skills.</strong></p>
 
-NinoCut is a video editing engine for AI agents and automation. There is no GUI
+NinoCut is a video editing engine for AI agents and automation.(tip as a humane don´t even try to use it) There is no GUI
 and no interactive timeline: every capability is a JSON CLI command backed by a
 native Rust engine, built to be fast, small, reproducible, and easy for AI tools
 to drive.
