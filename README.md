@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="https://github.com/theMikudev/NinoCut/blob/65b79378850f4e961984020a9c30bb4e443ea5c1/assets/icon.png" width="44" height="44" align="top">
+  <img src="https://github.com/theMikudev/NinoCut/blob/d59b9962c84017ee18b7afe0635dec0cadf99576/assets/ico.png" width="44" height="44" align="top">
   NinoCut
 </h1>
 
@@ -11,7 +11,6 @@
   <a href="https://github.com/theMikudev/NinoCut/stargazers"><img src="https://img.shields.io/github/stars/theMikudev/NinoCut?style=flat-square" alt="Stars" /></a>
   <a href="https://github.com/theMikudev/NinoCut/forks"><img src="https://img.shields.io/github/forks/theMikudev/NinoCut?style=flat-square" alt="Forks" /></a>
 </p>
-
 <p align="center"><strong>Headless, deterministic AI-native video editor in Rust — JSON CLI, GPU renderer, native codecs, and agent skills.</strong></p>
 
 NinoCut is a video editing engine for AI agents and automation.(tip as a humane don´t even try to use it) There is no GUI
@@ -179,6 +178,9 @@ Every command supports `--json`; `capabilities --json` is the authoritative
 command list. Full guides live in [docs/](docs/) and
 [ROADMAP.md](ROADMAP.md).
 
+<h1 align="center">
+  <img src="https://github.com/theMikudev/NinoCut/blob/d59b9962c84017ee18b7afe0635dec0cadf99576/assets/banner.png" align="top">
+</h1>
 ## Star history
 
 <a href="https://www.star-history.com/#theMikudev/NinoCut&Date">
