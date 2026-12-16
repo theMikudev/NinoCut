@@ -42,11 +42,6 @@ jobs:
         with:
           workspaces: ". -> target"
 
-      - name: Install FFmpeg for codec tests
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
-
       - name: Check workspace
         run: cargo check --workspace --all-targets
 
@@ -75,14 +70,6 @@ jobs:
         run: |
           rustc --version
           cargo --version
-
-      - name: Ensure FFmpeg for codec tests
-        shell: pwsh
-        run: |
-          if (-not (Get-Command ffmpeg.exe -ErrorAction SilentlyContinue)) {
-            choco install ffmpeg -y --no-progress
-          }
-          ffmpeg -version | Select-Object -First 1
 
       - name: Check workspace
         run: cargo check --workspace --all-targets

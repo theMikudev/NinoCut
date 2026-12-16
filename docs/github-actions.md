@@ -9,7 +9,6 @@ Runs on pull requests (`opened`, `synchronize`, `reopened`), pushes to `main`,
 manual dispatch, and the weekly two-hour soak schedule.
 
 1. **Linux check and tests** (`ubuntu-latest`)
-   - installs FFmpeg for codec tests
    - `cargo check --workspace --all-targets`
    - `cargo test --workspace`
 2. **Windows tests + install matrix** (`windows-latest`)
@@ -106,8 +105,8 @@ below the soak/After Effects comparison statistics.
 
 - Local runs are development feedback; GitHub Actions is authoritative for
   builds, tests, and releases.
-- FFmpeg is installed on runners for tests that still exercise legacy FFmpeg
-  paths; native codec tests do not require it.
+- All media codec tests use the native Rust codecs and do not require an
+  external FFmpeg installation.
 - Reports are artifacts, not committed by CI. Download an artifact and compare
   `completed:true`, zero errors/mismatches, and cache bytes within budget.
 - The release artifacts `windows-release` and `linux-release` contain the files

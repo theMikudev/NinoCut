@@ -33,8 +33,8 @@ CLI for the capability it adds.
 These constraints apply to every milestone:
 
 - **Headless only.** No window, no GUI toolkit, no desktop compositor.
-- **Rust-only runtime.** No Python, Node.js, JVM, or system codec installation.
-  FFmpeg is bundled as a sidecar for codec I/O.
+- **Rust-only runtime.** No Python, Node.js, JVM, system codec installation,
+  or external codec binary. All supported media codecs are native pure Rust.
 - **Self-contained installation.** First run works offline; all assets, codecs,
   fonts, schemas, and skills live inside the installation directory.
 - **Agent-first interface.** Every capability is reachable from the CLI and
@@ -533,7 +533,7 @@ HTML-node markup. The Boa runtime and `ninocut-js` crate were removed;
 `not_implemented`. HTML/CSS, native presets, and explicit interaction states
 are the authoring path. ADR 0009.
 
-### M14 - Native Rust codec engine (in progress)
+### M14 - Native Rust codec engine (implemented)
 
 Implemented foundation: `ninocut-codec` RGBA8 frames, deterministic PNG,
 PNG sequences and APNG, MJPEG AVI and MJPEG/PCM MP4 with optional PCM16
@@ -550,9 +550,10 @@ MP4 render export and daemon render jobs use native H.264/AAC-LC encoding;
 split and single renders stay byte-identical. Scene video nodes, timeline
 video/audio clips, and inspect video references decode natively through
 `ninocut-codec` with deterministic 48 kHz stereo timeline mixing. The bundled
-FFmpeg sidecar archive, installer extraction, and CLI runtime FFmpeg dependency
-were removed. Remaining: legacy `ninocut-video` test crate cleanup, Matroska
-container subset, and final coverage/determinism/performance gates. ADR 0010.
+Matroska DocType is accepted for the native VP9/Opus WebM subset.
+FFmpeg sidecar archive, installer extraction, legacy `ninocut-video` crate,
+CI FFmpeg dependency, and CLI runtime FFmpeg dependency were removed. ADR
+0010.
 
 ### M15 - AI audio providers (TTS/STT) (in progress)
 

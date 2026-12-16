@@ -30,8 +30,9 @@ The report contains:
 - perceptual hashes and Hamming distance,
 - per-pixel difference stats.
 
-Use `--output report.json` to write the same JSON to disk. MP4/MOV/MKV/WebM/AVI
-references are decoded with the bundled FFmpeg sidecar.
+Use `--output report.json` to write the same JSON to disk. MP4, WebM,
+Matroska, AVI, and PNG references are decoded with the native Rust codecs;
+unsupported reference containers return a typed error.
 
 ## Evidence packs
 

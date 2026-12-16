@@ -1,8 +1,8 @@
 # ninocut-codec
 
-Native, pure-Rust codec primitives for NinoCut. This is the first stage of
-ADR 0010: the engine owns PNG/APNG, MJPEG AVI/MP4, H.264/AAC MP4, and PCM WAV
-I/O without FFmpeg.
+Native, pure-Rust codec primitives for NinoCut (ADR 0010): the engine owns
+PNG/APNG, MJPEG AVI/MP4, H.264/AAC-LC MP4, VP9/Opus WebM, PCM WAV, and native
+media probing without FFmpeg.
 
 ## Implemented
 
@@ -21,19 +21,22 @@ I/O without FFmpeg.
   `mp4a`/`esds` AudioSpecificConfig descriptors, and MP4 edit-list priming
   skip and duration trim.
 - Numbered PNG sequence write/read with sorted order and atomic frame files.
-- Canonical PCM16 WAV encode/decode (1-8 interleaved channels).
-- Magic-byte probing for PNG, WAV, AVI, MP4, and PNG sequence directories.
+- VP9 video and Opus audio in a deterministic in-repo WebM/EBML subset with
+  `rusty_vp9` and `rusty-opus`; fixed CELT-only Opus mode and pre-skip handling;
+  Matroska DocType accepted for the same VP9/Opus subset.
+- Native media probing (`MediaInfo`, `probe_media`, `probe_media_path`) for
+  dimensions, rational frame rate, frame count, duration, and audio metadata.
+- Canonical PCM16 WAV encode/decode (1-8 interleaved channels) and WAV probing.
+- Magic-byte probing for PNG, WAV, AVI, MP4, WebM, Matroska, and PNG sequence
+  directories.
 
-## Not implemented yet
+## Not implemented natively
 
-- VP9/Opus and other compressed audio/video codecs; HEVC and ProRes; HE-AAC/SBR output.
-- MP4 beyond the native MJPEG/H.264/PCM16 subset; WebM and MKV containers.
+- HEVC, ProRes, VP8, AV1, Vorbis, HE-AAC/SBR, or other compressed profiles.
 - Hardware decode/encode.
 
-Those paths remain on the bundled LGPL FFmpeg sidecar until the native engine
-meets the coverage, determinism, and performance gates in ADR 0010. Unsupported
-native formats return `CodecError::Unsupported`, never fake success.
-
-Dependencies are bundleable pure-Rust crates: `png` (MIT/Apache-2.0),
-`jpeg-encoder` (MIT/Apache-2.0), and `jpeg-decoder` (MIT/Apache-2.0).
+Unsupported native formats return `CodecError::Unsupported`, never fake
+success. Dependencies are bundleable pure-Rust crates: `png`, `jpeg-encoder`,
+`jpeg-decoder` (MIT/Apache-2.0), `rusty_h264`, `rusty_aac`,
+`rusty_vp9`, and `rusty-opus`.
 

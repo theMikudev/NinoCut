@@ -19,13 +19,14 @@ may contain breaking changes.
   timeline video/audio clips, and inspect video references now decode through
   `ninocut-codec` (native MP4 MJPEG/H.264 + AAC/PCM, MJPEG AVI, VP9/Opus
   WebM, PCM16 WAV) with deterministic 48 kHz stereo timeline mixing. The
-  bundled FFmpeg sidecar archive, installer extraction, and CLI runtime FFmpeg
-  dependency were removed; the portable EXE is now purely native.
+  bundled FFmpeg sidecar archive, installer extraction, legacy `ninocut-video`
+  crate, CI FFmpeg dependency, and CLI runtime FFmpeg dependency were removed;
+  Matroska DocType is accepted for the VP9/Opus subset and the portable EXE is
+  now purely native.
 - Native MP4 render export (M14): `render start` MP4 output and daemon render
   jobs now encode native H.264 with AAC-LC (or no audio) through
   `ninocut-codec` instead of FFmpeg; normal and `--split` renders remain
-  byte-identical. FFmpeg is now only a fallback for decoding input media assets
-  and timeline audio sources.
+  byte-identical. Rendering and media decoding no longer require FFmpeg.
 - Native VP9/Opus WebM (M14): `ninocut-codec` now encodes and decodes native
   VP9 video and Opus audio in a deterministic in-repo WebM/EBML subset using the
   pure-Rust `rusty_vp9` 0.3.0 and `rusty-opus` 1.2.1 crates. New `codec webm`
@@ -43,8 +44,8 @@ may contain breaking changes.
 - Simple installation and update flow: `NinoCut-Setup.exe` is the same engine
   binary under the installer name and defaults to `install` (including direct
   `--path DIR` targeting), `NinoCut-Portable.exe` runs as a single
-  self-contained portable EXE with embedded fonts and on-demand extraction of
-  the embedded FFmpeg sidecar, and `ninocut update` fetches the latest GitHub
+  self-contained portable EXE with embedded fonts and native media codecs, and
+  `ninocut update` fetches the latest GitHub
   release automatically (checking the latest tag with `--check`, downloading
   and verification-staging the release asset, and scheduling the separate
   updater helper when launched from an installed engine).

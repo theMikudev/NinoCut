@@ -529,7 +529,7 @@ fn decode_native_frames(path: &Path) -> Result<Vec<ninocut_render::Frame>, Strin
         ninocut_codec::ContainerFormat::Avi => {
             ninocut_codec::decode_mjpeg_avi(&bytes).map_err(|error| error.to_string())?
         }
-        ninocut_codec::ContainerFormat::Webm => {
+        ninocut_codec::ContainerFormat::Webm | ninocut_codec::ContainerFormat::Matroska => {
             ninocut_codec::decode_native_webm(&bytes)
                 .map_err(|error| error.to_string())?
                 .0
@@ -572,9 +572,11 @@ fn decode_native_audio(
         ninocut_codec::ContainerFormat::Avi => {
             ninocut_codec::decode_mjpeg_avi_audio(&bytes).map_err(|error| error.to_string())
         }
-        ninocut_codec::ContainerFormat::Webm => ninocut_codec::decode_native_webm(&bytes)
-            .map(|(_, audio)| audio)
-            .map_err(|error| error.to_string()),
+        ninocut_codec::ContainerFormat::Webm | ninocut_codec::ContainerFormat::Matroska => {
+            ninocut_codec::decode_native_webm(&bytes)
+                .map(|(_, audio)| audio)
+                .map_err(|error| error.to_string())
+        }
         _ => Err(
             "unsupported audio container; native decoding supports WAV, MP4, AVI, and WebM"
                 .to_string(),
@@ -1402,6 +1404,7 @@ fn dispatch_codec(
                 ninocut_codec::ContainerFormat::Avi => "avi",
                 ninocut_codec::ContainerFormat::Mp4 => "mp4",
                 ninocut_codec::ContainerFormat::Webm => "webm",
+                ninocut_codec::ContainerFormat::Matroska => "matroska",
                 ninocut_codec::ContainerFormat::Unknown => "unknown",
             };
             let payload = serde_json::json!({
@@ -1444,7 +1447,7 @@ fn dispatch_codec(
                 ninocut_codec::ContainerFormat::Mp4 => {
                     ninocut_codec::decode_native_mp4(&bytes).map_err(codec_error)?
                 }
-                ninocut_codec::ContainerFormat::Webm => {
+                ninocut_codec::ContainerFormat::Webm | ninocut_codec::ContainerFormat::Matroska => {
                     ninocut_codec::decode_native_webm(&bytes).map_err(codec_error)?
                 }
                 _ => {
@@ -5891,9 +5894,11 @@ fn load_reference(
                 .0,
             ninocut_codec::ContainerFormat::Avi => ninocut_codec::decode_mjpeg_avi(&bytes)
                 .map_err(|error| reference_video_error(path, error))?,
-            ninocut_codec::ContainerFormat::Webm => ninocut_codec::decode_native_webm(&bytes)
-                .map_err(|error| reference_video_error(path, error))?
-                .0,
+            ninocut_codec::ContainerFormat::Webm | ninocut_codec::ContainerFormat::Matroska => {
+                ninocut_codec::decode_native_webm(&bytes)
+                    .map_err(|error| reference_video_error(path, error))?
+                    .0
+            }
             other => {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,

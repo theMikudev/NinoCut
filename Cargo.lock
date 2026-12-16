@@ -1918,16 +1918,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ninocut-video"
-version = "1.0.0"
-dependencies = [
- "ninocut-core",
- "ninocut-render",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "ntapi"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -12,6 +12,7 @@ pub enum ContainerFormat {
     Avi,
     Mp4,
     Webm,
+    Matroska,
     Unknown,
 }
 
@@ -33,6 +34,7 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
             crate::webm::DocTypeProbe::Webm | crate::webm::DocTypeProbe::Incomplete => {
                 ContainerFormat::Webm
             }
+            crate::webm::DocTypeProbe::Matroska => ContainerFormat::Matroska,
             crate::webm::DocTypeProbe::Other => ContainerFormat::Unknown,
         }
     } else {
@@ -106,7 +108,7 @@ mod tests {
     }
 
     #[test]
-    fn classifies_webm_and_rejects_other_ebml_doctypes() {
+    fn classifies_webm_matroska_and_rejects_other_ebml_doctypes() {
         assert_eq!(
             classify_prefix(&ebml_prefix_with_doctype(b"webm")),
             ContainerFormat::Webm
@@ -117,6 +119,10 @@ mod tests {
         );
         assert_eq!(
             classify_prefix(&ebml_prefix_with_doctype(b"matroska")),
+            ContainerFormat::Matroska
+        );
+        assert_eq!(
+            classify_prefix(&ebml_prefix_with_doctype(b"other")),
             ContainerFormat::Unknown
         );
         // Truncated EBML header after the magic falls back to Webm by magic.

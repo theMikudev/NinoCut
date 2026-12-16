@@ -55,6 +55,11 @@ pub fn probe_media(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
         ContainerFormat::Avi => crate::avi::probe_avi(bytes),
         ContainerFormat::Mp4 => crate::mp4::probe_mp4(bytes),
         ContainerFormat::Webm => crate::webm::probe_webm(bytes),
+        ContainerFormat::Matroska => {
+            let mut info = crate::webm::probe_webm(bytes)?;
+            info.container = ContainerFormat::Matroska;
+            Ok(info)
+        }
         ContainerFormat::PngSequence => Err(CodecError::Unsupported(
             "PNG sequences are directories, not byte streams".to_string(),
         )),

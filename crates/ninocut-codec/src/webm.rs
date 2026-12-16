@@ -734,9 +734,9 @@ fn parse_ebml_header(bytes: &[u8], budget: &mut ParseBudget) -> Result<usize, Co
                     return Err(CodecError::Decode("duplicate WebM DocType".to_string()));
                 }
                 let text = parse_string(payload, "DocType")?;
-                if !text.eq_ignore_ascii_case("webm") {
+                if !text.eq_ignore_ascii_case("webm") && !text.eq_ignore_ascii_case("matroska") {
                     return Err(CodecError::Unsupported(format!(
-                        "EBML DocType '{text}' is not supported (expected webm)"
+                        "EBML DocType '{text}' is not supported (expected webm or matroska)"
                     )));
                 }
                 doc_type = Some(());
@@ -1904,6 +1904,7 @@ pub(crate) fn probe_webm(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
 /// Lightweight DocType probe for prefixes starting with the EBML magic.
 pub(crate) enum DocTypeProbe {
     Webm,
+    Matroska,
     Other,
     Incomplete,
 }
@@ -1940,6 +1941,8 @@ pub(crate) fn probe_ebml_doctype(prefix: &[u8]) -> DocTypeProbe {
             };
             return if payload.eq_ignore_ascii_case(b"webm") {
                 DocTypeProbe::Webm
+            } else if payload.eq_ignore_ascii_case(b"matroska") {
+                DocTypeProbe::Matroska
             } else {
                 DocTypeProbe::Other
             };
