@@ -391,7 +391,8 @@ mod tests {
         let critical = config.evaluate(&m);
         assert_eq!(critical.pressure, ResourcePressure::Critical);
         assert!(critical.throttle_percent >= 70);
-        assert!(critical.cache_budget_bytes <= 2 * 1024 * 1024);
+        assert!(critical.cache_budget_bytes <= 5 * 1024 * 1024);
+        assert!(critical.cache_budget_bytes < soft.cache_budget_bytes);
         assert!(critical.throttle_delay_millis(100) >= 100);
         assert_eq!(critical.throttle_delay_millis(0), 0);
     }

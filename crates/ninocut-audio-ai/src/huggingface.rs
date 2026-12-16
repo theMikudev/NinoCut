@@ -25,7 +25,10 @@ struct HfSibling {
 
 #[derive(Debug, Deserialize)]
 struct HfLfs {
-    oid: String,
+    #[serde(default)]
+    oid: Option<String>,
+    #[serde(default)]
+    sha256: Option<String>,
 }
 
 fn validate_repo(repo: &str) -> Result<(), AiError> {
@@ -81,7 +84,7 @@ pub fn resolve_huggingface_manifest(
         .timeout_read(Duration::from_secs(60))
         .build();
     let mut request = agent
-        .get(&format!("{base}/api/models/{repo}"))
+        .get(&format!("{base}/api/models/{repo}?blobs=true"))
         .set("Accept", "application/json")
         .set("User-Agent", "NinoCut");
     if let Some(token) = token.as_deref() {
@@ -124,7 +127,7 @@ pub fn resolve_huggingface_manifest(
             let sha = sibling
                 .lfs
                 .as_ref()
-                .map(|lfs| lfs.oid.as_str())
+                .and_then(|lfs| lfs.sha256.as_deref().or(lfs.oid.as_deref()))
                 .or(sibling.sha256.as_deref());
             (sibling.rfilename.as_str(), sha)
         })
@@ -181,7 +184,12 @@ mod tests {
         let handle = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut buffer = [0u8; 4096];
-            let _ = stream.read(&mut buffer).unwrap();
+            let read = stream.read(&mut buffer).unwrap();
+            let request = String::from_utf8_lossy(&buffer[..read]);
+            assert!(
+                request.contains("?blobs=true"),
+                "resolver must request HuggingFace blob metadata: {request}"
+            );
             let head = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
@@ -224,6 +232,32 @@ mod tests {
         assert!(manifest.files[0]
             .url
             .ends_with("acme/tiny-tts/resolve/main/weights.bin"));
+        assert_eq!(manifest.files[0].sha256, sha());
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn resolves_live_api_lfs_sha256_shape() {
+        let body = serde_json::json!({
+            "siblings": [
+                {
+                    "rfilename": "model.safetensors",
+                    "lfs": { "sha256": sha(), "size": 1234 }
+                },
+                { "rfilename": "config.json", "blobId": "0123456789abcdef0123456789abcdef01234567" }
+            ]
+        })
+        .to_string()
+        .into_bytes();
+        let (endpoint, handle) = serve(body);
+        let manifest = resolve_huggingface_manifest(
+            "openai/whisper-tiny",
+            &["model.safetensors".to_string()],
+            ProviderKind::Stt,
+            Some(&endpoint),
+        )
+        .unwrap();
+        assert_eq!(manifest.kind, ProviderKind::Stt);
         assert_eq!(manifest.files[0].sha256, sha());
         handle.join().unwrap();
     }

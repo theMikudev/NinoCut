@@ -42,6 +42,12 @@ may contain breaking changes.
   Windows runner, measures RAM/CPU/GPU usage, commits
   `docs/usage-benchmark.json` and a custom SVG graph with the latest release
   version, and embeds the graph below the README statistics.
+- AI audio presets and resolver fix: `ai models presets` lists curated
+  Kokoro-82M, Kitten TTS Nano 0.8, Whisper tiny/base/small/medium/large-v3, and
+  Parakeet TDT 0.6B v2 presets; `ai models install-preset <id>` resolves,
+  downloads, SHA-256 verifies, and installs a preset through the HuggingFace
+  manifest. The HuggingFace resolver now requests `?blobs=true` and reads the
+  live LFS `sha256` metadata shape (while keeping legacy `oid` support).
 - Repository and GitHub automation (M17): MIT license, professional README with
   badges and Star History, repository metadata/topics, issue and PR templates,
   contributing/security/code-of-conduct guides, code owners, Dependabot, a

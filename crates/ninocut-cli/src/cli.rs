@@ -357,6 +357,23 @@ pub enum AiModelsCommand {
         dir: Option<PathBuf>,
     },
 
+    /// List curated TTS/STT model presets.
+    Presets,
+
+    /// Resolve, download, verify, and install a curated model preset.
+    InstallPreset {
+        /// Curated preset id, for example whisper-tiny or kokoro-82m.
+        preset: String,
+
+        /// Model root. Defaults to the installation's models directory.
+        #[arg(long, value_name = "DIR")]
+        dir: Option<PathBuf>,
+
+        /// HuggingFace base URL (for a mirror or test server).
+        #[arg(long, value_name = "URL")]
+        endpoint: Option<String>,
+    },
+
     /// Download, verify, and install a model manifest.
     Install {
         /// JSON manifest with name, kind, license, and SHA-256 file entries.
@@ -395,6 +412,8 @@ impl AiModelsCommand {
     fn path(&self) -> &'static str {
         match self {
             Self::List { .. } => "ai.models.list",
+            Self::Presets => "ai.models.presets",
+            Self::InstallPreset { .. } => "ai.models.install-preset",
             Self::Install { .. } => "ai.models.install",
             Self::Resolve { .. } => "ai.models.resolve",
         }

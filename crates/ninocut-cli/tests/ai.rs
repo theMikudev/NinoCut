@@ -247,6 +247,31 @@ fn ai_models_install_and_list_a_verified_file() {
 }
 
 #[test]
+fn ai_models_presets_are_listed_and_validated() {
+    let listed = ok(&run(&["ai", "models", "presets", "--json"])).clone();
+    let presets = listed["presets"].as_array().unwrap();
+    assert!(presets.len() >= 8);
+    assert_eq!(listed["count"], presets.len());
+    let ids: Vec<&str> = presets
+        .iter()
+        .map(|preset| preset["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&"kokoro-82m"));
+    assert!(ids.contains(&"kitten-tts-nano-0.8"));
+    assert!(ids.contains(&"whisper-tiny"));
+    assert!(ids.contains(&"parakeet-tdt-0.6b-v2"));
+    let unknown = run(&[
+        "ai",
+        "models",
+        "install-preset",
+        "not-a-preset",
+        "--json",
+    ]);
+    assert_eq!(unknown["ok"], false);
+    assert_eq!(unknown["error"]["code"], "not_found");
+}
+
+#[test]
 fn ai_models_resolve_a_huggingface_manifest() {
     let payload = serde_json::json!({
         "siblings": [

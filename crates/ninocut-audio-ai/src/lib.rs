@@ -9,6 +9,7 @@ mod config;
 mod http;
 mod huggingface;
 mod models;
+mod presets;
 
 pub use config::{
     default_config_path, load_config, save_config, AiConfig, Provider, ProviderKind,
@@ -17,6 +18,7 @@ pub use config::{
 pub use http::{synthesize, transcribe, TtsRequest};
 pub use huggingface::resolve_huggingface_manifest;
 pub use models::{install_model, list_models, ModelFile, ModelManifest, InstalledModel};
+pub use presets::{curated_presets, find_preset, ModelPreset};
 
 use serde::{Deserialize, Serialize};
 

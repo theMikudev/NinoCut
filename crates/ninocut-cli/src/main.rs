@@ -413,6 +413,8 @@ fn capabilities() -> Vec<Capability> {
         "codec.apng",
         "ai.providers",
         "ai.models.list",
+        "ai.models.presets",
+        "ai.models.install-preset",
         "ai.models.install",
         "ai.models.resolve",
         "ai.tts",
@@ -980,6 +982,60 @@ fn dispatch_ai_models(
                         model.name, model.kind, model.files, model.dir
                     );
                 }
+                Ok(())
+            }
+        }
+        cli::AiModelsCommand::Presets => {
+            let presets = ninocut_audio_ai::curated_presets();
+            let count = presets.len();
+            let payload = serde_json::json!({
+                "presets": presets,
+                "count": count,
+            });
+            if output.is_json() {
+                output.success("ai.models.presets", &payload)
+            } else {
+                for preset in &presets {
+                    println!(
+                        "{:<24} {:?} {} ({})",
+                        preset.id, preset.kind, preset.repo, preset.runtime
+                    );
+                }
+                Ok(())
+            }
+        }
+        cli::AiModelsCommand::InstallPreset {
+            preset,
+            dir,
+            endpoint,
+        } => {
+            let preset = ninocut_audio_ai::find_preset(&preset).map_err(ai_error)?;
+            let manifest = ninocut_audio_ai::resolve_huggingface_manifest(
+                &preset.repo,
+                &preset.files,
+                preset.kind,
+                endpoint.as_deref(),
+            )
+            .map_err(ai_error)?;
+            let root = ai_models_dir(dir);
+            let installed =
+                ninocut_audio_ai::install_model(&root, &manifest).map_err(ai_error)?;
+            let payload = serde_json::json!({
+                "preset": preset.id,
+                "repo": preset.repo,
+                "runtime": preset.runtime,
+                "root": root.display().to_string(),
+                "model": installed,
+            });
+            if output.is_json() {
+                output.success("ai.models.install-preset", &payload)
+            } else {
+                println!(
+                    "installed preset {} ({}) at {}",
+                    payload["preset"],
+                    installed.name,
+                    root.join(&installed.name).display()
+                );
                 Ok(())
             }
         }
