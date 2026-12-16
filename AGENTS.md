@@ -11,6 +11,14 @@
 - Do not modify global toolchains, interpreters, PATH settings, locale settings, or cache defaults.
 - Do not modify user data or unrelated files.
 
+## AI-agent product direction
+
+- NinoCut is built for AI agents, not for human operators. Agent usability is the primary product requirement, and human convenience is never a reason to add or keep a feature.
+- Every feature must help AI agents author, inspect, render, verify, or automate NinoCut better. Features that primarily serve humans, or that make agent use harder, must be redesigned for agent workflows or removed.
+- Existing features that are not yet designed for agent use must be rebuilt around agent workflows; do not preserve human-oriented behavior for its own sake.
+- Never add human-only surfaces such as a GUI, interactive timeline, mouse-driven editor, or desktop compositor, even if humans would like them.
+- Evaluate every change against this rule. If it does not improve AI-agent use of NinoCut, it does not belong in the product.
+
 ## Project invariants
 
 - Keep the NinoCut engine headless. Do not add windowing, GUI toolkits, desktop compositors, or an interactive timeline to the engine.

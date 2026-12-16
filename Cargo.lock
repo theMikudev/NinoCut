@@ -2191,6 +2191,7 @@ dependencies = [
  "misaki-rs",
  "ninocut-codec",
  "ninocut-core",
+ "prost",
  "serde",
  "serde_json",
  "sha2",
@@ -3976,8 +3977,6 @@ dependencies = [
 [[package]]
 name = "tract-linalg"
 version = "0.22.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d2cdb4e65f7c78ca825549938837620d80737cf748d6ff7a74e9af448796c9e"
 dependencies = [
  "byteorder",
  "cc",

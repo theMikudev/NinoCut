@@ -567,19 +567,28 @@ user-installed model CLI offline.
 
 The bundled offline runtime executes verified installed models when a provider
 sets `runtime: "bundled"`: Kokoro-82M ONNX (style voice selection, 510-token
-chunking, misaki US gold G2P), Kitten TTS Nano 0.8 ONNX (NPZ voices, IPA
-tokenizer, validated alignment-graph rewrite, fixed random seeds), Whisper
-tiny/base/small/medium/large-v3 (candle CPU safetensors, local mel filterbank,
-byte-level BPE greedy decoding in 30-second chunks), and Parakeet TDT 0.6B v2
-ONNX (NeMo log-mel frontend with ONNX/fallback, encoder with external data,
-TDT greedy decoder). TTS emits 24 kHz mono PCM16 WAV; STT accepts PCM16 WAV,
-downmixes to mono, and resamples to 16 kHz. Every model load checks the
-manifest schema, kind, runtime, model identity, file paths, and SHA-256 of
-every manifest file. Curated presets (`ai models presets`,
-`ai models install-preset <id>`) cover Kokoro-82M, Kitten TTS Nano 0.8,
-Whisper tiny/base/small/medium/large-v3, and Parakeet TDT 0.6B v2 with pinned
-repository paths and SHA-256 hashes, so preset installation needs no metadata
-API call. ADR 0012.
+chunking, misaki US gold G2P, validated tract compatibility rewrites for shape
+tuples, fractional sine Resize, rank-3 STFT input, F32 frame indices and the
+istft window slice), Kitten TTS Nano 0.8 ONNX (NPZ voices, IPA tokenizer,
+validated alignment/shape/Resize/If/LSTM compatibility rewrites, fixed random
+seeds), Whisper tiny/base/small/medium/large-v3 (candle CPU safetensors, local
+mel filterbank, byte-level BPE greedy decoding in 30-second chunks), and
+Parakeet TDT 0.6B v2 ONNX (in-memory ONNX normalization for omitted Pad inputs
+and tract-compatible F32 position/mask rewrites, NeMo log-mel frontend with
+deterministic pure-Rust fallback, external-data encoder, TDT greedy decoder,
+and a vendored `tract-linalg` 0.22.6 patch guarding the FMA 16x5 store fast
+path with the row-stride check so 2-D NCHW Conv layouts stay correct on
+AVX2/FMA-only CPUs as well as AVX-512).
+Bundled inference runs on a dedicated scoped worker thread with a 64 MiB stack
+to keep recursive tract/candle passes safe on Windows main-thread stacks. TTS
+emits 24 kHz mono PCM16 WAV; STT accepts PCM16 WAV, downmixes to mono, and
+resamples to 16 kHz. Every model load checks the manifest schema, kind,
+runtime, model identity, file paths, and SHA-256 of every manifest file.
+Curated presets (`ai models presets`, `ai models install-preset <id>`) cover
+Kokoro-82M, Kitten TTS Nano 0.8, Whisper tiny/base/small/medium/large-v3, and
+Parakeet TDT 0.6B v2 with immutable commit-revision URLs and SHA-256 hashes, so
+preset installation needs no metadata API call and cannot drift with upstream
+branch updates. ADR 0012.
 
 ### M16 - Release artifact set (implemented)
 

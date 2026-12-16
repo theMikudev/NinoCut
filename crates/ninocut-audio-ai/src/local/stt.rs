@@ -48,8 +48,8 @@ fn decode_audio_16k(audio_wav: &[u8]) -> Result<Vec<f32>, AiError> {
     Ok(resampled)
 }
 
-fn map_failure(context: &str, error: impl std::fmt::Display) -> AiError {
-    AiError::Protocol(format!("{context}: {error}"))
+fn map_failure(context: &str, error: impl std::fmt::Debug) -> AiError {
+    AiError::Protocol(format!("{context}: {error:?}"))
 }
 
 fn ensure_model_file(path: &Path, label: &str) -> Result<(), AiError> {
@@ -678,7 +678,17 @@ mod whisper {
 mod parakeet {
     use std::borrow::Cow;
 
+    use prost::Message;
+    use tract_onnx::pb;
+    use tract_onnx::pb::attribute_proto::AttributeType;
+    use tract_onnx::pb::tensor_proto::DataType;
     use tract_onnx::prelude::*;
+    use tract_onnx::tract_core::internal::translator::Translate;
+    use tract_onnx::tract_core::ops::konst::Const;
+    use tract_onnx::tract_hir::internal::{
+        anyhow, tvec, EvalOp, Factoid, HashMap, InferenceNode, InferenceOp, Op, OutletId,
+        StaticName, TractErrorContext, TractResult, TypedFact, TypedModel, TypedOp,
+    };
 
     use super::{argmax_f32, ensure_model_file, map_failure};
     use crate::AiError;
@@ -797,9 +807,7 @@ mod parakeet {
             .ok_or_else(|| AiError::Config("parakeet vocab size is too large".to_string()))?;
         let decoder_path = model.path("decoder_joint-model.onnx")?;
         ensure_model_file(&decoder_path, "decoder_joint-model.onnx")?;
-        let mut decoder_model = onnx()
-            .model_for_path(&decoder_path)
-            .map_err(|error| map_failure("load decoder_joint-model.onnx", error))?;
+        let mut decoder_model = load_patched_onnx(model, "decoder_joint-model.onnx")?;
         decoder_model
             .set_output_names(["outputs", "output_states_1", "output_states_2"])
             .map_err(|error| map_failure("bind decoder_joint-model.onnx outputs", error))?;
@@ -813,9 +821,34 @@ mod parakeet {
                 "input_states_2",
             ],
         )?;
-        let decoder_plan = decoder_model
-            .into_optimized()
-            .map_err(|error| map_failure("optimize decoder_joint-model.onnx", error))?
+        set_input_facts(
+            &mut decoder_model,
+            &[
+                (
+                    "encoder_outputs",
+                    fact(DatumType::F32, &[1, ENCODER_DIM, 1]),
+                ),
+                ("targets", fact(DatumType::I32, &[1, 1])),
+                ("target_length", fact(DatumType::I32, &[1])),
+                (
+                    "input_states_1",
+                    fact(
+                        DatumType::F32,
+                        &[DECODER_STATE_LAYERS, 1, DECODER_HIDDEN],
+                    ),
+                ),
+                (
+                    "input_states_2",
+                    fact(
+                        DatumType::F32,
+                        &[DECODER_STATE_LAYERS, 1, DECODER_HIDDEN],
+                    ),
+                ),
+            ],
+        )?;
+        let decoder_typed =
+            into_fast_optimized(decoder_model, "decoder_joint-model.onnx")?;
+        let decoder_plan = decoder_typed
             .into_runnable()
             .map_err(|error| map_failure("compile decoder_joint-model.onnx", error))?;
 
@@ -1095,6 +1128,45 @@ mod parakeet {
         Ok(tokens)
     }
 
+    fn fact(datum_type: DatumType, shape: &[usize]) -> InferenceFact {
+        InferenceFact::dt_shape(datum_type, shape.iter().copied())
+    }
+
+    fn set_input_facts(
+        model: &mut InferenceModel,
+        inputs: &[(&str, InferenceFact)],
+    ) -> Result<(), AiError> {
+        let input_names: Vec<String> = model
+            .input_outlets()
+            .map_err(|error| map_failure("inspect ONNX model inputs", error))?
+            .iter()
+            .map(|outlet| model.node(outlet.node).name.clone())
+            .collect();
+        if input_names.len() != inputs.len() {
+            return Err(AiError::Protocol(format!(
+                "unexpected ONNX input count: expected {}, found {} ({input_names:?})",
+                inputs.len(),
+                input_names.len()
+            )));
+        }
+        let mut assignments: Vec<(usize, InferenceFact)> = Vec::with_capacity(inputs.len());
+        for &(name, ref value) in inputs {
+            let index = input_names
+                .iter()
+                .position(|candidate| candidate.as_str() == name)
+                .ok_or_else(|| {
+                    AiError::Protocol(format!("ONNX model is missing input '{name}'"))
+                })?;
+            assignments.push((index, value.clone()));
+        }
+        for (index, value) in assignments {
+            model
+                .set_input_fact(index, value)
+                .map_err(|error| map_failure("set ONNX input shape", error))?;
+        }
+        Ok(())
+    }
+
     fn validate_inputs(model: &InferenceModel, expected: &[&str]) -> Result<(), AiError> {
         let input_names: Vec<String> = model
             .input_outlets()
@@ -1118,6 +1190,440 @@ mod parakeet {
         }
         Ok(())
     }
+    /// Load a bundled ONNX model with in-memory compatibility rewrites.
+    ///
+    /// The pinned Parakeet export writes an omitted optional constant value as
+    /// a trailing empty input name on all 48 `Pad` nodes. `tract-onnx` checks
+    /// the raw input count (3) to decide whether a constant-value input is
+    /// present, then fails analysis because the empty input has no wire. Drop
+    /// the trailing empty input so the pad uses its zero constant default.
+    /// External-data tensors still resolve relative to the model directory.
+    fn load_patched_onnx(
+        model: &VerifiedModel,
+        relative: &str,
+    ) -> Result<InferenceModel, AiError> {
+        let path = model.path(relative)?;
+        let bytes = model.read(relative)?;
+        let mut proto = pb::ModelProto::decode(bytes.as_slice())
+            .map_err(|error| map_failure(&format!("decode {relative}"), error))?;
+        normalize_onnx_proto(&mut proto, relative)?;
+        if relative == "encoder-model.onnx" {
+            patch_parakeet_encoder_proto(&mut proto)?;
+        }
+        let directory = path.parent().and_then(|parent| parent.to_str());
+        let parsed = onnx()
+            .parse(&proto, directory)
+            .map_err(|error| map_failure(&format!("translate {relative}"), error))?;
+        if !parsed.unresolved_inputs.is_empty() {
+            return Err(AiError::Protocol(format!(
+                "{relative} has unresolved inputs: {:?}",
+                parsed.unresolved_inputs
+            )));
+        }
+        let mut model = parsed.model;
+        detach_large_weight_values(&mut model);
+        Ok(model)
+    }
+
+    fn normalize_onnx_proto(
+        proto: &mut pb::ModelProto,
+        relative: &str,
+    ) -> Result<(), AiError> {
+        let graph = proto.graph.as_mut().ok_or_else(|| {
+            AiError::Protocol(format!("{relative} has no ONNX graph"))
+        })?;
+        for node in &mut graph.node {
+            if node.op_type == "Pad"
+                && node.input.len() == 3
+                && node.input[2].is_empty()
+            {
+                node.input.pop();
+            }
+        }
+        Ok(())
+    }
+
+    fn cast_to_float_node(name: &str, input: &str, output: &str) -> pb::NodeProto {
+        pb::NodeProto {
+            name: name.to_string(),
+            op_type: "Cast".to_string(),
+            input: vec![input.to_string()],
+            output: vec![output.to_string()],
+            attribute: vec![pb::AttributeProto {
+                name: "to".to_string(),
+                r#type: AttributeType::Int as i32,
+                i: i64::from(DataType::Float as i32),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn f32_scalar_initializer(name: &str, value: f32) -> pb::TensorProto {
+        pb::TensorProto {
+            dims: Vec::new(),
+            data_type: DataType::Float as i32,
+            name: name.to_string(),
+            float_data: vec![value],
+            ..Default::default()
+        }
+    }
+
+    fn int64_initializer(name: &str, dims: &[i64], values: &[i64]) -> pb::TensorProto {
+        pb::TensorProto {
+            dims: dims.to_vec(),
+            data_type: DataType::Int64 as i32,
+            name: name.to_string(),
+            int64_data: values.to_vec(),
+            ..Default::default()
+        }
+    }
+
+    /// Apply the narrow compatibility rewrites required by the pinned Parakeet
+    /// encoder graph under tract 0.22.6:
+    ///
+    /// - The root `Where` rebuilds the constant `Expand` target shape
+    ///   `[1, 1]`; replace it with that constant shape tuple to avoid
+    ///   tract's symbolic `TDim` comparison fallback.
+    /// - `Range(0, frames, 1)` receives a `TDim` cast limit; when its bounds
+    ///   fold to constants, tract infers conflicting `TDim`/`I64` facts. Run
+    ///   the range arithmetic in exact-integer `F32` instead.
+    /// - The `Less` comparing positions to the runtime length must compare
+    ///   matching `F32` operands, so the length input is cast to `F32` for
+    ///   that comparison only.
+    fn patch_parakeet_encoder_proto(proto: &mut pb::ModelProto) -> Result<(), AiError> {
+        let graph = proto.graph.as_mut().ok_or_else(|| {
+            AiError::Unsupported("Parakeet encoder ONNX has no graph".to_string())
+        })?;
+        let mut patched_range = false;
+        let mut patched_where = false;
+        let mut patched_unsqueeze = false;
+        let mut nodes = Vec::with_capacity(graph.node.len() + 2);
+        for mut node in graph.node.drain(..) {
+            let node_name = node.name.clone();
+            match node_name.as_str() {
+                "/Where" => {
+                    if node.op_type != "Where"
+                        || node.input
+                            != [
+                                "/Equal_output_0".to_string(),
+                                "/ConstantOfShape_1_output_0".to_string(),
+                                "/Reshape_output_0".to_string(),
+                            ]
+                        || node.output != ["/Where_output_0".to_string()]
+                    {
+                        return Err(AiError::Unsupported(
+                            "unexpected Parakeet encoder /Where layout".to_string(),
+                        ));
+                    }
+                    node = pb::NodeProto {
+                        name: "/Where".to_string(),
+                        op_type: "Identity".to_string(),
+                        input: vec!["/Where_fix_shape".to_string()],
+                        output: vec!["/Where_output_0".to_string()],
+                        ..Default::default()
+                    };
+                    patched_where = true;
+                }
+                "/Range" => {
+                    if node.op_type != "Range"
+                        || node.input
+                            != [
+                                "/Constant_2_output_0".to_string(),
+                                "/Cast_1_output_0".to_string(),
+                                "/Constant_3_output_0".to_string(),
+                            ]
+                        || node.output != ["/Range_output_0".to_string()]
+                    {
+                        return Err(AiError::Unsupported(
+                            "unexpected Parakeet encoder /Range layout".to_string(),
+                        ));
+                    }
+                    nodes.push(cast_to_float_node(
+                        "/Range_fix_end_cast",
+                        "/Gather_output_0",
+                        "/Range_fix_end_f32",
+                    ));
+                    node.input = vec![
+                        "/Range_fix_start_f32".to_string(),
+                        "/Range_fix_end_f32".to_string(),
+                        "/Range_fix_step_f32".to_string(),
+                    ];
+                    patched_range = true;
+                }
+                "/Unsqueeze_3" => {
+                    if node.op_type != "Unsqueeze"
+                        || node.input
+                            != [
+                                "/Cast_output_0".to_string(),
+                                "/Constant_9_output_0".to_string(),
+                            ]
+                        || node.output != ["/Unsqueeze_3_output_0".to_string()]
+                    {
+                        return Err(AiError::Unsupported(
+                            "unexpected Parakeet encoder /Unsqueeze_3 layout".to_string(),
+                        ));
+                    }
+                    nodes.push(cast_to_float_node(
+                        "/Unsqueeze_3_limit_cast",
+                        "/Cast_output_0",
+                        "/Unsqueeze_3_limit_f32",
+                    ));
+                    node.input[0] = "/Unsqueeze_3_limit_f32".to_string();
+                    patched_unsqueeze = true;
+                }
+                _ => {}
+            }
+            nodes.push(node);
+        }
+        if !(patched_range && patched_where && patched_unsqueeze) {
+            return Err(AiError::Unsupported(
+                "Parakeet encoder model is not the pinned export".to_string(),
+            ));
+        }
+        graph.node = nodes;
+        graph.initializer.extend([
+            f32_scalar_initializer("/Range_fix_start_f32", 0.0),
+            f32_scalar_initializer("/Range_fix_step_f32", 1.0),
+            int64_initializer("/Where_fix_shape", &[2], &[1, 1]),
+        ]);
+        Ok(())
+    }
+
+    /// InferenceModel analysis unifies tensor value facts with content
+    /// equality. For the 0.6B Parakeet encoder the weight tensors total
+    /// 2.3 GiB, so every revisit of a node consuming a large weight compared
+    /// the whole tensor with itself. This lazy constant keeps only dtype and
+    /// shape in synthesis facts and materializes the typed const directly,
+    /// preserving the verified weight bytes without quadratic comparisons.
+    #[derive(Clone)]
+    struct WeightConst {
+        value: Arc<Tensor>,
+        shape: Vec<usize>,
+        datum_type: DatumType,
+    }
+
+    impl std::fmt::Debug for WeightConst {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter
+                .debug_struct("WeightConst")
+                .field("datum_type", &self.datum_type)
+                .field("shape", &self.shape)
+                .finish()
+        }
+    }
+
+    impl EvalOp for WeightConst {
+        fn is_stateless(&self) -> bool {
+            true
+        }
+
+        fn eval(&self, _inputs: TVec<TValue>) -> TractResult<TVec<TValue>> {
+            Ok(tvec![TValue::from_const(self.value.clone())])
+        }
+    }
+
+    impl Op for WeightConst {
+        fn name(&self) -> StaticName {
+            "WeightConst".into()
+        }
+
+        fn same_as(&self, other: &dyn Op) -> bool {
+            other
+                .downcast_ref::<Self>()
+                .is_some_and(|other| Arc::ptr_eq(&self.value, &other.value))
+        }
+
+        fn as_typed(&self) -> Option<&dyn TypedOp> {
+            None
+        }
+    }
+
+    impl InferenceOp for WeightConst {
+        fn infer(
+            &mut self,
+            inputs: TVec<&InferenceFact>,
+            _outputs: TVec<&InferenceFact>,
+            observed: TVec<&InferenceFact>,
+        ) -> TractResult<(
+            TVec<InferenceFact>,
+            TVec<InferenceFact>,
+            TVec<InferenceFact>,
+        )> {
+            let input_facts = inputs.into_iter().cloned().collect();
+            let output_fact =
+                InferenceFact::dt_shape(self.datum_type, self.shape.iter().copied());
+            let observed_facts = observed.into_iter().cloned().collect();
+            Ok((input_facts, tvec![output_fact], observed_facts))
+        }
+
+        fn infer_facts(
+            &mut self,
+            inputs: TVec<&InferenceFact>,
+            _outputs: TVec<&InferenceFact>,
+            observed: TVec<&InferenceFact>,
+        ) -> TractResult<(
+            TVec<InferenceFact>,
+            TVec<InferenceFact>,
+            TVec<InferenceFact>,
+        )> {
+            let input_facts = inputs.into_iter().cloned().collect();
+            let output_fact =
+                InferenceFact::dt_shape(self.datum_type, self.shape.iter().copied());
+            let observed_facts = observed.into_iter().cloned().collect();
+            Ok((input_facts, tvec![output_fact], observed_facts))
+        }
+
+        fn as_op(&self) -> &dyn Op {
+            self
+        }
+
+        fn as_op_mut(&mut self) -> &mut dyn Op {
+            self
+        }
+
+        fn to_typed(
+            &self,
+            _source: &InferenceModel,
+            node: &InferenceNode,
+            target: &mut TypedModel,
+            _mapping: &HashMap<OutletId, OutletId>,
+        ) -> TractResult<TVec<OutletId>> {
+            let fact = TypedFact::from(self.value.clone());
+            let outlet = target
+                .add_node(node.name.clone(), Const::new(self.value.clone())?, tvec![fact])?
+                .into();
+            Ok(tvec![outlet])
+        }
+    }
+
+    const MAX_INLINE_CONST_ELEMENTS: usize = 4096;
+
+    fn detach_large_weight_values(model: &mut InferenceModel) {
+        let large_consts: Vec<(usize, Arc<Tensor>)> = model
+            .nodes()
+            .iter()
+            .filter_map(|node| {
+                let op = node.op_as::<Const>()?;
+                let value = op.val();
+                let elements = value.shape().iter().product::<usize>();
+                if elements > MAX_INLINE_CONST_ELEMENTS {
+                    Some((node.id, value.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for (id, value) in large_consts {
+            let shape = value.shape().to_vec();
+            let datum_type = value.datum_type();
+            let node = model.node_mut(id);
+            node.op = Box::new(WeightConst {
+                value,
+                shape,
+                datum_type,
+            });
+            if let Some(output) = node.outputs.get_mut(0) {
+                output.fact.value = Default::default();
+            }
+        }
+    }
+
+    /// tract 0.22.6 converts the model to a typed graph through
+    /// `TypedModel::add_const`, which linearly scans every existing constant
+    /// node and compares tensor contents. For the 2.3 GiB Parakeet encoder
+    /// (repeated large weight matrices with identical shapes) that quadratic
+    /// content comparison takes minutes. This translator performs the same
+    /// conversion but adds concrete constant nodes directly, without content
+    /// deduplication.
+    #[derive(Debug)]
+    struct FastTypedTranslator;
+
+    impl Translate<InferenceFact, Box<dyn InferenceOp>, TypedFact, Box<dyn TypedOp>>
+        for FastTypedTranslator
+    {
+        fn translate_node(
+            &self,
+            source: &InferenceModel,
+            node: &InferenceNode,
+            target: &mut TypedModel,
+            mapping: &HashMap<OutletId, OutletId>,
+        ) -> TractResult<TVec<OutletId>> {
+            if node.op.is_stateless()
+                && source
+                    .node_output_facts(node.id)?
+                    .iter()
+                    .all(|fact| fact.value.is_concrete())
+            {
+                (0..node.outputs.len())
+                    .map(|index| {
+                        let value = node.outputs[index]
+                            .fact
+                            .value
+                            .concretize()
+                            .ok_or_else(|| {
+                                anyhow!(
+                                    "concrete value missing while translating {}",
+                                    node.name
+                                )
+                            })?;
+                        let fact = TypedFact::from(value.clone());
+                        let outlet = target
+                            .add_node(
+                                format!("{}.{}", node.name, index),
+                                Const::new(value)?,
+                                tvec![fact],
+                            )?
+                            .into();
+                        Ok(outlet)
+                    })
+                    .collect()
+            } else {
+                let outputs = node.op.to_typed(source, node, target, mapping)?;
+                for output in &outputs {
+                    let fact = target.outlet_fact(*output)?;
+                    fact.consistent().with_context(|| {
+                        format!(
+                            "checking outlet fact consistency for {output:?} after translating {node:?}"
+                        )
+                    })?;
+                }
+                Ok(outputs)
+            }
+        }
+    }
+
+    fn into_fast_optimized(
+        mut model: InferenceModel,
+        label: &str,
+    ) -> Result<TypedModel, AiError> {
+        model
+            .analyse(false)
+            .map_err(|error| map_failure(&format!("analyse {label}"), error))?;
+        let model = model
+            .incorporate()
+            .map_err(|error| map_failure(&format!("incorporate {label}"), error))?;
+        let typed = FastTypedTranslator
+            .translate_model(&model)
+            .map_err(|error| map_failure(&format!("translate {label}"), error))?;
+        typed
+            .into_optimized()
+            .map_err(|error| map_failure(&format!("optimize {label}"), error))
+    }
+
+    fn tensor_i64_values(
+        tensor: &TValue,
+        context: &str,
+    ) -> Result<Vec<i64>, AiError> {
+        let concrete = tensor
+            .cast_to_dt(DatumType::I64)
+            .map_err(|error| map_failure(context, error))?;
+        let view = concrete
+            .to_array_view::<i64>()
+            .map_err(|error| map_failure(context, error))?;
+        Ok(view.iter().copied().collect())
+    }
+
     fn features_with_nemo128_onnx(
         model: &VerifiedModel,
         waveforms: &[f32],
@@ -1163,10 +1669,8 @@ mod parakeet {
             )));
         }
         let frames = shape[2];
-        let lengths = outputs[1]
-            .to_array_view::<i64>()
-            .map_err(|error| map_failure("read nemo128 feature lengths", error))?;
-        let length_values: Vec<i64> = lengths.iter().copied().collect();
+        let length_values =
+            tensor_i64_values(&outputs[1], "read nemo128 feature lengths")?;
         if length_values.len() != 1 {
             return Err(AiError::Protocol(
                 "nemo128.onnx produced unexpected feature lengths shape".to_string(),
@@ -1203,16 +1707,23 @@ mod parakeet {
     ) -> Result<(Vec<f32>, usize), AiError> {
         let path = model.path("encoder-model.onnx")?;
         ensure_model_file(&path, "encoder-model.onnx")?;
-        let mut inference_model = onnx()
-            .model_for_path(&path)
-            .map_err(|error| map_failure("load encoder-model.onnx", error))?;
+        let mut inference_model = load_patched_onnx(model, "encoder-model.onnx")?;
         inference_model
             .set_output_names(["outputs", "encoded_lengths"])
             .map_err(|error| map_failure("bind encoder-model.onnx outputs", error))?;
         validate_inputs(&inference_model, &["audio_signal", "length"])?;
-        let plan = inference_model
-            .into_optimized()
-            .map_err(|error| map_failure("optimize encoder-model.onnx", error))?
+        set_input_facts(
+            &mut inference_model,
+            &[
+                (
+                    "audio_signal",
+                    fact(DatumType::F32, &[1, NEMO_FEATURES, frames]),
+                ),
+                ("length", fact(DatumType::I64, &[1])),
+            ],
+        )?;
+        let typed = into_fast_optimized(inference_model, "encoder-model.onnx")?;
+        let plan = typed
             .into_runnable()
             .map_err(|error| map_failure("compile encoder-model.onnx", error))?;
         let audio_tensor = Tensor::from_shape(&[1, NEMO_FEATURES, frames], features)
@@ -1241,10 +1752,7 @@ mod parakeet {
             )));
         }
         let encoded_frames = shape[2];
-        let lengths = outputs[1]
-            .to_array_view::<i64>()
-            .map_err(|error| map_failure("read encoded lengths", error))?;
-        let length_values: Vec<i64> = lengths.iter().copied().collect();
+        let length_values = tensor_i64_values(&outputs[1], "read encoded lengths")?;
         if length_values.len() != 1 {
             return Err(AiError::Protocol(
                 "encoder-model.onnx produced unexpected encoded_lengths shape".to_string(),
@@ -1497,6 +2005,346 @@ mod parakeet {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        fn f32_value_info(name: &str, dims: &[i64]) -> pb::ValueInfoProto {
+            pb::ValueInfoProto {
+                name: name.to_string(),
+                r#type: Some(pb::TypeProto {
+                    denotation: String::new(),
+                    value: Some(pb::type_proto::Value::TensorType(pb::type_proto::Tensor {
+                        elem_type: DataType::Float as i32,
+                        shape: Some(pb::TensorShapeProto {
+                            dim: dims
+                                .iter()
+                                .map(|&dim| pb::tensor_shape_proto::Dimension {
+                                    denotation: String::new(),
+                                    value: Some(
+                                        pb::tensor_shape_proto::dimension::Value::DimValue(dim),
+                                    ),
+                                })
+                                .collect(),
+                        }),
+                    })),
+                }),
+                doc_string: String::new(),
+            }
+        }
+
+        fn f32_initializer(name: &str, dims: &[i64], values: &[f32]) -> pb::TensorProto {
+            let mut raw = Vec::with_capacity(values.len() * 4);
+            for value in values {
+                raw.extend_from_slice(&value.to_le_bytes());
+            }
+            pb::TensorProto {
+                dims: dims.to_vec(),
+                data_type: DataType::Float as i32,
+                name: name.to_string(),
+                raw_data: raw,
+                ..Default::default()
+            }
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        #[test]
+        fn fma_16x5_store_respects_row_stride() {
+            use tract_onnx::tract_core::tract_linalg::mmm::{
+                FusedKerSpec, MatMatMulKer, OutputStoreKer,
+            };
+            use tract_onnx::tract_core::tract_linalg::x86_64_fma::mmm::fma_mmm_f32_16x5;
+            if !std::is_x86_feature_detected!("fma") {
+                return;
+            }
+            let vals: Vec<f32> = (0..80).map(|i| i as f32).collect();
+            let row_elems = 50usize;
+            let col_elems = 16usize;
+            let mut out = vec![-1f32; 16 * row_elems + 5 * col_elems];
+            let specs = [
+                FusedKerSpec::Clear,
+                FusedKerSpec::LoadTile(vals.as_ptr(), vals.as_ptr()),
+                FusedKerSpec::Store(OutputStoreKer {
+                    ptr: out.as_mut_ptr() as *mut u8,
+                    row_byte_stride: (row_elems * 4) as isize,
+                    col_byte_stride: (col_elems * 4) as isize,
+                    item_size: 4,
+                }),
+                FusedKerSpec::Done,
+            ];
+            let err = fma_mmm_f32_16x5.kernel(&specs);
+            assert_eq!(err, 0);
+            for row in 0..16 {
+                for col in 0..5 {
+                    let index = row * row_elems + col * col_elems;
+                    assert_eq!(
+                        out[index],
+                        vals[col * 16 + row],
+                        "row {row} col {col} stored at wrong offset"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn conv_1x1_preserves_nchw_layout() {
+            let channels = 16usize;
+            let h = 80usize;
+            let w = 16usize;
+            let n = h * w;
+            let mut input = vec![0f32; channels * n];
+            for pos in 0..n {
+                input[pos] = pos as f32;
+            }
+            let mut weight = vec![0f32; channels * channels];
+            for oc in 0..channels {
+                weight[oc * channels] = 1.0;
+            }
+            let bias: Vec<f32> = (0..channels).map(|oc| oc as f32 * 10000.0).collect();
+            let proto = pb::ModelProto {
+                ir_version: 8,
+                opset_import: vec![pb::OperatorSetIdProto {
+                    domain: String::new(),
+                    version: 17,
+                }],
+                graph: Some(pb::GraphProto {
+                    name: "conv_layout".to_string(),
+                    node: vec![pb::NodeProto {
+                        name: "conv".to_string(),
+                        op_type: "Conv".to_string(),
+                        input: vec!["x".to_string(), "w".to_string(), "b".to_string()],
+                        output: vec!["y".to_string()],
+                        attribute: vec![
+                            pb::AttributeProto {
+                                name: "group".to_string(),
+                                r#type: AttributeType::Int as i32,
+                                i: 1,
+                                ..Default::default()
+                            },
+                            pb::AttributeProto {
+                                name: "pads".to_string(),
+                                r#type: AttributeType::Ints as i32,
+                                ints: vec![0, 0, 0, 0],
+                                ..Default::default()
+                            },
+                            pb::AttributeProto {
+                                name: "strides".to_string(),
+                                r#type: AttributeType::Ints as i32,
+                                ints: vec![1, 1],
+                                ..Default::default()
+                            },
+                        ],
+                        ..Default::default()
+                    }],
+                    initializer: vec![
+                        f32_initializer("w", &[16, 16, 1, 1], &weight),
+                        f32_initializer("b", &[16], &bias),
+                    ],
+                    input: vec![f32_value_info("x", &[1, 16, 80, 16])],
+                    output: vec![f32_value_info("y", &[1, 16, 80, 16])],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let model = tract_onnx::onnx()
+                .model_for_proto_model(&proto)
+                .expect("parse conv layout model");
+            let output = crate::local::tts::run_onnx_model(
+                model,
+                &[crate::local::tts::OnnxInput::f32(
+                    "x",
+                    vec![1, 16, 80, 16],
+                    input,
+                )],
+            )
+            .expect("run conv layout model");
+            assert_eq!(output.len(), channels * n);
+            for oc in 0..channels {
+                for pos in 0..n {
+                    let expected = bias[oc] + pos as f32;
+                    let got = output[oc * n + pos];
+                    assert!(
+                        (got - expected).abs() < 0.5,
+                        "oc {oc} pos {pos}: got {got}, expected {expected}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn lazy_weight_const_keeps_shape_without_inline_value_fact() {
+            let value = Arc::new(
+                Tensor::from_shape(&[5000], &vec![1.5f32; 5000]).expect("build weight"),
+            );
+            let mut op = WeightConst {
+                value,
+                shape: vec![5000],
+                datum_type: DatumType::F32,
+            };
+            let inferred = op
+                .infer(TVec::new(), TVec::new(), TVec::new())
+                .unwrap();
+            assert_eq!(inferred.1.len(), 1);
+            assert!(!inferred.1[0].value.is_concrete());
+            assert_eq!(inferred.1[0].datum_type.concretize(), Some(DatumType::F32));
+            let evaluated = op.eval(TVec::new()).unwrap();
+            assert_eq!(evaluated[0].shape(), [5000]);
+        }
+
+        #[test]
+        fn parakeet_encoder_patch_rewrites_pinned_nodes() {
+            let mut proto = pb::ModelProto {
+                graph: Some(pb::GraphProto {
+                    node: vec![
+                        pb::NodeProto {
+                            name: "/Where".to_string(),
+                            op_type: "Where".to_string(),
+                            input: vec![
+                                "/Equal_output_0".to_string(),
+                                "/ConstantOfShape_1_output_0".to_string(),
+                                "/Reshape_output_0".to_string(),
+                            ],
+                            output: vec!["/Where_output_0".to_string()],
+                            ..Default::default()
+                        },
+                        pb::NodeProto {
+                            name: "/Range".to_string(),
+                            op_type: "Range".to_string(),
+                            input: vec![
+                                "/Constant_2_output_0".to_string(),
+                                "/Cast_1_output_0".to_string(),
+                                "/Constant_3_output_0".to_string(),
+                            ],
+                            output: vec!["/Range_output_0".to_string()],
+                            ..Default::default()
+                        },
+                        pb::NodeProto {
+                            name: "/Unsqueeze_3".to_string(),
+                            op_type: "Unsqueeze".to_string(),
+                            input: vec![
+                                "/Cast_output_0".to_string(),
+                                "/Constant_9_output_0".to_string(),
+                            ],
+                            output: vec!["/Unsqueeze_3_output_0".to_string()],
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            patch_parakeet_encoder_proto(&mut proto).unwrap();
+            let graph = proto.graph.as_ref().unwrap();
+            let where_node = graph
+                .node
+                .iter()
+                .find(|node| node.name == "/Where")
+                .unwrap();
+            assert_eq!(where_node.op_type, "Identity");
+            assert_eq!(where_node.input, ["/Where_fix_shape".to_string()]);
+            let range_node = graph
+                .node
+                .iter()
+                .find(|node| node.name == "/Range")
+                .unwrap();
+            assert_eq!(
+                range_node.input,
+                [
+                    "/Range_fix_start_f32".to_string(),
+                    "/Range_fix_end_f32".to_string(),
+                    "/Range_fix_step_f32".to_string(),
+                ]
+            );
+            let unsqueeze = graph
+                .node
+                .iter()
+                .find(|node| node.name == "/Unsqueeze_3")
+                .unwrap();
+            assert_eq!(unsqueeze.input[0], "/Unsqueeze_3_limit_f32");
+            assert!(graph.node.iter().any(|node| {
+                node.name == "/Range_fix_end_cast"
+                    && node.op_type == "Cast"
+                    && node.input == ["/Gather_output_0".to_string()]
+                    && node.output == ["/Range_fix_end_f32".to_string()]
+            }));
+            assert!(graph.node.iter().any(|node| {
+                node.name == "/Unsqueeze_3_limit_cast"
+                    && node.op_type == "Cast"
+                    && node.input == ["/Cast_output_0".to_string()]
+            }));
+            assert!(graph.initializer.iter().any(|init| {
+                init.name == "/Where_fix_shape"
+                    && init.dims == [2]
+                    && init.int64_data == [1, 1]
+            }));
+            assert!(graph.initializer.iter().any(|init| {
+                init.name == "/Range_fix_start_f32" && init.float_data == [0.0]
+            }));
+            assert!(graph.initializer.iter().any(|init| {
+                init.name == "/Range_fix_step_f32" && init.float_data == [1.0]
+            }));
+
+            let mut malformed = pb::ModelProto {
+                graph: Some(pb::GraphProto {
+                    node: vec![pb::NodeProto {
+                        name: "/Where".to_string(),
+                        op_type: "Where".to_string(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            assert!(matches!(
+                patch_parakeet_encoder_proto(&mut malformed),
+                Err(AiError::Unsupported(_))
+            ));
+            assert!(matches!(
+                patch_parakeet_encoder_proto(&mut pb::ModelProto::default()),
+                Err(AiError::Unsupported(_))
+            ));
+        }
+
+        #[test]
+        fn pad_normalization_drops_only_trailing_empty_constant_input() {
+            let mut proto = pb::ModelProto {
+                graph: Some(pb::GraphProto {
+                    node: vec![
+                        pb::NodeProto {
+                            op_type: "Pad".to_string(),
+                            input: vec![
+                                "data".to_string(),
+                                "pads".to_string(),
+                                String::new(),
+                            ],
+                            ..Default::default()
+                        },
+                        pb::NodeProto {
+                            op_type: "Pad".to_string(),
+                            input: vec![
+                                "data".to_string(),
+                                "pads".to_string(),
+                                "value".to_string(),
+                            ],
+                            ..Default::default()
+                        },
+                        pb::NodeProto {
+                            op_type: "Other".to_string(),
+                            input: vec!["data".to_string(), String::new()],
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            normalize_onnx_proto(&mut proto, "model.onnx").unwrap();
+            let nodes = &proto.graph.as_ref().unwrap().node;
+            assert_eq!(nodes[0].input, ["data".to_string(), "pads".to_string()]);
+            assert_eq!(
+                nodes[1].input,
+                ["data".to_string(), "pads".to_string(), "value".to_string()]
+            );
+            assert_eq!(nodes[2].input, ["data".to_string(), String::new()]);
+            assert!(normalize_onnx_proto(&mut pb::ModelProto::default(), "model.onnx").is_err());
+        }
 
         #[test]
         fn vocab_parses_sentencepiece_markers_and_decodes_tokens() {

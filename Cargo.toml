@@ -43,3 +43,9 @@ ninocut-core = { path = "crates/ninocut-core" }
 codegen-units = 1
 lto = "thin"
 strip = "symbols"
+
+[patch.crates-io]
+# 0.22.6 fma_mmm_f32_16x5 store fast path checked only the column stride
+# (64 bytes) and ignored the row stride, corrupting NCHW Conv outputs on
+# FMA-only CPUs. The local patch also requires a 4-byte row stride.
+tract-linalg = { path = "vendor/tract-linalg" }

@@ -42,15 +42,20 @@ verified by SHA-256 before execution.
   HTTP(S) endpoint and stores the optional bearer key only in the user config;
   `ai providers` reports `has_api_key`, never the key. `ai models install`
   downloads only user-supplied manifest files, verifies SHA-256, rejects
-  traversal, and publishes atomically. No background requests run.
+  traversal, and publishes atomically; curated presets resolve to immutable
+  HuggingFace commit revisions as well as pinned SHA-256 hashes. No background
+  requests run.
 - Bundled AI inference runs only for explicit `runtime: "bundled"` providers.
   Before loading, the engine validates the model directory name, manifest
   schema/kind/runtime/identity, safe relative paths, and re-verifies the
-  SHA-256 of every manifest file. Inference executed through pure-Rust
-  tract/candle on CPU with no network, subprocess, or FFI; the Kitten ONNX
-  graph rewrite is gated on exact pinned-layout validation and random nodes
-  receive fixed seeds. Malformed model/WAV input is bounded and returns typed
-  errors.
+  SHA-256 of every manifest file. Inference is executed through pure-Rust
+  tract/candle on CPU with no network, subprocess, or FFI; tract-linalg 0.22.6
+  is vendored with its license notices and a narrow x86_64 FMA 16x5 store
+  row-stride fix; the Kokoro and
+  Kitten ONNX graph rewrites are gated on exact pinned-layout validation,
+  Parakeet ONNX protos are parsed in memory after normalization of trailing
+  empty optional Pad inputs, and Kitten random nodes receive fixed seeds.
+  Malformed model/WAV input is bounded and returns typed errors.
 
 ## Evidence
 

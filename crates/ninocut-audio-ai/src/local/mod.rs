@@ -5,6 +5,7 @@
 //! deterministic PCM16 WAV audio (TTS) or plain text (STT).
 
 mod kitten_onnx;
+mod kokoro_onnx;
 mod stt;
 mod tts;
 

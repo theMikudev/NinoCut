@@ -64,18 +64,28 @@ may contain breaking changes.
   additive field `runtime: "bundled"` to run an installed model locally with
   no network or subprocess. Kokoro-82M and Kitten TTS Nano 0.8 ONNX run through
   `tract-onnx` with `misaki-rs` US gold grapheme-to-phoneme conversion
-  (no espeak/native dependency); Kitten's pinned alignment subgraph is
-  rewritten to standard ONNX operators after exact graph validation and its
-  random nodes receive fixed seeds. Whisper tiny/base/small/medium/large-v3 run
-  through `candle` CPU safetensors loading with a local Slaney mel filterbank
-  and byte-level BPE greedy decoder; Parakeet TDT 0.6B v2 runs through
-  `tract-onnx` with the NeMo log-mel frontend (ONNX with deterministic
-  pure-Rust fallback), external-data encoder, and TDT greedy decoder. TTS
-  returns 24 kHz mono PCM16 WAV; STT accepts PCM16 WAV and resamples to 16 kHz.
+  (no espeak/native dependency); the pinned Kokoro and Kitten graphs receive
+  validated tract-compatibility rewrites for shape tuples, fractional
+  Resize/STFT/alignment constructs, constant shape fragments, and Kitten's
+  fixed random seeds and batch-1 LSTM lengths. Whisper
+  tiny/base/small/medium/large-v3 run through `candle` CPU safetensors loading
+  with a local Slaney mel filterbank and byte-level BPE greedy decoder;
+  Parakeet TDT 0.6B v2 runs through `tract-onnx` with in-memory ONNX
+  normalization for omitted Pad inputs and tract-compatible F32 position/mask
+  rewrites, the NeMo log-mel frontend (ONNX with deterministic pure-Rust
+  fallback), external-data encoder, and TDT greedy decoder. The pinned
+  `tract-linalg` 0.22.6 crate is vendored in `vendor/tract-linalg` with its
+  MIT/Apache-2.0 notices to patch the x86_64 FMA 16x5 store fast path: it now
+  checks the row stride before using the contiguous store path, fixing
+  corrupted NCHW Conv output on FMA/AVX2-only CPUs and keeping TTS/STT
+  deterministic across CPU feature levels. Bundled inference
+  runs on a dedicated scoped worker thread with a 64 MiB stack. TTS returns
+  24 kHz mono PCM16 WAV; STT accepts PCM16 WAV and resamples to 16 kHz.
   Model loads re-verify manifest schema, kind, runtime, identity, safe paths,
   and every file's SHA-256. `ai models presets`/`install-preset` cover the
-  curated Kokoro, Kitten, Whisper, and Parakeet presets with pinned repository
-  paths and SHA-256 hashes (no metadata API round trip); `ai models install`
+  curated Kokoro, Kitten, Whisper, and Parakeet presets with immutable
+  commit-revision URLs and SHA-256 hashes (no metadata API round trip; each
+  preset file record includes its additive `revision` field); `ai models install`
   now streams downloads to staging files instead of buffering whole files in
   memory. The HuggingFace resolver requests `?blobs=true` and reads the live
   LFS `sha256` metadata shape (while keeping legacy `oid` support). ADR 0012.

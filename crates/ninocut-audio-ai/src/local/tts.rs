@@ -117,14 +117,33 @@ impl OnnxInput {
     }
 }
 
-fn protocol_error(context: &str, error: impl std::fmt::Display) -> AiError {
-    AiError::Protocol(format!("{context}: {error}"))
+fn protocol_error(context: &str, error: impl std::fmt::Debug) -> AiError {
+    AiError::Protocol(format!("{context}: {error:?}"))
 }
 
-fn run_onnx_path(path: &Path, inputs: &[OnnxInput]) -> Result<Vec<f32>, AiError> {
+fn run_kokoro_onnx(model_path: &Path, inputs: &[OnnxInput]) -> Result<Vec<f32>, AiError> {
+    let proto = {
+        let bytes = std::fs::read(model_path).map_err(|error| {
+            AiError::Io(format!(
+                "read Kokoro ONNX model {}: {error}",
+                model_path.display()
+            ))
+        })?;
+        let mut cursor = std::io::Cursor::new(bytes.as_slice());
+        tract_onnx::onnx()
+            .proto_model_for_read(&mut cursor)
+            .map_err(|error| {
+                protocol_error(
+                    &format!("load ONNX model {}", model_path.display()),
+                    error,
+                )
+            })?
+    };
+    let mut proto = proto;
+    crate::local::kokoro_onnx::patch_kokoro_model(&mut proto)?;
     let model = tract_onnx::onnx()
-        .model_for_path(path)
-        .map_err(|error| protocol_error(&format!("load ONNX model {}", path.display()), error))?;
+        .model_for_proto_model(&proto)
+        .map_err(|error| protocol_error("translate patched Kokoro ONNX model", error))?;
     run_onnx_model(model, inputs)
 }
 
@@ -521,7 +540,7 @@ fn synthesize_kokoro(
             OnnxInput::f32("style", vec![1, KOKORO_STYLE_DIM], style),
             OnnxInput::f32("speed", vec![1], vec![1.0f32]),
         ];
-        let audio = run_onnx_path(&model_path, &inputs)?;
+        let audio = run_kokoro_onnx(&model_path, &inputs)?;
         if audio.is_empty() {
             return Err(AiError::Protocol(
                 "Kokoro ONNX model produced no audio samples".to_string(),
