@@ -7,6 +7,36 @@ may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- Effect-only plugin marketplace and SDK (M22, ADR 0017): plugins are
+  sandboxed WASM effects built with a self-contained SDK; no native DLLs or web
+  plugins remain. Plugin repos use `marketplace.json` (`ninocut.plugin/v2`,
+  `type: "effect"`, exactly one effect, typed float params), `effect.ncut`,
+  README, topic `NinoCut-marketplace`, and GitHub releases tagged
+  `v<semver>` carrying `plugin.wasm`. A GitHub Actions workflow rebuilds the
+  root `marketplace.json` index hourly (search API, 100/page, >=6s spacing,
+  10 requests/min and <=1000 results) and commits changes to `main`.
+  `plugin marketplace-refresh` compares the upstream contents `sha` with the
+  local cache and downloads only on change; `plugin search` searches the local
+  cache; `plugin marketplace-info`/`marketplace-versions` read repo metadata
+  and releases (latest first); `plugin marketplace-install`/`-update`
+  install pinned/latest `plugin.wasm` with SHA-256 (when provided) and BLAKE3
+  checks plus rollback. `render --effect-params` accepts hex bytes or a JSON
+  object packed as little-endian f32 params. The SDK folder includes a pure
+  Rust builder (`Build.exe`/`build`) that validates metadata/README and
+  compiles the deterministic mini-shader DSL (constants, expressions,
+  comparisons/ternary, params, neighbor `sample_*`, math builtins) to WAT/WASM
+  in-process, a template project, tutorial `docs/plugin-development.md`, and
+  a release SDK zip asset.
+
+### Removed
+
+- Removed the native C ABI plugin host/libloading feature and broad
+  capabilities/permissions, plus the Ed25519 signed file-based marketplace
+  index, trust-key flags, and `plugin marketplace-publish`. `plugin
+  marketplace-publish` now reports `not_implemented`.
+
 ## [1.1.0] - 2026-12-16
 
 ### Removed

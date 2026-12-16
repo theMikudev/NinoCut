@@ -36,8 +36,9 @@ to drive.
   command. Sessions sample system and process usage in auto mode with a minimum
   allocation floor, or use a custom fixed limit or `--no-limit`, evicting caches
   and throttling work before the PC runs out of resources.
-- **Extensible.** Sandboxed WebAssembly effects, opt-in native plugins, a signed
-  marketplace client, and bundled agent skills — including 3D scene and
+- **Extensible.** Effect-only, sandboxed WebAssembly plugins built with our
+  self-contained SDK and mini-shader language, discovered through a
+  GitHub-topic marketplace, plus bundled agent skills - including 3D scene and
   rendering workflows.
 
 ## Real statistics
@@ -92,8 +93,11 @@ current release version.
   labels, resume, watcher autosave, adaptive auto limits with periodic sampling
   and a minimum allocation floor, custom fixed limits, `--no-limit` sessions,
   cache eviction, throttling, and multi-GPU split planning.
-- **Plugins + marketplace:** WASM effect host, opt-in native ABI host, signed
-  marketplace indexes.
+- **Plugins + marketplace:** effect-only WASM host, GitHub-topic marketplace
+  index refreshed hourly by workflow, hash-based local cache refresh, metadata
+  and release discovery, version-pinned install/update, and a plugin SDK with
+  self-contained `Build.exe` mini-shader compiler. No native DLL or web
+  plugins.
 - **AI audio:** TTS/STT HTTP providers, local command bridge, bundled offline
   inference runtime for verified Kokoro/Kitten TTS and Whisper/Parakeet STT
   models, curated pinned presets, and SHA-256-verified model installation.

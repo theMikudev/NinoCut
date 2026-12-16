@@ -4,11 +4,11 @@
 > The CLI, scene graph +
 > animation, CPU/GPU rendering, HTML/CSS + text painting, timeline
 > video/audio, FFmpeg export, inspection/evidence, checkpoints, portable
-> install/update, marketplace and native/WASM plugins, OTIO, glTF 3D + CPU
+> install/update, effect-only plugin marketplace/SDK, OTIO, glTF 3D + CPU
 > rasterization, resources, schemas, and the local daemon are implemented.
 > Clean Windows validation runs on GitHub-hosted `windows-latest`, context-free
 > audits passed after fixes, and code signing is waived by user decision
-> (2026-12-15). Post-1.0 milestones M12-M21 are implemented: concurrent
+> (2026-12-15). Post-1.0 milestones M12-M22 are implemented: concurrent
 > sessions, the HTML/CSS-only bridge, native codecs, the bundled offline
 > TTS/STT runtime; M16 release-artifact scope and M17 repository presentation
 > and GitHub automation; M18 current-frame HTML export with per-node raster
@@ -16,7 +16,9 @@
 > (masks, native gradients, vector paths, glow/color-adjust effects, clip
 > fades, track gain/pan/solo, slide/dip transitions, deterministic 48 kHz
 > timeline mixer); M20 folder-owned session state, watcher autosave, strict
-> active session IDs, and resume; and M21 the full AI-agent-first editor CLI.
+> active session IDs, and resume; M21 the full AI-agent-first editor CLI; and
+> M22 the effect-only plugin marketplace, self-contained SDK/mini-shader
+> compiler, and plugin development tutorial.
 > GPU 3D, partial region re-render, split rendering, and the 2-hour soak are
 > implemented.
 >
@@ -703,6 +705,27 @@ commands, typed errors, strict-session failures, containment, roundtrips,
 deterministic JSON, and decoded audio output changes for gain/pan/fade/solo.
 The CLI runs parsing/dispatch on a 16 MiB-stack worker thread to keep the
 expanded surface safe on Windows debug builds.
+
+### M22 - Effect-only plugin marketplace, SDK, and tutorial (implemented)
+
+Replaces native/libloading plugins, broad plugin capabilities/permissions,
+Ed25519 signed file-index/trust-key marketplace and marketplace publishing with
+one effect-only sandboxed WASM plugin model (ADR 0017). Plugin repos use root
+`marketplace.json` schema `ninocut.plugin/v2` (type `effect`, exactly one
+effect, float params), `effect.ncut`, README, topic `NinoCut-marketplace`,
+GitHub Releases tags `v<semver>` with fixed `plugin.wasm` asset. A GitHub
+Actions workflow rebuilds the root `marketplace.json` index hourly (cron) via
+the search API with pagination and >=6s spacing (10 requests/min, <=1000
+results) and commits changes to `main`. CLI marketplace refresh checks the
+upstream Git blob SHA against the local cache, downloads only on change, then
+supports local search, metadata info, version listing (latest first), pinned
+install/update with SHA-256/BLAKE3 verification, and retains local
+list/install/enable/disable/remove. The self-contained Rust builder
+(`Build.exe`/`build`) validates metadata/README and compiles the deterministic
+mini-shader DSL to the WASM effect ABI via in-process `wat`, with an SDK folder,
+template, release SDK zip asset, `docs/plugin-development.md` tutorial, and
+updated plugin skill/schema/security docs. Missing/old plugin work is removed;
+no native or web plugins remain.
 
 ## 11. Status and change policy
 
