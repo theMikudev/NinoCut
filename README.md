@@ -57,10 +57,6 @@ The NinoCut numbers come from the checked-in `docs/soak-report.json` run
 on Windows). The After Effects figure is Adobe's published minimum RAM
 requirement, not a measured idle working set; it is shown as a scale reference.
 
-### Live usage benchmark
-
-<a href="https://github.com/theMikudev/NinoCut/releases"><img src="https://img.shields.io/github/v/release/theMikudev/NinoCut?style=flat-square&label=latest%20release" alt="Latest release" /></a>
-
 ![NinoCut usage benchmark: idle vs active load for 10, 50, and 100 concurrent instances](docs/usage-benchmark.svg)
 
 After every successful release, the benchmark workflow launches 10, 50, and 100
