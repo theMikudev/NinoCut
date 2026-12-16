@@ -49,11 +49,13 @@ may contain breaking changes.
   release automatically (checking the latest tag with `--check`, downloading
   and verification-staging the release asset, and scheduling the separate
   updater helper when launched from an installed engine).
-- Release artifact set (M16): GitHub releases publish exactly four files:
+- Release artifact set (M16): GitHub releases publish five files:
   `NinoCut-Setup.exe`, `NinoCut-Portable.exe`,
-  `NinoCut-<version>-linux-x86_64.tar.gz`, and
-  `ninocut_<version>_amd64.deb`. Checksums and provenance stay verified inside
-  the release workflow.
+  `NinoCut-<version>-linux-x86_64.tar.gz`,
+  `ninocut_<version>_amd64.deb`, and `NinoCut-<version>-skills.zip` (the
+  bundled `skills/` tree, archived deterministically from the release commit
+  and validated for `skills/README.md` and all seven `SKILL.md` entries).
+  Checksums and provenance stay verified inside the release workflow.
 - Automated usage benchmark: a `Usage Benchmark` workflow runs after every
   successful `Release` workflow (and on manual dispatch), launches 10, 50, and
   100 concurrent NinoCut instances idle and under active render load on a clean

@@ -88,7 +88,8 @@ current release version.
   inference runtime for verified Kokoro/Kitten TTS and Whisper/Parakeet STT
   models, curated pinned presets, and SHA-256-verified model installation.
 - **Agent skills:** video creation, rendering, HTML scenes, motion graphics, 3D
-  scenes, visual inspection, and plugin usage.
+  scenes, visual inspection, and plugin usage. Each release also attaches the
+  bundled `skills/` tree as `NinoCut-<version>-skills.zip`.
 
 ## Installation
 

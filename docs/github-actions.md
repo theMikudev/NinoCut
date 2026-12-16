@@ -54,10 +54,13 @@ Jobs:
    succeed. It downloads all artifacts, verifies checksums in a temporary
    verification directory, validates the tag (real tags must match the binary
    version; placeholder tags are allowed for test releases), ensures an existing
-   tag points at the built commit, and creates the release with exactly four
-   assets: `NinoCut-Setup.exe`, `NinoCut-Portable.exe`,
-   `NinoCut-<version>-linux-x86_64.tar.gz`, and
-   `ninocut_<version>_amd64.deb`. Checksum and provenance files stay internal.
+   tag points at the built commit, archives the checked-out `skills/` tree
+   with `git archive --format=zip` as `NinoCut-<version>-skills.zip`
+   (verifying `skills/README.md` and all seven `SKILL.md` entries), and
+   creates the release with exactly five assets: `NinoCut-Setup.exe`,
+   `NinoCut-Portable.exe`, `NinoCut-<version>-linux-x86_64.tar.gz`,
+   `ninocut_<version>_amd64.deb`, and `NinoCut-<version>-skills.zip`.
+   Checksum and provenance files stay internal.
 
 `ninocut install --github OWNER/REPO` consumes the Windows release
 automatically; `ninocut update` fetches the latest GitHub release and stages

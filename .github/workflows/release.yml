@@ -206,8 +206,12 @@ jobs:
           cp downloaded/NinoCut-Portable.exe release-assets/
           cp downloaded/NinoCut-*-linux-x86_64.tar.gz release-assets/
           cp downloaded/ninocut_*_amd64.deb release-assets/
-          if [ "$(find release-assets -maxdepth 1 -type f | wc -l)" -ne 4 ]; then
-            echo "release must contain exactly four assets" >&2
+          git archive --format=zip -o "release-assets/NinoCut-${version}-skills.zip" HEAD skills
+          unzip -Z1 "release-assets/NinoCut-${version}-skills.zip" > release-verify/skills-entries.txt
+          grep -Fx "skills/README.md" release-verify/skills-entries.txt
+          test "$(grep -Ec '^skills/[^/]+/SKILL\.md$' release-verify/skills-entries.txt)" -eq 7
+          if [ "$(find release-assets -maxdepth 1 -type f | wc -l)" -ne 5 ]; then
+            echo "release must contain exactly five assets" >&2
             ls -la release-assets >&2
             exit 1
           fi

@@ -13,5 +13,7 @@ the current implementation honestly, including warnings and limits.
 | `visual-inspection` | Frame metadata, SSIM/PSNR/pHash, checkpoints |
 | `plugin-usage` | Local plugin registry and capability model |
 
-The installer will copy these into `<install>/skills/`. Repository-level agent
-rules live in `AGENTS.md`; roadmap scope is in `ROADMAP.md`.
+The installer copies these into `<install>/skills/`; each GitHub release also
+attaches the same `skills/` tree as `NinoCut-<version>-skills.zip`.
+Repository-level agent rules live in `AGENTS.md`; roadmap scope is in
+`ROADMAP.md`.
