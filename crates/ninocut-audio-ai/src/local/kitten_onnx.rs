@@ -795,6 +795,34 @@ mod tests {
                 &[DURATION_OUTPUT],
                 Vec::new(),
             ),
+            node("add", "Identity", &["durations"], &["/Add_output_0"], Vec::new()),
+            node(
+                "/text_encoder_1/Shape_7",
+                "Shape",
+                &["/Add_output_0"],
+                &["/text_encoder_1/Shape_7_output_0"],
+                Vec::new(),
+            ),
+            node(
+                "/text_encoder_1/Gather_5",
+                "Gather",
+                &[
+                    "/text_encoder_1/Shape_7_output_0",
+                    "/decoder/generator/reflection_pad/Constant_7_output_0",
+                ],
+                &["/text_encoder_1/Gather_5_output_0"],
+                Vec::new(),
+            ),
+            node(
+                "/text_encoder_1/TopK_1",
+                "TopK",
+                &["/Add_output_0", "/text_encoder_1/Gather_5_output_0"],
+                &[
+                    "/text_encoder_1/TopK_1_output_0",
+                    "/text_encoder_1/TopK_1_output_1",
+                ],
+                Vec::new(),
+            ),
             node(
                 "split",
                 "SplitToSequence",
@@ -840,7 +868,11 @@ mod tests {
             graph: Some(pb::GraphProto {
                 name: "kitten_synthetic".to_string(),
                 node: nodes,
-                initializer: Vec::new(),
+                initializer: vec![int64_initializer(
+                    "/decoder/generator/reflection_pad/Constant_7_output_0",
+                    &[1],
+                    &[1],
+                )],
                 input: vec![value_info("durations", DataType::Int64, &[3])],
                 output: vec![
                     value_info("waveform", DataType::Float, &[3, 5]),
