@@ -1,16 +1,15 @@
 //! End-to-end coverage for scene `NodeKind::Video` nodes: the CLI decodes the
-//! current source frame through FFmpeg, the engine composites it like an image,
-//! and repeated renders are byte-identical.
+//! current source frame natively, the engine composites it like an image, and
+//! repeated renders are byte-identical.
 
 use std::path::Path;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ninocut_core::{AssetId, Color, FrameRate, NodeId, Vec2};
+use ninocut_core::{AssetId, NodeId, Vec2};
 use ninocut_engine::Project;
 use ninocut_render::Frame;
 use ninocut_scene::{Node, NodeKind};
-use ninocut_video::{ExportProfile, Ffmpeg, VideoEncoder};
 
 fn run_render(project: &Path, frame: u64, output: &Path) -> serde_json::Value {
     let result = Command::new(env!("CARGO_BIN_EXE_ninocut"))
@@ -39,14 +38,6 @@ fn run_render(project: &Path, frame: u64, output: &Path) -> serde_json::Value {
 
 #[test]
 fn renders_scene_video_nodes_and_repeats_byte_identically() {
-    let ffmpeg = match Ffmpeg::find() {
-        Ok(ffmpeg) => ffmpeg,
-        Err(error) => {
-            eprintln!("FFmpeg unavailable, skipping scene video test: {error}");
-            return;
-        }
-    };
-
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system clock after the Unix epoch")
@@ -57,21 +48,23 @@ fn renders_scene_video_nodes_and_repeats_byte_identically() {
     ));
     std::fs::create_dir_all(root.join("assets")).expect("create asset directory");
 
-    let rate = FrameRate::new(30, 1).expect("valid frame rate");
     let video_path = root.join("assets").join("clip.mp4");
-    let profile = ExportProfile::new(16, 16, rate);
-    let mut encoder = VideoEncoder::start(&ffmpeg, &profile, &video_path)
-        .expect("start video encoder");
+    let mut codec_frames = Vec::new();
     for index in 0..30u32 {
-        let color = if (12..30).contains(&index) {
-            Color::from_srgba8(255, 0, 0, 255)
+        let pixel = if (12..30).contains(&index) {
+            [255u8, 0, 0, 255]
         } else {
-            Color::from_srgba8(0, 0, 255, 255)
+            [0u8, 0, 255, 255]
         };
-        let frame = Frame::filled(16, 16, color).expect("filled source frame");
-        encoder.write_frame(&frame).expect("write source frame");
+        let mut rgba = Vec::with_capacity(16 * 16 * 4);
+        for _ in 0..(16 * 16) {
+            rgba.extend_from_slice(&pixel);
+        }
+        codec_frames.push(ninocut_codec::Frame::new(16, 16, rgba).expect("source frame"));
     }
-    encoder.finish().expect("finish source video");
+    let video_bytes =
+        ninocut_codec::encode_h264_mp4(&codec_frames, 30, 1, 85, None).expect("encode clip");
+    std::fs::write(&video_path, video_bytes).expect("write source video");
 
     let asset = AssetId::new("clip").expect("valid asset id");
     let mut project = Project::new("SceneVideo", 16.0, 16.0).expect("new project");

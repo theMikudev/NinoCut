@@ -546,10 +546,13 @@ priming/trim, native VP9 video and Opus audio in a deterministic WebM/EBML
 subset through `rusty_vp9` and `rusty-opus`, PCM16 WAV, and magic-byte
 probing, with typed unsupported errors and `codec probe`/`codec apng`/`codec
 avi`/`codec frames`/`codec mp4`/`codec h264`/`codec webm` CLI commands.
-MP4 render export and daemon render jobs now use native H.264/AAC-LC
-encoding; split and single renders stay byte-identical. Remaining: native input
-media/timeline audio decoding, remaining MP4/MKV coverage, and final FFmpeg
-sidecar removal. ADR 0010.
+MP4 render export and daemon render jobs use native H.264/AAC-LC encoding;
+split and single renders stay byte-identical. Scene video nodes, timeline
+video/audio clips, and inspect video references decode natively through
+`ninocut-codec` with deterministic 48 kHz stereo timeline mixing. The bundled
+FFmpeg sidecar archive, installer extraction, and CLI runtime FFmpeg dependency
+were removed. Remaining: legacy `ninocut-video` test crate cleanup, Matroska
+container subset, and final coverage/determinism/performance gates. ADR 0010.
 
 ### M15 - AI audio providers (TTS/STT) (in progress)
 

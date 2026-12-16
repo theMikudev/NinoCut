@@ -7,7 +7,7 @@ current design; superseding records must reference the one they replace.
 | ADR | Decision |
 | --- | --- |
 | 0001 | CPU reference renderer plus headless wgpu renderer |
-| 0002 | FFmpeg as a bundled sidecar |
+| 0002 | FFmpeg as a bundled sidecar (superseded by 0010) |
 | 0003 | Boa as the embedded JavaScript engine |
 | 0004 | WebAssembly as the default plugin sandbox |
 | 0005 | Rational timeline and scene animation model |

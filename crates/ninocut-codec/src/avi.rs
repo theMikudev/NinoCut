@@ -568,6 +568,402 @@ fn list_chunk(out: &mut Vec<u8>, kind: &[u8; 4], payload: &[u8]) {
     }
 }
 
+fn le_u16(bytes: &[u8], offset: usize) -> Result<u16, CodecError> {
+    let end = offset
+        .checked_add(2)
+        .ok_or_else(|| CodecError::Decode("AVI field offset overflows".to_string()))?;
+    bytes
+        .get(offset..end)
+        .and_then(|slice| slice.try_into().ok())
+        .map(u16::from_le_bytes)
+        .ok_or_else(|| CodecError::Decode("truncated AVI field".to_string()))
+}
+
+fn le_u32(bytes: &[u8], offset: usize) -> Result<u32, CodecError> {
+    let end = offset
+        .checked_add(4)
+        .ok_or_else(|| CodecError::Decode("AVI field offset overflows".to_string()))?;
+    bytes
+        .get(offset..end)
+        .and_then(|slice| slice.try_into().ok())
+        .map(u32::from_le_bytes)
+        .ok_or_else(|| CodecError::Decode("truncated AVI field".to_string()))
+}
+
+struct ProbeAviVideo {
+    scale: u32,
+    rate: u32,
+    length: u32,
+    width: Option<u32>,
+    height: Option<u32>,
+}
+
+struct ProbeAviAudio {
+    channels: u16,
+    sample_rate: u32,
+    length: u32,
+}
+
+struct ProbeAviHeader {
+    seen: bool,
+    microsec_per_frame: u32,
+    total_frames: u32,
+    width: u32,
+    height: u32,
+}
+
+impl ProbeAviHeader {
+    fn new() -> Self {
+        Self {
+            seen: false,
+            microsec_per_frame: 0,
+            total_frames: 0,
+            width: 0,
+            height: 0,
+        }
+    }
+}
+
+/// Probe a Motion-JPEG AVI without decoding video frames.
+pub(crate) fn probe_avi(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"AVI " {
+        return Err(CodecError::Decode("not a RIFF/AVI stream".to_string()));
+    }
+    let mut header = ProbeAviHeader::new();
+    let mut video: Option<ProbeAviVideo> = None;
+    let mut audio: Option<ProbeAviAudio> = None;
+    let mut movi_video_chunks = 0u64;
+    let mut movi_audio_bytes = 0u64;
+    let mut offset = 12usize;
+    while bytes.len().saturating_sub(offset) >= 8 {
+        let id = &bytes[offset..offset + 4];
+        let size = u32::from_le_bytes(
+            bytes[offset + 4..offset + 8]
+                .try_into()
+                .map_err(|_| CodecError::Decode("truncated AVI chunk size".to_string()))?,
+        ) as usize;
+        let body_start = offset
+            .checked_add(8)
+            .ok_or_else(|| CodecError::Decode("AVI chunk offset overflows".to_string()))?;
+        let body_end = body_start
+            .checked_add(size)
+            .ok_or_else(|| CodecError::Decode("AVI chunk size overflows".to_string()))?;
+        if body_end > bytes.len() {
+            return Err(CodecError::Decode("truncated AVI chunk".to_string()));
+        }
+        if id == b"LIST" && size >= 4 {
+            let kind = &bytes[body_start..body_start + 4];
+            if kind == b"hdrl" {
+                probe_avi_hdrl(
+                    bytes,
+                    body_start + 4,
+                    body_end,
+                    &mut header,
+                    &mut video,
+                    &mut audio,
+                )?;
+            } else if kind == b"movi" {
+                let (video_chunks, audio_bytes) = probe_avi_movi(bytes, body_start + 4, body_end)?;
+                movi_video_chunks = movi_video_chunks.saturating_add(video_chunks);
+                movi_audio_bytes = movi_audio_bytes.saturating_add(audio_bytes);
+            }
+        }
+        offset = body_end + (size & 1);
+    }
+
+    let mut info = crate::MediaInfo::empty(crate::ContainerFormat::Avi);
+    let mut video_duration_ms = None;
+    if let Some(video) = video.as_ref() {
+        let width = video
+            .width
+            .or_else(|| (header.width > 0).then_some(header.width));
+        let height = video
+            .height
+            .or_else(|| (header.height > 0).then_some(header.height));
+        let width = width.ok_or_else(|| {
+            CodecError::Decode("AVI video dimensions must be positive".to_string())
+        })?;
+        let height = height.ok_or_else(|| {
+            CodecError::Decode("AVI video dimensions must be positive".to_string())
+        })?;
+        if width == 0 || height == 0 {
+            return Err(CodecError::Decode(
+                "AVI video dimensions must be positive".to_string(),
+            ));
+        }
+        let frame_count = if video.length > 0 {
+            u64::from(video.length)
+        } else if header.seen && header.total_frames > 0 {
+            u64::from(header.total_frames)
+        } else {
+            movi_video_chunks
+        };
+        if frame_count == 0 {
+            return Err(CodecError::Decode(
+                "AVI video stream has no frames".to_string(),
+            ));
+        }
+        info.width = Some(width);
+        info.height = Some(height);
+        info.frame_count = Some(frame_count);
+        if video.scale > 0 && video.rate > 0 {
+            info.frame_rate =
+                crate::media::reduce_rate(u128::from(video.rate), u128::from(video.scale));
+            video_duration_ms = crate::media::ticks_to_ms(
+                u128::from(frame_count) * u128::from(video.scale),
+                u64::from(video.rate),
+            );
+        }
+        if info.frame_rate.is_none() && header.seen && header.microsec_per_frame > 0 {
+            info.frame_rate = crate::media::reduce_rate(
+                1_000_000,
+                u128::from(header.microsec_per_frame),
+            );
+        }
+        if video_duration_ms.is_none()
+            && header.seen
+            && header.microsec_per_frame > 0
+        {
+            video_duration_ms = crate::media::ticks_to_ms(
+                u128::from(frame_count) * u128::from(header.microsec_per_frame),
+                1_000,
+            );
+        }
+    } else if movi_video_chunks > 0 {
+        if header.seen && header.width > 0 && header.height > 0 {
+            info.width = Some(header.width);
+            info.height = Some(header.height);
+            info.frame_count = Some(movi_video_chunks);
+            if header.microsec_per_frame > 0 {
+                info.frame_rate = crate::media::reduce_rate(
+                    1_000_000,
+                    u128::from(header.microsec_per_frame),
+                );
+                video_duration_ms = crate::media::ticks_to_ms(
+                    u128::from(movi_video_chunks) * u128::from(header.microsec_per_frame),
+                    1_000,
+                );
+            }
+        } else {
+            return Err(CodecError::Decode(
+                "AVI video stream header is missing".to_string(),
+            ));
+        }
+    }
+
+    let mut audio_duration_ms = None;
+    if let Some(audio) = audio.as_ref() {
+        info.has_audio = true;
+        info.audio_sample_rate = Some(audio.sample_rate);
+        info.audio_channels = Some(audio.channels);
+        let block_align = u64::from(audio.channels) * 2;
+        let sample_frames = if audio.length > 0 {
+            u64::from(audio.length)
+        } else if block_align > 0 && movi_audio_bytes > 0 {
+            movi_audio_bytes / block_align
+        } else {
+            0
+        };
+        info.audio_sample_frames = Some(sample_frames);
+        audio_duration_ms = (u128::from(sample_frames) * 1_000)
+            .checked_div(u128::from(audio.sample_rate))
+            .and_then(|value| u64::try_from(value).ok());
+        info.audio_duration_ms = audio_duration_ms;
+    }
+    info.duration_ms = video_duration_ms.or(audio_duration_ms);
+    if info.width.is_none() && !info.has_audio {
+        return Err(CodecError::Decode(
+            "AVI contains no supported video or audio streams".to_string(),
+        ));
+    }
+    Ok(info)
+}
+
+fn probe_avi_hdrl(
+    bytes: &[u8],
+    start: usize,
+    end: usize,
+    header: &mut ProbeAviHeader,
+    video: &mut Option<ProbeAviVideo>,
+    audio: &mut Option<ProbeAviAudio>,
+) -> Result<(), CodecError> {
+    let mut offset = start;
+    while end.saturating_sub(offset) >= 8 {
+        let id = &bytes[offset..offset + 4];
+        let size = u32::from_le_bytes(
+            bytes[offset + 4..offset + 8]
+                .try_into()
+                .map_err(|_| CodecError::Decode("truncated AVI hdrl chunk size".to_string()))?,
+        ) as usize;
+        let body_start = offset
+            .checked_add(8)
+            .ok_or_else(|| CodecError::Decode("AVI hdrl chunk offset overflows".to_string()))?;
+        let body_end = body_start
+            .checked_add(size)
+            .ok_or_else(|| CodecError::Decode("AVI hdrl chunk size overflows".to_string()))?;
+        if body_end > end {
+            return Err(CodecError::Decode("truncated AVI hdrl chunk".to_string()));
+        }
+        if id == b"avih" {
+            if size < 40 {
+                return Err(CodecError::Decode("short AVI avih chunk".to_string()));
+            }
+            header.seen = true;
+            header.microsec_per_frame = le_u32(bytes, body_start)?;
+            header.total_frames = le_u32(bytes, body_start + 16)?;
+            header.width = le_u32(bytes, body_start + 32)?;
+            header.height = le_u32(bytes, body_start + 36)?;
+        } else if id == b"LIST" && size >= 4 && &bytes[body_start..body_start + 4] == b"strl" {
+            probe_avi_strl(bytes, body_start + 4, body_end, video, audio)?;
+        }
+        offset = body_end + (size & 1);
+    }
+    Ok(())
+}
+
+fn probe_avi_strl(
+    bytes: &[u8],
+    start: usize,
+    end: usize,
+    video: &mut Option<ProbeAviVideo>,
+    audio: &mut Option<ProbeAviAudio>,
+) -> Result<(), CodecError> {
+    let mut stream_header: Option<(usize, usize)> = None;
+    let mut stream_format: Option<(usize, usize)> = None;
+    let mut offset = start;
+    while end.saturating_sub(offset) >= 8 {
+        let id = &bytes[offset..offset + 4];
+        let size = u32::from_le_bytes(
+            bytes[offset + 4..offset + 8]
+                .try_into()
+                .map_err(|_| CodecError::Decode("truncated AVI strl chunk size".to_string()))?,
+        ) as usize;
+        let body_start = offset
+            .checked_add(8)
+            .ok_or_else(|| CodecError::Decode("AVI strl chunk offset overflows".to_string()))?;
+        let body_end = body_start
+            .checked_add(size)
+            .ok_or_else(|| CodecError::Decode("AVI strl chunk size overflows".to_string()))?;
+        if body_end > end {
+            return Err(CodecError::Decode("truncated AVI strl chunk".to_string()));
+        }
+        if id == b"strh" {
+            stream_header = Some((body_start, size));
+        } else if id == b"strf" {
+            stream_format = Some((body_start, size));
+        }
+        offset = body_end + (size & 1);
+    }
+    let Some((strh_start, strh_size)) = stream_header else {
+        return Ok(());
+    };
+    if strh_size < 4 {
+        return Err(CodecError::Decode("short AVI stream header".to_string()));
+    }
+    let stream_type = &bytes[strh_start..strh_start + 4];
+    if stream_type == b"vids" {
+        if strh_size < 36 {
+            return Err(CodecError::Decode(
+                "short AVI video stream header".to_string(),
+            ));
+        }
+        let scale = le_u32(bytes, strh_start + 20)?;
+        let rate = le_u32(bytes, strh_start + 24)?;
+        let length = le_u32(bytes, strh_start + 32)?;
+        let mut width = None;
+        let mut height = None;
+        if let Some((strf_start, strf_size)) = stream_format {
+            if strf_size < 20 {
+                return Err(CodecError::Decode(
+                    "short AVI video format chunk".to_string(),
+                ));
+            }
+            let compression = &bytes[strf_start + 16..strf_start + 20];
+            if !compression.eq_ignore_ascii_case(b"MJPG") {
+                let label = String::from_utf8_lossy(compression);
+                return Err(CodecError::Unsupported(format!(
+                    "AVI video compression '{label}' is not supported; native decoding supports MJPEG"
+                )));
+            }
+            width = Some(le_u32(bytes, strf_start + 4)?);
+            height = Some(le_u32(bytes, strf_start + 8)?);
+        }
+        *video = Some(ProbeAviVideo {
+            scale,
+            rate,
+            length,
+            width,
+            height,
+        });
+    } else if stream_type == b"auds" {
+        if strh_size < 36 {
+            return Err(CodecError::Decode(
+                "short AVI audio stream header".to_string(),
+            ));
+        }
+        let length = le_u32(bytes, strh_start + 32)?;
+        let Some((strf_start, strf_size)) = stream_format else {
+            return Err(CodecError::Decode(
+                "AVI audio stream has no format chunk".to_string(),
+            ));
+        };
+        if strf_size < 16 {
+            return Err(CodecError::Decode(
+                "short AVI audio format chunk".to_string(),
+            ));
+        }
+        let tag = le_u16(bytes, strf_start)?;
+        let channels = le_u16(bytes, strf_start + 2)?;
+        let sample_rate = le_u32(bytes, strf_start + 4)?;
+        let bits = le_u16(bytes, strf_start + 14)?;
+        if tag != 1 || bits != 16 || channels == 0 || channels > 8 || sample_rate == 0 {
+            return Err(CodecError::Unsupported(format!(
+                "AVI audio format tag {tag} with {bits} bits, {channels} channels, and {sample_rate} Hz is not supported; native decoding supports 16-bit PCM"
+            )));
+        }
+        *audio = Some(ProbeAviAudio {
+            channels,
+            sample_rate,
+            length,
+        });
+    }
+    Ok(())
+}
+
+fn probe_avi_movi(
+    bytes: &[u8],
+    start: usize,
+    end: usize,
+) -> Result<(u64, u64), CodecError> {
+    let mut video_chunks = 0u64;
+    let mut audio_bytes = 0u64;
+    let mut offset = start;
+    while end.saturating_sub(offset) >= 8 {
+        let id = &bytes[offset..offset + 4];
+        let size = u32::from_le_bytes(
+            bytes[offset + 4..offset + 8]
+                .try_into()
+                .map_err(|_| CodecError::Decode("truncated movi chunk size".to_string()))?,
+        ) as usize;
+        let body_start = offset
+            .checked_add(8)
+            .ok_or_else(|| CodecError::Decode("movi chunk offset overflows".to_string()))?;
+        let body_end = body_start
+            .checked_add(size)
+            .ok_or_else(|| CodecError::Decode("movi chunk size overflows".to_string()))?;
+        if body_end > end {
+            return Err(CodecError::Decode("truncated movi chunk".to_string()));
+        }
+        if id == b"00dc" {
+            video_chunks = video_chunks.saturating_add(1);
+        } else if id == b"01wb" {
+            audio_bytes = audio_bytes.saturating_add(size as u64);
+        }
+        offset = body_end + (size & 1);
+    }
+    Ok((video_chunks, audio_bytes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{encode_mjpeg_avi, encode_mjpeg_avi_with_audio};

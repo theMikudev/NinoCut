@@ -15,6 +15,12 @@ may contain breaking changes.
 
 ### Added
 
+- Native input media decoding and FFmpeg removal (M14): scene video nodes,
+  timeline video/audio clips, and inspect video references now decode through
+  `ninocut-codec` (native MP4 MJPEG/H.264 + AAC/PCM, MJPEG AVI, VP9/Opus
+  WebM, PCM16 WAV) with deterministic 48 kHz stereo timeline mixing. The
+  bundled FFmpeg sidecar archive, installer extraction, and CLI runtime FFmpeg
+  dependency were removed; the portable EXE is now purely native.
 - Native MP4 render export (M14): `render start` MP4 output and daemon render
   jobs now encode native H.264 with AAC-LC (or no audio) through
   `ninocut-codec` instead of FFmpeg; normal and `--split` renders remain

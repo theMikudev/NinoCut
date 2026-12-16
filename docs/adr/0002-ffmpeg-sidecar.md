@@ -1,6 +1,6 @@
 # ADR 0002: FFmpeg as a bundled sidecar
 
-- Status: accepted
+- Status: superseded by ADR 0010 (post-1.0 native codec engine)
 - Date: 2026-12-15
 
 ## Context

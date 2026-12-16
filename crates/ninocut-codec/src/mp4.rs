@@ -965,6 +965,342 @@ fn sample_slice<'a>(
         .ok_or_else(|| CodecError::Decode(format!("MP4 {context} outside file")))
 }
 
+fn probe_offset(base: usize, delta: usize, context: &str) -> Result<usize, CodecError> {
+    base.checked_add(delta)
+        .ok_or_else(|| CodecError::Decode(format!("MP4 {context} offset overflows")))
+}
+
+fn probe_be_u16(bytes: &[u8], offset: usize) -> Result<u16, CodecError> {
+    let end = offset
+        .checked_add(2)
+        .ok_or_else(|| CodecError::Decode("MP4 field offset overflows".to_string()))?;
+    bytes
+        .get(offset..end)
+        .and_then(|slice| slice.try_into().ok())
+        .map(u16::from_be_bytes)
+        .ok_or_else(|| CodecError::Decode("truncated MP4 field".to_string()))
+}
+
+fn probe_timescale_duration(
+    bytes: &[u8],
+    header: BoxRef,
+    context: &str,
+) -> Result<(u32, u64), CodecError> {
+    let version = *bytes
+        .get(header.body_start)
+        .ok_or_else(|| CodecError::Decode(format!("short MP4 {context} timescale box")))?;
+    let (timescale_offset, duration_offset, duration_is_64) = match version {
+        0 => (12usize, 16usize, false),
+        1 => (20usize, 24usize, true),
+        _ => {
+            return Err(CodecError::Decode(format!(
+                "unsupported MP4 {context} timescale box version {version}"
+            )));
+        }
+    };
+    let timescale_offset = probe_offset(header.body_start, timescale_offset, context)?;
+    let timescale = be_u32(bytes, timescale_offset)?;
+    if timescale == 0 {
+        return Err(CodecError::Decode(
+            "MP4 timescale must be greater than zero".to_string(),
+        ));
+    }
+    let duration_offset = probe_offset(header.body_start, duration_offset, context)?;
+    let duration = if duration_is_64 {
+        be_u64(bytes, duration_offset)?
+    } else {
+        u64::from(be_u32(bytes, duration_offset)?)
+    };
+    Ok((timescale, duration))
+}
+
+fn probe_handler(bytes: &[u8], mdia: BoxRef) -> Result<[u8; 4], CodecError> {
+    let hdlr = required_child(bytes, mdia, b"hdlr", "mdia")?;
+    let handler_start = probe_offset(hdlr.body_start, 8, "hdlr")?;
+    let handler_end = probe_offset(handler_start, 4, "hdlr")?;
+    if handler_end > hdlr.body_end {
+        return Err(CodecError::Decode("short MP4 hdlr".to_string()));
+    }
+    bytes
+        .get(handler_start..handler_end)
+        .and_then(|slice| slice.try_into().ok())
+        .ok_or_else(|| CodecError::Decode("short MP4 hdlr".to_string()))
+}
+
+fn probe_sample_entry(
+    bytes: &[u8],
+    stbl: BoxRef,
+) -> Result<(usize, usize, [u8; 4]), CodecError> {
+    let stsd = required_child(bytes, stbl, b"stsd", "stbl")?;
+    let entry_count_offset = probe_offset(stsd.body_start, 4, "stsd")?;
+    let entry_count = be_u32(bytes, entry_count_offset)?;
+    if entry_count == 0 {
+        return Err(CodecError::Decode("MP4 stsd has no entries".to_string()));
+    }
+    let entry_start = probe_offset(stsd.body_start, 8, "stsd")?;
+    let entry_size = be_u32(bytes, entry_start)? as usize;
+    if entry_size < 8 {
+        return Err(CodecError::Decode("invalid MP4 sample entry size".to_string()));
+    }
+    let entry_end = entry_start
+        .checked_add(entry_size)
+        .ok_or_else(|| CodecError::Decode("MP4 sample entry size overflows".to_string()))?;
+    if entry_end > stsd.body_end {
+        return Err(CodecError::Decode(
+            "MP4 sample entry outside stsd".to_string(),
+        ));
+    }
+    let entry_type = bytes
+        .get(entry_start + 4..entry_start + 8)
+        .and_then(|slice| slice.try_into().ok())
+        .ok_or_else(|| CodecError::Decode("truncated MP4 sample entry".to_string()))?;
+    Ok((entry_start, entry_end, entry_type))
+}
+
+fn probe_sample_count(bytes: &[u8], stbl: BoxRef) -> Result<u64, CodecError> {
+    let stsz = required_child(bytes, stbl, b"stsz", "stbl")?;
+    let sample_size = be_u32(bytes, probe_offset(stsz.body_start, 4, "stsz")?)? as usize;
+    let sample_count =
+        be_u32(bytes, probe_offset(stsz.body_start, 8, "stsz")?)? as usize;
+    if sample_count > 1_000_000 {
+        return Err(CodecError::Unsupported(
+            "MP4 has more than 1000000 samples".to_string(),
+        ));
+    }
+    if sample_size == 0 {
+        let table = probe_offset(stsz.body_start, 12, "stsz")?;
+        let table_end = checked_table_end(table, sample_count, 4)
+            .ok_or_else(|| CodecError::Decode("truncated MP4 stsz table".to_string()))?;
+        if table_end > stsz.body_end {
+            return Err(CodecError::Decode("truncated MP4 stsz table".to_string()));
+        }
+    }
+    Ok(sample_count as u64)
+}
+
+fn probe_stts_rate(
+    bytes: &[u8],
+    stbl: BoxRef,
+    media_timescale: u32,
+    frame_count: u64,
+) -> Result<Option<(u32, u32)>, CodecError> {
+    let Some(stts) = child_box(bytes, stbl, b"stts")? else {
+        return Ok(None);
+    };
+    let entry_count =
+        be_u32(bytes, probe_offset(stts.body_start, 4, "stts")?)? as usize;
+    if entry_count > 1_000_000 {
+        return Err(CodecError::Unsupported(
+            "MP4 has more than 1000000 sample timing entries".to_string(),
+        ));
+    }
+    let table = probe_offset(stts.body_start, 8, "stts")?;
+    let table_end = checked_table_end(table, entry_count, 8)
+        .ok_or_else(|| CodecError::Decode("truncated MP4 stts table".to_string()))?;
+    if table_end > stts.body_end {
+        return Err(CodecError::Decode("truncated MP4 stts table".to_string()));
+    }
+    let mut total_samples = 0u128;
+    let mut total_ticks = 0u128;
+    for index in 0..entry_count {
+        let base = table + index * 8;
+        let count = u128::from(be_u32(bytes, base)?);
+        let delta = u128::from(be_u32(bytes, base + 4)?);
+        total_samples = total_samples.saturating_add(count);
+        total_ticks = total_ticks.saturating_add(count.saturating_mul(delta));
+    }
+    if total_samples == 0
+        || total_ticks == 0
+        || total_samples != u128::from(frame_count)
+    {
+        return Ok(None);
+    }
+    Ok(crate::media::reduce_rate(
+        u128::from(media_timescale).saturating_mul(total_samples),
+        total_ticks,
+    ))
+}
+
+/// Probe a native MP4 without decoding frames.
+pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
+    if bytes.len() < 8 || &bytes[4..8] != b"ftyp" {
+        return Err(CodecError::Decode("not an MP4 stream".to_string()));
+    }
+    let top = child_boxes(bytes, 0, bytes.len())?;
+    let moov = top
+        .iter()
+        .copied()
+        .find(|item| &item.key == b"moov")
+        .ok_or_else(|| CodecError::Decode("MP4 has no moov box".to_string()))?;
+    let mvhd = required_child(bytes, moov, b"mvhd", "moov")?;
+    let (movie_timescale, movie_duration) = probe_timescale_duration(bytes, mvhd, "moov")?;
+    let mut info = crate::MediaInfo::empty(crate::ContainerFormat::Mp4);
+    info.duration_ms =
+        crate::media::ticks_to_ms(u128::from(movie_duration), u64::from(movie_timescale));
+    let mut found_track = false;
+    for trak in child_boxes(bytes, moov.body_start, moov.body_end)? {
+        if &trak.key != b"trak" {
+            continue;
+        }
+        let mdia = required_child(bytes, trak, b"mdia", "trak")?;
+        let handler = probe_handler(bytes, mdia)?;
+        let minf = required_child(bytes, mdia, b"minf", "mdia")?;
+        let stbl = required_child(bytes, minf, b"stbl", "minf")?;
+        let (entry_start, entry_end, entry_type) = probe_sample_entry(bytes, stbl)?;
+        let mdhd = required_child(bytes, mdia, b"mdhd", "mdia")?;
+        let (media_timescale, media_duration) =
+            probe_timescale_duration(bytes, mdhd, "mdia")?;
+        if &handler == b"vide" {
+            let (width, height) = match &entry_type[..] {
+                b"mjpg" | b"avc1" => {
+                    let dimensions_end = probe_offset(entry_start, 36, "video sample entry")?;
+                    if dimensions_end > entry_end {
+                        return Err(CodecError::Decode(
+                            "short MP4 video sample entry".to_string(),
+                        ));
+                    }
+                    let width = probe_be_u16(bytes, entry_start + 32)?;
+                    let height = probe_be_u16(bytes, entry_start + 34)?;
+                    if width == 0 || height == 0 {
+                        return Err(CodecError::Decode(
+                            "MP4 video dimensions must be positive".to_string(),
+                        ));
+                    }
+                    (u32::from(width), u32::from(height))
+                }
+                _ => {
+                    return Err(CodecError::Unsupported(format!(
+                        "MP4 video sample entry '{}' is not supported; native decoding supports MJPEG and H.264",
+                        String::from_utf8_lossy(&entry_type)
+                    )));
+                }
+            };
+            let frame_count = probe_sample_count(bytes, stbl)?;
+            if frame_count == 0 {
+                return Err(CodecError::Decode(
+                    "MP4 video track has no samples".to_string(),
+                ));
+            }
+            let mut rate =
+                probe_stts_rate(bytes, stbl, media_timescale, frame_count)?;
+            if rate.is_none() && media_duration > 0 {
+                rate = crate::media::reduce_rate(
+                    u128::from(frame_count) * u128::from(media_timescale),
+                    u128::from(media_duration),
+                );
+            }
+            if info.width.is_none() {
+                info.width = Some(width);
+                info.height = Some(height);
+                info.frame_count = Some(frame_count);
+                info.frame_rate = rate;
+            }
+            found_track = true;
+        } else if &handler == b"soun" {
+            let sample_rate: u32;
+            let channels: u16;
+            match &entry_type[..] {
+                b"sowt" => {
+                    let audio_end = probe_offset(entry_start, 36, "sowt sample entry")?;
+                    if audio_end > entry_end {
+                        return Err(CodecError::Decode(
+                            "short MP4 sowt sample entry".to_string(),
+                        ));
+                    }
+                    channels = probe_be_u16(bytes, entry_start + 24)?;
+                    sample_rate = be_u32(bytes, entry_start + 32)? >> 16;
+                }
+                b"mp4a" => {
+                    let audio_end = probe_offset(entry_start, 36, "mp4a sample entry")?;
+                    if audio_end > entry_end {
+                        return Err(CodecError::Decode(
+                            "short MP4 mp4a sample entry".to_string(),
+                        ));
+                    }
+                    channels = probe_be_u16(bytes, entry_start + 24)?;
+                    let mut rate = be_u32(bytes, entry_start + 32)? >> 16;
+                    if rate == 0 {
+                        let children_start =
+                            probe_offset(entry_start, 36, "mp4a sample entry")?;
+                        let esds = child_boxes(bytes, children_start, entry_end)?
+                            .into_iter()
+                            .find(|item| &item.key == b"esds")
+                            .ok_or_else(|| {
+                                CodecError::Decode("MP4 mp4a is missing esds".to_string())
+                            })?;
+                        let descriptor_start = probe_offset(esds.body_start, 4, "esds")?;
+                        if descriptor_start > esds.body_end {
+                            return Err(CodecError::Decode("short MP4 esds".to_string()));
+                        }
+                        let esds_payload = bytes
+                            .get(descriptor_start..esds.body_end)
+                            .ok_or_else(|| CodecError::Decode("truncated MP4 esds".to_string()))?;
+                        let audio_specific_config =
+                            crate::aac::parse_esds_audio_specific_config(esds_payload)?;
+                        let asc_config = rusty_aac::parse_audio_specific_config(
+                            &audio_specific_config,
+                        )
+                        .map_err(|error| CodecError::Decode(format!("AAC config: {error}")))?;
+                        rate = asc_config.sample_rate;
+                    }
+                    sample_rate = rate;
+                }
+                _ => {
+                    return Err(CodecError::Unsupported(format!(
+                        "MP4 audio sample entry '{}' is not supported; native decoding supports PCM16 and AAC",
+                        String::from_utf8_lossy(&entry_type)
+                    )));
+                }
+            }
+            if channels == 0 || channels > 8 || sample_rate == 0 {
+                return Err(CodecError::Decode(
+                    "MP4 audio sample entry has invalid channel or sample rate metadata"
+                        .to_string(),
+                ));
+            }
+            let edit = edit_list_times(bytes, trak)?;
+            let (audio_duration_ms, audio_sample_frames) =
+                if let Some((_media_time, segment_duration)) = edit {
+                    (
+                        crate::media::ticks_to_ms(
+                            u128::from(segment_duration),
+                            u64::from(movie_timescale),
+                        ),
+                        crate::media::ticks_to_audio_frames(
+                            u128::from(segment_duration),
+                            u64::from(movie_timescale),
+                            sample_rate,
+                        ),
+                    )
+                } else {
+                    (
+                        crate::media::ticks_to_ms(
+                            u128::from(media_duration),
+                            u64::from(media_timescale),
+                        ),
+                        crate::media::ticks_to_audio_frames(
+                            u128::from(media_duration),
+                            u64::from(media_timescale),
+                            sample_rate,
+                        ),
+                    )
+                };
+            info.has_audio = true;
+            info.audio_sample_rate = Some(sample_rate);
+            info.audio_channels = Some(channels);
+            info.audio_duration_ms = audio_duration_ms;
+            info.audio_sample_frames = audio_sample_frames;
+            found_track = true;
+        }
+    }
+    if !found_track {
+        return Err(CodecError::Decode(
+            "MP4 contains no supported audio or video tracks".to_string(),
+        ));
+    }
+    Ok(info)
+}
+
 /// Decode a NinoCut-style MJPEG/PCM16 MP4 (native codec subset).
 pub fn decode_mjpeg_mp4(bytes: &[u8]) -> Result<(Vec<Frame>, Option<AudioBuffer>), CodecError> {
     decode_mp4_inner(bytes, false)

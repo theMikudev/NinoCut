@@ -1716,7 +1716,6 @@ dependencies = [
  "ninocut-text",
  "ninocut-update",
  "ninocut-verify",
- "ninocut-video",
  "serde",
  "serde_json",
  "sha2",

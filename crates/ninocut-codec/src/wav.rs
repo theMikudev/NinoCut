@@ -156,3 +156,108 @@ pub fn decode_wav_pcm16(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
         .collect();
     AudioBuffer::new(sample_rate, channels, samples)
 }
+
+#[derive(Clone, Copy)]
+struct WavProbeFormat {
+    channels: u16,
+    sample_rate: u32,
+}
+
+/// Probe a RIFF/WAVE PCM16 stream without allocating its samples.
+pub(crate) fn probe_wav(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err(CodecError::Decode("not a RIFF/WAVE stream".to_string()));
+    }
+    let mut format: Option<WavProbeFormat> = None;
+    let mut data_bytes: Option<u64> = None;
+    let mut offset = 12usize;
+    while bytes.len().saturating_sub(offset) >= 8 {
+        let id = &bytes[offset..offset + 4];
+        let size = u32::from_le_bytes(
+            bytes[offset + 4..offset + 8]
+                .try_into()
+                .map_err(|_| CodecError::Decode("truncated chunk size".to_string()))?,
+        ) as usize;
+        let body_start = offset
+            .checked_add(8)
+            .ok_or_else(|| CodecError::Decode("chunk offset overflows".to_string()))?;
+        let body_end = body_start
+            .checked_add(size)
+            .ok_or_else(|| CodecError::Decode("chunk size overflows".to_string()))?;
+        if body_end > bytes.len() {
+            return Err(CodecError::Decode("truncated WAV chunk".to_string()));
+        }
+        match id {
+            b"fmt " => {
+                if size < 16 {
+                    return Err(CodecError::Decode("short fmt chunk".to_string()));
+                }
+                let format_tag = u16::from_le_bytes([bytes[body_start], bytes[body_start + 1]]);
+                let channels =
+                    u16::from_le_bytes([bytes[body_start + 2], bytes[body_start + 3]]);
+                let sample_rate = u32::from_le_bytes(
+                    bytes[body_start + 4..body_start + 8]
+                        .try_into()
+                        .map_err(|_| CodecError::Decode("truncated sample rate".to_string()))?,
+                );
+                let bits = u16::from_le_bytes([bytes[body_start + 14], bytes[body_start + 15]]);
+                if format_tag != 1 {
+                    return Err(CodecError::Unsupported(format!(
+                        "WAV format tag {format_tag} is not PCM"
+                    )));
+                }
+                if bits != 16 {
+                    return Err(CodecError::Unsupported(format!(
+                        "WAV bit depth {bits} is not 16"
+                    )));
+                }
+                if channels == 0 || channels > 8 {
+                    return Err(CodecError::InvalidFrame(
+                        "channel count must be 1 to 8".to_string(),
+                    ));
+                }
+                if sample_rate == 0 {
+                    return Err(CodecError::InvalidFrame(
+                        "sample rate must be greater than zero".to_string(),
+                    ));
+                }
+                format = Some(WavProbeFormat {
+                    channels,
+                    sample_rate,
+                });
+            }
+            b"data" => data_bytes = Some(size as u64),
+            _ => {}
+        }
+        offset = body_end + (size & 1);
+    }
+    let format = format.ok_or_else(|| CodecError::Decode("WAV has no fmt chunk".to_string()))?;
+    let data_bytes =
+        data_bytes.ok_or_else(|| CodecError::Decode("WAV has no data chunk".to_string()))?;
+    if data_bytes % 2 != 0 {
+        return Err(CodecError::Decode("odd WAV data chunk size".to_string()));
+    }
+    let total_samples = data_bytes / 2;
+    let channels = u64::from(format.channels);
+    if total_samples % channels != 0 {
+        return Err(CodecError::InvalidFrame(
+            "sample count is not a whole number of frames".to_string(),
+        ));
+    }
+    let sample_frames = total_samples / channels;
+    let duration_ms = u64::try_from(
+        u128::from(sample_frames)
+            .checked_mul(1_000)
+            .unwrap_or(u128::MAX)
+            / u128::from(format.sample_rate),
+    )
+    .ok();
+    let mut info = crate::MediaInfo::empty(crate::ContainerFormat::Wav);
+    info.has_audio = true;
+    info.audio_sample_rate = Some(format.sample_rate);
+    info.audio_channels = Some(format.channels);
+    info.audio_sample_frames = Some(sample_frames);
+    info.audio_duration_ms = duration_ms;
+    info.duration_ms = duration_ms;
+    Ok(info)
+}

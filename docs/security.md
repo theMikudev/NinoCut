@@ -14,10 +14,10 @@ network listener except the loopback daemon, which requires a per-session token.
 | glTF/GLB | Buffers/images resolved relative to the asset and forbidden from escaping it; typed errors for malformed data; no network URIs |
 | OTIO | JSON validation, rational times, media policy rejects remote and parent-escaping targets |
 | Session store | v2 session IDs are validated; records are written atomically; project/output paths must stay inside the session folder through lexical normalization and canonicalized ancestor checks; stopping a session never deletes its folder; per-session adaptive limits validate sizes/modes and sample only local process/system metrics |
-| Archives/install payloads | Manifest-driven copy with depth limits; uninstall deletes only manifest-listed paths |
+| Archives/install payloads | Manifest-driven copy with depth limits; uninstall deletes only manifest-listed paths; media inputs are parsed by native codec parsers with checked bounds, depth/iteration limits, size caps, and typed errors |
 | Marketplace index/payload | Ed25519 signature per record, locally configured trust keys, BLAKE3 payload verification before any install |
 | GitHub release install/update | Explicit opt-in `install --github OWNER/REPO` and `update`; HTTPS release metadata and asset; GitHub asset digest or same-release SHA-256 required before executing/installing the download; size limits; installed self-update schedules a separate updater helper instead of replacing the running executable; unsigned executable |
-| Portable assets | Portable EXE loads the embedded OFL font from memory; on Windows it extracts the embedded FFmpeg sidecar into the user cache directory with fixed relative paths, skipping `ffplay.exe`; no network access |
+| Portable assets | Portable EXE loads the embedded OFL font from memory; all input/output media decoding uses native Rust codecs with no external sidecar; no network access |
 | AI audio providers | Explicit `ai tts`/`ai stt` commands only; user-configured HTTP(S) endpoint, optional bearer key stored in the user config and redacted from reports; response size limits; no background access |
 | AI model download | Explicit `ai models install` and `ai models install-preset`; HuggingFace metadata requires a SHA-256 for every selected file; manifest files must use HTTP(S), are SHA-256 verified, path-checked, size-limited, staged, and atomically published; no background download |
 

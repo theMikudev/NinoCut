@@ -11,6 +11,30 @@ fn json(output: &Output) -> serde_json::Value {
     serde_json::from_slice(&output.stdout).expect("stdout must be valid JSON")
 }
 
+fn write_tone_wav(
+    path: &std::path::Path,
+    sample_rate: u32,
+    channels: u16,
+    seconds: f32,
+    frequency: f32,
+    amplitude: f32,
+) {
+    let frames = (seconds * sample_rate as f32).round().max(0.0) as usize;
+    let mut samples = Vec::with_capacity(frames * usize::from(channels));
+    for frame in 0..frames {
+        let time = frame as f32 / sample_rate as f32;
+        let value = (std::f32::consts::TAU * frequency * time).sin() * amplitude;
+        let sample = (value.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16;
+        for _ in 0..channels {
+            samples.push(sample);
+        }
+    }
+    let audio =
+        ninocut_codec::AudioBuffer::new(sample_rate, channels, samples).expect("tone buffer");
+    let bytes = ninocut_codec::encode_wav_pcm16(&audio).expect("encode tone WAV");
+    std::fs::write(path, bytes).expect("write tone WAV");
+}
+
 #[test]
 fn version_json_matches_the_contract() {
     let output = run(&["version", "--json"]);
@@ -808,11 +832,6 @@ fn inspect_compares_against_a_video_reference() {
     use ninocut_core::{Color, NodeId, Vec2};
     use ninocut_scene::{Node, Scene};
 
-    if ninocut_video::Ffmpeg::find().is_err() {
-        eprintln!("FFmpeg unavailable, skipping video-reference test");
-        return;
-    }
-
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -895,10 +914,7 @@ fn render_muxes_a_wav_soundtrack() {
     ));
     std::fs::create_dir_all(&root).unwrap();
     let audio = root.join("tone.wav");
-    ninocut_video::AudioBuffer::tone(48_000, 2, 0.2, 440.0, 0.2)
-        .unwrap()
-        .write_wav(&audio)
-        .unwrap();
+    write_tone_wav(&audio, 48_000, 2, 0.2, 440.0, 0.2);
     let mut scene = Scene::new(16.0, 16.0, Color::from_srgba8(5, 10, 15, 255)).unwrap();
     let mut node = Node::rect(NodeId::new("box").unwrap(), Vec2::new(8.0, 8.0));
     node.material.fill = Some(Color::from_srgba8(0, 255, 0, 255));
@@ -1290,18 +1306,9 @@ fn render_composites_timeline_video_and_mixes_audio() {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use ninocut_anim::{ClipId, ClipKind, Timeline, TimelineClip, Track, TrackId, TrackKind};
-    use ninocut_core::{AssetId, Color, FrameRate, Time};
+    use ninocut_core::{AssetId, FrameRate, Time};
     use ninocut_engine::Project;
-    use ninocut_render::Frame;
-    use ninocut_video::{AudioBuffer, ExportProfile, Ffmpeg, VideoEncoder};
 
-    let ffmpeg = match Ffmpeg::find() {
-        Ok(ffmpeg) => ffmpeg,
-        Err(error) => {
-            eprintln!("FFmpeg unavailable, skipping timeline video test: {error}");
-            return;
-        }
-    };
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -1314,19 +1321,18 @@ fn render_composites_timeline_video_and_mixes_audio() {
 
     let rate = FrameRate::new(30, 1).unwrap();
     let clip_path = root.join("clip.mp4");
-    let profile = ExportProfile::new(16, 16, rate);
-    let mut encoder = VideoEncoder::start(&ffmpeg, &profile, &clip_path).unwrap();
+    let mut clip_frames = Vec::new();
     for _ in 0..12 {
-        encoder
-            .write_frame(&Frame::filled(16, 16, Color::from_srgba8(220, 30, 20, 255)).unwrap())
-            .unwrap();
+        let mut rgba = Vec::with_capacity(16 * 16 * 4);
+        for _ in 0..(16 * 16) {
+            rgba.extend_from_slice(&[220, 30, 20, 255]);
+        }
+        clip_frames.push(ninocut_codec::Frame::new(16, 16, rgba).unwrap());
     }
-    encoder.finish().unwrap();
+    let clip_bytes = ninocut_codec::encode_h264_mp4(&clip_frames, 30, 1, 85, None).unwrap();
+    std::fs::write(&clip_path, clip_bytes).unwrap();
     let tone_path = root.join("tone.wav");
-    AudioBuffer::tone(48_000, 2, 0.5, 440.0, 0.3)
-        .unwrap()
-        .write_wav(&tone_path)
-        .unwrap();
+    write_tone_wav(&tone_path, 48_000, 2, 0.5, 440.0, 0.3);
 
     let video_asset = AssetId::new("clip").unwrap();
     let audio_asset = AssetId::new("tone").unwrap();
@@ -1393,12 +1399,22 @@ fn render_composites_timeline_video_and_mixes_audio() {
         warnings.is_empty(),
         "timeline media warnings: {warnings:?}"
     );
-    assert_eq!(ffmpeg.audio_codec(&output).unwrap().as_deref(), Some("aac"));
-    let decoded = ffmpeg.decode_frame_at(&output, 16, rate, 16, 16).unwrap();
-    let pixel = decoded.pixel(8, 8).unwrap();
+    let output_bytes = std::fs::read(&output).unwrap();
+    assert!(output_bytes.windows(4).any(|window| window == b"mp4a"));
+    let (decoded_frames, decoded_audio) =
+        ninocut_codec::decode_native_mp4(&output_bytes).unwrap();
+    assert_eq!(decoded_frames.len(), 20);
+    let frame = &decoded_frames[16];
+    let pixel_offset = (8 * 16 + 8) * 4;
+    let pixel = &frame.rgba()[pixel_offset..pixel_offset + 4];
     assert!(pixel[0] > 150, "timeline video overlay was {:?}", pixel);
-    let mixed = ffmpeg.decode_audio(&output, 48_000, 2).unwrap();
-    assert!(mixed.samples().iter().any(|sample| sample.abs() > 0.01));
+    let mixed = decoded_audio.expect("timeline audio must be muxed into the MP4");
+    assert_eq!(mixed.sample_rate(), 48_000);
+    assert_eq!(mixed.channels(), 2);
+    assert!(mixed
+        .samples()
+        .iter()
+        .any(|sample| i32::from(*sample).abs() > 300));
 
     let _ = std::fs::remove_dir_all(root);
 }
@@ -1553,15 +1569,7 @@ fn long_export_keeps_audio_synchronized() {
     use ninocut_anim::{ClipId, ClipKind, Timeline, TimelineClip, Track, TrackId, TrackKind};
     use ninocut_core::{AssetId, FrameRate, Time};
     use ninocut_engine::Project;
-    use ninocut_video::{AudioBuffer, Ffmpeg};
 
-    let ffmpeg = match Ffmpeg::find() {
-        Ok(ffmpeg) => ffmpeg,
-        Err(error) => {
-            eprintln!("FFmpeg unavailable, skipping sync test: {error}");
-            return;
-        }
-    };
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -1572,10 +1580,7 @@ fn long_export_keeps_audio_synchronized() {
     ));
     std::fs::create_dir_all(&root).unwrap();
     let tone = AssetId::new("tone").unwrap();
-    AudioBuffer::tone(48_000, 2, 10.0, 440.0, 0.3)
-        .unwrap()
-        .write_wav(&root.join("tone.wav"))
-        .unwrap();
+    write_tone_wav(&root.join("tone.wav"), 48_000, 2, 10.0, 440.0, 0.3);
 
     let rate = FrameRate::new(30, 1).unwrap();
     let mut project = Project::new("Sync", 8.0, 8.0).unwrap();
@@ -1618,26 +1623,30 @@ fn long_export_keeps_audio_synchronized() {
         "long export failed: {}",
         String::from_utf8_lossy(&run.stderr)
     );
-    let decoded = ffmpeg.decode_audio(&output, 48_000, 2).unwrap();
+    let output_bytes = std::fs::read(&output).unwrap();
+    let (_, decoded_audio) = ninocut_codec::decode_native_mp4(&output_bytes).unwrap();
+    let decoded = decoded_audio.expect("export must contain audio");
+    assert_eq!(decoded.sample_rate(), 48_000);
+    assert_eq!(decoded.channels(), 2);
     let tolerance = 0.05 * 48_000.0;
     let first_sound = decoded
         .samples()
         .iter()
-        .position(|sample| sample.abs() > 0.02)
+        .position(|sample| i32::from(*sample).abs() > 650)
         .expect("export has no audible samples");
     assert!(
         first_sound as f64 <= tolerance,
         "audio starts at sample {first_sound}, tolerance {tolerance}"
     );
     let expected = 10.0 * 48_000.0;
-    let actual = decoded.frame_count() as f64;
+    let actual = (decoded.samples().len() / usize::from(decoded.channels())) as f64;
     assert!(
         (actual - expected).abs() <= 0.1 * 48_000.0,
         "audio length {actual} differs from {expected}"
     );
     let tail = &decoded.samples()[decoded.samples().len().saturating_sub(4_800)..];
     assert!(
-        tail.iter().any(|sample| sample.abs() > 0.01),
+        tail.iter().any(|sample| i32::from(*sample).abs() > 300),
         "audio is silent at the end of the export"
     );
     let _ = std::fs::remove_dir_all(root);
@@ -1733,7 +1742,7 @@ fn self_install_embeds_fonts_schemas_and_skills() {
         String::from_utf8_lossy(&install.stdout)
     );
     let response: serde_json::Value = serde_json::from_slice(&install.stdout).unwrap();
-    assert!(response["data"]["embedded_assets"].as_u64().unwrap() >= 18);
+    assert!(response["data"]["embedded_assets"].as_u64().unwrap() >= 17);
     let version = env!("CARGO_PKG_VERSION");
     let app = install_root.join("app").join(version);
     assert!(app.join("fonts").join("NotoSans-Regular.ttf").is_file());
@@ -1741,69 +1750,10 @@ fn self_install_embeds_fonts_schemas_and_skills() {
     assert!(app.join("schemas").join("scene.schema.json").is_file());
     assert!(app.join("skills").join("rendering").join("SKILL.md").is_file());
     let bin = install_root.join("bin");
-    if cfg!(windows) {
-        let bin = install_root.join("bin");
-        assert!(bin.join("ffmpeg.exe").is_file());
-        assert!(bin.join("ffprobe.exe").is_file());
-        assert!(app.join("FFMPEG-LICENSE.txt").is_file());
-        assert!(std::fs::read_dir(&bin)
-            .unwrap()
-            .filter_map(Result::ok)
-            .any(|entry| entry.file_name().to_string_lossy().starts_with("avcodec-")));
-
-        // The installed engine must find and run its bundled FFmpeg without PATH.
-        let project_root = root.join("video-project");
-        std::fs::create_dir_all(&project_root).unwrap();
-        let installed_engine = bin.join(ninocut_install::ENGINE_FILE);
-        let session = root.join("session.json");
-        let create = Command::new(&installed_engine)
-            .args([
-                "project",
-                "create",
-                "Bundled Codecs",
-                "--path",
-                project_root.to_str().unwrap(),
-                "--json",
-            ])
-            .env("NINOCUT_SESSION_FILE", &session)
-            .env("PATH", "")
-            .output()
-            .expect("installed project create");
-        assert!(
-            create.status.success(),
-            "installed project create failed: {}",
-            String::from_utf8_lossy(&create.stdout)
-        );
-        let video_project = std::fs::read_dir(&project_root)
-            .unwrap()
-            .filter_map(Result::ok)
-            .map(|entry| entry.path().join("project.json"))
-            .find(|path| path.is_file())
-            .expect("installed project file");
-        let video = root.join("bundled.mp4");
-        let render = Command::new(&installed_engine)
-            .args([
-                "render",
-                "start",
-                video_project.to_str().unwrap(),
-                "--output",
-                video.to_str().unwrap(),
-                "--frames",
-                "0:3",
-                "--backend",
-                "cpu",
-                "--json",
-            ])
-            .env("PATH", "")
-            .output()
-            .expect("installed render with bundled FFmpeg");
-        assert!(
-            render.status.success(),
-            "installed render failed: {}",
-            String::from_utf8_lossy(&render.stdout)
-        );
-        assert!(video.metadata().unwrap().len() > 0);
-    }
+    assert!(!bin.join("ffmpeg.exe").exists());
+    assert!(!bin.join("ffprobe.exe").exists());
+    assert!(!app.join("FFMPEG-LICENSE.txt").exists());
+    assert!(!app.join("FFMPEG-SOURCE.txt").exists());
 
     let uninstall = Command::new(env!("CARGO_BIN_EXE_ninocut"))
         .args([

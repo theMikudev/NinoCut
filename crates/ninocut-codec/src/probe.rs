@@ -19,7 +19,7 @@ const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 const EBML_MAGIC: [u8; 4] = [0x1a, 0x45, 0xdf, 0xa3];
 const PROBE_PREFIX_BYTES: usize = 4096;
 
-fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
+pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
     if prefix.starts_with(&PNG_MAGIC) {
         ContainerFormat::Png
     } else if prefix.len() >= 12 && &prefix[0..4] == b"RIFF" && &prefix[8..12] == b"WAVE" {

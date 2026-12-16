@@ -7,10 +7,7 @@
 #   dist/payload/bin/ninocut.exe install --from dist/payload --path <target>
 
 param(
-    [string]$Version = "1.0.0",
-    # Optional directory containing an LGPL FFmpeg build (ffmpeg.exe, ffprobe.exe,
-    # LICENSE). Bundling is the only way a clean machine gets codecs offline.
-    [string]$FfmpegDir = ""
+    [string]$Version = "1.0.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -27,13 +24,6 @@ if (Test-Path $payload) { Remove-Item $payload -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $bin, $app | Out-Null
 
 Copy-Item "target/release/ninocut.exe" (Join-Path $bin "ninocut.exe")
-if ($FfmpegDir) {
-    Copy-Item (Join-Path $FfmpegDir "ffmpeg.exe") $bin
-    Copy-Item (Join-Path $FfmpegDir "ffprobe.exe") $bin
-    if (Test-Path (Join-Path $FfmpegDir "LICENSE")) {
-        Copy-Item (Join-Path $FfmpegDir "LICENSE") (Join-Path $app "FFMPEG-LICENSE.txt")
-    }
-}
 Copy-Item "assets/fonts" (Join-Path $app "fonts") -Recurse
 Copy-Item "schemas" (Join-Path $app "schemas") -Recurse
 Copy-Item "skills" (Join-Path $app "skills") -Recurse

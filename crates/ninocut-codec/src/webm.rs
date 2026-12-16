@@ -796,11 +796,26 @@ fn parse_ebml_header(bytes: &[u8], budget: &mut ParseBudget) -> Result<usize, Co
     Ok(end)
 }
 
+struct WebmInfo {
+    timecode_scale: u64,
+    duration_ticks: Option<f64>,
+}
+
+impl WebmInfo {
+    fn new() -> Self {
+        Self {
+            timecode_scale: 1_000_000,
+            duration_ticks: None,
+        }
+    }
+}
+
 fn parse_info(
     bytes: &[u8],
     start: usize,
     end: usize,
     budget: &mut ParseBudget,
+    info: &mut WebmInfo,
 ) -> Result<(), CodecError> {
     let mut pos = start;
     while pos < end {
@@ -818,6 +833,7 @@ fn parse_info(
                         "WebM TimecodeScale must be greater than zero".to_string(),
                     ));
                 }
+                info.timecode_scale = scale;
             }
             DURATION => {
                 let duration = parse_float(payload, "Duration")?;
@@ -826,6 +842,7 @@ fn parse_info(
                         "invalid WebM Duration".to_string(),
                     ));
                 }
+                info.duration_ticks = Some(duration);
             }
             MUXING_APP | WRITING_APP => {
                 let _ = parse_string(payload, "Info string")?;
@@ -841,11 +858,14 @@ struct VideoTrackConfig {
     number: u64,
     width: u32,
     height: u32,
+    default_duration_ns: Option<u64>,
 }
 
 struct AudioTrackConfig {
     number: u64,
     opus_head: Vec<u8>,
+    channels: u16,
+    sampling_frequency: f64,
 }
 
 struct ParsedTracks {
@@ -860,6 +880,7 @@ enum ParsedTrack {
 
 struct ParsedAudioInfo {
     channels: u16,
+    sampling_frequency: f64,
 }
 
 fn parse_video_settings(
@@ -981,14 +1002,15 @@ fn parse_audio_settings(
         }
         pos = child_end;
     }
-    if sampling_frequency.is_none() {
-        return Err(CodecError::Decode(
-            "WebM audio track has no SamplingFrequency".to_string(),
-        ));
-    }
+    let sampling_frequency = sampling_frequency.ok_or_else(|| {
+        CodecError::Decode("WebM audio track has no SamplingFrequency".to_string())
+    })?;
     let channels = channels
         .ok_or_else(|| CodecError::Decode("WebM audio track has no Channels".to_string()))?;
-    Ok(ParsedAudioInfo { channels })
+    Ok(ParsedAudioInfo {
+        channels,
+        sampling_frequency,
+    })
 }
 
 fn parse_track_entry(
@@ -1002,6 +1024,7 @@ fn parse_track_entry(
     let mut codec_id: Option<String> = None;
     let mut codec_private: Option<Vec<u8>> = None;
     let mut codec_delay: Option<u64> = None;
+    let mut default_duration_ns: Option<u64> = None;
     let mut video_settings: Option<(u32, u32)> = None;
     let mut audio_settings: Option<ParsedAudioInfo> = None;
     let mut pos = start;
@@ -1062,7 +1085,7 @@ fn parse_track_entry(
                 let _ = parse_uint(payload, "SeekPreRoll")?;
             }
             DEFAULT_DURATION => {
-                let _ = parse_uint(payload, "DefaultDuration")?;
+                default_duration_ns = Some(parse_uint(payload, "DefaultDuration")?);
             }
             FLAG_LACING => {
                 let value = parse_uint(payload, "FlagLacing")?;
@@ -1134,6 +1157,7 @@ fn parse_track_entry(
                 number: track_number,
                 width,
                 height,
+                default_duration_ns,
             }))
         }
         "A_OPUS" => {
@@ -1169,6 +1193,8 @@ fn parse_track_entry(
             Ok(ParsedTrack::Audio(AudioTrackConfig {
                 number: track_number,
                 opus_head: codec_private,
+                channels: audio.channels,
+                sampling_frequency: audio.sampling_frequency,
             }))
         }
         other => Err(CodecError::Unsupported(format!(
@@ -1570,6 +1596,11 @@ struct ParsedWebm {
     height: u32,
     video_packets: Vec<DemuxedVideoPacket>,
     audio: Option<ParsedWebmAudio>,
+    timecode_scale: u64,
+    duration_ticks: Option<f64>,
+    video_default_duration_ns: Option<u64>,
+    audio_channels: Option<u16>,
+    audio_sample_rate: Option<u32>,
 }
 
 struct ParsedWebmAudio {
@@ -1586,6 +1617,7 @@ fn parse_segment(
     let mut pos = start;
     let mut tracks: Option<ParsedTracks> = None;
     let mut sink = PacketSink::new();
+    let mut webm_info = WebmInfo::new();
     while pos < end {
         let element = read_element_header(bytes, &mut pos, end, 8)?;
         budget.tick()?;
@@ -1594,7 +1626,7 @@ fn parse_segment(
                 let element_end = element
                     .end
                     .ok_or_else(|| CodecError::Decode("WebM Info has unknown size".to_string()))?;
-                parse_info(bytes, element.body_start, element_end, budget)?;
+                parse_info(bytes, element.body_start, element_end, budget, &mut webm_info)?;
                 pos = element_end;
             }
             TRACKS => {
@@ -1668,6 +1700,16 @@ fn parse_segment(
             "WebM contains no VP9 video packets".to_string(),
         ));
     }
+    let video_default_duration_ns = video.default_duration_ns;
+    let audio_channels = tracks.audio.as_ref().map(|track| track.channels);
+    let audio_sample_rate = tracks.audio.as_ref().and_then(|track| {
+        let frequency = track.sampling_frequency;
+        if frequency.is_finite() && frequency >= 1.0 && frequency <= f64::from(u32::MAX) {
+            Some(frequency.round() as u32)
+        } else {
+            None
+        }
+    });
     let audio = match tracks.audio {
         Some(track) => {
             if sink.audio_packets.is_empty() {
@@ -1687,6 +1729,11 @@ fn parse_segment(
         height: video.height,
         video_packets: sink.video_packets,
         audio,
+        timecode_scale: webm_info.timecode_scale,
+        duration_ticks: webm_info.duration_ticks,
+        video_default_duration_ns,
+        audio_channels,
+        audio_sample_rate,
     })
 }
 
@@ -1791,6 +1838,67 @@ pub fn decode_native_webm(bytes: &[u8]) -> Result<(Vec<Frame>, Option<AudioBuffe
         }
     };
     Ok((frames, audio))
+}
+
+/// Probe a native VP9/Opus WebM without decoding frames or audio.
+pub(crate) fn probe_webm(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
+    let parsed = demux_webm(bytes)?;
+    let mut info = crate::MediaInfo::empty(crate::ContainerFormat::Webm);
+    info.width = Some(parsed.width);
+    info.height = Some(parsed.height);
+    let frame_count = parsed.video_packets.len() as u64;
+    info.frame_count = Some(frame_count);
+    let duration_ms = parsed.duration_ticks.and_then(|ticks| {
+        if !ticks.is_finite() || ticks < 0.0 {
+            return None;
+        }
+        let milliseconds = (ticks * parsed.timecode_scale as f64 / 1_000_000.0).round();
+        if milliseconds.is_finite()
+            && milliseconds >= 0.0
+            && milliseconds <= u64::MAX as f64
+        {
+            Some(milliseconds as u64)
+        } else {
+            None
+        }
+    });
+    info.duration_ms = duration_ms;
+    if let Some(default_duration_ns) = parsed.video_default_duration_ns {
+        if default_duration_ns > 0 {
+            info.frame_rate =
+                crate::media::webm_rate(1_000_000_000, u128::from(default_duration_ns));
+        }
+    }
+    if info.frame_rate.is_none() {
+        if let Some(duration_ms) = duration_ms {
+            if duration_ms > 0 {
+                info.frame_rate = crate::media::webm_rate(
+                    u128::from(frame_count).saturating_mul(1_000),
+                    u128::from(duration_ms),
+                );
+            }
+        }
+    }
+    if info.frame_rate.is_none() && frame_count > 1 {
+        if let (Some(first), Some(last)) = (
+            parsed.video_packets.first(),
+            parsed.video_packets.last(),
+        ) {
+            if last.timestamp > first.timestamp && parsed.timecode_scale > 0 {
+                let numerator = u128::from(frame_count - 1).saturating_mul(1_000_000_000);
+                let denominator = u128::from(last.timestamp - first.timestamp)
+                    .saturating_mul(u128::from(parsed.timecode_scale));
+                info.frame_rate = crate::media::webm_rate(numerator, denominator);
+            }
+        }
+    }
+    if parsed.audio.is_some() {
+        info.has_audio = true;
+        info.audio_channels = parsed.audio_channels;
+        info.audio_sample_rate = parsed.audio_sample_rate;
+        info.audio_duration_ms = duration_ms;
+    }
+    Ok(info)
 }
 
 /// Lightweight DocType probe for prefixes starting with the EBML magic.

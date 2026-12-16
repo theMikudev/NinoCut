@@ -1,0 +1,325 @@
+use std::path::Path;
+
+use crate::{CodecError, ContainerFormat, probe_path};
+
+const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+const PROBE_PREFIX_BYTES: usize = 4096;
+const WEBM_RATE_MAX_DENOMINATOR: u128 = 10_000;
+
+/// Native media metadata reported without decoding video frames.
+///
+/// Frame rates are reduced numerator/denominator pairs. Container-level
+/// durations are in milliseconds when the container or stream reports them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaInfo {
+    pub container: ContainerFormat,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub frame_rate: Option<(u32, u32)>,
+    pub frame_count: Option<u64>,
+    pub duration_ms: Option<u64>,
+    pub has_audio: bool,
+    pub audio_sample_rate: Option<u32>,
+    pub audio_channels: Option<u16>,
+    /// Audio presentation length in sample frames when it can be derived from
+    /// container metadata.
+    pub audio_sample_frames: Option<u64>,
+    pub audio_duration_ms: Option<u64>,
+}
+
+impl MediaInfo {
+    pub(crate) fn empty(container: ContainerFormat) -> Self {
+        Self {
+            container,
+            width: None,
+            height: None,
+            frame_rate: None,
+            frame_count: None,
+            duration_ms: None,
+            has_audio: false,
+            audio_sample_rate: None,
+            audio_channels: None,
+            audio_sample_frames: None,
+            audio_duration_ms: None,
+        }
+    }
+}
+
+/// Probe a media byte stream by container magic bytes.
+pub fn probe_media(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
+    let prefix_len = bytes.len().min(PROBE_PREFIX_BYTES);
+    let container = crate::probe::classify_prefix(&bytes[..prefix_len]);
+    match container {
+        ContainerFormat::Png => probe_png(bytes),
+        ContainerFormat::Wav => crate::wav::probe_wav(bytes),
+        ContainerFormat::Avi => crate::avi::probe_avi(bytes),
+        ContainerFormat::Mp4 => crate::mp4::probe_mp4(bytes),
+        ContainerFormat::Webm => crate::webm::probe_webm(bytes),
+        ContainerFormat::PngSequence => Err(CodecError::Unsupported(
+            "PNG sequences are directories, not byte streams".to_string(),
+        )),
+        ContainerFormat::Unknown => Err(CodecError::Unsupported(
+            "media container is not supported natively".to_string(),
+        )),
+    }
+}
+
+/// Probe a media file by container magic bytes.
+pub fn probe_media_path(path: &Path) -> Result<MediaInfo, CodecError> {
+    if path.is_dir() {
+        let container = probe_path(path)?;
+        if container == ContainerFormat::PngSequence {
+            return Ok(MediaInfo::empty(container));
+        }
+        return Err(CodecError::Unsupported(format!(
+            "{} is a directory without a PNG sequence",
+            path.display()
+        )));
+    }
+    let bytes = std::fs::read(path)
+        .map_err(|error| CodecError::Io(format!("read {}: {error}", path.display())))?;
+    probe_media(&bytes)
+}
+
+fn probe_png(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
+    if bytes.len() < 24 || !bytes.starts_with(&PNG_MAGIC) {
+        return Err(CodecError::Decode("not a PNG stream".to_string()));
+    }
+    if &bytes[12..16] != b"IHDR" {
+        return Err(CodecError::Decode(
+            "PNG is missing its IHDR chunk".to_string(),
+        ));
+    }
+    let width = u32::from_be_bytes(
+        bytes[16..20]
+            .try_into()
+            .map_err(|_| CodecError::Decode("truncated PNG width".to_string()))?,
+    );
+    let height = u32::from_be_bytes(
+        bytes[20..24]
+            .try_into()
+            .map_err(|_| CodecError::Decode("truncated PNG height".to_string()))?,
+    );
+    if width == 0 || height == 0 {
+        return Err(CodecError::Decode(
+            "PNG dimensions must be positive".to_string(),
+        ));
+    }
+    let mut info = MediaInfo::empty(ContainerFormat::Png);
+    info.width = Some(width);
+    info.height = Some(height);
+    Ok(info)
+}
+
+fn gcd_u128(mut left: u128, mut right: u128) -> u128 {
+    while right != 0 {
+        let remainder = left % right;
+        left = right;
+        right = remainder;
+    }
+    left
+}
+
+/// Reduce an exact rational frame rate into `u32` numerator/denominator fields.
+pub(crate) fn reduce_rate(numerator: u128, denominator: u128) -> Option<(u32, u32)> {
+    if numerator == 0 || denominator == 0 {
+        return None;
+    }
+    let divisor = gcd_u128(numerator, denominator);
+    let numerator = u32::try_from(numerator / divisor).ok()?;
+    let denominator = u32::try_from(denominator / divisor).ok()?;
+    Some((numerator, denominator))
+}
+
+/// Approximate a rational frame rate with a bounded denominator.
+///
+/// WebM stores frame durations in rounded nanoseconds, so recovering the
+/// intended frame rate requires continued-fraction approximation instead of
+/// reporting the rounded nanosecond ratio verbatim.
+pub(crate) fn bounded_rate(
+    numerator: u128,
+    denominator: u128,
+    max_denominator: u128,
+) -> Option<(u32, u32)> {
+    if numerator == 0 || denominator == 0 || max_denominator == 0 {
+        return None;
+    }
+    let divisor = gcd_u128(numerator, denominator);
+    let numerator = numerator / divisor;
+    let denominator = denominator / divisor;
+    if denominator <= max_denominator {
+        return reduce_rate(numerator, denominator);
+    }
+    let mut a = numerator;
+    let mut b = denominator;
+    let mut h_prev: u128 = 0;
+    let mut h_curr: u128 = 1;
+    let mut k_prev: u128 = 1;
+    let mut k_curr: u128 = 0;
+    loop {
+        let quotient = a / b;
+        let h_next = quotient.checked_mul(h_curr)?.checked_add(h_prev)?;
+        let k_next = quotient.checked_mul(k_curr)?.checked_add(k_prev)?;
+        if k_next > max_denominator {
+            break;
+        }
+        h_prev = h_curr;
+        h_curr = h_next;
+        k_prev = k_curr;
+        k_curr = k_next;
+        let remainder = a % b;
+        if remainder == 0 {
+            break;
+        }
+        a = b;
+        b = remainder;
+    }
+    if k_curr == 0 || h_curr == 0 {
+        return None;
+    }
+    let numerator = u32::try_from(h_curr).ok()?;
+    let denominator = u32::try_from(k_curr).ok()?;
+    Some((numerator, denominator))
+}
+
+/// Approximate a WebM frame rate with bounded-denominator recovery.
+pub(crate) fn webm_rate(numerator: u128, denominator: u128) -> Option<(u32, u32)> {
+    bounded_rate(numerator, denominator, WEBM_RATE_MAX_DENOMINATOR)
+}
+
+/// Convert media ticks at `timescale` into whole milliseconds.
+pub(crate) fn ticks_to_ms(ticks: u128, timescale: u64) -> Option<u64> {
+    if timescale == 0 {
+        return None;
+    }
+    let milliseconds = ticks
+        .checked_mul(1_000)?
+        .checked_div(u128::from(timescale))?;
+    u64::try_from(milliseconds).ok()
+}
+
+/// Scale media ticks into audio sample frames at `sample_rate`, rounding to the
+/// nearest sample frame.
+pub(crate) fn ticks_to_audio_frames(
+    ticks: u128,
+    timescale: u64,
+    sample_rate: u32,
+) -> Option<u64> {
+    if timescale == 0 || sample_rate == 0 {
+        return None;
+    }
+    let timescale = u128::from(timescale);
+    let scaled = ticks
+        .checked_mul(u128::from(sample_rate))?
+        .checked_add(timescale / 2)?
+        / timescale;
+    u64::try_from(scaled).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{bounded_rate, reduce_rate};
+    use crate::{ContainerFormat, probe_media};
+
+    #[test]
+    fn rates_reduce_and_approximate_rounded_nanoseconds() {
+        assert_eq!(reduce_rate(60, 2), Some((30, 1)));
+        assert_eq!(reduce_rate(30_000, 1_001), Some((30_000, 1_001)));
+        assert_eq!(reduce_rate(0, 1), None);
+        // 30 fps stored as rounded DefaultDuration nanoseconds.
+        assert_eq!(bounded_rate(1_000_000_000, 33_333_333, 10_000), Some((30, 1)));
+        // Unsupported random bytes are rejected with a typed error.
+        let error = probe_media(b"not a media container").unwrap_err();
+        assert_eq!(error.code(), "unsupported");
+    }
+
+    #[test]
+    fn probes_png_dimensions_from_magic_bytes() {
+        let frame = crate::Frame::black(3, 2).unwrap();
+        let bytes = crate::encode_png(&frame).unwrap();
+        let info = probe_media(&bytes).unwrap();
+        assert_eq!(info.container, ContainerFormat::Png);
+        assert_eq!((info.width, info.height), (Some(3), Some(2)));
+    }
+
+    #[test]
+    fn probes_wav_audio_metadata_without_decoding() {
+        let audio = crate::AudioBuffer::new(8_000, 2, vec![1; 1_600]).unwrap();
+        let bytes = crate::encode_wav_pcm16(&audio).unwrap();
+        let info = probe_media(&bytes).unwrap();
+        assert_eq!(info.container, ContainerFormat::Wav);
+        assert!(info.has_audio);
+        assert_eq!(info.audio_sample_rate, Some(8_000));
+        assert_eq!(info.audio_channels, Some(2));
+        assert_eq!(info.audio_sample_frames, Some(800));
+        assert_eq!(info.audio_duration_ms, Some(100));
+    }
+
+    #[test]
+    fn probes_mp4_video_and_audio_metadata() {
+        let frames = vec![
+            crate::Frame::black(16, 16).unwrap(),
+            crate::Frame::black(16, 16).unwrap(),
+        ];
+        let audio = crate::AudioBuffer::new(8_000, 1, vec![0; 800]).unwrap();
+        let bytes = crate::encode_h264_mp4(&frames, 30, 1, 80, Some(&audio)).unwrap();
+        let info = probe_media(&bytes).unwrap();
+        assert_eq!(info.container, ContainerFormat::Mp4);
+        assert_eq!((info.width, info.height), (Some(16), Some(16)));
+        assert_eq!(info.frame_rate, Some((30, 1)));
+        assert_eq!(info.frame_count, Some(2));
+        assert_eq!(info.duration_ms, Some(100));
+        assert!(info.has_audio);
+        assert_eq!(info.audio_sample_rate, Some(8_000));
+        assert_eq!(info.audio_channels, Some(1));
+        assert_eq!(info.audio_sample_frames, Some(800));
+        assert_eq!(info.audio_duration_ms, Some(100));
+    }
+
+    #[test]
+    fn probes_avi_video_and_audio_metadata() {
+        let frames = vec![
+            crate::Frame::black(8, 8).unwrap(),
+            crate::Frame::black(8, 8).unwrap(),
+        ];
+        let audio = crate::AudioBuffer::new(8_000, 1, vec![0; 800]).unwrap();
+        let bytes =
+            crate::encode_mjpeg_avi_with_audio(&frames, 30, 1, 80, &audio).unwrap();
+        let info = probe_media(&bytes).unwrap();
+        assert_eq!(info.container, ContainerFormat::Avi);
+        assert_eq!((info.width, info.height), (Some(8), Some(8)));
+        assert_eq!(info.frame_rate, Some((30, 1)));
+        assert_eq!(info.frame_count, Some(2));
+        assert!(info.has_audio);
+        assert_eq!(info.audio_sample_rate, Some(8_000));
+        assert_eq!(info.audio_channels, Some(1));
+        assert_eq!(info.audio_sample_frames, Some(800));
+        assert_eq!(info.audio_duration_ms, Some(100));
+    }
+
+    #[test]
+    fn probes_webm_video_and_audio_metadata() {
+        let frames = vec![
+            crate::Frame::black(32, 32).unwrap(),
+            crate::Frame::black(32, 32).unwrap(),
+        ];
+        let mut samples = Vec::with_capacity(9_600);
+        for index in 0..9_600usize {
+            let phase = (index as f32 * 440.0 / 48_000.0 * std::f32::consts::TAU).sin();
+            samples.push((phase * 8_000.0).round() as i16);
+        }
+        let audio = crate::AudioBuffer::new(48_000, 1, samples).unwrap();
+        let bytes =
+            crate::encode_vp9_opus_webm(&frames, 30, 1, 80, &audio, 80).unwrap();
+        let info = probe_media(&bytes).unwrap();
+        assert_eq!(info.container, ContainerFormat::Webm);
+        assert_eq!((info.width, info.height), (Some(32), Some(32)));
+        assert_eq!(info.frame_rate, Some((30, 1)));
+        assert_eq!(info.frame_count, Some(2));
+        assert_eq!(info.duration_ms, Some(200));
+        assert!(info.has_audio);
+        assert_eq!(info.audio_sample_rate, Some(48_000));
+        assert_eq!(info.audio_channels, Some(1));
+        assert_eq!(info.audio_duration_ms, Some(200));
+    }
+}

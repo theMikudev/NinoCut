@@ -29,7 +29,6 @@ ninocut-schemas = { path = "../ninocut-schemas" }
 ninocut-text = { path = "../ninocut-text" }
 ninocut-update = { path = "../ninocut-update" }
 ninocut-verify = { path = "../ninocut-verify" }
-ninocut-video = { path = "../ninocut-video" }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"

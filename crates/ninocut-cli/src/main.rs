@@ -44,7 +44,6 @@ use ninocut_plugins::{InstalledPlugin, PluginError, PluginRegistry};
 use ninocut_render::Backend;
 use ninocut_scene::{Node, NodeKind, Scene, SceneSnapshot};
 use ninocut_verify::{compare, FrameImage, VerifyError};
-use ninocut_video::Ffmpeg;
 use output::Output;
 
 fn main() -> ExitCode {
@@ -482,15 +481,105 @@ struct LoadedInput {
     asset_paths: BTreeMap<ninocut_core::AssetId, PathBuf>,
 }
 
-/// Per-render media decoding state: project asset paths, cached FFmpeg
-/// probes, and the optional timeline. Scene video nodes and timeline video
-/// clips share one probe cache so each asset is probed at most once per render
-/// command.
+const MAX_NATIVE_MEDIA_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+#[derive(Default)]
+struct NativeAssetCache {
+    probe: Option<Result<ninocut_codec::MediaInfo, String>>,
+    frames: Option<Result<Vec<ninocut_render::Frame>, String>>,
+    audio: Option<Result<Option<ninocut_codec::AudioBuffer>, String>>,
+}
+
+/// Per-render native media decoding state: project asset paths, cached native
+/// probes, decoded video frames, decoded audio, and the optional timeline.
+/// Scene video nodes, timeline video clips, and timeline audio mixing share
+/// this cache so each asset is decoded at most once per render command.
 struct MediaContext {
     timeline: Option<ninocut_anim::Timeline>,
     asset_paths: BTreeMap<ninocut_core::AssetId, PathBuf>,
-    ffmpeg: Option<Ffmpeg>,
-    probes: BTreeMap<ninocut_core::AssetId, Option<ninocut_video::VideoInfo>>,
+    cache: BTreeMap<ninocut_core::AssetId, NativeAssetCache>,
+}
+
+fn read_native_media_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    let metadata = std::fs::metadata(path)
+        .map_err(|error| format!("read {}: {error}", path.display()))?;
+    if metadata.len() > MAX_NATIVE_MEDIA_BYTES {
+        return Err(format!(
+            "media file {} exceeds the 2 GiB native decode limit",
+            path.display()
+        ));
+    }
+    std::fs::read(path).map_err(|error| format!("read {}: {error}", path.display()))
+}
+
+fn probe_native_media(path: &Path) -> Result<ninocut_codec::MediaInfo, String> {
+    let bytes = read_native_media_bytes(path)?;
+    ninocut_codec::probe_media(&bytes).map_err(|error| error.to_string())
+}
+
+fn decode_native_frames(path: &Path) -> Result<Vec<ninocut_render::Frame>, String> {
+    let format = ninocut_codec::probe_path(path).map_err(|error| error.to_string())?;
+    let bytes = read_native_media_bytes(path)?;
+    let codec_frames = match format {
+        ninocut_codec::ContainerFormat::Mp4 => {
+            ninocut_codec::decode_native_mp4(&bytes)
+                .map_err(|error| error.to_string())?
+                .0
+        }
+        ninocut_codec::ContainerFormat::Avi => {
+            ninocut_codec::decode_mjpeg_avi(&bytes).map_err(|error| error.to_string())?
+        }
+        ninocut_codec::ContainerFormat::Webm => {
+            ninocut_codec::decode_native_webm(&bytes)
+                .map_err(|error| error.to_string())?
+                .0
+        }
+        ninocut_codec::ContainerFormat::Png => {
+            vec![ninocut_codec::decode_png(&bytes).map_err(|error| error.to_string())?]
+        }
+        _ => {
+            return Err(
+                "unsupported video container; native decoding supports MP4, AVI, WebM, and PNG"
+                    .to_string(),
+            );
+        }
+    };
+    let mut frames = Vec::with_capacity(codec_frames.len());
+    for frame in codec_frames {
+        let width = frame.width();
+        let height = frame.height();
+        let converted = ninocut_render::Frame::from_rgba8(width, height, frame.into_rgba())
+            .map_err(|error| format!("decoded video frame: {error}"))?;
+        frames.push(converted);
+    }
+    Ok(frames)
+}
+
+fn decode_native_audio(
+    path: &Path,
+) -> Result<Option<ninocut_codec::AudioBuffer>, String> {
+    let format = ninocut_codec::probe_path(path).map_err(|error| error.to_string())?;
+    let bytes = read_native_media_bytes(path)?;
+    match format {
+        ninocut_codec::ContainerFormat::Wav => {
+            ninocut_codec::decode_wav_pcm16(&bytes)
+                .map(Some)
+                .map_err(|error| error.to_string())
+        }
+        ninocut_codec::ContainerFormat::Mp4 => ninocut_codec::decode_native_mp4(&bytes)
+            .map(|(_, audio)| audio)
+            .map_err(|error| error.to_string()),
+        ninocut_codec::ContainerFormat::Avi => {
+            ninocut_codec::decode_mjpeg_avi_audio(&bytes).map_err(|error| error.to_string())
+        }
+        ninocut_codec::ContainerFormat::Webm => ninocut_codec::decode_native_webm(&bytes)
+            .map(|(_, audio)| audio)
+            .map_err(|error| error.to_string()),
+        _ => Err(
+            "unsupported audio container; native decoding supports WAV, MP4, AVI, and WebM"
+                .to_string(),
+        ),
+    }
 }
 
 impl MediaContext {
@@ -498,8 +587,67 @@ impl MediaContext {
         Self {
             timeline: input.timeline.clone(),
             asset_paths: input.asset_paths.clone(),
-            ffmpeg: None,
-            probes: BTreeMap::new(),
+            cache: BTreeMap::new(),
+        }
+    }
+
+    fn probe_asset(
+        &mut self,
+        asset: &ninocut_core::AssetId,
+        path: &Path,
+    ) -> (Result<ninocut_codec::MediaInfo, String>, bool) {
+        let entry = self.cache.entry(asset.clone()).or_default();
+        let mut fresh = false;
+        if entry.probe.is_none() {
+            entry.probe = Some(probe_native_media(path));
+            fresh = true;
+        }
+        let result = match entry.probe.as_ref() {
+            Some(Ok(info)) => Ok(info.clone()),
+            Some(Err(message)) => Err(message.clone()),
+            None => Err("media probe result was not cached".to_string()),
+        };
+        (result, fresh)
+    }
+
+    fn frame_at(
+        &mut self,
+        asset: &ninocut_core::AssetId,
+        path: &Path,
+        index: u64,
+    ) -> Result<ninocut_render::Frame, String> {
+        let entry = self.cache.entry(asset.clone()).or_default();
+        if entry.frames.is_none() {
+            entry.frames = Some(decode_native_frames(path));
+        }
+        match entry.frames.as_ref() {
+            Some(Ok(frames)) => {
+                let index = usize::try_from(index)
+                    .map_err(|_| format!("video frame index {index} is out of range"))?;
+                frames.get(index).cloned().ok_or_else(|| {
+                    format!(
+                        "video frame {index} is outside the decoded {}-frame video",
+                        frames.len()
+                    )
+                })
+            }
+            Some(Err(message)) => Err(message.clone()),
+            None => Err("decoded video frames were not cached".to_string()),
+        }
+    }
+
+    fn audio_for(
+        &mut self,
+        asset: &ninocut_core::AssetId,
+        path: &Path,
+    ) -> Result<Option<ninocut_codec::AudioBuffer>, String> {
+        let entry = self.cache.entry(asset.clone()).or_default();
+        if entry.audio.is_none() {
+            entry.audio = Some(decode_native_audio(path));
+        }
+        match entry.audio.as_ref() {
+            Some(result) => result.clone(),
+            None => Err("decoded audio was not cached".to_string()),
         }
     }
 
@@ -594,37 +742,26 @@ impl MediaContext {
         let Some(path) = self.asset_paths.get(asset).cloned() else {
             return Ok(None);
         };
-        if self.ffmpeg.is_none() {
-            self.ffmpeg = Some(find_ffmpeg().map_err(video_error)?);
-        }
-        let info = if let Some(info) = self.probes.get(asset) {
-            info.clone()
-        } else {
-            let probed = self
-                .ffmpeg
-                .as_ref()
-                .map(|ffmpeg| ffmpeg.probe(&path).ok())
-                .unwrap_or(None);
-            self.probes.insert(asset.clone(), probed.clone());
-            probed
-        };
-        let Some(info) = info else {
+        let (probe, _) = self.probe_asset(asset, &path);
+        let Ok(info) = probe else {
             return Ok(None);
         };
-        let rate = match info.frame_rate {
+        if info.width.is_none() || info.height.is_none() {
+            return Ok(None);
+        }
+        let rate = match info
+            .frame_rate
+            .and_then(|(numerator, denominator)| FrameRate::new(numerator, denominator).ok())
+        {
             Some(rate) => rate,
             None => FrameRate::new(30, 1).map_err(|error| {
                 ErrorInfo::new(ErrorCode::Internal, format!("default frame rate: {error}"))
             })?,
         };
         let index = source_time.frame_at(rate).max(0) as u64;
-        let frame = self
-            .ffmpeg
-            .as_ref()
-            .ok_or_else(|| ErrorInfo::new(ErrorCode::Internal, "FFmpeg was not initialized"))?
-            .decode_frame_at(&path, index, rate, info.width, info.height)
-            .map_err(video_error)?;
-        Ok(Some(frame))
+        self.frame_at(asset, &path, index)
+            .map(Some)
+            .map_err(|message| ErrorInfo::new(ErrorCode::Internal, message))
     }
 
     /// Decode the source frame for every scene video node and insert it into a
@@ -673,37 +810,38 @@ impl MediaContext {
             let Some(path) = self.asset_paths.get(asset).cloned() else {
                 continue;
             };
-            if self.ffmpeg.is_none() {
-                self.ffmpeg = Some(find_ffmpeg().map_err(video_error)?);
-            }
-
-            let info = if let Some(cached) = self.probes.get(asset) {
-                cached.clone()
-            } else {
-                let probed = self
-                    .ffmpeg
-                    .as_ref()
-                    .map(|ffmpeg| match ffmpeg.probe(&path) {
-                        Ok(info) => Some(info),
-                        Err(error) => {
-                            warnings.push(RenderWarning {
-                                node: Some(node.id.clone()),
-                                code: "scene_video_probe".to_string(),
-                                message: format!(
-                                    "video asset `{asset}` could not be probed: {error}"
-                                ),
-                            });
-                            None
-                        }
-                    })
-                    .unwrap_or(None);
-                self.probes.insert(asset.clone(), probed.clone());
-                probed
+            let (probe, fresh) = self.probe_asset(asset, &path);
+            let info = match probe {
+                Ok(info) if info.width.is_some() && info.height.is_some() => info,
+                Ok(_) => {
+                    if fresh {
+                        warnings.push(RenderWarning {
+                            node: Some(node.id.clone()),
+                            code: "scene_video_probe".to_string(),
+                            message: format!(
+                                "video asset `{asset}` could not be probed: media has no video stream"
+                            ),
+                        });
+                    }
+                    continue;
+                }
+                Err(message) => {
+                    if fresh {
+                        warnings.push(RenderWarning {
+                            node: Some(node.id.clone()),
+                            code: "scene_video_probe".to_string(),
+                            message: format!(
+                                "video asset `{asset}` could not be probed: {message}"
+                            ),
+                        });
+                    }
+                    continue;
+                }
             };
-            let Some(info) = info else {
-                continue;
-            };
-            let rate = info.frame_rate.unwrap_or(frame_rate);
+            let rate = info
+                .frame_rate
+                .and_then(|(numerator, denominator)| FrameRate::new(numerator, denominator).ok())
+                .unwrap_or(frame_rate);
 
             let seconds = elapsed.as_seconds() * f64::from(*speed);
             if !seconds.is_finite() {
@@ -770,11 +908,7 @@ impl MediaContext {
                 }
             }
 
-            let decoded = self
-                .ffmpeg
-                .as_ref()
-                .ok_or_else(|| ErrorInfo::new(ErrorCode::Internal, "FFmpeg was not initialized"))?
-                .decode_frame_at(&path, index, rate, info.width, info.height);
+            let decoded = self.frame_at(asset, &path, index);
             match decoded {
                 Ok(frame) => {
                     assets.insert_video_frame(asset.clone(), frame);
@@ -3549,6 +3683,7 @@ fn render_start(
                     audio: audio.as_deref(),
                 },
                 &input,
+                &mut media,
                 frame_rate,
                 &mut warnings,
             )?);
@@ -3556,7 +3691,15 @@ fn render_start(
             let timeline_audio = TemporaryAudio::new(if audio.is_some() {
                 None
             } else if let Some(source) = input.timeline.as_ref() {
-                mix_timeline_audio(&input, source, start, end, frame_rate, &mut warnings)?
+                mix_timeline_audio(
+                    &input,
+                    source,
+                    &mut media,
+                    start,
+                    end,
+                    frame_rate,
+                    &mut warnings,
+                )?
             } else {
                 None
             });
@@ -3777,6 +3920,7 @@ impl Drop for SplitWorkers {
 fn render_split_mp4(
     request: SplitRenderRequest<'_>,
     input: &LoadedInput,
+    media: &mut MediaContext,
     frame_rate: FrameRate,
     warnings: &mut Vec<RenderWarning>,
 ) -> Result<SplitReport, ErrorInfo> {
@@ -3850,6 +3994,7 @@ fn render_split_mp4(
         mix_timeline_audio(
             input,
             timeline,
+            media,
             request.start,
             request.end,
             frame_rate,
@@ -4199,37 +4344,149 @@ fn dispatch_capture(
     }
 }
 
+const TIMELINE_AUDIO_SAMPLE_RATE: u32 = 48_000;
+const TIMELINE_AUDIO_CHANNELS: u16 = 2;
+
+fn build_timeline_audio_segment(
+    source: &ninocut_codec::AudioBuffer,
+    start_seconds: f64,
+    duration_seconds: f64,
+) -> Result<Vec<f32>, String> {
+    let output_rate = f64::from(TIMELINE_AUDIO_SAMPLE_RATE);
+    let channels = usize::from(source.channels());
+    if channels == 0 || channels > 2 {
+        return Err(format!(
+            "audio source has {channels} channel(s); only mono and stereo are supported"
+        ));
+    }
+    let source_rate = source.sample_rate();
+    if source_rate == 0 {
+        return Err("audio source sample rate must be positive".to_string());
+    }
+    if !start_seconds.is_finite() || start_seconds < 0.0 {
+        return Err("audio start must be finite and non-negative".to_string());
+    }
+    if !duration_seconds.is_finite() || duration_seconds <= 0.0 {
+        return Err("audio duration must be finite and positive".to_string());
+    }
+    let source_samples = source.samples();
+    if source_samples.len() % channels != 0 {
+        return Err("audio sample count is not a whole number of frames".to_string());
+    }
+    let source_frames = source_samples.len() / channels;
+    if source_frames == 0 {
+        return Err("audio source has no samples".to_string());
+    }
+    let start_position = start_seconds * f64::from(source_rate);
+    if !start_position.is_finite() || start_position >= source_frames as f64 {
+        return Err("audio segment starts outside the source audio".to_string());
+    }
+    let start_frame = start_position.floor() as usize;
+    let desired_frames = (duration_seconds * output_rate).round();
+    if !desired_frames.is_finite()
+        || desired_frames < 1.0
+        || desired_frames > usize::MAX as f64
+    {
+        return Err("audio segment duration is out of range".to_string());
+    }
+    let desired_frames = desired_frames as usize;
+    let available_source = source_frames - start_frame;
+    let max_frames = ((available_source as f64) * output_rate / f64::from(source_rate)).floor();
+    if !max_frames.is_finite() || max_frames < 1.0 || max_frames > usize::MAX as f64 {
+        return Err("audio segment has no samples".to_string());
+    }
+    let output_frames = desired_frames.min(max_frames as usize);
+    let mut segment = Vec::with_capacity(output_frames.saturating_mul(2));
+    let source_rate_f64 = f64::from(source_rate);
+    for frame in 0..output_frames {
+        let position = start_position + frame as f64 * source_rate_f64 / output_rate;
+        let index_floor = position.floor();
+        if !index_floor.is_finite() || index_floor < 0.0 {
+            return Err("audio resampling position is out of range".to_string());
+        }
+        let index = if index_floor >= source_frames as f64 {
+            source_frames - 1
+        } else {
+            index_floor as usize
+        };
+        let next = (index + 1).min(source_frames - 1);
+        let fraction = if index == next {
+            0.0
+        } else {
+            (position - index as f64) as f32
+        };
+        let base = index * channels;
+        let next_base = next * channels;
+        let left_current = f32::from(source_samples[base]) / 32768.0;
+        let left_next = f32::from(source_samples[next_base]) / 32768.0;
+        let left = left_current + (left_next - left_current) * fraction;
+        if channels == 1 {
+            segment.push(left);
+            segment.push(left);
+        } else {
+            let right_current = f32::from(source_samples[base + 1]) / 32768.0;
+            let right_next = f32::from(source_samples[next_base + 1]) / 32768.0;
+            let right = right_current + (right_next - right_current) * fraction;
+            segment.push(left);
+            segment.push(right);
+        }
+    }
+    Ok(segment)
+}
+
+fn mix_timeline_segment(mix: &mut [f32], segment: &[f32], offset_frames: usize, gain: f32) {
+    for (frame, pair) in segment.chunks_exact(2).enumerate() {
+        let target_frame = offset_frames.saturating_add(frame);
+        let Some(base) = target_frame.checked_mul(2) else {
+            break;
+        };
+        let Some(last) = base.checked_add(1) else {
+            break;
+        };
+        if last >= mix.len() {
+            break;
+        }
+        for channel in 0..2usize {
+            let value = (pair[channel] * gain).clamp(-1.0, 1.0);
+            let target = base + channel;
+            mix[target] = (mix[target] + value).clamp(-1.0, 1.0);
+        }
+    }
+}
+
 fn mix_timeline_audio(
     input: &LoadedInput,
     timeline: &ninocut_anim::Timeline,
+    media: &mut MediaContext,
     start: u64,
     end: u64,
     frame_rate: FrameRate,
     warnings: &mut Vec<RenderWarning>,
 ) -> Result<Option<PathBuf>, ErrorInfo> {
-    const SAMPLE_RATE: u32 = 48_000;
-    const CHANNELS: u16 = 2;
+    const SAMPLE_RATE: u32 = TIMELINE_AUDIO_SAMPLE_RATE;
+    const CHANNELS: u16 = TIMELINE_AUDIO_CHANNELS;
     let range_start = ninocut_core::Time::from_frames(start, frame_rate).as_seconds();
     let range_end = ninocut_core::Time::from_frames(end, frame_rate).as_seconds();
     let duration = range_end - range_start;
-    if duration <= 0.0 {
+    if !duration.is_finite() || duration <= 0.0 {
         return Ok(None);
     }
-    let mut mix = ninocut_video::AudioBuffer::silence(SAMPLE_RATE, CHANNELS, duration as f32)
-        .map_err(video_error)?;
-    let mut mixed_clips = 0usize;
-    let ffmpeg = if timeline
+    let frame_count = (duration * f64::from(SAMPLE_RATE)).round();
+    if !frame_count.is_finite() || frame_count < 0.0 || frame_count > usize::MAX as f64 {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidState,
+            "timeline audio duration is out of range".to_string(),
+        ));
+    }
+    let mut mix = vec![0.0f32; (frame_count as usize).saturating_mul(usize::from(CHANNELS))];
+    if !timeline
         .tracks
         .iter()
         .any(|track| !track.muted && track.kind == ninocut_anim::TrackKind::Audio)
     {
-        Some(find_ffmpeg().map_err(video_error)?)
-    } else {
-        None
-    };
-    let Some(ffmpeg) = ffmpeg else {
         return Ok(None);
-    };
+    }
+    let mut mixed_clips = 0usize;
     for track in &timeline.tracks {
         if track.muted || track.kind != ninocut_anim::TrackKind::Audio {
             continue;
@@ -4268,7 +4525,19 @@ fn mix_timeline_audio(
                 });
                 continue;
             };
-            if ffmpeg.audio_codec(path).map_err(video_error)?.is_none() {
+            let (probe, _) = media.probe_asset(asset, path);
+            let info = match probe {
+                Ok(info) => info,
+                Err(message) => {
+                    warnings.push(RenderWarning {
+                        node: None,
+                        code: "timeline_audio_decode".to_string(),
+                        message: format!("audio clip `{}`: {message}", clip.id),
+                    });
+                    continue;
+                }
+            };
+            if !info.has_audio {
                 warnings.push(RenderWarning {
                     node: None,
                     code: "timeline_audio_stream".to_string(),
@@ -4276,33 +4545,18 @@ fn mix_timeline_audio(
                 });
                 continue;
             }
-            let source_start = clip.source_in.as_seconds()
-                + (play_start - clip.start.as_seconds()).max(0.0);
-            let mut source_duration = play_end - play_start;
-            if let Some(source_out) = clip.source_out {
-                let available = source_out.as_seconds() - source_start;
-                if available <= 0.0 {
+            let source_audio = match media.audio_for(asset, path) {
+                Ok(Some(audio)) => audio,
+                Ok(None) => {
+                    warnings.push(RenderWarning {
+                        node: None,
+                        code: "timeline_audio_stream".to_string(),
+                        message: format!(
+                            "audio clip `{}` asset `{asset}` has no audio stream",
+                            clip.id
+                        ),
+                    });
                     continue;
-                }
-                source_duration = source_duration.min(available);
-            }
-            let segment = match ffmpeg.decode_audio_segment(
-                path,
-                source_start,
-                source_duration,
-                SAMPLE_RATE,
-                CHANNELS,
-            ) {
-                Ok(mut segment) => {
-                    if let Err(error) = segment.apply_gain(clip.gain) {
-                        warnings.push(RenderWarning {
-                            node: None,
-                            code: "timeline_audio_gain".to_string(),
-                            message: format!("audio clip `{}`: {error}", clip.id),
-                        });
-                        continue;
-                    }
-                    segment
                 }
                 Err(error) => {
                     warnings.push(RenderWarning {
@@ -4313,15 +4567,65 @@ fn mix_timeline_audio(
                     continue;
                 }
             };
+            let source_start = clip.source_in.as_seconds()
+                + (play_start - clip.start.as_seconds()).max(0.0);
+            let mut source_duration = play_end - play_start;
+            if let Some(source_out) = clip.source_out {
+                let available = source_out.as_seconds() - source_start;
+                if available <= 0.0 {
+                    continue;
+                }
+                source_duration = source_duration.min(available);
+            }
+            let segment =
+                match build_timeline_audio_segment(&source_audio, source_start, source_duration) {
+                    Ok(segment) => segment,
+                    Err(error) => {
+                        warnings.push(RenderWarning {
+                            node: None,
+                            code: "timeline_audio_decode".to_string(),
+                            message: format!("audio clip `{}`: {error}", clip.id),
+                        });
+                        continue;
+                    }
+                };
+            if !clip.gain.is_finite() || clip.gain < 0.0 {
+                warnings.push(RenderWarning {
+                    node: None,
+                    code: "timeline_audio_gain".to_string(),
+                    message: format!(
+                        "audio clip `{}`: audio gain must be finite and non-negative",
+                        clip.id
+                    ),
+                });
+                continue;
+            }
             let offset = ((play_start - range_start) * f64::from(SAMPLE_RATE)).round().max(0.0)
                 as usize;
-            mix.mix_at(&segment, offset).map_err(video_error)?;
+            mix_timeline_segment(&mut mix, &segment, offset, clip.gain);
             mixed_clips += 1;
         }
     }
     if mixed_clips == 0 {
         return Ok(None);
     }
+    let mut pcm = Vec::with_capacity(mix.len());
+    for sample in mix {
+        let value = (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round();
+        pcm.push(value as i16);
+    }
+    let audio = ninocut_codec::AudioBuffer::new(SAMPLE_RATE, CHANNELS, pcm).map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::Internal,
+            format!("timeline audio buffer: {error}"),
+        )
+    })?;
+    let wav = ninocut_codec::encode_wav_pcm16(&audio).map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::Internal,
+            format!("encode timeline audio: {error}"),
+        )
+    })?;
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|error| ErrorInfo::new(ErrorCode::Internal, format!("system clock: {error}")))?
@@ -4330,7 +4634,7 @@ fn mix_timeline_audio(
         "ninocut-timeline-audio-{}-{unique}.wav",
         std::process::id()
     ));
-    mix.write_wav(&path).map_err(video_error)?;
+    std::fs::write(&path, wav).map_err(|error| ErrorInfo::io("write timeline audio", error))?;
     Ok(Some(path))
 }
 fn render_timeline_frame(
@@ -4769,10 +5073,6 @@ const BUNDLED_ASSETS: &[(&str, &[u8])] = &[
         "skills/plugin-usage/SKILL.md",
         include_bytes!("../../../skills/plugin-usage/SKILL.md"),
     ),
-    (
-        "FFMPEG-SOURCE.txt",
-        include_bytes!("../../../assets/ffmpeg/README.md"),
-    ),
 ];
 
 fn write_bundled_assets(layout: &InstallLayout, version: &Version) -> Result<usize, ErrorInfo> {
@@ -4792,153 +5092,6 @@ fn write_bundled_assets_to_dir(root: &Path) -> Result<usize, ErrorInfo> {
         written += 1;
     }
     Ok(written)
-}
-#[cfg(windows)]
-const BUNDLED_FFMPEG_ZIP: &[u8] =
-    include_bytes!("../../../assets/ffmpeg/ffmpeg-lgpl-win64.zip");
-
-#[cfg(windows)]
-fn extract_ffmpeg_zip(
-    bin: &Path,
-    license_destination: Option<&Path>,
-) -> Result<usize, ErrorInfo> {
-    use std::io::Read;
-
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(BUNDLED_FFMPEG_ZIP))
-        .map_err(|error| {
-            ErrorInfo::new(
-                ErrorCode::Internal,
-                format!("embedded FFmpeg zip is invalid: {error}"),
-            )
-        })?;
-    std::fs::create_dir_all(bin)
-        .map_err(|error| ErrorInfo::io("create FFmpeg bin directory", error))?;
-    let mut written = 0usize;
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).map_err(|error| {
-            ErrorInfo::new(
-                ErrorCode::Internal,
-                format!("read embedded FFmpeg entry: {error}"),
-            )
-        })?;
-        if !entry.is_file() {
-            continue;
-        }
-        let name = entry.name().replace('\\', "/");
-        let destination = if name == "LICENSE.txt" {
-            match license_destination {
-                Some(path) => path.to_path_buf(),
-                None => continue,
-            }
-        } else if let Some(file) = name.strip_prefix("bin/") {
-            if file.is_empty() || file.contains('/') || file.contains("..") {
-                continue;
-            }
-            // The reusable player is not part of the engine sidecar surface.
-            if file.eq_ignore_ascii_case("ffplay.exe") {
-                continue;
-            }
-            bin.join(file)
-        } else {
-            continue;
-        };
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes).map_err(|error| {
-            ErrorInfo::io("read embedded FFmpeg file", error)
-        })?;
-        if let Some(parent) = destination.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|error| ErrorInfo::io("create FFmpeg destination", error))?;
-        }
-        std::fs::write(&destination, bytes)
-            .map_err(|error| ErrorInfo::io("write embedded FFmpeg file", error))?;
-        written += 1;
-    }
-    if !bin.join("ffmpeg.exe").is_file() || !bin.join("ffprobe.exe").is_file() {
-        return Err(ErrorInfo::new(
-            ErrorCode::Internal,
-            "embedded FFmpeg zip did not contain ffmpeg.exe and ffprobe.exe",
-        ));
-    }
-    Ok(written)
-}
-
-#[cfg(windows)]
-fn write_bundled_ffmpeg(
-    layout: &InstallLayout,
-    version: &Version,
-) -> Result<usize, ErrorInfo> {
-    extract_ffmpeg_zip(
-        &layout.bin_dir(),
-        Some(&layout.version_dir(version).join("FFMPEG-LICENSE.txt")),
-    )
-}
-
-/// Extract the embedded FFmpeg sidecar for portable single-EXE use into the
-/// user cache directory. The extracted directory is reused across runs.
-#[cfg(windows)]
-fn embedded_ffmpeg_dir() -> Result<PathBuf, ErrorInfo> {
-    let cache = default_install_root()
-        .join("cache")
-        .join("ffmpeg-lgpl-win64");
-    if cache.join("ffmpeg.exe").is_file() && cache.join("ffprobe.exe").is_file() {
-        return Ok(cache);
-    }
-    let parent = cache.parent().ok_or_else(|| {
-        ErrorInfo::new(ErrorCode::Internal, "FFmpeg cache path has no parent")
-    })?;
-    std::fs::create_dir_all(parent)
-        .map_err(|error| ErrorInfo::io("create embedded FFmpeg cache", error))?;
-    static EXTRACT_COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nonce = EXTRACT_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temporary = parent.join(format!(
-        ".ffmpeg-extract-{}-{nonce}",
-        std::process::id()
-    ));
-    if temporary.exists() {
-        let _ = std::fs::remove_dir_all(&temporary);
-    }
-    if let Err(error) = extract_ffmpeg_zip(&temporary, None) {
-        let _ = std::fs::remove_dir_all(&temporary);
-        return Err(error);
-    }
-    match std::fs::rename(&temporary, &cache) {
-        Ok(()) => Ok(cache),
-        Err(_) if cache.join("ffmpeg.exe").is_file() && cache.join("ffprobe.exe").is_file() => {
-            let _ = std::fs::remove_dir_all(&temporary);
-            Ok(cache)
-        }
-        Err(error) => {
-            let _ = std::fs::remove_dir_all(&temporary);
-            Err(ErrorInfo::io("publish embedded FFmpeg cache", error))
-        }
-    }
-}
-
-fn find_ffmpeg() -> Result<Ffmpeg, ninocut_video::VideoError> {
-    if let Ok(ffmpeg) = Ffmpeg::find() {
-        return Ok(ffmpeg);
-    }
-    #[cfg(windows)]
-    {
-        if let Ok(directory) = embedded_ffmpeg_dir() {
-            let ffmpeg = Ffmpeg::from_program(directory.join("ffmpeg.exe"));
-            if ffmpeg.version().is_ok() {
-                return Ok(ffmpeg);
-            }
-        }
-    }
-    Ffmpeg::find()
-}
-
-// Linux packaging gains native codec support with M14; until then the
-// self-installer does not ship the Windows FFmpeg sidecar on Unix.
-#[cfg(not(windows))]
-fn write_bundled_ffmpeg(
-    _layout: &InstallLayout,
-    _version: &Version,
-) -> Result<usize, ErrorInfo> {
-    Ok(0)
 }
 fn dispatch_install(
     path: Option<PathBuf>,
@@ -5008,8 +5161,7 @@ fn install_from_local(
         .install(&request)
         .map_err(install_error)?;
     let asset_layout = InstallLayout::for_root(report.root.clone());
-    let mut embedded_assets = write_bundled_assets(&asset_layout, &report.version)?;
-    embedded_assets += write_bundled_ffmpeg(&asset_layout, &report.version)?;
+    let embedded_assets = write_bundled_assets(&asset_layout, &report.version)?;
     // Keep a separate updater helper next to the engine so self-updates never
     // replace the running executable in place. The helper is the same binary
     // entered through the hidden __updater mode.
@@ -5029,8 +5181,8 @@ fn install_from_local(
     manifest
         .write_atomic(&asset_layout)
         .map_err(install_error)?;
-    // Report the final manifest, including bundled assets and FFmpeg, not the
-    // smaller pre-bundle installer payload count.
+    // Report the final manifest, including bundled assets, not the smaller
+    // pre-bundle installer payload count.
     let managed_files = manifest.files.len();
     let payload = serde_json::json!({
         "root": report.root.display().to_string(),
@@ -5709,6 +5861,13 @@ fn dispatch_inspect(
     }
 }
 
+fn reference_video_error(path: &Path, message: impl std::fmt::Display) -> ErrorInfo {
+    ErrorInfo::new(
+        ErrorCode::InvalidArgument,
+        format!("reference video {}: {message}", path.display()),
+    )
+}
+
 fn load_reference(
     path: &Path,
     frame_index: u64,
@@ -5723,18 +5882,53 @@ fn load_reference(
         return FrameImage::load_png(path).map_err(verify_error);
     }
     if matches!(extension.as_str(), "mp4" | "mov" | "mkv" | "webm" | "avi") {
-        let ffmpeg = find_ffmpeg().map_err(video_error)?;
-        let info = ffmpeg.probe(path).map_err(video_error)?;
-        let rate = info.frame_rate.unwrap_or(frame_rate);
-        let frame = ffmpeg
-            .decode_frame_at(path, frame_index, rate, info.width, info.height)
-            .map_err(video_error)?;
-        return FrameImage::from_rgba8(
-            frame.width(),
-            frame.height(),
-            frame.pixels().to_vec(),
-        )
-        .map_err(verify_error);
+        let bytes = std::fs::read(path).map_err(|error| ErrorInfo::io("read reference video", error))?;
+        let info = ninocut_codec::probe_media(&bytes)
+            .map_err(|error| reference_video_error(path, error))?;
+        let frames = match info.container {
+            ninocut_codec::ContainerFormat::Mp4 => ninocut_codec::decode_native_mp4(&bytes)
+                .map_err(|error| reference_video_error(path, error))?
+                .0,
+            ninocut_codec::ContainerFormat::Avi => ninocut_codec::decode_mjpeg_avi(&bytes)
+                .map_err(|error| reference_video_error(path, error))?,
+            ninocut_codec::ContainerFormat::Webm => ninocut_codec::decode_native_webm(&bytes)
+                .map_err(|error| reference_video_error(path, error))?
+                .0,
+            other => {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "reference video {} uses unsupported container `{other:?}`; native references support MP4, MJPEG AVI, and VP9/Opus WebM",
+                        path.display()
+                    ),
+                ));
+            }
+        };
+        // Native frames are indexed at the video's native frame rate, which is
+        // the same mapping as seeking to `frame_index / rate` and taking the
+        // containing native frame. The requested render rate is the fallback
+        // when the container does not report its own rate.
+        let native_rate = info
+            .frame_rate
+            .and_then(|(numerator, denominator)| FrameRate::new(numerator, denominator).ok());
+        let source_rate = native_rate.unwrap_or(frame_rate);
+        let source_time = source_rate.duration_for_frames(frame_index);
+        let index = source_time
+            .frame_at(native_rate.unwrap_or(source_rate))
+            .max(0) as u64;
+        let index = usize::try_from(index)
+            .map_err(|_| reference_video_error(path, "frame index is out of range"))?;
+        let frame = frames.get(index).ok_or_else(|| {
+            reference_video_error(
+                path,
+                format!(
+                    "frame {frame_index} is outside the {}-frame video",
+                    frames.len()
+                ),
+            )
+        })?;
+        return FrameImage::from_rgba8(frame.width(), frame.height(), frame.rgba().to_vec())
+            .map_err(verify_error);
     }
     Err(ErrorInfo::new(
         ErrorCode::InvalidArgument,
@@ -5941,13 +6135,6 @@ fn engine_error(error: EngineError) -> ErrorInfo {
 fn render_error(error: ninocut_render::RenderError) -> ErrorInfo {
     match error {
         ninocut_render::RenderError::Io(error) => ErrorInfo::io("write rendered frame", error),
-        _ => ErrorInfo::new(ErrorCode::Internal, error.to_string()),
-    }
-}
-
-fn video_error(error: ninocut_video::VideoError) -> ErrorInfo {
-    match error {
-        ninocut_video::VideoError::Io(error) => ErrorInfo::io("video export", error),
         _ => ErrorInfo::new(ErrorCode::Internal, error.to_string()),
     }
 }
