@@ -33,7 +33,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
 ureq = { version = "2.12", default-features = false, features = ["tls"] }
-zip = { version = "2.2", default-features = false, features = ["deflate"] }
+zip = { version = "7.3", default-features = false, features = ["deflate"] }
 sysinfo = { version = "0.36", default-features = false, features = ["system"] }
 
 [target.'cfg(windows)'.dependencies]

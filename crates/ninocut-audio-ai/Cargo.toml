@@ -19,4 +19,4 @@ serde_json.workspace = true
 sha2 = "0.10"
 tract-onnx = "=0.22.6"
 ureq = { version = "2.12", default-features = false, features = ["tls"] }
-zip = { version = "2.2", default-features = false, features = ["deflate"] }
+zip = { version = "7.3", default-features = false, features = ["deflate"] }
