@@ -47,7 +47,7 @@ jobs:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           WORKFLOW_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
-        run: bash .github/scripts/pr-review-collect.sh
+        run: bash base/.github/scripts/pr-review-collect.sh
 
       - name: Install OpenCode CLI
         if: steps.collect.outputs.skip != 'true'
@@ -119,4 +119,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-        run: bash .github/scripts/pr-review-apply.sh
+        run: bash base/.github/scripts/pr-review-apply.sh

@@ -384,7 +384,7 @@ mod tests {
         let app = payload.join("app").join(version.directory_name());
         fs::create_dir_all(payload.join("bin")).unwrap();
         fs::create_dir_all(app.join("fonts")).unwrap();
-        fs::write(payload.join("bin").join("ninocut.exe"), b"engine-v2").unwrap();
+        fs::write(payload.join("bin").join(ninocut_install::ENGINE_FILE), b"engine-v2").unwrap();
         fs::write(app.join("fonts").join("Inter.ttf"), b"font-v2").unwrap();
         payload
     }
