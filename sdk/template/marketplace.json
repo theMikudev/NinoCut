@@ -1,0 +1,31 @@
+{
+  "schema": "ninocut.plugin/v2",
+  "id": "com.example.brightness",
+  "name": "Brightness & Contrast",
+  "type": "effect",
+  "description": "Adjusts normalized RGB channels with brightness and contrast controls.",
+  "author": "Example",
+  "license": "MIT",
+  "effect": {
+    "name": "Brightness & Contrast",
+    "description": "Applies contrast around mid-gray and adds a brightness offset to RGB while preserving alpha.",
+    "params": [
+      {
+        "name": "brightness",
+        "type": "float",
+        "default": 0.0,
+        "min": -1.0,
+        "max": 1.0,
+        "description": "Additive brightness offset in normalized RGB units."
+      },
+      {
+        "name": "contrast",
+        "type": "float",
+        "default": 1.0,
+        "min": 0.0,
+        "max": 2.0,
+        "description": "Contrast multiplier around 0.5 (1.0 leaves contrast unchanged)."
+      }
+    ]
+  }
+}

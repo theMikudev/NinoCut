@@ -21,6 +21,7 @@ members = [
     "crates/ninocut-text",
     "crates/ninocut-update",
     "crates/ninocut-verify",
+    "sdk/builder",
 ]
 
 [workspace.package]

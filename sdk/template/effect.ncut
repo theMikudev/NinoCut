@@ -1,0 +1,9 @@
+shader {
+  // Brightness and contrast around mid-gray; alpha is preserved.
+  let brightness = param("brightness");
+  let contrast = param("contrast");
+
+  r = clamp((r - 0.5) * contrast + 0.5 + brightness, 0.0, 1.0);
+  g = clamp((g - 0.5) * contrast + 0.5 + brightness, 0.0, 1.0);
+  b = clamp((b - 0.5) * contrast + 0.5 + brightness, 0.0, 1.0);
+}

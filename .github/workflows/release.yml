@@ -52,6 +52,25 @@ jobs:
       - name: Build release CLI
         run: cargo build --release -p ninocut-cli
 
+      - name: Build plugin SDK builder
+        run: cargo build --release -p ninocut-plugin-builder
+
+      - name: Verify plugin SDK builder
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "plugin-sdk-template"
+          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+          Copy-Item -Recurse sdk/template $dir
+          $checkOutput = & target/release/ninocut-plugin-builder.exe --dir $dir --check --json
+          if ($LASTEXITCODE -ne 0) { throw "plugin builder --check failed" }
+          $check = $checkOutput | ConvertFrom-Json
+          if (-not $check.ok) { throw "plugin builder --check reported failure" }
+          & target/release/ninocut-plugin-builder.exe --dir $dir --json | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "plugin builder build failed" }
+          if (-not (Test-Path (Join-Path $dir "plugin.wasm"))) {
+            throw "plugin builder did not emit plugin.wasm"
+          }
+
       - name: Verify build provenance
         shell: pwsh
         run: |
@@ -102,6 +121,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist/windows | Out-Null
           Copy-Item target/release/ninocut.exe dist/windows/NinoCut-Setup.exe
           Copy-Item target/release/ninocut.exe dist/windows/NinoCut-Portable.exe
+          Copy-Item target/release/ninocut-plugin-builder.exe dist/windows/Build.exe
           $hash = (Get-FileHash target/release/ninocut.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  NinoCut-Setup.exe" | Set-Content dist/windows/NinoCut-Setup.exe.sha256 -Encoding ascii
           "$hash  NinoCut-Portable.exe" | Set-Content dist/windows/NinoCut-Portable.exe.sha256 -Encoding ascii
@@ -136,6 +156,20 @@ jobs:
       - name: Build release CLI
         run: cargo build --release -p ninocut-cli
 
+      - name: Build plugin SDK builder
+        run: cargo build --release -p ninocut-plugin-builder
+
+      - name: Verify plugin SDK builder
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d)"
+          trap 'rm -rf "$dir"' EXIT
+          cp -R sdk/template/. "$dir/"
+          target/release/ninocut-plugin-builder --dir "$dir" --check --json | jq -e '.ok == true' >/dev/null
+          target/release/ninocut-plugin-builder --dir "$dir" --json | jq -e '.ok == true' >/dev/null
+          test -f "$dir/plugin.wasm"
+
       - name: Verify build provenance
         shell: bash
         run: |
@@ -157,6 +191,7 @@ jobs:
           set -euo pipefail
           version="$(cat target/release/version.txt)"
           bash scripts/package-release-linux.sh "$version" dist/release
+          install -m 755 target/release/ninocut-plugin-builder dist/release/build
 
       - name: Upload Linux build artifact
         uses: actions/upload-artifact@v4
@@ -210,8 +245,14 @@ jobs:
           unzip -Z1 "release-assets/NinoCut-${version}-skills.zip" > release-verify/skills-entries.txt
           grep -Fx "skills/README.md" release-verify/skills-entries.txt
           test "$(grep -Ec '^skills/[^/]+/SKILL\.md$' release-verify/skills-entries.txt)" -eq 8
-          if [ "$(find release-assets -maxdepth 1 -type f | wc -l)" -ne 5 ]; then
-            echo "release must contain exactly five assets" >&2
+          bash scripts/package-plugin-sdk.sh downloaded/Build.exe downloaded/build "release-assets/NinoCut-${version}-plugin-sdk.zip"
+          unzip -Z1 "release-assets/NinoCut-${version}-plugin-sdk.zip" > release-verify/sdk-entries.txt
+          for required in Build.exe build README.md TUTORIAL.md template/marketplace.json template/README.md template/effect.ncut; do
+            grep -Fx "$required" release-verify/sdk-entries.txt >/dev/null
+          done
+          test "$(wc -l < release-verify/sdk-entries.txt | tr -d ' ')" -eq 7
+          if [ "$(find release-assets -maxdepth 1 -type f | wc -l)" -ne 6 ]; then
+            echo "release must contain exactly six assets" >&2
             ls -la release-assets >&2
             exit 1
           fi

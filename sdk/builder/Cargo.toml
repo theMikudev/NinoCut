@@ -1,0 +1,21 @@
+[package]
+name = "ninocut-plugin-builder"
+description = "Self-contained NinoCut effect-plugin SDK builder and DSL compiler"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+wat = "1"
+
+[dev-dependencies]
+wasmtime = { version = "34", default-features = false, features = [
+    "cranelift",
+    "runtime",
+    "std",
+    "wat",
+] }

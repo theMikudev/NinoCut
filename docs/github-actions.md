@@ -39,27 +39,34 @@ Manual inputs:
 
 Jobs:
 
-1. **Build Windows release** — runs tests, builds `ninocut.exe` with
-   `NINOCUT_SOURCE_COMMIT`/`NINOCUT_BUILD_ID`, verifies provenance, optionally
-   signs with `CODESIGN_PFX_BASE64`/`CODESIGN_PASSWORD`, verifies the install
-   matrix and its provenance, stages `NinoCut-Setup.exe` and
-   `NinoCut-Portable.exe` (identical engine binary under the installer and
-   portable names), writes internal SHA-256 verification files and
-   `version.txt`, and uploads `windows-release`.
-2. **Build Linux release** — builds the release CLI, verifies provenance, runs
-   `scripts/package-release-linux.sh`, and uploads `linux-release` containing
-   `NinoCut-<version>-linux-x86_64.tar.gz`, `ninocut_<version>_amd64.deb`, and
-   internal SHA-256 verification files.
+1. **Build Windows release** - runs tests, builds `ninocut.exe` with
+   `NINOCUT_SOURCE_COMMIT`/`NINOCUT_BUILD_ID`, builds and verifies
+   `ninocut-plugin-builder` against `sdk/template` (`--check --json` and a
+   template build), verifies provenance, optionally signs with
+   `CODESIGN_PFX_BASE64`/`CODESIGN_PASSWORD`, verifies the install matrix and
+   its provenance, stages `NinoCut-Setup.exe`, `NinoCut-Portable.exe`, and
+   `Build.exe` (the plugin SDK builder), writes internal SHA-256 verification
+   files and `version.txt`, and uploads `windows-release`.
+2. **Build Linux release** - builds the release CLI and plugin SDK builder,
+   verifies the builder against `sdk/template` (`--check --json` and a template
+   build), verifies provenance, runs `scripts/package-release-linux.sh`, stages
+   the Linux builder as `build`, and uploads `linux-release` containing
+   `NinoCut-<version>-linux-x86_64.tar.gz`, `ninocut_<version>_amd64.deb`,
+   `build`, and internal SHA-256 verification files.
 3. **Publish GitHub release** — depends on both build jobs and only runs if both
    succeed. It downloads all artifacts, verifies checksums in a temporary
    verification directory, validates the tag (real tags must match the binary
    version; placeholder tags are allowed for test releases), ensures an existing
    tag points at the built commit, archives the checked-out `skills/` tree
    with `git archive --format=zip` as `NinoCut-<version>-skills.zip`
-   (verifying `skills/README.md` and all eight `SKILL.md` entries), and
-   creates the release with exactly five assets: `NinoCut-Setup.exe`,
-   `NinoCut-Portable.exe`, `NinoCut-<version>-linux-x86_64.tar.gz`,
-   `ninocut_<version>_amd64.deb`, and `NinoCut-<version>-skills.zip`.
+   (verifying `skills/README.md` and all eight `SKILL.md` entries), packages
+   the plugin SDK with `scripts/package-plugin-sdk.sh` as
+   `NinoCut-<version>-plugin-sdk.zip` (verifying the exact layout `Build.exe`,
+   `build`, `README.md`, `TUTORIAL.md`, `template/marketplace.json`,
+   `template/README.md`, and `template/effect.ncut`), and creates the release
+   with exactly six assets: `NinoCut-Setup.exe`, `NinoCut-Portable.exe`,
+   `NinoCut-<version>-linux-x86_64.tar.gz`, `ninocut_<version>_amd64.deb`,
+   `NinoCut-<version>-skills.zip`, and `NinoCut-<version>-plugin-sdk.zip`.
    Checksum and provenance files stay internal.
 
 `ninocut install --github OWNER/REPO` consumes the Windows release
@@ -145,5 +152,6 @@ as `Authorization: Bearer`).
 - Reports are artifacts, not committed by CI. Download an artifact and compare
   `completed:true`, zero errors/mismatches, and cache bytes within budget.
 - The release artifacts `windows-release` and `linux-release` contain the files
-  published to GitHub; check `source_commit` and `executable_sha256` in
+  published to GitHub plus the staged plugin SDK builders (`Build.exe` and
+  `build`); check `source_commit` and `executable_sha256` in
   `install-matrix-report.json` before treating them as release evidence.
