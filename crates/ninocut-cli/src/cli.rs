@@ -935,8 +935,8 @@ pub enum RenderCommand {
         #[arg(long, value_name = "PLUGIN")]
         effect_plugin: Option<String>,
 
-        /// Effect parameters as hex bytes.
-        #[arg(long, default_value = "", value_name = "HEX")]
+        /// Effect parameters as a JSON object ({\"name\": number}) or legacy hex bytes.
+        #[arg(long, default_value = "", value_name = "JSON_OR_HEX")]
         effect_params: String,
         /// Render quality preset: final, preview, or draft.
         #[arg(long, value_name = "PRESET")]
@@ -1036,123 +1036,122 @@ impl CheckpointCommand {
 /// Plugin commands.
 #[derive(Debug, Subcommand)]
 pub enum PluginCommand {
-    /// List installed plugins.
+    /// List installed effect plugins.
     List,
 
-    /// Search plugin registries.
+    /// Search the cached GitHub marketplace index without network access.
     Search {
-        /// Search query, for example `blur`.
+        /// Case-insensitive substring matched against plugin names and repositories.
         query: String,
+
+        /// Marketplace cache directory.
+        #[arg(long, value_name = "DIR")]
+        cache: Option<PathBuf>,
     },
 
-    /// Install a plugin by id.
+    /// Install a local effect plugin directory containing marketplace.json and plugin.wasm.
     Install {
-        /// Plugin identifier.
-        plugin: String,
+        /// Local plugin directory.
+        path: PathBuf,
+
+        /// Local installation version (semver); defaults to 0.0.0-local.
+        #[arg(long, value_name = "VERSION")]
+        version: Option<String>,
     },
 
     /// Remove an installed plugin.
     Remove {
-        /// Plugin identifier.
+        /// Installed plugin identifier.
         plugin: String,
     },
 
     /// Enable an installed plugin.
     Enable {
-        /// Plugin identifier.
+        /// Installed plugin identifier.
         plugin: String,
     },
 
     /// Disable an installed plugin.
     Disable {
-        /// Plugin identifier.
+        /// Installed plugin identifier.
         plugin: String,
     },
 
-    /// Refresh a signed marketplace index into the local cache.
+    /// Refresh the GitHub-hosted main marketplace index into the local cache.
     MarketplaceRefresh {
-        /// Signed `ninocut.plugin-index/v1` JSON file.
-        index: PathBuf,
-
         /// Marketplace cache directory.
         #[arg(long, value_name = "DIR")]
         cache: Option<PathBuf>,
 
-        /// Trust key as ID=64-hex-characters; repeatable.
-        #[arg(long = "trust", value_name = "ID=HEX")]
-        trust: Vec<String>,
-
-        /// JSON trust file with `keys: [{key_id, public_key}]`.
-        #[arg(long, value_name = "FILE")]
-        trust_file: Option<PathBuf>,
+        /// Main index repository as OWNER/REPO; defaults to theMikudev/NinoCut.
+        #[arg(long, value_name = "OWNER/REPO")]
+        repository: Option<String>,
     },
 
-    /// Build, sign, and write a single-record marketplace index.
-    MarketplacePublish {
-        /// Plugin manifest JSON file.
-        manifest: PathBuf,
-
-        /// Payload file whose BLAKE3 digest becomes the record checksum.
-        payload: PathBuf,
-
-        /// Output `ninocut.plugin-index/v1` JSON file.
-        index: PathBuf,
-
-        /// Signature key id recorded in the index.
-        #[arg(long, value_name = "ID")]
-        key_id: String,
-
-        /// Ed25519 signing key as 64 hex characters (32-byte seed).
-        #[arg(long, value_name = "HEX")]
-        signing_key: String,
-
-        /// Timestamp embedded in the index; never read from the clock.
-        #[arg(long, default_value = "1970-01-01T00:00:00Z", value_name = "TEXT")]
-        generated: String,
-    },
-    /// Search the verified marketplace cache.
-    MarketplaceSearch {
-        /// Search query; empty matches everything.
-        query: String,
-
-        /// Require this capability, e.g. effect.
-        #[arg(long, value_name = "CAPABILITY")]
-        capability: Option<String>,
+    /// Fetch and validate one plugin repository's marketplace.json metadata.
+    MarketplaceInfo {
+        /// Plugin name, OWNER/REPO, or GitHub repository URL from the cached index.
+        target: String,
 
         /// Marketplace cache directory.
         #[arg(long, value_name = "DIR")]
         cache: Option<PathBuf>,
-
-        /// Trust key as ID=64-hex-characters; repeatable.
-        #[arg(long = "trust", value_name = "ID=HEX")]
-        trust: Vec<String>,
-
-        /// JSON trust file with `keys: [{key_id, public_key}]`.
-        #[arg(long, value_name = "FILE")]
-        trust_file: Option<PathBuf>,
     },
 
-    /// Install a verified marketplace plugin by id.
+    /// List installable v<semver> GitHub Releases for a plugin repository.
+    MarketplaceVersions {
+        /// Plugin name, OWNER/REPO, or GitHub repository URL from the cached index.
+        target: String,
+
+        /// Marketplace cache directory.
+        #[arg(long, value_name = "DIR")]
+        cache: Option<PathBuf>,
+    },
+
+    /// Download and install a plugin release from the GitHub marketplace.
     MarketplaceInstall {
-        /// Plugin identifier.
+        /// Plugin name, OWNER/REPO, or GitHub repository URL from the cached index.
+        target: String,
+
+        /// Release tag (vX.Y.Z) or latest.
+        #[arg(long, default_value = "latest", value_name = "TAG")]
+        version: String,
+
+        /// Marketplace cache directory.
+        #[arg(long, value_name = "DIR")]
+        cache: Option<PathBuf>,
+    },
+
+    /// Update an installed marketplace plugin using its recorded repository.
+    MarketplaceUpdate {
+        /// Installed plugin identifier.
         plugin: String,
 
-        /// Directory containing the verified payload file.
-        #[arg(long, value_name = "DIR")]
-        payload: Option<PathBuf>,
+        /// Release tag (vX.Y.Z) or latest.
+        #[arg(long, default_value = "latest", value_name = "TAG")]
+        version: String,
 
         /// Marketplace cache directory.
         #[arg(long, value_name = "DIR")]
         cache: Option<PathBuf>,
+    },
 
-        /// Trust key as ID=64-hex-characters; repeatable.
-        #[arg(long = "trust", value_name = "ID=HEX")]
-        trust: Vec<String>,
-
-        /// JSON trust file with `keys: [{key_id, public_key}]`.
-        #[arg(long, value_name = "FILE")]
-        trust_file: Option<PathBuf>,
-    },}
+    /// Removed: GitHub-topic marketplace publishing is not implemented.
+    MarketplacePublish {
+        #[arg(hide = true, value_name = "FILE")]
+        manifest: Option<PathBuf>,
+        #[arg(hide = true, value_name = "FILE")]
+        payload: Option<PathBuf>,
+        #[arg(hide = true, value_name = "FILE")]
+        index: Option<PathBuf>,
+        #[arg(long = "key-id", hide = true, value_name = "ID")]
+        key_id: Option<String>,
+        #[arg(long = "signing-key", hide = true, value_name = "HEX")]
+        signing_key: Option<String>,
+        #[arg(long, hide = true, value_name = "TEXT")]
+        generated: Option<String>,
+    },
+}
 
 impl PluginCommand {
     fn path(&self) -> &'static str {
@@ -1164,9 +1163,11 @@ impl PluginCommand {
             Self::Enable { .. } => "plugin.enable",
             Self::Disable { .. } => "plugin.disable",
             Self::MarketplaceRefresh { .. } => "plugin.marketplace-refresh",
-            Self::MarketplaceSearch { .. } => "plugin.marketplace-search",
-            Self::MarketplacePublish { .. } => "plugin.marketplace-publish",
+            Self::MarketplaceInfo { .. } => "plugin.marketplace-info",
+            Self::MarketplaceVersions { .. } => "plugin.marketplace-versions",
             Self::MarketplaceInstall { .. } => "plugin.marketplace-install",
+            Self::MarketplaceUpdate { .. } => "plugin.marketplace-update",
+            Self::MarketplacePublish { .. } => "plugin.marketplace-publish",
         }
     }
 }

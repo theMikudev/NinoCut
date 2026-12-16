@@ -8,7 +8,9 @@ use wasmtime::{
     StoreLimits, StoreLimitsBuilder, Trap, TypedFunc, ValType,
 };
 
-use crate::manifest::{PluginCapability, PluginPermission};
+use crate::manifest::{
+    validate_wasm_header, PLUGIN_TYPE_EFFECT, PLUGIN_WASM_FILE,
+};
 use crate::registry::InstalledPlugin;
 
 use super::abi::{
@@ -75,52 +77,52 @@ impl WasmHost {
         EFFECT_ABI_VERSION
     }
 
-    /// Loads the WebAssembly entrypoint of an installed plugin.
+    /// Loads the fixed `plugin.wasm` entrypoint of an installed plugin.
     ///
-    /// The plugin must be enabled, declare the `effect` capability, and have
-    /// every manifest permission explicitly granted in `grants`. The manifest
+    /// The plugin must be enabled and an effect plugin. The installed record
     /// checksum is verified against the entrypoint bytes before compilation.
-    pub fn load(
-        &self,
-        plugin: &InstalledPlugin,
-        grants: &[PluginPermission],
-    ) -> Result<WasmEffect, HostError> {
+    pub fn load(&self, plugin: &InstalledPlugin) -> Result<WasmEffect, HostError> {
         let id = plugin.manifest.id.clone();
-        if !plugin.enabled {
+        if !plugin.record.enabled {
             return Err(HostError::Disabled(id));
         }
-        if !plugin
-            .manifest
-            .capabilities
-            .contains(&PluginCapability::Effect)
+        if plugin.record.plugin_type != PLUGIN_TYPE_EFFECT
+            || plugin.manifest.plugin_type != PLUGIN_TYPE_EFFECT
         {
-            return Err(HostError::MissingCapability {
-                plugin: id,
-                capability: PluginCapability::Effect.as_str(),
-            });
+            return Err(HostError::NotEffect(id));
         }
-        for permission in &plugin.manifest.permissions {
-            if !grants.contains(permission) {
-                return Err(HostError::MissingPermission {
-                    plugin: id,
-                    permission: permission.as_str(),
-                });
-            }
+        if plugin.record.id != plugin.manifest.id {
+            return Err(HostError::Manifest(format!(
+                "installed record id `{}` does not match metadata id `{}`",
+                plugin.record.id, plugin.manifest.id
+            )));
+        }
+        if plugin.record.effect != plugin.manifest.effect {
+            return Err(HostError::Manifest(format!(
+                "installed record effect metadata does not match marketplace.json for `{id}`"
+            )));
         }
         plugin
             .manifest
             .validate()
             .map_err(|error| HostError::Manifest(format!("{id}: {error}")))?;
-        let entrypoint = plugin
-            .manifest
-            .entrypoints
-            .wasm
-            .clone()
-            .ok_or_else(|| HostError::Abi {
-                plugin: id.clone(),
-                detail: "manifest declares no wasm entrypoint".to_string(),
-            })?;
-        let path = plugin.path.join(&entrypoint);
+
+        let path = plugin.path.join(PLUGIN_WASM_FILE);
+        let metadata = fs::symlink_metadata(&path).map_err(|error| {
+            HostError::Io(format!("cannot inspect `{}`: {error}", path.display()))
+        })?;
+        if metadata.file_type().is_symlink() {
+            return Err(HostError::UnsafeEntrypoint(format!(
+                "plugin `{id}` entrypoint is a symlink: {}",
+                path.display()
+            )));
+        }
+        if !metadata.is_file() {
+            return Err(HostError::Io(format!(
+                "plugin `{id}` entrypoint is not a regular file: {}",
+                path.display()
+            )));
+        }
         let bytes = fs::read(&path)
             .map_err(|error| HostError::Io(format!("cannot read `{}`: {error}", path.display())))?;
         if bytes.len() > self.limits.max_module_bytes {
@@ -135,10 +137,14 @@ impl WasmHost {
         }
         verify_checksum(
             &id,
-            plugin.manifest.checksum.as_deref(),
+            &plugin.record.checksum,
             &bytes,
             self.limits.require_checksum,
         )?;
+        validate_wasm_header(&bytes).map_err(|error| HostError::Abi {
+            plugin: id.clone(),
+            detail: error.to_string(),
+        })?;
 
         let module = Module::new(&self.engine, &bytes).map_err(|error| HostError::Abi {
             plugin: id.clone(),
@@ -272,6 +278,8 @@ impl WasmEffect {
     ///
     /// Panics raised anywhere in this call are caught and reported as
     /// [`HostError::Panicked`]; traps and fuel exhaustion poison the instance.
+    /// After the output is copied into host memory the host calls `dealloc`
+    /// for output, parameters, and input in reverse allocation order.
     pub fn run(&mut self, input: &EffectInput<'_>) -> Result<EffectOutput, HostError> {
         if self.poisoned {
             return Err(HostError::Poisoned(self.plugin.clone()));
@@ -297,6 +305,9 @@ impl WasmEffect {
             .map_err(|error| HostError::Backend(error.to_string()))?;
         let fuel_before = self.fuel_now()?;
 
+        // Allocation order: input, then optional parameters. The guest allocates
+        // its output after these, so deallocation must unwind in reverse:
+        // output, parameters, input.
         let guest_input = self.alloc_guest(input_bytes)?;
         self.write_guest(guest_input, input.rgba)?;
 
@@ -339,20 +350,47 @@ impl WasmEffect {
         self.read_guest(descriptor_pointer, &mut raw)?;
         let descriptor = ResultDescriptor::decode(&raw);
 
-        // Release the host-allocated buffers before reporting a guest-visible
-        // failure so repeated calls do not leak inside a healthy allocator.
-        self.free_guest(guest_input, input_len)?;
-        if params_len > 0 {
-            self.free_guest(params_pointer, params_len)?;
-        }
-
         if descriptor.status != RESULT_STATUS_OK {
+            let params_result = if params_len > 0 {
+                self.free_guest(params_pointer, params_len)
+            } else {
+                Ok(())
+            };
+            let input_result = self.free_guest(guest_input, input_len);
+            params_result?;
+            input_result?;
             return Err(HostError::GuestFailure {
                 plugin: self.plugin.clone(),
                 status: descriptor.status,
             });
         }
-        let output = self.decode_output(descriptor)?;
+
+        let decoded = self.decode_output(descriptor);
+        let output = match decoded {
+            Ok(output) => output,
+            Err(error) => {
+                let params_result = if params_len > 0 {
+                    self.free_guest(params_pointer, params_len)
+                } else {
+                    Ok(())
+                };
+                let input_result = self.free_guest(guest_input, input_len);
+                if let Err(free_error) = params_result {
+                    let _ = input_result;
+                    return Err(free_error);
+                }
+                input_result?;
+                return Err(error);
+            }
+        };
+
+        // Output has been copied out; release output, parameters, input in
+        // strict reverse allocation order.
+        self.free_guest(descriptor.out_ptr, descriptor.out_len)?;
+        if params_len > 0 {
+            self.free_guest(params_pointer, params_len)?;
+        }
+        self.free_guest(guest_input, input_len)?;
 
         let fuel_after = self.fuel_now()?;
         Ok(EffectOutput {
@@ -518,23 +556,23 @@ where
 
 fn verify_checksum(
     plugin: &str,
-    expected: Option<&str>,
+    expected: &str,
     bytes: &[u8],
     require_checksum: bool,
 ) -> Result<(), HostError> {
-    match expected {
-        Some(expected) => {
-            let actual = blake3::hash(bytes).to_hex().to_string();
-            if actual.eq_ignore_ascii_case(expected) {
-                Ok(())
-            } else {
-                Err(HostError::Checksum(format!(
-                    "plugin `{plugin}` expected {expected}, got {actual}"
-                )))
-            }
+    if expected.trim().is_empty() {
+        if require_checksum {
+            return Err(HostError::UnsignedPlugin(plugin.to_string()));
         }
-        None if require_checksum => Err(HostError::UnsignedPlugin(plugin.to_string())),
-        None => Ok(()),
+        return Ok(());
+    }
+    let actual = blake3::hash(bytes).to_hex().to_string();
+    if actual.eq_ignore_ascii_case(expected) {
+        Ok(())
+    } else {
+        Err(HostError::Checksum(format!(
+            "plugin `{plugin}` expected {expected}, got {actual}"
+        )))
     }
 }
 

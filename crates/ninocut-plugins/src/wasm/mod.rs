@@ -1,26 +1,16 @@
-//! Sandboxed WebAssembly plugin host.
+//! Sandboxed WebAssembly effect host.
 //!
-//! [`WasmHost`] loads an installed plugin's `.wasm` entrypoint, verifies the
-//! manifest checksum, and instantiates it in `wasmtime` with:
+//! [`WasmHost`] loads an installed effect plugin's fixed `plugin.wasm`
+//! entrypoint, verifies its BLAKE3 checksum, and instantiates it in
+//! `wasmtime` with:
 //!
 //! - no WASI, no networking, no filesystem, no process or clock access;
 //! - a single explicitly linked host function, `env.ninocut_trace`;
 //! - a hard memory, table, input, output, module, and fuel budget;
 //! - trap and panic isolation: guest failures become [`HostError`] values.
 //!
-//! The guest contract is documented in [`abi`](self) and at
-//! [`EffectLimits`]. Capability and permission checks run before any bytes are
-//! read: a plugin must declare the `effect` capability and every manifest
-//! permission must be explicitly granted by the embedder.
-//!
-//! ```no_run
-//! use ninocut_plugins::wasm::{EffectInput, EffectLimits, WasmHost};
-//!
-//! let host = WasmHost::new(EffectLimits::default())?;
-//! // let effect = host.load(&installed_plugin, &[])?;
-//! // let output = effect.run(&EffectInput { width, height, rgba, params: &[] })?;
-//! # Ok::<(), Box<dyn std::error::Error>>(())
-//! ```
+//! Only enabled `type: "effect"` plugins from the local registry can be
+//! loaded. The guest contract is documented in [`abi`](self).
 
 mod abi;
 mod error;

@@ -4,7 +4,6 @@
 
 mod common;
 
-use ninocut_plugins::manifest::{PluginCapability, PluginPermission};
 use ninocut_plugins::wasm::{EffectInput, EffectLimits, HostError, WasmHost};
 
 fn host() -> WasmHost {
@@ -16,13 +15,7 @@ fn host() -> WasmHost {
 }
 
 fn effect_fixture(label: &str) -> common::Fixture {
-    common::fixture(
-        label,
-        "com.example.effect",
-        vec![PluginCapability::Effect],
-        vec![PluginPermission::Gpu],
-        common::EFFECT_WAT,
-    )
+    common::fixture(label, "com.example.effect", common::EFFECT_WAT)
 }
 
 fn pixels() -> Vec<u8> {
@@ -33,9 +26,7 @@ fn pixels() -> Vec<u8> {
 fn runs_an_effect_that_transforms_pixels() {
     let fixture = effect_fixture("pixels");
     let host = host();
-    let mut effect = host
-        .load(&fixture.plugin, &[PluginPermission::Gpu])
-        .expect("load effect");
+    let mut effect = host.load(&fixture.plugin).expect("load effect");
     assert_eq!(effect.plugin_id(), "com.example.effect");
 
     let input = pixels();
@@ -75,17 +66,34 @@ fn runs_an_effect_that_transforms_pixels() {
 }
 
 #[test]
-fn links_only_the_documented_trace_host_function() {
+fn frees_output_params_and_input_in_reverse_allocation_order_after_copy() {
     let fixture = common::fixture(
-        "trace",
-        "com.example.trace",
-        vec![PluginCapability::Effect],
-        vec![],
-        common::TRACING_WAT,
+        "dealloc-order",
+        "com.example.dealloc-order",
+        common::DEALLOC_ORDER_WAT,
     );
-    let mut effect = host()
-        .load(&fixture.plugin, &[])
-        .expect("load tracing effect");
+    let mut effect = host().load(&fixture.plugin).expect("load effect");
+    let input = pixels();
+    let params = [1u8, 2, 3];
+    let output = effect
+        .run(&EffectInput {
+            width: 2,
+            height: 2,
+            rgba: &input,
+            params: &params,
+        })
+        .expect("run effect");
+    // The guest zeroes the first byte of each freed buffer; output must have
+    // been copied before output deallocation ran.
+    assert_eq!(output.rgba, input);
+    // Allocation order: input 1024, params 1040, output 1048 -> reverse frees.
+    assert_eq!(effect.trace(), &[(2, 1048), (2, 1040), (2, 1024)]);
+}
+
+#[test]
+fn links_only_the_documented_trace_host_function() {
+    let fixture = common::fixture("trace", "com.example.trace", common::TRACING_WAT);
+    let mut effect = host().load(&fixture.plugin).expect("load tracing effect");
     let input = pixels();
     let output = effect
         .run(&EffectInput {
@@ -100,33 +108,13 @@ fn links_only_the_documented_trace_host_function() {
 }
 
 #[test]
-fn rejects_missing_effect_capability() {
-    let fixture = common::fixture(
-        "capability",
-        "com.example.renderer",
-        vec![PluginCapability::Renderer],
-        vec![],
-        common::EFFECT_WAT,
-    );
+fn rejects_non_effect_plugins() {
+    let mut fixture = effect_fixture("non-effect");
+    fixture.plugin.manifest.plugin_type = "renderer".to_string();
     let error = host()
-        .load(&fixture.plugin, &[])
-        .expect_err("renderer-only plugin must not load as an effect");
-    assert_eq!(error.code(), "plugin.missing_capability");
-    assert!(error.to_string().contains("effect"));
-}
-
-#[test]
-fn requires_explicitly_granted_permissions() {
-    let fixture = effect_fixture("permission");
-    let host = host();
-    let error = host
-        .load(&fixture.plugin, &[])
-        .expect_err("gpu permission must be granted");
-    assert_eq!(error.code(), "plugin.missing_permission");
-    assert!(error.to_string().contains("gpu"));
-
-    host.load(&fixture.plugin, &[PluginPermission::Gpu])
-        .expect("granted permission allows loading");
+        .load(&fixture.plugin)
+        .expect_err("non-effect plugin must not load");
+    assert_eq!(error.code(), "plugin.not_effect");
 }
 
 #[test]
@@ -134,24 +122,18 @@ fn rejects_tampered_payloads() {
     let mut fixture = effect_fixture("checksum");
     fixture.tamper_payload();
     let error = host()
-        .load(&fixture.plugin, &[PluginPermission::Gpu])
+        .load(&fixture.plugin)
         .expect_err("tampered payload must be rejected");
     assert_eq!(error.code(), "plugin.checksum");
 }
 
 #[test]
 fn requires_a_checksum_unless_the_host_opts_out() {
-    let fixture = common::fixture_with_checksum(
-        "unsigned",
-        "com.example.unsigned",
-        vec![PluginCapability::Effect],
-        vec![],
-        common::EFFECT_WAT,
-        false,
-    );
+    let mut fixture = common::fixture("unsigned", "com.example.unsigned", common::EFFECT_WAT);
+    fixture.plugin.record.checksum.clear();
     let error = host()
-        .load(&fixture.plugin, &[])
-        .expect_err("unsigned plugin must be rejected by default");
+        .load(&fixture.plugin)
+        .expect_err("checksumless record must be rejected by default");
     assert_eq!(error.code(), "plugin.unsigned");
 
     let relaxed = WasmHost::new(EffectLimits {
@@ -160,8 +142,8 @@ fn requires_a_checksum_unless_the_host_opts_out() {
     })
     .expect("create relaxed host");
     let mut effect = relaxed
-        .load(&fixture.plugin, &[])
-        .expect("opt-out host accepts an unsigned plugin");
+        .load(&fixture.plugin)
+        .expect("opt-out host accepts a checksumless record");
     let input = pixels();
     let output = effect
         .run(&EffectInput {
@@ -179,22 +161,16 @@ fn rejects_disabled_plugins() {
     let mut fixture = effect_fixture("disabled");
     fixture.set_enabled(false);
     let error = host()
-        .load(&fixture.plugin, &[PluginPermission::Gpu])
+        .load(&fixture.plugin)
         .expect_err("disabled plugin must not load");
     assert_eq!(error.code(), "plugin.disabled");
 }
 
 #[test]
 fn rejects_wasi_and_unknown_imports() {
-    let fixture = common::fixture(
-        "imports",
-        "com.example.wasi",
-        vec![PluginCapability::Effect],
-        vec![],
-        common::WASI_IMPORT_WAT,
-    );
+    let fixture = common::fixture("imports", "com.example.wasi", common::WASI_IMPORT_WAT);
     let error = host()
-        .load(&fixture.plugin, &[])
+        .load(&fixture.plugin)
         .expect_err("WASI import must be rejected");
     assert_eq!(error.code(), "plugin.unsupported_import");
     assert!(error.to_string().contains("wasi_snapshot_preview1.fd_write"));
@@ -202,19 +178,13 @@ fn rejects_wasi_and_unknown_imports() {
 
 #[test]
 fn enforces_the_fuel_budget() {
-    let fixture = common::fixture(
-        "fuel",
-        "com.example.loop",
-        vec![PluginCapability::Effect],
-        vec![],
-        common::LOOPING_WAT,
-    );
+    let fixture = common::fixture("fuel", "com.example.loop", common::LOOPING_WAT);
     let host = WasmHost::new(EffectLimits {
         fuel: 1_000_000,
         ..EffectLimits::default()
     })
     .expect("create fuel-limited host");
-    let mut effect = host.load(&fixture.plugin, &[]).expect("load looping plugin");
+    let mut effect = host.load(&fixture.plugin).expect("load looping plugin");
     let input = pixels();
     let error = effect
         .run(&EffectInput {
@@ -245,8 +215,6 @@ fn enforces_the_memory_budget() {
     let fixture = common::fixture(
         "memory",
         "com.example.hungry",
-        vec![PluginCapability::Effect],
-        vec![],
         common::MEMORY_HUNGRY_WAT,
     );
     let host = WasmHost::new(EffectLimits {
@@ -255,7 +223,7 @@ fn enforces_the_memory_budget() {
     })
     .expect("create memory-limited host");
     let error = host
-        .load(&fixture.plugin, &[])
+        .load(&fixture.plugin)
         .expect_err("32 MiB minimum memory must exceed a 1 MiB budget");
     assert_eq!(error.code(), "plugin.resource_limit");
 }
@@ -269,22 +237,16 @@ fn enforces_the_module_size_budget() {
     })
     .expect("create module-limited host");
     let error = host
-        .load(&fixture.plugin, &[PluginPermission::Gpu])
+        .load(&fixture.plugin)
         .expect_err("oversized module must be rejected");
     assert_eq!(error.code(), "plugin.resource_limit");
 }
 
 #[test]
 fn isolates_trapping_modules_and_keeps_running() {
-    let fixture = common::fixture(
-        "trap",
-        "com.example.trap",
-        vec![PluginCapability::Effect],
-        vec![],
-        common::TRAPPING_WAT,
-    );
+    let fixture = common::fixture("trap", "com.example.trap", common::TRAPPING_WAT);
     let host = host();
-    let mut effect = host.load(&fixture.plugin, &[]).expect("load trapping plugin");
+    let mut effect = host.load(&fixture.plugin).expect("load trapping plugin");
     let input = pixels();
     let error = effect
         .run(&EffectInput {
@@ -299,7 +261,7 @@ fn isolates_trapping_modules_and_keeps_running() {
 
     let recovery = effect_fixture("trap-recovery");
     let mut recovered = host
-        .load(&recovery.plugin, &[PluginPermission::Gpu])
+        .load(&recovery.plugin)
         .expect("host still loads plugins after a trap");
     let output = recovered
         .run(&EffectInput {
@@ -314,14 +276,8 @@ fn isolates_trapping_modules_and_keeps_running() {
 
 #[test]
 fn reports_guest_failures_with_their_status() {
-    let fixture = common::fixture(
-        "guest-failure",
-        "com.example.fail",
-        vec![PluginCapability::Effect],
-        vec![],
-        common::FAILING_WAT,
-    );
-    let mut effect = host().load(&fixture.plugin, &[]).expect("load plugin");
+    let fixture = common::fixture("guest-failure", "com.example.fail", common::FAILING_WAT);
+    let mut effect = host().load(&fixture.plugin).expect("load plugin");
     let input = pixels();
     let error = effect
         .run(&EffectInput {
@@ -343,12 +299,10 @@ fn rejects_modules_that_do_not_implement_the_abi() {
     let fixture = common::fixture(
         "abi",
         "com.example.incomplete",
-        vec![PluginCapability::Effect],
-        vec![],
         common::INCOMPLETE_WAT,
     );
     let error = host()
-        .load(&fixture.plugin, &[])
+        .load(&fixture.plugin)
         .expect_err("module without alloc must be rejected");
     assert_eq!(error.code(), "plugin.abi");
     assert!(error.to_string().contains("alloc"));
@@ -357,9 +311,7 @@ fn rejects_modules_that_do_not_implement_the_abi() {
 #[test]
 fn rejects_invalid_input_without_running_the_guest() {
     let fixture = effect_fixture("input");
-    let mut effect = host()
-        .load(&fixture.plugin, &[PluginPermission::Gpu])
-        .expect("load effect");
+    let mut effect = host().load(&fixture.plugin).expect("load effect");
     let short = [0u8; 12];
     let error = effect
         .run(&EffectInput {
@@ -381,9 +333,7 @@ fn enforces_the_output_budget() {
         ..EffectLimits::default()
     })
     .expect("create output-limited host");
-    let mut effect = host
-        .load(&fixture.plugin, &[PluginPermission::Gpu])
-        .expect("load effect");
+    let mut effect = host.load(&fixture.plugin).expect("load effect");
     let input = pixels();
     let error = effect
         .run(&EffectInput {

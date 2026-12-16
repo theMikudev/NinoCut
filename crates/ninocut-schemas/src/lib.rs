@@ -60,12 +60,12 @@ pub const SCENE_SCHEMA: &str = include_str!("../../../schemas/scene.schema.json"
 pub const PROJECT_SCHEMA: &str = include_str!("../../../schemas/project.schema.json");
 /// Raw JSON text of the ninocut.checkpoint/v1 schema.
 pub const CHECKPOINT_SCHEMA: &str = include_str!("../../../schemas/checkpoint.schema.json");
-/// Raw JSON text of the ninocut.plugin/v1 schema.
+/// Raw JSON text of the ninocut.plugin/v2 schema.
 pub const PLUGIN_MANIFEST_SCHEMA: &str =
     include_str!("../../../schemas/plugin-manifest.schema.json");
-/// Raw JSON text of the ninocut.plugin-index/v1 schema.
-pub const PLUGIN_INDEX_SCHEMA: &str =
-    include_str!("../../../schemas/plugin-index.schema.json");
+/// Raw JSON text of the ninocut.marketplace-index/v1 schema.
+pub const PLUGIN_MARKETPLACE_INDEX_SCHEMA: &str =
+    include_str!("../../../schemas/plugin-marketplace-index.schema.json");
 /// Raw JSON text of the ninocut.inspect/v1 CLI report schema.
 pub const INSPECTION_REPORT_SCHEMA: &str =
     include_str!("../../../schemas/inspection-report.schema.json");
@@ -139,16 +139,16 @@ pub const ALL_SCHEMAS: &[SchemaDocument] = &[
     SchemaDocument {
         name: "plugin-manifest",
         file: "plugin-manifest.schema.json",
-        id: "ninocut.plugin/v1",
+        id: "ninocut.plugin/v2",
         title: "NinoCut plugin manifest",
         json: PLUGIN_MANIFEST_SCHEMA,
     },
     SchemaDocument {
-        name: "plugin-index",
-        file: "plugin-index.schema.json",
-        id: "ninocut.plugin-index/v1",
+        name: "plugin-marketplace-index",
+        file: "plugin-marketplace-index.schema.json",
+        id: "ninocut.marketplace-index/v1",
         title: "NinoCut plugin marketplace index",
-        json: PLUGIN_INDEX_SCHEMA,
+        json: PLUGIN_MARKETPLACE_INDEX_SCHEMA,
     },
     SchemaDocument {
         name: "inspection-report",

@@ -97,9 +97,14 @@ fn capabilities_mix_implemented_and_planned_commands() {
     assert_eq!(find("project.state")["implemented"], true);
     assert_eq!(find("project.import-otio")["implemented"], true);
     assert_eq!(find("plugin.marketplace-refresh")["implemented"], true);
-    assert_eq!(find("plugin.marketplace-publish")["implemented"], true);
-    assert_eq!(find("plugin.marketplace-search")["implemented"], true);
+    assert_eq!(find("plugin.marketplace-info")["implemented"], true);
+    assert_eq!(find("plugin.marketplace-versions")["implemented"], true);
     assert_eq!(find("plugin.marketplace-install")["implemented"], true);
+    assert_eq!(find("plugin.marketplace-update")["implemented"], true);
+    assert_eq!(find("plugin.marketplace-publish")["implemented"], false);
+    assert!(commands
+        .iter()
+        .all(|entry| entry["command"] != "plugin.marketplace-search"));
     assert_eq!(find("resources")["implemented"], true);
     assert_eq!(find("get-skills")["implemented"], true);
 }
@@ -198,19 +203,24 @@ fn plugin_registry_commands_work_end_to_end() {
     ));
     let source = root.join("source");
     std::fs::create_dir_all(&source).unwrap();
-    std::fs::write(source.join("plugin.wasm"), b"fake wasm").unwrap();
+    std::fs::write(source.join("plugin.wasm"), b"\0asm\x01\0\0\0").unwrap();
     std::fs::write(
-        source.join("manifest.json"),
+        source.join("marketplace.json"),
         serde_json::to_string_pretty(&serde_json::json!({
-            "schema": "ninocut.plugin/v1",
+            "schema": "ninocut.plugin/v2",
             "id": "com.example.cli-test",
             "name": "CLI Test Plugin",
-            "version": "1.0.0",
-            "api_version": 1,
+            "type": "effect",
             "description": "A plugin used by the CLI integration test",
-            "capabilities": ["effect"],
-            "permissions": [],
-            "entrypoints": {"wasm": "plugin.wasm"}
+            "author": "NinoCut tests",
+            "license": "MIT",
+            "effect": {
+                "name": "CLI Test Effect",
+                "description": "Integration effect",
+                "params": [
+                    { "name": "amount", "type": "float", "default": 0.0, "min": -1.0, "max": 1.0 }
+                ]
+            }
         }))
         .unwrap(),
     )
@@ -228,11 +238,18 @@ fn plugin_registry_commands_work_end_to_end() {
         "plugin",
         "install",
         source.to_str().unwrap(),
+        "--version",
+        "1.2.3",
         "--json",
     ]);
     assert!(install.status.success(), "install failed: {:?}", install);
     let installed = serde_json::from_slice::<serde_json::Value>(&install.stdout).unwrap();
     assert_eq!(installed["ok"], true);
+    assert_eq!(installed["data"]["id"], "com.example.cli-test");
+    assert_eq!(installed["data"]["version"], "1.2.3");
+    assert_eq!(installed["data"]["tag"], serde_json::Value::Null);
+    assert_eq!(installed["data"]["repository"], serde_json::Value::Null);
+    assert_eq!(installed["data"]["type"], "effect");
     assert_eq!(installed["data"]["manifest"]["id"], "com.example.cli-test");
     assert_eq!(installed["data"]["enabled"], true);
 
@@ -240,6 +257,7 @@ fn plugin_registry_commands_work_end_to_end() {
     assert!(list.status.success());
     let listed = serde_json::from_slice::<serde_json::Value>(&list.stdout).unwrap();
     assert_eq!(listed["data"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["data"][0]["effect"]["name"], "CLI Test Effect");
 
     let disable = run_with_registry(&["plugin", "disable", "com.example.cli-test", "--json"]);
     assert!(disable.status.success());

@@ -44,7 +44,10 @@ use ninocut_install::{
     Version,
 };
 use ninocut_update::{plan_from_layout, SystemProcessBoundary, UpdateRequest, Updater};
-use ninocut_plugins::{InstalledPlugin, PluginError, PluginRegistry};
+use ninocut_plugins::{
+    InstalledPlugin, MarketplaceClient, MarketplaceConfig, MarketplaceError, PluginError,
+    PluginRegistry,
+};
 use ninocut_render::Backend;
 use ninocut_scene::{NodeKind, Scene, SceneSnapshot};
 use ninocut_verify::{compare, FrameImage, VerifyError};
@@ -484,9 +487,10 @@ fn capabilities() -> Vec<Capability> {
         "plugin.enable",
         "plugin.disable",
         "plugin.marketplace-refresh",
-        "plugin.marketplace-publish",
-        "plugin.marketplace-search",
+        "plugin.marketplace-info",
+        "plugin.marketplace-versions",
         "plugin.marketplace-install",
+        "plugin.marketplace-update",
         "render.start",
         "capture",
         "inspect",
@@ -3082,36 +3086,48 @@ fn dispatch_plugin(command: PluginCommand, output: Output) -> Result<(), ErrorIn
                 Ok(())
             }
         }
-        PluginCommand::Search { query } => {
-            let plugins = registry.search(&query).map_err(plugin_error)?;
+        PluginCommand::Search { query, cache } => {
+            let client = marketplace_client(cache, None)?;
+            let index = client.index_path();
+            let plugins = client.search_local(&query).map_err(marketplace_error)?;
+            let payload = serde_json::json!({
+                "query": query,
+                "index": index.display().to_string(),
+                "plugins": plugins,
+            });
             if output.is_json() {
-                output.success("plugin.search", &plugins)
+                output.success("plugin.search", &payload)
+            } else if plugins.is_empty() {
+                println!("No marketplace plugins matched `{query}`.");
+                Ok(())
             } else {
-                print_plugins(&plugins);
+                for entry in &plugins {
+                    println!("{:<32} {}", entry.name, entry.repository);
+                }
                 Ok(())
             }
         }
-        PluginCommand::Install { plugin } => {
-            let source = PathBuf::from(&plugin);
-            if !source.is_dir() {
+        PluginCommand::Install { path, version } => {
+            if !path.is_dir() {
                 return Err(ErrorInfo::new(
                     ErrorCode::NotFound,
                     format!(
-                        "no local plugin directory at `{plugin}`; use `plugin marketplace-install {plugin}` for signed marketplace plugins"
+                        "no local plugin directory at `{}`; use `plugin marketplace-install` for marketplace plugins",
+                        path.display()
                     ),
                 ));
             }
             let installed = registry
-                .install_from_dir(&source, false)
+                .install_local(&path, version.as_deref())
                 .map_err(plugin_error)?;
             if output.is_json() {
                 output.success("plugin.install", &installed)
             } else {
                 println!(
                     "installed {} {} from {}",
-                    installed.manifest.id,
-                    installed.manifest.version,
-                    source.display()
+                    installed.record.id,
+                    installed.record.version,
+                    path.display()
                 );
                 Ok(())
             }
@@ -3133,7 +3149,7 @@ fn dispatch_plugin(command: PluginCommand, output: Output) -> Result<(), ErrorIn
             } else {
                 println!(
                     "enabled {} {}",
-                    installed.manifest.id, installed.manifest.version
+                    installed.record.id, installed.record.version
                 );
                 Ok(())
             }
@@ -3145,290 +3161,196 @@ fn dispatch_plugin(command: PluginCommand, output: Output) -> Result<(), ErrorIn
             } else {
                 println!(
                     "disabled {} {}",
-                    installed.manifest.id, installed.manifest.version
+                    installed.record.id, installed.record.version
                 );
                 Ok(())
             }
         }
-        PluginCommand::MarketplaceRefresh {
-            index,
-            cache,
-            trust,
-            trust_file,
-        } => {
-            let client = marketplace_client(cache, &trust, trust_file.as_deref())?;
-            let report = client
-                .refresh(&ninocut_plugins::LocalFile::new(&index))
-                .map_err(marketplace_error)?;
-            let payload = serde_json::json!({
-                "index": report.index.display().to_string(),
-                "accepted": report.accepted,
-                "rejected": report.rejected,
-                "source": index.display().to_string(),
-            });
+        PluginCommand::MarketplaceRefresh { cache, repository } => {
+            let client = marketplace_client(cache, repository)?;
+            let report = client.refresh().map_err(marketplace_error)?;
             if output.is_json() {
-                output.success("plugin.marketplace-refresh", &payload)
+                output.success("plugin.marketplace-refresh", &report)
+            } else if report.unchanged {
+                println!(
+                    "marketplace index unchanged: {} plugin(s), sha {}",
+                    report.plugins, report.sha
+                );
+                Ok(())
             } else {
                 println!(
-                    "refreshed marketplace index: {} accepted, {} rejected -> {}",
-                    report.accepted,
-                    report.rejected,
+                    "refreshed marketplace index: {} plugin(s), sha {} -> {}",
+                    report.plugins,
+                    report.sha,
                     report.index.display()
                 );
                 Ok(())
             }
         }
-        PluginCommand::MarketplacePublish {
-            manifest,
-            payload,
-            index,
-            key_id,
-            signing_key,
-            generated,
-        } => {
-            let manifest = ninocut_plugins::PluginManifest::from_path(&manifest)
-                .map_err(plugin_error)?;
-            let mut seed = [0u8; 32];
-            let key_text = signing_key.trim();
-            if key_text.len() != 64 || !key_text.is_ascii() {
-                return Err(ErrorInfo::new(
-                    ErrorCode::InvalidArgument,
-                    "signing key must be 64 hexadecimal characters",
-                ));
-            }
-            for (index, byte) in seed.iter_mut().enumerate() {
-                *byte = u8::from_str_radix(&key_text[index * 2..index * 2 + 2], 16).map_err(
-                    |_| {
-                        ErrorInfo::new(
-                            ErrorCode::InvalidArgument,
-                            "signing key must be 64 hexadecimal characters",
-                        )
-                    },
-                )?;
-            }
-            let signing_key = ed25519_dalek::SigningKey::from_bytes(&seed);
-            let cache = index
-                .parent()
-                .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-            let client = ninocut_plugins::MarketplaceClient::new(
-                ninocut_plugins::IndexTrust::new(),
-                cache,
-            );
-            let request = ninocut_plugins::PublishRequest {
-                manifest: &manifest,
-                payload: &payload,
-                key_id: &key_id,
-                signing_key: &signing_key,
-                generated: &generated,
-            };
-            let report = client
-                .publish(&request, &index)
-                .map_err(marketplace_error)?;
-            let payload_json = serde_json::json!({
-                "index": report.index.display().to_string(),
-                "id": report.record.id,
-                "version": report.record.version,
-                "entrypoint": report.record.entrypoint,
-                "checksum": report.record.checksum,
-                "key_id": report.record.key_id,
-                "size": report.record.size,
-            });
+        PluginCommand::MarketplaceInfo { target, cache } => {
+            let client = marketplace_client(cache, None)?;
+            let info = client.info(&target).map_err(marketplace_error)?;
             if output.is_json() {
-                output.success("plugin.marketplace-publish", &payload_json)
+                output.success("plugin.marketplace-info", &info)
             } else {
                 println!(
-                    "published {} {} to {} (key {}, checksum {})",
-                    report.record.id,
-                    report.record.version,
-                    report.index.display(),
-                    report.record.key_id,
-                    report.record.checksum
+                    "{} ({})\n  repository: {}\n  id: {}\n  effect: {}",
+                    info.manifest.name,
+                    info.name,
+                    info.repository,
+                    info.manifest.id,
+                    info.manifest.effect.name
                 );
                 Ok(())
             }
-        }        PluginCommand::MarketplaceSearch {
-            query,
-            capability,
-            cache,
-            trust,
-            trust_file,
-        } => {
-            let client = marketplace_client(cache, &trust, trust_file.as_deref())?;
-            let mut filter = ninocut_plugins::MarketplaceQuery::new(query.clone());
-            if let Some(capability) = capability {
-                let parsed: ninocut_plugins::PluginCapability =
-                    serde_json::from_value(serde_json::Value::String(capability.clone()))
-                        .map_err(|_| {
-                            ErrorInfo::new(
-                                ErrorCode::InvalidArgument,
-                                format!("unknown plugin capability `{capability}`"),
-                            )
-                        })?;
-                filter = filter.with_capability(parsed);
-            }
-            let records = client.search(&filter).map_err(marketplace_error)?;
-            let payload = serde_json::json!({
-                "query": query,
-                "index": client.index_path().display().to_string(),
-                "records": records.iter().map(|record| record.record()).collect::<Vec<_>>(),
-            });
+        }
+        PluginCommand::MarketplaceVersions { target, cache } => {
+            let client = marketplace_client(cache, None)?;
+            let report = client.versions(&target).map_err(marketplace_error)?;
             if output.is_json() {
-                output.success("plugin.marketplace-search", &payload)
+                output.success("plugin.marketplace-versions", &report)
             } else {
-                println!(
-                    "{} marketplace record(s) for `{}`:",
-                    payload["records"].as_array().map_or(0, Vec::len),
-                    query
-                );
-                for record in &records {
-                    let record = record.record();
+                println!("{} ({})", report.name, report.repository);
+                for release in &report.versions {
+                    let latest = if release.latest { " latest" } else { "" };
+                    let prerelease = if release.prerelease { " prerelease" } else { "" };
                     println!(
-                        "  {} {} - {} (capabilities: {})",
-                        record.id,
-                        record.version,
-                        record.name,
-                        record
-                            .capabilities
-                            .iter()
-                            .map(|capability| format!("{capability:?}").to_ascii_lowercase())
-                            .collect::<Vec<_>>()
-                            .join(", ")
+                        "  {}{}{} (version {}, {} bytes)",
+                        release.tag,
+                        latest,
+                        prerelease,
+                        release.version,
+                        release.size.unwrap_or(0)
                     );
                 }
                 Ok(())
             }
         }
         PluginCommand::MarketplaceInstall {
-            plugin,
-            payload,
+            target,
+            version,
             cache,
-            trust,
-            trust_file,
         } => {
-            let client = marketplace_client(cache, &trust, trust_file.as_deref())?;
-            let index = client.cached().map_err(marketplace_error)?;
-            let record = index.find(&plugin).ok_or_else(|| {
-                ErrorInfo::new(
-                    ErrorCode::NotFound,
-                    format!("plugin `{plugin}` is not in the verified marketplace cache"),
-                )
-            })?;
-            let directory = payload.unwrap_or_else(|| client.index_path().parent().map_or_else(
-                || client.cache_dir().to_path_buf(),
-                Path::to_path_buf,
-            ));
-            let source = LocalPayloadDir::new(&directory);
+            let client = marketplace_client(cache, None)?;
             let installed = client
-                .install_into(record, &source, &registry)
+                .install(
+                    &registry,
+                    &target,
+                    marketplace_version_request(&version),
+                )
                 .map_err(marketplace_error)?;
             if output.is_json() {
                 output.success("plugin.marketplace-install", &installed)
             } else {
                 println!(
-                    "installed {} {} from marketplace payload {}",
-                    installed.manifest.id,
-                    installed.manifest.version,
-                    directory.display()
+                    "installed {} {} ({}) from {}",
+                    installed.record.id,
+                    installed.record.version,
+                    installed.record.tag.as_deref().unwrap_or("local"),
+                    installed
+                        .record
+                        .repository
+                        .as_deref()
+                        .unwrap_or("unknown")
                 );
                 Ok(())
             }
-        }    }
-}
-
-struct LocalPayloadDir {
-    directory: PathBuf,
-}
-
-impl LocalPayloadDir {
-    fn new(directory: &Path) -> Self {
-        Self {
-            directory: directory.to_path_buf(),
         }
+        PluginCommand::MarketplaceUpdate {
+            plugin,
+            version,
+            cache,
+        } => {
+            let client = marketplace_client(cache, None)?;
+            let installed = client
+                .update(&registry, &plugin, marketplace_version_request(&version))
+                .map_err(marketplace_error)?;
+            if output.is_json() {
+                output.success("plugin.marketplace-update", &installed)
+            } else {
+                println!(
+                    "updated {} to {} ({})",
+                    installed.record.id,
+                    installed.record.version,
+                    installed.record.tag.as_deref().unwrap_or("local")
+                );
+                Ok(())
+            }
+        }
+        PluginCommand::MarketplacePublish { .. } => Err(ErrorInfo::new(
+            ErrorCode::NotImplemented,
+            "plugin marketplace-publish is not implemented; plugin repositories are discovered through the NinoCut-marketplace GitHub topic",
+        )),
     }
 }
 
-impl ninocut_plugins::PayloadSource for LocalPayloadDir {
-    fn load(
-        &self,
-        record: &ninocut_plugins::VerifiedRecord,
-    ) -> Result<Vec<u8>, ninocut_plugins::MarketplaceError> {
-        use ninocut_plugins::MarketplaceError;
-
-        let data = record.record();
-        let candidates = [
-            format!("{}-{}.wasm", data.id, data.version),
-            format!("{}.wasm", data.id),
-            format!("{}-{}.bin", data.id, data.version),
-            format!("{}.bin", data.checksum),
-        ];
-        for name in candidates {
-            let path = self.directory.join(name);
-            if path.is_file() && record.verify_payload_file(&path).is_ok() {
-                return std::fs::read(&path).map_err(MarketplaceError::Io);
-            }
-        }
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(&self.directory)
-            .map_err(MarketplaceError::Io)?
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| path.is_file())
-            .take(4096)
-            .collect();
-        entries.sort();
-        for path in entries {
-            if record.verify_payload_file(&path).is_ok() {
-                return std::fs::read(&path).map_err(MarketplaceError::Io);
-            }
-        }
-        Err(MarketplaceError::NotFound(format!(
-            "no verified payload for `{}` in {}",
-            data.id,
-            self.directory.display()
-        )))
-    }
+fn plugin_cache_dir(cache: Option<PathBuf>) -> PathBuf {
+    cache
+        .or_else(|| {
+            std::env::var_os("NINOCUT_PLUGIN_CACHE")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(|| default_install_root().join("cache").join("marketplace"))
 }
 
 fn marketplace_client(
     cache: Option<PathBuf>,
-    keys: &[String],
-    trust_file: Option<&Path>,
-) -> Result<ninocut_plugins::MarketplaceClient, ErrorInfo> {
-    let mut trust = ninocut_plugins::IndexTrust::new();
-    let file = trust_file.map(Path::to_path_buf).or_else(|| {
-        let default = default_install_root()
-            .join("config")
-            .join("plugin-trust.json");
-        default.is_file().then_some(default)
-    });
-    if let Some(file) = file {
-        let raw = std::fs::read_to_string(&file)
-            .map_err(|error| ErrorInfo::io("read plugin trust file", error))?;
-        trust = ninocut_plugins::IndexTrust::from_json(&raw)
-            .map_err(|error| ErrorInfo::new(ErrorCode::InvalidArgument, error.to_string()))?;
+    repository: Option<String>,
+) -> Result<MarketplaceClient, ErrorInfo> {
+    let mut config = MarketplaceConfig::from_env(plugin_cache_dir(cache));
+    if let Some(repository) = repository {
+        config = config.with_repository(repository).map_err(marketplace_error)?;
     }
-    for entry in keys {
-        let Some((key_id, public_key)) = entry.split_once('=') else {
-            return Err(ErrorInfo::new(
-                ErrorCode::InvalidArgument,
-                format!("trust key `{entry}` must use ID=HEX"),
-            ));
-        };
-        trust
-            .add_key_hex(key_id.trim(), public_key.trim())
-            .map_err(|error| ErrorInfo::new(ErrorCode::InvalidArgument, error.to_string()))?;
-    }
-    if trust.is_empty() {
-        return Err(ErrorInfo::new(
-            ErrorCode::InvalidArgument,
-            "no marketplace trust keys; pass --trust ID=HEX or --trust-file",
-        ));
-    }
-    let cache = cache.unwrap_or_else(|| default_install_root().join("cache").join("marketplace"));
-    Ok(ninocut_plugins::MarketplaceClient::new(trust, cache))
+    Ok(MarketplaceClient::new(config))
 }
 
-fn marketplace_error(error: ninocut_plugins::MarketplaceError) -> ErrorInfo {
-    ErrorInfo::new(ErrorCode::InvalidState, error.to_string())
+fn marketplace_version_request(version: &str) -> Option<&str> {
+    ninocut_plugins::normalize_version_request(Some(version))
+}
+
+fn marketplace_error(error: MarketplaceError) -> ErrorInfo {
+    let code = match &error {
+        MarketplaceError::NotFound(_) => ErrorCode::NotFound,
+        MarketplaceError::AlreadyInstalled(_) => ErrorCode::InvalidState,
+        MarketplaceError::Io(_)
+        | MarketplaceError::Network(_)
+        | MarketplaceError::Http { .. } => ErrorCode::Io,
+        _ => ErrorCode::InvalidArgument,
+    };
+    ErrorInfo::new(code, error.to_string())
+}
+fn parse_effect_params(
+    manifest: &ninocut_plugins::PluginManifest,
+    raw: &str,
+) -> Result<Vec<u8>, ErrorInfo> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        return manifest.encode_params_json(trimmed).map_err(|error| {
+            ErrorInfo::new(ErrorCode::InvalidArgument, error.to_string())
+        });
+    }
+    if trimmed.len() % 2 != 0 || !trimmed.is_ascii() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "effect params must be a JSON object or an even number of hexadecimal characters",
+        ));
+    }
+    let mut params = Vec::with_capacity(trimmed.len() / 2);
+    for index in (0..trimmed.len()).step_by(2) {
+        params.push(
+            u8::from_str_radix(&trimmed[index..index + 2], 16).map_err(|_| {
+                ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "effect params must be a JSON object or hexadecimal",
+                )
+            })?,
+        );
+    }
+    Ok(params)
 }
 struct PostEffect {
     effect: ninocut_plugins::WasmEffect,
@@ -3436,34 +3358,17 @@ struct PostEffect {
 }
 
 impl PostEffect {
-    fn load(plugin: &str, params_hex: &str) -> Result<Self, ErrorInfo> {
+    fn load(plugin: &str, params_arg: &str) -> Result<Self, ErrorInfo> {
         let registry = PluginRegistry::new(plugin_root()).map_err(plugin_error)?;
         let installed = registry.get(plugin).map_err(plugin_error)?;
         let host = ninocut_plugins::WasmHost::new(ninocut_plugins::EffectLimits::default())
             .map_err(|error| {
                 ErrorInfo::new(ErrorCode::InvalidState, format!("effect host: {error}"))
             })?;
-        let effect = host.load(&installed, &[]).map_err(|error| {
+        let effect = host.load(&installed).map_err(|error| {
             ErrorInfo::new(ErrorCode::InvalidState, format!("load effect: {error}"))
         })?;
-        let hex = params_hex.trim();
-        if hex.len() % 2 != 0 || !hex.is_ascii() {
-            return Err(ErrorInfo::new(
-                ErrorCode::InvalidArgument,
-                "effect params must be an even number of hexadecimal characters",
-            ));
-        }
-        let mut params = Vec::with_capacity(hex.len() / 2);
-        for index in (0..hex.len()).step_by(2) {
-            params.push(
-                u8::from_str_radix(&hex[index..index + 2], 16).map_err(|_| {
-                    ErrorInfo::new(
-                        ErrorCode::InvalidArgument,
-                        "effect params must be hexadecimal",
-                    )
-                })?,
-            );
-        }
+        let params = parse_effect_params(&installed.manifest, params_arg)?;
         Ok(Self { effect, params })
     }
 
@@ -4981,8 +4886,8 @@ const BUNDLED_ASSETS: &[(&str, &[u8])] = &[
         include_bytes!("../../../schemas/plugin-manifest.schema.json"),
     ),
     (
-        "schemas/plugin-index.schema.json",
-        include_bytes!("../../../schemas/plugin-index.schema.json"),
+        "schemas/plugin-marketplace-index.schema.json",
+        include_bytes!("../../../schemas/plugin-marketplace-index.schema.json"),
     ),
     (
         "schemas/inspection-report.schema.json",
@@ -6175,17 +6080,17 @@ fn print_plugins(plugins: &[InstalledPlugin]) {
         return;
     }
     for plugin in plugins {
-        let state = if plugin.enabled { "enabled" } else { "disabled" };
-        let capabilities = plugin
-            .manifest
-            .capabilities
-            .iter()
-            .map(|capability| capability.as_str())
-            .collect::<Vec<_>>()
-            .join(",");
+        let state = if plugin.record.enabled {
+            "enabled"
+        } else {
+            "disabled"
+        };
         println!(
-            "{:<28} {:<10} {:<9} {}",
-            plugin.manifest.id, plugin.manifest.version, state, capabilities
+            "{:<28} {:<12} {:<9} {}",
+            plugin.record.id,
+            plugin.record.version,
+            state,
+            plugin.manifest.effect.name
         );
     }
 }

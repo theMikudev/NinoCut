@@ -1,29 +1,24 @@
 [package]
 name = "ninocut-plugins"
-description = "Plugin manifests, capabilities, and hosts for NinoCut"
+description = "Effect-only plugin manifests, local registry, GitHub marketplace client, and sandboxed WebAssembly host"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["native", "wasm"]
-# Sandboxed WebAssembly effect host. The manifest, registry, and signed index
-# build without it (--no-default-features).
+default = ["wasm"]
+# Sandboxed WebAssembly effect host. The manifest, registry, and marketplace
+# client build without it (--no-default-features).
 wasm = ["dep:wasmtime"]
-# Opt-in in-process C ABI effect host. Native plugins are less trusted than
-# WASM plugins; see src/native/mod.rs.
-native = ["dep:libloading"]
 
 [dependencies]
 blake3 = "1"
-# Ed25519 verification for the signed marketplace index.
-ed25519-dalek = "2.2"
-# Dynamic library loading for the opt-in native effect host.
-libloading = { version = "0.8", optional = true }
 ninocut-core.workspace = true
 semver = "1"
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+ureq.workspace = true
 # Cranelift JIT sandbox without WASI, networking, filesystem, or process APIs.
 wasmtime = { version = "34", optional = true, default-features = false, features = [
     "cranelift",
@@ -31,3 +26,6 @@ wasmtime = { version = "34", optional = true, default-features = false, features
     "std",
     "wat",
 ] }
+
+[dev-dependencies]
+wat = "1"

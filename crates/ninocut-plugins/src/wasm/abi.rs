@@ -23,12 +23,21 @@
 //! Pixel buffers are RGBA8, row-major, tightly packed with no row padding and
 //! premultiplied alpha (the host does not convert; effects see what the caller
 //! supplies). `in_len` is always `width * height * 4`. Parameters are an opaque
-//! caller-defined blob; the ABI only fixes its pointer and length.
+//! caller-defined blob (the CLI packs declared float parameters as
+//! little-endian f32 values in declaration order); the ABI only fixes its
+//! pointer and length.
 //!
 //! The host allocates the input and parameter buffers through `alloc`, copies
-//! the bytes in, calls `process` once, validates the descriptor, copies the
-//! output out, and then calls `dealloc` for the input and parameter buffers.
-//! The output buffer is owned by the guest until the instance is dropped.
+//! the bytes in, and calls `process` once. The guest allocates its output
+//! buffer through `alloc` after those buffers and returns a result descriptor.
+//! After the host validates the descriptor and copies the output into host
+//! memory, it calls `dealloc` for the output, parameters, and input buffers in
+//! strict reverse allocation order (stack/LIFO order) so a deterministic stack
+//! allocator can reclaim all buffers between frames. On a guest success path
+//! the deallocation order is always output, parameters, input.
+//!
+//! Installed plugins use `ninocut.plugin/v2` metadata (`type: "effect"`) and
+//! the fixed `plugin.wasm` entrypoint; there are no permission grants.
 //!
 //! The sandbox provides no WASI, no networking, no filesystem, no clocks, no
 //! randomness, and no process control. Only one host function is linked:

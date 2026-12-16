@@ -11,21 +11,13 @@ use std::fmt;
 pub enum HostError {
     /// The plugin is installed but disabled in the registry.
     Disabled(String),
-    /// The manifest does not declare the capability the entrypoint needs.
-    MissingCapability {
-        plugin: String,
-        capability: &'static str,
-    },
-    /// The manifest declares a permission the embedder did not grant.
-    MissingPermission {
-        plugin: String,
-        permission: &'static str,
-    },
-    /// The manifest has no checksum and the host requires one.
+    /// The plugin is not an `effect` plugin.
+    NotEffect(String),
+    /// The installed record has no checksum and the host requires one.
     UnsignedPlugin(String),
-    /// The entrypoint bytes do not match the manifest checksum.
+    /// The entrypoint bytes do not match the installed record checksum.
     Checksum(String),
-    /// The entrypoint path escapes the plugin directory.
+    /// The entrypoint path is a symlink or escapes the plugin directory.
     UnsafeEntrypoint(String),
     /// The manifest is invalid or unsupported.
     Manifest(String),
@@ -59,8 +51,7 @@ impl HostError {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::Disabled(_) => "plugin.disabled",
-            Self::MissingCapability { .. } => "plugin.missing_capability",
-            Self::MissingPermission { .. } => "plugin.missing_permission",
+            Self::NotEffect(_) => "plugin.not_effect",
             Self::UnsignedPlugin(_) => "plugin.unsigned",
             Self::Checksum(_) => "plugin.checksum",
             Self::UnsafeEntrypoint(_) => "plugin.unsafe_path",
@@ -84,17 +75,10 @@ impl fmt::Display for HostError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Disabled(id) => write!(formatter, "plugin `{id}` is disabled"),
-            Self::MissingCapability { plugin, capability } => write!(
-                formatter,
-                "plugin `{plugin}` does not declare the `{capability}` capability"
-            ),
-            Self::MissingPermission { plugin, permission } => write!(
-                formatter,
-                "plugin `{plugin}` requires the `{permission}` permission, which was not granted"
-            ),
+            Self::NotEffect(id) => write!(formatter, "plugin `{id}` is not an effect plugin"),
             Self::UnsignedPlugin(id) => write!(
                 formatter,
-                "plugin `{id}` has no checksum and the host requires signed plugins"
+                "plugin `{id}` has no checksum and the host requires verified plugins"
             ),
             Self::Checksum(message) => write!(formatter, "checksum failure: {message}"),
             Self::UnsafeEntrypoint(message) => write!(formatter, "unsafe entrypoint: {message}"),

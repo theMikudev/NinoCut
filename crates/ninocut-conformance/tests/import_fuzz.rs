@@ -107,17 +107,27 @@ fn html_compile_never_panics_on_mutations() {
 
 fn valid_manifest() -> Value {
     json!({
-        "schema": "ninocut.plugin/v1",
+        "schema": "ninocut.plugin/v2",
         "id": "com.example.blur",
         "name": "Blur Pro",
-        "version": "1.2.3",
-        "api_version": 1,
+        "type": "effect",
         "description": "Golden conformance effect",
         "author": "NinoCut",
         "license": "MIT",
-        "capabilities": ["effect"],
-        "permissions": ["gpu"],
-        "entrypoints": { "wasm": "blur.wasm" }
+        "effect": {
+            "name": "Blur",
+            "description": "Gaussian blur",
+            "params": [
+                {
+                    "name": "radius",
+                    "type": "float",
+                    "default": 0.5,
+                    "min": 0.0,
+                    "max": 1.0,
+                    "description": "Blur radius"
+                }
+            ]
+        }
     })
 }
 
@@ -154,31 +164,41 @@ fn plugin_manifest_parsing_never_panics_on_mutations() {
     value["schema"] = json!("ninocut.plugin/v99");
     malformed.push(value);
     let mut value = valid_manifest();
-    value["version"] = json!("not-semver");
-    malformed.push(value);
-    let mut value = valid_manifest();
-    value["api_version"] = json!(99);
+    value["type"] = json!("renderer");
     malformed.push(value);
     let mut value = valid_manifest();
     value["name"] = json!("   ");
     malformed.push(value);
-    let mut value = valid_manifest();
-    value["capabilities"] = json!([]);
+    value = valid_manifest();
+    value["capabilities"] = json!(["effect"]);
     malformed.push(value);
     let mut value = valid_manifest();
-    value["entrypoints"] = json!({});
+    value["effect"] = json!(null);
     malformed.push(value);
     let mut value = valid_manifest();
-    value["checksum"] = json!("xyz");
+    value["effect"]["name"] = json!("");
     malformed.push(value);
     let mut value = valid_manifest();
-    value["capabilities"] = json!(["teleport"]);
+    value["effect"]["params"][0]["name"] = json!("1bad");
     malformed.push(value);
     let mut value = valid_manifest();
-    value["permissions"] = json!(["root"]);
+    value["effect"]["params"][0]["type"] = json!("int");
     malformed.push(value);
     let mut value = valid_manifest();
-    value["entrypoints"] = json!({ "wasm": "../escape.wasm" });
+    value["effect"]["params"][0]["min"] = json!(2.0);
+    malformed.push(value);
+    let mut value = valid_manifest();
+    value["effect"]["params"][0]["default"] = json!(5.0);
+    malformed.push(value);
+    let mut value = valid_manifest();
+    value["id"] = json!("../escape");
+    malformed.push(value);
+    let mut value = valid_manifest();
+    let duplicate = valid_manifest();
+    value["effect"]["params"] = json!([
+        duplicate["effect"]["params"][0].clone(),
+        duplicate["effect"]["params"][0].clone()
+    ]);
     malformed.push(value);
 
     for (index, value) in malformed.iter().enumerate() {

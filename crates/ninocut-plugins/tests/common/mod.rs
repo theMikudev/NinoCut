@@ -1,13 +1,18 @@
-//! Shared fixtures for the plugin integration tests.
+//! Shared fixtures and a loopback mock HTTP server for plugin tests.
 
 #![allow(dead_code)]
 
 use std::fs;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use ninocut_plugins::manifest::{
-    file_checksum, Entrypoints, PluginCapability, PluginManifest, PluginPermission, PLUGIN_SCHEMA,
+    EffectMetadata, EffectParam, PluginManifest, PLUGIN_SCHEMA,
 };
 use ninocut_plugins::{InstalledPlugin, PluginRegistry};
 
@@ -23,6 +28,11 @@ pub fn temp_root(label: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).expect("create temporary plugin root");
     root
+}
+
+/// Compiles a WAT fixture into a WebAssembly binary.
+pub fn compile_wat(wat: &str) -> Vec<u8> {
+    wat::parse_str(wat).expect("compile WAT fixture")
 }
 
 /// A 2x2 effect that XORs every RGB channel with `params[0]` and copies alpha.
@@ -76,6 +86,53 @@ pub const EFFECT_WAT: &str = r#"
           (i32.add (local.get $out) (i32.add (local.get $index) (i32.const 3)))
           (i32.load8_u (i32.add (local.get $input) (i32.add (local.get $index) (i32.const 3)))))
         (local.set $index (i32.add (local.get $index) (i32.const 4)))
+        (br $loop)))
+    (i32.store (i32.const 64) (i32.const 0))
+    (i32.store (i32.const 68) (local.get $out))
+    (i32.store (i32.const 72) (local.get $len))
+    (i32.store (i32.const 76) (local.get $width))
+    (i32.store (i32.const 80) (local.get $height))
+    (i32.const 64)))
+"#;
+
+/// Copies input to a bump-allocated output and records every `dealloc` pointer
+/// through `env.ninocut_trace`, zeroing the first byte of the freed buffer.
+/// Used to assert output/params/input reverse deallocation order and that the
+/// host copies output before calling `dealloc`.
+pub const DEALLOC_ORDER_WAT: &str = r#"
+(module
+  (import "env" "ninocut_trace" (func $trace (param i32 i32)))
+  (memory (export "memory") 1)
+  (global $heap (mut i32) (i32.const 1024))
+  (func $alloc_impl (param $len i32) (result i32)
+    (local $pointer i32)
+    (local.set $pointer (global.get $heap))
+    (global.set $heap
+      (i32.and
+        (i32.add
+          (i32.add (local.get $pointer) (local.get $len))
+          (i32.const 7))
+        (i32.const -8)))
+    (local.get $pointer))
+  (func (export "alloc") (param $len i32) (result i32)
+    (call $alloc_impl (local.get $len)))
+  (func (export "dealloc") (param $pointer i32) (param $len i32)
+    (call $trace (i32.const 2) (local.get $pointer))
+    (i32.store8 (local.get $pointer) (i32.const 0)))
+  (func (export "process")
+    (param $input i32) (param $len i32) (param $width i32) (param $height i32)
+    (param $params i32) (param $params_len i32)
+    (result i32)
+    (local $out i32) (local $index i32)
+    (local.set $out (call $alloc_impl (local.get $len)))
+    (local.set $index (i32.const 0))
+    (block $done
+      (loop $loop
+        (br_if $done (i32.ge_u (local.get $index) (local.get $len)))
+        (i32.store8
+          (i32.add (local.get $out) (local.get $index))
+          (i32.load8_u (i32.add (local.get $input) (local.get $index))))
+        (local.set $index (i32.add (local.get $index) (i32.const 1)))
         (br $loop)))
     (i32.store (i32.const 64) (i32.const 0))
     (i32.store (i32.const 68) (local.get $out))
@@ -168,6 +225,58 @@ pub const INCOMPLETE_WAT: &str = r#"
     (i32.const 64)))
 "#;
 
+/// Builds effect-only metadata with optional params.
+pub fn effect_manifest(id: &str, params: Vec<EffectParam>) -> PluginManifest {
+    PluginManifest {
+        schema: PLUGIN_SCHEMA.to_string(),
+        id: id.to_string(),
+        name: format!("Test plugin {id}"),
+        plugin_type: "effect".to_string(),
+        description: "Integration fixture".to_string(),
+        author: "NinoCut tests".to_string(),
+        license: "MIT".to_string(),
+        effect: EffectMetadata {
+            name: "Test Effect".to_string(),
+            description: "Integration fixture effect".to_string(),
+            params,
+        },
+    }
+}
+
+/// Builds one float parameter.
+pub fn float_param(name: &str, default: f32, min: Option<f32>, max: Option<f32>) -> EffectParam {
+    EffectParam {
+        name: name.to_string(),
+        param_type: "float".to_string(),
+        default,
+        min,
+        max,
+        description: String::new(),
+    }
+}
+
+/// Writes a local plugin source directory with `marketplace.json` and
+/// `plugin.wasm`.
+pub fn plugin_source(
+    root: &std::path::Path,
+    manifest: &PluginManifest,
+    wasm: &[u8],
+    readme: Option<&str>,
+) -> PathBuf {
+    let source = root.join("source");
+    fs::create_dir_all(&source).expect("create plugin source");
+    fs::write(source.join("plugin.wasm"), wasm).expect("write plugin.wasm");
+    if let Some(readme) = readme {
+        fs::write(source.join("README.md"), readme).expect("write README.md");
+    }
+    fs::write(
+        source.join("marketplace.json"),
+        serde_json::to_string_pretty(manifest).expect("serialize metadata"),
+    )
+    .expect("write marketplace.json");
+    source
+}
+
 /// An installed plugin plus its temporary root; dropping it removes the files.
 pub struct Fixture {
     pub root: PathBuf,
@@ -186,14 +295,7 @@ impl Fixture {
 
     /// Appends a byte to the installed payload, invalidating its checksum.
     pub fn tamper_payload(&mut self) {
-        let entrypoint = self
-            .plugin
-            .manifest
-            .entrypoints
-            .wasm
-            .clone()
-            .expect("fixture has a wasm entrypoint");
-        let path = self.plugin.path.join(entrypoint);
+        let path = self.plugin.wasm_path();
         let mut bytes = fs::read(&path).expect("read installed payload");
         bytes.push(b'\n');
         fs::write(&path, bytes).expect("write tampered payload");
@@ -206,87 +308,172 @@ impl Drop for Fixture {
     }
 }
 
-fn build_manifest(
-    id: &str,
-    capabilities: Vec<PluginCapability>,
-    permissions: Vec<PluginPermission>,
-    checksum: Option<String>,
-) -> PluginManifest {
-    PluginManifest {
-        schema: PLUGIN_SCHEMA.to_string(),
-        id: id.to_string(),
-        name: format!("Test plugin {id}"),
-        version: "1.0.0".to_string(),
-        api_version: 1,
-        description: "Integration fixture".to_string(),
-        author: "NinoCut tests".to_string(),
-        license: "MIT".to_string(),
-        capabilities,
-        permissions,
-        entrypoints: Entrypoints {
-            native: None,
-            wasm: Some("effect.wasm".to_string()),
-        },
-        checksum,
-        signature: None,
-    }
+/// Creates, installs, and enables a plugin fixture from WAT.
+pub fn fixture(label: &str, id: &str, wat: &str) -> Fixture {
+    fixture_with_manifest(label, effect_manifest(id, Vec::new()), wat)
 }
 
-/// Writes a plugin source directory with `wat` as `effect.wasm`.
-pub fn plugin_source(
-    root: &std::path::Path,
-    id: &str,
-    capabilities: Vec<PluginCapability>,
-    permissions: Vec<PluginPermission>,
-    wat: &str,
-    checksum: bool,
-) -> PathBuf {
-    let source = root.join("source");
-    fs::create_dir_all(&source).expect("create plugin source");
-    fs::write(source.join("effect.wasm"), wat).expect("write wasm payload");
-    let digest = if checksum {
-        Some(file_checksum(&source.join("effect.wasm")).expect("hash payload"))
-    } else {
-        None
-    };
-    let manifest = build_manifest(id, capabilities, permissions, digest);
-    fs::write(
-        source.join("manifest.json"),
-        serde_json::to_string_pretty(&manifest).expect("serialize manifest"),
-    )
-    .expect("write manifest");
-    source
-}
-
-/// Creates, installs, and enables a plugin fixture.
-pub fn fixture(
-    label: &str,
-    id: &str,
-    capabilities: Vec<PluginCapability>,
-    permissions: Vec<PluginPermission>,
-    wat: &str,
-) -> Fixture {
-    fixture_with_checksum(label, id, capabilities, permissions, wat, true)
-}
-
-/// Creates and installs a plugin fixture, optionally without a checksum.
-pub fn fixture_with_checksum(
-    label: &str,
-    id: &str,
-    capabilities: Vec<PluginCapability>,
-    permissions: Vec<PluginPermission>,
-    wat: &str,
-    checksum: bool,
-) -> Fixture {
+/// Creates, installs, and enables a plugin fixture with explicit metadata.
+pub fn fixture_with_manifest(label: &str, manifest: PluginManifest, wat: &str) -> Fixture {
     let root = temp_root(label);
-    let source = plugin_source(&root, id, capabilities, permissions, wat, checksum);
+    let wasm = compile_wat(wat);
+    let source = plugin_source(&root, &manifest, &wasm, None);
     let registry = PluginRegistry::new(root.join("registry")).expect("create registry");
     let plugin = registry
-        .install_from_dir(&source, checksum)
+        .install_local(&source, Some("1.0.0"))
         .expect("install plugin");
     Fixture {
         root,
         registry,
         plugin,
+    }
+}
+
+/// Minimal HTTP response used by [`MockServer`].
+#[derive(Debug, Clone)]
+pub struct MockResponse {
+    pub status: u16,
+    pub body: Vec<u8>,
+    pub content_type: String,
+    pub declared_content_length: Option<u64>,
+}
+
+impl MockResponse {
+    pub fn ok_json(body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            status: 200,
+            body: body.into(),
+            content_type: "application/json".to_string(),
+            declared_content_length: None,
+        }
+    }
+
+    pub fn ok_bytes(body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            status: 200,
+            body: body.into(),
+            content_type: "application/octet-stream".to_string(),
+            declared_content_length: None,
+        }
+    }
+
+    pub fn not_found() -> Self {
+        Self {
+            status: 404,
+            body: b"not found".to_vec(),
+            content_type: "text/plain".to_string(),
+            declared_content_length: None,
+        }
+    }
+}
+
+/// Loopback HTTP server for deterministic marketplace client tests.
+pub struct MockServer {
+    addr: SocketAddr,
+    shutdown: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+    requests: Arc<Mutex<Vec<String>>>,
+}
+
+impl MockServer {
+    pub fn start<F>(handler: F) -> Self
+    where
+        F: Fn(&str) -> MockResponse + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock HTTP server");
+        listener
+            .set_nonblocking(true)
+            .expect("set nonblocking mock server");
+        let addr = listener.local_addr().expect("mock server address");
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let thread_shutdown = Arc::clone(&shutdown);
+        let thread_requests = Arc::clone(&requests);
+        let handler = Arc::new(handler);
+        let handle = thread::spawn(move || {
+            while !thread_shutdown.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        let mut buffer = Vec::new();
+                        let mut chunk = [0u8; 1024];
+                        loop {
+                            match stream.read(&mut chunk) {
+                                Ok(0) => break,
+                                Ok(count) => {
+                                    buffer.extend_from_slice(&chunk[..count]);
+                                    if buffer.windows(4).any(|window| window == b"\r\n\r\n") {
+                                        break;
+                                    }
+                                    if buffer.len() > 64 * 1024 {
+                                        break;
+                                    }
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        let text = String::from_utf8_lossy(&buffer);
+                        let request_line = text.lines().next().unwrap_or("");
+                        let mut parts = request_line.split_whitespace();
+                        let method = parts.next().unwrap_or("GET").to_string();
+                        let target = parts.next().unwrap_or("/").to_string();
+                        thread_requests
+                            .lock()
+                            .expect("request log")
+                            .push(format!("{method} {target}"));
+                        let response = handler(&target);
+                        let reason = match response.status {
+                            200 => "OK",
+                            404 => "Not Found",
+                            500 => "Internal Server Error",
+                            _ => "Status",
+                        };
+                        let length = response
+                            .declared_content_length
+                            .unwrap_or(response.body.len() as u64);
+                        let head = format!(
+                            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            response.status, reason, response.content_type, length
+                        );
+                        let _ = stream.set_nodelay(true);
+                        let _ = stream.write_all(head.as_bytes());
+                        let _ = stream.write_all(&response.body);
+                        let _ = stream.flush();
+                        let _ = stream.shutdown(std::net::Shutdown::Write);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            addr,
+            shutdown,
+            handle: Some(handle),
+            requests,
+        }
+    }
+
+    pub fn base_url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    pub fn url(&self, path: &str) -> String {
+        format!("http://{}{}", self.addr, path)
+    }
+
+    pub fn requests(&self) -> Vec<String> {
+        self.requests.lock().expect("request log").clone()
+    }
+}
+
+impl Drop for MockServer {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
     }
 }

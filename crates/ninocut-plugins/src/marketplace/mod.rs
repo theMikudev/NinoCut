@@ -1,22 +1,26 @@
-//! Signed marketplace index client: refresh, search, download, install, publish.
+//! GitHub-hosted effect-plugin marketplace client.
 //!
-//! The client models a local index file plus optional feeds. It never performs
-//! network access: callers provide index and payload bytes through the
-//! [`IndexSource`] and [`PayloadSource`] traits, so a future HTTP transport can
-//! live in the CLI without changing this crate.
-//!
-//! Trust rules are shared with [`crate::index`]: records must be signed by a
-//! key in the local [`IndexTrust`], and unsigned, unknown-key, tampered, or
-//! structurally invalid records are reported as rejected and never exposed.
-//! Index and payload writes are atomic: bytes go to a sibling `.tmp` file that
-//! is renamed over the target, so a crash never leaves a half-written index or
-//! payload in place.
+//! The main index (`ninocut.marketplace-index/v1`) is cached locally; explicit
+//! network commands refresh the cache and fetch repository metadata and GitHub
+//! Releases. No background network access is performed.
 
 mod client;
-mod source;
+mod error;
+mod index;
+mod release;
 
 pub use client::{
-    build_record, MarketplaceClient, MarketplaceError, MarketplaceQuery, PublishReport,
-    PublishRequest, RefreshReport, INDEX_FILE, MAX_INDEX_BYTES, MAX_PAYLOAD_BYTES,
+    normalize_version_request, CacheMeta, MarketplaceClient, MarketplaceConfig, PluginInfo,
+    RefreshReport, VersionsReport, CACHE_INDEX_FILE, CACHE_META_FILE, DEFAULT_API_BASE,
+    DEFAULT_RAW_BASE, MAX_CONTENTS_RESPONSE_BYTES, MAX_INDEX_BYTES, MAX_META_BYTES,
 };
-pub use source::{IndexSource, LocalFile, MemoryIndex, MemoryPayloads, PayloadSource};
+pub use error::MarketplaceError;
+pub use index::{
+    MarketplaceEntry, MarketplaceIndex, RepositoryRef, ResolvedEntry,
+    DEFAULT_MARKETPLACE_REF, DEFAULT_MARKETPLACE_REPOSITORY, MARKETPLACE_INDEX_SCHEMA,
+    MAX_INDEX_ENTRIES,
+};
+pub use release::{
+    PluginRelease, ReleaseAssetInfo, MAX_RELEASES, MAX_RELEASE_API_BYTES, MAX_RELEASE_PAGES,
+    RELEASES_PER_PAGE,
+};

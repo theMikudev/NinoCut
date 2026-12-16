@@ -13,8 +13,8 @@ use ninocut_core::{
 };
 use ninocut_engine::{InteractionState, Project};
 use ninocut_plugins::{
-    Entrypoints, MarketplaceIndex, PluginCapability, PluginManifest, PluginPermission, PluginRecord,
-    INDEX_SCHEMA, PLUGIN_API_VERSION, PLUGIN_SCHEMA,
+    EffectMetadata, EffectParam, MarketplaceEntry, MarketplaceIndex, PluginManifest,
+    MARKETPLACE_INDEX_SCHEMA, PLUGIN_SCHEMA,
 };
 use ninocut_scene::{
     CornerRadii, Effect, Gradient, GradientStop, ImageFit, Mask, MaskId, MaskShape, Node,
@@ -519,44 +519,40 @@ fn fixture_manifest() -> PluginManifest {
         schema: PLUGIN_SCHEMA.to_string(),
         id: "com.example.blur".to_string(),
         name: "Blur Pro".to_string(),
-        version: "1.2.3".to_string(),
-        api_version: PLUGIN_API_VERSION,
+        plugin_type: "effect".to_string(),
         description: "Gaussian blur effect".to_string(),
         author: "Example".to_string(),
         license: "MIT".to_string(),
-        capabilities: vec![PluginCapability::Effect, PluginCapability::Renderer],
-        permissions: vec![PluginPermission::Gpu],
-        entrypoints: Entrypoints {
-            native: None,
-            wasm: Some("blur.wasm".to_string()),
+        effect: EffectMetadata {
+            name: "Blur".to_string(),
+            description: "Gaussian blur".to_string(),
+            params: vec![EffectParam {
+                name: "radius".to_string(),
+                param_type: "float".to_string(),
+                default: 0.5,
+                min: Some(0.0),
+                max: Some(1.0),
+                description: "Blur radius".to_string(),
+            }],
         },
-        checksum: Some("ab".repeat(32)),
-        signature: Some("cd".repeat(64)),
     };
     manifest.validate().expect("valid manifest");
     manifest
 }
 
 fn fixture_index() -> MarketplaceIndex {
-    let record = PluginRecord {
-        id: "com.example.blur".to_string(),
-        name: "Blur Pro".to_string(),
-        version: "1.0.0".to_string(),
-        description: "Gaussian blur".to_string(),
-        author: "Example".to_string(),
-        license: "MIT".to_string(),
-        capabilities: vec![PluginCapability::Effect],
-        permissions: vec![PluginPermission::Gpu],
-        entrypoint: "blur.wasm".to_string(),
-        checksum: "ab".repeat(32),
-        size: Some(1024),
-        key_id: "acme-2026".to_string(),
-        signature: Some("cd".repeat(64)),
-    };
     MarketplaceIndex {
-        schema: INDEX_SCHEMA.to_string(),
-        generated: "2026-12-15T00:00:00Z".to_string(),
-        plugins: vec![record],
+        schema: MARKETPLACE_INDEX_SCHEMA.to_string(),
+        plugins: vec![
+            MarketplaceEntry {
+                name: "blur".to_string(),
+                repository: "https://github.com/example/blur".to_string(),
+            },
+            MarketplaceEntry {
+                name: "brightness".to_string(),
+                repository: "https://github.com/example/brightness".to_string(),
+            },
+        ],
     }
 }
 
@@ -698,45 +694,32 @@ fn plugin_manifest_documents_validate() {
     let manifest = fixture_manifest();
     let document = serde_json::to_value(&manifest).expect("manifest value");
     validate("plugin-manifest", &document);
-    assert_eq!(document["entrypoints"]["native"], Value::Null);
-    assert_eq!(document["api_version"], 1);
+    assert_eq!(document["schema"], "ninocut.plugin/v2");
+    assert_eq!(document["type"], "effect");
+    assert_eq!(document["effect"]["params"][0]["type"], "float");
 
-    let mut nullish = fixture_manifest();
-    nullish.checksum = None;
-    nullish.signature = None;
-    nullish.entrypoints = Entrypoints {
-        native: Some("blur.dll".to_string()),
-        wasm: None,
-    };
-    nullish.validate().expect("nullish manifest is valid");
-    let nullish_document = serde_json::to_value(&nullish).expect("nullish manifest value");
-    validate("plugin-manifest", &nullish_document);
-    assert_eq!(nullish_document["checksum"], Value::Null);
-    assert_eq!(nullish_document["signature"], Value::Null);
-    assert_eq!(nullish_document["entrypoints"]["wasm"], Value::Null);
+    let mut optional = fixture_manifest();
+    optional.description = String::new();
+    optional.author = String::new();
+    optional.license = String::new();
+    optional.effect.description = String::new();
+    optional.effect.params.clear();
+    let optional_document = serde_json::to_value(&optional).expect("optional manifest value");
+    validate("plugin-manifest", &optional_document);
+    assert!(optional_document["description"].is_string());
+    assert!(optional_document["effect"]["params"].is_array());
 }
 
 #[test]
-fn plugin_index_documents_validate() {
+fn plugin_marketplace_index_documents_validate() {
     let index = fixture_index();
     let document = serde_json::to_value(&index).expect("index value");
-    validate("plugin-index", &document);
+    validate("plugin-marketplace-index", &document);
 
     let raw = serde_json::to_string(&index).expect("index JSON");
     let loaded = MarketplaceIndex::from_json(&raw).expect("loader accepts index");
-    assert_eq!(loaded.plugins.len(), 1);
-
-    let mut unsigned = fixture_index();
-    let record = &mut unsigned.plugins[0];
-    record.size = None;
-    record.key_id = String::new();
-    record.signature = None;
-    record.capabilities.clear();
-    let unsigned_document = serde_json::to_value(&unsigned).expect("unsigned index value");
-    validate("plugin-index", &unsigned_document);
-    assert_eq!(unsigned_document["plugins"][0]["size"], Value::Null);
-    assert_eq!(unsigned_document["plugins"][0]["signature"], Value::Null);
-    assert_eq!(unsigned_document["plugins"][0]["key_id"], "");
+    assert_eq!(loaded.plugins.len(), 2);
+    assert_eq!(loaded.plugins[0].name, "blur");
 }
 
 #[test]
@@ -953,7 +936,11 @@ fn negative_documents_are_rejected_for_every_schema() {
             "manifest without name",
             &without_key(&manifest, "name"),
         ),
-        ("plugin-index", "index with object plugins", &wrong_index),
+        (
+            "plugin-marketplace-index",
+            "index with object plugins",
+            &wrong_index,
+        ),
         (
             "inspection-report",
             "frame report without metadata",

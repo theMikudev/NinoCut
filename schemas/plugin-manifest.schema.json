@@ -1,40 +1,30 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "ninocut.plugin/v1",
+  "$id": "ninocut.plugin/v2",
   "title": "NinoCut plugin manifest",
-  "description": "Plugin manifest serialized by ninocut-plugins::PluginManifest. Every field is emitted by the serializer, including null checksum/signature and null entrypoints. Rust validation additionally requires a non-blank name, a relative entrypoint, at least one capability, and a 64-character BLAKE3 checksum when present.",
+  "description": "Effect-only plugin metadata stored as marketplace.json at the plugin repository root and validated by ninocut-plugins::PluginManifest. Rust validation additionally enforces the NodeId grammar, param name uniqueness, finite f32 defaults/bounds, min <= default <= max, and min <= max.",
   "type": "object",
   "required": [
     "schema",
     "id",
     "name",
-    "version",
-    "api_version",
-    "description",
-    "author",
-    "license",
-    "capabilities",
-    "permissions",
-    "entrypoints",
-    "checksum",
-    "signature"
+    "type",
+    "effect"
   ],
   "properties": {
     "schema": {
-      "const": "ninocut.plugin/v1"
+      "const": "ninocut.plugin/v2"
     },
     "id": {
       "$ref": "#/$defs/node_id"
     },
     "name": {
       "type": "string",
-      "minLength": 1
+      "minLength": 1,
+      "maxLength": 200
     },
-    "version": {
-      "$ref": "#/$defs/semver"
-    },
-    "api_version": {
-      "const": 1
+    "type": {
+      "const": "effect"
     },
     "description": {
       "type": "string"
@@ -45,42 +35,8 @@
     "license": {
       "type": "string"
     },
-    "capabilities": {
-      "type": "array",
-      "minItems": 1,
-      "items": {
-        "$ref": "#/$defs/capability"
-      }
-    },
-    "permissions": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/permission"
-      }
-    },
-    "entrypoints": {
-      "$ref": "#/$defs/entrypoints"
-    },
-    "checksum": {
-      "anyOf": [
-        {
-          "type": "string",
-          "pattern": "^[0-9a-fA-F]{64}$"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
-    "signature": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ]
+    "effect": {
+      "$ref": "#/$defs/effect"
     }
   },
   "additionalProperties": false,
@@ -97,69 +53,61 @@
     "node_id": {
       "$ref": "#/$defs/identifier"
     },
-    "semver": {
+    "param_name": {
       "type": "string",
-      "description": "Semantic version. The pattern enforces the numeric core plus an optional pre-release/build suffix; full semver precedence is validated by the Rust loader.",
-      "oneOf": [
-        {
-          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
-        },
-        {
-          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+[-+][0-9A-Za-z.+-]+$"
-        }
-      ]
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
     },
-    "capability": {
-      "enum": [
-        "renderer",
-        "effect",
-        "importer",
-        "exporter",
-        "scene_node",
-        "timeline",
-        "inspection",
-        "asset_provider",
-        "codec"
-      ]
-    },
-    "permission": {
-      "enum": [
-        "network",
-        "filesystem_read",
-        "filesystem_write",
-        "process_spawn",
-        "gpu"
-      ]
-    },
-    "entrypoints": {
+    "effect": {
       "type": "object",
-      "description": "Both keys are always emitted. Either entrypoint may be null, but the Rust loader requires at least one and rejects absolute or parent-directory paths.",
       "required": [
-        "native",
-        "wasm"
+        "name"
       ],
       "properties": {
-        "native": {
-          "anyOf": [
-            {
-              "type": "string",
-              "minLength": 1
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
         },
-        "wasm": {
-          "anyOf": [
-            {
-              "type": "string",
-              "minLength": 1
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "description": {
+          "type": "string"
+        },
+        "params": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/effect_param"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "effect_param": {
+      "type": "object",
+      "required": [
+        "name",
+        "type",
+        "default"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/param_name"
+        },
+        "type": {
+          "const": "float"
+        },
+        "default": {
+          "type": "number"
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "description": {
+          "type": "string"
         }
       },
       "additionalProperties": false

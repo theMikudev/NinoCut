@@ -1,567 +1,669 @@
-//! Marketplace client implementation: refresh, search, install, and publish.
+//! HTTP GitHub marketplace client: refresh, local search, plugin info,
+//! release versions, install, and update.
 
-use std::ffi::OsString;
-use std::fmt;
 use std::fs;
-use std::io::{self, Write};
-use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use ed25519_dalek::SigningKey;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
-use crate::index::{
-    sign_record, IndexError, IndexTrust, MarketplaceIndex, PluginRecord, VerifiedIndex,
-    VerifiedRecord, INDEX_SCHEMA,
+use crate::fsutil;
+use crate::hex;
+use crate::manifest::{
+    blake3_hex, validate_wasm_header, PluginManifest, MAX_METADATA_BYTES, PLUGIN_WASM_FILE,
 };
-use crate::manifest::{PluginCapability, PluginManifest};
-use crate::registry::{InstalledPlugin, PluginRegistry};
+use crate::registry::{InstalledPlugin, PluginRegistry, MAX_PLUGIN_WASM_BYTES};
 use crate::PluginError;
 
-use super::source::{IndexSource, PayloadSource};
+use super::error::MarketplaceError;
+use super::index::{
+    MarketplaceEntry, MarketplaceIndex, RepositoryRef, ResolvedEntry, DEFAULT_MARKETPLACE_REF,
+    DEFAULT_MARKETPLACE_REPOSITORY,
+};
+use super::release::{
+    build_releases, select_release, GitHubRelease, PluginRelease, MAX_RELEASES,
+    MAX_RELEASE_API_BYTES, MAX_RELEASE_PAGES, RELEASES_PER_PAGE,
+};
 
-/// File name of the cached verified index inside the cache directory.
-pub const INDEX_FILE: &str = "index.json";
-/// Maximum accepted index size in bytes.
-pub const MAX_INDEX_BYTES: u64 = 16 * 1024 * 1024;
-/// Maximum accepted plugin payload size in bytes, matching the registry limit.
-pub const MAX_PAYLOAD_BYTES: u64 = 512 * 1024 * 1024;
+/// Default GitHub API base.
+pub const DEFAULT_API_BASE: &str = "https://api.github.com";
+/// Default GitHub raw content base.
+pub const DEFAULT_RAW_BASE: &str = "https://raw.githubusercontent.com";
+/// Cached main index file name.
+pub const CACHE_INDEX_FILE: &str = "marketplace.json";
+/// Cached main index metadata file name.
+pub const CACHE_META_FILE: &str = "meta.json";
+/// Maximum accepted marketplace index file size.
+pub const MAX_INDEX_BYTES: u64 = 4 * 1024 * 1024;
+/// Maximum accepted contents API response size.
+pub const MAX_CONTENTS_RESPONSE_BYTES: u64 = 256 * 1024;
+/// Maximum accepted cached metadata file size.
+pub const MAX_META_BYTES: u64 = 64 * 1024;
+const USER_AGENT: &str = "NinoCut-Plugin-Client";
 
-/// Errors returned by the marketplace client.
-#[derive(Debug)]
-pub enum MarketplaceError {
-    Io(io::Error),
-    Manifest(PluginError),
-    Invalid(String),
-    NotFound(String),
-    Checksum(String),
-    UnsafePath(String),
-    ResourceLimit(String),
-    Unsupported(String),
-}
-
-impl MarketplaceError {
-    /// Stable machine-readable error code.
-    #[must_use]
-    pub const fn code(&self) -> &'static str {
-        match self {
-            Self::Io(_) => "plugin.marketplace.io",
-            Self::Manifest(_) => "plugin.marketplace.manifest",
-            Self::Invalid(_) => "plugin.marketplace.invalid",
-            Self::NotFound(_) => "plugin.marketplace.not_found",
-            Self::Checksum(_) => "plugin.marketplace.checksum",
-            Self::UnsafePath(_) => "plugin.marketplace.unsafe_path",
-            Self::ResourceLimit(_) => "plugin.marketplace.resource_limit",
-            Self::Unsupported(_) => "plugin.marketplace.unsupported",
-        }
-    }
-}
-
-impl fmt::Display for MarketplaceError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io(error) => write!(formatter, "marketplace I/O error: {error}"),
-            Self::Manifest(error) => write!(formatter, "invalid plugin manifest: {error}"),
-            Self::Invalid(message) => formatter.write_str(message),
-            Self::NotFound(message) => formatter.write_str(message),
-            Self::Checksum(message) => write!(formatter, "checksum failure: {message}"),
-            Self::UnsafePath(message) => write!(formatter, "unsafe path: {message}"),
-            Self::ResourceLimit(message) => write!(formatter, "resource limit: {message}"),
-            Self::Unsupported(message) => formatter.write_str(message),
-        }
-    }
-}
-
-impl std::error::Error for MarketplaceError {}
-
-impl From<io::Error> for MarketplaceError {
-    fn from(error: io::Error) -> Self {
-        Self::Io(error)
-    }
-}
-
-impl From<IndexError> for MarketplaceError {
-    fn from(error: IndexError) -> Self {
-        match error {
-            IndexError::Invalid(message) => Self::Invalid(message),
-            IndexError::Checksum(message) => Self::Checksum(message),
-            IndexError::Io(error) => Self::Io(error),
-        }
-    }
-}
-
-impl From<PluginError> for MarketplaceError {
-    fn from(error: PluginError) -> Self {
-        Self::Manifest(error)
-    }
-}
-
-/// Result of refreshing the local cache from an index source.
+/// Configuration for the GitHub marketplace client.
 #[derive(Debug, Clone)]
-pub struct RefreshReport {
-    /// Number of signature-verified records in the cached index.
-    pub accepted: usize,
-    /// Number of records that were rejected and not exposed.
-    pub rejected: usize,
-    /// Path of the cached index file.
-    pub index: PathBuf,
+pub struct MarketplaceConfig {
+    pub api_base: String,
+    pub raw_base: String,
+    pub repository: String,
+    pub git_ref: String,
+    pub cache_dir: PathBuf,
 }
 
-/// A verified record plus the index file a publish wrote.
-#[derive(Debug, Clone)]
-pub struct PublishReport {
-    pub record: PluginRecord,
-    pub index: PathBuf,
-}
-
-/// Inputs for [`MarketplaceClient::publish`].
-#[derive(Debug)]
-pub struct PublishRequest<'a> {
-    pub manifest: &'a PluginManifest,
-    /// Payload file whose BLAKE3 digest becomes the record checksum.
-    pub payload: &'a Path,
-    pub key_id: &'a str,
-    pub signing_key: &'a SigningKey,
-    /// Caller-provided timestamp; the client never reads the wall clock.
-    pub generated: &'a str,
-}
-
-/// Search filter for verified marketplace records.
-#[derive(Debug, Clone, Default)]
-pub struct MarketplaceQuery {
-    /// Case-insensitive substring matched against id, name, description,
-    /// author, and capability names. Empty matches everything.
-    pub text: String,
-    /// Require this capability.
-    pub capability: Option<PluginCapability>,
-    /// Require this entrypoint, matched exactly or as a path suffix.
-    pub entrypoint: Option<String>,
-}
-
-impl MarketplaceQuery {
+impl MarketplaceConfig {
+    /// Creates a configuration with GitHub defaults and the given cache
+    /// directory. Environment overrides are applied by [`from_env`](Self::from_env).
     #[must_use]
-    pub fn new(text: impl Into<String>) -> Self {
+    pub fn new(cache_dir: impl Into<PathBuf>) -> Self {
         Self {
-            text: text.into(),
-            capability: None,
-            entrypoint: None,
-        }
-    }
-
-    #[must_use]
-    pub fn with_capability(mut self, capability: PluginCapability) -> Self {
-        self.capability = Some(capability);
-        self
-    }
-
-    #[must_use]
-    pub fn with_entrypoint(mut self, entrypoint: impl Into<String>) -> Self {
-        self.entrypoint = Some(entrypoint.into());
-        self
-    }
-
-    fn matches(&self, record: &PluginRecord) -> bool {
-        if let Some(capability) = self.capability {
-            if !record.capabilities.contains(&capability) {
-                return false;
-            }
-        }
-        if let Some(filter) = &self.entrypoint {
-            let filter = filter.trim();
-            if record.entrypoint != filter && !record.entrypoint.ends_with(&format!("/{filter}")) {
-                return false;
-            }
-        }
-        let text = self.text.trim().to_lowercase();
-        if text.is_empty() {
-            return true;
-        }
-        record.id.to_lowercase().contains(&text)
-            || record.name.to_lowercase().contains(&text)
-            || record.description.to_lowercase().contains(&text)
-            || record.author.to_lowercase().contains(&text)
-            || record
-                .capabilities
-                .iter()
-                .any(|capability| capability.as_str().contains(&text))
-    }
-}
-
-/// Local marketplace client: a signed index cache plus file/in-memory install
-/// and publish flows.
-///
-/// The client is deterministic: it never reads the wall clock or performs
-/// network access, and every write is atomic.
-#[derive(Debug, Clone)]
-pub struct MarketplaceClient {
-    trust: IndexTrust,
-    cache_dir: PathBuf,
-}
-
-impl MarketplaceClient {
-    /// Creates a client. The cache directory is created lazily on the first
-    /// refresh, so constructing a client performs no I/O.
-    #[must_use]
-    pub fn new(trust: IndexTrust, cache_dir: impl Into<PathBuf>) -> Self {
-        Self {
-            trust,
+            api_base: DEFAULT_API_BASE.to_string(),
+            raw_base: DEFAULT_RAW_BASE.to_string(),
+            repository: DEFAULT_MARKETPLACE_REPOSITORY.to_string(),
+            git_ref: DEFAULT_MARKETPLACE_REF.to_string(),
             cache_dir: cache_dir.into(),
         }
     }
 
+    /// Creates a configuration reading `NINOCUT_GITHUB_API_BASE` and
+    /// `NINOCUT_GITHUB_RAW_BASE` when set and non-empty.
+    #[must_use]
+    pub fn from_env(cache_dir: impl Into<PathBuf>) -> Self {
+        let mut config = Self::new(cache_dir);
+        if let Some(value) = env_non_empty("NINOCUT_GITHUB_API_BASE") {
+            config.api_base = trim_base(&value);
+        }
+        if let Some(value) = env_non_empty("NINOCUT_GITHUB_RAW_BASE") {
+            config.raw_base = trim_base(&value);
+        }
+        config
+    }
+
+    #[must_use]
+    pub fn with_api_base(mut self, base: impl Into<String>) -> Self {
+        self.api_base = trim_base(&base.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_raw_base(mut self, base: impl Into<String>) -> Self {
+        self.raw_base = trim_base(&base.into());
+        self
+    }
+
+    /// Validates and sets the index repository as `OWNER/REPO`.
+    pub fn with_repository(mut self, repository: impl Into<String>) -> Result<Self, MarketplaceError> {
+        let parsed = RepositoryRef::parse_slug(&repository.into())?;
+        self.repository = parsed.full_name();
+        Ok(self)
+    }
+
+    #[must_use]
+    pub fn with_ref(mut self, git_ref: impl Into<String>) -> Self {
+        self.git_ref = git_ref.into();
+        self
+    }
+}
+
+/// Cached main index metadata written beside `marketplace.json`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CacheMeta {
+    pub sha: String,
+    pub repository: String,
+    #[serde(rename = "ref")]
+    pub reference: String,
+}
+
+/// Result of a marketplace refresh.
+#[derive(Debug, Clone, Serialize)]
+pub struct RefreshReport {
+    pub changed: bool,
+    pub unchanged: bool,
+    pub sha: String,
+    pub repository: String,
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub plugins: usize,
+    pub index: PathBuf,
+    pub meta: PathBuf,
+}
+
+/// Validate metadata plus repository information for one marketplace plugin.
+#[derive(Debug, Clone, Serialize)]
+pub struct PluginInfo {
+    pub name: String,
+    pub repository: String,
+    pub owner: String,
+    pub repo: String,
+    pub manifest: PluginManifest,
+}
+
+/// Release list for one marketplace plugin repository.
+#[derive(Debug, Clone, Serialize)]
+pub struct VersionsReport {
+    pub name: String,
+    pub repository: String,
+    pub owner: String,
+    pub repo: String,
+    pub versions: Vec<PluginRelease>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ContentsResponse {
+    #[serde(default)]
+    sha: String,
+    #[serde(default)]
+    download_url: Option<String>,
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
+}
+
+/// HTTP client for the GitHub-hosted effect-plugin marketplace.
+#[derive(Debug, Clone)]
+pub struct MarketplaceClient {
+    config: MarketplaceConfig,
+    agent: ureq::Agent,
+}
+
+impl MarketplaceClient {
+    /// Creates a client. Constructing a client performs no network or
+    /// filesystem I/O.
+    #[must_use]
+    pub fn new(config: MarketplaceConfig) -> Self {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(10))
+            .timeout_read(Duration::from_secs(60))
+            .timeout_write(Duration::from_secs(10))
+            .build();
+        Self { config, agent }
+    }
+
+    #[must_use]
+    pub fn config(&self) -> &MarketplaceConfig {
+        &self.config
+    }
+
     #[must_use]
     pub fn cache_dir(&self) -> &Path {
-        &self.cache_dir
+        &self.config.cache_dir
     }
 
     #[must_use]
     pub fn index_path(&self) -> PathBuf {
-        self.cache_dir.join(INDEX_FILE)
+        self.config.cache_dir.join(CACHE_INDEX_FILE)
     }
 
-    /// Reads, verifies, and caches an index from a source.
-    ///
-    /// The verified bytes - not a re-serialized copy - are written so publisher
-    /// signatures stay intact. A failed parse or verification leaves the
-    /// previous cache untouched.
-    pub fn refresh(&self, source: &dyn IndexSource) -> Result<RefreshReport, MarketplaceError> {
-        let bytes = source.load()?;
-        if bytes.len() as u64 > MAX_INDEX_BYTES {
-            return Err(MarketplaceError::ResourceLimit(format!(
-                "index of {} bytes exceeds the {MAX_INDEX_BYTES} byte limit",
-                bytes.len()
+    #[must_use]
+    pub fn meta_path(&self) -> PathBuf {
+        self.config.cache_dir.join(CACHE_META_FILE)
+    }
+
+    fn api_url(&self, path: &str) -> String {
+        format!("{}{}", self.config.api_base.trim_end_matches('/'), path)
+    }
+
+    fn raw_url(&self, repository: &RepositoryRef, reference: &str, file: &str) -> String {
+        format!(
+            "{}/{}/{}/{}/{}",
+            self.config.raw_base.trim_end_matches('/'),
+            repository.owner,
+            repository.repo,
+            reference,
+            file
+        )
+    }
+
+    fn repository_ref(&self) -> Result<RepositoryRef, MarketplaceError> {
+        RepositoryRef::parse_slug(&self.config.repository)
+    }
+
+    fn validate_ref(&self) -> Result<&str, MarketplaceError> {
+        let reference = self.config.git_ref.trim();
+        if reference.is_empty()
+            || !reference
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || "-_./".contains(character))
+        {
+            return Err(MarketplaceError::Invalid(format!(
+                "invalid marketplace index ref `{}`",
+                self.config.git_ref
             )));
         }
-        let raw = std::str::from_utf8(&bytes)
-            .map_err(|error| MarketplaceError::Invalid(format!("index is not UTF-8: {error}")))?;
-        let verified = VerifiedIndex::from_json(raw, &self.trust)?;
-        fs::create_dir_all(&self.cache_dir)?;
-        let path = self.index_path();
-        write_atomic(&path, &bytes)?;
-        Ok(RefreshReport {
-            accepted: verified.records().len(),
-            rejected: verified.rejected().len(),
-            index: path,
+        Ok(reference)
+    }
+
+    /// Refreshes the cached main marketplace index.
+    ///
+    /// The contents API is queried for the Git blob sha. If the cached metadata
+    /// still matches the sha, repository, and ref, the index file is not
+    /// downloaded again.
+    pub fn refresh(&self) -> Result<RefreshReport, MarketplaceError> {
+        let repository = self.repository_ref()?;
+        let repository_name = repository.full_name();
+        let reference = self.validate_ref()?.to_string();
+        let contents_url = self.api_url(&format!(
+            "/repos/{repository_name}/contents/marketplace.json?ref={reference}"
+        ));
+        let contents_bytes = self.get_bytes(
+            &contents_url,
+            MAX_CONTENTS_RESPONSE_BYTES,
+            "application/vnd.github+json",
+        )?;
+        let contents: ContentsResponse = parse_json(&contents_bytes, &contents_url)?;
+        if let Some(kind) = contents.kind.as_deref() {
+            if !kind.is_empty() && kind != "file" {
+                return Err(MarketplaceError::Invalid(format!(
+                    "marketplace.json at `{contents_url}` is a `{kind}`, not a file"
+                )));
+            }
+        }
+        let sha = contents.sha.trim().to_string();
+        if sha.is_empty()
+            || sha.len() > 128
+            || !sha.chars().all(|character| character.is_ascii_graphic())
+        {
+            return Err(MarketplaceError::Invalid(format!(
+                "contents API returned an invalid marketplace.json sha `{}`",
+                contents.sha
+            )));
+        }
+
+        let cached_meta = self.read_meta().ok();
+        let cached_index = self.cached_index().ok();
+        if let (Some(meta), Some(index)) = (&cached_meta, &cached_index) {
+            if meta.sha == sha
+                && meta.repository == repository_name
+                && meta.reference == reference
+            {
+                return Ok(RefreshReport {
+                    changed: false,
+                    unchanged: true,
+                    sha,
+                    repository: repository_name,
+                    reference,
+                    plugins: index.plugins.len(),
+                    index: self.index_path(),
+                    meta: self.meta_path(),
+                });
+            }
+        }
+
+        let download_url = contents
+            .download_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| self.raw_url(&repository, &reference, "marketplace.json"));
+        if !(download_url.starts_with("https://") || download_url.starts_with("http://")) {
+            return Err(MarketplaceError::Invalid(format!(
+                "unsupported marketplace.json download URL `{download_url}`"
+            )));
+        }
+        let bytes = self.get_bytes(&download_url, MAX_INDEX_BYTES, "application/json")?;
+        let raw = std::str::from_utf8(&bytes).map_err(|error| {
+            MarketplaceError::Invalid(format!("marketplace index is not UTF-8: {error}"))
+        })?;
+        let index = MarketplaceIndex::from_json(raw)?;
+
+        fs::create_dir_all(&self.config.cache_dir)?;
+        let report = RefreshReport {
+            changed: true,
+            unchanged: false,
+            sha: sha.clone(),
+            repository: repository_name.clone(),
+            reference: reference.clone(),
+            plugins: index.plugins.len(),
+            index: self.index_path(),
+            meta: self.meta_path(),
+        };
+        fsutil::write_atomic(&self.index_path(), &bytes)?;
+        let meta = CacheMeta {
+            sha,
+            repository: repository_name,
+            reference,
+        };
+        let meta_bytes = serde_json::to_vec_pretty(&meta).map_err(|error| {
+            MarketplaceError::Invalid(format!("cannot encode cache metadata: {error}"))
+        })?;
+        fsutil::write_atomic(&self.meta_path(), &meta_bytes)?;
+        Ok(report)
+    }
+
+    fn read_meta(&self) -> Result<CacheMeta, MarketplaceError> {
+        let bytes = self.read_cache_file(&self.meta_path(), MAX_META_BYTES)?;
+        serde_json::from_slice(&bytes).map_err(|error| {
+            MarketplaceError::Invalid(format!("invalid marketplace cache metadata: {error}"))
         })
     }
 
-    /// Loads and verifies the cached index. No network access is performed.
-    pub fn cached(&self) -> Result<VerifiedIndex, MarketplaceError> {
-        let path = self.index_path();
-        if !path.is_file() {
+    fn read_cache_file(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>, MarketplaceError> {
+        if !path.exists() {
             return Err(MarketplaceError::NotFound(format!(
-                "no cached marketplace index at `{}`",
-                path.display()
+                "no cached marketplace index at `{}`; run `ninocut plugin marketplace-refresh`",
+                self.index_path().display()
             )));
         }
-        Ok(VerifiedIndex::load_static(&path, &self.trust)?)
+        fsutil::read_regular_file_bounded(path, max_bytes).map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => MarketplaceError::NotFound(format!(
+                "no cached marketplace index at `{}`; run `ninocut plugin marketplace-refresh`",
+                self.index_path().display()
+            )),
+            std::io::ErrorKind::InvalidInput => {
+                MarketplaceError::UnsafePath(format!("{}: {error}", path.display()))
+            }
+            std::io::ErrorKind::InvalidData => {
+                MarketplaceError::ResourceLimit(format!("{}: {error}", path.display()))
+            }
+            _ => MarketplaceError::Io(error),
+        })
     }
 
-    /// Searches verified records in the cached index.
-    pub fn search(
+    /// Loads and validates the cached main index without network access.
+    pub fn cached_index(&self) -> Result<MarketplaceIndex, MarketplaceError> {
+        let bytes = self.read_cache_file(&self.index_path(), MAX_INDEX_BYTES)?;
+        let raw = std::str::from_utf8(&bytes).map_err(|error| {
+            MarketplaceError::Invalid(format!("cached marketplace index is not UTF-8: {error}"))
+        })?;
+        MarketplaceIndex::from_json(raw)
+    }
+
+    /// Searches the cached main index without network access.
+    pub fn search_local(&self, query: &str) -> Result<Vec<MarketplaceEntry>, MarketplaceError> {
+        Ok(self.cached_index()?.search(query))
+    }
+
+    /// Resolves a name, `owner/repo`, or repository URL from the cached main
+    /// index.
+    pub fn resolve(&self, selector: &str) -> Result<ResolvedEntry, MarketplaceError> {
+        self.cached_index()?.resolve(selector)
+    }
+
+    fn fetch_manifest(&self, repository: &RepositoryRef) -> Result<PluginManifest, MarketplaceError> {
+        let url = self.raw_url(repository, "HEAD", "marketplace.json");
+        let bytes = self.get_bytes(&url, MAX_METADATA_BYTES, "application/json")?;
+        let raw = std::str::from_utf8(&bytes).map_err(|error| {
+            MarketplaceError::Manifest(format!("marketplace.json is not UTF-8: {error}"))
+        })?;
+        PluginManifest::from_json(raw).map_err(|error| MarketplaceError::Manifest(error.to_string()))
+    }
+
+    /// Fetches and validates repository metadata for a selector.
+    pub fn info(&self, selector: &str) -> Result<PluginInfo, MarketplaceError> {
+        let resolved = self.resolve(selector)?;
+        let manifest = self.fetch_manifest(&resolved.repository_ref())?;
+        Ok(PluginInfo {
+            name: resolved.name,
+            repository: resolved.repository,
+            owner: resolved.owner,
+            repo: resolved.repo,
+            manifest,
+        })
+    }
+
+    /// Fetches and sorts installable releases for a selector.
+    pub fn versions(&self, selector: &str) -> Result<VersionsReport, MarketplaceError> {
+        let resolved = self.resolve(selector)?;
+        let versions = self.fetch_releases(&resolved.repository_ref())?;
+        Ok(VersionsReport {
+            name: resolved.name,
+            repository: resolved.repository,
+            owner: resolved.owner,
+            repo: resolved.repo,
+            versions,
+        })
+    }
+
+    fn fetch_releases(
         &self,
-        query: &MarketplaceQuery,
-    ) -> Result<Vec<VerifiedRecord>, MarketplaceError> {
-        let index = self.cached()?;
-        Ok(index
-            .records()
-            .iter()
-            .filter(|record| query.matches(record.record()))
-            .cloned()
-            .collect())
+        repository: &RepositoryRef,
+    ) -> Result<Vec<PluginRelease>, MarketplaceError> {
+        let mut raw = Vec::new();
+        let full_name = repository.full_name();
+        for page in 1..=MAX_RELEASE_PAGES {
+            let query = if page == 1 {
+                format!("per_page={RELEASES_PER_PAGE}")
+            } else {
+                format!("per_page={RELEASES_PER_PAGE}&page={page}")
+            };
+            let url = self.api_url(&format!("/repos/{full_name}/releases?{query}"));
+            let bytes =
+                self.get_bytes(&url, MAX_RELEASE_API_BYTES, "application/vnd.github+json")?;
+            let page_releases: Vec<GitHubRelease> = parse_json(&bytes, &url)?;
+            let count = page_releases.len();
+            raw.extend(page_releases);
+            if count < RELEASES_PER_PAGE as usize || raw.len() >= MAX_RELEASES {
+                break;
+            }
+        }
+        raw.truncate(MAX_RELEASES);
+        Ok(build_releases(raw))
     }
 
-    /// Installs a verified record through the registry at
-    /// `cache_dir/install/plugins`, which serves as a scratch install root.
-    ///
-    /// The registry copies the staged plugin directory, verifies the payload
-    /// checksum again, and enables the plugin. Use
-    /// [`install_into`](Self::install_into) to install into a registry the
-    /// caller owns.
+    /// Downloads, verifies, validates, and installs a marketplace plugin.
     pub fn install(
         &self,
-        record: &VerifiedRecord,
-        source: &dyn PayloadSource,
-    ) -> Result<InstalledPlugin, MarketplaceError> {
-        let registry = PluginRegistry::new(self.cache_dir.join("install"))?;
-        self.install_into(record, source, &registry)
-    }
-
-    /// Downloads and verifies one payload, then writes it atomically to
-    /// `cache_dir/downloads/<checksum>.bin` and returns that path.
-    ///
-    /// The file name is derived from the verified BLAKE3 checksum, never from
-    /// plugin-controlled strings, so a record cannot steer the write outside
-    /// the download directory.
-    pub fn download(
-        &self,
-        record: &VerifiedRecord,
-        source: &dyn PayloadSource,
-    ) -> Result<PathBuf, MarketplaceError> {
-        let payload = fetch_verified_payload(record, source)?;
-        let directory = self.cache_dir.join("downloads");
-        fs::create_dir_all(&directory)?;
-        let path = directory.join(format!("{}.bin", record.record().checksum));
-        write_atomic(&path, &payload)?;
-        Ok(path)
-    }
-
-    /// Downloads, verifies, stages, and installs a record into `registry`.
-    ///
-    /// The payload is written to a `.tmp` file inside a private staging
-    /// directory and renamed into place; the staging directory is removed on
-    /// success and on failure, so no partial plugin remains.
-    pub fn install_into(
-        &self,
-        record: &VerifiedRecord,
-        source: &dyn PayloadSource,
         registry: &PluginRegistry,
+        selector: &str,
+        version: Option<&str>,
     ) -> Result<InstalledPlugin, MarketplaceError> {
-        let data = record.record();
-        let manifest = record.to_manifest()?;
-        let payload = fetch_verified_payload(record, source)?;
-
-        let staging = self.staging_dir();
-        fs::create_dir_all(&staging)?;
-        let staged = (|| -> Result<InstalledPlugin, MarketplaceError> {
-            let manifest_json = serde_json::to_vec_pretty(&manifest)
-                .map_err(|error| MarketplaceError::Invalid(format!("cannot encode manifest: {error}")))?;
-            write_atomic(&staging.join("manifest.json"), &manifest_json)?;
-            let destination = safe_join(&staging, &data.entrypoint)?;
-            if let Some(parent) = destination.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            write_atomic(&destination, &payload)?;
-            let staged_manifest = PluginManifest::from_path(&staging.join("manifest.json"))?;
-            staged_manifest.verify_checksum(&staging)?;
-            Ok(registry.install_from_dir(&staging, true)?)
-        })();
-        let _ = fs::remove_dir_all(&staging);
-        staged
+        let resolved = self.resolve(selector)?;
+        let repository = resolved.repository_ref();
+        let manifest = self.fetch_manifest(&repository)?;
+        match registry.get(&manifest.id) {
+            Ok(_) => return Err(MarketplaceError::AlreadyInstalled(manifest.id)),
+            Err(PluginError::NotFound(_)) => {}
+            Err(error) => return Err(error.into()),
+        }
+        let releases = self.fetch_releases(&repository)?;
+        let release = select_release(&releases, version)?;
+        let (wasm, checksum) = self.download_wasm(release)?;
+        let installed = registry.install_from_bytes(
+            &manifest,
+            &wasm,
+            &release.version,
+            Some(&release.tag),
+            Some(&resolved.repository),
+        )?;
+        if !installed.record.checksum.eq_ignore_ascii_case(&checksum) {
+            return Err(MarketplaceError::Checksum(format!(
+                "installed checksum {} does not match downloaded payload {checksum}",
+                installed.record.checksum
+            )));
+        }
+        Ok(installed)
     }
 
-    /// Builds, signs, and atomically writes a single-record index file.
-    ///
-    /// Publishing supports plugins with a wasm entrypoint; index schema v1
-    /// records carry exactly one entrypoint and cannot describe a native-only
-    /// plugin without a schema change.
-    pub fn publish(
+    /// Updates an installed marketplace plugin using its recorded repository,
+    /// preserving its enabled state and rolling back on failure.
+    pub fn update(
         &self,
-        request: &PublishRequest<'_>,
-        index_path: &Path,
-    ) -> Result<PublishReport, MarketplaceError> {
-        let mut record = build_record(request.manifest, request.payload)?;
-        sign_record(&mut record, request.key_id, request.signing_key)?;
-        let index = MarketplaceIndex {
-            schema: INDEX_SCHEMA.to_string(),
-            generated: request.generated.to_string(),
-            plugins: vec![record.clone()],
-        };
-        let bytes = serde_json::to_vec_pretty(&index)
-            .map_err(|error| MarketplaceError::Invalid(format!("cannot encode index: {error}")))?;
-        if let Some(parent) = index_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
+        registry: &PluginRegistry,
+        plugin_id: &str,
+        version: Option<&str>,
+    ) -> Result<InstalledPlugin, MarketplaceError> {
+        let existing = registry.get(plugin_id)?;
+        let repository_url = existing.record.repository.ok_or_else(|| {
+            MarketplaceError::Invalid(format!(
+                "installed plugin `{plugin_id}` has no recorded marketplace repository; reinstall it from the marketplace"
+            ))
+        })?;
+        let repository = RepositoryRef::parse_url(&repository_url)?;
+        let manifest = self.fetch_manifest(&repository)?;
+        if manifest.id != plugin_id {
+            return Err(MarketplaceError::Invalid(format!(
+                "repository metadata id `{}` does not match installed plugin `{plugin_id}`",
+                manifest.id
+            )));
+        }
+        let releases = self.fetch_releases(&repository)?;
+        let release = select_release(&releases, version)?;
+        let (wasm, checksum) = self.download_wasm(release)?;
+        let updated = registry.update_from_bytes(
+            &manifest,
+            &wasm,
+            &release.version,
+            Some(&release.tag),
+            Some(&repository_url),
+        )?;
+        if !updated.record.checksum.eq_ignore_ascii_case(&checksum) {
+            return Err(MarketplaceError::Checksum(format!(
+                "updated checksum {} does not match downloaded payload {checksum}",
+                updated.record.checksum
+            )));
+        }
+        Ok(updated)
+    }
+
+    fn download_wasm(
+        &self,
+        release: &PluginRelease,
+    ) -> Result<(Vec<u8>, String), MarketplaceError> {
+        let asset = release.wasm_asset().ok_or_else(|| {
+            MarketplaceError::NotFound(format!(
+                "release `{}` has no `{PLUGIN_WASM_FILE}` asset",
+                release.tag
+            ))
+        })?;
+        if let Some(size) = asset.size {
+            if size > MAX_PLUGIN_WASM_BYTES {
+                return Err(MarketplaceError::ResourceLimit(format!(
+                    "release `{}` plugin.wasm is {size} bytes, above the {MAX_PLUGIN_WASM_BYTES} byte limit",
+                    release.tag
+                )));
             }
         }
-        write_atomic(index_path, &bytes)?;
-        Ok(PublishReport {
-            record,
-            index: index_path.to_path_buf(),
-        })
+        let url = asset.browser_download_url.trim();
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            return Err(MarketplaceError::Invalid(format!(
+                "unsupported plugin.wasm download URL `{url}`"
+            )));
+        }
+        let bytes = self.get_bytes(url, MAX_PLUGIN_WASM_BYTES, "application/octet-stream")?;
+        if let Some(digest) = asset.digest.as_deref() {
+            let digest = digest.trim();
+            let Some((algorithm, expected)) = digest.split_once(':') else {
+                return Err(MarketplaceError::Checksum(format!(
+                    "release asset digest `{digest}` must use sha256:<hex>"
+                )));
+            };
+            if !algorithm.eq_ignore_ascii_case("sha256") {
+                return Err(MarketplaceError::Checksum(format!(
+                    "unsupported release asset digest algorithm `{algorithm}`"
+                )));
+            }
+            if expected.len() != 64
+                || !expected
+                    .chars()
+                    .all(|character| character.is_ascii_hexdigit())
+            {
+                return Err(MarketplaceError::Checksum(format!(
+                    "invalid SHA-256 digest `{expected}`"
+                )));
+            }
+            let actual = sha256_hex(&bytes);
+            if !actual.eq_ignore_ascii_case(expected) {
+                return Err(MarketplaceError::Checksum(format!(
+                    "release asset SHA-256 mismatch for `{}`: expected {expected}, got {actual}",
+                    release.tag
+                )));
+            }
+        }
+        let checksum = blake3_hex(&bytes);
+        validate_wasm_header(&bytes)
+            .map_err(|error| MarketplaceError::InvalidWasm(error.to_string()))?;
+        Ok((bytes, checksum))
     }
 
-    fn staging_dir(&self) -> PathBuf {
-        static NEXT_STAGING: AtomicU64 = AtomicU64::new(0);
-        let unique = NEXT_STAGING.fetch_add(1, Ordering::Relaxed);
-        self.cache_dir.join("staging").join(format!(
-            "stage-{}-{unique}",
-            std::process::id()
-        ))
+    fn get_bytes(
+        &self,
+        url: &str,
+        max_bytes: u64,
+        accept: &str,
+    ) -> Result<Vec<u8>, MarketplaceError> {
+        let request = self
+            .agent
+            .get(url)
+            .set("User-Agent", USER_AGENT)
+            .set("Accept", accept)
+            .set("X-GitHub-Api-Version", "2022-11-28");
+        let response = match request.call() {
+            Ok(response) => response,
+            Err(ureq::Error::Status(status, _)) => {
+                return Err(MarketplaceError::Http {
+                    url: url.to_string(),
+                    status,
+                });
+            }
+            Err(ureq::Error::Transport(error)) => {
+                return Err(MarketplaceError::Network(format!(
+                    "request `{url}` failed: {error}"
+                )));
+            }
+        };
+        read_bounded_response(response, url, max_bytes)
     }
 }
 
-/// Fetches a payload, enforces the size limit, and verifies its checksum.
-fn fetch_verified_payload(
-    record: &VerifiedRecord,
-    source: &dyn PayloadSource,
+fn read_bounded_response(
+    response: ureq::Response,
+    url: &str,
+    max_bytes: u64,
 ) -> Result<Vec<u8>, MarketplaceError> {
-    let payload = source.load(record)?;
-    if payload.len() as u64 > MAX_PAYLOAD_BYTES {
-        return Err(MarketplaceError::ResourceLimit(format!(
-            "payload of {} bytes exceeds the {MAX_PAYLOAD_BYTES} byte limit",
-            payload.len()
-        )));
-    }
-    record.verify_payload(&payload)?;
-    Ok(payload)
-}
-
-/// Builds an unsigned [`PluginRecord`] from a manifest and a payload file.
-///
-/// The checksum always covers the bytes that are published. If the manifest
-/// already declares a checksum it must match, so a stale manifest cannot be
-/// re-signed silently.
-pub fn build_record(
-    manifest: &PluginManifest,
-    payload: &Path,
-) -> Result<PluginRecord, MarketplaceError> {
-    manifest.validate()?;
-    let Some(entrypoint) = manifest.entrypoints.wasm.as_deref() else {
-        return Err(MarketplaceError::Unsupported(
-            "index schema v1 records carry a wasm entrypoint; native-only plugins cannot be published yet"
-                .to_string(),
-        ));
-    };
-    let metadata = fs::metadata(payload)?;
-    if !metadata.is_file() {
-        return Err(MarketplaceError::Invalid(format!(
-            "payload `{}` is not a regular file",
-            payload.display()
-        )));
-    }
-    if metadata.len() > MAX_PAYLOAD_BYTES {
-        return Err(MarketplaceError::ResourceLimit(format!(
-            "payload of {} bytes exceeds the {MAX_PAYLOAD_BYTES} byte limit",
-            metadata.len()
-        )));
-    }
-    let bytes = fs::read(payload)?;
-    let checksum = blake3::hash(&bytes).to_hex().to_string();
-    if let Some(expected) = &manifest.checksum {
-        if !expected.eq_ignore_ascii_case(&checksum) {
-            return Err(MarketplaceError::Checksum(format!(
-                "manifest declares checksum {expected}, payload is {checksum}"
+    if let Some(length) = response
+        .header("Content-Length")
+        .and_then(|value| value.trim().parse::<u64>().ok())
+    {
+        if length > max_bytes {
+            return Err(MarketplaceError::ResourceLimit(format!(
+                "response from `{url}` is {length} bytes, above the {max_bytes} byte limit"
             )));
         }
     }
-    Ok(PluginRecord {
-        id: manifest.id.clone(),
-        name: manifest.name.clone(),
-        version: manifest.version.clone(),
-        description: manifest.description.clone(),
-        author: manifest.author.clone(),
-        license: manifest.license.clone(),
-        capabilities: manifest.capabilities.clone(),
-        permissions: manifest.permissions.clone(),
-        entrypoint: entrypoint.to_string(),
-        checksum,
-        size: Some(bytes.len() as u64),
-        key_id: String::new(),
-        signature: None,
-    })
-}
-
-/// Joins a validated plugin-relative path to `root`, rejecting escapes.
-fn safe_join(root: &Path, relative: &str) -> Result<PathBuf, MarketplaceError> {
-    let path = Path::new(relative);
-    if relative.trim().is_empty()
-        || relative.contains('\\')
-        || relative.contains(':')
-        || path.is_absolute()
-        || path.components().any(|component| {
-            matches!(
-                component,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            )
-        })
-    {
-        return Err(MarketplaceError::UnsafePath(format!(
-            "`{relative}` must be a relative path inside the plugin directory"
+    let mut reader = response.into_reader().take(max_bytes.saturating_add(1));
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).map_err(|error| {
+        MarketplaceError::Network(format!("read response from `{url}`: {error}"))
+    })?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(MarketplaceError::ResourceLimit(format!(
+            "response from `{url}` exceeds the {max_bytes} byte limit"
         )));
     }
-    Ok(root.join(path))
+    Ok(bytes)
 }
 
-/// Writes bytes to `path` through a sibling `.tmp` file and a rename.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), MarketplaceError> {
-    let file_name = path.file_name().ok_or_else(|| {
-        MarketplaceError::Invalid(format!("`{}` is not a file path", path.display()))
-    })?;
-    let mut temporary = OsString::from(".");
-    temporary.push(file_name);
-    temporary.push(".tmp");
-    let temporary = path.with_file_name(temporary);
-
-    let write = (|| -> io::Result<()> {
-        let mut file = fs::File::create(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        Ok(())
-    })();
-    if let Err(error) = write {
-        let _ = fs::remove_file(&temporary);
-        return Err(MarketplaceError::Io(error));
-    }
-    fs::rename(&temporary, path).map_err(|error| {
-        let _ = fs::remove_file(&temporary);
-        MarketplaceError::Io(error)
+fn parse_json<T: DeserializeOwned>(bytes: &[u8], url: &str) -> Result<T, MarketplaceError> {
+    serde_json::from_slice(bytes).map_err(|error| {
+        MarketplaceError::Invalid(format!("invalid JSON response from `{url}`: {error}"))
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use std::fs;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    hex::encode(&digest)
+}
 
-    use super::{safe_join, write_atomic, MarketplaceError};
+fn env_non_empty(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
 
-    fn temp_root(label: &str) -> PathBuf {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let unique = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "ninocut-marketplace-unit-{}-{unique}-{label}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).expect("create temp root");
-        root
-    }
+fn trim_base(value: &str) -> String {
+    value.trim().trim_end_matches('/').to_string()
+}
 
-    #[test]
-    fn rejects_escaping_relative_paths() {
-        let root = temp_root("safe-join");
-        for relative in ["../escape", "nested/../../escape", "C:\\escape", "/escape"] {
-            let error = safe_join(&root, relative).expect_err("escape must be rejected");
-            assert_eq!(error.code(), "plugin.marketplace.unsafe_path");
-        }
-        assert_eq!(
-            safe_join(&root, "effects/blur.wasm").expect("inside path"),
-            root.join("effects").join("blur.wasm")
-        );
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn atomic_writes_replace_content_and_leave_no_temporary_file() {
-        let root = temp_root("atomic");
-        let path = root.join("index.json");
-        write_atomic(&path, b"first").expect("first write");
-        write_atomic(&path, b"second").expect("second write");
-        assert_eq!(fs::read(&path).expect("read"), b"second");
-        let leftovers: Vec<_> = fs::read_dir(&root)
-            .expect("read temp root")
-            .filter_map(Result::ok)
-            .map(|entry| entry.file_name())
-            .filter(|name| name.to_string_lossy().ends_with(".tmp"))
-            .collect();
-        assert!(leftovers.is_empty(), "temporary files left behind");
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn error_codes_are_stable() {
-        assert_eq!(
-            MarketplaceError::Invalid("x".to_string()).code(),
-            "plugin.marketplace.invalid"
-        );
-        assert_eq!(
-            MarketplaceError::UnsafePath("x".to_string()).code(),
-            "plugin.marketplace.unsafe_path"
-        );
-        assert_eq!(
-            MarketplaceError::Unsupported("x".to_string()).code(),
-            "plugin.marketplace.unsupported"
-        );
-    }
+/// Parses a requested marketplace version/tag, treating empty and `latest` as
+/// unspecified.
+#[must_use]
+pub fn normalize_version_request(version: Option<&str>) -> Option<&str> {
+    version
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && *value != "latest")
 }

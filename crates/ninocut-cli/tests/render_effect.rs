@@ -21,22 +21,37 @@ const EFFECT_WAT: &str = r#"
     (param $input i32) (param $len i32) (param $width i32) (param $height i32)
     (param $params i32) (param $params_len i32)
     (result i32)
-    (local $out i32) (local $index i32) (local $mask i32)
+    (local $out i32) (local $index i32) (local $mask i32) (local $number i32)
     (local.set $mask (i32.const 0))
-    (if (i32.gt_u (local.get $params_len) (i32.const 0))
-      (then (local.set $mask (i32.load8_u (local.get $params)))))
+    (if (i32.ge_u (local.get $params_len) (i32.const 4))
+      (then
+        (local.set $number (i32.trunc_f32_s (f32.load (local.get $params))))
+        (local.set $mask (i32.and (local.get $number) (i32.const 255))))
+      (else
+        (if (i32.gt_u (local.get $params_len) (i32.const 0))
+          (then (local.set $mask (i32.load8_u (local.get $params)))))))
     (local.set $out (call $alloc_impl (local.get $len)))
     (local.set $index (i32.const 0))
     (block $done
       (loop $loop
         (br_if $done (i32.ge_u (local.get $index) (local.get $len)))
-        (i32.store8 (i32.add (local.get $out) (local.get $index))
-          (i32.xor (i32.load8_u (i32.add (local.get $input) (local.get $index))) (local.get $mask)))
-        (i32.store8 (i32.add (local.get $out) (i32.add (local.get $index) (i32.const 1)))
-          (i32.xor (i32.load8_u (i32.add (local.get $input) (i32.add (local.get $index) (i32.const 1)))) (local.get $mask)))
-        (i32.store8 (i32.add (local.get $out) (i32.add (local.get $index) (i32.const 2)))
-          (i32.xor (i32.load8_u (i32.add (local.get $input) (i32.add (local.get $index) (i32.const 2)))) (local.get $mask)))
-        (i32.store8 (i32.add (local.get $out) (i32.add (local.get $index) (i32.const 3)))
+        (i32.store8
+          (i32.add (local.get $out) (local.get $index))
+          (i32.xor
+            (i32.load8_u (i32.add (local.get $input) (local.get $index)))
+            (local.get $mask)))
+        (i32.store8
+          (i32.add (local.get $out) (i32.add (local.get $index) (i32.const 1)))
+          (i32.xor
+            (i32.load8_u (i32.add (local.get $input) (i32.add (local.get $index) (i32.const 1))))
+            (local.get $mask)))
+        (i32.store8
+          (i32.add (local.get $out) (i32.add (local.get $index) (i32.const 2)))
+          (i32.xor
+            (i32.load8_u (i32.add (local.get $input) (i32.add (local.get $index) (i32.const 2))))
+            (local.get $mask)))
+        (i32.store8
+          (i32.add (local.get $out) (i32.add (local.get $index) (i32.const 3)))
           (i32.load8_u (i32.add (local.get $input) (i32.add (local.get $index) (i32.const 3)))))
         (local.set $index (i32.add (local.get $index) (i32.const 4)))
         (br $loop)))
@@ -47,63 +62,19 @@ const EFFECT_WAT: &str = r#"
     (i32.store (i32.const 80) (local.get $height))
     (i32.const 64)))
 "#;
-use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use ninocut_core::{Color, NodeId, Vec2};
 use ninocut_engine::Project;
-use ninocut_plugins::manifest::file_checksum;
 use ninocut_plugins::{
-    Entrypoints, PluginCapability, PluginManifest, PluginRegistry, PLUGIN_SCHEMA,
+    EffectMetadata, EffectParam, PluginManifest, PluginRegistry, PLUGIN_SCHEMA,
 };
 use ninocut_render::Frame;
 use ninocut_scene::Node;
 
-#[test]
-fn render_applies_a_sandboxed_wasm_effect_plugin() {
-    let session = common::TestSession::new("effect");
-    let root = session.root.clone();
-    let plugin_source = root.join("plugin");
-    std::fs::create_dir_all(&plugin_source).unwrap();
-    std::fs::write(plugin_source.join("xor.wasm"), EFFECT_WAT.as_bytes()).unwrap();
-    let manifest = PluginManifest {
-        schema: PLUGIN_SCHEMA.to_string(),
-        id: "com.example.xor".to_string(),
-        name: "XOR".to_string(),
-        version: "1.0.0".to_string(),
-        api_version: 1,
-        description: String::new(),
-        author: String::new(),
-        license: "MIT".to_string(),
-        capabilities: vec![PluginCapability::Effect],
-        permissions: Vec::new(),
-        entrypoints: Entrypoints {
-            native: None,
-            wasm: Some("xor.wasm".to_string()),
-        },
-        checksum: Some(file_checksum(&plugin_source.join("xor.wasm")).unwrap()),
-        signature: None,
-    };
-    std::fs::write(
-        plugin_source.join("manifest.json"),
-        serde_json::to_string_pretty(&manifest).unwrap(),
-    )
-    .unwrap();
-    let plugin_root = root.join("plugins");
-    let registry = PluginRegistry::new(plugin_root.clone()).unwrap();
-    registry.install_from_dir(&plugin_source, true).unwrap();
-
-    let mut project = Project::new("Effect", 8.0, 8.0).unwrap();
-    let mut rect = Node::rect(NodeId::new("box").unwrap(), Vec2::new(8.0, 8.0));
-    rect.material.fill = Some(Color::from_srgba8(255, 0, 0, 255));
-    project.scene.add_node(rect).unwrap();
-    let project_path = root.join("project.json");
-    project.save(&project_path).unwrap();
-
-    let output_path = root.join("effect.png");
+fn render_effect(project_path: &std::path::Path, output_path: &std::path::Path, plugin_root: &std::path::Path, session: &common::TestSession, params: &str) {
     let output = session
         .command()
-        .env("NINOCUT_PLUGIN_ROOT", &plugin_root)
+        .env("NINOCUT_PLUGIN_ROOT", plugin_root)
         .args([
             "render",
             "start",
@@ -117,7 +88,7 @@ fn render_applies_a_sandboxed_wasm_effect_plugin() {
             "--effect-plugin",
             "com.example.xor",
             "--effect-params",
-            "ff",
+            params,
             "--json",
         ])
         .arg("--session-id")
@@ -126,12 +97,72 @@ fn render_applies_a_sandboxed_wasm_effect_plugin() {
         .expect("render with effect");
     assert!(
         output.status.success(),
-        "effect render failed: {}",
-        String::from_utf8_lossy(&output.stdout)
+        "effect render failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
-    let frame = Frame::load_png(&output_path).unwrap();
+}
+
+#[test]
+fn render_applies_a_sandboxed_wasm_effect_plugin_with_hex_and_json_params() {
+    let session = common::TestSession::new("effect");
+    let root = session.root.clone();
+    let plugin_source = root.join("plugin");
+    std::fs::create_dir_all(&plugin_source).unwrap();
+    let wasm = wat::parse_str(EFFECT_WAT).expect("compile effect WAT");
+    std::fs::write(plugin_source.join("plugin.wasm"), &wasm).unwrap();
+    let manifest = PluginManifest {
+        schema: PLUGIN_SCHEMA.to_string(),
+        id: "com.example.xor".to_string(),
+        name: "XOR".to_string(),
+        plugin_type: "effect".to_string(),
+        description: String::new(),
+        author: String::new(),
+        license: "MIT".to_string(),
+        effect: EffectMetadata {
+            name: "XOR".to_string(),
+            description: "XOR RGB with a mask".to_string(),
+            params: vec![EffectParam {
+                name: "mask".to_string(),
+                param_type: "float".to_string(),
+                default: 0.0,
+                min: Some(0.0),
+                max: Some(255.0),
+                description: "Mask".to_string(),
+            }],
+        },
+    };
+    std::fs::write(
+        plugin_source.join("marketplace.json"),
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    let plugin_root = root.join("plugins");
+    let registry = PluginRegistry::new(plugin_root.clone()).unwrap();
+    registry.install_local(&plugin_source, None).unwrap();
+
+    let mut project = Project::new("Effect", 8.0, 8.0).unwrap();
+    let mut rect = Node::rect(NodeId::new("box").unwrap(), Vec2::new(8.0, 8.0));
+    rect.material.fill = Some(Color::from_srgba8(255, 0, 0, 255));
+    project.scene.add_node(rect).unwrap();
+    let project_path = root.join("project.json");
+    project.save(&project_path).unwrap();
+
+    // Legacy hex blob: one byte mask 0xff.
+    let hex_output = root.join("effect-hex.png");
+    render_effect(&project_path, &hex_output, &plugin_root, &session, "ff");
+    let frame = Frame::load_png(&hex_output).unwrap();
     let pixel = frame.pixel(4, 4).unwrap();
     assert!(pixel[0] < 16, "red was not XORed: {pixel:?}");
+    assert!(pixel[1] > 240 && pixel[2] > 240, "expected cyan, got {pixel:?}");
+    assert_eq!(pixel[3], 255);
+
+    // JSON object packed as little-endian f32 in declaration order.
+    let json_output = root.join("effect-json.png");
+    render_effect(&project_path, &json_output, &plugin_root, &session, r#"{"mask":255}"#);
+    let frame = Frame::load_png(&json_output).unwrap();
+    let pixel = frame.pixel(4, 4).unwrap();
+    assert!(pixel[0] < 16, "red was not XORed with JSON params: {pixel:?}");
     assert!(pixel[1] > 240 && pixel[2] > 240, "expected cyan, got {pixel:?}");
     assert_eq!(pixel[3], 255);
 }

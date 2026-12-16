@@ -1,63 +1,50 @@
-//! Plugin manifests, capability declarations, a local registry, a sandboxed
-//! WebAssembly effect host, and a signed static marketplace index.
+//! Effect-only plugin metadata, local registry, GitHub marketplace client, and
+//! sandboxed WebAssembly effect host.
 //!
-//! - [`manifest`] defines the versioned plugin manifest, capabilities, and
-//!   permissions.
-//! - [`registry`] installs, lists, searches, enables, and removes local
-//!   plugins with checksum verification.
-//! - [`index`] verifies Ed25519-signed marketplace records and exposes only
-//!   accepted records.
-//! - [`marketplace`] refreshes and searches a cached signed index and installs
-//!   or publishes plugin payloads from file or in-memory sources, without
-//!   network access.
+//! - [`manifest`] defines `ninocut.plugin/v2` effect metadata and parameter
+//!   encoding.
+//! - [`registry`] atomically installs, lists, updates, enables/disables, and
+//!   removes local effect plugins with BLAKE3 checksums.
+//! - [`marketplace`] refreshes and searches the GitHub-hosted main marketplace
+//!   index, lists releases, and installs/updates effect plugins with digest,
+//!   BLAKE3, and WASM header verification.
 //! - [`wasm`] (feature `wasm`, enabled by default) runs effect plugins in
 //!   `wasmtime` without WASI, networking, filesystem, process, or clock access.
-//! - [`native`] (feature `native`, enabled by default) is the opt-in,
-//!   less-trusted C ABI host for native effect libraries.
 //!
-//! Errors are typed: registry operations return [`PluginError`], index loading
-//! returns [`index::IndexError`], the marketplace client returns
-//! [`marketplace::MarketplaceError`], the WebAssembly host returns
-//! [`wasm::HostError`], and the native host returns [`native::NativeError`].
-//! Each type exposes stable machine-readable `code()` strings.
+//! Errors are typed: registry operations return [`PluginError`], marketplace
+//! operations return [`marketplace::MarketplaceError`], and the WebAssembly
+//! host returns [`wasm::HostError`]. Each type exposes stable
+//! machine-readable `code()` strings.
 
 use std::fmt;
 use std::io;
 
+mod fsutil;
 mod hex;
 
-pub mod index;
 pub mod manifest;
 pub mod marketplace;
-#[cfg(feature = "native")]
-pub mod native;
 pub mod registry;
 #[cfg(feature = "wasm")]
 pub mod wasm;
 
-pub use index::{
-    record_signing_payload, sign_record, IndexError, IndexRejection, IndexTrust, MarketplaceIndex,
-    PluginRecord, RejectedRecord, VerifiedIndex, VerifiedRecord, INDEX_SCHEMA,
-};
 pub use manifest::{
-    Entrypoints, PluginCapability, PluginManifest, PluginPermission, PLUGIN_API_VERSION,
-    PLUGIN_SCHEMA,
+    blake3_hex, validate_wasm_header, EffectMetadata, EffectParam, PluginManifest,
+    EFFECT_PARAM_TYPE_FLOAT, MAX_EFFECT_PARAMS, MAX_METADATA_BYTES, PLUGIN_SCHEMA,
+    PLUGIN_TYPE_EFFECT, PLUGIN_WASM_FILE,
 };
 pub use marketplace::{
-    build_record, IndexSource, LocalFile, MarketplaceClient, MarketplaceError, MarketplaceQuery,
-    MemoryIndex, MemoryPayloads, PayloadSource, PublishReport, PublishRequest, RefreshReport,
-    INDEX_FILE, MAX_INDEX_BYTES, MAX_PAYLOAD_BYTES,
+    normalize_version_request, CacheMeta, MarketplaceClient, MarketplaceConfig, MarketplaceEntry,
+    MarketplaceError, MarketplaceIndex, PluginInfo, PluginRelease, RefreshReport,
+    ReleaseAssetInfo, RepositoryRef, ResolvedEntry, VersionsReport, CACHE_INDEX_FILE,
+    CACHE_META_FILE, DEFAULT_API_BASE, DEFAULT_MARKETPLACE_REF, DEFAULT_MARKETPLACE_REPOSITORY,
+    DEFAULT_RAW_BASE, MARKETPLACE_INDEX_SCHEMA, MAX_INDEX_BYTES, MAX_RELEASE_API_BYTES,
+    MAX_RELEASE_PAGES, MAX_RELEASES, RELEASES_PER_PAGE,
 };
-#[cfg(feature = "native")]
-pub use native::{
-    DynamicLibraryApi, DynamicLibraryLoader, EffectBuffer, NativeApi, NativeDescriptor,
-    NativeEffect, NativeEffectInput, NativeEffectLimits, NativeError, NativeHost, NativeLoader,
-    RawDescriptor, BYTES_PER_PIXEL, EXPORT_ABI_VERSION, EXPORT_CREATE, EXPORT_DESCRIPTOR,
-    EXPORT_DESTROY, EXPORT_PROCESS, MAX_DESCRIPTOR_STRING_BYTES, NATIVE_ABI_NAME,
-    NATIVE_ABI_VERSION, NATIVE_KIND_EFFECT, STATUS_FAILED, STATUS_INVALID_ARGUMENT, STATUS_OK,
-    STATUS_UNSUPPORTED,
+pub use registry::{
+    InstalledPlugin, InstalledRecord, PluginRegistry, DEFAULT_LOCAL_VERSION, MAX_PLUGIN_WASM_BYTES,
+    MAX_README_BYTES, METADATA_FILE, PLUGINS_DIR, README_FILE, RECORD_FILE,
 };
-pub use registry::{InstalledPlugin, PluginRegistry};
 #[cfg(feature = "wasm")]
 pub use wasm::{
     EffectInput, EffectLimits, EffectOutput, HostError, WasmEffect, WasmHost, EFFECT_ABI_NAME,
@@ -81,6 +68,19 @@ impl PluginError {
     pub fn invalid(message: impl Into<String>) -> Self {
         Self::Invalid(message.into())
     }
+
+    /// Stable machine-readable error code.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::Invalid(_) => "plugin.invalid",
+            Self::Io(_) => "plugin.io",
+            Self::NotFound(_) => "plugin.not_found",
+            Self::AlreadyInstalled(_) => "plugin.already_installed",
+            Self::Checksum(_) => "plugin.checksum",
+            Self::UnsafePath(_) => "plugin.unsafe_path",
+        }
+    }
 }
 
 impl fmt::Display for PluginError {
@@ -88,7 +88,7 @@ impl fmt::Display for PluginError {
         match self {
             Self::Invalid(message) => formatter.write_str(message),
             Self::Io(error) => write!(formatter, "I/O error: {error}"),
-            Self::NotFound(id) => write!(formatter, "plugin `{id}` is not installed"),
+            Self::NotFound(id) => write!(formatter, "plugin `{id}` was not found"),
             Self::AlreadyInstalled(id) => {
                 write!(formatter, "plugin `{id}` is already installed")
             }
