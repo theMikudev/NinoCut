@@ -12,20 +12,20 @@
   <line x1="56.0" y1="219.0" x2="426.0" y2="219.0" stroke="#21262d" stroke-width="1" stroke-dasharray="3 4"/>
   <line x1="56.0" y1="158.0" x2="426.0" y2="158.0" stroke="#21262d" stroke-width="1" stroke-dasharray="3 4"/>
   <line x1="56.0" y1="402.0" x2="426.0" y2="402.0" stroke="#30363d" stroke-width="1"/>
-  <rect x="83.9" y="397.7" width="29.6" height="4.3" rx="3" fill="#3fb950"/>
-  <text x="98.7" y="391.7" text-anchor="middle" fill="#f0f6fc" font-size="10" font-weight="600">85.9</text>
-  <rect x="121.8" y="305.3" width="29.6" height="96.7" rx="3" fill="#f78166"/>
-  <text x="136.6" y="299.3" text-anchor="middle" fill="#f0f6fc" font-size="10" font-weight="600">1946.5</text>
+  <rect x="83.9" y="399.5" width="29.6" height="2.5" rx="3" fill="#3fb950"/>
+  <text x="98.7" y="393.5" text-anchor="middle" fill="#f0f6fc" font-size="10" font-weight="600">86.5</text>
+  <rect x="121.8" y="358.3" width="29.6" height="43.7" rx="3" fill="#f78166"/>
+  <text x="136.6" y="352.3" text-anchor="middle" fill="#f0f6fc" font-size="10" font-weight="600">1520.6</text>
   <text x="117.7" y="424.0" text-anchor="middle" fill="#8b949e" font-size="12">10</text>
-  <rect x="207.3" y="380.9" width="29.6" height="21.1" rx="3" fill="#3fb950"/>
-  <text x="222.1" y="374.9" text-anchor="middle" fill="#f0f6fc" font-size="10" font-weight="600">424.2</text>
-  <rect x="245.1" y="226.0" width="29.6" height="176.0" rx="3" fill="#f78166"/>
-  <text x="259.9" y="220.0" text-anchor="middle" fill="#f0f6fc" font-size="10" font-weight="600">3541.5</text>
+  <rect x="207.3" y="389.7" width="29.6" height="12.3" rx="3" fill="#3fb950"/>
+  <text x="222.1" y="383.7" text-anchor="middle" fill="#f0f6fc" font-size="10" font-weight="600">427.0</text>
+  <rect x="245.1" y="317.1" width="29.6" height="84.9" rx="3" fill="#f78166"/>
+  <text x="259.9" y="311.1" text-anchor="middle" fill="#f0f6fc" font-size="10" font-weight="600">2952.1</text>
   <text x="241.0" y="424.0" text-anchor="middle" fill="#8b949e" font-size="12">50</text>
-  <rect x="330.6" y="359.8" width="29.6" height="42.2" rx="3" fill="#3fb950"/>
-  <text x="345.4" y="353.8" text-anchor="middle" fill="#f0f6fc" font-size="10" font-weight="600">848.5</text>
+  <rect x="330.6" y="377.4" width="29.6" height="24.6" rx="3" fill="#3fb950"/>
+  <text x="345.4" y="371.4" text-anchor="middle" fill="#f0f6fc" font-size="10" font-weight="600">854.0</text>
   <rect x="368.5" y="195.2" width="29.6" height="206.8" rx="3" fill="#f78166"/>
-  <text x="383.3" y="189.2" text-anchor="middle" fill="#f0f6fc" font-size="10" font-weight="600">4161.7</text>
+  <text x="383.3" y="189.2" text-anchor="middle" fill="#f0f6fc" font-size="10" font-weight="600">7187.3</text>
   <text x="364.3" y="424.0" text-anchor="middle" fill="#8b949e" font-size="12">100</text>
   <rect x="470.0" y="96.0" width="418.0" height="350.0" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1"/>
   <text x="488.0" y="124.0" fill="#f0f6fc" font-size="15" font-weight="600">CPU load (% of machine)</text>
@@ -34,23 +34,24 @@
   <line x1="494.0" y1="219.0" x2="864.0" y2="219.0" stroke="#21262d" stroke-width="1" stroke-dasharray="3 4"/>
   <line x1="494.0" y1="158.0" x2="864.0" y2="158.0" stroke="#21262d" stroke-width="1" stroke-dasharray="3 4"/>
   <line x1="494.0" y1="402.0" x2="864.0" y2="402.0" stroke="#30363d" stroke-width="1"/>
-  <text x="536.7" y="396.0" text-anchor="middle" fill="#f0f6fc" font-size="10" font-weight="600">0.0%</text>
-  <rect x="559.8" y="234.0" width="29.6" height="168.0" rx="3" fill="#f78166"/>
-  <text x="574.6" y="228.0" text-anchor="middle" fill="#f0f6fc" font-size="10" font-weight="600">68.9%</text>
+  <rect x="521.9" y="401.0" width="29.6" height="1.0" rx="3" fill="#3fb950"/>
+  <text x="536.7" y="395.0" text-anchor="middle" fill="#f0f6fc" font-size="10" font-weight="600">0.4%</text>
+  <rect x="559.8" y="213.3" width="29.6" height="188.7" rx="3" fill="#f78166"/>
+  <text x="574.6" y="207.3" text-anchor="middle" fill="#f0f6fc" font-size="10" font-weight="600">77.3%</text>
   <text x="555.7" y="424.0" text-anchor="middle" fill="#8b949e" font-size="12">10</text>
-  <rect x="645.3" y="401.0" width="29.6" height="1.0" rx="3" fill="#3fb950"/>
-  <text x="660.1" y="395.0" text-anchor="middle" fill="#f0f6fc" font-size="10" font-weight="600">0.4%</text>
-  <rect x="683.1" y="256.8" width="29.6" height="145.2" rx="3" fill="#f78166"/>
-  <text x="697.9" y="250.8" text-anchor="middle" fill="#f0f6fc" font-size="10" font-weight="600">59.5%</text>
+  <rect x="645.3" y="398.5" width="29.6" height="3.5" rx="3" fill="#3fb950"/>
+  <text x="660.1" y="392.5" text-anchor="middle" fill="#f0f6fc" font-size="10" font-weight="600">1.4%</text>
+  <rect x="683.1" y="232.2" width="29.6" height="169.8" rx="3" fill="#f78166"/>
+  <text x="697.9" y="226.2" text-anchor="middle" fill="#f0f6fc" font-size="10" font-weight="600">69.6%</text>
   <text x="679.0" y="424.0" text-anchor="middle" fill="#8b949e" font-size="12">50</text>
-  <rect x="768.6" y="398.5" width="29.6" height="3.5" rx="3" fill="#3fb950"/>
-  <text x="783.4" y="392.5" text-anchor="middle" fill="#f0f6fc" font-size="10" font-weight="600">1.4%</text>
-  <rect x="806.5" y="239.6" width="29.6" height="162.4" rx="3" fill="#f78166"/>
-  <text x="821.3" y="233.6" text-anchor="middle" fill="#f0f6fc" font-size="10" font-weight="600">66.5%</text>
+  <rect x="768.6" y="400.1" width="29.6" height="1.9" rx="3" fill="#3fb950"/>
+  <text x="783.4" y="394.1" text-anchor="middle" fill="#f0f6fc" font-size="10" font-weight="600">0.8%</text>
+  <rect x="806.5" y="222.1" width="29.6" height="179.9" rx="3" fill="#f78166"/>
+  <text x="821.3" y="216.1" text-anchor="middle" fill="#f0f6fc" font-size="10" font-weight="600">73.7%</text>
   <text x="802.3" y="424.0" text-anchor="middle" fill="#8b949e" font-size="12">100</text>
   <rect x="380" y="458.0" width="12" height="12" rx="3" fill="#3fb950"/>
   <text x="400" y="468.0" fill="#8b949e" font-size="12">Idle</text>
   <rect x="466" y="458.0" width="12" height="12" rx="3" fill="#f78166"/>
   <text x="486" y="468.0" fill="#8b949e" font-size="12">Active load</text>
-  <text x="32" y="508" fill="#8b949e" font-size="11.0">Per instance @ 100: idle 8.5 MiB / 1.4% CPU · active 41.6 MiB / 66.5% CPU · GPU memory: 0.0 MiB</text>
+  <text x="32" y="508" fill="#8b949e" font-size="11.0">Per instance @ 100: idle 8.5 MiB RSS, active 71.9 MiB RSS · machine CPU load: idle 0.8%, active 73.7% · GPU memory: 0.0 MiB</text>
 </svg>
