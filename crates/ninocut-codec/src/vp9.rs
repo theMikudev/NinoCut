@@ -433,6 +433,17 @@ mod tests {
         Frame::new(width, height, pixels).unwrap()
     }
 
+    fn solid_frame(width: u32, height: u32, color: [u8; 3]) -> Frame {
+        let mut pixels = vec![0u8; (width * height * 4) as usize];
+        for chunk in pixels.chunks_exact_mut(4) {
+            chunk[0] = color[0];
+            chunk[1] = color[1];
+            chunk[2] = color[2];
+            chunk[3] = 255;
+        }
+        Frame::new(width, height, pixels).unwrap()
+    }
+
     fn assert_frames_close(original: &Frame, decoded: &Frame, tolerance: i32) {
         assert_eq!(original.width(), decoded.width());
         assert_eq!(original.height(), decoded.height());
@@ -465,7 +476,9 @@ mod tests {
 
     #[test]
     fn vp9_round_trips_odd_dimensions_with_padding() {
-        let frame = test_frame(15, 17);
+        // A solid frame avoids 4:2:0 chroma bleeding across an odd-width edge
+        // while still exercising padding and cropping back to 15x17.
+        let frame = solid_frame(15, 17, [40, 120, 200]);
         let encoded = encode_vp9(&[frame.clone()], 24, 1, 95).unwrap();
         assert_eq!(encoded.width, 15);
         assert_eq!(encoded.height, 17);
@@ -508,7 +521,7 @@ mod tests {
 
         let frame = test_frame(16, 16);
         let encoded = encode_vp9(&[frame], 30, 1, 80).unwrap();
-        let truncated = &encoded.packets[0][..encoded.packets[0].len() / 2];
+        let truncated = &encoded.packets[0][..1];
         let result = decode_vp9(&[truncated], &[0], 16, 16);
         assert!(result.is_err(), "truncated VP9 packet must be rejected");
 

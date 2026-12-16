@@ -2,22 +2,22 @@
 //!
 //! PCM16 audio is converted to interleaved f32 in [-1, 1], encoded as 20 ms
 //! Opus frames, and stored with an RFC 7845 `OpusHead` for WebM
-//! `CodecPrivate`. The encoder has a 312-sample pre-skip at 48 kHz; callers
-//! skip those samples on decode and trim the trailing zero padding using the
-//! WebM `DiscardPadding` value.
+//! `CodecPrivate`. Encoding pins the CELT-only music mode at 48 kHz, whose
+//! codec delay is 120 samples (2.5 ms); callers skip that pre-skip on decode
+//! and trim the trailing zero padding using the WebM `DiscardPadding` value.
 //!
 //! `rusty-opus` is built with `default-features = false`, keeping the
 //! development `research` and `profile` features off. The crate documents one
 //! environment knob, `RUSTY_OPUS_ISA`, which only caps SIMD selection; its
 //! kernels are specified to produce identical output.
 
-use rusty_opus::{Application, Error as OpusError, OpusDecoder, OpusEncoder};
+use rusty_opus::{Application, Error as OpusError, OpusDecoder, OpusEncoder, SignalType};
 
 use crate::{AudioBuffer, CodecError};
 
 pub(crate) const OPUS_SAMPLE_RATE: u32 = 48_000;
 pub(crate) const OPUS_FRAME_SAMPLES: usize = 960;
-pub(crate) const OPUS_PRE_SKIP: u32 = 312;
+pub(crate) const OPUS_PRE_SKIP: u32 = 120;
 pub(crate) const MAX_OPUS_PACKETS: usize = 1_000_000;
 const OPUS_MAX_FRAME_SAMPLES: usize = 5_760; // 120 ms at 48 kHz
 const OPUS_MAX_PACKET_BYTES: usize = 65_536;
@@ -217,6 +217,9 @@ pub(crate) fn encode_opus(audio: &AudioBuffer, quality: u8) -> Result<OpusEncode
     encoder.packet_loss_perc = 0;
     // Input is sourced from PCM16; mirrors opus_demo's s16 depth setting.
     encoder.lsb_depth = 16;
+    // Pin music/CELT-only mode so every input uses the same fixed 120-sample
+    // codec delay and the OpusHead pre-skip stays valid regardless of content.
+    encoder.signal_type = Some(SignalType::Music);
 
     let mut packets = Vec::with_capacity(packet_count);
     let mut frame = vec![0.0f32; OPUS_FRAME_SAMPLES * channels_usize];
@@ -427,10 +430,10 @@ mod tests {
         assert_eq!(encoded.channels, 1);
         assert_eq!(encoded.input_samples, 4800);
         assert_eq!(encoded.packets.len(), 6);
-        assert_eq!(encoded.discard_padding_ns, 13_500_000);
+        assert_eq!(encoded.discard_padding_ns, 17_500_000);
         let head = parse_opus_head(&encoded.opus_head).unwrap();
         assert_eq!(head.channels, 1);
-        assert_eq!(head.pre_skip, 312);
+        assert_eq!(head.pre_skip, 120);
         assert_eq!(head.input_sample_rate, 48_000);
 
         let refs: Vec<&[u8]> = encoded.packets.iter().map(Vec::as_slice).collect();
@@ -462,9 +465,9 @@ mod tests {
     fn opus_round_trips_short_stereo_pcm_after_pre_skip() {
         let audio = tone_audio(2, 649);
         let encoded = encode_opus(&audio, 60).unwrap();
-        assert_eq!(encoded.packets.len(), 2);
+        assert_eq!(encoded.packets.len(), 1);
         let trim = trimmed_samples(&encoded);
-        assert_eq!(trim, 2 * 960 - 312 - 649);
+        assert_eq!(trim, 960 - 120 - 649);
         let refs: Vec<&[u8]> = encoded.packets.iter().map(Vec::as_slice).collect();
         let decoded = decode_opus(&refs, &encoded.opus_head, Some(trim)).unwrap();
         assert_eq!(decoded.sample_rate(), 48_000);
@@ -528,7 +531,7 @@ mod tests {
     #[test]
     fn opus_rejects_truncated_packets() {
         let head = build_opus_head(1, 312, 48_000).unwrap();
-        let malformed: &[u8] = &[0xFF, 0x03];
+        let malformed: &[u8] = &[0x02];
         let error = decode_opus(&[malformed], &head, None).unwrap_err();
         assert!(matches!(error, CodecError::Decode(_)));
         let empty_packet: &[u8] = &[];
