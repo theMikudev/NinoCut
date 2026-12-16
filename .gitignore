@@ -3,6 +3,7 @@
 /dist/
 # Local runtime/session files
 *.session.json
+.mailmap
 session.json
 # Local-only agent workspace (not part of the product repository)
 /ideas/
