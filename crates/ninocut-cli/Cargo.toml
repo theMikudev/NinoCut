@@ -20,7 +20,6 @@ ninocut-daemon = { path = "../ninocut-daemon" }
 ninocut-engine = { path = "../ninocut-engine" }
 getrandom.workspace = true
 ninocut-install = { path = "../ninocut-install" }
-ninocut-mcp = { path = "../ninocut-mcp" }
 ninocut-otio = { path = "../ninocut-otio" }
 ninocut-plugins = { path = "../ninocut-plugins" }
 ninocut-render = { path = "../ninocut-render" }

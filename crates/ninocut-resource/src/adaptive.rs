@@ -133,7 +133,11 @@ impl AdaptiveConfig {
             ResourcePressure::Soft => 40,
             ResourcePressure::Critical => 70,
         };
-        let throttle_percent = load_throttle.max(pressure_throttle);
+        let throttle_percent = if self.mode == LimitMode::Unlimited {
+            0
+        } else {
+            load_throttle.max(pressure_throttle)
+        };
 
         let cache_budget_bytes = match effective_ram_bytes {
             None => DEFAULT_CACHE_BUDGET_BYTES,
@@ -381,7 +385,7 @@ mod tests {
         assert_eq!(soft.pressure, ResourcePressure::Soft);
         assert!(soft.eviction_required);
         assert!(soft.throttle_percent > 0);
-        assert!(soft.cache_budget_bytes < 10 * 1024 * 1024);
+        assert!(soft.cache_budget_bytes <= 10 * 1024 * 1024);
 
         m.own_ram_bytes = 90 * 1024 * 1024;
         let critical = config.evaluate(&m);

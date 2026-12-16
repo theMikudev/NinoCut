@@ -12,7 +12,7 @@ current design; superseding records must reference the one they replace.
 | 0004 | WebAssembly as the default plugin sandbox |
 | 0005 | Rational timeline and scene animation model |
 | 0006 | CPU 3D rasterizer for imported glTF |
-| 0007 | Minimal stdio MCP bridge |
+| 0007 | Minimal stdio MCP bridge (removed) |
 | 0008 | Headless wgpu forward renderer for 3D |
 | 0009 | HTML/CSS-only authoring bridge (post-1.0) |
 | 0010 | Native Rust codec engine (post-1.0) |

@@ -5,7 +5,7 @@
 > animation, CPU/GPU rendering, HTML/CSS + text painting, timeline
 > video/audio, FFmpeg export, inspection/evidence, checkpoints, portable
 > install/update, marketplace and native/WASM plugins, OTIO, glTF 3D + CPU
-> rasterization, resources, schemas, MCP, and the local daemon are implemented.
+> rasterization, resources, schemas, and the local daemon are implemented.
 > Clean Windows validation runs on GitHub-hosted `windows-latest`, context-free
 > audits passed after fixes, and code signing is waived by user decision
 > (2026-12-15). Post-1.0 milestones M12-M17 are tracked below: concurrent

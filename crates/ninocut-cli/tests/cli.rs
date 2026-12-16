@@ -75,7 +75,6 @@ fn capabilities_mix_implemented_and_planned_commands() {
     assert_eq!(find("plugin.marketplace-search")["implemented"], true);
     assert_eq!(find("plugin.marketplace-install")["implemented"], true);
     assert_eq!(find("resources")["implemented"], true);
-    assert_eq!(find("mcp")["implemented"], true);
 }
 
 #[test]

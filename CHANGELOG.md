@@ -7,6 +7,12 @@ may contain breaking changes.
 
 ## [Unreleased]
 
+### Removed
+
+- Removed the optional `mcp` command, `ninocut-mcp` crate, and MCP stdio
+  bridge. Agents use the JSON CLI directly, for example through PowerShell,
+  instead of an MCP layer.
+
 ### Added
 
 - Adaptive per-session resource limiter: `session start` now defaults to auto

@@ -1,4 +1,7 @@
-# ADR 0007: Minimal stdio MCP bridge
+# ADR 0007: Minimal stdio MCP bridge (removed)
+
+> Status: removed after 1.0. The `ninocut-mcp` crate and `ninocut mcp`
+> command were deleted; agents use the JSON CLI directly.
 
 - Status: accepted
 - Date: 2026-12-15

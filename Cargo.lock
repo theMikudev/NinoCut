@@ -1707,7 +1707,6 @@ dependencies = [
  "ninocut-daemon",
  "ninocut-engine",
  "ninocut-install",
- "ninocut-mcp",
  "ninocut-otio",
  "ninocut-plugins",
  "ninocut-render",
@@ -1814,14 +1813,6 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "winreg",
-]
-
-[[package]]
-name = "ninocut-mcp"
-version = "1.0.0"
-dependencies = [
- "serde",
- "serde_json",
 ]
 
 [[package]]

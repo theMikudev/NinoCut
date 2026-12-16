@@ -43,9 +43,6 @@ pub enum Command {
     /// Stop the headless engine daemon.
     Stop,
 
-    /// Run the optional MCP stdio bridge for agent frameworks.
-    Mcp,
-
     /// Report engine and installation status.
     Status,
 
@@ -266,7 +263,6 @@ impl Command {
         match self {
             Self::Start => "start",
             Self::Stop => "stop",
-            Self::Mcp => "mcp",
             Self::Status => "status",
             Self::Version => "version",
             Self::Capabilities => "capabilities",

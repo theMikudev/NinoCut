@@ -4,7 +4,6 @@ mod cli;
 mod daemon_mode;
 mod evidence;
 mod github_install;
-mod mcp_mode;
 mod otio_import;
 mod output;
 mod process_launch;
@@ -195,10 +194,6 @@ fn dispatch(
                 println!("cli: {}", build.cli);
                 Ok(())
             }
-        }
-        Command::Mcp => {
-            mcp_mode::run()?;
-            Ok(())
         }
         Command::Status => {
             let status = Status::current();
@@ -438,7 +433,6 @@ fn capabilities() -> Vec<Capability> {
         "stop",
         "logs",
         "resources",
-        "mcp",
         "render.stop",
         "render.status",
     ];
