@@ -20,7 +20,7 @@ native Rust engine, built to be fast, small, reproducible, and easy for AI tools
 to drive.
 
 ## Why NinoCut?
-
+ 
 - **100% Rust.** The engine, renderer, CLI, codecs, plugins, installer, and
   updater are written in Rust; only repository and workflow files live outside
   Rust.
