@@ -48,7 +48,6 @@ const INTERMEDIATE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Floa
 const DATA_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const FINAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const MAX_GPU_GROUP_DEPTH: usize = 8;
-const MAX_GPU_MASKS: usize = 64;
 const MAX_BOX_RADIUS: u32 = 64;
 const MAX_DATA_WIDTH: u32 = 1024;
 
@@ -89,7 +88,6 @@ struct ShaderUniform {
     flags_u2: [u32; 4],
     flags_u3: [u32; 4],
     flags_u4: [u32; 4],
-    masks: [[f32; 4]; 320],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1287,17 +1285,14 @@ impl<'a> RenderState<'a> {
         if masks.is_empty() {
             return Ok(content);
         }
-        if masks.len() > MAX_GPU_MASKS {
-            return Err(RenderError::gpu(format!(
-                "layer has {} masks; GPU backend supports at most {MAX_GPU_MASKS}",
-                masks.len()
-            )));
-        }
         let region = self.arena.textures[content].region;
         let mut uniform = ShaderUniform::zeroed();
         uniform.region = region_to_array(region);
         uniform.flags_u4[0] = masks.len() as u32;
-        let mut points: Vec<[f32; 4]> = Vec::new();
+        // Each mask occupies five RGBA32F texels (see single_mask_coverage in
+        // shader.wgsl); polygon points are appended after the fixed mask
+        // blocks and referenced by absolute texel index.
+        let mut mask_texels: Vec<[f32; 4]> = vec![[0.0; 4]; masks.len() * 5];
         for (index, mask) in masks.iter().enumerate() {
             let base = index * 5;
             let (valid, inverse) = if affine_is_finite(mask.affine) {
@@ -1308,13 +1303,13 @@ impl<'a> RenderState<'a> {
             } else {
                 (false, Affine::IDENTITY)
             };
-            uniform.masks[base] = [inverse.m11, inverse.m12, inverse.m21, inverse.m22];
+            mask_texels[base] = [inverse.m11, inverse.m12, inverse.m21, inverse.m22];
             let opacity = if mask.opacity.is_finite() {
                 mask.opacity.clamp(0.0, 1.0)
             } else {
                 0.0
             };
-            uniform.masks[base + 1] = [inverse.tx, inverse.ty, mask.feather, opacity];
+            mask_texels[base + 1] = [inverse.tx, inverse.ty, mask.feather, opacity];
             let (kind, a, b, c, d, e) = match &mask.shape {
                 MaskShape::Rect {
                     x,
@@ -1341,9 +1336,9 @@ impl<'a> RenderState<'a> {
                 MaskShape::Polygon {
                     points: polygon_points,
                 } => {
-                    let start = points.len();
+                    let start = mask_texels.len();
                     for point in polygon_points {
-                        points.push([point.x, point.y, 0.0, 0.0]);
+                        mask_texels.push([point.x, point.y, 0.0, 0.0]);
                     }
                     (
                         2.0,
@@ -1360,28 +1355,13 @@ impl<'a> RenderState<'a> {
                 MaskCombine::Subtract => 1.0,
                 MaskCombine::Intersect => 2.0,
             };
-            uniform.masks[base + 2] = [kind, a, b, c];
-            uniform.masks[base + 3] = [
-                d,
-                e,
-                mode,
-                if mask.invert { 1.0 } else { 0.0 },
-            ];
-            uniform.masks[base + 4] = [if valid { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0];
+            mask_texels[base + 2] = [kind, a, b, c];
+            mask_texels[base + 3] = [d, e, mode, if mask.invert { 1.0 } else { 0.0 }];
+            mask_texels[base + 4] = [if valid { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0];
         }
-        let points_texture = if points.is_empty() {
-            None
-        } else {
-            let (width, height) = self.data_texture_dims("mask polygon points", points.len())?;
-            let mut padded = points;
-            padded.resize((width * height) as usize, [0.0; 4]);
-            Some(self.add_data_texture(
-                "mask polygon points",
-                width,
-                height,
-                &padded,
-            )?)
-        };
+        let (width, height) = self.data_texture_dims("mask data", mask_texels.len())?;
+        mask_texels.resize((width * height) as usize, [0.0; 4]);
+        let data_texture = self.add_data_texture("mask data", width, height, &mask_texels)?;
         let output =
             self.renderer
                 .create_render_texture("mask", INTERMEDIATE_FORMAT, region);
@@ -1389,7 +1369,7 @@ impl<'a> RenderState<'a> {
             "mask",
             PipelineKind::Mask,
             &uniform,
-            [Some(content), points_texture, None],
+            [Some(content), Some(data_texture), None],
             output,
         );
         Ok(index)
@@ -2120,7 +2100,7 @@ mod tests {
 
     #[test]
     fn uniform_matches_the_wgsl_layout() {
-        assert_eq!(std::mem::size_of::<ShaderUniform>(), 5392);
+        assert_eq!(std::mem::size_of::<ShaderUniform>(), 272);
         assert_eq!(box_radius_gpu(0.0), 0);
         assert_eq!(box_radius_gpu(f32::NAN), 0);
         assert_eq!(box_radius_gpu(1.0e30), 64);

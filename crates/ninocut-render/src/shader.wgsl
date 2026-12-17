@@ -24,7 +24,6 @@ struct ShaderUniform {
     flags_u2: vec4<u32>,
     flags_u3: vec4<u32>,
     flags_u4: vec4<u32>,
-    masks: array<vec4<f32>, 320>,
 };
 
 @group(0) @binding(0) var<uniform> u: ShaderUniform;
@@ -703,6 +702,13 @@ fn mask_ellipse_distance(
     return 1.0;
 }
 
+fn mask_data_texel(index: u32) -> vec4<f32> {
+    let dimensions = textureDimensions(tex_b);
+    let width = i32(dimensions.x);
+    let linear = i32(index);
+    return textureLoad(tex_b, vec2<i32>(linear % width, linear / width), 0);
+}
+
 fn mask_polygon_coverage(
     start: u32,
     count: u32,
@@ -713,16 +719,12 @@ fn mask_polygon_coverage(
     if (count < 3u) {
         return 0.0;
     }
-    let dimensions = textureDimensions(tex_b);
-    let width = i32(dimensions.x);
     var winding: i32 = 0;
     var nearest = pos_inf();
     for (var i: u32 = 0u; i < count; i = i + 1u) {
         let next = (i + 1u) % count;
-        let ai = i32(start + i);
-        let bi = i32(start + next);
-        let a = textureLoad(tex_b, vec2<i32>(ai % width, ai / width), 0).xy;
-        let b = textureLoad(tex_b, vec2<i32>(bi % width, bi / width), 0).xy;
+        let a = mask_data_texel(start + i).xy;
+        let b = mask_data_texel(start + next).xy;
         let cross = (b.x - a.x) * (y - a.y) - (x - a.x) * (b.y - a.y);
         if (a.y <= y) {
             if (b.y > y && cross > 0.0) {
@@ -774,11 +776,11 @@ fn mask_shape_coverage(
 
 fn single_mask_coverage(mask_index: u32, center: vec2<f32>) -> f32 {
     let base = mask_index * 5u;
-    let v0 = u.masks[base];
-    let v1 = u.masks[base + 1u];
-    let v2 = u.masks[base + 2u];
-    let v3 = u.masks[base + 3u];
-    let v4 = u.masks[base + 4u];
+    let v0 = mask_data_texel(base);
+    let v1 = mask_data_texel(base + 1u);
+    let v2 = mask_data_texel(base + 2u);
+    let v3 = mask_data_texel(base + 3u);
+    let v4 = mask_data_texel(base + 4u);
     if (!(v4.x > 0.5)) {
         return 0.0;
     }
@@ -817,7 +819,7 @@ fn fs_mask(frag: FragmentIn) -> @location(0) vec4<f32> {
             combined = alpha;
             initialized = true;
         } else {
-            let mode = u32(u.masks[i * 5u + 3u].z + 0.5);
+            let mode = u32(mask_data_texel(i * 5u + 3u).z + 0.5);
             if (mode == 0u) {
                 combined = combined + alpha * (1.0 - combined);
             } else if (mode == 1u) {
