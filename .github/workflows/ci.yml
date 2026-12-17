@@ -107,7 +107,7 @@ jobs:
 
   two-hour-soak:
     name: Two-hour soak (clean Windows runner)
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: windows-latest
     timeout-minutes: 180
     steps:
