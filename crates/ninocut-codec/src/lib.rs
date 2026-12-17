@@ -45,18 +45,24 @@ pub use av1::{decode_av1_ivf, encode_av1_ivf};
 pub use avi::{
     decode_mjpeg_avi, decode_mjpeg_avi_audio, encode_mjpeg_avi, encode_mjpeg_avi_with_audio,
 };
-pub use flac::{decode_flac, encode_flac};
+pub use aac::{decode_heaac_adts, encode_heaac_adts};
+pub use flac::{
+    FlacAudio, decode_flac, decode_flac_extended, encode_flac, encode_flac_extended,
+};
 pub use frame::Frame;
 pub use gif_codec::{decode_gif, encode_gif};
 pub use hevc::{decode_hevc_annexb, encode_hevc_annexb};
 pub use jpeg::{decode_jpeg, encode_jpeg};
 pub use media::{MediaInfo, probe_media, probe_media_path};
-pub use mp3::{decode_mp3, encode_mp3};
+pub use mp3::{decode_mp3, encode_mp3, encode_mp3_vbr};
 pub use mp4::{
     decode_mjpeg_mp4, decode_native_mp4, encode_h264_aac_mp4, encode_h264_aac_mp4_with_bitrate,
     encode_h264_mp4, encode_mjpeg_mp4,
 };
-pub use ogg::{decode_ogg, decode_ogg_opus, decode_ogg_vorbis, encode_ogg_opus};
+pub use ogg::{
+    decode_ogg, decode_ogg_opus, decode_ogg_stream, decode_ogg_streams, decode_ogg_vorbis,
+    encode_ogg_opus, encode_ogg_vorbis, ogg_stream_serials,
+};
 pub use png_codec::{
     decode_apng, decode_png, encode_png, read_png_sequence, write_png_sequence,
 };

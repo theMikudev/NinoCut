@@ -5,6 +5,10 @@
 //! to PCM16. AAC-LC has a 1024-sample encoder priming delay; callers can skip
 //! that delay and trim to the original sample count using the MP4 edit list.
 
+use oxideav_aac::adts::AdtsHeader;
+use oxideav_aac::decode::StreamDecoder as HeAacStreamDecoder;
+use oxideav_aac::he_aac_encoder::{HeAacConfig, HeAacEncoder};
+use oxideav_aac::Error as HeAacError;
 use rusty_aac::{
     audio_specific_config_bytes, AacDecoder, AacEncoder, AacEncoderConfig, Error as AacError,
 };
@@ -378,6 +382,342 @@ pub(crate) fn decode_aac_samples(
     }
     let _ = decoded_frames;
     AudioBuffer::new(sample_rate, channels, trimmed)
+}
+
+const MAX_HEAAC_CODED_BYTES: usize = 256 * 1024 * 1024;
+const MAX_HEAAC_PCM_SAMPLES: usize = 64_000_000;
+const MAX_HEAAC_FRAMES: usize = 1_000_000;
+const MIN_HEAAC_BITRATE_KBPS: u32 = 8;
+const MAX_HEAAC_BITRATE_KBPS: u32 = 192;
+const HEAAC_OUTPUT_SAMPLE_RATES: [u32; 9] = [
+    16_000, 22_050, 24_000, 32_000, 44_100, 48_000, 64_000, 88_200, 96_000,
+];
+
+fn map_heaac_encode_error(error: HeAacError) -> CodecError {
+    match error {
+        HeAacError::NotImplemented
+        | HeAacError::EncoderInvalidConfig
+        | HeAacError::SbrFreqBandInvalid
+        | HeAacError::SbrUnsupportedFrameFamily => {
+            CodecError::Unsupported(format!("HE-AAC encode: {error:?}"))
+        }
+        other => CodecError::Encode(format!("HE-AAC encode failed: {other:?}")),
+    }
+}
+
+fn map_heaac_decode_error(error: HeAacError) -> CodecError {
+    match error {
+        HeAacError::NotImplemented => {
+            CodecError::Unsupported(format!("HE-AAC decode: {error:?}"))
+        }
+        other => CodecError::Decode(format!("HE-AAC decode failed: {other:?}")),
+    }
+}
+
+/// Whether a byte prefix starts with an ADTS frame header.
+pub(crate) fn looks_like_adts(prefix: &[u8]) -> bool {
+    if prefix.len() < 7 {
+        return false;
+    }
+    if prefix[0] != 0xff || (prefix[1] & 0xf6) != 0xf0 {
+        return false;
+    }
+    let sample_rate_index = (prefix[2] >> 2) & 0x0f;
+    if sample_rate_index >= 13 {
+        return false;
+    }
+    let frame_length = (u32::from(prefix[3] & 0x03) << 11)
+        | (u32::from(prefix[4]) << 3)
+        | u32::from(prefix[5] >> 5);
+    let header_len = if prefix[1] & 0x01 != 0 { 7 } else { 9 };
+    frame_length as usize >= header_len
+}
+
+fn adts_channel_count(channel_configuration: u8) -> Option<u16> {
+    match channel_configuration {
+        0 => None,
+        1 => Some(1),
+        2 => Some(2),
+        3 => Some(3),
+        4 => Some(4),
+        5 => Some(5),
+        6 => Some(6),
+        7 => Some(8),
+        _ => None,
+    }
+}
+
+/// Encode PCM16 audio as HE-AAC v1 (AAC-LC core + SBR) in an ADTS stream.
+///
+/// Supports mono and stereo at SBR output rates 16000, 22050, 24000, 32000,
+/// 44100, 48000, 64000, 88200, and 96000 Hz (subject to the encoder's SBR
+/// band tables) and a target bitrate of 8 through 192 kbps. Each ADTS frame
+/// carries the AAC-LC core rate and SBR is signalled implicitly in the fill
+/// element, as required for standard ADTS HE-AAC carriage. Output is
+/// deterministic for the same input. Empty input returns `InvalidFrame`;
+/// unsupported sample rates or channel counts return `Unsupported`; an
+/// out-of-range bitrate returns `Encode`. The encoder adds its normal priming
+/// delay; [`decode_heaac_adts`] returns every decoded SBR frame.
+pub fn encode_heaac_adts(audio: &AudioBuffer, bitrate_kbps: u32) -> Result<Vec<u8>, CodecError> {
+    let channels = audio.channels();
+    if channels != 1 && channels != 2 {
+        return Err(CodecError::Unsupported(format!(
+            "HE-AAC v1 encoding supports mono or stereo, got {channels} channels"
+        )));
+    }
+    if audio.samples().is_empty() {
+        return Err(CodecError::InvalidFrame(
+            "HE-AAC encoding requires at least one sample".to_string(),
+        ));
+    }
+    if !HEAAC_OUTPUT_SAMPLE_RATES.contains(&audio.sample_rate()) {
+        return Err(CodecError::Unsupported(format!(
+            "HE-AAC encoding does not support {} Hz",
+            audio.sample_rate()
+        )));
+    }
+    if !(MIN_HEAAC_BITRATE_KBPS..=MAX_HEAAC_BITRATE_KBPS).contains(&bitrate_kbps) {
+        return Err(CodecError::Encode(format!(
+            "HE-AAC bitrate must be {MIN_HEAAC_BITRATE_KBPS}..={MAX_HEAAC_BITRATE_KBPS} kbps"
+        )));
+    }
+    if audio.samples().len() > MAX_HEAAC_PCM_SAMPLES {
+        return Err(CodecError::Unsupported(format!(
+            "HE-AAC input exceeds the {MAX_HEAAC_PCM_SAMPLES}-sample limit"
+        )));
+    }
+    let bitrate = bitrate_kbps
+        .checked_mul(1_000)
+        .ok_or_else(|| CodecError::Encode("HE-AAC bitrate overflows".to_string()))?;
+    let mut encoder = HeAacEncoder::new(HeAacConfig::new(
+        audio.sample_rate(),
+        channels as u8,
+        bitrate,
+    ))
+    .map_err(map_heaac_encode_error)?;
+    let bytes = encoder
+        .encode_all(audio.samples())
+        .map_err(map_heaac_encode_error)?;
+    if bytes.is_empty() {
+        return Err(CodecError::Encode(
+            "HE-AAC encoder produced no ADTS frames".to_string(),
+        ));
+    }
+    if bytes.len() > MAX_HEAAC_CODED_BYTES {
+        return Err(CodecError::Unsupported(format!(
+            "HE-AAC output exceeds the {MAX_HEAAC_CODED_BYTES}-byte limit"
+        )));
+    }
+    Ok(bytes)
+}
+
+/// Decode an HE-AAC ADTS byte stream into PCM16 audio.
+///
+/// Walks consecutive standard ADTS frames (verifying frame lengths and any
+/// ADTS CRC through the underlying pure-Rust decoder), decodes the AAC-LC core
+/// with implicit SBR extension data, and returns the SBR output rate and
+/// channel count. All decoded frames are returned without gapless trimming.
+/// Input bytes, frame count, and PCM samples are bounded; malformed or
+/// truncated ADTS streams and trailing garbage return `CodecError::Decode`;
+/// size caps and unimplemented codec tools return `CodecError::Unsupported`.
+pub fn decode_heaac_adts(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
+    if bytes.is_empty() {
+        return Err(CodecError::Decode("HE-AAC ADTS input is empty".to_string()));
+    }
+    if bytes.len() > MAX_HEAAC_CODED_BYTES {
+        return Err(CodecError::Unsupported(format!(
+            "HE-AAC ADTS input exceeds the {MAX_HEAAC_CODED_BYTES}-byte limit"
+        )));
+    }
+    let mut decoder = HeAacStreamDecoder::new();
+    let mut pcm: Vec<i16> = Vec::new();
+    let mut position = 0usize;
+    let mut frames = 0usize;
+    let mut sample_rate: Option<u32> = None;
+    let mut channels: Option<u16> = None;
+    while position < bytes.len() {
+        if bytes.len() - position < 7 {
+            return Err(CodecError::Decode(
+                "trailing bytes after the last ADTS frame".to_string(),
+            ));
+        }
+        let (header, payload_offset) = AdtsHeader::parse(&bytes[position..])
+            .map_err(map_heaac_decode_error)?;
+        let frame_len = usize::from(header.aac_frame_length);
+        if frame_len < payload_offset {
+            return Err(CodecError::Decode(
+                "ADTS frame length is smaller than its header".to_string(),
+            ));
+        }
+        let frame_end = position
+            .checked_add(frame_len)
+            .ok_or_else(|| CodecError::Decode("ADTS frame offset overflows".to_string()))?;
+        if frame_end > bytes.len() {
+            return Err(CodecError::Decode("truncated ADTS frame".to_string()));
+        }
+        frames = frames
+            .checked_add(1)
+            .ok_or_else(|| CodecError::Unsupported("ADTS frame count overflows".to_string()))?;
+        if frames > MAX_HEAAC_FRAMES {
+            return Err(CodecError::Unsupported(format!(
+                "ADTS frame count exceeds the {MAX_HEAAC_FRAMES}-frame limit"
+            )));
+        }
+        let frame = decoder
+            .decode_adts_frame(&bytes[position..frame_end])
+            .map_err(map_heaac_decode_error)?;
+        if frame.channels == 0 || frame.channels > 8 {
+            return Err(CodecError::Decode(format!(
+                "HE-AAC decoder returned invalid channel count {}",
+                frame.channels
+            )));
+        }
+        if frame.sample_rate == 0 {
+            return Err(CodecError::Decode(
+                "HE-AAC decoder returned a zero sample rate".to_string(),
+            ));
+        }
+        if frame.pcm.len() % frame.channels != 0 {
+            return Err(CodecError::Decode(
+                "HE-AAC decoder returned a partial sample frame".to_string(),
+            ));
+        }
+        let frame_channels = u16::try_from(frame.channels)
+            .map_err(|_| CodecError::Decode("HE-AAC channel count overflows".to_string()))?;
+        match sample_rate {
+            Some(expected) if expected != frame.sample_rate => {
+                return Err(CodecError::Decode(
+                    "HE-AAC sample rate changed mid-stream".to_string(),
+                ));
+            }
+            None => sample_rate = Some(frame.sample_rate),
+            _ => {}
+        }
+        match channels {
+            Some(expected) if expected != frame_channels => {
+                return Err(CodecError::Decode(
+                    "HE-AAC channel count changed mid-stream".to_string(),
+                ));
+            }
+            None => channels = Some(frame_channels),
+            _ => {}
+        }
+        let new_len = pcm
+            .len()
+            .checked_add(frame.pcm.len())
+            .ok_or_else(|| CodecError::Unsupported("HE-AAC sample count overflows".to_string()))?;
+        if new_len > MAX_HEAAC_PCM_SAMPLES {
+            return Err(CodecError::Unsupported(format!(
+                "decoded HE-AAC audio exceeds the {MAX_HEAAC_PCM_SAMPLES}-sample limit"
+            )));
+        }
+        pcm.extend_from_slice(&frame.pcm);
+        position = frame_end;
+    }
+    let sample_rate = sample_rate.ok_or_else(|| {
+        CodecError::Decode("ADTS stream contains no audio frames".to_string())
+    })?;
+    let channels = channels.ok_or_else(|| {
+        CodecError::Decode("ADTS stream contains no audio frames".to_string())
+    })?;
+    if pcm.is_empty() {
+        return Err(CodecError::Decode(
+            "ADTS stream decoded no audio".to_string(),
+        ));
+    }
+    AudioBuffer::new(sample_rate, channels, pcm)
+        .map_err(|error| CodecError::Decode(error.to_string()))
+}
+
+/// Probe an ADTS AAC stream from its frame headers.
+///
+/// Reports the ADTS-signalled core sample rate, channel count, and duration
+/// derived from the frame count (one 1024-sample core frame per ADTS frame).
+/// Implicit SBR doubling is not signalled in ADTS headers, so HE-AAC streams
+/// report their core sample rate here; duration is unaffected.
+pub(crate) fn probe_heaac_adts(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
+    if bytes.is_empty() {
+        return Err(CodecError::Decode("HE-AAC ADTS input is empty".to_string()));
+    }
+    if bytes.len() > MAX_HEAAC_CODED_BYTES {
+        return Err(CodecError::Unsupported(format!(
+            "HE-AAC ADTS input exceeds the {MAX_HEAAC_CODED_BYTES}-byte limit"
+        )));
+    }
+    let mut position = 0usize;
+    let mut frames = 0u64;
+    let mut first: Option<AdtsHeader> = None;
+    while position < bytes.len() {
+        if bytes.len() - position < 7 {
+            return Err(CodecError::Decode(
+                "trailing bytes after the last ADTS frame".to_string(),
+            ));
+        }
+        let (header, payload_offset) = AdtsHeader::parse(&bytes[position..])
+            .map_err(map_heaac_decode_error)?;
+        let frame_len = usize::from(header.aac_frame_length);
+        if frame_len < payload_offset {
+            return Err(CodecError::Decode(
+                "ADTS frame length is smaller than its header".to_string(),
+            ));
+        }
+        let frame_end = position
+            .checked_add(frame_len)
+            .ok_or_else(|| CodecError::Decode("ADTS frame offset overflows".to_string()))?;
+        if frame_end > bytes.len() {
+            return Err(CodecError::Decode("truncated ADTS frame".to_string()));
+        }
+        if let Some(first_header) = first {
+            if header.sample_rate() != first_header.sample_rate()
+                || header.channel_configuration != first_header.channel_configuration
+            {
+                return Err(CodecError::Decode(
+                    "ADTS stream changes format between frames".to_string(),
+                ));
+            }
+        } else {
+            first = Some(header);
+        }
+        frames = frames
+            .checked_add(1)
+            .ok_or_else(|| CodecError::Unsupported("ADTS frame count overflows".to_string()))?;
+        if frames > MAX_HEAAC_FRAMES as u64 {
+            return Err(CodecError::Unsupported(format!(
+                "ADTS frame count exceeds the {MAX_HEAAC_FRAMES}-frame limit"
+            )));
+        }
+        position = frame_end;
+    }
+    let header = first.ok_or_else(|| {
+        CodecError::Decode("ADTS stream contains no frames".to_string())
+    })?;
+    let sample_rate = header.sample_rate();
+    if sample_rate == 0 {
+        return Err(CodecError::Decode(
+            "ADTS stream has a zero sample rate".to_string(),
+        ));
+    }
+    let total_samples = frames
+        .checked_mul(1024)
+        .ok_or_else(|| CodecError::Unsupported("ADTS sample count overflows".to_string()))?;
+    if total_samples > MAX_HEAAC_PCM_SAMPLES as u64 {
+        return Err(CodecError::Unsupported(format!(
+            "ADTS stream exceeds the {MAX_HEAAC_PCM_SAMPLES}-sample limit"
+        )));
+    }
+    let duration_ms = u64::try_from(
+        u128::from(total_samples) * 1_000 / u128::from(sample_rate),
+    )
+    .ok();
+    let mut info = crate::MediaInfo::empty(crate::ContainerFormat::AacAdts);
+    info.has_audio = true;
+    info.audio_codec = Some("aac".to_string());
+    info.audio_sample_rate = Some(sample_rate);
+    info.audio_channels = adts_channel_count(header.channel_configuration);
+    info.audio_sample_frames = Some(total_samples);
+    info.audio_duration_ms = duration_ms;
+    info.duration_ms = duration_ms;
+    Ok(info)
 }
 
 #[cfg(test)]

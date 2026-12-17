@@ -1,4 +1,9 @@
-//! 16-bit FLAC encoding/decoding on top of pure-Rust `flacenc` and `claxon`.
+//! FLAC encoding/decoding on top of pure-Rust `flacenc` and `claxon`.
+//!
+//! The legacy PCM16 `encode_flac`/`decode_flac` wrappers cover mono/stereo
+//! 16-bit audio at 8-96 kHz. The extended `FlacAudio` API covers 8/16/24-bit
+//! PCM, 1-8 channels, and 8-192 kHz sample rates with exact lossless
+//! round-trips.
 
 use std::io::Cursor;
 
@@ -9,45 +14,98 @@ use crate::{AudioBuffer, CodecError};
 const MAX_FLAC_CODED_BYTES: usize = 256 * 1024 * 1024;
 const MAX_FLAC_PCM_SAMPLES: usize = 32_000_000;
 const MIN_FLAC_SAMPLE_RATE: u32 = 8_000;
-const MAX_FLAC_SAMPLE_RATE: u32 = 96_000;
+const MAX_FLAC_WRAPPER_SAMPLE_RATE: u32 = 96_000;
+const MAX_FLAC_EXTENDED_SAMPLE_RATE: u32 = 192_000;
+const MIN_FLAC_CHANNELS: u16 = 1;
+const MAX_FLAC_CHANNELS: u16 = 8;
 const FLAC_BITS_PER_SAMPLE: u32 = 16;
 
-fn validate_encode_format(sample_rate: u32, channels: u16) -> Result<(), CodecError> {
+/// Extended FLAC audio: 8/16/24-bit PCM, 1-8 channels, interleaved i32 samples.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FlacAudio {
+    /// Sample rate in Hz (8000 through 192000 for the extended API).
+    pub sample_rate: u32,
+    /// Channel count (1 through 8).
+    pub channels: u16,
+    /// Bit depth per sample: 8, 16, or 24.
+    pub bits_per_sample: u8,
+    /// Interleaved signed samples in the range of `bits_per_sample`.
+    pub samples_interleaved_i32: Vec<i32>,
+}
+
+fn validate_wrapper_format(sample_rate: u32, channels: u16) -> Result<(), CodecError> {
     if channels != 1 && channels != 2 {
         return Err(CodecError::Unsupported(format!(
-            "FLAC encoding supports mono or stereo, got {channels} channels"
+            "FLAC encoding/decoding wrapper supports mono or stereo, got {channels} channels"
         )));
     }
-    if !(MIN_FLAC_SAMPLE_RATE..=MAX_FLAC_SAMPLE_RATE).contains(&sample_rate) {
+    if !(MIN_FLAC_SAMPLE_RATE..=MAX_FLAC_WRAPPER_SAMPLE_RATE).contains(&sample_rate) {
         return Err(CodecError::Unsupported(format!(
-            "FLAC encoding supports sample rates {MIN_FLAC_SAMPLE_RATE}..={MAX_FLAC_SAMPLE_RATE} Hz, got {sample_rate} Hz"
+            "FLAC wrapper supports sample rates {MIN_FLAC_SAMPLE_RATE}..={MAX_FLAC_WRAPPER_SAMPLE_RATE} Hz, got {sample_rate} Hz"
         )));
     }
     Ok(())
 }
 
-fn validate_decode_format(sample_rate: u32, channels: u16) -> Result<(), CodecError> {
+fn validate_extended_format_encode(
+    sample_rate: u32,
+    channels: u16,
+    bits_per_sample: u8,
+) -> Result<(), CodecError> {
+    if !(MIN_FLAC_CHANNELS..=MAX_FLAC_CHANNELS).contains(&channels) {
+        return Err(CodecError::Unsupported(format!(
+            "FLAC encoding supports {MIN_FLAC_CHANNELS} to {MAX_FLAC_CHANNELS} channels, got {channels}"
+        )));
+    }
+    if !matches!(bits_per_sample, 8 | 16 | 24) {
+        return Err(CodecError::Unsupported(format!(
+            "FLAC encoding supports 8, 16, or 24-bit samples, got {bits_per_sample}"
+        )));
+    }
+    if !(MIN_FLAC_SAMPLE_RATE..=MAX_FLAC_EXTENDED_SAMPLE_RATE).contains(&sample_rate) {
+        return Err(CodecError::Unsupported(format!(
+            "FLAC encoding supports sample rates {MIN_FLAC_SAMPLE_RATE}..={MAX_FLAC_EXTENDED_SAMPLE_RATE} Hz, got {sample_rate} Hz"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_extended_format_decode(
+    sample_rate: u32,
+    channels: u32,
+    bits_per_sample: u32,
+) -> Result<(u16, u8), CodecError> {
     if channels == 0 {
         return Err(CodecError::Decode(
             "FLAC channel count must be positive".to_string(),
         ));
     }
-    if channels > 2 {
+    if channels > u32::from(MAX_FLAC_CHANNELS) {
         return Err(CodecError::Unsupported(format!(
-            "FLAC decoding supports mono or stereo, got {channels} channels"
+            "FLAC decoding supports up to {MAX_FLAC_CHANNELS} channels, got {channels}"
         )));
     }
+    let channels_u16 = u16::try_from(channels)
+        .map_err(|_| CodecError::Unsupported(format!("FLAC channel count {channels} is invalid")))?;
     if sample_rate == 0 {
         return Err(CodecError::Decode(
             "FLAC sample rate must be positive".to_string(),
         ));
     }
-    if !(MIN_FLAC_SAMPLE_RATE..=MAX_FLAC_SAMPLE_RATE).contains(&sample_rate) {
+    if !(MIN_FLAC_SAMPLE_RATE..=MAX_FLAC_EXTENDED_SAMPLE_RATE).contains(&sample_rate) {
         return Err(CodecError::Unsupported(format!(
-            "FLAC decoding supports sample rates {MIN_FLAC_SAMPLE_RATE}..={MAX_FLAC_SAMPLE_RATE} Hz, got {sample_rate} Hz"
+            "FLAC decoding supports sample rates {MIN_FLAC_SAMPLE_RATE}..={MAX_FLAC_EXTENDED_SAMPLE_RATE} Hz, got {sample_rate} Hz"
         )));
     }
-    Ok(())
+    let bits = match bits_per_sample {
+        8 | 16 | 24 => bits_per_sample as u8,
+        other => {
+            return Err(CodecError::Unsupported(format!(
+                "FLAC decoding supports 8, 16, or 24-bit samples, got {other}"
+            )));
+        }
+    };
+    Ok((channels_u16, bits))
 }
 
 fn map_decode_error(error: claxon::Error) -> CodecError {
@@ -59,36 +117,54 @@ fn map_decode_error(error: claxon::Error) -> CodecError {
     }
 }
 
-/// Encode interleaved PCM16 audio as a lossless FLAC stream.
-///
-/// Supports mono and stereo at sample rates from 8000 through 96000 Hz. The
-/// encoder uses a fixed, single-threaded configuration so output is
-/// deterministic, and preserves every PCM16 sample exactly. Empty input returns
-/// `InvalidFrame`; unsupported channels/rates or size caps return
-/// `Unsupported`.
-pub fn encode_flac(audio: &AudioBuffer) -> Result<Vec<u8>, CodecError> {
-    if audio.samples().is_empty() {
+fn sample_range(bits_per_sample: u8) -> (i32, i32) {
+    let extent = 1i64 << (bits_per_sample - 1);
+    (-extent as i32, (extent - 1) as i32)
+}
+
+fn encode_flac_extended_inner(audio: &FlacAudio) -> Result<Vec<u8>, CodecError> {
+    if audio.samples_interleaved_i32.is_empty() {
         return Err(CodecError::InvalidFrame(
             "FLAC encoding requires at least one sample".to_string(),
         ));
     }
-    validate_encode_format(audio.sample_rate(), audio.channels())?;
-    if audio.samples().len() > MAX_FLAC_PCM_SAMPLES {
+    validate_extended_format_encode(
+        audio.sample_rate,
+        audio.channels,
+        audio.bits_per_sample,
+    )?;
+    let channels_usize = usize::from(audio.channels);
+    if audio.samples_interleaved_i32.len() % channels_usize != 0 {
+        return Err(CodecError::InvalidFrame(
+            "FLAC sample count is not a whole number of frames".to_string(),
+        ));
+    }
+    if audio.samples_interleaved_i32.len() > MAX_FLAC_PCM_SAMPLES {
         return Err(CodecError::Unsupported(format!(
             "FLAC input exceeds the {MAX_FLAC_PCM_SAMPLES}-sample limit"
         )));
     }
-    let samples: Vec<i32> = audio.samples().iter().map(|&sample| i32::from(sample)).collect();
+    let (min_sample, max_sample) = sample_range(audio.bits_per_sample);
+    if let Some(&bad) = audio
+        .samples_interleaved_i32
+        .iter()
+        .find(|&&sample| sample < min_sample || sample > max_sample)
+    {
+        return Err(CodecError::InvalidFrame(format!(
+            "FLAC sample {bad} is outside the {}-bit signed range",
+            audio.bits_per_sample
+        )));
+    }
     let mut config = flacenc::config::Encoder::default();
     config.multithread = false;
     let config = config
         .into_verified()
         .map_err(|(_, error)| CodecError::Encode(format!("FLAC configuration is invalid: {error}")))?;
     let source = flacenc::source::MemSource::from_samples(
-        &samples,
-        usize::from(audio.channels()),
-        FLAC_BITS_PER_SAMPLE as usize,
-        audio.sample_rate() as usize,
+        &audio.samples_interleaved_i32,
+        channels_usize,
+        usize::from(audio.bits_per_sample),
+        audio.sample_rate as usize,
     );
     let block_size = config.block_size;
     let stream = flacenc::encode_with_fixed_block_size(&config, source, block_size)
@@ -104,6 +180,47 @@ pub fn encode_flac(audio: &AudioBuffer) -> Result<Vec<u8>, CodecError> {
         )));
     }
     Ok(bytes)
+}
+
+/// Encode interleaved PCM16 audio as a lossless FLAC stream.
+///
+/// Supports mono and stereo at sample rates from 8000 through 96000 Hz. The
+/// encoder uses a fixed, single-threaded configuration so output is
+/// deterministic, and preserves every PCM16 sample exactly. Empty input returns
+/// `InvalidFrame`; unsupported channels/rates or size caps return
+/// `Unsupported`. This wrapper keeps the original PCM16 mono/stereo 8-96 kHz
+/// profile; use [`encode_flac_extended`] for 8/16/24-bit, 1-8 channels, and
+/// rates up to 192 kHz.
+pub fn encode_flac(audio: &AudioBuffer) -> Result<Vec<u8>, CodecError> {
+    if audio.samples().is_empty() {
+        return Err(CodecError::InvalidFrame(
+            "FLAC encoding requires at least one sample".to_string(),
+        ));
+    }
+    validate_wrapper_format(audio.sample_rate(), audio.channels())?;
+    if audio.samples().len() > MAX_FLAC_PCM_SAMPLES {
+        return Err(CodecError::Unsupported(format!(
+            "FLAC input exceeds the {MAX_FLAC_PCM_SAMPLES}-sample limit"
+        )));
+    }
+    let samples: Vec<i32> = audio.samples().iter().map(|&sample| i32::from(sample)).collect();
+    encode_flac_extended_inner(&FlacAudio {
+        sample_rate: audio.sample_rate(),
+        channels: audio.channels(),
+        bits_per_sample: FLAC_BITS_PER_SAMPLE as u8,
+        samples_interleaved_i32: samples,
+    })
+}
+
+/// Encode 8/16/24-bit PCM with 1-8 channels at 8000-192000 Hz as lossless FLAC.
+///
+/// The encoder is fixed single-threaded, so output is deterministic. Every
+/// sample is preserved exactly. Empty input, a sample count that is not a
+/// whole number of frames, or samples outside the declared bit depth return
+/// `InvalidFrame`; unsupported channel counts, bit depths, sample rates, or
+/// size caps return `Unsupported`.
+pub fn encode_flac_extended(audio: &FlacAudio) -> Result<Vec<u8>, CodecError> {
+    encode_flac_extended_inner(audio)
 }
 
 /// The FLAC specification requires STREAMINFO block sizes to be at least 16
@@ -128,13 +245,7 @@ fn normalize_streaminfo_block_size(bytes: &mut [u8]) {
     bytes[10..12].copy_from_slice(&maximum.to_be_bytes());
 }
 
-/// Decode a 16-bit FLAC stream into interleaved PCM16 audio.
-///
-/// Supports mono and stereo 16-bit streams at 8000 through 96000 Hz and
-/// preserves every sample exactly. Input bytes, sample count and decoded
-/// samples are bounded; malformed input returns `CodecError::Decode`, while
-/// unsupported formats and size caps return `CodecError::Unsupported`.
-pub fn decode_flac(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
+fn decode_flac_extended_inner(bytes: &[u8]) -> Result<FlacAudio, CodecError> {
     if bytes.is_empty() {
         return Err(CodecError::Decode("FLAC input is empty".to_string()));
     }
@@ -148,17 +259,10 @@ pub fn decode_flac(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
     }
     let mut reader = claxon::FlacReader::new(Cursor::new(bytes)).map_err(map_decode_error)?;
     let info = reader.streaminfo();
-    let channels = u16::try_from(info.channels).map_err(|_| {
-        CodecError::Unsupported(format!("FLAC channel count {} is invalid", info.channels))
-    })?;
-    validate_decode_format(info.sample_rate, channels)?;
-    if info.bits_per_sample != FLAC_BITS_PER_SAMPLE {
-        return Err(CodecError::Unsupported(format!(
-            "FLAC bit depth {} is not 16",
-            info.bits_per_sample
-        )));
-    }
-    let max_frames = (MAX_FLAC_PCM_SAMPLES / usize::from(channels)) as u64;
+    let (channels, bits_per_sample) =
+        validate_extended_format_decode(info.sample_rate, info.channels, info.bits_per_sample)?;
+    let channels_usize = usize::from(channels);
+    let max_frames = (MAX_FLAC_PCM_SAMPLES / channels_usize) as u64;
     if let Some(total_frames) = info.samples {
         if total_frames > max_frames {
             return Err(CodecError::Unsupported(format!(
@@ -166,12 +270,15 @@ pub fn decode_flac(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
             )));
         }
     }
-    let mut samples: Vec<i16> = Vec::new();
+    let (min_sample, max_sample) = sample_range(bits_per_sample);
+    let mut samples: Vec<i32> = Vec::new();
     for sample in reader.samples() {
         let value = sample.map_err(map_decode_error)?;
-        let value = i16::try_from(value).map_err(|_| {
-            CodecError::Decode(format!("FLAC sample {value} does not fit in 16 bits"))
-        })?;
+        if value < min_sample || value > max_sample {
+            return Err(CodecError::Decode(format!(
+                "FLAC sample {value} does not fit in {bits_per_sample} bits"
+            )));
+        }
         if samples.len() >= MAX_FLAC_PCM_SAMPLES {
             return Err(CodecError::Unsupported(format!(
                 "decoded FLAC exceeds the {MAX_FLAC_PCM_SAMPLES}-sample limit"
@@ -184,16 +291,70 @@ pub fn decode_flac(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
             "FLAC stream contains no samples".to_string(),
         ));
     }
-    if samples.len() % usize::from(channels) != 0 {
+    if samples.len() % channels_usize != 0 {
         return Err(CodecError::Decode(
             "FLAC sample count is not a whole number of frames".to_string(),
         ));
     }
-    AudioBuffer::new(info.sample_rate, channels, samples)
+    Ok(FlacAudio {
+        sample_rate: info.sample_rate,
+        channels,
+        bits_per_sample,
+        samples_interleaved_i32: samples,
+    })
+}
+
+/// Decode a 16-bit FLAC stream into interleaved PCM16 audio.
+///
+/// Supports mono and stereo 16-bit streams at 8000 through 96000 Hz and
+/// preserves every sample exactly. Input bytes, sample count and decoded
+/// samples are bounded; malformed input returns `CodecError::Decode`, while
+/// unsupported formats and size caps return `CodecError::Unsupported`. Use
+/// [`decode_flac_extended`] for 8/16/24-bit, 1-8 channels, and rates up to
+/// 192 kHz.
+pub fn decode_flac(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
+    if bytes.is_empty() {
+        return Err(CodecError::Decode("FLAC input is empty".to_string()));
+    }
+    if bytes.len() > MAX_FLAC_CODED_BYTES {
+        return Err(CodecError::Unsupported(format!(
+            "FLAC input exceeds the {MAX_FLAC_CODED_BYTES}-byte limit"
+        )));
+    }
+    if !bytes.starts_with(b"fLaC") {
+        return Err(CodecError::Decode("not a FLAC stream".to_string()));
+    }
+    let extended = decode_flac_extended_inner(bytes)?;
+    validate_wrapper_format(extended.sample_rate, extended.channels)?;
+    if extended.bits_per_sample != FLAC_BITS_PER_SAMPLE as u8 {
+        return Err(CodecError::Unsupported(format!(
+            "FLAC bit depth {} is not 16",
+            extended.bits_per_sample
+        )));
+    }
+    let mut samples: Vec<i16> = Vec::with_capacity(extended.samples_interleaved_i32.len());
+    for value in extended.samples_interleaved_i32 {
+        let sample = i16::try_from(value).map_err(|_| {
+            CodecError::Decode(format!("FLAC sample {value} does not fit in 16 bits"))
+        })?;
+        samples.push(sample);
+    }
+    AudioBuffer::new(extended.sample_rate, extended.channels, samples)
         .map_err(|error| CodecError::Decode(error.to_string()))
 }
 
-/// Probe a 16-bit FLAC stream from its STREAMINFO metadata.
+/// Decode an 8/16/24-bit, 1-8 channel, 8000-192000 Hz FLAC stream into
+/// interleaved i32 samples in a [`FlacAudio`].
+///
+/// Malformed input returns `CodecError::Decode`; unsupported formats (channel
+/// count above 8, unsupported bit depth, sample rate outside 8000-192000 Hz)
+/// and size caps return `CodecError::Unsupported`. Output is deterministic and
+/// lossless.
+pub fn decode_flac_extended(bytes: &[u8]) -> Result<FlacAudio, CodecError> {
+    decode_flac_extended_inner(bytes)
+}
+
+/// Probe a FLAC stream from its STREAMINFO metadata.
 pub(crate) fn probe_flac(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
     if bytes.len() > MAX_FLAC_CODED_BYTES {
         return Err(CodecError::Unsupported(format!(
@@ -210,16 +371,8 @@ pub(crate) fn probe_flac(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
     let reader = claxon::FlacReader::new_ext(Cursor::new(bytes), options)
         .map_err(map_decode_error)?;
     let info = reader.streaminfo();
-    let channels = u16::try_from(info.channels).map_err(|_| {
-        CodecError::Unsupported(format!("FLAC channel count {} is invalid", info.channels))
-    })?;
-    validate_decode_format(info.sample_rate, channels)?;
-    if info.bits_per_sample != FLAC_BITS_PER_SAMPLE {
-        return Err(CodecError::Unsupported(format!(
-            "FLAC bit depth {} is not 16",
-            info.bits_per_sample
-        )));
-    }
+    let (channels, _bits_per_sample) =
+        validate_extended_format_decode(info.sample_rate, info.channels, info.bits_per_sample)?;
     let mut media = crate::MediaInfo::empty(crate::ContainerFormat::Flac);
     media.has_audio = true;
     media.audio_codec = Some("flac".to_string());

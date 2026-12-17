@@ -2930,6 +2930,7 @@ fn container_label(format: ninocut_codec::ContainerFormat) -> &'static str {
         ninocut_codec::ContainerFormat::Avi => "avi",
         ninocut_codec::ContainerFormat::Mp4 => "mp4",
         ninocut_codec::ContainerFormat::Mp3 => "mp3",
+        ninocut_codec::ContainerFormat::AacAdts => "aac-adts",
         ninocut_codec::ContainerFormat::Flac => "flac",
         ninocut_codec::ContainerFormat::Webm => "webm",
         ninocut_codec::ContainerFormat::Matroska => "matroska",

@@ -1,4 +1,10 @@
 //! MP3 encoding/decoding on top of the pure-Rust `rusty_mp3` crate.
+//!
+//! Encoding writes a LAME-style Info (CBR) / Xing (VBR) tag frame with the
+//! encoder delay and end padding. Decoding detects that tag and trims the
+//! decoder output back to the presented samples; streams without a valid tag
+//! are returned untrimmed, preserving the historical behavior for arbitrary
+//! MP3 input.
 
 use crate::{AudioBuffer, CodecError};
 
@@ -6,6 +12,10 @@ const MAX_MP3_CODED_BYTES: usize = 256 * 1024 * 1024;
 const MAX_MP3_PCM_SAMPLES: usize = 64_000_000;
 const MIN_MP3_BITRATE_KBPS: u32 = 32;
 const MAX_MP3_BITRATE_KBPS: u32 = 320;
+/// FFmpeg's and LAME's decoder delay (528 synthesis + 1).
+const MP3_DECODER_DELAY: usize = 529;
+/// Highest LAME-style VBR quality index (0 = best ..= 9 = smallest).
+const MAX_MP3_VBR_QUALITY: u8 = 9;
 const MP3_SAMPLE_RATES: [u32; 9] = [
     8_000, 11_025, 12_000, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000,
 ];
@@ -28,16 +38,7 @@ fn map_decode_error(error: rusty_mp3::Error) -> CodecError {
     }
 }
 
-/// Encode PCM16 audio as MP3 (MPEG Layer III, CBR).
-///
-/// Supports mono and stereo at the nine MPEG Layer III sample rates (8000,
-/// 11025, 12000, 16000, 22050, 24000, 32000, 44100, and 48000 Hz) and a CBR
-/// bitrate of 32 through 320 kbps. The encoder snaps the requested bitrate to
-/// the nearest legal bitrate for the stream's MPEG version (MPEG-2/2.5 cap at
-/// 160 kbps), emits a leading LAME/Info tag frame, and is deterministic for the
-/// same input. Empty input returns `InvalidFrame`; unsupported rates, channel
-/// counts, bitrates, or size caps return `Unsupported`.
-pub fn encode_mp3(audio: &AudioBuffer, bitrate_kbps: u32) -> Result<Vec<u8>, CodecError> {
+fn validate_mp3_encode_input(audio: &AudioBuffer) -> Result<(), CodecError> {
     if audio.samples().is_empty() {
         return Err(CodecError::InvalidFrame(
             "MP3 encoding requires at least one sample".to_string(),
@@ -55,20 +56,19 @@ pub fn encode_mp3(audio: &AudioBuffer, bitrate_kbps: u32) -> Result<Vec<u8>, Cod
             audio.sample_rate()
         )));
     }
-    if !(MIN_MP3_BITRATE_KBPS..=MAX_MP3_BITRATE_KBPS).contains(&bitrate_kbps) {
-        return Err(CodecError::Unsupported(format!(
-            "MP3 bitrate must be {MIN_MP3_BITRATE_KBPS}..={MAX_MP3_BITRATE_KBPS} kbps"
-        )));
-    }
     if audio.samples().len() > MAX_MP3_PCM_SAMPLES {
         return Err(CodecError::Unsupported(format!(
             "MP3 input exceeds the {MAX_MP3_PCM_SAMPLES}-sample limit"
         )));
     }
-    let mut encoder = rusty_mp3::Mp3Encoder::new(rusty_mp3::Mp3EncoderConfig {
-        bitrate_kbps,
-        vbr_quality: None,
-    });
+    Ok(())
+}
+
+fn encode_mp3_with_config(
+    audio: &AudioBuffer,
+    config: rusty_mp3::Mp3EncoderConfig,
+) -> Result<Vec<u8>, CodecError> {
+    let mut encoder = rusty_mp3::Mp3Encoder::new(config);
     encoder
         .push_pcm_s16(audio.samples(), audio.channels(), audio.sample_rate())
         .map_err(map_encode_error)?;
@@ -100,6 +100,59 @@ pub fn encode_mp3(audio: &AudioBuffer, bitrate_kbps: u32) -> Result<Vec<u8>, Cod
     Ok(output)
 }
 
+/// Encode PCM16 audio as MP3 (MPEG Layer III, CBR).
+///
+/// Supports mono and stereo at the nine MPEG Layer III sample rates (8000,
+/// 11025, 12000, 16000, 22050, 24000, 32000, 44100, and 48000 Hz) and a CBR
+/// bitrate of 32 through 320 kbps. The encoder snaps the requested bitrate to
+/// the nearest legal bitrate for the stream's MPEG version (MPEG-2/2.5 cap at
+/// 160 kbps), emits a leading LAME/Info tag frame with encoder delay and end
+/// padding, and is deterministic for the same input. [`decode_mp3`] trims that
+/// tag back to the input sample count. Empty input returns `InvalidFrame`;
+/// unsupported rates, channel counts, bitrates, or size caps return
+/// `Unsupported`.
+pub fn encode_mp3(audio: &AudioBuffer, bitrate_kbps: u32) -> Result<Vec<u8>, CodecError> {
+    validate_mp3_encode_input(audio)?;
+    if !(MIN_MP3_BITRATE_KBPS..=MAX_MP3_BITRATE_KBPS).contains(&bitrate_kbps) {
+        return Err(CodecError::Unsupported(format!(
+            "MP3 bitrate must be {MIN_MP3_BITRATE_KBPS}..={MAX_MP3_BITRATE_KBPS} kbps"
+        )));
+    }
+    encode_mp3_with_config(
+        audio,
+        rusty_mp3::Mp3EncoderConfig {
+            bitrate_kbps,
+            vbr_quality: None,
+        },
+    )
+}
+
+/// Encode PCM16 audio as MP3 (MPEG Layer III, VBR).
+///
+/// `quality` is a LAME-style VBR quality index in `0..=9` (0 = best/highest
+/// bitrate, 9 = smallest), mapped through `rusty_mp3::vbr_quality_index`.
+/// Supports the same mono/stereo sample rates and size caps as [`encode_mp3`].
+/// The encoder chooses per-frame bitrates and writes a leading Xing/LAME tag
+/// frame with encoder delay and end padding, so [`decode_mp3`] trims back to
+/// the input sample count. Output is deterministic. Empty input returns
+/// `InvalidFrame`; unsupported formats return `Unsupported`; a quality index
+/// above 9 returns `Encode`.
+pub fn encode_mp3_vbr(audio: &AudioBuffer, quality: u8) -> Result<Vec<u8>, CodecError> {
+    validate_mp3_encode_input(audio)?;
+    if quality > MAX_MP3_VBR_QUALITY {
+        return Err(CodecError::Encode(format!(
+            "MP3 VBR quality must be between 0 and {MAX_MP3_VBR_QUALITY}"
+        )));
+    }
+    encode_mp3_with_config(
+        audio,
+        rusty_mp3::Mp3EncoderConfig {
+            bitrate_kbps: 0,
+            vbr_quality: Some(rusty_mp3::vbr_quality_index(f32::from(quality))),
+        },
+    )
+}
+
 fn pcm_f32_to_i16(sample: f32) -> Result<i16, CodecError> {
     let scaled = f64::from(sample) * 32_768.0;
     let rounded = scaled.round();
@@ -116,11 +169,15 @@ fn pcm_f32_to_i16(sample: f32) -> Result<i16, CodecError> {
 ///
 /// Leading ID3v2 tags are skipped by the underlying decoder. Decoded floating
 /// point samples are converted to signed 16-bit PCM by rounding `sample *
-/// 32768` and clamping to the PCM16 range. Decoder output is not gapless
-/// trimmed: it contains every decoded frame, including the encoder delay and
-/// end padding. Input bytes and output samples are bounded; streams without
-/// decodable frames, format changes between frames, or malformed input return
-/// `CodecError::Decode`, while size caps return `CodecError::Unsupported`.
+/// 32768` and clamping to the PCM16 range. When the stream starts with a
+/// LAME/Info/Xing tag frame carrying valid delay/padding fields (as written by
+/// [`encode_mp3`] and [`encode_mp3_vbr`]), the decoded samples are trimmed to
+/// the gapless presented range by skipping the `encoder delay + 529` decoder
+/// delay samples and removing the trailing end padding. Streams without a
+/// valid LAME tag are returned untrimmed. Input bytes and output samples are
+/// bounded; streams without decodable frames, format changes between frames,
+/// or malformed input return `CodecError::Decode`, while size caps return
+/// `CodecError::Unsupported`.
 pub fn decode_mp3(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
     if bytes.is_empty() {
         return Err(CodecError::Decode("MP3 input is empty".to_string()));
@@ -135,6 +192,9 @@ pub fn decode_mp3(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
     decoder.flush();
     let mut format: Option<(u32, u16)> = None;
     let mut samples: Vec<i16> = Vec::new();
+    let mut decoded_frames = 0usize;
+    let mut samples_per_frame: Option<usize> = None;
+    let mut consistent_frame_size = true;
     loop {
         match decoder.next_frame() {
             Ok(frame) => {
@@ -165,6 +225,15 @@ pub fn decode_mp3(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
                         "MP3 frame sample count is not a whole number of frames".to_string(),
                     ));
                 }
+                let frame_samples = frame.samples.len() / usize::from(frame.channels);
+                match samples_per_frame {
+                    Some(expected) if expected != frame_samples => consistent_frame_size = false,
+                    None => samples_per_frame = Some(frame_samples),
+                    _ => {}
+                }
+                decoded_frames = decoded_frames
+                    .checked_add(1)
+                    .ok_or_else(|| CodecError::Unsupported("MP3 frame count overflows".to_string()))?;
                 let new_len = samples
                     .len()
                     .checked_add(frame.samples.len())
@@ -191,6 +260,41 @@ pub fn decode_mp3(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
             "MP3 stream contains no audio samples".to_string(),
         ));
     }
+    let channels_usize = usize::from(channels);
+    let total_frames = samples.len() / channels_usize;
+    if let (Some(tag), Some(spf)) = (
+        parse_lame_gapless_tag(bytes).ok().flatten(),
+        samples_per_frame,
+    ) {
+        if consistent_frame_size {
+            let tag_frames = tag.frames as usize;
+            if tag_frames > 0
+                && decoded_frames == tag_frames.saturating_add(1)
+                && total_frames == decoded_frames.saturating_mul(spf)
+            {
+                let audio_total = tag_frames.saturating_mul(spf);
+                let delay = usize::from(tag.delay);
+                let padding = usize::from(tag.padding);
+                let keep = audio_total
+                    .checked_sub(delay)
+                    .and_then(|value| value.checked_sub(padding));
+                let start = spf
+                    .checked_add(delay)
+                    .and_then(|value| value.checked_add(MP3_DECODER_DELAY));
+                if let (Some(keep), Some(start)) = (keep, start) {
+                    if keep > 0 && start >= spf && start <= total_frames && keep <= total_frames - start {
+                        let start_samples = start.saturating_mul(channels_usize);
+                        let end_samples = start
+                            .saturating_add(keep)
+                            .saturating_mul(channels_usize);
+                        if end_samples <= samples.len() {
+                            samples = samples[start_samples..end_samples].to_vec();
+                        }
+                    }
+                }
+            }
+        }
+    }
     AudioBuffer::new(sample_rate, channels, samples)
         .map_err(|error| CodecError::Decode(error.to_string()))
 }
@@ -202,6 +306,7 @@ struct Mp3FrameHeader {
     channels: u16,
     samples_per_frame: u32,
     version_bits: u8,
+    side_info_len: usize,
 }
 
 fn parse_mp3_frame_header(bytes: &[u8], offset: usize) -> Option<Mp3FrameHeader> {
@@ -265,12 +370,20 @@ fn parse_mp3_frame_header(bytes: &[u8], offset: usize) -> Option<Mp3FrameHeader>
     }
     let channel_mode = (header[3] >> 6) & 0x03;
     let channels = if channel_mode == 0x03 { 1 } else { 2 };
+    let side_info_len = if mpeg1 {
+        if channels == 1 { 17 } else { 32 }
+    } else if channels == 1 {
+        9
+    } else {
+        17
+    };
     Some(Mp3FrameHeader {
         frame_len,
         sample_rate,
         channels,
         samples_per_frame,
         version_bits,
+        side_info_len,
     })
 }
 
@@ -314,20 +427,9 @@ fn skip_id3v2(bytes: &[u8]) -> Result<usize, CodecError> {
     Ok(total)
 }
 
-/// Probe MP3 metadata by walking MPEG Layer III frame headers.
-pub(crate) fn probe_mp3(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
-    if bytes.len() > MAX_MP3_CODED_BYTES {
-        return Err(CodecError::Unsupported(format!(
-            "MP3 input exceeds the {MAX_MP3_CODED_BYTES}-byte limit"
-        )));
-    }
-    if bytes.is_empty() {
-        return Err(CodecError::Decode("MP3 input is empty".to_string()));
-    }
-    let tag_len = skip_id3v2(bytes)?;
+fn find_first_mp3_frame(bytes: &[u8], tag_len: usize) -> Option<(usize, Mp3FrameHeader)> {
     let scan_limit = tag_len.saturating_add(64 * 1024).min(bytes.len());
     let mut position = tag_len;
-    let mut found: Option<(usize, Mp3FrameHeader)> = None;
     while position < scan_limit {
         if let Some(header) = parse_mp3_frame_header(bytes, position) {
             let next = position.checked_add(header.frame_len);
@@ -346,13 +448,113 @@ pub(crate) fn probe_mp3(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
                 false
             };
             if confirmed {
-                found = Some((position, header));
-                break;
+                return Some((position, header));
             }
         }
         position = position.saturating_add(1);
     }
-    let (first_position, first_header) = found.ok_or_else(|| {
+    None
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LameGaplessTag {
+    frames: u32,
+    delay: u16,
+    padding: u16,
+}
+
+fn read_be_u32(bytes: &[u8], offset: usize) -> Option<u32> {
+    let end = offset.checked_add(4)?;
+    let slice = bytes.get(offset..end)?;
+    Some(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+/// Parse the leading LAME/Info/Xing tag frame's gapless fields, if present.
+fn parse_lame_gapless_tag(bytes: &[u8]) -> Result<Option<LameGaplessTag>, CodecError> {
+    let tag_len = skip_id3v2(bytes)?;
+    let Some((position, header)) = find_first_mp3_frame(bytes, tag_len) else {
+        return Ok(None);
+    };
+    let Some(frame_end) = position.checked_add(header.frame_len) else {
+        return Ok(None);
+    };
+    let Some(frame) = bytes.get(position..frame_end) else {
+        return Ok(None);
+    };
+    let Some(marker_offset) = 4usize.checked_add(header.side_info_len) else {
+        return Ok(None);
+    };
+    let Some(marker_end) = marker_offset.checked_add(8) else {
+        return Ok(None);
+    };
+    if marker_end > frame.len() {
+        return Ok(None);
+    }
+    let marker = &frame[marker_offset..marker_offset + 4];
+    if marker != b"Xing" && marker != b"Info" {
+        return Ok(None);
+    }
+    let flags = read_be_u32(frame, marker_offset + 4).unwrap_or(0);
+    let mut cursor = marker_end;
+    let frames = if flags & 0x01 != 0 {
+        let Some(value) = read_be_u32(frame, cursor) else {
+            return Ok(None);
+        };
+        cursor = cursor.saturating_add(4);
+        Some(value)
+    } else {
+        None
+    };
+    if flags & 0x02 != 0 {
+        cursor = cursor.saturating_add(4);
+    }
+    if flags & 0x04 != 0 {
+        cursor = cursor.saturating_add(100);
+    }
+    if flags & 0x08 != 0 {
+        cursor = cursor.saturating_add(4);
+    }
+    let Some(frames) = frames else {
+        return Ok(None);
+    };
+    let Some(lame_end) = cursor.checked_add(36) else {
+        return Ok(None);
+    };
+    if lame_end > frame.len() {
+        return Ok(None);
+    }
+    let Some(lame_marker) = frame.get(cursor..cursor + 4) else {
+        return Ok(None);
+    };
+    if lame_marker != b"LAME" && lame_marker != b"Lavf" && lame_marker != b"Lavc" {
+        return Ok(None);
+    }
+    let delay_padding_offset = cursor + 21;
+    let Some(delay_padding) = frame.get(delay_padding_offset..delay_padding_offset + 3) else {
+        return Ok(None);
+    };
+    let packed = (u32::from(delay_padding[0]) << 16)
+        | (u32::from(delay_padding[1]) << 8)
+        | u32::from(delay_padding[2]);
+    Ok(Some(LameGaplessTag {
+        frames,
+        delay: (packed >> 12) as u16,
+        padding: (packed & 0x0fff) as u16,
+    }))
+}
+
+/// Probe MP3 metadata by walking MPEG Layer III frame headers.
+pub(crate) fn probe_mp3(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
+    if bytes.len() > MAX_MP3_CODED_BYTES {
+        return Err(CodecError::Unsupported(format!(
+            "MP3 input exceeds the {MAX_MP3_CODED_BYTES}-byte limit"
+        )));
+    }
+    if bytes.is_empty() {
+        return Err(CodecError::Decode("MP3 input is empty".to_string()));
+    }
+    let tag_len = skip_id3v2(bytes)?;
+    let (first_position, first_header) = find_first_mp3_frame(bytes, tag_len).ok_or_else(|| {
         CodecError::Decode("MP3 stream contains no valid Layer III frames".to_string())
     })?;
     let mut frames: u64 = 0;
@@ -388,13 +590,31 @@ pub(crate) fn probe_mp3(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
             "MP3 stream contains no complete frames".to_string(),
         ));
     }
-    if total_samples > MAX_MP3_PCM_SAMPLES as u64 {
+    let mut presented_samples = total_samples;
+    if let Some(tag) = parse_lame_gapless_tag(bytes).ok().flatten() {
+        if u64::from(tag.frames)
+            .checked_add(1)
+            .is_some_and(|expected| expected == frames)
+        {
+            let audio_total = u64::from(tag.frames)
+                .checked_mul(u64::from(first_header.samples_per_frame));
+            if let Some(audio_total) = audio_total {
+                let trim = u64::from(tag.delay).saturating_add(u64::from(tag.padding));
+                if let Some(keep) = audio_total.checked_sub(trim) {
+                    if keep > 0 {
+                        presented_samples = keep;
+                    }
+                }
+            }
+        }
+    }
+    if presented_samples > MAX_MP3_PCM_SAMPLES as u64 {
         return Err(CodecError::Unsupported(format!(
             "MP3 stream exceeds the {MAX_MP3_PCM_SAMPLES}-sample limit"
         )));
     }
     let duration_ms = u64::try_from(
-        u128::from(total_samples) * 1_000 / u128::from(first_header.sample_rate),
+        u128::from(presented_samples) * 1_000 / u128::from(first_header.sample_rate),
     )
     .ok();
     let mut info = crate::MediaInfo::empty(crate::ContainerFormat::Mp3);
@@ -402,8 +622,87 @@ pub(crate) fn probe_mp3(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
     info.audio_codec = Some("mp3".to_string());
     info.audio_sample_rate = Some(first_header.sample_rate);
     info.audio_channels = Some(first_header.channels);
-    info.audio_sample_frames = Some(total_samples);
+    info.audio_sample_frames = Some(presented_samples);
     info.audio_duration_ms = duration_ms;
     info.duration_ms = duration_ms;
     Ok(info)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_mp3, encode_mp3, encode_mp3_vbr, parse_lame_gapless_tag, parse_mp3_frame_header};
+    use crate::AudioBuffer;
+
+    fn dynamic_audio(channels: u16, sample_rate: u32, frames: usize) -> AudioBuffer {
+        let mut samples = Vec::with_capacity(frames * usize::from(channels));
+        let mut state = 0x1234_5678u32;
+        for index in 0..frames {
+            let quiet = index < frames / 3;
+            for channel in 0..channels {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = ((state >> 9) as f32 / (1u32 << 23) as f32 - 0.5) * 0.8;
+                let time = index as f32 / sample_rate as f32;
+                let frequency = if channel == 0 { 440.0 } else { 880.0 };
+                let tone = (std::f32::consts::TAU * frequency * time).sin() * 0.3;
+                let amplitude = if quiet { 0.08 } else { 1.0 };
+                let value = ((tone + noise) * amplitude * 16_000.0).round();
+                samples.push(value.clamp(-32_768.0, 32_767.0) as i16);
+            }
+        }
+        AudioBuffer::new(sample_rate, channels, samples).unwrap()
+    }
+
+    fn bitrate_indices(mp3: &[u8]) -> Vec<u8> {
+        let mut indices = Vec::new();
+        let mut position = 0usize;
+        while position + 4 <= mp3.len() {
+            let header = parse_mp3_frame_header(mp3, position).expect("valid frame");
+            indices.push((mp3[position + 2] >> 4) & 0x0f);
+            position += header.frame_len;
+        }
+        assert_eq!(position, mp3.len());
+        indices
+    }
+
+    #[test]
+    fn vbr_encodes_varying_frame_bitrates_and_trims_gapless() {
+        for (channels, rate) in [(1u16, 44_100u32), (2, 44_100), (2, 48_000), (1, 22_050)] {
+            let frames = 18_000usize;
+            let audio = dynamic_audio(channels, rate, frames);
+            let first = encode_mp3_vbr(&audio, 3).unwrap();
+            let second = encode_mp3_vbr(&audio, 3).unwrap();
+            assert_eq!(first, second, "MP3 VBR must be deterministic");
+            let tag = parse_lame_gapless_tag(&first).unwrap().expect("LAME tag");
+            assert!(tag.frames > 0);
+            let indices = bitrate_indices(&first);
+            // The tag frame plus audio frames.
+            assert_eq!(indices.len(), tag.frames as usize + 1);
+            let unique: std::collections::BTreeSet<u8> = indices[1..].iter().copied().collect();
+            assert!(unique.len() > 1, "VBR frames should vary bitrate index: {unique:?}");
+            let decoded = decode_mp3(&first).unwrap();
+            assert_eq!(decoded.sample_rate(), rate);
+            assert_eq!(decoded.channels(), channels);
+            assert_eq!(
+                decoded.samples().len(),
+                audio.samples().len(),
+                "gapless decode must restore the input sample count"
+            );
+        }
+    }
+
+    #[test]
+    fn cbr_gapless_decode_keeps_exact_sample_count() {
+        for (channels, rate) in [(1u16, 44_100u32), (2, 48_000)] {
+            let audio = dynamic_audio(channels, rate, 12_000);
+            let bytes = encode_mp3(&audio, 128).unwrap();
+            let decoded = decode_mp3(&bytes).unwrap();
+            assert_eq!(decoded.samples().len(), audio.samples().len());
+            let tag = parse_lame_gapless_tag(&bytes).unwrap().unwrap();
+            assert_eq!(
+                (channels, rate),
+                (decoded.channels(), decoded.sample_rate())
+            );
+            assert!(u64::from(tag.frames) * if rate >= 32_000 { 1152 } else { 576 } >= u64::from(tag.delay) + u64::from(tag.padding));
+        }
+    }
 }

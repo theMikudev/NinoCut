@@ -12,7 +12,8 @@
 use std::collections::BTreeMap;
 use std::io::Cursor;
 
-use symphonia_codec_vorbis::VorbisDecoder;
+use symphonia_codec_vorbis::{VorbisDecoder, map_vorbis_channel};
+use zvidlib_vorbis_encoder::vorbis_encoder::VorbisEncoder;
 use symphonia_core::audio::{AudioBufferRef, Signal};
 use symphonia_core::codecs::{CODEC_TYPE_VORBIS, Decoder, DecoderOptions};
 use symphonia_core::errors::Error as SymphoniaError;
@@ -804,13 +805,118 @@ fn map_symphonia_error(error: SymphoniaError) -> CodecError {
     }
 }
 
-/// Encode 48 kHz mono/stereo PCM16 audio as a deterministic Ogg Opus stream.
+/// Encode mono or stereo PCM16 audio as a deterministic Ogg Vorbis stream.
 ///
-/// Quality follows the existing native Opus mapping in `0..=100`. The stream
-/// uses fixed serial `0x4E494E4F`, RFC 7845 `OpusHead` (version 1, pre-skip
-/// 120), `OpusTags` vendor `NinoCut` with no comments, and one 20 ms Opus
-/// packet per audio page. The EOS page granule position trims trailing padding,
-/// so decoding yields exactly the input sample frames.
+/// The encoder is a pure-Rust port of libvorbis' VBR mode
+/// (`zvidlib-vorbis-encoder`). `quality` maps 0..=100 to the Vorbis quality
+/// knob 0.0..=1.0. The stream uses fixed serial `0x4E494E4F`, vendor
+/// `NinoCut`, the standard three Vorbis header packets (identification alone
+/// on the BOS page, comment and setup together on the second page), and audio
+/// packets with the encoder's per-packet granule positions so the EOS granule
+/// trims padded samples for gapless decoding. Output is deterministic.
+/// Empty input returns `InvalidFrame`; channels other than mono/stereo and
+/// unsupported sample rates return `Unsupported`; quality above 100 returns
+/// `Encode`.
+pub fn encode_ogg_vorbis(audio: &AudioBuffer, quality: u8) -> Result<Vec<u8>, CodecError> {
+    if quality > 100 {
+        return Err(CodecError::Encode(
+            "Ogg Vorbis quality must be between 0 and 100".to_string(),
+        ));
+    }
+    let channels = audio.channels();
+    if channels != 1 && channels != 2 {
+        return Err(CodecError::Unsupported(format!(
+            "Ogg Vorbis encoding supports mono or stereo, got {channels} channels"
+        )));
+    }
+    if audio.samples().is_empty() {
+        return Err(CodecError::InvalidFrame(
+            "Ogg Vorbis encoding requires at least one sample".to_string(),
+        ));
+    }
+    if audio.samples().len() > MAX_OGG_PCM_SAMPLES {
+        return Err(CodecError::Unsupported(format!(
+            "Ogg Vorbis input exceeds the {MAX_OGG_PCM_SAMPLES}-sample limit"
+        )));
+    }
+    let channels_usize = usize::from(channels);
+    let input_frames = (audio.samples().len() / channels_usize) as u64;
+    let max_frames = u64::from(audio.sample_rate()).saturating_mul(MAX_OGG_DURATION_SECONDS);
+    if input_frames > max_frames {
+        return Err(CodecError::Unsupported(format!(
+            "Ogg Vorbis input exceeds the {MAX_OGG_DURATION_SECONDS}-second limit"
+        )));
+    }
+    let mut encoder = VorbisEncoder::new(
+        audio.sample_rate(),
+        channels,
+        f32::from(quality) / 100.0,
+    )
+    .map_err(|error| CodecError::Unsupported(format!("Ogg Vorbis encode: {error}")))?;
+    let headers = encoder.headers("NinoCut");
+    let mut audio_packets: Vec<(Vec<u8>, u64)> = Vec::new();
+    for chunk in audio.samples().chunks(4096 * channels_usize) {
+        let pcm_f32: Vec<f32> = chunk.iter().map(|&sample| f32::from(sample) / 32768.0).collect();
+        audio_packets.extend(
+            encoder
+                .encode(&pcm_f32)
+                .map_err(|error| CodecError::Encode(format!("Vorbis encode failed: {error}")))?,
+        );
+    }
+    audio_packets.extend(
+        encoder
+            .finish()
+            .map_err(|error| CodecError::Encode(format!("Vorbis encode failed: {error}")))?,
+    );
+    if audio_packets.is_empty() {
+        return Err(CodecError::Encode(
+            "Vorbis encoder produced no audio packets".to_string(),
+        ));
+    }
+    let mut writer = OggPageWriter::new(OGG_DEFAULT_SERIAL);
+    writer.write_packet(&headers[0], 0, true, false)?;
+    // The Vorbis encapsulation requires comment and setup packets together on
+    // the second page whenever they fit in one page's lacing table.
+    let mut lacing = Vec::new();
+    let mut header_payload = Vec::new();
+    let mut fits_one_page = true;
+    for header in [&headers[1], &headers[2]] {
+        let segments = header.len() / 255 + 1;
+        if lacing.len() + segments > OGG_MAX_SEGMENTS {
+            fits_one_page = false;
+            break;
+        }
+        lacing.extend(std::iter::repeat(255u8).take(header.len() / 255));
+        lacing.push((header.len() % 255) as u8);
+        header_payload.extend_from_slice(header);
+    }
+    if fits_one_page {
+        writer.write_page(0, 0, &lacing, &header_payload)?;
+    } else {
+        writer.write_packet(&headers[1], 0, false, false)?;
+        writer.write_packet(&headers[2], 0, false, false)?;
+    }
+    let packet_total = audio_packets.len();
+    for (index, (packet, granule)) in audio_packets.iter().enumerate() {
+        let granule = i64::try_from(*granule).map_err(|_| {
+            CodecError::Unsupported("Ogg Vorbis granule position overflows".to_string())
+        })?;
+        let is_last = index + 1 == packet_total;
+        writer.write_packet(packet, granule, false, is_last)?;
+    }
+    Ok(writer.into_bytes())
+}
+
+/// Encode 48 kHz PCM16 audio as a deterministic Ogg Opus stream.
+///
+/// Supports 1 to 8 channels: mono/stereo use RFC 7845 mapping family 0, and
+/// 3-8 channels use mapping family 1 with the standard Vorbis channel layout
+/// (channel order FL, FC, FR, RL, RR, LFE for 5.1). Quality follows the
+/// existing native Opus mapping in `0..=100`. The stream uses fixed serial
+/// `0x4E494E4F`, RFC 7845 `OpusHead` (version 1, pre-skip 120), `OpusTags`
+/// vendor `NinoCut` with no comments, and one 20 ms Opus packet per audio
+/// page. The EOS page granule position trims trailing padding, so decoding
+/// yields exactly the input sample frames.
 pub fn encode_ogg_opus(audio: &AudioBuffer, quality: u8) -> Result<Vec<u8>, CodecError> {
     let input_samples = u64::try_from(audio.samples().len())
         .map_err(|_| CodecError::Unsupported("Ogg Opus input size overflows".to_string()))?;
@@ -819,7 +925,7 @@ pub fn encode_ogg_opus(audio: &AudioBuffer, quality: u8) -> Result<Vec<u8>, Code
             "Ogg Opus input exceeds the {MAX_OGG_PCM_SAMPLES}-sample limit"
         )));
     }
-    let encoded = crate::opus::encode_opus(audio, quality)?;
+    let encoded = crate::opus::encode_opus_ogg(audio, quality)?;
     if encoded.packets.is_empty() {
         return Err(CodecError::Encode(
             "Opus encoder produced no packets".to_string(),
@@ -865,14 +971,8 @@ pub fn encode_ogg_opus(audio: &AudioBuffer, quality: u8) -> Result<Vec<u8>, Code
     Ok(writer.into_bytes())
 }
 
-/// Decode an Ogg Opus stream into 48 kHz mono/stereo PCM16.
-///
-/// Handles `OpusHead` pre-skip, `OpusTags`, mapping family 0 and 1 (1 or 2
-/// channels), EOS granule trimming, and bounds on input bytes, pages, packets,
-/// packet size, and decoded PCM samples.
-pub fn decode_ogg_opus(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
-    let ogg = demux_ogg(bytes)?;
-    let stream = single_ogg_stream(&ogg)?;
+/// Decode an Ogg Opus logical stream into 48 kHz PCM16.
+pub(crate) fn decode_opus_stream(stream: &OggStream) -> Result<AudioBuffer, CodecError> {
     let first = stream
         .packets
         .first()
@@ -921,17 +1021,61 @@ pub fn decode_ogg_opus(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
     )
 }
 
-/// Decode an Ogg Vorbis stream into PCM16 (mono or stereo at the stream's
-/// source sample rate) using Symphonia's pure-Rust Ogg/Vorbis decoder.
+/// Decode an Ogg Opus stream into 48 kHz PCM16.
 ///
-/// The stream is bounded to 256 MiB, 64,000,000 PCM samples, and 3,600 seconds.
-/// Decoded f32 samples are converted to PCM16 deterministically by multiplying
-/// by 32768, rounding to nearest, and clamping to `i16`. Gapless trimming uses
-/// Symphonia's Ogg gapless packet trims and the EOS granule position.
-pub fn decode_ogg_vorbis(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
-    validate_ogg_input_len(bytes.len())?;
-    let ogg = inspect_ogg(bytes)?;
+/// Handles `OpusHead` pre-skip, `OpusTags`, mapping family 0 (mono/stereo) and
+/// mapping family 1 (1-8 channels with RFC 7845 channel mapping), EOS granule
+/// trimming, and bounds on input bytes, pages, packets, packet size, and
+/// decoded PCM samples. Exactly one logical stream is accepted; use
+/// [`decode_ogg_stream`] to select a stream by serial from a multiplexed Ogg
+/// file.
+pub fn decode_ogg_opus(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
+    let ogg = demux_ogg(bytes)?;
     let stream = single_ogg_stream(&ogg)?;
+    decode_opus_stream(stream)
+}
+
+fn extract_ogg_stream_pages(bytes: &[u8], serial: u32) -> Result<Vec<u8>, CodecError> {
+    let mut output = Vec::new();
+    let mut offset = 0usize;
+    let mut found = false;
+    while offset < bytes.len() {
+        let page = parse_ogg_page(bytes, offset)?;
+        let page_end = offset
+            .checked_add(page.total_len)
+            .ok_or_else(|| CodecError::Decode("Ogg page offset overflows".to_string()))?;
+        if page.serial == serial {
+            let next_len = output
+                .len()
+                .checked_add(page.total_len)
+                .ok_or_else(|| CodecError::Unsupported("Ogg stream size overflows".to_string()))?;
+            if next_len > MAX_OGG_BYTES {
+                return Err(CodecError::Unsupported(format!(
+                    "Ogg stream exceeds the {MAX_OGG_BYTES}-byte limit"
+                )));
+            }
+            let page_bytes = bytes
+                .get(offset..page_end)
+                .ok_or_else(|| CodecError::Decode("Ogg page is truncated".to_string()))?;
+            output.extend_from_slice(page_bytes);
+            found = true;
+        }
+        offset = page_end;
+    }
+    if !found {
+        return Err(CodecError::Decode(format!(
+            "Ogg logical stream serial {serial} has no pages"
+        )));
+    }
+    Ok(output)
+}
+
+/// Decode one parsed Ogg Vorbis logical stream into PCM16 at the stream's
+/// source sample rate, supporting 1-8 channels.
+pub(crate) fn decode_vorbis_stream(
+    bytes: &[u8],
+    stream: &OggStream,
+) -> Result<AudioBuffer, CodecError> {
     let first = stream
         .bos_packet()
         .ok_or_else(|| CodecError::Decode("Ogg Vorbis stream has no BOS packet".to_string()))?;
@@ -946,9 +1090,9 @@ pub fn decode_ogg_vorbis(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
         ));
     }
     let ident = parse_vorbis_ident(first)?;
-    if ident.channels != 1 && ident.channels != 2 {
+    if ident.channels == 0 || ident.channels > 8 {
         return Err(CodecError::Unsupported(format!(
-            "Ogg Vorbis channel count {} is not supported (only 1 or 2)",
+            "Ogg Vorbis channel count {} is not supported (only 1 to 8)",
             ident.channels
         )));
     }
@@ -971,7 +1115,8 @@ pub fn decode_ogg_vorbis(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
             "Ogg Vorbis stream exceeds the native {max_frames}-frame limit"
         )));
     }
-    let cursor = Cursor::new(bytes.to_vec());
+    let stream_bytes = extract_ogg_stream_pages(bytes, stream.serial)?;
+    let cursor = Cursor::new(stream_bytes);
     let source = MediaSourceStream::new(Box::new(cursor), MediaSourceStreamOptions::default());
     let format_options = FormatOptions {
         enable_gapless: true,
@@ -1011,6 +1156,8 @@ pub fn decode_ogg_vorbis(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
     let mut decoder = VorbisDecoder::try_new(&params, &DecoderOptions::default())
         .map_err(map_symphonia_error)?;
     let channels_usize = usize::from(ident.channels);
+    let channels_u8 = u8::try_from(ident.channels)
+        .map_err(|_| CodecError::Unsupported("Vorbis channel count overflows".to_string()))?;
     let mut pcm: Vec<i16> = Vec::new();
     let mut total_frames = 0u64;
     loop {
@@ -1055,7 +1202,11 @@ pub fn decode_ogg_vorbis(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
         let audio_ref: &symphonia_core::audio::AudioBuffer<f32> = &buffer;
         let mut planes: Vec<&[f32]> = Vec::with_capacity(channels_usize);
         for channel_index in 0..channels_usize {
-            let plane = audio_ref.chan(channel_index);
+            // Symphonia maps Vorbis channel order into its Channels layout;
+            // read back in Vorbis channel order (FL, FC, FR, RL, RR, LFE) so
+            // multichannel output matches Opus mapping family 1 order.
+            let mapped_index = map_vorbis_channel(channels_u8, channel_index);
+            let plane = audio_ref.chan(mapped_index);
             if plane.len() != frames {
                 return Err(CodecError::Decode(
                     "Vorbis decoder plane length is inconsistent".to_string(),
@@ -1100,11 +1251,24 @@ pub fn decode_ogg_vorbis(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
         .map_err(|error| CodecError::Decode(error.to_string()))
 }
 
-/// Decode an Ogg Opus or Ogg Vorbis stream by inspecting the BOS identification
-/// packet. Unknown Ogg codecs return `CodecError::Unsupported`.
-pub fn decode_ogg(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
+/// Decode an Ogg Vorbis stream into PCM16 (1-8 channels at the stream's source
+/// sample rate) using Symphonia's pure-Rust Ogg/Vorbis decoder.
+///
+/// The stream is bounded to 256 MiB, 64,000,000 PCM samples, and 3,600 seconds.
+/// Decoded f32 samples are converted to PCM16 deterministically by multiplying
+/// by 32768, rounding to nearest, and clamping to `i16`. Gapless trimming uses
+/// Symphonia's Ogg gapless packet trims and the EOS granule position. Output
+/// channels are in Vorbis channel order (for 5.1: FL, FC, FR, RL, RR, LFE).
+/// Exactly one logical stream is accepted; use [`decode_ogg_stream`] to select
+/// a stream by serial from a multiplexed Ogg file.
+pub fn decode_ogg_vorbis(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
+    validate_ogg_input_len(bytes.len())?;
     let ogg = inspect_ogg(bytes)?;
     let stream = single_ogg_stream(&ogg)?;
+    decode_vorbis_stream(bytes, stream)
+}
+
+fn decode_ogg_selected(bytes: &[u8], stream: &OggStream) -> Result<AudioBuffer, CodecError> {
     let first = stream
         .bos_packet()
         .ok_or_else(|| CodecError::Decode("Ogg stream has no BOS packet".to_string()))?;
@@ -1114,14 +1278,61 @@ pub fn decode_ogg(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
         ));
     }
     if first.starts_with(b"OpusHead") {
-        decode_ogg_opus(bytes)
+        decode_opus_stream(stream)
     } else if first.first() == Some(&1) && first.get(1..7) == Some(&b"vorbis"[..]) {
-        decode_ogg_vorbis(bytes)
+        decode_vorbis_stream(bytes, stream)
     } else {
         Err(CodecError::Unsupported(
             "Ogg stream codec is not supported natively (only Opus and Vorbis)".to_string(),
         ))
     }
+}
+
+/// Decode a multiplexed or chained Ogg file, returning one PCM16 buffer per
+/// logical stream in BOS-page order.
+///
+/// Each logical stream is routed by its serial number and decoded with the
+/// Opus or Vorbis decoder. Every stream must use a supported codec. Bounds on
+/// input bytes, pages, packets, packet size, PCM samples, and duration apply.
+pub fn decode_ogg_streams(bytes: &[u8]) -> Result<Vec<AudioBuffer>, CodecError> {
+    let ogg = demux_ogg(bytes)?;
+    let mut decoded = Vec::with_capacity(ogg.streams.len());
+    for stream in &ogg.streams {
+        decoded.push(decode_ogg_selected(bytes, stream)?);
+    }
+    Ok(decoded)
+}
+
+/// Decode one logical Ogg stream selected by its serial number.
+///
+/// Supports Opus and Vorbis streams inside single-stream, multiplexed, or
+/// chained Ogg files. Unknown serial numbers return `CodecError::Decode`.
+pub fn decode_ogg_stream(bytes: &[u8], serial: u32) -> Result<AudioBuffer, CodecError> {
+    let ogg = demux_ogg(bytes)?;
+    let stream = ogg
+        .streams
+        .iter()
+        .find(|stream| stream.serial == serial)
+        .ok_or_else(|| {
+            CodecError::Decode(format!("Ogg logical stream serial {serial} was not found"))
+        })?;
+    decode_ogg_selected(bytes, stream)
+}
+
+/// Return the serial numbers of all logical Ogg streams in BOS-page order.
+pub fn ogg_stream_serials(bytes: &[u8]) -> Result<Vec<u32>, CodecError> {
+    let ogg = inspect_ogg(bytes)?;
+    Ok(ogg.streams.iter().map(|stream| stream.serial).collect())
+}
+
+/// Decode an Ogg Opus or Ogg Vorbis stream by inspecting the BOS identification
+/// packet. Unknown Ogg codecs return `CodecError::Unsupported`. Exactly one
+/// logical stream is accepted; use [`decode_ogg_streams`] or
+/// [`decode_ogg_stream`] for multiplexed files.
+pub fn decode_ogg(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
+    let ogg = demux_ogg(bytes)?;
+    let stream = single_ogg_stream(&ogg)?;
+    decode_ogg_selected(bytes, stream)
 }
 
 /// Probe an Ogg stream's audio codec, sample rate, channels, and duration from
@@ -1181,8 +1392,9 @@ pub(crate) fn probe_ogg(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
 mod tests {
     use super::{
         MAX_OGG_BYTES, MAX_OGG_PACKETS, OGG_DEFAULT_SERIAL, OggPageWriter, compute_page_crc,
-        decode_ogg, decode_ogg_opus, decode_ogg_vorbis, demux_ogg, encode_ogg_opus,
-        inspect_ogg, parse_ogg_page, probe_ogg, validate_ogg_input_len,
+        decode_ogg, decode_ogg_opus, decode_ogg_stream, decode_ogg_streams, decode_ogg_vorbis,
+        demux_ogg, encode_ogg_opus, encode_ogg_vorbis, inspect_ogg, ogg_stream_serials,
+        parse_ogg_page, probe_ogg, validate_ogg_input_len,
     };
     use crate::{AudioBuffer, CodecError, ContainerFormat};
 
@@ -1460,12 +1672,6 @@ mod tests {
             encode_ogg_opus(&wrong_rate, 50).unwrap_err(),
             CodecError::Unsupported(_)
         ));
-        let three_channels =
-            AudioBuffer::new(48_000, 3, vec![0; 3 * 960]).unwrap();
-        assert!(matches!(
-            encode_ogg_opus(&three_channels, 50).unwrap_err(),
-            CodecError::Unsupported(_)
-        ));
         let empty = AudioBuffer::new(48_000, 1, Vec::new()).unwrap();
         assert!(matches!(
             encode_ogg_opus(&empty, 50).unwrap_err(),
@@ -1515,6 +1721,210 @@ mod tests {
         ));
         assert!(MAX_OGG_PACKETS > 0);
         assert!(inspect_ogg(&unknown).is_ok());
+    }
+
+    fn multichannel_tone(channels: u16, frames: usize, sample_rate: u32) -> AudioBuffer {
+        let mut samples = Vec::with_capacity(frames * usize::from(channels));
+        for index in 0..frames {
+            for channel in 0..channels {
+                let frequency = 220.0 + 110.0 * f32::from(channel);
+                let sample = (index as f32 * frequency / sample_rate as f32
+                    * std::f32::consts::TAU)
+                    .sin()
+                    * 9_000.0;
+                samples.push(sample.round() as i16);
+            }
+        }
+        AudioBuffer::new(sample_rate, channels, samples).unwrap()
+    }
+
+    fn rewrite_serial(bytes: &[u8], serial: u32) -> Vec<u8> {
+        let mut output = bytes.to_vec();
+        let mut offset = 0usize;
+        while offset < output.len() {
+            let page = parse_ogg_page(&output, offset).unwrap();
+            let len = page.total_len;
+            output[offset + 14..offset + 18].copy_from_slice(&serial.to_le_bytes());
+            let crc = compute_page_crc(&output[offset..offset + len]);
+            output[offset + 22..offset + 26].copy_from_slice(&crc.to_le_bytes());
+            offset += len;
+        }
+        output
+    }
+
+    fn split_pages(bytes: &[u8]) -> Vec<Vec<u8>> {
+        let mut pages = Vec::new();
+        let mut offset = 0usize;
+        while offset < bytes.len() {
+            let page = parse_ogg_page(bytes, offset).unwrap();
+            let end = offset + page.total_len;
+            pages.push(bytes[offset..end].to_vec());
+            offset = end;
+        }
+        pages
+    }
+
+    fn interleave_pages(streams: &[Vec<u8>]) -> Vec<u8> {
+        let page_lists: Vec<Vec<Vec<u8>>> = streams.iter().map(|bytes| split_pages(bytes)).collect();
+        let max_pages = page_lists.iter().map(Vec::len).max().unwrap_or(0);
+        let mut output = Vec::new();
+        for index in 0..max_pages {
+            for pages in &page_lists {
+                if let Some(page) = pages.get(index) {
+                    output.extend_from_slice(page);
+                }
+            }
+        }
+        output
+    }
+
+    #[test]
+    fn ogg_vorbis_encoder_round_trips_deterministically() {
+        for (channels, rate) in [(1u16, 48_000u32), (2, 44_100), (2, 48_000)] {
+            let frames = 12_000usize;
+            let audio = multichannel_tone(channels, frames, rate);
+            let first = encode_ogg_vorbis(&audio, 50).unwrap();
+            let second = encode_ogg_vorbis(&audio, 50).unwrap();
+            assert_eq!(first, second, "Ogg Vorbis encoding must be deterministic");
+            assert!(first.starts_with(b"OggS"));
+            let parsed = demux_ogg(&first).unwrap();
+            let stream = &parsed.streams[0];
+            assert_eq!(stream.serial, OGG_DEFAULT_SERIAL);
+            assert!(stream.packets[0].starts_with(&[1, b'v', b'o', b'r', b'b', b'i', b's']));
+            assert!(stream.packets[1].starts_with(&[3, b'v', b'o', b'r', b'b', b'i', b's']));
+            assert!(stream.packets[2].starts_with(&[5, b'v', b'o', b'r', b'b', b'i', b's']));
+            assert_eq!(stream.final_granule, frames as i64);
+
+            let decoded = decode_ogg_vorbis(&first).unwrap();
+            assert_eq!(decoded.sample_rate(), rate);
+            assert_eq!(decoded.channels(), channels);
+            assert_eq!(decoded.samples().len(), frames * usize::from(channels));
+            let energy: i64 = decoded
+                .samples()
+                .iter()
+                .map(|&sample| i64::from(sample) * i64::from(sample))
+                .sum();
+            assert!(energy > 0, "decoded Vorbis must not be silent");
+            let mean_error: f64 = decoded
+                .samples()
+                .iter()
+                .zip(audio.samples())
+                .map(|(&left, &right)| f64::from((i32::from(left) - i32::from(right)).abs()))
+                .sum::<f64>()
+                / decoded.samples().len() as f64;
+            assert!(mean_error < 4_000.0, "Vorbis mean error too high: {mean_error}");
+            assert_eq!(decode_ogg(&first).unwrap(), decoded);
+            let info = probe_ogg(&first).unwrap();
+            assert_eq!(info.container, ContainerFormat::Ogg);
+            assert_eq!(info.audio_codec.as_deref(), Some("vorbis"));
+            assert_eq!(info.audio_sample_rate, Some(rate));
+            assert_eq!(info.audio_channels, Some(channels));
+            assert_eq!(info.audio_sample_frames, Some(frames as u64));
+            assert_eq!(info.audio_duration_ms, Some((frames as u64 * 1_000) / u64::from(rate)));
+        }
+        let mono = multichannel_tone(1, 480, 48_000);
+        assert!(matches!(
+            encode_ogg_vorbis(&mono, 101).unwrap_err(),
+            CodecError::Encode(_)
+        ));
+        let empty = AudioBuffer::new(48_000, 1, Vec::new()).unwrap();
+        assert!(matches!(
+            encode_ogg_vorbis(&empty, 50).unwrap_err(),
+            CodecError::InvalidFrame(_)
+        ));
+        let three = multichannel_tone(3, 480, 48_000);
+        assert!(matches!(
+            encode_ogg_vorbis(&three, 50).unwrap_err(),
+            CodecError::Unsupported(_)
+        ));
+        let odd_rate = AudioBuffer::new(44_101, 1, mono.samples().to_vec()).unwrap();
+        assert!(matches!(
+            encode_ogg_vorbis(&odd_rate, 50).unwrap_err(),
+            CodecError::Unsupported(_)
+        ));
+    }
+
+    #[test]
+    fn ogg_opus_multichannel_mapping_family_one_round_trips() {
+        for channels in 3u16..=8 {
+            let audio = multichannel_tone(channels, 2_400, 48_000);
+            let first = encode_ogg_opus(&audio, 70).unwrap();
+            let second = encode_ogg_opus(&audio, 70).unwrap();
+            assert_eq!(first, second, "multichannel Ogg Opus must be deterministic");
+            let parsed = demux_ogg(&first).unwrap();
+            let head = crate::opus::parse_opus_head_ogg(&parsed.streams[0].packets[0]).unwrap();
+            assert_eq!(head.channels, channels);
+            assert_eq!(head.channel_mapping.as_ref().map(Vec::len), Some(usize::from(channels)));
+            assert_eq!(parsed.streams[0].final_granule, 2_400 + i64::from(crate::opus::OPUS_PRE_SKIP));
+
+            let decoded = decode_ogg_opus(&first).unwrap();
+            assert_eq!(decoded.sample_rate(), 48_000);
+            assert_eq!(decoded.channels(), channels);
+            assert_eq!(decoded.samples().len(), audio.samples().len());
+            for channel in 0..usize::from(channels) {
+                let energy: i64 = decoded
+                    .samples()
+                    .chunks_exact(usize::from(channels))
+                    .map(|frame| i64::from(frame[channel]) * i64::from(frame[channel]))
+                    .sum();
+                assert!(energy > 0, "channel {channel} of {channels} decoded silent");
+            }
+            assert_eq!(decode_ogg(&first).unwrap(), decoded);
+            let info = probe_ogg(&first).unwrap();
+            assert_eq!(info.audio_codec.as_deref(), Some("opus"));
+            assert_eq!(info.audio_channels, Some(channels));
+            assert_eq!(info.audio_sample_frames, Some(2_400));
+        }
+    }
+
+    #[test]
+    fn ogg_multiplexed_logical_streams_route_by_serial() {
+        let mono_audio = multichannel_tone(1, 1_920, 48_000);
+        let stereo_audio = multichannel_tone(2, 1_440, 48_000);
+        let first_stream = encode_ogg_opus(&mono_audio, 60).unwrap();
+        let second_stream = rewrite_serial(
+            &encode_ogg_opus(&stereo_audio, 60).unwrap(),
+            0x1122_3344,
+        );
+        let multiplexed = interleave_pages(&[first_stream, second_stream]);
+        assert_eq!(
+            ogg_stream_serials(&multiplexed).unwrap(),
+            vec![OGG_DEFAULT_SERIAL, 0x1122_3344]
+        );
+        let decoded = decode_ogg_streams(&multiplexed).unwrap();
+        assert_eq!(decoded.len(), 2);
+        assert_eq!(decoded[0].channels(), 1);
+        assert_eq!(decoded[0].samples().len(), 1_920);
+        assert_eq!(decoded[1].channels(), 2);
+        assert_eq!(decoded[1].samples().len(), 1_440 * 2);
+        assert_eq!(
+            decode_ogg_stream(&multiplexed, 0x1122_3344).unwrap(),
+            decoded[1]
+        );
+        assert_eq!(
+            decode_ogg_stream(&multiplexed, OGG_DEFAULT_SERIAL).unwrap(),
+            decoded[0]
+        );
+        assert!(matches!(
+            decode_ogg(&multiplexed).unwrap_err(),
+            CodecError::Unsupported(_)
+        ));
+        assert!(matches!(
+            decode_ogg_stream(&multiplexed, 0xdead_beef).unwrap_err(),
+            CodecError::Decode(_)
+        ));
+
+        // Multiplex an Opus stream with a Vorbis stream.
+        let vorbis_stream = rewrite_serial(
+            &encode_ogg_vorbis(&stereo_audio, 50).unwrap(),
+            0x5566_7788,
+        );
+        let mixed = interleave_pages(&[second_stream, vorbis_stream]);
+        let decoded = decode_ogg_streams(&mixed).unwrap();
+        assert_eq!(decoded.len(), 2);
+        assert_eq!(decoded[0].channels(), 2);
+        assert_eq!(decoded[1].channels(), 2);
+        assert_eq!(decoded[1].samples().len(), 1_440 * 2);
     }
 
     fn build_fake_opus_head() -> Vec<u8> {

@@ -11,6 +11,8 @@
 //! environment knob, `RUSTY_OPUS_ISA`, which only caps SIMD selection; its
 //! kernels are specified to produce identical output.
 
+use rusty_opus::multistream::{ChannelLayout, OpusMSDecoder};
+use rusty_opus::repacketizer::Repacketizer;
 use rusty_opus::{Application, Error as OpusError, OpusDecoder, OpusEncoder, SignalType};
 
 use crate::{AudioBuffer, CodecError};
@@ -47,9 +49,13 @@ pub(crate) struct OpusHead {
     pub pre_skip: u32,
     pub input_sample_rate: u32,
     /// Ogg Opus channel mapping table for mapping family 1 (entries below the
-    /// channel count or 255 for silence). `None` is the identity mapping of
-    /// mapping family 0.
-    pub channel_mapping: Option<[u8; 2]>,
+    /// decoded channel count or 255 for silence). `None` is the identity
+    /// mapping of mapping family 0.
+    pub channel_mapping: Option<Vec<u8>>,
+    /// RFC 7845 mapping-family-1 stream count (0 for mapping family 0).
+    pub stream_count: u8,
+    /// RFC 7845 mapping-family-1 coupled stream count (0 for mapping family 0).
+    pub coupled_count: u8,
 }
 
 fn encode_error(error: OpusError) -> CodecError {
@@ -108,11 +114,14 @@ pub(crate) fn parse_opus_head(bytes: &[u8]) -> Result<OpusHead, CodecError> {
         pre_skip,
         input_sample_rate,
         channel_mapping: None,
+        stream_count: 0,
+        coupled_count: 0,
     })
 }
 
 /// Validate and parse an `OpusHead` for Ogg Opus, supporting mapping family 0
-/// (identity) and mapping family 1 (Vorbis order) for 1- or 2-channel streams.
+/// (mono/stereo identity) and mapping family 1 (up to 8 channels with RFC 7845
+/// stream/coupled counts and channel mapping table).
 pub(crate) fn parse_opus_head_ogg(bytes: &[u8]) -> Result<OpusHead, CodecError> {
     if bytes.len() < 8 || &bytes[..8] != b"OpusHead" {
         return Err(CodecError::Decode("invalid OpusHead magic".to_string()));
@@ -127,9 +136,9 @@ pub(crate) fn parse_opus_head_ogg(bytes: &[u8]) -> Result<OpusHead, CodecError> 
         )));
     }
     let channels = u16::from(bytes[9]);
-    if channels == 0 || channels > 2 {
+    if channels == 0 || channels > 8 {
         return Err(CodecError::Unsupported(format!(
-            "OpusHead channel count {channels} is not supported (only 1 or 2)"
+            "OpusHead channel count {channels} is not supported (only 1 to 8)"
         )));
     }
     let pre_skip = u32::from(u16::from_le_bytes([bytes[10], bytes[11]]));
@@ -142,15 +151,20 @@ pub(crate) fn parse_opus_head_ogg(bytes: &[u8]) -> Result<OpusHead, CodecError> 
         )));
     }
     let mapping_family = bytes[18];
-    let channel_mapping = match mapping_family {
+    let (channel_mapping, stream_count, coupled_count) = match mapping_family {
         0 => {
+            if channels > 2 {
+                return Err(CodecError::Unsupported(format!(
+                    "OpusHead mapping family 0 supports 1 or 2 channels, got {channels}"
+                )));
+            }
             if bytes.len() != 19 {
                 return Err(CodecError::Decode(format!(
                     "OpusHead has {} unexpected trailing byte(s)",
                     bytes.len() - 19
                 )));
             }
-            None
+            (None, 0u8, 0u8)
         }
         1 => {
             let expected = 21usize
@@ -164,30 +178,38 @@ pub(crate) fn parse_opus_head_ogg(bytes: &[u8]) -> Result<OpusHead, CodecError> 
             }
             let stream_count = bytes[19];
             let coupled_count = bytes[20];
-            if stream_count != 1
-                || u16::from(coupled_count)
-                    .checked_add(1)
-                    .is_none_or(|total| total != channels)
-            {
+            if stream_count == 0 || coupled_count > stream_count {
                 return Err(CodecError::Decode(format!(
-                    "OpusHead mapping family 1 layout N={stream_count}, M={coupled_count} is not valid for {channels} channel(s)"
+                    "OpusHead mapping family 1 layout N={stream_count}, M={coupled_count} is invalid"
                 )));
+            }
+            let decoded_channels = usize::from(stream_count) + usize::from(coupled_count);
+            if decoded_channels > 255 {
+                return Err(CodecError::Decode(
+                    "OpusHead mapping family 1 declares more than 255 decoded channels".to_string(),
+                ));
             }
             let mapping_bytes = bytes
                 .get(21..expected)
                 .ok_or_else(|| CodecError::Decode("short OpusHead mapping table".to_string()))?;
-            let mut mapping = [255u8; 2];
-            for (index, &value) in mapping_bytes.iter().enumerate() {
-                if value != 255 && u16::from(value) >= channels {
+            for &value in mapping_bytes {
+                if value != 255 && usize::from(value) >= decoded_channels {
                     return Err(CodecError::Decode(format!(
                         "OpusHead channel mapping entry {value} is out of range"
                     )));
                 }
-                if let Some(slot) = mapping.get_mut(index) {
-                    *slot = value;
-                }
             }
-            Some(mapping)
+            let mapping = mapping_bytes.to_vec();
+            ChannelLayout::new(
+                usize::from(channels),
+                usize::from(stream_count),
+                usize::from(coupled_count),
+                mapping.clone(),
+            )
+            .map_err(|error| {
+                CodecError::Decode(format!("OpusHead channel layout is invalid: {error}"))
+            })?;
+            (Some(mapping), stream_count, coupled_count)
         }
         other => {
             return Err(CodecError::Unsupported(format!(
@@ -200,6 +222,8 @@ pub(crate) fn parse_opus_head_ogg(bytes: &[u8]) -> Result<OpusHead, CodecError> 
         pre_skip,
         input_sample_rate,
         channel_mapping,
+        stream_count,
+        coupled_count,
     })
 }
 
@@ -224,6 +248,37 @@ pub(crate) fn build_opus_head(
     out.extend_from_slice(&input_sample_rate.to_le_bytes());
     out.extend_from_slice(&0i16.to_le_bytes());
     out.push(0);
+    Ok(out)
+}
+
+/// Build an RFC 7845 mapping-family-1 `OpusHead` with an explicit channel
+/// layout.
+pub(crate) fn build_opus_head_multistream(
+    channels: u16,
+    pre_skip: u32,
+    input_sample_rate: u32,
+    stream_count: u8,
+    coupled_count: u8,
+    mapping: &[u8],
+) -> Result<Vec<u8>, CodecError> {
+    if channels == 0 || channels > 8 || mapping.len() != usize::from(channels) {
+        return Err(CodecError::Unsupported(
+            "OpusHead multistream layout is invalid".to_string(),
+        ));
+    }
+    let pre_skip_u16 = u16::try_from(pre_skip)
+        .map_err(|_| CodecError::Unsupported("Opus pre-skip exceeds 16 bits".to_string()))?;
+    let mut out = Vec::with_capacity(21 + mapping.len());
+    out.extend_from_slice(b"OpusHead");
+    out.push(1);
+    out.push(channels as u8);
+    out.extend_from_slice(&pre_skip_u16.to_le_bytes());
+    out.extend_from_slice(&input_sample_rate.to_le_bytes());
+    out.extend_from_slice(&0i16.to_le_bytes());
+    out.push(1);
+    out.push(stream_count);
+    out.push(coupled_count);
+    out.extend_from_slice(mapping);
     Ok(out)
 }
 
@@ -376,6 +431,215 @@ pub(crate) fn encode_opus(audio: &AudioBuffer, quality: u8) -> Result<OpusEncode
     })
 }
 
+/// Encode a 48 kHz PCM16 buffer as 20 ms Opus packets, using mapping family 0
+/// for mono/stereo and RFC 7845 mapping family 1 for 3-8 channels.
+pub(crate) fn encode_opus_ogg(audio: &AudioBuffer, quality: u8) -> Result<OpusEncoded, CodecError> {
+    let channels = audio.channels();
+    if channels <= 2 {
+        return encode_opus(audio, quality);
+    }
+    if quality > 100 {
+        return Err(CodecError::Encode(
+            "Opus quality must be between 0 and 100".to_string(),
+        ));
+    }
+    if audio.sample_rate() != OPUS_SAMPLE_RATE {
+        return Err(CodecError::Unsupported(format!(
+            "native Opus encoding requires a 48000 Hz sample rate, got {}",
+            audio.sample_rate()
+        )));
+    }
+    if channels > 8 {
+        return Err(CodecError::Unsupported(
+            "native Opus encoding supports 1 to 8 channels".to_string(),
+        ));
+    }
+    let channels_usize = usize::from(channels);
+    let samples = audio.samples();
+    if samples.is_empty() {
+        return Err(CodecError::InvalidFrame(
+            "Opus audio needs at least one sample".to_string(),
+        ));
+    }
+    if samples.len() % channels_usize != 0 {
+        return Err(CodecError::InvalidFrame(
+            "Opus audio sample count is not a whole number of frames".to_string(),
+        ));
+    }
+    let input_samples = (samples.len() / channels_usize) as u64;
+    let needed_samples = input_samples
+        .checked_add(u64::from(OPUS_PRE_SKIP))
+        .ok_or_else(|| CodecError::Unsupported("Opus sample count overflows".to_string()))?;
+    let frame_samples_u64 = OPUS_FRAME_SAMPLES as u64;
+    let packet_count_u64 = needed_samples
+        .checked_add(frame_samples_u64 - 1)
+        .ok_or_else(|| CodecError::Unsupported("Opus packet count overflows".to_string()))?
+        / frame_samples_u64;
+    let packet_count = usize::try_from(packet_count_u64)
+        .map_err(|_| CodecError::Unsupported("Opus packet count overflows".to_string()))?;
+    if packet_count == 0 || packet_count > MAX_OPUS_PACKETS {
+        return Err(CodecError::Unsupported(
+            "Opus audio exceeds the native packet limit".to_string(),
+        ));
+    }
+    let layout = ChannelLayout::surround(channels_usize, 1).map_err(encode_error)?;
+    if layout.nb_streams > usize::from(u8::MAX) || layout.nb_coupled_streams > usize::from(u8::MAX) {
+        return Err(CodecError::Encode(
+            "Opus multistream layout exceeds OpusHead field width".to_string(),
+        ));
+    }
+    let total_bitrate_u64 = 32_000u64
+        .checked_mul(u64::from(channels))
+        .and_then(|base| {
+            64_000u64
+                .checked_mul(u64::from(channels))
+                .and_then(|scale| scale.checked_mul(u64::from(quality)))
+                .map(|scaled| base + scaled / 100)
+        })
+        .ok_or_else(|| CodecError::Unsupported("Opus bitrate overflows".to_string()))?;
+    let total_bitrate = i32::try_from(total_bitrate_u64)
+        .map_err(|_| CodecError::Unsupported("Opus bitrate overflows".to_string()))?;
+    let units = layout.nb_coupled_streams * 2
+        + (layout.nb_streams - layout.nb_coupled_streams);
+    let per_unit = total_bitrate / i32::try_from(units.max(1))
+        .map_err(|_| CodecError::Unsupported("Opus bitrate overflows".to_string()))?;
+    let mut encoders = Vec::with_capacity(layout.nb_streams);
+    for stream_index in 0..layout.nb_streams {
+        let coupled = stream_index < layout.nb_coupled_streams;
+        let stream_channels = if coupled { 2 } else { 1 };
+        let mut encoder = OpusEncoder::new(OPUS_SAMPLE_RATE as i32, stream_channels, Application::Audio)
+            .map_err(encode_error)?;
+        encoder.bitrate_bps = if coupled { per_unit.saturating_mul(2) } else { per_unit };
+        encoder.complexity = 9;
+        encoder.use_cbr = false;
+        encoder.use_inband_fec = false;
+        encoder.use_dtx = false;
+        encoder.packet_loss_perc = 0;
+        encoder.lsb_depth = 16;
+        encoder.signal_type = Some(SignalType::Music);
+        encoders.push(encoder);
+    }
+    let mut packets = Vec::with_capacity(packet_count);
+    let mut frame = vec![0.0f32; OPUS_FRAME_SAMPLES * channels_usize];
+    let mut stream_buf = vec![0.0f32; OPUS_FRAME_SAMPLES * 2];
+    let mut packet_buffer = vec![0u8; OPUS_ENCODER_BUFFER];
+    let mut total_bytes = 0u64;
+    let input_frames = samples.len() / channels_usize;
+    for packet_index in 0..packet_count {
+        frame.fill(0.0);
+        let start = packet_index.saturating_mul(OPUS_FRAME_SAMPLES);
+        if start < input_frames {
+            let end = (start + OPUS_FRAME_SAMPLES).min(input_frames);
+            let source = &samples[start * channels_usize..end * channels_usize];
+            for (target, source) in frame.iter_mut().zip(source.iter()) {
+                *target = f32::from(*source) / 32768.0;
+            }
+        }
+        let mut multistream_packet: Vec<u8> = Vec::new();
+        for (stream_index, encoder) in encoders.iter_mut().enumerate() {
+            let coupled = stream_index < layout.nb_coupled_streams;
+            let mut encode_len = OPUS_FRAME_SAMPLES;
+            if coupled {
+                let left_channel = layout
+                    .mapping
+                    .iter()
+                    .position(|&entry| usize::from(entry) == stream_index * 2);
+                let right_channel = layout
+                    .mapping
+                    .iter()
+                    .position(|&entry| usize::from(entry) == stream_index * 2 + 1);
+                for index in 0..OPUS_FRAME_SAMPLES {
+                    stream_buf[index * 2] = left_channel
+                        .map(|channel| frame[index * channels_usize + channel])
+                        .unwrap_or(0.0);
+                    stream_buf[index * 2 + 1] = right_channel
+                        .map(|channel| frame[index * channels_usize + channel])
+                        .unwrap_or(0.0);
+                }
+                encode_len *= 2;
+            } else {
+                let decoded_channel = stream_index + layout.nb_coupled_streams;
+                let mono_channel = layout
+                    .mapping
+                    .iter()
+                    .position(|&entry| usize::from(entry) == decoded_channel);
+                for index in 0..OPUS_FRAME_SAMPLES {
+                    stream_buf[index] = mono_channel
+                        .map(|channel| frame[index * channels_usize + channel])
+                        .unwrap_or(0.0);
+                }
+            }
+            let written = encoder
+                .encode(&stream_buf[..encode_len], OPUS_FRAME_SAMPLES, &mut packet_buffer)
+                .map_err(encode_error)?;
+            if written == 0 {
+                return Err(CodecError::Encode(
+                    "Opus encoder emitted an empty packet".to_string(),
+                ));
+            }
+            if written > packet_buffer.len() {
+                return Err(CodecError::Encode(
+                    "Opus encoder packet exceeds the output buffer".to_string(),
+                ));
+            }
+            if stream_index + 1 == layout.nb_streams {
+                multistream_packet.extend_from_slice(&packet_buffer[..written]);
+            } else {
+                let mut repacketizer = Repacketizer::new();
+                repacketizer
+                    .cat(&packet_buffer[..written])
+                    .map_err(encode_error)?;
+                let self_delimited = repacketizer.out_self_delimited().map_err(encode_error)?;
+                multistream_packet.extend_from_slice(&self_delimited);
+            }
+        }
+        if multistream_packet.is_empty() {
+            return Err(CodecError::Encode(
+                "Opus multistream encoder produced an empty packet".to_string(),
+            ));
+        }
+        if multistream_packet.len() > OPUS_MAX_PACKET_BYTES {
+            return Err(CodecError::Encode(
+                "Opus multistream packet exceeds the maximum packet size".to_string(),
+            ));
+        }
+        total_bytes = total_bytes
+            .checked_add(multistream_packet.len() as u64)
+            .ok_or_else(|| CodecError::Unsupported("encoded Opus size overflows".to_string()))?;
+        if total_bytes > MAX_OPUS_ENCODED_BYTES {
+            return Err(CodecError::Unsupported(
+                "encoded Opus stream exceeds the native size budget".to_string(),
+            ));
+        }
+        packets.push(multistream_packet);
+    }
+    let opus_head = build_opus_head_multistream(
+        channels,
+        OPUS_PRE_SKIP,
+        OPUS_SAMPLE_RATE,
+        layout.nb_streams as u8,
+        layout.nb_coupled_streams as u8,
+        &layout.mapping,
+    )?;
+    let decoded_samples = packet_count_u64
+        .checked_mul(frame_samples_u64)
+        .ok_or_else(|| CodecError::Unsupported("Opus packet count overflows".to_string()))?;
+    let expected_end = u64::from(OPUS_PRE_SKIP)
+        .checked_add(input_samples)
+        .ok_or_else(|| CodecError::Unsupported("Opus sample count overflows".to_string()))?;
+    let padding_samples = decoded_samples
+        .checked_sub(expected_end)
+        .ok_or_else(|| CodecError::Encode("Opus encoder underfilled input samples".to_string()))?;
+    let discard_padding_ns = padding_ns_from_samples(padding_samples)?;
+    Ok(OpusEncoded {
+        packets,
+        opus_head,
+        channels,
+        input_samples,
+        discard_padding_ns,
+    })
+}
+
 pub(crate) fn f32_to_i16(sample: f32) -> i16 {
     if !sample.is_finite() {
         return 0;
@@ -418,6 +682,92 @@ fn decode_opus_pcm(
         }
         let samples = decoder
             .decode(*packet, OPUS_MAX_FRAME_SAMPLES, &mut decoded_f32)
+            .map_err(decode_error)?;
+        if samples == 0 {
+            return Err(CodecError::Decode(
+                "Opus decoder produced no samples".to_string(),
+            ));
+        }
+        if samples > OPUS_MAX_FRAME_SAMPLES {
+            return Err(CodecError::Decode(
+                "Opus decoder returned too many samples".to_string(),
+            ));
+        }
+        let new_total = total_samples
+            .checked_add(samples as u64)
+            .ok_or_else(|| CodecError::Unsupported("decoded Opus sample count overflows".to_string()))?;
+        if let Some(limit) = max_frames {
+            if new_total > limit {
+                return Err(CodecError::Unsupported(format!(
+                    "decoded Opus audio exceeds the {limit}-frame limit"
+                )));
+            }
+        }
+        let decoded_bytes = new_total
+            .checked_mul(channels_usize as u64)
+            .and_then(|samples| samples.checked_mul(2))
+            .ok_or_else(|| CodecError::Unsupported("decoded Opus size overflows".to_string()))?;
+        if decoded_bytes > MAX_OPUS_DECODED_BYTES {
+            return Err(CodecError::Unsupported(
+                "decoded Opus audio exceeds the native size budget".to_string(),
+            ));
+        }
+        let needed = samples
+            .checked_mul(channels_usize)
+            .ok_or_else(|| CodecError::Unsupported("decoded Opus size overflows".to_string()))?;
+        let decoded_slice = decoded_f32
+            .get(..needed)
+            .ok_or_else(|| CodecError::Decode("Opus decoder output buffer undersized".to_string()))?;
+        pcm.extend(decoded_slice.iter().map(|sample| f32_to_i16(*sample)));
+        total_samples = new_total;
+    }
+    Ok((pcm, total_samples))
+}
+
+fn decode_opus_ms_pcm(
+    packets: &[&[u8]],
+    head: &OpusHead,
+    max_frames: Option<u64>,
+) -> Result<(Vec<i16>, u64), CodecError> {
+    if packets.is_empty() {
+        return Err(CodecError::Decode(
+            "Opus stream contains no packets".to_string(),
+        ));
+    }
+    if packets.len() > MAX_OPUS_PACKETS {
+        return Err(CodecError::Unsupported(
+            "Opus stream has too many packets".to_string(),
+        ));
+    }
+    let channels_usize = usize::from(head.channels);
+    let layout = match &head.channel_mapping {
+        Some(mapping) => ChannelLayout::new(
+            channels_usize,
+            usize::from(head.stream_count),
+            usize::from(head.coupled_count),
+            mapping.clone(),
+        )
+        .map_err(decode_error)?,
+        None => ChannelLayout::surround(channels_usize, 0).map_err(decode_error)?,
+    };
+    let mut decoder = OpusMSDecoder::with_layout(OPUS_SAMPLE_RATE as i32, layout)
+        .map_err(decode_error)?;
+    let mut pcm: Vec<i16> = Vec::new();
+    let mut total_samples = 0u64;
+    let mut decoded_f32 = vec![0.0f32; OPUS_MAX_FRAME_SAMPLES * channels_usize];
+    for packet in packets {
+        if packet.is_empty() {
+            return Err(CodecError::Decode(
+                "Opus stream contains an empty packet".to_string(),
+            ));
+        }
+        if packet.len() > OPUS_MAX_PACKET_BYTES {
+            return Err(CodecError::Decode(
+                "Opus packet exceeds the maximum packet size".to_string(),
+            ));
+        }
+        let samples = decoder
+            .decode(packet, OPUS_MAX_FRAME_SAMPLES, &mut decoded_f32)
             .map_err(decode_error)?;
         if samples == 0 {
             return Err(CodecError::Decode(
@@ -527,7 +877,12 @@ pub(crate) fn decode_opus_ogg(
     let raw_max_frames = max_frames
         .checked_add(65_535 + 5_760)
         .ok_or_else(|| CodecError::Unsupported("decoded Opus frame budget overflows".to_string()))?;
-    let (pcm, total_samples) = decode_opus_pcm(packets, channels, Some(raw_max_frames))?;
+    let multistream_output = channels_usize > 2;
+    let (pcm, total_samples) = if multistream_output {
+        decode_opus_ms_pcm(packets, &head, Some(raw_max_frames))?
+    } else {
+        decode_opus_pcm(packets, channels, Some(raw_max_frames))?
+    };
     let total_samples = usize::try_from(total_samples)
         .map_err(|_| CodecError::Unsupported("decoded Opus sample count overflows".to_string()))?;
     let pre_skip = usize::try_from(head.pre_skip)
@@ -570,12 +925,23 @@ pub(crate) fn decode_opus_ogg(
         .checked_mul(channels_usize)
         .ok_or_else(|| CodecError::Unsupported("decoded Opus size overflows".to_string()))?;
     let mut output = Vec::with_capacity(output_samples);
-    let mapping = head.channel_mapping;
+    let mapping = head.channel_mapping.as_deref();
     for frame_index in pre_skip..end_samples {
         let frame_base = frame_index
             .checked_mul(channels_usize)
             .ok_or_else(|| CodecError::Unsupported("decoded Opus size overflows".to_string()))?;
         for channel_index in 0..channels_usize {
+            if multistream_output {
+                let source_index = frame_base
+                    .checked_add(channel_index)
+                    .ok_or_else(|| CodecError::Unsupported("decoded Opus size overflows".to_string()))?;
+                let sample = pcm
+                    .get(source_index)
+                    .copied()
+                    .ok_or_else(|| CodecError::Decode("Opus decoded buffer is undersized".to_string()))?;
+                output.push(sample);
+                continue;
+            }
             let mapped = match mapping {
                 Some(table) => table
                     .get(channel_index)
