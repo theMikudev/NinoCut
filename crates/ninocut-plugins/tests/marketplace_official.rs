@@ -327,7 +327,7 @@ fn official_suite_plan_refreshes_index_and_fetches_manifest_and_releases_once() 
         requests
             .iter()
             .filter(|request| {
-                request
+                request.as_str()
                     == "GET /raw/theMikudev/NinoCut-MainFX/HEAD/marketplace.json"
             })
             .count(),
