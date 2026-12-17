@@ -524,7 +524,7 @@ fn v3_loop_condition_function_and_compound_ops() {
 
 #[test]
 fn v3_typed_params_defaults_overrides_and_short_blob() {
-    let params_json = r#"[
+    let params_json = r##"[
         {"name":"f","type":"float","default":1.5},
         {"name":"i","type":"int","default":7},
         {"name":"b","type":"bool","default":true},
@@ -538,7 +538,7 @@ fn v3_typed_params_defaults_overrides_and_short_blob() {
         {"name":"l","type":"lut","default":"identity"},
         {"name":"m","type":"matrix","default":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]},
         {"name":"p","type":"path","default":[[0.0,0.0],[2.0,3.0]]}
-    ]"#;
+    ]"##;
     let metadata = parse_metadata(&metadata_json(params_json, "[]")).unwrap();
     let source = r#"
         output rgba32f;
