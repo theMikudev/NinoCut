@@ -27,6 +27,8 @@ jobs:
           workspaces: ". -> target"
       - name: Check workspace
         run: cargo check --workspace --all-targets
+      - name: Test render GPU path first
+        run: cargo test -p ninocut-render --lib
       - name: Test render, engine, conformance
         run: cargo test -p ninocut-render -p ninocut-engine -p ninocut-conformance
 
@@ -44,5 +46,7 @@ jobs:
           workspaces: ". -> target"
       - name: Check workspace
         run: cargo check --workspace --all-targets
+      - name: Test render GPU path first
+        run: cargo test -p ninocut-render --lib
       - name: Test render, engine, conformance
         run: cargo test -p ninocut-render -p ninocut-engine -p ninocut-conformance
