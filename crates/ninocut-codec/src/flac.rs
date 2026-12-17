@@ -155,25 +155,41 @@ fn encode_flac_extended_inner(audio: &FlacAudio) -> Result<Vec<u8>, CodecError> 
             audio.bits_per_sample
         )));
     }
-    let mut config = flacenc::config::Encoder::default();
-    config.multithread = false;
-    let config = config
-        .into_verified()
-        .map_err(|(_, error)| CodecError::Encode(format!("FLAC configuration is invalid: {error}")))?;
-    let source = flacenc::source::MemSource::from_samples(
-        &audio.samples_interleaved_i32,
-        channels_usize,
-        usize::from(audio.bits_per_sample),
-        audio.sample_rate as usize,
-    );
-    let block_size = config.block_size;
-    let stream = flacenc::encode_with_fixed_block_size(&config, source, block_size)
+    let bytes = if audio.sample_rate <= MAX_FLAC_WRAPPER_SAMPLE_RATE {
+        let mut config = flacenc::config::Encoder::default();
+        config.multithread = false;
+        let config = config
+            .into_verified()
+            .map_err(|(_, error)| CodecError::Encode(format!("FLAC configuration is invalid: {error}")))?;
+        let source = flacenc::source::MemSource::from_samples(
+            &audio.samples_interleaved_i32,
+            channels_usize,
+            usize::from(audio.bits_per_sample),
+            audio.sample_rate as usize,
+        );
+        let block_size = config.block_size;
+        let stream = flacenc::encode_with_fixed_block_size(&config, source, block_size)
+            .map_err(|error| CodecError::Encode(format!("FLAC encode failed: {error}")))?;
+        let mut sink = flacenc::bitsink::ByteSink::new();
+        flacenc::component::BitRepr::write(&stream, &mut sink)
+            .map_err(|error| CodecError::Encode(format!("FLAC bitstream failed: {error}")))?;
+        let mut bytes = sink.as_slice().to_vec();
+        normalize_streaminfo_block_size(&mut bytes);
+        bytes
+    } else {
+        // flacenc's verified encoder configuration caps sample_rate at 96 kHz;
+        // rusty_flac is a pure-Rust fallback for the 96-192 kHz extended range.
+        let mut encoder = rusty_flac::Encoder::new(
+            audio.sample_rate,
+            u32::from(audio.channels),
+            u32::from(audio.bits_per_sample),
+        )
         .map_err(|error| CodecError::Encode(format!("FLAC encode failed: {error}")))?;
-    let mut sink = flacenc::bitsink::ByteSink::new();
-    flacenc::component::BitRepr::write(&stream, &mut sink)
-        .map_err(|error| CodecError::Encode(format!("FLAC bitstream failed: {error}")))?;
-    let mut bytes = sink.as_slice().to_vec();
-    normalize_streaminfo_block_size(&mut bytes);
+        encoder
+            .push_interleaved(&audio.samples_interleaved_i32)
+            .map_err(|error| CodecError::Encode(format!("FLAC encode failed: {error}")))?;
+        encoder.finish()
+    };
     if bytes.len() > MAX_FLAC_CODED_BYTES {
         return Err(CodecError::Unsupported(format!(
             "FLAC output exceeds the {MAX_FLAC_CODED_BYTES}-byte limit"
@@ -214,7 +230,9 @@ pub fn encode_flac(audio: &AudioBuffer) -> Result<Vec<u8>, CodecError> {
 
 /// Encode 8/16/24-bit PCM with 1-8 channels at 8000-192000 Hz as lossless FLAC.
 ///
-/// The encoder is fixed single-threaded, so output is deterministic. Every
+/// Sample rates up to 96 kHz use the fixed single-threaded `flacenc` encoder;
+/// rates above 96 kHz (which `flacenc`'s verified configuration rejects) use
+/// the pure-Rust `rusty_flac` encoder. Output is deterministic and every
 /// sample is preserved exactly. Empty input, a sample count that is not a
 /// whole number of frames, or samples outside the declared bit depth return
 /// `InvalidFrame`; unsupported channel counts, bit depths, sample rates, or

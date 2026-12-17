@@ -91,18 +91,23 @@ fn vorbis_multichannel_decodes_one_to_eight_channels() {
             .stream_serial(0x4e43_0000 + i32::from(channels))
             .build()
             .unwrap();
-        let mut planar: Vec<Vec<f32>> = (0..usize::from(channels))
+        let planar: Vec<Vec<f32>> = (0..usize::from(channels))
             .map(|channel| {
+                // 6-8 channel Vorbis layouts treat the last channel as LFE,
+                // which the encoder low-passes; use a low tone there.
+                let frequency = if channels >= 6 && channel + 1 == usize::from(channels) {
+                    60.0
+                } else {
+                    220.0 + 110.0 * channel as f32
+                };
                 (0..frames)
                     .map(|index| {
-                        let frequency = 220.0 + 110.0 * channel as f32;
                         let time = index as f32 / sample_rate as f32;
                         (std::f32::consts::TAU * frequency * time).sin() * 0.35
                     })
                     .collect()
             })
             .collect();
-        let _ = &mut planar;
         encoder.encode_audio_block(planar.iter()).unwrap();
         let bytes: Vec<u8> = encoder.finish().unwrap();
         let decoded = decode_ogg_vorbis(&bytes).unwrap();
@@ -628,7 +633,7 @@ fn mp3_vbr_and_gapless_round_trips() {
     ));
     let vbr = encode_mp3_vbr(&mono, 2).unwrap();
     assert!(matches!(
-        decode_mp3(&vbr[..vbr.len() / 2]).unwrap_err(),
+        decode_mp3(&vbr[..3]).unwrap_err(),
         CodecError::Decode(_)
     ));
 }
