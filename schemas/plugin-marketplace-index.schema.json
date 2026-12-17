@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "ninocut.marketplace-index/v1",
   "title": "NinoCut plugin marketplace index",
-  "description": "Main marketplace index stored at marketplace.json in the NinoCut repository root. Rust loading validates the schema, GitHub repository URLs, unique repositories, canonicalizes links, and sorts entries by name then repository.",
+  "description": "Main marketplace index stored at marketplace.json in the NinoCut repository root. Rust loading validates the schema, GitHub repository URLs, unique repositories, canonicalizes links, and sorts entries by name then repository. Optional official and suite booleans are omitted when false so existing entries keep their canonical JSON.",
   "type": "object",
   "required": [
     "schema",
@@ -38,6 +38,14 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 300
+        },
+        "official": {
+          "type": "boolean",
+          "description": "True only for the allowlisted official suite repository https://github.com/theMikudev/NinoCut-MainFX; omitted when false."
+        },
+        "suite": {
+          "type": "boolean",
+          "description": "True when the repository carries the NinoCut-suite GitHub topic; omitted when false."
         }
       },
       "additionalProperties": false

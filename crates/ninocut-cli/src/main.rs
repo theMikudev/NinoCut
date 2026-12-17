@@ -4636,10 +4636,21 @@ fn dispatch_plugin(command: PluginCommand, output: Output) -> Result<(), ErrorIn
             let client = marketplace_client(cache, None)?;
             let index = client.index_path();
             let plugins = client.search_local(&query).map_err(marketplace_error)?;
+            let plugins_json: Vec<serde_json::Value> = plugins
+                .iter()
+                .map(|entry| {
+                    serde_json::json!({
+                        "name": entry.name,
+                        "repository": entry.repository,
+                        "official": entry.official,
+                        "suite": entry.suite,
+                    })
+                })
+                .collect();
             let payload = serde_json::json!({
                 "query": query,
                 "index": index.display().to_string(),
-                "plugins": plugins,
+                "plugins": plugins_json,
             });
             if output.is_json() {
                 output.success("plugin.search", &payload)
@@ -4738,15 +4749,36 @@ fn dispatch_plugin(command: PluginCommand, output: Output) -> Result<(), ErrorIn
             let info = client.info(&target).map_err(marketplace_error)?;
             if output.is_json() {
                 output.success("plugin.marketplace-info", &info)
-            } else {
+            } else if let Some(manifest) = &info.manifest {
                 println!(
-                    "{} ({})\n  repository: {}\n  id: {}\n  effect: {}",
-                    info.manifest.name,
+                    "{} ({})\n  repository: {}\n  kind: {}\n  official: {}\n  id: {}\n  effect: {}",
+                    manifest.name,
                     info.name,
                     info.repository,
-                    info.manifest.id,
-                    info.manifest.effect.name
+                    info.kind,
+                    info.official,
+                    manifest.id,
+                    manifest.effect.name
                 );
+                Ok(())
+            } else if let Some(suite) = &info.suite_metadata {
+                println!(
+                    "{} ({})\n  repository: {}\n  kind: {}\n  official: {}\n  plugins: {}",
+                    suite.name,
+                    info.name,
+                    info.repository,
+                    info.kind,
+                    info.official,
+                    suite
+                        .plugins
+                        .iter()
+                        .map(|plugin| plugin.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                Ok(())
+            } else {
+                println!("{} ({})", info.name, info.repository);
                 Ok(())
             }
         }
@@ -4775,14 +4807,16 @@ fn dispatch_plugin(command: PluginCommand, output: Output) -> Result<(), ErrorIn
         PluginCommand::MarketplaceInstall {
             target,
             version,
+            plugin,
             cache,
         } => {
             let client = marketplace_client(cache, None)?;
             let installed = client
-                .install(
+                .install_with_plugin(
                     &registry,
                     &target,
                     marketplace_version_request(&version),
+                    plugin.as_deref(),
                 )
                 .map_err(marketplace_error)?;
             if output.is_json() {
@@ -8464,6 +8498,10 @@ const BUNDLED_ASSETS: &[(&str, &[u8])] = &[
     (
         "schemas/plugin-manifest.schema.json",
         include_bytes!("../../../schemas/plugin-manifest.schema.json"),
+    ),
+    (
+        "schemas/plugin-suite.schema.json",
+        include_bytes!("../../../schemas/plugin-suite.schema.json"),
     ),
     (
         "schemas/plugin-marketplace-index.schema.json",

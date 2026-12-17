@@ -17,13 +17,19 @@ use sha2::{Digest, Sha256};
 mod common;
 
 #[derive(Clone)]
+struct AssetSpec {
+    name: String,
+    path: String,
+    digest: Option<String>,
+    size: Option<u64>,
+}
+
+#[derive(Clone)]
 struct ReleaseSpec {
     tag: String,
     draft: bool,
     prerelease: bool,
-    include_wasm: bool,
-    asset_path: String,
-    digest: Option<String>,
+    assets: Vec<AssetSpec>,
 }
 
 #[derive(Default)]
@@ -31,8 +37,8 @@ struct RemoteState {
     base: String,
     sha: String,
     index_json: String,
-    manifest_json: String,
-    releases: Vec<ReleaseSpec>,
+    manifests: BTreeMap<String, String>,
+    releases: BTreeMap<String, Vec<ReleaseSpec>>,
     assets: BTreeMap<String, Vec<u8>>,
     downloads: usize,
 }
@@ -157,14 +163,57 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn index_json(entries: &[(&str, &str)]) -> String {
+    index_json_flagged(
+        &entries
+            .iter()
+            .map(|(name, repository)| (*name, *repository, false, false))
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn index_json_flagged(entries: &[(&str, &str, bool, bool)]) -> String {
     serde_json::json!({
         "schema": "ninocut.marketplace-index/v1",
-        "plugins": entries.iter().map(|(name, repository)| serde_json::json!({
-            "name": name,
-            "repository": repository
-        })).collect::<Vec<_>>()
+        "plugins": entries
+            .iter()
+            .map(|(name, repository, official, suite)| {
+                let mut entry = serde_json::json!({
+                    "name": name,
+                    "repository": repository,
+                });
+                if *official {
+                    entry["official"] = serde_json::json!(true);
+                }
+                if *suite {
+                    entry["suite"] = serde_json::json!(true);
+                }
+                entry
+            })
+            .collect::<Vec<_>>()
     })
     .to_string()
+}
+
+fn plugin_wasm_asset(path: &str, digest: Option<String>) -> AssetSpec {
+    AssetSpec {
+        name: "plugin.wasm".to_string(),
+        path: path.to_string(),
+        digest,
+        size: None,
+    }
+}
+
+fn named_asset(name: &str, path: &str, digest: Option<String>) -> AssetSpec {
+    AssetSpec {
+        name: name.to_string(),
+        path: path.to_string(),
+        digest,
+        size: None,
+    }
+}
+
+fn sha256_digest(bytes: &[u8]) -> String {
+    format!("sha256:{}", sha256_hex(bytes))
 }
 
 fn manifest_json() -> String {
@@ -210,44 +259,57 @@ fn start_remote(state: RemoteState) -> (MockServer, Arc<Mutex<RemoteState>>) {
             state.downloads += 1;
             return (200, state.index_json.clone().into_bytes(), "application/json");
         }
-        if path == "/raw/acme/ninocut-brightness/HEAD/marketplace.json" {
-            return (200, state.manifest_json.clone().into_bytes(), "application/json");
-        }
-        if path == "/api/repos/acme/ninocut-brightness/releases" {
-            let page = query
-                .split('&')
-                .find_map(|pair| pair.strip_prefix("page="))
-                .and_then(|value| value.parse::<usize>().ok())
-                .unwrap_or(1);
-            let mut items = Vec::new();
-            if page == 1 {
-                for spec in &state.releases {
-                    let mut assets = Vec::new();
-                    if spec.include_wasm {
-                        let size = state
-                            .assets
-                            .get(&spec.asset_path)
-                            .map(|bytes| bytes.len() as u64);
-                        assets.push(serde_json::json!({
-                            "name": "plugin.wasm",
-                            "browser_download_url": format!("{base}/assets/{}", spec.asset_path),
-                            "size": size,
-                            "digest": spec.digest
-                        }));
-                    }
-                    items.push(serde_json::json!({
-                        "tag_name": spec.tag,
-                        "draft": spec.draft,
-                        "prerelease": spec.prerelease,
-                        "assets": assets
-                    }));
+        if let Some(rest) = path.strip_prefix("/raw/") {
+            if let Some(repo) = rest.strip_suffix("/HEAD/marketplace.json") {
+                if let Some(manifest) = state.manifests.get(repo) {
+                    return (200, manifest.clone().into_bytes(), "application/json");
                 }
             }
-            return (
-                200,
-                serde_json::to_string(&items).expect("releases json").into_bytes(),
-                "application/json",
-            );
+            return (404, b"not found".to_vec(), "text/plain");
+        }
+        if let Some(rest) = path.strip_prefix("/api/repos/") {
+            if let Some(repo) = rest.strip_suffix("/releases") {
+                let page = query
+                    .split('&')
+                    .find_map(|pair| pair.strip_prefix("page="))
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .unwrap_or(1);
+                let specs = state.releases.get(repo).cloned().unwrap_or_default();
+                let mut items = Vec::new();
+                if page == 1 {
+                    for spec in &specs {
+                        let assets = spec
+                            .assets
+                            .iter()
+                            .map(|asset| {
+                                let size = asset.size.or_else(|| {
+                                    state
+                                        .assets
+                                        .get(&asset.path)
+                                        .map(|bytes| bytes.len() as u64)
+                                });
+                                serde_json::json!({
+                                    "name": asset.name,
+                                    "browser_download_url": format!("{base}/assets/{}", asset.path),
+                                    "size": size,
+                                    "digest": asset.digest
+                                })
+                            })
+                            .collect::<Vec<_>>();
+                        items.push(serde_json::json!({
+                            "tag_name": spec.tag,
+                            "draft": spec.draft,
+                            "prerelease": spec.prerelease,
+                            "assets": assets
+                        }));
+                    }
+                }
+                return (
+                    200,
+                    serde_json::to_string(&items).expect("releases json").into_bytes(),
+                    "application/json",
+                );
+            }
         }
         if let Some(asset) = path.strip_prefix("/assets/") {
             if let Some(bytes) = state.assets.get(asset) {
@@ -277,56 +339,52 @@ fn run_command(
 }
 
 fn setup_state(wasm_v1: &[u8], wasm_v2: &[u8]) -> RemoteState {
-    let digest_v2 = format!("sha256:{}", sha256_hex(wasm_v2));
+    let digest_v2 = sha256_digest(wasm_v2);
     RemoteState {
         sha: "aa".repeat(20),
         index_json: index_json(&[(
             "brightness",
             "https://github.com/acme/ninocut-brightness",
         )]),
-        manifest_json: manifest_json(),
-        releases: vec![
-            ReleaseSpec {
-                tag: "v1.0.0".to_string(),
-                draft: false,
-                prerelease: false,
-                include_wasm: true,
-                asset_path: "v1.wasm".to_string(),
-                digest: None,
-            },
-            ReleaseSpec {
-                tag: "v1.1.0".to_string(),
-                draft: false,
-                prerelease: false,
-                include_wasm: true,
-                asset_path: "v2.wasm".to_string(),
-                digest: Some(digest_v2),
-            },
-            ReleaseSpec {
-                tag: "v2.0.0-beta.1".to_string(),
-                draft: false,
-                prerelease: true,
-                include_wasm: true,
-                asset_path: "v1.wasm".to_string(),
-                digest: None,
-            },
-            ReleaseSpec {
-                tag: "v1.2.0".to_string(),
-                draft: false,
-                prerelease: false,
-                include_wasm: false,
-                asset_path: String::new(),
-                digest: None,
-            },
-            ReleaseSpec {
-                tag: "1.3.0".to_string(),
-                draft: false,
-                prerelease: false,
-                include_wasm: true,
-                asset_path: "v1.wasm".to_string(),
-                digest: None,
-            },
-        ],
+        manifests: BTreeMap::from([(
+            "acme/ninocut-brightness".to_string(),
+            manifest_json(),
+        )]),
+        releases: BTreeMap::from([(
+            "acme/ninocut-brightness".to_string(),
+            vec![
+                ReleaseSpec {
+                    tag: "v1.0.0".to_string(),
+                    draft: false,
+                    prerelease: false,
+                    assets: vec![plugin_wasm_asset("v1.wasm", None)],
+                },
+                ReleaseSpec {
+                    tag: "v1.1.0".to_string(),
+                    draft: false,
+                    prerelease: false,
+                    assets: vec![plugin_wasm_asset("v2.wasm", Some(digest_v2))],
+                },
+                ReleaseSpec {
+                    tag: "v2.0.0-beta.1".to_string(),
+                    draft: false,
+                    prerelease: true,
+                    assets: vec![plugin_wasm_asset("v1.wasm", None)],
+                },
+                ReleaseSpec {
+                    tag: "v1.2.0".to_string(),
+                    draft: false,
+                    prerelease: false,
+                    assets: vec![named_asset("notes.txt", "v1.wasm", None)],
+                },
+                ReleaseSpec {
+                    tag: "1.3.0".to_string(),
+                    draft: false,
+                    prerelease: false,
+                    assets: vec![plugin_wasm_asset("v1.wasm", None)],
+                },
+            ],
+        )]),
         assets: BTreeMap::from([
             ("v1.wasm".to_string(), wasm_v1.to_vec()),
             ("v2.wasm".to_string(), wasm_v2.to_vec()),
@@ -418,6 +476,8 @@ fn marketplace_cli_refresh_search_info_versions_install_update_and_legacy_publis
         value["data"]["plugins"][0]["repository"],
         "https://github.com/acme/ninocut-brightness"
     );
+    assert_eq!(value["data"]["plugins"][0]["official"], false);
+    assert_eq!(value["data"]["plugins"][0]["suite"], false);
     assert_eq!(server.requests().len(), requests_before);
 
     let missing_cache = run_command(
@@ -455,8 +515,12 @@ fn marketplace_cli_refresh_search_info_versions_install_update_and_legacy_publis
     );
     let value = common::json(&info);
     assert_eq!(value["command"], "plugin.marketplace-info");
+    assert_eq!(value["data"]["kind"], "effect");
+    assert_eq!(value["data"]["official"], false);
+    assert_eq!(value["data"]["suite"], false);
     assert_eq!(value["data"]["manifest"]["id"], "com.example.brightness");
     assert_eq!(value["data"]["manifest"]["type"], "effect");
+    assert!(value["data"].get("suite_metadata").is_none());
     assert_eq!(
         value["data"]["repository"],
         "https://github.com/acme/ninocut-brightness"
@@ -558,7 +622,15 @@ fn marketplace_cli_refresh_search_info_versions_install_update_and_legacy_publis
     );
 
     // Update failure keeps old installation intact.
-    state.lock().unwrap().releases[1].digest = Some(format!("sha256:{}", "00".repeat(32)));
+    state
+        .lock()
+        .unwrap()
+        .releases
+        .get_mut("acme/ninocut-brightness")
+        .expect("releases")
+        [1]
+        .assets[0]
+        .digest = Some(format!("sha256:{}", "00".repeat(32)));
     let failed = run_command(
         &[
             "plugin",
@@ -605,4 +677,497 @@ fn marketplace_cli_refresh_search_info_versions_install_update_and_legacy_publis
     assert_eq!(value["error"]["code"], "not_implemented");
 
     let _ = std::fs::remove_dir_all(root);
+}
+
+
+fn suite_manifest_json() -> String {
+    let brightness: Value =
+        serde_json::from_str(&manifest_json()).expect("brightness manifest value");
+    let contrast = serde_json::json!({
+        "schema": "ninocut.plugin/v2",
+        "id": "com.example.contrast",
+        "name": "Contrast",
+        "type": "effect",
+        "description": "Adjusts contrast.",
+        "author": "theMikudev",
+        "license": "MIT",
+        "effect": {
+            "name": "Contrast",
+            "description": "Adjusts contrast around mid-gray.",
+            "params": [
+                { "name": "contrast", "type": "float", "default": 1.0, "min": 0.0, "max": 2.0, "description": "Multiplier" }
+            ]
+        }
+    });
+    let glow = serde_json::json!({
+        "schema": "ninocut.plugin/v2",
+        "id": "com.example.glow",
+        "name": "Glow",
+        "type": "effect",
+        "description": "Adds glow.",
+        "author": "theMikudev",
+        "license": "MIT",
+        "effect": {
+            "name": "Glow",
+            "description": "Adds deterministic glow.",
+            "params": []
+        }
+    });
+    serde_json::json!({
+        "schema": "ninocut.plugin-suite/v1",
+        "name": "NinoCut MainFX",
+        "description": "Official NinoCut effect suite.",
+        "author": "theMikudev",
+        "license": "MIT",
+        "plugins": [
+            { "asset": "brightness.wasm", "manifest": brightness },
+            { "manifest": contrast },
+            { "asset": "glow.wasm", "manifest": glow }
+        ]
+    })
+    .to_string()
+}
+
+#[test]
+fn marketplace_cli_supports_official_suite_flows_and_plugin_selector() {
+    let root = unique_root("cli-suite");
+    let cache = root.join("cache");
+    let plugin_root = root.join("plugins");
+    let wasm_v1 = b"\0asm\x01\0\0\0suite-v1".to_vec();
+    let wasm_v2 = b"\0asm\x01\0\0\0suite-v2".to_vec();
+    let bad_digest = format!("sha256:{}", "00".repeat(32));
+    let suite_repo = "theMikudev/NinoCut-MainFX";
+    let state = RemoteState {
+        sha: "cc".repeat(20),
+        index_json: index_json_flagged(&[
+            (
+                "NinoCut-MainFX",
+                "https://github.com/theMikudev/NinoCut-MainFX",
+                true,
+                true,
+            ),
+            (
+                "brightness",
+                "https://github.com/acme/ninocut-brightness",
+                false,
+                false,
+            ),
+        ]),
+        manifests: BTreeMap::from([
+            (suite_repo.to_string(), suite_manifest_json()),
+            ("acme/ninocut-brightness".to_string(), manifest_json()),
+        ]),
+        releases: BTreeMap::from([
+            (
+                suite_repo.to_string(),
+                vec![
+                    ReleaseSpec {
+                        tag: "v1.0.0".to_string(),
+                        draft: false,
+                        prerelease: false,
+                        assets: vec![
+                            named_asset("brightness.wasm", "suite-v1.wasm", None),
+                            named_asset(
+                                "com.example.contrast.wasm",
+                                "suite-v1.wasm",
+                                None,
+                            ),
+                            named_asset("glow.wasm", "suite-v1.wasm", None),
+                        ],
+                    },
+                    ReleaseSpec {
+                        tag: "v1.1.0".to_string(),
+                        draft: false,
+                        prerelease: false,
+                        assets: vec![named_asset(
+                            "brightness.wasm",
+                            "suite-v2.wasm",
+                            Some(sha256_digest(&wasm_v2)),
+                        )],
+                    },
+                    ReleaseSpec {
+                        tag: "v2.0.0-beta.1".to_string(),
+                        draft: false,
+                        prerelease: true,
+                        assets: vec![named_asset(
+                            "brightness.wasm",
+                            "suite-v1.wasm",
+                            None,
+                        )],
+                    },
+                    ReleaseSpec {
+                        tag: "v1.2.0".to_string(),
+                        draft: false,
+                        prerelease: false,
+                        assets: vec![named_asset("other.wasm", "suite-v1.wasm", None)],
+                    },
+                    ReleaseSpec {
+                        tag: "v0.8.0".to_string(),
+                        draft: false,
+                        prerelease: false,
+                        assets: vec![named_asset(
+                            "brightness.wasm",
+                            "suite-v1.wasm",
+                            Some(bad_digest),
+                        )],
+                    },
+                ],
+            ),
+            (
+                "acme/ninocut-brightness".to_string(),
+                vec![
+                    ReleaseSpec {
+                        tag: "v1.0.0".to_string(),
+                        draft: false,
+                        prerelease: false,
+                        assets: vec![plugin_wasm_asset("suite-v1.wasm", None)],
+                    },
+                    ReleaseSpec {
+                        tag: "v1.1.0".to_string(),
+                        draft: false,
+                        prerelease: false,
+                        assets: vec![plugin_wasm_asset("suite-v2.wasm", None)],
+                    },
+                ],
+            ),
+        ]),
+        assets: BTreeMap::from([
+            ("suite-v1.wasm".to_string(), wasm_v1.clone()),
+            ("suite-v2.wasm".to_string(), wasm_v2.clone()),
+        ]),
+        ..RemoteState::default()
+    };
+    let (server, _state) = start_remote(state);
+    let envs = [
+        (
+            "NINOCUT_GITHUB_API_BASE",
+            format!("{}/api", server.base_url()),
+        ),
+        (
+            "NINOCUT_GITHUB_RAW_BASE",
+            format!("{}/raw", server.base_url()),
+        ),
+        ("NINOCUT_PLUGIN_ROOT", plugin_root.display().to_string()),
+        ("NINOCUT_PLUGIN_CACHE", cache.display().to_string()),
+    ];
+
+    let refresh = run_command(&["plugin", "marketplace-refresh", "--json"], &envs);
+    assert!(
+        refresh.status.success(),
+        "refresh failed: {}",
+        String::from_utf8_lossy(&refresh.stdout)
+    );
+    let value = common::json(&refresh);
+    assert_eq!(value["data"]["plugins"], 2);
+
+    let search = run_command(&["plugin", "search", "NinoCut-MainFX", "--json"], &envs);
+    assert!(search.status.success());
+    let value = common::json(&search);
+    assert_eq!(value["data"]["plugins"][0]["official"], true);
+    assert_eq!(value["data"]["plugins"][0]["suite"], true);
+    let search_single = run_command(&["plugin", "search", "acme/ninocut-brightness", "--json"], &envs);
+    assert!(search_single.status.success());
+    let value = common::json(&search_single);
+    assert_eq!(value["data"]["plugins"][0]["official"], false);
+    assert_eq!(value["data"]["plugins"][0]["suite"], false);
+
+    let info = run_command(
+        &["plugin", "marketplace-info", "NinoCut-MainFX", "--json"],
+        &envs,
+    );
+    assert!(
+        info.status.success(),
+        "suite info failed: {}",
+        String::from_utf8_lossy(&info.stdout)
+    );
+    let value = common::json(&info);
+    assert_eq!(value["command"], "plugin.marketplace-info");
+    assert_eq!(value["data"]["kind"], "suite");
+    assert_eq!(value["data"]["official"], true);
+    assert_eq!(value["data"]["suite"], true);
+    assert!(value["data"].get("manifest").is_none());
+    assert_eq!(value["data"]["suite_metadata"]["name"], "NinoCut MainFX");
+    assert_eq!(
+        value["data"]["suite_metadata"]["description"],
+        "Official NinoCut effect suite."
+    );
+    let plugins = value["data"]["suite_metadata"]["plugins"]
+        .as_array()
+        .expect("suite plugins");
+    assert_eq!(plugins.len(), 3);
+    assert_eq!(plugins[0]["id"], "com.example.brightness");
+    assert_eq!(plugins[0]["name"], "Brightness");
+    assert_eq!(plugins[0]["effect"], "Brightness");
+    assert_eq!(plugins[0]["params"][0]["name"], "brightness");
+    assert_eq!(plugins[0]["asset"], "brightness.wasm");
+    assert_eq!(plugins[1]["id"], "com.example.contrast");
+    assert_eq!(plugins[1]["asset"], "com.example.contrast.wasm");
+    assert_eq!(plugins[2]["asset"], "glow.wasm");
+
+    let versions = run_command(
+        &["plugin", "marketplace-versions", "NinoCut-MainFX", "--json"],
+        &envs,
+    );
+    assert!(versions.status.success());
+    let value = common::json(&versions);
+    assert_eq!(value["data"]["kind"], "suite");
+    assert_eq!(value["data"]["official"], true);
+    assert_eq!(value["data"]["suite"], true);
+    let tags: Vec<&str> = value["data"]["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["tag"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        tags,
+        vec!["v2.0.0-beta.1", "v1.1.0", "v1.0.0", "v0.8.0"]
+    );
+    assert_eq!(value["data"]["versions"][0]["prerelease"], true);
+    assert_eq!(value["data"]["versions"][1]["latest"], true);
+    assert_eq!(value["data"]["versions"][2]["latest"], false);
+    assert_eq!(value["data"]["versions"][2]["assets"].as_array().unwrap().len(), 3);
+
+    let single_reject = run_command(
+        &[
+            "plugin",
+            "marketplace-install",
+            "brightness",
+            "--plugin",
+            "com.example.brightness",
+            "--json",
+        ],
+        &envs,
+    );
+    assert!(!single_reject.status.success());
+    let value = common::json(&single_reject);
+    assert_eq!(value["error"]["code"], "invalid_argument");
+    assert!(value["error"]["message"].as_str().unwrap().contains("--plugin"));
+
+    let missing_plugin = run_command(
+        &[
+            "plugin",
+            "marketplace-install",
+            "NinoCut-MainFX",
+            "--json",
+        ],
+        &envs,
+    );
+    assert!(!missing_plugin.status.success());
+    let value = common::json(&missing_plugin);
+    assert_eq!(value["error"]["code"], "invalid_argument");
+    let message = value["error"]["message"].as_str().unwrap();
+    assert!(message.contains("--plugin"));
+    assert!(message.contains("com.example.brightness"));
+    assert!(message.contains("com.example.contrast"));
+
+    let unknown_plugin = run_command(
+        &[
+            "plugin",
+            "marketplace-install",
+            "NinoCut-MainFX",
+            "--plugin",
+            "missing.effect",
+            "--json",
+        ],
+        &envs,
+    );
+    assert!(!unknown_plugin.status.success());
+    let value = common::json(&unknown_plugin);
+    assert_eq!(value["error"]["code"], "invalid_argument");
+    assert!(value["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("com.example.brightness"));
+
+    let missing_asset = run_command(
+        &[
+            "plugin",
+            "marketplace-install",
+            "NinoCut-MainFX",
+            "--plugin",
+            "com.example.contrast",
+            "--json",
+        ],
+        &envs,
+    );
+    assert!(!missing_asset.status.success());
+    let value = common::json(&missing_asset);
+    assert_eq!(value["error"]["code"], "not_found");
+    let message = value["error"]["message"].as_str().unwrap();
+    assert!(message.contains("com.example.contrast.wasm"));
+    assert!(message.contains("v1.1.0"));
+
+    let install = run_command(
+        &[
+            "plugin",
+            "marketplace-install",
+            "NinoCut-MainFX",
+            "--plugin",
+            "com.example.brightness",
+            "--json",
+        ],
+        &envs,
+    );
+    assert!(
+        install.status.success(),
+        "suite install failed: {}",
+        String::from_utf8_lossy(&install.stdout)
+    );
+    let value = common::json(&install);
+    assert_eq!(value["command"], "plugin.marketplace-install");
+    assert_eq!(value["data"]["id"], "com.example.brightness");
+    assert_eq!(value["data"]["version"], "1.1.0");
+    assert_eq!(value["data"]["tag"], "v1.1.0");
+    assert_eq!(
+        value["data"]["repository"],
+        "https://github.com/theMikudev/NinoCut-MainFX"
+    );
+    assert_eq!(value["data"]["asset"], "brightness.wasm");
+    assert_eq!(
+        value["data"]["checksum"],
+        ninocut_plugins::blake3_hex(&wasm_v2)
+    );
+    assert_eq!(value["data"]["enabled"], true);
+
+    let disable = run_command(
+        &["plugin", "disable", "com.example.brightness", "--json"],
+        &envs,
+    );
+    assert!(disable.status.success());
+    let update = run_command(
+        &[
+            "plugin",
+            "marketplace-update",
+            "com.example.brightness",
+            "--version",
+            "v1.0.0",
+            "--json",
+        ],
+        &envs,
+    );
+    assert!(
+        update.status.success(),
+        "suite update failed: {}",
+        String::from_utf8_lossy(&update.stdout)
+    );
+    let value = common::json(&update);
+    assert_eq!(value["data"]["version"], "1.0.0");
+    assert_eq!(value["data"]["tag"], "v1.0.0");
+    assert_eq!(value["data"]["asset"], "brightness.wasm");
+    assert_eq!(value["data"]["enabled"], false);
+    assert_eq!(
+        value["data"]["checksum"],
+        ninocut_plugins::blake3_hex(&wasm_v1)
+    );
+
+    let failed = run_command(
+        &[
+            "plugin",
+            "marketplace-update",
+            "com.example.brightness",
+            "--version",
+            "v0.8.0",
+            "--json",
+        ],
+        &envs,
+    );
+    assert!(!failed.status.success());
+    let value = common::json(&failed);
+    assert_eq!(value["error"]["code"], "invalid_argument");
+    assert!(value["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("SHA-256"));
+    let list = run_command(&["plugin", "list", "--json"], &envs);
+    let value = common::json(&list);
+    let brightness = value["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|plugin| plugin["id"] == "com.example.brightness")
+        .expect("brightness listed");
+    assert_eq!(brightness["version"], "1.0.0");
+    assert_eq!(brightness["enabled"], false);
+    assert_eq!(brightness["asset"], "brightness.wasm");
+
+    let contrast_install = run_command(
+        &[
+            "plugin",
+            "marketplace-install",
+            "NinoCut-MainFX",
+            "--version",
+            "v1.0.0",
+            "--plugin",
+            "com.example.contrast",
+            "--json",
+        ],
+        &envs,
+    );
+    assert!(
+        contrast_install.status.success(),
+        "contrast install failed: {}",
+        String::from_utf8_lossy(&contrast_install.stdout)
+    );
+    let value = common::json(&contrast_install);
+    assert_eq!(value["data"]["id"], "com.example.contrast");
+    assert_eq!(value["data"]["version"], "1.0.0");
+    assert_eq!(value["data"]["asset"], "com.example.contrast.wasm");
+
+    let enable = run_command(
+        &["plugin", "enable", "com.example.brightness", "--json"],
+        &envs,
+    );
+    assert!(enable.status.success());
+    let update_latest = run_command(
+        &[
+            "plugin",
+            "marketplace-update",
+            "com.example.brightness",
+            "--json",
+        ],
+        &envs,
+    );
+    assert!(update_latest.status.success());
+    let value = common::json(&update_latest);
+    assert_eq!(value["data"]["version"], "1.1.0");
+    assert_eq!(value["data"]["asset"], "brightness.wasm");
+    assert_eq!(value["data"]["enabled"], true);
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn capabilities_expose_suite_plugin_flag_and_classification() {
+    let output = run_command(&["capabilities", "--json"], &[]);
+    assert!(output.status.success());
+    let value = common::json(&output);
+    let commands = value["data"].as_array().expect("capabilities");
+    let find = |name: &str| {
+        commands
+            .iter()
+            .find(|entry| entry["command"] == name)
+            .unwrap_or_else(|| panic!("missing capability {name}"))
+    };
+    let install = find("plugin.marketplace-install");
+    assert_eq!(install["implemented"], true);
+    assert_eq!(install["requires_session"], false);
+    assert_eq!(install["mutating"], true);
+    let flags = install["flags"].as_array().expect("flags");
+    let plugin_flag = flags
+        .iter()
+        .find(|flag| flag["long"] == "plugin")
+        .expect("--plugin flag metadata");
+    assert_eq!(plugin_flag["takes_value"], true);
+    assert_eq!(plugin_flag["required"], false);
+    assert_eq!(plugin_flag["value_name"], "ID");
+    assert!(plugin_flag["help"]
+        .as_str()
+        .is_some_and(|help| help.contains("Suite plugin")));
+    let info = find("plugin.marketplace-info");
+    assert_eq!(info["requires_session"], false);
+    assert_eq!(info["mutating"], false);
+    let search = find("plugin.search");
+    assert_eq!(search["requires_session"], false);
+    assert_eq!(search["mutating"], false);
 }

@@ -3,6 +3,8 @@ set -euo pipefail
 
 # Rebuild the NinoCut plugin marketplace index from GitHub repositories tagged
 # with the NinoCut-marketplace topic. Requires bash, curl, jq, and git.
+# Entries add official=true only for the canonical allowlisted suite repository
+# and suite=true when the repository topics include NinoCut-suite.
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 if ! repo_root="$(git -C "$script_dir" rev-parse --show-toplevel 2>/dev/null)"; then
@@ -19,6 +21,8 @@ per_page=100
 max_pages=10
 max_attempts=3
 max_retry_after=120
+# Allowlist constant of canonical repositories allowed to be marked official.
+readonly OFFICIAL_REPOSITORIES='["https://github.com/themikudev/ninocut-mainfx"]'
 
 for tool in curl jq git sleep; do
   if ! command -v "$tool" >/dev/null 2>&1; then
@@ -233,12 +237,21 @@ while [ "$page" -le "$max_pages" ]; do
   fi
 
   items_on_page="$(jq -r '.items | length' "$body_file")"
-  jq -c '
+  jq -c --argjson official_repositories "$OFFICIAL_REPOSITORIES" '
+    def normalize_repository:
+      ascii_downcase
+      | sub("^https?://(www\\.)?github\\.com/"; "https://github.com/")
+      | sub("/+$"; "")
+      | sub("\\.git$"; "");
     .items[]
     | select(type == "object")
     | select((.name | type) == "string" and (.name | length) > 0)
     | select((.html_url | type) == "string" and (.html_url | length) > 0)
+    | ([.topics[]? | select(type == "string") | ascii_downcase]) as $topics
+    | (.html_url | normalize_repository) as $normalized
     | {name: .name, repository: .html_url}
+      + (if ($official_repositories | index($normalized)) != null then {official: true} else {} end)
+      + (if ($topics | index("ninocut-suite")) != null then {suite: true} else {} end)
   ' "$body_file" >> "$items_file"
   pages=$((pages + 1))
 
@@ -260,6 +273,14 @@ if ! jq -e '
   type == "object"
   and .schema == "ninocut.marketplace-index/v1"
   and (.plugins | type == "array")
+  and all(.plugins[];
+    type == "object"
+    and ((keys - ["name", "repository", "official", "suite"]) | length == 0)
+    and (.name | type == "string" and length > 0)
+    and (.repository | type == "string" and length > 0)
+    and ((has("official") | not) or (.official | type == "boolean"))
+    and ((has("suite") | not) or (.suite | type == "boolean"))
+  )
 ' "$tmp_output" >/dev/null 2>&1; then
   echo "error: generated marketplace index failed validation" >&2
   exit 1

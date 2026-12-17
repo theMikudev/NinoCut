@@ -1,0 +1,177 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ninocut.plugin-suite/v1",
+  "title": "NinoCut plugin suite manifest",
+  "description": "Multi-effect suite metadata stored as marketplace.json at the suite repository root (the official suite repository is https://github.com/theMikudev/NinoCut-MainFX). Rust validation additionally validates every nested ninocut.plugin/v2 manifest, enforces unique plugin ids and case-insensitive unique asset file names, resolves omitted asset names to '<id>.wasm' when that name is safe, and preserves declaration order.",
+  "type": "object",
+  "required": [
+    "schema",
+    "name",
+    "plugins"
+  ],
+  "properties": {
+    "schema": {
+      "const": "ninocut.plugin-suite/v1"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "description": {
+      "type": "string"
+    },
+    "author": {
+      "type": "string"
+    },
+    "license": {
+      "type": "string"
+    },
+    "plugins": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 256,
+      "items": {
+        "$ref": "#/$defs/suite_plugin"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "safe_asset": {
+      "type": "string",
+      "minLength": 6,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*\\.wasm$",
+      "not": {
+        "pattern": "\\.\\."
+      },
+      "description": "Safe release asset basename ending in .wasm; no path separators or '..'."
+    },
+    "suite_plugin": {
+      "type": "object",
+      "required": [
+        "manifest"
+      ],
+      "properties": {
+        "asset": {
+          "$ref": "#/$defs/safe_asset"
+        },
+        "manifest": {
+          "$ref": "#/$defs/manifest"
+        }
+      },
+      "additionalProperties": false
+    },
+    "identifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$",
+      "not": {
+        "pattern": "\\.\\."
+      }
+    },
+    "node_id": {
+      "$ref": "#/$defs/identifier"
+    },
+    "param_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "manifest": {
+      "type": "object",
+      "required": [
+        "schema",
+        "id",
+        "name",
+        "type",
+        "effect"
+      ],
+      "properties": {
+        "schema": {
+          "const": "ninocut.plugin/v2"
+        },
+        "id": {
+          "$ref": "#/$defs/node_id"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "type": {
+          "const": "effect"
+        },
+        "description": {
+          "type": "string"
+        },
+        "author": {
+          "type": "string"
+        },
+        "license": {
+          "type": "string"
+        },
+        "effect": {
+          "$ref": "#/$defs/effect"
+        }
+      },
+      "additionalProperties": false
+    },
+    "effect": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "description": {
+          "type": "string"
+        },
+        "params": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/effect_param"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "effect_param": {
+      "type": "object",
+      "required": [
+        "name",
+        "type",
+        "default"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/param_name"
+        },
+        "type": {
+          "const": "float"
+        },
+        "default": {
+          "type": "number"
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

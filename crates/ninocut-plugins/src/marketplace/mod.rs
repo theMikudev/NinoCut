@@ -11,14 +11,15 @@ mod release;
 
 pub use client::{
     normalize_version_request, CacheMeta, MarketplaceClient, MarketplaceConfig, PluginInfo,
-    RefreshReport, VersionsReport, CACHE_INDEX_FILE, CACHE_META_FILE, DEFAULT_API_BASE,
-    DEFAULT_RAW_BASE, MAX_CONTENTS_RESPONSE_BYTES, MAX_INDEX_BYTES, MAX_META_BYTES,
+    RefreshReport, SuiteMetadata, SuitePluginInfo, VersionsReport, CACHE_INDEX_FILE,
+    CACHE_META_FILE, DEFAULT_API_BASE, DEFAULT_RAW_BASE, MAX_CONTENTS_RESPONSE_BYTES,
+    MAX_INDEX_BYTES, MAX_META_BYTES,
 };
 pub use error::MarketplaceError;
 pub use index::{
     MarketplaceEntry, MarketplaceIndex, RepositoryRef, ResolvedEntry,
     DEFAULT_MARKETPLACE_REF, DEFAULT_MARKETPLACE_REPOSITORY, MARKETPLACE_INDEX_SCHEMA,
-    MAX_INDEX_ENTRIES,
+    MAX_INDEX_ENTRIES, OFFICIAL_SUITE_REPOSITORY,
 };
 pub use release::{
     PluginRelease, ReleaseAssetInfo, MAX_RELEASES, MAX_RELEASE_API_BYTES, MAX_RELEASE_PAGES,

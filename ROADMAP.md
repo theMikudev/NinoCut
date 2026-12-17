@@ -870,6 +870,46 @@ run 50020916525. The merged v1.3.0 tree is verified by the full main CI
 workflow (Linux check/tests + Windows tests/install matrix); no local builds
 or tests are run per `AGENTS.md`.
 
+### Official plugin suite repository and additive index flags (post-M26 additive, implemented)
+
+Implements ADR 0028 for the official multi-effect repository
+<https://github.com/theMikudev/NinoCut-MainFX> (`NinoCut-MainFX`). The
+`ninocut.marketplace-index/v1` schema and client entries add optional booleans
+`official` and `suite` (omitted when false to preserve existing index JSON).
+The hourly indexer reads search item `topics` case-insensitively,
+sets `suite: true` for topic `NinoCut-suite`, sets `official: true` only for
+the canonical allowlisted `https://github.com/theMikudev/NinoCut-MainFX`
+repository, preserves sorting/dedup/pagination/rate limits, and keeps the
+checked-in root `marketplace.json` entry for MainFX with `official: true` and
+`suite: true`; the workflow validates optional boolean flags and runs a pure
+bash/jq indexer fixture test. New schema `ninocut.plugin-suite/v1`
+(`schemas/plugin-suite.schema.json`, embedded in `ninocut-schemas`) defines a
+suite manifest with non-empty name, optional description/author/license, and a
+non-empty ordered `plugins` array (max 256) of nested validated
+`ninocut.plugin/v2` manifests plus optional safe `.wasm` asset basenames
+(default `<id>.wasm` when safe); duplicate ids/assets and unsafe names are
+rejected. Clients parse repository-root `marketplace.json` as either single
+plugin or suite, accept suite metadata only when the cached index entry has
+`suite: true` (typed `plugin.marketplace.suite_not_indexed` error naming
+topics `NinoCut-suite` + `NinoCut-marketplace` otherwise), and expose
+`official`/`suite` in search, `kind`/`official`/`suite`/`suite_metadata`
+in info, and suite asset filtering in versions. `plugin marketplace-install`
+adds `--plugin ID` (required for suites, rejected for single-effect repos,
+missing/unknown ids list available ids); suite install/update verify the
+selected release's named asset (SHA-256 when present, BLAKE3, WASM header,
+size), record optional `asset` in `installed.json`, and update using the
+recorded repository while selecting the requested or latest release containing
+that asset and preserving enabled/rollback semantics. Existing single-effect
+behavior is unchanged. Docs updated: ADR 0028, `docs/plugin-development.md`
+(MainFX `plugins/<slug>/` layout, root suite manifest, per-plugin
+`Build.exe` builds and release assets, topics), `docs/plugin-sdk.md`,
+`docs/github-actions.md`, `skills/plugin-usage/SKILL.md`, README, CHANGELOG.
+Tests cover suite schema/index flags, indexer fixture detection, plugin crate
+mock HTTP suite validation/info/versions/install/update flows, CLI JSON suite
+flows and capabilities metadata, and existing single-effect tests. No local
+build/test commands were run per `AGENTS.md`; verification uses the
+branch-only GitHub Actions workflow on Linux and Windows.
+
 ## 11. Status and change policy
 
 - Milestones are numbered, not dated. Dates appear only when a release date is

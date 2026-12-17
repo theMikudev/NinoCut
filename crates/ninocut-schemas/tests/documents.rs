@@ -14,8 +14,8 @@ use ninocut_core::{
 };
 use ninocut_engine::{InteractionState, Project};
 use ninocut_plugins::{
-    EffectMetadata, EffectParam, MarketplaceEntry, MarketplaceIndex, PluginManifest,
-    MARKETPLACE_INDEX_SCHEMA, PLUGIN_SCHEMA,
+    EffectMetadata, EffectParam, MarketplaceEntry, MarketplaceIndex, PluginManifest, PluginSuite,
+    SuitePlugin, MARKETPLACE_INDEX_SCHEMA, PLUGIN_SCHEMA, PLUGIN_SUITE_SCHEMA,
 };
 use ninocut_scene::{
     AnchorMode, CornerRadii, Effect, Gradient, GradientStop, ImageFit, Mask, MaskId, MaskShape,
@@ -618,10 +618,38 @@ fn fixture_index() -> MarketplaceIndex {
             MarketplaceEntry {
                 name: "blur".to_string(),
                 repository: "https://github.com/example/blur".to_string(),
+                official: false,
+                suite: false,
             },
             MarketplaceEntry {
                 name: "brightness".to_string(),
                 repository: "https://github.com/example/brightness".to_string(),
+                official: false,
+                suite: false,
+            },
+        ],
+    }
+}
+
+fn fixture_suite() -> PluginSuite {
+    PluginSuite {
+        schema: PLUGIN_SUITE_SCHEMA.to_string(),
+        name: "NinoCut MainFX".to_string(),
+        description: "Official effect suite".to_string(),
+        author: "theMikudev".to_string(),
+        license: "MIT".to_string(),
+        plugins: vec![
+            SuitePlugin {
+                asset: Some("brightness.wasm".to_string()),
+                manifest: fixture_manifest(),
+            },
+            SuitePlugin {
+                asset: None,
+                manifest: PluginManifest {
+                    id: "com.example.contrast".to_string(),
+                    name: "Contrast Pro".to_string(),
+                    ..fixture_manifest()
+                },
             },
         ],
     }
@@ -874,11 +902,53 @@ fn plugin_marketplace_index_documents_validate() {
     let index = fixture_index();
     let document = serde_json::to_value(&index).expect("index value");
     validate("plugin-marketplace-index", &document);
+    assert!(document["plugins"][0].get("official").is_none());
+    assert!(document["plugins"][0].get("suite").is_none());
 
     let raw = serde_json::to_string(&index).expect("index JSON");
     let loaded = MarketplaceIndex::from_json(&raw).expect("loader accepts index");
     assert_eq!(loaded.plugins.len(), 2);
     assert_eq!(loaded.plugins[0].name, "blur");
+    assert!(!loaded.plugins[0].official);
+    assert!(!loaded.plugins[0].suite);
+
+    let flagged = json!({
+        "schema": "ninocut.marketplace-index/v1",
+        "plugins": [{
+            "name": "NinoCut-MainFX",
+            "repository": "https://github.com/theMikudev/NinoCut-MainFX",
+            "official": true,
+            "suite": true
+        }]
+    });
+    validate("plugin-marketplace-index", &flagged);
+    let loaded = MarketplaceIndex::from_json(&flagged.to_string()).expect("flagged index");
+    assert!(loaded.plugins[0].official);
+    assert!(loaded.plugins[0].suite);
+    let serialized: Value =
+        serde_json::from_str(&loaded.to_json_pretty()).expect("serialized index");
+    assert_eq!(serialized["plugins"][0]["official"], true);
+    assert_eq!(serialized["plugins"][0]["suite"], true);
+}
+
+#[test]
+fn plugin_suite_documents_validate() {
+    let suite = fixture_suite();
+    suite.validate().expect("valid suite");
+    let document = serde_json::to_value(&suite).expect("suite value");
+    validate("plugin-suite", &document);
+    assert_eq!(document["schema"], "ninocut.plugin-suite/v1");
+    assert_eq!(document["plugins"][0]["asset"], "brightness.wasm");
+    assert_eq!(document["plugins"][0]["manifest"]["type"], "effect");
+    assert!(document["plugins"][1].get("asset").is_none());
+    let parsed = PluginSuite::from_json(&serde_json::to_string(&suite).expect("suite JSON"))
+        .expect("loader accepts suite");
+    assert_eq!(parsed.plugins.len(), 2);
+    assert_eq!(parsed.plugins[0].manifest.id, "com.example.blur");
+    assert_eq!(
+        parsed.plugins[1].resolved_asset().expect("default asset"),
+        "com.example.contrast.wasm"
+    );
 }
 
 #[test]
@@ -1058,6 +1128,7 @@ fn negative_documents_are_rejected_for_every_schema() {
     .expect("scene value");
     let manifest = serde_json::to_value(fixture_manifest()).expect("manifest value");
     let index = serde_json::to_value(fixture_index()).expect("index value");
+    let suite = serde_json::to_value(fixture_suite()).expect("suite value");
     let envelope = json!({
         "schema": CLI_SCHEMA,
         "ok": true,
@@ -1075,6 +1146,16 @@ fn negative_documents_are_rejected_for_every_schema() {
 
     let mut wrong_index = index.clone();
     wrong_index["plugins"] = json!({});
+    let mut wrong_index_flag = index.clone();
+    wrong_index_flag["plugins"][0]["official"] = json!("yes");
+    let mut wrong_index_suite_flag = index.clone();
+    wrong_index_suite_flag["plugins"][0]["suite"] = json!(1);
+    let mut suite_without_plugins = suite.clone();
+    suite_without_plugins["plugins"] = json!([]);
+    let mut suite_bad_asset = suite.clone();
+    suite_bad_asset["plugins"][0]["asset"] = json!("../escape.wasm");
+    let mut suite_bad_nested = suite.clone();
+    suite_bad_nested["plugins"][0]["manifest"]["type"] = json!("renderer");
 
     let cases: &[(&str, &str, &Value)] = &[
         ("cli-envelope", "success envelope without data", &envelope),
@@ -1099,6 +1180,31 @@ fn negative_documents_are_rejected_for_every_schema() {
             "plugin-marketplace-index",
             "index with object plugins",
             &wrong_index,
+        ),
+        (
+            "plugin-marketplace-index",
+            "index with non-boolean official flag",
+            &wrong_index_flag,
+        ),
+        (
+            "plugin-marketplace-index",
+            "index with non-boolean suite flag",
+            &wrong_index_suite_flag,
+        ),
+        (
+            "plugin-suite",
+            "suite without plugins",
+            &suite_without_plugins,
+        ),
+        (
+            "plugin-suite",
+            "suite with path traversal asset",
+            &suite_bad_asset,
+        ),
+        (
+            "plugin-suite",
+            "suite with non-effect nested manifest",
+            &suite_bad_nested,
         ),
         (
             "inspection-report",

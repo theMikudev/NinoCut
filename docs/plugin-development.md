@@ -135,7 +135,202 @@ while preserving alpha.
 MIT. No third-party assets or notices are bundled.
 ```
 
-## 2. SDK package and `Build.exe` / `build`
+## 2. Multi-effect suite repositories (official NinoCut-MainFX)
+
+There are two repository formats:
+
+1. **Single-effect plugin** (section 1): root `marketplace.json` schema
+   `ninocut.plugin/v2`, one effect, topic `NinoCut-marketplace`, releases
+   tagged `vX.Y.Z` with fixed asset `plugin.wasm`.
+2. **Multi-effect suite**: root `marketplace.json` schema
+   `ninocut.plugin-suite/v1` listing multiple effect plugins, each plugin in
+   its own `plugins/<slug>/` project, topics `NinoCut-marketplace` **and**
+   `NinoCut-suite`, and releases tagged `vX.Y.Z` carrying one asset per
+   suite plugin.
+
+The official suite repository for all official NinoCut plugins is
+<https://github.com/theMikudev/NinoCut-MainFX> (repository name
+`NinoCut-MainFX`). The marketplace index marks this canonical repository
+`official: true` and `suite: true`; `official` is allowlisted to that exact
+repository (case-insensitive owner/repository) and is never inferred from a
+similar name. Other suite repositories still set topic `NinoCut-suite` and
+appear with `suite: true` but `official` omitted/false.
+
+### Repository layout
+
+```text
+NinoCut-MainFX/
+  marketplace.json                  root suite manifest (ninocut.plugin-suite/v1)
+  README.md                         suite overview and plugin list
+  plugins/
+    brightness/
+      marketplace.json              per-plugin ninocut.plugin/v2 manifest
+      README.md                     per-plugin required README
+      effect.ncut                   per-plugin shader source
+    contrast/
+      marketplace.json
+      README.md
+      effect.ncut
+```
+
+Root `marketplace.json` is the suite manifest; it is **not** a
+`ninocut.plugin/v2` document. Each `plugins/<slug>/` directory is a complete
+plugin project with its own `marketplace.json` (schema
+`ninocut.plugin/v2`), `README.md` (or `readme.md`), and `effect.ncut`.
+The nested `manifest` objects in the root suite manifest must match the
+individual plugin manifests (including `id`, `name`, `effect`, params, and
+all other fields). Each plugin project is validated and built independently
+with the SDK builder; there is no root `effect.ncut`.
+
+### Root suite manifest (`ninocut.plugin-suite/v1`)
+
+JSON Schema:
+[`schemas/plugin-suite.schema.json`](../schemas/plugin-suite.schema.json).
+
+Required fields: `schema` (must be exactly `"ninocut.plugin-suite/v1"`),
+non-empty `name`, and `plugins` (non-empty array, maximum 256 entries).
+Optional fields: `description`, `author`, `license`.
+
+Each entry in `plugins` is an object with:
+
+- `manifest`: required full `ninocut.plugin/v2` effect manifest. Nested
+  manifests follow every rule from section 1: `type` must be `"effect"`,
+  `effect.name` non-empty, valid plugin id, unique finite float params, etc.
+  Old/non-effect manifests and unknown fields are rejected.
+- `asset`: optional safe release asset basename ending in `.wasm`. Allowed
+  characters are ASCII `[A-Za-z0-9_-]` for the first character followed by
+  `[A-Za-z0-9._-]`, maximum 128 bytes, and the name must not contain path
+  separators or `..`. When omitted, the asset name defaults to
+  `<plugin id>.wasm` if that name is safe; if the default is unsafe (for
+  example an id containing `:` or an overlong id) validation fails and you
+  must set an explicit safe `asset`.
+
+Validation also rejects unknown fields/schema, empty suites, duplicate plugin
+ids, duplicate resolved asset file names (case-insensitive), and non-effect
+nested manifests. Plugin order in the array is preserved deterministically and
+is the order shown by `marketplace-info`.
+
+Example root `marketplace.json`:
+
+```json
+{
+  "schema": "ninocut.plugin-suite/v1",
+  "name": "NinoCut MainFX",
+  "description": "Official NinoCut effect suite.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "plugins": [
+    {
+      "asset": "brightness.wasm",
+      "manifest": {
+        "schema": "ninocut.plugin/v2",
+        "id": "com.example.brightness",
+        "name": "Brightness & Contrast",
+        "type": "effect",
+        "description": "Adjusts normalized RGB channels.",
+        "author": "Example",
+        "license": "MIT",
+        "effect": {
+          "name": "Brightness & Contrast",
+          "description": "Applies contrast around mid-gray and adds a brightness offset.",
+          "params": [
+            { "name": "brightness", "type": "float", "default": 0.0, "min": -1.0, "max": 1.0, "description": "Additive brightness offset." },
+            { "name": "contrast", "type": "float", "default": 1.0, "min": 0.0, "max": 2.0, "description": "Contrast around 0.5." }
+          ]
+        }
+      }
+    },
+    {
+      "asset": "contrast.wasm",
+      "manifest": {
+        "schema": "ninocut.plugin/v2",
+        "id": "com.example.contrast",
+        "name": "Contrast",
+        "type": "effect",
+        "description": "Contrast control.",
+        "author": "Example",
+        "license": "MIT",
+        "effect": {
+          "name": "Contrast",
+          "description": "Scales RGB around mid-gray.",
+          "params": [
+            { "name": "contrast", "type": "float", "default": 1.0, "min": 0.0, "max": 2.0, "description": "Contrast multiplier." }
+          ]
+        }
+      }
+    }
+  ]
+}
+```
+
+The corresponding `plugins/brightness/marketplace.json` contains only the
+nested `manifest` object (schema `ninocut.plugin/v2`), and
+`plugins/contrast/marketplace.json` contains its nested manifest. Each plugin
+directory also has its own `README.md` documenting that effect and its
+`effect.ncut`.
+
+### Building suite plugins and release assets
+
+Extract `NinoCut-<version>-plugin-sdk.zip` as usual and run the SDK builder
+once per plugin project. Each plugin produces its own WASM payload; name the
+release asset according to the suite entry:
+
+```powershell
+# Check and build each nested plugin project independently
+.\Build.exe --dir plugins\brightness --check --json
+.\Build.exe --dir plugins\brightness --out dist\brightness.wasm --json
+.\Build.exe --dir plugins\contrast --check --json
+.\Build.exe --dir plugins\contrast --out dist\contrast.wasm --json
+```
+
+```bash
+./build --dir plugins/brightness --check --json
+./build --dir plugins/brightness --out dist/brightness.wasm --json
+./build --dir plugins/contrast --check --json
+./build --dir plugins/contrast --out dist/contrast.wasm --json
+```
+
+Release tags are `vX.Y.Z` (valid semver). Attach the assets with exactly the
+names declared in the suite entries (or the safe default `<id>.wasm`), for
+example `brightness.wasm` and `contrast.wasm`, instead of the single-plugin
+fixed `plugin.wasm`:
+
+```bash
+gh release create v1.0.0 dist/brightness.wasm dist/contrast.wasm \
+  --title "NinoCut MainFX v1.0.0" \
+  --notes "Initial official effect suite release."
+```
+
+A release must contain at least one resolved suite asset to appear in
+`marketplace-versions`. Installing a specific suite plugin requires that the
+chosen release contains that plugin's asset (otherwise the command fails with a
+clear `not_found` error); updating a suite-installed plugin to `latest`
+chooses the highest stable release containing that plugin's asset (falling back
+to the highest prerelease containing it). Recommended practice is attaching
+every current suite plugin asset to each release.
+
+### Topics, index, and client checks
+
+A suite repository must set both GitHub topics:
+
+```bash
+gh repo edit OWNER/REPO --add-topic NinoCut-marketplace --add-topic NinoCut-suite
+```
+
+The hourly marketplace indexer searches topic `NinoCut-marketplace`, sets
+`suite: true` when the search result topics contain `NinoCut-suite`
+(case-insensitive), and sets `official: true` only for the allowlisted
+canonical repository `https://github.com/theMikudev/NinoCut-MainFX`. False
+flags are omitted from index entries. The client accepts a suite
+`marketplace.json` only when the cached index entry for that repository has
+`suite: true`; otherwise it returns the typed error
+`plugin.marketplace.suite_not_indexed` explaining that both
+`NinoCut-suite` and `NinoCut-marketplace` are required and that
+`ninocut plugin marketplace-refresh` should be run. A repository that has
+`suite: true` in the index but a single-plugin `marketplace.json` is also
+rejected as inconsistent.
+
+## 3. SDK package and `Build.exe` / `build`
 
 Download `NinoCut-<version>-plugin-sdk.zip` from a NinoCut GitHub Release
 and extract it. The flat layout is:
@@ -249,7 +444,7 @@ Error codes include `cli_error`, `missing_file`, `invalid_metadata`,
 one-based `line` and `column`. Metadata JSON syntax errors include the
 JSON parser line/column; semantic metadata errors identify `marketplace.json`.
 
-## 3. DSL language reference
+## 4. DSL language reference
 
 The file is UTF-8 text named `effect.ncut` in the project root. It contains
 comments, exactly one `shader { ... }` block, and statements inside the block.
@@ -395,7 +590,7 @@ stack/bump allocator reused across frames; it reclaims blocks when the host
 frees them in reverse allocation order (output, params, input) and tolerates
 out-of-order frees.
 
-## 4. Parameters and `--effect-params`
+## 5. Parameters and `--effect-params`
 
 Parameters are declared in `marketplace.json` and read with `param("name")`.
 For the template plugin, brightness and contrast can be overridden at render
@@ -424,7 +619,7 @@ The CLI `--effect-params` option accepts:
 Bool parameters, strings, and non-float parameter declarations are not
 supported: all declared parameter types are `float`.
 
-## 5. Local testing with NinoCut
+## 6. Local testing with NinoCut
 
 Install and enable the plugin from its local project directory (the directory
 containing `marketplace.json` and `plugin.wasm`):
@@ -459,13 +654,20 @@ ninocut plugin enable com.example.brightness --json
 ninocut plugin remove com.example.brightness --json
 ```
 
+For a suite repository, install any nested plugin project directory offline
+with `ninocut plugin install plugins/<slug> --version 1.0.0 --json` after
+building `plugins/<slug>/plugin.wasm` with `Build.exe --dir plugins/<slug>`
+(or `build`). The installed plugin's `marketplace.json` is the individual
+`ninocut.plugin/v2` manifest; the root suite manifest is only used by the
+marketplace client.
+
 This NinoCut version requires an active `--session-id <ID>` on `render start`
 and other session-scoped project/render commands; plugin registry and
 marketplace commands are global and do not take a session id. Render output can
 be checked with the usual NinoCut inspection/verification commands, and
 `--check --json` from the builder is the fastest pre-build test loop.
 
-## 6. Publishing releases
+## 7. Publishing releases
 
 1. Create a GitHub repository for the plugin and push the project files
    (`marketplace.json`, `README.md`, `effect.ncut`) to its default branch.
@@ -505,15 +707,25 @@ be checked with the usual NinoCut inspection/verification commands, and
    lister sorts semantic versions and marks the highest stable version as
    latest, falling back to the highest prerelease when no stable version exists.
 
+For a **suite repository**, follow section 2 instead: root
+`marketplace.json` uses `ninocut.plugin-suite/v1`, each plugin lives in
+`plugins/<slug>/` with its own `marketplace.json`, `README.md`, and
+`effect.ncut`, you build each plugin separately with `Build.exe --dir
+plugins/<slug>`, and each `vX.Y.Z` release attaches assets named per suite
+entry (for example `brightness.wasm`) rather than `plugin.wasm`. Add both
+topics `NinoCut-marketplace` and `NinoCut-suite`.
+
 The NinoCut marketplace index workflow
 (`.github/workflows/plugin-marketplace.yml` in the NinoCut repository) queries
 GitHub hourly for repositories with the `NinoCut-marketplace` topic and
-rebuilds the main index. It may take up to an hour for a new repository or
-release to appear; users can refresh explicitly at any time. Do not try to
-publish to a central index yourself, and do not expect `plugin
-marketplace-publish` (it was removed and reports `not_implemented`).
+rebuilds the main index. It records `suite: true` from topic
+`NinoCut-suite` and `official: true` only for the allowlisted canonical
+repository <https://github.com/theMikudev/NinoCut-MainFX>. It may take up to an
+hour for a new repository or release to appear; users can refresh explicitly at
+any time. Do not try to publish to a central index yourself, and do not expect
+`plugin marketplace-publish` (it was removed and reports `not_implemented`).
 
-## 7. Marketplace install and update
+## 8. Marketplace install and update
 
 All marketplace network access is explicit; there are no background requests.
 Commands support `--json`, use the configured GitHub API/raw bases (override
@@ -538,6 +750,12 @@ ninocut plugin marketplace-versions ninocut-brightness --json
 ninocut plugin marketplace-install ninocut-brightness --json
 ninocut plugin marketplace-install ninocut-brightness --version v1.0.0 --json
 
+# Official suite: inspect/install a specific plugin by id; --plugin is required
+ninocut plugin marketplace-info NinoCut-MainFX --json
+ninocut plugin marketplace-versions NinoCut-MainFX --json
+ninocut plugin marketplace-install NinoCut-MainFX --plugin com.example.brightness --json
+ninocut plugin marketplace-install NinoCut-MainFX --plugin com.example.brightness --version v1.0.0 --json
+
 # Update an installed marketplace plugin by installed plugin id; enabled state is preserved
 ninocut plugin marketplace-update com.example.brightness --json
 ninocut plugin marketplace-update com.example.brightness --version v1.1.0 --json
@@ -545,15 +763,29 @@ ninocut plugin marketplace-update com.example.brightness --version v1.1.0 --json
 
 `<name-or-repository>` accepts the GitHub repository name, `OWNER/REPO`, or the
 repository URL. Ambiguous duplicate names list candidates instead of guessing.
-Marketplace install/update fetch the plugin's `marketplace.json` and the release
-`plugin.wasm`, verify the GitHub asset digest SHA-256 when present and the
-BLAKE3 payload checksum, validate the WASM header, and replace the installed
-payload atomically with rollback on failure. Installed metadata records the
-local id, version/tag, repository, checksum, and enabled state. Local
-`plugin install <path>`, `plugin list`, `plugin enable`, `plugin disable`, and
-`plugin remove` remain available offline.
+Search output exposes `official` and `suite`; `marketplace-info` adds `kind`
+(`effect` or `suite`), `official`, and `suite`, keeps `manifest` for a
+single effect, and for a suite omits `manifest` and returns `suite_metadata`
+with `name`/`description` and a `plugins` array of `id`/`name`/`effect`/
+`params`/`asset`. `marketplace-versions` for a suite lists valid
+`vX.Y.Z` releases containing at least one suite asset, sorted newest semver
+first, with all assets listed and latest marked as the highest stable release
+(fallback highest prerelease).
 
-## 8. Security and sandbox model
+Marketplace install/update fetch the repository's `marketplace.json` and verify
+the selected release asset's GitHub digest SHA-256 when present, BLAKE3 payload
+checksum, WASM header, and size, then replace the installed payload atomically
+with rollback on failure. Single-effect plugins use fixed `plugin.wasm`;
+suite plugins require `--plugin ID` on install (missing/unknown ids list
+available ids; single-effect repositories reject `--plugin`) and require the
+chosen release to contain that suite asset. Installed metadata records the local
+id, version/tag, repository, release `asset` file name (when present), checksum,
+and enabled state. For suite updates, `latest` selects the highest stable
+release containing the plugin's asset (fallback highest prerelease containing
+it). Local `plugin install <path>`, `plugin list`, `plugin enable`,
+`plugin disable`, and `plugin remove` remain available offline.
+
+## 9. Security and sandbox model
 
 - Plugins are **effect-only** and **WASM-only**. Native libraries/DLLs, Web/JS
   plugins, importer/exporter/codec/renderer/timeline/scene-node/inspection/
@@ -570,23 +802,29 @@ local id, version/tag, repository, checksum, and enabled state. Local
 - Effects are deterministic per pixel and operate only on the supplied RGBA8
   input and opaque parameter blob. They cannot read user files, spawn
   processes, or make network requests.
-- Installation and updates validate manifests, WASM headers, asset digests,
-  and checksums. Treat plugin repositories and release assets as untrusted
-  input until reviewed. Do not embed secrets, tokens, or personal data in
-  plugin metadata or release assets.
+- Installation and updates validate single `ninocut.plugin/v2` manifests or
+  `ninocut.plugin-suite/v1` suite manifests (including nested effect manifests,
+  unique ids/assets, and safe `.wasm` asset basenames), WASM headers, asset
+  digests, and checksums. Suite metadata is accepted only for repositories
+  marked `suite: true` in the cached marketplace index (topic
+  `NinoCut-suite` plus `NinoCut-marketplace`). Treat plugin repositories and
+  release assets as untrusted input until reviewed. Do not embed secrets,
+  tokens, or personal data in plugin metadata or release assets.
 - The builder validates metadata, README presence, and DSL before writing
   output; `--check` is safe for CI and agent loops.
 
-## 9. Labels, notices, and AI-agent usage
+## 10. Labels, notices, and AI-agent usage
 
 - **Labels**: GitHub topics are the discovery labels for the marketplace. The
-  required topic is `NinoCut-marketplace`; add descriptive topics (for example
-  `video-effects`, `ninocut`) as extra labels but never omit the required one.
-  The GitHub repository name is the label shown in the marketplace index;
-  `marketplace.json` `name`, `effect.name`, and `id` are the human-readable
-  display names and stable plugin identity. Keep them consistent and do not
-  rename `id` after publishing—installed plugins and render commands reference
-  it.
+  required topic is `NinoCut-marketplace`; multi-effect suite repositories
+  must also add `NinoCut-suite` (and the official canonical repository
+  `theMikudev/NinoCut-MainFX` is allowlisted as `official`). Add descriptive
+  topics (for example `video-effects`, `ninocut`) as extra labels but never
+  omit the required ones. The GitHub repository name is the label shown in the
+  marketplace index; the repository `marketplace.json` name,
+  `effect.name`, and plugin `id` are the human-readable display names and
+  stable plugin identity. Keep them consistent and do not rename `id` after
+  publishing—installed plugins and render commands reference it.
 - **Notices**: state the license in `marketplace.json` (`license`) and in the
   repository README. Preserve third-party license notices for any assets or
   code you redistribute, and do not claim endorsement by NinoCut or third
@@ -599,16 +837,17 @@ local id, version/tag, repository, checksum, and enabled state. Local
   build `--json` output to iterate without parsing prose. Use `--json` on
   `ninocut plugin ...` and render commands, treat `ok:false` and diagnostics
   as authoritative failures, and never invent a successful build when the
-  builder exits non-zero. Agents publishing plugins should create the
-  `vX.Y.Z` tag and `plugin.wasm` release asset with explicit commands (or `gh`)
-  only when the user asks to publish, and should use the explicit marketplace
-  refresh/search/info/versions/install/update commands rather than assuming
-  network access. Agents should never install unreviewed plugins or request
+  builder exits non-zero. Agents publishing single plugins should create the
+  `vX.Y.Z` tag and `plugin.wasm` release asset, and agents publishing suites
+  should create the `vX.Y.Z` tag and one asset per suite entry, using explicit
+  commands (or `gh`) only when the user asks to publish. Use the explicit
+  marketplace refresh/search/info/versions/install/update commands rather than
+  assuming network access. Agents should never install unreviewed plugins or request
   permission changes outside this effect-only model; the safest default is to
   validate locally with `--check`, install the local directory, and render a
   small test frame before recommending a release.
 
-## 10. Troubleshooting
+## 11. Troubleshooting
 
 | Symptom | Cause and fix |
 | --- | --- |
@@ -621,13 +860,17 @@ local id, version/tag, repository, checksum, and enabled state. Local
 | `invalid_metadata ... default/min/max` | Ensure all numbers are finite f32 values, `min <= max`, and `default` is inside the declared bounds. |
 | `invalid_dsl ... line/column` | Fix the reported line and column. Typical causes: missing semicolon/brace, `=` instead of `==`, single `&`/`|`, or an unterminated comment/string. |
 | `unknown parameter "x"` | Declare `x` under `effect.params` in `marketplace.json` and rebuild; parameter names are case-sensitive. |
-| `unknown function "sin"` | Only the built-ins listed in section 3 exist. Use arithmetic, `sample_*`, and the listed functions. |
+| `unknown function "sin"` | Only the built-ins listed in section 4 exist. Use arithmetic, `sample_*`, and the listed functions. |
 | `assignment value must be a float` / `ternary condition must be a bool` | Booleans cannot be stored in variables or used as floats; put comparisons/logical expressions directly in a ternary condition. |
 | `cannot assign to read-only built-in x` | Only `r`, `g`, `b`, `a`, and declared locals are writable. |
 | `operator ... requires bool operands` | `&&`, `||`, and `!` accept only bool expressions such as comparisons; use `clamp`/`mix` for numeric conditional math and a ternary for branching. |
 | Output looks wrong for transparent pixels | Input channels are premultiplied alpha normalized `0..1`. Remember that RGB edits may need to respect premultiplication and alpha. |
 | Build fails with `cannot write` / permission error | Ensure the output directory is writable and the output path is not a directory or open/locked file. `--check` writes nothing. |
-| `marketplace-versions` shows no versions / `marketplace-install` fails | The tag must look like `vX.Y.Z` and the release must contain a `plugin.wasm` asset. Check the repository topic `NinoCut-marketplace` and refresh the index. |
+| `marketplace-versions` shows no versions / `marketplace-install` fails | The tag must look like `vX.Y.Z`. Single-plugin releases need a `plugin.wasm` asset; suite releases need at least one asset named by a suite entry. Check the repository topic `NinoCut-marketplace`, refresh the index, and check the error for the missing asset name. |
+| Suite install/update says `--plugin` is required or unknown | Suite repositories require `plugin marketplace-install <target> --plugin ID`; run `marketplace-info <target> --json` and read `suite_metadata.plugins[].id`. Single-effect repositories reject `--plugin`. |
+| `plugin.marketplace.suite_not_indexed` | The repository's root `marketplace.json` is a suite but its cached index entry lacks `suite: true`. Add topics `NinoCut-suite` and `NinoCut-marketplace`, then run `ninocut plugin marketplace-refresh --json`. |
+| Suite release has no asset for the selected plugin | The chosen tag does not contain the suite entry's asset (for example `brightness.wasm`). Attach the asset to the release, choose a tag that includes it, or use `latest` on update to select the newest release containing it. |
+| Suite manifest rejected | Validate `schema` is `ninocut.plugin-suite/v1`, `plugins` is non-empty (max 256), each nested `manifest` is a valid `ninocut.plugin/v2` effect, plugin ids and resolved assets are unique, and each `asset` is a safe `.wasm` basename (no path separators/`..`); omitted `asset` defaults to `<id>.wasm` only when safe. |
 | New release not found in marketplace | Run `ninocut plugin marketplace-refresh --json` explicitly; the index workflow runs hourly and network access is never automatic. |
 | `--effect-params` JSON rejected | Pass a JSON object with declared float parameter names and numeric values, e.g. `{"brightness":0.2}`. The raw hex blob form is also accepted. |
 | Plugin fails to load/run | Confirm the builder produced `plugin.wasm` from the current sources, install/enable it locally, inspect the typed CLI error, and check parameter sizes/dimensions against host limits. |

@@ -121,10 +121,13 @@ current release version.
   and a minimum allocation floor, custom fixed limits, `--no-limit` sessions,
   cache eviction, throttling, and multi-GPU split planning.
 - **Plugins + marketplace:** effect-only WASM host, GitHub-topic marketplace
-  index refreshed hourly by workflow, hash-based local cache refresh, metadata
-  and release discovery, version-pinned install/update, and a plugin SDK with
-  self-contained `Build.exe` mini-shader compiler. No native DLL or web
-  plugins.
+  index refreshed hourly by workflow (with `official`/`suite` flags),
+  hash-based local cache refresh, metadata and release discovery, version-pinned
+  install/update, and a plugin SDK with self-contained `Build.exe` mini-shader
+  compiler. Supports single-effect repos and multi-effect suites; the official
+  suite is [NinoCut-MainFX](https://github.com/theMikudev/NinoCut-MainFX)
+  (`plugin marketplace-install NinoCut-MainFX --plugin <ID>`). No native DLL
+  or web plugins.
 - **AI audio:** TTS/STT HTTP providers, local command bridge, bundled offline
   inference runtime for verified Kokoro/Kitten TTS and Whisper/Parakeet STT
   models, curated pinned presets, and SHA-256-verified model installation.

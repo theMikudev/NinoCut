@@ -294,11 +294,16 @@ fn info_resolves_selectors_and_reports_ambiguity() {
         "https://github.com/acme/ninocut-brightness",
     ] {
         let info = client.info(selector).expect("resolve info");
-        assert_eq!(info.manifest.id, "com.example.brightness");
+        assert_eq!(info.kind, "effect");
+        assert!(!info.official);
+        assert!(!info.suite);
+        assert!(info.suite_metadata.is_none());
+        let manifest = info.manifest.as_ref().expect("single manifest");
+        assert_eq!(manifest.id, "com.example.brightness");
         assert_eq!(info.repository, "https://github.com/acme/ninocut-brightness");
         assert_eq!(info.owner, "acme");
         assert_eq!(info.repo, "ninocut-brightness");
-        assert_eq!(info.manifest.effect.params[0].name, "brightness");
+        assert_eq!(manifest.effect.params[0].name, "brightness");
     }
     assert!(server
         .requests()
@@ -627,6 +632,7 @@ fn installs_updates_preserves_enabled_and_rolls_back_on_failure() {
         Some("https://github.com/acme/ninocut-brightness")
     );
     assert_eq!(installed.record.checksum, blake3_hex(&wasm_v2));
+    assert_eq!(installed.record.asset.as_deref(), Some("plugin.wasm"));
     assert!(installed.record.enabled);
     assert_eq!(installed.manifest.effect.params[0].name, "brightness");
     let installed_dir = registry.root().join("plugins").join("com.example.brightness");

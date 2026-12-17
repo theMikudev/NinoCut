@@ -25,6 +25,7 @@ mod hex;
 pub mod manifest;
 pub mod marketplace;
 pub mod registry;
+pub mod suite;
 #[cfg(feature = "wasm")]
 pub mod wasm;
 
@@ -36,14 +37,19 @@ pub use manifest::{
 pub use marketplace::{
     normalize_version_request, CacheMeta, MarketplaceClient, MarketplaceConfig, MarketplaceEntry,
     MarketplaceError, MarketplaceIndex, PluginInfo, PluginRelease, RefreshReport,
-    ReleaseAssetInfo, RepositoryRef, ResolvedEntry, VersionsReport, CACHE_INDEX_FILE,
-    CACHE_META_FILE, DEFAULT_API_BASE, DEFAULT_MARKETPLACE_REF, DEFAULT_MARKETPLACE_REPOSITORY,
-    DEFAULT_RAW_BASE, MARKETPLACE_INDEX_SCHEMA, MAX_INDEX_BYTES, MAX_RELEASE_API_BYTES,
-    MAX_RELEASE_PAGES, MAX_RELEASES, RELEASES_PER_PAGE,
+    ReleaseAssetInfo, RepositoryRef, ResolvedEntry, SuiteMetadata, SuitePluginInfo,
+    VersionsReport, CACHE_INDEX_FILE, CACHE_META_FILE, DEFAULT_API_BASE,
+    DEFAULT_MARKETPLACE_REF, DEFAULT_MARKETPLACE_REPOSITORY, DEFAULT_RAW_BASE,
+    MARKETPLACE_INDEX_SCHEMA, MAX_INDEX_BYTES, MAX_RELEASE_API_BYTES, MAX_RELEASE_PAGES,
+    MAX_RELEASES, OFFICIAL_SUITE_REPOSITORY, RELEASES_PER_PAGE,
 };
 pub use registry::{
     InstalledPlugin, InstalledRecord, PluginRegistry, DEFAULT_LOCAL_VERSION, MAX_PLUGIN_WASM_BYTES,
     MAX_README_BYTES, METADATA_FILE, PLUGINS_DIR, README_FILE, RECORD_FILE,
+};
+pub use suite::{
+    validate_asset_filename, PluginSuite, SuitePlugin, MAX_SUITE_ASSET_NAME_LEN,
+    MAX_SUITE_PLUGINS, PLUGIN_SUITE_SCHEMA, SUITE_ASSET_EXTENSION,
 };
 #[cfg(feature = "wasm")]
 pub use wasm::{

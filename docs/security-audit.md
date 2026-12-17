@@ -25,12 +25,17 @@ verified by SHA-256 before execution.
   capability/permission grants were removed in M22.
 - The plugin marketplace uses explicit GitHub HTTPS CLI commands. Refresh
   compares the main index Git blob `sha` against the local cache before
-  downloading; releases accept only `v<semver>` tags with a fixed
-  `plugin.wasm` asset; downloads are size-capped and verify the GitHub asset
-  SHA-256 digest when present plus BLAKE3 before atomic install/update with
-  rollback. The hourly index workflow rebuilds `marketplace.json` from topic
-  `NinoCut-marketplace` with 10 search requests/minute pacing and a 1000-result
-  cap.
+  downloading; single-plugin releases accept only `v<semver>` tags with a fixed
+  `plugin.wasm` asset, while suite repositories (`ninocut.plugin-suite/v1`)
+  are accepted only when the cached index entry has `suite: true` and use
+  validated nested `ninocut.plugin/v2` manifests plus safe per-plugin `.wasm`
+  assets selected by `--plugin ID`; downloads are size-capped and verify the
+  GitHub asset SHA-256 digest when present plus BLAKE3 before atomic
+  install/update with rollback. The hourly index workflow rebuilds
+  `marketplace.json` from topic `NinoCut-marketplace` with 10 search
+  requests/minute pacing and a 1000-result cap, adds `suite` from topic
+  `NinoCut-suite`, and marks `official` only for the allowlisted canonical
+  `theMikudev/NinoCut-MainFX` repository.
 - The daemon and per-session watcher bind loopback only and require a random
   per-process token.
 - Uninstall deletes only manifest-listed paths.

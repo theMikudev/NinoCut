@@ -13,6 +13,8 @@ pub const DEFAULT_MARKETPLACE_REPOSITORY: &str = "theMikudev/NinoCut";
 pub const DEFAULT_MARKETPLACE_REF: &str = "main";
 /// Maximum number of entries accepted from the main index.
 pub const MAX_INDEX_ENTRIES: usize = 10_000;
+/// Canonical repository allowlisted as the official multi-effect plugin suite.
+pub const OFFICIAL_SUITE_REPOSITORY: &str = "https://github.com/theMikudev/NinoCut-MainFX";
 
 /// Validated main marketplace index document.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -23,12 +25,22 @@ pub struct MarketplaceIndex {
     pub plugins: Vec<MarketplaceEntry>,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// One plugin repository link in the main index.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct MarketplaceEntry {
     pub name: String,
     pub repository: String,
+    /// True only for the allowlisted official suite repository; omitted when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub official: bool,
+    /// True when the repository carries the `NinoCut-suite` GitHub topic; omitted when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub suite: bool,
 }
 
 /// Parsed GitHub owner/repository pair.
@@ -121,6 +133,8 @@ pub struct ResolvedEntry {
     pub repository: String,
     pub owner: String,
     pub repo: String,
+    pub official: bool,
+    pub suite: bool,
 }
 
 impl ResolvedEntry {
@@ -194,6 +208,8 @@ impl MarketplaceIndex {
             entries.push(MarketplaceEntry {
                 name,
                 repository: repository.canonical_url(),
+                official: entry.official,
+                suite: entry.suite,
             });
         }
         entries.sort_by(|left, right| {
@@ -288,6 +304,8 @@ fn resolved_from_entry(entry: &MarketplaceEntry) -> Result<ResolvedEntry, Market
         repository: parsed.canonical_url(),
         owner: parsed.owner,
         repo: parsed.repo,
+        official: entry.official,
+        suite: entry.suite,
     })
 }
 
@@ -333,6 +351,47 @@ mod tests {
         assert!(MarketplaceIndex::from_json(&duplicate.to_string()).is_err());
         assert!(RepositoryRef::parse_url("https://github.com/../escape").is_err());
         assert!(RepositoryRef::parse_slug("owner/../../escape").is_err());
+    }
+
+    #[test]
+    fn parses_and_exposes_optional_official_and_suite_flags() {
+        let raw = serde_json::json!({
+            "schema": MARKETPLACE_INDEX_SCHEMA,
+            "plugins": [
+                { "name": "plain", "repository": "https://github.com/acme/plain" },
+                {
+                    "name": "NinoCut-MainFX",
+                    "repository": "https://github.com/theMikudev/NinoCut-MainFX",
+                    "official": true,
+                    "suite": true
+                }
+            ]
+        })
+        .to_string();
+        let index = MarketplaceIndex::from_json(&raw).expect("valid flagged index");
+        let plain = index.resolve("plain").expect("plain entry");
+        assert!(!plain.official);
+        assert!(!plain.suite);
+        let suite = index.resolve("NinoCut-MainFX").expect("suite entry");
+        assert!(suite.official);
+        assert!(suite.suite);
+        assert_eq!(suite.owner, "theMikudev");
+        assert_eq!(suite.repo, "NinoCut-MainFX");
+        let canonical = index.to_json_pretty();
+        let value: serde_json::Value = serde_json::from_str(&canonical).expect("json");
+        let plugins = value["plugins"].as_array().expect("plugins");
+        let suite_json = plugins
+            .iter()
+            .find(|entry| entry["name"] == "NinoCut-MainFX")
+            .expect("suite entry");
+        assert_eq!(suite_json["official"], true);
+        assert_eq!(suite_json["suite"], true);
+        let plain_json = plugins
+            .iter()
+            .find(|entry| entry["name"] == "plain")
+            .expect("plain entry");
+        assert!(plain_json.get("official").is_none());
+        assert!(plain_json.get("suite").is_none());
     }
 
     #[test]

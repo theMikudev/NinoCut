@@ -22,6 +22,9 @@ pub enum MarketplaceError {
     UnsafePath(String),
     ResourceLimit(String),
     Unsupported(String),
+    SuiteNotIndexed {
+        repository: String,
+    },
     Network(String),
     Http {
         url: String,
@@ -45,6 +48,7 @@ impl MarketplaceError {
             Self::UnsafePath(_) => "plugin.marketplace.unsafe_path",
             Self::ResourceLimit(_) => "plugin.marketplace.resource_limit",
             Self::Unsupported(_) => "plugin.marketplace.unsupported",
+            Self::SuiteNotIndexed { .. } => "plugin.marketplace.suite_not_indexed",
             Self::Network(_) => "plugin.marketplace.network",
             Self::Http { .. } => "plugin.marketplace.http",
         }
@@ -72,6 +76,10 @@ impl fmt::Display for MarketplaceError {
             Self::UnsafePath(message) => write!(formatter, "unsafe path: {message}"),
             Self::ResourceLimit(message) => write!(formatter, "resource limit: {message}"),
             Self::Unsupported(message) => formatter.write_str(message),
+            Self::SuiteNotIndexed { repository } => write!(
+                formatter,
+                "repository `{repository}` declares a plugin suite but its cached marketplace index entry is not marked suite=true; add GitHub topics `NinoCut-suite` and `NinoCut-marketplace`, then run `ninocut plugin marketplace-refresh`"
+            ),
             Self::Network(message) => write!(formatter, "network error: {message}"),
             Self::Http { url, status } => {
                 write!(formatter, "HTTP status {status} from `{url}`")

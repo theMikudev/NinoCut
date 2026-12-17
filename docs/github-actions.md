@@ -146,15 +146,28 @@ as `Authorization: Bearer`).
   requests/minute budget for up to 1000 repositories/minute. Transient errors
   and 403/429 rate-limit responses use bounded retries and honor
   `Retry-After` (and `x-ratelimit-reset`) with a bounded wait.
+- **Official/suite flags:** the script reads each search item's `topics` array
+  case-insensitively. An entry gets `suite: true` when topic
+  `NinoCut-suite` is present and `official: true` only when its repository
+  matches the canonical allowlist constant
+  `https://github.com/theMikudev/NinoCut-MainFX` (case-insensitive
+  owner/repository normalization). False flags are omitted so ordinary entries
+  keep their existing JSON shape. The checked-in `marketplace.json` carries the
+  live MainFX entry with `name: "NinoCut-MainFX"`, `official: true`, and
+  `suite: true`.
 - **Output:** only repositories with non-empty `name` and `html_url` are
   included, deduplicated by repository link, and sorted deterministically by
   `name` then `repository` under schema `ninocut.marketplace-index/v1`. The
   script writes `marketplace.json` atomically (temporary file plus rename) and
   prints a summary line with request, page, and plugin counts.
+- **Fixture test:** `.github/scripts/test-index-plugin-marketplace.sh` uses a
+  fake `curl` plus `jq` assertions to verify official/suite detection,
+  case-insensitive topic/allowlist matching, deduplication, sorting, and JSON
+  shape before the live index rebuild.
 - **Validation and commit:** the workflow validates the generated JSON
-  (schema, entry shape, unique repositories, sorted order). When
-  `marketplace.json` changed, it commits only that file to `main` as
-  `github-actions[bot]` with message
+  (schema, entry shape with optional boolean `official`/`suite` and no other
+  keys, unique repositories, sorted order). When `marketplace.json` changed, it
+  commits only that file to `main` as `github-actions[bot]` with message
   `chore: update plugin marketplace index` and pushes to `main`; unchanged
   runs finish without a commit.
 - **Permissions:** `contents: write` with the workflow `github.token`;

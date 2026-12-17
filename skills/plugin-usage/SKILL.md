@@ -8,8 +8,11 @@ description: Use NinoCut effect-only WASM plugins from the GitHub marketplace an
 NinoCut plugins are **effect-only, WebAssembly-only** plugins. Every plugin
 provides exactly one effect through a fixed `plugin.wasm` compiled by the
 NinoCut SDK and executed by the sandboxed `wasmtime` host via `ninocut.effect/v1`.
-There are no native DLL plugins, no Web/JS plugins, no capability or permission
-grants, and no signed file index/trust keys. Metadata uses schema
+Multiple effect plugins can be distributed from one multi-effect suite
+repository (root schema `ninocut.plugin-suite/v1`); the official suite is
+`theMikudev/NinoCut-MainFX` (`NinoCut-MainFX`). There are no native DLL
+plugins, no Web/JS plugins, no capability or permission grants, and no signed
+file index/trust keys. Single-plugin metadata uses schema
 `ninocut.plugin/v2` in repository-root `marketplace.json`.
 
 References: runtime/CLI `docs/plugin-sdk.md`, full creator tutorial
@@ -18,7 +21,8 @@ quickstart/template `sdk/README.md` and `sdk/template/`.
 
 ## Runtime model and security
 
-- One plugin = one effect; `type` must be `"effect"`.
+- One plugin = one effect; `type` must be `"effect"`. A suite is a repository
+  of multiple such effect plugins listed in root `ninocut.plugin-suite/v1`.
 - The module must be self-contained (no imports/WASI/network/filesystem/process/
   clock/RNG) and export `memory`, `alloc`, `dealloc`, `process`. Parameters are
   little-endian f32 in declared order; output is RGBA8 premultiplied RGBA
@@ -62,8 +66,12 @@ atomic; updates preserve `enabled` and roll back on failure. Set
 ## Marketplace workflow (explicit network only)
 
 The main index is `marketplace.json` in `theMikudev/NinoCut` (`main`), built
-hourly by GitHub Actions from topic `NinoCut-marketplace`. Only the commands
-below use network; `plugin search` is offline over the local cache.
+hourly by GitHub Actions from topic `NinoCut-marketplace`. Index entries
+optionally carry `official` and `suite` booleans (omitted when false).
+`suite` is true when the repository carries topic `NinoCut-suite`;
+`official` is true only for the canonical allowlisted official suite
+`https://github.com/theMikudev/NinoCut-MainFX`. Only the commands below use
+network; `plugin search` is offline over the local cache.
 
 ```pwsh
 ninocut plugin marketplace-refresh --json
@@ -71,6 +79,12 @@ ninocut plugin search brightness --json
 ninocut plugin marketplace-info ninocut-brightness --json
 ninocut plugin marketplace-versions ninocut-brightness --json
 ninocut plugin marketplace-install ninocut-brightness --version latest --json
+ninocut plugin marketplace-update com.example.brightness --version latest --json
+
+# Official multi-effect suite (NinoCut-MainFX)
+ninocut plugin marketplace-info NinoCut-MainFX --json
+ninocut plugin marketplace-versions NinoCut-MainFX --json
+ninocut plugin marketplace-install NinoCut-MainFX --plugin com.example.brightness --version latest --json
 ninocut plugin marketplace-update com.example.brightness --version latest --json
 ```
 
@@ -80,13 +94,32 @@ ninocut plugin marketplace-update com.example.brightness --version latest --json
 - `marketplace-refresh` compares the GitHub contents API blob `sha` with
   cached `meta.json` and skips download when unchanged. Cache is `--cache DIR`,
   `NINOCUT_PLUGIN_CACHE`, or `<install-root>/cache/marketplace`.
-- `marketplace-versions` accepts only `v<semver>` tags carrying a
-  `plugin.wasm` asset, sorted semver descending; `latest` marks highest stable
-  (fallback highest prerelease). Drafts/invalid tags/other assets are ignored.
-- `marketplace-install`/`marketplace-update` verify GitHub SHA-256 asset digest
-  when present, compute/store BLAKE3, check WASM magic/version-1 header,
-  validate metadata/effect/params, then install atomically with rollback;
-  updates use the recorded repository and preserve enabled state.
+- `plugin search` output exposes `name`, `repository`, `official`, and
+  `suite`. `marketplace-info` adds `kind` (`"effect"` or `"suite"`),
+  `official`, and `suite`; effect metadata is under `manifest`, while suites
+  omit `manifest` and return `suite_metadata` with `name`, `description`,
+  `author`, `license`, and `plugins` entries (`id`, `name`, `effect`,
+  `params`, `asset`). Discover suite plugin ids from that array.
+- `marketplace-versions` accepts only `v<semver>` tags, sorted semver
+  descending; `latest` marks highest stable (fallback highest prerelease).
+  Singles require a `plugin.wasm` asset; suites list releases containing at
+  least one resolved suite asset and include the sorted release `assets` array.
+  Drafts/invalid tags/other assets are ignored.
+- `marketplace-install` adds `--plugin ID`: suites require it (missing or
+  unknown id errors list available ids) and single-effect repositories reject
+  it. The chosen release must contain that suite plugin's asset (otherwise a
+  clear `not_found` error). `marketplace-install`/`marketplace-update`
+  verify GitHub SHA-256 asset digest when present, compute/store BLAKE3, check
+  WASM magic/version-1 header, validate metadata/effect/params, then install
+  atomically with rollback; updates use the recorded repository and preserve
+  enabled state. Installed records add optional `asset` (release asset file
+  name; `plugin.wasm` for single marketplace installs).
+- Suite metadata in a repository `marketplace.json` is accepted only when its
+  cached index entry has `suite: true`; otherwise the typed
+  `plugin.marketplace.suite_not_indexed` error reminds you to add topics
+  `NinoCut-suite` and `NinoCut-marketplace` and refresh. Suite
+  `marketplace-update` finds the plugin entry/asset and selects the requested
+  tag or the highest stable release containing that asset (prerelease fallback).
 - `plugin marketplace-publish` is removed and returns `not_implemented`.
 - Tests/mirrors may override `NINOCUT_GITHUB_API_BASE` and
   `NINOCUT_GITHUB_RAW_BASE` (defaults `https://api.github.com`,
@@ -96,7 +129,8 @@ ninocut plugin marketplace-update com.example.brightness --version latest --json
 
 ### Repository and release requirements
 
-A plugin repository root needs:
+There are two repository formats. A **single-effect plugin** repository root
+needs:
 
 - `marketplace.json`: schema `ninocut.plugin/v2`, stable `id`, non-empty
   `name`, `type: "effect"`, exactly one `effect` object with non-empty
@@ -115,6 +149,40 @@ Each param: `name` matches `[A-Za-z_][A-Za-z0-9_]*` and unique, `type` is
 `"float"`, `default` finite f32, optional finite `min`/`max` with
 `min <= default <= max`, optional `description`. Unknown fields and old
 `ninocut.plugin/v1` shapes are rejected.
+
+### Multi-effect suite repository (official NinoCut-MainFX layout)
+
+The official suite repository is `https://github.com/theMikudev/NinoCut-MainFX`
+(`NinoCut-MainFX`). It uses:
+
+```text
+marketplace.json                  root suite manifest (ninocut.plugin-suite/v1)
+README.md                         suite overview
+plugins/<slug>/marketplace.json   per-plugin ninocut.plugin/v2 manifest
+plugins/<slug>/README.md          per-plugin required README
+plugins/<slug>/effect.ncut        per-plugin shader source
+```
+
+- Root `marketplace.json`: schema `ninocut.plugin-suite/v1`, non-empty
+  `name` (max 200), optional `description`/`author`/`license`, non-empty
+  `plugins` array (max 256, declaration order preserved). Each entry has
+  `manifest` (a full `ninocut.plugin/v2` effect manifest validated with all
+  single-plugin rules) and optional `asset` (safe ASCII basename ending
+  `.wasm`, max 128 bytes, `[A-Za-z0-9_-]` then `[A-Za-z0-9._-]*`, no path
+  separators or `..`). Omitted `asset` defaults to `<id>.wasm` when safe;
+  otherwise set an explicit safe asset. Unknown fields, duplicate plugin ids,
+  duplicate resolved assets (case-insensitive), and non-effect nested manifests
+  are rejected.
+- Each `plugins/<slug>/` is a complete plugin project; build/check it
+  individually with the SDK builder (`Build.exe --dir plugins/<slug>` or
+  `build --dir plugins/<slug>`). There is no root `effect.ncut`.
+- GitHub topics: `NinoCut-marketplace` **and** `NinoCut-suite`. Suites
+  require topic `NinoCut-suite` to appear with `suite: true`; only the
+  canonical allowlisted MainFX repository is `official: true`.
+- Releases use tags `vX.Y.Z` (semver) and attach assets named per suite entry
+  (for example `brightness.wasm`; not fixed `plugin.wasm`). A release must
+  contain at least one suite asset to be listed; installing/updating a specific
+  plugin requires its asset in the chosen release.
 
 Example `marketplace.json`:
 
@@ -260,6 +328,8 @@ ninocut render start project.json --output out.png --frame 0 `
 
 ### Publishing a release
 
+Single-effect plugin:
+
 1. Push `marketplace.json`, `README.md`, and `effect.ncut` to the default
    branch of a clearly named GitHub repo.
 2. Add topic `NinoCut-marketplace` (e.g.
@@ -267,9 +337,24 @@ ninocut render start project.json --output out.png --frame 0 `
 3. Build `plugin.wasm`, tag `vX.Y.Z`, push the tag, and create a GitHub
    Release attaching the asset named exactly `plugin.wasm`, e.g.
    `gh release create v1.0.0 plugin.wasm --title "..." --notes "..."`.
-4. The NinoCut index workflow rebuilds `marketplace.json` hourly from the
-   topic (search API 100/page, >=6s spacing, max 10 pages/1000 repos, complete
-   rebuild per run). Do not edit the central index manually.
+
+Multi-effect suite (for example official `theMikudev/NinoCut-MainFX`):
+
+1. Push root suite `marketplace.json`, root `README.md`, and each
+   `plugins/<slug>/{marketplace.json,README.md,effect.ncut}` project.
+2. Add both topics:
+   `gh repo edit OWNER/REPO --add-topic NinoCut-marketplace --add-topic NinoCut-suite`.
+3. Build each plugin with the SDK builder separately
+   (`Build.exe --dir plugins/<slug> --out dist/<asset>`) and create tag
+   `vX.Y.Z`; attach one GitHub Release asset per suite entry using the exact
+   declared `asset` names (or safe default `<id>.wasm`), e.g.
+   `gh release create v1.0.0 dist/brightness.wasm dist/contrast.wasm --title "..." --notes "..."`.
+4. The NinoCut index workflow rebuilds `marketplace.json` hourly from topic
+   `NinoCut-marketplace` (search API 100/page, >=6s spacing, max 10
+   pages/1000 repos, complete rebuild per run), sets `suite: true` from topic
+   `NinoCut-suite`, and sets `official: true` only for canonical
+   `https://github.com/theMikudev/NinoCut-MainFX`. Do not edit the central
+   index manually.
 
 ## Troubleshooting
 
@@ -282,14 +367,19 @@ ninocut render start project.json --output out.png --frame 0 `
 | unknown parameter/function | Declare param under `effect.params`; only listed builtins exist. |
 | bool assignment/ternary error | Keep bools only inside ternary conditions. |
 | transparent pixel errors | Input RGB is premultiplied-alpha normalized; respect alpha. |
-| no versions / install fails | Tag must be `vX.Y.Z` (valid semver), release needs `plugin.wasm`, repo needs topic; refresh index. |
+| no versions / install fails | Tag must be `vX.Y.Z` (valid semver); single releases need `plugin.wasm`, suite releases need at least one suite asset; repo needs topic; refresh index. |
+| suite install says `--plugin` required/unknown | Suite repositories require `plugin marketplace-install <target> --plugin ID`; list ids from `marketplace-info <target> --json` `suite_metadata.plugins[].id`. Single-effect repos reject `--plugin`. |
+| `plugin.marketplace.suite_not_indexed` | Suites need topics `NinoCut-suite` and `NinoCut-marketplace`; refresh the cached index after adding topics. |
+| suite release missing asset | Chosen tag lacks the suite entry's `.wasm` asset; attach it, pick a containing tag, or use `latest` on update to pick the newest release containing it. |
 | params JSON rejected | Use declared float names with numeric values or hex blob. |
 
 ## Hard rules
 
 - Never add native DLL loading, Web/JS plugin runtimes, plugin permissions/
   capabilities, non-effect plugin kinds, Ed25519 trust keys, or marketplace
-  publishing; never bypass the WASM sandbox.
+  publishing; never bypass the WASM sandbox. Suites contain only effect-only
+  WASM plugins and still require declared `asset` basenames plus topics
+  `NinoCut-marketplace` and `NinoCut-suite`.
 - Check reported repository, tag, version, and checksum on install/update; treat
   plugin metadata, WASM, and archives as untrusted input. Do not install
   unreviewed plugins or invent successful builds. Publish/tag only when the user

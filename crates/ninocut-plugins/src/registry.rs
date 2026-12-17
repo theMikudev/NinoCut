@@ -14,6 +14,7 @@ use crate::manifest::{
     blake3_hex, validate_version, validate_wasm_header, EffectMetadata, PluginManifest,
     MAX_METADATA_BYTES, PLUGIN_TYPE_EFFECT, PLUGIN_WASM_FILE,
 };
+use crate::suite::validate_asset_filename;
 use crate::{PluginError, PluginResult};
 
 /// Subdirectory under the registry root that stores installed plugins.
@@ -45,6 +46,10 @@ pub struct InstalledRecord {
     pub tag: Option<String>,
     #[serde(default)]
     pub repository: Option<String>,
+    /// Release asset file name recorded for marketplace/suite installs;
+    /// omitted for legacy local installs and records without an asset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset: Option<String>,
     pub checksum: String,
     pub enabled: bool,
     #[serde(rename = "type")]
@@ -235,7 +240,7 @@ impl PluginRegistry {
 
         let version = version.unwrap_or(DEFAULT_LOCAL_VERSION);
         validate_version(version)?;
-        self.install_package(&manifest, &wasm, readme.as_deref(), version, None, None)
+        self.install_package(&manifest, &wasm, readme.as_deref(), version, None, None, None)
     }
 
     /// Installs prepared plugin bytes as a new installed plugin.
@@ -247,7 +252,21 @@ impl PluginRegistry {
         tag: Option<&str>,
         repository: Option<&str>,
     ) -> PluginResult<InstalledPlugin> {
-        self.install_package(manifest, wasm, None, version, tag, repository)
+        self.install_from_bytes_with_asset(manifest, wasm, version, tag, repository, None)
+    }
+
+    /// Installs prepared plugin bytes and records the marketplace release
+    /// asset file name (for suite installs).
+    pub fn install_from_bytes_with_asset(
+        &self,
+        manifest: &PluginManifest,
+        wasm: &[u8],
+        version: &str,
+        tag: Option<&str>,
+        repository: Option<&str>,
+        asset: Option<&str>,
+    ) -> PluginResult<InstalledPlugin> {
+        self.install_package(manifest, wasm, None, version, tag, repository, asset)
     }
 
     fn install_package(
@@ -258,6 +277,7 @@ impl PluginRegistry {
         version: &str,
         tag: Option<&str>,
         repository: Option<&str>,
+        asset: Option<&str>,
     ) -> PluginResult<InstalledPlugin> {
         manifest.validate()?;
         validate_id(&manifest.id)?;
@@ -265,6 +285,9 @@ impl PluginRegistry {
             return Err(PluginError::invalid("only effect plugins can be installed"));
         }
         validate_version(version)?;
+        if let Some(asset) = asset {
+            validate_asset_filename(asset)?;
+        }
         validate_wasm_payload(wasm)?;
         if let Some(readme) = readme {
             if readme.len() as u64 > MAX_README_BYTES {
@@ -292,6 +315,7 @@ impl PluginRegistry {
             version: version.to_string(),
             tag: tag.map(str::to_string),
             repository: repository.map(str::to_string),
+            asset: asset.map(str::to_string),
             checksum: checksum.clone(),
             enabled: true,
             plugin_type: PLUGIN_TYPE_EFFECT.to_string(),
@@ -328,10 +352,28 @@ impl PluginRegistry {
         tag: Option<&str>,
         repository: Option<&str>,
     ) -> PluginResult<InstalledPlugin> {
+        self.update_from_bytes_with_asset(manifest, wasm, version, tag, repository, None)
+    }
+
+    /// Atomically replaces installed plugin bytes and records a marketplace
+    /// release asset file name, preserving the enabled state and existing
+    /// tag/repository/asset provenance when not provided.
+    pub fn update_from_bytes_with_asset(
+        &self,
+        manifest: &PluginManifest,
+        wasm: &[u8],
+        version: &str,
+        tag: Option<&str>,
+        repository: Option<&str>,
+        asset: Option<&str>,
+    ) -> PluginResult<InstalledPlugin> {
         manifest.validate()?;
         validate_id(&manifest.id)?;
         let existing = self.get(&manifest.id)?;
         validate_version(version)?;
+        if let Some(asset) = asset {
+            validate_asset_filename(asset)?;
+        }
         validate_wasm_payload(wasm)?;
         let checksum = blake3_hex(wasm);
         let record = InstalledRecord {
@@ -341,6 +383,7 @@ impl PluginRegistry {
             repository: repository
                 .map(str::to_string)
                 .or(existing.record.repository),
+            asset: asset.map(str::to_string).or(existing.record.asset),
             checksum,
             enabled: existing.record.enabled,
             plugin_type: PLUGIN_TYPE_EFFECT.to_string(),
@@ -573,6 +616,9 @@ fn read_installed_plugin(path: &Path, expected_id: &str) -> PluginResult<Install
         return Err(PluginError::invalid(
             "installed record effect metadata does not match marketplace.json",
         ));
+    }
+    if let Some(asset) = &record.asset {
+        validate_asset_filename(asset)?;
     }
     validate_version(&record.version)?;
     let wasm = fsutil::read_regular_file_bounded(&path.join(PLUGIN_WASM_FILE), MAX_PLUGIN_WASM_BYTES)

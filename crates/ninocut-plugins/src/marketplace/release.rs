@@ -41,9 +41,12 @@ pub struct PluginRelease {
 impl PluginRelease {
     #[must_use]
     pub fn wasm_asset(&self) -> Option<&ReleaseAssetInfo> {
-        self.assets
-            .iter()
-            .find(|asset| asset.name == PLUGIN_WASM_FILE)
+        self.asset_named(PLUGIN_WASM_FILE)
+    }
+
+    #[must_use]
+    pub fn asset_named(&self, name: &str) -> Option<&ReleaseAssetInfo> {
+        self.assets.iter().find(|asset| asset.name == name)
     }
 }
 
@@ -76,10 +79,17 @@ struct ParsedRelease {
     semver: Version,
 }
 
-/// Filters drafts and invalid tags, requires a downloadable `plugin.wasm`
-/// asset, sorts by semver descending, and marks the highest stable release (or
-/// highest prerelease fallback) as latest.
-pub(crate) fn build_releases(raw: Vec<GitHubRelease>) -> Vec<PluginRelease> {
+/// Filters drafts and invalid tags, requires at least one downloadable asset
+/// from `expected_assets`, sorts by semver descending, and marks the highest
+/// stable release (or highest prerelease fallback) as latest.
+///
+/// For a single-effect repository `expected_assets` contains only
+/// `plugin.wasm`. For a suite it contains every resolved suite asset name, so
+/// releases with at least one suite asset are listed.
+pub(crate) fn build_releases(
+    raw: Vec<GitHubRelease>,
+    expected_assets: &std::collections::BTreeSet<String>,
+) -> Vec<PluginRelease> {
     let mut parsed = Vec::new();
     let mut seen_tags = std::collections::BTreeSet::new();
     for release in raw.into_iter().take(MAX_RELEASES) {
@@ -92,21 +102,26 @@ pub(crate) fn build_releases(raw: Vec<GitHubRelease>) -> Vec<PluginRelease> {
         let Ok(semver) = Version::parse(version_text) else {
             continue;
         };
-        let Some(wasm) = release
+        let matching: Vec<&GitHubAsset> = release
             .assets
             .iter()
-            .find(|asset| asset.name == PLUGIN_WASM_FILE)
-        else {
-            continue;
-        };
-        if !valid_download_url(&wasm.browser_download_url) {
+            .filter(|asset| expected_assets.contains(&asset.name))
+            .collect();
+        if !matching
+            .iter()
+            .any(|asset| valid_download_url(&asset.browser_download_url))
+        {
             continue;
         }
         if !seen_tags.insert(release.tag_name.clone()) {
             continue;
         }
         let prerelease = release.prerelease || !semver.pre.is_empty();
-        let size = wasm.size;
+        let size = if matching.len() == 1 {
+            matching[0].size
+        } else {
+            None
+        };
         let mut assets: Vec<ReleaseAssetInfo> = release
             .assets
             .into_iter()
@@ -192,4 +207,58 @@ pub(crate) fn select_release<'a>(
                 )
             })
     }
+}
+
+/// Selects the requested release (requiring `asset_name`) or, for latest, the
+/// highest stable release containing `asset_name` (falling back to the highest
+/// prerelease containing it).
+pub(crate) fn select_release_for_asset<'a>(
+    releases: &'a [PluginRelease],
+    requested: Option<&str>,
+    asset_name: &str,
+) -> Result<&'a PluginRelease, MarketplaceError> {
+    let requested = requested
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && *value != "latest");
+    if let Some(requested) = requested {
+        let bare = requested.strip_prefix('v').unwrap_or(requested);
+        let release = releases
+            .iter()
+            .find(|release| {
+                release.tag == requested
+                    || release.version == requested
+                    || release.version == bare
+            })
+            .ok_or_else(|| {
+                MarketplaceError::NotFound(format!(
+                    "no release matches `{requested}`; available latest release: {}",
+                    releases
+                        .iter()
+                        .find(|release| release.latest)
+                        .map(|release| release.tag.as_str())
+                        .unwrap_or("none")
+                ))
+            })?;
+        if release.asset_named(asset_name).is_none() {
+            return Err(MarketplaceError::NotFound(format!(
+                "release `{}` has no `{asset_name}` asset",
+                release.tag
+            )));
+        }
+        return Ok(release);
+    }
+    if let Some(release) = releases
+        .iter()
+        .find(|release| !release.prerelease && release.asset_named(asset_name).is_some())
+    {
+        return Ok(release);
+    }
+    releases
+        .iter()
+        .find(|release| release.asset_named(asset_name).is_some())
+        .ok_or_else(|| {
+            MarketplaceError::NotFound(format!(
+                "plugin has no installable releases containing `{asset_name}`"
+            ))
+        })
 }

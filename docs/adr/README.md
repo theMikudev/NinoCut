@@ -28,3 +28,4 @@ current design; superseding records must reference the one they replace.
 | 0025 | Remaining open codecs (JPEG, Ogg Opus/Vorbis), precision inspection commands, zero-trial skills (M25) |
 | 0026 | Native codec completion (AV1/VP8/HEVC/ProRes/Theora/Vorbis/HE-AAC/WebP/MP3/FLAC/JPEG/Ogg), GPU parity, dynamic mastering and music arranger (M26) |
 | 0027 | User font import and portable Linux GLIBC baseline (M26 addendum) |
+| 0028 | Official NinoCut-MainFX plugin suite, suite manifest schema, and additive official/suite index flags |

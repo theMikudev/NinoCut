@@ -1434,6 +1434,10 @@ pub enum PluginCommand {
         #[arg(long, default_value = "latest", value_name = "TAG")]
         version: String,
 
+        /// Suite plugin id to install; required for suites and rejected for single-effect plugins.
+        #[arg(long, value_name = "ID")]
+        plugin: Option<String>,
+
         /// Marketplace cache directory.
         #[arg(long, value_name = "DIR")]
         cache: Option<PathBuf>,

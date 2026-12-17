@@ -7,6 +7,55 @@ may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- Official multi-effect plugin suite support (ADR 0028) for
+  `theMikudev/NinoCut-MainFX`:
+  - Additive optional `official` and `suite` booleans on
+    `ninocut.marketplace-index/v1` entries (omitted when false to preserve
+    existing index JSON); the indexer reads topic `NinoCut-suite`
+    case-insensitively and marks `official: true` only for the canonical
+    allowlisted `https://github.com/theMikudev/NinoCut-MainFX` repository,
+    while keeping pagination/rate-limit rules, unique repositories, and
+    name/repository sorting. The checked-in root `marketplace.json` contains
+    the MainFX entry (`official: true`, `suite: true`). The marketplace
+    workflow validates optional boolean flags and runs a bash/jq indexer
+    fixture test; search/info expose the flags.
+  - New schema `schemas/plugin-suite.schema.json`
+    (`ninocut.plugin-suite/v1`, embedded in `ninocut-schemas`): non-empty
+    suite `name`, optional `description`/`author`/`license`, non-empty
+    ordered `plugins` (max 256) with nested `ninocut.plugin/v2` manifests and
+    optional safe `.wasm` asset basenames (default `<id>.wasm` when safe);
+    Rust validation rejects duplicate ids/assets, unsafe asset paths, and
+    invalid nested effect manifests.
+  - Marketplace client/CLI suite flows: repository-root `marketplace.json`
+    parsed as single plugin or suite; suite manifests accepted only when the
+    cached index entry has `suite: true` (typed
+    `plugin.marketplace.suite_not_indexed` error naming required topics
+    `NinoCut-suite` and `NinoCut-marketplace`); `marketplace-info` adds
+    `kind`, `official`, `suite`, and suite `suite_metadata`
+    (`name`/`description`/`author`/`license`/`plugins` with
+    `id`/`name`/`effect`/`params`/`asset`, omitting `manifest`);
+    `marketplace-versions` lists suite releases containing at least one suite
+    asset; `marketplace-install` adds `--plugin ID` (required for suites,
+    rejected for single plugins; missing/unknown ids list available ids) and
+    requires the named asset in the chosen release; installation/update verify
+    SHA-256 asset digest when present, BLAKE3, WASM header, and size, and
+    `installed.json` records optional `asset` for suite/single marketplace
+    installs (backward-compatible default none). Suite updates refetch the
+    recorded repository's suite manifest, find the plugin entry/asset, select
+    the requested or latest release containing that asset, preserve `enabled`,
+    and roll back on failure.
+  - Docs/skills: ADR 0028, `docs/plugin-development.md` suite layout and
+    publishing requirements (`marketplace.json`, `plugins/<slug>/` projects
+    with README/`effect.ncut`, per-plugin `Build.exe` builds, `vX.Y.Z`
+    release assets, topics `NinoCut-marketplace` + `NinoCut-suite`),
+    `docs/plugin-sdk.md`, `docs/github-actions.md`,
+    `skills/plugin-usage/SKILL.md`, README, and roadmap updated. Tests cover
+    suite schema/index flags, indexer fixture detection, plugin mock HTTP
+    suite/info/versions/install/update validation, CLI JSON suite flows, and
+    capabilities metadata; existing single-effect behavior remains unchanged.
+
 ## [1.3.0] - 2026-12-17
 
 ### Added

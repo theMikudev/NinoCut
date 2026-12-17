@@ -1,6 +1,7 @@
 //! HTTP GitHub marketplace client: refresh, local search, plugin info,
 //! release versions, install, and update.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -13,9 +14,11 @@ use sha2::{Digest, Sha256};
 use crate::fsutil;
 use crate::hex;
 use crate::manifest::{
-    blake3_hex, validate_wasm_header, PluginManifest, MAX_METADATA_BYTES, PLUGIN_WASM_FILE,
+    blake3_hex, validate_wasm_header, EffectParam, PluginManifest, MAX_METADATA_BYTES,
+    PLUGIN_SCHEMA, PLUGIN_WASM_FILE,
 };
 use crate::registry::{InstalledPlugin, PluginRegistry, MAX_PLUGIN_WASM_BYTES};
+use crate::suite::{PluginSuite, PLUGIN_SUITE_SCHEMA};
 use crate::PluginError;
 
 use super::error::MarketplaceError;
@@ -24,8 +27,8 @@ use super::index::{
     DEFAULT_MARKETPLACE_REPOSITORY,
 };
 use super::release::{
-    build_releases, select_release, GitHubRelease, PluginRelease, MAX_RELEASES,
-    MAX_RELEASE_API_BYTES, MAX_RELEASE_PAGES, RELEASES_PER_PAGE,
+    build_releases, select_release, select_release_for_asset, GitHubRelease, PluginRelease,
+    MAX_RELEASES, MAX_RELEASE_API_BYTES, MAX_RELEASE_PAGES, RELEASES_PER_PAGE,
 };
 
 /// Default GitHub API base.
@@ -132,6 +135,26 @@ pub struct RefreshReport {
     pub meta: PathBuf,
 }
 
+/// One effect plugin listed in a suite repository's marketplace.json.
+#[derive(Debug, Clone, Serialize)]
+pub struct SuitePluginInfo {
+    pub id: String,
+    pub name: String,
+    pub effect: String,
+    pub params: Vec<EffectParam>,
+    pub asset: String,
+}
+
+/// Suite-level metadata and plugins from a suite repository manifest.
+#[derive(Debug, Clone, Serialize)]
+pub struct SuiteMetadata {
+    pub name: String,
+    pub description: String,
+    pub author: String,
+    pub license: String,
+    pub plugins: Vec<SuitePluginInfo>,
+}
+
 /// Validate metadata plus repository information for one marketplace plugin.
 #[derive(Debug, Clone, Serialize)]
 pub struct PluginInfo {
@@ -139,7 +162,13 @@ pub struct PluginInfo {
     pub repository: String,
     pub owner: String,
     pub repo: String,
-    pub manifest: PluginManifest,
+    pub kind: &'static str,
+    pub official: bool,
+    pub suite: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<PluginManifest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suite_metadata: Option<SuiteMetadata>,
 }
 
 /// Release list for one marketplace plugin repository.
@@ -149,7 +178,48 @@ pub struct VersionsReport {
     pub repository: String,
     pub owner: String,
     pub repo: String,
+    pub kind: &'static str,
+    pub official: bool,
+    pub suite: bool,
     pub versions: Vec<PluginRelease>,
+}
+
+enum RepositoryMetadata {
+    Plugin(PluginManifest),
+    Suite(PluginSuite),
+}
+
+#[derive(Debug, Deserialize)]
+struct SchemaProbe {
+    #[serde(default)]
+    schema: String,
+}
+
+fn single_release_assets() -> BTreeSet<String> {
+    BTreeSet::from([PLUGIN_WASM_FILE.to_string()])
+}
+
+fn suite_metadata(suite: &PluginSuite) -> Result<SuiteMetadata, MarketplaceError> {
+    let mut plugins = Vec::with_capacity(suite.plugins.len());
+    for entry in &suite.plugins {
+        let asset = entry
+            .resolved_asset()
+            .map_err(|error| MarketplaceError::Manifest(error.to_string()))?;
+        plugins.push(SuitePluginInfo {
+            id: entry.manifest.id.clone(),
+            name: entry.manifest.name.clone(),
+            effect: entry.manifest.effect.name.clone(),
+            params: entry.manifest.effect.params.clone(),
+            asset,
+        });
+    }
+    Ok(SuiteMetadata {
+        name: suite.name.clone(),
+        description: suite.description.clone(),
+        author: suite.author.clone(),
+        license: suite.license.clone(),
+        plugins,
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -383,37 +453,109 @@ impl MarketplaceClient {
         self.cached_index()?.resolve(selector)
     }
 
-    fn fetch_manifest(&self, repository: &RepositoryRef) -> Result<PluginManifest, MarketplaceError> {
+    fn fetch_repository_metadata(
+        &self,
+        repository: &RepositoryRef,
+    ) -> Result<RepositoryMetadata, MarketplaceError> {
         let url = self.raw_url(repository, "HEAD", "marketplace.json");
         let bytes = self.get_bytes(&url, MAX_METADATA_BYTES, "application/json")?;
         let raw = std::str::from_utf8(&bytes).map_err(|error| {
             MarketplaceError::Manifest(format!("marketplace.json is not UTF-8: {error}"))
         })?;
-        PluginManifest::from_json(raw).map_err(|error| MarketplaceError::Manifest(error.to_string()))
+        let probe: SchemaProbe = serde_json::from_str(raw).map_err(|error| {
+            MarketplaceError::Manifest(format!("invalid marketplace.json JSON: {error}"))
+        })?;
+        match probe.schema.as_str() {
+            PLUGIN_SCHEMA => PluginManifest::from_json(raw)
+                .map(RepositoryMetadata::Plugin)
+                .map_err(|error| MarketplaceError::Manifest(error.to_string())),
+            PLUGIN_SUITE_SCHEMA => PluginSuite::from_json(raw)
+                .map(RepositoryMetadata::Suite)
+                .map_err(|error| MarketplaceError::Manifest(error.to_string())),
+            "" => Err(MarketplaceError::Manifest(format!(
+                "marketplace.json must declare schema `{PLUGIN_SCHEMA}` or `{PLUGIN_SUITE_SCHEMA}`"
+            ))),
+            other => Err(MarketplaceError::Manifest(format!(
+                "unsupported plugin metadata schema `{other}`, expected `{PLUGIN_SCHEMA}` or `{PLUGIN_SUITE_SCHEMA}`"
+            ))),
+        }
+    }
+
+    fn validate_repository_kind(
+        &self,
+        resolved: &ResolvedEntry,
+        metadata: &RepositoryMetadata,
+    ) -> Result<(), MarketplaceError> {
+        match metadata {
+            RepositoryMetadata::Suite(_) if !resolved.suite => {
+                Err(MarketplaceError::SuiteNotIndexed {
+                    repository: resolved.repository.clone(),
+                })
+            }
+            RepositoryMetadata::Plugin(_) if resolved.suite => Err(MarketplaceError::Invalid(format!(
+                "cached marketplace index marks `{}` as a plugin suite but its marketplace.json is a single-effect `{PLUGIN_SCHEMA}` manifest; update the repository topics or run `ninocut plugin marketplace-refresh`",
+                resolved.repository
+            ))),
+            _ => Ok(()),
+        }
     }
 
     /// Fetches and validates repository metadata for a selector.
     pub fn info(&self, selector: &str) -> Result<PluginInfo, MarketplaceError> {
         let resolved = self.resolve(selector)?;
-        let manifest = self.fetch_manifest(&resolved.repository_ref())?;
+        let metadata = self.fetch_repository_metadata(&resolved.repository_ref())?;
+        self.validate_repository_kind(&resolved, &metadata)?;
+        let official = resolved.official;
+        let suite = resolved.suite;
+        let (kind, manifest, suite_metadata) = match metadata {
+            RepositoryMetadata::Plugin(manifest) => ("effect", Some(manifest), None),
+            RepositoryMetadata::Suite(suite_value) => {
+                ("suite", None, Some(suite_metadata(&suite_value)?))
+            }
+        };
         Ok(PluginInfo {
             name: resolved.name,
             repository: resolved.repository,
             owner: resolved.owner,
             repo: resolved.repo,
+            kind,
+            official,
+            suite,
             manifest,
+            suite_metadata,
         })
     }
 
     /// Fetches and sorts installable releases for a selector.
     pub fn versions(&self, selector: &str) -> Result<VersionsReport, MarketplaceError> {
         let resolved = self.resolve(selector)?;
-        let versions = self.fetch_releases(&resolved.repository_ref())?;
+        let repository = resolved.repository_ref();
+        let expected_assets = if resolved.suite {
+            match self.fetch_repository_metadata(&repository)? {
+                RepositoryMetadata::Suite(suite) => suite
+                    .asset_names()
+                    .map_err(|error| MarketplaceError::Manifest(error.to_string()))?
+                    .into_iter()
+                    .collect::<BTreeSet<_>>(),
+                RepositoryMetadata::Plugin(_) => {
+                    return Err(MarketplaceError::Invalid(format!(
+                        "cached marketplace index marks `{}` as a plugin suite but its marketplace.json is a single-effect `{PLUGIN_SCHEMA}` manifest; update the repository topics or run `ninocut plugin marketplace-refresh`",
+                        resolved.repository
+                    )));
+                }
+            }
+        } else {
+            single_release_assets()
+        };
+        let versions = self.fetch_releases(&repository, &expected_assets)?;
         Ok(VersionsReport {
             name: resolved.name,
             repository: resolved.repository,
             owner: resolved.owner,
             repo: resolved.repo,
+            kind: if resolved.suite { "suite" } else { "effect" },
+            official: resolved.official,
+            suite: resolved.suite,
             versions,
         })
     }
@@ -421,6 +563,7 @@ impl MarketplaceClient {
     fn fetch_releases(
         &self,
         repository: &RepositoryRef,
+        expected_assets: &BTreeSet<String>,
     ) -> Result<Vec<PluginRelease>, MarketplaceError> {
         let mut raw = Vec::new();
         let full_name = repository.full_name();
@@ -441,7 +584,7 @@ impl MarketplaceClient {
             }
         }
         raw.truncate(MAX_RELEASES);
-        Ok(build_releases(raw))
+        Ok(build_releases(raw, expected_assets))
     }
 
     /// Downloads, verifies, validates, and installs a marketplace plugin.
@@ -451,31 +594,118 @@ impl MarketplaceClient {
         selector: &str,
         version: Option<&str>,
     ) -> Result<InstalledPlugin, MarketplaceError> {
+        self.install_with_plugin(registry, selector, version, None)
+    }
+
+    /// Downloads, verifies, validates, and installs one marketplace plugin.
+    ///
+    /// Suite repositories require `plugin` selecting one suite plugin id;
+    /// single-effect repositories reject any `plugin` selector.
+    pub fn install_with_plugin(
+        &self,
+        registry: &PluginRegistry,
+        selector: &str,
+        version: Option<&str>,
+        plugin: Option<&str>,
+    ) -> Result<InstalledPlugin, MarketplaceError> {
         let resolved = self.resolve(selector)?;
         let repository = resolved.repository_ref();
-        let manifest = self.fetch_manifest(&repository)?;
-        match registry.get(&manifest.id) {
-            Ok(_) => return Err(MarketplaceError::AlreadyInstalled(manifest.id)),
-            Err(PluginError::NotFound(_)) => {}
-            Err(error) => return Err(error.into()),
+        let metadata = self.fetch_repository_metadata(&repository)?;
+        self.validate_repository_kind(&resolved, &metadata)?;
+        let repository_url = resolved.repository;
+        match metadata {
+            RepositoryMetadata::Plugin(manifest) => {
+                if plugin
+                    .map(str::trim)
+                    .is_some_and(|value| !value.is_empty())
+                {
+                    return Err(MarketplaceError::Invalid(format!(
+                        "--plugin is only valid for suite repositories; `{repository_url}` is a single-effect `{PLUGIN_SCHEMA}` plugin"
+                    )));
+                }
+                match registry.get(&manifest.id) {
+                    Ok(_) => return Err(MarketplaceError::AlreadyInstalled(manifest.id)),
+                    Err(PluginError::NotFound(_)) => {}
+                    Err(error) => return Err(error.into()),
+                }
+                let releases = self.fetch_releases(&repository, &single_release_assets())?;
+                let release = select_release(&releases, version)?;
+                let (wasm, checksum) = self.download_wasm(release)?;
+                let installed = registry.install_from_bytes_with_asset(
+                    &manifest,
+                    &wasm,
+                    &release.version,
+                    Some(&release.tag),
+                    Some(&repository_url),
+                    Some(PLUGIN_WASM_FILE),
+                )?;
+                if !installed.record.checksum.eq_ignore_ascii_case(&checksum) {
+                    return Err(MarketplaceError::Checksum(format!(
+                        "installed checksum {} does not match downloaded payload {checksum}",
+                        installed.record.checksum
+                    )));
+                }
+                Ok(installed)
+            }
+            RepositoryMetadata::Suite(suite) => {
+                let requested = plugin
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty());
+                let Some(requested) = requested else {
+                    return Err(MarketplaceError::Invalid(format!(
+                        "suite repository `{repository_url}` requires --plugin ID; available plugin ids: {}",
+                        suite.plugin_ids().join(", ")
+                    )));
+                };
+                let entry = suite.find_plugin(requested).ok_or_else(|| {
+                    MarketplaceError::Invalid(format!(
+                        "unknown suite plugin `{requested}`; available plugin ids: {}",
+                        suite.plugin_ids().join(", ")
+                    ))
+                })?;
+                let asset = entry
+                    .resolved_asset()
+                    .map_err(|error| MarketplaceError::Manifest(error.to_string()))?;
+                match registry.get(&entry.manifest.id) {
+                    Ok(_) => {
+                        return Err(MarketplaceError::AlreadyInstalled(
+                            entry.manifest.id.clone(),
+                        ));
+                    }
+                    Err(PluginError::NotFound(_)) => {}
+                    Err(error) => return Err(error.into()),
+                }
+                let expected_assets = suite
+                    .asset_names()
+                    .map_err(|error| MarketplaceError::Manifest(error.to_string()))?
+                    .into_iter()
+                    .collect::<BTreeSet<_>>();
+                let releases = self.fetch_releases(&repository, &expected_assets)?;
+                let release = select_release(&releases, version)?;
+                if release.asset_named(&asset).is_none() {
+                    return Err(MarketplaceError::NotFound(format!(
+                        "release `{}` has no `{asset}` asset for suite plugin `{}`",
+                        release.tag, entry.manifest.id
+                    )));
+                }
+                let (wasm, checksum) = self.download_asset(release, &asset)?;
+                let installed = registry.install_from_bytes_with_asset(
+                    &entry.manifest,
+                    &wasm,
+                    &release.version,
+                    Some(&release.tag),
+                    Some(&repository_url),
+                    Some(&asset),
+                )?;
+                if !installed.record.checksum.eq_ignore_ascii_case(&checksum) {
+                    return Err(MarketplaceError::Checksum(format!(
+                        "installed checksum {} does not match downloaded payload {checksum}",
+                        installed.record.checksum
+                    )));
+                }
+                Ok(installed)
+            }
         }
-        let releases = self.fetch_releases(&repository)?;
-        let release = select_release(&releases, version)?;
-        let (wasm, checksum) = self.download_wasm(release)?;
-        let installed = registry.install_from_bytes(
-            &manifest,
-            &wasm,
-            &release.version,
-            Some(&release.tag),
-            Some(&resolved.repository),
-        )?;
-        if !installed.record.checksum.eq_ignore_ascii_case(&checksum) {
-            return Err(MarketplaceError::Checksum(format!(
-                "installed checksum {} does not match downloaded payload {checksum}",
-                installed.record.checksum
-            )));
-        }
-        Ok(installed)
     }
 
     /// Updates an installed marketplace plugin using its recorded repository,
@@ -493,46 +723,111 @@ impl MarketplaceClient {
             ))
         })?;
         let repository = RepositoryRef::parse_url(&repository_url)?;
-        let manifest = self.fetch_manifest(&repository)?;
-        if manifest.id != plugin_id {
-            return Err(MarketplaceError::Invalid(format!(
-                "repository metadata id `{}` does not match installed plugin `{plugin_id}`",
-                manifest.id
-            )));
+        let metadata = self.fetch_repository_metadata(&repository)?;
+        match metadata {
+            RepositoryMetadata::Plugin(manifest) => {
+                if let Ok(index) = self.cached_index() {
+                    if let Ok(resolved) = index.resolve(&repository_url) {
+                        if resolved.suite {
+                            return Err(MarketplaceError::Invalid(format!(
+                                "cached marketplace index marks `{}` as a plugin suite but its marketplace.json is a single-effect `{PLUGIN_SCHEMA}` manifest; update the repository topics or run `ninocut plugin marketplace-refresh`",
+                                resolved.repository
+                            )));
+                        }
+                    }
+                }
+                if manifest.id != plugin_id {
+                    return Err(MarketplaceError::Invalid(format!(
+                        "repository metadata id `{}` does not match installed plugin `{plugin_id}`",
+                        manifest.id
+                    )));
+                }
+                let releases =
+                    self.fetch_releases(&repository, &single_release_assets())?;
+                let release = select_release(&releases, version)?;
+                let (wasm, checksum) = self.download_wasm(release)?;
+                let updated = registry.update_from_bytes_with_asset(
+                    &manifest,
+                    &wasm,
+                    &release.version,
+                    Some(&release.tag),
+                    Some(&repository_url),
+                    Some(PLUGIN_WASM_FILE),
+                )?;
+                if !updated.record.checksum.eq_ignore_ascii_case(&checksum) {
+                    return Err(MarketplaceError::Checksum(format!(
+                        "updated checksum {} does not match downloaded payload {checksum}",
+                        updated.record.checksum
+                    )));
+                }
+                Ok(updated)
+            }
+            RepositoryMetadata::Suite(suite) => {
+                let resolved = self.resolve(&repository_url)?;
+                if !resolved.suite {
+                    return Err(MarketplaceError::SuiteNotIndexed {
+                        repository: resolved.repository,
+                    });
+                }
+                let entry = suite.find_plugin(plugin_id).ok_or_else(|| {
+                    MarketplaceError::Invalid(format!(
+                        "installed plugin `{plugin_id}` is not listed in suite manifest `{}`; available plugin ids: {}",
+                        resolved.repository,
+                        suite.plugin_ids().join(", ")
+                    ))
+                })?;
+                let asset = entry
+                    .resolved_asset()
+                    .map_err(|error| MarketplaceError::Manifest(error.to_string()))?;
+                let expected_assets = suite
+                    .asset_names()
+                    .map_err(|error| MarketplaceError::Manifest(error.to_string()))?
+                    .into_iter()
+                    .collect::<BTreeSet<_>>();
+                let releases = self.fetch_releases(&repository, &expected_assets)?;
+                let release = select_release_for_asset(&releases, version, &asset)?;
+                let (wasm, checksum) = self.download_asset(release, &asset)?;
+                let updated = registry.update_from_bytes_with_asset(
+                    &entry.manifest,
+                    &wasm,
+                    &release.version,
+                    Some(&release.tag),
+                    Some(&repository_url),
+                    Some(&asset),
+                )?;
+                if !updated.record.checksum.eq_ignore_ascii_case(&checksum) {
+                    return Err(MarketplaceError::Checksum(format!(
+                        "updated checksum {} does not match downloaded payload {checksum}",
+                        updated.record.checksum
+                    )));
+                }
+                Ok(updated)
+            }
         }
-        let releases = self.fetch_releases(&repository)?;
-        let release = select_release(&releases, version)?;
-        let (wasm, checksum) = self.download_wasm(release)?;
-        let updated = registry.update_from_bytes(
-            &manifest,
-            &wasm,
-            &release.version,
-            Some(&release.tag),
-            Some(&repository_url),
-        )?;
-        if !updated.record.checksum.eq_ignore_ascii_case(&checksum) {
-            return Err(MarketplaceError::Checksum(format!(
-                "updated checksum {} does not match downloaded payload {checksum}",
-                updated.record.checksum
-            )));
-        }
-        Ok(updated)
     }
 
     fn download_wasm(
         &self,
         release: &PluginRelease,
     ) -> Result<(Vec<u8>, String), MarketplaceError> {
-        let asset = release.wasm_asset().ok_or_else(|| {
+        self.download_asset(release, PLUGIN_WASM_FILE)
+    }
+
+    fn download_asset(
+        &self,
+        release: &PluginRelease,
+        asset_name: &str,
+    ) -> Result<(Vec<u8>, String), MarketplaceError> {
+        let asset = release.asset_named(asset_name).ok_or_else(|| {
             MarketplaceError::NotFound(format!(
-                "release `{}` has no `{PLUGIN_WASM_FILE}` asset",
+                "release `{}` has no `{asset_name}` asset",
                 release.tag
             ))
         })?;
         if let Some(size) = asset.size {
             if size > MAX_PLUGIN_WASM_BYTES {
                 return Err(MarketplaceError::ResourceLimit(format!(
-                    "release `{}` plugin.wasm is {size} bytes, above the {MAX_PLUGIN_WASM_BYTES} byte limit",
+                    "release `{}` asset `{asset_name}` is {size} bytes, above the {MAX_PLUGIN_WASM_BYTES} byte limit",
                     release.tag
                 )));
             }
@@ -540,7 +835,7 @@ impl MarketplaceClient {
         let url = asset.browser_download_url.trim();
         if !(url.starts_with("https://") || url.starts_with("http://")) {
             return Err(MarketplaceError::Invalid(format!(
-                "unsupported plugin.wasm download URL `{url}`"
+                "unsupported {asset_name} download URL `{url}`"
             )));
         }
         let bytes = self.get_bytes(url, MAX_PLUGIN_WASM_BYTES, "application/octet-stream")?;

@@ -31,6 +31,9 @@ jobs:
           curl --version
           jq --version
 
+      - name: Test marketplace indexer fixture
+        run: bash ./.github/scripts/test-index-plugin-marketplace.sh
+
       - name: Rebuild marketplace.json
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -44,9 +47,11 @@ jobs:
             and (.plugins | type == "array")
             and all(.plugins[];
               type == "object"
-              and ((keys | sort) == ["name", "repository"])
+              and (((keys - ["name", "repository", "official", "suite"]) | length) == 0)
               and (.name | type == "string" and length > 0)
               and (.repository | type == "string" and test("^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"))
+              and ((has("official") | not) or (.official | type == "boolean"))
+              and ((has("suite") | not) or (.suite | type == "boolean"))
             )
             and ((.plugins | map(.repository) | length) == (.plugins | map(.repository) | unique | length))
             and (.plugins == (.plugins | sort_by([.name, .repository])))

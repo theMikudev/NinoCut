@@ -63,6 +63,9 @@ pub const CHECKPOINT_SCHEMA: &str = include_str!("../../../schemas/checkpoint.sc
 /// Raw JSON text of the ninocut.plugin/v2 schema.
 pub const PLUGIN_MANIFEST_SCHEMA: &str =
     include_str!("../../../schemas/plugin-manifest.schema.json");
+/// Raw JSON text of the ninocut.plugin-suite/v1 schema.
+pub const PLUGIN_SUITE_SCHEMA: &str =
+    include_str!("../../../schemas/plugin-suite.schema.json");
 /// Raw JSON text of the ninocut.marketplace-index/v1 schema.
 pub const PLUGIN_MARKETPLACE_INDEX_SCHEMA: &str =
     include_str!("../../../schemas/plugin-marketplace-index.schema.json");
@@ -142,6 +145,13 @@ pub const ALL_SCHEMAS: &[SchemaDocument] = &[
         id: "ninocut.plugin/v2",
         title: "NinoCut plugin manifest",
         json: PLUGIN_MANIFEST_SCHEMA,
+    },
+    SchemaDocument {
+        name: "plugin-suite",
+        file: "plugin-suite.schema.json",
+        id: "ninocut.plugin-suite/v1",
+        title: "NinoCut plugin suite manifest",
+        json: PLUGIN_SUITE_SCHEMA,
     },
     SchemaDocument {
         name: "plugin-marketplace-index",
