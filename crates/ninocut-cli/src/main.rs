@@ -35,9 +35,9 @@ use ninocut_core::{
 };
 use ninocut_daemon::{ClientMessage, Request, Response};
 use ninocut_engine::{
-    html_node_has_element, AssetMap, EngineError, HtmlFrameExportOptions, HtmlStates,
-    HtmlTimelineMetadata, InteractionState, Project, RenderOptions, RenderWarning, SceneRenderer,
-    TimelineAudioBuffer, PROJECT_SCHEMA,
+    analyze_audio, html_node_has_element, normalize_to_lufs, AssetMap, AudioAnalysis, EngineError,
+    HtmlFrameExportOptions, HtmlStates, HtmlTimelineMetadata, InteractionState, NormalizeReport,
+    Project, RenderOptions, RenderWarning, SceneRenderer, TimelineAudioBuffer, PROJECT_SCHEMA,
 };
 use ninocut_install::{
     InstallError, InstallLayout, InstallManifest, InstallRequest, Installer, UninstallOptions,
@@ -296,8 +296,28 @@ fn dispatch(
                 Ok(())
             }
         }
-        Command::Capabilities => {
+        Command::Capabilities { command: filter } => {
             let capabilities = capabilities();
+            let capabilities = match filter {
+                Some(filter) => {
+                    let filter = filter.trim();
+                    let filter = filter.replace(' ', ".");
+                    let selected: Vec<Capability> = capabilities
+                        .into_iter()
+                        .filter(|capability| capability.command == filter)
+                        .collect();
+                    if selected.is_empty() {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::NotFound,
+                            format!(
+                                "unknown capability `{filter}`; run `ninocut capabilities --json` for the full list"
+                            ),
+                        ));
+                    }
+                    selected
+                }
+                None => capabilities,
+            };
             if output.is_json() {
                 output.success("capabilities", &capabilities)
             } else {
@@ -339,6 +359,7 @@ fn dispatch(
         Command::Asset { command } => editor::dispatch_asset(command, session_id, output),
         Command::Animation { command } => editor::dispatch_animation(command, session_id, output),
         Command::Timeline { command } => editor::dispatch_timeline(command, session_id, output),
+        Command::Audio { command } => editor::dispatch_audio(command, session_id, output),
         Command::Session { command } => dispatch_session(command, session_id, output),
         Command::Checkpoint { command } => dispatch_checkpoint(command, session_id, output),
         Command::Render { command } => dispatch_render(command, session_id, output),
@@ -378,6 +399,8 @@ fn dispatch(
             output: output_dir,
             fps,
             backend,
+            width,
+            height,
         } => dispatch_capture(
             project,
             frame,
@@ -385,6 +408,8 @@ fn dispatch(
             output_dir,
             fps.as_deref(),
             &backend,
+            width,
+            height,
             session_id,
             output,
         ),
@@ -397,6 +422,12 @@ fn dispatch(
             evidence: evidence_dir,
             fps,
             backend,
+            values,
+            sheet,
+            step,
+            columns,
+            cell_width,
+            cell_height,
         } => dispatch_inspect(
             project,
             frame,
@@ -406,6 +437,12 @@ fn dispatch(
             evidence_dir,
             fps.as_deref(),
             &backend,
+            values,
+            sheet,
+            step,
+            columns,
+            cell_width,
+            cell_height,
             session_id,
             output,
         ),
@@ -418,6 +455,21 @@ struct Status {
     version: &'static str,
     engine: EngineStatus,
     installation: InstallationStatus,
+    fonts: FontStatus,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct FontStatus {
+    source: String,
+    faces: usize,
+    face_count: usize,
+    families: usize,
+    family_count: usize,
+    family_names: Vec<String>,
+    ninocut_fonts: Option<String>,
+    sources: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -447,6 +499,7 @@ impl Status {
                 root: root.display().to_string(),
                 exists,
             },
+            fonts: font_status(),
         }
     }
 
@@ -465,14 +518,198 @@ impl Status {
             "install root: {} ({})",
             self.installation.root, suffix
         );
+        match &self.fonts.error {
+            Some(error) => println!(
+                "fonts:        {} - error: {error}",
+                self.fonts.source
+            ),
+            None => println!(
+                "fonts:        {} - {} face(s), {} family(ies) from {}",
+                self.fonts.source,
+                self.fonts.faces,
+                self.fonts.families,
+                if self.fonts.sources.is_empty() {
+                    "none".to_string()
+                } else {
+                    self.fonts.sources.join(", ")
+                }
+            ),
+        }
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
+struct CapabilityArg {
+    name: String,
+    long: Option<String>,
+    short: Option<String>,
+    value_name: Option<String>,
+    takes_value: bool,
+    required: bool,
+    positional: bool,
+    global: bool,
+    default: Option<String>,
+    possible_values: Vec<String>,
+    help: Option<String>,
+    aliases: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 struct Capability {
     command: String,
     summary: String,
     implemented: bool,
+    requires_session: bool,
+    mutating: bool,
+    flags: Vec<CapabilityArg>,
+}
+
+fn capability_path_requires_session(path: &str) -> bool {
+    if matches!(
+        path,
+        "version"
+            | "status"
+            | "capabilities"
+            | "install"
+            | "uninstall"
+            | "update"
+            | "start"
+            | "stop"
+            | "logs"
+            | "resources"
+            | "get-skills"
+    ) {
+        return false;
+    }
+    if matches!(path, "ui" | "help") {
+        return false;
+    }
+    if path == "ai" || path == "ai.providers" || path.starts_with("ai.models") {
+        return false;
+    }
+    if path == "session" || path.starts_with("session.") {
+        return false;
+    }
+    if path == "plugin" || path.starts_with("plugin.") {
+        return false;
+    }
+    true
+}
+
+fn capability_path_is_mutating(path: &str) -> bool {
+    if matches!(
+        path,
+        "version"
+            | "status"
+            | "capabilities"
+            | "resources"
+            | "logs"
+            | "render.status"
+            | "inspect"
+            | "ai.providers"
+            | "timeline.audio"
+            | "codec.probe"
+            | "audio.analyze"
+            | "checkpoint.compare"
+    ) {
+        return false;
+    }
+    if let Some(last) = path.rsplit('.').next() {
+        if matches!(
+            last,
+            "list"
+                | "show"
+                | "bounds"
+                | "tree"
+                | "info"
+                | "validate"
+                | "probe"
+                | "analyze"
+                | "search"
+                | "versions"
+                | "providers"
+                | "presets"
+                | "compare"
+        ) {
+            return false;
+        }
+    }
+    if matches!(
+        path,
+        "project"
+            | "node"
+            | "node.mask"
+            | "node.effect"
+            | "asset"
+            | "animation"
+            | "animation.clip"
+            | "animation.channel"
+            | "animation.keyframe"
+            | "animation.modifier"
+            | "timeline"
+            | "timeline.track"
+            | "timeline.clip"
+            | "timeline.transition"
+            | "timeline.marker"
+            | "render"
+            | "codec"
+            | "audio"
+            | "ai"
+            | "ai.models"
+            | "session"
+            | "plugin"
+            | "checkpoint"
+            | "capture"
+    ) {
+        return false;
+    }
+    true
+}
+
+fn capability_arg(arg: &clap::Arg) -> CapabilityArg {
+    let takes_value = arg.get_action().takes_values();
+    let value_name = if takes_value {
+        arg.get_value_names()
+            .and_then(|names| names.first())
+            .map(ToString::to_string)
+    } else {
+        None
+    };
+    let default = arg
+        .get_default_values()
+        .first()
+        .map(|value| value.to_string_lossy().into_owned());
+    let mut aliases: Vec<String> = arg
+        .get_visible_aliases()
+        .map(|aliases| aliases.iter().map(ToString::to_string).collect())
+        .unwrap_or_default();
+    if let Some(hidden) = arg.get_aliases() {
+        for alias in hidden {
+            let alias = alias.to_string();
+            if !aliases.contains(&alias) {
+                aliases.push(alias);
+            }
+        }
+    }
+    aliases.sort();
+    CapabilityArg {
+        name: arg.get_id().as_str().to_string(),
+        long: arg.get_long().map(str::to_string),
+        short: arg.get_short().map(|value| value.to_string()),
+        value_name,
+        takes_value,
+        required: arg.is_required_set(),
+        positional: arg.is_positional(),
+        global: arg.is_global_set(),
+        default,
+        possible_values: arg
+            .get_possible_values()
+            .into_iter()
+            .map(|value| value.get_name().to_string())
+            .collect(),
+        help: arg.get_help().map(ToString::to_string),
+        aliases,
+    }
 }
 
 fn capabilities() -> Vec<Capability> {
@@ -551,17 +788,25 @@ fn capabilities() -> Vec<Capability> {
         "animation.clip.remove",
         "animation.clip.list",
         "animation.clip.show",
+        "animation.clip.update",
+        "animation.clip.duplicate",
+        "animation.clip.stagger",
         "animation.channel.add",
         "animation.channel.remove",
         "animation.channel.list",
+        "animation.channel.shift",
         "animation.keyframe.add",
         "animation.keyframe.update",
         "animation.keyframe.remove",
         "animation.keyframe.list",
+        "animation.modifier.list",
+        "animation.modifier.add",
+        "animation.modifier.remove",
         "timeline.info",
         "timeline.create",
         "timeline.set-duration",
         "timeline.set-in-out",
+        "timeline.audio",
         "timeline.track.add",
         "timeline.track.update",
         "timeline.track.remove",
@@ -592,31 +837,64 @@ fn capabilities() -> Vec<Capability> {
         "resources",
         "render.stop",
         "render.status",
+        "audio.synth",
+        "audio.analyze",
     ];
 
-    fn walk(command: &clap::Command, prefix: &str, capabilities: &mut Vec<Capability>) {
+    fn walk(
+        command: &clap::Command,
+        prefix: &str,
+        globals: &[CapabilityArg],
+        capabilities: &mut Vec<Capability>,
+    ) {
         for subcommand in command.get_subcommands() {
             let path = if prefix.is_empty() {
                 subcommand.get_name().to_string()
             } else {
                 format!("{prefix}.{}", subcommand.get_name())
             };
+            let mut flags: Vec<CapabilityArg> = subcommand
+                .get_arguments()
+                .map(capability_arg)
+                .collect();
+            for global in globals {
+                let duplicate = flags.iter().any(|flag| {
+                    (flag.long.is_some() && flag.long == global.long)
+                        || (flag.long.is_none() && flag.name == global.name)
+                });
+                if !duplicate {
+                    flags.push(global.clone());
+                }
+            }
             capabilities.push(Capability {
                 implemented: IMPLEMENTED.contains(&path.as_str()),
+                requires_session: capability_path_requires_session(&path),
+                mutating: capability_path_is_mutating(&path),
+                flags,
                 command: path.clone(),
                 summary: subcommand
                     .get_about()
                     .map(ToString::to_string)
                     .unwrap_or_default(),
             });
-            walk(subcommand, &path, capabilities);
+            walk(subcommand, &path, globals, capabilities);
         }
     }
 
+    let root = Cli::command();
+    let root_flags: Vec<CapabilityArg> = root.get_arguments().map(capability_arg).collect();
+    let globals: Vec<CapabilityArg> = root
+        .get_arguments()
+        .filter(|arg| arg.is_global_set())
+        .map(capability_arg)
+        .collect();
     let mut capabilities = Vec::new();
-    walk(&Cli::command(), "", &mut capabilities);
+    walk(&root, "", &globals, &mut capabilities);
     capabilities.push(Capability {
         implemented: true,
+        requires_session: false,
+        mutating: true,
+        flags: root_flags,
         command: "get-skills".to_string(),
         summary: "Write bundled agent skills into --dir and exit".to_string(),
     });
@@ -729,8 +1007,14 @@ fn decode_native_audio(
                 .map(|(_, audio)| audio)
                 .map_err(|error| error.to_string())
         }
+        ninocut_codec::ContainerFormat::Mp3 => ninocut_codec::decode_mp3(&bytes)
+            .map(Some)
+            .map_err(|error| error.to_string()),
+        ninocut_codec::ContainerFormat::Flac => ninocut_codec::decode_flac(&bytes)
+            .map(Some)
+            .map_err(|error| error.to_string()),
         _ => Err(
-            "unsupported audio container; native decoding supports WAV, MP4, AVI, and WebM"
+            "unsupported audio container; native decoding supports WAV, MP3, FLAC, MP4, AVI, and WebM"
                 .to_string(),
         ),
     }
@@ -2371,8 +2655,8 @@ fn dispatch_project(
         ProjectCommand::Update { edit, project } => {
             editor::project::update(edit, project, session_id, output)
         }
-        ProjectCommand::Validate { project } => {
-            editor::project::validate(project, session_id, output)
+        ProjectCommand::Validate { project, stats } => {
+            editor::project::validate(project, stats, session_id, output)
         }
         ProjectCommand::Save { project } => {
             editor::project::save(project, session_id, output)
@@ -2688,10 +2972,10 @@ fn parse_color(value: &str) -> Result<ninocut_core::Color, ErrorInfo> {
 }
 fn parse_vec3(value: &str) -> Result<ninocut_core::Vec3, ErrorInfo> {
     let parts: Vec<&str> = value.split(',').map(str::trim).collect();
-    if parts.len() != 3 {
+    if parts.len() != 2 && parts.len() != 3 {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
-            format!("`{value}` must be x,y,z"),
+            format!("`{value}` must be x,y,z or x,y (z defaults to 0)"),
         ));
     }
     let mut numbers = [0.0f32; 3];
@@ -2699,13 +2983,13 @@ fn parse_vec3(value: &str) -> Result<ninocut_core::Vec3, ErrorInfo> {
         numbers[index] = part.parse::<f32>().map_err(|_| {
             ErrorInfo::new(
                 ErrorCode::InvalidArgument,
-                format!("`{value}` must be x,y,z with finite numbers"),
+                format!("`{value}` must be x,y,z or x,y with finite numbers"),
             )
         })?;
         if !numbers[index].is_finite() {
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
-                format!("`{value}` must be x,y,z with finite numbers"),
+                format!("`{value}` must be x,y,z or x,y with finite numbers"),
             ));
         }
     }
@@ -3417,6 +3701,32 @@ struct RenderSummary {
     split_devices: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     limiter: Option<resource_runtime::LimiterReport>,
+    encoding: EncodingSummary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio: Option<RenderAudioSummary>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct EncodingSummary {
+    video_quality: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio_bitrate_kbps: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preset: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct RenderAudioSummary {
+    source: String,
+    analysis: AudioAnalysis,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    analysis_before: Option<AudioAnalysis>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    normalization: Option<NormalizeReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pre_clamp_peak: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clipped_samples: Option<usize>,
 }
 
 fn dispatch_render(
@@ -3440,6 +3750,12 @@ fn dispatch_render(
             fps,
             backend,
             split,
+            strict_warnings,
+            video_quality,
+            audio_bitrate,
+            encoding_preset,
+            normalize_audio,
+            target_lufs,
         } => render_start(
             project,
             output_path,
@@ -3455,6 +3771,12 @@ fn dispatch_render(
             fps.as_deref(),
             &backend,
             split,
+            strict_warnings,
+            video_quality,
+            audio_bitrate,
+            encoding_preset,
+            normalize_audio,
+            target_lufs,
             session_id,
             output,
         ),
@@ -3508,9 +3830,52 @@ fn render_start(
     fps: Option<&str>,
     backend: &str,
     split: Option<u32>,
+    strict_warnings: bool,
+    video_quality: Option<u8>,
+    audio_bitrate: Option<u16>,
+    encoding_preset: Option<String>,
+    normalize_audio: bool,
+    target_lufs: f32,
     session_id: Option<&str>,
     output: Output,
 ) -> Result<(), ErrorInfo> {
+    if let Some(value) = video_quality {
+        if !(1..=100).contains(&value) {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("--video-quality must be between 1 and 100, got {value}"),
+            ));
+        }
+    }
+    if let Some(value) = audio_bitrate {
+        if !(16..=192).contains(&value) {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("--audio-bitrate must be between 16 and 192 kbps, got {value}"),
+            ));
+        }
+    }
+    let preset_values = match encoding_preset.as_deref() {
+        Some(preset) => match preset.trim().to_ascii_lowercase().as_str() {
+            "web" => Some((55u8, 96u16)),
+            "balanced" => Some((70u8, 128u16)),
+            "high" => Some((85u8, 168u16)),
+            other => {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("unknown encoding preset `{other}`; use web, balanced, or high"),
+                ));
+            }
+        },
+        None => None,
+    };
+    let preset_name = encoding_preset.map(|preset| preset.trim().to_ascii_lowercase());
+    if normalize_audio && (!target_lufs.is_finite() || !(-70.0..=-5.0).contains(&target_lufs)) {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "target_lufs must be finite and within -70..=-5 LUFS",
+        ));
+    }
     let project = resolve_project_path(project, session_id)?;
     let session_record = active_session(session_id)?;
     let audio = audio
@@ -3521,6 +3886,16 @@ fn render_start(
     let scene = &input.scene;
     let quality = quality.unwrap_or_else(|| "final".to_string());
     let scale = quality_scale(&quality)?;
+    let preset_quality = native_quality(&quality)?;
+    let effective_video_quality = video_quality
+        .or_else(|| preset_values.map(|(quality, _)| quality))
+        .unwrap_or(preset_quality);
+    let effective_audio_bitrate_kbps = audio_bitrate.or_else(|| preset_values.map(|(_, bitrate)| bitrate));
+    let encoding_summary = EncodingSummary {
+        video_quality: effective_video_quality,
+        audio_bitrate_kbps: effective_audio_bitrate_kbps,
+        preset: preset_name,
+    };
     let base_width = (scene.width() * scale).round().max(1.0) as u32;
     let base_height = (scene.height() * scale).round().max(1.0) as u32;
     let (width, height) = match (width, height) {
@@ -3654,14 +4029,10 @@ fn render_start(
                 "--split does not support --effect-plugin; render the effect in a separate pass",
             ));
         }
-        let scene_width = scene.width().round().max(1.0) as u32;
-        let scene_height = scene.height().round().max(1.0) as u32;
-        if width != scene_width || height != scene_height {
+        if width == 0 || height == 0 {
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
-                format!(
-                    "--split workers render at the native scene size ({scene_width}x{scene_height}); use --quality final or pass --width {scene_width} --height {scene_height}"
-                ),
+                "output dimensions must be positive",
             ));
         }
         if end - start < u64::from(jobs) {
@@ -3692,6 +4063,7 @@ fn render_start(
         .transpose()?;
     let mut split_report: Option<SplitReport> = None;
 
+    let mut audio_summary: Option<RenderAudioSummary> = None;
     if extension == "png" {
         let rendered = render_timeline_frame(
             &renderer,
@@ -3702,12 +4074,36 @@ fn render_start(
             options,
             &mut warnings,
         )?;
+        if strict_warnings {
+            strict_warnings_error(&warnings)?;
+        }
         let frame = match post_effect.as_mut() {
             Some(effect) => effect.apply(&rendered.frame)?,
             None => rendered.frame,
         };
         frame.save_png(&output_path).map_err(render_error)?;
     } else if extension == "mp4" {
+        let mut prepared_audio = prepare_render_audio(
+            &input,
+            &mut media,
+            audio.as_deref(),
+            start,
+            end,
+            frame_rate,
+            normalize_audio,
+            target_lufs,
+            &mut warnings,
+        )?;
+        let mux_audio = prepared_audio.mux_path.clone();
+        let audio_bitrate_bps = match effective_audio_bitrate_kbps {
+            Some(kbps) => Some(u32::from(kbps) * 1000),
+            None if video_quality.is_some() => Some(
+                32_000u32
+                    .saturating_add(u32::from(preset_quality).saturating_mul(1_600))
+                    .clamp(16_000, 192_000),
+            ),
+            None => None,
+        };
         if let Some(jobs) = split {
             split_report = Some(render_split_mp4(
                 SplitRenderRequest {
@@ -3717,37 +4113,20 @@ fn render_start(
                     output: &output_path,
                     start,
                     end,
-                    quality: &quality,
                     backend,
-                    audio: audio.as_deref(),
                     work_root: &session_record.folder,
+                    width,
+                    height,
+                    video_quality: effective_video_quality,
+                    audio_bitrate_bps,
+                    mux_audio: mux_audio.as_deref(),
+                    strict_warnings,
                 },
                 &input,
-                &mut media,
                 frame_rate,
                 &mut warnings,
             )?);
         } else {
-            let timeline_audio = TemporaryAudio::new(if audio.is_some() {
-                None
-            } else if let Some(source) = input.timeline.as_ref() {
-                mix_timeline_audio(
-                    &input,
-                    source,
-                    &mut media,
-                    start,
-                    end,
-                    frame_rate,
-                    &mut warnings,
-                )?
-            } else {
-                None
-            });
-            let mux_audio: Option<&Path> = if audio.is_some() {
-                audio.as_deref()
-            } else {
-                timeline_audio.as_path()
-            };
             let mut frames = Vec::new();
             for frame_index in start..end {
                 let frame_started = std::time::Instant::now();
@@ -3769,8 +4148,19 @@ fn render_start(
                     limiter.throttle_after_frame(&renderer, frame_started.elapsed())?;
                 }
             }
-            encode_native_mp4(&frames, frame_rate, &quality, mux_audio, &output_path)?;
+            if strict_warnings {
+                strict_warnings_error(&warnings)?;
+            }
+            encode_native_mp4_with_options(
+                &frames,
+                frame_rate,
+                effective_video_quality,
+                audio_bitrate_bps,
+                mux_audio.as_deref(),
+                &output_path,
+            )?;
         }
+        audio_summary = prepared_audio.summary.take();
     } else {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
@@ -3794,6 +4184,8 @@ fn render_start(
             .as_ref()
             .map(|report| report.devices.clone()),
         limiter: limiter.as_ref().map(resource_runtime::SampledLimiter::report),
+        encoding: encoding_summary,
+        audio: audio_summary,
     };
     if output.is_json() {
         output.success("render.start", &summary)
@@ -3853,10 +4245,14 @@ struct SplitRenderRequest<'a> {
     output: &'a Path,
     start: u64,
     end: u64,
-    quality: &'a str,
     backend: &'a str,
-    audio: Option<&'a Path>,
     work_root: &'a Path,
+    width: u32,
+    height: u32,
+    video_quality: u8,
+    audio_bitrate_bps: Option<u32>,
+    mux_audio: Option<&'a Path>,
+    strict_warnings: bool,
 }
 
 /// Equal contiguous chunks in merge order. The first `remainder` chunks get
@@ -3964,10 +4360,10 @@ impl Drop for SplitWorkers {
 fn render_split_mp4(
     request: SplitRenderRequest<'_>,
     input: &LoadedInput,
-    media: &mut MediaContext,
     frame_rate: FrameRate,
     warnings: &mut Vec<RenderWarning>,
 ) -> Result<SplitReport, ErrorInfo> {
+    let _ = input;
     let mut chunks = plan_split_chunks(request.start, request.end, request.jobs);
     let devices: Vec<String> = std::env::var("NINOCUT_GPU_DEVICES")
         .unwrap_or_default()
@@ -4009,6 +4405,10 @@ fn render_split_mp4(
             ))
             .arg("--backend")
             .arg(request.backend)
+            .arg("--width")
+            .arg(request.width.to_string())
+            .arg("--height")
+            .arg(request.height.to_string())
             .arg("--json")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -4033,27 +4433,9 @@ fn render_split_mp4(
         verify_split_chunk_files(&directory, &chunk)?;
     }
 
-    // Timeline audio is mixed once for the whole range, never per worker.
-    let timeline_audio = TemporaryAudio::new(if request.audio.is_some() {
-        None
-    } else if let Some(timeline) = input.timeline.as_ref() {
-        mix_timeline_audio(
-            input,
-            timeline,
-            media,
-            request.start,
-            request.end,
-            frame_rate,
-            warnings,
-        )?
-    } else {
-        None
-    });
-    let mux_audio: Option<&Path> = if request.audio.is_some() {
-        request.audio
-    } else {
-        timeline_audio.as_path()
-    };
+    if request.strict_warnings {
+        strict_warnings_error(warnings)?;
+    }
 
     let mut frames = Vec::new();
     for chunk in &chunks {
@@ -4064,11 +4446,12 @@ fn render_split_mp4(
             frames.push(frame);
         }
     }
-    encode_native_mp4(
+    encode_native_mp4_with_options(
         &frames,
         frame_rate,
-        request.quality,
-        mux_audio,
+        request.video_quality,
+        request.audio_bitrate_bps,
+        request.mux_audio,
         request.output,
     )?;
 
@@ -4291,6 +4674,8 @@ fn dispatch_capture(
     output_directory: Option<PathBuf>,
     fps: Option<&str>,
     backend: &str,
+    width: Option<u32>,
+    height: Option<u32>,
     session_id: Option<&str>,
     output: Output,
 ) -> Result<(), ErrorInfo> {
@@ -4329,8 +4714,30 @@ fn dispatch_capture(
     std::fs::create_dir_all(&output_directory)
         .map_err(|error| ErrorInfo::io("create capture directory", error))?;
 
-    let width = scene.width().round().max(1.0) as u32;
-    let height = scene.height().round().max(1.0) as u32;
+    let scene_width = scene.width().round().max(1.0) as u32;
+    let scene_height = scene.height().round().max(1.0) as u32;
+    let (width, height) = match (width, height) {
+        (Some(width), Some(height)) => (width, height),
+        (Some(width), None) => (
+            width,
+            (width as f32 / scene_width as f32 * scene_height as f32)
+                .round()
+                .max(1.0) as u32,
+        ),
+        (None, Some(height)) => (
+            (height as f32 / scene_height as f32 * scene_width as f32)
+                .round()
+                .max(1.0) as u32,
+            height,
+        ),
+        (None, None) => (scene_width, scene_height),
+    };
+    if width == 0 || height == 0 {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "output dimensions must be positive",
+        ));
+    }
     let options = RenderOptions {
         width: Some(width),
         height: Some(height),
@@ -4387,19 +4794,158 @@ fn dispatch_capture(
     }
 }
 
-fn mix_timeline_audio(
+struct PreparedRenderAudio {
+    mux_path: Option<PathBuf>,
+    temporary: Option<TemporaryAudio>,
+    summary: Option<RenderAudioSummary>,
+}
+
+fn pcm16_to_f32(samples: &[i16]) -> Vec<f32> {
+    samples
+        .iter()
+        .map(|sample| f32::from(*sample) / 32768.0)
+        .collect()
+}
+
+fn f32_to_pcm16(samples: &[f32]) -> Vec<i16> {
+    samples
+        .iter()
+        .map(|sample| {
+            if !sample.is_finite() {
+                return 0;
+            }
+            (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16
+        })
+        .collect()
+}
+
+fn write_temp_audio_wav(audio: &ninocut_codec::AudioBuffer) -> Result<TemporaryAudio, ErrorInfo> {
+    static AUDIO_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let wav = ninocut_codec::encode_wav_pcm16(audio).map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::Internal,
+            format!("encode temporary audio WAV: {error}"),
+        )
+    })?;
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| ErrorInfo::new(ErrorCode::Internal, format!("system clock: {error}")))?
+        .as_nanos();
+    let counter = AUDIO_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "ninocut-render-audio-{}-{unique}-{counter}.wav",
+        std::process::id()
+    ));
+    std::fs::write(&path, wav).map_err(|error| ErrorInfo::io("write temporary audio WAV", error))?;
+    Ok(TemporaryAudio::new(Some(path)))
+}
+
+fn prepare_render_audio(
     input: &LoadedInput,
-    timeline: &ninocut_anim::Timeline,
     media: &mut MediaContext,
+    external_audio: Option<&Path>,
     start: u64,
     end: u64,
     frame_rate: FrameRate,
+    normalize_audio: bool,
+    target_lufs: f32,
     warnings: &mut Vec<RenderWarning>,
-) -> Result<Option<PathBuf>, ErrorInfo> {
+) -> Result<PreparedRenderAudio, ErrorInfo> {
+    if let Some(path) = external_audio {
+        let bytes = std::fs::read(path)
+            .map_err(|error| ErrorInfo::io("read external audio soundtrack", error))?;
+        let audio = ninocut_codec::decode_wav_pcm16(&bytes).map_err(|error| {
+            ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "MP4 audio soundtrack {} must be a PCM16 WAV file: {error}",
+                    path.display()
+                ),
+            )
+        })?;
+        let channels = audio.channels();
+        if channels == 0 || channels > 2 {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "audio analysis supports mono or stereo audio, got {channels} channels"
+                ),
+            ));
+        }
+        let sample_rate = audio.sample_rate();
+        let original_f32 = pcm16_to_f32(audio.samples());
+        let mut analysis_before = None;
+        let mut normalization = None;
+        let analysis;
+        let mux_path;
+        let temporary;
+        if normalize_audio {
+            let before = analyze_audio(&original_f32, sample_rate, channels).map_err(engine_error)?;
+            let mut working = original_f32.clone();
+            let report = normalize_to_lufs(&mut working, sample_rate, channels, target_lufs, -1.0)
+                .map_err(engine_error)?;
+            let normalized_pcm = f32_to_pcm16(&working);
+            let normalized_audio =
+                ninocut_codec::AudioBuffer::new(sample_rate, channels, normalized_pcm).map_err(
+                    |error| {
+                        ErrorInfo::new(
+                            ErrorCode::Internal,
+                            format!("normalized audio buffer: {error}"),
+                        )
+                    },
+                )?;
+            let temp = write_temp_audio_wav(&normalized_audio)?;
+            let final_f32 = pcm16_to_f32(normalized_audio.samples());
+            analysis = analyze_audio(&final_f32, sample_rate, channels).map_err(engine_error)?;
+            analysis_before = Some(before);
+            normalization = Some(report);
+            mux_path = temp.as_path().map(Path::to_path_buf);
+            temporary = Some(temp);
+        } else {
+            analysis = analyze_audio(&original_f32, sample_rate, channels).map_err(engine_error)?;
+            mux_path = Some(path.to_path_buf());
+            temporary = None;
+        }
+        if analysis.clipping {
+            warnings.push(RenderWarning {
+                node: None,
+                code: "audio_clipping".to_string(),
+                message: format!(
+                    "audio clipping detected in {} sample(s)",
+                    analysis.clipped_samples
+                ),
+            });
+        }
+        let summary = RenderAudioSummary {
+            source: "file".to_string(),
+            analysis,
+            analysis_before,
+            normalization,
+            pre_clamp_peak: None,
+            clipped_samples: None,
+        };
+        return Ok(PreparedRenderAudio {
+            mux_path,
+            temporary,
+            summary: Some(summary),
+        });
+    }
+
+    let Some(timeline) = input.timeline.as_ref() else {
+        return Ok(PreparedRenderAudio {
+            mux_path: None,
+            temporary: None,
+            summary: None,
+        });
+    };
     let start_time = ninocut_core::Time::from_frames(start, frame_rate);
     let end_time = ninocut_core::Time::from_frames(end, frame_rate);
     if end_time.as_seconds() <= start_time.as_seconds() {
-        return Ok(None);
+        return Ok(PreparedRenderAudio {
+            mux_path: None,
+            temporary: None,
+            summary: None,
+        });
     }
     let mut source_warnings: Vec<RenderWarning> = Vec::new();
     let mix = {
@@ -4456,40 +5002,95 @@ fn mix_timeline_audio(
     };
     append_warnings(warnings, source_warnings);
     let Some(mix) = mix else {
-        return Ok(None);
+        return Ok(PreparedRenderAudio {
+            mux_path: None,
+            temporary: None,
+            summary: None,
+        });
     };
     let mixed_clips = mix.mixed_clips;
     let sample_rate = mix.sample_rate;
     let channels = mix.channels;
-    let pcm = mix.to_pcm16();
+    let pre_clamp_peak = mix.pre_clamp_peak;
+    let clipped_samples = mix.clipped_samples;
+    let pre_pcm = mix.to_pcm16();
+    let pre_f32 = pcm16_to_f32(&pre_pcm);
     append_warnings(warnings, mix.warnings);
     if mixed_clips == 0 {
-        return Ok(None);
+        return Ok(PreparedRenderAudio {
+            mux_path: None,
+            temporary: None,
+            summary: None,
+        });
     }
-    let audio = ninocut_codec::AudioBuffer::new(sample_rate, channels, pcm).map_err(
-        |error| {
+    let mut analysis_before = None;
+    let mut normalization = None;
+    let final_pcm = if normalize_audio {
+        let before = analyze_audio(&pre_f32, sample_rate, channels).map_err(engine_error)?;
+        let mut working = pre_f32.clone();
+        let report = normalize_to_lufs(&mut working, sample_rate, channels, target_lufs, -1.0)
+            .map_err(engine_error)?;
+        analysis_before = Some(before);
+        normalization = Some(report);
+        f32_to_pcm16(&working)
+    } else {
+        pre_pcm
+    };
+    let final_audio = ninocut_codec::AudioBuffer::new(sample_rate, channels, final_pcm)
+        .map_err(|error| {
             ErrorInfo::new(
                 ErrorCode::Internal,
                 format!("timeline audio buffer: {error}"),
             )
-        },
-    )?;
-    let wav = ninocut_codec::encode_wav_pcm16(&audio).map_err(|error| {
-        ErrorInfo::new(
-            ErrorCode::Internal,
-            format!("encode timeline audio: {error}"),
-        )
-    })?;
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|error| ErrorInfo::new(ErrorCode::Internal, format!("system clock: {error}")))?
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!(
-        "ninocut-timeline-audio-{}-{unique}.wav",
-        std::process::id()
-    ));
-    std::fs::write(&path, wav).map_err(|error| ErrorInfo::io("write timeline audio", error))?;
-    Ok(Some(path))
+        })?;
+    let temp = write_temp_audio_wav(&final_audio)?;
+    let final_f32 = pcm16_to_f32(final_audio.samples());
+    let analysis = analyze_audio(&final_f32, sample_rate, channels).map_err(engine_error)?;
+    if analysis.clipping || clipped_samples > 0 {
+        let count = analysis.clipped_samples.max(clipped_samples);
+        warnings.push(RenderWarning {
+            node: None,
+            code: "audio_clipping".to_string(),
+            message: format!(
+                "audio clipping detected in {count} sample(s) (pre-clamp peak {pre_clamp_peak:.4})"
+            ),
+        });
+    }
+    let summary = RenderAudioSummary {
+        source: "timeline".to_string(),
+        analysis,
+        analysis_before,
+        normalization,
+        pre_clamp_peak: Some(pre_clamp_peak),
+        clipped_samples: Some(clipped_samples),
+    };
+    let mux_path = temp.as_path().map(Path::to_path_buf);
+    Ok(PreparedRenderAudio {
+        mux_path,
+        temporary: Some(temp),
+        summary: Some(summary),
+    })
+}
+
+fn strict_warnings_error(warnings: &[RenderWarning]) -> Result<(), ErrorInfo> {
+    if warnings.is_empty() {
+        return Ok(());
+    }
+    let mut codes: Vec<String> = Vec::new();
+    for warning in warnings {
+        if !codes.contains(&warning.code) {
+            codes.push(warning.code.clone());
+        }
+    }
+    let shown: Vec<String> = codes.into_iter().take(5).collect();
+    Err(ErrorInfo::new(
+        ErrorCode::InvalidState,
+        format!(
+            "render produced {} warning(s) with --strict-warnings ({}); no output was written",
+            warnings.len(),
+            shown.join(", ")
+        ),
+    ))
 }
 
 fn render_timeline_frame(
@@ -4524,15 +5125,92 @@ fn render_timeline_frame(
     append_warnings(warnings, rendered.warnings.clone());
     Ok(rendered)
 }
-fn bundled_font_book() -> Option<ninocut_text::FontBook> {
-    let override_dir = std::env::var_os("NINOCUT_FONTS").map(PathBuf::from);
+fn fonts_override_dir() -> Option<PathBuf> {
+    std::env::var_os("NINOCUT_FONTS")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+const EMBEDDED_FONT_LABEL: &str = "embedded:NotoSans-Regular.ttf";
+
+fn load_embedded_fallback(book: &mut ninocut_text::FontBook) -> Result<(), ErrorInfo> {
+    book.load_bytes(
+        EMBEDDED_FONT_LABEL,
+        include_bytes!("../../../assets/fonts/NotoSans-Regular.ttf").to_vec(),
+    )
+    .map(|_| ())
+    .map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("embedded Noto Sans fallback font could not be loaded: {error}"),
+        )
+    })
+}
+
+fn font_status_from_book(book: &ninocut_text::FontBook, source: &str, override_display: Option<String>, sources: Vec<String>) -> FontStatus {
+    let faces = book.face_count();
+    let family_names = book.families();
+    let families = family_names.len();
+    FontStatus {
+        source: source.to_string(),
+        faces,
+        face_count: faces,
+        families,
+        family_count: families,
+        family_names,
+        ninocut_fonts: override_display,
+        sources,
+        error: None,
+    }
+}
+
+fn load_fonts_result() -> Result<(ninocut_text::FontBook, FontStatus), ErrorInfo> {
+    if let Some(directory) = fonts_override_dir() {
+        let display = directory.display().to_string();
+        if !directory.is_dir() {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "NINOCUT_FONTS must point to an existing font directory: {}",
+                    directory.display()
+                ),
+            ));
+        }
+        let mut book = ninocut_text::FontBook::empty();
+        let report = book.load_dir(&directory).map_err(|error| {
+            ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "NINOCUT_FONTS directory {} could not be loaded: {error}",
+                    directory.display()
+                ),
+            )
+        })?;
+        if report.faces == 0 {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "NINOCUT_FONTS directory {} contains no font files or faces",
+                    directory.display()
+                ),
+            ));
+        }
+        load_embedded_fallback(&mut book)?;
+        let status = font_status_from_book(
+            &book,
+            "NINOCUT_FONTS",
+            Some(display.clone()),
+            vec![display, EMBEDDED_FONT_LABEL.to_string()],
+        );
+        return Ok((book, status));
+    }
+
+    let mut book = ninocut_text::FontBook::new_system();
+    let mut sources = vec!["system".to_string()];
     let executable_dir = std::env::current_exe()
         .ok()
         .and_then(|path| path.parent().map(Path::to_path_buf));
     let mut candidates = Vec::new();
-    if let Some(directory) = override_dir {
-        candidates.push(directory);
-    }
     if let Some(directory) = executable_dir {
         candidates.push(directory.join("fonts"));
         if let Some(root) = directory.parent() {
@@ -4557,39 +5235,54 @@ fn bundled_font_book() -> Option<ninocut_text::FontBook> {
         if !directory.is_dir() {
             continue;
         }
-        let mut book = ninocut_text::FontBook::empty();
         match book.load_dir(&directory) {
-            Ok(report) if report.faces > 0 => return Some(book),
-            _ => continue,
+            Ok(report) if report.faces > 0 => {
+                sources.push(directory.display().to_string());
+            }
+            _ => {}
         }
     }
-    // Portable single-EXE fallback: load the embedded OFL font without
-    // requiring any files next to the executable.
-    let mut book = ninocut_text::FontBook::empty();
-    book.load_bytes(
-        "NotoSans-Regular.ttf",
-        include_bytes!("../../../assets/fonts/NotoSans-Regular.ttf").to_vec(),
-    )
-    .ok()
-    .filter(|_| book.has_fonts())
-    .map(|_| book)
+    load_embedded_fallback(&mut book)?;
+    sources.push(EMBEDDED_FONT_LABEL.to_string());
+    let status = font_status_from_book(&book, "system+bundled", None, sources);
+    Ok((book, status))
+}
+
+fn font_status() -> FontStatus {
+    match load_fonts_result() {
+        Ok((_, status)) => status,
+        Err(error) => {
+            let override_dir = fonts_override_dir();
+            let source = if override_dir.is_some() {
+                "NINOCUT_FONTS"
+            } else {
+                "system+bundled"
+            };
+            FontStatus {
+                source: source.to_string(),
+                faces: 0,
+                face_count: 0,
+                families: 0,
+                family_count: 0,
+                family_names: Vec::new(),
+                ninocut_fonts: override_dir.map(|path| path.display().to_string()),
+                sources: Vec::new(),
+                error: Some(error.message),
+            }
+        }
+    }
+}
+
+fn bundled_font_book() -> Result<ninocut_text::FontBook, ErrorInfo> {
+    Ok(load_fonts_result()?.0)
 }
 
 fn select_renderer(backend: &str) -> Result<SceneRenderer, ErrorInfo> {
-    let fonts = bundled_font_book();
+    let fonts = bundled_font_book()?;
     match backend.trim().to_ascii_lowercase().as_str() {
-        "auto" => match fonts {
-            Some(fonts) => SceneRenderer::auto_with_font_book(fonts),
-            None => SceneRenderer::auto(),
-        },
-        "cpu" => match fonts {
-            Some(fonts) => SceneRenderer::with_font_book(Backend::Cpu, fonts),
-            None => SceneRenderer::new(Backend::Cpu),
-        },
-        "gpu" => match fonts {
-            Some(fonts) => SceneRenderer::with_font_book(Backend::Gpu, fonts),
-            None => SceneRenderer::new(Backend::Gpu),
-        },
+        "auto" => SceneRenderer::auto_with_font_book(fonts),
+        "cpu" => SceneRenderer::with_font_book(Backend::Cpu, fonts),
+        "gpu" => SceneRenderer::with_font_book(Backend::Gpu, fonts),
         other => {
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
@@ -5583,6 +6276,12 @@ fn dispatch_inspect(
     evidence_dir: Option<PathBuf>,
     fps: Option<&str>,
     backend: &str,
+    values: bool,
+    sheet_dir: Option<PathBuf>,
+    step: Option<u64>,
+    columns: u32,
+    cell_width: u32,
+    cell_height: u32,
     session_id: Option<&str>,
     output: Output,
 ) -> Result<(), ErrorInfo> {
@@ -5597,6 +6296,41 @@ fn dispatch_inspect(
     let evidence_dir = evidence_dir
         .map(|path| session_output_path(path, session_id))
         .transpose()?;
+    let sheet_dir = sheet_dir
+        .map(|path| session_output_path(path, session_id))
+        .transpose()?;
+    if values && timeline.is_some() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "--values requires --frame and cannot be combined with --timeline",
+        ));
+    }
+    if values && frame.is_none() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "--values requires --frame",
+        ));
+    }
+    if sheet_dir.is_some() && timeline.is_none() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "--sheet requires --timeline",
+        ));
+    }
+    if let Some(step) = step {
+        if step == 0 {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                "--step must be at least 1",
+            ));
+        }
+    }
+    if sheet_dir.is_some() && (columns == 0 || cell_width == 0 || cell_height == 0) {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "contact sheet --columns, --cell-width, and --cell-height must be positive",
+        ));
+    }
     let input = load_input(&project)?;
     let frame_rate = resolve_frame_rate(fps, input.fps)?;
     let renderer = select_renderer(backend)?;
@@ -5628,9 +6362,44 @@ fn dispatch_inspect(
             ));
         }
         let (start, end) = parse_frame_range(&range)?;
+        let effective_step = if let Some(directory) = sheet_dir.as_deref() {
+            let _ = directory;
+            match step {
+                Some(step) => Some(step),
+                None => {
+                    let length = end.saturating_sub(start);
+                    Some(((length.saturating_add(23)) / 24).max(1))
+                }
+            }
+        } else {
+            None
+        };
+        let mut frame_indices = Vec::new();
+        match effective_step {
+            Some(step) => {
+                let mut index = start;
+                while index < end {
+                    frame_indices.push(index);
+                    index = index.saturating_add(step);
+                }
+            }
+            None => frame_indices.extend(start..end),
+        }
+        let mut builder = match sheet_dir.as_deref() {
+            Some(_) => Some(
+                ninocut_verify::ContactSheetBuilder::new(ninocut_verify::ContactSheetSpec {
+                    columns,
+                    cell_width,
+                    cell_height,
+                    ..Default::default()
+                })
+                .map_err(verify_error)?,
+            ),
+            None => None,
+        };
         let mut frames = Vec::new();
         let mut evidence_frames = Vec::new();
-        for frame_index in start..end {
+        for frame_index in frame_indices {
             let rendered = render_timeline_frame(
                 &renderer,
                 &input,
@@ -5650,6 +6419,11 @@ fn dispatch_inspect(
             frames.push(serde_json::to_value(metadata).map_err(|error| {
                 ErrorInfo::new(ErrorCode::Internal, format!("serialize metadata: {error}"))
             })?);
+            if let Some(builder) = builder.as_mut() {
+                builder
+                    .push(&image, frame_index, format!("frame-{frame_index:06}"))
+                    .map_err(verify_error)?;
+            }
             if let Some(directory) = evidence_dir.as_deref() {
                 let directory = evidence::frame_directory(directory, frame_index);
                 let issues = technical.as_deref().unwrap_or(&[]);
@@ -5669,6 +6443,55 @@ fn dispatch_inspect(
             "warnings": warnings,
         });
         let mut human = format!("inspected {count} frame(s) from {start}:{end}");
+        if let Some(directory) = sheet_dir.as_deref() {
+            let builder = builder.ok_or_else(|| {
+                ErrorInfo::new(ErrorCode::Internal, "contact sheet builder is missing")
+            })?;
+            let sheet = builder.build().map_err(verify_error)?;
+            std::fs::create_dir_all(directory)
+                .map_err(|error| ErrorInfo::io("create contact sheet directory", error))?;
+            let image_path = directory.join("contact-sheet.png");
+            let manifest_path = directory.join("contact-sheet.json");
+            let image_temp = directory.join("contact-sheet.png.tmp");
+            if let Err(error) = sheet.save_png(&image_temp) {
+                let _ = std::fs::remove_file(&image_temp);
+                return Err(verify_error(error));
+            }
+            if let Err(error) = std::fs::rename(&image_temp, &image_path) {
+                let _ = std::fs::remove_file(&image_temp);
+                return Err(ErrorInfo::io("finish contact sheet image", error));
+            }
+            let manifest = sheet.to_json().map_err(verify_error)?;
+            let manifest_temp = directory.join("contact-sheet.json.tmp");
+            if let Err(error) = std::fs::write(&manifest_temp, manifest.as_bytes()) {
+                let _ = std::fs::remove_file(&manifest_temp);
+                return Err(ErrorInfo::io("write contact sheet manifest", error));
+            }
+            if let Err(error) = std::fs::rename(&manifest_temp, &manifest_path) {
+                let _ = std::fs::remove_file(&manifest_temp);
+                return Err(ErrorInfo::io("finish contact sheet manifest", error));
+            }
+            let step = effective_step.unwrap_or(1);
+            report["timeline"] = serde_json::json!({
+                "start": start,
+                "end": end,
+                "step": step,
+            });
+            report["sampled_frames"] = serde_json::json!(count);
+            report["sheet"] = serde_json::json!({
+                "directory": directory.display().to_string(),
+                "image": image_path.display().to_string(),
+                "manifest": manifest_path.display().to_string(),
+                "frames": count,
+                "step": step,
+                "columns": sheet.spec.columns,
+                "cell_width": sheet.spec.cell_width,
+                "cell_height": sheet.spec.cell_height,
+                "width": sheet.width(),
+                "height": sheet.height(),
+            });
+            human.push_str(&format!(", sheet {}", image_path.display()));
+        }
         if let Some(directory) = evidence_dir.as_deref() {
             report["evidence"] = serde_json::json!({
                 "directory": directory.display().to_string(),
@@ -5731,6 +6554,33 @@ fn dispatch_inspect(
                 .map_err(verify_error)?;
             report["evidence"] = evidence::report_json(directory, &written);
             human.push_str(&format!(", evidence {}", written.manifest.display()));
+        }
+        if values {
+            let time = ninocut_core::Time::from_frames(frame_index, frame_rate);
+            let samples = input
+                .scene
+                .evaluate_scene_animations(time)
+                .map_err(scene_error)?;
+            let mut sampled_values = serde_json::Map::new();
+            for (node_id, sample) in samples {
+                let mut channels = serde_json::Map::new();
+                for (path, value) in sample.iter() {
+                    channels.insert(
+                        path.to_string(),
+                        serde_json::to_value(value).map_err(|error| {
+                            ErrorInfo::new(
+                                ErrorCode::Internal,
+                                format!("serialize sampled animation value: {error}"),
+                            )
+                        })?,
+                    );
+                }
+                sampled_values.insert(
+                    node_id.to_string(),
+                    serde_json::Value::Object(channels),
+                );
+            }
+            report["sampled_values"] = serde_json::Value::Object(sampled_values);
         }
         (report, human)
     };
@@ -5950,13 +6800,41 @@ pub(crate) fn encode_native_mp4(
     audio_wav: Option<&Path>,
     output: &Path,
 ) -> Result<(), ErrorInfo> {
+    let quality = native_quality(quality)?;
+    encode_native_mp4_with_options(frames, rate, quality, None, audio_wav, output)
+}
+
+fn encode_native_mp4_with_options(
+    frames: &[ninocut_render::Frame],
+    rate: FrameRate,
+    video_quality: u8,
+    audio_bitrate_bps: Option<u32>,
+    audio_wav: Option<&Path>,
+    output: &Path,
+) -> Result<(), ErrorInfo> {
     if frames.is_empty() {
         return Err(ErrorInfo::new(
             ErrorCode::Internal,
             "native MP4 export requires at least one frame",
         ));
     }
-    let quality = native_quality(quality)?;
+    if !(1..=100).contains(&video_quality) {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("H.264 quality must be between 1 and 100, got {video_quality}"),
+        ));
+    }
+    if let Some(bitrate_bps) = audio_bitrate_bps {
+        if !(16_000..=192_000).contains(&bitrate_bps) {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "AAC bitrate must be between 16 and 192 kbps, got {} kbps",
+                    bitrate_bps / 1000
+                ),
+            ));
+        }
+    }
     let codec_frames = frames
         .iter()
         .enumerate()
@@ -5986,18 +6864,28 @@ pub(crate) fn encode_native_mp4(
         })
         .transpose()?;
     let bytes = match audio.as_ref() {
-        Some(audio) => ninocut_codec::encode_h264_aac_mp4(
-            &codec_frames,
-            rate.numerator,
-            rate.denominator,
-            quality,
-            audio,
-        ),
+        Some(audio) => match audio_bitrate_bps {
+            Some(bitrate_bps) => ninocut_codec::encode_h264_aac_mp4_with_bitrate(
+                &codec_frames,
+                rate.numerator,
+                rate.denominator,
+                video_quality,
+                audio,
+                bitrate_bps,
+            ),
+            None => ninocut_codec::encode_h264_aac_mp4(
+                &codec_frames,
+                rate.numerator,
+                rate.denominator,
+                video_quality,
+                audio,
+            ),
+        },
         None => ninocut_codec::encode_h264_mp4(
             &codec_frames,
             rate.numerator,
             rate.denominator,
-            quality,
+            video_quality,
             None,
         ),
     }

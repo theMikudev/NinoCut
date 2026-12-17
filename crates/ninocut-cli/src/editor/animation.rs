@@ -2,24 +2,43 @@
 
 use std::cmp::Ordering;
 
-use ninocut_anim::{AnimationChannel, AnimationClip, ClipId, Keyframe, PropertyPath};
-use ninocut_core::{ErrorCode, ErrorInfo, NodeId, Time};
+use ninocut_anim::{
+    AnimationChannel, AnimationClip, ChannelModifier, ClipId, Keyframe, PropertyPath,
+};
+use ninocut_core::{ErrorCode, ErrorInfo, FrameRate, NodeId, Time};
 use ninocut_engine::Project;
 use serde_json::json;
 
 use crate::editor::common::{
     anim_error, finish, load_project, optional_time, parse_anim_value, parse_clip_id,
-    parse_easing_arg, parse_node_id, parse_property_path, project_payload, required_time,
-    save_project, scene_error, ProjectArg,
+    parse_easing_arg, parse_node_id, parse_property_path, parse_rational_time, project_payload,
+    required_time, save_project, scene_error, ProjectArg,
 };
 use crate::editor_cli::{
     AnimationChannelCommand, AnimationClipCommand, AnimationCommand, AnimationKeyframeCommand,
+    AnimationModifierCommand, ChannelModifierArg,
 };
 use crate::output::Output;
 
 fn time_cmp(left: Time, right: Time) -> Ordering {
     (i128::from(left.numerator) * i128::from(right.denominator))
         .cmp(&(i128::from(right.numerator) * i128::from(left.denominator)))
+}
+
+fn signed_frames_time(frames: i64, rate: FrameRate) -> Result<Time, ErrorInfo> {
+    let numerator = i128::from(frames) * i128::from(rate.denominator);
+    let numerator = i64::try_from(numerator).map_err(|_| {
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("frame offset {frames} is out of range for frame rate"),
+        )
+    })?;
+    Time::new(numerator, i64::from(rate.numerator)).map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("invalid frame offset {frames}: {error}"),
+        )
+    })
 }
 
 fn channel_json(channel: &AnimationChannel) -> Result<serde_json::Value, ErrorInfo> {
@@ -118,6 +137,9 @@ pub fn dispatch(
         AnimationCommand::Channel { command } => dispatch_channel(command, session_id, output),
         AnimationCommand::Keyframe { command } => {
             dispatch_keyframe(command, session_id, output)
+        }
+        AnimationCommand::Modifier { command } => {
+            dispatch_modifier(command, session_id, output)
         }
     }
 }
@@ -300,6 +322,271 @@ fn dispatch_clip(
                 Ok(())
             }
         }
+        AnimationClipCommand::Update {
+            node,
+            clip,
+            name,
+            start,
+            start_frame,
+            duration,
+            duration_frames,
+            project: project_arg,
+        } => {
+            let (project_file, mut project) = load_project(project_arg.project, session_id)?;
+            let node_id = parse_node_id(&node)?;
+            if project.scene.node(&node_id).is_none() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::NotFound,
+                    format!("scene node `{node_id}` does not exist"),
+                ));
+            }
+            let clip_id = parse_clip_id(&clip)?;
+            let start_time = optional_time(start, start_frame, project.fps, "animation clip start")?;
+            let duration_time =
+                optional_time(duration, duration_frames, project.fps, "animation clip duration")?;
+            if name.is_none() && start_time.is_none() && duration_time.is_none() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "animation clip update requires --name, --start/--start-frame, or --duration/--duration-frames",
+                ));
+            }
+            let original = find_clip(&project.scene, &node_id, &clip_id)?;
+            let mut updated = original.clone();
+            if let Some(name) = name {
+                updated.name = name;
+            }
+            if let Some(start) = start_time {
+                updated.start = start;
+            }
+            if let Some(duration) = duration_time {
+                updated.duration = duration;
+            }
+            store_clip(&mut project.scene, &node_id, original, updated)?;
+            save_project(&project_file, &project, session_id)?;
+            let saved = find_clip(&project.scene, &node_id, &clip_id)?;
+            let mut payload = project_payload(&project_file, session_id);
+            payload["node"] = json!(node_id.to_string());
+            payload["id"] = json!(clip_id.to_string());
+            payload["clip"] = clip_json(&saved)?;
+            finish(
+                output,
+                "animation.clip.update",
+                payload,
+                format!(
+                    "updated clip `{}` on `{}`: start={} duration={}",
+                    saved.id, node_id, saved.start, saved.duration
+                ),
+            )
+        }
+        AnimationClipCommand::Duplicate {
+            node,
+            clip,
+            new_id,
+            name,
+            start,
+            start_frame,
+            offset_frames,
+            offset_time,
+            project: project_arg,
+        } => {
+            let (project_file, project) = load_project(project_arg.project, session_id)?;
+            let node_id = parse_node_id(&node)?;
+            if project.scene.node(&node_id).is_none() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::NotFound,
+                    format!("scene node `{node_id}` does not exist"),
+                ));
+            }
+            let source_id = parse_clip_id(&clip)?;
+            let source = find_clip(&project.scene, &node_id, &source_id)?;
+            let new_id = parse_clip_id(&new_id)?;
+            if project
+                .scene
+                .animations_for(&node_id)
+                .iter()
+                .any(|existing| existing.id == new_id)
+            {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidState,
+                    format!("node `{node_id}` already has animation clip `{new_id}`"),
+                ));
+            }
+            let absolute_start = optional_time(start, start_frame, project.fps, "animation clip start")?;
+            let has_relative_offset = offset_frames.is_some() || offset_time.is_some();
+            let relative_offset = match (offset_frames, offset_time) {
+                (Some(_), Some(_)) => {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        "--offset-frames conflicts with --offset-time",
+                    ));
+                }
+                (Some(frames), None) => signed_frames_time(frames, project.fps)?,
+                (None, Some(time)) => parse_rational_time(&time, "offset time")?,
+                (None, None) => Time::ZERO,
+            };
+            if absolute_start.is_some() && has_relative_offset {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "--start/--start-frame conflicts with --offset-frames/--offset-time",
+                ));
+            }
+            let new_start = match absolute_start {
+                Some(start) => start,
+                None => source.start.checked_add(relative_offset).ok_or_else(|| {
+                    ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        "duplicated clip start overflows rational time",
+                    )
+                })?,
+            };
+            if new_start.numerator < 0 {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "duplicated clip start must not be negative",
+                ));
+            }
+            let mut candidate = project.clone();
+            let mut duplicated = source.clone();
+            duplicated.id = new_id.clone();
+            if let Some(name) = name {
+                duplicated.name = name;
+            }
+            duplicated.start = new_start;
+            duplicated.validate().map_err(anim_error)?;
+            candidate
+                .scene
+                .attach_animation(&node_id, duplicated)
+                .map_err(scene_error)?;
+            save_project(&project_file, &candidate, session_id)?;
+            let saved = find_clip(&candidate.scene, &node_id, &new_id)?;
+            let mut payload = project_payload(&project_file, session_id);
+            payload["node"] = json!(node_id.to_string());
+            payload["id"] = json!(new_id.to_string());
+            payload["source_id"] = json!(source_id.to_string());
+            payload["clip"] = clip_json(&saved)?;
+            payload["clips"] = json!(candidate.scene.animations_for(&node_id).len());
+            finish(
+                output,
+                "animation.clip.duplicate",
+                payload,
+                format!(
+                    "duplicated clip `{source_id}` as `{new_id}` on `{node_id}` (start={})",
+                    saved.start
+                ),
+            )
+        }
+        AnimationClipCommand::Stagger {
+            source_node,
+            clip,
+            nodes,
+            offset_frames,
+            id_prefix,
+            project: project_arg,
+        } => {
+            let (project_file, project) = load_project(project_arg.project, session_id)?;
+            let source_node_id = parse_node_id(&source_node)?;
+            if project.scene.node(&source_node_id).is_none() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::NotFound,
+                    format!("scene node `{source_node_id}` does not exist"),
+                ));
+            }
+            let source_clip_id = parse_clip_id(&clip)?;
+            let source = find_clip(&project.scene, &source_node_id, &source_clip_id)?;
+            let target_parts: Vec<&str> = nodes
+                .split(',')
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .collect();
+            if target_parts.is_empty() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "--nodes must list at least one target node id",
+                ));
+            }
+            let prefix = id_prefix.unwrap_or_else(|| source_clip_id.to_string());
+            let mut candidate = project.clone();
+            let mut entries = Vec::with_capacity(target_parts.len());
+            let mut generated_ids = std::collections::BTreeSet::new();
+            for (index, part) in target_parts.iter().enumerate() {
+                let target_id = parse_node_id(part)?;
+                if candidate.scene.node(&target_id).is_none() {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::NotFound,
+                        format!("scene node `{target_id}` does not exist"),
+                    ));
+                }
+                let index_i64 = i64::try_from(index).map_err(|_| {
+                    ErrorInfo::new(ErrorCode::InvalidArgument, "too many stagger targets")
+                })?;
+                let frames = offset_frames.checked_mul(index_i64).ok_or_else(|| {
+                    ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        "stagger offset frames overflow",
+                    )
+                })?;
+                let delta = signed_frames_time(frames, project.fps)?;
+                let new_start = source.start.checked_add(delta).ok_or_else(|| {
+                    ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        "staggered clip start overflows rational time",
+                    )
+                })?;
+                if new_start.numerator < 0 {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!(
+                            "staggered clip start for node `{target_id}` is negative"
+                        ),
+                    ));
+                }
+                let generated = format!("{prefix}-{index}");
+                let new_id = parse_clip_id(&generated)?;
+                if !generated_ids.insert(new_id.clone())
+                    || candidate
+                        .scene
+                        .animations_for(&target_id)
+                        .iter()
+                        .any(|existing| existing.id == new_id)
+                {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidState,
+                        format!(
+                            "node `{target_id}` already has animation clip `{new_id}`"
+                        ),
+                    ));
+                }
+                let mut staggered = source.clone();
+                staggered.id = new_id.clone();
+                staggered.start = new_start;
+                staggered.validate().map_err(anim_error)?;
+                candidate
+                    .scene
+                    .attach_animation(&target_id, staggered)
+                    .map_err(scene_error)?;
+                let saved = find_clip(&candidate.scene, &target_id, &new_id)?;
+                entries.push(json!({
+                    "node": target_id.to_string(),
+                    "id": new_id.to_string(),
+                    "clip": clip_json(&saved)?,
+                }));
+            }
+            save_project(&project_file, &candidate, session_id)?;
+            let count = entries.len();
+            let mut payload = project_payload(&project_file, session_id);
+            payload["source_node"] = json!(source_node_id.to_string());
+            payload["source_clip"] = json!(source_clip_id.to_string());
+            payload["clips"] = json!(entries);
+            payload["count"] = json!(count);
+            finish(
+                output,
+                "animation.clip.stagger",
+                payload,
+                format!(
+                    "staggered clip `{source_clip_id}` to {count} node(s) with offset {offset_frames} frame(s)"
+                ),
+            )
+        }
     }
 }
 
@@ -445,6 +732,289 @@ fn dispatch_channel(
                 }
                 Ok(())
             }
+        }
+        AnimationChannelCommand::Shift {
+            node,
+            clip,
+            path,
+            frames,
+            time,
+            project: project_arg,
+        } => {
+            if frames.is_some() == time.is_some() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "channel shift requires exactly one of --frames or --time",
+                ));
+            }
+            let path = parse_property_path(&path)?;
+            let (project_file, mut project) = load_project(project_arg.project, session_id)?;
+            let node_id = parse_node_id(&node)?;
+            if project.scene.node(&node_id).is_none() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::NotFound,
+                    format!("scene node `{node_id}` does not exist"),
+                ));
+            }
+            let clip_id = parse_clip_id(&clip)?;
+            let delta = match (frames, time) {
+                (Some(frames), None) => signed_frames_time(frames, project.fps)?,
+                (None, Some(value)) => parse_rational_time(&value, "shift time")?,
+                _ => {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        "channel shift requires exactly one of --frames or --time",
+                    ));
+                }
+            };
+            let original = find_clip(&project.scene, &node_id, &clip_id)?;
+            let mut updated = original.clone();
+            let clip_duration = updated.duration;
+            let channel = updated
+                .channels
+                .iter_mut()
+                .find(|channel| channel.path == path)
+                .ok_or_else(|| {
+                    ErrorInfo::new(
+                        ErrorCode::NotFound,
+                        format!("clip `{clip_id}` has no channel `{path}`"),
+                    )
+                })?;
+            let mut shifted_times = Vec::with_capacity(channel.keyframes.len());
+            for keyframe in &channel.keyframes {
+                let new_time = keyframe.time.checked_add(delta).ok_or_else(|| {
+                    ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!(
+                            "shifting channel `{path}` overflows keyframe time {}",
+                            keyframe.time
+                        ),
+                    )
+                })?;
+                if new_time.numerator < 0 {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!(
+                            "shifting channel `{path}` would move keyframe {} before 0",
+                            keyframe.time
+                        ),
+                    ));
+                }
+                if time_cmp(new_time, clip_duration) == Ordering::Greater {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!(
+                            "shifting channel `{path}` would move keyframe {} to {} outside the clip duration {}; hint: extend the clip with `ninocut animation clip update`",
+                            keyframe.time, new_time, clip_duration
+                        ),
+                    ));
+                }
+                shifted_times.push(new_time);
+            }
+            for (keyframe, new_time) in channel.keyframes.iter_mut().zip(shifted_times) {
+                keyframe.time = new_time;
+            }
+            store_clip(&mut project.scene, &node_id, original, updated)?;
+            save_project(&project_file, &project, session_id)?;
+            let saved = find_clip(&project.scene, &node_id, &clip_id)?;
+            let saved_channel = require_channel(&saved, &path)?;
+            let mut payload = project_payload(&project_file, session_id);
+            payload["node"] = json!(node_id.to_string());
+            payload["clip"] = json!(clip_id.to_string());
+            payload["path"] = json!(path.to_string());
+            payload["channel"] = channel_json(saved_channel)?;
+            payload["keyframes"] = json!(saved_channel.keyframes.len());
+            finish(
+                output,
+                "animation.channel.shift",
+                payload,
+                format!(
+                    "shifted {} keyframe(s) of `{path}` in clip `{clip_id}` by {delta}",
+                    saved_channel.keyframes.len()
+                ),
+            )
+        }
+    }
+}
+
+fn dispatch_modifier(
+    command: AnimationModifierCommand,
+    session_id: Option<&str>,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    match command {
+        AnimationModifierCommand::List {
+            node,
+            clip,
+            path,
+            project: project_arg,
+        } => {
+            let (project_file, project) = load_project(project_arg.project, session_id)?;
+            let node_id = parse_node_id(&node)?;
+            if project.scene.node(&node_id).is_none() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::NotFound,
+                    format!("scene node `{node_id}` does not exist"),
+                ));
+            }
+            let clip_id = parse_clip_id(&clip)?;
+            let found = find_clip(&project.scene, &node_id, &clip_id)?;
+            let filter = match path {
+                Some(path) => Some(parse_property_path(&path)?),
+                None => None,
+            };
+            if let Some(filter) = &filter {
+                if found.channel(filter).is_none() {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::NotFound,
+                        format!("clip `{clip_id}` has no channel `{filter}`"),
+                    ));
+                }
+            }
+            let mut modifiers = Vec::new();
+            for channel in &found.channels {
+                if let Some(filter) = &filter {
+                    if &channel.path != filter {
+                        continue;
+                    }
+                }
+                for modifier in &channel.modifiers {
+                    modifiers.push(json!({
+                        "path": channel.path.to_string(),
+                        "path_text": channel.path.to_string(),
+                        "type": modifier.kind,
+                        "count": modifier.count,
+                    }));
+                }
+            }
+            let count = modifiers.len();
+            let mut payload = project_payload(&project_file, session_id);
+            payload["node"] = json!(node_id.to_string());
+            payload["clip"] = json!(clip_id.to_string());
+            if let Some(filter) = &filter {
+                payload["path"] = json!(filter.to_string());
+            }
+            payload["modifiers"] = json!(modifiers);
+            payload["count"] = json!(count);
+            if output.is_json() {
+                output.success("animation.modifier.list", &payload)
+            } else if modifiers.is_empty() {
+                println!("clip `{clip_id}` has no channel modifiers");
+                Ok(())
+            } else {
+                for entry in &modifiers {
+                    println!(
+                        "{}: {} count={}",
+                        entry["path"].as_str().unwrap_or("?"),
+                        entry["type"].as_str().unwrap_or("?"),
+                        entry["count"]
+                    );
+                }
+                Ok(())
+            }
+        }
+        AnimationModifierCommand::Add {
+            node,
+            clip,
+            path,
+            modifier_type,
+            count,
+            project: project_arg,
+        } => {
+            if count == Some(0) {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "modifier count must be at least 1",
+                ));
+            }
+            let path = parse_property_path(&path)?;
+            let (project_file, project, node_id, clip_id, modifier) =
+                mutate_clip(project_arg, session_id, &node, &clip, |clip| {
+                    let clip_label = clip.id.to_string();
+                    let channel = clip.channels.iter_mut().find(|channel| channel.path == path).ok_or_else(|| {
+                        ErrorInfo::new(
+                            ErrorCode::NotFound,
+                            format!("clip `{clip_label}` has no channel `{path}`"),
+                        )
+                    })?;
+                    if !channel.modifiers.is_empty() {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidState,
+                            format!(
+                                "channel `{path}` already has a modifier; remove it first with `ninocut animation modifier remove`"
+                            ),
+                        ));
+                    }
+                    let kind = match modifier_type {
+                        ChannelModifierArg::Loop => ninocut_anim::ChannelModifierKind::Loop,
+                        ChannelModifierArg::PingPong => ninocut_anim::ChannelModifierKind::PingPong,
+                    };
+                    let modifier = ChannelModifier::new(kind, count);
+                    channel.modifiers = vec![modifier];
+                    Ok(modifier)
+                })?;
+            let saved = find_clip(&project.scene, &node_id, &clip_id)?;
+            let channel = require_channel(&saved, &path)?;
+            let mut payload = project_payload(&project_file, session_id);
+            payload["node"] = json!(node_id.to_string());
+            payload["clip"] = json!(clip_id.to_string());
+            payload["path"] = json!(path.to_string());
+            payload["modifier"] = serde_json::to_value(&modifier).map_err(|error| {
+                ErrorInfo::new(ErrorCode::Internal, format!("serialize modifier: {error}"))
+            })?;
+            payload["modifiers"] = serde_json::to_value(&channel.modifiers).map_err(|error| {
+                ErrorInfo::new(ErrorCode::Internal, format!("serialize modifiers: {error}"))
+            })?;
+            payload["channel"] = channel_json(channel)?;
+            finish(
+                output,
+                "animation.modifier.add",
+                payload,
+                format!("added modifier to `{path}` in clip `{clip_id}` on node `{node_id}`"),
+            )
+        }
+        AnimationModifierCommand::Remove {
+            node,
+            clip,
+            path,
+            project: project_arg,
+        } => {
+            let path = parse_property_path(&path)?;
+            let (project_file, project, node_id, clip_id, removed) =
+                mutate_clip(project_arg, session_id, &node, &clip, |clip| {
+                    let clip_label = clip.id.to_string();
+                    let channel = clip.channels.iter_mut().find(|channel| channel.path == path).ok_or_else(|| {
+                        ErrorInfo::new(
+                            ErrorCode::NotFound,
+                            format!("clip `{clip_label}` has no channel `{path}`"),
+                        )
+                    })?;
+                    if channel.modifiers.is_empty() {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::NotFound,
+                            format!("channel `{path}` has no modifier"),
+                        ));
+                    }
+                    Ok(channel.modifiers.remove(0))
+                })?;
+            let saved = find_clip(&project.scene, &node_id, &clip_id)?;
+            let channel = require_channel(&saved, &path)?;
+            let mut payload = project_payload(&project_file, session_id);
+            payload["node"] = json!(node_id.to_string());
+            payload["clip"] = json!(clip_id.to_string());
+            payload["path"] = json!(path.to_string());
+            payload["removed"] = serde_json::to_value(&removed).map_err(|error| {
+                ErrorInfo::new(ErrorCode::Internal, format!("serialize modifier: {error}"))
+            })?;
+            payload["modifiers"] = serde_json::to_value(&channel.modifiers).map_err(|error| {
+                ErrorInfo::new(ErrorCode::Internal, format!("serialize modifiers: {error}"))
+            })?;
+            finish(
+                output,
+                "animation.modifier.remove",
+                payload,
+                format!("removed modifier from `{path}` in clip `{clip_id}` on node `{node_id}`"),
+            )
         }
     }
 }

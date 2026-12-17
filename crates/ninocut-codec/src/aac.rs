@@ -40,6 +40,23 @@ pub(crate) fn encode_aac(audio: &AudioBuffer, quality: u8) -> Result<AacEncoded,
             "AAC quality must be between 1 and 100".to_string(),
         ));
     }
+    let bitrate = 32_000u32
+        .saturating_add(u32::from(quality).saturating_mul(1_600))
+        .clamp(32_000, 256_000);
+    encode_aac_with_bitrate(audio, bitrate)
+}
+
+/// Encode a PCM16 buffer as AAC-LC access units with an explicit bitrate in
+/// bits per second. The supported range is 16..=192 kbps.
+pub(crate) fn encode_aac_with_bitrate(
+    audio: &AudioBuffer,
+    bitrate: u32,
+) -> Result<AacEncoded, CodecError> {
+    if !(16_000..=192_000).contains(&bitrate) {
+        return Err(CodecError::Encode(
+            "AAC bitrate must be between 16 and 192 kbps".to_string(),
+        ));
+    }
     let channels = audio.channels();
     if channels == 0 || channels > 6 {
         return Err(CodecError::Unsupported(
@@ -58,9 +75,6 @@ pub(crate) fn encode_aac(audio: &AudioBuffer, quality: u8) -> Result<AacEncoded,
         ));
     }
     let input_samples = (samples.len() / usize::from(channels)) as u64;
-    let bitrate = 32_000u32
-        .saturating_add(u32::from(quality).saturating_mul(1_600))
-        .clamp(32_000, 256_000);
     let interleaved: Vec<f32> = samples
         .iter()
         .map(|sample| f32::from(*sample) / 32768.0)

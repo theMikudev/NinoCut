@@ -184,6 +184,52 @@ pub fn encode_h264_aac_mp4(
     quality: u8,
     audio: &AudioBuffer,
 ) -> Result<Vec<u8>, CodecError> {
+    encode_h264_aac_mp4_inner(
+        frames,
+        fps_numerator,
+        fps_denominator,
+        quality,
+        audio,
+        None,
+    )
+}
+
+/// Encode RGBA frames as H.264 video with AAC-LC audio at an explicit bitrate
+/// in bits per second (16..=192 kbps). Video quality uses the same 1..=100
+/// mapping as [`encode_h264_aac_mp4`].
+pub fn encode_h264_aac_mp4_with_bitrate(
+    frames: &[Frame],
+    fps_numerator: u32,
+    fps_denominator: u32,
+    quality: u8,
+    audio: &AudioBuffer,
+    bitrate_bps: u32,
+) -> Result<Vec<u8>, CodecError> {
+    encode_h264_aac_mp4_inner(
+        frames,
+        fps_numerator,
+        fps_denominator,
+        quality,
+        audio,
+        Some(bitrate_bps),
+    )
+}
+
+fn encode_h264_aac_mp4_inner(
+    frames: &[Frame],
+    fps_numerator: u32,
+    fps_denominator: u32,
+    quality: u8,
+    audio: &AudioBuffer,
+    bitrate_bps: Option<u32>,
+) -> Result<Vec<u8>, CodecError> {
+    if let Some(bitrate_bps) = bitrate_bps {
+        if !(16_000..=192_000).contains(&bitrate_bps) {
+            return Err(CodecError::Encode(
+                "AAC bitrate must be between 16 and 192 kbps".to_string(),
+            ));
+        }
+    }
     if frames.is_empty() {
         return Err(CodecError::InvalidFrame(
             "an H.264 MP4 needs at least one frame".to_string(),
@@ -201,7 +247,10 @@ pub fn encode_h264_aac_mp4(
         ));
     }
     let encoded_video = crate::h264::encode_h264(frames, fps_numerator, fps_denominator, quality)?;
-    let encoded_audio = crate::aac::encode_aac(audio, quality)?;
+    let encoded_audio = match bitrate_bps {
+        Some(bitrate_bps) => crate::aac::encode_aac_with_bitrate(audio, bitrate_bps)?,
+        None => crate::aac::encode_aac(audio, quality)?,
+    };
     let avcc = mp4_box(b"avcC", &crate::h264::build_avcc(&encoded_video)?);
     let video_stsd = h264_stsd(width_u16, height_u16, &avcc);
     let esds = full_box(

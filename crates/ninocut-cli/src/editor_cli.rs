@@ -16,21 +16,29 @@ pub struct NodeEditArgs {
     #[arg(long, value_name = "NAME")]
     pub name: Option<String>,
 
-    /// Transform position as x,y,z.
-    #[arg(long, value_name = "X,Y,Z", allow_hyphen_values = true)]
+    /// Transform position as x,y,z or x,y (z=0).
+    #[arg(long, value_name = "X,Y[,Z]", allow_hyphen_values = true)]
     pub position: Option<String>,
 
-    /// Transform rotation in degrees as x,y,z.
-    #[arg(long, value_name = "X,Y,Z", allow_hyphen_values = true)]
+    /// Transform rotation in degrees as x,y,z or x,y (z=0).
+    #[arg(long, value_name = "X,Y[,Z]", allow_hyphen_values = true)]
     pub rotation: Option<String>,
 
-    /// Transform scale as x,y,z.
-    #[arg(long, value_name = "X,Y,Z", allow_hyphen_values = true)]
+    /// Transform scale as x,y,z or x,y (z=0).
+    #[arg(long, value_name = "X,Y[,Z]", allow_hyphen_values = true)]
     pub scale: Option<String>,
 
     /// Transform anchor as x,y (normalized 0..1).
     #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
     pub anchor: Option<String>,
+
+    /// Anchor semantics: legacy (default) or pivot.
+    #[arg(
+        long,
+        value_name = "MODE",
+        value_parser = clap::builder::PossibleValuesParser::new(["legacy", "pivot"])
+    )]
+    pub anchor_mode: Option<String>,
 
     /// Visibility (true or false).
     #[arg(long, value_name = "BOOL")]
@@ -172,8 +180,8 @@ pub struct NodeEditArgs {
     #[arg(long)]
     pub clear_max_width: bool,
 
-    /// Text box size as width,height.
-    #[arg(long, value_name = "W,H")]
+    /// Text box size as auto or width,height.
+    #[arg(long, value_name = "AUTO|W,H")]
     pub box_size: Option<String>,
 
     /// Remove the text box size.
@@ -244,7 +252,7 @@ pub struct NodeEditArgs {
     /// Whether the path strokes as closed (true or false).
     #[arg(long, value_name = "BOOL")]
     pub closed: Option<bool>,
-    /// Path fill rule: nonzero or even_odd.
+    /// Path fill rule: nonzero/non_zero/non-zero or even_odd/evenodd/even-odd.
     #[arg(long, value_name = "RULE")]
     pub fill_rule: Option<String>,
 }
@@ -257,6 +265,7 @@ impl NodeEditArgs {
             || self.rotation.is_some()
             || self.scale.is_some()
             || self.anchor.is_some()
+            || self.anchor_mode.is_some()
             || self.visible.is_some()
             || self.opacity.is_some()
             || self.blend_mode.is_some()
@@ -346,6 +355,12 @@ pub enum NodeCommand {
     Show {
         /// Node id.
         node: String,
+        /// Optional frame index for sampled animation and effective values.
+        #[arg(long, value_name = "FRAME")]
+        frame: Option<u64>,
+        /// Frame rate for --frame as an integer or fraction.
+        #[arg(long, value_name = "RATE")]
+        fps: Option<String>,
         #[command(flatten)]
         project: ProjectArg,
     },
@@ -353,6 +368,12 @@ pub enum NodeCommand {
     Bounds {
         /// Node id.
         node: String,
+        /// Optional frame index for measured animation bounds.
+        #[arg(long, value_name = "FRAME")]
+        frame: Option<u64>,
+        /// Frame rate for --frame as an integer or fraction.
+        #[arg(long, value_name = "RATE")]
+        fps: Option<String>,
         #[command(flatten)]
         project: ProjectArg,
     },
@@ -493,14 +514,14 @@ pub enum NodeMaskCommand {
         /// Polygon points as JSON array or x,y;x,y;... coordinates.
         #[arg(long, value_name = "POINTS")]
         points: Option<String>,
-        /// Mask transform position as x,y,z.
-        #[arg(long, value_name = "X,Y,Z", allow_hyphen_values = true)]
+        /// Mask transform position as x,y,z or x,y (z=0).
+        #[arg(long, value_name = "X,Y[,Z]", allow_hyphen_values = true)]
         position: Option<String>,
-        /// Mask transform rotation in degrees as x,y,z.
-        #[arg(long, value_name = "X,Y,Z", allow_hyphen_values = true)]
+        /// Mask transform rotation in degrees as x,y,z or x,y (z=0).
+        #[arg(long, value_name = "X,Y[,Z]", allow_hyphen_values = true)]
         rotation: Option<String>,
-        /// Mask transform scale as x,y,z.
-        #[arg(long, value_name = "X,Y,Z", allow_hyphen_values = true)]
+        /// Mask transform scale as x,y,z or x,y (z=0).
+        #[arg(long, value_name = "X,Y[,Z]", allow_hyphen_values = true)]
         scale: Option<String>,
         /// Mask transform anchor as x,y.
         #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
@@ -563,14 +584,14 @@ pub enum NodeMaskCommand {
         /// Polygon points as JSON array or x,y;x,y;... coordinates.
         #[arg(long, value_name = "POINTS")]
         points: Option<String>,
-        /// Mask transform position as x,y,z.
-        #[arg(long, value_name = "X,Y,Z", allow_hyphen_values = true)]
+        /// Mask transform position as x,y,z or x,y (z=0).
+        #[arg(long, value_name = "X,Y[,Z]", allow_hyphen_values = true)]
         position: Option<String>,
-        /// Mask transform rotation in degrees as x,y,z.
-        #[arg(long, value_name = "X,Y,Z", allow_hyphen_values = true)]
+        /// Mask transform rotation in degrees as x,y,z or x,y (z=0).
+        #[arg(long, value_name = "X,Y[,Z]", allow_hyphen_values = true)]
         rotation: Option<String>,
-        /// Mask transform scale as x,y,z.
-        #[arg(long, value_name = "X,Y,Z", allow_hyphen_values = true)]
+        /// Mask transform scale as x,y,z or x,y (z=0).
+        #[arg(long, value_name = "X,Y[,Z]", allow_hyphen_values = true)]
         scale: Option<String>,
         /// Mask transform anchor as x,y.
         #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
@@ -807,6 +828,11 @@ pub enum AnimationCommand {
         #[command(subcommand)]
         command: AnimationKeyframeCommand,
     },
+    /// Animation channel modifier commands.
+    Modifier {
+        #[command(subcommand)]
+        command: AnimationModifierCommand,
+    },
 }
 
 impl AnimationCommand {
@@ -815,6 +841,7 @@ impl AnimationCommand {
             Self::Clip { command } => command.path(),
             Self::Channel { command } => command.path(),
             Self::Keyframe { command } => command.path(),
+            Self::Modifier { command } => command.path(),
         }
     }
 }
@@ -872,6 +899,75 @@ pub enum AnimationClipCommand {
         #[command(flatten)]
         project: ProjectArg,
     },
+    /// Update a clip's name, start, or duration.
+    Update {
+        /// Target node id.
+        node: String,
+        /// Clip id.
+        clip: String,
+        /// New clip name.
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        /// New clip start rational seconds (NUM/DEN or decimal).
+        #[arg(long, value_name = "TIME")]
+        start: Option<String>,
+        /// New clip start frame index at the project frame rate.
+        #[arg(long, value_name = "FRAME")]
+        start_frame: Option<u64>,
+        /// New clip duration rational seconds (NUM/DEN or decimal).
+        #[arg(long, value_name = "TIME")]
+        duration: Option<String>,
+        /// New clip duration in frames at the project frame rate.
+        #[arg(long, value_name = "FRAMES")]
+        duration_frames: Option<u64>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Duplicate a clip to a new id at the same, absolute, or offset start.
+    Duplicate {
+        /// Source node id.
+        node: String,
+        /// Source clip id.
+        clip: String,
+        /// New explicit clip id.
+        #[arg(long = "new-id", value_name = "ID")]
+        new_id: String,
+        /// New clip name (defaults to the source clip name).
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        /// Absolute new clip start rational seconds.
+        #[arg(long, value_name = "TIME")]
+        start: Option<String>,
+        /// Absolute new clip start frame index.
+        #[arg(long, value_name = "FRAME")]
+        start_frame: Option<u64>,
+        /// Relative start offset in frames (negative offsets allowed).
+        #[arg(long, value_name = "N", allow_hyphen_values = true)]
+        offset_frames: Option<i64>,
+        /// Relative start offset rational seconds (signed).
+        #[arg(long, value_name = "TIME", allow_hyphen_values = true)]
+        offset_time: Option<String>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Copy a clip to multiple nodes with staggered starts.
+    Stagger {
+        /// Source node id.
+        source_node: String,
+        /// Source clip id.
+        clip: String,
+        /// Comma-separated target node ids in stagger order.
+        #[arg(long, value_name = "NODE1,NODE2,...")]
+        nodes: String,
+        /// Frame offset applied cumulatively per target index.
+        #[arg(long, value_name = "N", allow_hyphen_values = true)]
+        offset_frames: i64,
+        /// Generated clip id prefix (defaults to the source clip id).
+        #[arg(long, value_name = "PREFIX")]
+        id_prefix: Option<String>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
 }
 
 impl AnimationClipCommand {
@@ -881,6 +977,9 @@ impl AnimationClipCommand {
             Self::Remove { .. } => "animation.clip.remove",
             Self::List { .. } => "animation.clip.list",
             Self::Show { .. } => "animation.clip.show",
+            Self::Update { .. } => "animation.clip.update",
+            Self::Duplicate { .. } => "animation.clip.duplicate",
+            Self::Stagger { .. } => "animation.clip.stagger",
         }
     }
 }
@@ -893,7 +992,7 @@ pub enum AnimationChannelCommand {
         node: String,
         /// Clip id.
         clip: String,
-        /// Property path (for example transform.position, opacity, visible, fill_color, generic.scalar:name).
+        /// Property path (for example transform.position, opacity, visible, fill_color, style.color, style.font_size, style.letter_spacing, size, corner_radius, stroke.width, stroke.color, generic.scalar:name).
         #[arg(long, value_name = "PATH")]
         path: String,
         /// Keyframe time rational seconds (NUM/DEN or decimal).
@@ -905,7 +1004,7 @@ pub enum AnimationChannelCommand {
         /// Typed keyframe value.
         #[arg(long, value_name = "VALUE")]
         value: String,
-        /// Easing: linear, step, or cubic-bezier:x1,y1,x2,y2.
+        /// Easing: linear, step, hold, ease, ease-in, ease-out, ease-in-out, back-in, back-out, back-in-out, or cubic-bezier(x1,y1,x2,y2).
         #[arg(long, value_name = "EASING")]
         easing: Option<String>,
         #[command(flatten)]
@@ -932,6 +1031,24 @@ pub enum AnimationChannelCommand {
         #[command(flatten)]
         project: ProjectArg,
     },
+    /// Shift every keyframe of one channel by a uniform time delta.
+    Shift {
+        /// Target node id.
+        node: String,
+        /// Clip id.
+        clip: String,
+        /// Property path of the channel.
+        #[arg(long, value_name = "PATH")]
+        path: String,
+        /// Signed shift in frames (negative allowed).
+        #[arg(long, value_name = "N", allow_hyphen_values = true)]
+        frames: Option<i64>,
+        /// Signed shift rational seconds (negative allowed).
+        #[arg(long, value_name = "TIME", allow_hyphen_values = true)]
+        time: Option<String>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
 }
 
 impl AnimationChannelCommand {
@@ -940,6 +1057,7 @@ impl AnimationChannelCommand {
             Self::Add { .. } => "animation.channel.add",
             Self::Remove { .. } => "animation.channel.remove",
             Self::List { .. } => "animation.channel.list",
+            Self::Shift { .. } => "animation.channel.shift",
         }
     }
 }
@@ -964,7 +1082,7 @@ pub enum AnimationKeyframeCommand {
         /// Typed keyframe value.
         #[arg(long, value_name = "VALUE")]
         value: String,
-        /// Easing: linear, step, or cubic-bezier:x1,y1,x2,y2.
+        /// Easing: linear, step, hold, ease, ease-in, ease-out, ease-in-out, back-in, back-out, back-in-out, or cubic-bezier(x1,y1,x2,y2).
         #[arg(long, value_name = "EASING")]
         easing: Option<String>,
         #[command(flatten)]
@@ -994,7 +1112,7 @@ pub enum AnimationKeyframeCommand {
         /// New typed value.
         #[arg(long, value_name = "VALUE")]
         value: Option<String>,
-        /// New easing: linear, step, or cubic-bezier:x1,y1,x2,y2.
+        /// New easing: linear, step, hold, ease, ease-in, ease-out, ease-in-out, back-in, back-out, back-in-out, or cubic-bezier(x1,y1,x2,y2).
         #[arg(long, value_name = "EASING")]
         easing: Option<String>,
         #[command(flatten)]
@@ -1039,6 +1157,71 @@ impl AnimationKeyframeCommand {
             Self::Update { .. } => "animation.keyframe.update",
             Self::Remove { .. } => "animation.keyframe.remove",
             Self::List { .. } => "animation.keyframe.list",
+        }
+    }
+}
+
+/// Channel modifier type for `animation modifier add`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum ChannelModifierArg {
+    Loop,
+    #[value(name = "ping-pong", alias = "ping_pong")]
+    PingPong,
+}
+
+/// Animation channel modifier commands.
+#[derive(Debug, Subcommand)]
+pub enum AnimationModifierCommand {
+    /// List channel modifiers in a clip, optionally filtered by path.
+    List {
+        /// Target node id.
+        node: String,
+        /// Clip id.
+        clip: String,
+        /// Optional property path filter.
+        #[arg(long, value_name = "PATH")]
+        path: Option<String>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Attach a loop or ping-pong modifier to a channel.
+    Add {
+        /// Target node id.
+        node: String,
+        /// Clip id.
+        clip: String,
+        /// Property path of the channel.
+        #[arg(long, value_name = "PATH")]
+        path: String,
+        /// Modifier type: loop or ping-pong.
+        #[arg(long = "type", value_name = "TYPE")]
+        modifier_type: ChannelModifierArg,
+        /// Total traversals including the initial forward traversal (>= 1; omit for whole clip).
+        #[arg(long, value_name = "N")]
+        count: Option<u32>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Remove the modifier from a channel.
+    Remove {
+        /// Target node id.
+        node: String,
+        /// Clip id.
+        clip: String,
+        /// Property path of the channel.
+        #[arg(long, value_name = "PATH")]
+        path: String,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+}
+
+impl AnimationModifierCommand {
+    pub fn path(&self) -> &'static str {
+        match self {
+            Self::List { .. } => "animation.modifier.list",
+            Self::Add { .. } => "animation.modifier.add",
+            Self::Remove { .. } => "animation.modifier.remove",
         }
     }
 }
@@ -1119,6 +1302,11 @@ pub enum TimelineCommand {
         #[command(subcommand)]
         command: TimelineMarkerCommand,
     },
+    /// Report audio tracks, clips, asset availability, mix analysis, and warnings.
+    Audio {
+        #[command(flatten)]
+        project: ProjectArg,
+    },
 }
 
 impl TimelineCommand {
@@ -1132,6 +1320,7 @@ impl TimelineCommand {
             Self::Clip { command } => command.path(),
             Self::Transition { command } => command.path(),
             Self::Marker { command } => command.path(),
+            Self::Audio { .. } => "timeline.audio",
         }
     }
 }

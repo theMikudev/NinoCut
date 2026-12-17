@@ -2,15 +2,15 @@
 
 use ninocut_core::{AssetId, Color, ErrorCode, ErrorInfo, NodeId, Transform, Vec2};
 use ninocut_scene::{
-    CornerRadii, Effect, Gradient, GradientStop, ImageFit, Mask, MaskId, MaskMode,
+    AnchorMode, CornerRadii, Effect, Gradient, GradientStop, ImageFit, Mask, MaskId, MaskMode,
     MaskShape, Node, NodeKind, PathCommand, PathFillRule, RadialShape, Stroke, StrokeGradient,
     TextAlign, TextBoxSize,
 };
 use serde_json::{json, Value};
 
 use crate::editor::common::{
-    finish, load_project, optional_time, parse_asset_id, parse_color_arg, parse_node_id,
-    project_payload, read_session_text_file, save_project, scene_error,
+    engine_error, finish, load_project, optional_time, parse_asset_id, parse_color_arg,
+    parse_node_id, project_payload, read_session_text_file, save_project, scene_error,
 };
 use crate::editor_cli::{NodeCommand, NodeEditArgs, NodeEffectCommand, NodeMaskCommand};
 use crate::output::Output;
@@ -40,6 +40,17 @@ fn parse_image_fit(value: &str) -> Result<ImageFit, ErrorInfo> {
         other => Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!("unknown image fit `{other}`; use contain, cover, fill, or none"),
+        )),
+    }
+}
+
+fn parse_anchor_mode(value: &str) -> Result<AnchorMode, ErrorInfo> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "legacy" => Ok(AnchorMode::Legacy),
+        "pivot" => Ok(AnchorMode::Pivot),
+        other => Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("unknown anchor mode `{other}`; use legacy or pivot"),
         )),
     }
 }
@@ -1056,6 +1067,10 @@ fn apply_node_edits(
         edit.clear_fill_gradient && fill_gradient_flags,
         "--clear-fill-gradient conflicts with fill gradient fields",
     )?;
+    reject_flag(
+        edit.fill.is_some() && fill_gradient_flags,
+        "material may not set both fill and fill_gradient; pass --clear-fill or --clear-fill-gradient",
+    )?;
     let stroke_gradient_flags = edit.stroke_gradient.is_some()
         || edit.stroke_gradient_kind.is_some()
         || edit.stroke_gradient_angle.is_some()
@@ -1066,6 +1081,11 @@ fn apply_node_edits(
     reject_flag(
         edit.clear_stroke_gradient && stroke_gradient_flags,
         "--clear-stroke-gradient conflicts with stroke gradient fields",
+    )?;
+    let solid_stroke_flags = edit.stroke_color.is_some() || edit.stroke_width.is_some();
+    reject_flag(
+        solid_stroke_flags && stroke_gradient_flags,
+        "material may not set both stroke and stroke_gradient; pass --clear-stroke or --clear-stroke-gradient",
     )?;
 
     // Common node fields.
@@ -1084,6 +1104,9 @@ fn apply_node_edits(
     if let Some(value) = &edit.anchor {
         node.transform.anchor = crate::parse_vec2(value, "anchor")?;
     }
+    if let Some(value) = &edit.anchor_mode {
+        node.anchor_mode = parse_anchor_mode(value)?;
+    }
     if let Some(visible) = edit.visible {
         node.visible = visible;
     }
@@ -1098,20 +1121,33 @@ fn apply_node_edits(
         new_fill = None;
     } else if let Some(fill) = &edit.fill {
         new_fill = Some(parse_color_arg(fill, "fill")?);
+    } else if fill_gradient_flags {
+        new_fill = None;
     }
     let fill_gradient_change = if edit.clear_fill_gradient {
         Some(None)
+    } else if fill_gradient_flags {
+        Some(Some(
+            gradient_from_fields(
+                edit.fill_gradient.as_deref(),
+                edit.fill_gradient_kind.as_deref(),
+                edit.fill_gradient_angle,
+                edit.fill_gradient_shape.as_deref(),
+                edit.fill_gradient_center.as_deref(),
+                &edit.fill_gradient_stops,
+                "fill-gradient",
+            )?
+            .ok_or_else(|| {
+                ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "fill gradient flags did not produce a gradient",
+                )
+            })?,
+        ))
+    } else if edit.fill.is_some() {
+        Some(None)
     } else {
-        gradient_from_fields(
-            edit.fill_gradient.as_deref(),
-            edit.fill_gradient_kind.as_deref(),
-            edit.fill_gradient_angle,
-            edit.fill_gradient_shape.as_deref(),
-            edit.fill_gradient_center.as_deref(),
-            &edit.fill_gradient_stops,
-            "fill-gradient",
-        )?
-        .map(Some)
+        None
     };
     let mut new_fill_gradient = node.material.fill_gradient.clone();
     if let Some(change) = fill_gradient_change {
@@ -1129,8 +1165,8 @@ fn apply_node_edits(
     let mut new_stroke = node.material.stroke;
     if edit.clear_stroke {
         new_stroke = None;
-    } else if edit.stroke_color.is_some() || edit.stroke_width.is_some() {
-        let existing = new_stroke;
+    } else if solid_stroke_flags {
+        let existing = node.material.stroke;
         let color = match &edit.stroke_color {
             Some(value) => parse_color_arg(value, "stroke color")?,
             None => existing.map(|stroke| stroke.color).ok_or_else(|| {
@@ -1150,11 +1186,13 @@ fn apply_node_edits(
             })?,
         };
         new_stroke = Some(Stroke { color, width });
+    } else if stroke_gradient_flags {
+        new_stroke = None;
     }
     let stroke_gradient_change = if edit.clear_stroke_gradient {
         Some(None)
-    } else {
-        stroke_gradient_from_fields(
+    } else if stroke_gradient_flags {
+        Some(stroke_gradient_from_fields(
             edit.stroke_gradient.as_deref(),
             edit.stroke_gradient_kind.as_deref(),
             edit.stroke_gradient_angle,
@@ -1163,8 +1201,11 @@ fn apply_node_edits(
             edit.stroke_gradient_width,
             &edit.stroke_gradient_stops,
             "stroke-gradient",
-        )?
-        .map(Some)
+        )?)
+    } else if solid_stroke_flags {
+        Some(None)
+    } else {
+        None
     };
     let mut new_stroke_gradient = node.material.stroke_gradient.clone();
     if let Some(change) = stroke_gradient_change {
@@ -1256,7 +1297,12 @@ fn apply_node_edits(
             if edit.clear_box {
                 *box_size = None;
             } else if let Some(value) = &edit.box_size {
-                *box_size = Some(TextBoxSize::Fixed(parse_size(value, "box size")?));
+                let value = value.trim();
+                if value.eq_ignore_ascii_case("auto") {
+                    *box_size = Some(TextBoxSize::Auto);
+                } else {
+                    *box_size = Some(TextBoxSize::Fixed(parse_size(value, "box size")?));
+                }
             }
         }
         NodeKind::Video {
@@ -1428,7 +1474,7 @@ fn ancestors(scene: &ninocut_scene::Scene, id: &NodeId) -> Vec<String> {
     result
 }
 
-fn bounds_payload(project: &ninocut_engine::Project, id: &NodeId) -> Result<serde_json::Value, ErrorInfo> {
+fn static_bounds_payload(project: &ninocut_engine::Project, id: &NodeId) -> Result<serde_json::Value, ErrorInfo> {
     let node = project
         .scene
         .node(id)
@@ -1443,6 +1489,7 @@ fn bounds_payload(project: &ninocut_engine::Project, id: &NodeId) -> Result<serd
     Ok(json!({
         "id": id.to_string(),
         "kind": node.kind.kind_name(),
+        "anchor_mode": node.anchor_mode,
         "local_bounds": local,
         "world_bounds": world,
         "visible_world_bounds": visible_world,
@@ -1451,6 +1498,61 @@ fn bounds_payload(project: &ninocut_engine::Project, id: &NodeId) -> Result<serd
         "ancestors": ancestors(&project.scene, id),
         "mask_count": node.masks.len(),
     }))
+}
+
+fn resolve_node_frame(
+    project: &ninocut_engine::Project,
+    frame: Option<u64>,
+    fps: Option<&str>,
+) -> Result<Option<(u64, ninocut_core::FrameRate)>, ErrorInfo> {
+    match frame {
+        Some(frame) => {
+            let rate = crate::resolve_frame_rate(fps, Some(project.fps))?;
+            Ok(Some((frame, rate)))
+        }
+        None => {
+            if fps.is_some() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "--fps requires --frame",
+                ));
+            }
+            Ok(None)
+        }
+    }
+}
+
+fn evaluated_bounds_payload(
+    project: &ninocut_engine::Project,
+    id: &NodeId,
+    evaluated: &ninocut_engine::EvaluatedNode,
+    frame: Option<(u64, ninocut_core::FrameRate)>,
+) -> Result<serde_json::Value, ErrorInfo> {
+    let node = project
+        .scene
+        .node(id)
+        .ok_or_else(|| ErrorInfo::new(ErrorCode::NotFound, format!("scene node `{id}` does not exist")))?;
+    let mut payload = json!({
+        "id": id.to_string(),
+        "kind": node.kind.kind_name(),
+        "anchor_mode": evaluated.anchor_mode,
+        "animated": evaluated.animated,
+        "local_bounds": &evaluated.local_bounds,
+        "world_bounds": &evaluated.world_bounds,
+        "visible_world_bounds": &evaluated.visible_world_bounds,
+        "visible": evaluated.node.visible,
+        "opacity": evaluated.node.opacity,
+        "effective_visible": evaluated.effective_visible,
+        "effective_opacity": evaluated.effective_opacity,
+        "ancestors": ancestors(&project.scene, id),
+        "mask_count": node.masks.len(),
+        "text_metrics": &evaluated.text_metrics,
+    });
+    if let Some((frame_index, rate)) = frame {
+        payload["frame"] = json!(frame_index);
+        payload["fps"] = json!(format!("{}/{}", rate.numerator, rate.denominator));
+    }
+    Ok(payload)
 }
 
 fn node_summary(project: &ninocut_engine::Project, id: &NodeId) -> serde_json::Value {
@@ -1588,20 +1690,40 @@ pub fn dispatch(
         }
         NodeCommand::Show {
             node,
+            frame,
+            fps,
             project: project_arg,
         } => {
             let (project_file, project) = load_project(project_arg.project, session_id)?;
             let id = parse_node_id(&node)?;
-            let Some(node_data) = project.scene.node(&id) else {
+            let Some(node_data) = project.scene.node(&id).cloned() else {
                 return Err(ErrorInfo::new(
                     ErrorCode::NotFound,
                     format!("scene node `{id}` does not exist"),
                 ));
             };
-            let node_value = serde_json::to_value(node_data).map_err(|error| {
+            let node_value = serde_json::to_value(&node_data).map_err(|error| {
                 ErrorInfo::new(ErrorCode::Internal, format!("serialize node: {error}"))
             })?;
-            let bounds = bounds_payload(&project, &id)?;
+            let frame_info = resolve_node_frame(&project, frame, fps.as_deref())?;
+            let (bounds, evaluated) = match frame_info {
+                Some(frame_info) => {
+                    let renderer = crate::select_renderer("cpu")?;
+                    let evaluated = renderer
+                        .evaluate_node_at_frame(&project.scene, &id, Some(frame_info))
+                        .map_err(engine_error)?
+                        .ok_or_else(|| {
+                            ErrorInfo::new(
+                                ErrorCode::NotFound,
+                                format!("scene node `{id}` does not exist"),
+                            )
+                        })?;
+                    let bounds =
+                        evaluated_bounds_payload(&project, &id, &evaluated, Some(frame_info))?;
+                    (bounds, Some(evaluated))
+                }
+                None => (static_bounds_payload(&project, &id)?, None),
+            };
             let mut payload = project_payload(&project_file, session_id);
             payload["node"] = node_value;
             payload["bounds"] = bounds.clone();
@@ -1612,6 +1734,35 @@ pub fn dispatch(
             payload["effective_visible"] = bounds["effective_visible"].clone();
             payload["effective_opacity"] = bounds["effective_opacity"].clone();
             payload["ancestors"] = bounds["ancestors"].clone();
+            payload["anchor_mode"] = bounds["anchor_mode"].clone();
+            if let (Some(frame_info), Some(evaluated)) = (frame_info, evaluated.as_ref()) {
+                let (frame_index, rate) = frame_info;
+                payload["effective"] = serde_json::to_value(evaluated).map_err(|error| {
+                    ErrorInfo::new(ErrorCode::Internal, format!("serialize effective node: {error}"))
+                })?;
+                let time = ninocut_core::Time::from_frames(frame_index, rate);
+                let sample = project
+                    .scene
+                    .evaluate_node_animations(&id, time)
+                    .map_err(scene_error)?;
+                let mut animation = std::collections::BTreeMap::new();
+                for (path, value) in sample.iter() {
+                    animation.insert(
+                        path.to_string(),
+                        serde_json::to_value(value).map_err(|error| {
+                            ErrorInfo::new(
+                                ErrorCode::Internal,
+                                format!("serialize animation value: {error}"),
+                            )
+                        })?,
+                    );
+                }
+                payload["animation"] = serde_json::to_value(animation).map_err(|error| {
+                    ErrorInfo::new(ErrorCode::Internal, format!("serialize animation: {error}"))
+                })?;
+                payload["frame"] = json!(frame_index);
+                payload["fps"] = json!(format!("{}/{}", rate.numerator, rate.denominator));
+            }
             if let Some(states) = project.html_states_for(&id) {
                 payload["html_states"] = serde_json::to_value(states).map_err(|error| {
                     ErrorInfo::new(ErrorCode::Internal, format!("serialize html states: {error}"))
@@ -1642,11 +1793,24 @@ pub fn dispatch(
         }
         NodeCommand::Bounds {
             node,
+            frame,
+            fps,
             project: project_arg,
         } => {
             let (project_file, project) = load_project(project_arg.project, session_id)?;
             let id = parse_node_id(&node)?;
-            let bounds = bounds_payload(&project, &id)?;
+            let frame_info = resolve_node_frame(&project, frame, fps.as_deref())?;
+            let renderer = crate::select_renderer("cpu")?;
+            let evaluated = renderer
+                .evaluate_node_at_frame(&project.scene, &id, frame_info)
+                .map_err(engine_error)?
+                .ok_or_else(|| {
+                    ErrorInfo::new(
+                        ErrorCode::NotFound,
+                        format!("scene node `{id}` does not exist"),
+                    )
+                })?;
+            let bounds = evaluated_bounds_payload(&project, &id, &evaluated, frame_info)?;
             let mut payload = project_payload(&project_file, session_id);
             if let (Some(target), Some(source)) =
                 (payload.as_object_mut(), bounds.as_object())
@@ -1659,8 +1823,9 @@ pub fn dispatch(
                 output.success("node.bounds", &payload)
             } else {
                 println!(
-                    "node `{}` effective_visible={} effective_opacity={} local={} world={} visible_world={}",
+                    "node `{}` anchor_mode={:?} effective_visible={} effective_opacity={} local={} world={} visible_world={}",
                     id,
+                    bounds["anchor_mode"],
                     bounds["effective_visible"],
                     bounds["effective_opacity"],
                     serde_json::to_string(&bounds["local_bounds"]).unwrap_or_default(),

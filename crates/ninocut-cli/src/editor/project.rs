@@ -3,9 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
-use ninocut_core::{Color, ErrorCode, ErrorInfo};
-use ninocut_engine::{html_node_has_element, InteractionState, Project};
-use ninocut_scene::NodeKind;
+use ninocut_anim::AnimationSample;
+use ninocut_core::{Color, ErrorCode, ErrorInfo, NodeId};
+use ninocut_engine::{apply_animation_sample, html_node_has_element, InteractionState, Project};
+use ninocut_scene::{NodeKind, Scene};
 use serde_json::{json, Map, Value};
 
 use crate::editor::common::{
@@ -280,8 +281,65 @@ pub fn save(project_arg: ProjectArg, session_id: Option<&str>, output: Output) -
     )
 }
 
+fn visit_structure(
+    scene: &Scene,
+    id: &NodeId,
+    depth: usize,
+    max_depth: &mut usize,
+    leaf_count: &mut usize,
+) {
+    *max_depth = (*max_depth).max(depth);
+    let children = scene.children(id).unwrap_or(&[]);
+    if children.is_empty() {
+        *leaf_count += 1;
+        return;
+    }
+    for child in children {
+        visit_structure(scene, child, depth + 1, max_depth, leaf_count);
+    }
+}
+
+fn count_effective_visible_nodes(
+    scene: &Scene,
+    samples: &BTreeMap<NodeId, AnimationSample>,
+) -> usize {
+    fn visit(
+        scene: &Scene,
+        id: &NodeId,
+        parent_visible: bool,
+        parent_opacity: f32,
+        samples: &BTreeMap<NodeId, AnimationSample>,
+    ) -> usize {
+        let Some(source) = scene.node(id) else {
+            return 0;
+        };
+        let mut node = source.clone();
+        if let Some(sample) = samples.get(id) {
+            apply_animation_sample(&mut node, sample);
+        }
+        let opacity = if node.opacity.is_finite() {
+            node.opacity.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let effective_opacity = (parent_opacity * opacity).clamp(0.0, 1.0);
+        let effective_visible = parent_visible && node.visible && effective_opacity > 0.0;
+        let mut count = usize::from(effective_visible);
+        for child in scene.children(id).unwrap_or(&[]) {
+            count += visit(scene, child, effective_visible, effective_opacity, samples);
+        }
+        count
+    }
+    let mut total = 0usize;
+    for root in scene.roots() {
+        total += visit(scene, root, true, 1.0, samples);
+    }
+    total
+}
+
 pub fn validate(
     project_arg: ProjectArg,
+    stats: bool,
     session_id: Option<&str>,
     output: Output,
 ) -> Result<(), ErrorInfo> {
@@ -354,6 +412,7 @@ pub fn validate(
             }
         }
     };
+    let mut stats_payload: Option<Value> = None;
     if let Some(project) = project {
         let project_dir = project_file.parent().unwrap_or_else(|| Path::new("."));
         let referenced = project.scene.asset_ids();
@@ -498,6 +557,104 @@ pub fn validate(
                 ));
             }
         }
+        if stats {
+            let mut root_count = 0usize;
+            let mut leaf_count = 0usize;
+            let mut max_depth = 0usize;
+            for root in project.scene.roots() {
+                root_count += 1;
+                visit_structure(&project.scene, root, 1, &mut max_depth, &mut leaf_count);
+            }
+            let mut invisible_nodes = 0usize;
+            let mut animated_nodes = 0usize;
+            let mut effect_count = 0usize;
+            let mut mask_count = 0usize;
+            let mut clips = 0usize;
+            let mut channels = 0usize;
+            let mut keyframes = 0usize;
+            let mut modifiers = 0usize;
+            for node_id in project.scene.preorder() {
+                let Some(node) = project.scene.node(&node_id) else {
+                    continue;
+                };
+                if !node.visible {
+                    invisible_nodes += 1;
+                }
+                effect_count += node.effects.len();
+                mask_count += node.masks.len();
+                let animations = project.scene.animations_for(&node_id);
+                if !animations.is_empty() {
+                    animated_nodes += 1;
+                }
+                for clip in animations {
+                    clips += 1;
+                    for channel in &clip.channels {
+                        channels += 1;
+                        keyframes += channel.keyframes.len();
+                        modifiers += channel.modifiers.len();
+                    }
+                }
+            }
+            let referenced_assets = referenced
+                .iter()
+                .filter(|asset| project.assets.contains_key(*asset))
+                .count();
+            let unused_assets: Vec<String> = project
+                .assets
+                .keys()
+                .filter(|asset| !referenced.contains(*asset))
+                .map(|asset| asset.to_string())
+                .collect();
+            let mut missing_from_diagnostics = BTreeSet::new();
+            for entry in &diagnostics {
+                let code = entry["code"].as_str().unwrap_or_default();
+                if matches!(
+                    code,
+                    "missing_asset_file" | "asset_not_file" | "missing_asset_mapping"
+                ) {
+                    if let Some(asset) = entry["asset"].as_str() {
+                        missing_from_diagnostics.insert(asset.to_string());
+                    }
+                }
+            }
+            let mut stats_value = json!({
+                "node_count": project.scene.node_count(),
+                "root_count": root_count,
+                "max_depth": max_depth,
+                "leaf_count": leaf_count,
+                "invisible_nodes": invisible_nodes,
+                "animated_nodes": animated_nodes,
+                "clips": clips,
+                "channels": channels,
+                "keyframes": keyframes,
+                "modifiers": modifiers,
+                "effect_count": effect_count,
+                "mask_count": mask_count,
+                "asset_count": project.assets.len(),
+                "referenced_assets": referenced_assets,
+                "unused_assets": unused_assets,
+                "missing_assets": missing_from_diagnostics.into_iter().collect::<Vec<_>>(),
+            });
+            if let Some(timeline) = &project.timeline {
+                let total_frames = timeline.duration_frames();
+                const MAX_ACTIVE_FRAMES: u64 = 100_000;
+                let sample_frames = total_frames.min(MAX_ACTIVE_FRAMES);
+                let mut active_nodes_per_frame = Vec::with_capacity(sample_frames as usize);
+                for frame in 0..sample_frames {
+                    let time = ninocut_core::Time::from_frames(frame, timeline.frame_rate);
+                    let samples = project
+                        .scene
+                        .evaluate_scene_animations(time)
+                        .map_err(scene_error)?;
+                    active_nodes_per_frame
+                        .push(count_effective_visible_nodes(&project.scene, &samples));
+                }
+                stats_value["timeline_frames"] = json!(total_frames);
+                stats_value["active_nodes_per_frame"] = json!(active_nodes_per_frame);
+                stats_value["active_nodes_truncated"] = json!(total_frames > MAX_ACTIVE_FRAMES);
+            }
+            stats_payload = Some(stats_value);
+        }
     }
     let errors = diagnostics
         .iter()
@@ -513,6 +670,9 @@ pub fn validate(
     payload["errors"] = json!(errors);
     payload["warnings"] = json!(warnings);
     payload["diagnostics"] = json!(diagnostics);
+    if stats {
+        payload["stats"] = stats_payload.unwrap_or(Value::Null);
+    }
     if output.is_json() {
         output.success("project.validate", &payload)
     } else if diagnostics.is_empty() {

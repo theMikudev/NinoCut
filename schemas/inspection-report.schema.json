@@ -47,6 +47,14 @@
         },
         "evidence": {
           "$ref": "#/$defs/evidence_frame"
+        },
+        "sampled_values": {
+          "type": "object",
+          "description": "Sampled animation values keyed by node id and canonical property path; present only with --frame --values (including an empty object when nothing is animated).",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": true
+          }
         }
       },
       "additionalProperties": false
@@ -88,6 +96,10 @@
             },
             "end": {
               "$ref": "#/$defs/u64"
+            },
+            "step": {
+              "$ref": "#/$defs/u64",
+              "description": "Sampling stride present when --sheet is used."
             }
           },
           "additionalProperties": false
@@ -97,6 +109,58 @@
           "items": {
             "$ref": "#/$defs/frame_metadata"
           }
+        },
+        "sampled_frames": {
+          "$ref": "#/$defs/u64",
+          "description": "Number of sampled frames reported when --sheet is used."
+        },
+        "sheet": {
+          "type": "object",
+          "required": [
+            "directory",
+            "image",
+            "manifest",
+            "frames",
+            "step",
+            "columns",
+            "cell_width",
+            "cell_height",
+            "width",
+            "height"
+          ],
+          "properties": {
+            "directory": {
+              "type": "string"
+            },
+            "image": {
+              "type": "string"
+            },
+            "manifest": {
+              "type": "string"
+            },
+            "frames": {
+              "$ref": "#/$defs/u64"
+            },
+            "step": {
+              "$ref": "#/$defs/u64"
+            },
+            "columns": {
+              "$ref": "#/$defs/u32"
+            },
+            "cell_width": {
+              "$ref": "#/$defs/u32"
+            },
+            "cell_height": {
+              "$ref": "#/$defs/u32"
+            },
+            "width": {
+              "$ref": "#/$defs/u32"
+            },
+            "height": {
+              "$ref": "#/$defs/u32"
+            }
+          },
+          "additionalProperties": false
         },
         "warnings": {
           "type": "array",

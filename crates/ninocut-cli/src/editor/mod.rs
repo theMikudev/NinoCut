@@ -2,6 +2,7 @@
 
 pub mod animation;
 pub mod asset;
+pub mod audio;
 pub mod common;
 pub mod node;
 pub mod project;
@@ -9,6 +10,7 @@ pub mod timeline;
 
 use ninocut_core::ErrorInfo;
 
+use crate::cli::AudioCommand;
 use crate::editor_cli::{AnimationCommand, AssetCommand, NodeCommand, TimelineCommand};
 use crate::output::Output;
 
@@ -42,4 +44,12 @@ pub fn dispatch_timeline(
     output: Output,
 ) -> Result<(), ErrorInfo> {
     timeline::dispatch(command, session_id, output)
+}
+
+pub fn dispatch_audio(
+    command: AudioCommand,
+    session_id: Option<&str>,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    audio::dispatch(command, session_id, output)
 }

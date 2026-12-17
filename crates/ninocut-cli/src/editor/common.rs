@@ -153,7 +153,13 @@ pub fn anim_error(error: AnimError) -> ErrorInfo {
         | AnimError::DuplicateKeyframeTime { .. } => ErrorCode::InvalidState,
         _ => ErrorCode::InvalidArgument,
     };
-    ErrorInfo::new(code, format!("animation error: {error}"))
+    let message = match &error {
+        AnimError::KeyframeOutOfRange { .. } => format!(
+            "animation error: {error}; hint: extend the clip with `ninocut animation clip update` or move the keyframe with `ninocut animation keyframe update`"
+        ),
+        _ => format!("animation error: {error}"),
+    };
+    ErrorInfo::new(code, message)
 }
 
 pub fn parse_color_arg(value: &str, label: &str) -> Result<Color, ErrorInfo> {
@@ -348,44 +354,14 @@ pub fn parse_easing_arg(value: Option<&str>) -> Result<Easing, ErrorInfo> {
     let Some(value) = value else {
         return Ok(Easing::Linear);
     };
-    let text = value.trim();
-    match text {
-        "linear" => return Ok(Easing::Linear),
-        "step" => return Ok(Easing::Step),
-        _ => {}
-    }
-    let points = text
-        .strip_prefix("cubic-bezier:")
-        .or_else(|| {
-            text.strip_prefix("cubic-bezier(")
-                .and_then(|rest| rest.strip_suffix(')'))
-        })
-        .or_else(|| {
-            text.strip_prefix("cubic_bezier:")
-        });
-    let Some(points) = points else {
-        return Err(ErrorInfo::new(
+    ninocut_anim::parse_easing(value.trim()).map_err(|error| {
+        ErrorInfo::new(
             ErrorCode::InvalidArgument,
-            "easing must be linear, step, or cubic-bezier:x1,y1,x2,y2",
-        ));
-    };
-    let parts: Vec<&str> = points.split(',').map(str::trim).collect();
-    if parts.len() != 4 {
-        return Err(ErrorInfo::new(
-            ErrorCode::InvalidArgument,
-            "easing must be linear, step, or cubic-bezier:x1,y1,x2,y2",
-        ));
-    }
-    let mut numbers = [0.0f32; 4];
-    for (index, part) in parts.iter().enumerate() {
-        numbers[index] = part.parse::<f32>().map_err(|_| {
-            ErrorInfo::new(
-                ErrorCode::InvalidArgument,
-                "cubic-bezier control points must be numbers",
-            )
-        })?;
-    }
-    Easing::cubic_bezier(numbers[0], numbers[1], numbers[2], numbers[3]).map_err(anim_error)
+            format!(
+                "{error}; easing must be linear, step, hold, ease, ease-in, ease-out, ease-in-out, back-in, back-out, back-in-out, or cubic-bezier(x1,y1,x2,y2)"
+            ),
+        )
+    })
 }
 
 pub fn parse_property_path(value: &str) -> Result<PropertyPath, ErrorInfo> {
@@ -397,6 +373,21 @@ pub fn parse_property_path(value: &str) -> Result<PropertyPath, ErrorInfo> {
         "opacity" => PropertyPath::Opacity,
         "visible" => PropertyPath::Visible,
         "fill_color" | "fill-color" | "fill" => PropertyPath::FillColor,
+        "style.color" | "style_color" | "style-color" | "text_color" | "text-color" => {
+            PropertyPath::StyleColor
+        }
+        "style.font_size" | "style_font_size" | "style-font-size" | "font_size" | "font-size" => {
+            PropertyPath::FontSize
+        }
+        "style.letter_spacing"
+        | "style_letter_spacing"
+        | "style-letter-spacing"
+        | "letter_spacing"
+        | "letter-spacing" => PropertyPath::LetterSpacing,
+        "size" => PropertyPath::Size,
+        "corner_radius" | "corner-radius" => PropertyPath::CornerRadius,
+        "stroke.width" | "stroke_width" | "stroke-width" => PropertyPath::StrokeWidth,
+        "stroke.color" | "stroke_color" | "stroke-color" => PropertyPath::StrokeColor,
         "transform" => PropertyPath::Transform,
         _ => {
             if let Some(name) = text
@@ -427,7 +418,7 @@ pub fn parse_property_path(value: &str) -> Result<PropertyPath, ErrorInfo> {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
                     format!(
-                        "unknown property path `{value}`; use transform.position, transform.rotation, transform.scale, opacity, visible, fill_color, transform, generic.scalar:<name>, generic.color:<name>, generic.transform:<name>, or generic.bool:<name>"
+                        "unknown property path `{value}`; use transform.position, transform.rotation, transform.scale, transform, opacity, visible, fill_color, style.color, style.font_size, style.letter_spacing, size, corner_radius, stroke.width, stroke.color, generic.scalar:<name>, generic.color:<name>, generic.transform:<name>, or generic.bool:<name>"
                     ),
                 ));
             }
@@ -499,6 +490,23 @@ pub fn parse_anim_value(path: &PropertyPath, value: &str) -> Result<AnimValue, E
             ErrorCode::InvalidArgument,
             "animation value must be finite",
         ));
+    }
+    if let AnimValue::Scalar { value: number } = parsed {
+        match path {
+            PropertyPath::FontSize if number <= 0.0 => {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "style.font_size must be greater than 0",
+                ));
+            }
+            PropertyPath::StrokeWidth if number < 0.0 => {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "stroke.width must be non-negative",
+                ));
+            }
+            _ => {}
+        }
     }
     Ok(parsed)
 }

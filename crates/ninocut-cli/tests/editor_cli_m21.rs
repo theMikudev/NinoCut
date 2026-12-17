@@ -416,26 +416,27 @@ fn gradients_fill_stroke_flags_json_and_mutual_exclusion() {
         ),
         "invalid_argument",
     );
-    harness.err(
-        &with_project(&["node", "update", "card", "--fill", "#ffffff"], &project),
-        "invalid_argument",
-    );
+    let auto_solid = harness.ok(&with_project(
+        &["node", "update", "card", "--fill", "#ffffff"],
+        &project,
+    ));
+    assert!(auto_solid["node"]["material"]["fill_gradient"].is_null());
+    assert!(!auto_solid["node"]["material"]["fill"].is_null());
     let swapped = harness.ok(&with_project(
         &["node", "update", "card", "--fill", "#ffffff", "--clear-fill-gradient"],
         &project,
     ));
     assert!(swapped["node"]["material"]["fill_gradient"].is_null());
     assert!(!swapped["node"]["material"]["fill"].is_null());
-    harness.err(
-        &with_project(
-            &[
-                "node", "update", "card", "--fill-gradient-kind", "linear",
-                "--fill-gradient-stop", "#ff0000@0", "--fill-gradient-stop", "#0000ff@1",
-            ],
-            &project,
-        ),
-        "invalid_argument",
-    );
+    let auto_gradient = harness.ok(&with_project(
+        &[
+            "node", "update", "card", "--fill-gradient-kind", "linear",
+            "--fill-gradient-stop", "#ff0000@0", "--fill-gradient-stop", "#0000ff@1",
+        ],
+        &project,
+    ));
+    assert!(auto_gradient["node"]["material"]["fill"].is_null());
+    assert_eq!(auto_gradient["node"]["material"]["fill_gradient"]["kind"], "linear");
     let swapped_back = harness.ok(&with_project(
         &[
             "node", "update", "card", "--clear-fill", "--fill-gradient-kind", "linear",

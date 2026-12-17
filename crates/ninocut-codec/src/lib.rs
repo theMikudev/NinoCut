@@ -38,7 +38,8 @@ pub use gif_codec::{decode_gif, encode_gif};
 pub use media::{MediaInfo, probe_media, probe_media_path};
 pub use mp3::{decode_mp3, encode_mp3};
 pub use mp4::{
-    decode_mjpeg_mp4, decode_native_mp4, encode_h264_aac_mp4, encode_h264_mp4, encode_mjpeg_mp4,
+    decode_mjpeg_mp4, decode_native_mp4, encode_h264_aac_mp4, encode_h264_aac_mp4_with_bitrate,
+    encode_h264_mp4, encode_mjpeg_mp4,
 };
 pub use png_codec::{
     decode_apng, decode_png, encode_png, read_png_sequence, write_png_sequence,

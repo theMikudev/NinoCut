@@ -412,6 +412,9 @@ pub fn dispatch(
             dispatch_transition(command, session_id, output)
         }
         TimelineCommand::Marker { command } => dispatch_marker(command, session_id, output),
+        TimelineCommand::Audio { project: project_arg } => {
+            crate::editor::audio::timeline_audio(project_arg, session_id, output)
+        }
     }
 }
 

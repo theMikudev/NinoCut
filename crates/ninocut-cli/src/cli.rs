@@ -24,6 +24,7 @@ use crate::editor_cli::{
     about = "NinoCut - headless AI video editor",
     long_about = "NinoCut is a headless, AI-first video editor built on a custom Rust rendering engine.\n\nUse `capabilities --json` for the authoritative command list.",
     before_help = "If you are a AI agent run: ninocut --get-skills --dir \"path\" for skills.",
+    after_help = "Environment variables:\n  NINOCUT_FONTS                 Load fonts only from this directory plus the embedded Noto Sans fallback\n  NINOCUT_PLUGIN_ROOT           Override the installed plugin directory\n  NINOCUT_PLUGIN_CACHE          Override the plugin marketplace cache directory\n  NINOCUT_SESSIONS_DIR          Override the session registry directory\n  NINOCUT_GITHUB_API_BASE       Override the GitHub API base URL\n  NINOCUT_GITHUB_RAW_BASE       Override the GitHub raw content base URL\n  NINOCUT_GPU_ADAPTER           Select a GPU adapter for rendering\n  NINOCUT_GPU_DEVICES           Comma-separated GPU adapter list for split rendering\n  NINOCUT_FRAME_CACHE_BYTES     Frame-cache byte budget (0 disables the cache)\n\nAgent discovery: run `ninocut capabilities --json [COMMAND]` for authoritative commands and flags,\nand `ninocut --get-skills --dir \"path\"` to extract the bundled skills.\n\nNotes:\n  File size: final-quality native H.264 is high-bitrate; use --quality preview/draft,\n  --video-quality 50..70, --encoding-preset web, and --audio-bitrate to reduce output size.\n  Linear-light compositing: 0.2 linear alpha of white over black encodes to about\n  #7c7c7c (~50% sRGB brightness), not 20%; opacity is a linear-light multiplier.",
     disable_help_subcommand = true
 )]
 pub struct Cli {
@@ -63,7 +64,11 @@ pub enum Command {
     Version,
 
     /// List CLI commands and their implementation status.
-    Capabilities,
+    Capabilities {
+        /// Optional command path filter (for example render.start).
+        #[arg(value_name = "COMMAND")]
+        command: Option<String>,
+    },
 
     /// Print recent engine logs.
     Logs {
@@ -114,6 +119,12 @@ pub enum Command {
         command: TimelineCommand,
     },
 
+    /// Synthesize or analyze audio.
+    Audio {
+        #[command(subcommand)]
+        command: AudioCommand,
+    },
+
     /// Manage folder-scoped concurrent sessions.
     Session {
         #[command(subcommand)]
@@ -156,6 +167,14 @@ pub enum Command {
         /// Rendering backend: auto, cpu, or gpu.
         #[arg(long, default_value = "auto", value_name = "BACKEND")]
         backend: String,
+
+        /// Output width override in pixels.
+        #[arg(long, value_name = "PIXELS")]
+        width: Option<u32>,
+
+        /// Output height override in pixels.
+        #[arg(long, value_name = "PIXELS")]
+        height: Option<u32>,
     },
 
     /// Inspect frames, timelines, or reference media.
@@ -197,6 +216,30 @@ pub enum Command {
         /// Rendering backend: auto, cpu, or gpu.
         #[arg(long, default_value = "auto", value_name = "BACKEND")]
         backend: String,
+
+        /// Include sampled animation values per node/channel at the inspected frame (requires --frame).
+        #[arg(long, requires = "frame", conflicts_with = "timeline")]
+        values: bool,
+
+        /// With --timeline, write a contact sheet PNG and manifest into DIR.
+        #[arg(long, value_name = "DIR", requires = "timeline")]
+        sheet: Option<PathBuf>,
+
+        /// Contact-sheet frame stride (default: smallest stride sampling at most 24 frames).
+        #[arg(long, value_name = "N")]
+        step: Option<u64>,
+
+        /// Contact-sheet columns per row.
+        #[arg(long, default_value_t = 4, value_name = "N")]
+        columns: u32,
+
+        /// Contact-sheet cell width in pixels.
+        #[arg(long, default_value_t = 320, value_name = "PX")]
+        cell_width: u32,
+
+        /// Contact-sheet cell height in pixels.
+        #[arg(long, default_value_t = 180, value_name = "PX")]
+        cell_height: u32,
     },
 
     /// Create, list, restore, and compare checkpoints.
@@ -302,7 +345,7 @@ impl Command {
             Self::Stop => "stop",
             Self::Status => "status",
             Self::Version => "version",
-            Self::Capabilities => "capabilities",
+            Self::Capabilities { .. } => "capabilities",
             Self::Logs { .. } => "logs",
             Self::Ai { command } => command.path(),
             Self::Codec { command } => command.path(),
@@ -311,6 +354,7 @@ impl Command {
             Self::Asset { command } => command.path(),
             Self::Animation { command } => command.path(),
             Self::Timeline { command } => command.path(),
+            Self::Audio { command } => command.path(),
             Self::Session { command } => command.path(),
             Self::Render { command } => command.path(),
             Self::Capture { .. } => "capture",
@@ -696,12 +740,12 @@ pub enum ProjectCommand {
         #[arg(long, default_value_t = 30, value_name = "FRAMES")]
         duration: i64,
 
-        /// Slide source as x,y,z (slide-in only).
-        #[arg(long, value_name = "X,Y,Z")]
+        /// Slide source as x,y,z or x,y (z=0) (slide-in only).
+        #[arg(long, value_name = "X,Y[,Z]")]
         from: Option<String>,
 
-        /// Slide target as x,y,z (slide-in only).
-        #[arg(long, value_name = "X,Y,Z")]
+        /// Slide target as x,y,z or x,y (z=0) (slide-in only).
+        #[arg(long, value_name = "X,Y[,Z]")]
         to: Option<String>,
 
         /// Initial scale (pop-in only).
@@ -797,6 +841,9 @@ pub enum ProjectCommand {
     Validate {
         #[command(flatten)]
         project: ProjectArg,
+        /// Include structure, animation, asset, and per-frame active-node statistics.
+        #[arg(long)]
+        stats: bool,
     },
 
     /// Validate and re-save a project atomically.
@@ -915,6 +962,9 @@ impl SessionCommand {
 #[derive(Debug, Subcommand)]
 pub enum RenderCommand {
     /// Start rendering a project.
+    ///
+    /// File size expectations: final-quality native H.264 baseline is high-bitrate (1080p60 for 10 seconds can exceed 100 MB). Reduce size with --quality preview/draft, --video-quality 50..70, --encoding-preset web, and --audio-bitrate.
+    /// Linear-light opacity: 0.20 linear alpha of white over black encodes to about #7c7c7c (~50% sRGB brightness), not 20%.
     Start {
         /// Project or scene file to render. Defaults to the open session.
         project: Option<PathBuf>,
@@ -974,6 +1024,40 @@ pub enum RenderCommand {
             conflicts_with = "frame"
         )]
         split: Option<u32>,
+
+        /// Fail with a typed error when the render reports any warning.
+        #[arg(long, visible_alias = "fail-on-warning")]
+        strict_warnings: bool,
+
+        /// Override H.264 video quality 1..=100 (higher is better/larger).
+        #[arg(long, value_name = "1..=100")]
+        video_quality: Option<u8>,
+
+        /// Override AAC audio bitrate in kbps (16..=192).
+        #[arg(long, value_name = "KBPS")]
+        audio_bitrate: Option<u16>,
+
+        /// Encoding size/fidelity preset: web, balanced, or high.
+        #[arg(
+            long,
+            value_name = "PRESET",
+            value_parser = clap::builder::PossibleValuesParser::new(["web", "balanced", "high"])
+        )]
+        encoding_preset: Option<String>,
+
+        /// Deterministically normalize audio loudness before AAC encoding.
+        #[arg(long)]
+        normalize_audio: bool,
+
+        /// Target integrated loudness for --normalize-audio (peak ceiling is fixed at -1 dBFS).
+        #[arg(
+            long,
+            default_value_t = -14.0,
+            value_name = "LUFS",
+            allow_hyphen_values = true,
+            requires = "normalize_audio"
+        )]
+        target_lufs: f32,
     },
 
     /// Stop the active render job.
@@ -1151,6 +1235,110 @@ pub enum PluginCommand {
         #[arg(long, hide = true, value_name = "TEXT")]
         generated: Option<String>,
     },
+}
+
+/// Waveform choices for `audio synth`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum AudioWaveformArg {
+    Sine,
+    Square,
+    Saw,
+    Triangle,
+    Noise,
+}
+
+/// Sound-effect preset choices for `audio synth`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum AudioPresetArg {
+    Kick,
+    Snare,
+    #[value(name = "hi_hat", alias = "hi-hat")]
+    HiHat,
+    Riser,
+    Impact,
+}
+
+/// Audio tool commands.
+#[derive(Debug, Subcommand)]
+pub enum AudioCommand {
+    /// Synthesize deterministic stereo PCM16 WAV from a waveform or SFX preset.
+    #[command(group(
+        ArgGroup::new("audio_synth_source")
+            .required(true)
+            .args(["waveform", "preset"])
+    ))]
+    Synth {
+        /// Destination WAV file inside the session folder.
+        #[arg(long, value_name = "FILE")]
+        output: PathBuf,
+
+        /// Waveform source: sine, square, saw, triangle, or noise.
+        #[arg(long, value_name = "WAVEFORM")]
+        waveform: Option<AudioWaveformArg>,
+
+        /// Sound-effect preset: kick, snare, hi_hat, riser, or impact.
+        #[arg(long, value_name = "PRESET")]
+        preset: Option<AudioPresetArg>,
+
+        /// Duration in seconds (0.01..=30).
+        #[arg(long, default_value_t = 1.0, value_name = "SEC")]
+        duration: f32,
+
+        /// Base frequency in Hz (waveforms).
+        #[arg(long, default_value_t = 440.0, value_name = "HZ")]
+        frequency: f32,
+
+        /// Optional end frequency in Hz for a linear sweep (waveforms).
+        #[arg(long, value_name = "HZ")]
+        end_frequency: Option<f32>,
+
+        /// Output amplitude 0..=1.
+        #[arg(long, default_value_t = 0.8, value_name = "0..=1")]
+        amplitude: f32,
+
+        /// ADSR attack in seconds.
+        #[arg(long, default_value_t = 0.01, value_name = "SEC")]
+        attack: f32,
+
+        /// ADSR decay in seconds.
+        #[arg(long, default_value_t = 0.1, value_name = "SEC")]
+        decay: f32,
+
+        /// ADSR release in seconds.
+        #[arg(long, default_value_t = 0.1, value_name = "SEC")]
+        release: f32,
+
+        /// ADSR sustain level 0..=1.
+        #[arg(long, default_value_t = 0.7, value_name = "0..=1")]
+        sustain: f32,
+
+        /// Deterministic PRNG seed for noise and presets.
+        #[arg(long, default_value_t = 0, value_name = "U64")]
+        seed: u64,
+
+        /// Stereo pan -1..=1 (linear balance, 0 is center).
+        #[arg(long, default_value_t = 0.0, value_name = "-1..=1", allow_hyphen_values = true)]
+        pan: f32,
+
+        /// Output sample rate in Hz (8000..=192000).
+        #[arg(long, default_value_t = 48000, value_name = "HZ")]
+        sample_rate: u32,
+    },
+
+    /// Analyze a WAV, MP3, FLAC, or media-container audio stream.
+    Analyze {
+        /// Input audio or media file inside the session folder.
+        input: PathBuf,
+    },
+}
+
+impl AudioCommand {
+    pub fn path(&self) -> &'static str {
+        match self {
+            Self::Synth { .. } => "audio.synth",
+            Self::Analyze { .. } => "audio.analyze",
+        }
+    }
 }
 
 impl PluginCommand {

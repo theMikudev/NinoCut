@@ -4,7 +4,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use ninocut_codec::{
     AudioBuffer, CodecError, ContainerFormat, Frame, decode_flac, decode_gif, decode_mp3,
-    decode_webp, encode_flac, encode_gif, encode_mp3, encode_webp, probe_media, probe_path,
+    decode_native_mp4, decode_webp, encode_flac, encode_gif, encode_h264_aac_mp4_with_bitrate,
+    encode_mp3, encode_webp, probe_media, probe_path,
 };
 
 fn temp_dir(label: &str) -> PathBuf {
@@ -588,4 +589,30 @@ fn probe_identifies_gif_webp_mp3_flac_and_media_metadata() {
         assert_eq!(probe_path(&path).unwrap(), expected);
     }
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn aac_explicit_bitrate_api_validates_and_round_trips() {
+    let frames = vec![solid_frame(16, 16, [32, 64, 128, 255])];
+    let audio = sine_audio(48_000, 2, 9_600, 440.0, 880.0, 0.5);
+    for bitrate in [16_000u32, 96_000, 192_000] {
+        let bytes = encode_h264_aac_mp4_with_bitrate(&frames, 30, 1, 85, &audio, bitrate)
+            .expect("explicit bitrate encode");
+        let again = encode_h264_aac_mp4_with_bitrate(&frames, 30, 1, 85, &audio, bitrate)
+            .expect("explicit bitrate encode repeat");
+        assert_eq!(bytes, again, "AAC explicit bitrate encoding must be deterministic");
+        let (decoded_frames, decoded_audio) = decode_native_mp4(&bytes).expect("decode mp4");
+        assert_eq!(decoded_frames.len(), 1);
+        assert_eq!(decoded_frames[0].width(), 16);
+        let decoded_audio = decoded_audio.expect("decoded AAC audio");
+        assert_eq!(decoded_audio.sample_rate(), 48_000);
+        assert_eq!(decoded_audio.channels(), 2);
+        assert!(decoded_audio.samples().len() >= 9_600 * 2);
+    }
+    for bitrate in [0u32, 15_999, 192_001] {
+        let error = encode_h264_aac_mp4_with_bitrate(&frames, 30, 1, 85, &audio, bitrate)
+            .expect_err("invalid bitrate must fail");
+        assert_eq!(error.code(), "encode");
+        assert!(matches!(error, CodecError::Encode(_)));
+    }
 }

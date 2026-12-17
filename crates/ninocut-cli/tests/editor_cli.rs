@@ -1141,7 +1141,7 @@ fn animation_clip_channel_keyframe_flow() {
             ],
             &project,
         ),
-        "invalid_argument",
+        "invalid_state",
     );
 
     let clip_list = harness.ok(&with_project(
