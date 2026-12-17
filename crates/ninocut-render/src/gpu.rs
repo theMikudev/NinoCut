@@ -73,7 +73,7 @@ const PAINT_IMAGE: u32 = 2;
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct ShaderUniform {
     region: [f32; 4],
-    target: [f32; 4],
+    target_info: [f32; 4],
     bounds: [f32; 4],
     color: [f32; 4],
     inv_m: [f32; 4],
@@ -1505,7 +1505,7 @@ impl<'a> RenderState<'a> {
                         color.a.clamp(0.0, 1.0),
                     ];
                     uniform.region = region_to_array(region);
-                    uniform.target = [
+                    uniform.target_info = [
                         self.target_width as f32,
                         self.target_height as f32,
                         quantize_shadow_offset(offset.x) as f32,

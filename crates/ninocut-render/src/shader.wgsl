@@ -8,7 +8,7 @@
 
 struct ShaderUniform {
     region: vec4<f32>,
-    target: vec4<f32>,
+    target_info: vec4<f32>,
     bounds: vec4<f32>,
     color: vec4<f32>,
     inv_m: vec4<f32>,
@@ -174,10 +174,11 @@ fn point_segment_distance(x: f32, y: f32, a: vec2<f32>, b: vec2<f32>) -> f32 {
 }
 
 fn path_point_texel(index: u32) -> vec4<f32> {
-    let dims = vec2<i32>(textureDimensions(tex_b));
+    let dimensions = textureDimensions(tex_b);
+    let width = i32(dimensions.x);
     let linear = i32(index);
-    let px = linear % dims.x;
-    let py = linear / dims.x;
+    let px = linear % width;
+    let py = linear / width;
     return textureLoad(tex_b, vec2<i32>(px, py), 0);
 }
 
@@ -523,11 +524,12 @@ fn fs_premultiply(input: FragmentIn) -> @location(0) vec4<f32> {
 @fragment
 fn fs_blur_h(input: FragmentIn) -> @location(0) vec4<f32> {
     let pixel = vec2<i32>(input.position.xy);
-    let dims = vec2<i32>(textureDimensions(tex_a));
+    let dimensions = textureDimensions(tex_a);
+    let width = i32(dimensions.x);
     let radius = i32(u.flags_u4.x);
     var sum = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     for (var dx: i32 = -radius; dx <= radius; dx = dx + 1) {
-        let sx = clamp(pixel.x + dx, 0, dims.x - 1);
+        let sx = clamp(pixel.x + dx, 0, width - 1);
         sum = sum + textureLoad(tex_a, vec2<i32>(sx, pixel.y), 0);
     }
     return sum / f32(2 * radius + 1);
@@ -536,11 +538,12 @@ fn fs_blur_h(input: FragmentIn) -> @location(0) vec4<f32> {
 @fragment
 fn fs_blur_v(input: FragmentIn) -> @location(0) vec4<f32> {
     let pixel = vec2<i32>(input.position.xy);
-    let dims = vec2<i32>(textureDimensions(tex_a));
+    let dimensions = textureDimensions(tex_a);
+    let height = i32(dimensions.y);
     let radius = i32(u.flags_u4.x);
     var sum = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     for (var dy: i32 = -radius; dy <= radius; dy = dy + 1) {
-        let sy = clamp(pixel.y + dy, 0, dims.y - 1);
+        let sy = clamp(pixel.y + dy, 0, height - 1);
         sum = sum + textureLoad(tex_a, vec2<i32>(pixel.x, sy), 0);
     }
     return sum / f32(2 * radius + 1);
@@ -603,10 +606,10 @@ fn fs_shadow(input: FragmentIn) -> @location(0) vec4<f32> {
     let region_y = i32(u.region.y);
     let region_width = i32(u.region.z);
     let region_height = i32(u.region.w);
-    let target_width = i32(u.target.x);
-    let target_height = i32(u.target.y);
-    let offset_x = i32(u.target.z);
-    let offset_y = i32(u.target.w);
+    let target_width = i32(u.target_info.x);
+    let target_height = i32(u.target_info.y);
+    let offset_x = i32(u.target_info.z);
+    let offset_y = i32(u.target_info.w);
     let global_x = region_x + local_pixel.x - offset_x;
     let global_y = region_y + local_pixel.y - offset_y;
     var mask = 0.0;
@@ -699,15 +702,16 @@ fn mask_polygon_coverage(
     if (count < 3u) {
         return 0.0;
     }
-    let dims = vec2<i32>(textureDimensions(tex_b));
+    let dimensions = textureDimensions(tex_b);
+    let width = i32(dimensions.x);
     var winding: i32 = 0;
     var nearest = pos_inf();
     for (var i: u32 = 0u; i < count; i = i + 1u) {
         let next = (i + 1u) % count;
         let ai = i32(start + i);
         let bi = i32(start + next);
-        let a = textureLoad(tex_b, vec2<i32>(ai % dims.x, ai / dims.x), 0).xy;
-        let b = textureLoad(tex_b, vec2<i32>(bi % dims.x, bi / dims.x), 0).xy;
+        let a = textureLoad(tex_b, vec2<i32>(ai % width, ai / width), 0).xy;
+        let b = textureLoad(tex_b, vec2<i32>(bi % width, bi / width), 0).xy;
         let cross = (b.x - a.x) * (y - a.y) - (x - a.x) * (b.y - a.y);
         if (a.y <= y) {
             if (b.y > y && cross > 0.0) {
