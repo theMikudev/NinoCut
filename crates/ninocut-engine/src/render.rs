@@ -1539,11 +1539,20 @@ fn visit(
                         };
                         match rendered {
                             Ok(output) => {
+                                let report_warnings = output.report.warnings.clone();
                                 let layer = Layer::image(
                                     id.clone(),
                                     render_bounds,
                                     std::sync::Arc::new(output.into_frame()),
                                 );
+                                for item in report_warnings {
+                                    push_render_warning_dedup(
+                                        warnings,
+                                        id,
+                                        &item.code,
+                                        &item.message,
+                                    );
+                                }
                                 let effects = layer_effects(&animated_effects, id, warnings);
                                 push_layers(
                                     display,

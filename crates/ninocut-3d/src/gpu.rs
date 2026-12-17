@@ -1,10 +1,11 @@
 //! Optional hardware-accelerated forward renderer for imported glTF scenes.
 //!
 //! [`GpuSceneRenderer`] creates a headless wgpu instance, adapter, device, and
-//! queue (Vulkan is tried first, then DX12) and renders to an offscreen RGBA8
-//! sRGB texture with a depth buffer. The result is read back into a
-//! [`ninocut_render::Frame`] with the same straight-alpha sRGB convention as the
-//! CPU rasterizer, so callers can composite either backend identically.
+//! queue (Vulkan is tried first, then DX12) and renders to an offscreen linear
+//! `Rgba16Float` color texture with a `Depth32Float` depth buffer. The result
+//! is converted to a [`ninocut_render::Frame`] with the same straight-alpha
+//! sRGB convention as the CPU rasterizer, so callers can composite either
+//! backend identically.
 //!
 //! The renderer needs no window, surface, compositor, or network access. It
 //! never reads the wall clock and uses no random values. Draw order follows the
@@ -14,6 +15,9 @@
 //!
 //! # Supported on the GPU path
 //!
+//! The GPU forward renderer implements the same scene contract as the CPU
+//! reference renderer in [`crate::render`]:
+//!
 //! - The selected glTF scene, node hierarchy, matrix/TRS transforms, and
 //!   [`RenderOptions::hidden_nodes`] subtrees.
 //! - Indexed and non-indexed triangles, triangle strips, and triangle fans,
@@ -21,25 +25,48 @@
 //! - Linear-blend skinning through the same joint-matrix evaluation as the CPU
 //!   renderer.
 //! - Perspective and orthographic [`ViewCamera`] values.
-//! - Base-color, metallic, roughness, and emissive material factors, alpha
-//!   modes (opaque, mask, blend), double-sided materials, and back-face
-//!   culling.
-//! - Ambient plus up to [`MAX_SCENE_LIGHTS`] directional lights from the scene
-//!   or the fallback key light.
+//! - Base-color, metallic-roughness, normal, occlusion, and emissive textures
+//!   with the CPU sampler semantics (clamp/repeat/mirrored-repeat wrapping,
+//!   nearest/linear magnification, base-level minification, sRGB color decode
+//!   for base-color and emissive maps, linear data for normal,
+//!   metallic-roughness, and occlusion maps).
+//! - Factor and texture driven metallic-roughness shading, tangent-space
+//!   normal mapping, ambient occlusion, emissive, and the CPU renderer's
+//!   Blinn-Phong specular approximation.
+//! - Ambient plus up to [`MAX_SCENE_LIGHTS`] directional, point, and spot
+//!   lights with the CPU renderer's inverse-square range attenuation and spot
+//!   cone falloff, including the fallback key light.
+//! - Alpha modes (opaque, mask, blend), double-sided materials, back-face
+//!   culling, the per-pixel depth buffer with strict `depth < stored` testing,
+//!   and deterministic scene traversal order.
+//! - Background color, including straight-alpha backgrounds, with the same
+//!   premultiplied-linear blending and straight-alpha sRGB readback as the CPU
+//!   framebuffer.
+//! - Animation playback evaluated on the CPU at the exact frame time passed by
+//!   the caller.
 //!
 //! # Not supported on the GPU path
 //!
-//! These features are skipped and reported in [`RenderReport::warnings`]; the
-//! frame is still produced with the factors that are available.
+//! These are the same limitations as the CPU renderer rather than GPU-specific
+//! skips:
 //!
-//! - Base-color, metallic-roughness, normal, occlusion, and emissive textures,
-//!   including texture-driven alpha and tangent-space normal mapping.
-//! - Point and spot lights.
-//! - Morph target geometry (the importer does not retain it for either
-//!   renderer; morph weights remain animation data only).
-//! - GPU visibility queries, so [`RenderReport::fragments_written`] and
-//!   [`RenderReport::triangles_rasterized`] stay zero. Submitted primitives,
-//!   instances, and triangles are counted.
+//! - Morph target geometry is not imported for either renderer; morph weights
+//!   remain animation data only.
+//! - Point and line primitives are skipped with the same
+//!   `unsupported_primitive_mode` report warning.
+//! - Unsupported or malformed images fall back to material factors with the
+//!   same `texture_unavailable`/`texture_decode_failed` report warnings.
+//! - GPU visibility queries are unavailable, so
+//!   [`RenderReport::fragments_written`],
+//!   [`RenderReport::triangles_rasterized`], and
+//!   [`RenderReport::triangles_clipped`] stay zero. Submitted primitives,
+//!   instances, triangles, light counts, degenerate triangles, and warnings are
+//!   reported.
+//!
+//! Genuinely unsupported GPU resources (for example an image wider than the
+//! adapter's 2D texture limit) return a typed [`RenderErrorCode::GpuRender`]
+//! error instead of silently degrading the frame, so the engine's
+//! `gpu_3d_fallback` warning is accurate.
 //!
 //! # Animation and camera selection
 //!
@@ -48,39 +75,51 @@
 //! `AnimationPlayback::new(0, time)` to sample the first imported animation,
 //! matching the CPU [`crate::render_animated_scene`] contract.
 //!
-//! # Determinism scope
+//! # Determinism and parity scope
 //!
 //! Identical inputs produce identical bytes on the same device and driver.
 //! Hardware rasterization is deterministic for a fixed pipeline state on one
 //! adapter, but exact pixels are not guaranteed to match another vendor or
 //! driver. The CPU rasterizer remains the cross-machine reference and the
-//! fallback when [`GpuSceneRenderer::new`] returns a typed
-//! [`RenderErrorCode::GpuUnavailable`] or [`RenderErrorCode::GpuDevice`] error.
-//! Blended output is quantized to 8-bit before the straight-alpha readback
-//! conversion, so semi-transparent pixels can differ from the CPU reference by
-//! a few code values.
+//! fallback when a GPU device cannot be created or a GPU render fails.
+//!
+//! The shader mirrors the CPU shading and texture-sampling formulas, and the
+//! linear `Rgba16Float` target preserves premultiplied-linear blending before
+//! straight-alpha sRGB conversion. Opaque output is expected to match the CPU
+//! reference within a tolerance of 2 code values per channel; alpha-blended
+//! output may differ by up to 3 code values because of shader floating-point
+//! differences and 16-bit float accumulation. Tests allow that tolerance
+//! rather than requiring byte equality across backends.
 
 use std::borrow::Cow;
 
 use bytemuck::{Pod, Zeroable};
-use ninocut_core::{Color, Vec3};
+use ninocut_core::{Color, Vec2, Vec3};
 use serde::Serialize;
 use wgpu::util::DeviceExt;
 
 use crate::animation::{AnimationPlayback, apply_playback};
 use crate::camera::ViewCamera;
 use crate::math::{Mat4, Vec3Ext};
-use crate::model::{AlphaMode, LightKind, Material, Primitive, PrimitiveMode, Scene3D};
+use crate::model::{
+    AlphaMode, LightKind, MagFilter, Material, Primitive, PrimitiveMode, Scene3D, TextureRef,
+    WrappingMode,
+};
 use crate::render::skin;
 use crate::render::{
     CullMode, Lighting, MAX_FRAME_PIXELS, MAX_SCENE_LIGHTS, RenderDiagnostic, RenderError,
     RenderErrorCode, RenderOptions, RenderOutput, RenderReport,
 };
+use crate::texture::{
+    DecodedImage, ImageSampler, TextureColorSpace, decode_image_with_color_space,
+};
 
 const MAX_GPU_LIGHTS: usize = MAX_SCENE_LIGHTS;
-const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const BYTES_PER_PIXEL: u32 = 4;
+const SOURCE_TEXTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const BYTES_PER_PIXEL: u32 = 8;
+const TEXTURE_BYTES_PER_PIXEL: u32 = 4;
 const COPY_ALIGNMENT: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
 
 /// Machine-readable adapter identity of the device used for 3D rendering.
@@ -135,7 +174,10 @@ pub struct GpuSceneRenderer {
     _instance: wgpu::Instance,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    bind_group_layout: wgpu::BindGroupLayout,
+    scene_layout: wgpu::BindGroupLayout,
+    material_layout: wgpu::BindGroupLayout,
+    dummy_texture: wgpu::Texture,
+    dummy_view: wgpu::TextureView,
     pipelines: Pipelines,
     adapter: GpuAdapterInfo,
 }
@@ -243,7 +285,7 @@ impl GpuSceneRenderer {
             label: Some("ninocut 3d shader"),
             source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("scene3d.wgsl"))),
         });
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let scene_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ninocut 3d scene layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
@@ -256,9 +298,30 @@ impl GpuSceneRenderer {
                 count: None,
             }],
         });
+        let material_entries = [
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            texture_layout_entry(1),
+            texture_layout_entry(2),
+            texture_layout_entry(3),
+            texture_layout_entry(4),
+            texture_layout_entry(5),
+        ];
+        let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ninocut 3d material layout"),
+            entries: &material_entries,
+        });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("ninocut 3d pipeline layout"),
-            bind_group_layouts: &[&bind_group_layout],
+            bind_group_layouts: &[&scene_layout, &material_layout],
             push_constant_ranges: &[],
         });
         let pipelines = Pipelines {
@@ -296,11 +359,49 @@ impl GpuSceneRenderer {
             ),
         };
 
+        let dummy_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ninocut 3d dummy texture"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: SOURCE_TEXTURE_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::ImageCopyTexture {
+                texture: &dummy_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &[255u8, 255, 255, 255],
+            wgpu::ImageDataLayout {
+                offset: 0,
+                bytes_per_row: Some(TEXTURE_BYTES_PER_PIXEL),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let dummy_view = dummy_texture.create_view(&wgpu::TextureViewDescriptor::default());
+
         Ok(Self {
             _instance: instance,
             device,
             queue,
-            bind_group_layout,
+            scene_layout,
+            material_layout,
+            dummy_texture,
+            dummy_view,
             pipelines,
             adapter,
         })
@@ -323,8 +424,7 @@ impl GpuSceneRenderer {
     ///
     /// The optional playback is evaluated with [`apply_playback`] first, so the
     /// input scene is never mutated. Pass `AnimationPlayback::new(0, time)` to
-    /// sample the first imported animation. The report contains GPU-specific
-    /// warnings for every skipped feature.
+    /// sample the first imported animation.
     pub fn render(
         &self,
         scene: &Scene3D,
@@ -382,18 +482,40 @@ impl GpuSceneRenderer {
             ..RenderReport::default()
         };
         let mut warnings = Warnings::default();
-        let prepared = prepare_scene(scene, options, &mut report, &mut warnings)?;
-        let lights = resolve_lights(
+        let instances = collect_instances(scene, options, &mut report)?;
+        let decoded = prepare_images(scene, &mut warnings);
+        let images = upload_images(
+            &self.device,
+            &self.queue,
+            &decoded,
+            limits.max_texture_dimension_2d,
+        )?;
+        let materials = prepare_materials(
             scene,
-            &prepared.instances,
-            &options.lighting,
-            &mut report,
+            &decoded,
+            &images,
+            &self.device,
+            &self.material_layout,
+            &self.dummy_view,
             &mut warnings,
-        );
+        )?;
+        let (lights, ignored_lights) =
+            resolve_lights(scene, &instances, &options.lighting, &mut warnings);
+        for light in &lights {
+            match light {
+                GpuResolvedLight::Directional { .. } => report.directional_lights += 1,
+                GpuResolvedLight::Point { .. } => report.point_lights += 1,
+                GpuResolvedLight::Spot { .. } => report.spot_lights += 1,
+            }
+        }
+        report.ignored_lights = ignored_lights;
+        let prepared =
+            prepare_geometry(scene, &instances, &materials, options, &mut report, &mut warnings)?;
         let uniform = build_uniform(view_projection, camera.eye, &options.lighting, &lights);
         let frame = self.render_geometry(
             &prepared.vertices,
             &prepared.draws,
+            &materials,
             &uniform,
             options.background,
             options.width,
@@ -408,6 +530,7 @@ impl GpuSceneRenderer {
         &self,
         vertices: &[SceneVertex],
         draws: &[DrawCall],
+        materials: &PreparedMaterials,
         uniform: &SceneUniform,
         background: Color,
         width: u32,
@@ -455,7 +578,7 @@ impl GpuSceneRenderer {
                 });
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ninocut 3d scene bind group"),
-            layout: &self.bind_group_layout,
+            layout: &self.scene_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
                 resource: uniform_buffer.as_entire_binding(),
@@ -536,6 +659,11 @@ impl GpuSceneRenderer {
                 pass.set_vertex_buffer(0, vertex_buffer.slice(..));
                 for draw in draws {
                     pass.set_pipeline(self.pipelines.select(draw.blend, draw.cull_back));
+                    let material_bind_group = match draw.material {
+                        MaterialSlot::Scene(index) => &materials.scene[index].bind_group,
+                        MaterialSlot::Default => &materials.default.bind_group,
+                    };
+                    pass.set_bind_group(1, material_bind_group, &[]);
                     let end = draw.vertex_start + draw.vertex_count;
                     pass.draw(draw.vertex_start..end, 0..1);
                 }
@@ -597,18 +725,41 @@ impl GpuSceneRenderer {
                 "frame height is out of range",
             )
         })?;
-        let row_bytes = width_pixels * 4;
-        let mut pixels = Vec::with_capacity(row_bytes * height_pixels);
+        let row_stride = padded_bytes_per_row as usize;
+        let mut pixels = Vec::with_capacity(width_pixels * height_pixels * 4);
         for row in 0..height_pixels {
-            let start = row * padded_bytes_per_row as usize;
-            let end = start + row_bytes;
-            pixels.extend_from_slice(&data[start..end]);
+            let start = row * row_stride;
+            for column in 0..width_pixels {
+                let offset = start + column * 8;
+                let red = half_to_f32(u16::from_le_bytes([data[offset], data[offset + 1]]));
+                let green = half_to_f32(u16::from_le_bytes([data[offset + 2], data[offset + 3]]));
+                let blue = half_to_f32(u16::from_le_bytes([data[offset + 4], data[offset + 5]]));
+                let alpha = half_to_f32(u16::from_le_bytes([data[offset + 6], data[offset + 7]]));
+                let alpha = alpha.clamp(0.0, 1.0);
+                let straight = if alpha > 0.0 {
+                    Color::new(red / alpha, green / alpha, blue / alpha, alpha)
+                } else {
+                    Color::new(0.0, 0.0, 0.0, 0.0)
+                };
+                pixels.extend_from_slice(&straight.to_srgba8());
+            }
         }
         drop(data);
         output_buffer.unmap();
-
-        unpremultiply_pixels(&mut pixels);
         ninocut_render::Frame::from_rgba8(width, height, pixels).map_err(RenderError::from)
+    }
+}
+
+fn texture_layout_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
     }
 }
 
@@ -630,6 +781,19 @@ impl Pipelines {
     }
 }
 
+const ALPHA_BLEND_STATE: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::SrcAlpha,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    },
+};
+
 fn create_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
@@ -638,14 +802,13 @@ fn create_pipeline(
     blend: bool,
     cull_back: bool,
 ) -> wgpu::RenderPipeline {
-    const ATTRIBUTES: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+    const ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
         0 => Float32x3,
         1 => Float32x3,
-        2 => Float32x4,
+        2 => Float32x3,
         3 => Float32x3,
-        4 => Float32,
-        5 => Float32,
-        6 => Float32,
+        4 => Float32x2,
+        5 => Float32x2,
     ];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
@@ -666,7 +829,7 @@ fn create_pipeline(
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format: COLOR_FORMAT,
-                blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                blend: blend.then_some(ALPHA_BLEND_STATE),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),
@@ -694,9 +857,9 @@ fn create_pipeline(
 /// Render one scene on a freshly created GPU device.
 ///
 /// Use [`GpuSceneRenderer`] directly to reuse the device for many frames. A
-/// caller that gets [`RenderErrorCode::GpuUnavailable`] or
-/// [`RenderErrorCode::GpuDevice`] should fall back to
-/// [`crate::render_animated_scene`].
+/// caller that gets [`RenderErrorCode::GpuUnavailable`],
+/// [`RenderErrorCode::GpuDevice`], or [`RenderErrorCode::GpuRender`] should
+/// fall back to [`crate::render_animated_scene`].
 pub fn render_gpu_scene(
     scene: &Scene3D,
     camera: &ViewCamera,
@@ -759,7 +922,7 @@ pub fn gpu_adapter_info() -> Option<GpuAdapterInfo> {
 }
 
 // ---------------------------------------------------------------------------
-// Scene preparation
+// GPU data layouts
 // ---------------------------------------------------------------------------
 
 #[repr(C)]
@@ -767,12 +930,27 @@ pub fn gpu_adapter_info() -> Option<GpuAdapterInfo> {
 struct SceneVertex {
     position: [f32; 3],
     normal: [f32; 3],
-    color: [f32; 4],
-    emissive: [f32; 3],
-    alpha_cutoff: f32,
-    metallic: f32,
-    roughness: f32,
+    tangent: [f32; 3],
+    bitangent: [f32; 3],
+    uv: [f32; 2],
+    uv_normal: [f32; 2],
 }
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+struct GpuLightUniform {
+    position: [f32; 4],
+    direction: [f32; 4],
+    color: [f32; 4],
+    params: [f32; 4],
+}
+
+const LIGHT_ZERO: GpuLightUniform = GpuLightUniform {
+    position: [0.0; 4],
+    direction: [0.0; 4],
+    color: [0.0; 4],
+    params: [0.0; 4],
+};
 
 #[repr(C, align(16))]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -784,8 +962,27 @@ struct SceneUniform {
     _pad0: u32,
     _pad1: u32,
     _pad2: u32,
-    light_directions: [[f32; 4]; MAX_GPU_LIGHTS],
-    light_colors: [[f32; 4]; MAX_GPU_LIGHTS],
+    lights: [GpuLightUniform; MAX_GPU_LIGHTS],
+}
+
+#[repr(C, align(16))]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct MaterialUniform {
+    base_color: [f32; 4],
+    emissive_metallic: [f32; 4],
+    roughness_alpha: [f32; 4],
+    flags: [u32; 4],
+    base_params: [u32; 4],
+    mr_params: [u32; 4],
+    normal_params: [u32; 4],
+    occlusion_params: [u32; 4],
+    emissive_params: [u32; 4],
+}
+
+#[derive(Debug, Clone, Copy)]
+enum MaterialSlot {
+    Scene(usize),
+    Default,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -794,6 +991,7 @@ struct DrawCall {
     vertex_count: u32,
     blend: bool,
     cull_back: bool,
+    material: MaterialSlot,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -805,132 +1003,11 @@ struct Instance {
 struct PreparedScene {
     vertices: Vec<SceneVertex>,
     draws: Vec<DrawCall>,
-    instances: Vec<Instance>,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct WorldPoint {
-    position: Vec3,
-    normal: Vec3,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct MaterialData {
-    color: [f32; 4],
-    emissive: [f32; 3],
-    alpha_cutoff: f32,
-    metallic: f32,
-    roughness: f32,
-    blend: bool,
-    double_sided: bool,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct GpuLight {
-    direction: Vec3,
-    color: Vec3,
-    intensity: f32,
-}
-
-fn prepare_scene(
-    scene: &Scene3D,
-    options: &RenderOptions,
-    report: &mut RenderReport,
-    warnings: &mut Warnings,
-) -> Result<PreparedScene, RenderError> {
-    let instances = collect_instances(scene, options, report)?;
-    let mut vertices = Vec::new();
-    let mut draws = Vec::new();
-
-    for instance in &instances {
-        let node = &scene.nodes[instance.node];
-        let Some(mesh_index) = node.mesh else {
-            continue;
-        };
-        let mesh = scene.meshes.get(mesh_index).ok_or_else(|| {
-            RenderError::new(
-                RenderErrorCode::InvalidScene,
-                format!("node {} references missing mesh {mesh_index}", instance.node),
-            )
-        })?;
-        let joint_matrices = match node.skin {
-            Some(skin_index) => Some(skin::joint_matrices(scene, skin_index)?),
-            None => None,
-        };
-        report.mesh_instances += 1;
-
-        for primitive in &mesh.primitives {
-            report.primitives_drawn += 1;
-            let material = resolve_material(scene, primitive.material, warnings)?;
-            if primitive.morph_target_count > 0 {
-                warnings.push(
-                    "gpu_morph_targets_ignored",
-                    format!(
-                        "primitive on node {} has {} morph targets; morph geometry is not imported and the GPU renderer draws the base mesh",
-                        instance.node, primitive.morph_target_count
-                    ),
-                );
-            }
-            for position in &primitive.positions {
-                if !position.is_finite() {
-                    return Err(RenderError::new(
-                        RenderErrorCode::InvalidScene,
-                        format!(
-                            "node {} primitive has a non-finite vertex position",
-                            instance.node
-                        ),
-                    ));
-                }
-            }
-
-            let triangles = triangle_indices(primitive, warnings);
-            if triangles.is_empty() {
-                continue;
-            }
-            let vertex_start = u32::try_from(vertices.len()).map_err(|_| {
-                RenderError::new(
-                    RenderErrorCode::GpuRender,
-                    "3D vertex count exceeds the u32 draw limit",
-                )
-            })?;
-            let mut emitted = 0u32;
-            for triangle in triangles {
-                report.triangles_submitted += 1;
-                if emit_triangle(
-                    primitive,
-                    triangle,
-                    instance.world,
-                    joint_matrices.as_deref(),
-                    material,
-                    &mut vertices,
-                    report,
-                    warnings,
-                )? {
-                    emitted = emitted.checked_add(3).ok_or_else(|| {
-                        RenderError::new(
-                            RenderErrorCode::GpuRender,
-                            "3D vertex count exceeds the u32 draw limit",
-                        )
-                    })?;
-                }
-            }
-            if emitted > 0 {
-                draws.push(DrawCall {
-                    vertex_start,
-                    vertex_count: emitted,
-                    blend: material.blend,
-                    cull_back: options.cull == CullMode::Back && !material.double_sided,
-                });
-            }
-        }
-    }
-
-    Ok(PreparedScene {
-        vertices,
-        draws,
-        instances,
-    })
-}
+// ---------------------------------------------------------------------------
+// Scene traversal
+// ---------------------------------------------------------------------------
 
 fn collect_instances(
     scene: &Scene3D,
@@ -995,215 +1072,604 @@ fn selection_roots(scene: &Scene3D) -> Result<Vec<usize>, RenderError> {
         .collect())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn emit_triangle(
-    primitive: &Primitive,
-    triangle: [u32; 3],
-    world: Mat4,
-    joint_matrices: Option<&[Mat4]>,
-    material: MaterialData,
-    vertices: &mut Vec<SceneVertex>,
-    report: &mut RenderReport,
-    warnings: &mut Warnings,
-) -> Result<bool, RenderError> {
-    let mut points = [WorldPoint::default(); 3];
-    for (slot, index) in points.iter_mut().zip(triangle) {
-        let Some(position) = primitive.positions.get(index as usize).copied() else {
-            warnings.push(
-                "invalid_index",
-                format!(
-                    "primitive index {index} points outside its {} vertices",
-                    primitive.positions.len()
-                ),
-            );
-            report.triangles_degenerate += 1;
-            return Ok(false);
-        };
-        let source_normal = primitive
-            .normals
-            .get(index as usize)
-            .copied()
-            .unwrap_or(Vec3::ZERO);
-        let (position, normal) = world_vertex(
-            primitive,
-            index,
-            position,
-            source_normal,
-            world,
-            joint_matrices,
-            warnings,
-        )?;
-        *slot = WorldPoint { position, normal };
-    }
+// ---------------------------------------------------------------------------
+// Images, materials, and GPU bindings
+// ---------------------------------------------------------------------------
 
-    let edge_a = points[1].position.sub(points[0].position);
-    let edge_b = points[2].position.sub(points[0].position);
-    let face_normal = edge_a.cross(edge_b).normalize_or(Vec3::ZERO);
-    if !face_normal.is_finite() || face_normal.length() <= 1.0e-8 {
-        warnings.push(
-            "degenerate_triangle",
-            "triangle has no usable geometric normal".to_string(),
-        );
-        report.triangles_degenerate += 1;
-        return Ok(false);
-    }
-
-    for point in &mut points {
-        if !point.normal.is_finite() || point.normal.length() <= 1.0e-8 {
-            point.normal = face_normal;
-        }
-        point.normal = point.normal.normalize_or(Vec3::ZERO);
-    }
-
-    for point in points {
-        vertices.push(SceneVertex {
-            position: point.position.to_array(),
-            normal: point.normal.to_array(),
-            color: material.color,
-            emissive: material.emissive,
-            alpha_cutoff: material.alpha_cutoff,
-            metallic: material.metallic,
-            roughness: material.roughness,
-        });
-    }
-    Ok(true)
+struct DecodedImages {
+    srgb: Vec<Option<DecodedImage>>,
+    linear: Vec<Option<DecodedImage>>,
 }
 
-fn world_vertex(
-    primitive: &Primitive,
-    index: u32,
-    position: Vec3,
-    source_normal: Vec3,
-    world: Mat4,
-    joint_matrices: Option<&[Mat4]>,
-    warnings: &mut Warnings,
-) -> Result<(Vec3, Vec3), RenderError> {
-    let (position, matrix) = match joint_matrices {
-        Some(matrices) => {
-            let joints = primitive
-                .joints_0
-                .as_ref()
-                .and_then(|set| set.get(index as usize));
-            let weights = primitive
-                .weights_0
-                .as_ref()
-                .and_then(|set| set.get(index as usize));
-            match (joints, weights) {
-                (Some(joints), Some(weights)) => {
-                    match skin::blend_joint_matrix(*joints, *weights, matrices)? {
-                        Some(matrix) => (matrix.transform_point(position), Some(matrix)),
-                        None => (world.transform_point(position), Some(world)),
-                    }
-                }
-                _ => {
-                    warnings.push(
-                        "missing_skin_attributes",
-                        "skinned primitive lacks JOINTS_0 or WEIGHTS_0 for some vertices"
-                            .to_string(),
-                    );
-                    (world.transform_point(position), Some(world))
+impl DecodedImages {
+    fn table(&self, space: TextureColorSpace) -> &[Option<DecodedImage>] {
+        match space {
+            TextureColorSpace::Srgb => &self.srgb,
+            TextureColorSpace::Linear => &self.linear,
+        }
+    }
+}
+
+fn request_image(
+    scene: &Scene3D,
+    reference: Option<TextureRef>,
+    space: TextureColorSpace,
+    requests: &mut Vec<(usize, TextureColorSpace)>,
+) {
+    let Some(reference) = reference else {
+        return;
+    };
+    let Some(source) = scene
+        .textures
+        .get(reference.texture)
+        .and_then(|texture| texture.source)
+    else {
+        return;
+    };
+    if !requests.contains(&(source, space)) {
+        requests.push((source, space));
+    }
+}
+
+fn prepare_images(scene: &Scene3D, warnings: &mut Warnings) -> DecodedImages {
+    let mut requests: Vec<(usize, TextureColorSpace)> = Vec::new();
+    for material in &scene.materials {
+        request_image(
+            scene,
+            material.base_color_texture,
+            TextureColorSpace::Srgb,
+            &mut requests,
+        );
+        request_image(
+            scene,
+            material.metallic_roughness_texture,
+            TextureColorSpace::Linear,
+            &mut requests,
+        );
+        request_image(
+            scene,
+            material.normal_texture,
+            TextureColorSpace::Linear,
+            &mut requests,
+        );
+        request_image(
+            scene,
+            material.occlusion_texture,
+            TextureColorSpace::Linear,
+            &mut requests,
+        );
+        request_image(
+            scene,
+            material.emissive_texture,
+            TextureColorSpace::Srgb,
+            &mut requests,
+        );
+    }
+
+    let mut srgb: Vec<Option<DecodedImage>> = Vec::new();
+    let mut linear: Vec<Option<DecodedImage>> = Vec::new();
+    srgb.resize_with(scene.images.len(), || None);
+    linear.resize_with(scene.images.len(), || None);
+
+    for (image_index, space) in requests {
+        let Some(image) = scene.images.get(image_index) else {
+            warnings.push(
+                "texture_unavailable",
+                format!("material references missing image {image_index}"),
+            );
+            continue;
+        };
+        match decode_image_with_color_space(image, space) {
+            Ok(decoded) => {
+                let table = match space {
+                    TextureColorSpace::Srgb => &mut srgb,
+                    TextureColorSpace::Linear => &mut linear,
+                };
+                if let Some(slot) = table.get_mut(image_index) {
+                    *slot = Some(decoded);
                 }
             }
+            Err(error) => warnings.push(
+                "texture_decode_failed",
+                format!("image {image_index} as {space:?} cannot be used: {error}"),
+            ),
         }
-        None => (world.transform_point(position), Some(world)),
-    };
+    }
 
-    let normal = matrix
-        .and_then(|matrix| matrix.normal_matrix())
-        .map(|normal_matrix| normal_matrix.transform_vector(source_normal))
-        .unwrap_or(Vec3::ZERO);
-    Ok((position, normal))
+    DecodedImages { srgb, linear }
 }
 
-fn resolve_material(
-    scene: &Scene3D,
-    index: Option<usize>,
-    warnings: &mut Warnings,
-) -> Result<MaterialData, RenderError> {
-    let default_material = Material::default();
-    let material = match index {
-        Some(index) => scene.materials.get(index).ok_or_else(|| {
-            RenderError::new(
-                RenderErrorCode::InvalidMaterial,
-                format!("primitive references missing material {index}"),
-            )
-        })?,
-        None => &default_material,
-    };
+struct UploadedTexture {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+}
 
-    let factor = material.base_color_factor;
-    if !factor.iter().all(|value| value.is_finite()) {
+struct GpuImages {
+    srgb: Vec<Option<UploadedTexture>>,
+    linear: Vec<Option<UploadedTexture>>,
+}
+
+impl GpuImages {
+    fn view(&self, image: usize, space: TextureColorSpace) -> Option<&wgpu::TextureView> {
+        let table = match space {
+            TextureColorSpace::Srgb => &self.srgb,
+            TextureColorSpace::Linear => &self.linear,
+        };
+        table
+            .get(image)
+            .and_then(Option::as_ref)
+            .map(|uploaded| &uploaded.view)
+    }
+}
+
+fn upload_images(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    images: &DecodedImages,
+    limit: u32,
+) -> Result<GpuImages, RenderError> {
+    let srgb = upload_table(device, queue, &images.srgb, TextureColorSpace::Srgb, limit)?;
+    let linear = upload_table(device, queue, &images.linear, TextureColorSpace::Linear, limit)?;
+    Ok(GpuImages { srgb, linear })
+}
+
+fn upload_table(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    table: &[Option<DecodedImage>],
+    space: TextureColorSpace,
+    limit: u32,
+) -> Result<Vec<Option<UploadedTexture>>, RenderError> {
+    let mut uploaded = Vec::with_capacity(table.len());
+    for (index, image) in table.iter().enumerate() {
+        match image {
+            Some(image) => uploaded.push(Some(upload_image(device, queue, image, space, index, limit)?)),
+            None => uploaded.push(None),
+        }
+    }
+    Ok(uploaded)
+}
+
+fn upload_image(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    image: &DecodedImage,
+    space: TextureColorSpace,
+    index: usize,
+    limit: u32,
+) -> Result<UploadedTexture, RenderError> {
+    if image.width > limit || image.height > limit {
         return Err(RenderError::new(
-            RenderErrorCode::InvalidMaterial,
+            RenderErrorCode::GpuRender,
             format!(
-                "material {} has a non-finite base color factor",
-                index.unwrap_or(0)
+                "texture image {index} is {}x{} and exceeds the device 2D texture limit of {limit}",
+                image.width, image.height
             ),
         ));
     }
-    let mut color = [
-        factor[0].clamp(0.0, 1.0),
-        factor[1].clamp(0.0, 1.0),
-        factor[2].clamp(0.0, 1.0),
-        factor[3].clamp(0.0, 1.0),
-    ];
-    let (blend, alpha_cutoff) = match material.alpha_mode {
-        AlphaMode::Opaque => {
-            color[3] = 1.0;
-            (false, 0.0)
-        }
-        AlphaMode::Mask => {
-            let cutoff = material
-                .alpha_cutoff
-                .filter(|value| value.is_finite())
-                .unwrap_or(0.5)
-                .clamp(0.0, 1.0);
-            (false, cutoff)
-        }
-        AlphaMode::Blend => (true, -1.0),
-    };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("ninocut 3d image"),
+        size: wgpu::Extent3d {
+            width: image.width,
+            height: image.height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: SOURCE_TEXTURE_FORMAT,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let encoded = encode_image_bytes(image, space);
+    let row_bytes = image.width * TEXTURE_BYTES_PER_PIXEL;
+    let padded_row = align_to(row_bytes, COPY_ALIGNMENT);
+    let row_bytes = row_bytes as usize;
+    let padded_row = padded_row as usize;
+    let height = image.height as usize;
+    let mut padded = vec![0u8; padded_row * height];
+    for row in 0..height {
+        let source_start = row * row_bytes;
+        let destination_start = row * padded_row;
+        padded[destination_start..destination_start + row_bytes]
+            .copy_from_slice(&encoded[source_start..source_start + row_bytes]);
+    }
+    queue.write_texture(
+        wgpu::ImageCopyTexture {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &padded,
+        wgpu::ImageDataLayout {
+            offset: 0,
+            bytes_per_row: Some(padded_row as u32),
+            rows_per_image: Some(image.height),
+        },
+        wgpu::Extent3d {
+            width: image.width,
+            height: image.height,
+            depth_or_array_layers: 1,
+        },
+    );
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    Ok(UploadedTexture {
+        _texture: texture,
+        view,
+    })
+}
 
-    let emissive = if material.emissive_factor.is_finite() {
-        [
-            material.emissive_factor.x.max(0.0),
-            material.emissive_factor.y.max(0.0),
-            material.emissive_factor.z.max(0.0),
-        ]
+fn encode_image_bytes(image: &DecodedImage, space: TextureColorSpace) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(image.pixels.len() * 4);
+    for pixel in &image.pixels {
+        match space {
+            TextureColorSpace::Srgb => {
+                let color = Color::new(pixel[0], pixel[1], pixel[2], pixel[3]);
+                bytes.extend_from_slice(&color.to_srgba8());
+            }
+            TextureColorSpace::Linear => {
+                for value in pixel {
+                    bytes.push(linear_channel_to_u8(*value));
+                }
+            }
+        }
+    }
+    bytes
+}
+
+fn linear_channel_to_u8(value: f32) -> u8 {
+    if value.is_finite() {
+        (value.clamp(0.0, 1.0) * 255.0).round() as u8
     } else {
-        warnings.push(
-            "invalid_material_value",
-            format!(
-                "material {} has a non-finite emissive factor; using zero",
-                index.unwrap_or(0)
-            ),
-        );
-        [0.0; 3]
-    };
+        0
+    }
+}
 
-    let has_texture = material.base_color_texture.is_some()
-        || material.metallic_roughness_texture.is_some()
-        || material.normal_texture.is_some()
-        || material.occlusion_texture.is_some()
-        || material.emissive_texture.is_some();
-    if has_texture {
-        warnings.push(
-            "gpu_textures_ignored",
-            format!(
-                "material {} uses textures; the GPU forward renderer shades with factors only and skips texture, normal-map, occlusion, and texture-alpha data",
-                index.unwrap_or(0)
-            ),
-        );
+#[derive(Debug, Clone, Copy)]
+struct GpuTextureBinding {
+    image: usize,
+    sampler: ImageSampler,
+    tex_coord: u32,
+    color_space: TextureColorSpace,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct MaterialInfo {
+    base_color: Color,
+    metallic: f32,
+    roughness: f32,
+    emissive: Vec3,
+    alpha_mode: AlphaMode,
+    alpha_cutoff: f32,
+    double_sided: bool,
+    base_color_texture: Option<GpuTextureBinding>,
+    metallic_roughness_texture: Option<GpuTextureBinding>,
+    normal_texture: Option<GpuTextureBinding>,
+    normal_scale: f32,
+    occlusion_texture: Option<GpuTextureBinding>,
+    occlusion_strength: f32,
+    emissive_texture: Option<GpuTextureBinding>,
+}
+
+impl MaterialInfo {
+    fn default_material() -> Self {
+        Self {
+            // glTF's default material is white with metallic and roughness 1.
+            base_color: Color::WHITE,
+            metallic: 1.0,
+            roughness: 1.0,
+            emissive: Vec3::ZERO,
+            alpha_mode: AlphaMode::Opaque,
+            alpha_cutoff: 0.5,
+            double_sided: false,
+            base_color_texture: None,
+            metallic_roughness_texture: None,
+            normal_texture: None,
+            normal_scale: 1.0,
+            occlusion_texture: None,
+            occlusion_strength: 1.0,
+            emissive_texture: None,
+        }
     }
 
-    Ok(MaterialData {
-        color,
-        emissive,
-        alpha_cutoff,
-        metallic: clamp_factor(material.metallic_factor),
-        roughness: clamp_factor(material.roughness_factor),
-        blend,
-        double_sided: material.double_sided,
+    fn uniform(&self) -> MaterialUniform {
+        let alpha_mode = match self.alpha_mode {
+            AlphaMode::Opaque => 0u32,
+            AlphaMode::Mask => 1u32,
+            AlphaMode::Blend => 2u32,
+        };
+        let mut texture_flags = 0u32;
+        if self.base_color_texture.is_some() {
+            texture_flags |= 1;
+        }
+        if self.metallic_roughness_texture.is_some() {
+            texture_flags |= 2;
+        }
+        if self.normal_texture.is_some() {
+            texture_flags |= 4;
+        }
+        if self.occlusion_texture.is_some() {
+            texture_flags |= 8;
+        }
+        if self.emissive_texture.is_some() {
+            texture_flags |= 16;
+        }
+        MaterialUniform {
+            base_color: self.base_color.to_array(),
+            emissive_metallic: [
+                self.emissive.x.max(0.0),
+                self.emissive.y.max(0.0),
+                self.emissive.z.max(0.0),
+                self.metallic,
+            ],
+            roughness_alpha: [
+                self.roughness,
+                self.alpha_cutoff,
+                self.normal_scale,
+                self.occlusion_strength,
+            ],
+            flags: [alpha_mode, texture_flags, 0, 0],
+            base_params: texture_params(self.base_color_texture),
+            mr_params: texture_params(self.metallic_roughness_texture),
+            normal_params: texture_params(self.normal_texture),
+            occlusion_params: texture_params(self.occlusion_texture),
+            emissive_params: texture_params(self.emissive_texture),
+        }
+    }
+}
+
+fn texture_params(binding: Option<GpuTextureBinding>) -> [u32; 4] {
+    let Some(binding) = binding else {
+        return [0; 4];
+    };
+    let wrap_s = match binding.sampler.wrap_s {
+        WrappingMode::ClampToEdge => 0,
+        WrappingMode::Repeat => 1,
+        WrappingMode::MirroredRepeat => 2,
+    };
+    let wrap_t = match binding.sampler.wrap_t {
+        WrappingMode::ClampToEdge => 0,
+        WrappingMode::Repeat => 1,
+        WrappingMode::MirroredRepeat => 2,
+    };
+    let mag_filter = match binding.sampler.mag_filter {
+        MagFilter::Nearest => 0,
+        MagFilter::Linear => 1,
+    };
+    [wrap_s, wrap_t, mag_filter, 1]
+}
+
+fn prepare_materials(
+    scene: &Scene3D,
+    decoded: &DecodedImages,
+    images: &GpuImages,
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    dummy_view: &wgpu::TextureView,
+    warnings: &mut Warnings,
+) -> Result<PreparedMaterials, RenderError> {
+    let mut prepared = Vec::with_capacity(scene.materials.len());
+    for (index, material) in scene.materials.iter().enumerate() {
+        let base_color = validate_color(
+            material.base_color_factor[0],
+            material.base_color_factor[1],
+            material.base_color_factor[2],
+            material.base_color_factor[3],
+            index,
+        )?;
+        let emissive = if material.emissive_factor.is_finite() {
+            material.emissive_factor
+        } else {
+            warnings.push(
+                "invalid_material_value",
+                format!("material {index} has a non-finite emissive factor; using zero"),
+            );
+            Vec3::ZERO
+        };
+
+        let base_color_texture = bind_texture(
+            scene,
+            decoded,
+            material.base_color_texture,
+            TextureColorSpace::Srgb,
+            warnings,
+        );
+        if material.base_color_texture.is_some() && base_color_texture.is_none() {
+            warnings.push(
+                "texture_unavailable",
+                format!("material {index} base-color texture is not available; the factor is used"),
+            );
+        }
+        let metallic_roughness_texture = bind_texture(
+            scene,
+            decoded,
+            material.metallic_roughness_texture,
+            TextureColorSpace::Linear,
+            warnings,
+        );
+        let normal_texture = bind_texture(
+            scene,
+            decoded,
+            material.normal_texture,
+            TextureColorSpace::Linear,
+            warnings,
+        );
+        let occlusion_texture = bind_texture(
+            scene,
+            decoded,
+            material.occlusion_texture,
+            TextureColorSpace::Linear,
+            warnings,
+        );
+        let emissive_texture = bind_texture(
+            scene,
+            decoded,
+            material.emissive_texture,
+            TextureColorSpace::Srgb,
+            warnings,
+        );
+
+        let normal_scale = material.normal_texture.map_or(1.0, |reference| {
+            reference.scale.filter(|scale| scale.is_finite()).unwrap_or(1.0)
+        });
+        let occlusion_strength = material.occlusion_texture.map_or(1.0, |reference| {
+            reference
+                .strength
+                .filter(|strength| strength.is_finite())
+                .unwrap_or(1.0)
+        });
+
+        let base_uv = base_color_texture.map_or(0, |binding| binding.tex_coord);
+        for (label, binding) in [
+            ("metallic-roughness", metallic_roughness_texture),
+            ("occlusion", occlusion_texture),
+            ("emissive", emissive_texture),
+        ] {
+            if let Some(binding) = binding {
+                if binding.tex_coord != base_uv {
+                    warnings.push(
+                        "unsupported_texture_uv_set",
+                        format!(
+                            "material {index} {label} map uses TEXCOORD_{} but the renderer samples it with the base-color UV set TEXCOORD_{base_uv}",
+                            binding.tex_coord
+                        ),
+                    );
+                }
+            }
+        }
+
+        let info = MaterialInfo {
+            base_color,
+            metallic: clamp_factor(material.metallic_factor),
+            roughness: clamp_factor(material.roughness_factor),
+            emissive,
+            alpha_mode: material.alpha_mode,
+            alpha_cutoff: material.alpha_cutoff.unwrap_or(0.5).clamp(0.0, 1.0),
+            double_sided: material.double_sided,
+            base_color_texture,
+            metallic_roughness_texture,
+            normal_texture,
+            normal_scale,
+            occlusion_texture,
+            occlusion_strength,
+            emissive_texture,
+        };
+        let (bind_group, uniform_buffer) =
+            build_material_binding(device, layout, dummy_view, Some(images), info);
+        prepared.push(PreparedGpuMaterial {
+            info,
+            bind_group,
+            _uniform_buffer: uniform_buffer,
+        });
+    }
+
+    let default_info = MaterialInfo::default_material();
+    let (default_bind_group, default_buffer) =
+        build_material_binding(device, layout, dummy_view, None, default_info);
+    Ok(PreparedMaterials {
+        scene: prepared,
+        default: PreparedGpuMaterial {
+            info: default_info,
+            bind_group: default_bind_group,
+            _uniform_buffer: default_buffer,
+        },
     })
+}
+
+struct PreparedGpuMaterial {
+    info: MaterialInfo,
+    bind_group: wgpu::BindGroup,
+    _uniform_buffer: wgpu::Buffer,
+}
+
+struct PreparedMaterials {
+    scene: Vec<PreparedGpuMaterial>,
+    default: PreparedGpuMaterial,
+}
+
+fn build_material_binding(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    dummy_view: &wgpu::TextureView,
+    images: Option<&GpuImages>,
+    info: MaterialInfo,
+) -> (wgpu::BindGroup, wgpu::Buffer) {
+    let uniform = info.uniform();
+    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("ninocut 3d material uniform"),
+        contents: bytemuck::bytes_of(&uniform),
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+    });
+    let base_view = material_texture_view(images, dummy_view, info.base_color_texture);
+    let mr_view = material_texture_view(images, dummy_view, info.metallic_roughness_texture);
+    let normal_view = material_texture_view(images, dummy_view, info.normal_texture);
+    let occlusion_view = material_texture_view(images, dummy_view, info.occlusion_texture);
+    let emissive_view = material_texture_view(images, dummy_view, info.emissive_texture);
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("ninocut 3d material bind group"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(base_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(mr_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(normal_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(occlusion_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(emissive_view),
+            },
+        ],
+    });
+    (bind_group, buffer)
+}
+
+fn material_texture_view<'a>(
+    images: Option<&'a GpuImages>,
+    dummy_view: &'a wgpu::TextureView,
+    binding: Option<GpuTextureBinding>,
+) -> &'a wgpu::TextureView {
+    binding
+        .and_then(|binding| {
+            images.and_then(|images| images.view(binding.image, binding.color_space))
+        })
+        .unwrap_or(dummy_view)
+}
+
+fn validate_color(
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+    material: usize,
+) -> Result<Color, RenderError> {
+    if ![r, g, b, a].iter().all(|value| value.is_finite()) {
+        return Err(RenderError::new(
+            RenderErrorCode::InvalidMaterial,
+            format!("material {material} has a non-finite base color factor"),
+        ));
+    }
+    Ok(Color::new(
+        r.clamp(0.0, 1.0),
+        g.clamp(0.0, 1.0),
+        b.clamp(0.0, 1.0),
+        a.clamp(0.0, 1.0),
+    ))
 }
 
 fn clamp_factor(value: f32) -> f32 {
@@ -1212,6 +1678,637 @@ fn clamp_factor(value: f32) -> f32 {
     } else {
         0.0
     }
+}
+
+fn bind_texture(
+    scene: &Scene3D,
+    images: &DecodedImages,
+    reference: Option<TextureRef>,
+    color_space: TextureColorSpace,
+    warnings: &mut Warnings,
+) -> Option<GpuTextureBinding> {
+    let reference = reference?;
+    let Some(texture) = scene.textures.get(reference.texture) else {
+        warnings.push(
+            "texture_unavailable",
+            format!("material references missing texture {}", reference.texture),
+        );
+        return None;
+    };
+    let Some(source) = texture.source else {
+        warnings.push(
+            "texture_unavailable",
+            format!("texture {} has no image source", reference.texture),
+        );
+        return None;
+    };
+    if images
+        .table(color_space)
+        .get(source)
+        .and_then(Option::as_ref)
+        .is_none()
+    {
+        warnings.push(
+            "texture_unavailable",
+            format!(
+                "texture {} has no decoded {color_space:?} image {source}",
+                reference.texture
+            ),
+        );
+        return None;
+    }
+    let sampler = texture
+        .sampler
+        .and_then(|index| scene.samplers.get(index))
+        .map_or_else(
+            || ImageSampler {
+                wrap_s: WrappingMode::Repeat,
+                wrap_t: WrappingMode::Repeat,
+                mag_filter: MagFilter::Linear,
+            },
+            |sampler| ImageSampler {
+                wrap_s: sampler.wrap_s,
+                wrap_t: sampler.wrap_t,
+                mag_filter: sampler.mag_filter.unwrap_or(MagFilter::Linear),
+            },
+        );
+    Some(GpuTextureBinding {
+        image: source,
+        sampler,
+        tex_coord: reference.tex_coord,
+        color_space,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Lights
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy)]
+enum GpuResolvedLight {
+    Directional {
+        direction: Vec3,
+        color: Vec3,
+        intensity: f32,
+    },
+    Point {
+        position: Vec3,
+        range: Option<f32>,
+        color: Vec3,
+        intensity: f32,
+    },
+    Spot {
+        position: Vec3,
+        direction: Vec3,
+        range: Option<f32>,
+        inner_cos: f32,
+        outer_cos: f32,
+        color: Vec3,
+        intensity: f32,
+    },
+}
+
+fn resolve_lights(
+    scene: &Scene3D,
+    instances: &[Instance],
+    lighting: &Lighting,
+    warnings: &mut Warnings,
+) -> (Vec<GpuResolvedLight>, usize) {
+    let mut lights = Vec::new();
+    let mut ignored = 0usize;
+    if lighting.use_scene_lights {
+        let intensity_scale = lighting.intensity_scale.max(0.0);
+        for instance in instances {
+            let Some(light_index) = scene.nodes[instance.node].light else {
+                continue;
+            };
+            let Some(light) = scene.lights.get(light_index) else {
+                warnings.push(
+                    "invalid_light",
+                    format!("node {} references missing light {light_index}", instance.node),
+                );
+                continue;
+            };
+            if !light.color.is_finite() || !light.intensity.is_finite() {
+                warnings.push(
+                    "invalid_light",
+                    format!("light {light_index} has non-finite color or intensity"),
+                );
+                continue;
+            }
+            let color = Vec3::new(
+                light.color.x.max(0.0),
+                light.color.y.max(0.0),
+                light.color.z.max(0.0),
+            );
+            let intensity = light.intensity.max(0.0) * intensity_scale;
+            let range = match light.range {
+                Some(range) if !range.is_finite() || range <= 0.0 => {
+                    warnings.push(
+                        "invalid_light",
+                        format!("light {light_index} has range {range}; the range is ignored"),
+                    );
+                    None
+                }
+                range => range,
+            };
+
+            let candidate = match light.kind {
+                LightKind::Directional => {
+                    let direction = instance
+                        .world
+                        .transform_vector(Vec3::new(0.0, 0.0, -1.0))
+                        .normalize_or(Vec3::ZERO);
+                    if direction.length() <= 1.0e-8 {
+                        warnings.push(
+                            "invalid_light",
+                            format!("directional light {light_index} has a degenerate direction"),
+                        );
+                        None
+                    } else {
+                        Some(GpuResolvedLight::Directional {
+                            direction,
+                            color,
+                            intensity,
+                        })
+                    }
+                }
+                LightKind::Point => Some(GpuResolvedLight::Point {
+                    position: instance.world.transform_point(Vec3::ZERO),
+                    range,
+                    color,
+                    intensity,
+                }),
+                LightKind::Spot {
+                    inner_cone_angle,
+                    outer_cone_angle,
+                } => {
+                    let direction = instance
+                        .world
+                        .transform_vector(Vec3::new(0.0, 0.0, -1.0))
+                        .normalize_or(Vec3::ZERO);
+                    if direction.length() <= 1.0e-8 {
+                        warnings.push(
+                            "invalid_light",
+                            format!("spot light {light_index} has a degenerate direction"),
+                        );
+                        None
+                    } else if !inner_cone_angle.is_finite()
+                        || !outer_cone_angle.is_finite()
+                        || inner_cone_angle < 0.0
+                        || outer_cone_angle < inner_cone_angle
+                        || outer_cone_angle > std::f32::consts::FRAC_PI_2
+                    {
+                        warnings.push(
+                            "invalid_light",
+                            format!(
+                                "spot light {light_index} has invalid cones {inner_cone_angle} / {outer_cone_angle}"
+                            ),
+                        );
+                        None
+                    } else {
+                        Some(GpuResolvedLight::Spot {
+                            position: instance.world.transform_point(Vec3::ZERO),
+                            direction,
+                            range,
+                            inner_cos: inner_cone_angle.cos(),
+                            outer_cos: outer_cone_angle.cos(),
+                            color,
+                            intensity,
+                        })
+                    }
+                }
+            };
+
+            if let Some(candidate) = candidate {
+                if lights.len() >= MAX_GPU_LIGHTS {
+                    ignored += 1;
+                    warnings.push(
+                        "light_budget_exceeded",
+                        format!(
+                            "light {light_index} on node {} is ignored; the renderer evaluates at most {MAX_SCENE_LIGHTS} scene lights",
+                            instance.node
+                        ),
+                    );
+                } else {
+                    lights.push(candidate);
+                }
+            }
+        }
+    }
+
+    if lights.is_empty() {
+        if let Some(key) = lighting.key_light {
+            let direction = key.direction.normalize_or(Vec3::ZERO);
+            if direction.length() <= 1.0e-8
+                || !key.color.r.is_finite()
+                || !key.color.g.is_finite()
+                || !key.color.b.is_finite()
+                || !key.intensity.is_finite()
+            {
+                warnings.push(
+                    "invalid_light",
+                    "fallback key light has a degenerate direction or non-finite values"
+                        .to_string(),
+                );
+            } else {
+                lights.push(GpuResolvedLight::Directional {
+                    direction,
+                    color: Vec3::new(
+                        key.color.r.max(0.0),
+                        key.color.g.max(0.0),
+                        key.color.b.max(0.0),
+                    ),
+                    intensity: key.intensity.max(0.0),
+                });
+            }
+        }
+    }
+
+    (lights, ignored)
+}
+
+fn build_uniform(
+    view_projection: Mat4,
+    eye: Vec3,
+    lighting: &Lighting,
+    lights: &[GpuResolvedLight],
+) -> SceneUniform {
+    let mut uniform = SceneUniform {
+        view_projection: view_projection.to_cols_array_2d(),
+        eye_position: [eye.x, eye.y, eye.z, 1.0],
+        ambient: [
+            lighting.ambient.r.max(0.0),
+            lighting.ambient.g.max(0.0),
+            lighting.ambient.b.max(0.0),
+            1.0,
+        ],
+        light_count: lights.len().min(MAX_GPU_LIGHTS) as u32,
+        _pad0: 0,
+        _pad1: 0,
+        _pad2: 0,
+        lights: [LIGHT_ZERO; MAX_GPU_LIGHTS],
+    };
+    for (slot, light) in uniform
+        .lights
+        .iter_mut()
+        .zip(lights.iter().take(MAX_GPU_LIGHTS))
+    {
+        *slot = match *light {
+            GpuResolvedLight::Directional {
+                direction,
+                color,
+                intensity,
+            } => GpuLightUniform {
+                position: [0.0, 0.0, 0.0, 0.0],
+                direction: [-direction.x, -direction.y, -direction.z, 0.0],
+                color: [color.x, color.y, color.z, 1.0],
+                params: [intensity, -1.0, 0.0, 0.0],
+            },
+            GpuResolvedLight::Point {
+                position,
+                range,
+                color,
+                intensity,
+            } => GpuLightUniform {
+                position: [position.x, position.y, position.z, 1.0],
+                direction: [0.0; 4],
+                color: [color.x, color.y, color.z, 1.0],
+                params: [intensity, range.unwrap_or(-1.0), 0.0, 0.0],
+            },
+            GpuResolvedLight::Spot {
+                position,
+                direction,
+                range,
+                inner_cos,
+                outer_cos,
+                color,
+                intensity,
+            } => GpuLightUniform {
+                position: [position.x, position.y, position.z, 2.0],
+                direction: [-direction.x, -direction.y, -direction.z, 0.0],
+                color: [color.x, color.y, color.z, 1.0],
+                params: [
+                    intensity,
+                    range.unwrap_or(-1.0),
+                    inner_cos,
+                    outer_cos,
+                ],
+            },
+        };
+    }
+    uniform
+}
+
+// ---------------------------------------------------------------------------
+// Geometry preparation
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, Default)]
+struct PreparedVertex {
+    world: Vec3,
+    normal: Vec3,
+    uv: Vec2,
+    uv_normal: Vec2,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct TangentFrame {
+    tangent: Vec3,
+    bitangent: Vec3,
+}
+
+impl TangentFrame {
+    const ZERO: Self = Self {
+        tangent: Vec3::ZERO,
+        bitangent: Vec3::ZERO,
+    };
+}
+
+fn prepare_geometry(
+    scene: &Scene3D,
+    instances: &[Instance],
+    materials: &PreparedMaterials,
+    options: &RenderOptions,
+    report: &mut RenderReport,
+    warnings: &mut Warnings,
+) -> Result<PreparedScene, RenderError> {
+    let mut vertices = Vec::new();
+    let mut draws = Vec::new();
+
+    for instance in instances {
+        let node = &scene.nodes[instance.node];
+        let Some(mesh_index) = node.mesh else {
+            continue;
+        };
+        let mesh = scene.meshes.get(mesh_index).ok_or_else(|| {
+            RenderError::new(
+                RenderErrorCode::InvalidScene,
+                format!("node {} references missing mesh {mesh_index}", instance.node),
+            )
+        })?;
+        let joint_matrices = match node.skin {
+            Some(skin_index) => Some(skin::joint_matrices(scene, skin_index)?),
+            None => None,
+        };
+        report.mesh_instances += 1;
+
+        for primitive in &mesh.primitives {
+            report.primitives_drawn += 1;
+            let material_slot = match primitive.material {
+                Some(index) => {
+                    if index >= materials.scene.len() {
+                        return Err(RenderError::new(
+                            RenderErrorCode::InvalidMaterial,
+                            format!("primitive references missing material {index}"),
+                        ));
+                    }
+                    MaterialSlot::Scene(index)
+                }
+                None => MaterialSlot::Default,
+            };
+            let info = match material_slot {
+                MaterialSlot::Scene(index) => &materials.scene[index].info,
+                MaterialSlot::Default => &materials.default.info,
+            };
+            let triangles = triangle_indices(primitive, warnings);
+            if triangles.is_empty() {
+                continue;
+            }
+
+            let uv_set = info.base_color_texture.map_or(0, |binding| binding.tex_coord);
+            let normal_uv_set = info.normal_texture.map_or(0, |binding| binding.tex_coord);
+            let tex_coords = primitive.tex_coords.get(uv_set as usize);
+            if info.base_color_texture.is_some() && tex_coords.is_none() {
+                warnings.push(
+                    "missing_uv_set",
+                    format!(
+                        "material requests TEXCOORD_{uv_set} but the primitive has no such set"
+                    ),
+                );
+            }
+            let normal_tex_coords = primitive.tex_coords.get(normal_uv_set as usize);
+            if info.normal_texture.is_some() && normal_tex_coords.is_none() {
+                warnings.push(
+                    "missing_normal_uv_set",
+                    format!(
+                        "normal map requests TEXCOORD_{normal_uv_set} but the primitive has no such set"
+                    ),
+                );
+            }
+            let prepared_vertices = prepare_vertices(
+                primitive,
+                instance.world,
+                joint_matrices.as_deref(),
+                tex_coords.map(|set| set.as_slice()),
+                normal_tex_coords.map(|set| set.as_slice()),
+                warnings,
+            )?;
+
+            let vertex_start = u32::try_from(vertices.len()).map_err(|_| {
+                RenderError::new(
+                    RenderErrorCode::GpuRender,
+                    "3D vertex count exceeds the u32 draw limit",
+                )
+            })?;
+            let mut emitted = 0u32;
+            for triangle in triangles {
+                report.triangles_submitted += 1;
+                let mut corners = [PreparedVertex::default(); 3];
+                let mut valid = true;
+                for (corner, index) in corners.iter_mut().zip(triangle) {
+                    let Some(vertex) = prepared_vertices.get(index as usize) else {
+                        valid = false;
+                        break;
+                    };
+                    *corner = *vertex;
+                }
+                if !valid {
+                    warnings.push(
+                        "invalid_index",
+                        format!(
+                            "primitive index points outside its {} vertices",
+                            primitive.positions.len()
+                        ),
+                    );
+                    report.triangles_degenerate += 1;
+                    continue;
+                }
+                let face_normal = corner_normal(&corners);
+                let tangent_frame = tangent_frame(&corners);
+                for corner in &mut corners {
+                    if corner.normal.length() <= 1.0e-8 {
+                        corner.normal = face_normal;
+                    }
+                    corner.normal = corner.normal.normalize_or(Vec3::ZERO);
+                }
+                if corners
+                    .iter()
+                    .all(|corner| corner.normal.length() <= 1.0e-8)
+                {
+                    warnings.push(
+                        "degenerate_triangle",
+                        "triangle has no usable geometric normal".to_string(),
+                    );
+                    report.triangles_degenerate += 1;
+                    continue;
+                }
+                for corner in corners {
+                    vertices.push(SceneVertex {
+                        position: corner.world.to_array(),
+                        normal: corner.normal.to_array(),
+                        tangent: tangent_frame.tangent.to_array(),
+                        bitangent: tangent_frame.bitangent.to_array(),
+                        uv: corner.uv.to_array(),
+                        uv_normal: corner.uv_normal.to_array(),
+                    });
+                }
+                emitted = emitted.checked_add(3).ok_or_else(|| {
+                    RenderError::new(
+                        RenderErrorCode::GpuRender,
+                        "3D vertex count exceeds the u32 draw limit",
+                    )
+                })?;
+            }
+            if emitted > 0 {
+                draws.push(DrawCall {
+                    vertex_start,
+                    vertex_count: emitted,
+                    blend: info.alpha_mode == AlphaMode::Blend,
+                    cull_back: options.cull == CullMode::Back && !info.double_sided,
+                    material: material_slot,
+                });
+            }
+        }
+    }
+
+    Ok(PreparedScene { vertices, draws })
+}
+
+fn prepare_vertices(
+    primitive: &Primitive,
+    world: Mat4,
+    joint_matrices: Option<&[Mat4]>,
+    tex_coords: Option<&[Vec2]>,
+    normal_tex_coords: Option<&[Vec2]>,
+    warnings: &mut Warnings,
+) -> Result<Vec<PreparedVertex>, RenderError> {
+    let node_normal = world.normal_matrix();
+    let mut vertices = Vec::with_capacity(primitive.positions.len());
+    for index in 0..primitive.positions.len() {
+        let position = primitive.positions[index];
+        if !position.is_finite() {
+            return Err(RenderError::new(
+                RenderErrorCode::InvalidScene,
+                format!("vertex {index} has a non-finite position"),
+            ));
+        }
+        let source_normal = primitive.normals.get(index).copied().unwrap_or(Vec3::ZERO);
+        let (world_position, normal) = match joint_matrices {
+            Some(matrices) => {
+                let joints = primitive.joints_0.as_ref().and_then(|set| set.get(index));
+                let weights = primitive.weights_0.as_ref().and_then(|set| set.get(index));
+                match (joints, weights) {
+                    (Some(joints), Some(weights)) => {
+                        match skin::blend_joint_matrix(*joints, *weights, matrices)? {
+                            Some(matrix) => {
+                                let position = matrix.transform_point(position);
+                                let normal = matrix
+                                    .normal_matrix()
+                                    .map(|normal_matrix| {
+                                        normal_matrix.transform_vector(source_normal)
+                                    })
+                                    .unwrap_or(Vec3::ZERO);
+                                (position, normal)
+                            }
+                            None => (
+                                world.transform_point(position),
+                                transform_normal(node_normal, source_normal),
+                            ),
+                        }
+                    }
+                    _ => {
+                        warnings.push(
+                            "missing_skin_attributes",
+                            "skinned primitive lacks JOINTS_0 or WEIGHTS_0 for some vertices"
+                                .to_string(),
+                        );
+                        (
+                            world.transform_point(position),
+                            transform_normal(node_normal, source_normal),
+                        )
+                    }
+                }
+            }
+            None => (
+                world.transform_point(position),
+                transform_normal(node_normal, source_normal),
+            ),
+        };
+        let uv = tex_coords
+            .and_then(|set| set.get(index))
+            .copied()
+            .unwrap_or(Vec2::ZERO);
+        let uv_normal = normal_tex_coords
+            .and_then(|set| set.get(index))
+            .copied()
+            .unwrap_or(uv);
+        vertices.push(PreparedVertex {
+            world: world_position,
+            normal: normal.normalize_or(Vec3::ZERO),
+            uv,
+            uv_normal,
+        });
+    }
+    Ok(vertices)
+}
+
+fn transform_normal(normal_matrix: Option<Mat4>, normal: Vec3) -> Vec3 {
+    normal_matrix
+        .map(|matrix| matrix.transform_vector(normal))
+        .unwrap_or(Vec3::ZERO)
+}
+
+fn corner_normal(corners: &[PreparedVertex; 3]) -> Vec3 {
+    let edge_a = corners[1].world.sub(corners[0].world);
+    let edge_b = corners[2].world.sub(corners[0].world);
+    edge_a.cross(edge_b).normalize_or(Vec3::ZERO)
+}
+
+fn tangent_frame(corners: &[PreparedVertex; 3]) -> TangentFrame {
+    let edge_a = corners[1].world.sub(corners[0].world);
+    let edge_b = corners[2].world.sub(corners[0].world);
+    let uv_a = Vec2::new(
+        corners[1].uv_normal.x - corners[0].uv_normal.x,
+        corners[1].uv_normal.y - corners[0].uv_normal.y,
+    );
+    let uv_b = Vec2::new(
+        corners[2].uv_normal.x - corners[0].uv_normal.x,
+        corners[2].uv_normal.y - corners[0].uv_normal.y,
+    );
+    let determinant = uv_a.x * uv_b.y - uv_b.x * uv_a.y;
+    if !determinant.is_finite() || determinant.abs() <= 1.0e-12 {
+        return TangentFrame::ZERO;
+    }
+    let inverse = determinant.recip();
+    let tangent = Vec3::new(
+        (edge_a.x * uv_b.y - edge_b.x * uv_a.y) * inverse,
+        (edge_a.y * uv_b.y - edge_b.y * uv_a.y) * inverse,
+        (edge_a.z * uv_b.y - edge_b.z * uv_a.y) * inverse,
+    );
+    let bitangent = Vec3::new(
+        (edge_b.x * uv_a.x - edge_a.x * uv_b.x) * inverse,
+        (edge_b.y * uv_a.x - edge_a.y * uv_b.x) * inverse,
+        (edge_b.z * uv_a.x - edge_a.z * uv_b.x) * inverse,
+    );
+    if tangent.length() <= 1.0e-8
+        || bitangent.length() <= 1.0e-8
+        || !tangent.is_finite()
+        || !bitangent.is_finite()
+    {
+        return TangentFrame::ZERO;
+    }
+    TangentFrame { tangent, bitangent }
 }
 
 fn triangle_indices(primitive: &Primitive, warnings: &mut Warnings) -> Vec<[u32; 3]> {
@@ -1269,177 +2366,24 @@ fn triangle_indices(primitive: &Primitive, warnings: &mut Warnings) -> Vec<[u32;
     triangles
 }
 
-fn resolve_lights(
-    scene: &Scene3D,
-    instances: &[Instance],
-    lighting: &Lighting,
-    report: &mut RenderReport,
-    warnings: &mut Warnings,
-) -> Vec<GpuLight> {
-    let mut lights = Vec::new();
-    if lighting.use_scene_lights {
-        let intensity_scale = if lighting.intensity_scale.is_finite() {
-            lighting.intensity_scale.max(0.0)
-        } else {
-            0.0
-        };
-        for instance in instances {
-            let Some(light_index) = scene.nodes[instance.node].light else {
-                continue;
-            };
-            let Some(light) = scene.lights.get(light_index) else {
-                warnings.push(
-                    "invalid_light",
-                    format!(
-                        "node {} references missing light {light_index}",
-                        instance.node
-                    ),
-                );
-                continue;
-            };
-            if !light.color.is_finite() || !light.intensity.is_finite() {
-                warnings.push(
-                    "invalid_light",
-                    format!("light {light_index} has non-finite color or intensity"),
-                );
-                continue;
-            }
-            match light.kind {
-                LightKind::Directional => {
-                    let travel = instance
-                        .world
-                        .transform_vector(Vec3::new(0.0, 0.0, -1.0))
-                        .normalize_or(Vec3::ZERO);
-                    if travel.length() <= 1.0e-8 {
-                        warnings.push(
-                            "invalid_light",
-                            format!(
-                                "directional light {light_index} has a degenerate direction"
-                            ),
-                        );
-                        continue;
-                    }
-                    if lights.len() >= MAX_GPU_LIGHTS {
-                        report.ignored_lights += 1;
-                        warnings.push(
-                            "light_budget_exceeded",
-                            format!(
-                                "light {light_index} on node {} is ignored; the GPU renderer evaluates at most {MAX_GPU_LIGHTS} directional lights",
-                                instance.node
-                            ),
-                        );
-                        continue;
-                    }
-                    lights.push(GpuLight {
-                        direction: travel.scale(-1.0),
-                        color: Vec3::new(
-                            light.color.x.max(0.0),
-                            light.color.y.max(0.0),
-                            light.color.z.max(0.0),
-                        ),
-                        intensity: light.intensity.max(0.0) * intensity_scale,
-                    });
-                }
-                LightKind::Point => {
-                    report.ignored_lights += 1;
-                    warnings.push(
-                        "gpu_light_type_ignored",
-                        format!(
-                            "light {light_index} on node {} is a point light; the GPU renderer evaluates directional lights only",
-                            instance.node
-                        ),
-                    );
-                }
-                LightKind::Spot { .. } => {
-                    report.ignored_lights += 1;
-                    warnings.push(
-                        "gpu_light_type_ignored",
-                        format!(
-                            "light {light_index} on node {} is a spot light; the GPU renderer evaluates directional lights only",
-                            instance.node
-                        ),
-                    );
-                }
-            }
-        }
-    }
+// ---------------------------------------------------------------------------
+// Readback helpers
+// ---------------------------------------------------------------------------
 
-    if lights.is_empty() {
-        if let Some(key) = lighting.key_light {
-            let direction = key.direction.scale(-1.0).normalize_or(Vec3::ZERO);
-            if direction.length() <= 1.0e-8
-                || !key.color.r.is_finite()
-                || !key.color.g.is_finite()
-                || !key.color.b.is_finite()
-                || !key.intensity.is_finite()
-            {
-                warnings.push(
-                    "invalid_light",
-                    "fallback key light has a degenerate direction or non-finite values"
-                        .to_string(),
-                );
+fn half_to_f32(bits: u16) -> f32 {
+    let sign = if (bits & 0x8000) != 0 { -1.0f32 } else { 1.0f32 };
+    let exponent = i32::from((bits >> 10) & 0x1f);
+    let mantissa = f32::from(bits & 0x03ff) / 1024.0;
+    match exponent {
+        0 => sign * mantissa * 2.0f32.powi(-14),
+        31 => {
+            if mantissa == 0.0 {
+                sign * f32::INFINITY
             } else {
-                lights.push(GpuLight {
-                    direction,
-                    color: Vec3::new(
-                        key.color.r.max(0.0),
-                        key.color.g.max(0.0),
-                        key.color.b.max(0.0),
-                    ),
-                    intensity: key.intensity.max(0.0),
-                });
+                f32::NAN
             }
         }
-    }
-
-    report.directional_lights = lights.len();
-    lights
-}
-
-fn build_uniform(
-    view_projection: Mat4,
-    eye: Vec3,
-    lighting: &Lighting,
-    lights: &[GpuLight],
-) -> SceneUniform {
-    let mut uniform = SceneUniform {
-        view_projection: view_projection.to_cols_array_2d(),
-        eye_position: [eye.x, eye.y, eye.z, 1.0],
-        ambient: [
-            finite_non_negative(lighting.ambient.r),
-            finite_non_negative(lighting.ambient.g),
-            finite_non_negative(lighting.ambient.b),
-            1.0,
-        ],
-        light_count: lights.len().min(MAX_GPU_LIGHTS) as u32,
-        _pad0: 0,
-        _pad1: 0,
-        _pad2: 0,
-        light_directions: [[0.0; 4]; MAX_GPU_LIGHTS],
-        light_colors: [[0.0; 4]; MAX_GPU_LIGHTS],
-    };
-    for ((directions, colors), light) in uniform
-        .light_directions
-        .iter_mut()
-        .zip(uniform.light_colors.iter_mut())
-        .zip(lights.iter().take(MAX_GPU_LIGHTS))
-    {
-        *directions = [
-            light.direction.x,
-            light.direction.y,
-            light.direction.z,
-            light.intensity,
-        ];
-        *colors = [light.color.x, light.color.y, light.color.z, 1.0];
-    }
-    uniform
-}
-
-fn finite_non_negative(value: f32) -> f32 {
-    if value.is_finite() {
-        value.max(0.0)
-    } else {
-        0.0
+        _ => sign * (1.0 + mantissa) * 2.0f32.powi(exponent - 15),
     }
 }
 
@@ -1466,28 +2410,6 @@ fn clear_color(background: Color) -> wgpu::Color {
 
 fn align_to(value: u32, alignment: u32) -> u32 {
     value.div_ceil(alignment) * alignment
-}
-
-/// The GPU target stores premultiplied values so blending composes correctly.
-/// The CPU rasterizer stores premultiplied linear values and un-premultiplies
-/// once before encoding sRGB; mirror that here after readback so both backends
-/// expose straight-alpha frames.
-fn unpremultiply_pixels(pixels: &mut [u8]) {
-    for pixel in pixels.chunks_exact_mut(4) {
-        let alpha_byte = pixel[3];
-        if alpha_byte == 0 || alpha_byte == 255 {
-            continue;
-        }
-        let alpha = f32::from(alpha_byte) / 255.0;
-        let premultiplied = Color::from_srgba8(pixel[0], pixel[1], pixel[2], alpha_byte);
-        let straight = Color::new(
-            premultiplied.r / alpha,
-            premultiplied.g / alpha,
-            premultiplied.b / alpha,
-            alpha,
-        );
-        pixel.copy_from_slice(&straight.to_srgba8());
-    }
 }
 
 #[derive(Debug, Default)]
@@ -1517,13 +2439,148 @@ impl Warnings {
 
 #[cfg(test)]
 mod tests {
-    use super::{SceneUniform, SceneVertex, align_to};
+    use super::{
+        GpuLightUniform, LIGHT_ZERO, MaterialInfo, MaterialUniform, SceneUniform, SceneVertex,
+        align_to, encode_image_bytes, half_to_f32, texture_params,
+    };
+    use crate::model::{MagFilter, WrappingMode};
+    use crate::texture::{DecodedImage, ImageSampler, TextureColorSpace};
+    use crate::math::Mat4;
+    use ninocut_core::{Color, Vec3};
 
     #[test]
     fn vertex_layout_matches_the_wgsl_attributes() {
         assert_eq!(std::mem::size_of::<SceneVertex>(), 64);
-        assert_eq!(std::mem::size_of::<SceneUniform>(), 368);
+        assert_eq!(std::mem::size_of::<GpuLightUniform>(), 64);
+        assert_eq!(std::mem::size_of::<SceneUniform>(), 624);
+        assert_eq!(std::mem::size_of::<MaterialUniform>(), 144);
         assert_eq!(align_to(4, 256), 256);
         assert_eq!(align_to(512, 256), 512);
+    }
+
+    #[test]
+    fn half_float_conversion_matches_known_values() {
+        assert_eq!(half_to_f32(0x0000), 0.0);
+        assert_eq!(half_to_f32(0x3c00), 1.0);
+        assert_eq!(half_to_f32(0x3800), 0.5);
+        assert_eq!(half_to_f32(0xbc00), -1.0);
+        assert!((half_to_f32(0x3555) - 0.333_251_95).abs() < 1.0e-6);
+        assert!((half_to_f32(0x0001) - 5.960_464_5e-8).abs() < 1.0e-12);
+        assert!(half_to_f32(0x7c00).is_infinite());
+        assert!(half_to_f32(0x7e00).is_nan());
+    }
+
+    #[test]
+    fn image_encoding_round_trips_decoded_values() {
+        let srgb = DecodedImage::new(
+            2,
+            1,
+            vec![
+                Color::from_srgba8(255, 0, 0, 255).to_array(),
+                Color::from_srgba8(10, 128, 250, 64).to_array(),
+            ],
+        )
+        .expect("image");
+        assert_eq!(
+            encode_image_bytes(&srgb, TextureColorSpace::Srgb),
+            vec![255, 0, 0, 255, 10, 128, 250, 64]
+        );
+        let linear = DecodedImage::new(
+            1,
+            1,
+            vec![[128.0 / 255.0, 64.0 / 255.0, 1.0, 0.0]],
+        )
+        .expect("image");
+        assert_eq!(
+            encode_image_bytes(&linear, TextureColorSpace::Linear),
+            vec![128, 64, 255, 0]
+        );
+    }
+
+    #[test]
+    fn material_uniform_encodes_flags_and_sampler_modes() {
+        let mut info = MaterialInfo::default_material();
+        assert_eq!(info.uniform().flags, [0, 0, 0, 0]);
+        assert_eq!(info.uniform().base_params, [0, 0, 0, 0]);
+
+        let binding = super::GpuTextureBinding {
+            image: 0,
+            sampler: ImageSampler {
+                wrap_s: WrappingMode::ClampToEdge,
+                wrap_t: WrappingMode::MirroredRepeat,
+                mag_filter: MagFilter::Nearest,
+            },
+            tex_coord: 1,
+            color_space: TextureColorSpace::Linear,
+        };
+        info.base_color_texture = Some(binding);
+        info.alpha_mode = crate::model::AlphaMode::Mask;
+        info.alpha_cutoff = 0.25;
+        let uniform = info.uniform();
+        assert_eq!(uniform.flags[0], 1);
+        assert_eq!(uniform.flags[1], 1);
+        assert_eq!(uniform.base_params, [0, 2, 0, 1]);
+        assert_eq!(uniform.roughness_alpha[1], 0.25);
+        assert_eq!(texture_params(None), [0, 0, 0, 0]);
+
+        let repeat = super::GpuTextureBinding {
+            sampler: ImageSampler {
+                wrap_s: WrappingMode::Repeat,
+                wrap_t: WrappingMode::ClampToEdge,
+                mag_filter: MagFilter::Linear,
+            },
+            ..binding
+        };
+        assert_eq!(texture_params(Some(repeat)), [1, 0, 1, 1]);
+    }
+
+    #[test]
+    fn scene_uniform_stores_all_three_light_kinds() {
+        let lighting = crate::render::Lighting {
+            ambient: Color::new(0.1, 0.2, 0.3, 1.0),
+            use_scene_lights: true,
+            key_light: None,
+            intensity_scale: 1.0,
+        };
+        let lights = [
+            super::GpuResolvedLight::Directional {
+                direction: Vec3::new(0.0, 0.0, -1.0),
+                color: Vec3::new(1.0, 0.8, 0.6),
+                intensity: 2.0,
+            },
+            super::GpuResolvedLight::Point {
+                position: Vec3::new(1.0, 2.0, 3.0),
+                range: Some(7.0),
+                color: Vec3::WHITE,
+                intensity: 4.0,
+            },
+            super::GpuResolvedLight::Spot {
+                position: Vec3::new(-1.0, 0.0, 2.0),
+                direction: Vec3::new(0.0, 0.0, -1.0),
+                range: None,
+                inner_cos: 0.9,
+                outer_cos: 0.8,
+                color: Vec3::new(0.5, 0.5, 0.5),
+                intensity: 3.0,
+            },
+        ];
+        let uniform = super::build_uniform(
+            Mat4::identity(),
+            Vec3::new(0.0, 0.0, 5.0),
+            &lighting,
+            &lights,
+        );
+        assert_eq!(uniform.light_count, 3);
+        assert_eq!(uniform.ambient, [0.1, 0.2, 0.3, 1.0]);
+        assert_eq!(uniform.lights[0].position[3], 0.0);
+        assert_eq!(uniform.lights[0].direction[2], 1.0);
+        assert_eq!(uniform.lights[0].params[0], 2.0);
+        assert_eq!(uniform.lights[1].position, [1.0, 2.0, 3.0, 1.0]);
+        assert_eq!(uniform.lights[1].params[1], 7.0);
+        assert_eq!(uniform.lights[2].position[3], 2.0);
+        assert_eq!(uniform.lights[2].direction[2], 1.0);
+        assert_eq!(uniform.lights[2].params[2], 0.9);
+        assert_eq!(uniform.lights[2].params[3], 0.8);
+        assert_eq!(uniform.lights[3], LIGHT_ZERO);
     }
 }

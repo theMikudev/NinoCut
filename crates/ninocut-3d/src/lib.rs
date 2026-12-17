@@ -36,11 +36,13 @@
 //! tangent-space normal mapping, and directional, point, and spot lighting. It
 //! produces `ninocut_render::Frame` values and needs no GPU, window, or
 //! network. `render_animated_scene` applies an explicit `AnimationPlayback`
-//! before rendering. The optional `gpu` module offers the same frame contract
-//! through wgpu when a Vulkan or DX12 adapter is available; node transforms and
-//! skinning are still evaluated deterministically on the CPU, unsupported
-//! material features are reported as warnings, and the CPU path stays the
-//! fallback when no device can be created.
+//! before rendering. The optional `gpu` module offers the same scene and frame
+//! contract through wgpu when a Vulkan or DX12 adapter is available, including
+//! textures, normal mapping, metallic-roughness shading, all three punctual
+//! light kinds, alpha modes, depth testing, skins, and animation playback;
+//! node transforms and skinning are still evaluated deterministically on the
+//! CPU. The CPU path stays the reference and fallback when no device can be
+//! created or a GPU render fails.
 
 pub mod animation;
 pub mod camera;
