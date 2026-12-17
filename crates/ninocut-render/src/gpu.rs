@@ -2109,7 +2109,7 @@ mod tests {
     use ninocut_core::{Color, NodeId, Rect};
 
     use super::{box_radius_gpu, ShaderUniform};
-    use crate::display::{DisplayList, Layer};
+    use crate::display::{DisplayList, Layer, LayerEffect};
     use crate::{GpuRenderer, MAX_BLUR_RADIUS};
 
     #[test]

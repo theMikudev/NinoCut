@@ -4592,7 +4592,7 @@ mod tests {
                 base.height + reach * 2.0
             )
         );
-        assert!(dirty.width() < 64.0 && dirty.height() < 64.0);
+        assert!(dirty.width < 64.0 && dirty.height < 64.0);
 
         let glow_scene = effect_dirty_scene(
             &id,
@@ -4741,7 +4741,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             let dirty = old_dirty.union(new_dirty);
-            assert!(dirty.width() < 64.0 || dirty.height() < 64.0);
+            assert!(dirty.width < 64.0 || dirty.height < 64.0);
             let entries_before = renderer.cache_entries();
             let partial = renderer
                 .render_dirty(
@@ -4844,7 +4844,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let dirty = old_dirty.union(new_dirty);
-        assert!(dirty.width() < 64.0 || dirty.height() < 64.0);
+        assert!(dirty.width < 64.0 || dirty.height < 64.0);
         let entries_before = renderer.cache_entries();
         let partial = renderer
             .render_dirty(
