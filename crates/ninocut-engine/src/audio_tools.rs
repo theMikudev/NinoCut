@@ -2197,7 +2197,11 @@ mod mastering_tests {
         assert!(samples.iter().all(|s| s.is_finite()));
 
         // Stereo extreme input is clamped to the ceiling without NaN.
-        let mut extreme = vec![10.0f32, -10.0; 2_000];
+        let mut extreme = vec![0.0f32; 4_000];
+        for pair in extreme.chunks_exact_mut(2) {
+            pair[0] = 10.0;
+            pair[1] = -10.0;
+        }
         extreme[10] = f32::NAN;
         extreme[11] = f32::INFINITY;
         let report = master_audio(&mut extreme, sample_rate, 2, &config).expect("extreme");
