@@ -1,4 +1,9 @@
 {
   "schema": "ninocut.marketplace-index/v1",
-  "plugins": []
+  "plugins": [
+    {
+      "name": "NinoCut-MainFX",
+      "repository": "https://github.com/theMikudev/NinoCut-MainFX"
+    }
+  ]
 }
