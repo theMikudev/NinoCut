@@ -7,6 +7,8 @@ may contain breaking changes.
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-17
+
 ### Added
 
 - Official multi-effect plugin suite support (ADR 0028) for
@@ -97,7 +99,7 @@ may contain breaking changes.
   - Container/probe labels add `ivf-vp8`, `ivf-av1`, `hevc`, `prores`,
     `ogg-theora`, `aac-adts`; `MediaInfo` video/audio codec labels updated
     (vp8/av1/hevc/prores/theora, aac).
-- M26 CLI codec/audio surface (parallel CLI branch, documented target):
+- M26 CLI codec/audio surface:
   - Session-scoped atomic `codec vp8 <png-dir> <out.ivf> [--fps RATE default
     30] [--quality 1..=100 default 80]`, `codec av1`, `codec hevc <out.hevc>`,
     `codec prores <out.mov> [--fps RATE] [--profile

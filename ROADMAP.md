@@ -880,7 +880,7 @@ run 50020916525. The merged v1.3.0 tree is verified by the full main CI
 workflow (Linux check/tests + Windows tests/install matrix); no local builds
 or tests are run per `AGENTS.md`.
 
-### M26 - Native codec completion, full GPU parity, music/mastering, fonts, GLIBC 2.35 (implemented; final CI pending)
+### M26 - Native codec completion, full GPU parity, music/mastering, fonts, GLIBC 2.35 (implemented)
 
 Implements ADR 0026 and ADR 0027. Pure-Rust, offline, bounded native codecs
 complete the documented gaps:
@@ -1005,10 +1005,16 @@ complete the documented gaps:
 
 Acceptance evidence: M26 backend tests (`m26_video_codecs.rs`,
 `m26_audio_codecs.rs`, `m26_image_codecs.rs`, `m26_gif_animation.rs`,
-music/mastering engine tests, GPU parity/dirty-region tests, font import tests,
-marketplace suite tests) are committed; CLI command integration and the final
-full Linux + Windows CI run are pending the parallel CLI branch merge and final
-main verification (no local build/test commands run per AGENTS.md).
+music/mastering engine tests, GPU parity/dirty-region tests, animated asset
+tests, font import tests, marketplace suite tests) and CLI integration tests
+(`crates/ninocut-cli/tests/m26.rs`, `skills_coverage.rs`) passed Linux + Windows
+branch workflows: AV1/VP8 50060342542, HEVC/ProRes/Theora 50064694190, image
+codecs 50062909990, audio codecs 50071027495, audio engine 50064605351, 2D
+renderer 50070689800, 3D GPU 50066352897, animated assets 50084666277, fonts
+50063038223, GLIBC 50059699270, plugin suite 50074574790, lockfile generation
+50082313796, CLI 50121769329. The merged v1.4.0 tree is verified by the full
+main CI workflow (Linux check/tests + Windows tests/install matrix + 2-hour
+soak on main push); no local build/test commands are run per AGENTS.md.
 
 ### Official plugin suite repository and additive index flags (post-M26 additive, implemented)
 
@@ -1103,10 +1109,10 @@ branch-only GitHub Actions workflow on Linux and Windows.
 | M24 CLI/integration | `tests/m24.rs`, engine asset tests, codec commands, render `.gif`/`.webm`/`.webp` + `--dry-run`, bulk node/animation imports, `node query`, capabilities metadata; workflow run 49981744220 green on Linux + Windows. | - |
 | M24 docs/skills/coverage | All eight skills + `skills/README.md`, `docs/editor-cli.md`, new `docs/codecs.md`, README, ROADMAP, CHANGELOG, SECURITY/security docs; `crates/ninocut-cli/tests/skills_coverage.rs` enforces exactly eight SKILL.md files, literal coverage of every implemented capability path, help notice/env docs, and capability flag metadata. | - |
 | M25 codecs/CLI/docs | `crates/ninocut-codec/src/{jpeg,ogg,media,probe}.rs` + `tests/m25_codec.rs` (run 50016672445); CLI/engine commands, render JPEG, assets, `tests/m25.rs`, `skills_coverage.rs` (run 50031942132); eight updated skills with zero-trial playbook/capability index, `docs/codecs.md` exact JPEG/Ogg limits, `docs/editor-cli.md` text-measure warning shape/anchor formulas/codec labels/JPEG quality mapping, README, ROADMAP, CHANGELOG, security docs; main base CI 50020916525 green. | - |
-| M26 codec backends | `tests/m26_video_codecs.rs`, `tests/m26_audio_codecs.rs`, `tests/m26_image_codecs.rs`, `tests/m26_gif_animation.rs`: VP8/AV1 IVF, HEVC Annex-B, ProRes MOV/profiles/alpha, Ogg Theora, WebP lossy/animated, JPEG CMYK/YCCK/L12/L16, Vorbis encode, multichannel Opus/Vorbis, Ogg multistream API, HE-AAC ADTS, MP3 CBR/VBR+gapless, extended FLAC; deterministic/roundtrip/limit/malformed tests on Linux+Windows via branch CI (merge evidence pending final main CI). | Final full CI run after CLI/docs merge |
-| M26 renderer/GPU/audio/fonts | 2D GPU parity + partial dirty-region tests (Windows WARP exercised; Linux skips GPU runtime without adapter), 3D GPU parity tests (2/3 code-value tolerance, visibility counters 0), music arranger + mastering engine tests, persistent user font import/remove CLI tests, official plugin suite tests/schema; merge evidence pending final main CI. | Final main CI + release |
-| M26 CLI surface (parallel branch) | Planned/implemented on parallel CLI branch: `codec vp8|av1|hevc|prores|theora|heaac|mp3|flac|webp|ogg|convert` updates, `codec hardware`, `audio compose|instruments|master`, render all-format `--split` + `--mastering`, animated assets, capabilities updates; not yet merged into this docs branch base. | Merge CLI branch and verify full suite |
-| M26 docs/skills | All eight skills + `skills/README.md` (exact 8 folders, literal M26 capability paths, animated assets/all-format split/mastering/GPU/3D/fonts/plugin suite), `docs/codecs.md`, `docs/editor-cli.md`, `docs/github-actions.md`, README (codecs/audio/GPU/fonts/MainFX/GLIBC 2.35), ROADMAP, CHANGELOG, SECURITY/security docs, codec crate README; no local builds per AGENTS.md. | Pending final CI after merge |
+| M26 codec backends | `tests/m26_video_codecs.rs`, `tests/m26_audio_codecs.rs`, `tests/m26_image_codecs.rs`, `tests/m26_gif_animation.rs`: VP8/AV1 IVF, HEVC Annex-B, ProRes MOV/profiles/alpha, Ogg Theora, WebP lossy/animated, JPEG CMYK/YCCK/L12/L16, Vorbis encode, multichannel Opus/Vorbis, Ogg multistream API, HE-AAC ADTS, MP3 CBR/VBR+gapless, extended FLAC; branch workflows 50060342542, 50064694190, 50062909990, 50071027495 green Linux+Windows. | - |
+| M26 renderer/GPU/audio/fonts/assets | 2D GPU parity + partial dirty-region tests (Windows WARP exercised; Linux skips GPU runtime without adapter; run 50070689800), 3D GPU parity tests (run 50066352897), music arranger + mastering engine tests (run 50064605351), animated GIF/WebP engine/timeline playback (run 50084666277), persistent user font import/remove CLI tests (run 50063038223), GLIBC 2.35 + Debian 13 smoke (run 50059699270), official plugin suite tests/schema (run 50074574790); all green Linux+Windows. | - |
+| M26 CLI surface | `tests/m26.rs`: `codec vp8|av1|hevc|prores|theora|heaac|mp3|flac|webp|ogg|convert` updates, `codec hardware`, `audio compose|instruments|master`, render all-format `--split` + `--mastering`, animated assets, capabilities updates; branch workflow 50121769329 green Linux+Windows including `skills_coverage.rs`. | - |
+| M26 docs/skills | All eight skills + `skills/README.md` (exact 8 folders, literal M26 capability paths, animated assets/all-format split/mastering/GPU/3D/fonts/plugin suite), `docs/codecs.md`, `docs/editor-cli.md`, `docs/github-actions.md`, README (codecs/audio/GPU/fonts/MainFX/GLIBC 2.35), ROADMAP, CHANGELOG, SECURITY/security docs, codec crate README; verified through main CI. | - |
 
 This log records evidence, not milestone completion. A milestone is complete
 only when its acceptance section says so.
