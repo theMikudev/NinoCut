@@ -819,7 +819,7 @@ capability flag metadata. The merged tree is verified by the full main CI
 workflow (Linux check/tests and Windows tests + install matrix); no local
 build/test commands were run per `AGENTS.md`.
 
-### M25 - Open codecs, precision inspection commands, zero-trial skills (implemented; final CI verification pending)
+### M25 - Open codecs, precision inspection commands, zero-trial skills (implemented)
 
 Implements ADR 0025: pure-Rust JPEG still encode/decode (bounded dimensions,
 pixels, bytes; grayscale expands to RGBA8), deterministic pure-Rust Ogg page
@@ -860,12 +860,15 @@ README, SECURITY/security docs, and the codec crate README are updated with
 honest unsupported statements (VP8, AV1, HEVC, ProRes, Vorbis encoding,
 HE-AAC/SBR, hardware codecs).
 
-Acceptance evidence: parallel M25 codec-primitive and CLI branches implement
-the primitives, commands, capabilities, render/asset integration, and tests;
-this branch updates the bundled skills and documentation and reconciles prior
-M23/M24 statements with the base CLI. Final CI run IDs and merged-tree
-verification are pending and will be recorded by the final reconciliation;
-no local builds or tests are run per `AGENTS.md`.
+Acceptance evidence: M25 codec primitives (JPEG/Ogg/Vorbis/MediaInfo labels,
+`tests/m25_codec.rs`, fixture `tests/fixtures/tiny.ogg`) passed Linux + Windows
+workflow run 50016672445; M25 CLI/engine integration (codec jpeg/ogg/convert,
+probe `info`, render `.jpg`/`.jpeg`, JPEG/Ogg assets, font list, text measure,
+animation evaluate, `tests/m25.rs`, `skills_coverage.rs`) passed Linux +
+Windows workflow run 50031942132; the merged docs/skills base passed main CI
+run 50020916525. The merged v1.3.0 tree is verified by the full main CI
+workflow (Linux check/tests + Windows tests/install matrix); no local builds
+or tests are run per `AGENTS.md`.
 
 ## 11. Status and change policy
 
@@ -919,7 +922,7 @@ no local builds or tests are run per `AGENTS.md`.
 | M24 codec primitives | `crates/ninocut-codec/src/{gif_codec,webp,mp3,flac,probe,media}.rs`; `tests/expanded_codec.rs`: GIF/WebP/MP3/FLAC roundtrips/determinism/limits/malformed input/probe metadata and AAC explicit bitrate; workflow run 49945075379 green on Linux + Windows. | - |
 | M24 CLI/integration | `tests/m24.rs`, engine asset tests, codec commands, render `.gif`/`.webm`/`.webp` + `--dry-run`, bulk node/animation imports, `node query`, capabilities metadata; workflow run 49981744220 green on Linux + Windows. | - |
 | M24 docs/skills/coverage | All eight skills + `skills/README.md`, `docs/editor-cli.md`, new `docs/codecs.md`, README, ROADMAP, CHANGELOG, SECURITY/security docs; `crates/ninocut-cli/tests/skills_coverage.rs` enforces exactly eight SKILL.md files, literal coverage of every implemented capability path, help notice/env docs, and capability flag metadata. | - |
-| M25 docs/skills | Zero-trial playbook and M25 coverage across all eight skills + `skills/README.md`; updated `docs/codecs.md`, `docs/editor-cli.md`, README, ROADMAP, CHANGELOG, SECURITY/security docs, and `crates/ninocut-codec/README.md`; M23/M24 accuracy fixes (capabilities filter syntax, dry-run warnings, Ogg/JPEG asset lists, WebM/MP4 audio flags, codec exit-code mapping). | Final CI run IDs for the M25 codec/CLI branches and this docs/skills branch are pending; final reconciliation must confirm exact JSON key names/limits/JPEG quality mapping against merged code. |
+| M25 codecs/CLI/docs | `crates/ninocut-codec/src/{jpeg,ogg,media,probe}.rs` + `tests/m25_codec.rs` (run 50016672445); CLI/engine commands, render JPEG, assets, `tests/m25.rs`, `skills_coverage.rs` (run 50031942132); eight updated skills with zero-trial playbook/capability index, `docs/codecs.md` exact JPEG/Ogg limits, `docs/editor-cli.md` text-measure warning shape/anchor formulas/codec labels/JPEG quality mapping, README, ROADMAP, CHANGELOG, security docs; main base CI 50020916525 green. | - |
 
 This log records evidence, not milestone completion. A milestone is complete
 only when its acceptance section says so.

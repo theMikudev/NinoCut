@@ -7,6 +7,8 @@ may contain breaking changes.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-17
+
 ### Added
 
 - M25 open codecs, precision inspection commands, and zero-trial skills
@@ -55,9 +57,10 @@ may contain breaking changes.
     `--font-size`, `--font-weight`, `--line-height`, `--letter-spacing`,
     `--align`, `--max-width`, `--box-size auto|W,H`, `--anchor X,Y`,
     `--anchor-mode legacy|pivot`) returns measured layout/line boxes,
-    effective box, `local_bounds`, clipped line count, and
-    `missing_font`/`missing_glyph`/`text_truncated` warnings without
-    rasterizing.
+    effective box, `local_bounds`, clipped line count, and serialized
+    `TextWarning` objects (`kind` `missing_font`/`missing_glyph`/`truncated`/
+    `clipped`; render warnings map the last two to `text_truncated`) without
+    rasterizing; a set `--max-width` is the auto box width.
   - Session-scoped non-mutating `animation evaluate <NODE> [--clip ID]
     [--path PATH] [--frame N|--time TIME] [--fps RATE] [--project FILE]`
     samples active scene animation at a timeline frame/time or one clip over

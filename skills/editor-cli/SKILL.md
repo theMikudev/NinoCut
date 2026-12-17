@@ -462,7 +462,7 @@ Flags: `--content TEXT` (alias `--text`), `--font-family`, `--font-size`,
 | --- | --- |
 | `missing_font` | Requested family not found; payload names requested family and fallback family or none. |
 | `missing_glyph` | A character has no glyph; payload identifies character/codepoint, paragraph, and family. |
-| `text_truncated` | Lines were hidden by `max_lines` or fixed box height; payload reports hidden line count. |
+| `text_truncated` | RenderWarning code for lines hidden by `max_lines` or fixed box height; `text measure` reports `TextWarning.kind` `truncated` or `clipped` with `hidden_lines`. |
 
 Treat these warnings as defects unless the fallback/truncation is intentional.
 For deterministic renders pin `NINOCUT_FONTS` (or use identical installed fonts
@@ -489,11 +489,17 @@ ninocut text measure --content "Long paragraph..." --font-size 32 --box-size 400
   `--letter-spacing PX` (`0`), `--align left|center|right|justify` (`left`),
   `--max-width PX` (optional), `--box-size auto|W,H` (`auto`),
   `--anchor X,Y` (`0,0`), `--anchor-mode legacy|pivot` (`legacy`).
-- `text measure` returns measured layout (width/height, line boxes, warnings),
-  the effective box (mode auto/fixed, width/height, measured width/height),
-  `local_bounds` placed with `--anchor` under the selected legacy or pivot
-  formula, clipped line count, and warnings (`missing_font`,
-  `missing_glyph`, `text_truncated`). It never rasterizes or writes files.
+- `text measure` returns `layout` (width/height, `line_count`, line boxes,
+  serialized `TextWarning` objects), `box` (mode auto/fixed, width/height,
+  measured_width/height), `local_bounds`, `clipped_line_count`, and top-level
+  `warnings`. With auto box, a set `--max-width` is the box width (engine
+  auto-size parity); `measured_width` stays the content width. `local_bounds`
+  is the unrotated visible box at origin: legacy `x=-2*anchor.x*width`,
+  `y=-2*anchor.y*height`; pivot `x=-anchor.x*width`, `y=-anchor.y*height`.
+  Warnings serialize `TextWarning` objects with `kind`: `missing_font`,
+  `missing_glyph`, `truncated` (max_lines), or `clipped` (fixed box height);
+  renderer warnings map the last two to code `text_truncated`. It never
+  rasterizes or writes files.
 
 ### Vector paths: normalized box, fill-rule aliases, gradients
 

@@ -277,12 +277,20 @@ ninocut text measure --content "Long paragraph..." --font-size 32 --box-size 400
 | `--anchor X,Y` | `0,0` | Anchor coordinates |
 | `--anchor-mode legacy|pivot` | `legacy` | Anchor/bounds formula |
 
-The payload reports measured layout (width, height, lines/line boxes, and
-warnings), the effective box (mode auto/fixed, width/height, measured
-width/height), `local_bounds` placed with `--anchor` under the selected
-anchor formula (legacy double-anchor vs pivot), clipped line count, and
-warnings using the same `missing_font`, `missing_glyph`, and
-`text_truncated` codes as rendering. No rasterization or file output occurs.
+The payload reports `layout` (`width`, `height`, `line_count`, `lines` line
+boxes, and serialized `TextWarning` objects), the effective `box` (`mode`
+`auto`/`fixed`, `width`, `height`, `measured_width`, `measured_height`),
+`local_bounds` placed with `--anchor` under the selected formula, top-level
+`warnings`, `clipped_line_count`, and `clipped`. With auto box size, a set
+`--max-width` becomes the box width (engine auto-size parity) while
+`measured_width` remains the layout content width; fixed boxes report clipped
+lines and add a `clipped` warning. `local_bounds` is the unrotated visible box
+at origin: legacy `x = -2*anchor.x*box.width`, `y =
+-2*anchor.y*box.height`; pivot `x = -anchor.x*box.width`, `y =
+-anchor.y*box.height`. `warnings` serialize `TextWarning` objects with
+`kind`: `missing_font`, `missing_glyph`, `truncated` (max_lines), or `clipped`
+(fixed box height); rendering maps the last two to the `text_truncated`
+RenderWarning code. No rasterization or file output occurs.
 
 ## Node commands
 
@@ -962,7 +970,7 @@ unsupported combinations fail typed (never a silent format change):
 | --- | --- | --- | --- |
 | `.mp4` | range or single frame | H.264 with AAC-LC (or PCM) | `--split` allowed; audio/normalize controls apply |
 | `.png` | exactly one frame | PNG RGBA8, silent | Rejects ranges and audio; no split |
-| `.jpg` / `.jpeg` | exactly one frame | JPEG still, silent | Rejects ranges and audio; no split; `--video-quality 1..=100` controls JPEG quality when given, otherwise the resolved encoding default/preset applies (default 85; see `encoding.video_quality`) |
+| `.jpg` / `.jpeg` | exactly one frame | JPEG still, silent | Rejects ranges and audio; no split; JPEG quality is explicit `--video-quality 1..=100`, else `--encoding-preset` video quality, else resolved quality preset (`final` 85, `preview` 60, `draft` 40); reported in `encoding.video_quality` |
 | `.webm` | range or single frame | VP9 with Opus, or silent VP9 | Audio/normalize/encoding controls apply; single-process only; `--split` is rejected |
 | `.gif` | range or single frame | Animated GIF, loop infinite, silent | Rejects explicit `--audio`, `--normalize-audio`, `--audio-bitrate`, and `--split`; quantized palette/1-bit alpha |
 | `.webp` | exactly one frame | Lossless WebP still, silent | Single frame only; rejects `--audio`, `--normalize-audio`, `--audio-bitrate`, and `--split` |
@@ -1088,7 +1096,8 @@ ninocut codec frames .\anim.gif .\frames-out --session-id <ID> --json
   derivable). It keeps the existing `path` and `format` fields.
 - `codec jpeg <input> <output> [--quality 1..=100 default 85]` converts
   PNG <-> JPEG stills (output extension selects direction; atomic, session
-  contained). JPEG decode expands grayscale to RGBA8; malformed input is typed.
+  contained). `--quality` is validated on encode and ignored on JPEG -> PNG
+  decode. JPEG decode expands grayscale to RGBA8; malformed input is typed.
 - `codec ogg <input> <output> [--quality 1..=100 default 80]` converts WAV ->
   Ogg Opus (`.ogg`/`.opus`) or Ogg Opus/Vorbis -> WAV. Opus input must be
   48 kHz mono/stereo PCM16; quality maps through the native Opus bitrate
@@ -1103,8 +1112,9 @@ ninocut codec frames .\anim.gif .\frames-out --session-id <ID> --json
   bitrate 192 (range 32..=320). `--quality` is valid only for JPEG/Ogg Opus
   targets and `--bitrate` only for MP3 targets; inapplicable flags and
   unsupported input/target combinations fail typed `invalid_argument` with no
-  partial output. The JSON payload reports input/output formats, format
-  details, and output bytes.
+  partial output. The JSON payload reports `kind`, `input_format`/`output_format`
+  labels (`png`, `jpeg`, `gif`, `webp`, `wav`, `mp3`, `flac`, `ogg-opus`,
+  `ogg-vorbis`), format details, quality or bitrate when used, and output bytes.
 - `codec gif <input-dir> <output.gif> [--fps RATE default 30] [--once]` — PNG
   sequence to animated GIF; default emits an infinite-loop NETSCAPE extension,
   `--once` plays once. Alpha is thresholded at 128 and colours are

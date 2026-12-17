@@ -55,8 +55,8 @@ deterministic serial, granule positions, bounded pages/bytes):
 | --- | --- | --- |
 | GIF | Input and output bytes each <= 256 MiB; frames <= 4096; pixels per frame/screen <= 16,777,216; GIF 16-bit dimensions | Alpha is thresholded at 128 (alpha < 128 becomes fully transparent, otherwise opaque); colours are deterministically quantized per frame (NeuQuant speed 10, local palette); every encoded frame is full-canvas with `Background` disposal; rational fps frame delay is rounded to the nearest centisecond and clamped to 1..=65535; loop extension (`NETSCAPE2.0` infinite) is optional |
 | WebP | Input and output bytes each <= 256 MiB; each side <= 16,384 px; pixels <= 16,777,216; RGBA output <= 256 MiB | Encode is lossless still only; decode returns the first frame of animated WebP; malformed input is `decode`, resource-limit violations are `unsupported` |
-| JPEG | Bounded dimensions, pixel count, and coded input/output bytes (exact numeric limits reported by `codec capabilities --json`) | Pure-Rust still encode/decode via `jpeg-encoder`/`jpeg-decoder`; grayscale decodes expand to RGBA8; malformed input fails typed `decode`; limit violations fail typed `unsupported` |
-| Ogg Opus / Vorbis | Bounded Ogg pages/bytes and decoded/encoded PCM samples (exact numeric limits reported by `codec capabilities --json`) | Opus encode: 48 kHz mono/stereo PCM16, 20 ms CELT-only frames, deterministic serial/output, quality 0..=100 (CLI 1..=100); Opus decode handles pre-skip; Vorbis decode is mono/stereo PCM16; unknown Ogg codecs and Vorbis encoding fail typed `unsupported` |
+| JPEG | Input and output bytes each <= 256 MiB; each side <= 16,384 px; pixels <= 64 Mi pixels; RGBA output <= 256 MiB; quality 1..=100 | Pure-Rust still encode/decode via `jpeg-encoder`/`jpeg-decoder`; encoder drops alpha (opaque output) and is deterministic; decoder expands RGB24/L8 to RGBA8 with alpha 255; CMYK32/L16 and resource bombs return `unsupported`; invalid quality returns `encode`; malformed input returns `decode`; `--quality` on JPEG -> PNG decode is ignored; probe reports dimensions and codec `jpeg` |
+| Ogg Opus / Vorbis | Ogg input/output bytes <= 256 MiB; pages <= 2,000,000; packets <= 1,000,000; packet <= 64 MiB; decoded/encoded PCM <= 64,000,000 samples; duration <= 3600 s | Ogg writer/parser implements version 0, CRC-32 (0x04C11DB7, init 0, no xorout), lacing, continued packets, BOS/EOS and granule positions; Opus encode requires 48 kHz mono/stereo, quality 0..=100 (CLI 1..=100), pre-skip 120, mapping family 0, fixed serial `0x4E494E4F` and deterministic page output; Opus decode accepts mapping family 0/1 mono/stereo and trims pre-skip/EOS granule; Vorbis decode accepts mono/stereo only, converts f32 samples by `round(x*32768)` clamped to i16, and applies Symphonia gapless trims plus EOS granule; unknown Ogg codecs return `unsupported`; bad CRC/truncation/missing EOS return `decode`; one logical stream only |
 | MP3 | Coded bytes <= 256 MiB; PCM samples <= 64,000,000; CBR bitrate 32..=320 kbps; mono/stereo; sample rates 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000 Hz | Encoder snaps the requested bitrate to the nearest legal bitrate for the stream's MPEG version (MPEG-2/2.5 cap at 160 kbps), emits a leading LAME/Info tag frame, and is deterministic; CBR with no gapless trim; empty input is `invalid_frame`; unsupported rates/channels/bitrates/size caps are `unsupported` |
 | FLAC | Coded bytes <= 256 MiB; PCM samples <= 32,000,000; PCM16; mono/stereo; sample rates 8000..=96,000 Hz | Lossless round trip preserves every PCM16 sample exactly; fixed single-threaded encoding is deterministic; empty input is `invalid_frame`; unsupported rates/channels/size caps are `unsupported`; truncated/malformed streams fail `decode` |
 | Other native codecs | PNG/AVI decoded bytes <= 1 GiB; H.264/VP9 <= 100,000 frames; VP9/Opus/WebM streams <= 512 MiB; WebM <= 512 MiB, dimensions <= 16,384, elements <= 4,000,000; CLI codec helper inputs <= 256 MiB where the codec input cap applies; CLI media files <= 2 GiB | All demuxers/muxers validate bounds, table/sample counts, and typed errors; AAC bitrate 16..=192 kbps; WebM Opus output is 48 kHz mono/stereo CELT-only with pre-skip/DiscardPadding handled |
@@ -127,7 +127,8 @@ ninocut codec frames .clip.mp4 .\frames-out --audio .audio.wav --session-id <ID>
   or null when they cannot be derived.
 - `codec jpeg <input> <output> [--quality 1..=100 default 85]`: PNG -> JPEG or
   JPEG -> PNG; the output extension selects the direction and unsupported
-  combinations fail typed. Decoding normalizes grayscale to RGBA8.
+  combinations fail typed. `--quality` is validated on encode and ignored on
+  JPEG -> PNG decode. Decoding normalizes grayscale to RGBA8.
 - `codec ogg <input> <output> [--quality 1..=100 default 80]`: WAV -> Ogg
   Opus (`.ogg` or `.opus`) or Ogg Opus/Vorbis -> WAV. Opus input must be
   48 kHz mono/stereo PCM16. Vorbis encoding is unsupported and fails typed.
@@ -139,8 +140,11 @@ ninocut codec frames .clip.mp4 .\frames-out --audio .audio.wav --session-id <ID>
   MP3 bitrate 192 (range 32..=320). `--quality` applies only to JPEG and Ogg
   Opus targets; `--bitrate` applies only to MP3 targets; inapplicable flags
   fail typed (`invalid_argument`). Unsupported input/target combinations fail
-  typed without partial output. The JSON payload reports input/output formats,
-  format details, and output bytes.
+  typed without partial output. The JSON payload reports `kind`,
+  `input_format`/`output_format` labels (`png`, `jpeg`, `gif`, `webp`, `wav`,
+  `mp3`, `flac`, `ogg-opus`, `ogg-vorbis`), format details, quality/bitrate
+  when used, and output bytes. `audio analyze` reports Ogg input `format:
+  "ogg"`.
 - `codec frames` decodes GIF/WebP/JPEG/AVI/MP4/WebM (and Matroska subset) to a
   numbered PNG sequence; `--audio WAV` extracts container audio where present.
   JPEG decodes to exactly one PNG frame. Audio-only Ogg input is not applicable

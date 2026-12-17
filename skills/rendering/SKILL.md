@@ -243,8 +243,9 @@ Do not invent timing numbers; measure on the target machine.
   `--content`, `--font-family`, `--font-size`, `--font-weight`,
   `--line-height`, `--letter-spacing`, `--align`, `--max-width`,
   `--box-size auto|W,H`, `--anchor X,Y`, `--anchor-mode legacy|pivot`;
-  returns layout, effective box, local_bounds, clipped line count, warnings
-  without rasterizing).
+  returns layout, effective box, local_bounds, clipped line count, and
+  TextWarning objects with `kind` missing_font/missing_glyph/truncated/clipped
+  without rasterizing; a set `--max-width` is the auto box width).
 - `status --json` includes `fonts` with `source`, `faces`, `face_count`,
   `families`, `family_count`, `family_names`, `ninocut_fonts`, `sources`, and
   optional `error`.
