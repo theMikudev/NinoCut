@@ -53,6 +53,7 @@ Version: ${version}
 Section: video
 Priority: optional
 Architecture: amd64
+Depends: libc6 (>= 2.35)
 Maintainer: theMikudev <363689710+theMikudev@users.noreply.github.com>
 Description: Headless AI-native video editor and deterministic rendering engine
  NinoCut exposes a JSON CLI for scene authoring, headless GPU rendering,

@@ -11,7 +11,17 @@ manual dispatch, and the weekly two-hour soak schedule.
 1. **Linux check and tests** (`ubuntu-latest`)
    - `cargo check --workspace --all-targets`
    - `cargo test --workspace`
-2. **Windows tests + install matrix** (`windows-latest`)
+2. **Linux portability** (`ubuntu-22.04`)
+   - release build of `ninocut` on Ubuntu 22.04 to pin the GLIBC 2.35
+     baseline
+   - `scripts/check-glibc-compat.sh` fails if any required `GLIBC_X.Y`
+     symbol version exceeds `GLIBC_2.35` or `GLIBC_PRIVATE` is required
+   - packages the release artifacts with `scripts/package-release-linux.sh`
+     and checks `.deb` metadata and contents with `dpkg-deb -I`/`-c`
+     (including `Depends: libc6 (>= 2.35)`)
+   - smoke-tests the release binary and installed `.deb` in
+     `debian:13-slim` (`version --json`, `--help`, `--get-skills --dir`)
+3. **Windows tests + install matrix** (`windows-latest`)
    - `cargo check --workspace --all-targets`
    - `cargo test --workspace` (GPU tests skip without an adapter)
    - release build of `ninocut`
@@ -21,7 +31,7 @@ manual dispatch, and the weekly two-hour soak schedule.
    - 5-minute soak on PR/push
    - uploads `docs/install-matrix-report.json`, `docs/soak-report-ci.json`, and
      `target/release/ninocut.exe` as `ninocut-windows-evidence`
-3. **Two-hour soak** (weekly schedule or manual `workflow_dispatch`)
+4. **Two-hour soak** (weekly schedule or manual `workflow_dispatch`)
    - runs `cargo run -p ninocut-conformance --example soak -- --seconds 7200`
    - uploads `ninocut-soak-evidence`
 
@@ -47,12 +57,20 @@ Jobs:
    its provenance, stages `NinoCut-Setup.exe`, `NinoCut-Portable.exe`, and
    `Build.exe` (the plugin SDK builder), writes internal SHA-256 verification
    files and `version.txt`, and uploads `windows-release`.
-2. **Build Linux release** - builds the release CLI and plugin SDK builder,
-   verifies the builder against `sdk/template` (`--check --json` and a template
-   build), verifies provenance, runs `scripts/package-release-linux.sh`, stages
-   the Linux builder as `build`, and uploads `linux-release` containing
-   `NinoCut-<version>-linux-x86_64.tar.gz`, `ninocut_<version>_amd64.deb`,
-   `build`, and internal SHA-256 verification files.
+2. **Build Linux release** (`ubuntu-22.04`) - runs on Ubuntu 22.04 to pin
+   the GLIBC 2.35 baseline, builds the release CLI and plugin SDK builder,
+   verifies `target/release/ninocut` with `scripts/check-glibc-compat.sh`
+   (fails if a required `GLIBC_X.Y` symbol version exceeds `GLIBC_2.35` or
+   `GLIBC_PRIVATE` is required), verifies the builder against `sdk/template`
+   (`--check --json` and a template build), verifies provenance, runs
+   `scripts/package-release-linux.sh` (the `.deb` declares
+   `Depends: libc6 (>= 2.35)`), checks `.deb` metadata and contents with
+   `dpkg-deb -I`/`-c`, smoke-tests the release binary and installed `.deb`
+   in `debian:13-slim` (`version --json`, `--help`, `--get-skills --dir`),
+   stages the Linux builder as `build`, and uploads `linux-release`
+   containing `NinoCut-<version>-linux-x86_64.tar.gz`,
+   `ninocut_<version>_amd64.deb`, `build`, and internal SHA-256
+   verification files.
 3. **Publish GitHub release** — depends on both build jobs and only runs if both
    succeed. It downloads all artifacts, verifies checksums in a temporary
    verification directory, validates the tag (real tags must match the binary

@@ -137,7 +137,7 @@ jobs:
 
   build-linux:
     name: Build Linux release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 90
     env:
       NINOCUT_SOURCE_COMMIT: ${{ github.sha }}
@@ -155,6 +155,10 @@ jobs:
 
       - name: Build release CLI
         run: cargo build --release -p ninocut-cli
+
+      - name: Verify GLIBC compatibility
+        shell: bash
+        run: bash scripts/check-glibc-compat.sh target/release/ninocut GLIBC_2.35
 
       - name: Build plugin SDK builder
         run: cargo build --release -p ninocut-plugin-builder
@@ -192,6 +196,36 @@ jobs:
           version="$(cat target/release/version.txt)"
           bash scripts/package-release-linux.sh "$version" dist/release
           install -m 755 target/release/ninocut-plugin-builder dist/release/build
+
+      - name: Verify Debian 13 runtime and .deb install
+        shell: bash
+        run: |
+          set -euo pipefail
+          deb="$(ls dist/release/ninocut_*_amd64.deb)"
+          deb_info="$(dpkg-deb -I "$deb")"
+          printf '%s\n' "$deb_info"
+          printf '%s\n' "$deb_info" | grep -F 'Package: ninocut' >/dev/null
+          printf '%s\n' "$deb_info" | grep -F 'Depends: libc6 (>= 2.35)' >/dev/null
+          deb_contents="$(dpkg-deb -c "$deb")"
+          printf '%s\n' "$deb_contents" | grep -F 'usr/lib/ninocut/bin/ninocut' >/dev/null
+          printf '%s\n' "$deb_contents" | grep -F 'usr/bin/ninocut -> ../lib/ninocut/bin/ninocut' >/dev/null
+
+          version_json="$(docker run --rm -v "$PWD/target/release:/dist:ro" debian:13-slim /dist/ninocut version --json)"
+          printf '%s\n' "$version_json"
+          printf '%s\n' "$version_json" | jq -e '.ok == true' >/dev/null
+
+          help_output="$(docker run --rm -v "$PWD/target/release:/dist:ro" debian:13-slim /dist/ninocut --help)"
+          printf '%s\n' "$help_output" | grep -F -- '--get-skills' >/dev/null
+
+          skills_dir="$(mktemp -d)"
+          trap 'rm -rf "$skills_dir"' EXIT
+          skills_json="$(docker run --rm -v "$PWD/target/release:/dist:ro" -v "$skills_dir:/out" debian:13-slim /dist/ninocut --get-skills --dir /out --json)"
+          printf '%s\n' "$skills_json" | jq -e '.ok == true and .data.written == 9' >/dev/null
+          test "$(find "$skills_dir" -name SKILL.md | wc -l | tr -d ' ')" -eq 8
+
+          deb_version_json="$(docker run --rm -v "$PWD/dist/release:/dist:ro" debian:13-slim sh -c 'dpkg -i /dist/ninocut_*_amd64.deb >/dev/null && ninocut version --json')"
+          printf '%s\n' "$deb_version_json"
+          printf '%s\n' "$deb_version_json" | jq -e '.ok == true' >/dev/null
 
       - name: Upload Linux build artifact
         uses: actions/upload-artifact@v4
