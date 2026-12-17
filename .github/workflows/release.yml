@@ -219,7 +219,7 @@ jobs:
 
           skills_dir="$(mktemp -d)"
           trap 'rm -rf "$skills_dir"' EXIT
-          skills_json="$(docker run --rm -v "$PWD/target/release:/dist:ro" -v "$skills_dir:/out" debian:13-slim /dist/ninocut --get-skills --dir /out --json)"
+          skills_json="$(docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/target/release:/dist:ro" -v "$skills_dir:/out" debian:13-slim /dist/ninocut --get-skills --dir /out --json)"
           printf '%s\n' "$skills_json" | jq -e '.ok == true and .data.written == 9' >/dev/null
           test "$(find "$skills_dir" -name SKILL.md | wc -l | tr -d ' ')" -eq 8
 

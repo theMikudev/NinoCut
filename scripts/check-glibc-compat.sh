@@ -77,7 +77,7 @@ while IFS= read -r other; do
   other_versions+=("$other")
 done < <(
   printf '%s\n' "$version_output" |
-    grep -oE 'GLIBC_[A-Za-z0-9_]+' |
+    grep -oE 'GLIBC_[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*' |
     grep -vE '^GLIBC_[0-9]+(\.[0-9]+)+$' |
     grep -vx 'GLIBC_PRIVATE' |
     LC_ALL=C sort -u || true
