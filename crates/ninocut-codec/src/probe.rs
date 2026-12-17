@@ -21,6 +21,9 @@ pub enum ContainerFormat {
     Ogg,
     IvfVp8,
     IvfAv1,
+    Hevc,
+    ProRes,
+    OggTheora,
     Unknown,
 }
 
@@ -41,7 +44,11 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
     } else if prefix.starts_with(&JPEG_MAGIC) {
         ContainerFormat::Jpeg
     } else if prefix.starts_with(b"OggS") {
-        ContainerFormat::Ogg
+        if crate::theora::looks_like_ogg_theora(prefix) {
+            ContainerFormat::OggTheora
+        } else {
+            ContainerFormat::Ogg
+        }
     } else if prefix.starts_with(b"fLaC") {
         ContainerFormat::Flac
     } else if prefix.starts_with(b"GIF87a") || prefix.starts_with(b"GIF89a") {
@@ -55,7 +62,13 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
     } else if crate::mp3::looks_like_mp3(prefix) {
         ContainerFormat::Mp3
     } else if prefix.len() >= 8 && &prefix[4..8] == b"ftyp" {
-        ContainerFormat::Mp4
+        if crate::prores::is_prores_mov_prefix(prefix) {
+            ContainerFormat::ProRes
+        } else {
+            ContainerFormat::Mp4
+        }
+    } else if crate::hevc::looks_like_hevc_annexb(prefix) {
+        ContainerFormat::Hevc
     } else if prefix.starts_with(&EBML_MAGIC) {
         match crate::webm::probe_ebml_doctype(prefix) {
             crate::webm::DocTypeProbe::Webm | crate::webm::DocTypeProbe::Incomplete => {

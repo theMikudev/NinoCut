@@ -2919,6 +2919,9 @@ fn container_label(format: ninocut_codec::ContainerFormat) -> &'static str {
         ninocut_codec::ContainerFormat::Ogg => "ogg",
         ninocut_codec::ContainerFormat::IvfVp8 => "ivf-vp8",
         ninocut_codec::ContainerFormat::IvfAv1 => "ivf-av1",
+        ninocut_codec::ContainerFormat::Hevc => "hevc",
+        ninocut_codec::ContainerFormat::ProRes => "prores",
+        ninocut_codec::ContainerFormat::OggTheora => "ogg-theora",
         ninocut_codec::ContainerFormat::Unknown => "unknown",
     }
 }

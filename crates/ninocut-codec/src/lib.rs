@@ -1,13 +1,12 @@
 //! Native codec primitives for NinoCut.
 //!
 //! This crate is the foundation of ADR 0010: NinoCut-owned, pure-Rust codec
-<<<<<<< HEAD
 //! I/O. It currently covers PNG/APNG stills and sequences, JPEG stills
 //! (including CMYK/YCCK and 12/16-bit lossless grayscale), animated GIF,
 //! lossless/lossy WebP stills and animated WebP, MJPEG AVI/MP4, H.264 MP4 with
-//! AAC-LC or PCM16 audio, native VP9/Opus WebM, native VP8 and AV1 IVF, 16-bit
-//! PCM WAV, Ogg Opus encode/decode, Ogg Vorbis decode, MP3 audio, and 16-bit
-//! FLAC. Containers and codecs outside that native subset expose typed
+//! AAC-LC or PCM16 audio, native VP9/Opus WebM, native VP8 and AV1 IVF, HEVC
+//! Annex-B, ProRes MOV, Ogg Theora, 16-bit PCM WAV, Ogg Opus/Vorbis, MP3, and
+//! 16-bit FLAC. Containers and codecs outside that native subset expose typed
 //! unsupported errors and are never accepted silently.
 
 #![deny(unsafe_code)]
@@ -22,6 +21,7 @@ mod flac;
 mod frame;
 mod gif_codec;
 mod h264;
+mod hevc;
 mod ivf;
 mod jpeg;
 mod media;
@@ -31,6 +31,8 @@ mod ogg;
 mod opus;
 mod png_codec;
 mod probe;
+mod prores;
+mod theora;
 mod vp8;
 mod vp9;
 mod wav;
@@ -46,6 +48,7 @@ pub use avi::{
 pub use flac::{decode_flac, encode_flac};
 pub use frame::Frame;
 pub use gif_codec::{decode_gif, encode_gif};
+pub use hevc::{decode_hevc_annexb, encode_hevc_annexb};
 pub use jpeg::{decode_jpeg, encode_jpeg};
 pub use media::{MediaInfo, probe_media, probe_media_path};
 pub use mp3::{decode_mp3, encode_mp3};
@@ -58,6 +61,8 @@ pub use png_codec::{
     decode_apng, decode_png, encode_png, read_png_sequence, write_png_sequence,
 };
 pub use probe::{probe_path, ContainerFormat};
+pub use prores::{decode_prores_mov, encode_prores_mov, ProResProfile};
+pub use theora::{decode_theora_ogv, encode_theora_ogv};
 pub use vp8::{decode_vp8_ivf, encode_vp8_ivf};
 pub use wav::{decode_wav_pcm16, encode_wav_pcm16, AudioBuffer};
 pub use webm::{decode_native_webm, encode_vp9_opus_webm, encode_vp9_webm};
@@ -65,6 +70,7 @@ pub use webp::{
     WebpAnimation, decode_webp, decode_webp_animation, decode_webp_animation_with_timing,
     decode_webp_frames, encode_webp, encode_webp_animation, encode_webp_lossy,
 };
+
 
 /// Typed failure from a native codec operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
