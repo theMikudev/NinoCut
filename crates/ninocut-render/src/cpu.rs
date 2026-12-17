@@ -587,9 +587,13 @@ fn paint_layer(
         if bounded_effects {
             record_effect_region(scratch.region);
         }
-        let width = scratch.region.width as usize;
-        let height = scratch.region.height as usize;
-        scratch.pixels = apply_effects(scratch.pixels, &layer.effects, width, height);
+        scratch.pixels = apply_effects(
+            scratch.pixels,
+            &layer.effects,
+            scratch.region,
+            canvas.target_width,
+            canvas.target_height,
+        );
     }
     match bounded_support {
         Some(support) => {
@@ -1343,9 +1347,12 @@ fn ellipse_distance(x: f32, y: f32, bounds: Rect) -> f32 {
 fn apply_effects(
     mut pixels: Vec<[f32; 4]>,
     effects: &[LayerEffect],
-    width: usize,
-    height: usize,
+    region: PixelRect,
+    target_width: u32,
+    target_height: u32,
 ) -> Vec<[f32; 4]> {
+    let width = region.width as usize;
+    let height = region.height as usize;
     if effects.is_empty() || width == 0 || height == 0 {
         return pixels;
     }
@@ -1353,7 +1360,18 @@ fn apply_effects(
         match *effect {
             LayerEffect::Blur { radius } => blur_rgba(&mut pixels, width, height, radius),
             LayerEffect::Shadow { color, offset, blur } => {
-                pixels = composite_shadow(&pixels, width, height, color, offset, blur);
+                pixels = composite_shadow(
+                    &pixels,
+                    width,
+                    height,
+                    color,
+                    offset,
+                    blur,
+                    region.x,
+                    region.y,
+                    target_width,
+                    target_height,
+                );
             }
             LayerEffect::ColorAdjust {
                 brightness,
@@ -1439,6 +1457,7 @@ fn composite_glow(
 
 /// Replace `content` with `content` composited over its blurred, tinted,
 /// offset alpha mask. The shadow is drawn behind the content.
+#[allow(clippy::too_many_arguments)]
 fn composite_shadow(
     content: &[[f32; 4]],
     width: usize,
@@ -1446,6 +1465,10 @@ fn composite_shadow(
     color: Color,
     offset: Vec2,
     blur: f32,
+    region_x: u32,
+    region_y: u32,
+    target_width: u32,
+    target_height: u32,
 ) -> Vec<[f32; 4]> {
     let mut mask: Vec<f32> = content
         .iter()
@@ -1461,17 +1484,33 @@ fn composite_shadow(
     let blue = color.b.clamp(0.0, 1.0);
     let tint = color.a.clamp(0.0, 1.0);
 
+    let region_x = i64::from(region_x);
+    let region_y = i64::from(region_y);
+    let target_width = i64::from(target_width);
+    let target_height = i64::from(target_height);
     let mut output = Vec::with_capacity(content.len());
     for y in 0..height {
         for x in 0..width {
-            let source_x = x as i64 - dx;
-            let source_y = y as i64 - dy;
-            let shadow_mask = if source_x >= 0
-                && source_x < width as i64
-                && source_y >= 0
-                && source_y < height as i64
+            // Coordinates are checked against the full target first (matching
+            // the target-sized kernel). Inside the target, a bounded region
+            // clamps reads past its right/bottom edge to the stored tail
+            // column/row; reads to its left/top are known zeros.
+            let global_x = region_x + x as i64 - dx;
+            let global_y = region_y + y as i64 - dy;
+            let shadow_mask = if global_x >= 0
+                && global_x < target_width
+                && global_y >= 0
+                && global_y < target_height
             {
-                mask[(source_y as usize * width) + source_x as usize]
+                let local_x = global_x - region_x;
+                let local_y = global_y - region_y;
+                if local_x < 0 || local_y < 0 {
+                    0.0
+                } else {
+                    let source_x = (local_x as usize).min(width - 1);
+                    let source_y = (local_y as usize).min(height - 1);
+                    mask[(source_y * width) + source_x]
+                }
             } else {
                 0.0
             };
