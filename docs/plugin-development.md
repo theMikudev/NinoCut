@@ -3,12 +3,26 @@
 NinoCut plugins are small, self-contained **effect** plugins. One plugin
 provides exactly one effect, written in the `.ncut` mini-shader DSL, compiled
 by the self-contained SDK builder to a standalone WebAssembly module, and
-executed inside NinoCut's sandboxed `ninocut.effect/v1` host. There is no
+executed inside NinoCut's sandboxed `wasmtime` host. There is no
 native-library plugin path, no plugin permissions system, and no runtime
 toolchain requirement on the creator's side.
 
+Two manifest/ABI generations exist:
+
+- `ninocut.plugin/v3` + `ninocut.effect/v2` (recommended): typed and
+  animatable parameters, presets, extra inputs, output formats, plugin-shipped
+  `SKILL.md` skills, and the rich v3 DSL.
+- `ninocut.plugin/v2` + `ninocut.effect/v1` (legacy, still supported):
+  float-only parameters, one RGBA8 input/output, and the straight-line v2
+  shader DSL.
+
 This document is also shipped as `TUTORIAL.md` inside the plugin SDK package.
 Read it completely before publishing a plugin.
+
+> **Official effect plugins are not bundled with NinoCut.** Effects such as
+> glow, deep glow, and drop shadow, and the rest of the roughly 1,100-effect
+> official MainFX suite, must be installed explicitly with
+> `ninocut plugin install-official --json` (or via the installer prompt).
 
 ## 1. Repository requirements
 
@@ -16,9 +30,10 @@ A NinoCut plugin repository has these required files at its root:
 
 | Path | Required | Purpose |
 | --- | --- | --- |
-| `marketplace.json` | yes | Plugin metadata, schema `ninocut.plugin/v2` |
+| `marketplace.json` | yes | Plugin metadata, schema `ninocut.plugin/v3` (or legacy `ninocut.plugin/v2`) |
 | `README.md` (or `readme.md`, matched case-insensitively) | yes | Human/AI documentation checked by the builder |
 | `effect.ncut` | yes | The effect shader source |
+| `SKILL.md` and/or `skills/<slug>/SKILL.md` | optional | Agent guidance listed in manifest `skills` |
 | `plugin.wasm` | release only | Built WASM payload; attach to GitHub Releases |
 
 Additional repository rules:
@@ -38,115 +53,276 @@ Additional repository rules:
   you want to; release assets and the builder output are enough. The SDK itself
   must not need network access or a Rust toolchain.
 
-### `marketplace.json` schema `ninocut.plugin/v2`
+### Manifest `ninocut.plugin/v3`
+
+JSON Schema:
+[`schemas/plugin-manifest-v3.schema.json`](../schemas/plugin-manifest-v3.schema.json).
 
 Required top-level fields: `schema`, `id`, `name`, `type`, and `effect`.
-Optional top-level fields: `description`, `author`, `license`.
+Optional top-level fields: `description`, `author`, `license`, and
+`skills`.
 
-- `schema` must be exactly `"ninocut.plugin/v2"`.
+- `schema` must be exactly `"ninocut.plugin/v3"`.
 - `id` is a stable NinoCut-style id with the same validation as node ids:
   1–128 bytes, ASCII letters/digits plus `.`, `_`, `:`, `-`, and no `..`.
-  Use reverse-domain style ids such as `com.example.brightness`.
-- `name` must be non-empty.
+  Use reverse-domain style ids such as `com.example.glow`.
+- `name` must be non-empty (max 200 bytes).
 - `type` must be `"effect"`.
+- `skills` is optional: at most 16 safe relative paths, each exactly
+  `SKILL.md` or `skills/<slug>/SKILL.md` where `slug` matches
+  `[a-z0-9][a-z0-9-]*`.
 - `effect` is exactly one object:
-  - `name` is required and non-empty.
-  - `description` is optional (defaults to empty).
-  - `params` is optional, at most 64 entries, in declaration order.
-- Each parameter:
-  - `name` matches `[A-Za-z_][A-Za-z0-9_]*` and is unique.
-  - `type` must be `"float"`.
-  - `default` is required and finite (and representable as f32).
-  - `min` / `max` are optional finite f32 numbers. If both are present,
-    `min <= max`; when a bound is present, `default` must lie inside it.
+  - `name` is required and non-empty (max 200 bytes).
   - `description` is optional.
+  - `params` is optional: at most 256 parameters in declaration order.
+  - `inputs` is optional: at most 16 extra inputs in declaration order.
+  - `output` is optional: declared output formats/dimensions.
+  - `presets` is optional: named parameter sets for `--effect-preset`.
+- Unknown fields are rejected.
 
-Example `marketplace.json`:
+#### Parameters and all v3 types
+
+Each parameter has `name` matching `[A-Za-z_][A-Za-z0-9_]*` and unique,
+`type`, required `default`, and optional metadata `description`, `label`,
+`group`, `unit`, `ui`, `options` (enum only: 1..=64 unique non-empty
+strings), `animatable` (default true), and `min`/`max` (float/int only:
+finite f32 with `min <= default <= max`).
+
+| Type | `default` shape | Notes |
+| --- | --- | --- |
+| `float` | finite JSON number (f32 range) | optional finite `min`/`max` |
+| `int` | integer in i32 range | optional finite `min`/`max` |
+| `bool` | `true` / `false` | read as 0/1 by legacy `param()` |
+| `enum` | string in `options` | options required, 1..=64 unique non-empty strings |
+| `color` | `"#rrggbb"`, `"#rrggbbaa"`, or 3-4 finite numbers | 3 numbers imply alpha 1 |
+| `vec2` | array of 2 finite numbers | |
+| `vec3` | array of 3 finite numbers | |
+| `vec4` | array of 4 finite numbers | |
+| `curve` | 2..=16 `[x, y]` finite pairs | non-decreasing x |
+| `gradient` | 2..=8 `{"position": 0..=1, "color": <color>}` objects | non-decreasing positions |
+| `lut` | `"identity"` or 2..=64 colors | expanded linearly to 64 RGBA entries |
+| `matrix` | 16 finite numbers or 4x4 nested arrays | row-major |
+| `path` | 0..=64 `[x, y]` finite pairs | |
+
+Example manifest declaring every parameter type:
 
 ```json
 {
-  "schema": "ninocut.plugin/v2",
-  "id": "com.example.brightness",
-  "name": "Brightness & Contrast",
+  "schema": "ninocut.plugin/v3",
+  "id": "com.example.types",
+  "name": "All Parameter Types",
   "type": "effect",
-  "description": "Adjusts normalized RGB channels with brightness and contrast controls.",
+  "description": "Demonstrates every v3 parameter type.",
   "author": "Example",
   "license": "MIT",
   "effect": {
-    "name": "Brightness & Contrast",
-    "description": "Applies contrast around mid-gray and adds a brightness offset to RGB while preserving alpha.",
+    "name": "All Parameter Types",
     "params": [
-      {
-        "name": "brightness",
-        "type": "float",
-        "default": 0.0,
-        "min": -1.0,
-        "max": 1.0,
-        "description": "Additive brightness offset in normalized RGB units."
-      },
-      {
-        "name": "contrast",
-        "type": "float",
-        "default": 1.0,
-        "min": 0.0,
-        "max": 2.0,
-        "description": "Contrast multiplier around 0.5."
-      }
+      { "name": "intensity", "type": "float", "default": 1.0, "min": 0.0, "max": 4.0, "label": "Intensity", "group": "Main", "unit": "x", "ui": "slider", "animatable": true },
+      { "name": "quality", "type": "int", "default": 2, "min": 1, "max": 4, "animatable": false },
+      { "name": "invert", "type": "bool", "default": false },
+      { "name": "mode", "type": "enum", "default": "screen", "options": ["screen", "add"], "description": "Blend mode." },
+      { "name": "tint", "type": "color", "default": "#ffcc88" },
+      { "name": "center", "type": "vec2", "default": [0.5, 0.5] },
+      { "name": "direction", "type": "vec3", "default": [0.0, 1.0, 0.0] },
+      { "name": "bounds", "type": "vec4", "default": [0.0, 0.0, 1.0, 1.0] },
+      { "name": "ease", "type": "curve", "default": [[0.0, 0.0], [0.5, 1.0], [1.0, 1.0]] },
+      { "name": "ramp", "type": "gradient", "default": [{ "position": 0.0, "color": "#000000" }, { "position": 1.0, "color": "#ffffff" }] },
+      { "name": "grade", "type": "lut", "default": "identity" },
+      { "name": "transform", "type": "matrix", "default": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] },
+      { "name": "outline", "type": "path", "default": [[0.0, 0.0], [0.5, 0.5], [1.0, 0.0]] }
     ]
   }
 }
 ```
 
-### Example `effect.ncut`
+#### Rich glow manifest with inputs, output, presets, and skills
 
-```text
-shader {
-  // Brightness and contrast around mid-gray; alpha is preserved.
-  let brightness = param("brightness");
-  let contrast = param("contrast");
-
-  r = clamp((r - 0.5) * contrast + 0.5 + brightness, 0.0, 1.0);
-  g = clamp((g - 0.5) * contrast + 0.5 + brightness, 0.0, 1.0);
-  b = clamp((b - 0.5) * contrast + 0.5 + brightness, 0.0, 1.0);
+```json
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.example.glow",
+  "name": "Glow",
+  "type": "effect",
+  "description": "Adds a soft blurred glow around bright pixels.",
+  "author": "Example",
+  "license": "MIT",
+  "skills": ["SKILL.md", "skills/glow-tips/SKILL.md"],
+  "effect": {
+    "name": "Glow",
+    "description": "Blurs the source and blends it back over the original image.",
+    "params": [
+      {
+        "name": "intensity", "type": "float", "default": 1.0,
+        "min": 0.0, "max": 4.0, "description": "Glow strength.",
+        "label": "Intensity", "group": "Main", "unit": "x",
+        "ui": "slider", "animatable": true
+      },
+      {
+        "name": "tint", "type": "color", "default": "#ffffff",
+        "description": "Glow color multiplier."
+      }
+    ],
+    "inputs": [
+      { "name": "matte", "role": "matte", "required": false, "description": "Optional glow mask." }
+    ],
+    "output": { "formats": ["rgba8", "rgba32f"], "dimensions": "same" },
+    "presets": [
+      { "name": "soft", "description": "Subtle glow.", "params": { "intensity": 0.5 } },
+      { "name": "bold", "description": "Strong glow.", "params": { "intensity": 2.0, "tint": [1.0, 0.8, 0.6, 1.0] } }
+    ]
+  }
 }
 ```
 
-### Example `README.md`
+A minimal v3 manifest can be as small as:
 
-The README is required by the builder. It should state what the effect does,
-document every parameter (name, type, default, bounds), show how to build it,
-and state the license and any third-party notices. Example:
+```json
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.example.brightness",
+  "name": "Brightness & Contrast",
+  "type": "effect",
+  "effect": {
+    "name": "Brightness & Contrast",
+    "params": [
+      { "name": "brightness", "type": "float", "default": 0.0, "min": -1.0, "max": 1.0 },
+      { "name": "contrast", "type": "float", "default": 1.0, "min": 0.0, "max": 2.0 }
+    ]
+  }
+}
+```
+
+#### Inputs and output
+
+`effect.inputs` is optional (max 16, declaration order). Each entry has
+`name` (identifier, unique, must not be `"source"`), `role`, optional
+`required` (default false), and optional `description`. Roles:
+`image`, `matte`, `map`, `background`, `previous_frame`, `next_frame`,
+`data`. At most one `previous_frame` and one `next_frame` may be declared.
+Implicit input 0 is `source` (role source, RGBA8 premultiplied); image roles
+are RGBA8 premultiplied and `data` inputs are raw bytes.
+
+`effect.output` is optional: `formats` is a non-empty subset of
+`rgba8`/`rgba32f` (default `["rgba8"]`), and `dimensions` is `"same"` or
+`"custom"` (default `"same"`). The host validates the guest result descriptor
+format and dimensions against this declaration.
+
+#### Presets
+
+Each preset has required `name`, required `params` object mapping declared
+parameter names to typed values, and optional `description`. At render time
+`--effect-preset NAME` applies the declared preset first, then
+`--effect-params` JSON overrides apply on top. Unknown preset or parameter
+names and invalid value types are typed errors.
+
+#### Animation keyframes
+
+Any animatable scalar/int/bool/enum/color/vec2/vec3/vec4 parameter accepts:
+
+```json
+{"keyframes":[{"frame":0,"value":0.0},{"frame":30,"value":1.0}],"interpolation":"ease"}
+```
+
+Frames are strictly increasing non-negative u64 values.
+`interpolation` is `linear` (default), `step`, or `ease` (smoothstep). Int
+values are rounded; bool/enum use step semantics; color and vector components
+interpolate componentwise; bounds are checked on every keyframe value.
+`curve`, `gradient`, `lut`, `matrix`, and `path` reject keyframes, and
+non-animatable parameters reject keyframes. At each rendered frame the host
+packs the sampled parameter blob for that frame (`bytes_at(frame)`); static
+values use frame 0.
+
+### Legacy manifest `ninocut.plugin/v2`
+
+Legacy v2 plugins remain fully supported and use ABI `ninocut.effect/v1`.
+Required top-level fields: `schema` (`"ninocut.plugin/v2"`), `id`, `name`,
+`type` (`"effect"`), and `effect`. Optional top-level fields:
+`description`, `author`, `license`. `effect` has required non-empty
+`name`, optional `description`, and optional `params` (max 64). Each legacy
+parameter is `type: "float"` with required finite f32 `default`, optional
+finite `min`/`max` with `min <= default <= max`, and optional
+`description`. Unknown fields and old v1 shapes are rejected.
+
+Legacy v2 example `marketplace.json`:
+
+```json
+{
+  "schema": "ninocut.plugin/v2",
+  "id": "com.example.legacybrightness",
+  "name": "Legacy Brightness",
+  "type": "effect",
+  "effect": {
+    "name": "Legacy Brightness",
+    "params": [
+      { "name": "brightness", "type": "float", "default": 0.0, "min": -1.0, "max": 1.0 }
+    ]
+  }
+}
+```
+
+Legacy v2 `effect.ncut` (single `shader` block, float-only):
+
+```text
+shader {
+  let brightness = param("brightness");
+  r = clamp(r + brightness, 0.0, 1.0);
+  g = clamp(g + brightness, 0.0, 1.0);
+  b = clamp(b + brightness, 0.0, 1.0);
+}
+```
+
+### Plugin skills (`SKILL.md` files)
+
+A v3 plugin can ship agent guidance that NinoCut hands to AI editors through
+`--get-skills`. The manifest `skills` array lists safe relative paths, each
+exactly `SKILL.md` (root skill) or `skills/<slug>/SKILL.md` where `slug`
+matches `[a-z0-9][a-z0-9-]*`. Paths must be relative with no `..`,
+backslashes, or absolute prefixes. Each file must be non-empty UTF-8, at most
+256 KiB, with total size at most 1 MiB for the plugin.
+
+Skill files are Markdown instructions for agents (what the effect is good for,
+recommended presets/parameter ranges, examples). A typical file:
 
 ```markdown
-# Brightness & Contrast
+---
+name: glow-usage
+description: When and how to use the Example Glow effect.
+---
 
-Adjusts red, green, and blue around mid-gray and adds a brightness offset
-while preserving alpha.
+# Example Glow
 
-## Parameters
+Use `com.example.glow` for soft bloom on titles and light sources.
 
-| Name | Type | Default | Range |
-| --- | --- | --- | --- |
-| brightness | float | 0.0 | -1.0 to 1.0 |
-| contrast | float | 1.0 | 0.0 to 2.0 |
+## Recommended settings
 
-## License
-
-MIT. No third-party assets or notices are bundled.
+- `intensity` 0.5-1.5 for titles; `--effect-preset soft` is a good start.
+- Animate `intensity` with `ease` keyframes over 15-30 frames for a fade-in.
+- Pass `--effect-input matte=matte.png` to limit the glow region.
 ```
+
+The SDK builder validates that listed skill files exist and fit the limits.
+Local and marketplace installs copy them into the installed plugin directory
+and record `skills` in `installed.json` (omitted when empty).
+`ninocut --get-skills --dir PATH` writes the bundled skills plus enabled
+installed plugin skills as `skills/plugin-<safe-id>/SKILL.md` (root) or
+`skills/plugin-<safe-id>-<slug>/SKILL.md`. Disabled plugins contribute no
+skills; with no enabled plugin skills the output stays at `written: 9`,
+`skills: 8`.
 
 ## 2. Multi-effect suite repositories (official NinoCut-MainFX)
 
 There are two repository formats:
 
 1. **Single-effect plugin** (section 1): root `marketplace.json` schema
-   `ninocut.plugin/v2`, one effect, topic `NinoCut-marketplace`, releases
-   tagged `vX.Y.Z` with fixed asset `plugin.wasm`.
+   `ninocut.plugin/v3` (or legacy `ninocut.plugin/v2`), one effect, topic
+   `NinoCut-marketplace`, releases tagged `vX.Y.Z` with fixed asset
+   `plugin.wasm`.
 2. **Multi-effect suite**: root `marketplace.json` schema
    `ninocut.plugin-suite/v1` listing multiple effect plugins, each plugin in
-   its own `plugins/<slug>/` project, topics `NinoCut-marketplace` **and**
-   `NinoCut-suite`, and releases tagged `vX.Y.Z` carrying one asset per
-   suite plugin.
+   its own `plugins/<slug>/` project (or the directory named by the entry
+   `path`), topics `NinoCut-marketplace` **and** `NinoCut-suite`, and
+   releases tagged `vX.Y.Z` carrying one asset per suite plugin.
 
 The official suite repository for all official NinoCut plugins is
 <https://github.com/theMikudev/NinoCut-MainFX> (repository name
@@ -163,22 +339,27 @@ NinoCut-MainFX/
   marketplace.json                  root suite manifest (ninocut.plugin-suite/v1)
   README.md                         suite overview and plugin list
   plugins/
-    brightness/
-      marketplace.json              per-plugin ninocut.plugin/v2 manifest
+    glow/
+      marketplace.json              per-plugin ninocut.plugin/v3 manifest
       README.md                     per-plugin required README
       effect.ncut                   per-plugin shader source
-    contrast/
-      marketplace.json
+      SKILL.md                      optional root skill listed in manifest.skills
+      skills/
+        glow-tips/
+          SKILL.md                  optional named skill listed in skills
+    brightness/
+      marketplace.json              legacy ninocut.plugin/v2 manifest allowed
       README.md
       effect.ncut
 ```
 
 Root `marketplace.json` is the suite manifest; it is **not** a
-`ninocut.plugin/v2` document. Each `plugins/<slug>/` directory is a complete
-plugin project with its own `marketplace.json` (schema
-`ninocut.plugin/v2`), `README.md` (or `readme.md`), and `effect.ncut`.
-The nested `manifest` objects in the root suite manifest must match the
-individual plugin manifests (including `id`, `name`, `effect`, params, and
+`ninocut.plugin/v3` document. Each plugin project directory is a complete
+plugin project with its own `marketplace.json` (schema `ninocut.plugin/v3` or
+legacy `ninocut.plugin/v2`), `README.md` (or `readme.md`), `effect.ncut`,
+and optional `SKILL.md` files listed in its `skills`. The nested `manifest`
+objects in the root suite manifest must match the individual plugin manifests
+(including `id`, `name`, `effect`, params, inputs/output, presets, skills, and
 all other fields). Each plugin project is validated and built independently
 with the SDK builder; there is no root `effect.ncut`.
 
@@ -193,10 +374,11 @@ Optional fields: `description`, `author`, `license`.
 
 Each entry in `plugins` is an object with:
 
-- `manifest`: required full `ninocut.plugin/v2` effect manifest. Nested
-  manifests follow every rule from section 1: `type` must be `"effect"`,
-  `effect.name` non-empty, valid plugin id, unique finite float params, etc.
-  Old/non-effect manifests and unknown fields are rejected.
+- `manifest`: required full `ninocut.plugin/v3` **or**
+  `ninocut.plugin/v2` effect manifest. Nested manifests follow every rule of
+  their schema version: `type` must be `"effect"`, `effect.name`
+  non-empty, valid plugin id, valid typed params, etc. Old/non-effect
+  manifests and unknown fields are rejected.
 - `asset`: optional safe release asset basename ending in `.wasm`. Allowed
   characters are ASCII `[A-Za-z0-9_-]` for the first character followed by
   `[A-Za-z0-9._-]`, maximum 128 bytes, and the name must not contain path
@@ -204,11 +386,18 @@ Each entry in `plugins` is an object with:
   `<plugin id>.wasm` if that name is safe; if the default is unsafe (for
   example an id containing `:` or an overlong id) validation fails and you
   must set an explicit safe `asset`.
+- `path`: optional safe relative plugin project directory within the suite
+  repository, maximum 256 bytes, default `""`. It may be empty or `.` or a
+  relative path such as `plugins/glow`; paths containing `..`, backslashes,
+  or absolute prefixes are rejected. Raw GitHub fetches for that plugin's
+  project files are prefixed with `path`, and the plugin's manifest `skills`
+  paths are relative to that project directory.
 
 Validation also rejects unknown fields/schema, empty suites, duplicate plugin
 ids, duplicate resolved asset file names (case-insensitive), and non-effect
 nested manifests. Plugin order in the array is preserved deterministically and
-is the order shown by `marketplace-info`.
+is the order shown by `marketplace-info`. v3 suite plugins are installed from
+the suite manifest with their own asset, exactly like v2 suite plugins.
 
 Example root `marketplace.json`:
 
@@ -221,40 +410,35 @@ Example root `marketplace.json`:
   "license": "MIT",
   "plugins": [
     {
-      "asset": "brightness.wasm",
+      "asset": "glow.wasm",
+      "path": "plugins/glow",
       "manifest": {
-        "schema": "ninocut.plugin/v2",
-        "id": "com.example.brightness",
-        "name": "Brightness & Contrast",
+        "schema": "ninocut.plugin/v3",
+        "id": "com.example.glow",
+        "name": "Glow",
         "type": "effect",
-        "description": "Adjusts normalized RGB channels.",
-        "author": "Example",
-        "license": "MIT",
+        "skills": ["skills/glow-tips/SKILL.md"],
         "effect": {
-          "name": "Brightness & Contrast",
-          "description": "Applies contrast around mid-gray and adds a brightness offset.",
+          "name": "Glow",
           "params": [
-            { "name": "brightness", "type": "float", "default": 0.0, "min": -1.0, "max": 1.0, "description": "Additive brightness offset." },
-            { "name": "contrast", "type": "float", "default": 1.0, "min": 0.0, "max": 2.0, "description": "Contrast around 0.5." }
-          ]
+            { "name": "intensity", "type": "float", "default": 1.0, "min": 0.0, "max": 4.0 }
+          ],
+          "output": { "formats": ["rgba8"], "dimensions": "same" }
         }
       }
     },
     {
-      "asset": "contrast.wasm",
+      "asset": "brightness.wasm",
+      "path": "plugins/brightness",
       "manifest": {
-        "schema": "ninocut.plugin/v2",
-        "id": "com.example.contrast",
-        "name": "Contrast",
+        "schema": "ninocut.plugin/v3",
+        "id": "com.example.brightness",
+        "name": "Brightness & Contrast",
         "type": "effect",
-        "description": "Contrast control.",
-        "author": "Example",
-        "license": "MIT",
         "effect": {
-          "name": "Contrast",
-          "description": "Scales RGB around mid-gray.",
+          "name": "Brightness & Contrast",
           "params": [
-            { "name": "contrast", "type": "float", "default": 1.0, "min": 0.0, "max": 2.0, "description": "Contrast multiplier." }
+            { "name": "brightness", "type": "float", "default": 0.0, "min": -1.0, "max": 1.0 }
           ]
         }
       }
@@ -263,11 +447,11 @@ Example root `marketplace.json`:
 }
 ```
 
-The corresponding `plugins/brightness/marketplace.json` contains only the
-nested `manifest` object (schema `ninocut.plugin/v2`), and
-`plugins/contrast/marketplace.json` contains its nested manifest. Each plugin
-directory also has its own `README.md` documenting that effect and its
-`effect.ncut`.
+The corresponding `plugins/glow/marketplace.json` contains only the nested
+`manifest` object (schema `ninocut.plugin/v3`), and
+`plugins/brightness/marketplace.json` contains its nested manifest. Each
+plugin directory also has its own `README.md`, `effect.ncut`, and any skill
+files listed in its manifest.
 
 ### Building suite plugins and release assets
 
@@ -277,26 +461,26 @@ release asset according to the suite entry:
 
 ```powershell
 # Check and build each nested plugin project independently
+.\Build.exe --dir plugins\glow --check --json
+.\Build.exe --dir plugins\glow --out dist\glow.wasm --json
 .\Build.exe --dir plugins\brightness --check --json
 .\Build.exe --dir plugins\brightness --out dist\brightness.wasm --json
-.\Build.exe --dir plugins\contrast --check --json
-.\Build.exe --dir plugins\contrast --out dist\contrast.wasm --json
 ```
 
 ```bash
+./build --dir plugins/glow --check --json
+./build --dir plugins/glow --out dist/glow.wasm --json
 ./build --dir plugins/brightness --check --json
 ./build --dir plugins/brightness --out dist/brightness.wasm --json
-./build --dir plugins/contrast --check --json
-./build --dir plugins/contrast --out dist/contrast.wasm --json
 ```
 
 Release tags are `vX.Y.Z` (valid semver). Attach the assets with exactly the
 names declared in the suite entries (or the safe default `<id>.wasm`), for
-example `brightness.wasm` and `contrast.wasm`, instead of the single-plugin
+example `glow.wasm` and `brightness.wasm`, instead of the single-plugin
 fixed `plugin.wasm`:
 
 ```bash
-gh release create v1.0.0 dist/brightness.wasm dist/contrast.wasm \
+gh release create v1.0.0 dist/glow.wasm dist/brightness.wasm \
   --title "NinoCut MainFX v1.0.0" \
   --notes "Initial official effect suite release."
 ```
@@ -349,6 +533,24 @@ The builder is a single self-contained native executable. It compiles the DSL
 internally with compiled-in Rust crates; it does **not** call `rustc`, `cargo`,
 any external compiler, any runtime, or the network.
 
+### Builder behavior for v2 vs v3
+
+The builder routes by the manifest `schema` field:
+
+- `ninocut.plugin/v2`: legacy compiler, unchanged. Validates the float-only
+  v2 manifest, requires `effect.ncut` with exactly one `shader { ... }` block
+  using the v2 DSL, and emits an ABI `ninocut.effect/v1` module exporting
+  `process`.
+- `ninocut.plugin/v3`: rich compiler. Validates all v3 fields (typed param
+  defaults/bounds/options, inputs, output, presets, animation metadata, safe
+  skill paths), validates that listed skill files exist and fit the limits,
+  compiles the v3 DSL (outputs, buffers, functions, passes/shader), and emits
+  an ABI `ninocut.effect/v2` module exporting `process_v2`.
+
+Both modes validate `marketplace.json`, `README.md` presence, and
+`effect.ncut`; `--check` writes nothing. Metadata and DSL failures are
+reported with the same deterministic JSON/human error contract.
+
 ### Command line
 
 ```text
@@ -358,8 +560,9 @@ build     [--dir PATH] [--out PATH] [--check] [--json]
 
 - `--dir PATH`: plugin project directory; defaults to the current directory.
 - `--out PATH`: output WASM path; defaults to `<dir>/plugin.wasm`.
-- `--check`: validate `marketplace.json`, README presence, and `effect.ncut`
-  (including compilation) without writing any output file.
+- `--check`: validate `marketplace.json`, README presence, listed skill
+  files, and `effect.ncut` (including compilation) without writing any output
+  file.
 - `--json`: print exactly one deterministic machine-readable JSON object on
   stdout. In JSON mode, errors are also reported in that JSON object on stdout;
   human-readable errors otherwise go to stderr.
@@ -400,9 +603,9 @@ Success (check or build):
   "mode": "check",
   "dir": "my-plugin",
   "output": null,
-  "plugin_id": "com.example.brightness",
-  "plugin_name": "Brightness & Contrast",
-  "effect_name": "Brightness & Contrast",
+  "plugin_id": "com.example.glow",
+  "plugin_name": "Glow",
+  "effect_name": "Glow",
   "statements": 5,
   "locals": 2,
   "params": 2,
@@ -444,180 +647,345 @@ Error codes include `cli_error`, `missing_file`, `invalid_metadata`,
 one-based `line` and `column`. Metadata JSON syntax errors include the
 JSON parser line/column; semantic metadata errors identify `marketplace.json`.
 
-## 4. DSL language reference
+## 4. DSL v3 language reference (`ninocut.plugin/v3` + ABI v2)
 
-The file is UTF-8 text named `effect.ncut` in the project root. It contains
-comments, exactly one `shader { ... }` block, and statements inside the block.
+The file is UTF-8 text named `effect.ncut` in the project root. A v3 source
+contains top-level declarations in any order and at least one pass or shader.
+Legacy v2 sources keep exactly one `shader { ... }` block and the v2 rules in
+section 4.1.
 
-### Comments and structure
+### Top-level declarations
 
-- `// ...` skips to the end of the line.
-- `/* ... */` is a block comment; an unterminated comment is an error at its
-  opening location.
-- Top-level content is exactly one `shader { statement* }`. A second `shader`
-  block or trailing tokens are errors.
-- Limits: at most **1024 statements** in the block, at most **128 local
-  variables**, and at most **64 parameters** declared in `marketplace.json`.
-  Expressions may nest up to 64 levels; exceeding it is a diagnostic.
-- Whitespace is free-form. Tokens are ASCII; strings are double-quoted.
+- `output rgba8;` or `output rgba32f;` — default is `rgba8`. RGBA8 stores
+  clamped quantized values; RGBA32F keeps unclamped linear floats.
+- `buffer NAME[SIZE];` — an f32 array. `SIZE` is an integer literal
+  1..=4096; at most 32 buffers and at most 65536 total floats. Buffers are
+  zeroed at each `process_v2` call. Out-of-range reads return 0 and
+  out-of-range writes are ignored.
+- `fn NAME(a, b) = expr;` — expression function with f32 arguments and
+  Float/Bool result; no recursion; at most 32 functions.
+- `pass NAME [ : rgba8 | : rgba32f ] { statements }` — a render pass (at most
+  8 passes total with `shader`); default format is `rgba8`.
+- `shader { statements }` — the shader body. The last pass/shader is the final
+  output; earlier named passes are stored buffers that later passes and the
+  final shader can sample. The final pass/shader is not sampleable.
+  Pass buffers are allocated through guest `alloc` (failure reports guest
+  status 2) and freed before returning; the result descriptor lives at guest
+  offset 0..40.
 
 ### Statements
 
-- `let name = expr;` declares a **mutable** float local. The name must be unique
-  in the shader, must not collide with built-in variable names (`r`, `g`, `b`,
-  `a`, `x`, `y`, `width`, `height`), and must be a valid identifier
-  `[A-Za-z_][A-Za-z0-9_]*`. A local is visible only after its declaration and
-  may be assigned again later.
-- `name = expr;` assigns a float expression to a declared local or to one of
-  the output channel built-ins `r`, `g`, `b`, `a`.
-- `x`, `y`, `width`, and `height` are read-only; assigning them is an error.
-- Statements execute in order for every pixel. There are no loops, branches,
-  or side effects outside the pixel expression language; every statement is
-  evaluated per output pixel.
+- `let NAME = expr;` declares a block-scoped local; its type is inferred as
+  Float or Bool.
+- `NAME = expr;` assigns to a local or to channel `r`, `g`, `b`, `a`;
+  `+=`, `-=`, `*=`, and `/=` are also supported. Indexed buffer assignment is
+  `NAME[idx] = expr;`.
+- `if (cond) { ... } else { ... }` (else optional); `while (cond) { ... }`.
+- `for (let i = init; cond; i = step) { ... }` or with `i += step`.
+- Locals are block-scoped with unique names across the pass/function scope;
+  at most 256 locals per pass.
 
-### Built-in variables
+Channels `r`, `g`, `b`, `a` start as the normalized premultiplied RGBA
+input for RGBA8 passes/output; for `rgba32f` passes/output they are unclamped
+linear floats.
 
-| Name | Writable | Type | Meaning |
-| --- | --- | --- | --- |
-| `r`, `g`, `b`, `a` | yes | float | Current pixel channels from the original input RGBA8, normalized to `0.0..=1.0` by dividing by 255, premultiplied alpha preserved. |
-| `x`, `y` | no | float | Zero-based pixel coordinates (cast from integer pixel position). |
-| `width`, `height` | no | float | Image dimensions in pixels. |
+### Expressions and built-ins
 
-At the start of each pixel, `r`, `g`, `b`, `a` hold the input channels. After
-all statements, each channel is clamped to `0.0..=1.0`, multiplied by 255,
-rounded to nearest (`+0.5` then truncate), and stored as RGBA8. NaN channels
-become 0, positive infinity clamps to 255, and negative infinity clamps to 0;
-there are no floating-point traps. Output dimensions always equal input
-dimensions. The effect sees the exact bytes supplied by the caller and does not
-convert color space.
+Expressions use numbers, variables, string literals (only where a builtin
+expects them), unary `-` and `!`, binary
+`+ - * / % < <= > >= == != && ||`, ternary `cond ? a : b` (both branches
+must have the same type), function calls, and `buffer[idx]`.
 
-### Expressions and precedence
+Built-in variables (all f32): `x`, `y` (source pixel coordinates),
+`width`, `height` (source dimensions), `frame` (frame index), `time`
+(seconds), `fps`, and `duration` (seconds, `duration_frames / fps`).
 
-Expressions are evaluated in f32. From lowest to highest precedence:
+Parameter access:
 
-1. Ternary: `cond ? float_expr : float_expr` (right-associative; the condition
-   must be a bool expression, and both branches must be floats).
-2. `||` (bool operands, bool result)
-3. `&&` (bool operands, bool result)
-4. `==`, `!=` (float operands, bool result)
-5. `<`, `<=`, `>`, `>=` (float operands, bool result)
-6. `+`, `-` (float)
-7. `*`, `/`, `%` (float)
-8. Unary `-` (float) and `!` (bool)
-9. Parentheses `( ... )`, decimal numeric literals, variables, `param("name")`,
-   and function calls.
+- Legacy-compatible `param("name")` returns f32 for `float`, `int`, `bool`
+  (0/1), and `enum` (index).
+- `param_bool("p")` returns Bool.
+- `param_int("p")` returns f32; `param_enum("p")` returns the f32 option
+  index; `param_enum_is("p", "option")` returns Bool.
+- `param_x/y/z/w("p")` return f32 components for color/vec2/vec3/vec4;
+  `param_r/g/b/a("p")` are color aliases.
+- `curve_eval("p", t)`; `gradient_r/g/b/a("p", t)`;
+  `lut_r/g/b/a("p", t)` (64-entry linear LUT sample at t 0..1);
+  `matrix_m("p", row, col)`; `path_count("p")`, `path_x("p", i)`,
+  `path_y("p", i)`.
+- Out-of-range complex indices return 0; missing or short parameter blobs use
+  the declared defaults.
 
-Numeric rules:
+### Sampling
 
-- Decimal literals are finite f32 decimals such as `0`, `1.5`, `.25`, `1e-3`.
-  Non-finite or out-of-range literals are compile errors.
-- `+ - * /` are f32 arithmetic. `%` is floating remainder:
-  `a - trunc(a / b) * b`. Division or remainder by zero, overflow, and invalid
-  operations produce IEEE NaN/infinity rather than traps.
-- Comparisons and arithmetic require both operands to be float; logical
-  `&&`, `||`, `!` require bool operands. Chained equality of booleans is not
-  allowed; use `&&`/`||` on comparisons.
-- Bool values may only flow into bool expressions that eventually form a
-  ternary condition. A bool cannot be assigned to a local or to `r/g/b/a`, used
-  as a float, or used as an arithmetic/comparison operand.
-- Ternary selects between two float expressions. Only the selected branch's
-  arithmetic matters; there are no side effects in expressions.
+- `sample_r/g/b/a(dx, dy)`: source nearest sample clamped at `x + dx, y + dy`.
+- `input_r/g/b/a("name", x, y, filter, wrap)`: samples `"source"` or a
+  declared image input at absolute continuous pixel coordinates (pixel centers
+  at integer coordinates). `filter`: 0 nearest, 1 bilinear, 2 Catmull-Rom
+  bicubic. `wrap`: 0 clamp, 1 repeat, 2 mirror.
+- `prev_r/g/b/a(dx, dy)` and `next_r/g/b/a(dx, dy)`: nearest clamp samples
+  from declared `previous_frame`/`next_frame` inputs (0 when unavailable).
+  During sequence renders the CLI supplies previous/next frames automatically
+  when declared and not manually provided via `--effect-input`.
+- `pass_r/g/b/a("passname", dx, dy, filter, wrap)`: samples an earlier named
+  pass at `x + dx, y + dy`.
+- `data_u8("name", i)`: byte as f32 0..255; `data_f32("name", i)`: LE f32 at
+  byte offset `i * 4`; `data_len("name")`: byte length as f32. Only valid
+  for `data`-role inputs.
 
-### Parameter reads: `param("name")`
+### Math built-ins
 
-`param("name")` returns a float parameter. The name must match a parameter
-declared in `effect.params` in `marketplace.json`; an undeclared name is a
-compile error. The argument must be a string literal.
+All math arguments/results are f32:
+`abs`, `min`, `max`, `clamp`, `mix`, `floor`, `ceil`, `round`, `trunc`,
+`fract`, `sign`, `sqrt`, `pow`, `exp`, `exp2`, `log`, `log2`, `log10`,
+`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2(y, x)`, `sinh`,
+`cosh`, `tanh`, `hypot(x, y)`, `step(edge, x)`,
+`smoothstep(e0, e1, x)`, `radians`, `degrees`, and `mod(a, b)` (floor
+modulo). They are self-contained polynomial WAT helpers with no host imports;
+invalid domains return finite values (for example `log(x)` for `x <= 0` gives
+`-1e30`, `sqrt(x)` for `x < 0` gives 0, and `pow` is special-cased).
 
-At runtime the host passes an opaque parameter blob. Parameters are packed as
-little-endian `f32` values in **declaration order** at byte offsets `0, 4, 8,
-...` (parameter `i` is at offset `4*i`). For each `param`:
+### Noise and deterministic RNG
 
-- If the blob is at least `offset + 4` bytes long, the builder-generated code
-  reads the little-endian f32 at that offset.
-- If the blob is shorter (including empty), the declared `default` from
-  `marketplace.json` is used.
+All functions are deterministic and take explicit seeds:
+`hash1(x)`, `hash2(x, y)`, `hash3(x, y, z)` return `[0, 1)`;
+`noise1(x, seed)`, `noise2(x, y, seed)`, `noise3(x, y, z, seed)` return
+smooth value noise in `[0, 1)`; `fbm2(x, y, seed, octaves)` and
+`fbm3(x, y, z, seed, octaves)` clamp octaves to 1..=8; `worley2(x, y, seed)`
+returns F1 distance. There is no ambient clock or randomness.
 
-Extra trailing bytes are ignored. The builder embeds defaults and offsets in
-the WASM module, so changing defaults requires rebuilding `plugin.wasm`.
+### Limits
 
-### Neighbor sampling: `sample_r/g/b/a(dx, dy)`
+Parameter blob max 1 MiB; v3 params max 256; inputs max 16; passes max 8;
+buffers max 32 with 4096 elements each and 65536 total floats; functions max
+32; locals max 256 per pass; expression nesting is bounded by the builder.
+Host ABI v2 defaults: memory 256 MiB, input 64 MiB, total inputs 256 MiB,
+output 256 MiB, params 1 MiB, max dimension 16384, fuel 200M.
 
-`sample_r(dx, dy)`, `sample_g(dx, dy)`, `sample_b(dx, dy)`, and `sample_a(dx, dy)`
-return a float channel (`0.0..=1.0`) sampled from the **original input buffer**
-(the unmodified input, regardless of any assignments already made in the
-shader). The sample coordinates are:
+### Examples
+
+#### Multipass box blur
 
 ```text
-sample_x = clamp(round_nearest(x + dx), 0, width - 1)
-sample_y = clamp(round_nearest(y + dy), 0, height - 1)
+output rgba8;
+
+pass blur_h : rgba32f {
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+  for (let i = -2.0; i <= 2.0; i += 1.0) {
+    r += input_r("source", x + i, y, 1.0, 0.0) / 5.0;
+    g += input_g("source", x + i, y, 1.0, 0.0) / 5.0;
+    b += input_b("source", x + i, y, 1.0, 0.0) / 5.0;
+    a += input_a("source", x + i, y, 1.0, 0.0) / 5.0;
+  }
+}
+
+pass blur_v : rgba32f {
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+  for (let i = -2.0; i <= 2.0; i += 1.0) {
+    r += pass_r("blur_h", 0.0, i, 1.0, 0.0) / 5.0;
+    g += pass_g("blur_h", 0.0, i, 1.0, 0.0) / 5.0;
+    b += pass_b("blur_h", 0.0, i, 1.0, 0.0) / 5.0;
+    a += pass_a("blur_h", 0.0, i, 1.0, 0.0) / 5.0;
+  }
+}
+
+shader {
+  r = clamp(pass_r("blur_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+  g = clamp(pass_g("blur_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+  b = clamp(pass_b("blur_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+  a = clamp(pass_a("blur_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+}
 ```
 
-`dx` and `dy` are floats rounded to the nearest integer (`f32.nearest`,
-ties-to-even, same as the `round` builtin); invalid/NaN or out-of-range offsets
-saturate safely before clamping. Coordinates are clamped to the image bounds, so
-edges repeat edge pixels rather than failing. Sampling reads the original RGBA8
-input and divides by 255. This is deterministic per pixel and supports blur,
-average, sharpen, offset, and edge effects.
+#### Glow (function helper + multipass)
 
-### Built-in functions
+```text
+output rgba8;
 
-| Call | Arguments | Result |
-| --- | --- | --- |
-| `abs(x)` | 1 float | `|x|` |
-| `min(a, b)` | 2 floats | smaller value (IEEE f32.min) |
-| `max(a, b)` | 2 floats | larger value (IEEE f32.max) |
-| `clamp(x, lo, hi)` | 3 floats | `min(max(x, lo), hi)` |
-| `mix(a, b, t)` | 3 floats | `a + (b - a) * t` |
-| `floor(x)` | 1 float | floor toward -infinity |
-| `ceil(x)` | 1 float | ceil toward +infinity |
-| `round(x)` | 1 float | nearest integer, ties-to-even (`f32.nearest`) |
-| `sqrt(x)` | 1 float | square root; negative input yields NaN (safe at output) |
+fn tap_weight(d) = 1.0 / (abs(d) + 1.0);
 
-Unknown function names, wrong argument counts, and wrong argument types are
-compile errors. `param` and `sample_*` have their own syntax above.
+pass glow_h : rgba32f {
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+  for (let i = -3.0; i <= 3.0; i += 1.0) {
+    let w = tap_weight(i);
+    r += input_r("source", x + i, y, 1.0, 0.0) * w;
+    g += input_g("source", x + i, y, 1.0, 0.0) * w;
+    b += input_b("source", x + i, y, 1.0, 0.0) * w;
+    a += input_a("source", x + i, y, 1.0, 0.0) * w;
+  }
+  r = r / 3.1667;
+  g = g / 3.1667;
+  b = b / 3.1667;
+  a = a / 3.1667;
+}
 
-### Determinism and safety
+pass glow_v : rgba32f {
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+  for (let i = -3.0; i <= 3.0; i += 1.0) {
+    let w = tap_weight(i);
+    r += pass_r("glow_h", 0.0, i, 1.0, 0.0) * w;
+    g += pass_g("glow_h", 0.0, i, 1.0, 0.0) * w;
+    b += pass_b("glow_h", 0.0, i, 1.0, 0.0) * w;
+    a += pass_a("glow_h", 0.0, i, 1.0, 0.0) * w;
+  }
+  r = r / 3.1667;
+  g = g / 3.1667;
+  b = b / 3.1667;
+  a = a / 3.1667;
+}
 
-The DSL has no clock, randomness, external state, imports, loops, or host calls.
-Every output pixel is a deterministic function of its input pixel, the original
-neighbor input pixels, pixel coordinates, dimensions, and parameter blob. The
-same inputs always produce byte-identical output. The generated module
-initializes memory with one page plus host-limited growth, has no imports
-(no WASI, network, filesystem, process, clock, or RNG), and exports exactly
-`memory`, `alloc`, `dealloc`, and `process`. The allocator is a deterministic
-stack/bump allocator reused across frames; it reclaims blocks when the host
-frees them in reverse allocation order (output, params, input) and tolerates
-out-of-order frees.
+shader {
+  let intensity = param("intensity");
+  let tint_r = param_r("tint");
+  let tint_g = param_g("tint");
+  let tint_b = param_b("tint");
+  let glow_r = pass_r("glow_v", 0.0, 0.0, 1.0, 0.0) * tint_r;
+  let glow_g = pass_g("glow_v", 0.0, 0.0, 1.0, 0.0) * tint_g;
+  let glow_b = pass_b("glow_v", 0.0, 0.0, 1.0, 0.0) * tint_b;
+  r = clamp(sample_r(0.0, 0.0) + glow_r * intensity, 0.0, 1.0);
+  g = clamp(sample_g(0.0, 0.0) + glow_g * intensity, 0.0, 1.0);
+  b = clamp(sample_b(0.0, 0.0) + glow_b * intensity, 0.0, 1.0);
+  a = sample_a(0.0, 0.0);
+}
+```
 
-## 5. Parameters and `--effect-params`
+#### Two-input transition
 
-Parameters are declared in `marketplace.json` and read with `param("name")`.
-For the template plugin, brightness and contrast can be overridden at render
-time.
+Manifest inputs include `{"name":"to","role":"image","required":true}` and a
+float `progress` parameter; the CLI supplies the second image with
+`--effect-input to=shot2.png`.
 
-The CLI `--effect-params` option accepts:
+```text
+output rgba8;
 
-1. **JSON object** mapping parameter names to numbers, for example:
+shader {
+  let t = param("progress");
+  let from_r = sample_r(0.0, 0.0);
+  let from_g = sample_g(0.0, 0.0);
+  let from_b = sample_b(0.0, 0.0);
+  let from_a = sample_a(0.0, 0.0);
+  r = mix(from_r, input_r("to", x, y, 1.0, 0.0), t);
+  g = mix(from_g, input_g("to", x, y, 1.0, 0.0), t);
+  b = mix(from_b, input_b("to", x, y, 1.0, 0.0), t);
+  a = mix(from_a, input_a("to", x, y, 1.0, 0.0), t);
+}
+```
 
-   ```powershell
-   ninocut render start project.json --output out.mp4 --frames 0:120 `
-     --effect-plugin com.example.brightness `
-     --effect-params '{"brightness":0.2,"contrast":1.1}' `
-     --session-id <ID> --json
-   ```
+```pwsh
+ninocut render start project.json --output out.mp4 --frames 0:60 `
+  --effect-plugin com.example.transition `
+  --effect-params '{"progress":{"keyframes":[{"frame":0,"value":0.0},{"frame":59,"value":1.0}],"interpolation":"ease"}}' `
+  --effect-input to=shot2.png --session-id <ID> --json
+```
 
-   Unknown names or non-numeric values are rejected by the CLI; omitted
-   parameters use their declared defaults. The CLI packs the resulting float values in declared parameter
-   order as little-endian f32 bytes.
+#### Animated and temporal parameters
 
-2. **Hex blob** containing raw bytes, for example `04` for one zero byte or
-   `cdcc4c3e0000803f` for `0.2f32` followed by `1.0f32`. Existing hex blobs
-   remain accepted; the shader reads little-endian f32 values at declaration
-   order offsets and falls back to defaults when bytes are missing.
+For a manifest with an animatable `intensity` param and declared
+`previous_frame`/`next_frame` inputs:
 
-Bool parameters, strings, and non-float parameter declarations are not
-supported: all declared parameter types are `float`.
+```text
+output rgba8;
+
+shader {
+  let intensity = param("intensity");
+  let before_r = prev_r(0.0, 0.0);
+  let after_r = next_r(0.0, 0.0);
+  r = clamp(sample_r(0.0, 0.0) * intensity + (before_r + after_r) * 0.1, 0.0, 1.0);
+  g = clamp(sample_g(0.0, 0.0) * intensity + (prev_g(0.0, 0.0) + next_g(0.0, 0.0)) * 0.1, 0.0, 1.0);
+  b = clamp(sample_b(0.0, 0.0) * intensity + (prev_b(0.0, 0.0) + next_b(0.0, 0.0)) * 0.1, 0.0, 1.0);
+  a = sample_a(0.0, 0.0);
+}
+```
+
+Use `render start --frames START:END` for temporal rendering so previous and
+next frames are available from the sequence; unavailable boundary frames
+sample as 0. Animate parameters with keyframes in `--effect-params`:
+
+```pwsh
+ninocut render start project.json --output out.mp4 --frames 1:30 `
+  --effect-plugin com.example.temporal `
+  --effect-params '{"intensity":{"keyframes":[{"frame":0,"value":0.0},{"frame":30,"value":1.0}],"interpolation":"ease"}}' `
+  --session-id <ID> --json
+```
+
+#### HDR output (`rgba32f`)
+
+A manifest with `"output": {"formats": ["rgba32f"], "dimensions": "same"}`
+and a shader declared `output rgba32f;` returns unclamped linear premultiplied
+floats:
+
+```text
+output rgba32f;
+
+shader {
+  let gain = param("gain");
+  r = sample_r(0.0, 0.0) * gain;
+  g = sample_g(0.0, 0.0) * gain;
+  b = sample_b(0.0, 0.0) * gain;
+  a = sample_a(0.0, 0.0);
+}
+```
+
+The host validates finite floats and converts the linear premultiplied RGBA32F
+result to sRGB premultiplied RGBA8 in `EffectOutput.rgba`, while exposing the
+raw linear floats in `EffectOutput.linear_rgba`.
+
+### 4.1 Legacy DSL v2 (for `ninocut.plugin/v2`)
+
+Legacy sources contain comments (`//`, `/* ... */`) and exactly one
+`shader { statement* }` with at most 1024 statements and 128 locals. All
+values are f32 unless used as bool in a ternary condition. Statements are
+`let name = expr;` and assignment to locals/channels `r,g,b,a`; there are no
+loops, branches, or user functions. Built-ins are `r,g,b,a` (normalized
+premultiplied RGBA8 input), `x,y,width,height`; `param("name")` reads
+little-endian f32 at offset `4*i` with declared default fallback;
+`sample_r/g/b/a(dx,dy)` reads the original input at
+`round_nearest(x+dx), round_nearest(y+dy)` clamped to bounds; functions are
+`abs`, `min`, `max`, `clamp`, `mix`, `floor`, `ceil`, `round`, and
+`sqrt`. Precedence, ternary, IEEE f32 arithmetic, and output clamping to
+RGBA8 are unchanged.
+
+## 5. Parameters, presets, inputs, and CLI flags
+
+### `--effect-params`, `--effect-preset`, `--effect-input`
+
+- `--effect-params` accepts typed JSON for v3 (keys are declared parameter
+  names; omitted parameters use defaults/preset values), a keyframe animation
+  object for animatable params, or a raw hex packed byte blob for legacy or
+  explicit binary use.
+- `--effect-preset NAME` applies a declared v3 `effect.presets` entry
+  before `--effect-params` overrides.
+- `--effect-input NAME=PATH` (repeatable) supplies declared extra inputs:
+  image-role inputs decode the first frame as RGBA8; data-role inputs pass raw
+  bytes (bounded 16 MiB). Declared previous/next frame inputs are filled from
+  the render sequence when not provided manually.
+
+Typed JSON value forms: enums as option string or index; colors/vectors as
+arrays or `x/y/z/w` objects; gradients as `{"position","color"}` objects or
+`[position,color]` pairs; LUTs as `"identity"` or a color array. Unknown
+names/options/keys and invalid types are rejected by the CLI/library.
+
+```pwsh
+ninocut render start project.json --output out.mp4 --frames 0:120 `
+  --effect-plugin com.example.glow --effect-preset soft `
+  --effect-params '{"intensity":{"keyframes":[{"frame":0,"value":0.25},{"frame":30,"value":1.5}],"interpolation":"ease"}}' `
+  --effect-input matte=./matte.png --session-id <ID> --json
+```
+
+Legacy v2 hex blob example: `cdcc4c3e0000803f` is `0.2f32` followed by
+`1.0f32` in declaration order; missing trailing bytes fall back to defaults.
 
 ## 6. Local testing with NinoCut
 
@@ -627,39 +995,60 @@ containing `marketplace.json` and `plugin.wasm`):
 ```powershell
 .\Build.exe --dir . --json
 ninocut plugin install . --version 1.0.0 --json
-ninocut plugin enable com.example.brightness --json
+ninocut plugin enable com.example.glow --json
 ninocut plugin list --json
 ```
 
 `--version` is optional for local installs; when omitted, the local version is
 recorded as `0.0.0-local`. Local install works offline without the marketplace.
-Set `NINOCUT_PLUGIN_ROOT` to isolate the plugin registry during tests or
-automation, and inspect the JSON envelope returned by each command.
+For v3 plugins, listed skill files are validated, copied into the installed
+plugin directory, and recorded in `installed.json`. Set `NINOCUT_PLUGIN_ROOT`
+to isolate the plugin registry during tests or automation, and inspect the JSON
+envelope returned by each command.
 
 Apply the effect while rendering an active session (replace `<ID>` with the
 session id from `ninocut session start`):
 
 ```powershell
 ninocut render start project.json --output out.mp4 --frames 0:120 `
-  --effect-plugin com.example.brightness `
-  --effect-params '{"brightness":0.2,"contrast":1.1}' `
+  --effect-plugin com.example.glow --effect-preset soft `
+  --effect-params '{"intensity":1.2}' `
   --session-id <ID> --json
+```
+
+Verify that plugin skills are delivered with the bundled skills:
+
+```powershell
+ninocut --get-skills --dir .\skills --json
+# writes skills/plugin-com.example.glow/SKILL.md and
+# skills/plugin-com.example.glow-glow-tips/SKILL.md for enabled v3 plugins
 ```
 
 Useful lifecycle commands:
 
 ```powershell
-ninocut plugin disable com.example.brightness --json
-ninocut plugin enable com.example.brightness --json
-ninocut plugin remove com.example.brightness --json
+ninocut plugin disable com.example.glow --json
+ninocut plugin enable com.example.glow --json
+ninocut plugin remove com.example.glow --json
 ```
 
 For a suite repository, install any nested plugin project directory offline
 with `ninocut plugin install plugins/<slug> --version 1.0.0 --json` after
 building `plugins/<slug>/plugin.wasm` with `Build.exe --dir plugins/<slug>`
 (or `build`). The installed plugin's `marketplace.json` is the individual
-`ninocut.plugin/v2` manifest; the root suite manifest is only used by the
-marketplace client.
+`ninocut.plugin/v3` (or v2) manifest; the root suite manifest is only used by
+the marketplace client.
+
+To install all official suite plugins with one explicit network command:
+
+```powershell
+ninocut plugin install-official --dry-run --json   # counts and download size; changes nothing
+ninocut plugin install-official --json             # installs/updates every available official plugin
+```
+
+Official effect plugins (including glow, deep glow, drop shadow, and the rest
+of the ~1,100-effect MainFX suite) are **not bundled** with NinoCut; the
+command above or the installer prompt is required.
 
 This NinoCut version requires an active `--session-id <ID>` on `render start`
 and other session-scoped project/render commands; plugin registry and
@@ -670,7 +1059,8 @@ be checked with the usual NinoCut inspection/verification commands, and
 ## 7. Publishing releases
 
 1. Create a GitHub repository for the plugin and push the project files
-   (`marketplace.json`, `README.md`, `effect.ncut`) to its default branch.
+   (`marketplace.json`, `README.md`, `effect.ncut`, and optional skill files
+   listed in `skills`) to its default branch.
 2. Add the discovery topic:
 
    ```bash
@@ -697,7 +1087,7 @@ be checked with the usual NinoCut inspection/verification commands, and
 
    ```bash
    gh release create v1.0.0 plugin.wasm \
-     --title "Brightness & Contrast v1.0.0" \
+     --title "Glow v1.0.0" \
      --notes "Initial release."
    ```
 
@@ -708,12 +1098,13 @@ be checked with the usual NinoCut inspection/verification commands, and
    latest, falling back to the highest prerelease when no stable version exists.
 
 For a **suite repository**, follow section 2 instead: root
-`marketplace.json` uses `ninocut.plugin-suite/v1`, each plugin lives in
-`plugins/<slug>/` with its own `marketplace.json`, `README.md`, and
-`effect.ncut`, you build each plugin separately with `Build.exe --dir
+`marketplace.json` uses `ninocut.plugin-suite/v1`, each plugin lives in its
+project directory (for example `plugins/<slug>/`, declared via optional
+`path`) with its own `marketplace.json`, `README.md`, `effect.ncut`, and
+optional skills, you build each plugin separately with `Build.exe --dir
 plugins/<slug>`, and each `vX.Y.Z` release attaches assets named per suite
-entry (for example `brightness.wasm`) rather than `plugin.wasm`. Add both
-topics `NinoCut-marketplace` and `NinoCut-suite`.
+entry (for example `glow.wasm`) rather than `plugin.wasm`. Add both topics
+`NinoCut-marketplace` and `NinoCut-suite`.
 
 The NinoCut marketplace index workflow
 (`.github/workflows/plugin-marketplace.yml` in the NinoCut repository) queries
@@ -725,7 +1116,7 @@ hour for a new repository or release to appear; users can refresh explicitly at
 any time. Do not try to publish to a central index yourself, and do not expect
 `plugin marketplace-publish` (it was removed and reports `not_implemented`).
 
-## 8. Marketplace install and update
+## 8. Marketplace install, update, and official suite install
 
 All marketplace network access is explicit; there are no background requests.
 Commands support `--json`, use the configured GitHub API/raw bases (override
@@ -738,27 +1129,32 @@ mirrors), and cache the index under the install root or
 ninocut plugin marketplace-refresh --json
 
 # Search the local cache; no network request
-ninocut plugin search brightness --json
+ninocut plugin search glow --json
 
 # Inspect a plugin from the local cache and its repository metadata
-ninocut plugin marketplace-info ninocut-brightness --json
+ninocut plugin marketplace-info ninocut-glow --json
 
-# List valid releases/tags with a plugin.wasm asset, newest semver first
-ninocut plugin marketplace-versions ninocut-brightness --json
+# List valid releases/tags with the expected asset, newest semver first
+ninocut plugin marketplace-versions ninocut-glow --json
 
 # Install the latest release, or a specific vX.Y.Z tag
-ninocut plugin marketplace-install ninocut-brightness --json
-ninocut plugin marketplace-install ninocut-brightness --version v1.0.0 --json
+ninocut plugin marketplace-install ninocut-glow --json
+ninocut plugin marketplace-install ninocut-glow --version v1.0.0 --json
 
-# Official suite: inspect/install a specific plugin by id; --plugin is required
+# Official suite: inspect/install one plugin by id; --plugin is required
 ninocut plugin marketplace-info NinoCut-MainFX --json
 ninocut plugin marketplace-versions NinoCut-MainFX --json
-ninocut plugin marketplace-install NinoCut-MainFX --plugin com.example.brightness --json
-ninocut plugin marketplace-install NinoCut-MainFX --plugin com.example.brightness --version v1.0.0 --json
+ninocut plugin marketplace-install NinoCut-MainFX --plugin com.example.glow --json
+ninocut plugin marketplace-install NinoCut-MainFX --plugin com.example.glow --version v1.0.0 --json
+
+# One-command official suite install/update (explicit network)
+ninocut plugin install-official --dry-run --json
+ninocut plugin install-official --json
+ninocut plugin install-official --version v1.0.0 --cache .\cache --json
 
 # Update an installed marketplace plugin by installed plugin id; enabled state is preserved
-ninocut plugin marketplace-update com.example.brightness --json
-ninocut plugin marketplace-update com.example.brightness --version v1.1.0 --json
+ninocut plugin marketplace-update com.example.glow --json
+ninocut plugin marketplace-update com.example.glow --version v1.1.0 --json
 ```
 
 `<name-or-repository>` accepts the GitHub repository name, `OWNER/REPO`, or the
@@ -767,23 +1163,46 @@ Search output exposes `official` and `suite`; `marketplace-info` adds `kind`
 (`effect` or `suite`), `official`, and `suite`, keeps `manifest` for a
 single effect, and for a suite omits `manifest` and returns `suite_metadata`
 with `name`/`description` and a `plugins` array of `id`/`name`/`effect`/
-`params`/`asset`. `marketplace-versions` for a suite lists valid
-`vX.Y.Z` releases containing at least one suite asset, sorted newest semver
-first, with all assets listed and latest marked as the highest stable release
-(fallback highest prerelease).
+`params`/`asset` (and optional `path`). `marketplace-versions` for a suite
+lists valid `vX.Y.Z` releases containing at least one suite asset, sorted
+newest semver first, with all assets listed and latest marked as the highest
+stable release (fallback highest prerelease).
 
 Marketplace install/update fetch the repository's `marketplace.json` and verify
 the selected release asset's GitHub digest SHA-256 when present, BLAKE3 payload
 checksum, WASM header, and size, then replace the installed payload atomically
-with rollback on failure. Single-effect plugins use fixed `plugin.wasm`;
-suite plugins require `--plugin ID` on install (missing/unknown ids list
-available ids; single-effect repositories reject `--plugin`) and require the
-chosen release to contain that suite asset. Installed metadata records the local
-id, version/tag, repository, release `asset` file name (when present), checksum,
-and enabled state. For suite updates, `latest` selects the highest stable
-release containing the plugin's asset (fallback highest prerelease containing
-it). Local `plugin install <path>`, `plugin list`, `plugin enable`,
-`plugin disable`, and `plugin remove` remain available offline.
+with rollback on failure. v3 skill files are copied and recorded as on local
+installs. Single-effect plugins use fixed `plugin.wasm`; suite plugins
+require `--plugin ID` on install (missing/unknown ids list available ids;
+single-effect repositories reject `--plugin`) and require the chosen release to
+contain that suite asset. Installed metadata records the local id, version/tag,
+repository, release `asset` file name (when present), checksum, and enabled
+state. For suite updates, `latest` selects the highest stable release
+containing the plugin's asset (fallback highest prerelease containing it).
+
+`plugin install-official` (alias `official-install`, path
+`plugin.install-official`) installs/updates the full official suite in one
+step. It accepts `--version TAG|latest` (default latest), `--cache DIR`, and
+`--dry-run`; resolves the official repository from the cached index (refreshing
+if needed), fetches the suite manifest and releases once, skips plugins already
+installed from the same repository/tag/asset, installs/updates every available
+plugin atomically, reports missing assets/failures, and returns nonzero typed
+error if any failure occurred. The JSON report includes
+`target`/`repository`/`official`/`suite`/`release_tag`,
+`official_plugins`/`available_plugins`/`missing_plugins`,
+`local_plugins`/`local_matching_installed`,
+`total_bytes`/`downloaded_bytes`/`dry_run`,
+`counts{installed,updated,skipped,failed,missing,planned}`, per-plugin
+`plugins` entries `{id,name,asset,tag,size,status,error?}`, and `failures`.
+`--dry-run` changes nothing and marks planned entries `planned`.
+
+The installer also asks once on interactive non-JSON installs whether to
+install the official suite; `install --official-plugins` runs the batch
+without prompting and `install --no-official-plugins` never prompts. JSON and
+non-interactive installs never prompt and report an
+`official_plugins_command` hint. Local `plugin install <path>`, `plugin
+list`, `plugin enable`, `plugin disable`, and `plugin remove` remain
+available offline.
 
 ## 9. Security and sandbox model
 
@@ -793,25 +1212,34 @@ it). Local `plugin install <path>`, `plugin list`, `plugin enable`,
   keys, and `marketplace-publish` are not part of this plugin system.
 - The compiled module is self-contained: it has **no imports** (no WASI, no
   network, no filesystem, no process spawning, no clock, no randomness, no
-  host calls other than what the ABI permits; the builder emits no imports at
-  all). It exports only `memory`, `alloc`, `dealloc`, and `process`.
+  host calls other than the ABI permits; the builder emits no imports at all).
+  ABI v1 exports `memory`, `alloc`, `dealloc`, `process`; ABI v2 exports
+  `memory`, `alloc`, `dealloc`, `process_v2` (v3 manifests require
+  `process_v2`, v2 manifests require `process`, mismatch is `plugin.abi`).
 - The host enforces budgets on module size, linear memory, table elements,
-  input/output/parameter sizes, dimensions, and per-call fuel. Memory growth is
-  limited by the host. A trap or guest failure is reported as a typed host
-  error; a poisoned instance is not reused.
-- Effects are deterministic per pixel and operate only on the supplied RGBA8
-  input and opaque parameter blob. They cannot read user files, spawn
-  processes, or make network requests.
-- Installation and updates validate single `ninocut.plugin/v2` manifests or
-  `ninocut.plugin-suite/v1` suite manifests (including nested effect manifests,
-  unique ids/assets, and safe `.wasm` asset basenames), WASM headers, asset
-  digests, and checksums. Suite metadata is accepted only for repositories
-  marked `suite: true` in the cached marketplace index (topic
-  `NinoCut-suite` plus `NinoCut-marketplace`). Treat plugin repositories and
-  release assets as untrusted input until reviewed. Do not embed secrets,
-  tokens, or personal data in plugin metadata or release assets.
-- The builder validates metadata, README presence, and DSL before writing
-  output; `--check` is safe for CI and agent loops.
+  input/output/parameter sizes, total input bytes, input count, dimensions, and
+  per-call fuel. v3 defaults: memory 256 MiB, input 64 MiB, total inputs
+  256 MiB, output 256 MiB, params 1 MiB, max inputs 16, max dimension 16384,
+  fuel 200M. Memory growth is limited by the host. A trap or guest failure is
+  reported as a typed host error; a poisoned instance is not reused.
+- Effects are deterministic per pixel and frame and operate only on the
+  supplied inputs (RGBA8 image inputs, optional previous/next frames, bounded
+  raw data input <=16 MiB), frame context, and parameter blob. They cannot read
+  arbitrary user files, spawn processes, or make network requests.
+- Installation and updates validate individual `ninocut.plugin/v2`/`v3`
+  manifests or `ninocut.plugin-suite/v1` suite manifests (including nested
+  effect manifests, unique ids/assets, safe `.wasm` asset basenames, and safe
+  relative `path` values), WASM headers, asset digests, and checksums. Plugin
+  skills are validated as safe relative paths, bounded to max 256 KiB per file
+  and 1 MiB total, non-empty UTF-8, and copied only into the installed plugin
+  directory and `--get-skills` output. Suite metadata is accepted only for
+  repositories marked `suite: true` in the cached marketplace index (topic
+  `NinoCut-suite` plus `NinoCut-marketplace`). Official suite install is an
+  explicit network command; treat plugin repositories and release assets as
+  untrusted input until reviewed. Do not embed secrets, tokens, or personal
+  data in plugin metadata or release assets.
+- The builder validates metadata, README presence, skills, and DSL before
+  writing output; `--check` is safe for CI and agent loops.
 
 ## 10. Labels, notices, and AI-agent usage
 
@@ -837,15 +1265,18 @@ it). Local `plugin install <path>`, `plugin list`, `plugin enable`,
   build `--json` output to iterate without parsing prose. Use `--json` on
   `ninocut plugin ...` and render commands, treat `ok:false` and diagnostics
   as authoritative failures, and never invent a successful build when the
-  builder exits non-zero. Agents publishing single plugins should create the
-  `vX.Y.Z` tag and `plugin.wasm` release asset, and agents publishing suites
-  should create the `vX.Y.Z` tag and one asset per suite entry, using explicit
-  commands (or `gh`) only when the user asks to publish. Use the explicit
-  marketplace refresh/search/info/versions/install/update commands rather than
-  assuming network access. Agents should never install unreviewed plugins or request
-  permission changes outside this effect-only model; the safest default is to
-  validate locally with `--check`, install the local directory, and render a
-  small test frame before recommending a release.
+  builder exits non-zero. Ship `SKILL.md` guidance for v3 plugins when it helps
+  agents choose presets/parameters, and verify delivery with
+  `ninocut --get-skills --dir PATH --json`. Agents publishing single plugins
+  should create the `vX.Y.Z` tag and `plugin.wasm` release asset, and agents
+  publishing suites should create the `vX.Y.Z` tag and one asset per suite
+  entry, using explicit commands (or `gh`) only when the user asks to publish.
+  Use the explicit marketplace refresh/search/info/versions/install/update and
+  `plugin install-official` commands rather than assuming network access.
+  Agents should never install unreviewed plugins or request permission changes
+  outside this effect-only model; the safest default is to validate locally
+  with `--check`, install the local directory, and render a small test frame
+  before recommending a release.
 
 ## 11. Troubleshooting
 
@@ -854,23 +1285,26 @@ it). Local `plugin install <path>`, `plugin list`, `plugin enable`,
 | `missing required file marketplace.json` | `marketplace.json` is not in `--dir` (or the default current directory). Check the path and filename case. |
 | `missing required README.md (or readme.md)` | Add `README.md` or `readme.md` at the project root. The builder matches readme names case-insensitively, but the file must exist. |
 | `missing required file effect.ncut` | Add the shader source at the project root; the filename is fixed. |
-| `invalid_metadata ... schema` | `"schema"` must be exactly `"ninocut.plugin/v2"`. Old `v1` manifests are not accepted by the builder. |
+| `invalid_metadata ... schema` | Use `"ninocut.plugin/v3"` (or legacy `"ninocut.plugin/v2"`). Old `v1` manifests are not accepted by the builder. |
 | `invalid_metadata ... type` | `"type"` must be `"effect"`; other plugin types are not supported. |
 | `invalid_metadata ... id` | Use 1–128 ASCII characters from `[A-Za-z0-9._:-]` and remove `..`, spaces, or slashes. |
-| `invalid_metadata ... default/min/max` | Ensure all numbers are finite f32 values, `min <= max`, and `default` is inside the declared bounds. |
-| `invalid_dsl ... line/column` | Fix the reported line and column. Typical causes: missing semicolon/brace, `=` instead of `==`, single `&`/`|`, or an unterminated comment/string. |
+| `invalid_metadata ... default/min/max/options` | v3 defaults must match their type: enum default in `options` (1..=64 unique non-empty strings, enum only), num bounds only on float/int, finite f32, `min <= default <= max`, curve/gradient positions non-decreasing, LUT 2..=64 colors or `"identity"`, matrix 16 numbers or 4x4 nested, path 0..=64 pairs. Legacy v2 defaults are finite floats only. |
+| `invalid_metadata ... skills` | List only safe relative `SKILL.md` or `skills/<slug>/SKILL.md` paths (slug `[a-z0-9][a-z0-9-]*`), max 16, no `..`/backslashes/absolute paths; files must exist, be non-empty UTF-8, <=256 KiB each, <=1 MiB total. |
+| `invalid_dsl ... line/column` | Fix the reported line and column. Typical causes: missing semicolon/brace, `=` instead of `==`, single `&`/`|`, an unterminated comment/string, or v3 declarations in a legacy v2 manifest. |
 | `unknown parameter "x"` | Declare `x` under `effect.params` in `marketplace.json` and rebuild; parameter names are case-sensitive. |
-| `unknown function "sin"` | Only the built-ins listed in section 4 exist. Use arithmetic, `sample_*`, and the listed functions. |
-| `assignment value must be a float` / `ternary condition must be a bool` | Booleans cannot be stored in variables or used as floats; put comparisons/logical expressions directly in a ternary condition. |
-| `cannot assign to read-only built-in x` | Only `r`, `g`, `b`, `a`, and declared locals are writable. |
-| `operator ... requires bool operands` | `&&`, `||`, and `!` accept only bool expressions such as comparisons; use `clamp`/`mix` for numeric conditional math and a ternary for branching. |
-| Output looks wrong for transparent pixels | Input channels are premultiplied alpha normalized `0..1`. Remember that RGB edits may need to respect premultiplication and alpha. |
+| `unknown function "sin"` | v2 only supports the small built-in list; v3 adds the full math/noise/sampling set. Check the function exists in your manifest schema's DSL. |
+| `assignment value must be a float` / `ternary condition must be a bool` | Legacy v2 keeps bools out of locals/channels; in v3 `let` locals infer Float or Bool and ternaries require matching branch types. |
+| `cannot assign to read-only built-in x` | Only `r`, `g`, `b`, `a`, locals, and indexed writable buffers (v3) accept assignments. |
+| `operator ... requires bool operands` | `&&`, `||`, and `!` accept bool expressions such as comparisons. |
+| Output looks wrong for transparent pixels | Input channels are premultiplied alpha; v2 is normalized `0..1` RGBA8, v3 RGBA32F passes/output are unclamped linear floats. Respect premultiplication and alpha. |
 | Build fails with `cannot write` / permission error | Ensure the output directory is writable and the output path is not a directory or open/locked file. `--check` writes nothing. |
 | `marketplace-versions` shows no versions / `marketplace-install` fails | The tag must look like `vX.Y.Z`. Single-plugin releases need a `plugin.wasm` asset; suite releases need at least one asset named by a suite entry. Check the repository topic `NinoCut-marketplace`, refresh the index, and check the error for the missing asset name. |
 | Suite install/update says `--plugin` is required or unknown | Suite repositories require `plugin marketplace-install <target> --plugin ID`; run `marketplace-info <target> --json` and read `suite_metadata.plugins[].id`. Single-effect repositories reject `--plugin`. |
 | `plugin.marketplace.suite_not_indexed` | The repository's root `marketplace.json` is a suite but its cached index entry lacks `suite: true`. Add topics `NinoCut-suite` and `NinoCut-marketplace`, then run `ninocut plugin marketplace-refresh --json`. |
-| Suite release has no asset for the selected plugin | The chosen tag does not contain the suite entry's asset (for example `brightness.wasm`). Attach the asset to the release, choose a tag that includes it, or use `latest` on update to select the newest release containing it. |
-| Suite manifest rejected | Validate `schema` is `ninocut.plugin-suite/v1`, `plugins` is non-empty (max 256), each nested `manifest` is a valid `ninocut.plugin/v2` effect, plugin ids and resolved assets are unique, and each `asset` is a safe `.wasm` basename (no path separators/`..`); omitted `asset` defaults to `<id>.wasm` only when safe. |
+| Suite release has no asset for the selected plugin | The chosen tag does not contain the suite entry's asset (for example `glow.wasm`). Attach the asset to the release, choose a tag that includes it, or use `latest` on update to select the newest release containing it. |
+| Suite manifest rejected | Validate `schema` is `ninocut.plugin-suite/v1`, `plugins` is non-empty (max 256), each nested `manifest` is a valid `ninocut.plugin/v3` or `v2` effect, plugin ids and resolved assets are unique, each `asset` is a safe `.wasm` basename (no path separators/`..`; omitted defaults to `<id>.wasm` only when safe), and optional `path` is a safe relative project directory <=256 bytes without `..`/backslash/absolute prefix. |
 | New release not found in marketplace | Run `ninocut plugin marketplace-refresh --json` explicitly; the index workflow runs hourly and network access is never automatic. |
-| `--effect-params` JSON rejected | Pass a JSON object with declared float parameter names and numeric values, e.g. `{"brightness":0.2}`. The raw hex blob form is also accepted. |
-| Plugin fails to load/run | Confirm the builder produced `plugin.wasm` from the current sources, install/enable it locally, inspect the typed CLI error, and check parameter sizes/dimensions against host limits. |
+| `--effect-params` JSON rejected | Use declared parameter names with valid typed values (or keyframes for animatable scalar/color/vec params), a declared `--effect-preset`, or a legacy hex blob. Unknown names/options/keys and invalid types fail typed. |
+| `--effect-input` rejected | Name must match a declared v3 `effect.inputs` entry; image roles decode the first frame, data roles are capped at 16 MiB; previous/next frame roles are auto-supplied from the render sequence when omitted. |
+| Plugin fails to load/run | Confirm the builder produced `plugin.wasm` from the current sources, install/enable it locally, inspect the typed CLI error, and check the schema/ABI pairing (`v3` + `process_v2`, `v2` + `process`) and parameter/input/dimension limits. |
+| Want official effects (glow, drop shadow, ...) | They are not bundled. Run `ninocut plugin install-official --dry-run --json` to inspect counts/size, then `ninocut plugin install-official --json`, or install one plugin with `plugin marketplace-install NinoCut-MainFX --plugin ID`. |
