@@ -4,7 +4,9 @@ use std::sync::Mutex;
 
 use ninocut_core::{AssetId, Color, NodeId, Vec2, Vec3};
 use ninocut_engine::{materialize_html, scene_to_html};
-use ninocut_scene::{CornerRadii, ImageFit, Node, NodeKind, Scene, TextAlign, TextStyle};
+use ninocut_scene::{
+    CornerRadii, ImageFit, Node, NodeKind, Scene, TextAlign, TextStyle, TextBoxSize,
+};
 use ninocut_text::{FontBook, TextRenderer};
 
 fn node_id(value: &str) -> NodeId {
@@ -78,7 +80,7 @@ fn sample_scene() -> Scene {
                 align: TextAlign::Center,
                 ..TextStyle::default()
             },
-            box_size: Some(Vec2::new(280.0, 40.0)),
+            box_size: Some(TextBoxSize::Fixed(Vec2::new(280.0, 40.0))),
         },
     );
     caption.parent = Some(card_id);

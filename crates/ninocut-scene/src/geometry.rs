@@ -28,6 +28,9 @@ impl Affine2 {
         ty: 0.0,
     };
 
+    /// Build the local-to-parent affine from position, Z rotation, and XY
+    /// scale. Rotation and scale pivot around the local origin; pivot-mode
+    /// node bounds are already expressed relative to that pivot.
     #[must_use]
     pub fn from_transform(transform: &Transform) -> Self {
         let radians = transform.rotation.z.to_radians();
@@ -124,6 +127,21 @@ mod tests {
         assert!((rect.width - diagonal).abs() < 1.0e-5, "width {}", rect.width);
         assert!((rect.height - diagonal).abs() < 1.0e-5);
         assert!((rect.x + diagonal / 2.0).abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn pivot_local_bounds_rotate_and_scale_around_position() {
+        let mut transform = Transform::identity();
+        transform.position = ninocut_core::Vec3::new(200.0, 100.0, 0.0);
+        transform.rotation.z = 90.0;
+        transform.scale = ninocut_core::Vec3::new(2.0, 1.0, 1.0);
+        transform.anchor = Vec2::new(0.5, 0.5);
+        let pivot_local = Rect::new(-50.0, -25.0, 100.0, 50.0);
+        let bounds = Affine2::from_transform(&transform).transform_rect(pivot_local);
+        assert!((bounds.x - 175.0).abs() < 1.0e-4, "x {}", bounds.x);
+        assert!((bounds.y - 0.0).abs() < 1.0e-4, "y {}", bounds.y);
+        assert!((bounds.width - 50.0).abs() < 1.0e-4);
+        assert!((bounds.height - 200.0).abs() < 1.0e-4);
     }
 
     #[test]

@@ -1,7 +1,10 @@
 //! Scene node kinds, node-local data, and local bounds.
 
+use std::fmt;
+
 use ninocut_core::{AssetId, BlendMode, Color, NodeId, Rect, Time, Transform, Vec2};
-use serde::{Deserialize, Serialize};
+use serde::de::{self, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::asset::AssetUsage;
 use crate::gradient::{Gradient, StrokeGradient};
@@ -34,6 +37,15 @@ impl CornerRadii {
         }
     }
 
+    /// The shared radius when all four corners agree.
+    #[must_use]
+    pub fn uniform_radius(&self) -> Option<f32> {
+        (self.top_left == self.top_right
+            && self.top_left == self.bottom_right
+            && self.top_left == self.bottom_left)
+            .then_some(self.top_left)
+    }
+
     fn validate(&self, id: &NodeId) -> Result<(), SceneError> {
         validate::non_negative(self.top_left, id, "corner radius top_left")?;
         validate::non_negative(self.top_right, id, "corner radius top_right")?;
@@ -61,6 +73,156 @@ pub enum TextAlign {
     Center,
     Right,
     Justify,
+}
+
+/// Anchor semantics for a node transform.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnchorMode {
+    /// Existing behavior: the anchor shifts the local bounds and is applied
+    /// again through the transform anchor.
+    #[default]
+    Legacy,
+    /// `transform.anchor` is a normalized pivot inside the intrinsic box;
+    /// `transform.position` is the pivot location.
+    Pivot,
+}
+
+impl AnchorMode {
+    #[must_use]
+    pub const fn is_legacy(&self) -> bool {
+        match *self {
+            Self::Legacy => true,
+            Self::Pivot => false,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_pivot(&self) -> bool {
+        match *self {
+            Self::Legacy => false,
+            Self::Pivot => true,
+        }
+    }
+}
+
+/// Size of a text node's layout box.
+///
+/// Serializes as the string `"auto"` or a `[width, height]` array. The
+/// deserializer additionally accepts the legacy `{"x", "y"}` object form.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum TextBoxSize {
+    #[default]
+    Auto,
+    Fixed(Vec2),
+}
+
+impl TextBoxSize {
+    #[must_use]
+    pub const fn is_auto(&self) -> bool {
+        match *self {
+            Self::Auto => true,
+            Self::Fixed(_) => false,
+        }
+    }
+
+    #[must_use]
+    pub const fn fixed_size(&self) -> Option<Vec2> {
+        match *self {
+            Self::Auto => None,
+            Self::Fixed(size) => Some(size),
+        }
+    }
+}
+
+impl Serialize for TextBoxSize {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match *self {
+            Self::Auto => serializer.serialize_str("auto"),
+            Self::Fixed(size) => [size.x, size.y].serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for TextBoxSize {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct TextBoxSizeVisitor;
+
+        impl<'de> Visitor<'de> for TextBoxSizeVisitor {
+            type Value = TextBoxSize;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str(
+                    "\"auto\", [width, height], or legacy {\"x\": width, \"y\": height}",
+                )
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                if value == "auto" {
+                    Ok(TextBoxSize::Auto)
+                } else {
+                    Err(E::invalid_value(de::Unexpected::Str(value), &self))
+                }
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: de::SeqAccess<'de>,
+            {
+                let x = seq
+                    .next_element::<f32>()?
+                    .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+                let y = seq
+                    .next_element::<f32>()?
+                    .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                if seq.next_element::<de::IgnoredAny>()?.is_some() {
+                    return Err(de::Error::invalid_length(3, &self));
+                }
+                Ok(TextBoxSize::Fixed(Vec2::new(x, y)))
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: de::MapAccess<'de>,
+            {
+                let mut x: Option<f32> = None;
+                let mut y: Option<f32> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "x" => {
+                            if x.is_some() {
+                                return Err(de::Error::duplicate_field("x"));
+                            }
+                            x = Some(map.next_value()?);
+                        }
+                        "y" => {
+                            if y.is_some() {
+                                return Err(de::Error::duplicate_field("y"));
+                            }
+                            y = Some(map.next_value()?);
+                        }
+                        _ => {
+                            let _: de::IgnoredAny = map.next_value()?;
+                        }
+                    }
+                }
+                let x = x.ok_or_else(|| de::Error::missing_field("x"))?;
+                let y = y.ok_or_else(|| de::Error::missing_field("y"))?;
+                Ok(TextBoxSize::Fixed(Vec2::new(x, y)))
+            }
+        }
+
+        deserializer.deserialize_any(TextBoxSizeVisitor)
+    }
 }
 
 /// Text styling at the scene level. Font shaping and metrics arrive in M4;
@@ -304,7 +466,7 @@ pub enum NodeKind {
         #[serde(default)]
         style: TextStyle,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        box_size: Option<Vec2>,
+        box_size: Option<TextBoxSize>,
     },
     Video {
         asset: AssetId,
@@ -509,9 +671,9 @@ impl NodeKind {
                 style, box_size, ..
             } => {
                 style.validate(id)?;
-                if let Some(box_size) = box_size {
-                    validate::non_negative(box_size.x, id, "text box width")?;
-                    validate::non_negative(box_size.y, id, "text box height")?;
+                if let Some(TextBoxSize::Fixed(size)) = box_size {
+                    validate::non_negative(size.x, id, "text box width")?;
+                    validate::non_negative(size.y, id, "text box height")?;
                 }
                 Ok(())
             }
@@ -578,8 +740,8 @@ impl NodeKind {
                 style,
                 box_size,
             } => match box_size {
-                Some(size) => *size,
-                None => approximate_text_size(content, style),
+                Some(TextBoxSize::Fixed(size)) => *size,
+                Some(TextBoxSize::Auto) | None => approximate_text_size(content, style),
             },
             Self::Path { commands, closed, .. } => {
                 let bounds = flatten_path(commands, *closed)
@@ -649,6 +811,9 @@ pub struct Node {
     /// Optional node masks in node-local coordinates; omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub masks: Vec<Mask>,
+    /// Anchor semantics for this node; omitted in JSON when legacy.
+    #[serde(default, skip_serializing_if = "AnchorMode::is_legacy")]
+    pub anchor_mode: AnchorMode,
     #[serde(flatten)]
     pub kind: NodeKind,
 }
@@ -676,6 +841,7 @@ impl Node {
             material: Material::default(),
             effects: Vec::new(),
             masks: Vec::new(),
+            anchor_mode: AnchorMode::Legacy,
             kind,
         }
     }
@@ -792,17 +958,31 @@ impl Node {
         self.kind.intrinsic_bounds()
     }
 
+    /// Axis-aligned content bounds for an explicit anchor and anchor mode.
+    ///
+    /// Legacy keeps the intrinsic origin in the bounds; pivot normalizes the
+    /// intrinsic origin into the pivot-local box so the bounds are centered
+    /// on the pivot at the local origin.
+    #[must_use]
+    pub fn local_bounds_for_anchor_mode(&self, anchor: Vec2, mode: AnchorMode) -> Rect {
+        let intrinsic = self.intrinsic_bounds();
+        let (origin_x, origin_y) = match mode {
+            AnchorMode::Legacy => (intrinsic.x, intrinsic.y),
+            AnchorMode::Pivot => (0.0, 0.0),
+        };
+        Rect::new(
+            origin_x - anchor.x * intrinsic.width,
+            origin_y - anchor.y * intrinsic.height,
+            intrinsic.width,
+            intrinsic.height,
+        )
+    }
+
     /// Axis-aligned content bounds for an explicit anchor (used with animated
     /// transform anchors).
     #[must_use]
     pub fn local_bounds_for_anchor(&self, anchor: Vec2) -> Rect {
-        let intrinsic = self.intrinsic_bounds();
-        Rect::new(
-            intrinsic.x - anchor.x * intrinsic.width,
-            intrinsic.y - anchor.y * intrinsic.height,
-            intrinsic.width,
-            intrinsic.height,
-        )
+        self.local_bounds_for_anchor_mode(anchor, self.anchor_mode)
     }
 
     /// Axis-aligned content bounds in the node's local coordinate space.
@@ -817,7 +997,7 @@ impl Node {
 mod tests {
     use ninocut_core::{Color, NodeId, Vec2};
 
-    use super::{CornerRadii, Node, NodeKind, TextStyle};
+    use super::{AnchorMode, CornerRadii, Node, NodeKind, TextBoxSize, TextStyle};
     use crate::SceneError;
 
     #[test]
@@ -840,6 +1020,143 @@ mod tests {
     }
 
     #[test]
+    fn pivot_rect_bounds_are_pivot_local_for_explicit_anchors() {
+        let mut node = Node::rect(NodeId::new("rect").unwrap(), Vec2::new(100.0, 50.0));
+        node.anchor_mode = AnchorMode::Pivot;
+        node.transform.position = ninocut_core::Vec3::new(200.0, 100.0, 0.0);
+        for (anchor, expected_x, expected_y) in [
+            (Vec2::new(0.5, 0.5), -50.0, -25.0),
+            (Vec2::new(0.0, 0.0), 0.0, 0.0),
+            (Vec2::new(1.0, 1.0), -100.0, -50.0),
+            (Vec2::new(0.25, 0.75), -25.0, -37.5),
+        ] {
+            node.transform.anchor = anchor;
+            let bounds = node.local_bounds();
+            assert_eq!(bounds.x, expected_x);
+            assert_eq!(bounds.y, expected_y);
+            assert_eq!(bounds.width, 100.0);
+            assert_eq!(bounds.height, 50.0);
+        }
+    }
+
+    #[test]
+    fn pivot_path_normalizes_intrinsic_origin_and_group_has_zero_bounds() {
+        use crate::path::PathCommand;
+
+        let mut path = Node::new(
+            NodeId::new("path").unwrap(),
+            NodeKind::path(vec![
+                PathCommand::MoveTo {
+                    to: Vec2::new(-10.0, 5.0),
+                },
+                PathCommand::LineTo {
+                    to: Vec2::new(10.0, 15.0),
+                },
+            ]),
+        );
+        path.anchor_mode = AnchorMode::Pivot;
+        path.transform.anchor = Vec2::new(0.5, 0.5);
+        let bounds = path.local_bounds();
+        assert_eq!(bounds.x, -10.0);
+        assert_eq!(bounds.y, -5.0);
+        assert_eq!(bounds.width, 20.0);
+        assert_eq!(bounds.height, 10.0);
+
+        // Legacy keeps the intrinsic origin.
+        let legacy = path.local_bounds_for_anchor_mode(Vec2::new(0.5, 0.5), AnchorMode::Legacy);
+        assert_eq!(legacy.x, -20.0);
+        assert_eq!(legacy.y, 0.0);
+
+        let mut group = Node::group(NodeId::new("group").unwrap());
+        group.anchor_mode = AnchorMode::Pivot;
+        group.transform.anchor = Vec2::new(0.5, 0.5);
+        let group_bounds = group.local_bounds();
+        assert_eq!(group_bounds, ninocut_core::Rect::new(0.0, 0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn text_box_size_auto_and_fixed_serde_are_canonical() {
+        let node = Node::new(
+            NodeId::new("text").unwrap(),
+            NodeKind::Text {
+                content: "hello".to_owned(),
+                style: TextStyle::default(),
+                box_size: Some(TextBoxSize::Auto),
+            },
+        );
+        let value = serde_json::to_value(&node).unwrap();
+        assert_eq!(value["box_size"], serde_json::json!("auto"));
+        let back: Node = serde_json::from_value(value).unwrap();
+        assert_eq!(back, node);
+
+        let fixed = Node::new(
+            NodeId::new("fixed").unwrap(),
+            NodeKind::Text {
+                content: "hello".to_owned(),
+                style: TextStyle::default(),
+                box_size: Some(TextBoxSize::Fixed(Vec2::new(120.0, 40.0))),
+            },
+        );
+        let value = serde_json::to_value(&fixed).unwrap();
+        assert_eq!(value["box_size"], serde_json::json!([120.0, 40.0]));
+        let back: Node = serde_json::from_value(value).unwrap();
+        assert_eq!(back, fixed);
+
+        // Absent and "auto" resolve to the same estimated fallback bounds.
+        let absent = Node::new(
+            NodeId::new("absent").unwrap(),
+            NodeKind::Text {
+                content: "hello".to_owned(),
+                style: TextStyle::default(),
+                box_size: None,
+            },
+        );
+        assert_eq!(absent.local_bounds(), node.local_bounds());
+        assert_eq!(fixed.local_bounds().width, 120.0);
+        assert_eq!(fixed.local_bounds().height, 40.0);
+
+        // Legacy object form remains readable for v1 compatibility.
+        let legacy: TextBoxSize =
+            serde_json::from_value(serde_json::json!({"x": 30.0, "y": 20.0})).unwrap();
+        assert_eq!(legacy, TextBoxSize::Fixed(Vec2::new(30.0, 20.0)));
+        assert_eq!(serde_json::to_value(legacy).unwrap(), serde_json::json!([30.0, 20.0]));
+
+        assert!(serde_json::from_value::<TextBoxSize>(serde_json::json!("fixed")).is_err());
+        assert!(serde_json::from_value::<TextBoxSize>(serde_json::json!([1.0])).is_err());
+        assert!(serde_json::from_value::<TextBoxSize>(serde_json::json!([1.0, 2.0, 3.0])).is_err());
+    }
+
+    #[test]
+    fn anchor_mode_defaults_to_legacy_and_omits_in_json() {
+        let legacy = Node::rect(NodeId::new("rect").unwrap(), Vec2::new(10.0, 10.0));
+        assert_eq!(legacy.anchor_mode, AnchorMode::Legacy);
+        let value = serde_json::to_value(&legacy).unwrap();
+        assert!(value.get("anchor_mode").is_none());
+        let back: Node = serde_json::from_value(value).unwrap();
+        assert_eq!(back, legacy);
+
+        let mut pivot = Node::rect(NodeId::new("pivot").unwrap(), Vec2::new(10.0, 10.0));
+        pivot.anchor_mode = AnchorMode::Pivot;
+        let value = serde_json::to_value(&pivot).unwrap();
+        assert_eq!(value["anchor_mode"], serde_json::json!("pivot"));
+        let back: Node = serde_json::from_value(value).unwrap();
+        assert_eq!(back, pivot);
+
+        let legacy_from_json: AnchorMode =
+            serde_json::from_value(serde_json::json!("legacy")).unwrap();
+        assert_eq!(legacy_from_json, AnchorMode::Legacy);
+        assert!(serde_json::from_value::<AnchorMode>(serde_json::json!("center")).is_err());
+    }
+
+    #[test]
+    fn uniform_corner_radius_helper() {
+        assert_eq!(CornerRadii::uniform(5.0).uniform_radius(), Some(5.0));
+        let mut radii = CornerRadii::uniform(5.0);
+        radii.bottom_left = 7.0;
+        assert_eq!(radii.uniform_radius(), None);
+    }
+
+    #[test]
     fn ellipse_bounds_use_radii() {
         let node = Node::new(
             NodeId::new("ellipse").unwrap(),
@@ -859,7 +1176,7 @@ mod tests {
             NodeKind::Text {
                 content: "hello".to_owned(),
                 style: TextStyle::default(),
-                box_size: Some(Vec2::new(200.0, 40.0)),
+                box_size: Some(TextBoxSize::Fixed(Vec2::new(200.0, 40.0))),
             },
         );
         assert_eq!(node.local_bounds().width, 200.0);

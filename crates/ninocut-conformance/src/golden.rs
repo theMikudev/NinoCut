@@ -25,7 +25,9 @@ use ninocut_engine::{
     AssetMap, RenderOptions, SceneRenderer, TimelineOverlay, TimelineOverlayTransition,
 };
 use ninocut_render::{Backend, Frame};
-use ninocut_scene::{CornerRadii, Effect, Node, NodeKind, Scene, Stroke, TextAlign, TextStyle};
+use ninocut_scene::{
+    CornerRadii, Effect, Node, NodeKind, Scene, Stroke, TextAlign, TextStyle, TextBoxSize,
+};
 use ninocut_text::{FontBook, GenericFamily};
 use serde::{Deserialize, Serialize};
 
@@ -563,7 +565,7 @@ fn text() -> ConformanceResult<PreparedScene> {
         NodeKind::Text {
             content: "NinoCut conformance\nframe 0123".to_string(),
             style,
-            box_size: Some(Vec2::new(112.0, 46.0)),
+            box_size: Some(TextBoxSize::Fixed(Vec2::new(112.0, 46.0))),
         },
     );
     label.transform.position = Vec3::new(8.0, 9.0, 0.0);

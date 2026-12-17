@@ -820,7 +820,7 @@ mod tests {
     use serde_json::json;
 
     use super::{Scene, SCENE_SCHEMA};
-    use crate::{AssetUsage, Node, NodeKind, SceneError};
+    use crate::{AnchorMode, AssetUsage, Node, NodeKind, SceneError};
 
     fn id(value: &str) -> NodeId {
         NodeId::new(value).unwrap()
@@ -1110,7 +1110,7 @@ mod tests {
             NodeKind::Text {
                 content: "Hello".to_owned(),
                 style: crate::TextStyle::default(),
-                box_size: Some(Vec2::new(200.0, 60.0)),
+                box_size: Some(crate::TextBoxSize::Fixed(Vec2::new(200.0, 60.0))),
             },
         );
         text.parent = Some(id("root"));
@@ -1316,6 +1316,7 @@ mod tests {
             channels: vec![AnimationChannel {
                 path: PropertyPath::Opacity,
                 keyframes: vec![],
+                modifiers: vec![],
             }],
         };
         let error = scene.attach_animation(&id("rect"), bad).unwrap_err();
@@ -1390,6 +1391,7 @@ mod tests {
         assert!(!serialized.contains("masks"));
         assert!(!serialized.contains("fill_gradient"));
         assert!(!serialized.contains("stroke_gradient"));
+        assert!(!serialized.contains("anchor_mode"));
         assert!(!serialized.contains("future"));
         let back = Scene::from_json(&serialized).unwrap();
         assert_eq!(back, scene);
@@ -1402,6 +1404,98 @@ mod tests {
         with_unknown["future_top_level"] = json!({"kept_in_source_only": true});
         let loaded = Scene::from_json(&with_unknown.to_string()).unwrap();
         assert_eq!(loaded, scene);
+    }
+
+    #[test]
+    fn pivot_world_bounds_cover_rect_text_path_and_group() {
+        let mut scene = base_scene();
+        let mut rect = Node::rect(id("rect"), Vec2::new(100.0, 50.0));
+        rect.anchor_mode = AnchorMode::Pivot;
+        rect.transform.anchor = Vec2::new(0.5, 0.5);
+        rect.transform.position = Vec3::new(200.0, 100.0, 0.0);
+        scene.add_node(rect).unwrap();
+        assert_eq!(
+            scene.world_bounds(&id("rect")).unwrap().unwrap(),
+            Rect::new(150.0, 75.0, 100.0, 50.0)
+        );
+
+        let mut rotated = Node::rect(id("rotated"), Vec2::new(100.0, 50.0));
+        rotated.anchor_mode = AnchorMode::Pivot;
+        rotated.transform.anchor = Vec2::new(0.5, 0.5);
+        rotated.transform.position = Vec3::new(200.0, 100.0, 0.0);
+        rotated.transform.rotation = Vec3::new(0.0, 0.0, 90.0);
+        scene.add_node(rotated).unwrap();
+        let bounds = scene.world_bounds(&id("rotated")).unwrap().unwrap();
+        assert!((bounds.x - 175.0).abs() < 1.0e-4, "x {}", bounds.x);
+        assert!((bounds.y - 50.0).abs() < 1.0e-4, "y {}", bounds.y);
+        assert!((bounds.width - 50.0).abs() < 1.0e-4);
+        assert!((bounds.height - 100.0).abs() < 1.0e-4);
+
+        let mut scaled = Node::rect(id("scaled"), Vec2::new(100.0, 50.0));
+        scaled.anchor_mode = AnchorMode::Pivot;
+        scaled.transform.anchor = Vec2::new(0.5, 0.5);
+        scaled.transform.scale = Vec3::new(2.0, 0.5, 1.0);
+        scene.add_node(scaled).unwrap();
+        assert_eq!(
+            scene.world_bounds(&id("scaled")).unwrap().unwrap(),
+            Rect::new(-100.0, -12.5, 200.0, 25.0)
+        );
+
+        let mut text = Node::new(
+            id("text"),
+            NodeKind::Text {
+                content: "hello".to_owned(),
+                style: crate::TextStyle::default(),
+                box_size: Some(crate::TextBoxSize::Fixed(Vec2::new(200.0, 40.0))),
+            },
+        );
+        text.anchor_mode = AnchorMode::Pivot;
+        text.transform.anchor = Vec2::new(0.5, 1.0);
+        text.transform.position = Vec3::new(100.0, 100.0, 0.0);
+        scene.add_node(text).unwrap();
+        assert_eq!(
+            scene.world_bounds(&id("text")).unwrap().unwrap(),
+            Rect::new(0.0, 60.0, 200.0, 40.0)
+        );
+
+        let mut path = Node::new(
+            id("path"),
+            NodeKind::path(vec![
+                crate::PathCommand::MoveTo {
+                    to: Vec2::new(-10.0, 5.0),
+                },
+                crate::PathCommand::LineTo {
+                    to: Vec2::new(10.0, 15.0),
+                },
+            ]),
+        );
+        path.anchor_mode = AnchorMode::Pivot;
+        path.transform.anchor = Vec2::new(0.5, 0.5);
+        path.transform.position = Vec3::new(100.0, 100.0, 0.0);
+        scene.add_node(path).unwrap();
+        assert_eq!(
+            scene.world_bounds(&id("path")).unwrap().unwrap(),
+            Rect::new(90.0, 95.0, 20.0, 10.0)
+        );
+
+        let mut group = Node::group(id("group"));
+        group.anchor_mode = AnchorMode::Pivot;
+        group.transform.anchor = Vec2::new(0.5, 0.5);
+        group.transform.position = Vec3::new(300.0, 200.0, 0.0);
+        group.transform.rotation = Vec3::new(0.0, 0.0, 90.0);
+        group.transform.scale = Vec3::new(2.0, 1.0, 1.0);
+        scene.add_node(group).unwrap();
+        let mut child = Node::rect(id("child"), Vec2::new(20.0, 10.0));
+        child.anchor_mode = AnchorMode::Pivot;
+        child.parent = Some(id("group"));
+        child.transform.anchor = Vec2::new(0.5, 0.5);
+        child.transform.position = Vec3::new(10.0, 0.0, 0.0);
+        scene.add_node(child).unwrap();
+        let child_bounds = scene.world_bounds(&id("child")).unwrap().unwrap();
+        assert!((child_bounds.x - 295.0).abs() < 1.0e-4, "x {}", child_bounds.x);
+        assert!((child_bounds.y - 200.0).abs() < 1.0e-4, "y {}", child_bounds.y);
+        assert!((child_bounds.width - 10.0).abs() < 1.0e-4);
+        assert!((child_bounds.height - 40.0).abs() < 1.0e-4);
     }
 
     #[test]

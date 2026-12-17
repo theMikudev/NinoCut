@@ -58,6 +58,8 @@ impl AnimationClip {
                 if compare(keyframe.time, self.duration) == Ordering::Greater {
                     return Err(AnimError::KeyframeOutOfRange {
                         path: channel.path.clone(),
+                        keyframe_time: keyframe.time,
+                        clip_duration: self.duration,
                     });
                 }
             }
@@ -72,13 +74,15 @@ impl AnimationClip {
                 path: channel.path,
             });
         }
-        if channel
+        if let Some(keyframe) = channel
             .keyframes
             .iter()
-            .any(|keyframe| compare(keyframe.time, self.duration) == Ordering::Greater)
+            .find(|keyframe| compare(keyframe.time, self.duration) == Ordering::Greater)
         {
             return Err(AnimError::KeyframeOutOfRange {
-                path: channel.path,
+                path: channel.path.clone(),
+                keyframe_time: keyframe.time,
+                clip_duration: self.duration,
             });
         }
         self.channels.push(channel);
@@ -217,7 +221,9 @@ mod tests {
     use serde_json::json;
 
     use super::AnimationClip;
-    use crate::{AnimationChannel, AnimError, AnimValue, ClipId, Keyframe, PropertyPath};
+    use crate::{
+        AnimationChannel, AnimError, AnimValue, ChannelModifier, ClipId, Keyframe, PropertyPath,
+    };
 
     fn time(numerator: i64, denominator: i64) -> Time {
         Time::new(numerator, denominator).unwrap()
@@ -288,10 +294,80 @@ mod tests {
             vec![Keyframe::new(time(2, 1), AnimValue::scalar(1.0))],
         )
         .unwrap();
+        let error = clip.add_channel(channel).unwrap_err();
         assert!(matches!(
-            clip.add_channel(channel),
-            Err(AnimError::KeyframeOutOfRange { .. })
+            error,
+            AnimError::KeyframeOutOfRange {
+                keyframe_time,
+                clip_duration,
+                ..
+            } if keyframe_time == time(2, 1) && clip_duration == time(1, 1)
         ));
+        assert_eq!(error.code(), "keyframe_out_of_range");
+        let message = error.to_string();
+        assert!(message.contains("opacity"), "message: {message}");
+        assert!(message.contains("2/1"), "message: {message}");
+        assert!(message.contains("1/1"), "message: {message}");
+        assert!(message.contains("move the keyframe"), "message: {message}");
+        assert!(message.contains("extend the clip"), "message: {message}");
+
+        let over = AnimationClip {
+            id: ClipId::new("over").unwrap(),
+            name: "Over".to_owned(),
+            start: Time::ZERO,
+            duration: time(1, 1),
+            channels: vec![AnimationChannel {
+                path: PropertyPath::Opacity,
+                keyframes: vec![Keyframe::new(time(3, 2), AnimValue::scalar(0.5))],
+                modifiers: vec![],
+            }],
+        };
+        let error = over.validate().unwrap_err();
+        assert!(matches!(error, AnimError::KeyframeOutOfRange { .. }));
+    }
+
+    #[test]
+    fn clip_evaluation_applies_loop_modifier_for_whole_clip_time() {
+        let channel = AnimationChannel::new(
+            PropertyPath::Opacity,
+            vec![
+                Keyframe::new(time(0, 1), AnimValue::scalar(0.0)),
+                Keyframe::new(time(1, 1), AnimValue::scalar(10.0)),
+            ],
+        )
+        .unwrap()
+        .with_modifiers(vec![ChannelModifier::looped(None)])
+        .unwrap();
+        let mut clip =
+            AnimationClip::new(ClipId::new("loop").unwrap(), "Loop", time(3, 1)).unwrap();
+        clip.start = time(1, 1);
+        clip.add_channel(channel).unwrap();
+
+        let sample = clip
+            .evaluate_at_time(time(7, 2))
+            .unwrap()
+            .expect("inside clip");
+        assert_eq!(
+            sample.get(&PropertyPath::Opacity),
+            Some(&AnimValue::scalar(5.0))
+        );
+        let sample = clip
+            .evaluate_at_time(time(3, 1))
+            .unwrap()
+            .expect("inside clip");
+        assert_eq!(
+            sample.get(&PropertyPath::Opacity),
+            Some(&AnimValue::scalar(10.0))
+        );
+        let sample = clip
+            .evaluate_at_time(time(4, 1))
+            .unwrap()
+            .expect("inside clip inclusive end");
+        assert_eq!(
+            sample.get(&PropertyPath::Opacity),
+            Some(&AnimValue::scalar(10.0))
+        );
+        assert!(clip.evaluate_at_time(time(5, 1)).unwrap().is_none());
     }
 
     #[test]

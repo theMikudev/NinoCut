@@ -24,7 +24,7 @@ use ninocut_render::{
 };
 use ninocut_scene::{
     flatten_path, Effect, Gradient, GradientKind, ImageFit, Mask, Material, Node, NodeKind,
-    PathCommand, PathFillRule, RadialShape as SceneRadialShape, Scene,
+    PathCommand, PathFillRule, RadialShape as SceneRadialShape, Scene, TextBoxSize,
 };
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -652,8 +652,14 @@ impl FrameExporter<'_> {
                     let mut meta = Map::new();
                     meta.insert("content".to_owned(), json!(content));
                     meta.insert("style".to_owned(), to_json(style)?);
-                    if let Some(size) = box_size {
-                        meta.insert("box_size".to_owned(), json!([size.x, size.y]));
+                    match box_size {
+                        Some(TextBoxSize::Fixed(size)) => {
+                            meta.insert("box_size".to_owned(), json!([size.x, size.y]));
+                        }
+                        Some(TextBoxSize::Auto) => {
+                            meta.insert("box_size".to_owned(), json!("auto"));
+                        }
+                        None => {}
                     }
                     extra.insert("text".to_owned(), Value::Object(meta));
                     let paints = !content.trim().is_empty()

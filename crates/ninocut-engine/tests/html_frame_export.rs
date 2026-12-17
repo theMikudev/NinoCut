@@ -14,7 +14,7 @@ use ninocut_html::{ForcedStates, InteractionState};
 use ninocut_render::{Backend, Frame};
 use ninocut_scene::{
     Effect, Gradient, GradientStop, Mask, MaskId, MaskMode, MaskShape, Node, NodeKind,
-    PathCommand, PathFillRule, RadialShape, Scene, Stroke, StrokeGradient,
+    PathCommand, PathFillRule, RadialShape, Scene, Stroke, StrokeGradient, TextBoxSize,
 };
 use ninocut_text::FontBook;
 use serde_json::Value;
@@ -162,7 +162,7 @@ fn exports_current_frame_with_metadata_and_per_node_fallbacks() {
         NodeKind::Text {
             content: "Hi".to_owned(),
             style: ninocut_scene::TextStyle::default(),
-            box_size: Some(Vec2::new(80.0, 40.0)),
+            box_size: Some(TextBoxSize::Fixed(Vec2::new(80.0, 40.0))),
         },
     );
     text.transform.position = Vec3::new(40.0, 10.0, 0.0);
@@ -553,7 +553,7 @@ fn text_and_metadata_escape_markup_comments_and_remote_urls() {
         NodeKind::Text {
             content: content.to_owned(),
             style: ninocut_scene::TextStyle::default(),
-            box_size: Some(Vec2::new(120.0, 60.0)),
+            box_size: Some(TextBoxSize::Fixed(Vec2::new(120.0, 60.0))),
         },
     );
     text.name = malicious_name.to_owned();

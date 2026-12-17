@@ -17,9 +17,9 @@ mod timeline;
 mod time_util;
 mod value;
 
-pub use channel::{AnimationChannel, Keyframe};
+pub use channel::{AnimationChannel, ChannelModifier, ChannelModifierKind, Keyframe};
 pub use clip::{AnimationClip, AnimationSample};
-pub use easing::Easing;
+pub use easing::{parse_easing, Easing};
 pub use error::AnimError;
 pub use id::{ClipId, TrackId};
 pub use presets::{fade_in, fade_out, pop_in, slide_in};

@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use ninocut_core::Time;
+
 use crate::{PropertyPath, ValueKind};
 
 /// Machine-readable failure from the animation and timeline model.
@@ -45,6 +47,12 @@ pub enum AnimError {
     },
     KeyframeOutOfRange {
         path: PropertyPath,
+        keyframe_time: Time,
+        clip_duration: Time,
+    },
+    InvalidChannelModifier {
+        path: PropertyPath,
+        reason: &'static str,
     },
     ValueTypeMismatch {
         path: PropertyPath,
@@ -135,6 +143,7 @@ impl AnimError {
             Self::DuplicateKeyframeTime { .. } => "duplicate_keyframe_time",
             Self::UnsortedKeyframes { .. } => "unsorted_keyframes",
             Self::KeyframeOutOfRange { .. } => "keyframe_out_of_range",
+            Self::InvalidChannelModifier { .. } => "invalid_channel_modifier",
             Self::ValueTypeMismatch { .. } => "value_type_mismatch",
             Self::InconsistentValueType { .. } => "inconsistent_value_type",
             Self::NonFiniteValue { .. } => "non_finite_value",
@@ -207,11 +216,16 @@ impl fmt::Display for AnimError {
                     "keyframes in channel '{path}' are not strictly increasing"
                 )
             }
-            Self::KeyframeOutOfRange { path } => {
-                write!(
-                    formatter,
-                    "channel '{path}' has a keyframe outside the clip duration"
-                )
+            Self::KeyframeOutOfRange {
+                path,
+                keyframe_time,
+                clip_duration,
+            } => write!(
+                formatter,
+                "channel '{path}' has a keyframe at {keyframe_time} outside the clip duration {clip_duration}; move the keyframe or extend the clip"
+            ),
+            Self::InvalidChannelModifier { path, reason } => {
+                write!(formatter, "channel '{path}' has an invalid modifier: {reason}")
             }
             Self::ValueTypeMismatch {
                 path,

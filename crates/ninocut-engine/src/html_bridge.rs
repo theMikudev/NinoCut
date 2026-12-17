@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use ninocut_core::{NodeId, Rect, Vec2, Vec3};
 use ninocut_html::layout::{BoxId, BoxKind, LayoutBox, TextMeasurer, TextMetrics};
-use ninocut_scene::{CornerRadii, Node, NodeKind, Scene, TextAlign as SceneTextAlign, TextStyle as SceneTextStyle};
+use ninocut_scene::{CornerRadii, Node, NodeKind, Scene, TextAlign as SceneTextAlign, TextStyle as SceneTextStyle, TextBoxSize};
 use ninocut_html::style::{
     BackgroundImage, ComputedStyle, GradientStop as HtmlGradientStop, Overflow,
     RadialShape as HtmlRadialShape, TransformOp, TextAlign as HtmlTextAlign, TextStyle as HtmlTextStyle,
@@ -300,10 +300,10 @@ fn materialize_box(
                     NodeKind::Text {
                         content: line.text.clone(),
                         style: scene_text_style(&run.style, line.rect.width.max(1.0)),
-                        box_size: Some(Vec2::new(
+                        box_size: Some(TextBoxSize::Fixed(Vec2::new(
                             line.rect.width.max(1.0),
                             line.rect.height.max(1.0),
-                        )),
+                        ))),
                     },
                 );
                 node.transform.position = Vec3::new(

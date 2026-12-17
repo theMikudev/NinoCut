@@ -488,7 +488,7 @@ fn node_kinds_hierarchy_properties_and_effects() {
     assert_eq!(text["node"]["style"]["font_family"], "Grotesk");
     assert_eq!(text["node"]["style"]["align"], "center");
     assert_eq!(text["node"]["style"]["max_width"], 200.0);
-    assert_eq!(text["node"]["box_size"]["x"], 220.0);
+    assert_eq!(text["node"]["box_size"], serde_json::json!([220.0, 80.0]));
     let text_updated = harness.ok(&with_project(
         &[
             "node", "update", "title", "--content", "Hi", "--clear-max-width", "--clear-box",

@@ -3090,7 +3090,7 @@ mod tests {
                     color: Color::WHITE,
                     ..Default::default()
                 },
-                box_size: Some(Vec2::new(200.0, 60.0)),
+                box_size: Some(ninocut_scene::TextBoxSize::Fixed(Vec2::new(200.0, 60.0))),
             },
         );
         node.transform.position = Vec3::new(10.0, 10.0, 0.0);

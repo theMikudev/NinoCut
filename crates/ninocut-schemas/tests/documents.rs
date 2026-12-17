@@ -4,8 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ninocut_anim::{
-    AnimValue, AnimationChannel, AnimationClip, ClipId, ClipKind, Easing, Keyframe, Marker,
-    PropertyPath, Timeline, TimelineClip, Track, TrackKind, TrackId, Transition, TransitionKind,
+    AnimValue, AnimationChannel, AnimationClip, ChannelModifier, ClipId, ClipKind, Easing,
+    Keyframe, Marker, PropertyPath, Timeline, TimelineClip, Track, TrackKind, TrackId,
+    Transition, TransitionKind,
 };
 use ninocut_core::{
     AssetId, BlendMode, Color, ErrorCode, ErrorInfo, FrameRate, NodeId, Time, Transform, Vec2,
@@ -17,8 +18,8 @@ use ninocut_plugins::{
     MARKETPLACE_INDEX_SCHEMA, PLUGIN_SCHEMA,
 };
 use ninocut_scene::{
-    CornerRadii, Effect, Gradient, GradientStop, ImageFit, Mask, MaskId, MaskShape, Node,
-    NodeKind, PathCommand, PathFillRule, Scene, Stroke, TextAlign, TextStyle,
+    AnchorMode, CornerRadii, Effect, Gradient, GradientStop, ImageFit, Mask, MaskId, MaskShape,
+    Node, NodeKind, PathCommand, PathFillRule, Scene, Stroke, TextAlign, TextStyle, TextBoxSize,
 };
 use ninocut_schemas::{schema_for, validate_document, SchemaError};
 use serde_json::{json, Value};
@@ -128,6 +129,7 @@ fn fixture_scene() -> Scene {
         },
     );
     rect.parent = Some(node_id("root"));
+    rect.anchor_mode = AnchorMode::Pivot;
     rect.blend_mode = BlendMode::Overlay;
     rect.material.fill = Some(Color::new(0.9, 0.2, 0.1, 1.0));
     rect.material.stroke = Some(Stroke {
@@ -174,7 +176,7 @@ fn fixture_scene() -> Scene {
                 align: TextAlign::Center,
                 max_width: Some(800.0),
             },
-            box_size: Some(Vec2::new(800.0, 120.0)),
+            box_size: Some(TextBoxSize::Fixed(Vec2::new(800.0, 120.0))),
         },
     );
     text.parent = Some(node_id("root"));
@@ -381,6 +383,75 @@ fn fixture_scene() -> Scene {
         .expect("generic channel"),
     )
     .expect("generic");
+    clip.add_channel(
+        AnimationChannel::new(
+            PropertyPath::StyleColor,
+            vec![Keyframe::new(
+                time(0, 1),
+                AnimValue::color(Color::new(1.0, 1.0, 1.0, 1.0)),
+            )],
+        )
+        .expect("style color channel"),
+    )
+    .expect("style color");
+    clip.add_channel(
+        AnimationChannel::new(
+            PropertyPath::FontSize,
+            vec![Keyframe::new(time(0, 1), AnimValue::scalar(24.0))],
+        )
+        .expect("font size channel"),
+    )
+    .expect("font size");
+    clip.add_channel(
+        AnimationChannel::new(
+            PropertyPath::LetterSpacing,
+            vec![Keyframe::new(time(0, 1), AnimValue::scalar(0.5))],
+        )
+        .expect("letter spacing channel"),
+    )
+    .expect("letter spacing");
+    clip.add_channel(
+        AnimationChannel::new(
+            PropertyPath::Size,
+            vec![
+                Keyframe::new(time(0, 1), AnimValue::vec2(Vec2::new(10.0, 20.0))),
+                Keyframe::new(time(1, 1), AnimValue::vec2(Vec2::new(30.0, 40.0))),
+            ],
+        )
+        .expect("size channel")
+        .with_modifiers(vec![ChannelModifier::looped(Some(2))])
+        .expect("loop modifier"),
+    )
+    .expect("size");
+    clip.add_channel(
+        AnimationChannel::new(
+            PropertyPath::CornerRadius,
+            vec![Keyframe::new(time(0, 1), AnimValue::scalar(4.0))],
+        )
+        .expect("corner radius channel"),
+    )
+    .expect("corner radius");
+    clip.add_channel(
+        AnimationChannel::new(
+            PropertyPath::StrokeWidth,
+            vec![Keyframe::new(time(0, 1), AnimValue::scalar(2.0))],
+        )
+        .expect("stroke width channel")
+        .with_modifiers(vec![ChannelModifier::ping_pong(None)])
+        .expect("ping pong modifier"),
+    )
+    .expect("stroke width");
+    clip.add_channel(
+        AnimationChannel::new(
+            PropertyPath::StrokeColor,
+            vec![Keyframe::new(
+                time(0, 1),
+                AnimValue::color(Color::new(0.0, 1.0, 0.0, 1.0)),
+            )],
+        )
+        .expect("stroke color channel"),
+    )
+    .expect("stroke color");
     scene
         .attach_animation(&node_id("rect"), clip)
         .expect("attach animation");
@@ -606,6 +677,94 @@ fn scene_documents_with_every_node_kind_validate() {
     validate("scene", &minimal_document);
     assert!(minimal_document.get("metadata").is_none());
     assert_eq!(minimal_document["nodes"].as_object().unwrap().len(), 0);
+}
+
+#[test]
+fn m23_additive_scene_fields_and_aliases_validate_and_round_trip() {
+    let mut document: Value = serde_json::from_str(
+        &fixture_scene().to_json().expect("scene JSON"),
+    )
+    .expect("scene value");
+    document["nodes"]["rect"]["anchor_mode"] = json!("pivot");
+    document["nodes"]["text"]["box_size"] = json!("auto");
+    document["nodes"]["path"]["fill_rule"] = json!("even-odd");
+    validate("scene", &document);
+
+    let parsed = Scene::from_json(&document.to_string()).expect("aliases parse");
+    let canonical = parsed.to_json().expect("canonical JSON");
+    let canonical_value: Value = serde_json::from_str(&canonical).expect("canonical value");
+    validate("scene", &canonical_value);
+    assert_eq!(canonical_value["nodes"]["rect"]["anchor_mode"], json!("pivot"));
+    assert_eq!(canonical_value["nodes"]["text"]["box_size"], json!("auto"));
+    assert_eq!(canonical_value["nodes"]["path"]["fill_rule"], json!("even_odd"));
+
+    for fill_rule in ["non_zero", "nonzero", "non-zero", "even_odd", "evenodd", "even-odd"] {
+        let mut alias = document.clone();
+        alias["nodes"]["path"]["fill_rule"] = json!(fill_rule);
+        validate("scene", &alias);
+    }
+    for box_size in [json!("auto"), json!([800.0, 120.0]), json!({"x": 800.0, "y": 120.0})] {
+        let mut alias = document.clone();
+        alias["nodes"]["text"]["box_size"] = box_size;
+        validate("scene", &alias);
+    }
+}
+
+#[test]
+fn m23_invalid_scene_and_animation_fields_are_rejected() {
+    let document: Value = serde_json::from_str(
+        &fixture_scene().to_json().expect("scene JSON"),
+    )
+    .expect("scene value");
+    validate("scene", &document);
+
+    let mutations: Vec<(&str, Value)> = vec![
+        ("anchor_mode", json!("center")),
+        ("box_size_string", json!("fixed")),
+        ("box_size_short", json!([800.0])),
+        ("box_size_long", json!([800.0, 120.0, 1.0])),
+        ("box_size_negative", json!([-1.0, 120.0])),
+        ("fill_rule", json!("winding")),
+    ];
+    for (label, value) in mutations {
+        let mut bad = document.clone();
+        match label {
+            "anchor_mode" => bad["nodes"]["rect"]["anchor_mode"] = value,
+            "fill_rule" => bad["nodes"]["path"]["fill_rule"] = value,
+            _ => bad["nodes"]["text"]["box_size"] = value,
+        }
+        let error = validate_document("scene", &bad)
+            .expect_err(&format!("scene should reject {label}"));
+        assert!(matches!(error, SchemaError::InvalidDocument { .. }));
+    }
+
+    let mut bad_path = document.clone();
+    bad_path["animations"]["rect"][0]["channels"][0]["path"] =
+        json!({"channel": "style_shadow"});
+    assert!(validate_document("scene", &bad_path).is_err());
+
+    let mut two_modifiers = document.clone();
+    two_modifiers["animations"]["rect"][0]["channels"][0]["modifiers"] = json!([
+        {"type": "loop"},
+        {"type": "ping_pong"}
+    ]);
+    assert!(validate_document("scene", &two_modifiers).is_err());
+
+    let mut zero_count = document.clone();
+    zero_count["animations"]["rect"][0]["channels"][0]["modifiers"] = json!([
+        {"type": "loop", "count": 0}
+    ]);
+    assert!(validate_document("scene", &zero_count).is_err());
+
+    let mut unknown_modifier = document.clone();
+    unknown_modifier["animations"]["rect"][0]["channels"][0]["modifiers"] =
+        json!([{"type": "bounce"}]);
+    assert!(validate_document("scene", &unknown_modifier).is_err());
+
+    let mut extra_modifier_field = document.clone();
+    extra_modifier_field["animations"]["rect"][0]["channels"][0]["modifiers"] =
+        json!([{"type": "loop", "extra": 1}]);
+    assert!(validate_document("scene", &extra_modifier_field).is_err());
 }
 
 #[test]

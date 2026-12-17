@@ -22,6 +22,13 @@ pub enum PropertyPath {
     Visible,
     FillColor,
     Transform,
+    StyleColor,
+    FontSize,
+    LetterSpacing,
+    Size,
+    CornerRadius,
+    StrokeWidth,
+    StrokeColor,
     GenericScalar(String),
     GenericColor(String),
     GenericTransform(String),
@@ -37,6 +44,13 @@ impl PropertyPath {
             Self::Visible => ValueKind::Bool,
             Self::FillColor => ValueKind::Color,
             Self::Transform => ValueKind::Transform,
+            Self::StyleColor => ValueKind::Color,
+            Self::FontSize => ValueKind::Scalar,
+            Self::LetterSpacing => ValueKind::Scalar,
+            Self::Size => ValueKind::Vec2,
+            Self::CornerRadius => ValueKind::Scalar,
+            Self::StrokeWidth => ValueKind::Scalar,
+            Self::StrokeColor => ValueKind::Color,
             Self::GenericScalar(_) => ValueKind::Scalar,
             Self::GenericColor(_) => ValueKind::Color,
             Self::GenericTransform(_) => ValueKind::Transform,
@@ -69,6 +83,13 @@ impl fmt::Display for PropertyPath {
             Self::Visible => formatter.write_str("visible"),
             Self::FillColor => formatter.write_str("fill_color"),
             Self::Transform => formatter.write_str("transform"),
+            Self::StyleColor => formatter.write_str("style.color"),
+            Self::FontSize => formatter.write_str("style.font_size"),
+            Self::LetterSpacing => formatter.write_str("style.letter_spacing"),
+            Self::Size => formatter.write_str("size"),
+            Self::CornerRadius => formatter.write_str("corner_radius"),
+            Self::StrokeWidth => formatter.write_str("stroke.width"),
+            Self::StrokeColor => formatter.write_str("stroke.color"),
             Self::GenericScalar(name) => write!(formatter, "generic.scalar:{name}"),
             Self::GenericColor(name) => write!(formatter, "generic.color:{name}"),
             Self::GenericTransform(name) => write!(formatter, "generic.transform:{name}"),
@@ -91,6 +112,13 @@ mod tests {
         assert_eq!(PropertyPath::Visible.expected_kind(), ValueKind::Bool);
         assert_eq!(PropertyPath::FillColor.expected_kind(), ValueKind::Color);
         assert_eq!(PropertyPath::Transform.expected_kind(), ValueKind::Transform);
+        assert_eq!(PropertyPath::StyleColor.expected_kind(), ValueKind::Color);
+        assert_eq!(PropertyPath::FontSize.expected_kind(), ValueKind::Scalar);
+        assert_eq!(PropertyPath::LetterSpacing.expected_kind(), ValueKind::Scalar);
+        assert_eq!(PropertyPath::Size.expected_kind(), ValueKind::Vec2);
+        assert_eq!(PropertyPath::CornerRadius.expected_kind(), ValueKind::Scalar);
+        assert_eq!(PropertyPath::StrokeWidth.expected_kind(), ValueKind::Scalar);
+        assert_eq!(PropertyPath::StrokeColor.expected_kind(), ValueKind::Color);
         assert_eq!(
             PropertyPath::GenericScalar("glow".to_owned()).expected_kind(),
             ValueKind::Scalar
@@ -124,5 +152,53 @@ mod tests {
         assert_eq!(back, path);
         assert_eq!(path.to_string(), "generic.color:stroke");
         assert_eq!(PropertyPath::Position.to_string(), "transform.position");
+    }
+
+    #[test]
+    fn typed_extended_paths_round_trip_display_and_order() {
+        let cases = [
+            (PropertyPath::StyleColor, "style_color", "style.color"),
+            (PropertyPath::FontSize, "font_size", "style.font_size"),
+            (PropertyPath::LetterSpacing, "letter_spacing", "style.letter_spacing"),
+            (PropertyPath::Size, "size", "size"),
+            (PropertyPath::CornerRadius, "corner_radius", "corner_radius"),
+            (PropertyPath::StrokeWidth, "stroke_width", "stroke.width"),
+            (PropertyPath::StrokeColor, "stroke_color", "stroke.color"),
+        ];
+        for (path, channel, display) in cases {
+            assert_eq!(path.to_string(), display);
+            let json = serde_json::to_value(&path).unwrap();
+            assert_eq!(json, serde_json::json!({ "channel": channel }));
+            let back: PropertyPath = serde_json::from_value(json).unwrap();
+            assert_eq!(back, path);
+        }
+        let mut ordered = vec![
+            PropertyPath::StrokeColor,
+            PropertyPath::Size,
+            PropertyPath::Opacity,
+            PropertyPath::StyleColor,
+            PropertyPath::GenericScalar("z".to_owned()),
+            PropertyPath::Position,
+            PropertyPath::FontSize,
+            PropertyPath::CornerRadius,
+            PropertyPath::LetterSpacing,
+            PropertyPath::StrokeWidth,
+        ];
+        ordered.sort();
+        assert_eq!(
+            ordered,
+            vec![
+                PropertyPath::Position,
+                PropertyPath::Opacity,
+                PropertyPath::StyleColor,
+                PropertyPath::FontSize,
+                PropertyPath::LetterSpacing,
+                PropertyPath::Size,
+                PropertyPath::CornerRadius,
+                PropertyPath::StrokeWidth,
+                PropertyPath::StrokeColor,
+                PropertyPath::GenericScalar("z".to_owned()),
+            ]
+        );
     }
 }

@@ -4,7 +4,7 @@ use ninocut_core::{AssetId, Color, ErrorCode, ErrorInfo, NodeId, Transform, Vec2
 use ninocut_scene::{
     CornerRadii, Effect, Gradient, GradientStop, ImageFit, Mask, MaskId, MaskMode,
     MaskShape, Node, NodeKind, PathCommand, PathFillRule, RadialShape, Stroke, StrokeGradient,
-    TextAlign,
+    TextAlign, TextBoxSize,
 };
 use serde_json::{json, Value};
 
@@ -1256,7 +1256,7 @@ fn apply_node_edits(
             if edit.clear_box {
                 *box_size = None;
             } else if let Some(value) = &edit.box_size {
-                *box_size = Some(parse_size(value, "box size")?);
+                *box_size = Some(TextBoxSize::Fixed(parse_size(value, "box size")?));
             }
         }
         NodeKind::Video {

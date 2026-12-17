@@ -1,7 +1,10 @@
 //! Vector path geometry with deterministic polyline/cubic flattening.
 
+use std::fmt;
+
 use ninocut_core::{NodeId, Rect, Vec2};
-use serde::{Deserialize, Serialize};
+use serde::de::{self, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::SceneError;
 
@@ -25,12 +28,68 @@ pub enum PathCommand {
 }
 
 /// Fill rule for a vector path node.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+///
+/// Serialization is canonical `non_zero`/`even_odd`. Deserialization also
+/// accepts `nonzero`, `non-zero`, `evenodd`, and `even-odd`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PathFillRule {
     #[default]
     NonZero,
     EvenOdd,
+}
+
+impl PathFillRule {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NonZero => "non_zero",
+            Self::EvenOdd => "even_odd",
+        }
+    }
+}
+
+impl Serialize for PathFillRule {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for PathFillRule {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct PathFillRuleVisitor;
+
+        impl Visitor<'_> for PathFillRuleVisitor {
+            type Value = PathFillRule;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str(
+                    "non_zero, nonzero, non-zero, even_odd, evenodd, or even-odd",
+                )
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                match value {
+                    "non_zero" | "nonzero" | "non-zero" => Ok(PathFillRule::NonZero),
+                    "even_odd" | "evenodd" | "even-odd" => Ok(PathFillRule::EvenOdd),
+                    other => Err(E::unknown_variant(
+                        other,
+                        &["non_zero", "even_odd"],
+                    )),
+                }
+            }
+        }
+
+        deserializer.deserialize_str(PathFillRuleVisitor)
+    }
 }
 
 /// One flattened contour in node-local coordinates.
@@ -264,7 +323,7 @@ pub(crate) fn validate_path(commands: &[PathCommand], id: &NodeId) -> Result<(),
 mod tests {
     use ninocut_core::{NodeId, Vec2};
 
-    use super::{flatten_path, validate_path, PathCommand, PATH_CUBIC_SEGMENTS};
+    use super::{flatten_path, validate_path, PathCommand, PathFillRule, PATH_CUBIC_SEGMENTS};
 
     fn id() -> NodeId {
         NodeId::new("path").unwrap()
@@ -308,6 +367,31 @@ mod tests {
         assert_eq!(flat.contours[0].points.len(), 1 + PATH_CUBIC_SEGMENTS);
         let bounds = flat.bounds().unwrap();
         assert!((bounds.height - 7.5).abs() < 0.01, "height {}", bounds.height);
+    }
+
+    #[test]
+    fn fill_rule_aliases_parse_and_serialize_canonically() {
+        for alias in ["non_zero", "nonzero", "non-zero"] {
+            let parsed: PathFillRule =
+                serde_json::from_str(&format!("\"{alias}\"")).unwrap();
+            assert_eq!(parsed, PathFillRule::NonZero);
+            assert_eq!(
+                serde_json::to_string(&parsed).unwrap(),
+                "\"non_zero\""
+            );
+        }
+        for alias in ["even_odd", "evenodd", "even-odd"] {
+            let parsed: PathFillRule =
+                serde_json::from_str(&format!("\"{alias}\"")).unwrap();
+            assert_eq!(parsed, PathFillRule::EvenOdd);
+            assert_eq!(
+                serde_json::to_string(&parsed).unwrap(),
+                "\"even_odd\""
+            );
+        }
+        assert!(serde_json::from_str::<PathFillRule>("\"winding\"").is_err());
+        assert!(serde_json::from_str::<PathFillRule>("1").is_err());
+        assert_eq!(PathFillRule::default(), PathFillRule::NonZero);
     }
 
     #[test]

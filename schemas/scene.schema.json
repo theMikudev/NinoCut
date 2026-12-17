@@ -488,6 +488,9 @@
                 "$ref": "#/$defs/mask"
               }
             },
+            "anchor_mode": {
+              "$ref": "#/$defs/anchor_mode"
+            },
             "kind": {
               "const": "group"
             }
@@ -557,6 +560,9 @@
               "items": {
                 "$ref": "#/$defs/mask"
               }
+            },
+            "anchor_mode": {
+              "$ref": "#/$defs/anchor_mode"
             },
             "kind": {
               "const": "rect"
@@ -633,6 +639,9 @@
                 "$ref": "#/$defs/mask"
               }
             },
+            "anchor_mode": {
+              "$ref": "#/$defs/anchor_mode"
+            },
             "kind": {
               "const": "ellipse"
             },
@@ -706,6 +715,9 @@
               "items": {
                 "$ref": "#/$defs/mask"
               }
+            },
+            "anchor_mode": {
+              "$ref": "#/$defs/anchor_mode"
             },
             "kind": {
               "const": "image"
@@ -786,6 +798,9 @@
                 "$ref": "#/$defs/mask"
               }
             },
+            "anchor_mode": {
+              "$ref": "#/$defs/anchor_mode"
+            },
             "kind": {
               "const": "text"
             },
@@ -796,7 +811,18 @@
               "$ref": "#/$defs/text_style"
             },
             "box_size": {
-              "$ref": "#/$defs/size2"
+              "description": "Fixed box [width, height], \"auto\" for auto-size, or a legacy {\"x\", \"y\"} object; omitting box_size also means auto-size.",
+              "oneOf": [
+                {
+                  "const": "auto"
+                },
+                {
+                  "$ref": "#/$defs/size2_array"
+                },
+                {
+                  "$ref": "#/$defs/size2"
+                }
+              ]
             }
           },
           "additionalProperties": false
@@ -868,6 +894,9 @@
               "items": {
                 "$ref": "#/$defs/mask"
               }
+            },
+            "anchor_mode": {
+              "$ref": "#/$defs/anchor_mode"
             },
             "kind": {
               "const": "video"
@@ -962,6 +991,9 @@
                 "$ref": "#/$defs/mask"
               }
             },
+            "anchor_mode": {
+              "$ref": "#/$defs/anchor_mode"
+            },
             "kind": {
               "const": "html"
             },
@@ -1037,6 +1069,9 @@
                 "$ref": "#/$defs/mask"
               }
             },
+            "anchor_mode": {
+              "$ref": "#/$defs/anchor_mode"
+            },
             "kind": {
               "const": "mesh3d"
             },
@@ -1076,6 +1111,9 @@
               "type": "array",
               "maxItems": 64,
               "items": { "$ref": "#/$defs/mask" }
+            },
+            "anchor_mode": {
+              "$ref": "#/$defs/anchor_mode"
             },
             "kind": { "const": "path" },
             "commands": {
@@ -1173,6 +1211,90 @@
           "properties": {
             "channel": {
               "const": "transform"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "channel"
+          ],
+          "properties": {
+            "channel": {
+              "const": "style_color"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "channel"
+          ],
+          "properties": {
+            "channel": {
+              "const": "font_size"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "channel"
+          ],
+          "properties": {
+            "channel": {
+              "const": "letter_spacing"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "channel"
+          ],
+          "properties": {
+            "channel": {
+              "const": "size"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "channel"
+          ],
+          "properties": {
+            "channel": {
+              "const": "corner_radius"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "channel"
+          ],
+          "properties": {
+            "channel": {
+              "const": "stroke_width"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "channel"
+          ],
+          "properties": {
+            "channel": {
+              "const": "stroke_color"
             }
           },
           "additionalProperties": false
@@ -1397,7 +1519,37 @@
       ]
     },
     "path_fill_rule": {
-      "enum": ["non_zero", "even_odd"]
+      "description": "Canonical serialization is non_zero or even_odd; input also accepts nonzero, non-zero, evenodd, and even-odd.",
+      "enum": ["non_zero", "nonzero", "non-zero", "even_odd", "evenodd", "even-odd"]
+    },
+    "anchor_mode": {
+      "description": "Anchor semantics: legacy is the default and is omitted in serialized JSON; pivot treats transform.position as the normalized pivot inside the intrinsic box.",
+      "enum": ["legacy", "pivot"]
+    },
+    "size2_array": {
+      "type": "array",
+      "description": "Canonical [width, height] pair for text box_size.",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "number",
+        "minimum": 0
+      }
+    },
+    "channel_modifier": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "enum": ["loop", "ping_pong"]
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        }
+      },
+      "additionalProperties": false
     },
     "anim_value": {
       "oneOf": [
@@ -1595,6 +1747,14 @@
             "$ref": "#/$defs/keyframe"
           },
           "minItems": 1
+        },
+        "modifiers": {
+          "description": "Optional traversal modifier (at most one): loop wraps the keyframe span and ping_pong reflects it; count is the total number of traversals including the initial forward traversal.",
+          "type": "array",
+          "maxItems": 1,
+          "items": {
+            "$ref": "#/$defs/channel_modifier"
+          }
         }
       },
       "additionalProperties": false
