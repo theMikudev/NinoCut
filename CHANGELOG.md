@@ -7,6 +7,8 @@ may contain breaking changes.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-17
+
 ### Added
 
 - M23 editor ergonomics, text diagnostics, animation/render/audio controls
@@ -93,9 +95,20 @@ may contain breaking changes.
     animation.clip.import, animation.channel.set-keyframes).
   - Rewritten/expanded exactly eight bundled skills + `skills/README.md` with
     codec/render workflows, bulk authoring examples, errors/exit codes,
-    capability-path index, and skill capability coverage test requirement;
-    new `docs/codecs.md`; updated `docs/editor-cli.md`, README, ROADMAP,
-    SECURITY/security docs.
+    capability-path index, and `crates/ninocut-cli/tests/skills_coverage.rs`
+    enforcing exactly eight skills, full implemented-capability coverage, the
+    help notice/env docs, and capability metadata; new `docs/codecs.md`;
+    updated `docs/editor-cli.md`, README, ROADMAP, SECURITY/security docs.
+
+### Fixed
+
+- Loopback marketplace mock servers force accepted sockets to blocking mode
+  with timeout retries, eliminating a Windows CI race that could return a
+  spurious 404 for mock metadata requests.
+- Text clipping in fixed-size boxes now reports `text_truncated` with hidden
+  line counts and auto-size text uses measured bounds instead of estimated
+  bounds; legacy anchor behavior remains unchanged while `anchor_mode: pivot`
+  opts into single-pivot semantics.
 
 ### Changed
 

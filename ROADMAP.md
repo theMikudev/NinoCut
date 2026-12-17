@@ -768,8 +768,9 @@ text/gradient diagnostics, animation paths/modifiers/clips/shift/errors,
 render strict warnings and audio controls, split preview scaling, timeline
 audio/audio synth/audio analyze, and capabilities flags/classification;
 `docs/editor-cli.md`, eight bundled skills, changelog, and README updated.
-Branch CI results are authoritative in GitHub Actions (exact run IDs to be
-recorded when the branch workflow run completes; no local build/test claims).
+GitHub Actions verification: typography run 49953613135, CLI run
+49968167096, and full main CI run 49970683143 on `7b6cb42` all succeeded on
+Linux and Windows (Linux check/tests; Windows tests + install matrix).
 
 ### M24 - Expanded native codecs, precision AI commands, self-teaching skills (implemented)
 
@@ -806,13 +807,17 @@ and roadmap are updated.
 
 Acceptance evidence: `crates/ninocut-codec/tests/expanded_codec.rs` covers
 GIF/WebP/MP3/FLAC roundtrips, determinism, alpha/disposal/composite behavior,
-bitrate/error bounds, malformed/oversized input rejection, and probe metadata;
-M24 CLI feature tests and skill capability-path coverage accompany the
-parallel CLI implementation; this branch validates exactly eight
-`SKILL.md` files + `skills/README.md` and literal coverage of every
-implemented capability path in bundled skills. Final CI run IDs/status are
-recorded in the branch GitHub Actions run when complete; no local build/test
-commands were run per `AGENTS.md`.
+bitrate/error bounds, malformed/oversized input rejection, and probe metadata
+(workflow run 49945075379, Linux + Windows); `crates/ninocut-cli/tests/m24.rs`
+covers codec commands, asset integration, `.gif`/`.webm`/`.webp` render
+outputs, `--dry-run`, bulk node/animation imports, `node query`, and new
+capabilities metadata (workflow run 49981744220, Linux + Windows);
+`crates/ninocut-cli/tests/skills_coverage.rs` enforces exactly eight
+`SKILL.md` files + `skills/README.md`, literal coverage of every implemented
+capability path in bundled skills, the help notice/environment docs, and
+capability flag metadata. The merged tree is verified by the full main CI
+workflow (Linux check/tests and Windows tests + install matrix); no local
+build/test commands were run per `AGENTS.md`.
 
 ## 11. Status and change policy
 
@@ -862,9 +867,10 @@ commands were run per `AGENTS.md`.
 
 | Area | Evidence | Remaining |
 | --- | --- | --- |
-| M23 engine/CLI/docs | ADR 0023 implementation on main; `crates/ninocut-cli/tests/m23.rs` integration coverage for fonts status/override/help environment, anchor/pivot/bounds/show sampling, text/gradient diagnostics, animation paths/modifiers/clips/shift/errors, render strict warnings/audio controls, split preview scaling, timeline audio/audio synth/audio analyze, and capabilities flag metadata; `docs/editor-cli.md` and eight skills updated (M23 documentation commits). | Final CI run IDs to be recorded from GitHub Actions workflow history when available. |
-| M24 codec primitives | `crates/ninocut-codec/src/{gif_codec,webp,mp3,flac,probe,media}.rs`; `crates/ninocut-codec/tests/expanded_codec.rs` verifies GIF/WebP/MP3/FLAC roundtrips/determinism/limits/malformed input/probe metadata and AAC explicit bitrate. | M24 CLI integration is implemented in parallel; exact branch run IDs are added after completion. |
-| M24 docs/skills | This branch updates all eight skills + `skills/README.md`, `docs/editor-cli.md`, new `docs/codecs.md` (formats, matrix, limits, CLI, render formats, asset support), README, ROADMAP, CHANGELOG, SECURITY/security docs; skills include a literal capability-path index covering all implemented capability paths (including get-skills) plus the 9 M24 paths (codec.gif/webp/mp3/flac/capabilities, node.import, node.query, animation.clip.import, animation.channel.set-keyframes). | M24 CLI feature tests/skill coverage test and final branch CI run IDs depend on the parallel CLI implementation; no local builds/tests run. |
+| M23 engine/CLI/docs | ADR 0023 implementation and reconciliation on main; `tests/m23.rs` integration coverage (fonts/status/help, anchor/pivot/bounds/show sampling, text/gradient diagnostics, animation paths/modifiers/clips/shift/errors, render strict warnings/audio controls, split preview scaling, timeline audio, audio synth/analyze, capabilities flags); typography engine tests; updated eight skills + `docs/editor-cli.md`; main CI run 49970683143 and branch runs 49953613135/49968167096 green on Linux and Windows. | - |
+| M24 codec primitives | `crates/ninocut-codec/src/{gif_codec,webp,mp3,flac,probe,media}.rs`; `tests/expanded_codec.rs`: GIF/WebP/MP3/FLAC roundtrips/determinism/limits/malformed input/probe metadata and AAC explicit bitrate; workflow run 49945075379 green on Linux + Windows. | - |
+| M24 CLI/integration | `tests/m24.rs`, engine asset tests, codec commands, render `.gif`/`.webm`/`.webp` + `--dry-run`, bulk node/animation imports, `node query`, capabilities metadata; workflow run 49981744220 green on Linux + Windows. | - |
+| M24 docs/skills/coverage | All eight skills + `skills/README.md`, `docs/editor-cli.md`, new `docs/codecs.md`, README, ROADMAP, CHANGELOG, SECURITY/security docs; `crates/ninocut-cli/tests/skills_coverage.rs` enforces exactly eight SKILL.md files, literal coverage of every implemented capability path, help notice/env docs, and capability flag metadata. | - |
 
 This log records evidence, not milestone completion. A milestone is complete
 only when its acceptance section says so.
