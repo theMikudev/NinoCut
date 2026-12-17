@@ -219,6 +219,12 @@ fn layer_pre_clip_bounds(
     }
     let mut bounds = match &layer.content {
         LayerContent::Group(children) => {
+            // Nested effects produce floating-point box-blur tails that reach
+            // the target's right and bottom edges; fall back to a target-sized
+            // buffer so the parent group observes the exact same pixels.
+            if children.iter().any(subtree_has_effects) {
+                return LayerBounds::FullTarget;
+            }
             let mut union: Option<PixelRect> = None;
             for child in children {
                 match layer_bounds(child, depth + 1, target_w, target_h) {
@@ -266,6 +272,11 @@ fn layer_bounds(layer: &Layer, depth: usize, target_w: u32, target_h: u32) -> La
         };
     }
     bounds
+}
+
+fn subtree_has_effects(layer: &Layer) -> bool {
+    !layer.effects.is_empty()
+        || matches!(&layer.content, LayerContent::Group(children) if children.iter().any(subtree_has_effects))
 }
 
 fn raw_content_bounds(layer: &Layer, target_w: u32, target_h: u32) -> LayerBounds {
@@ -391,6 +402,21 @@ fn expand_pixel_rect(
     let right = rect.right().saturating_add(reach).min(target_w);
     let bottom = rect.bottom().saturating_add(reach).min(target_h);
     PixelRect::new(left, top, right - left, bottom - top)
+}
+
+/// Add one pixel column/row past the right and bottom bounds (clipped to the
+/// target) to hold the first floating-point box-blur tail value. Full-target
+/// box blurs accumulate tiny sliding-sum residuals after content leaves the
+/// window; these residuals stay constant along the remaining right/bottom
+/// tail and are reproduced by clamping the extended border.
+fn extend_effect_scratch_region(
+    rect: PixelRect,
+    target_w: u32,
+    target_h: u32,
+) -> PixelRect {
+    let right = rect.right().saturating_add(1).min(target_w);
+    let bottom = rect.bottom().saturating_add(1).min(target_h);
+    PixelRect::new(rect.x, rect.y, right - rect.x, bottom - rect.y)
 }
 
 fn shift_pixel_rect(
@@ -522,14 +548,23 @@ fn paint_layer(
         return;
     }
 
-    let scratch_region = if bounded_effects && allow_effects && !layer.effects.is_empty() {
-        match layer_pre_clip_bounds(layer, depth, canvas.target_width, canvas.target_height) {
-            LayerBounds::Empty => return,
-            LayerBounds::Bounded(region) => region,
-            LayerBounds::FullTarget => canvas.region,
-        }
-    } else {
-        canvas.region
+    let bounded_support =
+        if bounded_effects && allow_effects && !layer.effects.is_empty() {
+            match layer_pre_clip_bounds(layer, depth, canvas.target_width, canvas.target_height) {
+                LayerBounds::Empty => return,
+                LayerBounds::Bounded(region) => Some(region),
+                LayerBounds::FullTarget => None,
+            }
+        } else {
+            None
+        };
+    let scratch_region = match bounded_support {
+        Some(region) => extend_effect_scratch_region(
+            region,
+            canvas.target_width,
+            canvas.target_height,
+        ),
+        None => canvas.region,
     };
     let mut scratch =
         match Canvas::blank(scratch_region, canvas.target_width, canvas.target_height) {
@@ -556,7 +591,12 @@ fn paint_layer(
         let height = scratch.region.height as usize;
         scratch.pixels = apply_effects(scratch.pixels, &layer.effects, width, height);
     }
-    composite_offscreen(canvas, &scratch, layer, opacity);
+    match bounded_support {
+        Some(support) => {
+            composite_offscreen_bounded(canvas, &scratch, layer, opacity, support);
+        }
+        None => composite_offscreen(canvas, &scratch, layer, opacity),
+    }
 }
 
 /// Paint one non-group layer (no effects) into `canvas`.
@@ -1054,6 +1094,73 @@ fn composite_offscreen(target: &mut Canvas, source: &Canvas, layer: &Layer, opac
                 }
             }
             let mut pixel = source.pixels[source.index(x, y)];
+            if !(pixel[3] > 0.0) {
+                continue;
+            }
+            pixel[3] = (pixel[3] * opacity).clamp(0.0, 1.0);
+            if pixel[3] <= 0.0 {
+                continue;
+            }
+            let index = target.index(x, y);
+            target.pixels[index] = composite(target.pixels[index], pixel, layer.blend);
+        }
+    }
+}
+
+/// Composite a bounded effect buffer, extrapolating the right/bottom tail
+/// values that a target-sized box blur produces from floating-point sliding-sum
+/// residuals. Values left of or above the effect support are exact zeros, and
+/// values beyond the right/bottom support match the last computed column/row
+/// (clamped inside the target). This preserves byte parity with the full-target
+/// algorithm without allocating target-sized effect buffers.
+fn composite_offscreen_bounded(
+    target: &mut Canvas,
+    source: &Canvas,
+    layer: &Layer,
+    opacity: f32,
+    support: PixelRect,
+) {
+    if let Some(clip) = layer.clip {
+        if !clip_is_finite(clip) {
+            return;
+        }
+    }
+    let mut left = support.x.max(target.region.x);
+    let mut top = support.y.max(target.region.y);
+    let mut right = target.region.right();
+    let mut bottom = target.region.bottom();
+    if let Some(clip) = layer.clip {
+        match pixel_bounds_in_target(clip, target.target_width, target.target_height) {
+            Some(clip_bounds) => {
+                left = left.max(clip_bounds.x);
+                top = top.max(clip_bounds.y);
+                right = right.min(clip_bounds.right());
+                bottom = bottom.min(clip_bounds.bottom());
+            }
+            None => return,
+        }
+    }
+    if left >= right || top >= bottom || source.region.is_empty() {
+        return;
+    }
+    let source_right = source.region.right() - 1;
+    let source_bottom = source.region.bottom() - 1;
+    for y in top..bottom {
+        let source_y = y.min(source_bottom);
+        for x in left..right {
+            let center_x = x as f32 + 0.5;
+            let center_y = y as f32 + 0.5;
+            if let Some(clip) = layer.clip {
+                if center_x < clip.left()
+                    || center_x > clip.right()
+                    || center_y < clip.top()
+                    || center_y > clip.bottom()
+                {
+                    continue;
+                }
+            }
+            let source_x = x.min(source_right);
+            let mut pixel = source.pixels[source.index(source_x, source_y)];
             if !(pixel[3] > 0.0) {
                 continue;
             }
@@ -2844,6 +2951,20 @@ mod tests {
             );
         assert_bounded_matches_reference(&ellipse_glow_adjust, "ellipse_glow_adjust");
 
+        let transparent_glow = DisplayList::new(96, 64).with_layer(
+            Layer::solid(
+                id("transparent-glow"),
+                Rect::new(40.0, 26.0, 8.0, 8.0),
+                Color::WHITE,
+            )
+            .with_effect(LayerEffect::Glow {
+                color: Color::from_srgba8(255, 0, 0, 255),
+                radius: 6.0,
+                intensity: 1.0,
+            }),
+        );
+        assert_bounded_matches_reference(&transparent_glow, "transparent_glow");
+
         let gradient_chain = DisplayList::new(100, 80).with_layer(
             Layer::gradient(
                 id("gradient-chain"),
@@ -3070,7 +3191,7 @@ mod tests {
         let glow_frame = CpuRenderer::render(&glow).unwrap();
         assert_eq!(glow_frame.width(), 256);
         let regions = super::take_effect_regions_for_test();
-        assert_eq!(regions, vec![crate::PixelRect::new(91, 91, 26, 26)]);
+        assert_eq!(regions, vec![crate::PixelRect::new(91, 91, 27, 27)]);
         assert!(regions[0].width * regions[0].height < 256 * 256 / 8);
 
         let blur = DisplayList::new(256, 256).with_layer(
@@ -3083,7 +3204,7 @@ mod tests {
         );
         let _ = CpuRenderer::render(&blur).unwrap();
         let regions = super::take_effect_regions_for_test();
-        assert_eq!(regions, vec![crate::PixelRect::new(94, 94, 20, 20)]);
+        assert_eq!(regions, vec![crate::PixelRect::new(94, 94, 21, 21)]);
         assert!(regions[0].width * regions[0].height < 256 * 256 / 8);
     }
 
