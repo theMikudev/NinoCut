@@ -430,6 +430,7 @@ impl StreamState {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct OggStream {
     pub serial: u32,
     pub packets: Vec<Vec<u8>>,
@@ -448,6 +449,7 @@ impl OggStream {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct OggFile {
     pub streams: Vec<OggStream>,
 }
