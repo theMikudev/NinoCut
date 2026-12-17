@@ -21,6 +21,8 @@ jobs:
       - name: Check workspace
         run: cargo check --workspace --all-targets
       - name: Test targeted crates
+        env:
+          RUST_TEST_NOCAPTURE: "1"
         run: cargo test -p ninocut-3d -p ninocut-engine -p ninocut-conformance
 
   windows-check-and-test:
@@ -35,4 +37,6 @@ jobs:
       - name: Check workspace
         run: cargo check --workspace --all-targets
       - name: Test targeted crates
+        env:
+          RUST_TEST_NOCAPTURE: "1"
         run: cargo test -p ninocut-3d -p ninocut-engine -p ninocut-conformance
