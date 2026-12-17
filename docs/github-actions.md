@@ -6,12 +6,12 @@ are clean for every job and do not require a real local Windows installation.
 ## Continuous integration (`.github/workflows/ci.yml`)
 
 Runs on pull requests (`opened`, `synchronize`, `reopened`), pushes to `main`,
-manual dispatch, and the weekly two-hour soak schedule.
+manual dispatch, and the weekly schedule.
 
-1. **Linux check and tests** (`ubuntu-latest`)
+1. **Linux check and tests** (`ubuntu-latest`, timeout 60 min)
    - `cargo check --workspace --all-targets`
-   - `cargo test --workspace`
-2. **Linux portability** (`ubuntu-22.04`)
+   - `cargo test --workspace` (GPU runtime tests skip when no adapter exists)
+2. **Linux portability** (`ubuntu-22.04`, timeout 45 min)
    - release build of `ninocut` on Ubuntu 22.04 to pin the GLIBC 2.35
      baseline
    - `scripts/check-glibc-compat.sh` fails if any required `GLIBC_X.Y`
@@ -20,10 +20,12 @@ manual dispatch, and the weekly two-hour soak schedule.
      and checks `.deb` metadata and contents with `dpkg-deb -I`/`-c`
      (including `Depends: libc6 (>= 2.35)`)
    - smoke-tests the release binary and installed `.deb` in
-     `debian:13-slim` (`version --json`, `--help`, `--get-skills --dir`)
-3. **Windows tests + install matrix** (`windows-latest`)
+     `debian:13-slim` (`version --json`, `--help`, `--get-skills --dir`
+     verifying all 8 `SKILL.md` files plus README)
+3. **Windows tests + install matrix** (`windows-latest`, timeout 60 min)
    - `cargo check --workspace --all-targets`
-   - `cargo test --workspace` (GPU tests skip without an adapter)
+   - `cargo test --workspace` (exercises Windows WARP GPU tests where the
+     runner provides an adapter; tests skip when unavailable)
    - release build of `ninocut`
    - `scripts/verify-install-matrix.ps1` (fresh install, idempotent reinstall,
      staged update, installed-engine helper self-update, failed-update rollback,
@@ -31,7 +33,9 @@ manual dispatch, and the weekly two-hour soak schedule.
    - 5-minute soak on PR/push
    - uploads `docs/install-matrix-report.json`, `docs/soak-report-ci.json`, and
      `target/release/ninocut.exe` as `ninocut-windows-evidence`
-4. **Two-hour soak** (weekly schedule or manual `workflow_dispatch`)
+4. **Two-hour soak** (`windows-latest`, timeout 180 min; runs on every push to
+   `main`, the weekly schedule, and manual `workflow_dispatch`; manual input
+   `soak_seconds` defaults to 7200 with a 60-second floor)
    - runs `cargo run -p ninocut-conformance --example soak -- --seconds 7200`
    - uploads `ninocut-soak-evidence`
 
@@ -170,6 +174,14 @@ as `Authorization: Bearer`).
   commits only that file to `main` as `github-actions[bot]` with message
   `chore: update plugin marketplace index` and pushes to `main`; unchanged
   runs finish without a commit.
+- **Suite validation in CI:** workspace tests on Linux and Windows cover the
+  official multi-effect suite contract (`schemas/plugin-suite.schema.json`
+  embedded in `ninocut-schemas`): nested effect-only manifest validation,
+  unique ids/assets, safe `.wasm` basenames, cached-index `suite: true`
+  gating, `plugin.marketplace.suite_not_indexed`, suite info/versions/install/
+  update flows, `--plugin` selection/rejection, and existing single-effect
+  compatibility. Docs/ADR 0028 and `skills/plugin-usage` are included in the
+  release skills archive.
 - **Permissions:** `contents: write` with the workflow `github.token`;
   concurrency group `plugin-marketplace-index` serializes runs without
   cancelling an in-progress run, and the job timeout is 20 minutes.

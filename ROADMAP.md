@@ -8,7 +8,7 @@
 > rasterization, resources, schemas, and the local daemon are implemented.
 > Clean Windows validation runs on GitHub-hosted `windows-latest`, context-free
 > audits passed after fixes, and code signing is waived by user decision
-> (2026-12-15). Post-1.0 milestones M12-M25 are implemented: concurrent
+> (2026-12-15). Post-1.0 milestones M12-M26 are implemented: concurrent
 > sessions, the HTML/CSS-only bridge, native codecs, the bundled offline
 > TTS/STT runtime; M16 release-artifact scope and M17 repository presentation
 > and GitHub automation; M18 current-frame HTML export with per-node raster
@@ -21,10 +21,20 @@
 > and plugin development tutorial; M23 editor ergonomics, typography/text
 > diagnostics, anchor/pivot, animatable model extensions, animation controls,
 > render strictness/audio controls, inspection values/contact sheets, and audio
-> tools; and M24 expanded native GIF/WebP/MP3/FLAC codecs, codec commands and
+> tools; M24 expanded native GIF/WebP/MP3/FLAC codecs, codec commands and
 > capabilities, render WebM/GIF/WebP plus dry-run planning, bulk node/animation
 > imports, node query, capabilities flag metadata, and rewritten/expanded
-> self-teaching skills.
+> self-teaching skills; M25 JPEG/Ogg codecs, codec convert, font list/text
+> measure, animation evaluate, and the zero-trial playbook; and M26 completion
+> of native codecs (VP8/AV1 IVF, HEVC Annex-B, ProRes MOV, Ogg Theora, WebP
+> lossy/animated, HE-AAC v1 ADTS, Ogg Vorbis encode + multichannel Ogg, MP3
+> VBR/gapless, extended FLAC, JPEG CMYK/YCCK/L12/L16), full 2D GPU parity and
+> 3D GPU PBR/light/depth parity, partial dirty-region effects, animated
+> GIF/WebP engine assets, all-format split rendering, render mastering, the
+> deterministic music arranger (`audio compose`/`audio instruments`) and
+> `audio master`, persistent user font import/remove, the official MainFX
+> plugin suite (ADR 0028), and portable Linux GLIBC 2.35 release builds with
+> Debian 13 smoke tests.
 > GPU 3D, partial region re-render, split rendering, and the 2-hour soak are
 > implemented.
 >
@@ -870,6 +880,136 @@ run 50020916525. The merged v1.3.0 tree is verified by the full main CI
 workflow (Linux check/tests + Windows tests/install matrix); no local builds
 or tests are run per `AGENTS.md`.
 
+### M26 - Native codec completion, full GPU parity, music/mastering, fonts, GLIBC 2.35 (implemented; final CI pending)
+
+Implements ADR 0026 and ADR 0027. Pure-Rust, offline, bounded native codecs
+complete the documented gaps:
+- **Video:** VP8 and AV1 IVF encode/decode (pure-Rust `vp8-encoder`/`vp8-decoder`,
+  `rav1e` + `rav1d` isolated FFI adapter; 8-bit 4:2:0 opaque, exact rational
+  fps, bounds 100000 frames/16384 side/512 MiB encoded/1 GiB decoded); HEVC
+  Main-profile Annex-B encode/decode via pure-Rust `effectcraft-hevcenc`/
+  `filmcraft-hevc` (8-bit 4:2:0 opaque, odd dimensions carried in
+  `NINOCUT-HEVCDIM1` SEI, keyint 60, <=1 GiB); ProRes MOV encode/decode via
+  pure-Rust `filmcraft-prores` (single QuickTime video track, six
+  profiles/fourccs `apco/apcs/apcn/apch/ap4h/ap4x`, 10-bit 4:2:2 opaque or
+  4:4:4 with alpha for 4444/4444XQ); Ogg Theora `.ogv` encode/decode via
+  pure-Rust `oxideav-theora` with dedicated bounded Ogg muxer (8-bit 4:2:0
+  opaque, fixed serial, 4:2:0 decode only). All deterministic.
+- **Audio:** Ogg Vorbis encode (mono/stereo 8-192 kHz, quality 0..=100,
+  deterministic pure-Rust libvorbis-port, gapless EOS granule) and Ogg Vorbis
+  1-8 channel decode; Ogg Opus mapping-family-1 3-8 channel encode/decode
+  (48 kHz) plus multi-logical-stream API (`ogg_stream_serials`,
+  `decode_ogg_stream`, `decode_ogg_streams`); HE-AAC v1 ADTS encode/decode
+  (mono/stereo, SBR rates 16-96 kHz, 8-192 kbps, implicit SBR, probe reports
+  core rate, no gapless trim); MP3 VBR quality 0..=9 plus LAME/Xing gapless
+  delay/padding trim for CBR and VBR; extended FLAC API for 8/16/24-bit PCM,
+  1-8 channels, 8-192 kHz exact lossless (legacy PCM16 wrapper unchanged).
+- **Image:** WebP lossy still encode (quality 1..=100, alpha lossless) and
+  lossless/lossy animated WebP encode/decode (all frames, millisecond delays,
+  loop count, max 4096 frames) plus still/first-frame compatibility helpers;
+  JPEG CMYK/YCCK (Adobe APP14) and 12/16-bit lossless grayscale (L12/L16)
+  decode to opaque RGBA8.
+- **Container/probe:** `ContainerFormat` adds IVF VP8/AV1, HEVC, ProRes, Ogg
+  Theora, HE-AAC ADTS; `MediaInfo` adds video/audio codec labels; CLI probe
+  labels include `ivf-vp8`, `ivf-av1`, `hevc`, `prores`, `ogg-theora`,
+  `aac-adts`.
+- **CLI codec commands:** session-scoped atomic (except global non-mutating
+  `codec capabilities`/`codec hardware`) `codec vp8 <png-dir> <out.ivf>
+  [--fps default 30] [--quality 1..=100 default 80]`, `codec av1`,
+  `codec hevc <out.hevc>`, `codec prores <out.mov> [--fps] [--profile
+  proxy|lt|standard|422|422hq|4444|4444xq default 422hq]`, `codec theora
+  <out.ogv>`, `codec heaac <in> <out> [--bitrate default 96, 8..=192]`
+  (payload `profile: heaac_v1`), extended `codec ogg [--quality 1..=100
+  default 80] [--codec opus|vorbis default opus]` (Vorbis encode; multi-stream
+  decode selects first logical stream), `codec mp3 [--mode cbr|vbr default cbr]
+  [--bitrate 32..=320 default 192 CBR] [--quality 0..=9 default 4 VBR]`
+  (incompatible explicit flags rejected; gapless decode), `codec flac` PCM
+  WAV 8/16/24-bit 1-8ch 8-192 kHz preserving bit depth/channels/rate, `codec
+  webp [--fps default 30] [--quality 1..=100 default 80] [--lossy] [--once]`
+  (still lossy/lossless, animated WebP, first-frame decode), `codec convert`
+  with WAV/MP3/FLAC/Ogg Opus+Vorbis/HE-AAC `.aac` targets and strict flag
+  applicability (`--quality` JPEG/Ogg, `--bitrate` MP3/AAC, `--codec` Ogg),
+  extended `codec frames` for all new containers and all animated GIF/WebP
+  frames (audio extraction only containers with audio), and global `codec
+  hardware` reporting `available:false`, `supported:false`, reason, and
+  `software_codecs` (no fake hardware acceleration). `codec capabilities`
+  updates formats/limits/render_outputs + `hardware_acceleration`.
+- **Animated image assets:** engine `AssetMap` stores all animated GIF/WebP
+  frames, millisecond delays, and loop metadata (limits 4096 frames, 16M
+  px/frame, 256 MiB RGBA); image nodes select frame at render playhead time and
+  timeline image clips at exact source time (`source_in + (timeline_time -
+  clip.start) * speed`); zero-delay frames contribute no time; infinite loops
+  wrap, finite loops hold last frame after their cycles; still images unchanged;
+  asset/cache hash includes all frames/delays/loop; HTML frame export uses the
+  timed frame.
+- **Render:** `--split N` (2-32) works for all render formats (`.mp4`,
+  `.webm`, `.gif`, `.png`, `.jpg`/`.jpeg`, `.webp`): workers render frame
+  ranges, parent merges order and encodes target, aggregates strict warnings,
+  and publishes atomically with no partial output; single-frame formats with
+  N>=2 fail typed frame-count error; `--clip`/`--effect-plugin` remain
+  incompatible with split. Render `--mastering` (MP4/WebM with audio; requires
+  audio; rejected for PNG/JPEG/WebP/GIF) enables dynamic mastering
+  (multiband compressor + 4x true-peak look-ahead limiter + target LUFS default
+  -14 via `--target-lufs`; `--target-lufs` requires `--normalize-audio` or
+  `--mastering`; default linear `--normalize-audio` path unchanged without
+  `--mastering`; summary `audio.mastering` report).
+- **Audio CLI + music/mastering:** `audio compose --score FILE --output WAV
+  [--session-id] --json` renders `ninocut.music/v1` deterministic stereo
+  PCM16 WAV (default 48000 Hz, 8-192 kHz; tempo 20..=400; meter; exactly one
+  of bars or duration_seconds <=120; <=64 tracks; <=100000 notes; 13
+  instruments sine/triangle/saw/square/noise/fm/pluck/kick/snare/hi_hat/clap/
+  tom/riser; ADSR/filter/notes MIDI or Hz/detune/velocity/pan; per-track delay
+  and reverb; linear pan; solo/mute; exact beat-to-sample rounding; payload
+  output/sample_rate/channels/frames/duration_seconds/peak/clipped_samples/
+  tracks_rendered + analysis); global non-mutating `audio instruments`;
+  `audio master <input> <output> [--config FILE] [--target-lufs] [--ceiling-dbfs]
+  [--no-multiband] [--output-gain-db] --session-id --json` (supported audio
+  input -> PCM16 WAV atomic; `MasteringConfig` defaults/order: sanitize ->
+  multiband compressor (3 bands, 200/2000 Hz crossovers) -> output gain ->
+  target-LUFS gain -> 4x true-peak look-ahead limiter (ceiling -1 dBFS,
+  lookahead 5 ms, release 80 ms, oversample 4) -> safety clamp; report
+  lufs/peak before/after, max/average compressor + limiter reduction,
+  target_reached, clipped_samples, config; single pass may report
+  target_reached=false on limiter-heavy material).
+- **Renderer/GPU:** 2D GPU renders gradients, paths, masks,
+  blur/shadow/glow/color_adjust, non-normal blends, clips, groups/opacity and
+  nested effects over `RGBA16F` intermediates without `gpu_cpu_fallback`
+  (explicit fallback only adapter limits/data textures/>64 masks/target limit/
+  validation; ~6-8 code values from CPU, fixed adapter deterministic; Windows
+  WARP tested, Linux skips GPU runtime without adapter). Partial dirty-region
+  rendering supports effects/masks/clips/groups without unconditional
+  full-frame fallback (CPU region byte-identical, dirty rect expanded by effect
+  reach; GPU region full target + crop exact not faster; fallback warning
+  `partial_render_fallback`). 3D GPU parity for base-color/MR/normal/
+  occlusion/emissive textures, directional/point/spot lights, depth/alpha/
+  blending, skinning/hierarchy/cameras/near clipping, warnings parity (2 code
+  values opaque, 3 blended); GPU visibility queries unsupported so
+  fragments_written/triangles_rasterized/triangles_clipped stay 0.
+- **Fonts + Linux:** persistent per-user font directory (`NINOCUT_USER_FONTS`
+  or install-root `config/fonts`) loaded after system+bundled+embedded;
+  global `font import <FILE> [--name NAME] [--replace]` validates
+  TTF/OTF/TTC/OTC (<=64 MiB, parseable faces, safe basename) and atomically
+  copies; `font remove <NAME>` deletes one regular imported file; `font
+  list`/`status` report user font fields; `NINOCUT_FONTS` override excludes
+  user fonts. Linux release builds on Ubuntu 22.04 with max GLIBC 2.35
+  (`scripts/check-glibc-compat.sh`, rejects GLIBC_PRIVATE), `.deb` metadata
+  `Depends: libc6 (>= 2.35)`, Debian 13 container smoke tests for portable
+  binary and installed `.deb`.
+- **Docs/skills/CI:** all eight skills + `skills/README.md` updated with M26
+  capability paths (`codec.vp8`, `codec.av1`, `codec.hevc`, `codec.prores`,
+  `codec.theora`, `codec.heaac`, `codec.hardware`, `audio.compose`,
+  `audio.instruments`, `audio.master`), `docs/codecs.md` full matrix/limits,
+  `docs/editor-cli.md`, `docs/github-actions.md`, README, CHANGELOG,
+  SECURITY/security docs; two-hour soak runs on every main push as well as
+  schedule/manual dispatch; official plugin suite docs/ADR 0028 kept.
+
+Acceptance evidence: M26 backend tests (`m26_video_codecs.rs`,
+`m26_audio_codecs.rs`, `m26_image_codecs.rs`, `m26_gif_animation.rs`,
+music/mastering engine tests, GPU parity/dirty-region tests, font import tests,
+marketplace suite tests) are committed; CLI command integration and the final
+full Linux + Windows CI run are pending the parallel CLI branch merge and final
+main verification (no local build/test commands run per AGENTS.md).
+
 ### Official plugin suite repository and additive index flags (post-M26 additive, implemented)
 
 Implements ADR 0028 for the official multi-effect repository
@@ -963,6 +1103,10 @@ branch-only GitHub Actions workflow on Linux and Windows.
 | M24 CLI/integration | `tests/m24.rs`, engine asset tests, codec commands, render `.gif`/`.webm`/`.webp` + `--dry-run`, bulk node/animation imports, `node query`, capabilities metadata; workflow run 49981744220 green on Linux + Windows. | - |
 | M24 docs/skills/coverage | All eight skills + `skills/README.md`, `docs/editor-cli.md`, new `docs/codecs.md`, README, ROADMAP, CHANGELOG, SECURITY/security docs; `crates/ninocut-cli/tests/skills_coverage.rs` enforces exactly eight SKILL.md files, literal coverage of every implemented capability path, help notice/env docs, and capability flag metadata. | - |
 | M25 codecs/CLI/docs | `crates/ninocut-codec/src/{jpeg,ogg,media,probe}.rs` + `tests/m25_codec.rs` (run 50016672445); CLI/engine commands, render JPEG, assets, `tests/m25.rs`, `skills_coverage.rs` (run 50031942132); eight updated skills with zero-trial playbook/capability index, `docs/codecs.md` exact JPEG/Ogg limits, `docs/editor-cli.md` text-measure warning shape/anchor formulas/codec labels/JPEG quality mapping, README, ROADMAP, CHANGELOG, security docs; main base CI 50020916525 green. | - |
+| M26 codec backends | `tests/m26_video_codecs.rs`, `tests/m26_audio_codecs.rs`, `tests/m26_image_codecs.rs`, `tests/m26_gif_animation.rs`: VP8/AV1 IVF, HEVC Annex-B, ProRes MOV/profiles/alpha, Ogg Theora, WebP lossy/animated, JPEG CMYK/YCCK/L12/L16, Vorbis encode, multichannel Opus/Vorbis, Ogg multistream API, HE-AAC ADTS, MP3 CBR/VBR+gapless, extended FLAC; deterministic/roundtrip/limit/malformed tests on Linux+Windows via branch CI (merge evidence pending final main CI). | Final full CI run after CLI/docs merge |
+| M26 renderer/GPU/audio/fonts | 2D GPU parity + partial dirty-region tests (Windows WARP exercised; Linux skips GPU runtime without adapter), 3D GPU parity tests (2/3 code-value tolerance, visibility counters 0), music arranger + mastering engine tests, persistent user font import/remove CLI tests, official plugin suite tests/schema; merge evidence pending final main CI. | Final main CI + release |
+| M26 CLI surface (parallel branch) | Planned/implemented on parallel CLI branch: `codec vp8|av1|hevc|prores|theora|heaac|mp3|flac|webp|ogg|convert` updates, `codec hardware`, `audio compose|instruments|master`, render all-format `--split` + `--mastering`, animated assets, capabilities updates; not yet merged into this docs branch base. | Merge CLI branch and verify full suite |
+| M26 docs/skills | All eight skills + `skills/README.md` (exact 8 folders, literal M26 capability paths, animated assets/all-format split/mastering/GPU/3D/fonts/plugin suite), `docs/codecs.md`, `docs/editor-cli.md`, `docs/github-actions.md`, README (codecs/audio/GPU/fonts/MainFX/GLIBC 2.35), ROADMAP, CHANGELOG, SECURITY/security docs, codec crate README; no local builds per AGENTS.md. | Pending final CI after merge |
 
 This log records evidence, not milestone completion. A milestone is complete
 only when its acceptance section says so.

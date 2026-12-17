@@ -1,6 +1,6 @@
 ---
 name: ninocut-visual-inspection
-description: Verify NinoCut frames and timelines with metadata, sampled animation values (inspect --values and animation evaluate), filtered node queries, font list/text measure, codec probing with info metadata, JPEG/Ogg conversion checks, reference SSIM/PSNR comparisons, storyboard contact sheets, evidence packs, audio/timeline stats (WAV/MP3/FLAC/Ogg/containers), validation stats, and checkpoints.
+description: Verify NinoCut frames and timelines with metadata, sampled animation values (inspect --values and animation evaluate), filtered node queries, font list/text measure/user fonts, codec probing with info metadata, full M26 codec/hardware/audio-compose/mastering checks, animated GIF/WebP assets, reference SSIM/PSNR comparisons, storyboard contact sheets, evidence packs, audio/timeline stats (WAV/MP3/FLAC/Ogg/HE-AAC/containers), validation stats, and checkpoints.
 ---
 
 # NinoCut Visual Inspection
@@ -10,9 +10,10 @@ Inspection commands require an active session from
 `--session-id <ID>` and keep outputs inside the session folder. Use
 `--json` and parse the single envelope. Discover flags with
 `capabilities --json [COMMAND]` (including `aliases` metadata) rather than
-probing. Global non-mutating helpers: `font list`, `text measure`, and
-`codec capabilities --json`; codec formats/limits/render outputs are also
-documented in `docs/codecs.md`.
+probing. Global non-mutating helpers: `font list`, `text measure`,
+`codec capabilities --json`, `codec hardware --json`, and `audio instruments
+--json`; `font import`/`font remove` are global mutating. Codec
+formats/limits/render outputs are also documented in `docs/codecs.md`.
 
 ## Frame, timeline, and sampled-value checks
 
@@ -50,7 +51,7 @@ hash, and render warnings; a timeline report contains metadata for every frame
 in the range. `--frame N --values` adds sampled animation values per
 node/channel at that frame (same deterministic evaluation as rendering).
 `--fps RATE` overrides the project frame rate. Use `--backend cpu` for
-deterministic reference checks; `auto`/`gpu` may report `gpu_cpu_fallback`.
+deterministic reference checks; `auto`/`gpu` render the full 2D feature set and report `gpu_cpu_fallback` only on explicit adapter limits/validation errors (fixed adapter deterministic within ~6-8 code values of CPU).
 
 Filtered structural/value inspection with `node query` (M24):
 
@@ -118,21 +119,35 @@ ninocut audio analyze .\whoosh.wav --session-id <ID> --json
   assets as warnings; `--stats` adds nodes/roots/depth, animation counts
   (clips/channels/keyframes/modifiers), asset counts (missing/unused),
   inactive/effective visibility, and per-frame active node counts for timelines.
-  Asset extensions (M25): `png`, `gif`, `webp`, `jpg`, `jpeg`, `glb`, `gltf`,
-  `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`, `ogg`, `opus`.
+  Asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`, `glb`, `gltf`,
+  `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`, `ogg`, `opus`. Multi-frame
+  GIF/WebP assets carry all frames/delays/loop metadata and select frames at
+  playhead/source time (finite loops hold last frame).
 - `timeline audio` reports audio tracks/clips (asset availability, gain, pan,
   solo, mute, fades, unsupported speed warnings), mix peak/RMS/integrated
   LUFS/clipping, and warnings. Pan is linear balance, fades are linear, mix
   clamps ±1, speed ≠ 1 is skipped with `timeline_audio_speed`. Audio assets may
   be WAV/MP3/FLAC/Ogg Opus/Vorbis.
-- `audio analyze <FILE>` accepts WAV, MP3, FLAC, and Ogg Opus/Vorbis plus
-  decoded audio streams from MP4, AVI, WebM, and Matroska containers. It
-  reports sample rate/channels/duration, peak/RMS dBFS, integrated LUFS
-  (BS.1770-style gated; null if <400 ms or silent), clipped sample count, and
-  clipping flag.
-- Render `--normalize-audio --target-lufs -14` is deterministic gain + -1 dBFS
-  peak ceiling, not a dynamic limiter; AAC can raise peak ≈0.15 dB, so leave
-  headroom.
+- `audio analyze <FILE>` accepts WAV, MP3, FLAC (including extended
+  8/16/24-bit 1-8 ch), Ogg Opus/Vorbis, and HE-AAC ADTS plus decoded audio
+  streams from MP4, AVI, WebM, and Matroska containers. It reports sample
+  rate/channels/duration, peak/RMS dBFS, integrated LUFS (BS.1770-style gated;
+  null if <400 ms or silent), clipped sample count, and clipping flag.
+- `audio compose --score FILE --output WAV` (`ninocut.music/v1`) and
+  `audio master <in> <out>` are session-scoped mutating; inspect their
+  payloads: compose reports `output`, `sample_rate`, `channels`, `frames`,
+  `duration_seconds`, `peak`, `clipped_samples`, `tracks_rendered`,
+  `analysis`; master reports `lufs_before/after`, `peak_dbfs_before/after`,
+  `max_gain_reduction_db`, `average_gain_reduction_db`,
+  `limiter_max_reduction_db`, `target_reached`, `clipped_samples`, `config`
+  (final peak <= ceiling; single-pass limiter-heavy material may report
+  `target_reached:false`). `audio instruments` is global non-mutating.
+- Render `--normalize-audio --target-lufs -14` without `--mastering` is
+  deterministic linear gain + -1 dBFS peak ceiling; `--mastering` (MP4/WebM
+  with audio) enables dynamic multiband compressor + 4x true-peak limiter +
+  target LUFS (summary `audio.mastering` reports the MasteringReport; silent
+  formats reject audio/normalize/mastering/target-lufs). AAC can raise peak
+  ≈0.15 dB, so leave headroom.
 
 ## Structural inspection
 
@@ -147,30 +162,39 @@ ninocut asset info logo --session-id <ID> --json
 ninocut project export-html --session-id <ID> --frame 45 --fps 30 --backend cpu --output .\frame-045.html --json
 ```
 
-Codec/asset inspection: `codec probe` recognizes png, png-sequence, gif, webp,
-jpeg, wav, avi, mp4, mp3, flac, ogg, webm, matroska, and unknown (unknown files
-are reported as `unknown` by probe), and adds an additive `info` object with
+Codec/asset inspection: `codec probe` recognizes png, png-sequence, gif,
+webp, jpeg, wav, avi, mp4, mp3, flac, aac-adts, ogg, ogg-theora, webm,
+matroska, ivf-vp8, ivf-av1, hevc, prores, and unknown (unknown files are
+reported as `unknown` by probe), and adds an additive `info` object with
 container, width/height, frame rate/count, duration, has_video/has_audio,
-audio sample rate/channels/sample frames/duration, and optional codec labels
-(absent/null when not derivable). `codec capabilities` (global, no session)
-reports supported formats including JPEG/Ogg Opus/Ogg Vorbis decode-only,
-encode/decode availability, limits, and `render_outputs` including
-`.jpg`/`.jpeg`. `codec frames` decodes GIF/WebP/JPEG/AVI/MP4/WebM (Matroska
-subset) to PNG frames for inspection (JPEG -> one frame; audio-only Ogg is
-not applicable and returns a typed error). Asset extensions include png, gif,
-webp, jpg, jpeg, glb, gltf, mp4, webm, avi, wav, mp3, flac, ogg, opus;
-GIF/WebP/JPEG assets decode as first/still-frame images, MP3/FLAC/Ogg
-Opus/Vorbis as timeline/analysis audio. Render outputs can be `.mp4`
-(H.264/AAC or PCM), `.png` (one frame), `.jpg`/`.jpeg` (one JPEG still frame),
-`.webm` (VP9/Opus or silent VP9, single-process), `.gif` (animated, silent),
-or `.webp` (single-frame lossless); use `render start --dry-run` to validate a
-plan (`dry_run: true`, `warnings` empty on a valid plan; invalid combinations
-fail typed, no writes) and read `format`/`video_codec`/`audio_codec` in render
-summaries. New M25 codec helpers `codec jpeg`, `codec ogg`, and `codec
-convert` (session-scoped atomic) produce JPEG/Ogg/WAV/MP3/FLAC/PNG/WebP
-outputs for inspection; `font list --contains TEXT` and `text measure ...`
-(global, non-mutating) inspect font families and text layout/box/bounds/
-warnings without rendering.
+audio sample rate/channels/sample frames/duration, and optional video_codec/
+audio_codec labels (absent/null when not derivable). `codec capabilities`
+(global, no session) reports supported formats including VP8/AV1/HEVC/ProRes/
+Theora/HE-AAC/WebP lossy+animated/JPEG CMYK+L16/Ogg Opus+Vorbis encode+decode/
+MP3 CBR+VBR/extended FLAC, encode/decode availability, limits,
+`render_outputs`, and `hardware_acceleration`; `codec hardware --json`
+reports `available:false`, `supported:false`, reason, and `software_codecs`.
+`codec frames` decodes all new video containers (IVF VP8/AV1, HEVC Annex-B,
+ProRes MOV, Ogg Theora, AVI/MP4/WebM/Matroska) and animated GIF/WebP (all
+frames) plus JPEG/PNG to PNG sequences for inspection (JPEG -> one frame;
+audio-only Ogg typed error; `--audio WAV` only containers with audio).
+Asset extensions include png, gif, webp, jpg, jpeg, glb, gltf, mp4, webm,
+avi, wav, mp3, flac, ogg, opus; multi-frame GIF/WebP store all frames/timing
+and animate on image nodes/timeline clips; MP3/FLAC/Ogg Opus/Vorbis as
+timeline/analysis audio; `audio analyze` also accepts extended FLAC and
+HE-AAC ADTS. Render outputs can be `.mp4` (H.264/AAC or PCM), `.png` (one
+frame), `.jpg`/`.jpeg` (one JPEG still frame), `.webm` (VP9/Opus or silent
+VP9), `.gif` (animated, silent), or `.webp` (single-frame lossless);
+`--split N` works for all formats (single-frame PNG/JPEG/WebP fail typed
+frame-count error), `--mastering` works for MP4/WebM with audio. Use
+`render start --dry-run` to validate a plan (`dry_run: true`, `warnings`
+empty on a valid plan; invalid combinations fail typed, no writes) and read
+`format`/`video_codec`/`audio_codec` (plus `audio.mastering` when enabled)
+in render summaries. Codec helpers (session-scoped atomic)
+`codec vp8|av1|hevc|prores|theora|heaac|jpeg|ogg|mp3|flac|webp|gif|convert`
+produce outputs for inspection; `font list --contains TEXT`, `text measure
+...`, and `audio instruments` (global non-mutating) inspect fonts, text layout,
+and built-in music instruments without rendering.
 
 `project export-html` exports the complete evaluated frame as inert standalone
 HTML with per-node parity metadata and comments (current sampled values,
@@ -204,7 +228,7 @@ history mechanism; no separate history format exists.
 - Treat a render warning as a defect unless the limitation is explicitly
   accepted and documented. Warning codes include text `missing_font`,
   `missing_glyph`, `text_truncated`, missing asset warnings, and
-  `gpu_cpu_fallback`. `render start --strict-warnings` (alias
+  explicit `gpu_cpu_fallback`. `render start --strict-warnings` (alias
   `--fail-on-warning`) fails typed with warnings and does not leave incomplete
   output. Check render warnings and `encoding`/`audio`/split/limiter reports
   for the selected format.
@@ -216,8 +240,9 @@ history mechanism; no separate history format exists.
   a claim about external reloads.
 - Stop sessions with `session stop --id <ID>` to flush the watcher save.
 - Exit codes: 0 success, 2 invalid_argument (flags/values, codec decode/
-  encode/limit errors, render codec unsupported), 10 not_implemented (stubs,
-  codec-command unsupported formats/codecs/Vorbis encode), 20 not_found
-  (missing entities, unknown/inactive session ID), 30 invalid_state (missing
-  session flag/outside-folder/conflicting state), 40 I/O, 50 internal (including
-  render encode failures). Read the envelope's `error`/`warnings`.
+  encode/limit errors, render codec unsupported, inapplicable convert/mastering
+  flags), 10 not_implemented (stubs, codec-command unsupported profiles/
+  codecs/rates/channels), 20 not_found (missing entities, unknown/inactive
+  session ID), 30 invalid_state (missing session flag/outside-folder/
+  conflicting state), 40 I/O, 50 internal (including render encode failures).
+  Read the envelope's `error`/`warnings`.

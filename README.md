@@ -30,12 +30,17 @@ to drive.
   rendering (`font list`, `text measure`, `animation evaluate`, `codec
   probe` `info`), dry-run render planning, concurrent sessions, a zero-trial
   skill playbook, and bundled skills mean fewer round trips and fewer tokens.
-- **Own codecs optimized for video editing.** Native pure-Rust PNG/APNG, GIF,
-  lossless WebP, JPEG, MJPEG AVI/MP4, H.264/AAC-LC/PCM MP4, VP9/Opus WebM,
-  PCM16 WAV, MP3, FLAC, and Ogg (Opus encode/decode, Vorbis decode) I/O are
+- **Own codecs optimized for video editing.** Native pure-Rust PNG/APNG,
+  GIF, lossless/lossy/animated WebP, JPEG (including CMYK/YCCK/L12/L16
+  decode), MJPEG AVI/MP4, H.264/AAC-LC/PCM MP4, VP9/Opus WebM, VP8/AV1 IVF,
+  HEVC Annex-B, ProRes MOV, Ogg Theora, PCM WAV, MP3 (CBR/VBR + gapless LAME
+  trim), FLAC (8/16/24-bit, 1-8ch, 8-192 kHz), HE-AAC v1 ADTS, and Ogg
+  (Opus 1-8ch encode/decode, Vorbis mono/stereo encode + 1-8ch decode) I/O are
   built directly into the engine, with bounded decode limits, typed errors,
-  magic-byte probing with media `info`, and `codec
-  jpeg|ogg|convert|gif|webp|mp3|flac` conversion commands (see
+  magic-byte probing with media `info`, deterministic software codecs, an
+  honest `codec hardware` report (available:false, no fake acceleration), and
+  `codec vp8|av1|hevc|prores|theora|heaac|jpeg|ogg|convert|gif|webp|mp3|flac`
+  conversion commands plus `codec frames`/`codec capabilities` (see
   [docs/codecs.md](docs/codecs.md)).
 - **Folder-owned sessions + adaptive resource limiter.** Each session needs an
   existing project folder (one live session and one project per folder), keeps
@@ -46,8 +51,9 @@ to drive.
   and throttling work before the PC runs out of resources.
 - **Extensible.** Effect-only, sandboxed WebAssembly plugins built with our
   self-contained SDK and mini-shader language, discovered through a
-  GitHub-topic marketplace, plus bundled agent skills - including 3D scene and
-  rendering workflows.
+  GitHub-topic marketplace with official multi-effect suite support
+  (`plugin marketplace-install NinoCut-MainFX --plugin <ID>`), plus bundled
+  agent skills - including 3D scene and rendering workflows.
 
 ## Real statistics
 
@@ -58,7 +64,7 @@ to drive.
 | Frame cache peak in the soak | **31.86 MiB** under a 32 MiB budget |
 | After Effects 2025 published minimum RAM | **16 GB** (Adobe system requirements) |
 | NinoCut instances fitting in that minimum RAM | **≈ 340–348** (16 GB ÷ 47.06 MiB) |
-| CI coverage | Windows (`windows-latest`) and Linux (`ubuntu-latest`) |
+| CI coverage | Windows (`windows-latest`) and Linux (`ubuntu-latest`; Linux portability job on `ubuntu-22.04` with GLIBC 2.35 baseline) |
 | Bundled agent skills | **8** `SKILL.md` files + `skills/README.md` |
 
 The NinoCut numbers come from the checked-in `docs/soak-report.json` run
@@ -77,14 +83,31 @@ current release version.
 
 ## Features
 
-- **Rendering:** headless GPU (`wgpu`) renderer with CPU fallback, alpha,
-  transforms, groups, images, text/font discovery, native linear/radial
-  gradients, vector paths, node masks, shadows, blur, glow, color adjust, and
-  deterministic output to PNG, JPEG (`.jpg`/`.jpeg` single still frame), MP4
-  (H.264/AAC or PCM), WebM (VP9/Opus or silent VP9), animated GIF, and lossless
-  WebP, with strict warnings, audio normalization, split MP4 rendering, and
-  `--dry-run` plan validation. `font list` and `text measure` inspect the
-  render font source and text layout without rasterizing.
+- **Rendering:** headless GPU (`wgpu`) renderer with full 2D parity for
+  gradients, vector paths, masks, effects (blur/shadow/glow/color adjust,
+  nested groups/masks/effects), non-normal blends, clips, groups and opacity
+  over `RGBA16F` intermediates without `gpu_cpu_fallback` (explicit fallback
+  only for adapter/resource limits; fixed adapter/driver deterministic within
+  ~6-8 code values of CPU), partial dirty-region rendering with
+  effects/masks/clips/groups (CPU region byte-identical, GPU full-target crop),
+  CPU reference, alpha, transforms, images (including animated GIF/WebP assets
+  with all frames/timing selected deterministically at playhead/source time),
+  text/font discovery + persistent user fonts (`font import`/`font remove`,
+  `NINOCUT_USER_FONTS`), and deterministic output to PNG, JPEG (`.jpg`/`.jpeg`
+  single still frame), MP4 (H.264/AAC or PCM), WebM (VP9/Opus or silent VP9),
+  animated GIF, and lossless WebP, with strict warnings, linear audio
+  normalization and dynamic `--mastering` (multiband compressor + 4x
+  true-peak limiter + target LUFS), `--split N` across workers for all render
+  formats, and `--dry-run` plan validation. `font list`, `font import`,
+  `font remove`, and `text measure` inspect/manage the render font source and
+  text layout without rasterizing.
+- **Fonts + text:** per-user font import/removal (`font import`, `font remove`,
+  atomic validation of TTF/OTF/TTC/OTC up to 64 MiB, persistent
+  `NINOCUT_USER_FONTS`/install-root `config/fonts` directory), system +
+  bundled + embedded Noto fallback + user font discovery, explicit
+  `NINOCUT_FONTS` override, `font list --contains`, `text measure` without
+  rasterizing, family fallback lists, weight-suffix aliases, and
+  `missing_font`/`missing_glyph`/`text_truncated` diagnostics.
 - **HTML/CSS authoring bridge + frame export:** HTML/CSS compiles into
   individually addressable scene nodes; `project export-html` exports the current
   frame as standalone inert HTML with per-object elements, machine-readable
@@ -103,19 +126,37 @@ current release version.
   through the agent-first `node`, `asset`, `animation`, `timeline`,
   `font list`, `text measure`, and `project` JSON commands under strict
   session IDs.
-- **3D:** glTF/GLB import, PBR materials, skins, animations, cameras, lights, CPU
-  rasterizer, and optional headless `wgpu` 3D renderer.
-- **Native codecs:** PNG/APNG sequences, animated GIF, lossless WebP, JPEG
-  stills, MJPEG AVI/MP4, H.264/AAC-LC MP4, VP9/Opus WebM, PCM16 WAV, MP3, FLAC,
-  and Ogg (Opus encode/decode, Vorbis decode only), magic-byte probing with
-  additive `info` metadata (`codec probe`), single-file `codec convert`
-  (PNG/JPEG/WebP images; WAV/MP3/FLAC/Ogg Opus audio), `codec jpeg`, `codec
-  ogg`, GIF/WebP/JPEG frame extraction (`codec frames`), and JSON `codec
-  capabilities` reporting formats, encode/decode availability, limits, and
-  supported render outputs. GIF/WebP/JPEG assets decode as first/still-frame
-  images; MP3/FLAC/Ogg Opus/Vorbis audio is supported by timeline mixing and
-  `audio analyze`. Vorbis encoding, VP8, AV1, HEVC, ProRes, HE-AAC/SBR, and
-  hardware codecs remain unsupported natively.
+- **3D:** glTF/GLB import, PBR materials, skins, animations, cameras, lights,
+  CPU rasterizer, and optional headless `wgpu` 3D renderer with GPU parity for
+  base/MR/normal/occlusion/emissive textures, directional/point/spot lights,
+  per-pixel depth, alpha modes, skinning/hierarchy/cameras/near clipping, and
+  warning parity (2 code values opaque, 3 blended; Windows WARP tested, Linux
+  skips GPU runtime without adapter).
+- **Native codecs:** PNG/APNG sequences, animated GIF, lossless/lossy/animated
+  WebP, JPEG stills (CMYK/YCCK/L12/L16 decode), MJPEG AVI/MP4,
+  H.264/AAC-LC MP4, VP9/Opus WebM, VP8/AV1 IVF, HEVC Annex-B, ProRes MOV
+  (Proxy/LT/422/422HQ/4444/4444XQ), Ogg Theora, PCM16 WAV, MP3 CBR/VBR with
+  gapless LAME trimming, FLAC 8/16/24-bit 1-8ch 8-192 kHz, HE-AAC v1 ADTS, and
+  Ogg (Opus 1-8ch encode/decode, Vorbis mono/stereo encode + 1-8ch decode,
+  multi-logical-stream API), magic-byte probing with additive `info` metadata
+  (`codec probe` formats include ivf-vp8, ivf-av1, hevc, prores, ogg-theora,
+  aac-adts), single-file `codec convert` (images PNG/JPEG/WebP/GIF-first-frame;
+  audio WAV/MP3/FLAC/Ogg Opus+Vorbis/HE-AAC ADTS), dedicated `codec
+  vp8|av1|hevc|prores|theora|heaac|jpeg|ogg|mp3|flac|webp|gif` commands,
+  all-container/all-animated-frame `codec frames`, and JSON `codec
+  capabilities` + `codec hardware` (reports available:false; no hardware
+  acceleration faked; software codecs deterministic). Multi-frame GIF/WebP
+  assets animate deterministically on image nodes and timeline image clips;
+  MP3/FLAC/Ogg Opus/Vorbis audio is supported by timeline mixing and `audio
+  analyze` (plus extended FLAC and HE-AAC ADTS files). Remaining limits:
+  hardware acceleration, alpha in VP8/AV1/HEVC/Theora/ProRes 422, HEVC Main 8
+  4:2:0 only, Vorbis encode mono/stereo only, HE-AAC v1 ADTS only, ProRes
+  single video track no audio, Theora 4:2:0 decode only.
+- **Portable Linux release:** binaries and `.deb` packages are built on
+  Ubuntu 22.04 with a maximum required `GLIBC_2.35` symbol baseline
+  (`scripts/check-glibc-compat.sh` fails on newer GLIBC symbols or
+  `GLIBC_PRIVATE`), declare `libc6 (>= 2.35)`, and are smoke-tested in
+  Debian 13 (`version`, `--help`, `--get-skills`, installed `.deb`).
 - **Sessions + resource governor:** existing-folder sessions with strict IDs,
   labels, resume, watcher autosave, adaptive auto limits with periodic sampling
   and a minimum allocation floor, custom fixed limits, `--no-limit` sessions,
@@ -124,22 +165,32 @@ current release version.
   index refreshed hourly by workflow (with `official`/`suite` flags),
   hash-based local cache refresh, metadata and release discovery, version-pinned
   install/update, and a plugin SDK with self-contained `Build.exe` mini-shader
-  compiler. Supports single-effect repos and multi-effect suites; the official
-  suite is [NinoCut-MainFX](https://github.com/theMikudev/NinoCut-MainFX)
+  compiler. Supports single-effect repos and multi-effect suites
+  (`ninocut.plugin-suite/v1`); the official suite is
+  [NinoCut-MainFX](https://github.com/theMikudev/NinoCut-MainFX)
   (`plugin marketplace-install NinoCut-MainFX --plugin <ID>`). No native DLL
   or web plugins.
-- **AI audio:** TTS/STT HTTP providers, local command bridge, bundled offline
-  inference runtime for verified Kokoro/Kitten TTS and Whisper/Parakeet STT
-  models, curated pinned presets, and SHA-256-verified model installation.
+- **Audio + music:** deterministic `audio compose` music sequencer/arranger
+  (`ninocut.music/v1` score, 13 built-in instruments listed by `audio
+  instruments`, tracks/ADSR/filters/notes/delay/reverb, stereo PCM16 WAV) and
+  `audio master` dynamic mastering (`MasteringConfig`: 3-band multiband
+  compressor, output gain, optional target LUFS, 4x true-peak look-ahead
+  limiter, machine-readable report) plus render `--mastering`. AI audio: TTS/STT
+  HTTP providers, local command bridge, bundled offline inference runtime for
+  verified Kokoro/Kitten TTS and Whisper/Parakeet STT models, curated pinned
+  presets, and SHA-256-verified model installation.
 - **Agent skills:** exactly eight bundled skills (`editor-cli`,
   `video-creation`, `rendering`, `html-scenes`, `motion-graphics`,
   `3d-scenes`, `visual-inspection`, `plugin-usage`) plus `skills/README.md`,
   with a zero-trial playbook (first commands, copy-paste workflow, decision
-  trees, exact error/exit-code table, common pitfalls), JPEG/Ogg/convert,
-  `font list`, `text measure`, and `animation evaluate` coverage,
-  codec/render workflows, bulk authoring, precision JSON examples, and a
-  complete capability-path index. Each release also attaches the bundled
-  `skills/` tree as `NinoCut-<version>-skills.zip` and the plugin SDK as
+  trees, exact error/exit-code table, common pitfalls), full M26 codec/audio/
+  render/GPU/animated-asset/user-font coverage, `font list`, `text measure`,
+  and `animation evaluate`, codec/render workflows, bulk authoring, precision
+  JSON examples, and a complete capability-path index (including `codec.vp8`,
+  `codec.av1`, `codec.hevc`, `codec.prores`, `codec.theora`, `codec.heaac`,
+  `codec.hardware`, `audio.compose`, `audio.instruments`, `audio.master`).
+  Each release also attaches the bundled `skills/` tree as
+  `NinoCut-<version>-skills.zip` and the plugin SDK as
   `NinoCut-<version>-plugin-sdk.zip`.
 
 ## Installation
@@ -181,6 +232,13 @@ tar -xzf NinoCut-<version>-linux-x86_64.tar.gz
 sudo apt install ./ninocut_<version>_amd64.deb
 ninocut version --json
 ```
+
+Linux release builds run on Ubuntu 22.04 and are gated to a maximum required
+`GLIBC_2.35` baseline by `scripts/check-glibc-compat.sh` (which also rejects
+`GLIBC_PRIVATE`), so portable binaries and `.deb` packages work on Debian 13
+(`libc6 (>= 2.35)`) and other distributions at that baseline. Release CI
+smoke-tests the portable binary and installed `.deb` inside `debian:13-slim`
+(`version --json`, `--help`, `--get-skills --dir`).
 
 ### Build from source
 

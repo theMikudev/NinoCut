@@ -56,6 +56,207 @@ may contain breaking changes.
     suite/info/versions/install/update validation, CLI JSON suite flows, and
     capabilities metadata; existing single-effect behavior remains unchanged.
 
+- M26 native codec completion (ADR 0026):
+  - Pure-Rust deterministic VP8 and AV1 IVF encode/decode (`vp8-encoder`,
+    `vp8-decoder`, `rav1e`, `rav1d` via isolated SAFETY-justified FFI adapter):
+    8-bit BT.709 4:2:0 opaque, exact rational fps, odd/16-padded with visible
+    crop, bounds 100000 frames / 16384 px side / 64 Mi pixels/frame / 512 MiB
+    encoded / 1 GiB decoded; AV1 quality maps to quantizer
+    `255 - quality*251/100`.
+  - Pure-Rust HEVC Main-profile Annex-B encode/decode (`effectcraft-hevcenc`,
+    `filmcraft-hevc`): 8-bit 4:2:0 opaque, quality 1..=100, keyint 60, odd
+    dimensions restored via `NINOCUT-HEVCDIM1` prefix SEI, <=1 GiB.
+  - Pure-Rust ProRes MOV encode/decode (`filmcraft-prores`, single QuickTime
+    video track, no audio): profiles Proxy/LT/422/422HQ/4444/4444XQ mapped to
+    `apco/apcs/apcn/apch/ap4h/ap4x`; 10-bit 4:2:2 opaque or 4:4:4 with alpha
+    for 4444/4444XQ.
+  - Pure-Rust Ogg Theora `.ogv` encode/decode (`oxideav-theora`, dedicated
+    bounded Ogg muxer, fixed serial, quality 1..=100, keyint 30, 8-bit 4:2:0
+    opaque, 4:2:0 decode only, <=1 GiB/2M pages).
+  - WebP lossy still encode (quality 1..=100, lossless alpha plane) and
+    lossless/lossy animated WebP encode + all-frame decode with millisecond
+    delays and loop count (max 4096 frames, 16M px, 256 MiB); legacy
+    first-frame `decode_webp` kept; `decode_webp_frames` returns all frames.
+  - JPEG CMYK/YCCK decode (Adobe APP14 inversion/transform) and 12/16-bit
+    lossless grayscale L12/L16 decode scaled to 8-bit opaque RGBA8.
+  - Ogg Vorbis encode (pure-Rust VBR encoder, mono/stereo 8-192 kHz, quality
+    0..=100, deterministic, fixed serial, gapless EOS granule) and Ogg Vorbis
+    1-8 channel decode; Ogg Opus mapping-family-1 3-8 channel encode/decode
+    (48 kHz) and nonstandard family-1 multistream decode; multi-logical-stream
+    API (`ogg_stream_serials`, `decode_ogg_stream`, `decode_ogg_streams`).
+  - HE-AAC v1 ADTS encode/decode (mono/stereo, SBR output rates 16-96 kHz,
+    bitrate 8-192 kbps, implicit SBR in ADTS fill element, deterministic; decode
+    returns all SBR frames without gapless trim; probe reports core ADTS rate
+    half the SBR output rate, codec `aac`).
+  - MP3 VBR encode (LAME quality 0..=9; 0 best/9 smallest) plus LAME/Xing
+    gapless delay/padding trimming for CBR and VBR `decode_mp3` (skip encoder
+    delay + 529 decoder delay + end padding; untrimmed when no valid tag).
+  - Extended FLAC API (`FlacAudio`, `encode_flac_extended`,
+    `decode_flac_extended`): 8/16/24-bit PCM, 1-8 channels, 8000..=192000 Hz
+    exact lossless; legacy PCM16 mono/stereo 8-96 kHz wrapper remains.
+  - Container/probe labels add `ivf-vp8`, `ivf-av1`, `hevc`, `prores`,
+    `ogg-theora`, `aac-adts`; `MediaInfo` video/audio codec labels updated
+    (vp8/av1/hevc/prores/theora, aac).
+- M26 CLI codec/audio surface (parallel CLI branch, documented target):
+  - Session-scoped atomic `codec vp8 <png-dir> <out.ivf> [--fps RATE default
+    30] [--quality 1..=100 default 80]`, `codec av1`, `codec hevc <out.hevc>`,
+    `codec prores <out.mov> [--fps RATE] [--profile
+    proxy|lt|standard|422|422hq|4444|4444xq default 422hq]`, `codec theora
+    <out.ogv>`, `codec heaac <in> <out> [--bitrate default 96, 8..=192]`
+    (payload profile `heaac_v1`), extended `codec ogg [--quality 1..=100
+    default 80] [--codec opus|vorbis default opus]` (Vorbis encode now
+    supported; multiplexed CLI decode selects first logical stream), `codec mp3
+    [--mode cbr|vbr default cbr] [--bitrate 32..=320 default 192 CBR]
+    [--quality 0..=9 default 4 VBR]` (incompatible explicit flags typed
+    error; gapless decode), `codec flac` PCM WAV 8/16/24-bit 1-8ch 8-192 kHz
+    preserving bit depth/channels/rate, `codec webp [--fps default 30]
+    [--quality 1..=100 default 80] [--lossy] [--once]` (still lossy/lossless,
+    animated WebP, first-frame decode), `codec convert` extended to audio
+    targets WAV/MP3/FLAC/Ogg Opus+Vorbis/HE-AAC ADTS with strict flag
+    applicability (`--quality` JPEG/Ogg, `--bitrate` MP3/AAC, `--codec` Ogg;
+    payload labels incl. `aac-he`, `ogg-vorbis`), extended `codec frames` for
+    all new video containers and all animated GIF/WebP frames (`--audio WAV`
+    only containers with audio; silent/new video rejects typed).
+  - Global non-mutating `codec hardware` reports `available: false`,
+    `supported: false`, reason (no cross-platform pure-Rust hardware codec
+    backend bundled; software deterministic), and `software_codecs`;
+    `codec capabilities` updates formats/limits/render_outputs and adds
+    `hardware_acceleration`.
+- Animated GIF/WebP engine assets: `AssetMap` stores all composited frames,
+  millisecond delays, and loop metadata (<=4096 frames, <=16M px/frame,
+  identical dimensions, <=256 MiB); image nodes select the frame at render
+  playhead time and timeline image clips at exact `source_time`
+  (`source_in + (timeline_time - clip.start) * speed`); elapsed time floor to
+  ms, zero-delay frames contribute no time; infinite loops wrap, finite loops
+  hold the last frame after their cycles; still images unchanged; asset/cache
+  content hash includes all frames/delays/loop metadata; HTML frame export
+  selects the timed frame.
+- M26 render changes: `--split N` (2-32) works for all render formats
+  (`.mp4`, `.webm`, `.gif`, `.png`, `.jpg`/`.jpeg`, `.webp`): workers
+  render frame ranges, parent merges in order and encodes the target, strict
+  warnings are aggregated, failures publish no partial output; single-frame
+  formats with N>=2 fail typed frame-count error; `--clip`/`--effect-plugin`
+  remain incompatible. Render `--mastering` (MP4/WebM with audio; requires
+  audio; rejected for PNG/JPEG/WebP/GIF) enables dynamic mastering (3-band
+  multiband compressor + target LUFS from `--target-lufs` default -14 + 4x
+  true-peak look-ahead limiter at -1 dBFS ceiling; `--target-lufs` requires
+  `--normalize-audio` or `--mastering`; default linear `--normalize-audio`
+  path unchanged without `--mastering`; `audio.mastering` report with
+  LUFS/peak before/after, compressor/limiter reduction, `target_reached`,
+  `clipped_samples`, `config`).
+- Music arranger and dynamic mastering (ADR 0026):
+  - Deterministic `ninocut.music/v1` sequencer renders stereo PCM16 WAV:
+    tempo 20..=400 BPM, time signature, exactly one of bars or
+    duration_seconds (<=120 s), sample_rate 8000..=192000 (default 48000),
+    <=64 tracks, <=100000 notes, 13 instruments (sine, triangle, saw, square,
+    noise, fm, pluck, kick, snare, hi_hat, clap, tom, riser), ADSR, optional
+    per-voice SVF filter, MIDI/frequency/detune/velocity/pan, seeded noise,
+    per-track delay + reverb, linear pan, solo/mute, exact beat-to-sample
+    round-half-away-from-zero timing, output clamp and report metrics.
+  - Session-scoped mutating `audio compose --score FILE --output WAV` (payload
+    output/sample_rate/channels/frames/duration_seconds/peak/clipped_samples/
+    tracks_rendered/analysis); global non-mutating `audio instruments`.
+  - `audio_tools` adds `TruePeakLimiterConfig`, `MultibandCompressorConfig`,
+    `MasteringConfig`, `MasteringReport`, `master_audio`, and
+    `normalize_to_lufs_mastering`: processing order sanitize -> 3-band
+    Butterworth-tree compressor -> output gain -> optional target-LUFS gain ->
+    4x Catmull-Rom true-peak look-ahead limiter (default ceiling -1 dBFS,
+    lookahead 5 ms, release 80 ms, oversample 4) -> final 4x trim + safety
+    clamp; validation ranges documented; single-pass limiter-heavy material may
+    report `target_reached: false`.
+  - Session-scoped mutating `audio master <input> <output> [--config FILE]
+    [--target-lufs LUFS] [--ceiling-dbfs DB] [--no-multiband]
+    [--output-gain-db DB]` decodes supported audio, applies
+    `MasteringConfig`, writes PCM16 WAV atomically, and reports before/after
+    LUFS/peak, max/average gain reduction, limiter reduction, target_reached,
+    clipped_samples, and effective config.
+- Full 2D/3D GPU parity and partial dirty-region rendering (ADR 0026):
+  - 2D GPU renderer supports gradients (linear/radial stops), vector path
+    fills/centered strokes, masks (rect/ellipse/polygon, feather/invert/
+    opacity/add/subtract/intersect), bounded offscreen effects
+    (blur/shadow/glow/color_adjust in declaration order including nested
+    masks/groups/effects), non-normal blends (multiply/screen/add/overlay),
+    clips, paint groups/opacity, and images over `RGBA16F` working textures
+    and final `RGBA8Srgb`; no `gpu_cpu_fallback` for these features.
+    Explicit fallback only for genuine adapter limits/errors (data textures
+    over adapter limits, >64 masks on one layer, target limits, GPU validation
+    failure). GPU output deterministic per fixed adapter/driver and within
+    ~6-8 8-bit code values of CPU (half-float/shader/hardware sRGB); Windows
+    WARP tests exercised in CI; Linux skips GPU runtime without an adapter.
+  - Partial dirty-region rendering (`render_dirty`) supports effects, masks,
+    clips, and groups without full-frame fallback: CPU region path is
+    byte-identical inside the dirty rectangle (which expands by exact effect
+    kernel reach/shadow offset; masks/clips only remove); GPU region renders
+    full target and crops (exact, not faster); non-finite/out-of-bounds/
+    previous-size mismatch/RegionUnsupported fall back with
+    `partial_render_fallback`.
+  - 3D GPU forward renderer reaches parity with CPU for PBR base-color/MR/
+    normal/occlusion/emissive textures, ambient + directional/point/spot
+    lights, per-pixel depth, alpha modes, double-sided/culling, skinning,
+    hierarchy, perspective/orthographic cameras, near clipping, and warnings
+    (opaque tolerance 2 code values, blended 3; fixed adapter deterministic).
+    GPU visibility queries are unavailable so `fragments_written`,
+    `triangles_rasterized`, and `triangles_clipped` stay 0 while submitted
+    primitives/instances/triangles, light counts, degenerate triangles, and
+    warnings are reported; unsupported GPU resources return typed `GpuRender`
+    for accurate fallback warnings.
+- Persistent user fonts and Linux GLIBC baseline (ADR 0027):
+  - Global mutating `font import <FILE> [--name NAME] [--replace]` validates
+    regular `.ttf`/`.otf`/`.ttc`/`.otc` files <=64 MiB (parseable faces,
+    family names, safe basename, symlink/traversal rejection) and atomically
+    copies into the persistent user font directory (`NINOCUT_USER_FONTS` or
+    `<default_install_root()>/config/fonts`); `font remove <NAME>` deletes one
+    regular imported file (safe basename or unambiguous stem); default font
+    loading is system + bundled + embedded Noto fallback + user fonts (wins
+    dedupe by bytes), while `NINOCUT_FONTS` override excludes user fonts.
+    `font list`/`status` report `user_fonts`, `user_fonts_count`,
+    `user_font_faces`, `user_font_family_count`, `user_font_families`.
+  - Linux release/CI builds run on Ubuntu 22.04 with max required GLIBC 2.35;
+    `scripts/check-glibc-compat.sh` fails on higher GLIBC symbol versions or
+    `GLIBC_PRIVATE`; `.deb` declares `Depends: libc6 (>= 2.35)`; CI and
+    release smoke-test the portable binary and installed `.deb` in
+    `debian:13-slim` (`version --json`, `--help`, `--get-skills`).
+- CI: the two-hour soak job now runs on every push to `main` (plus weekly
+  schedule and manual dispatch), within GitHub-hosted timeouts.
+- Docs/skills: all eight bundled skills + `skills/README.md` updated with M26
+  capability paths (`codec.vp8`, `codec.av1`, `codec.hevc`, `codec.prores`,
+  `codec.theora`, `codec.heaac`, `codec.hardware`, `audio.compose`,
+  `audio.instruments`, `audio.master`) and exact examples/matrices/limits;
+  `docs/codecs.md` rewritten with full format/limit/render/asset/hardware
+  matrices and remaining unsupported items; `docs/editor-cli.md`,
+  `docs/github-actions.md`, README, ROADMAP, SECURITY/`docs/security.md`, and
+  `crates/ninocut-codec/README.md` updated.
+
+### Changed
+
+- `codec capabilities` format/limit/render_outputs metadata updated for all
+  M26 codecs and adds `hardware_acceleration`; probe `format`/`info` labels
+  and `MediaInfo` codec labels updated.
+- GIF/WebP engine assets now carry all frames/timing/loop metadata instead of
+  first-frame-only playback; asset/cache hash includes animation frames and
+  timing.
+- Render backend policy now uses the full 2D GPU feature set without fallback
+  for supported content; `gpu_cpu_fallback` is explicit adapter-limit/error
+  fallback only.
+- Render split metadata and warning aggregation now cover all formats (not only
+  MP4); `--normalize-audio` remains the linear compatibility path while
+  `--mastering` selects dynamic mastering.
+- `audio analyze` accepts HE-AAC ADTS and extended FLAC inputs; probe labels
+  and codec docs updated from decode-only/still-only statements to actual M26
+  support.
+
+### Fixed
+
+- Portable Linux binaries no longer require GLIBC newer than 2.35: release
+  builds pin Ubuntu 22.04, `scripts/check-glibc-compat.sh` guards the symbol
+  baseline and rejects `GLIBC_PRIVATE`, and Debian 13 runtime/.deb smoke tests
+  verify startup and skill extraction.
+- MP3 decoding now trims LAME delay/padding for CBR and VBR (matching encoded
+  sample count); FLAC preserves 8/16/24-bit depth, 1-8 channels, and 8-192 kHz
+  rates; Ogg Vorbis/Opus retain exact sample framing and gapless trims.
+- JPEG files with Adobe CMYK/YCCK or 12/16-bit lossless grayscale samples no
+  longer fail unsupported during decode.
+
 ## [1.3.0] - 2026-12-17
 
 ### Added

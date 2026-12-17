@@ -1,6 +1,6 @@
 ---
 name: ninocut-motion-graphics
-description: Build deterministic 2D motion graphics in NinoCut with native nodes, bulk node import/query, anchor/pivot semantics, text/fonts and text measurement, path layout, keyframes, easing aliases, channel modifiers, animation evaluation, bulk animation imports, stagger/offset helpers, JPEG/Ogg codecs, and linear-light-safe colors.
+description: Build deterministic 2D motion graphics in NinoCut with native nodes, bulk node import/query, anchor/pivot semantics, text/fonts/user font import and text measurement, path layout, keyframes, easing aliases, channel modifiers, animation evaluation, bulk animation imports, stagger/offset helpers, M26 codecs/assets/render split/mastering/GPU facts, and linear-light-safe colors.
 ---
 
 # NinoCut Motion Graphics
@@ -56,13 +56,18 @@ ninocut node create --kind rect --id card --size 320,180 --position 540,960 --an
 - **Text**: `--box-size auto` (also omitted or `--clear-box`) measures laid-out
   text honoring `--max-width` and renders into the measured box; `node bounds`
   reports real measured bounds. Fixed `--box-size W,H` clips and can emit
-  `text_truncated`. Fonts: system + bundled dirs + embedded Noto fallback, or
-  `NINOCUT_FONTS=<dir>` override (invalid explicit dir makes render fail typed
-  `invalid_argument`; `status.fonts` reports source/faces/families/family_names/
-  ninocut_fonts/sources/optional error); family accepts comma-separated fallbacks and
-  weight-suffix aliases (`"Orbitron Black"` → Orbitron 900, `"Barlow Condensed
-  Bold"` → Barlow Condensed 700). Read `missing_font`, `missing_glyph`, and
-  `text_truncated` warnings. Use global `font list --contains TEXT` to discover
+  `text_truncated`. Fonts: system + bundled dirs + embedded Noto fallback +
+  persistent user font directory (`NINOCUT_USER_FONTS` or install-root
+  `config/fonts`), or `NINOCUT_FONTS=<dir>` override (excludes user fonts;
+  invalid explicit dir makes render fail typed `invalid_argument`;
+  `status.fonts` reports source/faces/families/family_names/ninocut_fonts/
+  user_fonts/user_fonts_count/sources/optional error). `font import FILE
+  [--name NAME] [--replace]` and `font remove NAME` are global mutating
+  commands for the user font directory. Family accepts comma-separated
+  fallbacks and weight-suffix aliases (`"Orbitron Black"` → Orbitron 900,
+  `"Barlow Condensed Bold"` → Barlow Condensed 700). Read `missing_font`,
+  `missing_glyph`, and `text_truncated` warnings. Use global `font list
+  --contains TEXT` to discover
   real families and `text measure --content ... --font-family ... --font-size
   ... --box-size auto|W,H --anchor ... --anchor-mode legacy|pivot` to preview
   layout, line boxes, effective box, `local_bounds`, and warnings before
@@ -233,32 +238,47 @@ with deterministic IDs (inspect `animation clip list`). `duplicate` accepts
 `--name`, absolute `--start`/`--start-frame`, or relative
 `--offset-frames`/`--offset-time`.
 
-## Media and codec facts (M24-M25)
+## Media and codec facts (M24-M26)
 
-- Asset extensions (M25): `png`, `gif`, `webp`, `jpg`, `jpeg`, `glb`, `gltf`,
-  `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`, `ogg`, `opus`. GIF/WebP decode
-  as the first frame and JPEG as its still frame for `image` nodes and timeline
-  image clips; MP3/FLAC/Ogg Opus/Vorbis are audio assets for timeline mixing
-  and `audio analyze`.
+- Asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`, `glb`, `gltf`,
+  `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`, `ogg`, `opus`. PNG/JPEG and
+  single-frame GIF/WebP are still; multi-frame GIF/WebP store all
+  frames/delays/loop metadata, select frames deterministically at playhead
+  time (image nodes) or clip source time (timeline image clips), hold the last
+  frame after finite loops, and include frames/timing in the asset cache hash.
+  MP3/FLAC/Ogg Opus/Vorbis are audio assets for timeline mixing and `audio
+  analyze`.
 - Render formats: `.mp4` (H.264/AAC or PCM), `.png` (one frame), `.jpg`/
   `.jpeg` (one JPEG still frame, silent; `--video-quality` controls JPEG
   quality when given, otherwise resolved encoding default/preset, default 85),
-  `.webm` (VP9/Opus or silent VP9, single-process only), `.gif` (animated,
-  loop infinite, silent, rejects explicit audio/normalize/audio-bitrate/split),
-  `.webp` (single frame lossless, silent; rejects audio/normalize/
-  audio-bitrate/split). Extension chooses format; unsupported combinations
-  fail typed. Validate with `render start --dry-run` (returns `dry_run: true`
-  plan with `warnings` empty on a valid plan; no files/directories written);
-  summary includes `format`, `video_codec`, `audio_codec`.
-- GIF output is quantized with 1-bit alpha thresholded at 128; WebP output is
-  lossless still; JPEG is a bounded still; Ogg Opus encode is 48 kHz
-  mono/stereo deterministic and Ogg Vorbis decode is supported (Vorbis encoding
-  is not); MP3 codec is CBR with no gapless trim; FLAC is PCM16 mono/stereo
-  8-96 kHz exact. Codec CLI: `codec capabilities` (global), `codec jpeg`,
-  `codec ogg`, `codec convert`, `codec gif`, `codec webp`, `codec mp3`,
-  `codec flac`, `codec probe` (format + `info`), `codec frames`; `codec
-  convert` defaults JPEG 85 / Ogg Opus 80 / MP3 192 and treats inapplicable
-  `--quality`/`--bitrate` flags as typed errors. See `docs/codecs.md`.
+  `.webm` (VP9/Opus or silent VP9), `.gif` (animated, loop infinite, silent),
+  `.webp` (single frame lossless, silent). `--split N` (2-32) works for all
+  formats; single-frame PNG/JPEG/WebP fail typed frame-count error with N>=2.
+  PNG/JPEG/WebP/GIF reject audio/normalize/mastering/target-lufs flags.
+  `--mastering` (MP4/WebM with audio; requires audio) enables multiband
+  compressor + 4x true-peak limiter + target LUFS (default -14, `--target-lufs`
+  requires `--normalize-audio` or `--mastering`); `--normalize-audio` without
+  `--mastering` remains linear gain + -1 dBFS ceiling. Extension chooses
+  format; unsupported combinations fail typed. Validate with `render start
+  --dry-run` (`dry_run: true`, empty warnings on valid plan, no writes);
+  summary includes `format`, `video_codec`, `audio_codec`, and
+  `audio.mastering` when enabled.
+- GIF output is quantized with 1-bit alpha thresholded at 128; WebP supports
+  lossless/lossy still and animated output (`codec webp`), decode returns all
+  frames via `codec frames`; JPEG decodes CMYK/YCCK/L12/L16; VP8/AV1/HEVC/
+  ProRes/Ogg Theora encode PNG sequences (`codec vp8|av1|hevc|prores|theora`)
+  and decode via `codec frames`; Ogg Opus encode 48 kHz 1-8ch, Vorbis encode
+  mono/stereo 8-192 kHz, Vorbis decode 1-8ch (multiplexed CLI decode selects
+  first logical stream); HE-AAC v1 ADTS (`codec heaac`, `--bitrate` 8..=192
+  default 96); MP3 CBR/VBR with gapless LAME trim; FLAC extended 8/16/24-bit
+  1-8ch 8-192 kHz. Codec CLI: `codec capabilities` and `codec hardware`
+  (global; hardware reports available:false, no fake acceleration),
+  `codec jpeg`, `codec ogg`, `codec convert`, `codec gif`, `codec webp`,
+  `codec mp3`, `codec flac`, `codec heaac`, `codec vp8|av1|hevc|prores|theora`,
+  `codec probe` (format + `info` labels), `codec frames`; `codec convert`
+  defaults JPEG 85 / Ogg 80 / MP3 192 / HE-AAC 96, strict flag applicability
+  (`--quality` JPEG/Ogg, `--bitrate` MP3/AAC, `--codec` Ogg), inapplicable
+  flags typed errors. See `docs/codecs.md`.
 
 ## Motion recipes
 
@@ -300,14 +320,22 @@ with deterministic IDs (inspect `animation clip list`). `duplicate` accepts
   --json`; preview plan first with `render start --dry-run --json` (validates
   format/audio plan/encoding/fonts, `dry_run: true`, no writes). Read warnings;
   use `--strict-warnings` (alias `--fail-on-warning`) for final renders.
-  WebM/GIF/WebP/PNG/JPEG are single-process (`--split` rejected); `.gif` is
-  silent and rejects explicit `--audio`/`--normalize-audio`/`--audio-bitrate`;
-  `.png`, `.jpg`/`.jpeg`, and `.webp` take exactly one frame and reject
-  audio/split.
-- Use `--backend cpu` for reference comparisons; `gpu`/`auto` report
-  `gpu_cpu_fallback` when effects/gradients/masks/text use the CPU reference.
+  `--split N` (2-32) works for every render format (single-frame PNG/JPEG/
+  WebP fail typed frame-count error); `.gif` is silent and rejects explicit
+  `--audio`/`--normalize-audio`/`--mastering`/`--audio-bitrate`; `.png`,
+  `.jpg`/`.jpeg`, and `.webp` take exactly one frame and reject audio/
+  mastering flags.
+- Use `--backend cpu` for byte-reference comparisons; `gpu`/`auto` now
+  support gradients/paths/masks/effects/blends/clips/groups over RGBA16F
+  without `gpu_cpu_fallback`, falling back only on explicit adapter limits/
+  validation errors (fixed adapter/driver deterministic, ~6-8 code values from
+  CPU).
 - **Performance**: CPU effects (blur/shadow/glow/color_adjust) process bounded
   regions (content bounds + reach) and are byte-identical to the reference.
+  Partial dirty-region rendering supports effects/masks/clips/groups without
+  unconditional full-frame fallback: CPU region is byte-identical inside the
+  dirty rect (expanded by effect reach), GPU region renders full target + crop
+  (exact, not faster); fallbacks report `partial_render_fallback`.
   For many decorative glows (e.g. 28 small glow layers), guidance is to replace
   them with radial-gradient ellipses plus `--blend-mode add` and reserve real
   glow for hero elements; use `--split` only with enough RAM/CPU. No timing

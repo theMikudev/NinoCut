@@ -1,6 +1,6 @@
 ---
 name: ninocut-rendering
-description: Render NinoCut projects to PNG/JPEG/MP4/WebM/GIF/WebP with the correct backend, codec limits, dry-run planning, quality/bitrate/encoding controls, strict warnings, audio normalization, split workers, font environment, bounded-effect performance guidance, frame cache, and resource limiter behavior.
+description: Render NinoCut projects to PNG/JPEG/MP4/WebM/GIF/WebP with the correct backend, codec limits, dry-run planning, quality/bitrate/encoding controls, strict warnings, linear normalization and dynamic mastering, all-format split workers, animated image assets, full 2D GPU parity, font/user-font environment, bounded-effect/partial-region performance guidance, frame cache, and resource limiter behavior.
 ---
 
 # NinoCut Rendering
@@ -25,10 +25,10 @@ ninocut render start scene.json --session-id <ID> --output frame.png --frame 0 -
 # MP4 range (START:END end-exclusive), project fps unless --fps overrides
 ninocut render start --session-id <ID> --output out.mp4 --frames 0:300 --fps 30000/1001 --quality preview --json
 
-# WebM VP9/Opus (single-process; silent VP9 when no audio is present)
+# WebM VP9/Opus (split allowed; silent VP9 when no audio is present)
 ninocut render start --session-id <ID> --output out.webm --frames 0:300 --fps 30 --backend cpu --json
 
-# animated GIF (loop infinite, silent, no explicit audio/normalize/split)
+# animated GIF (loop infinite, silent; rejects audio/normalize/mastering flags; split allowed)
 ninocut render start --session-id <ID> --output out.gif --frames 0:60 --fps 15 --quality preview --backend cpu --json
 
 # single-frame lossless WebP
@@ -40,11 +40,18 @@ ninocut render start --session-id <ID> --output frame.jpg --frame 0 --video-qual
 # external PCM16 WAV soundtrack (replaces automatic timeline audio mix for MP4)
 ninocut render start --session-id <ID> --output out.mp4 --frames 0:300 --audio soundtrack.wav --json
 
-# strict final render with audio loudness normalization
+# strict final render with linear audio loudness normalization (unchanged legacy path)
 ninocut render start --session-id <ID> --output final.mp4 --frames 0:600 --fps 30 --quality final --strict-warnings --normalize-audio --target-lufs -14 --json
 
-# two worker processes, merged in frame order (MP4 only)
+# dynamic mastering (MP4/WebM with audio): multiband compressor + true-peak look-ahead limiter + target LUFS
+ninocut render start --session-id <ID> --output mastered.mp4 --frames 0:600 --fps 30 --mastering --target-lufs -14 --strict-warnings --json
+
+# two worker processes, frames merged in order, parent encodes target (all formats)
 ninocut render start --session-id <ID> --output out.mp4 --frames 0:300 --split 2 --quality preview --json
+ninocut render start --session-id <ID> --output out.webm --frames 0:300 --split 2 --quality preview --json
+ninocut render start --session-id <ID> --output out.gif --frames 0:60 --split 2 --quality preview --json
+# single-frame formats (.png/.jpg/.webp): --split N with N>=2 fails typed frame-count error
+ninocut render start --session-id <ID> --output frame.png --frame 0 --split 2 --json
 
 # assign known adapters to split GPU workers (names or indices)
 $env:NINOCUT_GPU_DEVICES="NVIDIA RTX 5060 Ti,NVIDIA RTX 4090"
@@ -64,21 +71,24 @@ rationals; `--width`/`--height` override dimensions (one given keeps aspect).
 
 | Extension | Frames | Video / audio | Constraints |
 | --- | --- | --- | --- |
-| `.mp4` | range or single frame | H.264 with AAC-LC audio (or PCM) | `--split` allowed (2-32 workers); `--audio WAV`, `--normalize-audio`, `--target-lufs`, `--video-quality`, `--audio-bitrate`, `--encoding-preset` |
-| `.png` | exactly one frame | PNG RGBA8, silent | Rejects ranges and audio; no split |
-| `.jpg` / `.jpeg` | exactly one frame | JPEG still, silent | Rejects ranges and audio; no split; `--video-quality 1..=100` controls JPEG quality when given, otherwise the resolved encoding default/preset applies (default 85; see `encoding.video_quality`) |
-| `.webm` | range or single frame | VP9 + Opus audio, or silent VP9 | Single-process only; `--split` rejected; resolved audio/video encoding is reported in `encoding` |
-| `.gif` | range or single frame | Animated GIF, loop infinite, silent | Rejects explicit `--audio`, `--normalize-audio`, `--audio-bitrate`, and `--split`; GIF alpha threshold (128) and quantized palette apply; loop extension is infinite |
-| `.webp` | exactly one frame | Lossless WebP still, silent | Single frame only; rejects `--audio`, `--normalize-audio`, `--audio-bitrate`, and `--split` |
+| `.mp4` | range or single frame | H.264 with AAC-LC audio (or PCM) | `--split` allowed (2-32 workers); `--audio WAV`, `--normalize-audio`, `--mastering`, `--target-lufs`, `--video-quality`, `--audio-bitrate`, `--encoding-preset` |
+| `.png` | exactly one frame | PNG RGBA8, silent | Rejects ranges and audio/mastering flags; `--split N` fails typed frame-count error (1 frame < N) |
+| `.jpg` / `.jpeg` | exactly one frame | JPEG still, silent | Same silent/audio/mastering rejections; `--split N` fails typed frame-count error; `--video-quality 1..=100` controls JPEG quality when given, otherwise resolved default/preset (default 85; see `encoding.video_quality`) |
+| `.webm` | range or single frame | VP9 + Opus audio, or silent VP9 | `--split` allowed (2-32); `--audio WAV`, `--normalize-audio`, `--mastering`, `--target-lufs`, encoding flags; resolved mapping reported in `encoding` |
+| `.gif` | range or single frame | Animated GIF, loop infinite, silent | Rejects explicit `--audio`, `--normalize-audio`, `--mastering`, `--audio-bitrate`, `--target-lufs`; `--split` allowed (2-32); alpha threshold 128, quantized palette, <=4096 frames |
+| `.webp` | exactly one frame | Lossless WebP still, silent | Single frame only; rejects audio/normalize/mastering/target-lufs/audio-bitrate; `--split N` fails typed frame-count error |
 
 `RenderSummary` includes `format`, `video_codec`, and `audio_codec` alongside
 `output`, optional `clip`, `frames`, `width`, `height`, `fps` (rational
 string), `backend`, `warnings`, optional split metadata (`split_jobs`,
 `split_chunks`, `split_workers`, `split_devices`), optional `limiter`,
-`encoding`, and optional `audio` (audio source/analysis/normalization). Silent
-outputs have no audio codec/audio block. For WebM, treat the `encoding` block
-as the authoritative mapping of requested audio bitrate/preset/quality to the
-actual VP9/Opus encoding settings.
+`encoding`, and optional `audio` (audio source/analysis/normalization; with
+`--mastering`, `audio.mastering` carries `lufs_before`, `lufs_after`,
+`peak_dbfs_before`, `peak_dbfs_after`, `max_gain_reduction_db`,
+`average_gain_reduction_db`, `limiter_max_reduction_db`, `target_reached`,
+`clipped_samples`, `config`). Silent outputs have no audio codec/audio block.
+For WebM, treat the `encoding` block as the authoritative mapping of requested
+audio bitrate/preset/quality to the actual VP9/Opus encoding settings.
 
 ### `--dry-run` planning
 
@@ -93,13 +103,22 @@ unsupported format/flag/audio combinations without trial and error.
 ## Backends and what is rendered
 
 - `--backend cpu` is the deterministic reference: CPU handles gradients, masks,
-  text, effects, paths, images (PNG/GIF/WebP/JPEG still frame), HTML,
-  animation, and timeline audio.
+  text, effects, paths, images (including animated GIF/WebP timed frames),
+  HTML, animation, and timeline audio.
 - `--backend auto` uses wgpu when available; `--backend gpu` requests GPU.
-  When the GPU path meets content it does not implement natively (for example
-  native gradients/masks/effects), it renders that work on the CPU reference and
-  reports `gpu_cpu_fallback` in `warnings`. Always read warnings; use `cpu` for
-  pixel-parity claims and reference comparisons.
+  The 2D GPU path renders the complete display list (gradients, paths, masks,
+  blur/shadow/glow/color adjust effects including nested masks/groups/effects,
+  non-normal blends, clips, groups, opacity, images; text glyphs are rasterized
+  CPU-side into an image layer) over linear `RGBA16F` intermediates without
+  `gpu_cpu_fallback`. Explicit CPU fallback with `gpu_cpu_fallback` happens
+  only when the GPU backend returns an explicit GPU error for genuinely
+  unsupported adapter limits/data-texture sizes (>64 masks on a layer, huge
+  gradient-stop/path-segment/mask tables, target exceeding adapter limit) or
+  device validation failures. GPU output is deterministic on a fixed
+  adapter/driver but may differ from CPU by ~6-8 8-bit code values (half-float
+  intermediates/shader math/hardware sRGB); use `cpu` for byte-reference
+  parity. Windows WARP GPU tests run in CI; Linux skips GPU runtime tests when
+  no adapter is available.
 - Rendered: groups, rects/rounded corners, ellipses, vector paths, images,
   text, native linear/radial gradients, node masks, static HTML
   backgrounds/text, transforms, opacity, blend modes, blur/shadow/glow/color
@@ -118,11 +137,13 @@ unsupported format/flag/audio combinations without trial and error.
 | `--video-quality 1..=100` | Overrides native H.264 quality (higher = better/larger; QP = 51 - floor(quality*50/100), e.g. 85->9, 60->21, 40->31, 100->1) and JPEG quality for `.jpg`/`.jpeg` output (used directly; otherwise resolved encoding default/preset applies, default 85) |
 | `--audio-bitrate <KBPS>` | Overrides AAC bitrate; valid range 16..=192 kbps (`invalid_argument` outside range) |
 | `--encoding-preset web|balanced|high` | Exact preset mapping `(video quality, AAC kbps)`: `web` = (55, 96), `balanced` = (70, 128), `high` = (85, 168). Explicit `--video-quality`/`--audio-bitrate` override the corresponding preset value. |
-| `--dry-run` | Validate and return plan with `dry_run: true` and `warnings` (empty for a valid plan; invalid combinations fail typed); no writes, no output directories |
+| `--dry-run` | Validate and return plan with `dry_run: true` and `warnings` (empty for a valid plan; invalid combinations fail typed); no writes, no output directories; validates mastering/normalize flags |
 | `--strict-warnings` / `--fail-on-warning` | Any render warning fails with a non-zero typed error carrying the warnings; incomplete output is removed/never published |
-| `--normalize-audio` | Deterministic LUFS-targeted gain normalization before audio encode (MP4 AAC or WebM Opus; rejected for GIF/WebP silent outputs) |
-| `--target-lufs <LUFS>` | Target integrated loudness, default `-14` (valid -70..=-5); peak ceiling is `-1 dBFS` |
+| `--normalize-audio` | Deterministic linear LUFS-targeted scalar gain + fixed -1 dBFS peak ceiling before audio encode (MP4 AAC or WebM Opus; rejected for PNG/JPEG/WebP/GIF). Without `--mastering`, unchanged legacy path. |
+| `--mastering` | Dynamic mastering for MP4/WebM with audio: 3-band multiband compressor + target LUFS + 4x true-peak look-ahead limiter (ceiling -1 dBFS); requires audio; rejected for PNG/JPEG/WebP/GIF |
+| `--target-lufs <LUFS>` | Target integrated loudness for normalization/mastering, default `-14` (valid -70..=-5); requires `--normalize-audio` or `--mastering` |
 | `--audio WAV` | External PCM16 WAV soundtrack; replaces the automatic timeline audio mix for MP4 or WebM (rejected for GIF/PNG/JPEG/WebP) |
+| `--split N` (alias `--split-jobs`) | N parallel worker processes (2-32) for all render formats; parent merges frames and encodes target; requires >=N frames; incompatible with `--clip`/`--effect-plugin` |
 | `--clip ID` | Render one timeline clip (relative range within clip); incompatible with `--split` |
 | `--effect-plugin ID [--effect-params JSON]` | Apply an installed WASM effect plugin per frame; incompatible with `--split` |
 
@@ -156,40 +177,56 @@ high-bitrate. A 1080p60 10-second final render can be on the order of
 `--video-quality 50..70`, `--encoding-preset web`, and lower
 `--audio-bitrate`. Preview drafts before final renders.
 
-**Audio warnings and normalization**:
+**Audio warnings, normalization, and mastering**:
 - Render reports audio analysis/clipping warnings. Evaluate mixes first with
   `timeline audio --session-id <ID> --json` (peak/RMS/integrated LUFS/clipping
-  and track/clip warnings). Audio assets may be WAV, MP3, FLAC, or Ogg
-  Opus/Vorbis; `audio analyze <FILE>` accepts WAV/MP3/FLAC/Ogg Opus/Vorbis and
-  decoded audio from MP4/AVI/WebM/Matroska containers.
-- `--normalize-audio --target-lufs -14` is deterministic **gain + peak ceiling**
-  (ceiling fixed at -1 dBFS), not a dynamic multiband limiter or compressor:
-  it computes scalar gain to the target, caps it to keep the peak at/below the
-  ceiling, and clamps. It applies to MP4/WebM audio and is rejected for GIF/WebP
-  silent outputs. Silent or shorter-than-one-analysis-block audio has no
-  integrated loudness and is left unchanged.
+  and track/clip warnings). Audio assets may be WAV, MP3, FLAC (legacy or
+  extended), or Ogg Opus/Vorbis; `audio analyze <FILE>` accepts WAV/MP3/FLAC/
+  Ogg Opus/Vorbis/HE-AAC ADTS and decoded audio from MP4/AVI/WebM/Matroska.
+- Without `--mastering`, `--normalize-audio --target-lufs -14` is the unchanged
+  deterministic **linear scalar gain + peak ceiling** path (ceiling fixed at
+  -1 dBFS): computes scalar gain to target, caps it so peak stays <= ceiling,
+  clamps. It applies to MP4/WebM audio and is rejected for PNG/JPEG/WebP/GIF;
+  silent or shorter-than-one-analysis-block audio is unchanged.
+- `--mastering` (MP4/WebM only, requires audio) enables dynamic mastering:
+  `MasteringConfig` defaults for 3-band multiband compressor (crossovers
+  200/2000 Hz, band threshold -18 dB/ratio 2.5/attack 10 ms/release 150 ms/
+  makeup 0), output gain 0 dB, target LUFS default -14 (from `--target-lufs`,
+  valid -70..=-5), and 4x true-peak look-ahead limiter (ceiling -1 dBFS,
+  lookahead 5 ms, release 80 ms, oversample 4). Processing order: sanitize
+  non-finite -> 0, compressor, output gain, target-LUFS gain (clamped ±60 dB),
+  limiter, final 4x trim + safety clamp. Output peak never exceeds ceiling;
+  `target_reached` is true only when final LUFS is within 0.1 LU of target
+  (single-pass limiter-heavy material may report false). Summary
+  `audio.mastering` reports before/after LUFS/peak, max/average compressor
+  gain reduction, limiter max reduction, `target_reached`, `clipped_samples`,
+  and effective `config`. `--target-lufs` requires `--normalize-audio` or
+  `--mastering`.
 - AAC encode/decode can raise decoded sample peaks by about **0.15 dB**. Leave
-  headroom; the -1 dBFS ceiling plus a sensible target (default -14 LUFS) avoids
-  clipping. Verify the encoded result with `timeline audio`/`audio analyze` and
-  inspect for clipping warnings.
+  headroom; verify with `timeline audio`/`audio analyze` and check clipping
+  warnings.
 
 **Strict warnings**: use `--strict-warnings` for deliverables. When any warning
 occurs (missing asset, text `missing_font`/`missing_glyph`/`text_truncated`,
-`gpu_cpu_fallback`, audio clipping, unsupported feature, etc.) the command exits
+explicit `gpu_cpu_fallback`, audio clipping, unsupported feature, etc.) the command exits
 non-zero with the typed error envelope containing the warnings, and no
 incomplete output file is left behind. Fix warnings instead of ignoring them.
 
 ## Split rendering
 
-`--split N` (2–32, alias `--split-jobs`) spawns N worker processes, each
-rendering a frame range; frames are merged in order into the final MP4.
-Requirements/behavior:
+`--split N` (2-32, alias `--split-jobs`) works for **all** render formats:
+workers render frame ranges; the parent merges frames in order and encodes the
+target format (MP4/WebM including the audio plan, animated GIF, still PNG/JPEG/
+WebP). Requirements/behavior:
 
-- MP4 output only; at least N frames in the range; cannot combine with
-  `--clip` or `--effect-plugin`. WebM, GIF, WebP, PNG, and JPEG
-  (`.jpg`/`.jpeg`) are single-process and reject `--split`.
+- At least N frames in the range; cannot combine with `--clip` or
+  `--effect-plugin`. Single-frame formats `.png`, `.jpg`/`.jpeg`, and
+  `.webp` always have one frame, so `--split N` (N >= 2) fails with a typed
+  frame-count/frame-range error and no partial output.
 - Workers honor `--quality preview|draft` scaling (no need to manually size
   around native scene size) and `--width`/`--height`.
+- Strict warnings from all workers are aggregated; any warning fails before
+  the output is published; failures leave no partial output.
 - Each worker is a full render process with its own in-memory frame cache and
   limiter. Give workers enough RAM and CPU; do not over-subscribe.
 - The render summary includes split metadata (`split_jobs`, `split_chunks`,
@@ -208,47 +245,66 @@ approx #bcbcbc. Use explicit dark hex colors or lower alpha.
 
 ## Performance: verified behavior and guidance
 
-CPU offscreen effects (blur, shadow, glow, color adjust) now operate on
+CPU offscreen effects (blur, shadow, glow, color adjust) operate on
 **bounded regions** = content bounds + effect reach, rather than full
-target-sized buffers; parity tests verify byte-identical output. CPU still
-handles gradients, masks, text, and effects; GPU falls back with
-`gpu_cpu_fallback` when needed.
+target-sized buffers; parity tests verify byte-identical output. The 2D GPU
+path handles gradients, paths, masks, effects, blends, clips, and groups
+without `gpu_cpu_fallback` (explicit fallback only on adapter limits, >64
+masks, huge data textures, target-limit/GPU validation errors; uses RGBA16F
+intermediates, fixed adapter/driver deterministic, ~6-8 code values from
+CPU). Partial dirty-region re-render supports effects/masks/clips/groups: CPU
+region path is byte-identical inside the dirty rect (expanded by effect
+reach), GPU region renders full target and crops (exact, not faster).
 
 | Situation | Basis | Guidance |
 | --- | --- | --- |
 | Small layer blur/glow/shadow/color adjust | Verified in code/tests (bounded region, byte-identical parity) | Cost tracks content bounds + reach, not full frame; still a pass per effect layer |
-| GPU with gradients/masks/text/effects | Verified renderer behavior | Expect `gpu_cpu_fallback`; use `--backend cpu` for reference |
+| GPU with gradients/masks/paths/effects/blends | Verified renderer behavior | Full 2D support without `gpu_cpu_fallback`; use `--backend cpu` for byte-reference claims |
+| Partial dirty-region re-render | Verified CPU region parity; GPU full target + crop | CPU byte-identical if dirty covers effect reach; GPU exact but not faster |
 | 28 small glow layers | Guidance (no timing benchmark claimed here) | Replace decorative glows with radial gradient ellipses + `--blend-mode add`; reserve real glow for hero elements; merge layers; use `--split` with sufficient RAM/CPU |
 | Full-frame large blur/glow | Guidance | Reach is target-sized; lower output resolution/`--quality preview|draft`; keep radius <= 128 px (larger clamps with warning) |
-| Long multi-core render | Guidance | `--split N` parallelizes frame ranges; size N to CPU/RAM; each worker needs its own cache |
+| Long multi-core render | Guidance | `--split N` parallelizes frame ranges for all render formats; size N to CPU/RAM; each worker needs its own cache |
 | Render slower under pressure | Verified limiter behavior | Auto limiter can lower threads/cache and add per-frame throttle delays; use `session start --no-limit` or adjust limits |
 
 Do not invent timing numbers; measure on the target machine.
 
 ## Fonts
 
-- The portable CLI automatically loads discovered system fonts plus bundled
-  font directories (executable `fonts/`, parent `app/<version>/fonts/`, cwd
-  `assets/fonts/`) and an embedded OFL Noto fallback. Default
-  `status.fonts.source` is `system+bundled`.
+- The portable CLI loads discovered system fonts, bundled font directories
+  (executable `fonts/`, parent `app/<version>/fonts/`, cwd `assets/fonts/`),
+  the embedded OFL Noto fallback, and the persistent user font directory
+  (`NINOCUT_USER_FONTS`, default `<default_install_root()>/config/fonts`;
+  `%LOCALAPPDATA%\NinoCut\config\fonts` on Windows, `$XDG_DATA_HOME/NinoCut/
+  config/fonts` or `$HOME/.local/share/NinoCut/config/fonts` on Unix). Files
+  are sorted; identical font bytes load once (first wins); missing user
+  directory is ignored. Default `status.fonts.source` is `system+bundled`.
 - `NINOCUT_FONTS=<dir>` (non-empty) overrides the source: loads that directory
-  plus the embedded fallback. Invalid explicit directories (missing, empty/no
-  faces, load failure) make render/inspect/`font list` fail typed
-  `invalid_argument` (exit 2); `status --json` still succeeds with
-  `fonts.source: "NINOCUT_FONTS"` and `fonts.error` set. `--help` documents
-  the variable.
+  plus the embedded fallback and excludes user fonts. Invalid explicit
+  directories (missing, empty/no faces, load failure) make render/inspect/
+  `font list` fail typed `invalid_argument` (exit 2); `status --json` still
+  succeeds with `fonts.source: "NINOCUT_FONTS"` and `fonts.error` set.
+  `--help` documents `NINOCUT_FONTS` and `NINOCUT_USER_FONTS`.
+- `font import <FILE> [--name NAME] [--replace]` and `font remove <NAME>` are
+  global mutating commands for the user font directory (`font.import`,
+  `font.remove`). Import accepts regular `.ttf`/`.otf`/`.ttc`/`.otc`
+  files <=64 MiB that parse to faces/families, writes atomically, sanitizes
+  the destination name or takes a safe basename, refuses existing files
+  without `--replace`, and rejects symlinks/traversal/unsupported extensions.
+  Remove accepts a safe basename (or unambiguous stem) and rejects traversal,
+  symlinks, missing names, and non-regular files. User font fields in
+  `status`/`font list`: `user_fonts`, `user_fonts_count`, `user_font_faces`,
+  `user_font_family_count`, `user_font_families`.
 - Before choosing families or boxes, run `font list --contains <TEXT> --json`
-  (global, non-mutating: source, face/family counts, sorted filtered families,
-  contains, ninocut_fonts, sources) and `text measure ... --json` (global: flags
+  (global, non-mutating) and `text measure ... --json` (global; flags
   `--content`, `--font-family`, `--font-size`, `--font-weight`,
   `--line-height`, `--letter-spacing`, `--align`, `--max-width`,
-  `--box-size auto|W,H`, `--anchor X,Y`, `--anchor-mode legacy|pivot`;
-  returns layout, effective box, local_bounds, clipped line count, and
-  TextWarning objects with `kind` missing_font/missing_glyph/truncated/clipped
-  without rasterizing; a set `--max-width` is the auto box width).
+  `--box-size auto|W,H`, `--anchor X,Y`, `--anchor-mode legacy|pivot`; returns
+  layout, effective box, local_bounds, clipped line count, TextWarning objects
+  `missing_font`/`missing_glyph`/`truncated`/`clipped` without rasterizing).
 - `status --json` includes `fonts` with `source`, `faces`, `face_count`,
-  `families`, `family_count`, `family_names`, `ninocut_fonts`, `sources`, and
-  optional `error`.
+  `families`, `family_count`, `family_names`, `ninocut_fonts`, `user_fonts`,
+  `user_fonts_count`, `user_font_faces`, `user_font_family_count`,
+  `user_font_families`, `sources`, and optional `error`.
 - Font families accept comma-separated fallback lists and weight-suffix aliases
   (`"Orbitron Black"` -> Orbitron 900, `"Barlow Condensed Bold"` -> Barlow
   Condensed 700 when exact family absent).
@@ -288,59 +344,96 @@ Do not invent timing numbers; measure on the target machine.
   `--min-ram SIZE`, and `--sample-seconds N` configure them. `resources
   [--probe] [--frames START:END]` reports the global budget/split plan.
 
-## Codec commands and assets (M24-M25)
+## Codec commands and assets (M24-M26)
 
-Codec CLI commands (all session-scoped except global `codec capabilities`)
-require `--session-id <ID>` and session-contained paths; outputs are atomic:
+Codec CLI commands (all session-scoped except global `codec capabilities` and
+`codec hardware`) require `--session-id <ID>` and session-contained paths;
+outputs are atomic. `codec hardware --json` reports `available:false`,
+`supported:false`, a reason (no cross-platform pure-Rust hardware codec backend
+bundled; software codecs deterministic), and `software_codecs`.
 
 ```pwsh
-ninocut codec capabilities --json                    # global: formats/encode/decode/limits/render_outputs
-ninocut codec probe .\media.ogg --session-id <ID> --json   # format + additive info metadata
-ninocut codec jpeg .\frame.png .\frame.jpg --quality 85 --session-id <ID> --json
-ninocut codec jpeg .\frame.jpg .\frame.png --session-id <ID> --json
+ninocut codec capabilities --json                    # global: formats/encode/decode/limits/render_outputs/hardware status
+ninocut codec hardware --json                        # global: available:false, supported:false, software_codecs
+ninocut codec probe .\media.ogv --session-id <ID> --json   # format + info metadata
+ninocut codec vp8 .\frames .\out.ivf --fps 30 --quality 80 --session-id <ID> --json
+ninocut codec av1 .\frames .\out.av1.ivf --fps 30 --quality 80 --session-id <ID> --json
+ninocut codec hevc .\frames .\out.hevc --fps 30 --quality 80 --session-id <ID> --json
+ninocut codec prores .\frames .\out.mov --fps 30 --profile 422hq --session-id <ID> --json
+ninocut codec theora .\frames .\out.ogv --fps 30 --quality 80 --session-id <ID> --json
+ninocut codec heaac .\sound.wav .\sound.aac --bitrate 96 --session-id <ID> --json
 ninocut codec ogg .\sound.wav .\sound.ogg --quality 80 --session-id <ID> --json
-ninocut codec ogg .\sound.ogg .\sound.wav --session-id <ID> --json
-ninocut codec convert .\frame.png .\frame.webp --session-id <ID> --json
-ninocut codec convert .\sound.wav .\sound.mp3 --bitrate 192 --session-id <ID> --json
-ninocut codec gif .\frames .\anim.gif --fps 30 --session-id <ID> --json
-ninocut codec gif .\frames .\once.gif --fps 30 --once --session-id <ID> --json
-ninocut codec webp .\frame.png .\frame.webp --session-id <ID> --json
-ninocut codec mp3 .\sound.wav .\sound.mp3 --bitrate 192 --session-id <ID> --json
+ninocut codec ogg .\sound.wav .\sound-vorbis.ogg --codec vorbis --quality 80 --session-id <ID> --json
+ninocut codec mp3 .\sound.wav .\sound-vbr.mp3 --mode vbr --quality 4 --session-id <ID> --json
 ninocut codec flac .\sound.wav .\sound.flac --session-id <ID> --json
-ninocut codec frames .\still.jpg .\frames-out --session-id <ID> --json
+ninocut codec jpeg .\frame.png .\frame.jpg --quality 85 --session-id <ID> --json
+ninocut codec webp .\frame.png .\frame-lossy.webp --lossy --quality 80 --session-id <ID> --json
+ninocut codec webp .\frames .\anim.webp --fps 30 --lossy --once --session-id <ID> --json
+ninocut codec gif .\frames .\anim.gif --fps 30 --session-id <ID> --json
+ninocut codec convert .\sound.wav .\sound-vorbis.ogg --codec vorbis --quality 80 --session-id <ID> --json
+ninocut codec convert .\sound.wav .\sound.aac --bitrate 96 --session-id <ID> --json
+ninocut codec convert .\sound.wav .\sound.mp3 --bitrate 192 --session-id <ID> --json
+ninocut codec frames .\anim.webp .\frames-out --session-id <ID> --json
+ninocut codec frames .\out.mov .\frames-out --session-id <ID> --json
+ninocut codec frames .\out.ivf .\frames-out --session-id <ID> --json
+ninocut codec frames .\out.hevc .\frames-out --session-id <ID> --json
+ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
 ```
 
-- `codec jpeg <in> <out> [--quality 1..=100 default 85]`: PNG <-> JPEG still
-  (extension selects direction; grayscale decode expands RGBA8; bounded
-  dimensions/pixels/bytes). JPEG can also be rendered directly with
-  `.jpg`/`.jpeg` output (one frame, silent).
-- `codec ogg <in> <out> [--quality 1..=100 default 80]`: WAV -> Ogg Opus
-  (`.ogg`/`.opus`, 48 kHz mono/stereo PCM16, deterministic) or Ogg
-  Opus/Vorbis -> WAV. Vorbis encoding is not supported (decode is). Unknown Ogg
-  codecs fail typed `unsupported`; `codec frames` rejects audio-only Ogg.
-- `codec convert <in> <out> [--quality 1..=100] [--bitrate KBPS]`: image
-  inputs PNG/JPEG/WebP/GIF (first frame) to PNG/JPEG/WebP targets; audio inputs
-  WAV/MP3/FLAC/Ogg Opus/Vorbis to WAV/MP3/FLAC/Ogg Opus targets. Defaults:
-  JPEG quality 85, Ogg Opus quality 80, MP3 bitrate 192 (32..=320).
-  `--quality` only for JPEG/Ogg Opus targets, `--bitrate` only for MP3;
-  inapplicable flags/unsupported pairs fail typed with no partial output.
+- `codec vp8|av1|hevc|prores|theora <png-dir> <out>`: `--fps RATE` default
+  30; `--quality 1..=100` default 80 (VP8/AV1/HEVC/Theora); ProRes `--profile
+  proxy|lt|standard|422|422hq|4444|4444xq` default 422hq (4444 preserves
+  alpha; single video track no audio). 8-bit 4:2:0 opaque except ProRes 4444;
+  bounds <=100000 frames, <=16384 side, 512 MiB (VP8/AV1) or 1 GiB others.
+- `codec heaac <input> <output> [--bitrate KBPS default 96, 8..=192]`: WAV ->
+  HE-AAC v1 ADTS `.aac` (`profile: heaac_v1`) or `.aac` -> WAV; mono/stereo
+  SBR rates 16-96 kHz; probe reports core rate (half SBR output rate).
+- `codec ogg <in> <out> [--quality 1..=100 default 80] [--codec opus|vorbis default opus]`:
+  WAV -> Ogg Opus (48 kHz 1-8ch; mono/stereo 24-96/32-160 kbps mapping) or
+  Ogg Vorbis (mono/stereo 8-192 kHz; `--codec vorbis`); Ogg Opus/Vorbis -> WAV
+  (1-8ch decode, gapless; multiplexed CLI decode selects first stream in BOS
+  order). Unknown Ogg codecs typed `unsupported`.
+- `codec mp3 <in> <out> [--mode cbr|vbr default cbr] [--bitrate KBPS 32..=320 default 192] [--quality 0..=9 default 4 VBR, 0 best/9 smallest]`:
+  WAV <-> MP3; explicit `--bitrate` with VBR or `--quality` with CBR fails
+  typed `invalid_argument`; LAME gapless trim for CBR and VBR (exact
+  round-trip), untrimmed if no valid LAME tag.
+- `codec flac <input.wav> <output.flac>` / `.flac -> .wav`: PCM WAV
+  8/16/24-bit, 1-8 channels, 8-192 kHz via extended FLAC APIs preserving
+  bit depth/channels/rate; legacy PCM16 mono/stereo 8-96 kHz remains.
+- `codec jpeg <in> <out> [--quality 1..=100 default 85]`: PNG <-> JPEG still;
+  decode L8/RGB24/CMYK/YCCK(Adobe APP14)/L12/L16 grayscale to opaque RGBA8;
+  bounded dimensions/pixels/bytes. JPEG can render directly as `.jpg`/`.jpeg`.
+- `codec webp <in> <out> [--fps RATE default 30] [--quality 1..=100 default 80] [--lossy] [--once]`:
+  PNG -> lossless still default or lossy with `--lossy`; PNG sequence ->
+  animated WebP (`--fps`/`--lossy`/`--once`; default infinite loop, `--once`
+  loop count 1; max 4096 frames); `.webp -> .png` still/first frame;
+  `codec frames` decodes all animated frames.
 - `codec gif <input-dir> <output.gif> [--fps RATE default 30] [--once]`:
-  PNG sequence -> animated GIF (default infinite loop; `--once` plays once).
-- `codec webp <input> <output>`: PNG -> lossless WebP still or WebP -> PNG
-  (first frame). `codec mp3 <input> <output> [--bitrate KBPS default 192,
-  range 32..=320]`: WAV <-> MP3 CBR (no gapless trim). `codec flac <input>
-  <output>`: WAV <-> lossless PCM16 FLAC (mono/stereo 8-96 kHz, exact).
+  PNG sequence -> animated GIF (default infinite loop; `--once` plays once;
+  alpha threshold 128, quantized palette).
+- `codec convert <in> <out> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis]`:
+  image inputs PNG/JPEG/WebP/GIF (first frame) -> PNG/JPEG/WebP; audio inputs
+  WAV/MP3/FLAC (including extended)/Ogg Opus/Vorbis/HE-AAC ADTS ->
+  WAV/MP3/FLAC/Ogg (Opus or Vorbis via `--codec`)/HE-AAC `.aac`. Defaults:
+  JPEG 85, Ogg 80, MP3 192, HE-AAC 96. `--quality` only JPEG/Ogg;
+  `--bitrate` only MP3/HE-AAC; `--codec` only Ogg; inapplicable flags fail
+  typed; payload labels include `aac-he`, `ogg-vorbis`, `ogg-opus`.
 - `codec probe` recognizes PNG/PNG-sequence/GIF/WebP/JPEG/WAV/AVI/MP4/MP3/
-  FLAC/Ogg/WebM/Matroska and adds `info` (container, dimensions, frame
-  rate/count, duration, has_video/has_audio, audio sample rate/channels/sample
-  frames/duration, optional codec labels). `codec frames` decodes
-  GIF/WebP/JPEG/AVI/MP4/WebM (Matroska subset) to PNG frames (JPEG = one
-  frame), with optional `--audio WAV` extraction.
+  FLAC/AAC-ADTS/Ogg/Ogg Theora/WebM/Matroska/IVF-VP8/IVF-AV1/HEVC/ProRes and
+  adds `info` (container, dimensions, frame rate/count, duration,
+  has_video/has_audio, audio sample rate/channels/sample frames/duration,
+  optional codec labels). `codec frames` decodes all new video containers,
+  animated GIF/WebP (all frames), JPEG/PNG, AVI/MP4/WebM to numbered PNGs;
+  `--audio WAV` only for containers with audio (MP4/AVI/WebM/Matroska);
+  silent/new video and audio-only Ogg reject `--audio` typed.
 - Asset extensions accepted by import/relink/validate: `png`, `gif`, `webp`,
   `jpg`, `jpeg`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`,
-  `ogg`, `opus`. GIF/WebP/JPEG assets decode as first/still-frame images for
-  image nodes/timeline image clips; MP3/FLAC/Ogg Opus/Vorbis are audio assets
-  for timeline/`audio analyze`. See `docs/codecs.md`.
+  `ogg`, `opus`. Multi-frame GIF/WebP assets store all frames/delays/loop
+  metadata and animate on image nodes at the playhead and timeline image
+  clips at source time; finite loops hold the last frame; cache hash includes
+  frames/timing. MP3/FLAC/Ogg audio assets work in timeline/`audio analyze`;
+  `audio analyze` also accepts extended FLAC and HE-AAC ADTS files. See
+  `docs/codecs.md`.
 
 ## Output contract and exit codes
 

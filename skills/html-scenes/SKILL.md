@@ -1,6 +1,6 @@
 ---
 name: ninocut-html-scenes
-description: Author native NinoCut scenes from HTML/CSS, understand the supported subset and warnings, control HTML node anchors/text/size and bulk animation imports, use JPEG/Ogg/convert codecs, font list, text measure and animation evaluate (M23-M25), inspect render formats (PNG/JPEG/MP4/WebM/GIF/WebP), and export the current frame as inert HTML with parity metadata.
+description: Author native NinoCut scenes from HTML/CSS, understand the supported subset and warnings, control HTML node anchors/text/size and bulk animation imports, use full M26 codecs, user fonts, font list, text measure and animation evaluate, inspect render formats (PNG/JPEG/MP4/WebM/GIF/WebP), all-format split/mastering, and export the current frame as inert HTML with parity metadata.
 ---
 
 # NinoCut HTML/CSS Scenes
@@ -44,11 +44,16 @@ ninocut node update html-card --markup-file scene.html --size 640,360 --session-
   `node show card --frame N` / `node bounds card --frame N` to see sampled
   values and animated bounds.
 - Fonts use the CLI font stack: system fonts + bundled dirs + embedded Noto
-  fallback, or `NINOCUT_FONTS=<dir>` override. `status --json` `fonts` reports
+  fallback + persistent user font directory (`NINOCUT_USER_FONTS` or
+  install-root `config/fonts`), or `NINOCUT_FONTS=<dir>` override (excludes
+  user fonts). `font import FILE [--name NAME] [--replace]` and `font remove
+  NAME` are global mutating commands; `status --json` `fonts` reports
   `source` (`system+bundled` or `NINOCUT_FONTS`), `faces`/`face_count`,
-  `families`/`family_count`, `family_names`, `ninocut_fonts`, `sources`, and
-  optional `error`. Invalid explicit `NINOCUT_FONTS` directories fail
-  render/inspect typed `invalid_argument` while `status` reports the error.
+  `families`/`family_count`, `family_names`, `ninocut_fonts`, `user_fonts`,
+  `user_fonts_count`, `user_font_faces`, `user_font_family_count`,
+  `user_font_families`, `sources`, and optional `error`. Invalid explicit
+  `NINOCUT_FONTS` directories fail render/inspect typed `invalid_argument`
+  while `status` reports the error.
   Pin `NINOCUT_FONTS` for deterministic typography and run `font list
   --contains TEXT` (global) to see families available to HTML and text nodes.
   Read render warnings; distinct text codes are `missing_font`,
@@ -181,24 +186,41 @@ M19 engine features are integrated as follows:
   `animation clip import`, and `animation channel set-keyframes` accept full
   validated JSON (complete Node/AnimationClip/Keyframe serialization) in one
   atomic save.
-- **M24/M25 asset/render coverage:** accepted asset extensions include `png`,
-  `gif`, `webp`, `jpg`, `jpeg`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`,
-  `mp3`, `flac`, `ogg`, `opus`; GIF/WebP/JPEG decode as first/still-frame
-  images where image/clip assets are used (HTML markup URL images remain
-  unsupported). Render outputs include `.mp4` (H.264/AAC or PCM), `.png` (one
-  frame), `.jpg`/`.jpeg` (one JPEG still frame, silent), `.webm` (VP9/Opus or
-  silent VP9; single-process), `.gif` (animated, silent), `.webp`
-  (single-frame lossless); extension selects format and unsupported
-  combinations fail typed. `render start --dry-run` validates format/audio
-  plan/encoding/fonts and returns a `dry_run: true` plan with `warnings`
-  empty on a valid plan (invalid combinations fail typed) without writing
-  files/directories; summaries include `format`, `video_codec`, and
-  `audio_codec`. Codec helpers: `codec capabilities` (global), `codec jpeg`,
-  `codec ogg`, `codec convert`, `codec gif`, `codec webp`, `codec mp3`,
-  `codec flac`, `codec probe` (format + `info` metadata), `codec frames`
-  (JPEG -> one PNG frame; audio-only Ogg is a typed error). `font list`
-  enumerates families; `text measure` previews native text layout; `animation
-  evaluate` samples one node/clip without rendering. See `docs/codecs.md`.
+- **M24-M26 asset/render coverage:** accepted asset extensions include
+  `png`, `gif`, `webp`, `jpg`, `jpeg`, `glb`, `gltf`, `mp4`, `webm`,
+  `avi`, `wav`, `mp3`, `flac`, `ogg`, `opus`; PNG/JPEG and single-frame
+  GIF/WebP are still, multi-frame GIF/WebP store all frames/timing and animate
+  deterministically on image nodes and timeline image clips (HTML frame export
+  selects the timed frame; HTML markup URL images remain unsupported). Render
+  outputs include `.mp4` (H.264/AAC or PCM), `.png` (one frame), `.jpg`/
+  `.jpeg` (one JPEG still frame, silent), `.webm` (VP9/Opus or silent VP9),
+  `.gif` (animated, silent), `.webp` (single-frame lossless); extension
+  selects format and unsupported combinations fail typed. `--split N` (2-32)
+  works for all formats (single-frame PNG/JPEG/WebP fail typed frame-count
+  error); `--mastering` enables dynamic multiband + true-peak mastering for
+  MP4/WebM with audio (silent formats reject audio/normalize/mastering/
+  target-lufs flags; `--normalize-audio` without `--mastering` stays linear
+  gain + ceiling; `--target-lufs` requires one of them). `render start
+  --dry-run` validates format/audio-mastering plan/encoding/fonts and returns a
+  `dry_run: true` plan with `warnings` empty on a valid plan (invalid
+  combinations fail typed) without writing files/directories; summaries include
+  `format`, `video_codec`, `audio_codec`, and `audio.mastering` when enabled.
+  GPU backend supports full 2D (gradients/paths/masks/effects/blends/clips/
+  groups) without `gpu_cpu_fallback` (explicit fallback only on adapter
+  limits/validation; RGBA16F intermediates, ~6-8 code values from CPU on fixed
+  adapter) and partial dirty rendering supports effects/masks/clips/groups.
+  Codec helpers: `codec capabilities` and `codec hardware` (global; hardware
+  available:false), `codec vp8|av1|hevc|prores|theora`, `codec heaac`,
+  `codec jpeg`, `codec ogg` (Opus/Vorbis encode+decode), `codec mp3`
+  (CBR/VBR+gapless), `codec flac` (extended 8/16/24-bit), `codec webp`
+  (lossy/animated), `codec convert` (WAV/MP3/FLAC/Ogg Opus+Vorbis/HE-AAC),
+  `codec gif`, `codec probe` (format + `info` labels including ivf-vp8,
+  ivf-av1, hevc, prores, ogg-theora, aac-adts), `codec frames` (all new
+  containers + all animated GIF/WebP frames; `--audio WAV` only containers
+  with audio). `font list`/`text measure`/`audio instruments` are global
+  non-mutating; `font import`/`font remove` global mutating; `audio compose`
+  and `audio master` are session-scoped mutating. `animation evaluate`
+  samples one node/clip without rendering. See `docs/codecs.md`.
 - **Timeline transitions:** `slide` shifts the overlay tile by
   `(1 - visible) * target_width` without opacity multiplication;
   `dip_to_color` includes the opaque black backdrop and `opacity * visible` in

@@ -1,70 +1,102 @@
 # ninocut-codec
 
 Native, pure-Rust codec primitives for NinoCut (ADR 0010, extended by ADR
-0024 and ADR 0025): the engine owns PNG/APNG, animated GIF, lossless WebP
-stills, JPEG stills, MJPEG AVI/MP4, H.264/AAC-LC/PCM MP4, VP9/Opus WebM,
-PCM WAV, MP3, FLAC, Ogg (Opus encode/decode, Vorbis decode), and native media
-probing without FFmpeg. Full format matrix, limits, CLI commands, render
-outputs, and asset support are documented in `docs/codecs.md`.
+0024, ADR 0025, and ADR 0026): the engine owns PNG/APNG, animated GIF,
+lossless/lossy/animated WebP, JPEG stills (including CMYK/YCCK/L12/L16
+decode), MJPEG AVI/MP4, H.264/AAC-LC/PCM MP4, VP9/Opus WebM, VP8/AV1 IVF,
+HEVC Annex-B, ProRes MOV, Ogg Theora, PCM WAV, MP3 CBR/VBR with gapless LAME
+trimming, FLAC 8/16/24-bit 1-8 channels 8-192 kHz, HE-AAC v1 ADTS, and Ogg
+(Opus 1-8ch encode/decode, Vorbis mono/stereo encode + 1-8ch decode,
+multi-logical-stream API) plus native media probing without FFmpeg. Full
+format matrix, limits, CLI commands, render outputs, and asset support are
+documented in `docs/codecs.md`.
 
 ## Implemented
 
 - RGBA8 `Frame` with validated dimensions.
-- Deterministic PNG encode/decode, including RGB/gray input normalization.
-- Animated PNG (APNG) encoding with rational frame delays and decoding.
-- Motion-JPEG AVI encoding and decoding with a rational frame rate, index, and
-  optional PCM16 audio stream (including audio extraction to WAV).
-- Motion-JPEG/PCM16 MP4 muxing and decoding/extraction with a rational frame
-  rate, two tracks, and checked box/table/sample bounds.
-- H.264/PCM16 MP4 encoding and decoding with `rusty_h264` Constrained
-  Baseline (pure Rust, scalar build), `avc1`/`avcC` sample entries, BT.709
-  limited-range YUV conversion, edge padding for odd dimensions, and checked
-  AVCC/Annex-B parsing.
-- AAC-LC encoding and decoding with `rusty_aac` (pure Rust, scalar build),
-  `mp4a`/`esds` AudioSpecificConfig descriptors, and MP4 edit-list priming
-  skip and duration trim.
+- Deterministic PNG encode/decode, including RGB/gray input normalization,
+  and animated PNG (APNG) encoding/decoding.
 - Deterministic animated GIF encoding/decoding (128 alpha threshold, per-frame
   quantization, centisecond delays, optional infinite loop, disposal-aware
-  compositing; <=4096 frames, <=16M pixels/frame, <=256 MiB input/output).
-- Lossless WebP still encoding and still/first-frame decoding (<=16,384 px
-  side, <=16M pixels, <=256 MiB input/output).
-- Bounded pure-Rust JPEG still encoding/decoding (quality 1..=100, grayscale
-  expands to RGBA8, typed malformed/limit errors; exact numeric limits in
-  `codec capabilities --json`).
-- MP3 CBR encoding/decoding (mono/stereo, 8-48 kHz MPEG rates, 32-320 kbps,
-  ID3v2-prefixed decode, <=256 MiB coded, <=64M PCM samples, no gapless trim)
-  and lossless PCM16 FLAC encoding/decoding (mono/stereo 8-96 kHz exact,
-  <=256 MiB coded, <=32M PCM samples).
-- Deterministic Ogg page muxer/parser (CRC32, lacing, BOS/EOS, serial,
-  granule positions, bounded pages/bytes) with Ogg Opus encode (48 kHz
-  mono/stereo PCM16, 20 ms CELT-only frames, library quality 0..=100,
-  pre-skip, `OpusHead`/`OpusTags`) and Opus decode; pure-Rust Symphonia Ogg
-  Vorbis decode to PCM16 mono/stereo; `decode_ogg` auto-detects Opus/Vorbis;
-  unknown Ogg codecs return typed `unsupported`.
-- Numbered PNG sequence write/read with sorted order and atomic frame files.
-- VP9 video and Opus audio in a deterministic in-repo WebM/EBML subset with
-  `rusty_vp9` and `rusty-opus`; fixed CELT-only Opus mode and pre-skip handling;
-  Matroska DocType accepted for the same VP9/Opus subset.
+  compositing, timing/loop metadata via `decode_gif_animation`; <=4096 frames,
+  <=16M pixels/frame, <=256 MiB input/output).
+- WebP lossless still encode, lossy still encode (quality 1..=100, lossless
+  alpha), lossless/lossy animated WebP encode (rational fps delays rounded to
+  ms, loop 0/1, <=4096 frames, 16M px, 256 MiB), all-frame animated decode
+  (`decode_webp_animation`/`decode_webp_frames`), and legacy first-frame
+  `decode_webp`.
+- Bounded pure-Rust JPEG still encoding/decoding (quality 1..=100; L8/RGB24,
+  Adobe CMYK/YCCK, and 12/16-bit lossless grayscale L12/L16 scaled to 8-bit
+  opaque RGBA8; typed malformed/limit errors; exact numeric limits in `codec
+  capabilities --json`).
+- Motion-JPEG AVI/MP4 and H.264/PCM16 MP4 encode/decode with AAC-LC MP4
+  support (`rusty_h264`/`rusty_aac`, checked AVCC/Annex-B parsing, edit-list
+  priming trim).
+- VP8 IVF (`vp8-encoder`/`vp8-decoder`) and AV1 IVF (`rav1e` pure Rust;
+  `rav1d` pure-Rust FFI-boundary adapter in `av1_ffi.rs`): 8-bit BT.709 4:2:0
+  opaque, exact rational fps, even/16-padded with visible crop, deterministic;
+  100000 frames/16384 px/64 Mi pixels/512 MiB encoded/1 GiB decoded bounds.
+- HEVC Annex-B (`effectcraft-hevcenc`/`filmcraft-hevc`): Main-profile 8-bit
+  4:2:0 opaque, quality 1..=100, odd dimensions restored via
+  `NINOCUT-HEVCDIM1` SEI, <=100000 frames/16384 px/2M NALs/1 GiB.
+- ProRes MOV (`filmcraft-prores`): single QuickTime video track (no audio),
+  profiles Proxy/LT/422/422HQ/4444/4444XQ (`apco/apcs/apcn/apch/ap4h/ap4x`),
+  10-bit 4:2:2 opaque or 4:4:4 with alpha for 4444/4444XQ, bounded boxes/
+  entries/frames/bytes.
+- Ogg Theora `.ogv` (`oxideav-theora`, dedicated bounded Ogg muxer, fixed
+  serial): 8-bit 4:2:0 opaque, quality 1..=100, keyint 30, 4:2:0 decode only,
+  <=100000 frames/16384 px/1 GiB/2M pages.
+- MP3 CBR (32-320 kbps requested, legal-bitrate snapping) and VBR (LAME
+  quality 0..=9) encode with LAME/Info or Xing tag frame; decode skips ID3v2
+  and trims valid LAME delay (encoder delay + 529 decoder samples) and end
+  padding for exact gapless round-trips; untrimmed without valid tag;
+  <=256 MiB coded, <=64M PCM samples.
+- FLAC legacy wrapper (PCM16 mono/stereo 8-96 kHz) and extended `FlacAudio`
+  API (8/16/24-bit, 1-8 channels, 8000..=192000 Hz exact lossless,
+  `encode_flac_extended`/`decode_flac_extended`; <=256 MiB coded, <=32M PCM
+  samples).
+- Deterministic Ogg page muxer/parser (CRC32, lacing, BOS/EOS, serial, granule
+  positions, bounded pages/bytes): Ogg Opus encode 48 kHz 1-8 channels
+  (mapping family 0 mono/stereo, family 1 multichannel, 20 ms CELT-only
+  packets, pre-skip/OpusHead/OpusTags, deterministic) and decode (pre-skip/EOS
+  trim, family 0/1 incl. nonstandard family-1 multistream); Ogg Vorbis encode
+  (mono/stereo 8-192 kHz, quality 0..=100, deterministic pure-Rust
+  libvorbis-port, gapless EOS granule) and decode (1-8 channels, Symphonia
+  gapless trims); multi-logical-stream API (`ogg_stream_serials`,
+  `decode_ogg_stream`, `decode_ogg_streams`) with single-stream wrappers;
+  unknown Ogg codecs typed `unsupported`.
+- HE-AAC v1 ADTS encode/decode (`oxideav-aac`): mono/stereo, SBR output rates
+  16-96 kHz, bitrate 8..=192 kbps, implicit SBR in ADTS fill element,
+  deterministic; decoder returns all SBR frames without gapless trim; <=256
+  MiB coded, <=64M PCM samples, <=1M frames.
+- VP9 video and Opus audio in a deterministic in-repo WebM/EBML subset
+  (`rusty_vp9`/`rusty-opus`; fixed CELT-only Opus mode and pre-skip handling;
+  Matroska DocType accepted).
 - Native media probing (`MediaInfo`, `probe_media`, `probe_media_path`) for
-  dimensions, rational frame rate, frame count, duration, and audio metadata.
-- Canonical PCM16 WAV encode/decode (1-8 interleaved channels) and WAV probing.
-- Magic-byte and metadata probing for PNG/PNG sequences, GIF, WebP, JPEG,
-  WAV, AVI, MP4, MP3, FLAC, Ogg, WebM, and Matroska; typed `CodecError` codes
-  (`invalid_frame`, `decode`, `encode`, `unsupported`, `io`) for bounded
-  failure handling.
+  dimensions, rational frame rate, frame count, duration, audio metadata, and
+  video/audio codec labels; container formats include PNG/PNG sequence,
+  GIF, WebP, JPEG, WAV, AVI, MP4, MP3, AAC-ADTS, FLAC, Ogg, Ogg Theora,
+  WebM, Matroska, IVF VP8/AV1, HEVC, ProRes.
+- Canonical PCM16 WAV encode/decode (1-8 interleaved channels) and WAV
+  probing; numbered PNG sequence write/read with sorted order and atomic frame
+  files; typed `CodecError` codes (`invalid_frame`, `decode`, `encode`,
+  `unsupported`, `io`).
 
-## Not implemented natively
+## Not implemented natively (remaining limits)
 
-- HEVC, ProRes, VP8, AV1, Vorbis **encoding**, HE-AAC/SBR, animated WebP
-  encoding, or other compressed profiles. GIF keeps only 1-bit transparency
-  and a quantized palette; WebP decode returns the first frame; JPEG is a
-  bounded still; Ogg Opus encode requires 48 kHz mono/stereo PCM16 and Ogg
-  Vorbis is decode-only; MP3 is CBR with no gapless trim; FLAC is PCM16
-  mono/stereo only.
-- Hardware decode/encode.
+- Hardware codec acceleration (no cross-platform hardware backend; `codec
+  hardware` reports available:false and deterministic software codecs).
+- Alpha for VP8/AV1/HEVC/Ogg Theora/ProRes 422 (opaque; ProRes 4444/4444XQ
+  preserve alpha); HEVC beyond Main-profile 8-bit 4:2:0; AV1/VP8 beyond 8-bit
+  4:2:0 IVF; Theora beyond 4:2:0; ProRes MOV tracks with audio.
+- Vorbis encoding beyond mono/stereo; HE-AAC beyond v1 ADTS mono/stereo;
+  MP3 beyond mono/stereo; FLAC beyond 8/16/24-bit 1-8ch 8-192 kHz.
 
-Unsupported native formats return `CodecError::Unsupported`, never fake
-success. Dependencies are bundleable pure-Rust crates: `png`, `jpeg-encoder`,
-`jpeg-decoder` (MIT/Apache-2.0), `rusty_h264`, `rusty_aac`,
-`rusty_vp9`, `rusty-opus`, and the Symphonia Ogg/Vorbis decoder crates.
-
+Unsupported native formats/features return `CodecError::Unsupported`, never
+fake success. Dependencies are bundleable pure-Rust crates (plus the pure-Rust
+`rav1d` FFI boundary isolated in `av1_ffi.rs`): `png`, `image-webp`,
+`webp-rust`, `jpeg-encoder`, `jpeg-decoder`, `zune-jpeg`, `gif`, `rusty_mp3`,
+`flacenc`, `claxon`, `zvidlib-vorbis-encoder`, Symphonia Ogg/Vorbis,
+`rusty_h264`, `rusty_aac`, `oxideav-aac`, `rusty_vp9`, `rusty-opus`,
+`vp8-encoder`, `vp8-decoder`, `rav1e`, `rav1d`, `effectcraft-hevcenc`,
+`filmcraft-hevc`, `filmcraft-prores`, `oxideav-theora`.

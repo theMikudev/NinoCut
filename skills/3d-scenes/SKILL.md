@@ -1,6 +1,6 @@
 ---
 name: ninocut-3d-scenes
-description: Import glTF/GLB assets into NinoCut, place Mesh3D nodes with the CLI (including bulk node import/query), understand animation playback, renderer/backend fallback warnings, current 3D composition limits, and M24/M25 codec/render format facts (JPEG/Ogg/convert, font list, text measure, animation evaluate).
+description: Import glTF/GLB assets into NinoCut, place Mesh3D nodes with the CLI (including bulk node import/query), understand animation playback, full 3D GPU parity (PBR textures/lights/depth/skinning/warnings), renderer/backend fallback warnings, current 3D composition limits, and M26 codec/render facts (all-format split, mastering, codec hardware, fonts).
 ---
 
 # NinoCut 3D Scenes
@@ -15,7 +15,9 @@ session from `ninocut session start --folder <existing-dir> --json`; pass
 `--session-id <ID>` and keep assets/outputs inside that folder. Discover flags
 with `capabilities --json [COMMAND]` (flags metadata includes `aliases`).
 `docs/codecs.md` is the codec/render/asset reference; `codec capabilities
---json`, `font list`, and `text measure` are global non-mutating commands.
+--json`, `codec hardware --json`, `font list`, `text measure`, and `audio
+instruments` are global non-mutating commands; `font import`/`font remove`
+are global mutating user-font commands.
 
 ## Import and place a Mesh3D node (CLI workflow)
 
@@ -62,9 +64,25 @@ let scene = ninocut_3d::import("model.glb")?;
 ## Rendering, cameras, and animation
 
 - CPU backend: deterministic CPU rasterizer (reference). GPU backend: the
-  engine attempts the GPU 3D renderer and reports `gpu_3d_unavailable` or
-  `gpu_3d_fallback` and uses the CPU rasterizer when unavailable or failed.
-  Use `--backend cpu` for reproducible reference checks.
+  engine attempts the GPU 3D renderer and uses it when available, otherwise
+  reports `gpu_3d_unavailable` (or `gpu_3d_fallback` when a GPU render fails)
+  and uses the CPU rasterizer. Use `--backend cpu` for reproducible reference
+  checks.
+- 3D GPU parity (M26): the headless wgpu 3D renderer (Vulkan preferred then
+  DX12, `Rgba16Float` target + `Depth32Float`) supports PBR textures
+  (base-color/MR/normal/occlusion/emissive with CPU sampler semantics),
+  ambient + directional/point/spot lights up to the shared light limit,
+  per-pixel depth testing, alpha modes (opaque/mask/blend), double-sided/
+  culling, skinning, node hierarchy, perspective/orthographic cameras, near
+  clipping, and animation playback, with the same warning/report set as CPU.
+  Parity tests allow 2 8-bit code values for opaque output and 3 for
+  alpha-blended output; GPU output is deterministic on a fixed adapter/driver.
+  Windows WARP GPU tests run in CI; Linux skips GPU runtime without an adapter.
+  GPU visibility queries are unsupported, so `fragments_written`,
+  `triangles_rasterized`, and `triangles_clipped` remain 0 while submitted
+  primitives/instances/triangles, light counts, degenerate triangles, and
+  warnings are reported. Unsupported GPU resources return a typed
+  `GpuRender` error so the engine's fallback warning stays accurate.
 - A glTF camera is used when present; otherwise a deterministic perspective
   fallback camera is used. If no usable camera can be constructed the renderer
   warns (`3d_camera_error`); 3D render failures warn `3d_render_error`.
@@ -75,21 +93,33 @@ let scene = ninocut_3d::import("model.glb")?;
   sampling/asset wiring is wrong. `inspect --frame N --values` shows sampled
   animation channels for the scene node; `node query --kind mesh3d --frame N`
   reports bounds/effective state.
-- Render formats (M24/M25): extension selects output — `.mp4` (H.264/AAC or
+- Render formats (M24-M26): extension selects output — `.mp4` (H.264/AAC or
   PCM), `.png` (one frame), `.jpg`/`.jpeg` (one JPEG still frame, silent),
-  `.webm` (VP9/Opus or silent VP9; single-process, `--split` rejected),
-  `.gif` (animated, silent, no explicit audio/normalize/audio-bitrate/split),
-  `.webp` (single-frame lossless, silent). Unsupported combinations fail
-  typed. `render start --dry-run` validates format/audio/encoding/fonts and
-  returns a `dry_run: true` plan with `warnings` empty on a valid plan
-  (invalid combinations fail typed) without writing media or creating
-  directories; summaries include `format`, `video_codec`, `audio_codec`.
-  Codec commands: `codec capabilities` (global), `codec jpeg`, `codec ogg`,
-  `codec convert`, `codec gif`, `codec webp`, `codec mp3`, `codec flac`,
-  `codec probe` (format + `info` metadata), `codec frames` (JPEG -> one PNG
-  frame; audio-only Ogg typed error); Vorbis encoding is unsupported (decode
-  only). `font list` and `text measure` are global non-mutating helpers; see
-  `docs/codecs.md`.
+  `.webm` (VP9/Opus or silent VP9), `.gif` (animated, silent),
+  `.webp` (single-frame lossless, silent). `--split N` (2-32) works for all
+  formats (single-frame PNG/JPEG/WebP fail typed frame-count error);
+  `--mastering` (MP4/WebM with audio; requires audio) enables multiband
+  compressor + 4x true-peak limiter + target LUFS (default -14; `--target-lufs`
+  requires `--normalize-audio` or `--mastering`; without `--mastering`
+  normalize stays linear gain + -1 dBFS ceiling). Silent formats reject
+  audio/normalize/mastering/target-lufs flags. Unsupported combinations fail
+  typed. `render start --dry-run` validates format/audio-mastering/encoding/
+  fonts and returns a `dry_run: true` plan with `warnings` empty on a valid
+  plan (invalid combinations fail typed) without writing media or creating
+  directories; summaries include `format`, `video_codec`, `audio_codec`, and
+  `audio.mastering` when enabled; GPU 2D full feature parity applies to
+  composited 2D nodes (explicit `gpu_cpu_fallback` only adapter limits/
+  validation).
+  Codec commands: `codec capabilities` and `codec hardware` (global; hardware
+  available:false), `codec vp8|av1|hevc|prores|theora`, `codec heaac`,
+  `codec jpeg`, `codec ogg` (Opus/Vorbis encode+decode), `codec mp3`
+  (CBR/VBR+gapless), `codec flac` (extended 8/16/24-bit), `codec webp`
+  (lossy/animated), `codec convert` (audio targets WAV/MP3/FLAC/Ogg Opus+
+  Vorbis/HE-AAC `.aac`), `codec gif`, `codec probe` (format + `info` labels),
+  `codec frames` (all new containers + all animated GIF/WebP frames; audio
+  only for containers with audio). `font list`, `text measure`, and `audio
+  instruments` are global non-mutating helpers; `font import`/`font remove`
+  are global mutating. See `docs/codecs.md`.
 
 ## Safe workflow
 
@@ -105,8 +135,10 @@ let scene = ninocut_3d::import("model.glb")?;
 ## Limits
 
 - Morph-target geometry, vertex colors, and JPEG/WebP/KTX2 textures are not
-  interpreted (M24/M25 JPEG/WebP support is for 2D image assets/codec
-  commands, not 3D texture decoding).
+  interpreted (3D textures are PNG only; M26 JPEG/WebP support is for 2D image
+  assets/codec commands, not 3D texture decoding). Both CPU and GPU 3D
+  renderers report the same `unsupported_primitive_mode`/`texture_unavailable`/
+  `texture_decode_failed` warnings.
 - Animation blending across multiple clips is not implemented; only the first
   animation plays (looping).
 - Mesh3D composites as an image layer; per-pixel depth between 3D and 2D layers

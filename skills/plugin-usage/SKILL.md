@@ -281,25 +281,37 @@ expression nesting up to 64.
 
 In JSON mode, read the render `warnings` array. Use `render start
 --strict-warnings` (alias `--fail-on-warning`) for deliverables so any warning
-fails typed and removes incomplete output. `--split` cannot be combined with
-`--effect-plugin`, `--clip`, or non-MP4 outputs (WebM/GIF/WebP/PNG/JPEG are
-single-process). Plugins are session-scoped (not global).
+fails typed and removes incomplete output. `--split N` (2-32) works for all
+render formats but still cannot be combined with `--effect-plugin` or
+`--clip` (single-frame PNG/JPEG/WebP fail typed frame-count error). Plugins are
+session-scoped (not global). The 2D GPU backend supports the full display list
+(including effects) without `gpu_cpu_fallback`; explicit fallback is only for
+adapter limits/GPU validation errors, and rendered frames with `--effect-plugin`
+still report warnings normally.
 
-M24/M25 render formats: extension selects `.mp4` (H.264/AAC or PCM), `.png`
+M24-M26 render formats: extension selects `.mp4` (H.264/AAC or PCM), `.png`
 (single frame), `.jpg`/`.jpeg` (single JPEG still frame, silent), `.webm`
-(VP9/Opus or silent VP9; single-process), `.gif` (animated, silent, no
-explicit audio/normalize/audio-bitrate/split), or `.webp` (single-frame
-lossless, silent). Unsupported combinations fail typed. Use `render start
---dry-run` to validate format/audio plan/encoding/fonts and return a
-`dry_run: true` plan with `warnings` empty on a valid plan (invalid
-combinations fail typed) without writing media or creating directories; render
-summaries include `format`, `video_codec`, and `audio_codec`. Codec commands
-include `codec jpeg`, `codec ogg`, `codec convert`, `codec probe` (format +
-`info` metadata), and session-scoped paths; Vorbis decode is supported but
-Vorbis encoding is not. Codec formats, limits, and asset support (`png`,
-`gif`, `webp`, `jpg`, `jpeg`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`,
-`mp3`, `flac`, `ogg`, `opus`) are documented in `docs/codecs.md`. Global
-`font list`, `text measure`, and `codec capabilities` are non-mutating.
+(VP9/Opus or silent VP9), `.gif` (animated, silent), or `.webp` (single-frame
+lossless, silent); `--split` works for all formats, `--mastering` (MP4/WebM
+with audio) enables dynamic multiband + true-peak limiter mastering, and
+silent formats reject audio/normalize/mastering/target-lufs flags.
+Unsupported combinations fail typed. Use `render start --dry-run` to validate
+format/audio-mastering plan/encoding/fonts and return a `dry_run: true` plan
+with `warnings` empty on a valid plan (invalid combinations fail typed) without
+writing media or creating directories; render summaries include `format`,
+`video_codec`, `audio_codec`, and `audio.mastering` when enabled. Codec
+commands include `codec capabilities` and `codec hardware` (global;
+hardware reports available:false), `codec vp8|av1|hevc|prores|theora`,
+`codec heaac`, `codec jpeg`, `codec ogg` (Opus/Vorbis encode+decode),
+`codec mp3` (CBR/VBR+gapless), `codec flac` (extended), `codec webp`
+(lossy/animated), `codec convert`, `codec probe` (format + `info` labels),
+and `codec frames` (all new containers + animated GIF/WebP frames). Codec
+formats, limits, and asset support (`png`, `gif`, `webp`, `jpg`, `jpeg`,
+`glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`, `ogg`,
+`opus`; multi-frame GIF/WebP animate deterministically in image nodes/clips)
+are documented in `docs/codecs.md`. Global non-mutating commands include
+`font list`, `text measure`, `codec capabilities`, `codec hardware`, and
+`audio instruments`; `font import`/`font remove` are global mutating.
 
 `--effect-params` accepts a JSON object mapping declared names to numbers
 (omitted names use declared defaults; unknown/non-numeric rejected), packed as

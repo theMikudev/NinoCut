@@ -1,6 +1,6 @@
 ---
 name: ninocut-video-creation
-description: End-to-end NinoCut workflow to create, author, bulk import, measure text/fonts, animate/evaluate, mix audio, render (MP4/WebM/PNG/JPEG/GIF/WebP), inspect, and iterate a video project with the headless JSON CLI, including JPEG/Ogg/convert codecs, dry-run plans, validation, contact sheets, strict rendering, and audio normalization.
+description: End-to-end NinoCut workflow to create, author, bulk import, measure text/fonts, import user fonts, animate/evaluate, compose music/master audio, render (MP4/WebM/PNG/JPEG/GIF/WebP) with all-format split and dynamic mastering, inspect, and iterate a video project with the headless JSON CLI, including full M26 codecs (VP8/AV1/HEVC/ProRes/Theora/HE-AAC/WebP/MP3/FLAC/Ogg), dry-run plans, validation, contact sheets, and strict rendering.
 ---
 
 # NinoCut Video Creation
@@ -37,11 +37,13 @@ and render again.
 ## 2. Import assets and author the scene
 
 `asset import SOURCE --id ID` copies media into `<project>/assets/` atomically;
-SOURCE must stay inside the session folder. Supported extensions (M25): `png`,
+SOURCE must stay inside the session folder. Supported extensions: `png`,
 `gif`, `webp`, `jpg`, `jpeg`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`,
-`mp3`, `flac`, `ogg`, `opus`. GIF/WebP decode as the first frame and JPEG as
-its still frame for image nodes/timeline image clips; MP3/FLAC/Ogg
-Opus/Vorbis are audio assets for timeline mixing and `audio analyze`. Use
+`mp3`, `flac`, `ogg`, `opus`. PNG/JPEG and single-frame GIF/WebP are still
+images; multi-frame GIF/WebP store all frames/delays/loop metadata and animate
+deterministically on image nodes (playhead time) and timeline image clips
+(clip source time); finite loops hold the last frame. MP3/FLAC/Ogg Opus/Vorbis
+are audio assets for timeline mixing and `audio analyze`. Use
 `asset list`, `asset info`, `asset remove [--delete-file] [--force]`, `asset
 relink`. Other extensions fail `invalid_argument` and `project validate`
 reports `unsupported_asset_extension`.
@@ -72,30 +74,50 @@ bounds, effective state, and `text_metrics` (filters: `--kind`, `--parent` or
 `--root`, `--name-contains`, `--visible`, `--animated`, `--has-masks`,
 `--has-effects`, `--frame N --fps RATE`).
 
-Codec conversion helpers (all session-scoped and atomic except global `codec
-capabilities`; run `codec probe` for format + `info` metadata):
+Codec conversion helpers (all session-scoped and atomic except global
+`codec capabilities` and `codec hardware`; run `codec probe` for format +
+`info` metadata):
 
 ```pwsh
-ninocut codec capabilities --json  # global, no session
+ninocut codec capabilities --json  # global, no session: formats/limits/render_outputs/hardware_acceleration
+ninocut codec hardware --json      # global: available:false, supported:false, reason, software_codecs
 ninocut codec probe .\sound.ogg --session-id <ID> --json
 ninocut codec jpeg .\frame.png .\frame.jpg --quality 85 --session-id <ID> --json
 ninocut codec ogg .\sound.wav .\sound.ogg --quality 80 --session-id <ID> --json
+ninocut codec ogg .\sound.wav .\sound-vorbis.ogg --codec vorbis --quality 80 --session-id <ID> --json
 ninocut codec ogg .\sound.ogg .\sound.wav --session-id <ID> --json
-ninocut codec convert .\frame.png .\frame.webp --session-id <ID> --json
-ninocut codec convert .\sound.wav .\sound.mp3 --bitrate 192 --session-id <ID> --json
-ninocut codec gif .\frames .\anim.gif --fps 30 --session-id <ID> --json
-ninocut codec webp .\frame.png .\frame.webp --session-id <ID> --json
-ninocut codec mp3 .\sound.wav .\sound.mp3 --bitrate 192 --session-id <ID> --json
+ninocut codec mp3 .\sound.wav .\sound.mp3 --mode cbr --bitrate 192 --session-id <ID> --json
+ninocut codec mp3 .\sound.wav .\sound-vbr.mp3 --mode vbr --quality 4 --session-id <ID> --json
 ninocut codec flac .\sound.wav .\sound.flac --session-id <ID> --json
+ninocut codec heaac .\sound.wav .\sound.aac --bitrate 96 --session-id <ID> --json
+ninocut codec webp .\frame.png .\frame-lossy.webp --lossy --quality 80 --session-id <ID> --json
+ninocut codec webp .\frames .\anim.webp --fps 30 --lossy --session-id <ID> --json
+ninocut codec gif .\frames .\anim.gif --fps 30 --session-id <ID> --json
+ninocut codec vp8 .\frames .\out.ivf --fps 30 --quality 80 --session-id <ID> --json
+ninocut codec av1 .\frames .\out.av1.ivf --fps 30 --session-id <ID> --json
+ninocut codec hevc .\frames .\out.hevc --fps 30 --session-id <ID> --json
+ninocut codec prores .\frames .\out.mov --profile 422hq --session-id <ID> --json
+ninocut codec theora .\frames .\out.ogv --fps 30 --session-id <ID> --json
+ninocut codec convert .\frame.png .\frame.webp --session-id <ID> --json
+ninocut codec convert .\sound.wav .\sound-vorbis.ogg --codec vorbis --quality 80 --session-id <ID> --json
+ninocut codec convert .\sound.wav .\sound.aac --bitrate 96 --session-id <ID> --json
+ninocut codec convert .\sound.wav .\sound.mp3 --bitrate 192 --session-id <ID> --json
 ninocut codec frames .\still.jpg .\frames-out --session-id <ID> --json
+ninocut codec frames .\anim.webp .\frames-out --session-id <ID> --json
+ninocut codec frames .\out.mov .\frames-out --session-id <ID> --json
 ```
 
 `codec convert` handles one file at a time: images PNG/JPEG/WebP/GIF (first
-frame) -> PNG/JPEG/WebP; audio WAV/MP3/FLAC/Ogg Opus/Vorbis -> WAV/MP3/FLAC/
-Ogg Opus. Defaults JPEG quality 85, Ogg Opus quality 80, MP3 bitrate 192;
-`--quality` only for JPEG/Ogg targets and `--bitrate` only for MP3. Vorbis
-encoding is unsupported (decode only); unsupported combinations fail typed with
-no partial output.
+frame) -> PNG/JPEG/WebP; audio WAV/MP3/FLAC (including extended 8/16/24-bit)/
+Ogg Opus/Vorbis/HE-AAC ADTS -> WAV/MP3/FLAC/Ogg (Opus or Vorbis via
+`--codec`)/HE-AAC `.aac`. Defaults JPEG 85, Ogg 80, MP3 192, HE-AAC 96;
+`--quality` only JPEG/Ogg targets, `--bitrate` only MP3/HE-AAC targets,
+`--codec` only Ogg targets; inapplicable flags/pairs fail typed with no
+partial output. Hardware codecs are unsupported (`codec hardware` reports
+`available:false`); Ogg Opus/Vorbis encode supported (Vorbis mono/stereo;
+decode 1-8 ch), MP3 supports CBR/VBR with gapless LAME trim, FLAC supports
+extended formats, HE-AAC is v1 ADTS, and `codec frames` decodes all new video
+containers and all animated GIF/WebP frames.
 
 - Use `--anchor-mode pivot` for new layouts: `position` is the pivot location,
   so `--anchor 0.5,0.5` centers the box on `position`. Legacy default applies
@@ -104,8 +126,12 @@ no partial output.
   warn `text_truncated`). `node bounds title --session-id <ID>` reports real
   measured bounds. Before authoring text run global `font list --contains <TEXT>`
   and `text measure ...` (layout, box, local_bounds, warnings; no
-  rasterization). Read `missing_font` / `missing_glyph` warnings; pin fonts with
-  `NINOCUT_FONTS=<dir>` for deterministic renders; check `status --json` fonts.
+  rasterization). Persistent user fonts live in `NINOCUT_USER_FONTS` or
+  `<install-root>/config/fonts`; `font import FILE [--name NAME] [--replace]`
+  and `font remove NAME` are global mutating commands, and
+  `NINOCUT_FONTS=<dir>` excludes user fonts (loads that directory + embedded
+  fallback). Read `missing_font` / `missing_glyph` warnings; pin fonts for
+  deterministic renders; check `status --json` fonts.
 - Paths: normalize points to the 0..W/H box; fill-rule JSON accepts
   `non_zero`/`nonzero`/`non-zero` and `even_odd`/`evenodd`/`even-odd`
   (canonical output `non_zero`/`even_odd`). Gradients auto-clear conflicting
@@ -186,9 +212,31 @@ ninocut timeline info --session-id <ID> --json
   `--end-frequency`, `--amplitude`, `--attack/--decay/--release`, `--sustain`,
   `--seed`, `--pan`, `--sample-rate` (default 48000). Presets use their own
   pitch/envelope and ignore frequency/ADSR flags.
-- For full music, bring your own PCM16 WAV: place it inside the session folder,
-  `asset import`, add an audio track/clip with `--gain`/`--pan`/`--fade-in`/
-  `--fade-out`, verify with `timeline audio`, then render. Or pass
+- Music sequencer (M26): `audio instruments --json` lists 13 built-in
+  deterministic instruments; `audio compose --score score.json --output
+  music.wav --session-id <ID> --json` renders a `ninocut.music/v1` score
+  (tempo/BPM, meter, bars or duration_seconds, tracks/instruments/notes/ADSR/
+  filter, per-track delay/reverb, pan/gain/solo/mute, seeded noise) to stereo
+  PCM16 WAV deterministically. Score bounds: <=120 s, <=64 tracks, <=100000
+  notes, tempo 20..=400, sample_rate 8000..=192000 (default 48000); note start
+  = round(start_beat*60*sample_rate/tempo), length = max(1, round(duration_beats
+  *60*sample_rate/tempo)). Payload includes output, sample_rate, channels,
+  frames, duration_seconds, peak, clipped_samples, tracks_rendered, analysis.
+- Mastering (M26): `audio master <input> <output> [--config FILE]
+  [--target-lufs LUFS] [--ceiling-dbfs DB] [--no-multiband]
+  [--output-gain-db DB] --session-id <ID> --json` decodes supported audio
+  (WAV/MP3/FLAC/Ogg/HE-AAC ADTS/containers), applies `MasteringConfig`
+  (3-band multiband compressor -> output gain -> optional target LUFS gain ->
+  4x true-peak look-ahead limiter -> safety clamp; default ceiling -1 dBFS,
+  lookahead 5 ms, release 80 ms, crossovers 200/2000 Hz, target LUFS optional,
+  output gain 0), writes PCM16 WAV atomically, and reports lufs/peak
+  before/after, max/average compressor gain reduction, limiter max reduction,
+  target_reached, clipped_samples, config. Single pass may report
+  target_reached=false on limiter-heavy material.
+- For full music, either compose with `audio compose` or bring your own PCM16
+  WAV: place it inside the session folder, `asset import`, add an audio
+  track/clip with `--gain`/`--pan`/`--fade-in`/`--fade-out`, verify with
+  `timeline audio`, optionally run `audio master`, then render. Or pass
   `--audio track.wav` to `render start` to override timeline audio.
 - Mixer: gain × track gain × linear fade; pan is linear balance (not
   constant-power); muted tracks skipped; solo rules apply; samples summed and
@@ -231,17 +279,22 @@ ninocut render start --session-id <ID> --output final.mp4 --frames 0:300 --fps 3
 # fast draft with preview scaling and explicit controls
 ninocut render start --session-id <ID> --output draft.mp4 --frames 0:300 --fps 30 --quality preview --backend cpu --json
 
-# other formats: WebM VP9/Opus (single-process), silent GIF, single-frame WebP/JPEG
+# other formats: WebM VP9/Opus (split allowed), silent GIF (split allowed), single-frame WebP/JPEG
 ninocut render start --session-id <ID> --output out.webm --frames 0:300 --fps 30 --backend cpu --json
 ninocut render start --session-id <ID> --output out.gif --frames 0:90 --fps 15 --quality preview --backend cpu --json
 ninocut render start --session-id <ID> --output frame.webp --frame 30 --backend cpu --json
 ninocut render start --session-id <ID> --output frame.jpg --frame 30 --video-quality 85 --backend cpu --json
 
-# final, strict, normalized audio
+# final, strict, linear normalized audio (legacy gain + ceiling path)
 ninocut render start --session-id <ID> --output out.mp4 --frames 0:300 --fps 30 --quality final --encoding-preset web --video-quality 70 --audio-bitrate 160 --normalize-audio --target-lufs -14 --strict-warnings --backend cpu --json
 
-# split across workers (MP4 only; no --clip/--effect-plugin; preview/draft scaling honored)
+# dynamic mastering (MP4/WebM with audio; multiband + true-peak limiter + target LUFS default -14)
+ninocut render start --session-id <ID> --output mastered.mp4 --frames 0:300 --fps 30 --mastering --target-lufs -14 --strict-warnings --backend cpu --json
+
+# split across workers (all formats; no --clip/--effect-plugin; preview/draft scaling honored)
 ninocut render start --session-id <ID> --output out.mp4 --frames 0:300 --split 4 --quality preview --json
+ninocut render start --session-id <ID> --output out.webm --frames 0:300 --split 4 --quality preview --json
+ninocut render start --session-id <ID> --output out.gif --frames 0:60 --split 2 --quality preview --json
 
 # verify output and frames
 ninocut inspect --session-id <ID> --frame 30 --reference reference-030.png --backend cpu --json
@@ -249,17 +302,19 @@ ninocut capture --session-id <ID> --frame 30 --output .\captures --backend cpu -
 ```
 
 - Extension selects format and unsupported combinations fail typed (never a
-  silent change): `.mp4` (H.264/AAC or PCM; ranges; split allowed), `.png`
-  (exactly one frame, silent), `.jpg`/`.jpeg` (exactly one JPEG still frame,
-  silent; `--video-quality` controls JPEG quality when given, otherwise
-  resolved encoding default/preset, default 85), `.webm` (VP9/Opus or silent
-  VP9; single-process, `--split` rejected), `.gif` (animated GIF loop
-  infinite, silent, rejects explicit
-  `--audio`/`--normalize-audio`/`--audio-bitrate`/`--split`), `.webp`
-  (single-frame lossless, silent, rejects audio/normalize/audio-bitrate/split).
-  `START:END` is end-exclusive; project fps is used unless `--fps` overrides.
-  `--backend cpu` is deterministic reference; `auto` tries GPU and reports
-  `gpu_cpu_fallback` when CPU handles a frame.
+  silent change): `.mp4` (H.264/AAC or PCM; ranges), `.png` (exactly one
+  frame, silent), `.jpg`/`.jpeg` (exactly one JPEG still frame, silent;
+  `--video-quality` controls JPEG quality when given, otherwise resolved
+  encoding default/preset, default 85), `.webm` (VP9/Opus or silent VP9),
+  `.gif` (animated GIF loop infinite, silent), `.webp` (single-frame
+  lossless, silent). `--split N` (2-32) works for all formats; single-frame
+  PNG/JPEG/WebP fail typed frame-count error with N>=2. PNG/JPEG/WebP/GIF
+  reject `--audio`, `--normalize-audio`, `--mastering`, `--audio-bitrate`,
+  `--target-lufs`. `START:END` is end-exclusive; project fps is used unless
+  `--fps` overrides. `--backend cpu` is deterministic reference; `auto`/`gpu`
+  supports the full 2D feature set without `gpu_cpu_fallback` (explicit
+  fallback only on GPU adapter/resource/validation errors, ~6-8 code values
+  from CPU on a fixed adapter).
 - `render start --dry-run` validates session/project/range/format/audio
   plan/encoding/fonts and returns a plan (`dry_run: true`) with resolution, fps,
   frame count, output extension/codecs, audio/encoding plan, font source, and
@@ -277,14 +332,20 @@ ninocut capture --session-id <ID> --frame 30 --output .\captures --backend cpu -
 - `--strict-warnings` (alias `--fail-on-warning`) exits non-zero typed with
   warnings and does not leave incomplete output. Always read `warnings`: missing
   assets, text `missing_font`/`missing_glyph`/`text_truncated`, audio
-  clipping, `gpu_cpu_fallback`, and unsupported features are explicit.
-- `--normalize-audio --target-lufs -14` (default -14, peak ceiling -1 dBFS,
-  valid -70..=-5) is deterministic gain + peak ceiling, not a dynamic limiter,
-  applies to MP4/WebM audio, and is rejected for GIF/WebP. AAC can raise peak
-  approx 0.15 dB; leave headroom.
-- `--split N` (2–32, MP4 only) runs N worker processes over frame ranges,
-  merges in order, requires enough RAM/CPU per worker, and honors preview/draft
-  scaling. WebM/GIF/WebP/PNG/JPEG are single-process.
+  clipping, explicit `gpu_cpu_fallback`, and unsupported features are explicit.
+- `--normalize-audio --target-lufs -14` without `--mastering` remains
+  deterministic linear gain + -1 dBFS peak ceiling (default -14, valid
+  -70..=-5), applies to MP4/WebM audio, and is rejected for PNG/JPEG/WebP/GIF.
+  Add `--mastering` (requires audio, MP4/WebM only) for dynamic mastering:
+  multiband compressor + target LUFS + 4x true-peak look-ahead limiter
+  (ceiling -1 dBFS), with `audio.mastering` report. `--target-lufs` requires
+  `--normalize-audio` or `--mastering`. AAC can raise peak approx 0.15 dB;
+  leave headroom.
+- `--split N` (2-32) works for all render formats: workers render frame
+  ranges, parent merges in order and encodes target; requires >=N frames,
+  rejects `--clip`/`--effect-plugin`, aggregates strict warnings, leaves no
+  partial output, honors preview/draft scaling, and requires enough RAM/CPU per
+  worker. Single-frame PNG/JPEG/WebP fail typed frame-count error.
 - The session auto limiter can slow rendering (thread/RAM limits, throttle);
   `session start --no-limit` disables it. Frame cache is in-memory, bounded
   (default 256 MiB), keyed by scene/asset hashes, frame/fps/size/backend/HTML
@@ -304,11 +365,11 @@ ninocut session stop --id <ID> --json
 
 - Use `--json` everywhere; parse stdout as one envelope, never parse human
   output. Exit codes: 0 success, 2 invalid_argument/usage (codec decode/encode/
-  limit errors, render codec unsupported), 10 not_implemented (stubs and
-  codec-command unsupported formats/codecs/Vorbis encode), 20 not_found
-  (missing entities or unknown/inactive session ID), 30 invalid_state (missing
-  session flag/outside-folder/conflicting state), 40 I/O, 50 internal
-  (including render encode failures).
+  limit errors, render codec unsupported, inapplicable codec/convert/mastering
+  flags), 10 not_implemented (stubs and codec-command unsupported profiles/
+  codecs/rates/channels), 20 not_found (missing entities or unknown/inactive
+  session ID), 30 invalid_state (missing session flag/outside-folder/
+  conflicting state), 40 I/O, 50 internal (including render encode failures).
 - Do not claim completion while errors or relevant warnings remain. Fix root
   causes (fonts, assets, text box sizes, clip durations, audio levels) rather
   than suppressing output.
