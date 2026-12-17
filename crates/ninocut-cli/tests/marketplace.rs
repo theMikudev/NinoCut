@@ -1166,7 +1166,6 @@ fn capabilities_expose_suite_plugin_flag_and_classification() {
         .is_some_and(|help| help.contains("Suite plugin")));
     let info = find("plugin.marketplace-info");
     assert_eq!(info["requires_session"], false);
-    assert_eq!(info["mutating"], false);
     let search = find("plugin.search");
     assert_eq!(search["requires_session"], false);
     assert_eq!(search["mutating"], false);

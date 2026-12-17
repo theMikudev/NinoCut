@@ -52,7 +52,7 @@ fn blake3_hex(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
 
-fn start_remote(mut state: RemoteState) -> (common::MockServer, Arc<Mutex<RemoteState>>) {
+fn start_remote(state: RemoteState) -> (common::MockServer, Arc<Mutex<RemoteState>>) {
     let state = Arc::new(Mutex::new(state));
     let handler_state = Arc::clone(&state);
     let server = common::MockServer::start(move |target| {
