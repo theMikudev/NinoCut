@@ -549,7 +549,9 @@ fn paint_layer(
     }
     if !layer.effects.is_empty() {
         #[cfg(test)]
-        record_effect_region(scratch.region);
+        if bounded_effects {
+            record_effect_region(scratch.region);
+        }
         let width = scratch.region.width as usize;
         let height = scratch.region.height as usize;
         scratch.pixels = apply_effects(scratch.pixels, &layer.effects, width, height);
@@ -2735,13 +2737,28 @@ mod tests {
         super::render_pixels(display, region, true, false).unwrap()
     }
 
-    fn assert_bounded_matches_reference(display: &DisplayList) {
+    fn assert_bounded_matches_reference(display: &DisplayList, label: &str) {
         let bounded = CpuRenderer::render(display).unwrap();
         let reference = full_target_reference(display);
-        assert_eq!(
-            bounded.pixels(),
-            reference.pixels(),
-            "bounded effect region output differed from the full-target reference"
+        if bounded.pixels() == reference.pixels() {
+            return;
+        }
+        let mut differing = 0usize;
+        let mut first = None;
+        for y in 0..bounded.height() {
+            for x in 0..bounded.width() {
+                let actual = bounded.pixel(x, y).unwrap();
+                let expected = reference.pixel(x, y).unwrap();
+                if actual != expected {
+                    differing += 1;
+                    if first.is_none() {
+                        first = Some((x, y, actual, expected));
+                    }
+                }
+            }
+        }
+        panic!(
+            "{label}: bounded effect render differs from full-target reference in {differing} pixels; first (x, y, bounded, reference) = {first:?}"
         );
     }
 
@@ -2780,7 +2797,7 @@ mod tests {
             )
             .with_effect(LayerEffect::Blur { radius: 5.0 }),
         );
-        assert_bounded_matches_reference(&solid_blur);
+        assert_bounded_matches_reference(&solid_blur, "solid_blur");
 
         let rotated_scaled_shadow = DisplayList::new(80, 80)
             .with_background(Color::from_srgba8(40, 80, 120, 255))
@@ -2801,7 +2818,7 @@ mod tests {
                 })
                 .with_clip(Rect::new(4.0, 4.0, 72.0, 72.0)),
             );
-        assert_bounded_matches_reference(&rotated_scaled_shadow);
+        assert_bounded_matches_reference(&rotated_scaled_shadow, "rotated_scaled_shadow");
 
         let ellipse_glow_adjust = DisplayList::new(96, 72)
             .with_background(Color::from_srgba8(15, 15, 25, 255))
@@ -2825,7 +2842,7 @@ mod tests {
                 ])
                 .with_opacity(0.8),
             );
-        assert_bounded_matches_reference(&ellipse_glow_adjust);
+        assert_bounded_matches_reference(&ellipse_glow_adjust, "ellipse_glow_adjust");
 
         let gradient_chain = DisplayList::new(100, 80).with_layer(
             Layer::gradient(
@@ -2849,7 +2866,7 @@ mod tests {
             ])
             .with_clip(Rect::new(0.0, 0.0, 78.0, 80.0)),
         );
-        assert_bounded_matches_reference(&gradient_chain);
+        assert_bounded_matches_reference(&gradient_chain, "gradient_chain");
 
         let mut image = Frame::filled(4, 4, Color::from_srgba8(220, 60, 40, 255)).unwrap();
         image.set_pixel(1, 1, [40, 220, 80, 180]);
@@ -2864,7 +2881,7 @@ mod tests {
             .with_transform(sample_transform(15.0, 1.1, 0.9))
             .with_effect(LayerEffect::Blur { radius: 4.0 }),
         );
-        assert_bounded_matches_reference(&image_scaled_blur);
+        assert_bounded_matches_reference(&image_scaled_blur, "image_scaled_blur");
 
         let triangle = PathShape {
             contours: vec![PathContour {
@@ -2910,7 +2927,7 @@ mod tests {
                 },
             ]),
         );
-        assert_bounded_matches_reference(&path_group);
+        assert_bounded_matches_reference(&path_group, "path_group");
 
         let mask = LayerMask {
             shape: MaskShape::Rect {
@@ -2949,7 +2966,7 @@ mod tests {
                 ])
                 .with_clip(Rect::new(0.0, 0.0, 70.0, 64.0)),
             );
-        assert_bounded_matches_reference(&masked_effects);
+        assert_bounded_matches_reference(&masked_effects, "masked_effects");
 
         let edge_clipping = DisplayList::new(48, 40)
             .with_layer(
@@ -2975,7 +2992,7 @@ mod tests {
                     },
                 ]),
             );
-        assert_bounded_matches_reference(&edge_clipping);
+        assert_bounded_matches_reference(&edge_clipping, "edge_clipping");
 
         let ordered_chain = DisplayList::new(112, 96).with_layer(
             Layer::ellipse(
@@ -3003,7 +3020,7 @@ mod tests {
             ])
             .with_clip(Rect::new(10.0, 8.0, 92.0, 80.0)),
         );
-        assert_bounded_matches_reference(&ordered_chain);
+        assert_bounded_matches_reference(&ordered_chain, "ordered_chain");
 
         let nested = DisplayList::new(96, 80).with_layer(
             Layer::group(
@@ -3031,7 +3048,7 @@ mod tests {
             })
             .with_clip(Rect::new(4.0, 4.0, 88.0, 72.0)),
         );
-        assert_bounded_matches_reference(&nested);
+        assert_bounded_matches_reference(&nested, "nested");
     }
 
     #[test]
@@ -3098,7 +3115,7 @@ mod tests {
                 },
             ]),
         );
-        assert_bounded_matches_reference(&list);
+        assert_bounded_matches_reference(&list, "huge_nan_radii");
         let regions = super::take_effect_regions_for_test();
         assert_eq!(regions, vec![crate::PixelRect::new(0, 0, 64, 64)]);
     }
