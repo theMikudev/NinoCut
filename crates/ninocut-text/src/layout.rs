@@ -12,14 +12,18 @@ use cosmic_text::{
 use ninocut_core::Rect;
 use serde::Serialize;
 
+use crate::family::{
+    effective_weight, parse_family_list, parse_weight_suffix,
+};
 use crate::font::GenericFamily;
-use crate::style::{FontStyle, TextAlign, TextStyle};
+use crate::style::{FontStyle, FontWeight, TextAlign, TextStyle};
 use crate::TextResult;
 
 /// A diagnostic produced while shaping text.
 ///
 /// Warnings are stable, serializable, and ordered: missing-font warnings come
-/// first, then missing glyphs in reading order, then truncation.
+/// first, then missing glyphs in reading order, then truncation, then canvas
+/// clipping when a canvas height is known.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TextWarning {
@@ -27,7 +31,8 @@ pub enum TextWarning {
     /// used. `fallback` names the first family that actually produced a glyph,
     /// when one exists.
     MissingFont {
-        /// The requested family as written in the style.
+        /// The requested family as written in the style (the first entry of a
+        /// fallback list).
         family: String,
         /// The first family that shaped a glyph, if any.
         fallback: Option<String>,
@@ -41,11 +46,20 @@ pub enum TextWarning {
         codepoint: u32,
         /// Zero-based paragraph index (a paragraph is separated by a newline).
         paragraph: usize,
+        /// The effective font family selected for shaping.
+        family: String,
     },
     /// The text produced more lines than `max_lines`; only the first
     /// `max_lines` lines are present in the layout.
     Truncated {
         /// Number of laid-out lines that were dropped.
+        hidden_lines: usize,
+    },
+    /// Laid-out lines extend outside the render canvas (for example a fixed
+    /// text box that is too small). `hidden_lines` counts lines that are not
+    /// fully contained vertically in the canvas.
+    Clipped {
+        /// Number of lines that extend outside the canvas height.
         hidden_lines: usize,
     },
 }
@@ -130,6 +144,20 @@ impl TextLayout {
     pub fn has_warnings(&self) -> bool {
         !self.warnings.is_empty()
     }
+
+    /// Number of laid-out lines that are not fully contained vertically in a
+    /// canvas of `canvas_height` pixels. Lines above the canvas also count.
+    #[must_use]
+    pub fn clipped_line_count(&self, canvas_height: f32) -> usize {
+        if !canvas_height.is_finite() || canvas_height <= 0.0 {
+            return self.lines.len();
+        }
+        const EPSILON: f32 = 1.0e-3;
+        self.lines
+            .iter()
+            .filter(|line| line.y < -EPSILON || line.y + line.height > canvas_height + EPSILON)
+            .count()
+    }
 }
 
 /// A glyph positioned on the integer pixel grid, plus the subpixel cache key
@@ -188,12 +216,8 @@ pub(crate) fn shape(system: &mut FontSystem, text: &str, style: &TextStyle) -> T
         });
     }
 
-    let requested_family = style.family.trim();
-    let family_label = if requested_family.is_empty() {
-        "sans-serif".to_string()
-    } else {
-        requested_family.to_string()
-    };
+    let family_entries = parse_family_list(&style.family);
+    let requested_label = family_entries[0].label.clone();
 
     // cosmic-text panics while shaping when the database has no font at all.
     // An empty book is a valid startup state before bundled fonts are loaded,
@@ -205,7 +229,7 @@ pub(crate) fn shape(system: &mut FontSystem, text: &str, style: &TextStyle) -> T
                 height: 0.0,
                 lines: Vec::new(),
                 warnings: vec![TextWarning::MissingFont {
-                    family: family_label,
+                    family: requested_label,
                     fallback: None,
                 }],
                 truncated: false,
@@ -214,15 +238,45 @@ pub(crate) fn shape(system: &mut FontSystem, text: &str, style: &TextStyle) -> T
         });
     }
 
-    let resolved_family = resolved_family_name(system, requested_family);
-    let family_missing = match GenericFamily::parse(requested_family) {
-        Some(_) => false,
-        None => resolved_family.is_none(),
+    let mut resolved: Option<ResolvedFamily> = None;
+    let mut chosen_index: Option<usize> = None;
+    let mut suffix_weight: Option<FontWeight> = None;
+    for (index, entry) in family_entries.iter().enumerate() {
+        if let Some(generic) = entry.generic {
+            resolved = Some(ResolvedFamily::Generic(generic));
+            chosen_index = Some(index);
+            break;
+        }
+        if let Some(resolved_name) = resolved_family_name(system, &entry.label) {
+            resolved = Some(ResolvedFamily::Named(resolved_name));
+            chosen_index = Some(index);
+            break;
+        }
+        if let Some((base, weight)) = parse_weight_suffix(&entry.label) {
+            if let Some(resolved_name) = resolved_family_name(system, base) {
+                resolved = Some(ResolvedFamily::Named(resolved_name));
+                suffix_weight = Some(weight);
+                chosen_index = Some(index);
+                break;
+            }
+        }
+    }
+    let family_missing = chosen_index != Some(0);
+    let effective_label = match &resolved {
+        Some(ResolvedFamily::Generic(generic)) => generic.as_str().to_string(),
+        Some(ResolvedFamily::Named(name)) => name.clone(),
+        None => requested_label.clone(),
+    };
+    let weight = effective_weight(style.weight, suffix_weight);
+    let family = match &resolved {
+        Some(ResolvedFamily::Generic(generic)) => generic_family_value(*generic),
+        Some(ResolvedFamily::Named(name)) => Family::Name(name.as_str()),
+        None => Family::Name(requested_label.as_str()),
     };
 
     let mut attrs = Attrs::new()
-        .family(family_value(requested_family, resolved_family.as_deref()))
-        .weight(Weight(style.weight.0))
+        .family(family)
+        .weight(Weight(weight.0))
         .style(cosmic_style(style.style));
     if style.letter_spacing != 0.0 {
         // cosmic-text stores letter spacing in EM, so convert the pixel value.
@@ -321,7 +375,7 @@ pub(crate) fn shape(system: &mut FontSystem, text: &str, style: &TextStyle) -> T
     let mut warnings = Vec::new();
     if family_missing {
         warnings.push(TextWarning::MissingFont {
-            family: family_label,
+            family: requested_label,
             fallback: first_glyph_family(system, &raw_lines),
         });
     }
@@ -330,6 +384,7 @@ pub(crate) fn shape(system: &mut FontSystem, text: &str, style: &TextStyle) -> T
             character: missing.character.to_string(),
             codepoint: missing.codepoint,
             paragraph: missing.paragraph,
+            family: effective_label.clone(),
         });
     }
     if hidden_lines > 0 {
@@ -379,14 +434,18 @@ pub(crate) fn shape(system: &mut FontSystem, text: &str, style: &TextStyle) -> T
     })
 }
 
-fn family_value<'a>(family: &'a str, resolved: Option<&'a str>) -> Family<'a> {
-    match GenericFamily::parse(family) {
-        Some(GenericFamily::Serif) => Family::Serif,
-        Some(GenericFamily::SansSerif) => Family::SansSerif,
-        Some(GenericFamily::Monospace) => Family::Monospace,
-        Some(GenericFamily::Cursive) => Family::Cursive,
-        Some(GenericFamily::Fantasy) => Family::Fantasy,
-        None => Family::Name(resolved.unwrap_or(family)),
+enum ResolvedFamily {
+    Generic(GenericFamily),
+    Named(String),
+}
+
+fn generic_family_value<'a>(generic: GenericFamily) -> Family<'a> {
+    match generic {
+        GenericFamily::Serif => Family::Serif,
+        GenericFamily::SansSerif => Family::SansSerif,
+        GenericFamily::Monospace => Family::Monospace,
+        GenericFamily::Cursive => Family::Cursive,
+        GenericFamily::Fantasy => Family::Fantasy,
     }
 }
 

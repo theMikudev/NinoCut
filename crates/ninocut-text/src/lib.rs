@@ -73,8 +73,8 @@
 //!   data is treated as straight RGBA.
 //! - Weight and slant select the closest available face; synthetic emboldening
 //!   is not generated.
-//! - A style names one family. Per-style fallback family lists are not exposed
-//!   yet; missing glyphs use the platform fallback chain for system fonts.
+//! - A style may name a comma-separated fallback family list and weight-suffix
+//!   aliases. Missing glyphs use the platform fallback chain for system fonts.
 //! - Tab stops use cosmic-text's fixed default (eight spaces); CSS `tab-size`
 //!   is not exposed.
 //! - Coverage is blended in 8-bit sRGB space, matching the frame interchange
@@ -85,6 +85,7 @@
 //!   advance box (italic overhang, some accents) can be clipped.
 
 mod error;
+mod family;
 mod font;
 mod layout;
 mod render;
@@ -94,7 +95,7 @@ pub use error::{TextError, TextResult};
 pub use font::{FontBook, FontLoadReport, GenericFamily, LoadedFaces};
 pub use layout::{LineBox, TextLayout, TextWarning};
 pub use render::{
-    RenderedText, TextRenderer, MAX_CANVAS_DIMENSION, MAX_CANVAS_PIXELS,
+    PreparedText, RenderedText, TextRenderer, MAX_CANVAS_DIMENSION, MAX_CANVAS_PIXELS,
 };
 pub use style::{
     FontStyle, FontWeight, TextAlign, TextStyle, MAX_FONT_SIZE,

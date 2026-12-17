@@ -89,9 +89,17 @@ pub enum TextAlign {
 
 /// A complete, deterministic text style.
 ///
-/// `family` accepts a named family (`"Segoe UI"`, `"Inter"`) or the CSS generic
-/// keywords `serif`, `sans-serif`, `monospace`, `cursive`, and `fantasy`
-/// (case-insensitive). An empty family selects `sans-serif`.
+/// `family` accepts a named family (`"Segoe UI"`, `"Inter"`), the CSS
+/// generic keywords `serif`, `sans-serif`, `monospace`, `cursive`, and
+/// `fantasy` (case-insensitive), or a comma-separated fallback list such as
+/// `"Impact, Anton, sans-serif"`. An empty family selects `sans-serif`.
+///
+/// When an exact family name is absent, a trailing weight word
+/// (`Thin`, `Extra Light`, `Light`, `Regular`, `Medium`, `Semi Bold`,
+/// `Bold`, `Extra Bold`, `Black`/`Heavy`, `Extra Black`) is parsed as a
+/// weight alias for the base family (for example `Orbitron Black` uses family
+/// `Orbitron` with weight 900). An explicit non-default `weight` takes
+/// precedence over the suffix; the default weight 400 yields to it.
 ///
 /// `line_height` is a multiplier of `size` (CSS unitless `line-height`), and
 /// `letter_spacing` is in pixels. `max_width` enables wrapping and alignment;

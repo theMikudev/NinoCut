@@ -15,7 +15,7 @@ use cosmic_text::{FontSystem, SwashCache, SwashContent};
 use ninocut_core::Color;
 use ninocut_render::Frame;
 
-use crate::layout::{shape, ShapedText};
+use crate::layout::{shape, ShapedLine, ShapedText};
 use crate::style::TextStyle;
 use crate::{FontBook, TextError, TextLayout, TextResult, TextWarning};
 
@@ -74,12 +74,26 @@ impl TextRenderer {
         &mut self.fonts
     }
 
+    /// Shape text once and keep the layout plus private glyph geometry.
+    ///
+    /// Callers that need to measure first and rasterize later (scene text
+    /// nodes with auto-size boxes) can prepare once, inspect
+    /// [`PreparedText::layout`], and pass the value to
+    /// [`Self::render_prepared`] without shaping twice.
+    pub fn prepare(&mut self, text: &str, style: &TextStyle) -> TextResult<PreparedText> {
+        Ok(PreparedText {
+            shaped: self.shape(text, style)?,
+        })
+    }
+
     /// Shape and measure text without rasterizing it.
     ///
     /// This is the API for HTML/CSS layout and scene text nodes. It returns
-    /// width, height, line boxes, and diagnostics.
+    /// width, height, line boxes, and diagnostics. It does not allocate or
+    /// mutate a render canvas, so auto-size callers can measure and then choose
+    /// their own canvas dimensions.
     pub fn layout(&mut self, text: &str, style: &TextStyle) -> TextResult<TextLayout> {
-        Ok(self.shape(text, style)?.layout)
+        Ok(self.prepare(text, style)?.layout().clone())
     }
 
     /// Alias for [`Self::layout`], for callers that think in measurement terms.
@@ -90,9 +104,10 @@ impl TextRenderer {
     /// Lay out and rasterize text into a transparent frame.
     ///
     /// Text is drawn at the top-left of the canvas. `style.max_width` controls
-    /// wrapping and alignment; the canvas only clips. Text that extends past
-    /// the canvas is cropped without an error. Empty text yields a fully
-    /// transparent frame.
+    /// wrapping and alignment; the canvas clips. Text that extends past the
+    /// canvas is cropped, and a [`TextWarning::Clipped`] warning reports how
+    /// many laid-out lines extend outside the canvas. Empty text yields a
+    /// fully transparent frame.
     pub fn render(
         &mut self,
         text: &str,
@@ -101,8 +116,24 @@ impl TextRenderer {
         height: u32,
     ) -> TextResult<RenderedText> {
         validate_canvas(width, height)?;
-        let shaped = self.shape(text, style)?;
-        self.finish(shaped, width, height, style)
+        let prepared = self.prepare(text, style)?;
+        self.finish(prepared.shaped, width, height, style)
+    }
+
+    /// Rasterize a value produced by [`Self::prepare`] into a frame.
+    ///
+    /// The canvas dimensions still have to satisfy the same limits as
+    /// [`Self::render`]. Diagnostic warnings include the layout warnings and a
+    /// clipping warning when laid-out lines extend outside `height`.
+    pub fn render_prepared(
+        &mut self,
+        prepared: PreparedText,
+        style: &TextStyle,
+        width: u32,
+        height: u32,
+    ) -> TextResult<RenderedText> {
+        validate_canvas(width, height)?;
+        self.finish(prepared.shaped, width, height, style)
     }
 
     /// Lay out and rasterize text into a frame sized to the layout box.
@@ -114,11 +145,11 @@ impl TextRenderer {
     /// frames must be non-empty. The fitted size covers the advance boxes in
     /// the layout; glyph ink that overhangs those boxes can be clipped.
     pub fn render_fitted(&mut self, text: &str, style: &TextStyle) -> TextResult<RenderedText> {
-        let shaped = self.shape(text, style)?;
-        let layout_width = style.max_width.unwrap_or(shaped.layout.width);
+        let prepared = self.prepare(text, style)?;
+        let layout_width = style.max_width.unwrap_or(prepared.layout().width);
         let width = fitted_dimension(layout_width, "width")?;
-        let height = fitted_dimension(shaped.layout.height, "height")?;
-        self.finish(shaped, width, height, style)
+        let height = fitted_dimension(prepared.layout().height, "height")?;
+        self.finish(prepared.shaped, width, height, style)
     }
 
     fn shape(&mut self, text: &str, style: &TextStyle) -> TextResult<ShapedText> {
@@ -136,17 +167,38 @@ impl TextRenderer {
         let mut frame = Frame::new(width, height).map_err(|error| {
             TextError::layout(format!("allocating a {width}x{height} frame: {error}"))
         })?;
+        let ShapedText { mut layout, lines } = shaped;
+        let clipped = layout.clipped_line_count(height as f32);
+        if clipped > 0 {
+            layout.warnings.push(TextWarning::Clipped {
+                hidden_lines: clipped,
+            });
+        }
         rasterize(
             &mut self.swash,
             self.fonts.system_mut(),
-            &shaped,
+            &lines,
             style.color,
             &mut frame,
         );
-        Ok(RenderedText {
-            frame,
-            layout: shaped.layout,
-        })
+        Ok(RenderedText { frame, layout })
+    }
+}
+
+/// Shaped text prepared for later measurement or rasterization.
+///
+/// Returned by [`TextRenderer::prepare`]. The layout is available through
+/// [`PreparedText::layout`]; rasterizing consumes the prepared value.
+#[derive(Debug, Clone)]
+pub struct PreparedText {
+    shaped: ShapedText,
+}
+
+impl PreparedText {
+    /// The measured layout that will be used for rasterization.
+    #[must_use]
+    pub fn layout(&self) -> &TextLayout {
+        &self.shaped.layout
     }
 }
 
@@ -215,7 +267,7 @@ fn fitted_dimension(value: f32, axis: &str) -> TextResult<u32> {
 fn rasterize(
     swash: &mut SwashCache,
     system: &mut FontSystem,
-    shaped: &ShapedText,
+    lines: &[ShapedLine],
     color: Color,
     frame: &mut Frame,
 ) {
@@ -229,7 +281,7 @@ fn rasterize(
     let frame_stride = frame.width() as usize;
     let pixels = frame.pixels_mut();
 
-    for line in &shaped.lines {
+    for line in lines {
         for glyph in &line.glyphs {
             let Some(image) = swash.get_image(system, glyph.cache_key) else {
                 continue;

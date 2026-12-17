@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 
 use ninocut_anim::{AnimValue, AnimationSample, PropertyPath};
-use ninocut_core::{BlendMode, Color, FrameIndex, FrameRate, NodeId, Rect, Time, Transform};
+use ninocut_core::{BlendMode, Color, FrameIndex, FrameRate, NodeId, Rect, Time, Transform, Vec2};
 use ninocut_render::display::{
     Affine, DisplayList, FillRule as RenderFillRule, Gradient as RenderGradient,
     GradientGeometry, GradientShape, GradientStop as RenderGradientStop, Layer, LayerMask,
@@ -14,12 +14,13 @@ use ninocut_render::display::{
 };
 use ninocut_render::{Backend, Frame, PixelRect, RenderError, Renderer, MAX_BLUR_RADIUS};
 use ninocut_scene::{
-    flatten_path, CornerRadii, Effect, Gradient as SceneGradient, GradientKind as SceneGradientKind,
-    ImageFit, Mask, MaskMode, NodeKind, PathFillRule, RadialShape as SceneRadialShape, Scene,
+    flatten_path, AnchorMode, CornerRadii, Effect, Gradient as SceneGradient,
+    GradientKind as SceneGradientKind, ImageFit, Mask, MaskMode, Node, NodeKind, PathFillRule,
+    RadialShape as SceneRadialShape, Scene, TextBoxSize,
 };
 use ninocut_text::{
-    FontBook, FontStyle, FontWeight, TextAlign as TextCrateAlign, TextRenderer,
-    TextStyle as TextCrateStyle,
+    FontBook, FontStyle, FontWeight, PreparedText, TextAlign as TextCrateAlign, TextError,
+    TextRenderer, TextStyle as TextCrateStyle, TextWarning, MAX_FONT_SIZE,
 };
 use serde::Serialize;
 
@@ -64,6 +65,57 @@ pub struct RenderedFrame {
     pub frame: Frame,
     pub warnings: Vec<RenderWarning>,
     pub backend: Backend,
+}
+
+/// Measured text metrics for a scene text node after animation.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TextNodeMetrics {
+    /// Whether the node uses a measured auto-size box.
+    pub auto_size: bool,
+    /// Effective local bounds width (fixed box width or measured canvas width).
+    pub width: f32,
+    /// Effective local bounds height (fixed box height or measured canvas height).
+    pub height: f32,
+    /// Shape/layout content width before ceil-to-canvas rounding.
+    pub measured_width: f32,
+    /// Shape/layout content height before ceil-to-canvas rounding.
+    pub measured_height: f32,
+    /// Number of visible laid-out lines.
+    pub lines: usize,
+    /// Whether `max_lines` dropped laid-out lines.
+    pub truncated: bool,
+    /// Shaping, truncation, and clipping diagnostics.
+    pub warnings: Vec<TextWarning>,
+}
+
+/// Effective node state and bounds evaluated at a frame.
+///
+/// Returned by [`SceneRenderer::evaluate_node_at_frame`]. `node` is the
+/// mutable clone after applying the sampled animation, text bounds are
+/// measured with the renderer's font book, and the world/visible bounds cover
+/// the node's subtree in scene coordinates (without the render-target scale).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EvaluatedNode {
+    /// The queried node id.
+    pub id: NodeId,
+    /// Whether the node has attached animation clips.
+    pub animated: bool,
+    /// Effective anchor semantics of the node.
+    pub anchor_mode: AnchorMode,
+    /// Effective node after sampling animation.
+    pub node: Node,
+    /// Node-local bounds with measured text dimensions and anchor applied.
+    pub local_bounds: Rect,
+    /// Axis-aligned world bounds of the node subtree, ignoring visibility.
+    pub world_bounds: Option<Rect>,
+    /// Axis-aligned world bounds of the visible part of the subtree.
+    pub visible_world_bounds: Option<Rect>,
+    /// Whether the node and all ancestors are visible with positive opacity.
+    pub effective_visible: bool,
+    /// Product of ancestor and node opacity, clamped to `0..=1`.
+    pub effective_opacity: f32,
+    /// Measured text metrics for a text node.
+    pub text_metrics: Option<TextNodeMetrics>,
 }
 
 /// Machine-readable frame-cache memory report for agents, status output, and
@@ -322,6 +374,91 @@ impl SceneRenderer {
 
     pub(crate) fn text_renderer(&self) -> &Mutex<TextRenderer> {
         &self.text
+    }
+
+    /// Evaluate one node at a frame, including measured text bounds, pivot
+    /// bounds, effective visibility/opacity, and sampled animation.
+    ///
+    /// `frame: None` uses the node exactly as stored without sampling clips.
+    /// `frame: Some((frame_index, frame_rate))` samples attached scene
+    /// animations at that frame. Returns `Ok(None)` when the node does not
+    /// exist in the scene.
+    pub fn evaluate_node_at_frame(
+        &self,
+        scene: &Scene,
+        id: &NodeId,
+        frame: Option<(u64, FrameRate)>,
+    ) -> EngineResult<Option<EvaluatedNode>> {
+        scene.validate()?;
+        if scene.node(id).is_none() {
+            return Ok(None);
+        }
+        let time = match frame {
+            Some((frame_index, frame_rate)) => {
+                if frame_rate.numerator == 0 || frame_rate.denominator == 0 {
+                    return Err(EngineError::invalid("frame rate must be positive"));
+                }
+                Some(Time::from_frames(frame_index, frame_rate))
+            }
+            None => None,
+        };
+        let mut text = lock_text(&self.text);
+        let mut ancestor_chain = Vec::new();
+        let mut current = scene.node(id).and_then(|node| node.parent.clone());
+        let mut visited = std::collections::BTreeSet::new();
+        while let Some(parent_id) = current {
+            if !visited.insert(parent_id.clone()) {
+                return Err(EngineError::invalid("scene hierarchy contains a cycle"));
+            }
+            let Some(parent_node) = scene.node(&parent_id) else {
+                return Ok(None);
+            };
+            ancestor_chain.push(parent_id);
+            current = parent_node.parent.clone();
+        }
+        let mut parent_affine = Affine::IDENTITY;
+        let mut parent_opacity = 1.0f32;
+        let mut parent_visible = true;
+        for ancestor_id in ancestor_chain.iter().rev() {
+            let Some(single) = evaluate_single_node(scene, ancestor_id, time, &mut text)? else {
+                return Ok(None);
+            };
+            let local_affine = local_affine_for_node(&single.node, single.local_bounds);
+            parent_affine = parent_affine.compose(local_affine);
+            let opacity = if single.node.opacity.is_finite() {
+                single.node.opacity.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            parent_opacity = (parent_opacity * opacity).clamp(0.0, 1.0);
+            parent_visible = parent_visible && single.node.visible && parent_opacity > 0.0;
+        }
+        let Some(tree) = evaluate_node_tree(
+            scene,
+            id,
+            time,
+            &mut text,
+            parent_affine,
+            parent_opacity,
+            parent_visible,
+        )?
+        else {
+            return Ok(None);
+        };
+        let animated = !scene.animations_for(id).is_empty();
+        let anchor_mode = tree.single.node.anchor_mode;
+        Ok(Some(EvaluatedNode {
+            id: id.clone(),
+            animated,
+            anchor_mode,
+            node: tree.single.node,
+            local_bounds: tree.single.local_bounds,
+            world_bounds: tree.world_bounds,
+            visible_world_bounds: tree.visible_world_bounds,
+            effective_visible: tree.effective_visible,
+            effective_opacity: tree.effective_opacity,
+            text_metrics: tree.single.text_metrics,
+        }))
     }
 
     /// Re-render only the pixels inside `dirty` and merge them into
@@ -786,7 +923,7 @@ fn ancestor_affine(scene: &Scene, node: &NodeId, root_affine: Affine) -> Option<
     let mut affine = root_affine;
     for ancestor in chain.into_iter().rev() {
         let bounds = ancestor.local_bounds();
-        affine = affine.compose(Affine::from_transform(bounds, ancestor.transform));
+        affine = affine.compose(local_affine_for_node(ancestor, bounds));
     }
     Some(affine)
 }
@@ -802,8 +939,8 @@ fn node_bounds(
     if !found.visible || !found.opacity.is_finite() || found.opacity <= 0.0 {
         return None;
     }
-    let local_bounds = found.local_bounds();
-    let world = parent_affine.compose(Affine::from_transform(local_bounds, found.transform));
+    let local_bounds = conservative_text_local_bounds(found).unwrap_or_else(|| found.local_bounds());
+    let world = parent_affine.compose(local_affine_for_node(found, local_bounds));
     let full = Rect::new(0.0, 0.0, width as f32, height as f32);
     if !found.effects.is_empty() {
         return Some(full);
@@ -820,6 +957,47 @@ fn node_bounds(
         NodeKind::Mesh3D { size: None, .. } => Some(full),
         _ => Some(world.transform_rect(local_bounds)),
     }
+}
+
+/// Conservative font-independent local bounds for auto-size text, used only
+/// by the static dirty-rectangle helper. Exact measured bounds are available
+/// from [`SceneRenderer::evaluate_node_at_frame`].
+fn conservative_text_local_bounds(node: &Node) -> Option<Rect> {
+    let NodeKind::Text {
+        content,
+        style,
+        box_size,
+    } = &node.kind
+    else {
+        return None;
+    };
+    if matches!(box_size, Some(TextBoxSize::Fixed(_))) {
+        return None;
+    }
+    let line_count = content.lines().count().max(1) as f32;
+    let longest = content
+        .lines()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0) as f32;
+    let font_size = style.font_size.max(0.0);
+    let (width, height) = match style.max_width {
+        Some(max_width) => {
+            let width = max_width.ceil().max(1.0);
+            let estimated_lines = content.chars().count().max(1) as f32;
+            (width, font_size * style.line_height.max(0.0) * estimated_lines)
+        }
+        None => {
+            let width = font_size * longest.max(1.0)
+                + style.letter_spacing.abs() * (longest + 1.0);
+            let height = font_size * style.line_height.max(0.0) * line_count;
+            (width, height)
+        }
+    };
+    Some(local_bounds_with_intrinsic(
+        node,
+        Rect::new(0.0, 0.0, width, height),
+    ))
 }
 
 fn child_bounds(
@@ -925,38 +1103,49 @@ fn visit(
     display: &mut DisplayList,
     warnings: &mut Vec<RenderWarning>,
 ) {
-    let Some(node) = scene.node(id) else {
+    let Some(source) = scene.node(id) else {
         return;
     };
-
-    let mut transform = node.transform;
-    let mut opacity = node.opacity;
-    let mut visible = node.visible;
-    let mut material = node.material.clone();
-    let mut masks = node.masks.clone();
-    let mut animated_effects = node.effects.clone();
+    let mut node = source.clone();
     if let Some(sample) = samples.get(id) {
-        apply_sample(
-            sample,
-            &mut transform,
-            &mut opacity,
-            &mut visible,
-            &mut material,
-            &mut masks,
-            &mut animated_effects,
-        );
+        apply_animation_sample(&mut node, sample);
     }
+    let material = node.material.clone();
+    let masks = node.masks.clone();
+    let animated_effects = node.effects.clone();
 
-    let effective_visible = parent_visible && visible;
-    let effective_opacity = (parent_opacity * opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    let effective_visible = parent_visible && node.visible;
+    let effective_opacity =
+        (parent_opacity * node.opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
     if !effective_visible || effective_opacity <= 0.0 {
         return;
     }
 
-    let local_bounds = node.local_bounds_for_anchor(transform.anchor);
+    let mut prepared_text: Option<MeasuredSceneText> = None;
+    let local_bounds = if matches!(&node.kind, NodeKind::Text { .. }) {
+        let mut text = lock_text(text_renderer);
+        match measure_scene_text(&node, &mut text) {
+            Ok(measured) => {
+                let bounds = measured.local_bounds;
+                prepared_text = Some(measured);
+                bounds
+            }
+            Err(error) => {
+                warning(
+                    warnings,
+                    id,
+                    "text_error",
+                    &format!("text layout failed: {error}"),
+                );
+                node.local_bounds()
+            }
+        }
+    } else {
+        node.local_bounds()
+    };
     let content_width = local_bounds.width;
     let content_height = local_bounds.height;
-    let local_affine = Affine::from_transform(local_bounds, transform);
+    let local_affine = local_affine_for_node(&node, local_bounds);
     let world = parent_affine.compose(local_affine);
     let layer_masks = build_layer_masks(&masks, &world);
     let has_children = scene
@@ -1127,46 +1316,52 @@ fn visit(
                 "image asset is not available in the asset map",
             ),
         },
-        NodeKind::Text { content, style, .. } => {
+        NodeKind::Text { .. } => {
             warn_unsupported_stroke(&material, id, warnings);
-            if !content.trim().is_empty() && content_width > 0.0 && content_height > 0.0 {
-                let mut text_style = scene_text_style(style);
-                if text_style.max_width.is_none() {
-                    text_style.max_width = Some(content_width.max(1.0));
-                }
-                let width = content_width.round().max(1.0) as u32;
-                let height = content_height.round().max(1.0) as u32;
-                let mut text = lock_text(text_renderer);
-                match text.render(content, &text_style, width, height) {
-                    Ok(rendered) => {
-                        if !rendered.warnings().is_empty() {
-                            warning(
-                                warnings,
+            if let Some(measured) = prepared_text {
+                if measured.paintable
+                    && local_bounds.width > 0.0
+                    && local_bounds.height > 0.0
+                {
+                    let MeasuredSceneText {
+                        metrics: _,
+                        local_bounds: _,
+                        canvas_width,
+                        canvas_height,
+                        paintable: _,
+                        style: text_style,
+                        prepared,
+                    } = measured;
+                    let mut text = lock_text(text_renderer);
+                    match text.render_prepared(
+                        prepared,
+                        &text_style,
+                        canvas_width,
+                        canvas_height,
+                    ) {
+                        Ok(rendered) => {
+                            push_text_warnings(warnings, id, rendered.warnings());
+                            let frame = std::sync::Arc::new(rendered.frame);
+                            let layer = Layer::image(id.clone(), local_bounds, frame);
+                            let effects = layer_effects(&animated_effects, id, warnings);
+                            push_layers(
+                                display,
                                 id,
-                                "text_warning",
-                                "text shaping produced warnings (missing font or glyph, or truncation)",
+                                world,
+                                effective_opacity,
+                                node.blend_mode,
+                                effects,
+                                node_masks,
+                                vec![layer],
                             );
                         }
-                        let frame = std::sync::Arc::new(rendered.frame);
-                        let layer = Layer::image(id.clone(), local_bounds, frame);
-                        let effects = layer_effects(&animated_effects, id, warnings);
-                        push_layers(
-                            display,
+                        Err(error) => warning(
+                            warnings,
                             id,
-                            world,
-                            effective_opacity,
-                            node.blend_mode,
-                            effects,
-                            node_masks,
-                            vec![layer],
-                        );
+                            "text_error",
+                            &format!("text rasterization failed: {error}"),
+                        ),
                     }
-                    Err(error) => warning(
-                        warnings,
-                        id,
-                        "text_error",
-                        &format!("text rasterization failed: {error}"),
-                    ),
                 }
             }
         }
@@ -1515,53 +1710,114 @@ fn sanitize_animated_color(color: Color) -> Color {
     }
 }
 
-pub(crate) fn apply_sample(
-    sample: &AnimationSample,
-    transform: &mut Transform,
-    opacity: &mut f32,
-    visible: &mut bool,
-    material: &mut ninocut_scene::Material,
-    masks: &mut Vec<Mask>,
-    effects: &mut Vec<Effect>,
-) {
+/// Apply one sampled animation to a node clone in place.
+///
+/// This is the deterministic evaluation shared by rendering and HTML frame
+/// export. It applies transform/opacity/visibility, material and mask generic
+/// channels, and the M23 typed paths (`style.color`, `style.font_size`,
+/// `style.letter_spacing`, `size`, `corner_radius`, `stroke.width`,
+/// `stroke.color`). Values are sanitized/clamped so animated nodes stay valid
+/// for layout and rendering.
+pub fn apply_animation_sample(node: &mut Node, sample: &AnimationSample) {
     if let Some(AnimValue::Transform { value }) = sample.get(&PropertyPath::Transform) {
-        *transform = *value;
+        node.transform = *value;
     }
     if let Some(AnimValue::Vec3 { value }) = sample.get(&PropertyPath::Position) {
-        transform.position = *value;
+        node.transform.position = *value;
     }
     if let Some(AnimValue::Vec3 { value }) = sample.get(&PropertyPath::Rotation) {
-        transform.rotation = *value;
+        node.transform.rotation = *value;
     }
     if let Some(AnimValue::Vec3 { value }) = sample.get(&PropertyPath::Scale) {
-        transform.scale = *value;
+        node.transform.scale = *value;
     }
     if let Some(AnimValue::Scalar { value }) = sample.get(&PropertyPath::Opacity) {
-        *opacity = *value;
+        node.opacity = *value;
     }
     if let Some(AnimValue::Bool { value }) = sample.get(&PropertyPath::Visible) {
-        *visible = *value;
+        node.visible = *value;
     }
     if let Some(AnimValue::Color { value }) = sample.get(&PropertyPath::FillColor) {
-        if material.fill_gradient.is_none() {
-            material.fill = Some(sanitize_animated_color(*value));
+        let color = sanitize_animated_color(*value);
+        if node.material.fill_gradient.is_none() {
+            node.material.fill = Some(color);
         }
+        if let NodeKind::Text { style, .. } = &mut node.kind {
+            style.color = color;
+        }
+    }
+    if let Some(AnimValue::Color { value }) = sample.get(&PropertyPath::StyleColor) {
+        let color = sanitize_animated_color(*value);
+        if let NodeKind::Text { style, .. } = &mut node.kind {
+            style.color = color;
+        }
+    }
+    if let Some(AnimValue::Scalar { value }) = sample.get(&PropertyPath::FontSize) {
+        if value.is_finite() {
+            if let NodeKind::Text { style, .. } = &mut node.kind {
+                style.font_size = value.clamp(0.01, MAX_FONT_SIZE);
+            }
+        }
+    }
+    if let Some(AnimValue::Scalar { value }) = sample.get(&PropertyPath::LetterSpacing) {
+        if value.is_finite() {
+            if let NodeKind::Text { style, .. } = &mut node.kind {
+                style.letter_spacing = *value;
+            }
+        }
+    }
+    if let Some(AnimValue::Vec2 { value }) = sample.get(&PropertyPath::Size) {
+        if value.x.is_finite() && value.y.is_finite() {
+            apply_node_size(node, Vec2::new(value.x.max(0.0), value.y.max(0.0)));
+        }
+    }
+    if let Some(AnimValue::Scalar { value }) = sample.get(&PropertyPath::CornerRadius) {
+        if value.is_finite() {
+            if let NodeKind::Rect { corner_radii, .. } = &mut node.kind {
+                *corner_radii = CornerRadii::uniform(value.max(0.0));
+            }
+        }
+    }
+    if let Some(AnimValue::Scalar { value }) = sample.get(&PropertyPath::StrokeWidth) {
+        apply_stroke_width_value(&mut node.material, *value);
+    }
+    if let Some(AnimValue::Color { value }) = sample.get(&PropertyPath::StrokeColor) {
+        apply_stroke_color_value(&mut node.material, sanitize_animated_color(*value));
     }
     for (path, value) in sample.iter() {
         match path {
             PropertyPath::GenericScalar(name) => {
                 if let AnimValue::Scalar { value } = value {
-                    apply_generic_scalar(name, *value, material, masks, effects);
+                    if name.as_str() == "stroke.width" || name.as_str() == "stroke_width" {
+                        apply_stroke_width_value(&mut node.material, *value);
+                    } else {
+                        apply_generic_scalar(
+                            name,
+                            *value,
+                            &mut node.material,
+                            &mut node.masks,
+                            &mut node.effects,
+                        );
+                    }
                 }
             }
             PropertyPath::GenericColor(name) => {
                 if let AnimValue::Color { value } = value {
-                    apply_generic_color(name, sanitize_animated_color(*value), material, effects);
+                    let color = sanitize_animated_color(*value);
+                    if name.as_str() == "stroke.color" {
+                        apply_stroke_color_value(&mut node.material, color);
+                    } else if name.as_str() == "style.color" {
+                        if let NodeKind::Text { style, .. } = &mut node.kind {
+                            style.color = color;
+                        }
+                    } else {
+                        apply_generic_color(name, color, &mut node.material, &mut node.effects);
+                    }
                 }
             }
             PropertyPath::GenericBool(name) => {
                 if let AnimValue::Bool { value } = value {
-                    apply_generic_bool(name, *value, masks);
+                    apply_generic_bool(name, *value, &mut node.masks);
                 }
             }
             PropertyPath::GenericTransform(name) => {
@@ -1571,7 +1827,7 @@ pub(crate) fn apply_sample(
                         .and_then(|rest| rest.strip_suffix(".transform"))
                     {
                         if let Some(mask) =
-                            masks.iter_mut().find(|mask| mask.id.as_str() == mask_id)
+                            node.masks.iter_mut().find(|mask| mask.id.as_str() == mask_id)
                         {
                             mask.transform = *value;
                         }
@@ -1580,6 +1836,43 @@ pub(crate) fn apply_sample(
             }
             _ => {}
         }
+    }
+}
+
+fn apply_node_size(node: &mut Node, size: Vec2) {
+    match &mut node.kind {
+        NodeKind::Rect { size: current, .. }
+        | NodeKind::Image { size: current, .. }
+        | NodeKind::Video { size: current, .. }
+        | NodeKind::Html { size: current, .. } => *current = size,
+        NodeKind::Ellipse { radii } => {
+            *radii = Vec2::new(size.x * 0.5, size.y * 0.5);
+        }
+        NodeKind::Text { box_size, .. } => {
+            if let Some(TextBoxSize::Fixed(current)) = box_size {
+                *current = size;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_stroke_width_value(material: &mut ninocut_scene::Material, value: f32) {
+    if !value.is_finite() {
+        return;
+    }
+    let width = value.max(0.0);
+    if let Some(stroke) = &mut material.stroke {
+        stroke.width = width;
+    }
+    if let Some(stroke) = &mut material.stroke_gradient {
+        stroke.width = width;
+    }
+}
+
+fn apply_stroke_color_value(material: &mut ninocut_scene::Material, color: Color) {
+    if let Some(stroke) = &mut material.stroke {
+        stroke.color = color;
     }
 }
 
@@ -1620,6 +1913,8 @@ fn apply_generic_scalar(
             match field {
                 "opacity" => mask.opacity = value.clamp(0.0, 1.0),
                 "feather" => mask.feather = value.max(0.0),
+                "invert" => mask.invert = value >= 0.5,
+                "enabled" => mask.enabled = value >= 0.5,
                 _ => {}
             }
         }
@@ -2054,10 +2349,334 @@ fn lock_cache(cache: &Mutex<FrameCache>) -> MutexGuard<'_, FrameCache> {
     }
 }
 
-fn lock_text(text: &Mutex<TextRenderer>) -> MutexGuard<'_, TextRenderer> {
+pub(crate) fn lock_text(text: &Mutex<TextRenderer>) -> MutexGuard<'_, TextRenderer> {
     match text.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+pub(crate) struct MeasuredSceneText {
+    pub metrics: TextNodeMetrics,
+    pub local_bounds: Rect,
+    pub canvas_width: u32,
+    pub canvas_height: u32,
+    pub paintable: bool,
+    pub style: TextCrateStyle,
+    pub prepared: PreparedText,
+}
+
+pub(crate) fn local_bounds_with_intrinsic(node: &Node, intrinsic: Rect) -> Rect {
+    let anchor = node.transform.anchor;
+    let (origin_x, origin_y) = match node.anchor_mode {
+        AnchorMode::Legacy => (intrinsic.x, intrinsic.y),
+        AnchorMode::Pivot => (0.0, 0.0),
+    };
+    Rect::new(
+        origin_x - anchor.x * intrinsic.width,
+        origin_y - anchor.y * intrinsic.height,
+        intrinsic.width,
+        intrinsic.height,
+    )
+}
+
+/// Local-to-parent affine. Pivot mode maps the pivot-local origin to
+/// `transform.position`; `Affine::from_transform` includes `bounds.x` for
+/// pivot bounds whose anchor point is the local origin, so subtract the local
+/// bounds origin to recover translation at the pivot.
+pub(crate) fn local_affine_for_parts(
+    local_bounds: Rect,
+    transform: Transform,
+    anchor_mode: AnchorMode,
+) -> Affine {
+    let mut affine = Affine::from_transform(local_bounds, transform);
+    if anchor_mode.is_pivot() {
+        affine.tx -= local_bounds.x;
+        affine.ty -= local_bounds.y;
+    }
+    affine
+}
+
+pub(crate) fn local_affine_for_node(node: &Node, local_bounds: Rect) -> Affine {
+    local_affine_for_parts(local_bounds, node.transform, node.anchor_mode)
+}
+
+pub(crate) fn measure_scene_text(
+    node: &Node,
+    renderer: &mut TextRenderer,
+) -> Result<MeasuredSceneText, TextError> {
+    let (content, style, box_size) = match &node.kind {
+        NodeKind::Text {
+            content,
+            style,
+            box_size,
+        } => (content.as_str(), style, *box_size),
+        _ => {
+            return Err(TextError::Layout {
+                message: "measure_scene_text requires a text node".to_string(),
+            });
+        }
+    };
+    let mut crate_style = scene_text_style(style);
+    let fixed_size = match box_size {
+        Some(TextBoxSize::Fixed(size)) => Some(size),
+        Some(TextBoxSize::Auto) | None => None,
+    };
+    if let Some(size) = fixed_size {
+        if crate_style.max_width.is_none() {
+            crate_style.max_width = Some(size.x.max(1.0));
+        }
+    }
+    let prepared = renderer.prepare(content, &crate_style)?;
+    let layout = prepared.layout();
+    let auto_size = fixed_size.is_none();
+    let (bounds_width, bounds_height, canvas_width, canvas_height) =
+        if let Some(size) = fixed_size {
+            let width = fixed_canvas_dimension(size.x);
+            let height = fixed_canvas_dimension(size.y);
+            (size.x, size.y, width, height)
+        } else if content.is_empty() {
+            (0.0, 0.0, 1, 1)
+        } else {
+            let box_width = crate_style.max_width.unwrap_or(layout.width);
+            let width = measured_dimension(box_width);
+            let height = measured_dimension(layout.height);
+            (
+                width,
+                height,
+                canvas_dimension(width),
+                canvas_dimension(height),
+            )
+        };
+    let mut warnings = layout.warnings.clone();
+    let clipped = layout.clipped_line_count(canvas_height as f32);
+    if clipped > 0 {
+        warnings.push(TextWarning::Clipped {
+            hidden_lines: clipped,
+        });
+    }
+    let metrics = TextNodeMetrics {
+        auto_size,
+        width: bounds_width,
+        height: bounds_height,
+        measured_width: layout.width,
+        measured_height: layout.height,
+        lines: layout.lines.len(),
+        truncated: layout.truncated,
+        warnings,
+    };
+    let local_bounds = local_bounds_with_intrinsic(
+        node,
+        Rect::new(0.0, 0.0, bounds_width, bounds_height),
+    );
+    let paintable = !content.trim().is_empty() && bounds_width > 0.0 && bounds_height > 0.0;
+    Ok(MeasuredSceneText {
+        metrics,
+        local_bounds,
+        canvas_width,
+        canvas_height,
+        paintable,
+        style: crate_style,
+        prepared,
+    })
+}
+
+fn fixed_canvas_dimension(value: f32) -> u32 {
+    if !value.is_finite() || value <= 0.0 {
+        1
+    } else {
+        canvas_dimension(value.round().max(1.0))
+    }
+}
+
+fn measured_dimension(value: f32) -> f32 {
+    if value.is_finite() {
+        value.ceil().max(1.0)
+    } else {
+        1.0
+    }
+}
+
+fn canvas_dimension(value: f32) -> u32 {
+    if !value.is_finite() || value < 1.0 {
+        1
+    } else if value >= u32::MAX as f32 {
+        u32::MAX
+    } else {
+        value as u32
+    }
+}
+
+pub(crate) fn push_text_warnings(
+    warnings: &mut Vec<RenderWarning>,
+    node: &NodeId,
+    text_warnings: &[TextWarning],
+) {
+    for text_warning in text_warnings {
+        let (code, message) = match text_warning {
+            TextWarning::MissingFont { family, fallback } => (
+                "missing_font",
+                match fallback {
+                    Some(fallback) => format!(
+                        "requested font family '{family}' was not found; using fallback font family '{fallback}'"
+                    ),
+                    None => format!(
+                        "requested font family '{family}' was not found and no fallback font is available"
+                    ),
+                },
+            ),
+            TextWarning::MissingGlyph {
+                character,
+                codepoint,
+                paragraph,
+                family,
+            } => (
+                "missing_glyph",
+                format!(
+                    "character '{character}' (codepoint {codepoint}, U+{codepoint:04X}) in paragraph {paragraph} has no glyph in font family '{family}'"
+                ),
+            ),
+            TextWarning::Truncated { hidden_lines } => (
+                "text_truncated",
+                format!("text was truncated by max_lines; {hidden_lines} line(s) were hidden"),
+            ),
+            TextWarning::Clipped { hidden_lines } => (
+                "text_truncated",
+                format!(
+                    "text was clipped by the text box or canvas; {hidden_lines} line(s) were hidden"
+                ),
+            ),
+        };
+        push_render_warning_dedup(warnings, node, code, &message);
+    }
+}
+
+fn push_render_warning_dedup(
+    warnings: &mut Vec<RenderWarning>,
+    node: &NodeId,
+    code: &str,
+    message: &str,
+) {
+    if warnings.iter().any(|existing| {
+        existing.node.as_ref() == Some(node)
+            && existing.code == code
+            && existing.message == message
+    }) {
+        return;
+    }
+    warnings.push(RenderWarning {
+        node: Some(node.clone()),
+        code: code.to_string(),
+        message: message.to_string(),
+    });
+}
+
+struct EvaluatedSingle {
+    node: Node,
+    local_bounds: Rect,
+    text_metrics: Option<TextNodeMetrics>,
+}
+
+struct EvaluatedNodeTree {
+    single: EvaluatedSingle,
+    world_bounds: Option<Rect>,
+    visible_world_bounds: Option<Rect>,
+    effective_visible: bool,
+    effective_opacity: f32,
+}
+
+fn evaluate_single_node(
+    scene: &Scene,
+    id: &NodeId,
+    time: Option<Time>,
+    text: &mut TextRenderer,
+) -> EngineResult<Option<EvaluatedSingle>> {
+    let Some(source) = scene.node(id) else {
+        return Ok(None);
+    };
+    let mut node = source.clone();
+    if let Some(time) = time {
+        if !scene.animations_for(id).is_empty() {
+            let sample = scene.evaluate_node_animations(id, time)?;
+            apply_animation_sample(&mut node, &sample);
+        }
+    }
+    let (local_bounds, text_metrics) = match &node.kind {
+        NodeKind::Text { .. } => {
+            let measured = measure_scene_text(&node, text).map_err(|error| {
+                EngineError::invalid(format!("text layout failed: {error}"))
+            })?;
+            (measured.local_bounds, Some(measured.metrics))
+        }
+        _ => (node.local_bounds(), None),
+    };
+    Ok(Some(EvaluatedSingle {
+        node,
+        local_bounds,
+        text_metrics,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_node_tree(
+    scene: &Scene,
+    id: &NodeId,
+    time: Option<Time>,
+    text: &mut TextRenderer,
+    parent_affine: Affine,
+    parent_opacity: f32,
+    parent_visible: bool,
+) -> EngineResult<Option<EvaluatedNodeTree>> {
+    let Some(single) = evaluate_single_node(scene, id, time, text)? else {
+        return Ok(None);
+    };
+    let node = single.node.clone();
+    let local_bounds = single.local_bounds;
+    let local_affine = local_affine_for_node(&node, local_bounds);
+    let world = parent_affine.compose(local_affine);
+    let node_opacity = if node.opacity.is_finite() {
+        node.opacity.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let effective_opacity = (parent_opacity * node_opacity).clamp(0.0, 1.0);
+    let effective_visible = parent_visible && node.visible && effective_opacity > 0.0;
+    let own_world = if local_bounds.is_empty() {
+        None
+    } else {
+        Some(world.transform_rect(local_bounds))
+    };
+    let mut world_bounds = own_world;
+    let mut visible_world_bounds = if effective_visible { own_world } else { None };
+    for child in scene.children(id).unwrap_or(&[]) {
+        if let Some(child_tree) = evaluate_node_tree(
+            scene,
+            child,
+            time,
+            text,
+            world,
+            effective_opacity,
+            effective_visible,
+        )? {
+            world_bounds = union_optional_rect(world_bounds, child_tree.world_bounds);
+            visible_world_bounds =
+                union_optional_rect(visible_world_bounds, child_tree.visible_world_bounds);
+        }
+    }
+    Ok(Some(EvaluatedNodeTree {
+        single,
+        world_bounds,
+        visible_world_bounds,
+        effective_visible,
+        effective_opacity,
+    }))
+}
+
+fn union_optional_rect(left: Option<Rect>, right: Option<Rect>) -> Option<Rect> {
+    match (left, right) {
+        (Some(left), Some(right)) => Some(left.union(right)),
+        (Some(rect), None) | (None, Some(rect)) => Some(rect),
+        (None, None) => None,
     }
 }
 
@@ -4243,5 +4862,28 @@ mod tests {
         let pixel = later.frame.pixel(8, 8).unwrap();
         assert!(pixel[0] < 80 && pixel[2] > 60, "later was {pixel:?}");
         assert_ne!(first.frame.pixels(), later.frame.pixels());
+    }
+
+    #[test]
+    fn text_warning_mapping_reports_truncation_and_clipping_details() {
+        let id = NodeId::new("text").unwrap();
+        let mut warnings = Vec::new();
+        super::push_text_warnings(
+            &mut warnings,
+            &id,
+            &[
+                ninocut_text::TextWarning::Truncated { hidden_lines: 3 },
+                ninocut_text::TextWarning::Clipped { hidden_lines: 2 },
+                ninocut_text::TextWarning::Clipped { hidden_lines: 2 },
+            ],
+        );
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert_eq!(warnings[0].code, "text_truncated");
+        assert!(warnings[0].message.contains('3'));
+        assert!(warnings[0].message.contains("max_lines"));
+        assert_eq!(warnings[1].code, "text_truncated");
+        assert!(warnings[1].message.contains('2'));
+        assert!(warnings[1].message.contains("clipped"));
+        assert_eq!(warnings[0].node.as_ref(), Some(&id));
     }
 }

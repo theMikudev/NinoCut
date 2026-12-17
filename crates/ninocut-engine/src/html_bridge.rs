@@ -17,7 +17,7 @@ use ninocut_render::display::{
 };
 use ninocut_text::{FontStyle, FontWeight, TextAlign, TextRenderer, TextStyle};
 
-use crate::render::RenderWarning;
+use crate::render::{push_text_warnings, RenderWarning};
 
 /// Forced CSS interaction states for HTML nodes, keyed by HTML scene node id.
 ///
@@ -697,14 +697,7 @@ fn paint_box(
             let mut renderer = lock_text(text_renderer);
             match renderer.render(&line.text, &native, width, height) {
                 Ok(rendered) => {
-                    if !rendered.warnings().is_empty() {
-                        push_warning(
-                            warnings,
-                            html_node,
-                            "html_text_warning",
-                            "HTML text shaping reported missing glyphs or truncation",
-                        );
-                    }
+                    push_text_warnings(warnings, html_node, rendered.warnings());
                     let frame = Arc::new(rendered.frame);
                     let layer = Layer::image(
                         layer_id(layout_box, html_node, &format!("text-{line_index}")),

@@ -641,6 +641,151 @@ fn loads_a_font_directory_in_deterministic_order() {
     let _ = std::fs::remove_dir_all(&directory);
 }
 
+#[test]
+fn fallback_family_lists_choose_the_first_available_family() {
+    let Some(mut renderer) = system_renderer() else {
+        return;
+    };
+    let family = renderer
+        .fonts()
+        .families()
+        .into_iter()
+        .find(|family| family.is_ascii() && !family.contains(','))
+        .expect("a system font with an ASCII family name");
+
+    let mut missing_first = TextStyle::new(
+        format!("NinoCut Missing Family 12345, {family}, sans-serif"),
+        24.0,
+    );
+    missing_first.max_width = Some(240.0);
+    let layout = renderer.layout("Hello", &missing_first).unwrap();
+    assert!(layout.width > 0.0);
+    assert!(
+        layout.warnings.iter().any(|warning| matches!(
+            warning,
+            TextWarning::MissingFont { family: requested, fallback: Some(fallback) }
+                if requested == "NinoCut Missing Family 12345" && !fallback.is_empty()
+        )),
+        "expected missing-font warning for the first entry, got {:?}",
+        layout.warnings
+    );
+
+    let mut present_first = TextStyle::new(
+        format!("\"{family}\", NinoCut Missing Family 12345"),
+        24.0,
+    );
+    present_first.max_width = Some(240.0);
+    let layout = renderer.layout("Hello", &present_first).unwrap();
+    assert!(
+        !layout
+            .warnings
+            .iter()
+            .any(|warning| matches!(warning, TextWarning::MissingFont { .. })),
+        "quoted first family must resolve without a warning, got {:?}",
+        layout.warnings
+    );
+
+    let mut generic_fallback =
+        TextStyle::new("NinoCut Missing Family 12345, NinoCut Other Missing", 20.0);
+    generic_fallback.max_width = Some(200.0);
+    let layout = renderer.layout("Hello", &generic_fallback).unwrap();
+    assert!(layout.warnings.iter().any(|warning| matches!(
+        warning,
+        TextWarning::MissingFont { family, fallback: Some(_) }
+            if family == "NinoCut Missing Family 12345"
+    )));
+}
+
+#[test]
+fn weight_suffix_aliases_resolve_the_base_family_without_missing_font() {
+    let Some(mut renderer) = system_renderer() else {
+        return;
+    };
+    let family = renderer
+        .fonts()
+        .families()
+        .into_iter()
+        .find(|family| family.is_ascii() && !family.contains(','))
+        .expect("a system font with an ASCII family name");
+    let mut style = TextStyle::new(format!("{family} Black"), 24.0);
+    style.max_width = Some(240.0);
+    let layout = renderer.layout("Weight alias", &style).unwrap();
+    assert!(layout.width > 0.0);
+    assert!(
+        !layout
+            .warnings
+            .iter()
+            .any(|warning| matches!(warning, TextWarning::MissingFont { .. })),
+        "weight suffix alias should resolve base family {family:?}, got {:?}",
+        layout.warnings
+    );
+}
+
+#[test]
+fn reports_canvas_clipping_after_truncation_in_order() {
+    let Some(mut renderer) = system_renderer() else {
+        return;
+    };
+    let style = base_style(20.0);
+    let rendered = renderer.render("one\ntwo\nthree", &style, 200, 30).unwrap();
+    assert_eq!(rendered.layout.line_count(), 3);
+    assert!(
+        rendered.warnings().contains(&TextWarning::Clipped { hidden_lines: 2 }),
+        "expected two clipped lines, got {:?}",
+        rendered.warnings()
+    );
+    let json = serde_json::to_value(rendered.warnings()).unwrap();
+    let last = json.as_array().unwrap().last().unwrap();
+    assert_eq!(last["kind"], "clipped");
+    assert_eq!(last["hidden_lines"], 2);
+
+    let fitted = renderer.render_fitted("one\ntwo\nthree", &style).unwrap();
+    assert!(
+        !fitted
+            .warnings()
+            .iter()
+            .any(|warning| matches!(warning, TextWarning::Clipped { .. })),
+        "a fitted canvas must not report clipping: {:?}",
+        fitted.warnings()
+    );
+
+    let mut truncated = base_style(20.0);
+    truncated.max_lines = Some(2);
+    let rendered = renderer.render("one\ntwo\nthree\nfour", &truncated, 200, 10).unwrap();
+    assert_eq!(rendered.layout.line_count(), 2);
+    assert_eq!(
+        rendered.warnings(),
+        &[
+            TextWarning::Truncated { hidden_lines: 2 },
+            TextWarning::Clipped { hidden_lines: 2 },
+        ]
+    );
+}
+
+#[test]
+fn prepared_text_measures_without_a_canvas_and_renders_once() {
+    let Some(mut renderer) = system_renderer() else {
+        return;
+    };
+    let mut style = base_style(24.0);
+    style.max_width = Some(220.0);
+    let prepared = renderer.prepare("Auto size layout", &style).unwrap();
+    let layout = prepared.layout().clone();
+    assert!(layout.width > 0.0 && layout.height > 0.0);
+    assert_eq!(renderer.measure("Auto size layout", &style).unwrap(), layout);
+    let width = layout.width.ceil().max(1.0) as u32;
+    let height = layout.height.ceil().max(1.0) as u32;
+    let rendered = renderer.render_prepared(prepared, &style, width, height).unwrap();
+    assert_eq!(rendered.layout.lines, layout.lines);
+    assert_eq!(rendered.frame.width(), width);
+    assert_eq!(rendered.frame.height(), height);
+    assert!(rendered
+        .frame
+        .pixels()
+        .chunks_exact(4)
+        .any(|pixel| pixel[3] > 0));
+}
+
 fn system_font_file() -> Option<PathBuf> {
     let root = std::env::var_os("SYSTEMROOT").or_else(|| std::env::var_os("WINDIR"))?;
     let fonts = Path::new(&root).join("Fonts");

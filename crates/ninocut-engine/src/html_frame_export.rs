@@ -13,6 +13,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::sync::Mutex;
 
 use ninocut_anim::{AnimationChannel, AnimationSample, PropertyPath};
 use ninocut_core::{
@@ -23,9 +24,10 @@ use ninocut_render::{
     resolve_gradient_stops, Backend, Frame, GradientStop as RenderGradientStop,
 };
 use ninocut_scene::{
-    flatten_path, Effect, Gradient, GradientKind, ImageFit, Mask, Material, Node, NodeKind,
-    PathCommand, PathFillRule, RadialShape as SceneRadialShape, Scene, TextBoxSize,
+    flatten_path, AnchorMode, Effect, Gradient, GradientKind, ImageFit, Mask, Material, Node,
+    NodeKind, PathCommand, PathFillRule, RadialShape as SceneRadialShape, Scene, TextBoxSize,
 };
+use ninocut_text::TextRenderer;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
@@ -33,7 +35,10 @@ use crate::assets::AssetMap;
 use crate::html_bridge::{self, HtmlStates};
 use crate::html_export::{css_color, escape_html, number, px};
 use crate::html_frame_timeline::{transition_kind_name, HtmlTimelineMetadata};
-use crate::render::{apply_sample, fitted_bounds, RenderOptions, RenderWarning, SceneRenderer};
+use crate::render::{
+    apply_animation_sample, fitted_bounds, local_affine_for_node, local_affine_for_parts,
+    lock_text, measure_scene_text, RenderOptions, RenderWarning, SceneRenderer, TextNodeMetrics,
+};
 use crate::timeline::{TimelineOverlay, TimelineOverlayTransition};
 use crate::{EngineError, EngineResult};
 
@@ -167,24 +172,21 @@ pub struct HtmlFrameExport {
 
 #[derive(Debug, Clone)]
 struct Evaluated {
-    transform: Transform,
-    opacity: f32,
-    visible: bool,
-    material: Material,
-    masks: Vec<Mask>,
-    effects: Vec<Effect>,
+    node: Node,
     local_bounds: Rect,
     local_affine: Affine,
     world: Affine,
     effective_opacity: f32,
     effective_visible: bool,
     rendered: bool,
+    text_metrics: Option<TextNodeMetrics>,
 }
 
 #[derive(Debug, Clone)]
 struct Ancestor {
     id: NodeId,
     transform: Transform,
+    anchor_mode: AnchorMode,
     opacity: f32,
     visible: bool,
     local_bounds: Rect,
@@ -432,7 +434,8 @@ impl FrameExporter<'_> {
             parent_affine,
             parent_opacity,
             parent_visible,
-        );
+            self.renderer.text_renderer(),
+        )?;
         let paint_index = self.paint_index;
         self.paint_index += 1;
         path.push(node.id.as_str().to_owned());
@@ -451,7 +454,7 @@ impl FrameExporter<'_> {
                 "not painted: the node or an ancestor is hidden or effective opacity is zero; the element stays in the document with display:none",
             );
         } else {
-            match &node.kind {
+            match &eval.node.kind {
                 NodeKind::Group => {
                     representation = "group";
                     add_feature(
@@ -463,12 +466,12 @@ impl FrameExporter<'_> {
                     add_mask_features(&mut parity, &eval, ancestors);
                 }
                 NodeKind::Rect { corner_radii, .. } => {
-                    if base_fallback_required(&eval, &node, ancestors)
-                        || has_material_gradient(&eval.material)
+                    if base_fallback_required(&eval, &eval.node, ancestors)
+                        || has_material_gradient(&eval.node.material)
                     {
-                        add_effect_features(&mut parity, &node, &eval);
+                        add_effect_features(&mut parity, &eval.node, &eval);
                         add_mask_features(&mut parity, &eval, ancestors);
-                        add_material_gradient_features(&mut parity, &eval.material);
+                        add_material_gradient_features(&mut parity, &eval.node.material);
                         add_feature(
                             &mut parity,
                             "shape",
@@ -476,7 +479,7 @@ impl FrameExporter<'_> {
                             "rect with native effects, masks, native gradients, or non-normal blend is rendered into a per-node PNG tile",
                         );
                         representation = "raster_fallback";
-                        self.fallback_body(&node, &eval, ancestors, &mut inner)?;
+                        self.fallback_body(&eval.node, &eval, ancestors, &mut inner)?;
                     } else if eval.local_bounds.width <= 0.0 || eval.local_bounds.height <= 0.0 {
                         representation = "empty";
                         add_feature(
@@ -497,7 +500,7 @@ impl FrameExporter<'_> {
                         .fold(f32::INFINITY, f32::min)
                         .max(0.0);
                         emit_shape(
-                            &node,
+                            &eval.node,
                             &eval,
                             radius,
                             false,
@@ -507,12 +510,12 @@ impl FrameExporter<'_> {
                     }
                 }
                 NodeKind::Ellipse { .. } => {
-                    if base_fallback_required(&eval, &node, ancestors)
-                        || has_material_gradient(&eval.material)
+                    if base_fallback_required(&eval, &eval.node, ancestors)
+                        || has_material_gradient(&eval.node.material)
                     {
-                        add_effect_features(&mut parity, &node, &eval);
+                        add_effect_features(&mut parity, &eval.node, &eval);
                         add_mask_features(&mut parity, &eval, ancestors);
-                        add_material_gradient_features(&mut parity, &eval.material);
+                        add_material_gradient_features(&mut parity, &eval.node.material);
                         add_feature(
                             &mut parity,
                             "shape",
@@ -520,7 +523,7 @@ impl FrameExporter<'_> {
                             "ellipse with native effects, masks, native gradients, or non-normal blend is rendered into a per-node PNG tile",
                         );
                         representation = "raster_fallback";
-                        self.fallback_body(&node, &eval, ancestors, &mut inner)?;
+                        self.fallback_body(&eval.node, &eval, ancestors, &mut inner)?;
                     } else if eval.local_bounds.width <= 0.0 || eval.local_bounds.height <= 0.0 {
                         representation = "empty";
                         add_feature(
@@ -531,7 +534,7 @@ impl FrameExporter<'_> {
                         );
                     } else {
                         representation = "semantic";
-                        emit_shape(&node, &eval, 0.0, true, &mut inner, &mut parity)?;
+                        emit_shape(&eval.node, &eval, 0.0, true, &mut inner, &mut parity)?;
                     }
                 }
                 NodeKind::Image { asset, fit, .. } => {
@@ -546,8 +549,8 @@ impl FrameExporter<'_> {
                         );
                     }
                     extra.insert("image".to_owned(), Value::Object(meta));
-                    if base_fallback_required(&eval, &node, ancestors) {
-                        add_effect_features(&mut parity, &node, &eval);
+                    if base_fallback_required(&eval, &eval.node, ancestors) {
+                        add_effect_features(&mut parity, &eval.node, &eval);
                         add_mask_features(&mut parity, &eval, ancestors);
                         if image.is_none() {
                             add_feature(
@@ -565,7 +568,7 @@ impl FrameExporter<'_> {
                                 "image with native effects, masks, or non-normal blend is rendered into a per-node PNG tile",
                             );
                             representation = "raster_fallback";
-                            self.fallback_body(&node, &eval, ancestors, &mut inner)?;
+                            self.fallback_body(&eval.node, &eval, ancestors, &mut inner)?;
                         }
                     } else if let Some(frame) = image {
                         if eval.local_bounds.width <= 0.0 || eval.local_bounds.height <= 0.0 {
@@ -656,10 +659,12 @@ impl FrameExporter<'_> {
                         Some(TextBoxSize::Fixed(size)) => {
                             meta.insert("box_size".to_owned(), json!([size.x, size.y]));
                         }
-                        Some(TextBoxSize::Auto) => {
+                        Some(TextBoxSize::Auto) | None => {
                             meta.insert("box_size".to_owned(), json!("auto"));
                         }
-                        None => {}
+                    }
+                    if let Some(metrics) = &eval.text_metrics {
+                        meta.insert("metrics".to_owned(), to_json(metrics)?);
                     }
                     extra.insert("text".to_owned(), Value::Object(meta));
                     let paints = !content.trim().is_empty()
@@ -681,9 +686,9 @@ impl FrameExporter<'_> {
                             HtmlParity::RasterFallback,
                             "native text is shaped by cosmic-text and rasterized by swash into a per-node PNG tile; hidden semantic text is kept in the element",
                         );
-                        add_effect_features(&mut parity, &node, &eval);
+                        add_effect_features(&mut parity, &eval.node, &eval);
                         add_mask_features(&mut parity, &eval, ancestors);
-                        self.fallback_body(&node, &eval, ancestors, &mut inner)?;
+                        self.fallback_body(&eval.node, &eval, ancestors, &mut inner)?;
                         let _ = write!(
                             inner,
                             "<span data-part=\"semantic-text\" hidden>{}</span>",
@@ -731,9 +736,9 @@ impl FrameExporter<'_> {
                             HtmlParity::RasterFallback,
                             "the decoded source frame for this playhead is cover-fitted and embedded as a per-node PNG tile",
                         );
-                        add_effect_features(&mut parity, &node, &eval);
+                        add_effect_features(&mut parity, &eval.node, &eval);
                         add_mask_features(&mut parity, &eval, ancestors);
-                        self.fallback_body(&node, &eval, ancestors, &mut inner)?;
+                        self.fallback_body(&eval.node, &eval, ancestors, &mut inner)?;
                         extra.insert(
                             "video_frame_hash".to_owned(),
                             json!(frame_hash_hex(&frame)),
@@ -769,7 +774,7 @@ impl FrameExporter<'_> {
                             "scene children render; the HTML node's own markup is ignored by the renderer",
                         );
                         add_mask_features(&mut parity, &eval, ancestors);
-                    } else if base_fallback_required(&eval, &node, ancestors) {
+                    } else if base_fallback_required(&eval, &eval.node, ancestors) {
                         meta.insert("mode".to_owned(), json!("raster_fallback"));
                         extra.insert("html".to_owned(), Value::Object(meta));
                         representation = "raster_fallback";
@@ -779,9 +784,9 @@ impl FrameExporter<'_> {
                             HtmlParity::RasterFallback,
                             "HTML node with native effects, masks, or non-normal blend is rendered into a per-node PNG tile",
                         );
-                        add_effect_features(&mut parity, &node, &eval);
+                        add_effect_features(&mut parity, &eval.node, &eval);
                         add_mask_features(&mut parity, &eval, ancestors);
-                        self.fallback_body(&node, &eval, ancestors, &mut inner)?;
+                        self.fallback_body(&eval.node, &eval, ancestors, &mut inner)?;
                     } else if eval.local_bounds.width <= 0.0 || eval.local_bounds.height <= 0.0 {
                         meta.insert("mode".to_owned(), json!("empty"));
                         extra.insert("html".to_owned(), Value::Object(meta));
@@ -914,9 +919,9 @@ impl FrameExporter<'_> {
                             HtmlParity::RasterFallback,
                             "NinoCut's 3D render of the model at this playhead is embedded as a per-node PNG tile; no per-triangle DOM geometry is emitted",
                         );
-                        add_effect_features(&mut parity, &node, &eval);
+                        add_effect_features(&mut parity, &eval.node, &eval);
                         add_mask_features(&mut parity, &eval, ancestors);
-                        self.fallback_body(&node, &eval, ancestors, &mut inner)?;
+                        self.fallback_body(&eval.node, &eval, ancestors, &mut inner)?;
                     } else {
                         representation = "unsupported";
                         add_feature(
@@ -962,11 +967,11 @@ impl FrameExporter<'_> {
                         ),
                     );
                     extra.insert("path".to_owned(), Value::Object(meta));
-                    let has_fill = eval.material.fill_gradient.is_some()
-                        || eval.material.fill.is_some_and(|fill| fill.a > 0.0);
-                    let has_stroke = eval.material.stroke_gradient.as_ref().is_some_and(|stroke| {
+                    let has_fill = eval.node.material.fill_gradient.is_some()
+                        || eval.node.material.fill.is_some_and(|fill| fill.a > 0.0);
+                    let has_stroke = eval.node.material.stroke_gradient.as_ref().is_some_and(|stroke| {
                         stroke.width.is_finite() && stroke.width > 0.0
-                    }) || eval.material.stroke.is_some_and(|stroke| {
+                    }) || eval.node.material.stroke.is_some_and(|stroke| {
                         stroke.width.is_finite()
                             && stroke.width > 0.0
                             && stroke.color.a > 0.0
@@ -979,11 +984,11 @@ impl FrameExporter<'_> {
                             HtmlParity::Exact,
                             "path has no visible fill or stroke material; nothing is painted",
                         );
-                    } else if base_fallback_required(&eval, &node, ancestors)
+                    } else if base_fallback_required(&eval, &eval.node, ancestors)
                         || eval.local_bounds.width <= 0.0
                         || eval.local_bounds.height <= 0.0
                     {
-                        add_effect_features(&mut parity, &node, &eval);
+                        add_effect_features(&mut parity, &eval.node, &eval);
                         add_mask_features(&mut parity, &eval, ancestors);
                         add_feature(
                             &mut parity,
@@ -992,10 +997,10 @@ impl FrameExporter<'_> {
                             "vector path with native effects, masks, non-normal blend, or zero-area bounds is rendered into a per-node PNG tile",
                         );
                         representation = "raster_fallback";
-                        self.fallback_body(&node, &eval, ancestors, &mut inner)?;
+                        self.fallback_body(&eval.node, &eval, ancestors, &mut inner)?;
                     } else {
                         representation = "semantic_svg";
-                        emit_path_svg(&node, &eval, paint_index, &mut inner, &mut parity)?;
+                        emit_path_svg(&eval.node, &eval, paint_index, &mut inner, &mut parity)?;
                     }
                 }
             }
@@ -1028,7 +1033,7 @@ impl FrameExporter<'_> {
             "visible".to_owned(),
             json!({
                 "authored": node.visible,
-                "sampled": eval.visible,
+                "sampled": eval.node.visible,
                 "effective": eval.effective_visible
             }),
         );
@@ -1036,11 +1041,15 @@ impl FrameExporter<'_> {
             "opacity".to_owned(),
             json!({
                 "authored": node.opacity,
-                "sampled": eval.opacity,
+                "sampled": eval.node.opacity,
                 "effective": eval.effective_opacity
             }),
         );
-        meta.insert("transform".to_owned(), transform_json(eval.transform));
+        meta.insert(
+            "anchor_mode".to_owned(),
+            to_json(&eval.node.anchor_mode)?,
+        );
+        meta.insert("transform".to_owned(), transform_json(eval.node.transform));
         meta.insert(
             "local_bounds".to_owned(),
             json!([
@@ -1053,20 +1062,20 @@ impl FrameExporter<'_> {
         meta.insert("local_matrix".to_owned(), affine_json(eval.local_affine));
         meta.insert("world_matrix".to_owned(), affine_json(eval.world));
         meta.insert("blend_mode".to_owned(), json!(blend_name(node.blend_mode)));
-        meta.insert("effects".to_owned(), to_json(&eval.effects)?);
+        meta.insert("effects".to_owned(), to_json(&eval.node.effects)?);
         meta.insert(
             "material".to_owned(),
             json!({
-                "fill": eval.material.fill.map_or(Value::Null, color_json),
-                "stroke": eval.material.stroke.map_or(Value::Null, |stroke| json!({
+                "fill": eval.node.material.fill.map_or(Value::Null, color_json),
+                "stroke": eval.node.material.stroke.map_or(Value::Null, |stroke| json!({
                     "color": color_json(stroke.color),
                     "width": stroke.width
                 })),
-                "fill_gradient": match &eval.material.fill_gradient {
+                "fill_gradient": match &eval.node.material.fill_gradient {
                     Some(gradient) => gradient_metadata(gradient),
                     None => Value::Null,
                 },
-                "stroke_gradient": match &eval.material.stroke_gradient {
+                "stroke_gradient": match &eval.node.material.stroke_gradient {
                     Some(stroke) => json!({
                         "width": stroke.width,
                         "gradient": gradient_metadata(&stroke.gradient)
@@ -1075,8 +1084,8 @@ impl FrameExporter<'_> {
                 }
             }),
         );
-        meta.insert("masks".to_owned(), to_json(&eval.masks)?);
-        let enabled_masks = eval.masks.iter().filter(|mask| mask.enabled).count();
+        meta.insert("masks".to_owned(), to_json(&eval.node.masks)?);
+        let enabled_masks = eval.node.masks.iter().filter(|mask| mask.enabled).count();
         meta.insert("enabled_masks".to_owned(), json!(enabled_masks));
         meta.insert(
             "ancestor_masks_active".to_owned(),
@@ -1149,11 +1158,12 @@ impl FrameExporter<'_> {
         let _ = write!(self.body, "{wrapper}>{inner}");
         let ancestor = Ancestor {
             id: node.id.clone(),
-            transform: eval.transform,
-            opacity: eval.opacity,
-            visible: eval.visible,
+            transform: eval.node.transform,
+            anchor_mode: eval.node.anchor_mode,
+            opacity: eval.node.opacity,
+            visible: eval.node.visible,
             local_bounds: eval.local_bounds,
-            masks: eval.masks.clone(),
+            masks: eval.node.masks.clone(),
         };
         ancestors.push(ancestor);
         self.write_children(
@@ -1391,25 +1401,24 @@ impl FrameExporter<'_> {
     ) -> EngineResult<Option<Tile>> {
         let mut temp = Scene::new(self.scene.width(), self.scene.height(), Color::TRANSPARENT)?;
         let mut parent: Option<NodeId> = None;
+        let _ = node;
         for ancestor in ancestors {
             let mut group = Node::group(ancestor.id.clone());
             group.parent = parent.clone();
-            group.transform = ancestor_group_transform(ancestor.transform, ancestor.local_bounds);
+            group.transform = ancestor_group_transform(
+                ancestor.transform,
+                ancestor.local_bounds,
+                ancestor.anchor_mode,
+            );
             group.opacity = ancestor.opacity;
             group.visible = ancestor.visible;
             group.masks = ancestor.masks.clone();
             temp.add_node(group)?;
             parent = Some(ancestor.id.clone());
         }
-        let mut leaf = node.clone();
+        let mut leaf = eval.node.clone();
         leaf.children.clear();
         leaf.parent = parent;
-        leaf.transform = eval.transform;
-        leaf.opacity = eval.opacity;
-        leaf.visible = eval.visible;
-        leaf.material = eval.material.clone();
-        leaf.masks = eval.masks.clone();
-        leaf.effects = eval.effects.clone();
         temp.add_node(leaf)?;
         let rendered = self.renderer.render(
             &temp,
@@ -1477,43 +1486,37 @@ fn evaluate_node(
     parent_affine: Affine,
     parent_opacity: f32,
     parent_visible: bool,
-) -> Evaluated {
-    let mut transform = node.transform;
-    let mut opacity = node.opacity;
-    let mut visible = node.visible;
-    let mut material = node.material.clone();
-    let mut masks = node.masks.clone();
-    let mut effects = node.effects.clone();
+    text_renderer: &Mutex<TextRenderer>,
+) -> EngineResult<Evaluated> {
+    let mut effective = node.clone();
     if let Some(sample) = sample {
-        apply_sample(
-            sample,
-            &mut transform,
-            &mut opacity,
-            &mut visible,
-            &mut material,
-            &mut masks,
-            &mut effects,
-        );
+        apply_animation_sample(&mut effective, sample);
     }
-    let effective_visible = parent_visible && visible;
-    let effective_opacity = (parent_opacity * opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
-    let local_bounds = node.local_bounds_for_anchor(transform.anchor);
-    let local_affine = Affine::from_transform(local_bounds, transform);
+    let (local_bounds, text_metrics) = match &effective.kind {
+        NodeKind::Text { .. } => {
+            let mut text = lock_text(text_renderer);
+            let measured = measure_scene_text(&effective, &mut text).map_err(|error| {
+                EngineError::invalid(format!("text layout failed: {error}"))
+            })?;
+            (measured.local_bounds, Some(measured.metrics))
+        }
+        _ => (effective.local_bounds(), None),
+    };
+    let effective_visible = parent_visible && effective.visible;
+    let effective_opacity =
+        (parent_opacity * effective.opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    let local_affine = local_affine_for_node(&effective, local_bounds);
     let world = parent_affine.compose(local_affine);
-    Evaluated {
-        transform,
-        opacity,
-        visible,
-        material,
-        masks,
-        effects,
+    Ok(Evaluated {
+        node: effective,
         local_bounds,
         local_affine,
         world,
         effective_opacity,
         effective_visible,
         rendered: effective_visible && effective_opacity > 0.0,
-    }
+        text_metrics,
+    })
 }
 
 fn has_enabled_masks(masks: &[Mask]) -> bool {
@@ -1530,13 +1533,17 @@ fn has_material_gradient(material: &Material) -> bool {
 
 fn base_fallback_required(eval: &Evaluated, node: &Node, ancestors: &[Ancestor]) -> bool {
     ancestor_masks_active(ancestors)
-        || has_enabled_masks(&eval.masks)
-        || !eval.effects.is_empty()
+        || has_enabled_masks(&eval.node.masks)
+        || !eval.node.effects.is_empty()
         || node.blend_mode != BlendMode::Normal
 }
 
-fn ancestor_group_transform(transform: Transform, local_bounds: Rect) -> Transform {
-    let local = Affine::from_transform(local_bounds, transform);
+fn ancestor_group_transform(
+    transform: Transform,
+    local_bounds: Rect,
+    anchor_mode: AnchorMode,
+) -> Transform {
+    let local = local_affine_for_parts(local_bounds, transform, anchor_mode);
     Transform {
         position: Vec3::new(local.tx, local.ty, 0.0),
         rotation: Vec3::new(0.0, 0.0, transform.rotation.z),
@@ -1572,11 +1579,11 @@ fn emit_shape(
         css.push("border-radius", &px(radius));
     }
     let _ = node;
-    let fill = eval.material.fill.filter(|fill| fill.a > 0.0);
+    let fill = eval.node.material.fill.filter(|fill| fill.a > 0.0);
     if let Some(fill) = fill {
         css.push("background-color", &css_color(fill));
     }
-    let stroke = eval.material.stroke.filter(|stroke| {
+    let stroke = eval.node.material.stroke.filter(|stroke| {
         stroke.width.is_finite() && stroke.width > 0.0 && stroke.color.a > 0.0
     });
     if let Some(stroke) = stroke {
@@ -1648,8 +1655,9 @@ fn emit_shape(
 }
 
 fn add_effect_features(parity: &mut Vec<HtmlFeatureParity>, node: &Node, eval: &Evaluated) {
-    if !eval.effects.is_empty() {
+    if !eval.node.effects.is_empty() {
         let names: Vec<&str> = eval
+            .node
             .effects
             .iter()
             .map(|effect| match effect {
@@ -1664,7 +1672,7 @@ fn add_effect_features(parity: &mut Vec<HtmlFeatureParity>, node: &Node, eval: &
             names.join(", ")
         );
         add_feature(parity, "effects", HtmlParity::RasterFallback, &detail);
-        for effect in &eval.effects {
+        for effect in &eval.node.effects {
             let (feature, detail) = match effect {
                 Effect::Blur { .. } => (
                     "effect.blur",
@@ -1701,7 +1709,7 @@ fn add_mask_features(
     eval: &Evaluated,
     ancestors: &[Ancestor],
 ) {
-    let enabled = eval.masks.iter().filter(|mask| mask.enabled).count();
+    let enabled = eval.node.masks.iter().filter(|mask| mask.enabled).count();
     if enabled > 0 {
         let detail = format!(
             "{enabled} enabled mask(s) are applied by NinoCut at target resolution inside each affected per-node PNG tile; shape, transform, feather, invert, opacity, and add/subtract/intersect modes remain exact in the tile"
@@ -1884,8 +1892,8 @@ fn emit_path_svg(
     let intrinsic = node.intrinsic_bounds();
     let width = eval.local_bounds.width;
     let height = eval.local_bounds.height;
-    let fill_gradient = eval.material.fill_gradient.as_ref();
-    let stroke_gradient = eval.material.stroke_gradient.as_ref();
+    let fill_gradient = eval.node.material.fill_gradient.as_ref();
+    let stroke_gradient = eval.node.material.stroke_gradient.as_ref();
     let fill_id = format!("ng{paint_index}f");
     let stroke_id = format!("ng{paint_index}s");
     let mut defs = String::new();
@@ -1898,7 +1906,7 @@ fn emit_path_svg(
     let fill_value = if fill_gradient.is_some() {
         Some(format!("url(#{fill_id})"))
     } else {
-        eval.material
+        eval.node.material
             .fill
             .filter(|fill| fill.a > 0.0)
             .map(css_color)
@@ -1910,7 +1918,7 @@ fn emit_path_svg(
             None
         }
     } else {
-        eval.material.stroke.and_then(|stroke| {
+        eval.node.material.stroke.and_then(|stroke| {
             (stroke.width.is_finite() && stroke.width > 0.0 && stroke.color.a > 0.0)
                 .then_some((css_color(stroke.color), stroke.width))
         })

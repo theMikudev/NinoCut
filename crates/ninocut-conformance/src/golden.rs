@@ -227,13 +227,23 @@ pub fn render_case(
     )?;
     // `html_malformed_html` is a recoverable HTML5 tree-construction diagnostic
     // that the current parser emits for otherwise valid fragments. It does not
-    // change the painted pixels, so it is allowed here. Every other warning
-    // (missing asset, failed HTML compile, text glyph failure, unsupported
-    // gradient) would make the golden intent ambiguous.
+    // change the painted pixels, so it is allowed here. The text golden scene's
+    // fixed 112x46 box intentionally clips its third wrapped line, so its
+    // fixed-box clipping warning (`text_truncated`) is expected and does not
+    // change the painted pixels. Every other warning (missing asset, failed
+    // HTML compile, missing font/glyph, unsupported gradient) would make the
+    // golden intent ambiguous.
     let fatal: Vec<String> = rendered
         .warnings
         .iter()
-        .filter(|warning| warning.code != "html_malformed_html")
+        .filter(|warning| {
+            warning.code != "html_malformed_html"
+                && !(warning.code == "text_truncated"
+                    && warning
+                        .node
+                        .as_ref()
+                        .is_some_and(|node| node.as_str() == "text-label"))
+        })
         .map(|warning| format!("{}: {}", warning.code, warning.message))
         .collect();
     if !fatal.is_empty() {
