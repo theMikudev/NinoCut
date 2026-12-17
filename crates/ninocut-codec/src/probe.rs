@@ -19,6 +19,8 @@ pub enum ContainerFormat {
     Webm,
     Matroska,
     Ogg,
+    IvfVp8,
+    IvfAv1,
     Unknown,
 }
 
@@ -44,6 +46,12 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
         ContainerFormat::Flac
     } else if prefix.starts_with(b"GIF87a") || prefix.starts_with(b"GIF89a") {
         ContainerFormat::Gif
+    } else if prefix.len() >= 12 && &prefix[0..4] == b"DKIF" {
+        match &prefix[8..12] {
+            b"VP80" => ContainerFormat::IvfVp8,
+            b"AV01" => ContainerFormat::IvfAv1,
+            _ => ContainerFormat::Unknown,
+        }
     } else if crate::mp3::looks_like_mp3(prefix) {
         ContainerFormat::Mp3
     } else if prefix.len() >= 8 && &prefix[4..8] == b"ftyp" {

@@ -71,6 +71,18 @@ pub fn probe_media(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
         ContainerFormat::Mp3 => crate::mp3::probe_mp3(bytes),
         ContainerFormat::Flac => crate::flac::probe_flac(bytes),
         ContainerFormat::Webm => crate::webm::probe_webm(bytes),
+        ContainerFormat::IvfVp8 => crate::ivf::probe_ivf(
+            bytes,
+            crate::ivf::IVF_FOURCC_VP8,
+            ContainerFormat::IvfVp8,
+            "vp8",
+        ),
+        ContainerFormat::IvfAv1 => crate::ivf::probe_ivf(
+            bytes,
+            crate::ivf::IVF_FOURCC_AV1,
+            ContainerFormat::IvfAv1,
+            "av1",
+        ),
         ContainerFormat::Matroska => {
             let mut info = crate::webm::probe_webm(bytes)?;
             info.container = ContainerFormat::Matroska;

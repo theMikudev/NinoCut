@@ -3,20 +3,24 @@
 //! This crate is the foundation of ADR 0010: NinoCut-owned, pure-Rust codec
 //! I/O. It currently covers PNG/APNG stills and sequences, baseline JPEG
 //! stills, animated GIF, lossless WebP stills, MJPEG AVI/MP4, H.264 MP4 with
-//! AAC-LC or PCM16 audio, native VP9/Opus WebM, 16-bit PCM WAV, Ogg Opus
-//! encode/decode, Ogg Vorbis decode, MP3 audio, and 16-bit FLAC. Containers and
-//! codecs outside that native subset expose typed unsupported errors and are
-//! never accepted silently.
+//! AAC-LC or PCM16 audio, native VP9/Opus WebM, native VP8 and AV1 IVF, 16-bit
+//! PCM WAV, Ogg Opus encode/decode, Ogg Vorbis decode, MP3 audio, and 16-bit
+//! FLAC. Containers and codecs outside that native subset expose typed
+//! unsupported errors and are never accepted silently.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod aac;
 mod apng;
+mod av1;
+#[allow(unsafe_code)]
+mod av1_ffi;
 mod avi;
 mod flac;
 mod frame;
 mod gif_codec;
 mod h264;
+mod ivf;
 mod jpeg;
 mod media;
 mod mp3;
@@ -25,6 +29,7 @@ mod ogg;
 mod opus;
 mod png_codec;
 mod probe;
+mod vp8;
 mod vp9;
 mod wav;
 mod webm;
@@ -32,6 +37,7 @@ mod webp;
 mod yuv;
 
 pub use apng::encode_apng;
+pub use av1::{decode_av1_ivf, encode_av1_ivf};
 pub use avi::{
     decode_mjpeg_avi, decode_mjpeg_avi_audio, encode_mjpeg_avi, encode_mjpeg_avi_with_audio,
 };
@@ -50,6 +56,7 @@ pub use png_codec::{
     decode_apng, decode_png, encode_png, read_png_sequence, write_png_sequence,
 };
 pub use probe::{probe_path, ContainerFormat};
+pub use vp8::{decode_vp8_ivf, encode_vp8_ivf};
 pub use wav::{decode_wav_pcm16, encode_wav_pcm16, AudioBuffer};
 pub use webm::{decode_native_webm, encode_vp9_opus_webm, encode_vp9_webm};
 pub use webp::{decode_webp, encode_webp};
