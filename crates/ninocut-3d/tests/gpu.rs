@@ -948,7 +948,7 @@ fn gpu_matches_cpu_for_directional_point_and_spot_lights_with_all_textures() {
         cpu.frame
             .pixels()
             .chunks_exact(4)
-            .any(|pixel| pixel != background),
+            .any(|pixel| pixel != background.as_slice()),
         "textured lit scene should not be a flat clear color"
     );
 }
@@ -1150,7 +1150,7 @@ fn gpu_matches_cpu_for_background_orthographic_camera_and_near_clipping() {
         5.0,
     )
     .expect("orthographic camera");
-    let options = RenderOptions::new(SIZE, SIZE)
+    let ortho_options = RenderOptions::new(SIZE, SIZE)
         .with_background(Color::new(0.25, 0.5, 0.75, 0.5))
         .with_lighting(lighting);
     let (cpu, _) = assert_cpu_gpu_match(
@@ -1158,7 +1158,7 @@ fn gpu_matches_cpu_for_background_orthographic_camera_and_near_clipping() {
         "orthographic camera and translucent background",
         &scene,
         &camera,
-        &options,
+        &ortho_options,
         None,
         2,
     );
@@ -1180,13 +1180,13 @@ fn gpu_matches_cpu_for_background_orthographic_camera_and_near_clipping() {
     );
     let mut clipped_scene = triangle_scene(white_material());
     clipped_scene.meshes[0].primitives[0] = clipped_primitive;
-    let options = options(lighting);
+    let clip_options = options(lighting);
     assert_cpu_gpu_match(
         &renderer,
         "near plane clipping",
         &clipped_scene,
         &perspective_camera(),
-        &options,
+        &clip_options,
         None,
         2,
     );
