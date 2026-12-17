@@ -1919,7 +1919,7 @@ mod tests {
             &encode_ogg_vorbis(&stereo_audio, 50).unwrap(),
             0x5566_7788,
         );
-        let mixed = interleave_pages(&[second_stream, vorbis_stream]);
+        let mixed = interleave_pages(&[second_stream.clone(), vorbis_stream]);
         let decoded = decode_ogg_streams(&mixed).unwrap();
         assert_eq!(decoded.len(), 2);
         assert_eq!(decoded[0].channels(), 2);
