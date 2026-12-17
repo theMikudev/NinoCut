@@ -1,6 +1,6 @@
 ---
 name: ninocut-rendering
-description: Render NinoCut projects to PNG/MP4 with the correct backend, quality/bitrate/encoding controls, strict warnings, audio normalization, split workers, font environment, bounded-effect performance guidance, frame cache, and resource limiter behavior.
+description: Render NinoCut projects to PNG/MP4/WebM/GIF/WebP with the correct backend, codec limits, dry-run planning, quality/bitrate/encoding controls, strict warnings, audio normalization, split workers, font environment, bounded-effect performance guidance, frame cache, and resource limiter behavior.
 ---
 
 # NinoCut Rendering
@@ -8,24 +8,39 @@ description: Render NinoCut projects to PNG/MP4 with the correct backend, qualit
 Every render/capture/inspect command requires an active session from
 `ninocut session start --folder <existing-dir> --json`; pass
 `--session-id <ID>` on every command and keep outputs inside the session
-folder. Discover exact flags with `capabilities --json render.start`.
+folder. Discover exact flags with `capabilities --json render.start`;
+`codec capabilities --json` is global (no session) and describes formats,
+encode/decode availability, limits, and supported render outputs. Full codec
+details live in `docs/codecs.md`.
 
 ## Core render commands
 
 ```pwsh
+# validate without writing media or creating directories (plan has dry_run: true)
+ninocut render start --session-id <ID> --output final.mp4 --frames 0:300 --fps 30 --backend cpu --dry-run --json
+
 # one PNG frame (exactly one frame required)
 ninocut render start scene.json --session-id <ID> --output frame.png --frame 0 --backend cpu --json
 
-# MP4 range (START:END end-exclusive), project fps used unless --fps overrides
+# MP4 range (START:END end-exclusive), project fps unless --fps overrides
 ninocut render start --session-id <ID> --output out.mp4 --frames 0:300 --fps 30000/1001 --quality preview --json
 
-# external PCM16 WAV soundtrack (replaces automatic timeline audio mix)
+# WebM VP9/Opus (single-process; silent VP9 when no audio is present)
+ninocut render start --session-id <ID> --output out.webm --frames 0:300 --fps 30 --backend cpu --json
+
+# animated GIF (loop infinite, silent, no explicit audio/normalize/split)
+ninocut render start --session-id <ID> --output out.gif --frames 0:60 --fps 15 --quality preview --backend cpu --json
+
+# single-frame lossless WebP
+ninocut render start --session-id <ID> --output frame.webp --frame 0 --backend cpu --json
+
+# external PCM16 WAV soundtrack (replaces automatic timeline audio mix for MP4)
 ninocut render start --session-id <ID> --output out.mp4 --frames 0:300 --audio soundtrack.wav --json
 
 # strict final render with audio loudness normalization
 ninocut render start --session-id <ID> --output final.mp4 --frames 0:600 --fps 30 --quality final --strict-warnings --normalize-audio --target-lufs -14 --json
 
-# two worker processes, merged in frame order
+# two worker processes, merged in frame order (MP4 only)
 ninocut render start --session-id <ID> --output out.mp4 --frames 0:300 --split 2 --quality preview --json
 
 # assign known adapters to split GPU workers (names or indices)
@@ -36,18 +51,46 @@ ninocut capture --session-id <ID> --project scene.json --frame 0 --output .\fram
 ninocut inspect --session-id <ID> --frame 0 --values --backend cpu --json
 ```
 
-Supported render outputs are `.png` (single frame) and `.mp4` (frame range;
-native H.264 + AAC when audio is present, atomic publish). Other extensions are
-rejected with an invalid-argument error. Frame ranges are `START:END`,
-end-exclusive; frame indices are zero-based. `--fps` accepts integers or
-rationals. `--width`/`--height` override output dimensions (one given keeps
-aspect ratio). `render stop` / `render status` manage render jobs (session
-required).
+### Supported render formats
+
+The output extension selects the format; unsupported combinations fail typed
+with `invalid_argument` instead of silently changing format. Frame ranges are
+`START:END`, end-exclusive; indices are zero-based; `--fps` accepts integers or
+rationals; `--width`/`--height` override dimensions (one given keeps aspect).
+`render stop` / `render status` manage render jobs (session required).
+
+| Extension | Frames | Video / audio | Constraints |
+| --- | --- | --- | --- |
+| `.mp4` | range or single frame | H.264 with AAC-LC audio (or PCM) | `--split` allowed (2-32 workers); `--audio WAV`, `--normalize-audio`, `--target-lufs`, `--video-quality`, `--audio-bitrate`, `--encoding-preset` |
+| `.png` | exactly one frame | PNG RGBA8, silent | Rejects ranges and audio; no split |
+| `.webm` | range or single frame | VP9 + Opus audio, or silent VP9 | Single-process only; `--split` rejected; resolved audio/video encoding is reported in `encoding` |
+| `.gif` | range or single frame | Animated GIF, loop infinite, silent | Rejects explicit `--audio`, `--normalize-audio`, and `--split`; GIF alpha threshold (128) and quantized palette apply; loop extension is infinite |
+| `.webp` | exactly one frame | Lossless WebP still, silent | Single frame only; no audio/split |
+
+`RenderSummary` includes `format`, `video_codec`, and `audio_codec` alongside
+`output`, optional `clip`, `frames`, `width`, `height`, `fps` (rational
+string), `backend`, `warnings`, optional split metadata (`split_jobs`,
+`split_chunks`, `split_workers`, `split_devices`), optional `limiter`,
+`encoding`, and optional `audio` (audio source/analysis/normalization). Silent
+outputs have no audio codec/audio block. For WebM, treat the `encoding` block
+as the authoritative mapping of requested audio bitrate/preset/quality to the
+actual VP9/Opus encoding settings.
+
+### `--dry-run` planning
+
+`render start --dry-run` validates the session, project, frame range, output
+format, audio plan, encoding options, and fonts (including `NINOCUT_FONTS`
+errors), then returns the planned resolution, fps, frame count, output
+extension/codecs, encoding plan, audio plan, font source, and warnings with
+`dry_run: true`. It writes no media and creates no output directories. Use it
+before expensive renders and in CI/agent loops to catch unsupported
+format/flag/audio combinations without trial and error.
 
 ## Backends and what is rendered
 
 - `--backend cpu` is the deterministic reference: CPU handles gradients, masks,
-  text, effects, paths, images, HTML, animation, and timeline audio.
+  text, effects, paths, images (PNG/GIF/WebP first frame), HTML, animation, and
+  timeline audio.
 - `--backend auto` uses wgpu when available; `--backend gpu` requests GPU.
   When the GPU path meets content it does not implement natively (for example
   native gradients/masks/effects), it renders that work on the CPU reference and
@@ -57,8 +100,8 @@ required).
   text, native linear/radial gradients, node masks, static HTML
   backgrounds/text, transforms, opacity, blend modes, blur/shadow/glow/color
   adjust, all animation paths (including typed `style.*`, `size`,
-  `corner_radius`, `stroke.*`) and channel modifiers, PNG alpha, and
-  deterministic 48 kHz stereo timeline audio mixing.
+  `corner_radius`, `stroke.*`), channel modifiers, PNG alpha, and deterministic
+  48 kHz stereo timeline audio mixing (WAV/MP3/FLAC assets).
 - Not native browser parity: HTML CSS transforms/animations are documented
   subsets; embedded JavaScript was removed; 3D Mesh3D composites as an image
   layer; see `html-scenes` and `3d-scenes` skills for limits and warnings.
@@ -68,12 +111,13 @@ required).
 | Flag | Behavior |
 | --- | --- |
 | `--quality final|preview|draft` | Preset for resolution scale and native video/audio quality (table below) |
-| `--video-quality 1..=100` | Overrides native H.264 quality; higher = better/larger. Native QP = 51 - floor(quality*50/100) (100→1, 85→9, 60→21, 40→31) |
-| `--audio-bitrate <KBPS>` | Overrides AAC bitrate; codec-validated (invalid values fail typed) |
-| `--encoding-preset web|balanced|high` | Encoder size/fidelity tradeoff: `web` = smaller files, `balanced` = general, `high` = higher fidelity/larger. Inspect `render start --help` or `capabilities --json render.start` for the exact default/help metadata. |
-| `--strict-warnings` / `--fail-on-warning` | Any render warning fails the command with a non-zero typed error that carries the warnings; incomplete output is removed |
-| `--normalize-audio` | Deterministic LUFS-targeted gain normalization of the audio before AAC encode |
-| `--target-lufs <LUFS>` | Target integrated loudness, default `-14`; peak ceiling is `-1 dBFS` |
+| `--video-quality 1..=100` | Overrides native H.264 quality; higher = better/larger. Native QP = 51 - floor(quality*50/100) (100->1, 85->9, 60->21, 40->31) |
+| `--audio-bitrate <KBPS>` | Overrides AAC bitrate; valid range 16..=192 kbps (`invalid_argument` outside range) |
+| `--encoding-preset web|balanced|high` | Exact preset mapping `(video quality, AAC kbps)`: `web` = (55, 96), `balanced` = (70, 128), `high` = (85, 168). Explicit `--video-quality`/`--audio-bitrate` override the corresponding preset value. |
+| `--dry-run` | Validate and return plan with `dry_run: true`; no writes, no output directories |
+| `--strict-warnings` / `--fail-on-warning` | Any render warning fails with a non-zero typed error carrying the warnings; incomplete output is removed/never published |
+| `--normalize-audio` | Deterministic LUFS-targeted gain normalization of the audio before AAC encode (MP4; not valid for GIF) |
+| `--target-lufs <LUFS>` | Target integrated loudness, default `-14` (valid -70..=-5); peak ceiling is `-1 dBFS` |
 | `--audio WAV` | External PCM16 WAV soundtrack; replaces the automatic timeline audio mix for MP4 |
 | `--clip ID` | Render one timeline clip (relative range within clip); incompatible with `--split` |
 | `--effect-plugin ID [--effect-params JSON]` | Apply an installed WASM effect plugin per frame; incompatible with `--split` |
@@ -88,19 +132,30 @@ Quality preset maps in the native renderer:
 
 *Without `--audio-bitrate`, native AAC bitrate = `32,000 + quality*1,600` bps
 clamped to 32–256 kbps. `--video-quality` and `--audio-bitrate` override the
-corresponding preset values.
+corresponding preset values; the `encoding` summary reports effective
+`video_quality`, optional `audio_bitrate_kbps` (present when set by flag or
+preset), and `preset`.
+
+**Codec limits for render formats** (full matrix in `docs/codecs.md`):
+GIF supports at most 4096 frames, 16,777,216 pixels per frame/screen, and
+256 MiB input/output; alpha is thresholded at 128 and colours are
+deterministically quantized per frame. WebP render output is lossless still
+(single frame only), while WebM uses native VP9 with optional 48 kHz Opus.
+MP3/FLAC are asset/codec formats, not render extensions.
 
 **File size expectations**: final-quality native H.264 baseline is
 high-bitrate. A 1080p60 10-second final render can be on the order of
-100+ Mbit/s (roughly 125 MB or more; a very large MP4). Reduce size with
-`--quality preview` (4× fewer pixels) or `draft` (16× fewer pixels),
+100+ Mbit/s (roughly 125 MB or more; a very large MP4). Reduce MP4 size with
+`--quality preview` (4x fewer pixels) or `draft` (16x fewer pixels),
 `--video-quality 50..70`, `--encoding-preset web`, and lower
 `--audio-bitrate`. Preview drafts before final renders.
 
 **Audio warnings and normalization**:
 - Render reports audio analysis/clipping warnings. Evaluate mixes first with
   `timeline audio --session-id <ID> --json` (peak/RMS/integrated LUFS/clipping
-  and track/clip warnings).
+  and track/clip warnings). Audio assets may be WAV, MP3, or FLAC; `audio
+  analyze <FILE>` accepts WAV/MP3/FLAC and decoded audio from MP4/AVI/WebM/
+  Matroska containers.
 - `--normalize-audio --target-lufs -14` is deterministic **gain + peak ceiling**
   (ceiling fixed at -1 dBFS), not a dynamic multiband limiter or compressor:
   it computes scalar gain to the target, caps it to keep the peak at/below the
@@ -119,11 +174,13 @@ incomplete output file is left behind. Fix warnings instead of ignoring them.
 
 ## Split rendering
 
-`--split N` (2–32) spawns N worker processes, each rendering a frame range;
-frames are merged in order into the final MP4. Requirements/behavior:
+`--split N` (2–32, alias `--split-jobs`) spawns N worker processes, each
+rendering a frame range; frames are merged in order into the final MP4.
+Requirements/behavior:
 
 - MP4 output only; at least N frames in the range; cannot combine with
-  `--clip` or `--effect-plugin`.
+  `--clip` or `--effect-plugin`. WebM, GIF, WebP, and PNG are single-process
+  and reject `--split`.
 - Workers honor `--quality preview|draft` scaling (no need to manually size
   around native scene size) and `--width`/`--height`.
 - Each worker is a full render process with its own in-memory frame cache and
@@ -136,11 +193,11 @@ frames are merged in order into the final MP4. Requirements/behavior:
 ## Linear light warning
 
 Compositing is linear light then encoded to sRGB. White at opacity 0.2 over
-black is linear 0.2 → ≈ **#7c7c7c (~50% sRGB brightness)**, not 20%;
-0.16 linear ≈ **#6f6f6f** and looks like a gray wash. Other examples:
-0.05→≈#3f3f3f, 0.10→≈#595959, 0.25→≈#898989, 0.50→≈#bcbcbc,
-0.75→≈#e1e1e1; black→white gradient midpoint ≈#bcbcbc. Use explicit dark hex
-colors or lower alpha.
+black is linear 0.2 -> approx **#7c7c7c (~50% sRGB brightness)**, not 20%;
+0.16 linear approx **#6f6f6f** and looks like a gray wash. Other examples:
+0.05 -> approx #3f3f3f, 0.10 -> approx #595959, 0.25 -> approx #898989,
+0.50 -> approx #bcbcbc, 0.75 -> approx #e1e1e1; black->white gradient midpoint
+approx #bcbcbc. Use explicit dark hex colors or lower alpha.
 
 ## Performance: verified behavior and guidance
 
@@ -165,14 +222,18 @@ Do not invent timing numbers; measure on the target machine.
 
 - The portable CLI automatically loads discovered system fonts plus bundled
   font directories (executable `fonts/`, parent `app/<version>/fonts/`, cwd
-  `assets/fonts/`) and an embedded OFL Noto fallback.
-- `NINOCUT_FONTS=<dir>` overrides the source: loads that directory plus the
-  embedded fallback; an invalid explicit path fails typed. `--help` documents
-  the variable.
-- `status --json` includes `fonts` with `source`, `face_count`,
-  `family_count`, and `ninocut_fonts`.
+  `assets/fonts/`) and an embedded OFL Noto fallback. Default
+  `status.fonts.source` is `system+bundled`.
+- `NINOCUT_FONTS=<dir>` (non-empty) overrides the source: loads that directory
+  plus the embedded fallback. Invalid explicit directories (missing, empty/no
+  faces, load failure) make render/inspect fail typed `invalid_argument`
+  (exit 2); `status --json` still succeeds with
+  `fonts.source: "NINOCUT_FONTS"` and `fonts.error` set. `--help` documents the variable.
+- `status --json` includes `fonts` with `source`, `faces`, `face_count`,
+  `families`, `family_count`, `family_names`, `ninocut_fonts`, `sources`, and
+  optional `error`.
 - Font families accept comma-separated fallback lists and weight-suffix aliases
-  (`"Orbitron Black"` → Orbitron 900, `"Barlow Condensed Bold"` → Barlow
+  (`"Orbitron Black"` -> Orbitron 900, `"Barlow Condensed Bold"` -> Barlow
   Condensed 700 when exact family absent).
 - Deterministic output needs identical font bytes (same machine/install or
   pinned `NINOCUT_FONTS` directory). Read text warnings `missing_font`,
@@ -210,15 +271,46 @@ Do not invent timing numbers; measure on the target machine.
   `--min-ram SIZE`, and `--sample-seconds N` configure them. `resources
   [--probe] [--frames START:END]` reports the global budget/split plan.
 
+## Codec commands and assets (M24)
+
+Codec CLI commands (all session-scoped except global `codec capabilities`)
+require `--session-id <ID>` and session-contained paths:
+
+```pwsh
+ninocut codec capabilities --json                    # global: formats/encode/decode/limits/render_outputs
+ninocut codec gif .\frames .\anim.gif --fps 30 --session-id <ID> --json
+ninocut codec gif .\frames .\once.gif --fps 30 --once --session-id <ID> --json
+ninocut codec webp .\frame.png .\frame.webp --session-id <ID> --json
+ninocut codec mp3 .\sound.wav .\sound.mp3 --bitrate 192 --session-id <ID> --json
+ninocut codec flac .\sound.wav .\sound.flac --session-id <ID> --json
+ninocut codec frames .\anim.gif .\frames-out --session-id <ID> --json
+```
+
+- `codec gif <input-dir> <output.gif> [--fps RATE default 30] [--once]`:
+  PNG sequence -> animated GIF (default infinite loop; `--once` plays once).
+- `codec webp <input> <output>`: PNG -> lossless WebP still or WebP -> PNG
+  (first frame). `codec mp3 <input> <output> [--bitrate KBPS default 192,
+  range 32..=320]`: WAV <-> MP3 CBR (no gapless trim). `codec flac <input>
+  <output>`: WAV <-> lossless PCM16 FLAC (mono/stereo 8-96 kHz, exact).
+- `codec probe` recognizes GIF/WebP/MP3/FLAC plus existing containers;
+  `codec frames` decodes GIF/WebP/AVI/MP4/WebM (Matroska subset) to a PNG
+  sequence, with optional `--audio WAV` extraction.
+- Asset extensions accepted by import/relink/validate: `png`, `gif`, `webp`,
+  `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`. GIF/WebP assets
+  decode as first-frame images for image nodes/timeline image clips; MP3/FLAC
+  are audio assets for timeline/audio analyze. See `docs/codecs.md`.
+
 ## Output contract and exit codes
 
 Parse exactly one `ninocut.cli/v1` JSON envelope from stdout. Exit codes:
-`0` success, `2` usage/invalid argument, `10` not_implemented, `20` not
-found, `30` invalid state (including missing/out-of-folder session), `40`
-I/O, `50` internal. Strict-warning failures return a non-zero typed error
-envelope with the warnings and no incomplete output.
+`0` success, `2` invalid argument/usage (including codec decode/encode errors),
+`10` not_implemented (including codec `unsupported`), `20` not found, `30`
+invalid state (including missing/out-of-folder session), `40` I/O, `50`
+internal. Strict-warning failures return a non-zero typed error envelope with
+the warnings and no incomplete output.
 
 Use `inspect` for verification: frame/timeline metadata, `--reference` for
 SSIM/PSNR/pHash, `--values` for sampled animation values, `--sheet DIR` for a
-storyboard contact sheet + manifest, and `--evidence DIR` for an evidence pack.
-See the `visual-inspection` skill.
+storyboard contact sheet + manifest, `--evidence DIR` for an evidence pack, and
+`node query` for filtered bounds/effective state. See the `visual-inspection`
+skill.

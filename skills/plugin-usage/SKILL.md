@@ -28,13 +28,18 @@ quickstart/template `sdk/README.md` and `sdk/template/`.
 - After copying output the host calls `dealloc` in reverse allocation order:
   output, parameters, input.
 - All plugin registry/marketplace commands are global and need no session id
-  (`version`, `status`, `capabilities`, `session *`, `install`, `uninstall`,
-  `update`, daemon/resource commands, and AI model/config commands are also
-  global). Use `ninocut capabilities --json plugin.list` (or any command path)
-  for authoritative flags, defaults, and `requires_session`/`mutating`
-  metadata. Project, node, asset, animation, timeline, render, capture,
-  inspect, checkpoint, codec, audio synth/analyze, and AI output commands
-  require an active `--session-id <ID>`.
+  (`version`, `status`, `capabilities`, `codec capabilities`, `session *`,
+  `install`, `uninstall`, `update`, daemon/resource commands, and AI
+  model/config commands are also global). Use `ninocut capabilities --json
+  plugin.list` (or any command path) for authoritative flags, defaults,
+  aliases, and `requires_session`/`mutating` metadata (M24 flags include
+  `aliases`). Project, node (including bulk `node import`/`node query`), asset,
+  animation (including `animation clip import`/`animation channel
+  set-keyframes`), timeline, render, capture, inspect, checkpoint, all codec
+  commands except global `codec capabilities` (`codec gif`, `codec webp`,
+  `codec mp3`, `codec flac`, `codec probe`, `codec frames`, `codec h264`,
+  `codec webm`, `codec mp4`, `codec avi`, `codec apng`), audio synth/analyze,
+  and AI output commands require an active `--session-id <ID>`.
 
 ## Local plugin workflow
 
@@ -209,6 +214,16 @@ In JSON mode, read the render `warnings` array. Use `render start
 --strict-warnings` (alias `--fail-on-warning`) for deliverables so any warning
 fails typed and removes incomplete output. `--split` cannot be combined with
 `--effect-plugin`, `--clip`, or non-MP4 outputs.
+
+M24 render formats: extension selects `.mp4` (H.264/AAC or PCM), `.png`
+(single frame), `.webm` (VP9/Opus or silent VP9; single-process), `.gif`
+(animated, silent, no explicit audio/normalize/split), or `.webp`
+(single-frame lossless). Unsupported combinations fail typed. Use `render
+start --dry-run` to validate format/audio plan/encoding/fonts and return a
+`dry_run: true` plan without writing media or creating directories; render
+summaries include `format`, `video_codec`, and `audio_codec`. Codec formats,
+limits, and asset support (`png`, `gif`, `webp`, `glb`, `gltf`, `mp4`, `webm`,
+`avi`, `wav`, `mp3`, `flac`) are documented in `docs/codecs.md`.
 
 `--effect-params` accepts a JSON object mapping declared names to numbers
 (omitted names use declared defaults; unknown/non-numeric rejected), packed as

@@ -3,12 +3,12 @@
 > **Current phase: post-1.0 development; the 1.0 gate is closed.**
 > The CLI, scene graph +
 > animation, CPU/GPU rendering, HTML/CSS + text painting, timeline
-> video/audio, FFmpeg export, inspection/evidence, checkpoints, portable
+> video/audio, native codec export, inspection/evidence, checkpoints, portable
 > install/update, effect-only plugin marketplace/SDK, OTIO, glTF 3D + CPU
 > rasterization, resources, schemas, and the local daemon are implemented.
 > Clean Windows validation runs on GitHub-hosted `windows-latest`, context-free
 > audits passed after fixes, and code signing is waived by user decision
-> (2026-12-15). Post-1.0 milestones M12-M22 are implemented: concurrent
+> (2026-12-15). Post-1.0 milestones M12-M24 are implemented: concurrent
 > sessions, the HTML/CSS-only bridge, native codecs, the bundled offline
 > TTS/STT runtime; M16 release-artifact scope and M17 repository presentation
 > and GitHub automation; M18 current-frame HTML export with per-node raster
@@ -16,16 +16,22 @@
 > (masks, native gradients, vector paths, glow/color-adjust effects, clip
 > fades, track gain/pan/solo, slide/dip transitions, deterministic 48 kHz
 > timeline mixer); M20 folder-owned session state, watcher autosave, strict
-> active session IDs, and resume; M21 the full AI-agent-first editor CLI; and
-> M22 the effect-only plugin marketplace, self-contained SDK/mini-shader
-> compiler, and plugin development tutorial.
+> active session IDs, and resume; M21 the full AI-agent-first editor CLI; M22
+> the effect-only plugin marketplace, self-contained SDK/mini-shader compiler,
+> and plugin development tutorial; M23 editor ergonomics, typography/text
+> diagnostics, anchor/pivot, animatable model extensions, animation controls,
+> render strictness/audio controls, inspection values/contact sheets, and audio
+> tools; and M24 expanded native GIF/WebP/MP3/FLAC codecs, codec commands and
+> capabilities, render WebM/GIF/WebP plus dry-run planning, bulk node/animation
+> imports, node query, capabilities flag metadata, and rewritten/expanded
+> self-teaching skills.
 > GPU 3D, partial region re-render, split rendering, and the 2-hour soak are
 > implemented.
 >
-> Last updated: 2026-12-16.
+> Last updated: 2026-12-17.
 
 NinoCut is a headless, AI-native video editor written in Rust. It compiles
-HTML/CSS/JS, 2D motion graphics, video, audio, and glTF 3D content into one
+HTML/CSS, 2D motion graphics, video, audio, and glTF 3D content into one
 addressable scene graph and renders it with a custom GPU engine. It is operated
 entirely through a JSON-speaking CLI and ships as a portable, self-contained
 Windows installation.
@@ -728,6 +734,86 @@ template, release SDK zip asset, `docs/plugin-development.md` tutorial, and
 updated plugin skill/schema/security docs. Missing/old plugin work is removed;
 no native or web plugins remain.
 
+### M23 - Editor ergonomics, text diagnostics, animation/render/audio controls (implemented)
+
+Implements ADR 0023 (post-1.0 AI-agent production feedback): backward-
+compatible scene model additions (optional `anchor_mode` legacy/pivot,
+`box_size: "auto"` or omitted auto-size with measured text metrics, path
+fill-rule input aliases canonicalized to `non_zero`/`even_odd`, animatable
+`style.color`, `style.font_size`, `style.letter_spacing`, `size`,
+`corner_radius`, `stroke.width`, `stroke.color`, channel `modifiers` with
+one `loop` or `ping_pong` and optional traversal count, shorthand easing
+aliases including `ease*`/`back*`, and validation hints for out-of-range
+keyframes). Font discovery loads system fonts plus bundled directories and the
+embedded OFL Noto fallback; `NINOCUT_FONTS` overrides the source; `status
+--json` reports font source/face/family counts and errors; text warnings are
+distinct `missing_font`, `missing_glyph`, and `text_truncated` codes with
+details. CLI gains `--anchor-mode`, `--box-size auto|W,H`, `node show/bounds
+--frame/--fps`, gradient-vs-solid conflict handling, `animation clip
+update/duplicate/stagger`, `animation channel shift`, `animation modifier
+list/add/remove`, `render start --strict-warnings/--video-quality/
+--audio-bitrate/--encoding-preset/--normalize-audio/--target-lufs`,
+`capabilities --json` generated flags metadata, `project validate --stats`,
+`inspect --frame --values` and `inspect --timeline --sheet`, `timeline
+audio`, `audio synth`, and `audio analyze` (WAV/MP3/FLAC and decoded
+container audio). CPU effects run on bounded content+reach regions with
+byte-identical parity; skills/docs document the exact preset mapping
+(web 55/96, balanced 70/128, high 85/168), linear-light opacity (#7c7c7c for
+0.2 white over black), fonts, cache keys, limiter, and performance guidance.
+
+Acceptance evidence: engine/model implementation and serialization schema
+updates; `crates/ninocut-cli/tests/m23.rs` integration coverage for fonts
+status/override/help environment, anchor/pivot/bounds/sampled values,
+text/gradient diagnostics, animation paths/modifiers/clips/shift/errors,
+render strict warnings and audio controls, split preview scaling, timeline
+audio/audio synth/audio analyze, and capabilities flags/classification;
+`docs/editor-cli.md`, eight bundled skills, changelog, and README updated.
+Branch CI results are authoritative in GitHub Actions (exact run IDs to be
+recorded when the branch workflow run completes; no local build/test claims).
+
+### M24 - Expanded native codecs, precision AI commands, self-teaching skills (implemented)
+
+Implements ADR 0024: pure-Rust, offline, bounded codec primitives in
+`ninocut-codec` for animated GIF (deterministic palette quantization, 128
+alpha threshold, rational centisecond delays, loop control, disposal-aware
+RGBA decode), lossless WebP still encode and still/first-frame decode, MP3 CBR
+encode/decode (ID3v2-prefixed decode, supported MPEG rates, 32-320 kbps
+requested with legal-bitrate snapping, no gapless trim), and lossless PCM16
+FLAC (mono/stereo 8-96 kHz exact, deterministic). Magic-byte probing reports
+GIF/WebP/MP3/FLAC metadata; CLI adds session-scoped `codec gif`, `codec
+webp`, `codec mp3`, `codec flac`, extends `codec frames` (GIF/WebP to PNG)
+and `codec probe`, and adds global `codec capabilities` (formats,
+encode/decode, limits, render_outputs). Engine asset support adds
+GIF/WebP first-frame images for image nodes/timeline image clips, MP3/FLAC
+audio for timeline mixing and `audio analyze`, and asset extension
+acceptance `png, gif, webp, glb, gltf, mp4, webm, avi, wav, mp3, flac`.
+Render output formats extend to `.mp4` (H.264/AAC or PCM), `.png` (single
+frame), `.webm` (VP9/Opus or silent VP9, single-process only; split
+rejected), `.gif` (animated, loop infinite, silent, no explicit
+audio/normalize/split), and `.webp` (single-frame lossless); `render start
+--dry-run` validates and returns a `dry_run: true` plan without writing
+media or creating directories; render summaries include `format`,
+`video_codec`, `audio_codec`, with WebM audio/quality mapping reported in
+`encoding`. Precision CLI adds atomic bulk `node import`, deterministic
+filtered `node query` (bounds/effective state/text_metrics),
+`animation clip import`, and `animation channel set-keyframes`;
+`capabilities --json [COMMAND]` filter includes flags metadata with
+`aliases` and newly implemented paths. Exactly eight skills plus
+`skills/README.md` are rewritten/expanded as a self-teaching manual with a
+complete capability-path index and required skill/CLI coverage test;
+`docs/editor-cli.md`, new `docs/codecs.md`, README, security docs, changelog,
+and roadmap are updated.
+
+Acceptance evidence: `crates/ninocut-codec/tests/expanded_codec.rs` covers
+GIF/WebP/MP3/FLAC roundtrips, determinism, alpha/disposal/composite behavior,
+bitrate/error bounds, malformed/oversized input rejection, and probe metadata;
+M24 CLI feature tests and skill capability-path coverage accompany the
+parallel CLI implementation; this branch validates exactly eight
+`SKILL.md` files + `skills/README.md` and literal coverage of every
+implemented capability path in bundled skills. Final CI run IDs/status are
+recorded in the branch GitHub Actions run when complete; no local build/test
+commands were run per `AGENTS.md`.
+
 ## 11. Status and change policy
 
 - Milestones are numbered, not dated. Dates appear only when a release date is
@@ -771,6 +857,14 @@ no native or web plugins remain.
 | Area | Evidence | Remaining |
 | --- | --- | --- |
 | Editor CLI (M21) | `tests/editor_cli.rs` and `tests/editor_cli_m21.rs`: 16 integration tests cover all command groups including masks, gradients, paths, color-adjust/glow effects, generic-bool animation, timeline fades/track mixer fields/transitions, rendered MP4 audio gain/pan/fade/solo behavior, HTML frame export, strict-session `invalid_state` for every command, containment, roundtrips, and deterministic JSON; workspace check and CLI/engine/scene/anim tests verified on Linux and Windows through the branch-only GitHub Actions workflow for ADR 0015 | Future engine primitives need additive CLI flags |
+
+### 2026-12-17
+
+| Area | Evidence | Remaining |
+| --- | --- | --- |
+| M23 engine/CLI/docs | ADR 0023 implementation on main; `crates/ninocut-cli/tests/m23.rs` integration coverage for fonts status/override/help environment, anchor/pivot/bounds/show sampling, text/gradient diagnostics, animation paths/modifiers/clips/shift/errors, render strict warnings/audio controls, split preview scaling, timeline audio/audio synth/audio analyze, and capabilities flag metadata; `docs/editor-cli.md` and eight skills updated (M23 documentation commits). | Final CI run IDs to be recorded from GitHub Actions workflow history when available. |
+| M24 codec primitives | `crates/ninocut-codec/src/{gif_codec,webp,mp3,flac,probe,media}.rs`; `crates/ninocut-codec/tests/expanded_codec.rs` verifies GIF/WebP/MP3/FLAC roundtrips/determinism/limits/malformed input/probe metadata and AAC explicit bitrate. | M24 CLI integration is implemented in parallel; exact branch run IDs are added after completion. |
+| M24 docs/skills | This branch updates all eight skills + `skills/README.md`, `docs/editor-cli.md`, new `docs/codecs.md` (formats, matrix, limits, CLI, render formats, asset support), README, ROADMAP, CHANGELOG, SECURITY/security docs; skills include a literal capability-path index covering all implemented capability paths (including get-skills) plus the 9 M24 paths (codec.gif/webp/mp3/flac/capabilities, node.import, node.query, animation.clip.import, animation.channel.set-keyframes). | M24 CLI feature tests/skill coverage test and final branch CI run IDs depend on the parallel CLI implementation; no local builds/tests run. |
 
 This log records evidence, not milestone completion. A milestone is complete
 only when its acceptance section says so.

@@ -9,6 +9,126 @@ may contain breaking changes.
 
 ### Added
 
+- M23 editor ergonomics, text diagnostics, animation/render/audio controls
+  (ADR 0023):
+  - Font discovery with system fonts, bundled directories, embedded OFL Noto
+    fallback, comma-separated family fallbacks, weight-suffix aliases
+    (`Orbitron Black` -> Orbitron 900), explicit `NINOCUT_FONTS` override,
+    `status --json` font report (`source`, `faces`/`face_count`,
+    `families`/`family_count`, `family_names`, `ninocut_fonts`,
+    `sources`, optional `error`), and `--help` environment documentation.
+  - Text auto-size (`box_size` absent or `"auto"`, measured metrics for
+    bounds and painting), fixed-box clipping, and distinct `missing_font`,
+    `missing_glyph`, and `text_truncated` warning codes replacing the
+    generic text warning.
+  - Optional node `anchor_mode` (`legacy` default, `pivot` with
+    normalized pivot bounds and consistent scene/HTML/render/animation
+    behavior), `node create/update --anchor-mode`, `node show/bounds
+    --frame/--fps`, and path fill-rule input aliases canonicalized to
+    `non_zero`/`even_odd`.
+  - Animatable model paths `style.color`, `style.font_size`,
+    `style.letter_spacing`, `size`, `corner_radius`, `stroke.width`,
+    `stroke.color`; easing aliases `ease`, `ease-in`, `ease-out`,
+    `ease-in-out`, `back-in`, `back-out`, `back-in-out`; channel
+    modifiers `loop`/`ping_pong` (max one per channel, optional traversal
+    `count`); validation hints for out-of-range keyframes.
+  - Animation CLI `clip update`, `clip duplicate`, `clip stagger`,
+    `channel shift`, and `modifier list/add/remove`.
+  - Render controls `--strict-warnings` (alias `--fail-on-warning`),
+    `--video-quality 1..=100`, `--audio-bitrate 16..=192` kbps,
+    `--encoding-preset web|balanced|high` (exact defaults web 55/96,
+    balanced 70/128, high 85/168), `--normalize-audio` with
+    `--target-lufs` (default -14, peak ceiling -1 dBFS), split workers
+    honoring preview/draft scaling, and file-size/linear-light help notes.
+  - `capabilities --json` per-command flags metadata generated from clap;
+    `project validate --stats`; `inspect --frame --values`;
+    `inspect --timeline --sheet` contact sheet + manifest; `timeline audio`;
+    `audio synth` deterministic 48 kHz stereo PCM16 WAV waveforms/SFX
+    presets; `audio analyze` peak/RMS/LUFS/clipping metrics.
+  - Bounded CPU offscreen effects (blur/shadow/glow/color adjust) on
+    content-bounds + reach regions with byte-identical parity; verified
+    performance/cache/limiter behavior documented in skills.
+- M24 expanded native codecs, precision AI commands, and self-teaching skills
+  (ADR 0024):
+  - Pure-Rust, bounded, deterministic `ninocut-codec` primitives for animated
+    GIF (deterministic palette quantization, 128 alpha threshold, rational
+    centisecond delays, optional infinite loop, disposal-aware RGBA decode),
+    lossless WebP still encode and still/first-frame decode, MP3 CBR
+    encode/decode (ID3v2-prefixed decode, mono/stereo, 8-48 kHz MPEG rates,
+    32-320 kbps requested with legal bitrate snapping, no gapless trim), and
+    lossless PCM16 FLAC (mono/stereo 8-96 kHz exact, single-threaded
+    deterministic); probe metadata for GIF/WebP/MP3/FLAC.
+  - CLI codec commands: session-scoped `codec gif <input-dir> <output.gif>
+    [--fps RATE default 30] [--once]`, `codec webp <input> <output>`,
+    `codec mp3 <input> <output> [--bitrate KBPS default 192, range 32..=320]`,
+    `codec flac <input> <output>`; `codec frames` decodes GIF/WebP plus
+    AVI/MP4/WebM/Matroska subset; `codec probe` recognizes GIF/WebP/MP3/FLAC;
+    global `codec capabilities` reports formats, encode/decode availability,
+    limits, and `render_outputs`.
+  - Engine asset support: GIF/WebP assets decode as first-frame images for
+    image nodes and timeline image clips; MP3/FLAC audio works in timeline
+    mixing and `audio analyze`; `asset import`/`asset relink`/`project
+    validate` accept `png, gif, webp, glb, gltf, mp4, webm, avi, wav, mp3,
+    flac`.
+  - Render output formats chosen by extension: `.mp4` (H.264/AAC or PCM),
+    `.png` (single frame), `.webm` (VP9/Opus or silent VP9; single-process
+    only, split rejected), `.gif` (animated, loop infinite, silent; rejects
+    explicit audio/normalize/split), `.webp` (single-frame lossless);
+    unsupported combinations fail typed. `render start --dry-run` validates
+    project/range/format/audio plan/encoding/fonts and returns a `dry_run:
+    true` plan with no writes/directories. Render summaries include
+    `format`, `video_codec`, and `audio_codec`; WebM audio/quality mapping
+    is reported in `encoding`.
+  - Precision bulk CLI: atomic `node import <FILE> [--parent ID]
+    [--replace]` (array or `{"nodes":[...]}` full Node JSON);
+    deterministic filtered `node query` (`--kind`, `--parent`/`--root`,
+    `--name-contains`, `--visible`, `--animated`, `--has-masks`,
+    `--has-effects`, `--frame/--fps`) returning preorder bounds/effective
+    state/`text_metrics`; `animation clip import <NODE> --file FILE
+    [--replace]`; `animation channel set-keyframes <NODE> <CLIP> --path PATH
+    --file FILE [--create]` preserving channel modifiers.
+  - `capabilities --json [COMMAND]` filter now includes command flag
+    `aliases` and marks M24 paths implemented (codec.gif, codec.webp,
+    codec.mp3, codec.flac, codec.capabilities, node.import, node.query,
+    animation.clip.import, animation.channel.set-keyframes).
+  - Rewritten/expanded exactly eight bundled skills + `skills/README.md` with
+    codec/render workflows, bulk authoring examples, errors/exit codes,
+    capability-path index, and skill capability coverage test requirement;
+    new `docs/codecs.md`; updated `docs/editor-cli.md`, README, ROADMAP,
+    SECURITY/security docs.
+
+### Changed
+
+- `audio analyze <FILE>` accepts WAV, MP3, and FLAC files plus decoded audio
+  streams from MP4, AVI, WebM, and Matroska containers; asset extensions now
+  include GIF, WebP, MP3, and FLAC.
+- `status --json` `fonts` reports the actual full field set (`source`,
+  `faces`, `face_count`, `families`, `family_count`, `family_names`,
+  `ninocut_fonts`, `sources`, optional `error`); `NINOCUT_FONTS` override
+  failures make render/inspect fail typed `invalid_argument` while `status`
+  succeeds with `fonts.error`.
+- `render start --encoding-preset` exact mapping documented and reported in
+  `encoding` (web = quality 55 + 96 kbps, balanced = 70 + 128, high = 85 +
+  168); explicit `--video-quality`/`--audio-bitrate` override preset values;
+  `--audio-bitrate` AAC range is 16..=192 kbps.
+- Skills enforce exactly eight `SKILL.md` files + README and literal coverage
+  of every implemented capability command path; README release wording matches
+  the skills ZIP and plugin SDK ZIP assets.
+
+### Fixed
+
+- Reconciled M23 skill/doc text with actual M23 CLI behavior: modifier add
+  errors `invalid_state` when a channel already has a modifier, requires an
+  existing channel, rejects `--count 0`, stores serialized `type: "ping_pong"`
+  with CLI `--type loop|ping-pong` (alias `ping_pong`), and list supports
+  `--path`; replaced the generic text warning with the distinct
+  `missing_font`/`missing_glyph`/`text_truncated` codes; corrected font status
+  fields, `NINOCUT_FONTS` error behavior, encoding preset mapping, audio
+  analyze formats, and asset extension lists.
+- Preserved the `ninocut --help` AI-agent `--get-skills` notice in docs and
+  skills; clarified that legacy double-anchor bounds remain only in
+  `--anchor-mode legacy` and that pivot is recommended for new layouts.
+
 - Effect-only plugin marketplace and SDK (M22, ADR 0017): plugins are
   sandboxed WASM effects built with a self-contained SDK; no native DLLs or web
   plugins remain. Plugin repos use `marketplace.json` (`ninocut.plugin/v2`,

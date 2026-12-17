@@ -24,11 +24,16 @@ to drive.
   updater are written in Rust; only repository and workflow files live outside
   Rust.
 - **Built for AI, not clicks.** Every feature is native through the JSON CLI:
-  stable envelopes, capability discovery, concurrent sessions, and bundled
-  skills mean fewer round trips and fewer tokens.
-- **Own codecs optimized for video editing.** Native pure-Rust PNG/APNG, MJPEG
-  AVI/MP4, H.264/AAC-LC MP4, VP9/Opus WebM, and PCM16 WAV I/O are built
-  directly into the engine.
+  stable envelopes, capability discovery with per-command flag/alias metadata,
+  precision bulk authoring (`node import`, `node query`, `animation clip
+  import`, `animation channel set-keyframes`), dry-run render planning,
+  concurrent sessions, and bundled skills mean fewer round trips and fewer
+  tokens.
+- **Own codecs optimized for video editing.** Native pure-Rust PNG/APNG, GIF,
+  lossless WebP, MJPEG AVI/MP4, H.264/AAC-LC/PCM MP4, VP9/Opus WebM, PCM16
+  WAV, MP3, and FLAC I/O are built directly into the engine, with bounded
+  decode limits, typed errors, magic-byte probing, and `codec gif|webp|mp3|flac`
+  conversion commands (see [docs/codecs.md](docs/codecs.md)).
 - **Folder-owned sessions + adaptive resource limiter.** Each session needs an
   existing project folder (one live session and one project per folder), keeps
   state/snapshots in `<folder>/.ninocut/`, runs a small per-session watcher that
@@ -51,6 +56,7 @@ to drive.
 | After Effects 2025 published minimum RAM | **16 GB** (Adobe system requirements) |
 | NinoCut instances fitting in that minimum RAM | **≈ 340–348** (16 GB ÷ 47.06 MiB) |
 | CI coverage | Windows (`windows-latest`) and Linux (`ubuntu-latest`) |
+| Bundled agent skills | **8** `SKILL.md` files + `skills/README.md` |
 
 The NinoCut numbers come from the checked-in `docs/soak-report.json` run
 (continued rendering, deterministic repeats, cache budget, and memory measured
@@ -69,9 +75,11 @@ current release version.
 ## Features
 
 - **Rendering:** headless GPU (`wgpu`) renderer with CPU fallback, alpha,
-  transforms, groups, images, text, native linear/radial gradients, vector
-  paths, node masks, shadows, blur, glow, color adjust, and deterministic frame
-  output.
+  transforms, groups, images, text/font discovery, native linear/radial
+  gradients, vector paths, node masks, shadows, blur, glow, color adjust, and
+  deterministic output to PNG, MP4 (H.264/AAC or PCM), WebM (VP9/Opus or silent
+  VP9), animated GIF, and lossless WebP, with strict warnings, audio
+  normalization, split MP4 rendering, and `--dry-run` plan validation.
 - **HTML/CSS authoring bridge + frame export:** HTML/CSS compiles into
   individually addressable scene nodes; `project export-html` exports the current
   frame as standalone inert HTML with per-object elements, machine-readable
@@ -80,15 +88,22 @@ current release version.
   slide/dip-to-color transitions), parity classes, and NinoCut per-node raster
   fallback tiles (never a whole-frame screenshot).
 - **Scene graph + animation:** stable IDs, masks, native gradients, vector
-  paths, keyframes, easing, clips, clip fades, track gain/pan/solo, slide/dip
-  transitions, timeline tracks, deterministic 48 kHz stereo audio mixing, and
-  frame-accurate export, all CLI-authorable through the agent-first `node`,
-  `asset`, `animation`, `timeline`, and `project` JSON commands under strict
-  session IDs.
+  paths, legacy/pivot anchor modes, auto-size text boxes with measured text
+  metrics, distinct `missing_font`/`missing_glyph`/`text_truncated` warnings,
+  keyframes, easing aliases, animatable style/size/stroke properties, clip
+  update/duplicate/stagger, channel loop/ping-pong modifiers, clip fades, track
+  gain/pan/solo, slide/dip transitions, timeline tracks, deterministic 48 kHz
+  stereo audio mixing (WAV/MP3/FLAC), and frame-accurate export, all
+  CLI-authorable through the agent-first `node`, `asset`, `animation`,
+  `timeline`, and `project` JSON commands under strict session IDs.
 - **3D:** glTF/GLB import, PBR materials, skins, animations, cameras, lights, CPU
   rasterizer, and optional headless `wgpu` 3D renderer.
-- **Native codecs:** PNG/APNG sequences, MJPEG AVI/MP4, H.264/AAC-LC MP4,
-  VP9/Opus WebM, PCM16 WAV, and magic-byte probing.
+- **Native codecs:** PNG/APNG sequences, animated GIF, lossless WebP, MJPEG
+  AVI/MP4, H.264/AAC-LC MP4, VP9/Opus WebM, PCM16 WAV, MP3, FLAC, magic-byte
+  probing (`codec probe`), GIF/WebP frame extraction (`codec frames`), and
+  JSON `codec capabilities` reporting formats, encode/decode availability,
+  limits, and supported render outputs. GIF/WebP assets decode as first-frame
+  images; MP3/FLAC audio is supported by timeline mixing and `audio analyze`.
 - **Sessions + resource governor:** existing-folder sessions with strict IDs,
   labels, resume, watcher autosave, adaptive auto limits with periodic sampling
   and a minimum allocation floor, custom fixed limits, `--no-limit` sessions,
@@ -101,10 +116,13 @@ current release version.
 - **AI audio:** TTS/STT HTTP providers, local command bridge, bundled offline
   inference runtime for verified Kokoro/Kitten TTS and Whisper/Parakeet STT
   models, curated pinned presets, and SHA-256-verified model installation.
-- **Agent skills:** editor CLI, video creation, rendering, HTML scenes, motion
-  graphics, 3D scenes, visual inspection, and plugin usage. Each release also
-  attaches the bundled `skills/` tree as `NinoCut-<version>-skills.zip`
-  and the plugin SDK as `NinoCut-<version>-plugin-sdk.zip`.
+- **Agent skills:** exactly eight bundled skills (`editor-cli`,
+  `video-creation`, `rendering`, `html-scenes`, `motion-graphics`,
+  `3d-scenes`, `visual-inspection`, `plugin-usage`) plus `skills/README.md`,
+  covering codec/render workflows, bulk authoring, precision JSON examples,
+  errors/exit codes, and a complete capability-path index. Each release also
+  attaches the bundled `skills/` tree as `NinoCut-<version>-skills.zip` and
+  the plugin SDK as `NinoCut-<version>-plugin-sdk.zip`.
 
 ## Installation
 
@@ -177,11 +195,15 @@ ninocut render start --session-id <ID> --output frame.png --frame 0 --backend cp
 ninocut inspect --session-id <ID> --frame 0 --evidence ./evidence --json
 ```
 
-The editor command reference lives in [docs/editor-cli.md](docs/editor-cli.md).
+The editor command reference lives in [docs/editor-cli.md](docs/editor-cli.md);
+codec formats, limits, render outputs, and asset support live in
+[docs/codecs.md](docs/codecs.md). Security boundaries are in
+[docs/security.md](docs/security.md) and plugin authoring in
+[docs/plugin-development.md](docs/plugin-development.md).
 
-Every command supports `--json`; `capabilities --json` is the authoritative
-command list. Full guides live in [docs/](docs/) and
-[ROADMAP.md](ROADMAP.md).
+Every command supports `--json`; `capabilities --json [COMMAND]` is the
+authoritative command/flag/alias list and `codec capabilities --json` reports
+codec support. Full guides live in [docs/](docs/) and [ROADMAP.md](ROADMAP.md).
 
 <h1 align="center">
   <img src="https://github.com/theMikudev/NinoCut/blob/d59b9962c84017ee18b7afe0635dec0cadf99576/assets/banner.png" align="top">

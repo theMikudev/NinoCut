@@ -1,6 +1,6 @@
 ---
 name: ninocut-visual-inspection
-description: Verify NinoCut frames and timelines with metadata, sampled animation values, reference SSIM/PSNR comparisons, storyboard contact sheets, evidence packs, audio/timeline stats, validation stats, and checkpoints.
+description: Verify NinoCut frames and timelines with metadata, sampled animation values, filtered node queries, codec probing/capabilities, reference SSIM/PSNR comparisons, storyboard contact sheets, evidence packs, audio/timeline stats (WAV/MP3/FLAC/containers), validation stats, and checkpoints.
 ---
 
 # NinoCut Visual Inspection
@@ -9,7 +9,9 @@ Inspection commands require an active session from
 `ninocut session start --folder <existing-dir> --json`; pass
 `--session-id <ID>` and keep outputs inside the session folder. Use
 `--json` and parse the single envelope. Discover flags with
-`capabilities --json [COMMAND]` rather than probing.
+`capabilities --json [COMMAND]` (including `aliases` metadata) rather than
+probing. Codec formats/limits/render outputs: `codec capabilities --json` is
+global (no session) and `docs/codecs.md` is the reference.
 
 ## Frame, timeline, and sampled-value checks
 
@@ -34,6 +36,20 @@ in the range. `--frame N --values` adds sampled animation values per
 node/channel at that frame (same deterministic evaluation as rendering).
 `--fps RATE` overrides the project frame rate. Use `--backend cpu` for
 deterministic reference checks; `auto`/`gpu` may report `gpu_cpu_fallback`.
+
+Filtered structural/value inspection with `node query` (M24):
+
+```pwsh
+ninocut node query --kind text --frame 30 --fps 30 --session-id <ID> --json
+ninocut node query --root --visible true --animated true --session-id <ID> --json
+ninocut node query --parent root --name-contains card --has-masks true --has-effects true --session-id <ID> --json
+```
+
+`node query` supports `--kind`, `--parent ID` or `--root`, `--name-contains`,
+`--visible BOOL`, `--animated BOOL`, `--has-masks BOOL`, `--has-effects BOOL`,
+and `--frame N --fps RATE`; it returns a deterministic preorder list with
+bounds, effective state, and `text_metrics` for text nodes. Use it to plan
+inspections instead of filtering `node list` manually.
 
 ## Storyboard contact sheets (no custom sheet scripts)
 
@@ -91,9 +107,10 @@ ninocut audio analyze .\whoosh.wav --session-id <ID> --json
   solo, mute, fades, unsupported speed warnings), mix peak/RMS/integrated
   LUFS/clipping, and warnings. Pan is linear balance, fades are linear, mix
   clamps ±1, speed ≠ 1 is skipped with `timeline_audio_speed`.
-- `audio analyze <FILE>` (WAV) reports sample rate/channels/frames/duration,
-  peak/RMS dBFS, integrated LUFS (BS.1770-style gated; null if <400 ms or
-  silent), clipped sample count, and clipping flag.
+- `audio analyze <FILE>` accepts WAV, MP3, and FLAC plus decoded audio streams
+  from MP4, AVI, WebM, and Matroska containers. It reports sample
+  rate/channels/duration, peak/RMS dBFS, integrated LUFS (BS.1770-style gated;
+  null if <400 ms or silent), clipped sample count, and clipping flag.
 - Render `--normalize-audio --target-lufs -14` is deterministic gain + -1 dBFS
   peak ceiling, not a dynamic limiter; AAC can raise peak ≈0.15 dB, so leave
   headroom.
@@ -110,6 +127,18 @@ ninocut timeline info --session-id <ID> --json
 ninocut asset info logo --session-id <ID> --json
 ninocut project export-html --session-id <ID> --frame 45 --fps 30 --backend cpu --output .\frame-045.html --json
 ```
+
+Codec/asset inspection: `codec probe` recognizes png, png-sequence, gif, webp,
+wav, avi, mp4, mp3, flac, webm, matroska, and unknown; `codec capabilities`
+(global, no session) reports supported formats, encode/decode availability,
+limits, and `render_outputs`. `codec frames` decodes GIF/WebP/AVI/MP4/WebM
+(Matroska subset) to PNG frames for inspection. Asset extensions include png,
+gif, webp, glb, gltf, mp4, webm, avi, wav, mp3, flac; GIF/WebP assets decode as
+first-frame images, MP3/FLAC as timeline/analysis audio. Render outputs can
+be `.mp4` (H.264/AAC or PCM), `.png` (one frame), `.webm` (VP9/Opus or silent
+VP9, single-process), `.gif` (animated, silent), or `.webp` (single-frame
+lossless); use `render start --dry-run` to validate a plan (`dry_run: true`, no
+writes) and read `format`/`video_codec`/`audio_codec` in render summaries.
 
 `project export-html` exports the complete evaluated frame as inert standalone
 HTML with per-node parity metadata and comments (current sampled values,
@@ -134,12 +163,18 @@ history mechanism; no separate history format exists.
 
 - Compare like with like: same backend, dimensions, frame rate, assets, and
   font bytes. Pin `NINOCUT_FONTS` for reproducible typography; check
-  `status --json` for active fonts source/counts.
+  `status --json` for `fonts` (`source`, `faces`/`face_count`,
+  `families`/`family_count`, `family_names`, `ninocut_fonts`, `sources`, and
+  optional `error`). An invalid explicit `NINOCUT_FONTS` directory makes
+  render/inspect fail typed `invalid_argument` while `status` reports
+  `fonts.error`.
 - Treat a render warning as a defect unless the limitation is explicitly
   accepted and documented. Warning codes include text `missing_font`,
   `missing_glyph`, `text_truncated`, missing asset warnings, and
   `gpu_cpu_fallback`. `render start --strict-warnings` (alias
-  `--fail-on-warning`) fails typed with warnings and removes incomplete output.
+  `--fail-on-warning`) fails typed with warnings and does not leave incomplete
+  output. Check render warnings and `encoding`/`audio`/split/limiter reports
+  for the selected format.
 - Do not claim visual quality from a single thumbnail; inspect multiple frames,
   transitions, alpha, bounds, and out-of-bounds content, plus contact sheet and
   sampled values where motion is involved.

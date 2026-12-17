@@ -1,8 +1,10 @@
 # ninocut-codec
 
-Native, pure-Rust codec primitives for NinoCut (ADR 0010): the engine owns
-PNG/APNG, MJPEG AVI/MP4, H.264/AAC-LC MP4, VP9/Opus WebM, PCM WAV, and native
-media probing without FFmpeg.
+Native, pure-Rust codec primitives for NinoCut (ADR 0010, extended by ADR
+0024): the engine owns PNG/APNG, animated GIF, lossless WebP stills,
+MJPEG AVI/MP4, H.264/AAC-LC/PCM MP4, VP9/Opus WebM, PCM WAV, MP3, FLAC, and
+native media probing without FFmpeg. Full format matrix, limits, CLI commands,
+render outputs, and asset support are documented in `docs/codecs.md`.
 
 ## Implemented
 
@@ -20,6 +22,15 @@ media probing without FFmpeg.
 - AAC-LC encoding and decoding with `rusty_aac` (pure Rust, scalar build),
   `mp4a`/`esds` AudioSpecificConfig descriptors, and MP4 edit-list priming
   skip and duration trim.
+- Deterministic animated GIF encoding/decoding (128 alpha threshold, per-frame
+  quantization, centisecond delays, optional infinite loop, disposal-aware
+  compositing; <=4096 frames, <=16M pixels/frame, <=256 MiB input/output).
+- Lossless WebP still encoding and still/first-frame decoding (<=16,384 px
+  side, <=16M pixels, <=256 MiB input/output).
+- MP3 CBR encoding/decoding (mono/stereo, 8-48 kHz MPEG rates, 32-320 kbps,
+  ID3v2-prefixed decode, <=256 MiB coded, <=64M PCM samples, no gapless trim)
+  and lossless PCM16 FLAC encoding/decoding (mono/stereo 8-96 kHz exact,
+  <=256 MiB coded, <=32M PCM samples).
 - Numbered PNG sequence write/read with sorted order and atomic frame files.
 - VP9 video and Opus audio in a deterministic in-repo WebM/EBML subset with
   `rusty_vp9` and `rusty-opus`; fixed CELT-only Opus mode and pre-skip handling;
@@ -27,12 +38,17 @@ media probing without FFmpeg.
 - Native media probing (`MediaInfo`, `probe_media`, `probe_media_path`) for
   dimensions, rational frame rate, frame count, duration, and audio metadata.
 - Canonical PCM16 WAV encode/decode (1-8 interleaved channels) and WAV probing.
-- Magic-byte probing for PNG, WAV, AVI, MP4, WebM, Matroska, and PNG sequence
-  directories.
+- Magic-byte and metadata probing for PNG/PNG sequences, GIF, WebP, WAV, AVI,
+  MP4, MP3, FLAC, WebM, and Matroska; typed `CodecError` codes
+  (`invalid_frame`, `decode`, `encode`, `unsupported`, `io`) for bounded
+  failure handling.
 
 ## Not implemented natively
 
-- HEVC, ProRes, VP8, AV1, Vorbis, HE-AAC/SBR, or other compressed profiles.
+- HEVC, ProRes, VP8, AV1, Vorbis, HE-AAC/SBR, animated WebP encoding, or
+  other compressed profiles. GIF keeps only 1-bit transparency and a
+  quantized palette; WebP decode returns the first frame; MP3 is CBR with no
+  gapless trim; FLAC is PCM16 mono/stereo only.
 - Hardware decode/encode.
 
 Unsupported native formats return `CodecError::Unsupported`, never fake

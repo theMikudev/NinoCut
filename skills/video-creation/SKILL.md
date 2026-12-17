@@ -1,6 +1,6 @@
 ---
 name: ninocut-video-creation
-description: End-to-end NinoCut workflow to create, author, animate, mix, render, inspect, and iterate a video project with the headless JSON CLI, including validation, contact sheets, strict rendering, and audio normalization.
+description: End-to-end NinoCut workflow to create, author, bulk import, animate, mix, render (MP4/WebM/PNG/GIF/WebP), inspect, and iterate a video project with the headless JSON CLI, including codec conversion, dry-run plans, validation, contact sheets, strict rendering, and audio normalization.
 ---
 
 # NinoCut Video Creation
@@ -12,7 +12,8 @@ project/media/output command needs an active folder-owned session id from
 session folder. The CLI never creates the folder. Use `--json` and parse the
 single `ninocut.cli/v1` envelope; check `ok`, `error`, `warnings`, and exit
 code. Discover flags with `capabilities --json [COMMAND]` (do not guess).
-For the complete reference see the `editor-cli` skill and `docs/editor-cli.md`.
+For the complete reference see the `editor-cli` skill, `docs/editor-cli.md`, and
+`docs/codecs.md` (codec formats, limits, render/asset support).
 
 ## 1. Session and project
 
@@ -34,9 +35,13 @@ and render again.
 ## 2. Import assets and author the scene
 
 `asset import SOURCE --id ID` copies media into `<project>/assets/` atomically;
-SOURCE must stay inside the session folder. Supported extensions: `png`,
-`glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`. Use `asset list`, `asset info`,
-`asset remove [--delete-file] [--force]`, `asset relink`.
+SOURCE must stay inside the session folder. Supported extensions (M24): `png`,
+`gif`, `webp`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`.
+GIF/WebP decode as the first frame for image nodes/timeline image clips;
+MP3/FLAC are audio assets for timeline mixing and `audio analyze`. Use `asset
+list`, `asset info`, `asset remove [--delete-file] [--force]`, `asset relink`.
+Other extensions fail `invalid_argument` and `project validate` reports
+`unsupported_asset_extension`.
 
 ```pwsh
 ninocut asset import .\media\logo.png --id logo --session-id <ID> --json
@@ -46,6 +51,34 @@ ninocut node create --kind rect --id card --parent root --size 640,360 --positio
 ninocut node create --kind image --id logo --parent root --asset logo --size 120,120 --fit contain --position 720,420 --anchor 0.5,0.5 --anchor-mode pivot --session-id <ID> --json
 ninocut node create --kind text --id title --parent root --content "My Video" --font-family "Orbitron, Noto Sans" --font-size 72 --font-weight 900 --text-color "#ffffff" --max-width 760 --text-align center --position 960,480 --anchor 0.5,0.5 --anchor-mode pivot --session-id <ID> --json
 ninocut project validate --stats --session-id <ID> --json
+```
+
+Bulk node authoring (M24): prepare complete Node JSON as an array or
+`{"nodes":[...]}` and import atomically, then query deterministically:
+
+```pwsh
+ninocut node import .\nodes.json --parent root --session-id <ID> --json
+ninocut node import .\nodes.json --replace --session-id <ID> --json
+ninocut node query --kind text --has-effects false --frame 30 --fps 30 --session-id <ID> --json
+ninocut node query --parent root --visible true --animated true --has-masks true --session-id <ID> --json
+```
+
+`node import` validates all-or-nothing and rejects existing IDs unless
+`--replace` is given. `node query` returns a deterministic preorder list with
+bounds, effective state, and `text_metrics` (filters: `--kind`, `--parent` or
+`--root`, `--name-contains`, `--visible`, `--animated`, `--has-masks`,
+`--has-effects`, `--frame N --fps RATE`).
+
+Codec conversion helpers (all session-scoped; PNG sequence -> GIF, PNG <->
+lossless WebP, WAV <-> MP3/FLAC):
+
+```pwsh
+ninocut codec capabilities --json  # global, no session
+ninocut codec gif .\frames .\anim.gif --fps 30 --session-id <ID> --json
+ninocut codec webp .\frame.png .\frame.webp --session-id <ID> --json
+ninocut codec mp3 .\sound.wav .\sound.mp3 --bitrate 192 --session-id <ID> --json
+ninocut codec flac .\sound.wav .\sound.flac --session-id <ID> --json
+ninocut codec frames .\anim.gif .\frames-out --session-id <ID> --json
 ```
 
 - Use `--anchor-mode pivot` for new layouts: `position` is the pivot location,
@@ -79,6 +112,20 @@ ninocut animation clip stagger title reveal --nodes card,logo --offset-frames 4 
 ninocut animation channel shift title reveal --path opacity --frames 2 --session-id <ID> --json
 ```
 
+Bulk animation (M24): `animation clip import NODE --file FILE [--replace]`
+takes a complete validated `AnimationClip` JSON (including optional
+`modifiers`); `animation channel set-keyframes NODE CLIP --path PATH --file
+FILE [--create]` replaces channel keyframes from an array or
+`{"keyframes":[...]}` of tagged `Keyframe` JSON (`time` rational numerator/
+denominator, `value` `{"type":"scalar","value":...}`, `easing`
+`{"type":"linear"|"step"|"cubic_bezier",...}`), strictly increasing,
+preserving channel modifiers.
+
+```pwsh
+ninocut animation clip import title --file .\intro-clip.json --session-id <ID> --json
+ninocut animation channel set-keyframes title intro --path opacity --file .\opacity-keys.json --create --session-id <ID> --json
+```
+
 Typed paths include `transform.position/rotation/scale`, `opacity`, `visible`,
 `fill_color`, `transform`, `style.color`, `style.font_size`,
 `style.letter_spacing`, `size`, `corner_radius`, `stroke.width`,
@@ -88,8 +135,10 @@ starting keyframe of each segment (`linear`, `step`/`hold`, `ease`,
 `back-in-out`, `cubic-bezier:x1,y1,x2,y2`). Keyframes are clip-relative,
 strictly increasing, and must be <= clip duration; an out-of-range error names
 the channel/time/duration and hints to extend the clip (`animation clip
-update`) or move the keyframe. At most one modifier (loop/ping-pong) per
-channel. Read `motion-graphics` for recipes.
+update`) or move the keyframe. At most one modifier per channel (`--type
+loop|ping-pong`, alias `ping_pong`; serialized JSON `type` is `ping_pong`;
+`--count N >= 1` includes initial traversal, omit count for whole clip;
+adding a second fails `invalid_state`). Read `motion-graphics` for recipes.
 
 ## 4. Timeline and audio
 
@@ -123,8 +172,9 @@ ninocut timeline info --session-id <ID> --json
   constant-power); muted tracks skipped; solo rules apply; samples summed and
   clamped ±1; speed ≠ 1 is skipped with `timeline_audio_speed` warning.
 - `timeline audio` reports asset availability, track/clip warnings, mix
-  peak/RMS/integrated LUFS/clipping. `audio analyze <FILE>` reports the same
-  metrics for a WAV.
+  peak/RMS/integrated LUFS/clipping. `audio analyze <FILE>` accepts WAV, MP3,
+  FLAC, and decoded audio streams from MP4/AVI/WebM/Matroska containers and
+  reports sample rate/channels/duration/peak/RMS/LUFS/clipping.
 
 ## 5. Validate, inspect, and contact sheet
 
@@ -143,6 +193,7 @@ fix every error and review warnings before rendering. `--stats` adds node,
 root, depth, animation (clips/channels/keyframes/modifiers), asset
 (missing/unused), visibility, and timeline per-frame active-node counts.
 `inspect --frame N --values` adds sampled animation values per node/channel;
+`node query` filters nodes with bounds/effective state/text_metrics;
 `inspect --timeline START:END --sheet DIR` writes a storyboard contact-sheet PNG
 and JSON manifest via `ninocut-verify` — do not write custom sheet scripts.
 Use `--reference reference.png` for SSIM/PSNR/pHash comparison.
@@ -150,8 +201,16 @@ Use `--reference reference.png` for SSIM/PSNR/pHash comparison.
 ## 6. Render and verify
 
 ```pwsh
+# validate render plan without writing media or creating directories
+ninocut render start --session-id <ID> --output final.mp4 --frames 0:300 --fps 30 --encoding-preset web --dry-run --json
+
 # fast draft with preview scaling and explicit controls
 ninocut render start --session-id <ID> --output draft.mp4 --frames 0:300 --fps 30 --quality preview --backend cpu --json
+
+# other M24 formats: WebM VP9/Opus (single-process), silent GIF, single-frame WebP
+ninocut render start --session-id <ID> --output out.webm --frames 0:300 --fps 30 --backend cpu --json
+ninocut render start --session-id <ID> --output out.gif --frames 0:90 --fps 15 --quality preview --backend cpu --json
+ninocut render start --session-id <ID> --output frame.webp --frame 30 --backend cpu --json
 
 # final, strict, normalized audio
 ninocut render start --session-id <ID> --output out.mp4 --frames 0:300 --fps 30 --quality final --encoding-preset web --video-quality 70 --audio-bitrate 160 --normalize-audio --target-lufs -14 --strict-warnings --backend cpu --json
@@ -164,25 +223,37 @@ ninocut inspect --session-id <ID> --frame 30 --reference reference-030.png --bac
 ninocut capture --session-id <ID> --frame 30 --output .\captures --backend cpu --json
 ```
 
-- `START:END` is end-exclusive; `.png` output requires exactly one frame;
-  `.mp4` accepts ranges. Project fps is used unless `--fps` overrides.
-  `--backend cpu` is deterministic reference; `auto` tries GPU and reports
-  `gpu_cpu_fallback` when CPU handles a frame.
+- Extension selects format and unsupported combinations fail typed (never a
+  silent change): `.mp4` (H.264/AAC or PCM; ranges; split allowed), `.png`
+  (exactly one frame, silent), `.webm` (VP9/Opus or silent VP9; single-process,
+  `--split` rejected), `.gif` (animated GIF loop infinite, silent, rejects
+  explicit `--audio`/`--normalize-audio`/`--split`), `.webp` (single-frame
+  lossless, silent). `START:END` is end-exclusive; project fps is used unless
+  `--fps` overrides. `--backend cpu` is deterministic reference; `auto` tries
+  GPU and reports `gpu_cpu_fallback` when CPU handles a frame.
+- `render start --dry-run` validates session/project/range/format/audio
+  plan/encoding/fonts and returns a plan (`dry_run: true`) with resolution, fps,
+  frame count, output extension/codecs, audio/encoding plan, font source, and
+  warnings without writing media or creating directories. Render summaries
+  include `format`, `video_codec`, and `audio_codec`.
 - `--quality`: final = full scale/85, preview = 0.5/60, draft = 0.25/40.
-  `--video-quality 1..=100` and `--audio-bitrate KBPS` override the
-  corresponding native quality/bitrate. `--encoding-preset web|balanced|high`
-  selects size/fidelity tradeoff. Final-native H.264 is high bitrate (1080p60
-  10 s final ≈ 100+ Mbit/s, large MP4); prefer preview drafts and smaller
-  quality/bitrate/web settings for iteration and delivery.
+  `--video-quality 1..=100` and `--audio-bitrate KBPS` (AAC valid 16..=192)
+  override the corresponding native quality/bitrate. `--encoding-preset web|balanced|high` maps exactly to `(video quality, AAC kbps)`: web = (55,
+  96), balanced = (70, 128), high = (85, 168); explicit flags win. For WebM,
+  the resolved audio/video mapping is reported in `encoding`. Final-native
+  H.264 is high bitrate (1080p60 10 s final can be 100+ Mbit/s, large MP4);
+  prefer preview drafts and smaller quality/bitrate/web settings for iteration
+  and delivery.
 - `--strict-warnings` (alias `--fail-on-warning`) exits non-zero typed with
-  warnings and removes incomplete output. Always read `warnings`: missing
+  warnings and does not leave incomplete output. Always read `warnings`: missing
   assets, text `missing_font`/`missing_glyph`/`text_truncated`, audio
   clipping, `gpu_cpu_fallback`, and unsupported features are explicit.
-- `--normalize-audio --target-lufs -14` (default -14, peak ceiling -1 dBFS) is
-  deterministic gain + peak ceiling, not a dynamic limiter. AAC can raise peak
-  ≈0.15 dB; leave headroom.
-- `--split N` (2–32) runs N worker processes over frame ranges, merges in
-  order, requires enough RAM/CPU per worker, and honors preview/draft scaling.
+- `--normalize-audio --target-lufs -14` (default -14, peak ceiling -1 dBFS,
+  valid -70..=-5) is deterministic gain + peak ceiling, not a dynamic limiter.
+  AAC can raise peak approx 0.15 dB; leave headroom.
+- `--split N` (2–32, MP4 only) runs N worker processes over frame ranges,
+  merges in order, requires enough RAM/CPU per worker, and honors preview/draft
+  scaling. WebM/GIF/WebP/PNG are single-process.
 - The session auto limiter can slow rendering (thread/RAM limits, throttle);
   `session start --no-limit` disables it. Frame cache is in-memory, bounded
   (default 256 MiB), keyed by scene/asset hashes, frame/fps/size/backend/HTML

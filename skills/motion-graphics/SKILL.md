@@ -1,6 +1,6 @@
 ---
 name: ninocut-motion-graphics
-description: Build deterministic 2D motion graphics in NinoCut with native nodes, anchor/pivot semantics, text and path layout, keyframes, easing aliases, channel modifiers, stagger/offset helpers, and linear-light-safe colors.
+description: Build deterministic 2D motion graphics in NinoCut with native nodes, bulk node import/query, anchor/pivot semantics, text/fonts and path layout, keyframes, easing aliases, channel modifiers, bulk animation clip/set-keyframes imports, stagger/offset helpers, and linear-light-safe colors.
 ---
 
 # NinoCut Motion Graphics
@@ -9,14 +9,16 @@ Author native scene nodes for motion graphics: groups, rects, ellipses, vector
 paths, images, and text, with solid or linear/radial gradient fills and strokes,
 node masks, and blur/shadow/glow/color-adjust effects. Keep node IDs, mask IDs,
 clip IDs, and track IDs explicit and stable. For the complete CLI surface read
-the `editor-cli` skill and `docs/editor-cli.md`; discover flags with
-`capabilities --json [COMMAND]`.
+the `editor-cli` skill, `docs/editor-cli.md`, and `docs/codecs.md`; discover
+flags with `capabilities --json [COMMAND]` (including `aliases` metadata).
 
 Every command needs an active folder-owned session (`session start --folder
 <existing-dir> --json` → `--session-id <ID>` on every project/node/animation/
 timeline/render/capture/inspect/checkpoint command). Keep paths inside the
 session folder. State and snapshots live under `<folder>/.ninocut/`; the
-watcher autosaves about every 3 seconds and on `session stop`.
+watcher autosaves about every 3 seconds and on `session stop`. `node import`
+and animation bulk commands are atomic; `codec capabilities` is the only
+global codec command.
 
 ## Authoring model
 
@@ -54,7 +56,9 @@ ninocut node create --kind rect --id card --size 320,180 --position 540,960 --an
   text honoring `--max-width` and renders into the measured box; `node bounds`
   reports real measured bounds. Fixed `--box-size W,H` clips and can emit
   `text_truncated`. Fonts: system + bundled dirs + embedded Noto fallback, or
-  `NINOCUT_FONTS=<dir>` override; family accepts comma-separated fallbacks and
+  `NINOCUT_FONTS=<dir>` override (invalid explicit dir makes render fail typed
+  `invalid_argument`; `status.fonts` reports source/faces/families/family_names/
+  ninocut_fonts/sources/optional error); family accepts comma-separated fallbacks and
   weight-suffix aliases (`"Orbitron Black"` → Orbitron 900, `"Barlow Condensed
   Bold"` → Barlow Condensed 700). Read `missing_font`, `missing_glyph`, and
   `text_truncated` warnings.
@@ -82,6 +86,35 @@ ninocut animation keyframe add title intro --path opacity --frame 30 --value 1 -
 ninocut animation channel add title intro --path transform.position --frame 0 --value 540,420,0 --easing ease-out --session-id <ID> --json
 ninocut animation keyframe add title intro --path transform.position --frame 18 --value 540,340,0 --session-id <ID> --json
 ```
+
+### Bulk animation authoring (M24)
+
+`animation clip import NODE --file FILE [--replace]` imports one complete
+validated `AnimationClip` JSON document (id, name, start, duration, channels,
+keyframes, optional modifiers) atomically; an existing clip id requires
+`--replace`. `animation channel set-keyframes NODE CLIP --path PATH --file
+FILE [--create]` replaces all keyframes of an existing channel (or creates it
+with `--create`) from a JSON array or `{"keyframes":[...]}`; times must be
+strictly increasing rational values within the clip duration, and existing
+channel modifiers are preserved.
+
+```json
+{"id":"intro","name":"Intro","start":{"numerator":0,"denominator":1},"duration":{"numerator":3,"denominator":2},"channels":[{"path":{"channel":"opacity"},"keyframes":[{"time":{"numerator":0,"denominator":1},"value":{"type":"scalar","value":0.0},"easing":{"type":"linear"}},{"time":{"numerator":1,"denominator":2},"value":{"type":"scalar","value":1.0},"easing":{"type":"linear"}}],"modifiers":[{"type":"ping_pong","count":4}]}]}
+```
+
+```pwsh
+ninocut animation clip import title --file .\intro-clip.json --session-id <ID> --json
+ninocut animation channel set-keyframes title intro --path opacity --file .\opacity-keys.json --create --session-id <ID> --json
+```
+
+Keyframes are tagged JSON: `time` is `{"numerator":N,"denominator":D}`,
+`value` is `{"type":"scalar|bool|color|vec2|vec3|transform","value":...}`,
+and `easing` is `{"type":"linear"}`, `{"type":"step"}`, or
+`{"type":"cubic_bezier","x1":..,"y1":..,"x2":..,"y2":..}`. Use
+`node import FILE [--parent ID] [--replace]` for complete Node JSON arrays or
+`{"nodes":[...]}` atomically, and `node query` to filter nodes by kind,
+parent/root, name substring, visibility, animated/masks/effects with
+bounds/effective state/text_metrics.
 
 ### Keyframe rules
 
@@ -141,20 +174,25 @@ vectors. The renderer clamps opacity to 0..1.
 ### Channel modifiers
 
 ```pwsh
-ninocut animation modifier list card float --session-id <ID> --json
+ninocut animation modifier list card float --path transform.position --session-id <ID> --json
 ninocut animation modifier add card float --path transform.position --type loop --session-id <ID> --json
 ninocut animation modifier add card float --path opacity --type ping-pong --count 4 --session-id <ID> --json
 ninocut animation modifier remove card float --path opacity --session-id <ID> --json
 ```
 
-- One modifier maximum per channel; adding a second errors (remove first).
-- `--type loop|ping-pong [--count N]`. `count` is total traversals including
-  the initial forward traversal (`1` = play once; must be >= 1). Omit count to
-  repeat for the whole clip time.
-- Evaluation wraps (`loop`) or reflects (`ping-pong`) the keyframe span
+- One modifier maximum per channel; adding a second fails `invalid_state`
+  (remove first). `--path` must exist (`not_found` otherwise); removing a
+  channel without a modifier fails `not_found`.
+- CLI `--type loop|ping-pong` (`ping_pong` also accepted as an alias); the
+  serialized JSON `type` is `loop` or `ping_pong`. `--count N` is total
+  traversals including the initial forward traversal (`1` = play once; must
+  be >= 1; `0` fails `invalid_argument`). Omitting count repeats for the whole
+  clip time.
+- Evaluation wraps (`loop`) or reflects (`ping_pong`) the keyframe span
   `[first,last]` after the last keyframe using exact rational time. Before the
   first keyframe the first value holds; up to the last keyframe normal
-  interpolation applies.
+  interpolation applies. `animation modifier list` entries are
+  `{path, path_text, type, count}`.
 
 ### Copying, staggering, shifting
 
@@ -177,6 +215,24 @@ ninocut animation clip update card pulse --duration-frames 60 --session-id <ID> 
 with deterministic IDs (inspect `animation clip list`). `duplicate` accepts
 `--name`, absolute `--start`/`--start-frame`, or relative
 `--offset-frames`/`--offset-time`.
+
+## Media and codec facts (M24)
+
+- Asset extensions: `png`, `gif`, `webp`, `glb`, `gltf`, `mp4`, `webm`, `avi`,
+  `wav`, `mp3`, `flac`. GIF/WebP decode as the first frame for `image` nodes
+  and timeline image clips; MP3/FLAC are audio assets for timeline mixing.
+- Render formats: `.mp4` (H.264/AAC or PCM), `.png` (one frame), `.webm`
+  (VP9/Opus or silent VP9, single-process only), `.gif` (animated, loop
+  infinite, silent, no explicit audio/normalize/split), `.webp` (single frame
+  lossless). Extension chooses format; unsupported combinations fail typed.
+  Validate with `render start --dry-run` (returns `dry_run: true` plan without
+  writing files/directories); summary includes `format`, `video_codec`,
+  `audio_codec`.
+- GIF output is quantized with 1-bit alpha thresholded at 128; WebP output is
+  lossless still; MP3 codec is CBR with no gapless trim; FLAC is PCM16
+  mono/stereo 8-96 kHz exact. Codec CLI: `codec capabilities` (global),
+  `codec gif`, `codec webp`, `codec mp3`, `codec flac`, `codec probe`,
+  `codec frames`; see `docs/codecs.md`.
 
 ## Motion recipes
 
@@ -213,9 +269,14 @@ with deterministic IDs (inspect `animation clip list`). `duplicate` accepts
 - Storyboard: `inspect --timeline 0:120 --sheet .\storyboard --step 10
   --columns 4 --backend cpu --session-id <ID>`. Do not write custom
   contact-sheet scripts.
-- Render draft MP4: `render start --output draft.mp4 --frames 0:120 --fps 30
-  --quality preview --backend cpu --session-id <ID> --json`. Read warnings;
+- Render draft MP4/WebM or animated GIF: `render start --output draft.mp4
+  --frames 0:120 --fps 30 --quality preview --backend cpu --session-id <ID>
+  --json`; preview plan first with `render start --dry-run --json` (validates
+  format/audio plan/encoding/fonts, `dry_run: true`, no writes). Read warnings;
   use `--strict-warnings` (alias `--fail-on-warning`) for final renders.
+  WebM/GIF/WebP are single-process (`--split` rejected); `.gif` is silent and
+  rejects explicit `--audio`/`--normalize-audio`; `.png`/`.webp` take exactly
+  one frame.
 - Use `--backend cpu` for reference comparisons; `gpu`/`auto` report
   `gpu_cpu_fallback` when effects/gradients/masks/text use the CPU reference.
 - **Performance**: CPU effects (blur/shadow/glow/color_adjust) process bounded
