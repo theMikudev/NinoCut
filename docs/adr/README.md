@@ -26,3 +26,4 @@ current design; superseding records must reference the one they replace.
 | 0023 | Editor ergonomics, animatable model extensions, rendering/audio controls, diagnostics (M23) |
 | 0024 | Expanded native codecs, precision AI command surface, and self-teaching skills (M24) |
 | 0025 | Remaining open codecs (JPEG, Ogg Opus/Vorbis), precision inspection commands, zero-trial skills (M25) |
+| 0026 | Native codec completion (AV1/VP8/HEVC/ProRes/Theora/Vorbis/HE-AAC/WebP/MP3/FLAC/JPEG/Ogg), GPU parity, dynamic mastering and music arranger (M26) |
