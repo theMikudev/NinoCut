@@ -355,3 +355,535 @@ fn rejects_invalid_host_limits() {
     .expect_err("invalid limits must be rejected");
     assert_eq!(error.code(), "plugin.invalid_input");
 }
+#[test]
+fn runs_abi_v2_with_context_params_and_named_inputs() {
+    use ninocut_plugins::manifest::{InputRole, InputSpec};
+    use ninocut_plugins::wasm::{
+        EffectFrameContext, EffectInputV2, EffectNamedInput, EffectNamedInputData,
+    };
+
+    let mut manifest = common::v3_manifest(
+        "com.example.v2-context",
+        vec![common::float_param("amount", 0.0, None, None)],
+    );
+    manifest.effect.inputs = vec![
+        InputSpec {
+            name: "mask".to_string(),
+            role: InputRole::Image,
+            required: false,
+            description: String::new(),
+        },
+        InputSpec {
+            name: "prev".to_string(),
+            role: InputRole::PreviousFrame,
+            required: false,
+            description: String::new(),
+        },
+    ];
+    let fixture = common::fixture_with_manifest(
+        "v2-context",
+        manifest,
+        common::V2_CONTEXT_WAT,
+    );
+    let mut effect = host().load(&fixture.plugin).expect("load v2 effect");
+    assert_eq!(effect.abi_version(), 2);
+    let source: Vec<u8> = (1u8..=16).collect();
+    let mask = [0x22u8; 16];
+    let params = [0xabu8, 0, 0, 0];
+    let inputs = [EffectNamedInput {
+        name: "mask",
+        data: EffectNamedInputData::Rgba8 {
+            width: 2,
+            height: 2,
+            rgba: &mask,
+        },
+    }];
+    let output = effect
+        .run_v2(&EffectInputV2 {
+            width: 2,
+            height: 2,
+            rgba: &source,
+            params: &params,
+            context: EffectFrameContext {
+                frame_index: 7,
+                fps_num: 24,
+                fps_den: 2,
+                duration_frames: 48,
+            },
+            inputs: &inputs,
+        })
+        .expect("run v2");
+    assert_eq!(output.width, 2);
+    assert_eq!(output.height, 2);
+    assert_eq!(output.rgba, source);
+    assert_eq!(output.format, 0);
+    assert_eq!(output.color_space, 0);
+    assert_eq!(output.linear_rgba, None);
+    assert_eq!(output.bounds, Some((0, 0)));
+    assert_eq!(
+        effect.trace(),
+        &[
+            (1, 2),
+            (2, 7),
+            (3, 583),
+            (4, 4000),
+            (5, 24),
+            (6, 2),
+            (7, 4),
+            (8, 3),
+            (9, 16),
+            (10, 0),
+            (11, 0),
+            (12, 1),
+            (13, 2),
+            (14, 2),
+            (15, 0),
+            (16, 1),
+            (17, 1),
+            (18, 0),
+            (19, 0),
+            (20, 5),
+            (21, 0),
+            (22, 1),
+            (23, 0x22),
+            (24, 0),
+            (25, 0xab),
+        ]
+    );
+}
+
+#[test]
+fn validates_v2_named_inputs_and_limits() {
+    use ninocut_plugins::manifest::{InputRole, InputSpec};
+    use ninocut_plugins::wasm::{
+        EffectFrameContext, EffectInputV2, EffectNamedInput, EffectNamedInputData,
+    };
+
+    let mut manifest = common::v3_manifest("com.example.v2-validate", Vec::new());
+    manifest.effect.inputs = vec![InputSpec {
+        name: "mask".to_string(),
+        role: InputRole::Image,
+        required: true,
+        description: String::new(),
+    }];
+    let fixture = common::fixture_with_manifest(
+        "v2-validate",
+        manifest.clone(),
+        common::V2_DEALLOC_WAT,
+    );
+    let mut effect = host().load(&fixture.plugin).expect("load v2");
+    let source = pixels();
+    let context = EffectFrameContext::default();
+    let error = effect
+        .run_v2(&EffectInputV2 {
+            width: 2,
+            height: 2,
+            rgba: &source,
+            params: &[],
+            context,
+            inputs: &[],
+        })
+        .expect_err("missing required input");
+    assert_eq!(error.code(), "plugin.invalid_input");
+    assert!(!effect.is_poisoned());
+
+    let data = [1u8; 16];
+    let wrong_role = [EffectNamedInput {
+        name: "mask",
+        data: EffectNamedInputData::RawBytes(&data),
+    }];
+    let error = effect
+        .run_v2(&EffectInputV2 {
+            width: 2,
+            height: 2,
+            rgba: &source,
+            params: &[],
+            context,
+            inputs: &wrong_role,
+        })
+        .expect_err("wrong data kind");
+    assert_eq!(error.code(), "plugin.invalid_input");
+
+    let valid = [EffectNamedInput {
+        name: "mask",
+        data: EffectNamedInputData::Rgba8 {
+            width: 2,
+            height: 2,
+            rgba: &data,
+        },
+    }];
+    let unknown = [EffectNamedInput {
+        name: "other",
+        data: EffectNamedInputData::Rgba8 {
+            width: 2,
+            height: 2,
+            rgba: &data,
+        },
+    }];
+    let error = effect
+        .run_v2(&EffectInputV2 {
+            width: 2,
+            height: 2,
+            rgba: &source,
+            params: &[],
+            context,
+            inputs: &unknown,
+        })
+        .expect_err("unknown input");
+    assert_eq!(error.code(), "plugin.invalid_input");
+    let duplicate = [
+        valid[0],
+        EffectNamedInput {
+            name: "mask",
+            data: EffectNamedInputData::Rgba8 {
+                width: 2,
+                height: 2,
+                rgba: &data,
+            },
+        },
+    ];
+    let error = effect
+        .run_v2(&EffectInputV2 {
+            width: 2,
+            height: 2,
+            rgba: &source,
+            params: &[],
+            context,
+            inputs: &duplicate,
+        })
+        .expect_err("duplicate input");
+    assert_eq!(error.code(), "plugin.invalid_input");
+
+    let limited = WasmHost::new(EffectLimits {
+        max_total_input_bytes: 16,
+        ..EffectLimits::default()
+    })
+    .expect("limited host");
+    let mut effect = limited.load(&fixture.plugin).expect("load limited");
+    let error = effect
+        .run_v2(&EffectInputV2 {
+            width: 2,
+            height: 2,
+            rgba: &source,
+            params: &[],
+            context,
+            inputs: &valid,
+        })
+        .expect_err("total input limit");
+    assert_eq!(error.code(), "plugin.resource_limit");
+
+    let max_inputs_host = WasmHost::new(EffectLimits {
+        max_inputs: 0,
+        ..EffectLimits::default()
+    });
+    assert_eq!(max_inputs_host.expect_err("max_inputs zero").code(), "plugin.invalid_input");
+    let too_few = WasmHost::new(EffectLimits {
+        max_inputs: 1,
+        ..EffectLimits::default()
+    })
+    .expect("host");
+    let mut manifest_two = manifest.clone();
+    manifest_two.effect.inputs.push(InputSpec {
+        name: "second".to_string(),
+        role: InputRole::Matte,
+        required: false,
+        description: String::new(),
+    });
+    let fixture_two = common::fixture_with_manifest(
+        "v2-input-count",
+        manifest_two,
+        common::V2_DEALLOC_WAT,
+    );
+    let mut effect = too_few.load(&fixture_two.plugin).expect("load two");
+    let error = effect
+        .run_v2(&EffectInputV2 {
+            width: 2,
+            height: 2,
+            rgba: &source,
+            params: &[],
+            context,
+            inputs: &valid,
+        })
+        .expect_err("manifest input count exceeds max_inputs");
+    assert_eq!(error.code(), "plugin.resource_limit");
+}
+
+#[test]
+fn frees_v2_buffers_in_documented_reverse_order_after_copy() {
+    use ninocut_plugins::manifest::{InputRole, InputSpec};
+    use ninocut_plugins::wasm::{
+        EffectFrameContext, EffectInputV2, EffectNamedInput, EffectNamedInputData,
+    };
+
+    let mut manifest = common::v3_manifest("com.example.v2-dealloc", Vec::new());
+    manifest.effect.inputs = vec![
+        InputSpec {
+            name: "one".to_string(),
+            role: InputRole::Image,
+            required: false,
+            description: String::new(),
+        },
+        InputSpec {
+            name: "two".to_string(),
+            role: InputRole::Matte,
+            required: false,
+            description: String::new(),
+        },
+    ];
+    let fixture = common::fixture_with_manifest(
+        "v2-dealloc",
+        manifest,
+        common::V2_DEALLOC_WAT,
+    );
+    let mut effect = host().load(&fixture.plugin).expect("load v2");
+    let source = pixels();
+    let one = [0x31u8; 16];
+    let two = [0x32u8; 16];
+    let params = [1u8, 2, 3, 4];
+    let inputs = [
+        EffectNamedInput {
+            name: "one",
+            data: EffectNamedInputData::Rgba8 {
+                width: 2,
+                height: 2,
+                rgba: &one,
+            },
+        },
+        EffectNamedInput {
+            name: "two",
+            data: EffectNamedInputData::Rgba8 {
+                width: 2,
+                height: 2,
+                rgba: &two,
+            },
+        },
+    ];
+    let output = effect
+        .run_v2(&EffectInputV2 {
+            width: 2,
+            height: 2,
+            rgba: &source,
+            params: &params,
+            context: EffectFrameContext::default(),
+            inputs: &inputs,
+        })
+        .expect("run v2");
+    assert_eq!(output.rgba, source);
+    assert_eq!(
+        effect.trace(),
+        &[
+            (2, 4340),
+            (2, 4324),
+            (2, 4308),
+            (2, 4292),
+            (2, 4288),
+            (2, 4096),
+        ]
+    );
+}
+
+#[test]
+fn converts_v2_rgba32f_output_to_srgb_premultiplied_rgba8() {
+    use ninocut_plugins::manifest::{OutputDimensions, OutputFormat, OutputSpec};
+    use ninocut_plugins::wasm::{EffectFrameContext, EffectInputV2};
+
+    let mut manifest = common::v3_manifest("com.example.v2-float", Vec::new());
+    manifest.effect.output = Some(OutputSpec {
+        formats: vec![OutputFormat::Rgba32f],
+        dimensions: OutputDimensions::Same,
+    });
+    let fixture = common::fixture_with_manifest(
+        "v2-float",
+        manifest.clone(),
+        common::V2_RGBA32F_WAT,
+    );
+    let mut effect = host().load(&fixture.plugin).expect("load float effect");
+    let source = pixels();
+    let output = effect
+        .run_v2(&EffectInputV2 {
+            width: 2,
+            height: 2,
+            rgba: &source,
+            params: &[],
+            context: EffectFrameContext::default(),
+            inputs: &[],
+        })
+        .expect("run float effect");
+    assert_eq!(output.format, 1);
+    assert_eq!(output.color_space, 1);
+    assert_eq!(output.bounds, Some((1, -2)));
+    assert_eq!(
+        output.linear_rgba.as_deref(),
+        Some(
+            &[
+                0.5f32, 0.5, 0.5, 1.0, 0.0, 0.0, 0.0, 0.0, 0.25, 0.25, 0.25, 0.5, 1.0,
+                0.25, 0.0, 1.0
+            ][..]
+        )
+    );
+    assert_eq!(
+        output.rgba,
+        vec![188, 188, 188, 255, 0, 0, 0, 0, 94, 94, 94, 128, 255, 137, 0, 255]
+    );
+
+    let mut undeclared = manifest;
+    undeclared.effect.output = Some(OutputSpec {
+        formats: vec![OutputFormat::Rgba8],
+        dimensions: OutputDimensions::Same,
+    });
+    let fixture = common::fixture_with_manifest(
+        "v2-float-undeclared",
+        undeclared,
+        common::V2_RGBA32F_WAT,
+    );
+    let mut effect = host().load(&fixture.plugin).expect("load undeclared");
+    let error = effect
+        .run_v2(&EffectInputV2 {
+            width: 2,
+            height: 2,
+            rgba: &source,
+            params: &[],
+            context: EffectFrameContext::default(),
+            inputs: &[],
+        })
+        .expect_err("undeclared format must fail");
+    assert_eq!(error.code(), "plugin.abi");
+
+    let fixture = common::fixture_with_manifest(
+        "v2-nan",
+        {
+            let mut nan = common::v3_manifest("com.example.v2-nan", Vec::new());
+            nan.effect.output = Some(OutputSpec {
+                formats: vec![OutputFormat::Rgba32f],
+                dimensions: OutputDimensions::Same,
+            });
+            nan
+        },
+        common::V2_BAD_FLOAT_WAT,
+    );
+    let mut effect = host().load(&fixture.plugin).expect("load nan");
+    let error = effect
+        .run_v2(&EffectInputV2 {
+            width: 2,
+            height: 2,
+            rgba: &source,
+            params: &[],
+            context: EffectFrameContext::default(),
+            inputs: &[],
+        })
+        .expect_err("non-finite float must fail");
+    assert_eq!(error.code(), "plugin.abi");
+}
+
+#[test]
+fn validates_v2_custom_dimensions_and_abi_exports() {
+    use ninocut_plugins::manifest::{OutputDimensions, OutputFormat, OutputSpec};
+    use ninocut_plugins::wasm::{EffectFrameContext, EffectInputV2};
+
+    let mut manifest = common::v3_manifest("com.example.v2-custom", Vec::new());
+    manifest.effect.output = Some(OutputSpec {
+        formats: vec![OutputFormat::Rgba8],
+        dimensions: OutputDimensions::Custom,
+    });
+    let fixture = common::fixture_with_manifest(
+        "v2-custom",
+        manifest.clone(),
+        common::V2_CUSTOM_DIMS_WAT,
+    );
+    let mut effect = host().load(&fixture.plugin).expect("load custom");
+    let source = pixels();
+    let output = effect
+        .run_v2(&EffectInputV2 {
+            width: 2,
+            height: 2,
+            rgba: &source,
+            params: &[],
+            context: EffectFrameContext::default(),
+            inputs: &[],
+        })
+        .expect("run custom dims");
+    assert_eq!(output.width, 4);
+    assert_eq!(output.height, 2);
+    assert_eq!(output.rgba, vec![17u8; 32]);
+
+    let mut same = manifest.clone();
+    same.effect.output = Some(OutputSpec {
+        formats: vec![OutputFormat::Rgba8],
+        dimensions: OutputDimensions::Same,
+    });
+    same.id = "com.example.v2-same".to_string();
+    let fixture = common::fixture_with_manifest(
+        "v2-same",
+        same,
+        common::V2_CUSTOM_DIMS_WAT,
+    );
+    let mut effect = host().load(&fixture.plugin).expect("load same");
+    let error = effect
+        .run_v2(&EffectInputV2 {
+            width: 2,
+            height: 2,
+            rgba: &source,
+            params: &[],
+            context: EffectFrameContext::default(),
+            inputs: &[],
+        })
+        .expect_err("dimension mismatch must fail");
+    assert_eq!(error.code(), "plugin.abi");
+
+    // v3 manifest needs process_v2; v1-only module must be rejected.
+    let bad_v3 = common::v3_manifest("com.example.v3-no-process", Vec::new());
+    let fixture =
+        common::fixture_with_manifest("v3-no-process", bad_v3, common::EFFECT_WAT);
+    let error = host()
+        .load(&fixture.plugin)
+        .expect_err("v3 module without process_v2");
+    assert_eq!(error.code(), "plugin.abi");
+    assert!(error.to_string().contains("process_v2"));
+
+    // v2 manifest needs process; v2-only module must be rejected.
+    let bad_v2 = common::effect_manifest("com.example.v2-no-process", Vec::new());
+    let fixture = common::fixture_with_manifest(
+        "v2-no-process",
+        bad_v2,
+        common::V2_CUSTOM_DIMS_WAT,
+    );
+    let error = host()
+        .load(&fixture.plugin)
+        .expect_err("v2 module without process");
+    assert_eq!(error.code(), "plugin.abi");
+    assert!(error.to_string().contains("process"));
+
+    // run() wraps a v3 manifest with a default context.
+    let fixture = common::fixture_with_manifest(
+        "v2-run-wrapper",
+        common::v3_manifest("com.example.v2-wrap", Vec::new()),
+        common::V2_RGBA32F_WAT,
+    );
+    let mut effect = host().load(&fixture.plugin).expect("load wrapper");
+    assert_eq!(effect.abi_version(), 2);
+    let error = effect
+        .run(&EffectInput {
+            width: 2,
+            height: 2,
+            rgba: &source,
+            params: &[],
+        })
+        .expect_err("undeclared rgba32f output still fails");
+    assert_eq!(error.code(), "plugin.abi");
+
+    let legacy = effect_fixture("run-v2-legacy");
+    let mut legacy_effect = host().load(&legacy.plugin).expect("load legacy");
+    assert_eq!(legacy_effect.abi_version(), 1);
+    let error = legacy_effect
+        .run_v2(&EffectInputV2 {
+            width: 2,
+            height: 2,
+            rgba: &source,
+            params: &[],
+            context: EffectFrameContext::default(),
+            inputs: &[],
+        })
+        .expect_err("v1 module rejects run_v2");
+    assert_eq!(error.code(), "plugin.abi");
+}
+

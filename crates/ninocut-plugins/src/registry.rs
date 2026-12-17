@@ -1,6 +1,7 @@
 //! Local plugin registry: atomic local/marketplace install, update, list,
 //! enable/disable, and removal.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -11,8 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::fsutil;
 use crate::manifest::{
-    blake3_hex, validate_version, validate_wasm_header, EffectMetadata, PluginManifest,
-    MAX_METADATA_BYTES, PLUGIN_TYPE_EFFECT, PLUGIN_WASM_FILE,
+    blake3_hex, validate_skill_bytes, validate_skill_path, validate_version, validate_wasm_header,
+    EffectMetadata, PluginManifest, MAX_METADATA_BYTES, MAX_SKILL_FILE_BYTES, MAX_SKILL_TOTAL_BYTES,
+    PLUGIN_TYPE_EFFECT, PLUGIN_WASM_FILE,
 };
 use crate::suite::validate_asset_filename;
 use crate::{PluginError, PluginResult};
@@ -55,6 +57,10 @@ pub struct InstalledRecord {
     #[serde(rename = "type")]
     pub plugin_type: String,
     pub effect: EffectMetadata,
+    /// Skill file paths copied into the installed plugin directory; omitted
+    /// when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
 }
 
 /// An installed plugin with its validated metadata, record, and location.
@@ -80,6 +86,21 @@ impl InstalledPlugin {
     #[must_use]
     pub fn wasm_path(&self) -> PathBuf {
         self.path.join(PLUGIN_WASM_FILE)
+    }
+
+    /// Reads and validates installed plugin skill files in manifest order.
+    pub fn read_skills(&self) -> PluginResult<Vec<(String, String)>> {
+        let skills = read_skill_files_from_dir(&self.path, &self.manifest)?;
+        let mut entries = Vec::with_capacity(self.manifest.skills.len());
+        for path in &self.manifest.skills {
+            if let Some(bytes) = skills.get(path) {
+                let text = String::from_utf8(bytes.clone()).map_err(|error| {
+                    PluginError::invalid(format!("skill file `{path}` is not UTF-8: {error}"))
+                })?;
+                entries.push((path.clone(), text));
+            }
+        }
+        Ok(entries)
     }
 }
 
@@ -238,9 +259,19 @@ impl PluginRegistry {
             }
         }
 
+        let skills = read_skill_files_from_dir(source, &manifest)?;
         let version = version.unwrap_or(DEFAULT_LOCAL_VERSION);
         validate_version(version)?;
-        self.install_package(&manifest, &wasm, readme.as_deref(), version, None, None, None)
+        self.install_package(
+            &manifest,
+            &wasm,
+            readme.as_deref(),
+            &skills,
+            version,
+            None,
+            None,
+            None,
+        )
     }
 
     /// Installs prepared plugin bytes as a new installed plugin.
@@ -266,7 +297,32 @@ impl PluginRegistry {
         repository: Option<&str>,
         asset: Option<&str>,
     ) -> PluginResult<InstalledPlugin> {
-        self.install_package(manifest, wasm, None, version, tag, repository, asset)
+        self.install_from_bytes_with_asset_and_skills(
+            manifest,
+            wasm,
+            version,
+            tag,
+            repository,
+            asset,
+            &BTreeMap::new(),
+        )
+    }
+
+    /// Installs prepared plugin bytes and records the marketplace release
+    /// asset file name plus validated plugin-shipped skill files.
+    pub fn install_from_bytes_with_asset_and_skills(
+        &self,
+        manifest: &PluginManifest,
+        wasm: &[u8],
+        version: &str,
+        tag: Option<&str>,
+        repository: Option<&str>,
+        asset: Option<&str>,
+        skills: &BTreeMap<String, Vec<u8>>,
+    ) -> PluginResult<InstalledPlugin> {
+        self.install_package(
+            manifest, wasm, None, skills, version, tag, repository, asset,
+        )
     }
 
     fn install_package(
@@ -274,6 +330,7 @@ impl PluginRegistry {
         manifest: &PluginManifest,
         wasm: &[u8],
         readme: Option<&[u8]>,
+        skills: &BTreeMap<String, Vec<u8>>,
         version: &str,
         tag: Option<&str>,
         repository: Option<&str>,
@@ -289,6 +346,7 @@ impl PluginRegistry {
             validate_asset_filename(asset)?;
         }
         validate_wasm_payload(wasm)?;
+        validate_skill_payloads(manifest, skills)?;
         if let Some(readme) = readme {
             if readme.len() as u64 > MAX_README_BYTES {
                 return Err(PluginError::invalid(format!(
@@ -320,10 +378,11 @@ impl PluginRegistry {
             enabled: true,
             plugin_type: PLUGIN_TYPE_EFFECT.to_string(),
             effect: manifest.effect.clone(),
+            skills: manifest.skills.clone(),
         };
         let stage = self.fresh_stage_path(&manifest.id, "install")?;
         let result = (|| -> PluginResult<InstalledPlugin> {
-            write_package(&stage, manifest, wasm, readme, &record)?;
+            write_package(&stage, manifest, wasm, readme, skills, &record)?;
             fs::rename(&stage, &target).map_err(|error| {
                 PluginError::Io(io::Error::new(
                     error.kind(),
@@ -367,6 +426,29 @@ impl PluginRegistry {
         repository: Option<&str>,
         asset: Option<&str>,
     ) -> PluginResult<InstalledPlugin> {
+        self.update_from_bytes_with_asset_and_skills(
+            manifest,
+            wasm,
+            version,
+            tag,
+            repository,
+            asset,
+            &BTreeMap::new(),
+        )
+    }
+
+    /// Atomically replaces installed plugin bytes, asset provenance, and
+    /// plugin-shipped skill files while preserving the enabled state.
+    pub fn update_from_bytes_with_asset_and_skills(
+        &self,
+        manifest: &PluginManifest,
+        wasm: &[u8],
+        version: &str,
+        tag: Option<&str>,
+        repository: Option<&str>,
+        asset: Option<&str>,
+        skills: &BTreeMap<String, Vec<u8>>,
+    ) -> PluginResult<InstalledPlugin> {
         manifest.validate()?;
         validate_id(&manifest.id)?;
         let existing = self.get(&manifest.id)?;
@@ -375,6 +457,7 @@ impl PluginRegistry {
             validate_asset_filename(asset)?;
         }
         validate_wasm_payload(wasm)?;
+        validate_skill_payloads(manifest, skills)?;
         let checksum = blake3_hex(wasm);
         let record = InstalledRecord {
             id: manifest.id.clone(),
@@ -388,12 +471,13 @@ impl PluginRegistry {
             enabled: existing.record.enabled,
             plugin_type: PLUGIN_TYPE_EFFECT.to_string(),
             effect: manifest.effect.clone(),
+            skills: manifest.skills.clone(),
         };
         let target = self.plugins_dir().join(&manifest.id);
         let stage = self.fresh_stage_path(&manifest.id, "update")?;
         let backup = self.fresh_stage_path(&manifest.id, "backup")?;
         let result = (|| -> PluginResult<InstalledPlugin> {
-            write_package(&stage, manifest, wasm, None, &record)?;
+            write_package(&stage, manifest, wasm, None, skills, &record)?;
             fs::rename(&target, &backup).map_err(|error| {
                 PluginError::Io(io::Error::new(
                     error.kind(),
@@ -561,11 +645,96 @@ fn read_source_file(path: &Path, max_bytes: u64, required: bool) -> PluginResult
     Ok(Some(bytes))
 }
 
+fn validate_skill_payloads(
+    manifest: &PluginManifest,
+    skills: &BTreeMap<String, Vec<u8>>,
+) -> PluginResult<()> {
+    for path in skills.keys() {
+        if !manifest.skills.iter().any(|declared| declared == path) {
+            return Err(PluginError::invalid(format!(
+                "skill file `{path}` is not declared in marketplace.json"
+            )));
+        }
+    }
+    let mut total = 0u64;
+    for path in &manifest.skills {
+        let bytes = skills.get(path).ok_or_else(|| {
+            PluginError::invalid(format!("missing plugin-shipped skill file `{path}`"))
+        })?;
+        validate_skill_bytes(path, bytes)?;
+        total = total.checked_add(bytes.len() as u64).ok_or_else(|| {
+            PluginError::invalid("plugin-shipped skill files exceed the total size limit")
+        })?;
+    }
+    if total > MAX_SKILL_TOTAL_BYTES {
+        return Err(PluginError::invalid(format!(
+            "plugin-shipped skill files are {total} bytes, above the {MAX_SKILL_TOTAL_BYTES} byte total limit"
+        )));
+    }
+    Ok(())
+}
+
+fn read_skill_files_from_dir(
+    directory: &Path,
+    manifest: &PluginManifest,
+) -> PluginResult<BTreeMap<String, Vec<u8>>> {
+    let mut files = BTreeMap::new();
+    let mut total = 0u64;
+    for path in &manifest.skills {
+        validate_skill_path(path)?;
+        let mut current = directory.to_path_buf();
+        let components: Vec<&str> = path.split('/').collect();
+        for (index, component) in components.iter().enumerate() {
+            current.push(*component);
+            let metadata = match fs::symlink_metadata(&current) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    return Err(PluginError::NotFound(format!(
+                        "plugin skill file `{path}` is missing"
+                    )));
+                }
+                Err(error) => return Err(PluginError::Io(error)),
+            };
+            if metadata.file_type().is_symlink() {
+                return Err(PluginError::UnsafePath(format!(
+                    "plugin skill path contains a symlink: {}",
+                    current.display()
+                )));
+            }
+            if index + 1 < components.len() {
+                if !metadata.is_dir() {
+                    return Err(PluginError::invalid(format!(
+                        "plugin skill path `{path}` parent is not a directory"
+                    )));
+                }
+            } else if !metadata.is_file() {
+                return Err(PluginError::invalid(format!(
+                    "plugin skill path `{path}` is not a regular file"
+                )));
+            }
+        }
+        let bytes = read_source_file(&directory.join(path.as_str()), MAX_SKILL_FILE_BYTES, true)?
+            .ok_or_else(|| PluginError::invalid(format!("missing skill file `{path}`")))?;
+        validate_skill_bytes(path, &bytes)?;
+        total = total.checked_add(bytes.len() as u64).ok_or_else(|| {
+            PluginError::invalid("plugin-shipped skill files exceed the total size limit")
+        })?;
+        if total > MAX_SKILL_TOTAL_BYTES {
+            return Err(PluginError::invalid(format!(
+                "plugin-shipped skill files are {total} bytes, above the {MAX_SKILL_TOTAL_BYTES} byte total limit"
+            )));
+        }
+        files.insert(path.clone(), bytes);
+    }
+    Ok(files)
+}
+
 fn write_package(
     directory: &Path,
     manifest: &PluginManifest,
     wasm: &[u8],
     readme: Option<&[u8]>,
+    skills: &BTreeMap<String, Vec<u8>>,
     record: &InstalledRecord,
 ) -> PluginResult<()> {
     fs::create_dir_all(directory)?;
@@ -576,6 +745,12 @@ fn write_package(
     fsutil::write_atomic(&directory.join(PLUGIN_WASM_FILE), wasm)?;
     if let Some(readme) = readme {
         fsutil::write_atomic(&directory.join(README_FILE), readme)?;
+    }
+    for path in &manifest.skills {
+        let bytes = skills.get(path).ok_or_else(|| {
+            PluginError::invalid(format!("missing plugin-shipped skill file `{path}`"))
+        })?;
+        fsutil::write_atomic(&directory.join(path.as_str()), bytes)?;
     }
     let record_json = serde_json::to_vec_pretty(record).map_err(|error| {
         PluginError::invalid(format!("cannot serialize installed record: {error}"))
@@ -617,6 +792,12 @@ fn read_installed_plugin(path: &Path, expected_id: &str) -> PluginResult<Install
             "installed record effect metadata does not match marketplace.json",
         ));
     }
+    if record.skills != manifest.skills {
+        return Err(PluginError::invalid(
+            "installed record skills do not match marketplace.json",
+        ));
+    }
+    let _ = read_skill_files_from_dir(path, &manifest)?;
     if let Some(asset) = &record.asset {
         validate_asset_filename(asset)?;
     }
@@ -675,10 +856,14 @@ mod tests {
             description: String::new(),
             author: String::new(),
             license: "MIT".to_string(),
+            skills: Vec::new(),
             effect: EffectMetadata {
                 name: "Test Effect".to_string(),
                 description: String::new(),
                 params: Vec::new(),
+                inputs: Vec::new(),
+                output: None,
+                presets: Vec::new(),
             },
         }
     }

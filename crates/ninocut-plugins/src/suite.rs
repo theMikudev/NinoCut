@@ -17,6 +17,8 @@ pub const MAX_SUITE_PLUGINS: usize = 256;
 pub const MAX_SUITE_ASSET_NAME_LEN: usize = 128;
 /// Required file extension for suite release assets.
 pub const SUITE_ASSET_EXTENSION: &str = ".wasm";
+/// Maximum length of a suite plugin project path.
+pub const MAX_SUITE_PATH_LEN: usize = 256;
 
 /// Repository-root `marketplace.json` metadata for a multi-effect suite.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -41,7 +43,10 @@ pub struct SuitePlugin {
     /// Optional safe release asset basename; defaults to `<id>.wasm` when safe.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asset: Option<String>,
-    /// Full `ninocut.plugin/v2` metadata for this effect.
+    /// Optional safe relative plugin project directory (default `""`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Full `ninocut.plugin/v2` or `ninocut.plugin/v3` metadata for this effect.
     pub manifest: PluginManifest,
 }
 
@@ -104,6 +109,9 @@ impl PluginSuite {
         let mut ids = BTreeSet::new();
         let mut assets = BTreeSet::new();
         for entry in &self.plugins {
+            if let Some(path) = &entry.path {
+                validate_suite_path(path)?;
+            }
             entry.manifest.validate()?;
             if !ids.insert(entry.manifest.id.as_str()) {
                 return Err(PluginError::invalid(format!(
@@ -149,6 +157,12 @@ impl PluginSuite {
 }
 
 impl SuitePlugin {
+    /// Returns the plugin project directory prefix, or `""` when omitted.
+    #[must_use]
+    pub fn path_prefix(&self) -> &str {
+        self.path.as_deref().unwrap_or("")
+    }
+
     /// Resolves the release asset name, defaulting to `<id>.wasm` when safe.
     pub fn resolved_asset(&self) -> PluginResult<String> {
         if let Some(asset) = &self.asset {
@@ -198,12 +212,50 @@ pub fn validate_asset_filename(asset: &str) -> PluginResult<()> {
     Ok(())
 }
 
+/// Validates a suite plugin project directory: safe relative path, at most
+/// 256 bytes, no `..`, backslashes, absolute, or drive prefixes.
+pub fn validate_suite_path(path: &str) -> PluginResult<()> {
+    let invalid = || {
+        PluginError::invalid(format!(
+            "suite plugin path `{path}` must be a safe relative directory (no `..`, backslashes, absolute or drive prefixes, at most {MAX_SUITE_PATH_LEN} bytes)"
+        ))
+    };
+    if path.len() > MAX_SUITE_PATH_LEN
+        || path.contains('\\')
+        || path.contains('\0')
+        || path.starts_with('/')
+    {
+        return Err(invalid());
+    }
+    if path.is_empty() {
+        return Ok(());
+    }
+    if path.as_bytes().get(1) == Some(&b':') {
+        return Err(invalid());
+    }
+    for component in path.split('/') {
+        if component.is_empty() || component == "." || component == ".." {
+            return Err(invalid());
+        }
+        if !component
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-'))
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        validate_asset_filename, PluginSuite, SuitePlugin, PLUGIN_SUITE_SCHEMA,
+        validate_asset_filename, validate_suite_path, PluginSuite, SuitePlugin,
+        PLUGIN_SUITE_SCHEMA,
     };
-    use crate::manifest::{EffectMetadata, PluginManifest, PLUGIN_SCHEMA};
+    use crate::manifest::{
+        EffectMetadata, PluginManifest, PLUGIN_SCHEMA, PLUGIN_SCHEMA_V3,
+    };
 
     fn plugin(id: &str) -> PluginManifest {
         PluginManifest {
@@ -214,10 +266,14 @@ mod tests {
             description: String::new(),
             author: String::new(),
             license: "MIT".to_string(),
+            skills: Vec::new(),
             effect: EffectMetadata {
                 name: "Effect".to_string(),
                 description: String::new(),
                 params: Vec::new(),
+                inputs: Vec::new(),
+                output: None,
+                presets: Vec::new(),
             },
         }
     }
@@ -231,6 +287,7 @@ mod tests {
             license: String::new(),
             plugins: vec![SuitePlugin {
                 asset: Some("brightness.wasm".to_string()),
+                path: None,
                 manifest: plugin("com.example.brightness"),
             }],
         }
@@ -263,6 +320,7 @@ mod tests {
         let mut duplicate = suite();
         duplicate.plugins.push(SuitePlugin {
             asset: Some("other.wasm".to_string()),
+            path: None,
             manifest: plugin("com.example.brightness"),
         });
         assert!(duplicate.validate().is_err());
@@ -270,6 +328,7 @@ mod tests {
         let mut duplicate_asset = suite();
         duplicate_asset.plugins.push(SuitePlugin {
             asset: Some("BRIGHTNESS.wasm".to_string()),
+            path: None,
             manifest: plugin("com.example.other"),
         });
         assert!(duplicate_asset.validate().is_err());
@@ -310,6 +369,7 @@ mod tests {
         let mut ordered = suite();
         ordered.plugins.push(SuitePlugin {
             asset: None,
+            path: None,
             manifest: plugin("com.example.contrast"),
         });
         ordered.validate().expect("valid order");
@@ -329,5 +389,29 @@ mod tests {
         )
         .expect("parse suite");
         assert_eq!(parsed.plugin_ids(), ordered.plugin_ids());
+    }
+
+    #[test]
+    fn accepts_v3_nested_manifests_and_safe_paths() {
+        let mut suite = suite();
+        suite.plugins[0].manifest.schema = PLUGIN_SCHEMA_V3.to_string();
+        suite.plugins[0].path = Some("plugins/glow".to_string());
+        assert_eq!(suite.plugins[0].path_prefix(), "plugins/glow");
+        suite.validate().expect("v3 nested manifest with path");
+        let json = serde_json::to_value(&suite).expect("suite JSON");
+        assert_eq!(json["plugins"][0]["path"], "plugins/glow");
+        assert_eq!(json["plugins"][0]["manifest"]["schema"], PLUGIN_SCHEMA_V3);
+
+        for path in ["../escape", "plugins/../glow", "/abs", "a\\b", "C:/drive", "plugins//glow", ""] {
+            if path.is_empty() {
+                assert!(validate_suite_path(path).is_ok());
+            } else {
+                assert!(validate_suite_path(path).is_err(), "unsafe path accepted: {path}");
+            }
+        }
+        assert!(validate_suite_path(&"a".repeat(257)).is_err());
+        let mut bad = suite();
+        bad.plugins[0].path = Some("../escape".to_string());
+        assert!(bad.validate().is_err());
     }
 }

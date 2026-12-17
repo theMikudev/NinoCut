@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::collections::BTreeMap;
+
 use ninocut_plugins::manifest::validate_wasm_header;
 use ninocut_plugins::PluginRegistry;
 
@@ -208,6 +210,166 @@ fn rejects_symlinks_and_corrupt_records() {
         let error = registry
             .install_local(&linked, None)
             .expect_err("symlink rejected");
+        assert_eq!(error.code(), "plugin.unsafe_path");
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn local_install_copies_and_validates_plugin_skills() {
+    let root = common::temp_root("registry-skills");
+    let mut manifest = common::v3_manifest("com.example.skilled", Vec::new());
+    manifest.skills = vec![
+        "SKILL.md".to_string(),
+        "skills/glow/SKILL.md".to_string(),
+    ];
+    let wasm = common::compile_wat(common::V2_DEALLOC_WAT);
+    let source = common::plugin_source(&root, &manifest, &wasm, None);
+    std::fs::create_dir_all(source.join("skills/glow")).unwrap();
+    std::fs::write(source.join("SKILL.md"), "# Root skill\n").unwrap();
+    std::fs::write(source.join("skills/glow/SKILL.md"), "# Glow skill\n").unwrap();
+    let registry = PluginRegistry::new(root.join("registry")).expect("registry");
+    let installed = registry
+        .install_local(&source, Some("1.0.0"))
+        .expect("install skilled plugin");
+    assert_eq!(installed.record.skills, manifest.skills);
+    assert_eq!(
+        installed.read_skills().expect("read skills"),
+        vec![
+            ("SKILL.md".to_string(), "# Root skill\n".to_string()),
+            ("skills/glow/SKILL.md".to_string(), "# Glow skill\n".to_string()),
+        ]
+    );
+    assert_eq!(
+        std::fs::read_to_string(installed.path.join("SKILL.md")).unwrap(),
+        "# Root skill\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(installed.path.join("skills/glow/SKILL.md")).unwrap(),
+        "# Glow skill\n"
+    );
+    let record_text =
+        std::fs::read_to_string(installed.path.join("installed.json")).unwrap();
+    let record_json: serde_json::Value = serde_json::from_str(&record_text).unwrap();
+    assert_eq!(record_json["skills"], serde_json::json!(manifest.skills));
+    let loaded = registry.get("com.example.skilled").expect("get skilled");
+    assert_eq!(loaded.record.skills.len(), 2);
+
+    // Updating replaces skills and omits the record field when empty.
+    let mut replacement = manifest.clone();
+    replacement.skills = Vec::new();
+    let updated = registry
+        .update_from_bytes(&replacement, &wasm, "2.0.0", None, None)
+        .expect("update without skills");
+    assert!(updated.record.skills.is_empty());
+    assert!(!updated.path.join("SKILL.md").exists());
+    assert!(!updated.path.join("skills").exists());
+    let record_text =
+        std::fs::read_to_string(updated.path.join("installed.json")).unwrap();
+    let record_json: serde_json::Value = serde_json::from_str(&record_text).unwrap();
+    assert!(record_json.get("skills").is_none());
+
+    let mut skills = BTreeMap::new();
+    skills.insert("SKILL.md".to_string(), b"# New skill\n".to_vec());
+    let updated = registry
+        .update_from_bytes_with_asset_and_skills(
+            &{
+                let mut m = replacement.clone();
+                m.skills = vec!["SKILL.md".to_string()];
+                m
+            },
+            &wasm,
+            "2.1.0",
+            None,
+            None,
+            None,
+            &skills,
+        )
+        .expect("update with skills");
+    assert_eq!(updated.record.skills, vec!["SKILL.md".to_string()]);
+    assert_eq!(
+        std::fs::read_to_string(updated.path.join("SKILL.md")).unwrap(),
+        "# New skill\n"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn rejects_invalid_skill_files_and_tampering() {
+    let root = common::temp_root("registry-skills-reject");
+    let wasm = common::compile_wat(common::V2_DEALLOC_WAT);
+    let registry = PluginRegistry::new(root.join("registry")).expect("registry");
+
+    let mut missing = common::v3_manifest("com.example.missing-skill", Vec::new());
+    missing.skills = vec!["SKILL.md".to_string()];
+    let source = common::plugin_source(&root, &missing, &wasm, None);
+    let error = registry
+        .install_local(&source, None)
+        .expect_err("missing skill");
+    assert_eq!(error.code(), "plugin.not_found", "{error}");
+
+    let mut empty_manifest = missing.clone();
+    empty_manifest.id = "com.example.empty-skill".to_string();
+    let source = common::plugin_source(&root, &empty_manifest, &wasm, None);
+    std::fs::write(source.join("SKILL.md"), b"").unwrap();
+    assert_eq!(
+        registry.install_local(&source, None).unwrap_err().code(),
+        "plugin.invalid"
+    );
+    std::fs::write(source.join("SKILL.md"), [0xffu8, 0xfe]).unwrap();
+    assert_eq!(
+        registry.install_local(&source, None).unwrap_err().code(),
+        "plugin.invalid"
+    );
+    std::fs::write(source.join("SKILL.md"), vec![b'a'; 256 * 1024 + 1]).unwrap();
+    assert_eq!(
+        registry.install_local(&source, None).unwrap_err().code(),
+        "plugin.invalid"
+    );
+
+    let mut unsafe_manifest = missing.clone();
+    unsafe_manifest.id = "com.example.unsafe-skill".to_string();
+    unsafe_manifest.skills = vec!["../SKILL.md".to_string()];
+    assert!(unsafe_manifest.validate().is_err());
+
+    let mut total_manifest = common::v3_manifest("com.example.total-skill", Vec::new());
+    total_manifest.skills = (0..5)
+        .map(|index| format!("skills/s{index}/SKILL.md"))
+        .collect();
+    let source = common::plugin_source(&root, &total_manifest, &wasm, None);
+    for index in 0..5 {
+        let directory = source.join(format!("skills/s{index}"));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("SKILL.md"), vec![b'a'; 256 * 1024]).unwrap();
+    }
+    let error = registry
+        .install_local(&source, None)
+        .expect_err("total skill size");
+    assert_eq!(error.code(), "plugin.invalid");
+
+    let mut tamper_manifest = common::v3_manifest("com.example.tamper-skill", Vec::new());
+    tamper_manifest.skills = vec!["SKILL.md".to_string()];
+    let source = common::plugin_source(&root, &tamper_manifest, &wasm, None);
+    std::fs::write(source.join("SKILL.md"), "# tamper test\n").unwrap();
+    let installed = registry
+        .install_local(&source, None)
+        .expect("install tamper fixture");
+    std::fs::remove_file(installed.path.join("SKILL.md")).unwrap();
+    assert_eq!(
+        registry.get("com.example.tamper-skill").unwrap_err().code(),
+        "plugin.not_found"
+    );
+
+    #[cfg(unix)]
+    {
+        let mut symlink_manifest = common::v3_manifest("com.example.symlink-skill", Vec::new());
+        symlink_manifest.skills = vec!["SKILL.md".to_string()];
+        let source = common::plugin_source(&root, &symlink_manifest, &wasm, None);
+        std::fs::write(root.join("real-skill.md"), "# real\n").unwrap();
+        std::os::unix::fs::symlink(root.join("real-skill.md"), source.join("SKILL.md")).unwrap();
+        let error = registry
+            .install_local(&source, None)
+            .expect_err("symlink skill");
         assert_eq!(error.code(), "plugin.unsafe_path");
     }
     let _ = std::fs::remove_dir_all(root);

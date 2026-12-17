@@ -594,17 +594,27 @@ fn fixture_manifest() -> PluginManifest {
         description: "Gaussian blur effect".to_string(),
         author: "Example".to_string(),
         license: "MIT".to_string(),
+        skills: Vec::new(),
         effect: EffectMetadata {
             name: "Blur".to_string(),
             description: "Gaussian blur".to_string(),
             params: vec![EffectParam {
                 name: "radius".to_string(),
                 param_type: "float".to_string(),
-                default: 0.5,
+                default: serde_json::json!(0.5),
                 min: Some(0.0),
                 max: Some(1.0),
                 description: "Blur radius".to_string(),
+                label: None,
+                group: None,
+                unit: None,
+                ui: None,
+                options: Vec::new(),
+                animatable: true,
             }],
+            inputs: Vec::new(),
+            output: None,
+            presets: Vec::new(),
         },
     };
     manifest.validate().expect("valid manifest");
@@ -641,10 +651,12 @@ fn fixture_suite() -> PluginSuite {
         plugins: vec![
             SuitePlugin {
                 asset: Some("brightness.wasm".to_string()),
+                path: None,
                 manifest: fixture_manifest(),
             },
             SuitePlugin {
                 asset: None,
+                path: None,
                 manifest: PluginManifest {
                     id: "com.example.contrast".to_string(),
                     name: "Contrast Pro".to_string(),
