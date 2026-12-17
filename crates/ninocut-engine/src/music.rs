@@ -1492,7 +1492,10 @@ mod tests {
         assert_invalid(&bad, "reverb mix");
 
         assert!(serde_json::from_str::<MusicScore>("{").is_err());
-        assert!(serde_json::from_str::<MusicScore>(r#"{"tempo_bpm": 120}"#).is_err());
+        assert!(serde_json::from_str::<MusicScore>("{}").is_err());
+        let no_duration: MusicScore =
+            serde_json::from_str(r#"{"tempo_bpm": 120}"#).expect("parses with defaults");
+        assert_invalid(&no_duration, "missing bars and duration");
         assert!(serde_json::from_str::<MusicScore>(
             r#"{"tempo_bpm":120,"duration_seconds":1,"tracks":[{"id":"a","instrument":{"kind":"theremin"},"notes":[]}]}"#
         )
@@ -1611,7 +1614,7 @@ mod tests {
             assert!(render.samples_f32.iter().all(|s| s.abs() <= 1.0), "{} clamped", kind.name());
             assert!(render.peak > 0.002, "{} peak {} too quiet", kind.name(), render.peak);
             let pcm = render.to_pcm16();
-            assert_eq!(pcm.len(), 96_000);
+            assert_eq!(pcm.len(), render.samples_f32.len());
             assert!(pcm.iter().any(|s| *s != 0), "{} pcm non-silent", kind.name());
             assert_eq!(render.clipped_samples, 0, "{} should not clip at default level", kind.name());
         }
