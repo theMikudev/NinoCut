@@ -1886,7 +1886,7 @@ mod tests {
             &encode_ogg_opus(&stereo_audio, 60).unwrap(),
             0x1122_3344,
         );
-        let multiplexed = interleave_pages(&[first_stream, second_stream]);
+        let multiplexed = interleave_pages(&[first_stream, second_stream.clone()]);
         assert_eq!(
             ogg_stream_serials(&multiplexed).unwrap(),
             vec![OGG_DEFAULT_SERIAL, 0x1122_3344]
