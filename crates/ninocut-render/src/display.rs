@@ -35,8 +35,10 @@
 //! * Effects are evaluated on a node's composed content through a
 //!   region-bounded offscreen buffer derived from target-space content bounds
 //!   expanded by each effect's kernel reach and clipped to the render target,
-//!   so they cannot leak outside the target. See [`LayerEffect`] for the
-//!   deterministic kernels and region rules.
+//!   preserving the target-sized result including clamped box-blur tails at
+//!   the right/bottom target edges. Groups with nested effects fall back to a
+//!   target-sized buffer. See [`LayerEffect`] for the deterministic kernels
+//!   and region rules.
 
 use std::sync::Arc;
 
@@ -513,10 +515,12 @@ fn rect_is_finite(rect: Rect) -> bool {
 ///
 /// Effects are evaluated on a straight-alpha offscreen buffer bounded to the
 /// layer's target-space content bounds expanded by each effect's kernel reach
-/// in declaration order and clipped to the render target. The buffer is
-/// equivalent to a transparent, target-sized buffer: pixels outside the
-/// bounded region stay transparent and are not composited, while clamping at
-/// the render-target edge is identical.
+/// in declaration order and clipped to the render target. The path is
+/// bit-identical to a transparent, target-sized buffer: exact kernel reach is
+/// evaluated in the bounded region, one extra right/bottom sample captures
+/// constant floating-point sliding-sum tails that are clamped into the
+/// remaining target, and paint groups with nested effects fall back to a
+/// target-sized buffer. Clamping at the render-target edge is unchanged.
 ///
 /// * [`LayerEffect::Blur`] applies a separable three-pass box blur to the
 ///   premultiplied colour and alpha. The requested radius is expressed in

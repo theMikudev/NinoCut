@@ -122,8 +122,9 @@ impl Renderer {
     /// Display lists containing any [`LayerEffect`] are rejected with
     /// [`RenderError::RegionUnsupported`] on the CPU backend: effects run on
     /// region-bounded offscreen buffers derived from full layer content
-    /// bounds, so content outside the requested crop can influence pixels
-    /// inside it.
+    /// bounds (with deterministic box-blur tail extrapolation and a
+    /// target-sized fallback for nested effect groups), so content outside the
+    /// requested crop can influence pixels inside it.
     pub fn render_region(
         &self,
         display: &DisplayList,

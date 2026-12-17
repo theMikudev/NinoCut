@@ -19,10 +19,14 @@
 //! bounds for paint groups) intersected with the target, then expands by each
 //! effect's kernel reach in declaration order: three box passes for blur or
 //! glow, the same blur reach plus the quantized shadow offset for a shadow,
-//! and no expansion for color adjust. Kernels and compositing only touch that
-//! region; pixels outside it are transparent in a target-sized buffer and are
-//! skipped when compositing back. The kernels are three separable box passes;
-//! the radius mapping and quantization are documented on
+//! and no expansion for color adjust. Kernel work stays inside that region,
+//! plus one extra right/bottom sample when within the target to capture the
+//! constant sliding-sum tails produced by the box filter; compositing copies
+//! the region and clamps those tails into the remaining right/bottom target
+//! area, while left/top pixels remain transparent. Paint groups whose
+//! descendants also carry effects fall back to a target-sized buffer because
+//! nested kernels can propagate each other's tails. The kernels are three
+//! separable box passes; the radius mapping and quantization are documented on
 //! [crate::display::LayerEffect]. Output stays bit-identical to the
 //! full-target algorithm, including transparent padding and target-edge
 //! clamping. Blurred results are not cached inside this renderer: repeated
