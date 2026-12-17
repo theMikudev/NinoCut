@@ -309,8 +309,11 @@ fn jpeg_sof_precision(bytes: &[u8]) -> Result<u8, CodecError> {
 
 fn scale_lossless_sample(value: u16, precision: u8) -> u8 {
     let maximum = (1u32 << precision) - 1;
-    let clamped = u32::from(value).min(maximum);
-    ((clamped * 255 + maximum / 2) / maximum) as u8
+    // Lossless difference reconstruction is modulo 2^precision. The decoder
+    // widens that arithmetic to 16 bits, so mask back to the sample precision
+    // before scaling to 8 bits.
+    let sample = u32::from(value) & maximum;
+    ((sample * 255 + maximum / 2) / maximum) as u8
 }
 
 /// Probe JPEG metadata without decoding the pixel buffer.

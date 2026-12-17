@@ -35,7 +35,7 @@
 - Format: baseline JPEG, 16x8, 4 components (Y/Cb/Cr/K with Adobe APP14
   transform 2).
 - SHA-256: 2BDC7EC156DC8E810C0F579B8B41A93B547465123F89B1370507B6BBBA8F3674
-- Purpose: deterministic offline Adobe YCCK/AAPP14 transform decode fixture;
+- Purpose: deterministic offline Adobe YCCK/APP14 transform decode fixture;
   left 8x8 block targets RGB (200, 120, 40) and right 8x8 block targets
   (40, 120, 200) within `<= 6` per channel.
 

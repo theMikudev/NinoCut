@@ -81,6 +81,16 @@ fn webp_lossy_round_trip_is_deterministic_and_bounded() {
     }
     assert_eq!(center[3], 255);
 
+    let alpha_source = solid_frame(8, 8, [20, 40, 60, 128]);
+    let alpha_encoded = encode_webp_lossy(&alpha_source, 90).unwrap();
+    let alpha_frames = decode_webp_frames(&alpha_encoded).unwrap();
+    let alpha_pixel = pixel_at(&alpha_frames[0], 4, 4);
+    assert_eq!(alpha_pixel[3], 128, "lossy WebP alpha must round-trip");
+    for (channel, expected) in [20i32, 40, 60].into_iter().enumerate() {
+        let difference = (i32::from(alpha_pixel[channel]) - expected).abs();
+        assert!(difference <= 30, "lossy alpha colour drifted: {difference}");
+    }
+
     assert!(matches!(
         encode_webp_lossy(&frame, 0).unwrap_err(),
         CodecError::Encode(_)
