@@ -393,12 +393,12 @@ mod tests {
 
     #[test]
     fn accepts_v3_nested_manifests_and_safe_paths() {
-        let mut suite = suite();
-        suite.plugins[0].manifest.schema = PLUGIN_SCHEMA_V3.to_string();
-        suite.plugins[0].path = Some("plugins/glow".to_string());
-        assert_eq!(suite.plugins[0].path_prefix(), "plugins/glow");
-        suite.validate().expect("v3 nested manifest with path");
-        let json = serde_json::to_value(&suite).expect("suite JSON");
+        let mut v3_suite = suite();
+        v3_suite.plugins[0].manifest.schema = PLUGIN_SCHEMA_V3.to_string();
+        v3_suite.plugins[0].path = Some("plugins/glow".to_string());
+        assert_eq!(v3_suite.plugins[0].path_prefix(), "plugins/glow");
+        v3_suite.validate().expect("v3 nested manifest with path");
+        let json = serde_json::to_value(&v3_suite).expect("suite JSON");
         assert_eq!(json["plugins"][0]["path"], "plugins/glow");
         assert_eq!(json["plugins"][0]["manifest"]["schema"], PLUGIN_SCHEMA_V3);
 
