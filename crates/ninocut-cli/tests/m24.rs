@@ -1087,7 +1087,12 @@ fn render_dry_run_plan_does_not_write_output() {
         ],
     );
     assert_eq!(plan["dry_run"], true);
-    assert_eq!(plan["output"], common::display_canonical(&nested_output));
+    let expected_nested = std::fs::canonicalize(&root)
+        .unwrap()
+        .join("nested")
+        .join("dir")
+        .join("plan.mp4");
+    assert_eq!(plan["output"], common::display_canonical(&expected_nested));
     assert_eq!(plan["format"], "mp4");
     assert_eq!(plan["video_codec"], "h264");
     assert_eq!(plan["audio_codec"], "aac");
