@@ -818,18 +818,34 @@ fn render_gif_webm_webp_and_audio_combinations() {
         vec!["--audio", tone_str.as_str()],
         vec!["--normalize-audio"],
         vec!["--audio-bitrate", "96"],
-        vec!["--split", "2"],
     ];
     for args in error_cases {
         let mut command: Vec<&str> = vec!["render", "start", "--output", bad_gif_str.as_str()];
-        if args.contains(&"--split") {
-            command.extend(["--frames", "0:2"]);
-        } else {
-            command.extend(["--frame", "0"]);
-        }
+        command.extend(["--frame", "0"]);
         command.extend(args);
         err(&session, &command, "invalid_argument");
     }
+    let split_gif_path = root.join("split.gif");
+    let split_gif = ok(
+        &session,
+        &[
+            "render",
+            "start",
+            "--output",
+            &path_str(&split_gif_path),
+            "--frames",
+            "0:2",
+            "--fps",
+            "10",
+            "--split",
+            "2",
+            "--backend",
+            "cpu",
+        ],
+    );
+    assert_eq!(split_gif["split_jobs"], 2);
+    assert_eq!(split_gif["frames"], 2);
+    assert!(split_gif_path.is_file());
 
     let webp_path = root.join("output.webp");
     let webp = ok(
@@ -972,13 +988,14 @@ fn render_gif_webm_webp_and_audio_combinations() {
     assert_eq!(silent["video_codec"], "vp9");
     assert!(silent["audio_codec"].is_null());
     assert!(silent_webm.is_file());
-    err(
+    let split_webm_path = root.join("split.webm");
+    let split_webm = ok(
         &session,
         &[
             "render",
             "start",
             "--output",
-            &path_str(&root.join("split.webm")),
+            &path_str(&split_webm_path),
             "--frames",
             "0:2",
             "--split",
@@ -986,8 +1003,11 @@ fn render_gif_webm_webp_and_audio_combinations() {
             "--backend",
             "cpu",
         ],
-        "invalid_argument",
     );
+    assert_eq!(split_webm["format"], "webm");
+    assert_eq!(split_webm["split_jobs"], 2);
+    assert_eq!(split_webm["frames"], 2);
+    assert!(split_webm_path.is_file());
 }
 
 #[test]
@@ -1248,13 +1268,14 @@ fn render_dry_run_plan_does_not_write_output() {
         ],
         "invalid_argument",
     );
-    err(
+    let split_plan_path = root.join("bad-dry.webm");
+    let split_plan = ok(
         &session,
         &[
             "render",
             "start",
             "--output",
-            &path_str(&root.join("bad-dry.webm")),
+            &path_str(&split_plan_path),
             "--frames",
             "0:2",
             "--split",
@@ -1263,8 +1284,12 @@ fn render_dry_run_plan_does_not_write_output() {
             "cpu",
             "--dry-run",
         ],
-        "invalid_argument",
     );
+    assert_eq!(split_plan["dry_run"], true);
+    assert_eq!(split_plan["format"], "webm");
+    assert_eq!(split_plan["split_jobs"], 2);
+    assert_eq!(split_plan["split_chunks"].as_array().unwrap().len(), 2);
+    assert!(!split_plan_path.exists());
     err(
         &session,
         &[

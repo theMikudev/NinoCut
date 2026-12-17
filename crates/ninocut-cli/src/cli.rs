@@ -542,6 +542,114 @@ pub enum CodecCommand {
     /// List native codec/container support, encode/decode availability, limits, and render outputs.
     Capabilities,
 
+    /// Report native hardware codec acceleration availability (global, no session).
+    Hardware,
+
+    /// Encode a PNG sequence as a VP8 IVF stream.
+    Vp8 {
+        /// Directory containing frame-000000.png, ...
+        input: PathBuf,
+
+        /// Destination IVF file (must end in .ivf).
+        output: PathBuf,
+
+        /// Frame rate as an integer or fraction.
+        #[arg(long, default_value = "30", value_name = "RATE")]
+        fps: String,
+
+        /// Quality 1..=100 (higher is better).
+        #[arg(long, default_value_t = 80, value_name = "QUALITY")]
+        quality: u8,
+    },
+
+    /// Encode a PNG sequence as an AV1 IVF stream.
+    Av1 {
+        /// Directory containing frame-000000.png, ...
+        input: PathBuf,
+
+        /// Destination IVF file (must end in .ivf).
+        output: PathBuf,
+
+        /// Frame rate as an integer or fraction.
+        #[arg(long, default_value = "30", value_name = "RATE")]
+        fps: String,
+
+        /// Quality 1..=100 (higher is better).
+        #[arg(long, default_value_t = 80, value_name = "QUALITY")]
+        quality: u8,
+    },
+
+    /// Encode a PNG sequence as an HEVC Main-profile Annex-B elementary stream.
+    Hevc {
+        /// Directory containing frame-000000.png, ...
+        input: PathBuf,
+
+        /// Destination HEVC Annex-B file (must end in .hevc).
+        output: PathBuf,
+
+        /// Frame rate as an integer or fraction.
+        #[arg(long, default_value = "30", value_name = "RATE")]
+        fps: String,
+
+        /// Quality 1..=100 (higher is better).
+        #[arg(long, default_value_t = 80, value_name = "QUALITY")]
+        quality: u8,
+    },
+
+    /// Encode a PNG sequence as a single-video-track QuickTime ProRes MOV.
+    Prores {
+        /// Directory containing frame-000000.png, ...
+        input: PathBuf,
+
+        /// Destination MOV file (must end in .mov).
+        output: PathBuf,
+
+        /// Frame rate as an integer or fraction.
+        #[arg(long, default_value = "30", value_name = "RATE")]
+        fps: String,
+
+        /// ProRes profile: proxy, lt, standard, 422, 422hq, 4444, or 4444xq.
+        #[arg(
+            long,
+            default_value = "422hq",
+            value_name = "PROFILE",
+            value_parser = clap::builder::PossibleValuesParser::new([
+                "proxy", "lt", "standard", "422", "422hq", "4444", "4444xq"
+            ])
+        )]
+        profile: String,
+    },
+
+    /// Encode a PNG sequence as an Ogg Theora (.ogv) stream.
+    Theora {
+        /// Directory containing frame-000000.png, ...
+        input: PathBuf,
+
+        /// Destination Ogg Theora file (must end in .ogv).
+        output: PathBuf,
+
+        /// Frame rate as an integer or fraction.
+        #[arg(long, default_value = "30", value_name = "RATE")]
+        fps: String,
+
+        /// Quality 1..=100 (higher is better).
+        #[arg(long, default_value_t = 80, value_name = "QUALITY")]
+        quality: u8,
+    },
+
+    /// Encode PCM16 WAV as HE-AAC v1 ADTS, or decode HE-AAC ADTS to PCM16 WAV.
+    Heaac {
+        /// Source WAV or HE-AAC ADTS (.aac) file.
+        input: PathBuf,
+
+        /// Destination HE-AAC ADTS (.aac) or WAV file (must pair with the source format).
+        output: PathBuf,
+
+        /// HE-AAC bitrate in kbps 8..=192 (encode only; default 96).
+        #[arg(long, default_value_t = 96, value_name = "KBPS")]
+        bitrate: u32,
+    },
+
     /// Encode a PNG sequence as a native H.264 MP4 with AAC-LC or PCM audio.
     H264 {
         /// Directory containing frame-000000.png, ...
@@ -634,15 +742,15 @@ pub enum CodecCommand {
         audio: Option<PathBuf>,
     },
 
-    /// Decode an MJPEG AVI, native MP4/WebM, animated GIF, WebP, or JPEG into a PNG sequence.
+    /// Decode a native video/image container into a numbered PNG sequence.
     Frames {
-        /// Source AVI, MP4, WebM, GIF, WebP, or JPEG file.
+        /// Source AVI, MP4, WebM, Matroska, IVF, HEVC, ProRes MOV, Ogg Theora, GIF, WebP, PNG, or JPEG file.
         input: PathBuf,
 
         /// Destination frame directory.
         output: PathBuf,
 
-        /// Optional destination WAV for the source's PCM audio stream (not supported for GIF/WebP/JPEG).
+        /// Optional destination WAV for audio from containers with audio (MP4/AVI/WebM/Matroska only).
         #[arg(long, value_name = "FILE")]
         audio: Option<PathBuf>,
     },
@@ -690,46 +798,79 @@ pub enum CodecCommand {
         quality: u8,
     },
 
-    /// Encode PCM16 WAV to Ogg Opus, or decode Ogg Opus/Vorbis to PCM16 WAV.
+    /// Encode PCM16 WAV to Ogg Opus or Vorbis, or decode Ogg Opus/Vorbis to PCM16 WAV.
     Ogg {
         /// Source WAV or Ogg (.ogg/.opus) file.
         input: PathBuf,
 
-        /// Destination Ogg Opus (.ogg/.opus) or WAV file (must pair with the source format).
+        /// Destination Ogg (.ogg/.opus) or WAV file (must pair with the source format).
         output: PathBuf,
 
-        /// Opus quality 1..=100 (encode only; default 80).
+        /// Ogg audio quality 1..=100 (encode only; default 80).
         #[arg(long, default_value_t = 80, value_name = "QUALITY")]
         quality: u8,
+
+        /// Ogg codec for encoding: opus or vorbis.
+        #[arg(
+            long,
+            default_value = "opus",
+            value_name = "CODEC",
+            value_parser = clap::builder::PossibleValuesParser::new(["opus", "vorbis"])
+        )]
+        codec: String,
     },
 
     /// Convert a still image or audio file; output extension selects the target format.
     Convert {
-        /// Source media file (image: PNG/JPEG/WebP/GIF first frame; audio: WAV/MP3/FLAC/Ogg Opus/Vorbis).
+        /// Source media file (image: PNG/JPEG/WebP/GIF first frame; audio: WAV/MP3/FLAC/Ogg Opus/Vorbis/HE-AAC ADTS).
         input: PathBuf,
 
-        /// Destination media file (image: .png/.jpg/.jpeg/.webp; audio: .wav/.mp3/.flac/.ogg/.opus).
+        /// Destination media file (image: .png/.jpg/.jpeg/.webp; audio: .wav/.mp3/.flac/.ogg/.opus/.aac).
         output: PathBuf,
 
-        /// Quality 1..=100 for JPEG (default 85) or Ogg Opus (default 80) targets only.
+        /// Quality 1..=100 for JPEG (default 85) or Ogg (default 80) targets only.
         #[arg(long, value_name = "QUALITY")]
         quality: Option<u8>,
 
-        /// Bitrate in kbps for MP3 targets only (32..=320, default 192).
+        /// Bitrate in kbps for MP3 (32..=320, default 192) or HE-AAC .aac (8..=192, default 96) targets only.
         #[arg(long, value_name = "KBPS")]
         bitrate: Option<u32>,
+
+        /// Ogg codec for Ogg targets: opus (default) or vorbis.
+        #[arg(
+            long,
+            value_name = "CODEC",
+            value_parser = clap::builder::PossibleValuesParser::new(["opus", "vorbis"])
+        )]
+        codec: Option<String>,
     },
 
-    /// Convert a PNG still to lossless WebP, or decode a WebP first frame to PNG.
+    /// Encode a PNG still or sequence as WebP, or decode a WebP first frame to PNG.
     Webp {
-        /// Source PNG or WebP file.
+        /// Source PNG file, PNG sequence directory, or WebP file.
         input: PathBuf,
 
         /// Destination WebP or PNG file (must pair with the source format).
         output: PathBuf,
+
+        /// Animation frame rate as an integer or fraction (PNG sequence only; default 30).
+        #[arg(long, default_value = "30", value_name = "RATE")]
+        fps: String,
+
+        /// Quality 1..=100 for lossy output (default 80).
+        #[arg(long, default_value_t = 80, value_name = "QUALITY")]
+        quality: u8,
+
+        /// Encode lossy WebP instead of lossless.
+        #[arg(long)]
+        lossy: bool,
+
+        /// Play a WebP animation once instead of looping forever.
+        #[arg(long)]
+        once: bool,
     },
 
-    /// Encode PCM16 WAV to CBR MP3, or decode MP3 to PCM16 WAV.
+    /// Encode PCM16 WAV to CBR/VBR MP3, or decode MP3 to PCM16 WAV.
     Mp3 {
         /// Source WAV or MP3 file.
         input: PathBuf,
@@ -737,12 +878,25 @@ pub enum CodecCommand {
         /// Destination MP3 or WAV file (must pair with the source format).
         output: PathBuf,
 
-        /// MP3 CBR bitrate in kbps (32..=320, encode only).
-        #[arg(long, default_value_t = 192, value_name = "KBPS")]
-        bitrate: u32,
+        /// MP3 mode: cbr or vbr (encode only; default cbr).
+        #[arg(
+            long,
+            default_value = "cbr",
+            value_name = "MODE",
+            value_parser = clap::builder::PossibleValuesParser::new(["cbr", "vbr"])
+        )]
+        mode: String,
+
+        /// MP3 CBR bitrate in kbps 32..=320 (encode only; default 192; incompatible with --mode vbr).
+        #[arg(long, value_name = "KBPS")]
+        bitrate: Option<u32>,
+
+        /// MP3 VBR LAME quality 0..=9, 0 best / 9 smallest (encode only; default 4; incompatible with --mode cbr).
+        #[arg(long, value_name = "QUALITY")]
+        quality: Option<u8>,
     },
 
-    /// Encode PCM16 WAV to lossless FLAC, or decode FLAC to PCM16 WAV.
+    /// Encode PCM WAV (8/16/24-bit, 1-8 channels, 8-192 kHz) to lossless FLAC, or decode FLAC to WAV.
     Flac {
         /// Source WAV or FLAC file.
         input: PathBuf,
@@ -757,6 +911,13 @@ impl CodecCommand {
         match self {
             Self::Probe { .. } => "codec.probe",
             Self::Capabilities => "codec.capabilities",
+            Self::Hardware => "codec.hardware",
+            Self::Vp8 { .. } => "codec.vp8",
+            Self::Av1 { .. } => "codec.av1",
+            Self::Hevc { .. } => "codec.hevc",
+            Self::Prores { .. } => "codec.prores",
+            Self::Theora { .. } => "codec.theora",
+            Self::Heaac { .. } => "codec.heaac",
             Self::H264 { .. } => "codec.h264",
             Self::Webm { .. } => "codec.webm",
             Self::Mp4 { .. } => "codec.mp4",
@@ -1245,13 +1406,8 @@ pub enum RenderCommand {
         #[arg(long, default_value = "auto", value_name = "BACKEND")]
         backend: String,
 
-        /// Render the range in N parallel worker processes and merge frames in order (MP4 output only).
-        #[arg(
-            long,
-            visible_alias = "split-jobs",
-            value_name = "JOBS",
-            conflicts_with = "frame"
-        )]
+        /// Render the range in N parallel worker processes, merge frames in order, and encode the target format.
+        #[arg(long, visible_alias = "split-jobs", value_name = "JOBS")]
         split: Option<u32>,
 
         /// Fail with a typed error when the render reports any warning.
@@ -1274,19 +1430,21 @@ pub enum RenderCommand {
         )]
         encoding_preset: Option<String>,
 
-        /// Deterministically normalize audio loudness before encoding (not supported for GIF/WebP).
+        /// Deterministically normalize audio loudness before encoding (linear gain + peak ceiling; not supported for silent formats).
         #[arg(long)]
         normalize_audio: bool,
 
-        /// Target integrated loudness for --normalize-audio (peak ceiling is fixed at -1 dBFS).
+        /// Enable dynamic mastering for MP4/WebM with audio (multiband compressor + target LUFS + true-peak limiter).
+        #[arg(long)]
+        mastering: bool,
+
+        /// Target integrated loudness for --normalize-audio or --mastering (default -14 LUFS; range -70..=-5).
         #[arg(
             long,
-            default_value_t = -14.0,
             value_name = "LUFS",
-            allow_hyphen_values = true,
-            requires = "normalize_audio"
+            allow_hyphen_values = true
         )]
-        target_lufs: f32,
+        target_lufs: Option<f32>,
 
         /// Validate and report the render plan as JSON/human output without writing media or creating output directories.
         #[arg(long)]
@@ -1562,10 +1720,53 @@ pub enum AudioCommand {
         sample_rate: u32,
     },
 
-    /// Analyze a WAV, MP3, FLAC, or media-container audio stream.
+    /// Analyze a WAV, MP3, FLAC, Ogg, HE-AAC ADTS, or media-container audio stream.
     Analyze {
         /// Input audio or media file inside the session folder.
         input: PathBuf,
+    },
+
+    /// Render a ninocut.music/v1 score JSON to deterministic stereo PCM16 WAV.
+    Compose {
+        /// Music score JSON file inside the session folder.
+        #[arg(long, value_name = "FILE")]
+        score: PathBuf,
+
+        /// Destination WAV file inside the session folder.
+        #[arg(long, value_name = "FILE")]
+        output: PathBuf,
+    },
+
+    /// List the built-in deterministic music instruments (global, no session).
+    Instruments,
+
+    /// Apply dynamic mastering (multiband compressor + true-peak limiter) and write PCM16 WAV.
+    Master {
+        /// Input audio or media file inside the session folder.
+        input: PathBuf,
+
+        /// Destination WAV file inside the session folder.
+        output: PathBuf,
+
+        /// Optional session-contained MasteringConfig JSON file.
+        #[arg(long, value_name = "FILE")]
+        config: Option<PathBuf>,
+
+        /// Target integrated loudness in LUFS (-70..=-5).
+        #[arg(long, value_name = "LUFS", allow_hyphen_values = true)]
+        target_lufs: Option<f32>,
+
+        /// True-peak limiter ceiling in dBFS (-20..=0).
+        #[arg(long, value_name = "DB", allow_hyphen_values = true)]
+        ceiling_dbfs: Option<f32>,
+
+        /// Disable the 3-band multiband compressor.
+        #[arg(long)]
+        no_multiband: bool,
+
+        /// Output gain in dB (-60..=24).
+        #[arg(long, value_name = "DB", allow_hyphen_values = true)]
+        output_gain_db: Option<f32>,
     },
 }
 
@@ -1574,6 +1775,9 @@ impl AudioCommand {
         match self {
             Self::Synth { .. } => "audio.synth",
             Self::Analyze { .. } => "audio.analyze",
+            Self::Compose { .. } => "audio.compose",
+            Self::Instruments => "audio.instruments",
+            Self::Master { .. } => "audio.master",
         }
     }
 }

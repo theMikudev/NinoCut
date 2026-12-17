@@ -183,7 +183,7 @@ fn codec_capabilities_report_m25_formats_limits_and_render_outputs() {
         .unwrap();
     assert_eq!(vorbis["container_format"], "ogg");
     assert_eq!(vorbis["kind"], "audio");
-    assert_eq!(vorbis["encode"], false);
+    assert_eq!(vorbis["encode"], true);
     assert_eq!(vorbis["decode"], true);
     assert_eq!(vorbis["limits"]["max_bytes"], 268_435_456u64);
     assert_eq!(vorbis["limits"]["max_pcm_samples"], 64_000_000u64);

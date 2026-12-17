@@ -6,12 +6,15 @@ use ninocut_anim::TrackKind;
 use ninocut_codec::AudioBuffer;
 use ninocut_core::{ErrorCode, ErrorInfo, Time};
 use ninocut_engine::{
-    analyze_audio, synthesize, SfxPreset, SynthSource, SynthSpec, Waveform,
+    analyze_audio, master_audio, music_instruments, render_music_score, synthesize, validate_score,
+    AudioAnalysis, MasteringConfig, MusicScore, SfxPreset, SynthSource, SynthSpec, Waveform,
 };
 use serde_json::json;
 
 use crate::cli::{AudioCommand, AudioPresetArg, AudioWaveformArg};
-use crate::editor::common::{engine_error, load_project, project_payload, ProjectArg};
+use crate::editor::common::{
+    engine_error, load_project, project_payload, read_session_text_file, ProjectArg,
+};
 use crate::output::Output;
 
 fn waveform_from_arg(value: AudioWaveformArg) -> Waveform {
@@ -49,11 +52,87 @@ fn source_label(source: SynthSource) -> &'static str {
     }
 }
 
-fn pcm16_to_f32(samples: &[i16]) -> Vec<f32> {
-    samples
+fn analyze_extended_audio(
+    audio: &ninocut_codec::FlacAudio,
+) -> Result<(Vec<f32>, AudioAnalysis), ErrorInfo> {
+    let channels = audio.channels;
+    if channels == 0 {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "audio analyze received zero channels",
+        ));
+    }
+    let samples = crate::extended_audio_to_f32(audio).map_err(crate::codec_error)?;
+    if channels <= 2 {
+        let analysis =
+            analyze_audio(&samples, audio.sample_rate, channels).map_err(engine_error)?;
+        return Ok((samples, analysis));
+    }
+    // Engine loudness analysis is defined for mono/stereo. For multichannel
+    // files accepted by extended FLAC/Ogg decode, compute exact sample-level
+    // metrics across all channels and approximate gated loudness from a
+    // deterministic alternating-channel stereo fold-down.
+    let channel_count = usize::from(channels);
+    let frames = samples.len() / channel_count;
+    let mut folded = Vec::with_capacity(frames * 2);
+    let pairs = (channels as f32 / 2.0).max(1.0);
+    for frame in 0..frames {
+        let mut left = 0.0f32;
+        let mut right = 0.0f32;
+        for channel in 0..channel_count {
+            let sample = samples[frame * channel_count + channel];
+            if channel % 2 == 0 {
+                left += sample;
+            } else {
+                right += sample;
+            }
+        }
+        folded.push(left / pairs);
+        folded.push(right / pairs);
+    }
+    let mut analysis = analyze_audio(&folded, audio.sample_rate, 2).map_err(engine_error)?;
+    let finite: Vec<f32> = samples
         .iter()
-        .map(|sample| f32::from(*sample) / 32768.0)
-        .collect()
+        .map(|sample| if sample.is_finite() { *sample } else { 0.0 })
+        .collect();
+    let peak = finite.iter().fold(0.0f32, |max, sample| max.max(sample.abs()));
+    let floor = 10f32.powf(-120.0 / 20.0);
+    let peak_dbfs = if peak <= floor {
+        -120.0
+    } else {
+        20.0 * peak.log10()
+    };
+    let sum_squares: f64 = finite
+        .iter()
+        .map(|sample| f64::from(*sample) * f64::from(*sample))
+        .sum();
+    let rms = if finite.is_empty() {
+        0.0
+    } else {
+        (sum_squares / finite.len() as f64).sqrt() as f32
+    };
+    let rms_dbfs = if rms <= floor {
+        -120.0
+    } else {
+        20.0 * rms.log10()
+    };
+    let clipped_samples = finite
+        .iter()
+        .filter(|sample| sample.abs() >= 1.0)
+        .count();
+    analysis.sample_rate = audio.sample_rate;
+    analysis.channels = channels;
+    analysis.frames = frames;
+    analysis.duration_seconds = if audio.sample_rate == 0 {
+        0.0
+    } else {
+        frames as f64 / f64::from(audio.sample_rate)
+    };
+    analysis.peak_dbfs = peak_dbfs;
+    analysis.rms_dbfs = rms_dbfs;
+    analysis.clipped_samples = clipped_samples;
+    analysis.clipping = clipped_samples > 0;
+    Ok((samples, analysis))
 }
 
 pub fn dispatch(
@@ -172,23 +251,13 @@ pub fn dispatch(
             let bytes = std::fs::read(&source)
                 .map_err(|error| ErrorInfo::io("read audio input", error))?;
             let format = ninocut_codec::probe_path(&source).map_err(crate::codec_error)?;
-            let (audio, format_label) = decode_audio_for_analysis(format, &bytes)?;
-            let channels = audio.channels();
-            if channels == 0 || channels > 2 {
-                return Err(ErrorInfo::new(
-                    ErrorCode::InvalidArgument,
-                    format!(
-                        "audio analyze supports mono or stereo audio, got {channels} channels"
-                    ),
-                ));
-            }
-            let samples = pcm16_to_f32(audio.samples());
-            let analysis =
-                analyze_audio(&samples, audio.sample_rate(), channels).map_err(engine_error)?;
+            let (audio, format_label) = crate::decode_audio_supported(format, &bytes)?;
+            let channels = audio.channels;
+            let (_samples, analysis) = analyze_extended_audio(&audio)?;
             let mut payload = json!({
                 "input": source.display().to_string(),
                 "format": format_label,
-                "sample_rate": audio.sample_rate(),
+                "sample_rate": audio.sample_rate,
                 "channels": channels,
                 "analysis": analysis,
             });
@@ -200,7 +269,7 @@ pub fn dispatch(
                     "analyzed {} ({}, {} Hz, {} channel(s)): peak {:.2} dBFS, RMS {:.2} dBFS, LUFS {}",
                     source.display(),
                     format_label,
-                    audio.sample_rate(),
+                    audio.sample_rate,
                     channels,
                     analysis.peak_dbfs,
                     analysis.rms_dbfs,
@@ -211,77 +280,227 @@ pub fn dispatch(
                 Ok(())
             }
         }
-    }
-}
-
-fn decode_audio_for_analysis(
-    format: ninocut_codec::ContainerFormat,
-    bytes: &[u8],
-) -> Result<(AudioBuffer, &'static str), ErrorInfo> {
-    use ninocut_codec::ContainerFormat;
-    match format {
-        ContainerFormat::Wav => ninocut_codec::decode_wav_pcm16(bytes)
-            .map(|audio| (audio, "wav"))
-            .map_err(crate::codec_error),
-        ContainerFormat::Mp3 => ninocut_codec::decode_mp3(bytes)
-            .map(|audio| (audio, "mp3"))
-            .map_err(crate::codec_error),
-        ContainerFormat::Flac => ninocut_codec::decode_flac(bytes)
-            .map(|audio| (audio, "flac"))
-            .map_err(crate::codec_error),
-        ContainerFormat::Ogg => ninocut_codec::decode_ogg(bytes)
-            .map(|audio| (audio, "ogg"))
-            .map_err(crate::codec_error),
-        ContainerFormat::Mp4 => {
-            let (_, audio) = ninocut_codec::decode_native_mp4(bytes).map_err(crate::codec_error)?;
-            let audio = audio.ok_or_else(|| {
+        AudioCommand::Compose {
+            score,
+            output: destination,
+        } => {
+            let record = crate::active_session(session_id)?;
+            let score_path = crate::session::ensure_within(&record.folder, &score)?;
+            let destination = crate::session::ensure_within(&record.folder, &destination)?;
+            if crate::path_extension_lower(&destination) != "wav" {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "audio compose output {} must use the .wav extension",
+                        destination.display()
+                    ),
+                ));
+            }
+            let raw = read_session_text_file(
+                &score_path,
+                session_id,
+                "music score",
+                32 * 1024 * 1024,
+            )?;
+            let score: MusicScore = serde_json::from_str(&raw).map_err(|error| {
                 ErrorInfo::new(
                     ErrorCode::InvalidArgument,
-                    "MP4 file has no audio stream",
+                    format!("invalid music score JSON: {error}"),
                 )
             })?;
-            Ok((audio, "mp4"))
-        }
-        ContainerFormat::Avi => {
-            let audio = ninocut_codec::decode_mjpeg_avi_audio(bytes)
-                .map_err(crate::codec_error)?
-                .ok_or_else(|| {
+            validate_score(&score).map_err(engine_error)?;
+            let render = render_music_score(&score).map_err(engine_error)?;
+            let pcm = render.to_pcm16();
+            let audio = AudioBuffer::new(render.sample_rate, render.channels, pcm).map_err(
+                |error| {
                     ErrorInfo::new(
-                        ErrorCode::InvalidArgument,
-                        "AVI file has no audio stream",
+                        ErrorCode::Internal,
+                        format!("rendered music buffer: {error}"),
                     )
-                })?;
-            Ok((audio, "avi"))
+                },
+            )?;
+            let wav = ninocut_codec::encode_wav_pcm16(&audio).map_err(|error| {
+                ErrorInfo::new(ErrorCode::Internal, format!("encode rendered WAV: {error}"))
+            })?;
+            let analysis =
+                analyze_audio(&render.samples_f32, render.sample_rate, render.channels)
+                    .map_err(engine_error)?;
+            crate::write_output_atomically(&destination, &wav, "wav")?;
+            let channels = usize::from(render.channels).max(1);
+            let frames = render.samples_f32.len() / channels;
+            let mut payload = json!({
+                "output": destination.display().to_string(),
+                "sample_rate": render.sample_rate,
+                "channels": render.channels,
+                "frames": frames,
+                "duration_seconds": render.duration_seconds,
+                "peak": render.peak,
+                "clipped_samples": render.clipped_samples,
+                "tracks_rendered": render.tracks_rendered,
+                "analysis": analysis,
+            });
+            crate::attach_session(&mut payload, session_id);
+            if output.is_json() {
+                output.success("audio.compose", &payload)
+            } else {
+                println!(
+                    "composed {} track(s) ({} frame(s), {} Hz, {:.3} s) to {}",
+                    render.tracks_rendered,
+                    frames,
+                    render.sample_rate,
+                    render.duration_seconds,
+                    destination.display()
+                );
+                Ok(())
+            }
         }
-        ContainerFormat::Webm => {
-            let (_, audio) =
-                ninocut_codec::decode_native_webm(bytes).map_err(crate::codec_error)?;
-            let audio = audio.ok_or_else(|| {
-                ErrorInfo::new(
+        AudioCommand::Instruments => {
+            let instruments = music_instruments();
+            if output.is_json() {
+                output.success("audio.instruments", &instruments)
+            } else {
+                for instrument in instruments {
+                    println!("{}: {}", instrument.name, instrument.description);
+                }
+                Ok(())
+            }
+        }
+        AudioCommand::Master {
+            input,
+            output: destination,
+            config,
+            target_lufs,
+            ceiling_dbfs,
+            no_multiband,
+            output_gain_db,
+        } => {
+            let record = crate::active_session(session_id)?;
+            let source = crate::session::ensure_within(&record.folder, &input)?;
+            let destination = crate::session::ensure_within(&record.folder, &destination)?;
+            if crate::path_extension_lower(&destination) != "wav" {
+                return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
-                    "WebM file has no audio stream",
+                    format!(
+                        "audio master output {} must use the .wav extension",
+                        destination.display()
+                    ),
+                ));
+            }
+            let metadata = std::fs::metadata(&source)
+                .map_err(|error| ErrorInfo::io("inspect audio input", error))?;
+            if !metadata.is_file() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("audio input is not a regular file: {}", source.display()),
+                ));
+            }
+            if metadata.len() > crate::MAX_NATIVE_MEDIA_BYTES {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "audio input exceeds the 2 GiB native decode limit",
+                ));
+            }
+            let bytes = std::fs::read(&source)
+                .map_err(|error| ErrorInfo::io("read audio input", error))?;
+            let format = ninocut_codec::probe_path(&source).map_err(crate::codec_error)?;
+            let (audio, _) = crate::decode_audio_supported(format, &bytes)?;
+            if audio.channels == 0 || audio.channels > 2 {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "audio master supports mono or stereo audio, got {} channels",
+                        audio.channels
+                    ),
+                ));
+            }
+            let mut mastering_config = MasteringConfig::default();
+            if let Some(config_path) = config {
+                let raw = read_session_text_file(
+                    &config_path,
+                    session_id,
+                    "mastering config",
+                    1024 * 1024,
+                )?;
+                mastering_config =
+                    serde_json::from_str::<MasteringConfig>(&raw).map_err(|error| {
+                        ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            format!("invalid mastering config JSON: {error}"),
+                        )
+                    })?;
+            }
+            if let Some(target) = target_lufs {
+                mastering_config.target_lufs = Some(target);
+            }
+            if let Some(ceiling) = ceiling_dbfs {
+                mastering_config.true_peak_limiter.ceiling_dbfs = ceiling;
+            }
+            if no_multiband {
+                mastering_config.multiband_compressor.enabled = false;
+            }
+            if let Some(gain) = output_gain_db {
+                mastering_config.output_gain_db = gain;
+            }
+            let mut samples =
+                crate::extended_audio_to_f32(&audio).map_err(crate::codec_error)?;
+            let report = master_audio(
+                &mut samples,
+                audio.sample_rate,
+                audio.channels,
+                &mastering_config,
+            )
+            .map_err(engine_error)?;
+            let pcm = crate::f32_to_pcm16(&samples);
+            let buffer = AudioBuffer::new(audio.sample_rate, audio.channels, pcm).map_err(
+                |error| {
+                    ErrorInfo::new(
+                        ErrorCode::Internal,
+                        format!("mastered audio buffer: {error}"),
+                    )
+                },
+            )?;
+            let wav = ninocut_codec::encode_wav_pcm16(&buffer).map_err(|error| {
+                ErrorInfo::new(ErrorCode::Internal, format!("encode mastered WAV: {error}"))
+            })?;
+            crate::write_output_atomically(&destination, &wav, "wav")?;
+            let frames = samples.len() / usize::from(audio.channels).max(1);
+            let mut payload = json!({
+                "input": source.display().to_string(),
+                "output": destination.display().to_string(),
+                "sample_rate": audio.sample_rate,
+                "channels": audio.channels,
+                "frames": frames,
+                "bytes": wav.len(),
+            });
+            let report_value = serde_json::to_value(&report).map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::Internal,
+                    format!("serialize mastering report: {error}"),
                 )
             })?;
-            Ok((audio, "webm"))
+            if let (Some(payload_map), Some(report_map)) =
+                (payload.as_object_mut(), report_value.as_object())
+            {
+                for (key, value) in report_map {
+                    payload_map.insert(key.clone(), value.clone());
+                }
+            }
+            crate::attach_session(&mut payload, session_id);
+            if output.is_json() {
+                output.success("audio.master", &payload)
+            } else {
+                println!(
+                    "mastered {} -> {} ({} Hz, {} ch, {} frames, peak {:.2} dBFS)",
+                    source.display(),
+                    destination.display(),
+                    audio.sample_rate,
+                    audio.channels,
+                    frames,
+                    report.peak_dbfs_after
+                );
+                Ok(())
+            }
         }
-        ContainerFormat::Matroska => {
-            let (_, audio) =
-                ninocut_codec::decode_native_webm(bytes).map_err(crate::codec_error)?;
-            let audio = audio.ok_or_else(|| {
-                ErrorInfo::new(
-                    ErrorCode::InvalidArgument,
-                    "Matroska file has no audio stream",
-                )
-            })?;
-            Ok((audio, "matroska"))
-        }
-        other => Err(ErrorInfo::new(
-            ErrorCode::InvalidArgument,
-            format!(
-                "unsupported audio container {:?}; audio analyze supports WAV, MP3, FLAC, Ogg Opus/Vorbis, MP4, AVI, and WebM audio streams",
-                other
-            ),
-        )),
     }
 }
 

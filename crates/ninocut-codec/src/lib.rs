@@ -73,7 +73,10 @@ pub use probe::{probe_path, ContainerFormat};
 pub use prores::{decode_prores_mov, encode_prores_mov, ProResProfile};
 pub use theora::{decode_theora_ogv, encode_theora_ogv};
 pub use vp8::{decode_vp8_ivf, encode_vp8_ivf};
-pub use wav::{decode_wav_pcm16, encode_wav_pcm16, AudioBuffer};
+pub use wav::{
+    decode_wav_pcm16, decode_wav_pcm_extended, encode_wav_pcm16, encode_wav_pcm_extended,
+    AudioBuffer,
+};
 pub use webm::{decode_native_webm, encode_vp9_opus_webm, encode_vp9_webm};
 pub use webp::{
     WebpAnimation, decode_webp, decode_webp_animation, decode_webp_animation_with_timing,
