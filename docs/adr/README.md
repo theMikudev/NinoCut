@@ -24,3 +24,4 @@ current design; superseding records must reference the one they replace.
 | 0016 | Folder-owned session state, strict session IDs, per-session watcher (amends/supersedes 0011) |
 | 0017 | GitHub-hosted effect-plugin marketplace, effect-only WASM plugins, and SDK |
 | 0023 | Editor ergonomics, animatable model extensions, rendering/audio controls, diagnostics (M23) |
+| 0024 | Expanded native codecs, precision AI command surface, and self-teaching skills (M24) |
