@@ -61,6 +61,9 @@ impl MockServer {
             while !thread_shutdown.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        // Accepted sockets can inherit nonblocking mode on Windows;
+                        // always switch the connection to blocking reads with a timeout.
+                        let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                         let mut buffer = Vec::new();
                         let mut chunk = [0u8; 1024];
@@ -74,6 +77,12 @@ impl MockServer {
                                     {
                                         break;
                                     }
+                                }
+                                Err(error)
+                                    if error.kind() == std::io::ErrorKind::Interrupted
+                                        || error.kind() == std::io::ErrorKind::WouldBlock =>
+                                {
+                                    continue;
                                 }
                                 Err(_) => break,
                             }
