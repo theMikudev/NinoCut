@@ -2231,12 +2231,12 @@ mod tests {
 
         let animated = manifest
             .compile_params(
-                r#"{
+                r##"{
                     "amount": {"keyframes": [{"frame": 0, "value": 0.0}, {"frame": 10, "value": 2.0}], "interpolation": "linear"},
                     "count": {"keyframes": [{"frame": 0, "value": 0}, {"frame": 4, "value": 9}]},
                     "mode": {"keyframes": [{"frame": 0, "value": 0}, {"frame": 1, "value": 1}]},
                     "tint": {"keyframes": [{"frame": 0, "value": "#000000"}, {"frame": 2, "value": "#ffffff"}], "interpolation": "step"}
-                }"#,
+                }"##,
                 None,
             )
             .expect("compile animation");
