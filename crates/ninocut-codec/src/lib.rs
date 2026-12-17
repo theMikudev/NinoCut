@@ -1,7 +1,6 @@
 //! Native codec primitives for NinoCut.
 //!
 //! This crate is the foundation of ADR 0010: NinoCut-owned, pure-Rust codec
-<<<<<<< HEAD
 //! I/O. It currently covers PNG/APNG stills and sequences, JPEG stills
 //! (including CMYK/YCCK and 12/16-bit lossless grayscale), animated GIF,
 //! lossless/lossy WebP stills and animated WebP, MJPEG AVI/MP4, H.264 MP4 with
@@ -54,7 +53,7 @@ pub use flac::{
     FlacAudio, decode_flac, decode_flac_extended, encode_flac, encode_flac_extended,
 };
 pub use frame::Frame;
-pub use gif_codec::{decode_gif, encode_gif};
+pub use gif_codec::{decode_gif, decode_gif_animation, encode_gif, GifAnimation};
 pub use hevc::{decode_hevc_annexb, encode_hevc_annexb};
 pub use jpeg::{decode_jpeg, encode_jpeg};
 pub use media::{MediaInfo, probe_media, probe_media_path};

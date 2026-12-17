@@ -6,8 +6,8 @@ use ninocut_anim::{
 };
 use ninocut_core::{AssetId, BlendMode, Color, FrameRate, NodeId, Time, Vec2, Vec3};
 use ninocut_engine::{
-    sample_timeline, sample_timeline_audio, AssetMap, HtmlFrameExportOptions, HtmlStates,
-    HtmlTimelineMetadata, SceneRenderer, TimelineOverlay, TimelineOverlayTransition,
+    sample_timeline, sample_timeline_audio, AnimatedImage, AssetMap, HtmlFrameExportOptions,
+    HtmlStates, HtmlTimelineMetadata, SceneRenderer, TimelineOverlay, TimelineOverlayTransition,
     HTML_FRAME_SCHEMA, HTML_NODE_SCHEMA,
 };
 use ninocut_html::{ForcedStates, InteractionState};
@@ -354,6 +354,87 @@ fn images_use_png_data_uris_and_video_and_mesh3d_report_fallbacks_or_missing_ass
         .iter()
         .any(|warning| warning["code"] == "missing_3d_asset"));
     assert!(!export.html.contains("http://") && !export.html.contains("https://"));
+}
+
+#[test]
+fn animated_images_use_the_exported_playhead_in_semantic_and_fallback_output() {
+    let mut scene = Scene::new(60.0, 30.0, Color::BLACK).expect("scene");
+    let asset = asset_id("animated-asset");
+    let mut assets = AssetMap::new();
+    let _ = assets
+        .insert_animated_image(
+            asset.clone(),
+            AnimatedImage::new(
+                vec![
+                    Frame::filled(20, 20, Color::from_srgba8(255, 0, 0, 255)).expect("red"),
+                    Frame::filled(20, 20, Color::from_srgba8(0, 0, 255, 255)).expect("blue"),
+                ],
+                vec![100, 100],
+                0,
+            )
+            .expect("animation"),
+        )
+        .expect("insert animation");
+
+    let mut semantic = Node::new(
+        node_id("animated"),
+        NodeKind::Image {
+            asset: asset.clone(),
+            size: Vec2::new(20.0, 20.0),
+            fit: ninocut_scene::ImageFit::Fill,
+        },
+    );
+    semantic.transform.position = Vec3::new(5.0, 5.0, 0.0);
+    scene.add_node(semantic).expect("semantic image");
+
+    let mut fallback = Node::new(
+        node_id("animated-fallback"),
+        NodeKind::Image {
+            asset,
+            size: Vec2::new(20.0, 20.0),
+            fit: ninocut_scene::ImageFit::Fill,
+        },
+    );
+    fallback.transform.position = Vec3::new(35.0, 5.0, 0.0);
+    fallback.effects = vec![Effect::Blur { radius: 1.0 }];
+    scene.add_node(fallback).expect("fallback image");
+
+    let renderer = renderer();
+    let export = |frame| {
+        renderer
+            .export_html_frame(
+                &scene,
+                &assets,
+                &HtmlStates::new(),
+                &[],
+                HtmlFrameExportOptions::new(frame, rate()),
+            )
+            .expect("export")
+    };
+    let first = export(0);
+    let first_image = data_uri_frame(&first.html, "data-asset-id=\"animated-asset\"");
+    assert_eq!(first_image.pixel(0, 0), Some([255, 0, 0, 255]));
+    let first_tile = data_uri_frame(&first.html, "data-node-ref=\"animated-fallback\"");
+    assert!(first_tile
+        .pixels()
+        .chunks_exact(4)
+        .any(|pixel| pixel[3] > 0 && pixel[0] > pixel[2] + 40));
+
+    let second = export(3);
+    let second_image = data_uri_frame(&second.html, "data-asset-id=\"animated-asset\"");
+    assert_eq!(second_image.pixel(0, 0), Some([0, 0, 255, 255]));
+    let second_tile = data_uri_frame(&second.html, "data-node-ref=\"animated-fallback\"");
+    assert!(second_tile
+        .pixels()
+        .chunks_exact(4)
+        .any(|pixel| pixel[3] > 0 && pixel[2] > pixel[0] + 40));
+
+    let wrapped = export(6);
+    let wrapped_image = data_uri_frame(&wrapped.html, "data-asset-id=\"animated-asset\"");
+    assert_eq!(wrapped_image.pixel(0, 0), Some([255, 0, 0, 255]));
+    let (_, first_nodes) = parse_ninocut_comments(&first.html);
+    let first_meta = node_meta(&first_nodes, "animated");
+    assert_eq!(first_meta["image"]["intrinsic"], serde_json::json!([20, 20]));
 }
 
 #[test]

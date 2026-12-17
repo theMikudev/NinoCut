@@ -3,8 +3,9 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ninocut_codec::{
-    AudioBuffer, CodecError, ContainerFormat, Frame, decode_flac, decode_gif, decode_mp3,
-    decode_native_mp4, decode_webp, encode_flac, encode_gif, encode_h264_aac_mp4_with_bitrate,
+    AudioBuffer, CodecError, ContainerFormat, Frame, decode_flac, decode_gif,
+    decode_gif_animation, decode_mp3, decode_native_mp4, decode_webp, encode_flac, encode_gif,
+    encode_h264_aac_mp4_with_bitrate,
     encode_mp3, encode_webp, probe_media, probe_path,
 };
 
@@ -168,6 +169,11 @@ fn gif_composites_keep_background_previous_and_transparency() {
 
     let decoded = decode_gif(&bytes).unwrap();
     assert_eq!(decoded.len(), 4);
+    let animation = decode_gif_animation(&bytes).unwrap();
+    assert_eq!((animation.width, animation.height), (4, 2));
+    assert_eq!(animation.frames, decoded);
+    assert_eq!(animation.delays_ms, vec![50, 50, 50, 50]);
+    assert_eq!(animation.loop_count, 1);
     let red = [255, 0, 0, 255];
     let green = [0, 255, 0, 255];
     let blue = [0, 0, 255, 255];

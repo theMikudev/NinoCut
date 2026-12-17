@@ -1163,7 +1163,9 @@ impl MediaContext {
                 continue;
             };
             let frame = match sample.kind {
-                ninocut_anim::ClipKind::Image => assets.image(&asset).cloned(),
+                ninocut_anim::ClipKind::Image => {
+                    assets.image_at(&asset, sample.source_time).cloned()
+                }
                 ninocut_anim::ClipKind::Video => {
                     match self.decode_video_frame(&asset, sample.source_time) {
                         Ok(frame) => frame.map(std::sync::Arc::new),

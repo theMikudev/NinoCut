@@ -6,14 +6,170 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ninocut_3d::Scene3D;
-use ninocut_core::AssetId;
+use ninocut_core::{AssetId, Time};
 use ninocut_render::Frame;
 
 use crate::{EngineError, EngineResult};
 
 /// Upper bound for decoded/read image asset files (256 MiB).
 const MAX_IMAGE_ASSET_BYTES: u64 = 256 * 1024 * 1024;
+/// Maximum decoded frames in one animated image (matches codec limits).
+const MAX_ANIMATED_IMAGE_FRAMES: usize = 4096;
+/// Maximum rendered pixels per animated image frame (matches codec limits).
+const MAX_ANIMATED_IMAGE_PIXELS: u64 = 16_777_216;
 const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+
+/// Decoded animated image with per-frame display timing and loop semantics.
+///
+/// `frames` and `delays_ms` must be non-empty, have the same length, and all
+/// frames must share identical dimensions. `loop_count` follows GIF/WebP
+/// metadata semantics: `0` loops forever, `1` plays once, and a finite
+/// `n > 0` plays the animation `n` times in total before holding the last
+/// frame for all later times. Frame delays are in milliseconds; a zero delay
+/// contributes no time and is skipped deterministically.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnimatedImage {
+    /// Composited RGBA8 frames in display order.
+    pub frames: Vec<Arc<Frame>>,
+    /// Display duration of each frame in milliseconds.
+    pub delays_ms: Vec<u32>,
+    /// `0` loops forever; finite values are total play cycles before holding
+    /// the last frame.
+    pub loop_count: u32,
+}
+
+impl AnimatedImage {
+    /// Build a validated animated image from owned frames.
+    pub fn new(frames: Vec<Frame>, delays_ms: Vec<u32>, loop_count: u32) -> EngineResult<Self> {
+        let image = Self {
+            frames: frames.into_iter().map(Arc::new).collect(),
+            delays_ms,
+            loop_count,
+        };
+        image.validate()?;
+        Ok(image)
+    }
+
+    /// Validate frame/delay counts, dimensions, and resource bounds.
+    pub fn validate(&self) -> EngineResult<()> {
+        if self.frames.is_empty() {
+            return Err(EngineError::invalid("animated image has no frames"));
+        }
+        if self.frames.len() > MAX_ANIMATED_IMAGE_FRAMES {
+            return Err(EngineError::invalid(format!(
+                "animated image frame count {} exceeds the {MAX_ANIMATED_IMAGE_FRAMES}-frame limit",
+                self.frames.len()
+            )));
+        }
+        if self.delays_ms.len() != self.frames.len() {
+            return Err(EngineError::invalid(format!(
+                "animated image has {} frames but {} delays",
+                self.frames.len(),
+                self.delays_ms.len()
+            )));
+        }
+        let width = self.frames[0].width();
+        let height = self.frames[0].height();
+        if width == 0 || height == 0 {
+            return Err(EngineError::invalid(
+                "animated image frames must have positive dimensions",
+            ));
+        }
+        let pixels = u64::from(width)
+            .checked_mul(u64::from(height))
+            .ok_or_else(|| EngineError::invalid("animated image dimensions overflow"))?;
+        if pixels > MAX_ANIMATED_IMAGE_PIXELS {
+            return Err(EngineError::invalid(format!(
+                "animated image dimensions exceed the {MAX_ANIMATED_IMAGE_PIXELS}-pixel limit"
+            )));
+        }
+        for frame in &self.frames {
+            if frame.width() != width || frame.height() != height {
+                return Err(EngineError::invalid(
+                    "animated image frames must share identical dimensions",
+                ));
+            }
+        }
+        let total_bytes = (pixels as u128)
+            .checked_mul(4)
+            .and_then(|bytes| bytes.checked_mul(self.frames.len() as u128))
+            .ok_or_else(|| EngineError::invalid("animated image size overflows"))?;
+        if total_bytes > u128::from(MAX_IMAGE_ASSET_BYTES) {
+            return Err(EngineError::invalid(format!(
+                "animated image frames exceed the {MAX_IMAGE_ASSET_BYTES}-byte RGBA limit"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Total duration of one animation cycle in milliseconds.
+    #[must_use]
+    pub fn total_duration_ms(&self) -> u64 {
+        self.delays_ms
+            .iter()
+            .fold(0u64, |total, delay| total.saturating_add(u64::from(*delay)))
+    }
+
+    fn frame_index_at_elapsed_ms(&self, elapsed_ms: u64) -> Option<usize> {
+        if self.frames.is_empty() {
+            return None;
+        }
+        if self.frames.len() == 1 {
+            return Some(0);
+        }
+        let total_ms = self.total_duration_ms();
+        if total_ms == 0 {
+            return Some(0);
+        }
+        let local_ms = if self.loop_count == 0 {
+            elapsed_ms % total_ms
+        } else {
+            let total_cycles_ms = total_ms.saturating_mul(u64::from(self.loop_count));
+            if elapsed_ms >= total_cycles_ms {
+                return Some(self.frames.len() - 1);
+            }
+            elapsed_ms % total_ms
+        };
+        let mut cursor = 0u64;
+        for index in 0..self.frames.len() {
+            let delay = self.delays_ms.get(index).copied().map_or(0, u64::from);
+            let next = cursor.saturating_add(delay);
+            if local_ms < next {
+                return Some(index);
+            }
+            cursor = next;
+        }
+        Some(self.frames.len() - 1)
+    }
+
+    /// Select the frame displayed at an elapsed time in milliseconds.
+    #[must_use]
+    pub fn frame_at_milliseconds(&self, elapsed_ms: u64) -> Option<&Arc<Frame>> {
+        let index = self.frame_index_at_elapsed_ms(elapsed_ms)?;
+        self.frames.get(index)
+    }
+}
+
+fn time_to_milliseconds_floor(time: Time) -> u64 {
+    if time.numerator <= 0 || time.denominator <= 0 {
+        return 0;
+    }
+    let scaled = i128::from(time.numerator).saturating_mul(1000);
+    let milliseconds = scaled / i128::from(time.denominator);
+    u64::try_from(milliseconds).unwrap_or(u64::MAX)
+}
+
+fn seconds_to_milliseconds_floor(seconds: f64) -> u64 {
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return 0;
+    }
+    let scaled = (seconds * 1000.0).floor();
+    if scaled >= u64::MAX as f64 {
+        u64::MAX
+    } else {
+        scaled as u64
+    }
+}
 
 fn codec_frame_to_render(frame: ninocut_codec::Frame, format: &str, path: &Path) -> EngineResult<Frame> {
     let width = frame.width();
@@ -43,6 +199,10 @@ fn read_image_bytes_bounded(path: &Path) -> EngineResult<Vec<u8>> {
 #[derive(Debug, Clone, Default)]
 pub struct AssetMap {
     images: BTreeMap<AssetId, Arc<Frame>>,
+    /// Animated image assets keyed by asset. `images` keeps the first frame
+    /// for `image()`, `images()`, and presence checks; `image_at()` selects
+    /// the timed frame here when present.
+    animated_images: BTreeMap<AssetId, AnimatedImage>,
     /// Decoded frames for scene video nodes, keyed by asset. A scene render
     /// decodes the source frame for the current playhead and stores it here;
     /// the renderer draws it exactly like an image layer.
@@ -58,16 +218,95 @@ impl AssetMap {
     }
 
     pub fn insert_image(&mut self, id: AssetId, frame: Frame) -> Option<Arc<Frame>> {
+        self.animated_images.remove(&id);
         self.images.insert(id, Arc::new(frame))
+    }
+
+    /// Insert a validated animated image asset. The first frame is also stored
+    /// as the asset's still image so `image()` and `images()` stay compatible.
+    pub fn insert_animated_image(
+        &mut self,
+        id: AssetId,
+        animation: AnimatedImage,
+    ) -> EngineResult<Option<AnimatedImage>> {
+        animation.validate()?;
+        let first = Arc::clone(&animation.frames[0]);
+        self.images.insert(id.clone(), first);
+        Ok(self.animated_images.insert(id, animation))
+    }
+
+    #[must_use]
+    pub fn animated_image(&self, id: &AssetId) -> Option<&AnimatedImage> {
+        self.animated_images.get(id)
+    }
+
+    #[must_use]
+    pub fn animated_images(&self) -> impl Iterator<Item = (&AssetId, &AnimatedImage)> {
+        self.animated_images.iter()
+    }
+
+    /// Select the image frame for `time`. Animated assets use their frame
+    /// delays and loop metadata; still assets always return their normal image.
+    #[must_use]
+    pub fn image_at(&self, id: &AssetId, time: Time) -> Option<&Arc<Frame>> {
+        if let Some(animation) = self.animated_images.get(id) {
+            return animation.frame_at_milliseconds(time_to_milliseconds_floor(time));
+        }
+        self.images.get(id)
+    }
+
+    /// Seconds-based convenience wrapper around [`Self::image_at`].
+    #[must_use]
+    pub fn image_at_seconds(&self, id: &AssetId, seconds: f64) -> Option<&Arc<Frame>> {
+        if let Some(animation) = self.animated_images.get(id) {
+            return animation.frame_at_milliseconds(seconds_to_milliseconds_floor(seconds));
+        }
+        self.images.get(id)
+    }
+
+    fn insert_decoded_image_frames(
+        &mut self,
+        id: AssetId,
+        path: &Path,
+        format: &str,
+        frames: Vec<ninocut_codec::Frame>,
+        delays_ms: Vec<u32>,
+        loop_count: u32,
+    ) -> EngineResult<Arc<Frame>> {
+        let mut converted = Vec::with_capacity(frames.len());
+        for frame in frames {
+            converted.push(Arc::new(codec_frame_to_render(frame, format, path)?));
+        }
+        let Some(first) = converted.first().cloned() else {
+            return Err(EngineError::invalid(format!(
+                "decode {format} image {}: no frames",
+                path.display()
+            )));
+        };
+        if converted.len() > 1 {
+            let animation = AnimatedImage {
+                frames: converted,
+                delays_ms,
+                loop_count,
+            };
+            let _ = self.insert_animated_image(id, animation)?;
+        } else {
+            self.animated_images.remove(&id);
+            self.images.insert(id, Arc::clone(&first));
+        }
+        Ok(first)
     }
 
     /// Decode an image asset into the asset map.
     ///
-    /// PNG files use the existing PNG decoder. GIF, WebP, and JPEG files are
-    /// decoded through `ninocut-codec`: animated GIF and animated WebP images
-    /// use their first composited frame only, JPEG is a still image, and all
-    /// are deterministic. Inputs are bounded to 256 MiB and codec failures map
-    /// to `EngineError::Invalid`.
+    /// PNG files use the existing PNG decoder, JPEG is a still image, and GIF
+    /// and WebP are decoded through `ninocut-codec`. Multi-frame GIF and WebP
+    /// files are stored as animated assets with per-frame delays and loop
+    /// metadata; single-frame GIF/WebP files and PNG/JPEG are stored as still
+    /// images. `image()` returns the first frame for animated assets and
+    /// `image_at()` selects the frame at a render or source time. Inputs are
+    /// bounded to 256 MiB, animation frames are bounded by codec limits, and
+    /// codec failures map to `EngineError::Invalid`.
     pub fn load_image(&mut self, id: AssetId, path: &Path) -> EngineResult<Arc<Frame>> {
         let metadata = std::fs::metadata(path)?;
         if !metadata.is_file() {
@@ -115,24 +354,48 @@ impl AssetMap {
             || (!png_magic && !webp_magic && !jpeg_magic && extension == "gif")
         {
             let bytes = read_image_bytes_bounded(path)?;
-            let frames = ninocut_codec::decode_gif(&bytes).map_err(|error| {
+            let animation = ninocut_codec::decode_gif_animation(&bytes).map_err(|error| {
                 EngineError::invalid(format!("decode GIF image {}: {error}", path.display()))
             })?;
-            let first = frames.into_iter().next().ok_or_else(|| {
-                EngineError::invalid(format!(
-                    "decode GIF image {}: no frames",
-                    path.display()
-                ))
-            })?;
-            codec_frame_to_render(first, "GIF", path)?
+            let ninocut_codec::GifAnimation {
+                frames,
+                delays_ms,
+                loop_count,
+                ..
+            } = animation;
+            return self.insert_decoded_image_frames(
+                id,
+                path,
+                "GIF",
+                frames,
+                delays_ms,
+                loop_count,
+            );
         } else if webp_magic
             || (!png_magic && !gif_magic && !jpeg_magic && extension == "webp")
         {
             let bytes = read_image_bytes_bounded(path)?;
-            let decoded = ninocut_codec::decode_webp(&bytes).map_err(|error| {
-                EngineError::invalid(format!("decode WebP image {}: {error}", path.display()))
-            })?;
-            codec_frame_to_render(decoded, "WebP", path)?
+            let animation = ninocut_codec::decode_webp_animation_with_timing(&bytes)
+                .map_err(|error| {
+                    EngineError::invalid(format!(
+                        "decode WebP image {}: {error}",
+                        path.display()
+                    ))
+                })?;
+            let ninocut_codec::WebpAnimation {
+                frames,
+                delays_ms,
+                loop_count,
+                ..
+            } = animation;
+            return self.insert_decoded_image_frames(
+                id,
+                path,
+                "WebP",
+                frames,
+                delays_ms,
+                u32::from(loop_count),
+            );
         } else if jpeg_magic
             || (!png_magic
                 && !gif_magic
@@ -151,6 +414,7 @@ impl AssetMap {
             )));
         };
         let frame = Arc::new(frame);
+        self.animated_images.remove(&id);
         self.images.insert(id, Arc::clone(&frame));
         Ok(frame)
     }
@@ -183,10 +447,11 @@ impl AssetMap {
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.images.is_empty() && self.video_frames.is_empty()
+        self.images.is_empty() && self.animated_images.is_empty() && self.video_frames.is_empty()
     }
 
     pub fn remove(&mut self, id: &AssetId) -> Option<Arc<Frame>> {
+        self.animated_images.remove(id);
         self.images.remove(id)
     }
 
@@ -216,9 +481,9 @@ impl AssetMap {
     }
 
 
-    /// Deterministic content fingerprint over all resolved images, video
-    /// frames, and model paths. Used as part of the render-cache key so
-    /// swapped or re-decoded assets invalidate frames.
+    /// Deterministic content fingerprint over all resolved images, animated
+    /// image timing and frames, video frames, and model paths. Used as part of
+    /// the render-cache key so swapped or re-decoded assets invalidate frames.
     #[must_use]
     pub fn content_hash_hex(&self) -> String {
         use std::fmt::Write;
@@ -227,6 +492,26 @@ impl AssetMap {
             let _ = write!(output, "{}:", id.as_str());
             for byte in frame.content_hash() {
                 let _ = write!(output, "{byte:02x}");
+            }
+            output.push(';');
+        }
+        for (id, animation) in &self.animated_images {
+            let _ = write!(
+                output,
+                "animation:{}:{}:{}:",
+                id.as_str(),
+                animation.loop_count,
+                animation.delays_ms.len()
+            );
+            for delay in &animation.delays_ms {
+                let _ = write!(output, "{delay},");
+            }
+            output.push('|');
+            for frame in &animation.frames {
+                for byte in frame.content_hash() {
+                    let _ = write!(output, "{byte:02x}");
+                }
+                output.push(',');
             }
             output.push(';');
         }
@@ -246,10 +531,27 @@ impl AssetMap {
 
 #[cfg(test)]
 mod tests {
-    use ninocut_core::{AssetId, Color};
+    use std::sync::Arc;
+
+    use ninocut_core::{AssetId, Color, Time};
     use ninocut_render::Frame;
 
-    use super::AssetMap;
+    use super::{AnimatedImage, AssetMap};
+
+    fn temp_root(label: &str) -> std::path::PathBuf {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "ninocut-engine-{label}-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
 
     #[test]
     fn video_frames_participate_in_emptiness_and_the_content_hash() {
@@ -365,5 +667,311 @@ mod tests {
         assert!(matches!(error, crate::EngineError::Invalid(_)));
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn loads_animated_gif_and_webp_with_timing_loop_and_still_semantics() {
+        let root = temp_root("animated-assets");
+        let gif_frames = vec![
+            ninocut_codec::Frame::new(2, 2, vec![0, 0, 0, 255].repeat(4)).unwrap(),
+            ninocut_codec::Frame::new(2, 2, vec![255, 255, 255, 255].repeat(4)).unwrap(),
+        ];
+        let gif_path = root.join("loop.gif");
+        std::fs::write(&gif_path, ninocut_codec::encode_gif(&gif_frames, 10, 1, true).unwrap())
+            .unwrap();
+        let gif_once_path = root.join("once.gif");
+        std::fs::write(
+            &gif_once_path,
+            ninocut_codec::encode_gif(&gif_frames, 10, 1, false).unwrap(),
+        )
+        .unwrap();
+        let gif_still_path = root.join("still.gif");
+        std::fs::write(
+            &gif_still_path,
+            ninocut_codec::encode_gif(&gif_frames[..1], 10, 1, true).unwrap(),
+        )
+        .unwrap();
+
+        let webp_frames = vec![
+            ninocut_codec::Frame::new(2, 2, vec![255, 0, 0, 255].repeat(4)).unwrap(),
+            ninocut_codec::Frame::new(2, 2, vec![0, 0, 255, 255].repeat(4)).unwrap(),
+        ];
+        let webp_path = root.join("loop.webp");
+        std::fs::write(
+            &webp_path,
+            ninocut_codec::encode_webp_animation(&webp_frames, 10, 1, true, 80, true).unwrap(),
+        )
+        .unwrap();
+        let webp_once_path = root.join("once.webp");
+        std::fs::write(
+            &webp_once_path,
+            ninocut_codec::encode_webp_animation(&webp_frames, 10, 1, false, 80, true).unwrap(),
+        )
+        .unwrap();
+        let webp_still_path = root.join("still.webp");
+        std::fs::write(
+            &webp_still_path,
+            ninocut_codec::encode_webp(&ninocut_codec::Frame::new(2, 2, vec![0, 255, 0, 255].repeat(4)).unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+
+        let mut assets = AssetMap::new();
+        let gif_id = AssetId::new("gif").unwrap();
+        let gif_once_id = AssetId::new("gif-once").unwrap();
+        let gif_still_id = AssetId::new("gif-still").unwrap();
+        let webp_id = AssetId::new("webp").unwrap();
+        let webp_once_id = AssetId::new("webp-once").unwrap();
+        let webp_still_id = AssetId::new("webp-still").unwrap();
+        for (id, path) in [
+            (&gif_id, &gif_path),
+            (&gif_once_id, &gif_once_path),
+            (&gif_still_id, &gif_still_path),
+            (&webp_id, &webp_path),
+            (&webp_once_id, &webp_once_path),
+            (&webp_still_id, &webp_still_path),
+        ] {
+            let _ = assets.load_image(id.clone(), path).unwrap();
+        }
+        assert_eq!(assets.images().count(), 6);
+        assert_eq!(assets.animated_images().count(), 4);
+        assert!(assets.animated_image(&gif_still_id).is_none());
+        assert!(assets.animated_image(&webp_still_id).is_none());
+
+        let gif = assets.animated_image(&gif_id).unwrap();
+        assert_eq!(gif.delays_ms, vec![100, 100]);
+        assert_eq!(gif.loop_count, 0);
+        assert_eq!(gif.total_duration_ms(), 200);
+        let gif_first = gif.frames[0].pixel(0, 0).unwrap();
+        let gif_second = gif.frames[1].pixel(0, 0).unwrap();
+        assert_ne!(gif_first, gif_second);
+        assert_eq!(assets.image(&gif_id).unwrap().pixel(0, 0), Some(gif_first));
+        assert_eq!(
+            assets.image_at(&gif_id, Time::ZERO).unwrap().pixel(0, 0),
+            Some(gif_first)
+        );
+        assert_eq!(
+            assets
+                .image_at(&gif_id, Time::new(99, 1000).unwrap())
+                .unwrap()
+                .pixel(0, 0),
+            Some(gif_first)
+        );
+        assert_eq!(
+            assets
+                .image_at(&gif_id, Time::new(1, 10).unwrap())
+                .unwrap()
+                .pixel(0, 0),
+            Some(gif_second)
+        );
+        assert_eq!(
+            assets
+                .image_at_seconds(&gif_id, 0.15)
+                .unwrap()
+                .pixel(0, 0),
+            Some(gif_second)
+        );
+        assert_eq!(
+            assets
+                .image_at(&gif_id, Time::new(1, 5).unwrap())
+                .unwrap()
+                .pixel(0, 0),
+            Some(gif_first),
+            "infinite animations wrap after one cycle"
+        );
+
+        let gif_once = assets.animated_image(&gif_once_id).unwrap();
+        assert_eq!(gif_once.loop_count, 1);
+        assert_eq!(
+            assets
+                .image_at(&gif_once_id, Time::new(1, 5).unwrap())
+                .unwrap()
+                .pixel(0, 0),
+            Some(gif_second),
+            "finite animations hold the last frame after their cycles"
+        );
+        assert_eq!(
+            assets
+                .image_at(&gif_once_id, Time::new(10, 1).unwrap())
+                .unwrap()
+                .pixel(0, 0),
+            Some(gif_second)
+        );
+
+        for (asset_id, first, second) in [
+            (&webp_id, [255, 0, 0, 255], [0, 0, 255, 255]),
+            (&webp_once_id, [255, 0, 0, 255], [0, 0, 255, 255]),
+        ] {
+            let animation = assets.animated_image(asset_id).unwrap();
+            assert_eq!(animation.delays_ms, vec![100, 100]);
+            assert_eq!(
+                assets.image(asset_id).unwrap().pixel(0, 0),
+                Some(first)
+            );
+            assert_eq!(
+                assets.image_at_seconds(asset_id, 0.0).unwrap().pixel(0, 0),
+                Some(first)
+            );
+            assert_eq!(
+                assets.image_at_seconds(asset_id, 0.099).unwrap().pixel(0, 0),
+                Some(first)
+            );
+            assert_eq!(
+                assets.image_at_seconds(asset_id, 0.1).unwrap().pixel(0, 0),
+                Some(second)
+            );
+        }
+        assert_eq!(
+            assets
+                .image_at_seconds(&webp_id, 0.2)
+                .unwrap()
+                .pixel(0, 0),
+            Some([255, 0, 0, 255])
+        );
+        assert_eq!(
+            assets
+                .image_at_seconds(&webp_once_id, 0.2)
+                .unwrap()
+                .pixel(0, 0),
+            Some([0, 0, 255, 255])
+        );
+        assert_eq!(
+            assets
+                .image_at_seconds(&webp_once_id, 99.0)
+                .unwrap()
+                .pixel(0, 0),
+            Some([0, 0, 255, 255])
+        );
+
+        let still_time = Time::new(1234, 1).unwrap();
+        assert_eq!(
+            assets.image_at(&gif_still_id, still_time).unwrap().pixel(0, 0),
+            Some(gif_first)
+        );
+        assert_eq!(
+            assets
+                .image_at_seconds(&webp_still_id, 1234.5)
+                .unwrap()
+                .pixel(0, 0),
+            Some([0, 255, 0, 255])
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn animated_image_validation_bounds_and_content_hash_invalidation() {
+        let frame = Arc::new(Frame::filled(2, 2, Color::from_srgba8(255, 0, 0, 255)).unwrap());
+        let blue = Arc::new(Frame::filled(2, 2, Color::from_srgba8(0, 0, 255, 255)).unwrap());
+        let green = Arc::new(Frame::filled(2, 2, Color::from_srgba8(0, 255, 0, 255)).unwrap());
+
+        let mut assets = AssetMap::new();
+        let id = AssetId::new("anim").unwrap();
+        let empty = AnimatedImage {
+            frames: vec![],
+            delays_ms: vec![],
+            loop_count: 0,
+        };
+        assert!(matches!(
+            assets.insert_animated_image(id.clone(), empty),
+            Err(crate::EngineError::Invalid(_))
+        ));
+        assert!(assets.is_empty());
+
+        let mismatch = AnimatedImage {
+            frames: vec![Arc::clone(&frame), Arc::clone(&blue)],
+            delays_ms: vec![100],
+            loop_count: 0,
+        };
+        assert!(matches!(
+            assets.insert_animated_image(id.clone(), mismatch),
+            Err(crate::EngineError::Invalid(_))
+        ));
+
+        let different_sizes = AnimatedImage {
+            frames: vec![
+                Arc::clone(&frame),
+                Arc::new(Frame::filled(3, 2, Color::BLACK).unwrap()),
+            ],
+            delays_ms: vec![10, 10],
+            loop_count: 0,
+        };
+        assert!(matches!(
+            assets.insert_animated_image(id.clone(), different_sizes),
+            Err(crate::EngineError::Invalid(_))
+        ));
+
+        let too_many = AnimatedImage {
+            frames: vec![Arc::clone(&frame); 4097],
+            delays_ms: vec![10; 4097],
+            loop_count: 0,
+        };
+        assert!(matches!(
+            assets.insert_animated_image(id.clone(), too_many),
+            Err(crate::EngineError::Invalid(_))
+        ));
+
+        let animation = AnimatedImage {
+            frames: vec![Arc::clone(&frame), Arc::clone(&blue)],
+            delays_ms: vec![100, 100],
+            loop_count: 0,
+        };
+        assert_eq!(animation.total_duration_ms(), 200);
+        assert_eq!(
+            animation.frame_at_milliseconds(250).unwrap().pixel(0, 0),
+            Some([255, 0, 0, 255])
+        );
+        let previous = assets
+            .insert_animated_image(id.clone(), animation.clone())
+            .unwrap();
+        assert!(previous.is_none());
+        let hash = assets.content_hash_hex();
+        assert!(assets.animated_image(&id).is_some());
+
+        let same = assets
+            .insert_animated_image(id.clone(), animation.clone())
+            .unwrap()
+            .expect("previous animation returned");
+        assert_eq!(same, animation);
+        assert_eq!(assets.content_hash_hex(), hash);
+
+        let mut changed_frames = animation.clone();
+        changed_frames.frames[1] = Arc::clone(&green);
+        let _ = assets
+            .insert_animated_image(id.clone(), changed_frames)
+            .unwrap();
+        let hash_frames = assets.content_hash_hex();
+        assert_ne!(hash_frames, hash);
+
+        let mut changed_delays = animation.clone();
+        changed_delays.delays_ms = vec![50, 150];
+        let _ = assets
+            .insert_animated_image(id.clone(), changed_delays)
+            .unwrap();
+        let hash_delays = assets.content_hash_hex();
+        assert_ne!(hash_delays, hash);
+        assert_ne!(hash_delays, hash_frames);
+
+        let mut changed_loop = animation.clone();
+        changed_loop.loop_count = 1;
+        let _ = assets
+            .insert_animated_image(id.clone(), changed_loop)
+            .unwrap();
+        assert_ne!(assets.content_hash_hex(), hash);
+        assert_ne!(assets.content_hash_hex(), hash_delays);
+        assert_eq!(
+            assets
+                .animated_image(&id)
+                .unwrap()
+                .frame_at_milliseconds(200)
+                .unwrap()
+                .pixel(0, 0),
+            Some([0, 0, 255, 255]),
+            "finite one-screen animation holds its last frame"
+        );
+
+        assert!(assets.remove(&id).is_some());
+        assert!(assets.animated_image(&id).is_none());
+        assert!(assets.image(&id).is_none());
     }
 }

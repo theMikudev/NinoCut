@@ -538,7 +538,7 @@ impl FrameExporter<'_> {
                     }
                 }
                 NodeKind::Image { asset, fit, .. } => {
-                    let image = self.assets.image(asset).cloned();
+                    let image = self.assets.image_at(asset, self.time).cloned();
                     let mut meta = Map::new();
                     meta.insert("asset".to_owned(), json!(asset.as_str()));
                     meta.insert("fit".to_owned(), json!(image_fit_name(*fit)));

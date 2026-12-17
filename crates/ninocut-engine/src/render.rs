@@ -1306,7 +1306,7 @@ fn visit(
                 );
             }
         }
-        NodeKind::Image { asset, fit, .. } => match assets.image(asset) {
+        NodeKind::Image { asset, fit, .. } => match assets.image_at(asset, time) {
             Some(image) => {
                 warn_unsupported_stroke(&material, id, warnings);
                 let layer_bounds = fitted_bounds(local_bounds, image.width(), image.height(), *fit);
@@ -2786,7 +2786,7 @@ mod tests {
         dirty_rect_for_nodes, node_world_bounds, parse_frame_cache_budget, RenderOptions,
         SceneRenderer, DEFAULT_FRAME_CACHE_BYTES,
     };
-    use crate::assets::AssetMap;
+    use crate::assets::{AnimatedImage, AssetMap};
 
     fn rate() -> FrameRate {
         FrameRate::new(30, 1).unwrap()
@@ -2917,6 +2917,263 @@ mod tests {
             .unwrap();
         assert_eq!(rendered.frame.pixel(5, 5), Some([0, 255, 0, 255]));
         assert!(rendered.warnings.is_empty());
+    }
+
+    fn animated_image_scene(asset: &AssetId) -> Scene {
+        let mut scene = Scene::new(16.0, 16.0, black()).unwrap();
+        let node = Node::new(
+            NodeId::new("animated").unwrap(),
+            NodeKind::Image {
+                asset: asset.clone(),
+                size: Vec2::new(16.0, 16.0),
+                fit: ninocut_scene::ImageFit::Fill,
+            },
+        );
+        scene.add_node(node).unwrap();
+        scene
+    }
+
+    fn red_blue_animation(delays_ms: Vec<u32>, loop_count: u32) -> AnimatedImage {
+        AnimatedImage::new(
+            vec![
+                Frame::filled(2, 2, Color::from_srgba8(255, 0, 0, 255)).unwrap(),
+                Frame::filled(2, 2, Color::from_srgba8(0, 0, 255, 255)).unwrap(),
+            ],
+            delays_ms,
+            loop_count,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn renders_animated_image_frames_at_the_playhead_with_loops_and_cache_invalidation() {
+        let asset = AssetId::new("animation").unwrap();
+        let scene = animated_image_scene(&asset);
+        let mut assets = AssetMap::new();
+        let _ = assets
+            .insert_animated_image(asset.clone(), red_blue_animation(vec![100, 100], 0))
+            .unwrap();
+        let renderer = renderer();
+
+        let first = renderer
+            .render(&scene, &assets, 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(first.frame.pixel(8, 8), Some([255, 0, 0, 255]));
+        assert!(first.warnings.is_empty());
+
+        let before_boundary = renderer
+            .render(&scene, &assets, 2, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(
+            before_boundary.frame.pixel(8, 8),
+            Some([255, 0, 0, 255]),
+            "frame 2 at 30 fps is 66.7 ms"
+        );
+
+        let second = renderer
+            .render(&scene, &assets, 3, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(
+            second.frame.pixel(8, 8),
+            Some([0, 0, 255, 255]),
+            "frame 3 at 30 fps is 100 ms"
+        );
+
+        let wrapped = renderer
+            .render(&scene, &assets, 6, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(
+            wrapped.frame.pixel(8, 8),
+            Some([255, 0, 0, 255]),
+            "infinite animation wraps at 200 ms"
+        );
+
+        let deterministic = renderer
+            .render(&scene, &assets, 3, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(deterministic.frame, second.frame);
+        renderer.clear_cache();
+        let uncached = renderer
+            .render(&scene, &assets, 3, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(uncached.frame, second.frame);
+
+        // Changing a later animation frame must invalidate cached frames.
+        let mut green_second = red_blue_animation(vec![100, 100], 0);
+        green_second.frames[1] =
+            std::sync::Arc::new(Frame::filled(2, 2, Color::from_srgba8(0, 255, 0, 255)).unwrap());
+        let _ = assets
+            .insert_animated_image(asset.clone(), green_second)
+            .unwrap();
+        let invalidated = renderer
+            .render(&scene, &assets, 3, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(
+            invalidated.frame.pixel(8, 8),
+            Some([0, 255, 0, 255]),
+            "animation content change must invalidate the render cache"
+        );
+
+        // Changing delays must also invalidate cached frames even when the
+        // rendered frame index is unchanged.
+        let _ = assets
+            .insert_animated_image(asset.clone(), red_blue_animation(vec![200, 200], 0))
+            .unwrap();
+        let retimed = renderer
+            .render(&scene, &assets, 3, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(
+            retimed.frame.pixel(8, 8),
+            Some([255, 0, 0, 255]),
+            "delay metadata change must invalidate the render cache"
+        );
+    }
+
+    #[test]
+    fn finite_animated_images_hold_the_last_frame_after_their_cycles() {
+        let asset = AssetId::new("finite").unwrap();
+        let scene = animated_image_scene(&asset);
+        let mut assets = AssetMap::new();
+        let _ = assets
+            .insert_animated_image(asset, red_blue_animation(vec![100, 100], 1))
+            .unwrap();
+        let renderer = renderer();
+
+        let first = renderer
+            .render(&scene, &assets, 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(first.frame.pixel(8, 8), Some([255, 0, 0, 255]));
+        let second = renderer
+            .render(&scene, &assets, 3, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(second.frame.pixel(8, 8), Some([0, 0, 255, 255]));
+        let held = renderer
+            .render(&scene, &assets, 12, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(
+            held.frame.pixel(8, 8),
+            Some([0, 0, 255, 255]),
+            "finite animation holds its last frame at 400 ms"
+        );
+    }
+
+    #[test]
+    fn animated_images_render_with_transforms_effects_and_masks() {
+        let asset = AssetId::new("animated-masked").unwrap();
+        let mut scene = Scene::new(32.0, 32.0, black()).unwrap();
+        let mut node = Node::new(
+            NodeId::new("animated").unwrap(),
+            NodeKind::Image {
+                asset: asset.clone(),
+                size: Vec2::new(16.0, 16.0),
+                fit: ninocut_scene::ImageFit::Fill,
+            },
+        );
+        node.transform.position = Vec3::new(8.0, 8.0, 0.0);
+        node.transform.scale = Vec3::new(1.0, 1.0, 1.0);
+        node.opacity = 0.5;
+        node.effects = vec![ninocut_scene::Effect::ColorAdjust {
+            brightness: 0.85,
+            contrast: 1.0,
+            saturation: 1.0,
+        }];
+        node.masks.push(ninocut_scene::Mask::new(
+            ninocut_scene::MaskId::new("mask").unwrap(),
+            ninocut_scene::MaskShape::Ellipse {
+                center: Vec2::new(8.0, 8.0),
+                radii: Vec2::new(8.0, 8.0),
+            },
+        ));
+        scene.add_node(node).unwrap();
+
+        let mut assets = AssetMap::new();
+        let _ = assets
+            .insert_animated_image(asset, red_blue_animation(vec![100, 100], 0))
+            .unwrap();
+        let renderer = renderer();
+        let red_frame = renderer
+            .render(&scene, &assets, 0, rate(), RenderOptions::default())
+            .unwrap();
+        let blue_frame = renderer
+            .render(&scene, &assets, 3, rate(), RenderOptions::default())
+            .unwrap();
+        assert!(red_frame.warnings.is_empty(), "{:?}", red_frame.warnings);
+        assert!(blue_frame.warnings.is_empty(), "{:?}", blue_frame.warnings);
+        let red_center = red_frame.frame.pixel(16, 16).unwrap();
+        let blue_center = blue_frame.frame.pixel(16, 16).unwrap();
+        assert!(red_center[0] > red_center[2]);
+        assert!(blue_center[2] > blue_center[0]);
+        assert_eq!(
+            red_frame.frame.pixel(8, 8),
+            Some([0, 0, 0, 255]),
+            "animated image pixels remain clipped by the ellipse mask"
+        );
+    }
+
+    #[test]
+    fn timeline_image_clips_select_the_animated_frame_at_source_time() {
+        use ninocut_anim::{
+            ClipId, ClipKind, Timeline, TimelineClip, Track, TrackId, TrackKind,
+        };
+
+        use crate::timeline::{sample_timeline, TimelineOverlay};
+
+        let asset = AssetId::new("img").unwrap();
+        let mut assets = AssetMap::new();
+        let _ = assets
+            .insert_animated_image(asset.clone(), red_blue_animation(vec![100, 100], 0))
+            .unwrap();
+        let mut timeline = Timeline::new(rate(), Time::new(1, 1).unwrap()).unwrap();
+        let mut track = Track::new(TrackId::new("video").unwrap(), "Video", TrackKind::Video);
+        track.clips.push(
+            TimelineClip::new(
+                ClipId::new("clip").unwrap(),
+                "Clip",
+                ClipKind::Image,
+                Time::ZERO,
+                Time::new(1, 1).unwrap(),
+            )
+            .with_asset(asset.clone()),
+        );
+        timeline.add_track(track).unwrap();
+
+        let renderer = renderer();
+        let scene = Scene::new(8.0, 8.0, black()).unwrap();
+        for (frame_index, expected) in [
+            (0u64, [255, 0, 0, 255]),
+            (3, [0, 0, 255, 255]),
+            (6, [255, 0, 0, 255]),
+        ] {
+            let time = Time::from_frames(frame_index, rate());
+            let samples = sample_timeline(&timeline, time).unwrap();
+            assert_eq!(samples.len(), 1);
+            let frame = assets
+                .image_at(&asset, samples[0].source_time)
+                .expect("timeline image frame")
+                .clone();
+            let overlay = TimelineOverlay {
+                id: NodeId::new("timeline:clip").unwrap(),
+                frame,
+                opacity: 1.0,
+                transition: None,
+            };
+            let rendered = renderer
+                .render_with_overlays(
+                    &scene,
+                    &assets,
+                    &[overlay],
+                    frame_index,
+                    rate(),
+                    RenderOptions::default(),
+                )
+                .unwrap();
+            let pixel = rendered.frame.pixel(4, 4).unwrap();
+            assert_eq!(
+                [pixel[0], pixel[1], pixel[2], 255],
+                expected,
+                "frame {frame_index} timeline source_time overlay"
+            );
+        }
     }
 
     #[test]

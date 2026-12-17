@@ -12,6 +12,26 @@ const MAX_GIF_INPUT_BYTES: usize = 256 * 1024 * 1024;
 const GIF_ALPHA_THRESHOLD: u8 = 128;
 const GIF_QUANTIZER_SPEED: i32 = 10;
 
+/// Decoded GIF animation including per-frame display delays and loop metadata.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GifAnimation {
+    /// Canvas width in pixels.
+    pub width: u32,
+    /// Canvas height in pixels.
+    pub height: u32,
+    /// Total number of animation play cycles. `0` means loop forever.
+    /// GIFs without a NETSCAPE2.0 loop extension decode to `1` (play once);
+    /// a finite extension value `n` (additional repetitions after the first
+    /// play) decodes to `n + 1`.
+    pub loop_count: u32,
+    /// Composited RGBA8 frames in display order.
+    pub frames: Vec<Frame>,
+    /// Display duration of each frame in milliseconds. GIF frame delays are
+    /// stored in centiseconds and decoded as `delay_cs * 10`; zero delays are
+    /// clamped to 10 ms so every frame has a positive display duration.
+    pub delays_ms: Vec<u32>,
+}
+
 fn map_encode_error(error: gif::EncodingError) -> CodecError {
     CodecError::Encode(format!("GIF encode failed: {error}"))
 }
@@ -145,14 +165,32 @@ pub fn encode_gif(
 
 /// Decode an animated or still GIF into composited RGBA8 frames.
 ///
+/// This is the timing-free view over [`decode_gif_animation`]. Frames are
+/// composited with transparency and `Keep`/`Any`, `Background` (clear the
+/// frame rectangle to transparent), and `Previous` disposal methods. Input
+/// bytes, dimensions, frame count, total RGBA output and per-frame decoder
+/// memory are bounded; malformed streams return `CodecError::Decode` and
+/// resource bombs return `CodecError::Unsupported`.
+pub fn decode_gif(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
+    decode_gif_animation(bytes).map(|animation| animation.frames)
+}
+
+/// Decode an animated or still GIF into composited RGBA8 frames with timing
+/// and loop metadata.
+///
 /// The logical screen starts fully transparent, matching transparent GIF
 /// background handling in modern viewers. Frames are composited with
 /// transparency and `Keep`/`Any`, `Background` (clear the frame rectangle to
-/// transparent), and `Previous` disposal methods. Input bytes, dimensions,
-/// frame count, total RGBA output and per-frame decoder memory are bounded;
-/// malformed streams return `CodecError::Decode` and resource bombs return
+/// transparent), and `Previous` disposal methods. Per-frame delays are read
+/// from GIF control extensions, converted from centiseconds to milliseconds
+/// (`delay_cs * 10`), and clamped to a 10 ms minimum when the file stores zero.
+/// Loop metadata comes from the NETSCAPE2.0 extension: missing metadata plays
+/// once (`loop_count == 1`), infinite looping is `0`, and finite loop count
+/// `n` becomes `n + 1` total play cycles. Input bytes, dimensions, frame
+/// count, total RGBA output and per-frame decoder memory are bounded; malformed
+/// streams return `CodecError::Decode` and resource bombs return
 /// `CodecError::Unsupported`.
-pub fn decode_gif(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
+pub fn decode_gif_animation(bytes: &[u8]) -> Result<GifAnimation, CodecError> {
     if bytes.is_empty() {
         return Err(CodecError::Decode("GIF input is empty".to_string()));
     }
@@ -218,8 +256,9 @@ pub fn decode_gif(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
     let screen_h = height as usize;
     let mut canvas = vec![0u8; screen_bytes];
     let mut frames: Vec<Frame> = Vec::new();
+    let mut delays_ms: Vec<u32> = Vec::new();
     loop {
-        let (left, top, frame_w, frame_h, dispose, transparent) = match decoder
+        let (left, top, frame_w, frame_h, dispose, transparent, delay_cs) = match decoder
             .next_frame_info()
             .map_err(map_decode_error)?
         {
@@ -230,6 +269,7 @@ pub fn decode_gif(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
                 usize::from(frame.height),
                 frame.dispose,
                 frame.transparent,
+                frame.delay,
             ),
             None => break,
         };
@@ -306,6 +346,7 @@ pub fn decode_gif(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
         let frame = Frame::new(width, height, canvas.clone())
             .map_err(|error| CodecError::Decode(error.to_string()))?;
         frames.push(frame);
+        delays_ms.push(u32::from(delay_cs.max(1)) * 10);
         match dispose {
             gif::DisposalMethod::Keep | gif::DisposalMethod::Any => {}
             gif::DisposalMethod::Background => {
@@ -336,7 +377,17 @@ pub fn decode_gif(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
             "GIF contains no image frames".to_string(),
         ));
     }
-    Ok(frames)
+    let loop_count = match decoder.repeat() {
+        gif::Repeat::Infinite => 0,
+        gif::Repeat::Finite(repetitions) => u32::from(repetitions).saturating_add(1),
+    };
+    Ok(GifAnimation {
+        width,
+        height,
+        loop_count,
+        frames,
+        delays_ms,
+    })
 }
 
 fn skip_sub_blocks(bytes: &[u8], mut position: usize) -> Result<usize, CodecError> {

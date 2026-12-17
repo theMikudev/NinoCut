@@ -21,7 +21,7 @@ pub mod project;
 pub mod render;
 pub mod timeline;
 
-pub use assets::AssetMap;
+pub use assets::{AnimatedImage, AssetMap};
 pub use audio_tools::{
     analyze_audio, master_audio, normalize_to_lufs, normalize_to_lufs_mastering, synthesize,
     to_timeline_buffer, AudioAnalysis, CompressorBandConfig, MasteringConfig, MasteringReport,

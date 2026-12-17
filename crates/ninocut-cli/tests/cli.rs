@@ -1240,6 +1240,93 @@ fn render_honors_timeline_image_clips() {
 }
 
 #[test]
+fn render_timeline_image_clip_uses_the_animated_gif_frame_at_source_time() {
+    use ninocut_anim::{ClipId, ClipKind, Timeline, TimelineClip, Track, TrackId, TrackKind};
+    use ninocut_core::{AssetId, FrameRate, Time};
+    use ninocut_engine::Project;
+    use ninocut_render::Frame;
+
+    let session = common::TestSession::new("cli-timeline-animated-image");
+    let root = session.root.clone();
+    let asset = AssetId::new("overlay").unwrap();
+    let frames = vec![
+        ninocut_codec::Frame::new(2, 2, vec![255, 0, 0, 255].repeat(4)).unwrap(),
+        ninocut_codec::Frame::new(2, 2, vec![0, 0, 255, 255].repeat(4)).unwrap(),
+    ];
+    std::fs::write(
+        root.join("overlay.gif"),
+        ninocut_codec::encode_gif(&frames, 10, 1, true).unwrap(),
+    )
+    .unwrap();
+
+    let mut project = Project::new("AnimatedTimeline", 8.0, 8.0).unwrap();
+    project
+        .assets
+        .insert(asset.clone(), "overlay.gif".to_string());
+    let mut timeline =
+        Timeline::new(FrameRate::new(30, 1).unwrap(), Time::new(1, 1).unwrap()).unwrap();
+    let mut track = Track::new(
+        TrackId::new("video").unwrap(),
+        "Video",
+        TrackKind::Video,
+    );
+    track.clips.push(
+        TimelineClip::new(
+            ClipId::new("clip").unwrap(),
+            "Clip",
+            ClipKind::Image,
+            Time::ZERO,
+            Time::new(1, 1).unwrap(),
+        )
+        .with_asset(asset),
+    );
+    timeline.add_track(track).unwrap();
+    project.timeline = Some(timeline);
+    let project_path = root.join("project.json");
+    project.save(&project_path).unwrap();
+
+    for (frame_index, expected_red) in [(0u32, true), (3, false), (6, true)] {
+        let output = root.join(format!("frame-{frame_index}.png"));
+        let run = session
+            .command()
+            .args([
+                "render",
+                "start",
+                project_path.to_str().unwrap(),
+                "--output",
+                output.to_str().unwrap(),
+                "--frame",
+                &frame_index.to_string(),
+                "--backend",
+                "cpu",
+                "--json",
+            ])
+            .arg("--session-id")
+            .arg(&session.id)
+            .output()
+            .expect("render animated timeline image");
+        assert!(
+            run.status.success(),
+            "render failed: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let rendered = Frame::load_png(&output).unwrap();
+        let pixel = rendered.pixel(4, 4).unwrap();
+        if expected_red {
+            assert!(
+                pixel[0] > 200 && pixel[2] < 80,
+                "frame {frame_index} expected red animated GIF frame, got {pixel:?}"
+            );
+        } else {
+            assert!(
+                pixel[2] > 200 && pixel[0] < 80,
+                "frame {frame_index} expected blue animated GIF frame, got {pixel:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn render_composites_timeline_video_and_mixes_audio() {
     use std::time::{SystemTime, UNIX_EPOCH};
 
