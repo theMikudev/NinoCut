@@ -26,6 +26,12 @@ pub struct MediaInfo {
     /// container metadata.
     pub audio_sample_frames: Option<u64>,
     pub audio_duration_ms: Option<u64>,
+    /// Native video codec label when a video track is present (for example
+    /// `png`, `gif`, `webp`, `jpeg`, `mjpeg`, `h264`, or `vp9`).
+    pub video_codec: Option<String>,
+    /// Native audio codec label when an audio track is present (for example
+    /// `pcm`, `mp3`, `flac`, `aac`, `opus`, or `vorbis`).
+    pub audio_codec: Option<String>,
 }
 
 impl MediaInfo {
@@ -43,6 +49,8 @@ impl MediaInfo {
             audio_channels: None,
             audio_sample_frames: None,
             audio_duration_ms: None,
+            video_codec: None,
+            audio_codec: None,
         }
     }
 }
@@ -55,6 +63,8 @@ pub fn probe_media(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
         ContainerFormat::Png => probe_png(bytes),
         ContainerFormat::Gif => crate::gif_codec::probe_gif(bytes),
         ContainerFormat::Webp => crate::webp::probe_webp(bytes),
+        ContainerFormat::Jpeg => crate::jpeg::probe_jpeg(bytes),
+        ContainerFormat::Ogg => crate::ogg::probe_ogg(bytes),
         ContainerFormat::Wav => crate::wav::probe_wav(bytes),
         ContainerFormat::Avi => crate::avi::probe_avi(bytes),
         ContainerFormat::Mp4 => crate::mp4::probe_mp4(bytes),
@@ -120,6 +130,7 @@ fn probe_png(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
     info.width = Some(width);
     info.height = Some(height);
     info.has_video = true;
+    info.video_codec = Some("png".to_string());
     Ok(info)
 }
 

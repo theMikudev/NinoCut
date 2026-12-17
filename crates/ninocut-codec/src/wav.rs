@@ -254,6 +254,7 @@ pub(crate) fn probe_wav(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
     .ok();
     let mut info = crate::MediaInfo::empty(crate::ContainerFormat::Wav);
     info.has_audio = true;
+    info.audio_codec = Some("pcm".to_string());
     info.audio_sample_rate = Some(format.sample_rate);
     info.audio_channels = Some(format.channels);
     info.audio_sample_frames = Some(sample_frames);

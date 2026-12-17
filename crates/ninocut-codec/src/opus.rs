@@ -46,6 +46,10 @@ pub(crate) struct OpusHead {
     pub channels: u16,
     pub pre_skip: u32,
     pub input_sample_rate: u32,
+    /// Ogg Opus channel mapping table for mapping family 1 (entries below the
+    /// channel count or 255 for silence). `None` is the identity mapping of
+    /// mapping family 0.
+    pub channel_mapping: Option<[u8; 2]>,
 }
 
 fn encode_error(error: OpusError) -> CodecError {
@@ -103,6 +107,99 @@ pub(crate) fn parse_opus_head(bytes: &[u8]) -> Result<OpusHead, CodecError> {
         channels,
         pre_skip,
         input_sample_rate,
+        channel_mapping: None,
+    })
+}
+
+/// Validate and parse an `OpusHead` for Ogg Opus, supporting mapping family 0
+/// (identity) and mapping family 1 (Vorbis order) for 1- or 2-channel streams.
+pub(crate) fn parse_opus_head_ogg(bytes: &[u8]) -> Result<OpusHead, CodecError> {
+    if bytes.len() < 8 || &bytes[..8] != b"OpusHead" {
+        return Err(CodecError::Decode("invalid OpusHead magic".to_string()));
+    }
+    if bytes.len() < 19 {
+        return Err(CodecError::Decode("short OpusHead".to_string()));
+    }
+    let version = bytes[8];
+    if version != 1 {
+        return Err(CodecError::Unsupported(format!(
+            "OpusHead version {version} is not supported"
+        )));
+    }
+    let channels = u16::from(bytes[9]);
+    if channels == 0 || channels > 2 {
+        return Err(CodecError::Unsupported(format!(
+            "OpusHead channel count {channels} is not supported (only 1 or 2)"
+        )));
+    }
+    let pre_skip = u32::from(u16::from_le_bytes([bytes[10], bytes[11]]));
+    let input_sample_rate =
+        u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]);
+    let output_gain = i16::from_le_bytes([bytes[16], bytes[17]]);
+    if output_gain != 0 {
+        return Err(CodecError::Unsupported(format!(
+            "OpusHead output gain {output_gain} is not supported"
+        )));
+    }
+    let mapping_family = bytes[18];
+    let channel_mapping = match mapping_family {
+        0 => {
+            if bytes.len() != 19 {
+                return Err(CodecError::Decode(format!(
+                    "OpusHead has {} unexpected trailing byte(s)",
+                    bytes.len() - 19
+                )));
+            }
+            None
+        }
+        1 => {
+            let expected = 21usize
+                .checked_add(usize::from(channels))
+                .ok_or_else(|| CodecError::Decode("OpusHead length overflows".to_string()))?;
+            if bytes.len() != expected {
+                return Err(CodecError::Decode(format!(
+                    "OpusHead mapping family 1 has {} byte(s), expected {expected}",
+                    bytes.len()
+                )));
+            }
+            let stream_count = bytes[19];
+            let coupled_count = bytes[20];
+            if stream_count != 1
+                || u16::from(coupled_count)
+                    .checked_add(1)
+                    .is_none_or(|total| total != channels)
+            {
+                return Err(CodecError::Decode(format!(
+                    "OpusHead mapping family 1 layout N={stream_count}, M={coupled_count} is not valid for {channels} channel(s)"
+                )));
+            }
+            let mapping_bytes = bytes
+                .get(21..expected)
+                .ok_or_else(|| CodecError::Decode("short OpusHead mapping table".to_string()))?;
+            let mut mapping = [255u8; 2];
+            for (index, &value) in mapping_bytes.iter().enumerate() {
+                if value != 255 && u16::from(value) >= channels {
+                    return Err(CodecError::Decode(format!(
+                        "OpusHead channel mapping entry {value} is out of range"
+                    )));
+                }
+                if let Some(slot) = mapping.get_mut(index) {
+                    *slot = value;
+                }
+            }
+            Some(mapping)
+        }
+        other => {
+            return Err(CodecError::Unsupported(format!(
+                "OpusHead mapping family {other} is not supported"
+            )));
+        }
+    };
+    Ok(OpusHead {
+        channels,
+        pre_skip,
+        input_sample_rate,
+        channel_mapping,
     })
 }
 
@@ -279,7 +376,7 @@ pub(crate) fn encode_opus(audio: &AudioBuffer, quality: u8) -> Result<OpusEncode
     })
 }
 
-fn f32_to_i16(sample: f32) -> i16 {
+pub(crate) fn f32_to_i16(sample: f32) -> i16 {
     if !sample.is_finite() {
         return 0;
     }
@@ -287,17 +384,11 @@ fn f32_to_i16(sample: f32) -> i16 {
     scaled.clamp(-32768.0, 32767.0) as i16
 }
 
-/// Decode raw Opus packets to 48 kHz PCM16, skipping `OpusHead` pre-skip and
-/// optionally trimming trailing samples (for WebM `DiscardPadding`).
-pub(crate) fn decode_opus(
+fn decode_opus_pcm(
     packets: &[&[u8]],
-    opus_head: &[u8],
-    trim_end_samples: Option<usize>,
-) -> Result<AudioBuffer, CodecError> {
-    let head = parse_opus_head(opus_head)?;
-    // The header's original input rate is informational; Opus always decodes
-    // at 48 kHz.
-    let _input_sample_rate = head.input_sample_rate;
+    channels: u16,
+    max_frames: Option<u64>,
+) -> Result<(Vec<i16>, u64), CodecError> {
     if packets.is_empty() {
         return Err(CodecError::Decode(
             "Opus stream contains no packets".to_string(),
@@ -308,7 +399,6 @@ pub(crate) fn decode_opus(
             "Opus stream has too many packets".to_string(),
         ));
     }
-    let channels = head.channels;
     let channels_usize = usize::from(channels);
     let mut decoder = OpusDecoder::new(OPUS_SAMPLE_RATE as i32, channels_usize)
         .map_err(decode_error)?;
@@ -342,6 +432,13 @@ pub(crate) fn decode_opus(
         let new_total = total_samples
             .checked_add(samples as u64)
             .ok_or_else(|| CodecError::Unsupported("decoded Opus sample count overflows".to_string()))?;
+        if let Some(limit) = max_frames {
+            if new_total > limit {
+                return Err(CodecError::Unsupported(format!(
+                    "decoded Opus audio exceeds the {limit}-frame limit"
+                )));
+            }
+        }
         let decoded_bytes = new_total
             .checked_mul(channels_usize as u64)
             .and_then(|samples| samples.checked_mul(2))
@@ -360,6 +457,23 @@ pub(crate) fn decode_opus(
         pcm.extend(decoded_slice.iter().map(|sample| f32_to_i16(*sample)));
         total_samples = new_total;
     }
+    Ok((pcm, total_samples))
+}
+
+/// Decode raw Opus packets to 48 kHz PCM16, skipping `OpusHead` pre-skip and
+/// optionally trimming trailing samples (for WebM `DiscardPadding`).
+pub(crate) fn decode_opus(
+    packets: &[&[u8]],
+    opus_head: &[u8],
+    trim_end_samples: Option<usize>,
+) -> Result<AudioBuffer, CodecError> {
+    let head = parse_opus_head(opus_head)?;
+    // The header's original input rate is informational; Opus always decodes
+    // at 48 kHz.
+    let _input_sample_rate = head.input_sample_rate;
+    let channels = head.channels;
+    let channels_usize = usize::from(channels);
+    let (pcm, total_samples) = decode_opus_pcm(packets, channels, None)?;
     let total_samples = usize::try_from(total_samples)
         .map_err(|_| CodecError::Unsupported("decoded Opus sample count overflows".to_string()))?;
     let pre_skip = head.pre_skip as usize;
@@ -393,6 +507,103 @@ pub(crate) fn decode_opus(
         .ok_or_else(|| CodecError::Decode("Opus decoded buffer is undersized".to_string()))?
         .to_vec();
     AudioBuffer::new(OPUS_SAMPLE_RATE, channels, trimmed)
+}
+
+/// Decode Ogg Opus audio packets to 48 kHz PCM16, applying `OpusHead`
+/// pre-skip, the EOS page granule position, and mapping-family 1 stereo/mono
+/// channel mappings. Total output PCM samples are bounded by `max_pcm_samples`.
+pub(crate) fn decode_opus_ogg(
+    packets: &[&[u8]],
+    opus_head: &[u8],
+    final_granule: Option<u64>,
+    max_pcm_samples: u64,
+) -> Result<AudioBuffer, CodecError> {
+    let head = parse_opus_head_ogg(opus_head)?;
+    let channels = head.channels;
+    let channels_usize = usize::from(channels);
+    let max_frames = max_pcm_samples / u64::from(channels);
+    // Decoded packets include up to 16-bit pre-skip plus at most 120 ms of
+    // trailing packet padding beyond the output frame budget.
+    let raw_max_frames = max_frames
+        .checked_add(65_535 + 5_760)
+        .ok_or_else(|| CodecError::Unsupported("decoded Opus frame budget overflows".to_string()))?;
+    let (pcm, total_samples) = decode_opus_pcm(packets, channels, Some(raw_max_frames))?;
+    let total_samples = usize::try_from(total_samples)
+        .map_err(|_| CodecError::Unsupported("decoded Opus sample count overflows".to_string()))?;
+    let pre_skip = usize::try_from(head.pre_skip)
+        .map_err(|_| CodecError::Unsupported("Opus pre-skip exceeds the sample budget".to_string()))?;
+    if total_samples < pre_skip {
+        return Err(CodecError::Decode(
+            "Opus pre-skip exceeds decoded audio".to_string(),
+        ));
+    }
+    let end_samples = match final_granule {
+        Some(granule) => {
+            let granule = usize::try_from(granule)
+                .map_err(|_| CodecError::Decode("Ogg Opus final granule position overflows".to_string()))?;
+            if granule < pre_skip {
+                return Err(CodecError::Decode(
+                    "Ogg Opus final granule position is smaller than pre-skip".to_string(),
+                ));
+            }
+            if granule > total_samples {
+                return Err(CodecError::Decode(
+                    "Ogg Opus final granule position exceeds decoded audio".to_string(),
+                ));
+            }
+            granule
+        }
+        None => total_samples,
+    };
+    let keep = end_samples - pre_skip;
+    if keep == 0 {
+        return Err(CodecError::Decode(
+            "Opus stream decoded no audio".to_string(),
+        ));
+    }
+    if u64::try_from(keep).map_or(true, |frames| frames > max_frames) {
+        return Err(CodecError::Unsupported(format!(
+            "decoded Opus audio exceeds the {max_frames}-frame limit"
+        )));
+    }
+    let output_samples = keep
+        .checked_mul(channels_usize)
+        .ok_or_else(|| CodecError::Unsupported("decoded Opus size overflows".to_string()))?;
+    let mut output = Vec::with_capacity(output_samples);
+    let mapping = head.channel_mapping;
+    for frame_index in pre_skip..end_samples {
+        let frame_base = frame_index
+            .checked_mul(channels_usize)
+            .ok_or_else(|| CodecError::Unsupported("decoded Opus size overflows".to_string()))?;
+        for channel_index in 0..channels_usize {
+            let mapped = match mapping {
+                Some(table) => table
+                    .get(channel_index)
+                    .copied()
+                    .ok_or_else(|| CodecError::Decode("Opus channel mapping is undersized".to_string()))?,
+                None => channel_index as u8,
+            };
+            if mapped == 255 {
+                output.push(0);
+                continue;
+            }
+            let mapped_index = usize::from(mapped);
+            if mapped_index >= channels_usize {
+                return Err(CodecError::Decode(
+                    "Opus channel mapping entry is out of range".to_string(),
+                ));
+            }
+            let source_index = frame_base
+                .checked_add(mapped_index)
+                .ok_or_else(|| CodecError::Unsupported("decoded Opus size overflows".to_string()))?;
+            let sample = pcm
+                .get(source_index)
+                .copied()
+                .ok_or_else(|| CodecError::Decode("Opus decoded buffer is undersized".to_string()))?;
+            output.push(sample);
+        }
+    }
+    AudioBuffer::new(OPUS_SAMPLE_RATE, channels, output)
 }
 
 #[cfg(test)]

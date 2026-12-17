@@ -504,6 +504,7 @@ pub(crate) fn probe_gif(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
     info.width = Some(u32::from(width));
     info.height = Some(u32::from(height));
     info.has_video = true;
+    info.video_codec = Some("gif".to_string());
     info.frame_count = Some(frame_count);
     info.duration_ms = Some(duration_ms);
     if total_delay_cs > 0 {

@@ -222,6 +222,7 @@ pub(crate) fn probe_flac(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
     }
     let mut media = crate::MediaInfo::empty(crate::ContainerFormat::Flac);
     media.has_audio = true;
+    media.audio_codec = Some("flac".to_string());
     media.audio_sample_rate = Some(info.sample_rate);
     media.audio_channels = Some(channels);
     media.audio_sample_frames = info.samples;

@@ -1847,6 +1847,7 @@ pub(crate) fn probe_webm(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
     info.width = Some(parsed.width);
     info.height = Some(parsed.height);
     info.has_video = true;
+    info.video_codec = Some("vp9".to_string());
     let frame_count = parsed.video_packets.len() as u64;
     info.frame_count = Some(frame_count);
     let duration_ms = parsed.duration_ticks.and_then(|ticks| {
@@ -1895,6 +1896,7 @@ pub(crate) fn probe_webm(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
     }
     if parsed.audio.is_some() {
         info.has_audio = true;
+        info.audio_codec = Some("opus".to_string());
         info.audio_channels = parsed.audio_channels;
         info.audio_sample_rate = parsed.audio_sample_rate;
         info.audio_duration_ms = duration_ms;

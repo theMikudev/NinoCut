@@ -1245,6 +1245,10 @@ pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
                 info.frame_rate = rate;
             }
             info.has_video = true;
+            if info.video_codec.is_none() {
+                let video_label = if &entry_type[..] == b"mjpg" { "mjpeg" } else { "h264" };
+                info.video_codec = Some(video_label.to_string());
+            }
             found_track = true;
         } else if &handler == b"soun" {
             let sample_rate: u32;
@@ -1336,6 +1340,10 @@ pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
                     )
                 };
             info.has_audio = true;
+            if info.audio_codec.is_none() {
+                let audio_label = if &entry_type[..] == b"sowt" { "pcm" } else { "aac" };
+                info.audio_codec = Some(audio_label.to_string());
+            }
             info.audio_sample_rate = Some(sample_rate);
             info.audio_channels = Some(channels);
             info.audio_duration_ms = audio_duration_ms;

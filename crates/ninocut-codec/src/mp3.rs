@@ -399,6 +399,7 @@ pub(crate) fn probe_mp3(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
     .ok();
     let mut info = crate::MediaInfo::empty(crate::ContainerFormat::Mp3);
     info.has_audio = true;
+    info.audio_codec = Some("mp3".to_string());
     info.audio_sample_rate = Some(first_header.sample_rate);
     info.audio_channels = Some(first_header.channels);
     info.audio_sample_frames = Some(total_samples);

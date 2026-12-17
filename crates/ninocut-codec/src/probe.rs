@@ -10,6 +10,7 @@ pub enum ContainerFormat {
     PngSequence,
     Gif,
     Webp,
+    Jpeg,
     Wav,
     Avi,
     Mp4,
@@ -17,10 +18,12 @@ pub enum ContainerFormat {
     Flac,
     Webm,
     Matroska,
+    Ogg,
     Unknown,
 }
 
 const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+const JPEG_MAGIC: [u8; 3] = [0xff, 0xd8, 0xff];
 const EBML_MAGIC: [u8; 4] = [0x1a, 0x45, 0xdf, 0xa3];
 const PROBE_PREFIX_BYTES: usize = 4096;
 
@@ -33,6 +36,10 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
         ContainerFormat::Avi
     } else if prefix.len() >= 12 && &prefix[0..4] == b"RIFF" && &prefix[8..12] == b"WEBP" {
         ContainerFormat::Webp
+    } else if prefix.starts_with(&JPEG_MAGIC) {
+        ContainerFormat::Jpeg
+    } else if prefix.starts_with(b"OggS") {
+        ContainerFormat::Ogg
     } else if prefix.starts_with(b"fLaC") {
         ContainerFormat::Flac
     } else if prefix.starts_with(b"GIF87a") || prefix.starts_with(b"GIF89a") {
@@ -121,6 +128,8 @@ mod tests {
 
     #[test]
     fn classifies_gif_webp_mp3_and_flac_prefixes() {
+        assert_eq!(classify_prefix(&[0xff, 0xd8, 0xff, 0xe0]), ContainerFormat::Jpeg);
+        assert_eq!(classify_prefix(b"OggS"), ContainerFormat::Ogg);
         assert_eq!(classify_prefix(b"GIF87a"), ContainerFormat::Gif);
         assert_eq!(classify_prefix(b"GIF89a"), ContainerFormat::Gif);
         let mut webp = vec![0u8; 12];

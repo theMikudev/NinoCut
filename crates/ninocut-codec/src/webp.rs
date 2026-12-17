@@ -142,6 +142,7 @@ pub(crate) fn probe_webp(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
     info.width = Some(width);
     info.height = Some(height);
     info.has_video = true;
+    info.video_codec = Some("webp".to_string());
     if decoder.is_animated() {
         let frames = decoder.num_frames();
         if frames == 0 {

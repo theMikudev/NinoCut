@@ -2093,6 +2093,7 @@ fn dispatch_codec(
                 ninocut_codec::ContainerFormat::PngSequence => "png-sequence",
                 ninocut_codec::ContainerFormat::Gif => "gif",
                 ninocut_codec::ContainerFormat::Webp => "webp",
+                ninocut_codec::ContainerFormat::Jpeg => "jpeg",
                 ninocut_codec::ContainerFormat::Wav => "wav",
                 ninocut_codec::ContainerFormat::Avi => "avi",
                 ninocut_codec::ContainerFormat::Mp4 => "mp4",
@@ -2100,6 +2101,7 @@ fn dispatch_codec(
                 ninocut_codec::ContainerFormat::Flac => "flac",
                 ninocut_codec::ContainerFormat::Webm => "webm",
                 ninocut_codec::ContainerFormat::Matroska => "matroska",
+                ninocut_codec::ContainerFormat::Ogg => "ogg",
                 ninocut_codec::ContainerFormat::Unknown => "unknown",
             };
             let mut payload = serde_json::json!({

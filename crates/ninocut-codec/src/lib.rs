@@ -1,11 +1,12 @@
 //! Native codec primitives for NinoCut.
 //!
 //! This crate is the foundation of ADR 0010: NinoCut-owned, pure-Rust codec
-//! I/O. It currently covers PNG/APNG stills and sequences, animated GIF,
-//! lossless WebP stills, MJPEG AVI/MP4, H.264 MP4 with AAC-LC or PCM16 audio,
-//! native VP9/Opus WebM, 16-bit PCM WAV, MP3 audio, and 16-bit FLAC. Containers
-//! and codecs outside that native subset expose typed unsupported errors and
-//! are never accepted silently.
+//! I/O. It currently covers PNG/APNG stills and sequences, baseline JPEG
+//! stills, animated GIF, lossless WebP stills, MJPEG AVI/MP4, H.264 MP4 with
+//! AAC-LC or PCM16 audio, native VP9/Opus WebM, 16-bit PCM WAV, Ogg Opus
+//! encode/decode, Ogg Vorbis decode, MP3 audio, and 16-bit FLAC. Containers and
+//! codecs outside that native subset expose typed unsupported errors and are
+//! never accepted silently.
 
 #![forbid(unsafe_code)]
 
@@ -16,9 +17,11 @@ mod flac;
 mod frame;
 mod gif_codec;
 mod h264;
+mod jpeg;
 mod media;
 mod mp3;
 mod mp4;
+mod ogg;
 mod opus;
 mod png_codec;
 mod probe;
@@ -35,12 +38,14 @@ pub use avi::{
 pub use flac::{decode_flac, encode_flac};
 pub use frame::Frame;
 pub use gif_codec::{decode_gif, encode_gif};
+pub use jpeg::{decode_jpeg, encode_jpeg};
 pub use media::{MediaInfo, probe_media, probe_media_path};
 pub use mp3::{decode_mp3, encode_mp3};
 pub use mp4::{
     decode_mjpeg_mp4, decode_native_mp4, encode_h264_aac_mp4, encode_h264_aac_mp4_with_bitrate,
     encode_h264_mp4, encode_mjpeg_mp4,
 };
+pub use ogg::{decode_ogg, decode_ogg_opus, decode_ogg_vorbis, encode_ogg_opus};
 pub use png_codec::{
     decode_apng, decode_png, encode_png, read_png_sequence, write_png_sequence,
 };
