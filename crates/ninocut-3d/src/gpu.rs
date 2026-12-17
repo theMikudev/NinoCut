@@ -102,8 +102,7 @@ use crate::animation::{AnimationPlayback, apply_playback};
 use crate::camera::ViewCamera;
 use crate::math::{Mat4, Vec3Ext};
 use crate::model::{
-    AlphaMode, LightKind, MagFilter, Material, Primitive, PrimitiveMode, Scene3D, TextureRef,
-    WrappingMode,
+    AlphaMode, LightKind, MagFilter, Primitive, PrimitiveMode, Scene3D, TextureRef, WrappingMode,
 };
 use crate::render::skin;
 use crate::render::{
@@ -176,7 +175,7 @@ pub struct GpuSceneRenderer {
     queue: wgpu::Queue,
     scene_layout: wgpu::BindGroupLayout,
     material_layout: wgpu::BindGroupLayout,
-    dummy_texture: wgpu::Texture,
+    _dummy_texture: wgpu::Texture,
     dummy_view: wgpu::TextureView,
     pipelines: Pipelines,
     adapter: GpuAdapterInfo,
@@ -400,7 +399,7 @@ impl GpuSceneRenderer {
             queue,
             scene_layout,
             material_layout,
-            dummy_texture,
+            _dummy_texture: dummy_texture,
             dummy_view,
             pipelines,
             adapter,
@@ -2551,7 +2550,7 @@ mod tests {
             super::GpuResolvedLight::Point {
                 position: Vec3::new(1.0, 2.0, 3.0),
                 range: Some(7.0),
-                color: Vec3::WHITE,
+                color: Vec3::ONE,
                 intensity: 4.0,
             },
             super::GpuResolvedLight::Spot {
