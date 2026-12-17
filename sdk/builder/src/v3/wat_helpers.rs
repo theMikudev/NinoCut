@@ -353,7 +353,7 @@ pub const MATH_WAT: &str = r###"
           (then (return (f32.const 0))))
         (local.set $half (f32.trunc (f32.mul (local.get $bi) (f32.const 0.5))))
         (local.set $neg
-          (i32.ne (f32.sub (local.get $bi) (f32.mul (local.get $half) (f32.const 2))) (f32.const 0)))
+          (f32.ne (f32.sub (local.get $bi) (f32.mul (local.get $half) (f32.const 2))) (f32.const 0)))
         (local.set $a (f32.neg (local.get $a)))))
     (if (f32.gt (local.get $a) (f32.const 0))
       (then

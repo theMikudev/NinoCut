@@ -425,7 +425,7 @@ fn blob_f32(values: &[f32]) -> Vec<u8> {
 #[test]
 fn v3_brightness_and_builds_are_deterministic() {
     let params_json = format!(
-        "{},{}",
+        "[{},{}]",
         float_param("brightness", 0.0),
         float_param("contrast", 1.0)
     );
@@ -589,7 +589,6 @@ fn v3_typed_params_defaults_overrides_and_short_blob() {
 
     // Override all parameters with a full packed blob.
     let mut blob = metadata.default_params_bytes();
-    let mut cursor = 0usize;
     let find_offset = |name: &str| -> usize {
         let mut offset = 0usize;
         for param in &metadata.params {
@@ -664,7 +663,6 @@ fn v3_typed_params_defaults_overrides_and_short_blob() {
     let short_pixels = render_floats(&wasm, 1, 1, &input[..4], &short);
     approx(short_pixels[0][0], 3.5, 1e-6, "short blob f");
     approx(short_pixels[0][1], 7.0, 1e-6, "short blob i default");
-    let _ = cursor;
 }
 
 #[test]
