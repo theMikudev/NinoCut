@@ -365,6 +365,7 @@ fn rejects_invalid_skill_files_and_tampering() {
         let mut symlink_manifest = common::v3_manifest("com.example.symlink-skill", Vec::new());
         symlink_manifest.skills = vec!["SKILL.md".to_string()];
         let source = common::plugin_source(&root, &symlink_manifest, &wasm, None);
+        let _ = std::fs::remove_file(source.join("SKILL.md"));
         std::fs::write(root.join("real-skill.md"), "# real\n").unwrap();
         std::os::unix::fs::symlink(root.join("real-skill.md"), source.join("SKILL.md")).unwrap();
         let error = registry
