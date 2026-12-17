@@ -1,7 +1,7 @@
 //! HTTP GitHub marketplace client: refresh, local search, plugin info,
 //! release versions, install, and update.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -14,8 +14,9 @@ use sha2::{Digest, Sha256};
 use crate::fsutil;
 use crate::hex;
 use crate::manifest::{
-    blake3_hex, validate_wasm_header, EffectParam, PluginManifest, MAX_METADATA_BYTES,
-    PLUGIN_SCHEMA, PLUGIN_WASM_FILE,
+    blake3_hex, validate_skill_bytes, validate_skill_path, validate_wasm_header, EffectParam,
+    PluginManifest, MAX_METADATA_BYTES, MAX_SKILL_FILE_BYTES, MAX_SKILL_TOTAL_BYTES, PLUGIN_SCHEMA,
+    PLUGIN_SCHEMA_V3, PLUGIN_WASM_FILE,
 };
 use crate::registry::{InstalledPlugin, PluginRegistry, MAX_PLUGIN_WASM_BYTES};
 use crate::suite::{PluginSuite, PLUGIN_SUITE_SCHEMA};
@@ -24,7 +25,7 @@ use crate::PluginError;
 use super::error::MarketplaceError;
 use super::index::{
     MarketplaceEntry, MarketplaceIndex, RepositoryRef, ResolvedEntry, DEFAULT_MARKETPLACE_REF,
-    DEFAULT_MARKETPLACE_REPOSITORY,
+    DEFAULT_MARKETPLACE_REPOSITORY, OFFICIAL_SUITE_REPOSITORY,
 };
 use super::release::{
     build_releases, select_release, select_release_for_asset, GitHubRelease, PluginRelease,
@@ -182,6 +183,80 @@ pub struct VersionsReport {
     pub official: bool,
     pub suite: bool,
     pub versions: Vec<PluginRelease>,
+}
+
+/// Counts of official suite plugin outcomes.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, Default)]
+pub struct OfficialSuiteCounts {
+    pub installed: usize,
+    pub updated: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub missing: usize,
+    pub planned: usize,
+}
+
+/// One plugin entry in an official suite plan or report.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct OfficialSuitePluginReport {
+    pub id: String,
+    pub name: String,
+    pub asset: String,
+    pub tag: Option<String>,
+    pub size: Option<u64>,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Read-only plan for installing or updating the official plugin suite.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct OfficialSuitePlan {
+    pub target: String,
+    pub repository: String,
+    pub official: bool,
+    pub suite: bool,
+    pub release_tag: String,
+    pub official_plugins: usize,
+    pub available_plugins: usize,
+    pub missing_plugins: usize,
+    pub total_bytes: u64,
+    pub plugins: Vec<OfficialSuitePluginReport>,
+}
+
+/// Result report for an official suite batch install or dry run.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct OfficialSuiteReport {
+    pub target: String,
+    pub repository: String,
+    pub official: bool,
+    pub suite: bool,
+    pub release_tag: String,
+    pub official_plugins: usize,
+    pub available_plugins: usize,
+    pub missing_plugins: usize,
+    pub local_plugins: usize,
+    pub local_matching_installed: usize,
+    pub total_bytes: u64,
+    pub downloaded_bytes: u64,
+    pub dry_run: bool,
+    pub counts: OfficialSuiteCounts,
+    pub plugins: Vec<OfficialSuitePluginReport>,
+    pub failures: Vec<String>,
+}
+
+struct OfficialSuiteTarget {
+    manifest: PluginManifest,
+    asset: String,
+    release: PluginRelease,
+    path_prefix: String,
+}
+
+struct OfficialSuiteContext {
+    plan: OfficialSuitePlan,
+    repository: RepositoryRef,
+    repository_url: String,
+    targets: Vec<Option<OfficialSuiteTarget>>,
 }
 
 enum RepositoryMetadata {
@@ -466,17 +541,17 @@ impl MarketplaceClient {
             MarketplaceError::Manifest(format!("invalid marketplace.json JSON: {error}"))
         })?;
         match probe.schema.as_str() {
-            PLUGIN_SCHEMA => PluginManifest::from_json(raw)
+            PLUGIN_SCHEMA | PLUGIN_SCHEMA_V3 => PluginManifest::from_json(raw)
                 .map(RepositoryMetadata::Plugin)
                 .map_err(|error| MarketplaceError::Manifest(error.to_string())),
             PLUGIN_SUITE_SCHEMA => PluginSuite::from_json(raw)
                 .map(RepositoryMetadata::Suite)
                 .map_err(|error| MarketplaceError::Manifest(error.to_string())),
             "" => Err(MarketplaceError::Manifest(format!(
-                "marketplace.json must declare schema `{PLUGIN_SCHEMA}` or `{PLUGIN_SUITE_SCHEMA}`"
+                "marketplace.json must declare schema `{PLUGIN_SCHEMA}`, `{PLUGIN_SCHEMA_V3}`, or `{PLUGIN_SUITE_SCHEMA}`"
             ))),
             other => Err(MarketplaceError::Manifest(format!(
-                "unsupported plugin metadata schema `{other}`, expected `{PLUGIN_SCHEMA}` or `{PLUGIN_SUITE_SCHEMA}`"
+                "unsupported plugin metadata schema `{other}`, expected `{PLUGIN_SCHEMA}`, `{PLUGIN_SCHEMA_V3}`, or `{PLUGIN_SUITE_SCHEMA}`"
             ))),
         }
     }
@@ -492,9 +567,9 @@ impl MarketplaceClient {
                     repository: resolved.repository.clone(),
                 })
             }
-            RepositoryMetadata::Plugin(_) if resolved.suite => Err(MarketplaceError::Invalid(format!(
-                "cached marketplace index marks `{}` as a plugin suite but its marketplace.json is a single-effect `{PLUGIN_SCHEMA}` manifest; update the repository topics or run `ninocut plugin marketplace-refresh`",
-                resolved.repository
+            RepositoryMetadata::Plugin(manifest) if resolved.suite => Err(MarketplaceError::Invalid(format!(
+                "cached marketplace index marks `{}` as a plugin suite but its marketplace.json is a single-effect `{}` manifest; update the repository topics or run `ninocut plugin marketplace-refresh`",
+                resolved.repository, manifest.schema
             ))),
             _ => Ok(()),
         }
@@ -537,10 +612,10 @@ impl MarketplaceClient {
                     .map_err(|error| MarketplaceError::Manifest(error.to_string()))?
                     .into_iter()
                     .collect::<BTreeSet<_>>(),
-                RepositoryMetadata::Plugin(_) => {
+                RepositoryMetadata::Plugin(manifest) => {
                     return Err(MarketplaceError::Invalid(format!(
-                        "cached marketplace index marks `{}` as a plugin suite but its marketplace.json is a single-effect `{PLUGIN_SCHEMA}` manifest; update the repository topics or run `ninocut plugin marketplace-refresh`",
-                        resolved.repository
+                        "cached marketplace index marks `{}` as a plugin suite but its marketplace.json is a single-effect `{}` manifest; update the repository topics or run `ninocut plugin marketplace-refresh`",
+                        resolved.repository, manifest.schema
                     )));
                 }
             }
@@ -620,7 +695,8 @@ impl MarketplaceClient {
                     .is_some_and(|value| !value.is_empty())
                 {
                     return Err(MarketplaceError::Invalid(format!(
-                        "--plugin is only valid for suite repositories; `{repository_url}` is a single-effect `{PLUGIN_SCHEMA}` plugin"
+                        "--plugin is only valid for suite repositories; `{repository_url}` is a single-effect `{}` plugin",
+                        manifest.schema
                     )));
                 }
                 match registry.get(&manifest.id) {
@@ -631,13 +707,15 @@ impl MarketplaceClient {
                 let releases = self.fetch_releases(&repository, &single_release_assets())?;
                 let release = select_release(&releases, version)?;
                 let (wasm, checksum) = self.download_wasm(release)?;
-                let installed = registry.install_from_bytes_with_asset(
+                let skills = self.download_skill_files(&repository, &release.tag, "", &manifest)?;
+                let installed = registry.install_from_bytes_with_asset_and_skills(
                     &manifest,
                     &wasm,
                     &release.version,
                     Some(&release.tag),
                     Some(&repository_url),
                     Some(PLUGIN_WASM_FILE),
+                    &skills,
                 )?;
                 if !installed.record.checksum.eq_ignore_ascii_case(&checksum) {
                     return Err(MarketplaceError::Checksum(format!(
@@ -689,13 +767,20 @@ impl MarketplaceClient {
                     )));
                 }
                 let (wasm, checksum) = self.download_asset(release, &asset)?;
-                let installed = registry.install_from_bytes_with_asset(
+                let skills = self.download_skill_files(
+                    &repository,
+                    &release.tag,
+                    entry.path_prefix(),
+                    &entry.manifest,
+                )?;
+                let installed = registry.install_from_bytes_with_asset_and_skills(
                     &entry.manifest,
                     &wasm,
                     &release.version,
                     Some(&release.tag),
                     Some(&repository_url),
                     Some(&asset),
+                    &skills,
                 )?;
                 if !installed.record.checksum.eq_ignore_ascii_case(&checksum) {
                     return Err(MarketplaceError::Checksum(format!(
@@ -730,8 +815,8 @@ impl MarketplaceClient {
                     if let Ok(resolved) = index.resolve(&repository_url) {
                         if resolved.suite {
                             return Err(MarketplaceError::Invalid(format!(
-                                "cached marketplace index marks `{}` as a plugin suite but its marketplace.json is a single-effect `{PLUGIN_SCHEMA}` manifest; update the repository topics or run `ninocut plugin marketplace-refresh`",
-                                resolved.repository
+                                "cached marketplace index marks `{}` as a plugin suite but its marketplace.json is a single-effect `{}` manifest; update the repository topics or run `ninocut plugin marketplace-refresh`",
+                                resolved.repository, manifest.schema
                             )));
                         }
                     }
@@ -746,13 +831,15 @@ impl MarketplaceClient {
                     self.fetch_releases(&repository, &single_release_assets())?;
                 let release = select_release(&releases, version)?;
                 let (wasm, checksum) = self.download_wasm(release)?;
-                let updated = registry.update_from_bytes_with_asset(
+                let skills = self.download_skill_files(&repository, &release.tag, "", &manifest)?;
+                let updated = registry.update_from_bytes_with_asset_and_skills(
                     &manifest,
                     &wasm,
                     &release.version,
                     Some(&release.tag),
                     Some(&repository_url),
                     Some(PLUGIN_WASM_FILE),
+                    &skills,
                 )?;
                 if !updated.record.checksum.eq_ignore_ascii_case(&checksum) {
                     return Err(MarketplaceError::Checksum(format!(
@@ -787,13 +874,20 @@ impl MarketplaceClient {
                 let releases = self.fetch_releases(&repository, &expected_assets)?;
                 let release = select_release_for_asset(&releases, version, &asset)?;
                 let (wasm, checksum) = self.download_asset(release, &asset)?;
-                let updated = registry.update_from_bytes_with_asset(
+                let skills = self.download_skill_files(
+                    &repository,
+                    &release.tag,
+                    entry.path_prefix(),
+                    &entry.manifest,
+                )?;
+                let updated = registry.update_from_bytes_with_asset_and_skills(
                     &entry.manifest,
                     &wasm,
                     &release.version,
                     Some(&release.tag),
                     Some(&repository_url),
                     Some(&asset),
+                    &skills,
                 )?;
                 if !updated.record.checksum.eq_ignore_ascii_case(&checksum) {
                     return Err(MarketplaceError::Checksum(format!(
@@ -804,6 +898,309 @@ impl MarketplaceClient {
                 Ok(updated)
             }
         }
+    }
+
+    fn resolve_official_suite(&self) -> Result<ResolvedEntry, MarketplaceError> {
+        let canonical = RepositoryRef::parse_url(OFFICIAL_SUITE_REPOSITORY)?;
+        let cached_valid = match self.cached_index() {
+            Ok(index) => index.plugins.iter().any(|entry| {
+                entry.official
+                    && entry.suite
+                    && RepositoryRef::parse_url(&entry.repository)
+                        .map(|repository| repository.matches(&canonical))
+                        .unwrap_or(false)
+            }),
+            Err(_) => false,
+        };
+        if !cached_valid {
+            self.refresh()?;
+        }
+        let index = self.cached_index()?;
+        let entry = index
+            .plugins
+            .iter()
+            .find(|entry| {
+                entry.official
+                    && entry.suite
+                    && RepositoryRef::parse_url(&entry.repository)
+                        .map(|repository| repository.matches(&canonical))
+                        .unwrap_or(false)
+            })
+            .ok_or_else(|| {
+                MarketplaceError::Invalid(format!(
+                    "cached marketplace index has no canonical official suite entry for `{OFFICIAL_SUITE_REPOSITORY}` marked official and suite"
+                ))
+            })?;
+        index.resolve(&entry.repository)
+    }
+
+    fn official_suite_context(
+        &self,
+        requested: Option<&str>,
+    ) -> Result<OfficialSuiteContext, MarketplaceError> {
+        let resolved = self.resolve_official_suite()?;
+        let repository = resolved.repository_ref();
+        let metadata = self.fetch_repository_metadata(&repository)?;
+        let suite = match metadata {
+            RepositoryMetadata::Suite(suite) => suite,
+            RepositoryMetadata::Plugin(_) => {
+                return Err(MarketplaceError::Invalid(format!(
+                    "official suite repository `{}` does not declare a suite marketplace.json",
+                    resolved.repository
+                )));
+            }
+        };
+        let expected_assets = suite
+            .asset_names()
+            .map_err(|error| MarketplaceError::Manifest(error.to_string()))?
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        let releases = self.fetch_releases(&repository, &expected_assets)?;
+        let root_release = select_release(&releases, requested)?;
+        let release_tag = root_release.tag.clone();
+        let mut plugins = Vec::with_capacity(suite.plugins.len());
+        let mut targets = Vec::with_capacity(suite.plugins.len());
+        let mut available_plugins = 0usize;
+        let mut missing_plugins = 0usize;
+        let mut total_bytes = 0u64;
+        for entry in &suite.plugins {
+            let id = entry.manifest.id.clone();
+            let name = entry.manifest.name.clone();
+            let asset = entry
+                .resolved_asset()
+                .map_err(|error| MarketplaceError::Manifest(error.to_string()))?;
+            match select_release_for_asset(&releases, requested, &asset) {
+                Ok(release) => {
+                    let size = release.asset_named(&asset).and_then(|info| info.size);
+                    total_bytes = total_bytes.saturating_add(size.unwrap_or(0));
+                    available_plugins += 1;
+                    plugins.push(OfficialSuitePluginReport {
+                        id,
+                        name,
+                        asset: asset.clone(),
+                        tag: Some(release.tag.clone()),
+                        size,
+                        status: "planned".to_string(),
+                        error: None,
+                    });
+                    targets.push(Some(OfficialSuiteTarget {
+                        manifest: entry.manifest.clone(),
+                        asset,
+                        release: release.clone(),
+                        path_prefix: entry.path_prefix().to_string(),
+                    }));
+                }
+                Err(MarketplaceError::NotFound(message)) => {
+                    missing_plugins += 1;
+                    plugins.push(OfficialSuitePluginReport {
+                        id,
+                        name,
+                        asset,
+                        tag: if requested.is_some() {
+                            Some(root_release.tag.clone())
+                        } else {
+                            None
+                        },
+                        size: None,
+                        status: "missing".to_string(),
+                        error: Some(message),
+                    });
+                    targets.push(None);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let repository_url = resolved.repository.clone();
+        let plan = OfficialSuitePlan {
+            target: resolved.name,
+            repository: resolved.repository,
+            official: resolved.official,
+            suite: resolved.suite,
+            release_tag,
+            official_plugins: suite.plugins.len(),
+            available_plugins,
+            missing_plugins,
+            total_bytes,
+            plugins,
+        };
+        Ok(OfficialSuiteContext {
+            plan,
+            repository,
+            repository_url,
+            targets,
+        })
+    }
+
+    /// Plans an official suite batch install without changing the registry.
+    pub fn official_suite_plan(
+        &self,
+        version: Option<&str>,
+    ) -> Result<OfficialSuitePlan, MarketplaceError> {
+        let requested = normalize_version_request(version);
+        self.official_suite_context(requested)
+            .map(|context| context.plan)
+    }
+
+    /// Installs or updates every available plugin in the canonical official
+    /// suite, or returns a plan report when `dry_run` is true.
+    pub fn install_official_suite(
+        &self,
+        registry: &PluginRegistry,
+        version: Option<&str>,
+        dry_run: bool,
+    ) -> Result<OfficialSuiteReport, MarketplaceError> {
+        let requested = normalize_version_request(version);
+        let OfficialSuiteContext {
+            plan,
+            repository,
+            repository_url,
+            targets,
+        } = self.official_suite_context(requested)?;
+        let installed_plugins = registry.list()?;
+        let local_plugins = installed_plugins.len();
+        let suite_ids: BTreeSet<&str> = plan.plugins.iter().map(|entry| entry.id.as_str()).collect();
+        let local_matching_installed = installed_plugins
+            .iter()
+            .filter(|plugin| {
+                plugin.record.repository.as_deref() == Some(repository_url.as_str())
+                    && suite_ids.contains(plugin.record.id.as_str())
+            })
+            .count();
+        let mut counts = OfficialSuiteCounts::default();
+        let mut entries = Vec::with_capacity(plan.plugins.len());
+        let mut failures = Vec::new();
+        let mut downloaded_bytes = 0u64;
+        for (index, planned) in plan.plugins.iter().enumerate() {
+            if planned.status == "missing" {
+                counts.missing += 1;
+                entries.push(planned.clone());
+                continue;
+            }
+            if dry_run {
+                counts.planned += 1;
+                let mut entry = planned.clone();
+                entry.status = "planned".to_string();
+                entry.error = None;
+                entries.push(entry);
+                continue;
+            }
+            let Some(target) = targets.get(index).and_then(|target| target.as_ref()) else {
+                counts.missing += 1;
+                entries.push(planned.clone());
+                continue;
+            };
+            let existing = match registry.get(&target.manifest.id) {
+                Ok(plugin) => Some(plugin),
+                Err(PluginError::NotFound(_)) => None,
+                Err(error) => {
+                    counts.failed += 1;
+                    let message = error.to_string();
+                    failures.push(format!("{}: {message}", target.manifest.id));
+                    let mut entry = planned.clone();
+                    entry.status = "failed".to_string();
+                    entry.error = Some(message);
+                    entries.push(entry);
+                    continue;
+                }
+            };
+            if let Some(plugin) = &existing {
+                if plugin.record.repository.as_deref() == Some(repository_url.as_str())
+                    && plugin.record.tag.as_deref() == Some(target.release.tag.as_str())
+                    && plugin.record.asset.as_deref() == Some(target.asset.as_str())
+                {
+                    counts.skipped += 1;
+                    let mut entry = planned.clone();
+                    entry.status = "skipped".to_string();
+                    entry.error = None;
+                    entries.push(entry);
+                    continue;
+                }
+            }
+            let was_update = existing.is_some();
+            let outcome = (|| -> Result<(InstalledPlugin, u64), MarketplaceError> {
+                let (wasm, checksum) = self.download_asset(&target.release, &target.asset)?;
+                let skills = self.download_skill_files(
+                    &repository,
+                    &target.release.tag,
+                    &target.path_prefix,
+                    &target.manifest,
+                )?;
+                let installed = if was_update {
+                    registry.update_from_bytes_with_asset_and_skills(
+                        &target.manifest,
+                        &wasm,
+                        &target.release.version,
+                        Some(&target.release.tag),
+                        Some(&repository_url),
+                        Some(&target.asset),
+                        &skills,
+                    )?
+                } else {
+                    registry.install_from_bytes_with_asset_and_skills(
+                        &target.manifest,
+                        &wasm,
+                        &target.release.version,
+                        Some(&target.release.tag),
+                        Some(&repository_url),
+                        Some(&target.asset),
+                        &skills,
+                    )?
+                };
+                if !installed
+                    .record
+                    .checksum
+                    .eq_ignore_ascii_case(&checksum)
+                {
+                    return Err(MarketplaceError::Checksum(format!(
+                        "installed checksum {} does not match downloaded payload {checksum}",
+                        installed.record.checksum
+                    )));
+                }
+                Ok((installed, wasm.len() as u64))
+            })();
+            match outcome {
+                Ok((_installed, wasm_bytes)) => {
+                    downloaded_bytes = downloaded_bytes.saturating_add(wasm_bytes);
+                    let mut entry = planned.clone();
+                    if was_update {
+                        counts.updated += 1;
+                        entry.status = "updated".to_string();
+                    } else {
+                        counts.installed += 1;
+                        entry.status = "installed".to_string();
+                    }
+                    entry.error = None;
+                    entries.push(entry);
+                }
+                Err(error) => {
+                    counts.failed += 1;
+                    let message = error.to_string();
+                    failures.push(format!("{}: {message}", target.manifest.id));
+                    let mut entry = planned.clone();
+                    entry.status = "failed".to_string();
+                    entry.error = Some(message);
+                    entries.push(entry);
+                }
+            }
+        }
+        Ok(OfficialSuiteReport {
+            target: plan.target,
+            repository: plan.repository,
+            official: plan.official,
+            suite: plan.suite,
+            release_tag: plan.release_tag,
+            official_plugins: plan.official_plugins,
+            available_plugins: plan.available_plugins,
+            missing_plugins: plan.missing_plugins,
+            local_plugins,
+            local_matching_installed,
+            total_bytes: plan.total_bytes,
+            downloaded_bytes,
+            dry_run,
+            counts,
+            plugins: entries,
+            failures,
+        })
     }
 
     fn download_wasm(
@@ -872,6 +1269,43 @@ impl MarketplaceClient {
         validate_wasm_header(&bytes)
             .map_err(|error| MarketplaceError::InvalidWasm(error.to_string()))?;
         Ok((bytes, checksum))
+    }
+
+    fn download_skill_files(
+        &self,
+        repository: &RepositoryRef,
+        tag: &str,
+        path_prefix: &str,
+        manifest: &PluginManifest,
+    ) -> Result<BTreeMap<String, Vec<u8>>, MarketplaceError> {
+        let mut files = BTreeMap::new();
+        let mut total = 0u64;
+        let prefix = path_prefix.trim_matches('/');
+        for path in &manifest.skills {
+            validate_skill_path(path)
+                .map_err(|error| MarketplaceError::Manifest(error.to_string()))?;
+            let relative = if prefix.is_empty() {
+                path.clone()
+            } else {
+                format!("{prefix}/{path}")
+            };
+            let url = self.raw_url(repository, tag, &relative);
+            let bytes = self.get_bytes(&url, MAX_SKILL_FILE_BYTES, "text/plain; charset=utf-8")?;
+            validate_skill_bytes(path, &bytes)
+                .map_err(|error| MarketplaceError::Invalid(error.to_string()))?;
+            total = total.checked_add(bytes.len() as u64).ok_or_else(|| {
+                MarketplaceError::ResourceLimit(
+                    "plugin-shipped skill files exceed the total size limit".to_string(),
+                )
+            })?;
+            if total > MAX_SKILL_TOTAL_BYTES {
+                return Err(MarketplaceError::ResourceLimit(format!(
+                    "plugin-shipped skill files are {total} bytes, above the {MAX_SKILL_TOTAL_BYTES} byte total limit"
+                )));
+            }
+            files.insert(path.clone(), bytes);
+        }
+        Ok(files)
     }
 
     fn get_bytes(

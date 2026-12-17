@@ -143,17 +143,27 @@ fn render_applies_a_sandboxed_wasm_effect_plugin_with_hex_and_json_params() {
         description: String::new(),
         author: String::new(),
         license: "MIT".to_string(),
+        skills: Vec::new(),
         effect: EffectMetadata {
             name: "XOR".to_string(),
             description: "XOR RGB with a mask".to_string(),
             params: vec![EffectParam {
                 name: "mask".to_string(),
                 param_type: "float".to_string(),
-                default: 0.0,
+                default: serde_json::json!(0.0),
                 min: Some(0.0),
                 max: Some(255.0),
                 description: "Mask".to_string(),
+                label: None,
+                group: None,
+                unit: None,
+                ui: None,
+                options: Vec::new(),
+                animatable: true,
             }],
+            inputs: Vec::new(),
+            output: None,
+            presets: Vec::new(),
         },
     };
     std::fs::write(

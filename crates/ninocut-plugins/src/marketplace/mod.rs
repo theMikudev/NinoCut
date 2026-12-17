@@ -10,8 +10,9 @@ mod index;
 mod release;
 
 pub use client::{
-    normalize_version_request, CacheMeta, MarketplaceClient, MarketplaceConfig, PluginInfo,
-    RefreshReport, SuiteMetadata, SuitePluginInfo, VersionsReport, CACHE_INDEX_FILE,
+    normalize_version_request, CacheMeta, MarketplaceClient, MarketplaceConfig,
+    OfficialSuiteCounts, OfficialSuitePlan, OfficialSuitePluginReport, OfficialSuiteReport,
+    PluginInfo, RefreshReport, SuiteMetadata, SuitePluginInfo, VersionsReport, CACHE_INDEX_FILE,
     CACHE_META_FILE, DEFAULT_API_BASE, DEFAULT_RAW_BASE, MAX_CONTENTS_RESPONSE_BYTES,
     MAX_INDEX_BYTES, MAX_META_BYTES,
 };
