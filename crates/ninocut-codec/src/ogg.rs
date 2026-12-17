@@ -834,7 +834,7 @@ pub fn encode_ogg_vorbis(audio: &AudioBuffer, quality: u8) -> Result<Vec<u8>, Co
             "Ogg Vorbis encoding requires at least one sample".to_string(),
         ));
     }
-    if audio.samples().len() > MAX_OGG_PCM_SAMPLES {
+    if audio.samples().len() as u64 > MAX_OGG_PCM_SAMPLES {
         return Err(CodecError::Unsupported(format!(
             "Ogg Vorbis input exceeds the {MAX_OGG_PCM_SAMPLES}-sample limit"
         )));
