@@ -13,12 +13,21 @@
 //!
 //! # Effects
 //!
-//! Blur and shadow are applied to a target-sized offscreen buffer. The kernel
-//! is three separable box passes; the radius mapping and quantization are
-//! documented on [crate::display::LayerEffect]. Blurred results are not cached
-//! inside this renderer: repeated frames are served by the engine's
-//! content-hash frame cache, which replays the complete display list only when
-//! the scene hash changes.
+//! Offscreen layer effects run on a region-bounded scratch buffer clipped to
+//! the render target instead of a full target-sized buffer. The region starts
+//! from the layer's target-space content bounds (the union of child output
+//! bounds for paint groups) intersected with the target, then expands by each
+//! effect's kernel reach in declaration order: three box passes for blur or
+//! glow, the same blur reach plus the quantized shadow offset for a shadow,
+//! and no expansion for color adjust. Kernels and compositing only touch that
+//! region; pixels outside it are transparent in a target-sized buffer and are
+//! skipped when compositing back. The kernels are three separable box passes;
+//! the radius mapping and quantization are documented on
+//! [crate::display::LayerEffect]. Output stays bit-identical to the
+//! full-target algorithm, including transparent padding and target-edge
+//! clamping. Blurred results are not cached inside this renderer: repeated
+//! frames are served by the engine's content-hash frame cache, which replays
+//! the complete display list only when the scene hash changes.
 //!
 //! Gradient layers resolve their stops once per layer and sample them per
 //! covered pixel using [crate::display::sample_gradient_stops]; the shape
@@ -47,7 +56,7 @@ impl CpuRenderer {
     /// Render the complete target.
     pub fn render(display: &DisplayList) -> RenderResult<Frame> {
         let region = PixelRect::full(display.target.width, display.target.height);
-        render_pixels(display, region, true)
+        render_pixels(display, region, true, true)
     }
 
     /// Render only the pixels inside `region`.
@@ -57,10 +66,12 @@ impl CpuRenderer {
     /// opacity, blending, text/image sampling, groups, and the background all
     /// use the same per-pixel rules as the full render.
     ///
-    /// Effects that run on target-sized offscreen buffers (blur and shadow)
-    /// are not region-correct, so a display list containing any effect is
-    /// rejected with [`RenderError::RegionUnsupported`] instead of silently
-    /// producing different pixels. Use [`Self::render`] for those lists.
+    /// Effects run on region-bounded offscreen buffers derived from the full
+    /// display list's content bounds, so an arbitrary cropped region cannot be
+    /// rendered independently without changing their pixels. A display list
+    /// containing any [`LayerEffect`] is therefore rejected with
+    /// [`RenderError::RegionUnsupported`] instead of silently producing
+    /// different pixels. Use [`Self::render`] for those lists.
     pub fn render_region(display: &DisplayList, region: PixelRect) -> RenderResult<Frame> {
         if region.is_empty() {
             return Err(RenderError::invalid("render region must not be empty"));
@@ -78,10 +89,10 @@ impl CpuRenderer {
         }
         if display_has_effects(&display.layers) {
             return Err(RenderError::region_unsupported(
-                "display list contains blur or shadow effects that use target-sized buffers",
+                "display list contains layer effects whose bounded regions depend on content outside the crop",
             ));
         }
-        render_pixels(display, region, false)
+        render_pixels(display, region, false, false)
     }
 }
 
@@ -135,6 +146,7 @@ fn render_pixels(
     display: &DisplayList,
     region: PixelRect,
     allow_effects: bool,
+    bounded_effects: bool,
 ) -> RenderResult<Frame> {
     let width = display.target.width;
     let height = display.target.height;
@@ -160,7 +172,7 @@ fn render_pixels(
         [background.r, background.g, background.b, background.a],
     )?;
     for layer in &display.layers {
-        paint_layer(layer, &mut canvas, 0, allow_effects);
+        paint_layer(layer, &mut canvas, 0, allow_effects, bounded_effects);
     }
 
     let mut frame = Frame::new(region.width, region.height)?;
@@ -180,7 +192,299 @@ fn display_has_effects(layers: &[Layer]) -> bool {
     })
 }
 
-fn paint_layer(layer: &Layer, canvas: &mut Canvas, depth: usize, allow_effects: bool) {
+/// Bounding result for a layer's output in target pixel coordinates.
+#[derive(Debug, Clone, Copy)]
+enum LayerBounds {
+    /// The layer is invisible or paints no pixels inside the target.
+    Empty,
+    /// Conservative integer pixel region containing every pixel the layer can
+    /// write, clipped to the target.
+    Bounded(PixelRect),
+    /// Bounds could not be derived; callers fall back to a full-target buffer.
+    FullTarget,
+}
+
+fn layer_pre_clip_bounds(
+    layer: &Layer,
+    depth: usize,
+    target_w: u32,
+    target_h: u32,
+) -> LayerBounds {
+    if !layer.visible
+        || depth > MAX_GROUP_DEPTH
+        || !layer.opacity.is_finite()
+        || layer.opacity <= 0.0
+    {
+        return LayerBounds::Empty;
+    }
+    let mut bounds = match &layer.content {
+        LayerContent::Group(children) => {
+            let mut union: Option<PixelRect> = None;
+            for child in children {
+                match layer_bounds(child, depth + 1, target_w, target_h) {
+                    LayerBounds::Empty => {}
+                    LayerBounds::FullTarget => return LayerBounds::FullTarget,
+                    LayerBounds::Bounded(rect) => union = union_pixel_rect(union, rect),
+                }
+            }
+            match union {
+                Some(rect) => LayerBounds::Bounded(rect),
+                None => LayerBounds::Empty,
+            }
+        }
+        _ => raw_content_bounds(layer, target_w, target_h),
+    };
+    if let LayerBounds::Bounded(rect) = bounds {
+        if !layer.effects.is_empty() {
+            bounds = LayerBounds::Bounded(effect_region_bounds(
+                rect,
+                &layer.effects,
+                target_w,
+                target_h,
+            ));
+        }
+    }
+    bounds
+}
+
+fn layer_bounds(layer: &Layer, depth: usize, target_w: u32, target_h: u32) -> LayerBounds {
+    let mut bounds = layer_pre_clip_bounds(layer, depth, target_w, target_h);
+    if let Some(clip) = layer.clip {
+        if !clip_is_finite(clip) {
+            return LayerBounds::Empty;
+        }
+        let clip_bounds = pixel_bounds_in_target(clip, target_w, target_h);
+        bounds = match (bounds, clip_bounds) {
+            (LayerBounds::Empty, _) | (_, None) => LayerBounds::Empty,
+            (LayerBounds::FullTarget, Some(rect)) => LayerBounds::Bounded(rect),
+            (LayerBounds::Bounded(rect), Some(clip_rect)) => {
+                match intersect_pixel_rect(rect, clip_rect) {
+                    Some(intersected) => LayerBounds::Bounded(intersected),
+                    None => LayerBounds::Empty,
+                }
+            }
+        };
+    }
+    bounds
+}
+
+fn raw_content_bounds(layer: &Layer, target_w: u32, target_h: u32) -> LayerBounds {
+    let target = PixelRect::full(target_w, target_h);
+    let bounds = layer.bounds;
+    match &layer.content {
+        LayerContent::PathFill { .. } => {
+            return path_content_bounds(layer, PathPaint::Fill, target);
+        }
+        LayerContent::PathStroke { width, .. } => {
+            return path_content_bounds(layer, PathPaint::Stroke(*width), target);
+        }
+        LayerContent::Group(_) => return LayerBounds::FullTarget,
+        _ => {}
+    }
+    if !rect_is_finite(bounds) || bounds.width <= 0.0 || bounds.height <= 0.0 {
+        return LayerBounds::Empty;
+    }
+    let Some(placement) = Placement::new(bounds, layer.transform, layer.affine) else {
+        return LayerBounds::Empty;
+    };
+    match &layer.content {
+        LayerContent::Stroke { width, .. } | LayerContent::GradientStroke { width, .. } => {
+            if !width.is_finite() || *width <= 0.0 {
+                return LayerBounds::Empty;
+            }
+        }
+        LayerContent::Solid(_)
+        | LayerContent::RoundedRect { .. }
+        | LayerContent::Ellipse { .. }
+        | LayerContent::Image(_)
+        | LayerContent::Gradient(_) => {}
+        LayerContent::PathFill { .. }
+        | LayerContent::PathStroke { .. }
+        | LayerContent::Group(_) => return LayerBounds::FullTarget,
+    }
+    let target_aabb = placement.aabb(bounds);
+    match pixel_bounds_in_target(target_aabb, target_w, target_h) {
+        Some(rect) => LayerBounds::Bounded(rect),
+        None => LayerBounds::Empty,
+    }
+}
+
+fn path_content_bounds(layer: &Layer, mode: PathPaint, target: PixelRect) -> LayerBounds {
+    let bounds = layer.bounds;
+    if !rect_is_finite(bounds) {
+        return LayerBounds::Empty;
+    }
+    let stroke_half = match mode {
+        PathPaint::Stroke(width) => {
+            if !width.is_finite() || width <= 0.0 {
+                return LayerBounds::Empty;
+            }
+            width * 0.5
+        }
+        PathPaint::Fill => 0.0,
+    };
+    let Some(placement) = Placement::new(bounds, layer.transform, layer.affine) else {
+        return LayerBounds::Empty;
+    };
+    let local_aabb = if stroke_half > 0.0 {
+        Rect::new(
+            bounds.x - stroke_half,
+            bounds.y - stroke_half,
+            bounds.width + stroke_half * 2.0,
+            bounds.height + stroke_half * 2.0,
+        )
+    } else {
+        bounds
+    };
+    let target_aabb = placement.aabb(local_aabb);
+    match pixel_bounds(target_aabb, target) {
+        Some((start_x, start_y, end_x, end_y)) => LayerBounds::Bounded(PixelRect::new(
+            start_x,
+            start_y,
+            end_x - start_x,
+            end_y - start_y,
+        )),
+        None => LayerBounds::Empty,
+    }
+}
+
+fn pixel_bounds_in_target(rect: Rect, target_w: u32, target_h: u32) -> Option<PixelRect> {
+    let target = PixelRect::full(target_w, target_h);
+    pixel_bounds(rect, target).map(|(start_x, start_y, end_x, end_y)| {
+        PixelRect::new(start_x, start_y, end_x - start_x, end_y - start_y)
+    })
+}
+
+fn union_pixel_rect(a: Option<PixelRect>, b: PixelRect) -> Option<PixelRect> {
+    match a {
+        None => Some(b),
+        Some(a) => {
+            let left = a.x.min(b.x);
+            let top = a.y.min(b.y);
+            let right = a.right().max(b.right());
+            let bottom = a.bottom().max(b.bottom());
+            Some(PixelRect::new(left, top, right - left, bottom - top))
+        }
+    }
+}
+
+fn intersect_pixel_rect(a: PixelRect, b: PixelRect) -> Option<PixelRect> {
+    let left = a.x.max(b.x);
+    let top = a.y.max(b.y);
+    let right = a.right().min(b.right());
+    let bottom = a.bottom().min(b.bottom());
+    if left < right && top < bottom {
+        Some(PixelRect::new(left, top, right - left, bottom - top))
+    } else {
+        None
+    }
+}
+
+fn expand_pixel_rect(
+    rect: PixelRect,
+    reach: u32,
+    target_w: u32,
+    target_h: u32,
+) -> PixelRect {
+    let left = rect.x.saturating_sub(reach);
+    let top = rect.y.saturating_sub(reach);
+    let right = rect.right().saturating_add(reach).min(target_w);
+    let bottom = rect.bottom().saturating_add(reach).min(target_h);
+    PixelRect::new(left, top, right - left, bottom - top)
+}
+
+fn shift_pixel_rect(
+    rect: PixelRect,
+    dx: i64,
+    dy: i64,
+    target_w: u32,
+    target_h: u32,
+) -> Option<PixelRect> {
+    let width = target_w as i64;
+    let height = target_h as i64;
+    let left = (rect.x as i64 + dx).clamp(0, width);
+    let right = (rect.right() as i64 + dx).clamp(0, width);
+    let top = (rect.y as i64 + dy).clamp(0, height);
+    let bottom = (rect.bottom() as i64 + dy).clamp(0, height);
+    if left < right && top < bottom {
+        Some(PixelRect::new(
+            left as u32,
+            top as u32,
+            (right - left) as u32,
+            (bottom - top) as u32,
+        ))
+    } else {
+        None
+    }
+}
+
+fn blur_reach(radius: f32) -> u32 {
+    (box_radius(radius) as u32).saturating_mul(3)
+}
+
+/// Target-space scratch region needed to evaluate `effects` on content bounded
+/// by `bounds`. Expansion mirrors the exact kernel support: three box passes
+/// per blur/glow and the quantized shadow offset for shadows.
+fn effect_region_bounds(
+    mut bounds: PixelRect,
+    effects: &[LayerEffect],
+    target_w: u32,
+    target_h: u32,
+) -> PixelRect {
+    for effect in effects {
+        match *effect {
+            LayerEffect::Blur { radius } => {
+                bounds = expand_pixel_rect(bounds, blur_reach(radius), target_w, target_h);
+            }
+            LayerEffect::Glow { radius, .. } => {
+                bounds = expand_pixel_rect(bounds, blur_reach(radius), target_w, target_h);
+            }
+            LayerEffect::ColorAdjust { .. } => {}
+            LayerEffect::Shadow { offset, blur, .. } => {
+                let expanded =
+                    expand_pixel_rect(bounds, blur_reach(blur), target_w, target_h);
+                let shifted = shift_pixel_rect(
+                    expanded,
+                    quantize_offset(offset.x),
+                    quantize_offset(offset.y),
+                    target_w,
+                    target_h,
+                );
+                bounds = match shifted {
+                    Some(shifted) => {
+                        union_pixel_rect(Some(expanded), shifted).unwrap_or(expanded)
+                    }
+                    None => expanded,
+                };
+            }
+        }
+    }
+    bounds
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static EFFECT_REGIONS: std::cell::RefCell<Vec<PixelRect>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn record_effect_region(region: PixelRect) {
+    EFFECT_REGIONS.with(|regions| regions.borrow_mut().push(region));
+}
+
+#[cfg(test)]
+fn take_effect_regions_for_test() -> Vec<PixelRect> {
+    EFFECT_REGIONS.with(|regions| regions.borrow_mut().drain(..).collect())
+}
+
+fn paint_layer(
+    layer: &Layer,
+    canvas: &mut Canvas,
+    depth: usize,
+    allow_effects: bool,
+    bounded_effects: bool,
+) {
     if !layer.visible || depth > MAX_GROUP_DEPTH {
         return;
     }
@@ -205,7 +509,7 @@ fn paint_layer(layer: &Layer, canvas: &mut Canvas, depth: usize, allow_effects: 
         match &layer.content {
             LayerContent::Group(children) => {
                 for child in children {
-                    paint_layer(child, canvas, depth + 1, allow_effects);
+                    paint_layer(child, canvas, depth + 1, allow_effects, bounded_effects);
                 }
             }
             _ => paint_content(layer, canvas, opacity),
@@ -218,14 +522,24 @@ fn paint_layer(layer: &Layer, canvas: &mut Canvas, depth: usize, allow_effects: 
         return;
     }
 
-    let mut scratch = match Canvas::blank(canvas.region, canvas.target_width, canvas.target_height) {
-        Ok(scratch) => scratch,
-        Err(_) => return,
+    let scratch_region = if bounded_effects && allow_effects && !layer.effects.is_empty() {
+        match layer_pre_clip_bounds(layer, depth, canvas.target_width, canvas.target_height) {
+            LayerBounds::Empty => return,
+            LayerBounds::Bounded(region) => region,
+            LayerBounds::FullTarget => canvas.region,
+        }
+    } else {
+        canvas.region
     };
+    let mut scratch =
+        match Canvas::blank(scratch_region, canvas.target_width, canvas.target_height) {
+            Ok(scratch) => scratch,
+            Err(_) => return,
+        };
     match &layer.content {
         LayerContent::Group(children) => {
             for child in children {
-                paint_layer(child, &mut scratch, depth + 1, allow_effects);
+                paint_layer(child, &mut scratch, depth + 1, allow_effects, bounded_effects);
             }
         }
         _ => paint_content(layer, &mut scratch, 1.0),
@@ -234,6 +548,8 @@ fn paint_layer(layer: &Layer, canvas: &mut Canvas, depth: usize, allow_effects: 
         apply_masks(&mut scratch, &layer.masks);
     }
     if !layer.effects.is_empty() {
+        #[cfg(test)]
+        record_effect_region(scratch.region);
         let width = scratch.region.width as usize;
         let height = scratch.region.height as usize;
         scratch.pixels = apply_effects(scratch.pixels, &layer.effects, width, height);
@@ -718,9 +1034,12 @@ fn composite_offscreen(target: &mut Canvas, source: &Canvas, layer: &Layer, opac
             return;
         }
     }
-    let region = source.region;
-    for y in region.y..region.bottom() {
-        for x in region.x..region.right() {
+    let left = source.region.x.max(target.region.x);
+    let top = source.region.y.max(target.region.y);
+    let right = source.region.right().min(target.region.right());
+    let bottom = source.region.bottom().min(target.region.bottom());
+    for y in top..bottom {
+        for x in left..right {
             let center_x = x as f32 + 0.5;
             let center_y = y as f32 + 0.5;
             if let Some(clip) = layer.clip {
@@ -2409,5 +2728,378 @@ mod tests {
         assert_eq!(first.pixel(16, 16).unwrap(), [255, 255, 255, 255]);
         let halo = first.pixel(7, 16).unwrap();
         assert!(halo[0] > 40 && halo[3] > 10, "halo was {halo:?}");
+    }
+
+    fn full_target_reference(display: &DisplayList) -> Frame {
+        let region = crate::PixelRect::full(display.target.width, display.target.height);
+        super::render_pixels(display, region, true, false).unwrap()
+    }
+
+    fn assert_bounded_matches_reference(display: &DisplayList) {
+        let bounded = CpuRenderer::render(display).unwrap();
+        let reference = full_target_reference(display);
+        assert_eq!(
+            bounded.pixels(),
+            reference.pixels(),
+            "bounded effect region output differed from the full-target reference"
+        );
+    }
+
+    fn sample_transform(rotation_deg: f32, scale_x: f32, scale_y: f32) -> Transform {
+        Transform {
+            position: ninocut_core::Vec3::new(0.0, 0.0, 0.0),
+            rotation: ninocut_core::Vec3::new(0.0, 0.0, rotation_deg),
+            scale: ninocut_core::Vec3::new(scale_x, scale_y, 1.0),
+            anchor: ninocut_core::Vec2::new(0.5, 0.5),
+        }
+    }
+
+    #[test]
+    fn bounded_effect_regions_match_full_target_on_representative_layers() {
+        use crate::display::{
+            Affine, FillRule, GradientGeometry, GradientStop, LayerMask, MaskCombine, MaskShape,
+            Paint, PathContour, PathShape, StrokeShape,
+        };
+
+        let stops = vec![
+            GradientStop {
+                color: Color::from_srgba8(255, 120, 20, 255),
+                position: Some(0.0),
+            },
+            GradientStop {
+                color: Color::from_srgba8(20, 80, 255, 180),
+                position: Some(1.0),
+            },
+        ];
+
+        let solid_blur = DisplayList::new(96, 64).with_layer(
+            Layer::solid(
+                id("solid-blur"),
+                Rect::new(20.0, 12.0, 24.0, 16.0),
+                Color::from_srgba8(240, 200, 80, 220),
+            )
+            .with_effect(LayerEffect::Blur { radius: 5.0 }),
+        );
+        assert_bounded_matches_reference(&solid_blur);
+
+        let rotated_scaled_shadow = DisplayList::new(80, 80)
+            .with_background(Color::from_srgba8(40, 80, 120, 255))
+            .with_layer(
+                Layer::rounded(
+                    id("rounded-shadow"),
+                    Rect::new(20.0, 20.0, 32.0, 20.0),
+                    Color::from_srgba8(250, 90, 40, 230),
+                    6.5,
+                )
+                .with_transform(sample_transform(27.0, 1.2, 0.8))
+                .with_opacity(0.65)
+                .with_blend(BlendMode::Overlay)
+                .with_effect(LayerEffect::Shadow {
+                    color: Color::new(0.0, 0.0, 0.0, 0.7),
+                    offset: ninocut_core::Vec2::new(6.0, -5.0),
+                    blur: 4.0,
+                })
+                .with_clip(Rect::new(4.0, 4.0, 72.0, 72.0)),
+            );
+        assert_bounded_matches_reference(&rotated_scaled_shadow);
+
+        let ellipse_glow_adjust = DisplayList::new(96, 72)
+            .with_background(Color::from_srgba8(15, 15, 25, 255))
+            .with_layer(
+                Layer::ellipse(
+                    id("ellipse-glow"),
+                    Rect::new(30.0, 18.0, 20.0, 20.0),
+                    Color::from_srgba8(255, 255, 255, 240),
+                )
+                .with_effects(vec![
+                    LayerEffect::Glow {
+                        color: Color::from_srgba8(255, 40, 90, 255),
+                        radius: 7.0,
+                        intensity: 1.2,
+                    },
+                    LayerEffect::ColorAdjust {
+                        brightness: 1.15,
+                        contrast: 1.2,
+                        saturation: 0.3,
+                    },
+                ])
+                .with_opacity(0.8),
+            );
+        assert_bounded_matches_reference(&ellipse_glow_adjust);
+
+        let gradient_chain = DisplayList::new(100, 80).with_layer(
+            Layer::gradient(
+                id("gradient-chain"),
+                Rect::new(18.0, 14.0, 42.0, 34.0),
+                crate::display::Gradient::new(GradientGeometry::Linear { angle_deg: 35.0 }, stops.clone())
+                    .with_radius(8.0),
+            )
+            .with_effects(vec![
+                LayerEffect::Blur { radius: 3.0 },
+                LayerEffect::Shadow {
+                    color: Color::new(0.0, 0.0, 0.0, 0.55),
+                    offset: ninocut_core::Vec2::new(-7.0, 4.0),
+                    blur: 5.0,
+                },
+                LayerEffect::ColorAdjust {
+                    brightness: 0.95,
+                    contrast: 1.1,
+                    saturation: 1.4,
+                },
+            ])
+            .with_clip(Rect::new(0.0, 0.0, 78.0, 80.0)),
+        );
+        assert_bounded_matches_reference(&gradient_chain);
+
+        let mut image = Frame::filled(4, 4, Color::from_srgba8(220, 60, 40, 255)).unwrap();
+        image.set_pixel(1, 1, [40, 220, 80, 180]);
+        image.set_pixel(2, 2, [30, 60, 240, 120]);
+        image.set_pixel(3, 0, [250, 250, 250, 255]);
+        let image_scaled_blur = DisplayList::new(72, 72).with_layer(
+            Layer::image(
+                id("image-blur"),
+                Rect::new(20.0, 22.0, 28.0, 22.0),
+                Arc::new(image),
+            )
+            .with_transform(sample_transform(15.0, 1.1, 0.9))
+            .with_effect(LayerEffect::Blur { radius: 4.0 }),
+        );
+        assert_bounded_matches_reference(&image_scaled_blur);
+
+        let triangle = PathShape {
+            contours: vec![PathContour {
+                points: vec![
+                    ninocut_core::Vec2::new(22.0, 20.0),
+                    ninocut_core::Vec2::new(64.0, 26.0),
+                    ninocut_core::Vec2::new(40.0, 62.0),
+                ],
+                closed: true,
+            }],
+            fill_rule: FillRule::NonZero,
+        };
+        let path_group = DisplayList::new(96, 96).with_layer(
+            Layer::group(
+                id("path-group"),
+                vec![
+                    Layer::path_fill(
+                        id("path-fill"),
+                        Rect::new(20.0, 18.0, 46.0, 46.0),
+                        triangle.clone(),
+                        Paint::Solid(Color::from_srgba8(60, 180, 250, 220)),
+                    ),
+                    Layer::path_stroke(
+                        id("path-stroke"),
+                        Rect::new(20.0, 18.0, 46.0, 46.0),
+                        triangle,
+                        3.0,
+                        Paint::Gradient(
+                            crate::display::Gradient::new(
+                                GradientGeometry::Linear { angle_deg: 90.0 },
+                                stops.clone(),
+                            ),
+                        ),
+                    ),
+                ],
+            )
+            .with_effects(vec![
+                LayerEffect::Blur { radius: 4.0 },
+                LayerEffect::Shadow {
+                    color: Color::new(0.1, 0.0, 0.2, 0.5),
+                    offset: ninocut_core::Vec2::new(5.0, 5.0),
+                    blur: 3.0,
+                },
+            ]),
+        );
+        assert_bounded_matches_reference(&path_group);
+
+        let mask = LayerMask {
+            shape: MaskShape::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 32.0,
+                height: 26.0,
+                corner_radius: 4.0,
+            },
+            affine: Affine {
+                tx: 12.0,
+                ty: 10.0,
+                ..Affine::IDENTITY
+            },
+            feather: 3.0,
+            invert: false,
+            opacity: 0.75,
+            mode: MaskCombine::Add,
+        };
+        let masked_effects = DisplayList::new(80, 64)
+            .with_background(Color::from_srgba8(10, 20, 30, 255))
+            .with_layer(
+                Layer::solid(
+                    id("masked-effects"),
+                    Rect::new(8.0, 8.0, 56.0, 36.0),
+                    Color::from_srgba8(255, 230, 120, 230),
+                )
+                .with_mask(mask)
+                .with_effects(vec![
+                    LayerEffect::Glow {
+                        color: Color::from_srgba8(80, 200, 255, 255),
+                        radius: 5.0,
+                        intensity: 0.7,
+                    },
+                    LayerEffect::Blur { radius: 2.0 },
+                ])
+                .with_clip(Rect::new(0.0, 0.0, 70.0, 64.0)),
+            );
+        assert_bounded_matches_reference(&masked_effects);
+
+        let edge_clipping = DisplayList::new(48, 40)
+            .with_layer(
+                Layer::solid(id("edge-shadow"), Rect::new(2.0, 2.0, 8.0, 8.0), Color::WHITE)
+                    .with_effect(LayerEffect::Shadow {
+                        color: Color::new(0.0, 0.0, 0.0, 0.8),
+                        offset: ninocut_core::Vec2::new(30.0, 20.0),
+                        blur: 6.0,
+                    }),
+            )
+            .with_layer(
+                Layer::solid(
+                    id("edge-blur"),
+                    Rect::new(38.0, 28.0, 8.0, 8.0),
+                    Color::from_srgba8(255, 100, 100, 255),
+                )
+                .with_effects(vec![
+                    LayerEffect::Blur { radius: 10.0 },
+                    LayerEffect::Shadow {
+                        color: Color::BLACK.with_alpha(0.5),
+                        offset: ninocut_core::Vec2::new(-64.0, 64.0),
+                        blur: 4.0,
+                    },
+                ]),
+            );
+        assert_bounded_matches_reference(&edge_clipping);
+
+        let ordered_chain = DisplayList::new(112, 96).with_layer(
+            Layer::ellipse(
+                id("ordered-chain"),
+                Rect::new(38.0, 30.0, 30.0, 24.0),
+                Color::from_srgba8(120, 220, 160, 210),
+            )
+            .with_effects(vec![
+                LayerEffect::Shadow {
+                    color: Color::new(0.0, 0.0, 0.0, 0.6),
+                    offset: ninocut_core::Vec2::new(8.0, -6.0),
+                    blur: 4.0,
+                },
+                LayerEffect::Glow {
+                    color: Color::from_srgba8(255, 200, 0, 255),
+                    radius: 5.0,
+                    intensity: 0.5,
+                },
+                LayerEffect::Blur { radius: 3.0 },
+                LayerEffect::ColorAdjust {
+                    brightness: 1.05,
+                    contrast: 0.9,
+                    saturation: 1.6,
+                },
+            ])
+            .with_clip(Rect::new(10.0, 8.0, 92.0, 80.0)),
+        );
+        assert_bounded_matches_reference(&ordered_chain);
+
+        let nested = DisplayList::new(96, 80).with_layer(
+            Layer::group(
+                id("outer-group"),
+                vec![Layer::group(
+                    id("inner-group"),
+                    vec![Layer::rounded(
+                        id("inner-card"),
+                        Rect::new(28.0, 22.0, 22.0, 16.0),
+                        Color::from_srgba8(255, 255, 255, 255),
+                        4.0,
+                    )
+                    .with_effect(LayerEffect::Shadow {
+                        color: Color::new(0.0, 0.0, 0.0, 0.5),
+                        offset: ninocut_core::Vec2::new(3.0, 4.0),
+                        blur: 3.0,
+                    })],
+                )
+                .with_effect(LayerEffect::Blur { radius: 2.0 })],
+            )
+            .with_effect(LayerEffect::Glow {
+                color: Color::from_srgba8(0, 255, 200, 255),
+                radius: 5.0,
+                intensity: 0.6,
+            })
+            .with_clip(Rect::new(4.0, 4.0, 88.0, 72.0)),
+        );
+        assert_bounded_matches_reference(&nested);
+    }
+
+    #[test]
+    fn bounded_effect_regions_are_used_for_small_layers() {
+        let _ = super::take_effect_regions_for_test();
+
+        let glow = DisplayList::new(256, 256).with_layer(
+            Layer::solid(
+                id("small-glow"),
+                Rect::new(100.0, 100.0, 8.0, 8.0),
+                Color::WHITE,
+            )
+            .with_effect(LayerEffect::Glow {
+                color: Color::from_srgba8(255, 0, 0, 255),
+                radius: 6.0,
+                intensity: 1.0,
+            }),
+        );
+        let glow_frame = CpuRenderer::render(&glow).unwrap();
+        assert_eq!(glow_frame.width(), 256);
+        let regions = super::take_effect_regions_for_test();
+        assert_eq!(regions, vec![crate::PixelRect::new(91, 91, 26, 26)]);
+        assert!(regions[0].width * regions[0].height < 256 * 256 / 8);
+
+        let blur = DisplayList::new(256, 256).with_layer(
+            Layer::solid(
+                id("small-blur"),
+                Rect::new(100.0, 100.0, 8.0, 8.0),
+                Color::WHITE,
+            )
+            .with_effect(LayerEffect::Blur { radius: 4.0 }),
+        );
+        let _ = CpuRenderer::render(&blur).unwrap();
+        let regions = super::take_effect_regions_for_test();
+        assert_eq!(regions, vec![crate::PixelRect::new(94, 94, 20, 20)]);
+        assert!(regions[0].width * regions[0].height < 256 * 256 / 8);
+    }
+
+    #[test]
+    fn bounded_effects_handle_huge_and_nan_radii_safely() {
+        let _ = super::take_effect_regions_for_test();
+        let list = DisplayList::new(64, 64).with_layer(
+            Layer::solid(
+                id("extreme-effects"),
+                Rect::new(60.0, 60.0, 4.0, 4.0),
+                Color::WHITE,
+            )
+            .with_effects(vec![
+                LayerEffect::Blur { radius: 1.0e30 },
+                LayerEffect::Glow {
+                    color: Color::BLACK,
+                    radius: f32::NAN,
+                    intensity: 1.0,
+                },
+                LayerEffect::Shadow {
+                    color: Color::BLACK,
+                    offset: ninocut_core::Vec2::new(f32::NAN, f32::INFINITY),
+                    blur: f32::INFINITY,
+                },
+                LayerEffect::ColorAdjust {
+                    brightness: f32::NAN,
+                    contrast: f32::INFINITY,
+                    saturation: -1.0,
+                },
+            ]),
+        );
+        assert_bounded_matches_reference(&list);
+        let regions = super::take_effect_regions_for_test();
+        assert_eq!(regions, vec![crate::PixelRect::new(0, 0, 64, 64)]);
     }
 }

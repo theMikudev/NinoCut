@@ -119,10 +119,11 @@ impl Renderer {
     /// it renders the full target through the normal GPU/fallback path and
     /// crops, which is exact but not faster than a full render.
     ///
-    /// Display lists containing [`LayerEffect`] blur or shadow are rejected
-    /// with [`RenderError::RegionUnsupported`] on the CPU backend: those
-    /// effects run on target-sized buffers and cannot be reproduced from a
-    /// region without changing pixels.
+    /// Display lists containing any [`LayerEffect`] are rejected with
+    /// [`RenderError::RegionUnsupported`] on the CPU backend: effects run on
+    /// region-bounded offscreen buffers derived from full layer content
+    /// bounds, so content outside the requested crop can influence pixels
+    /// inside it.
     pub fn render_region(
         &self,
         display: &DisplayList,
@@ -203,8 +204,9 @@ pub enum RenderError {
     Png(String),
     Gpu(String),
     /// The requested region cannot be rendered exactly by this backend, for
-    /// example because the display list uses a target-sized effect. Callers
-    /// that need a result must render the full target instead.
+    /// example because the display list uses layer effects whose bounded
+    /// regions depend on content outside the crop. Callers that need a result
+    /// must render the full target instead.
     RegionUnsupported(String),
 }
 
