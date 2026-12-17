@@ -1,9 +1,11 @@
-//! Native AAC-LC adapter (pure Rust via `rusty_aac`).
+//! Native AAC adapters (pure Rust via `rusty_aac` and `oxideav-aac`).
 //!
 //! PCM16 is converted to interleaved f32 in [-1, 1], encoded as raw AAC-LC
 //! access units with an AudioSpecificConfig for MP4 `esds`, and decoded back
 //! to PCM16. AAC-LC has a 1024-sample encoder priming delay; callers can skip
 //! that delay and trim to the original sample count using the MP4 edit list.
+//! The separate ADTS API encodes and decodes HE-AAC v1 (AAC-LC core + SBR)
+//! mono/stereo streams with implicit SBR signaling.
 
 use oxideav_aac::adts::AdtsHeader;
 use oxideav_aac::decode::StreamDecoder as HeAacStreamDecoder;

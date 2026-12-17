@@ -1,5 +1,6 @@
 //! Deterministic Ogg container muxer/parser plus pure-Rust Ogg Opus encode/decode
-//! and Ogg Vorbis decode.
+//! (including mapping-family-1 multichannel), Ogg Vorbis encode/decode, and
+//! multi-logical-stream routing by serial.
 //!
 //! The Ogg page layer is implemented in this crate: capture pattern, version 0,
 //! header flags (continued/BOS/EOS), 64-bit granule position, serial, page

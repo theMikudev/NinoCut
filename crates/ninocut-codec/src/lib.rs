@@ -1,13 +1,17 @@
 //! Native codec primitives for NinoCut.
 //!
 //! This crate is the foundation of ADR 0010: NinoCut-owned, pure-Rust codec
+<<<<<<< HEAD
 //! I/O. It currently covers PNG/APNG stills and sequences, JPEG stills
 //! (including CMYK/YCCK and 12/16-bit lossless grayscale), animated GIF,
 //! lossless/lossy WebP stills and animated WebP, MJPEG AVI/MP4, H.264 MP4 with
 //! AAC-LC or PCM16 audio, native VP9/Opus WebM, native VP8 and AV1 IVF, HEVC
-//! Annex-B, ProRes MOV, Ogg Theora, 16-bit PCM WAV, Ogg Opus/Vorbis, MP3, and
-//! 16-bit FLAC. Containers and codecs outside that native subset expose typed
-//! unsupported errors and are never accepted silently.
+//! Annex-B, ProRes MOV, Ogg Theora, 16-bit PCM WAV, Ogg Opus mono/stereo and
+//! mapping-family-1 multichannel encode/decode, Ogg Vorbis mono/stereo encode
+//! and 1-8 channel decode, Ogg multi-logical-stream decode, HE-AAC v1 ADTS
+//! encode/decode, MP3 CBR/VBR encode with gapless LAME-tag trimming, and
+//! 8/16/24-bit 1-8 channel FLAC. Containers and codecs outside that native
+//! subset expose typed unsupported errors and are never accepted silently.
 
 #![deny(unsafe_code)]
 
