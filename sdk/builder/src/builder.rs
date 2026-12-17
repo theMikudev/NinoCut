@@ -13,6 +13,8 @@ pub const MARKETPLACE_FILE: &str = "marketplace.json";
 pub const README_FILE: &str = "README.md";
 pub const EFFECT_FILE: &str = "effect.ncut";
 pub const DEFAULT_OUTPUT_FILE: &str = "plugin.wasm";
+pub const MAX_SKILL_BYTES: u64 = 256 * 1024;
+pub const MAX_SKILL_TOTAL_BYTES: u64 = 1024 * 1024;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -75,6 +77,7 @@ pub fn validate_project(dir: &Path) -> Result<ValidatedProject, BuildError> {
 
     let raw_metadata = read_required_utf8(dir, MARKETPLACE_FILE)?;
     let metadata = parse_metadata(&raw_metadata)?;
+    validate_skill_files(dir, &metadata.skills)?;
     let readme_name = find_readme(dir)?;
     let source = read_required_utf8(dir, EFFECT_FILE)?;
     let compiled = compile_shader(&source, &metadata.params)?;
@@ -110,6 +113,168 @@ pub fn build(request: &BuildRequest) -> Result<BuildOutcome, BuildError> {
         statements: project.compiled.statements,
         locals: project.compiled.locals,
     })
+}
+
+fn validate_skill_files(dir: &Path, skills: &[String]) -> Result<(), BuildError> {
+    let mut total: u64 = 0;
+    for relative in skills {
+        ensure_regular_skill_path(dir, relative)?;
+        let path = dir.join(relative);
+        let metadata = fs::symlink_metadata(&path).map_err(|error| {
+            if error.kind() == ErrorKind::NotFound {
+                BuildError::at(
+                    "missing_skill",
+                    relative,
+                    None,
+                    None,
+                    format!(
+                        "listed skill file `{relative}` does not exist in `{}`",
+                        dir.display()
+                    ),
+                )
+            } else {
+                BuildError::at(
+                    "io_error",
+                    relative,
+                    None,
+                    None,
+                    format!("cannot inspect skill file `{relative}`: {error}"),
+                )
+            }
+        })?;
+        if metadata.file_type().is_symlink() {
+            return Err(BuildError::at(
+                "invalid_skill",
+                relative,
+                None,
+                None,
+                format!("listed skill file `{relative}` must not be a symbolic link"),
+            ));
+        }
+        if !metadata.is_file() {
+            return Err(BuildError::at(
+                "invalid_skill",
+                relative,
+                None,
+                None,
+                format!("listed skill `{relative}` must be a regular file"),
+            ));
+        }
+        if metadata.len() > MAX_SKILL_BYTES {
+            return Err(BuildError::at(
+                "invalid_skill",
+                relative,
+                None,
+                None,
+                format!(
+                    "listed skill file `{relative}` is {} bytes; the maximum is {MAX_SKILL_BYTES}",
+                    metadata.len()
+                ),
+            ));
+        }
+        let bytes = fs::read(&path).map_err(|error| {
+            BuildError::at(
+                "io_error",
+                relative,
+                None,
+                None,
+                format!("cannot read skill file `{relative}`: {error}"),
+            )
+        })?;
+        if bytes.len() as u64 > MAX_SKILL_BYTES {
+            return Err(BuildError::at(
+                "invalid_skill",
+                relative,
+                None,
+                None,
+                format!(
+                    "listed skill file `{relative}` is {} bytes; the maximum is {MAX_SKILL_BYTES}",
+                    bytes.len()
+                ),
+            ));
+        }
+        total = total.saturating_add(bytes.len() as u64);
+        if total > MAX_SKILL_TOTAL_BYTES {
+            return Err(BuildError::at(
+                "invalid_skill",
+                relative,
+                None,
+                None,
+                format!(
+                    "listed skill files total more than {MAX_SKILL_TOTAL_BYTES} bytes"
+                ),
+            ));
+        }
+        if bytes.is_empty() {
+            return Err(BuildError::at(
+                "invalid_skill",
+                relative,
+                None,
+                None,
+                format!("listed skill file `{relative}` must not be empty"),
+            ));
+        }
+        if std::str::from_utf8(&bytes).is_err() {
+            return Err(BuildError::at(
+                "invalid_skill",
+                relative,
+                None,
+                None,
+                format!("listed skill file `{relative}` must be UTF-8 text"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn ensure_regular_skill_path(dir: &Path, relative: &str) -> Result<(), BuildError> {
+    let mut current = dir.to_path_buf();
+    for component in relative.split('/') {
+        if component.is_empty() || component == "." || component == ".." {
+            return Err(BuildError::at(
+                "invalid_skill",
+                relative,
+                None,
+                None,
+                format!("listed skill path `{relative}` is not a safe relative path"),
+            ));
+        }
+        current.push(component);
+        let metadata = fs::symlink_metadata(&current).map_err(|error| {
+            if error.kind() == ErrorKind::NotFound {
+                BuildError::at(
+                    "missing_skill",
+                    relative,
+                    None,
+                    None,
+                    format!(
+                        "listed skill file `{relative}` does not exist in `{}`",
+                        dir.display()
+                    ),
+                )
+            } else {
+                BuildError::at(
+                    "io_error",
+                    relative,
+                    None,
+                    None,
+                    format!("cannot inspect skill path `{relative}`: {error}"),
+                )
+            }
+        })?;
+        if metadata.file_type().is_symlink() {
+            return Err(BuildError::at(
+                "invalid_skill",
+                relative,
+                None,
+                None,
+                format!(
+                    "listed skill path `{relative}` must not traverse symbolic links"
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn read_required_utf8(dir: &Path, filename: &str) -> Result<String, BuildError> {
