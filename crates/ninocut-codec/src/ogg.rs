@@ -834,6 +834,12 @@ pub fn encode_ogg_vorbis(audio: &AudioBuffer, quality: u8) -> Result<Vec<u8>, Co
             "Ogg Vorbis encoding requires at least one sample".to_string(),
         ));
     }
+    if !(8_000..=192_000).contains(&audio.sample_rate()) {
+        return Err(CodecError::Unsupported(format!(
+            "Ogg Vorbis encoding supports sample rates 8000..=192000 Hz, got {} Hz",
+            audio.sample_rate()
+        )));
+    }
     if audio.samples().len() as u64 > MAX_OGG_PCM_SAMPLES {
         return Err(CodecError::Unsupported(format!(
             "Ogg Vorbis input exceeds the {MAX_OGG_PCM_SAMPLES}-sample limit"
@@ -1837,9 +1843,14 @@ mod tests {
             encode_ogg_vorbis(&three, 50).unwrap_err(),
             CodecError::Unsupported(_)
         ));
-        let odd_rate = AudioBuffer::new(44_101, 1, mono.samples().to_vec()).unwrap();
+        let low_rate = AudioBuffer::new(7_999, 1, mono.samples().to_vec()).unwrap();
         assert!(matches!(
-            encode_ogg_vorbis(&odd_rate, 50).unwrap_err(),
+            encode_ogg_vorbis(&low_rate, 50).unwrap_err(),
+            CodecError::Unsupported(_)
+        ));
+        let high_rate = AudioBuffer::new(192_001, 1, mono.samples().to_vec()).unwrap();
+        assert!(matches!(
+            encode_ogg_vorbis(&high_rate, 50).unwrap_err(),
             CodecError::Unsupported(_)
         ));
     }

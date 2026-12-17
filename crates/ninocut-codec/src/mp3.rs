@@ -637,15 +637,18 @@ mod tests {
         let mut samples = Vec::with_capacity(frames * usize::from(channels));
         let mut state = 0x1234_5678u32;
         for index in 0..frames {
-            let quiet = index < frames / 3;
+            let silent = index < frames / 2;
             for channel in 0..channels {
                 state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 let noise = ((state >> 9) as f32 / (1u32 << 23) as f32 - 0.5) * 0.8;
                 let time = index as f32 / sample_rate as f32;
                 let frequency = if channel == 0 { 440.0 } else { 880.0 };
                 let tone = (std::f32::consts::TAU * frequency * time).sin() * 0.3;
-                let amplitude = if quiet { 0.08 } else { 1.0 };
-                let value = ((tone + noise) * amplitude * 16_000.0).round();
+                let value = if silent {
+                    0.0
+                } else {
+                    ((tone + noise) * 16_000.0).round()
+                };
                 samples.push(value.clamp(-32_768.0, 32_767.0) as i16);
             }
         }

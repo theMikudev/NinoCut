@@ -495,15 +495,18 @@ fn dynamic_mp3_audio(channels: u16, sample_rate: u32, frames: usize) -> AudioBuf
     let mut samples = Vec::with_capacity(frames * usize::from(channels));
     let mut state = 0x1234_5678u32;
     for frame in 0..frames {
-        let loud = frame >= frames / 3;
+        let silent = frame < frames / 2;
         for channel in 0..channels {
             state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let noise = ((state >> 9) as f32 / (1u32 << 23) as f32 - 0.5) * 0.8;
             let time = frame as f32 / sample_rate as f32;
             let frequency = if channel == 0 { 440.0 } else { 880.0 };
             let tone = (std::f32::consts::TAU * frequency * time).sin() * 0.3;
-            let envelope = if loud { 0.7 } else { 0.08 };
-            let value = ((tone + noise) * envelope * 16_000.0).round();
+            let value = if silent {
+                0.0
+            } else {
+                ((tone + noise) * 0.7 * 16_000.0).round()
+            };
             samples.push(value.clamp(-32_768.0, 32_767.0) as i16);
         }
     }
