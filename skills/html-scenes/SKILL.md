@@ -1,77 +1,92 @@
 ---
 name: ninocut-html-scenes
-description: Author native NinoCut scenes from HTML/CSS, understand the supported subset and warnings, and export the current frame as inert HTML with parity metadata.
+description: Author native NinoCut scenes from HTML/CSS, understand the supported subset and warnings, control HTML node anchors/text/size in M23, and export the current frame as inert HTML with parity metadata.
 ---
 
 # NinoCut HTML/CSS Scenes
 
-Every project/render/inspect command requires an active session id returned by
-`ninocut session start --folder <existing-dir> --json`; pass `--session-id <ID>`
-and keep project/media/output paths inside that folder.
+Every project/render/inspect command requires an active folder-owned session
+from `ninocut session start --folder <existing-dir> --json`; pass
+`--session-id <ID>` and keep project/media/output paths inside that folder.
+There is no implicit session. Use `--json` and discover flags with
+`capabilities --json [COMMAND]` (for example `capabilities --json
+project.export-html`).
 
 HTML/CSS is an authoring bridge to native layers, not a browser. Unsupported
-properties appear in render warnings.
+properties appear in render/export warnings and parity metadata.
 
-Every project/editor command requires an active folder-owned session ID; pass paths inside the session folder (or omit `--project` to use the session's open project)
-(`ninocut session start --folder <existing-dir> --json`; keep `<ID>`).
-Create an `html` node with explicit CLI flags (inline markup or a
-size-limited UTF-8 `--markup-file` inside the session folder):
+## Creating and updating HTML nodes
+
+Create an `html` node with explicit CLI flags (inline markup or a size-limited
+UTF-8 `--markup-file` of up to 4 MiB inside the session folder):
 
 ```pwsh
-ninocut node create --kind html --id card --markup "<div id='card' style='width:320px;height:180px;background:#101820;color:#7ee7b0;font-size:32px;padding:24px'>NinoCut</div>" --size 320,180 --session-id <ID> --json
+ninocut node create --kind html --id card --markup "<div id='card' style='width:320px;height:180px;background:#101820;color:#7ee7b0;font-size:32px;padding:24px'>NinoCut</div>" --size 320,180 --position 960,540 --anchor 0.5,0.5 --anchor-mode pivot --session-id <ID> --json
+ninocut node create --kind html --id html-card --markup-file scene.html --size 320,180 --session-id <ID> --json
+ninocut node update html-card --markup-file scene.html --size 640,360 --session-id <ID> --json
 ```
 
-`size` is the viewport; layout starts at the node's local origin. The node
-transform and opacity apply to the whole document. Each element gets a stable
-scene id (`html:<id>` or `html:dom:<path>`).
+- `--size W,H` is the viewport; layout starts at the node's local origin. The
+  node transform, opacity, masks, effects, and blend mode apply to the whole
+  document. Each element gets a stable scene id (`html:<id>` or
+  `html:dom:<path>`).
+- For new layouts use `--anchor-mode pivot` (position is the pivot; rotation/
+  scale happen around it; `--anchor 0.5,0.5` centers the viewport on position).
+  The default legacy mode keeps the historical double-anchor offset. See the
+  `editor-cli` skill for the exact legacy vs pivot bounds formulas.
+- The HTML viewport size is animatable with the typed animation path `size`
+  (vec2 `W,H`), and `opacity`, `visible`, and `transform.position/rotation/scale`
+  follow the normal property rules (HTML nodes do not paint scene fill/stroke
+  material). Use
+  `node show card --frame N` / `node bounds card --frame N` to see sampled
+  values and animated bounds.
+- Fonts use the CLI font stack: system fonts + bundled dirs + embedded Noto
+  fallback, or `NINOCUT_FONTS=<dir>` override (`status --json` reports fonts
+  source/counts). Pin `NINOCUT_FONTS` for deterministic typography. Read render
+  warnings; missing fonts/glyphs and text clipping are reported rather than
+  silently dropped. Use `render start --strict-warnings` for deliverables.
+- Namespaced/unsupported CSS and HTML parse/layout issues appear in compile/
+  render warnings. JS was removed in M13; `project run-script` is a typed
+  `not_implemented` stub. Use HTML/CSS, native presets, and forced interaction
+  states instead.
 
-Supported: HTML parsing; type/class/id/attribute selectors, combinators, basic
-pseudo-classes; cascade, specificity, inheritance, `!important`, variables;
-block/inline/flex/grid/absolute layout; colors, backgrounds, typography, radius,
-opacity, overflow; linear/radial backgrounds, box/text shadows, and CSS
-transforms painted around the element center. Text is shaped and rasterized
-natively.
+Supported subset: HTML parsing; type/class/id/attribute selectors,
+combinators, basic pseudo-classes; cascade, specificity, inheritance,
+`!important`, variables; block/inline/flex/grid/absolute layout; colors,
+backgrounds, typography, radius, opacity, overflow; linear/radial
+backgrounds, box/text shadows, and CSS transforms painted around the element
+center. Text is shaped and rasterized natively.
 
 Unsupported/unpainted: `@media`, `@import`, `@font-face`, `calc()`, tables,
 floats, pseudo-elements, URL images, inset box shadows, dashed/dotted borders,
 and borders whose four sides differ, full bidi and line-breaking rules. Uniform
 solid borders are painted; nested descendant transforms and inherited text
 shadows are approximations. Extracted CSS transitions and keyframes are not
-sampled by the renderer; HTML nodes paint their static compiled state.
+sampled by the renderer; HTML nodes paint their static compiled state. `html`
+nodes are static compiled layers (not full browsers); forced interaction states
+are the supported way to change compiled state.
 
-To turn every HTML box into an addressable native scene node (group +
-background rect + text nodes with `html:<id>` IDs), run:
+## Materialize and force interaction states
+
+Turn every HTML box into an addressable native scene node (group + background
+rect + text nodes with `html:<id>` IDs):
 
 ```pwsh
 ninocut project materialize-html --session-id <ID> --json
 ```
 
-Create or update HTML nodes through the CLI (markup can be inline or read
-from a size-limited UTF-8 file; under a session the file must stay in the
-session folder):
-
-```pwsh
-ninocut node create --kind html --id html-card --markup-file scene.html --size 320,180 --session-id <ID> --json
-ninocut node update html-card --markup-file scene.html --session-id <ID> --json
-```
-
-To force a deterministic interaction style without a mouse:
+Force a deterministic interaction style without a mouse:
 
 ```pwsh
 ninocut project state --session-id <ID> --node html-card --element card --state hover --json
 ninocut project state --session-id <ID> --node html-card --element card --state hover --clear --json
-```
-
 ninocut project state --session-id <ID> --list --node html-card --json
 ```
 
 Forced states affect static HTML rendering, capture, inspect, and
 `project export-html`; they are not applied by `project materialize-html`.
-Forcing a child state does not bubble to ancestors.
-
-The embedded JavaScript runtime was removed in M13. `project run-script` is a
-typed `not_implemented` stub; use HTML/CSS, native presets, and explicit
-interaction states instead.
+Forcing a child state does not bubble to ancestors. States are `hover`,
+`focus`, or `active`.
 
 ## Export the current frame as HTML
 
@@ -86,7 +101,9 @@ ninocut project export-html --session-id <ID> --frame 45 --fps 30 --backend cpu 
 `--frame` defaults to 0; `--fps` defaults to the project fps (30/1 for a bare
 scene); `--backend` defaults to `auto`. Use this when an agent needs to read
 the current frame's objects, styles, positions, and animation plan rather than
-pixels.
+pixels. The response reports `schema: "ninocut.htmlframe/v1"`, frame, fps,
+rational time, dimensions, backend, node/overlay counts, scene hash, bytes,
+parity counts, and warnings.
 
 The document is standalone and inert: no scripts, event handlers, remote URLs,
 or raw scene HTML. Images are embedded PNG data URIs. Each scene node and
@@ -120,9 +137,9 @@ M19 engine features are integrated as follows:
 
 - **Path nodes:** semantic inline `<svg><path>` with the node's commands,
   fill rule (`nonzero`/`evenodd`), native gradient defs, and round centered
-  strokes; report `semantic_svg` with `approximate` parity for `path`/`fill`/
-  `stroke`/`gradient`. Paths with native effects, enabled masks (own or
-  ancestor), non-normal blends, or zero-area bounds use per-node tiles.
+  strokes; report `semantic_svg` with `approximate` parity for
+  `path`/`fill`/`stroke`/`gradient`. Paths with native effects, enabled masks
+  (own or ancestor), non-normal blends, or zero-area bounds use per-node tiles.
 - **Masks:** any enabled mask forces per-node raster fallback (`masks`); a
   masked node with children applies the mask to its own tile and each
   descendant tile separately (`masks_ancestor` for descendants). Disabled
@@ -140,14 +157,22 @@ M19 engine features are integrated as follows:
   `mask.<id>.enabled` / `.invert`) and generic scalar/color/transform channels
   (mask/effect/gradient parameters) appear in animation comments with
   keyframes, easing, current segment, and merged sampled values.
+- **M23 animation/model coverage:** typed paths (`style.color`,
+  `style.font_size`, `style.letter_spacing`, `size`, `corner_radius`,
+  `stroke.width`, `stroke.color`), anchor/pivot modes, measured auto-size text
+  bounds, and channel modifiers are evaluated before export; comment metadata
+  reports the effective sampled values and animation data emitted by the
+  engine. HTML frame export applies the same deterministic animation evaluation
+  as the renderer.
 - **Timeline transitions:** `slide` shifts the overlay tile by
   `(1 - visible) * target_width` without opacity multiplication;
   `dip_to_color` includes the opaque black backdrop and `opacity * visible` in
   the overlay tile. Overlay comments carry the active transition kind,
   visible/progress value, effect description, and matching clip/track metadata.
 
-Read the JSON payload's `parity` counts and the per-node `parity.features`.
-Classes are `exact`, `approximate`, `raster_fallback`, and `unsupported`:
+Read the JSON payload's `parity` counts and the per-node
+`parity.features`. Classes are `exact`, `approximate`, `raster_fallback`, and
+`unsupported`:
 
 - **exact:** a feature expected to match at 1:1 CSS pixels, such as an opaque
   pixel-aligned unrounded rectangle or a 1:1 opaque PNG. It is not a browser
@@ -167,10 +192,14 @@ Limits: browser byte-for-byte parity is not verified by offline tests. Native
 effects, blend modes, and semi-transparent fallback tiles still depend on
 browser compositing; non-normal blend modes use CSS `mix-blend-mode` as an
 approximation. For pixel claims, render with `capture --backend cpu` and
-compare using `inspect`. For a static scene sketch without frame evaluation,
-the legacy engine API `ninocut_engine::scene_to_html` remains available.
+compare using `inspect` (SSIM/PSNR/pHash, `--reference`). Use `inspect
+--timeline START:END --sheet DIR` for a storyboard contact sheet rather than
+custom scripts. For a static scene sketch without frame evaluation, the legacy
+engine API `ninocut_engine::scene_to_html` remains available.
 
 Workflow: update the node, render with `--backend cpu`, read `warnings`, fix or
 accept documented approximations, export/inspect the frame, and compare with a
 reference PNG via `inspect`. Never treat missing backgrounds/borders/gradients
 as done; render warnings and export parity metadata name every approximation.
+Use `render start --strict-warnings` (alias `--fail-on-warning`) for strict
+deliverables; it fails typed and removes incomplete output when warnings remain.

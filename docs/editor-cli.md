@@ -1,13 +1,14 @@
 # AI Editor CLI
 
 NinoCut exposes the complete currently implemented project, scene, asset,
-animation, timeline, and HTML interaction-state model through explicit JSON
-CLI commands. Every command accepts the global `--json` flag and emits exactly
-one `ninocut.cli/v1` envelope on stdout. `capabilities --json` is the
-authoritative command list.
+animation, timeline, audio, and HTML interaction-state model through explicit
+JSON CLI commands. Every command accepts the global `--json` flag and emits
+exactly one `ninocut.cli/v1` envelope on stdout. `capabilities --json
+[COMMAND]` is the authoritative command list and flag metadata.
 
-This document describes ADR 0015 as amended for M21. New fields are additive
-within the v1 CLI envelope.
+This document describes ADR 0015 as amended through M23 (editor ergonomics,
+animation/model extensions, rendering/audio controls, diagnostics). New fields
+are additive within the v1 CLI envelope.
 
 ## Bundled skills for agents
 
@@ -20,86 +21,242 @@ If you are a AI agent run: ninocut --get-skills --dir "path" for skills.
 Run `ninocut --get-skills --dir <PATH> [--json]` (no session ID required) to
 write the eight bundled skill directories (`<skill>/SKILL.md`) and
 `README.md` directly into `<PATH>`, creating the directory if needed. The
-JSON payload reports `dir`, `written`, `skills`, and `files`. The
-operation is also listed as `get-skills` in `capabilities --json`.
+JSON payload reports `dir`, `written`, `skills`, and `files`. The operation
+is also listed as `get-skills` in `capabilities --json`. Start with
+`skills/editor-cli/SKILL.md`; the other skills are `video-creation`,
+`rendering`, `html-scenes`, `motion-graphics`, `3d-scenes`,
+`visual-inspection`, and `plugin-usage`.
 
 ## Sessions and containment
 
 M20/ADR 0016 makes sessions folder-owned and strict: every editor, project,
-asset, animation, timeline, render, capture, inspect, checkpoint, and
-`project export-html` command requires an active session ID.
+asset, animation, timeline, render, capture, inspect, checkpoint, codec, and
+audio output/media command requires an active session ID.
 
 ```pwsh
 ninocut session start --folder .\existing-folder --label edit --json
 ninocut project create "Demo" --session-id <ID> --json
 ```
 
-- `--session-id ID` (returned by `session start`, or `session list`) is
-  required on every command below. There is no implicit/current session and no
+- **Global (no session required):** `version`, `status`, `capabilities`,
+  `session start|list|show|update|stop`, `install`, `uninstall`, `update`,
+  daemon commands (`start`, `stop`, `logs`), `resources`, `--get-skills`,
+  plugin registry/marketplace commands, and AI model/config commands.
+- **Session-required (`--session-id ID`):** `project.*`, `node.*`,
+  `asset.*`, `animation.*`, `timeline.*`, `render.*`, `capture`, `inspect`,
+  `checkpoint.*`, `codec.*`, `audio synth`, `audio analyze`, and AI output
+  commands (`ai tts`, `ai stt`). There is no implicit/current session and no
   legacy no-ID fallback.
-- Success payloads include `project` and `session`. Commands without
-  `--project` use the session's open project; an explicit `--project FILE`
-  must stay inside the session folder.
+- `session start --folder DIR [--label L] [--id ID] [--no-limit]
+  [--limit-ram SIZE] [--min-ram SIZE] [--sample-seconds N]` requires an
+  existing directory. `--id` is optional (1–64 characters: letters, digits,
+  `.`, `_`, `-`). `--no-limit` disables the adaptive resource limiter for
+  the session (conflicts with `--limit-ram`).
 - Only one live session and one project are allowed per canonical folder;
-  state and snapshots live under `<folder>/.ninocut/`.
+  state and snapshots live under `<folder>/.ninocut/`. A new session in the
+  same folder resumes the last saved state.
 - Asset import source files, `--markup-file`, `--metadata-file`,
   `--commands-file`, and output files (`project export-html --output`, render
-  outputs) must stay inside the active session folder.
-- Project writes go through the atomic `Project::save` (temp sibling + fsync +
-  rename) and send the session watcher a project-changed notification. Asset
-  copies use a temporary file + rename.
-- Run `session stop --id <ID>` to flush and end the session.
+  outputs, audio synth outputs, inspect reports/sheets/evidence) must stay
+  inside the active session folder.
+- Project writes go through atomic `Project::save` (temp sibling + fsync +
+  rename) and notify the session watcher. Asset copies use a temporary file +
+  rename.
+- A hidden per-session watcher autosaves dirty folder state about every 3
+  seconds and on explicit flush/shutdown. `session show/list` report
+  `status: "watcher_dead"` if the watcher was killed. Run `session stop --id
+  <ID>` (or `--session-id <ID>`) to flush and end the session.
+
+## Discovery and status
+
+Use `capabilities --json [COMMAND]` instead of probing:
+
+```pwsh
+ninocut capabilities --json
+ninocut capabilities --json render.start
+ninocut capabilities --json node.create
+ninocut status --json
+```
+
+- Every capability entry includes canonical path, summary, `implemented`,
+  `requires_session`, `mutating`, and flags/argument metadata: long/short
+  names, `value_name`, `takes_value`, `required`, `positional`, `global`,
+  `default`, `possible_values`, and `help`. Passing a command path returns
+  that command's entry.
+- `status --json` includes a `fonts` report with `source`, `face_count`,
+  `family_count`, and `ninocut_fonts`.
+- `ninocut --help` documents environment variables including `NINOCUT_FONTS`.
 
 ## Conventions
 
 - **Stable identity**: node, mask, asset, clip, and track IDs are explicit.
   No command generates random IDs or timestamps. Duplicating a subtree requires
   `--new-id`; descendants receive `NEW_ID:ORIGINAL_ID`.
-- **Time**: rational seconds `NUM/DEN` or decimal seconds are accepted by
-  time flags (`--time`, `--start`, `--duration`, `--source-in`,
+- **Time**: rational seconds `NUM/DEN` or decimal seconds are accepted by time
+  flags (`--time`, `--start`, `--duration`, `--source-in`,
   `--source-out`, `--in`, `--out`, transition durations, fade durations).
   Dedicated frame flags (`--frame`, `--start-frame`, `--duration-frames`,
   `--source-in-frame`, `--source-out-frame`, `--in-frame`,
   `--out-frame`, `--new-frame`, `--transition-in-duration-frames`,
   `--transition-out-duration-frames`, `--fade-in-frames`,
-  `--fade-out-frames`) convert using the project frame rate, or the timeline
-  frame rate for timeline commands.
+  `--fade-out-frames`, animation shift `--frames`, duplicate/stagger
+  `--offset-frames`) convert using the project frame rate, or the timeline
+  frame rate for timeline commands. Frame indices are zero-based; ranges
+  `START:END` are end-exclusive.
 - **Colors**: `#rgb`, `#rgba`, `#rrggbb`, or `#rrggbbaa` are converted
   from sRGB into linear working space. JSON output uses the native linear
   `{r,g,b,a}` color object. Gradient JSON also accepts hex strings.
-- **Vectors**: `x,y` or `x,y,z` comma-separated finite numbers. JSON point
-  values accept `{"x":..,"y":..}`, `[x,y]`, or `"x,y"`.
+- **Vectors**: `x,y` or `x,y,z` comma-separated finite numbers; `parse_vec3`
+  also accepts `X,Y` with `z = 0`, and help text matches. `--anchor`,
+  `--size`, `--offset`, `--center`, `--radii` are vec2. JSON point values
+  accept `{"x":..,"y":..}`, `[x,y]`, or `"x,y"`.
 - **Values**: animation values are typed by the property path: scalar number,
-  boolean `true|false`, hex color (or color JSON), `x,y,z` for vec3, and a
-  JSON object with optional `position`, `rotation`, `scale`, and `anchor`
-  for `transform`.
-- **Easing**: `linear`, `step`, or `cubic-bezier:x1,y1,x2,y2`.
+  boolean `true|false`, color (hex or JSON), vec2 `x,y`, vec3 `x,y[,z]`,
+  and a JSON object with optional `position`, `rotation`, `scale`, and
+  `anchor` for `transform`.
 - **Bool flags**: use an explicit value, for example `--visible false`,
   `--muted true`, `--locked false`, `--solo true`.
-- **Errors**: entity lookup failures return `not_found` (exit 20);
-  malformed flags/values return `invalid_argument` (exit 2); conflicting,
-  duplicate, missing-session, or out-of-session state returns `invalid_state`
-  (exit 30); filesystem errors return `io` (exit 40).
+- **Errors and exit codes**: `0` success; `2` `invalid_argument` for
+  malformed flags/values; `10` `not_implemented` for intentional stubs;
+  `20` `not_found` for missing entities; `30` `invalid_state` for
+  conflicting, duplicate, missing-session, or out-of-session state; `40`
+  `io` for filesystem errors; `50` `internal`. All errors use the documented
+  error envelope.
+
+### Linear-light compositing
+
+NinoCut composites in a linear working color space and encodes to sRGB on
+output. Opacity and gradient blending happen in linear light, not sRGB.
+White at opacity 0.2 over black is linear 0.2, which encodes to about
+`#7c7c7c` (~50% sRGB brightness), not 20%; 0.16 linear encodes to about
+`#6f6f6f` and can look like a gray wash.
+
+| Linear opacity of white over black | Output sRGB |
+| --- | --- |
+| 0.05 | ≈ #3f3f3f |
+| 0.10 | ≈ #595959 |
+| 0.16 | ≈ #6f6f6f |
+| 0.20 | ≈ #7c7c7c |
+| 0.25 | ≈ #898989 |
+| 0.50 | ≈ #bcbcbc |
+| 0.75 | ≈ #e1e1e1 |
+
+Black at 0.2 over white is ≈ #e7e7e7; black at 0.5 is ≈ #bcbcbc. A
+black→white gradient midpoint is linear 0.5 ≈ #bcbcbc, not #808080. To obtain
+a dark sRGB gray use an explicit hex color or lower opacity: `#6f6f6f` is
+linear ≈ 0.159; `#333333` is linear ≈ 0.033.
+
+## Fonts and text layout
+
+The portable CLI automatically discovers fonts and loads:
+
+1. system fonts (unless overridden),
+2. bundled directories next to the executable `fonts/`, parent
+   `app/<version>/fonts/`, and cwd `assets/fonts/`,
+3. the embedded OFL Noto fallback.
+
+`NINOCUT_FONTS=<dir>` overrides the source: if set, it loads fonts from that
+directory plus the embedded Noto fallback instead of system/bundled discovery.
+An invalid explicit `NINOCUT_FONTS` path fails with a typed error. `status
+--json` reports `fonts.source`, `face_count`, `family_count`, and
+`ninocut_fonts`; `--help` documents the environment variable.
+
+Font family selection supports:
+
+- **Comma-separated fallback lists**, e.g. `--font-family "Orbitron, Barlow
+  Condensed, Noto Sans"`.
+- **Weight-suffix aliases** when the exact family name is absent, e.g.
+  `"Orbitron Black"` resolves to family Orbitron at weight 900;
+  `"Barlow Condensed Bold"` resolves to family Barlow Condensed at weight 700.
+
+Rendering determinism requires the same font bytes and build: pin
+`NINOCUT_FONTS` or use an identical install/machine.
+
+Text node flags:
+
+| Flag | Meaning |
+| --- | --- |
+| `--content TEXT` (alias `--text`) | Text content |
+| `--font-family FAMILY` | Family name, comma-separated fallback list, or weight-suffix alias |
+| `--font-size PX` | Font size (> 0) |
+| `--font-weight 1..=1000` | CSS numeric weight |
+| `--text-color #hex` | Color |
+| `--line-height FACTOR` | Line-height multiplier |
+| `--letter-spacing PX` | Extra glyph advance spacing |
+| `--text-align left|center|right|justify` | Horizontal alignment |
+| `--max-width PX` / `--clear-max-width` | Wrap width; drives auto-size |
+| `--box-size auto|W,H` / `--clear-box` | Auto-size or fixed box |
+
+- `box_size` accepts `[w,h]` or the string `"auto"`; **absent also means
+  auto** in the engine. CLI `--box-size auto` sets auto, `--box-size W,H` sets
+  a fixed box, and `--clear-box` removes the fixed box.
+- Auto-size measures the laid-out text (honoring `max_width` wrapping) and
+  renders into the measured box, so local/world bounds and painted glyphs
+  agree; `node bounds` reports real measured text bounds.
+- A fixed box keeps its dimensions; lines that do not fit vertically are
+  clipped and produce `text_truncated`.
+
+Distinct text warning codes:
+
+| Code | Details |
+| --- | --- |
+| `missing_font` | Requested family not found; identifies requested family and fallback family or none |
+| `missing_glyph` | Character has no glyph; identifies character/codepoint, paragraph, and family |
+| `text_truncated` | Hidden lines from `max_lines` or box height; includes hidden line count |
 
 ## Node commands
 
 `node create --kind <group|rect|ellipse|image|text|video|html|mesh3d|path>
 --id ID [--parent ID] [properties]`
 
-`node update ID [properties]` — transactional; requires at least one flag.
+`node update ID [properties]` is transactional and requires at least one flag.
 Structural changes use `reparent`, `reorder`, and `duplicate`.
 
 ### Common node properties
 
-`--name`, `--position x,y,z`, `--rotation x,y,z`, `--scale x,y,z`,
-`--anchor x,y`, `--visible BOOL`, `--opacity 0..1`,
-`--blend-mode normal|multiply|screen|add|overlay`.
+| Flag | Meaning |
+| --- | --- |
+| `--name NAME` | Display name |
+| `--position x,y[,z]` | Transform position; `x,y` gives z=0 |
+| `--rotation x,y[,z]` | Rotation in degrees |
+| `--scale x,y[,z]` | Scale |
+| `--anchor x,y` | Normalized anchor/pivot coordinates |
+| `--anchor-mode legacy|pivot` | Anchor semantics; default `legacy` (omitted in JSON) |
+| `--visible BOOL` | Visibility |
+| `--opacity 0..1` | Node opacity |
+| `--blend-mode normal|multiply|screen|add|overlay` | Blend mode |
 
-Material:
+### Anchor and pivot semantics
+
+With intrinsic size W,H, anchor `(ax, ay)`, and position `(px, py)`, the
+unrotated visible bounds are:
+
+```text
+legacy (default, double-anchor behavior):
+  x = [px - 2*ax*W, px + (1 - 2*ax)*W]
+  y = [py - 2*ay*H, py + (1 - 2*ay)*H]
+
+pivot:
+  x = [px - ax*W, px + (1 - ax)*W]
+  y = [py - ay*H, py + (1 - ay)*H]
+```
+
+- **Legacy** keeps existing double-anchor behavior: the effective pivot is
+  `position - anchor*size`, because the anchor shifts local bounds and is
+  applied again by the transform. Example W=100, px=200, ax=0.5 gives x bounds
+  `[100, 200]`.
+- **Pivot** (`--anchor-mode pivot`) treats `transform.position` as the pivot
+  location; rotation and scale happen around the pivot. The same example gives
+  x bounds `[150, 250]`. Groups have zero intrinsic size and pivot at
+  `position`. Paths normalize their intrinsic origin into their pivot-local
+  box. Scene bounds, rendering, animation, HTML frame export, and bounds
+  calculations agree.
+
+### Material and gradients
 
 - Solid fill: `--fill #hex`, `--clear-fill`.
 - Solid stroke: `--stroke-color #hex`, `--stroke-width PX`,
-  `--clear-stroke`.
+  `--clear-stroke`. Creating a new stroke requires both color and width.
 - Gradient fill: `--fill-gradient JSON` or structured
   `--fill-gradient-kind linear|radial`, `--fill-gradient-angle DEG`,
   `--fill-gradient-shape circle|ellipse`, `--fill-gradient-center x,y`,
@@ -114,39 +271,57 @@ Material:
   or `{"kind":"radial","shape":"ellipse","center":[10,20],"stops":[...]}`
   (native linear `{r,g,b,a}` colors and `angle_deg` are also accepted).
 - Stroke JSON form: `{"width":4,"gradient":{...gradient JSON...}}`.
-- Validation rejects both `fill` and `fill_gradient`, and both `stroke` and
-  `stroke_gradient`. Pass the corresponding clear flag in the same update to
-  swap solid and gradient paint. Gradients require `2..=256` stops with
-  non-decreasing positions in `0..=1`.
+- **Conflict rule (M23):** setting a gradient fill/stroke automatically clears
+  the conflicting solid fill/stroke on that slot when the solid was not
+  explicitly passed in the same command. Explicitly passing both a solid and
+  its gradient (for example `--fill` plus a fill-gradient flag) is an error.
+  The `--clear-*` flags remain available to remove a slot explicitly.
+- Gradients require `2..=256` stops with non-decreasing positions in `0..=1`.
 
-Kind properties:
+### Kind properties
 
 - **group**: none.
 - **rect**: `--size W,H`, `--corner-radius PX` (uniform), or individual
   `--corner-top-left`, `--corner-top-right`, `--corner-bottom-right`,
   `--corner-bottom-left`.
 - **ellipse**: `--size W,H` bounding box (stored as radii W/2,H/2).
-- **image**: `--asset ID`, `--size W,H`,
-  `--fit contain|cover|fill|none`.
-- **text**: `--content TEXT` (alias `--text`), `--font-family`,
-  `--font-size`, `--font-weight 1..1000`, `--text-color #hex`,
-  `--line-height`, `--letter-spacing`, `--text-align
-  left|center|right|justify`, `--max-width` / `--clear-max-width`,
-  `--box-size W,H` / `--clear-box`.
+- **image**: `--asset ID`, `--size W,H`, `--fit contain|cover|fill|none`.
+- **text**: flags in the Fonts and text layout section.
 - **video**: `--asset ID`, `--size W,H`, `--source-in`/`--source-in-frame`,
-  `--source-out`/`--source-out-frame` / `--clear-source-out`,
-  `--speed`, `--volume`, `--looped BOOL`.
-- **html**: `--markup HTML` or `--markup-file FILE`, `--size W,H`.
-  Files are regular UTF-8 files up to 4 MiB inside the active session folder.
+  `--source-out`/`--source-out-frame` / `--clear-source-out`, `--speed`,
+  `--volume`, `--looped BOOL`.
+- **html**: `--markup HTML` or `--markup-file FILE`, `--size W,H`. Files are
+  regular UTF-8 files up to 4 MiB inside the active session folder.
 - **mesh3d**: `--asset ID`, optional `--size W,H` / `--clear-size`.
 - **path**: `--commands JSON` or `--commands-file FILE`, `--closed BOOL`,
-  `--fill-rule nonzero|even_odd` (serialized as `non_zero`/`even_odd`). Commands are a non-empty JSON array of
+  `--fill-rule RULE`. Commands are a non-empty JSON array of
   `{"cmd":"move_to","to":...}`, `{"cmd":"line_to","to":...}`,
   `{"cmd":"cubic_to","control1":...,"control2":...,"to":...}`, and
   `{"cmd":"close"}`; the path must start with `move_to` and contain at least
   one line or cubic command. Polygons and stars are authored as move/line
-  sequences. `--commands-file` is size-limited UTF-8 inside the session
-  folder. Local/world bounds follow the deterministically flattened path.
+  sequences. `--commands-file` is size-limited UTF-8 inside the session folder.
+  Local/world bounds follow the deterministically flattened path.
+
+#### Vector path fill rule and normalization
+
+Scene JSON accepts `non_zero`, `nonzero`, and `non-zero` for NonZero and
+`even_odd`, `evenodd`, and `even-odd` for EvenOdd. Serialization stays
+canonical `non_zero` / `even_odd`. CLI `--fill-rule` accepts those forms
+too.
+
+Normalize path points into a `0..W/H` box so bounds and anchor/pivot
+behavior are predictable. Example star in a 200×200 box:
+
+```pwsh
+ninocut node create --kind path --id star --position 540,540 --anchor 0.5,0.5 --anchor-mode pivot `
+  --commands '[{"cmd":"move_to","to":{"x":100,"y":0}},{"cmd":"line_to","to":{"x":123.5,"y":67.6}},{"cmd":"line_to","to":{"x":195.1,"y":69.1}},{"cmd":"line_to","to":{"x":138,"y":112.4}},{"cmd":"line_to","to":{"x":158.8,"y":180.9}},{"cmd":"line_to","to":{"x":100,"y":140}},{"cmd":"line_to","to":{"x":41.2,"y":180.9}},{"cmd":"line_to","to":{"x":62,"y":112.4}},{"cmd":"line_to","to":{"x":4.9,"y":69.1}},{"cmd":"line_to","to":{"x":76.5,"y":67.6}},{"cmd":"close"}]' `
+  --closed true --fill-rule even_odd --fill-gradient-kind linear --fill-gradient-angle 90 --fill-gradient-stop "#ffcc00@0" --fill-gradient-stop "#ff3366@1" --session-id <ID> --json
+```
+
+Path fills and strokes use the same native gradient flags as shapes; gradient
+geometry is computed in the path's local bounds, so normalized coordinates
+keep gradient placement consistent. `--fill-rule even_odd` handles shapes whose
+winding would otherwise fill holes.
 
 ### Node masks
 
@@ -163,10 +338,10 @@ Kind properties:
   `{"type":"rect","x":0,"y":0,"width":10,"height":10,"corner_radius":2}`,
   `{"type":"ellipse","center":{"x":50,"y":25},"radii":{"x":20,"y":10}}`, or
   `{"type":"polygon","points":[{"x":0,"y":0},...]}`.
-- Mask transform flags: `--position x,y,z`, `--rotation x,y,z`,
-  `--scale x,y,z`, `--anchor x,y`.
-- `node mask update NODE --id MASK_ID [fields]` updates mask metadata,
-  transforms, or shape fields (same shape type can be partially updated;
+- Mask transform flags: `--position x,y[,z]`, `--rotation x,y[,z]`,
+  `--scale x,y[,z]`, `--anchor x,y`.
+- `node mask update NODE --id MASK_ID [fields]` updates metadata, transforms,
+  or shape fields (same shape type can be partially updated;
   `--shape`/shape JSON can replace a shape).
 - `node mask remove NODE --id MASK_ID` removes one mask and returns it.
 - `node mask list NODE` returns `{project, session, node, masks, count}`.
@@ -189,17 +364,21 @@ Kind properties:
 
 `node effect update NODE --index N [fields]` updates only fields valid for
 the existing effect type and preserves unspecified fields.
-`node effect remove NODE --index N`, `node effect list NODE`.
-Effects are ordered by index and serialized through the native scene model.
+`node effect remove NODE --index N`, `node effect list NODE`. Effects are
+ordered by index and serialized through the native scene model. Blur/shadow
+radius is capped at 128 target pixels with a warning when clamped.
 
 ### Other node commands
 
-- `node list` — deterministic pre-order with full node objects (includes
-  masks, material gradients, path commands, and effects).
-- `node show ID` — full node, top-level `masks`, and `bounds`
-  (`local_bounds`, `world_bounds`, `visible_world_bounds`,
-  `effective_visible`, `effective_opacity`, `ancestors`, `mask_count`).
-- `node bounds ID` — bounds/effective properties only.
+- `node list` — deterministic pre-order with full node objects (masks,
+  material gradients, path commands, effects).
+- `node show ID [--frame N] [--fps RATE]` — full node, top-level `masks`,
+  bounds, effective values, and when a frame is given, sampled animation
+  values at that frame.
+- `node bounds ID [--frame N] [--fps RATE]` — measured/animated
+  `local_bounds`, `world_bounds`, `visible_world_bounds`, `anchor_mode`,
+  visibility/effective visibility, opacity/effective opacity, ancestors, and
+  mask count. `--fps` defaults to project fps.
 - `node tree [--node ID]` — nested `{id,name,kind,parent,children,...}`.
 - `node delete ID` — removes the node and descendants; returns removed IDs.
 - `node duplicate ID --new-id NEW_ID` — deep-copies subtree and its clips.
@@ -212,6 +391,9 @@ Effects are ordered by index and serialized through the native scene model.
 
 ## Project commands
 
+- `project create NAME [--path DIR]` — create a project under the session
+  folder.
+- `project open FILE` / `project close` — open/close the session project.
 - `project info` — name, schema, fps, dimensions, background and hex,
   metadata, node/root/mask/asset counts, animation counts, HTML state counts,
   timeline summary, scene content hash, file size.
@@ -219,32 +401,41 @@ Effects are ordered by index and serialized through the native scene model.
   `--background #hex`, `--metadata JSON` or `--metadata-file FILE`
   (session-contained; replaces scene metadata with a JSON object), or
   `--clear-metadata`.
-- `project validate` — returns `ok: true` once the session and project file
-  resolve; payload is `{project, session, valid, errors, warnings,
-  diagnostics}`. Diagnostic objects contain `severity`, `code`, `message`,
-  and optional `asset`, `path`, `node`, `track`, or `clip`. Codes include
-  `invalid_json`, `unsupported_schema`, `invalid_project`,
-  `invalid_scene`, `invalid_timeline`, `invalid_asset_path`,
-  `missing_asset_file`, `asset_not_file`,
-  `unsupported_asset_extension`, `invalid_asset_content`,
+- `project validate [--stats]` — validates and returns
+  `{project, session, valid, errors, warnings, diagnostics}`. Diagnostic
+  objects contain `severity`, `code`, `message`, and optional `asset`,
+  `path`, `node`, `track`, or `clip`. Codes include `invalid_json`,
+  `unsupported_schema`, `invalid_project`, `invalid_scene`,
+  `invalid_timeline`, `invalid_asset_path`, `missing_asset_file`,
+  `asset_not_file`, `unsupported_asset_extension`, `invalid_asset_content`,
   `missing_asset_mapping`, `shared_asset_path`, and `unused_asset`.
+  Unused assets are reported as warnings even without `--stats`.
+- `project validate --stats` — adds statistics: node count, root count,
+  depth, animation counts (clips, channels, keyframes, modifiers), asset
+  counts (missing, unused), inactive/effective visibility counts, and
+  per-frame active node counts when a timeline exists; diagnostics
+  errors/warnings are included.
 - `project save` — validates and re-saves atomically; notifies the watcher.
 - `project state --node ID --element ELEMENT --state hover` forces a state;
   `--clear [--state S]` clears one or all states on the element.
   `project state --list [--node ID] [--element ID] [--state S]` lists forced
   states in deterministic order (`entries`, `count`, raw `states` map).
-- `project export-html` — exports the complete current frame as inert
-  standalone HTML through the real renderer pipeline:
-  `project export-html --output FILE [--project FILE] [--frame N] [--fps RATE]
-  [--backend auto|cpu|gpu]`. `--frame` defaults to 0, `--fps` to the project
-  frame rate, `--backend` to `auto`. Output stays inside the session folder.
-  The payload reports `schema: "ninocut.htmlframe/v1"`, `frame`, `fps`,
-  rational `time`, dimensions, backend, node/overlay counts, scene hash,
-  bytes, parity counts, and warnings. Browser byte-parity is not claimed; read
-  per-node parity classes and warnings. The HTML contains no scripts or remote
-  URLs.
-- `project open`, `project close`, and `project create` follow ADR 0016's
-  strict folder/session rules; a session folder holds one project.
+- `project materialize-html` — converts HTML boxes into addressable native
+  nodes. See the `html-scenes` skill.
+- `project import-otio FILE` — imports an OpenTimelineIO timeline.
+- `project add-preset <fade-in|fade-out|slide-in|pop-in> --node ID [--start N]
+  [--duration N] [--from x,y,z] [--to x,y,z] [--scale S]` — attach a native
+  preset clip.
+- `project run-script` — typed `not_implemented` stub (embedded JavaScript
+  runtime removed; use HTML/CSS and native animation).
+- `project export-html --output FILE [--project FILE] [--frame N] [--fps RATE]
+  [--backend auto|cpu|gpu]` — exports the complete current frame as inert
+  standalone HTML through the real renderer pipeline. Output stays inside the
+  session folder. The payload reports `schema: "ninocut.htmlframe/v1"`,
+  `frame`, `fps`, rational `time`, dimensions, backend, node/overlay counts,
+  scene hash, bytes, parity counts, and warnings. Browser byte-parity is not
+  claimed; read per-node parity classes and warnings. The HTML contains no
+  scripts or remote URLs. Full metadata details are in the `html-scenes` skill.
 
 ## Asset commands
 
@@ -273,37 +464,41 @@ Supported asset extensions: `png`, `glb`, `gltf`, `mp4`, `webm`,
 
 Clips are attached to scene nodes. Channels require at least one keyframe in
 the model, so `animation channel add` creates the channel with its first
-keyframe. Keyframes stay sorted by exact rational time and duplicate times are
-rejected.
+keyframe. Keyframes are clip-relative, sorted by exact rational time, strictly
+increasing, and must be `<= clip duration`; duplicate times are rejected. An
+out-of-range keyframe error names the channel, keyframe time, and clip
+duration and hints to extend the clip or move the keyframe.
 
-- `animation clip add NODE --id CLIP [--name NAME]
-  [--start TIME|--start-frame N] (--duration TIME|--duration-frames N)`
-- `animation clip remove NODE CLIP`
-- `animation clip list [--node NODE]` — entries `{node, clip}`.
-- `animation clip show NODE CLIP`
-- `animation channel add NODE CLIP --path PROPERTY
-  (--time TIME|--frame N) --value VALUE [--easing E]`
-- `animation channel remove NODE CLIP --path PROPERTY`
-- `animation channel list NODE CLIP`
-- `animation keyframe add NODE CLIP --path PROPERTY
-  (--time TIME|--frame N) --value VALUE [--easing E]`
-- `animation keyframe update NODE CLIP --path PROPERTY
-  (--time TIME|--frame N) [--new-time T|--new-frame N] [--value V]
-  [--easing E]`
-- `animation keyframe remove NODE CLIP --path PROPERTY
-  (--time TIME|--frame N)` — refuses to remove the last keyframe; remove the
-  channel instead.
-- `animation keyframe list NODE CLIP [--path PROPERTY]`
+### Property paths
 
-Property paths: `transform.position`, `transform.rotation`,
-`transform.scale`, `opacity`, `visible`, `fill_color`, `transform`,
-`generic.scalar:<name>`, `generic.color:<name>`,
-`generic.transform:<name>`, and `generic.bool:<name>` (aliases with
-underscore/colon letters are accepted, for example `generic_bool:NAME`).
-Channel JSON adds `path_text` alongside the native `path` object. Clip/preset
-commands remain unchanged.
+| Path (aliases) | Value kind | Target |
+| --- | --- | --- |
+| `transform.position` (`position`) | vec3 | Node position |
+| `transform.rotation` (`rotation`) | vec3 | Rotation degrees |
+| `transform.scale` (`scale`) | vec3 | Scale |
+| `opacity` | scalar | Node opacity (renderer clamps effective opacity 0..1) |
+| `visible` | bool | Visibility; booleans hold earlier value on segments |
+| `fill_color` (`fill`/`fill-color`) | color | Solid fill; on Text also updates `style.color` |
+| `transform` | transform | Replaces full transform |
+| `style.color` | color | Text color |
+| `style.font_size` | scalar (> 0) | Text font size |
+| `style.letter_spacing` | scalar | Text letter spacing |
+| `size` | vec2 | Rect/image/video/html size W,H; ellipse radii = size/2 |
+| `corner_radius` | scalar | Uniform rect corner radii |
+| `stroke.width` | scalar (>= 0) | Solid stroke width |
+| `stroke.color` | color | Solid stroke color |
+| `generic.scalar:<name>` | scalar | Generic scalar channel |
+| `generic.color:<name>` | color | Generic color channel |
+| `generic.transform:<name>` | transform | Generic transform channel |
+| `generic.bool:<name>` | bool | Generic bool channel |
 
-Documented M19 generic channel names (ADR 0013):
+Generic path prefixes also accept underscore/hyphen aliases (for example
+`generic_bool:NAME`). Compatibility generic names remain honored:
+`generic.scalar:stroke.width`, `generic.color:stroke.color`,
+`generic.scalar:mask.<id>.invert` (values >= 0.5 mean true), and
+`mask.<id>.enabled` (as `generic.bool:mask.<id>.enabled`).
+
+Documented generic channel names (ADR 0013):
 
 - Masks: `mask.<id>.opacity` and `mask.<id>.feather` (scalar),
   `mask.<id>.invert` and `mask.<id>.enabled` (bool, including
@@ -320,6 +515,95 @@ Documented M19 generic channel names (ADR 0013):
 
 Unknown generic names remain inert in the engine; scalar/bool values are
 validated by type and clamping rules at evaluation time.
+
+### Animation value formats
+
+- scalar: finite number (property constraints apply, e.g. `style.font_size`
+  > 0, `stroke.width` >= 0).
+- bool: `true` or `false`.
+- color: `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, or JSON linear color
+  `{"r":..,"g":..,"b":..,"a":..}`.
+- vec2: `x,y` (JSON objects/arrays also accepted where applicable).
+- vec3: `x,y,z` or `x,y` (z=0).
+- transform: JSON object with optional `position`, `rotation`, `scale`,
+  `anchor`. Omitted fields take identity defaults (position 0, rotation 0,
+  scale 1, anchor 0).
+
+### Easing
+
+Easing belongs to the **starting keyframe's segment** to the next keyframe
+(the last keyframe's easing is unused). Exact keyframe times resolve to the
+stored keyframe value. Default is `linear`. Accepted names:
+
+| Name | Curve / behavior |
+| --- | --- |
+| `linear` | Identity |
+| `step`, `hold` | Hold start value until next keyframe |
+| `ease` | cubic-bezier(0.25, 0.1, 0.25, 1.0) |
+| `ease-in` | cubic-bezier(0.42, 0.0, 1.0, 1.0) |
+| `ease-out` | cubic-bezier(0.0, 0.0, 0.58, 1.0) |
+| `ease-in-out` | cubic-bezier(0.42, 0.0, 0.58, 1.0) |
+| `back-in` | cubic-bezier(0.36, 0.0, 0.66, -0.56) |
+| `back-out` | cubic-bezier(0.34, 1.56, 0.64, 1.0) |
+| `back-in-out` | cubic-bezier(0.68, -0.6, 0.32, 1.6) |
+| `cubic-bezier:x1,y1,x2,y2` | Custom curve; `cubic-bezier(x1,y1,x2,y2)` also accepted; x1/x2 in 0..1, y finite |
+
+Back curves may overshoot endpoint values.
+
+### Clip, channel, keyframe commands
+
+- `animation clip add NODE --id CLIP [--name NAME]
+  [--start TIME|--start-frame N] (--duration TIME|--duration-frames N)`
+- `animation clip update NODE CLIP [--name NAME] [--start TIME|--start-frame N]
+  [--duration TIME|--duration-frames N]` — adjust clip name/start/duration;
+  use to extend a clip rather than recreating it.
+- `animation clip duplicate NODE CLIP --new-id ID [--name NAME]
+  [--start TIME|--start-frame N] [--offset-frames N] [--offset-time TIME]` —
+  copy a clip to a new explicit id, with absolute start or relative offset.
+- `animation clip stagger SOURCE_NODE SOURCE_CLIP --nodes NODE1,NODE2,...
+  --offset-frames N [--id-prefix PREFIX]` — copy the clip to each target node
+  in list order with staggered starts (each subsequent target later by N
+  frames) and deterministic generated ids; inspect `animation clip list` for
+  resulting ids.
+- `animation clip remove NODE CLIP`
+- `animation clip list [--node NODE]` — entries `{node, clip}`.
+- `animation clip show NODE CLIP`
+- `animation channel add NODE CLIP --path PROPERTY
+  (--time TIME|--frame N) --value VALUE [--easing E]`
+- `animation channel shift NODE CLIP --path PROPERTY
+  (--frames N | --time TIME)` — shift all keyframes of one channel; resulting
+  keyframes must remain valid (non-negative, strictly increasing, within clip
+  duration).
+- `animation channel remove NODE CLIP --path PROPERTY`
+- `animation channel list NODE CLIP`
+- `animation keyframe add NODE CLIP --path PROPERTY
+  (--time TIME|--frame N) --value VALUE [--easing E]`
+- `animation keyframe update NODE CLIP --path PROPERTY
+  (--time TIME|--frame N) [--new-time T|--new-frame N] [--value V]
+  [--easing E]`
+- `animation keyframe remove NODE CLIP --path PROPERTY
+  (--time TIME|--frame N)` — refuses to remove the last keyframe; remove the
+  channel instead.
+- `animation keyframe list NODE CLIP [--path PROPERTY]`
+
+### Channel modifiers
+
+- `animation modifier list NODE CLIP`
+- `animation modifier add NODE CLIP --path PATH --type loop|ping-pong
+  [--count N]`
+- `animation modifier remove NODE CLIP --path PATH`
+
+A channel supports at most one modifier; adding another errors (remove the
+existing one first). `--count N` is the total number of traversals including
+the initial forward traversal (`N=1` plays once; `N >= 1`). Omitting `--count`
+repeats for the whole clip time. Evaluation wraps (`loop`) or reflects
+(`ping-pong`) the keyframe span `[first, last]` after the last keyframe using
+exact rational time. Values before the first keyframe still hold the first
+value; normal interpolation applies up to the last keyframe.
+
+Clip JSON stores optional `modifiers: [{"type":"loop"|"ping_pong","count":N?}]`
+(omitted when empty, max one). Channel JSON adds `path_text` alongside the
+native `path` object. Preset commands remain unchanged.
 
 ## Timeline commands
 
@@ -365,6 +649,9 @@ points, track/clip/marker counts. Full `timeline` includes track
   [--new-time T|--new-frame N] [--name NAME]`
 - `timeline marker remove (--time T|--frame N)`
 - `timeline marker list`
+- `timeline audio` — reports audio tracks/clips (asset availability, gain,
+  pan, solo, mute, fades, unsupported speed warnings), the 48 kHz stereo mix
+  peak/RMS/integrated LUFS/clipping, and warnings.
 
 Timeline mutations operate transactionally on a validated copy; overlapping
 clips, out-of-bounds clips/markers, invalid track kinds, pan outside
@@ -376,39 +663,233 @@ pan, and false solo are omitted).
 ### Timeline audio mixing
 
 `render start` for an MP4 with a timeline mixes audio through the engine's
-deterministic 48 kHz stereo `mix_timeline_audio`:
+deterministic 48 kHz stereo mixer (unless `--audio WAV` overrides it):
 
-- Audio clips apply their existing `gain` and linear `fade_in`/`fade_out`
-  envelopes.
-- Audio tracks apply `gain` and stereo `pan` (linear balance, -1 left,
-  +1 right); muted tracks are skipped; when any non-muted audio track is
-  soloed, only soloed audio tracks are mixed.
-- Clips are summed/clamped deterministically; speed changes other than 1.0
-  are skipped with a `timeline_audio_speed` warning. The rendered WAV is
-  muxed into native MP4 output.
+- Audio clips apply `gain` and **linear** `fade_in`/`fade_out` envelopes.
+- Audio tracks apply `gain` and stereo `pan` as **linear balance** (-1 left,
+  +1 right; pan > 0 attenuates left by 1-pan, pan < 0 attenuates right by
+  1+pan; not constant-power). Muted tracks are skipped; when any non-muted
+  audio track is soloed, only soloed audio tracks are mixed.
+- Clips are summed and each output sample is clamped to `[-1, 1]`; the mix
+  report includes pre-clamp peak and clipped sample counts. Speed changes other
+  than 1.0 are skipped with a `timeline_audio_speed` warning.
+- `timeline audio` exposes these reports without writing media. `audio
+  analyze <FILE>` analyzes a WAV file (sample rate/channels/frames/duration,
+  peak/RMS dBFS with -120 floor, integrated LUFS, clipped samples with
+  abs >= 1.0, clipping flag).
+- `render start --normalize-audio --target-lufs <LUFS>` (default -14 LUFS,
+  peak ceiling -1 dBFS) applies deterministic **gain + peak ceiling**
+  normalization, not dynamic multiband limiting/compression. Silent or
+  shorter-than-one-analysis-block audio is unchanged. AAC can raise decoded
+  peaks by about 0.15 dB; leave headroom.
 
-## History and inspection
+### Audio synthesis and synthesis workflow
+
+`audio synth --output <WAV> [source flags] [shape flags] --session-id <ID>`
+
+Generates a deterministic stereo PCM16 WAV (48 kHz default; `--sample-rate`
+default 48000; offline, pure Rust):
+
+- Source (one): `--waveform sine|square|saw|triangle|noise` or
+  `--preset kick|snare|hi_hat|riser|impact`.
+- Flags: `--duration`, `--frequency`, `--end-frequency`, `--amplitude`,
+  `--attack`, `--decay`, `--release`, `--sustain`, `--seed`, `--pan`,
+  `--sample-rate` (default 48000).
+- Presets use their own pitch/envelope curves and ignore frequency/sweep/ADSR;
+  duration, amplitude, pan, and seed apply. Noise and presets use a seeded
+  deterministic generator. Engine validation: duration 0.01–30 s, frequency and
+  end-frequency 1–20000 Hz, amplitude 0–1, sustain 0–1, attack/decay/release
+  0–30 s, pan -1..1, sample rate 8000–192000.
+- Pan uses the same linear balance as the timeline mixer.
+
+**Bring-your-own-WAV workflow:** generate music/stems externally as PCM16 WAV
+inside the session folder (or synthesize SFX with `audio synth`), then:
+
+```pwsh
+ninocut asset import .\track.wav --id music --session-id <ID> --json
+ninocut timeline track add --id audio.music --kind audio --gain 0.8 --pan 0 --session-id <ID> --json
+ninocut timeline clip add audio.music --id bed --kind audio --asset music --start 0 --duration 10 --fade-in 0.2 --fade-out 0.4 --session-id <ID> --json
+ninocut timeline audio --session-id <ID> --json
+ninocut audio analyze .\track.wav --session-id <ID> --json
+ninocut render start --output out.mp4 --frames 0:300 --fps 30 --normalize-audio --target-lufs -14 --strict-warnings --session-id <ID> --json
+```
+
+`--audio track.wav` on `render start` can supply an external PCM16 WAV
+soundtrack instead of timeline mixing.
+
+## Render commands
+
+`render start [PROJECT] --output PATH` (PROJECT is an optional positional
+path; when omitted the session's open project is used). Output must stay inside the session folder. Supported
+outputs: `.png` (single frame only) and `.mp4` (range; atomic publish).
+`--frame N` or `--frames START:END` (end-exclusive); `--fps RATE`; `--width`/
+`--height` override dimensions.
+
+| Flag | Meaning |
+| --- | --- |
+| `--quality final|preview|draft` | Resolution/quality preset (default final) |
+| `--video-quality 1..=100` | Override H.264 quality; native QP = 51 - floor(q*50/100) (higher is better/larger; 85→QP 9, 60→21, 40→31, 100→1) |
+| `--audio-bitrate <KBPS>` | Override AAC bitrate; codec-validated (invalid fails typed) |
+| `--encoding-preset web|balanced|high` | Encoder size/fidelity tradeoff: `web` favors small files, `balanced` general use, `high` higher fidelity/larger. Exact default/help metadata is in `render start --help` and `capabilities --json render.start`. |
+| `--strict-warnings` (alias `--fail-on-warning`) | Any warning fails typed with warnings; removes incomplete output |
+| `--normalize-audio` | Deterministic LUFS-targeted gain normalization before AAC encode |
+| `--target-lufs <LUFS>` | Target loudness for normalization (default -14; peak ceiling fixed -1 dBFS) |
+| `--backend auto|cpu|gpu` | `cpu` deterministic reference; `auto` tries GPU then CPU; GPU fallback reports `gpu_cpu_fallback` |
+| `--audio WAV` | External PCM16 WAV soundtrack; replaces timeline audio mixing |
+| `--split N` | N parallel worker processes (2–32), MP4 only, merged in frame order |
+| `--clip ID` | Render one timeline clip (relative range); not with `--split` |
+| `--effect-plugin ID [--effect-params JSON]` | WASM effect plugin per frame; not with `--split` |
+
+Quality preset mapping:
+
+| Preset | Output scale | Native quality | Default AAC bitrate* |
+| --- | --- | --- | --- |
+| `final` | 1.0 | 85 | 168 kbps |
+| `preview` | 0.5 | 60 | 128 kbps |
+| `draft` | 0.25 | 40 | 96 kbps |
+
+*Native AAC bitrate = `32,000 + quality*1,600` bps clamped to 32–256 kbps when
+`--audio-bitrate` is omitted. `--video-quality`/`--audio-bitrate` override
+the corresponding preset values.
+
+**File size expectations**: final-quality native H.264 is high-bitrate; a
+1080p60 10-second final render can be ~100+ Mbit/s (roughly 125 MB or more,
+a very large MP4). Reduce with `--quality preview|draft`, `--video-quality 50..70`,
+`--encoding-preset web`, and `--audio-bitrate`. AAC encode/decode can raise
+sample peaks by ~0.15 dB; leave headroom (default -1 dBFS ceiling helps).
+
+**Warnings** (`warnings` array): missing assets, text warnings
+(`missing_font`, `missing_glyph`, `text_truncated`), audio
+analysis/clipping warnings, `gpu_cpu_fallback`, and unsupported features are
+reported, not silent. `--strict-warnings` exits non-zero with a typed error
+carrying warnings and removes incomplete output created by the failed render.
+
+**Split rendering**: `--split N` requires MP4, `2 <= N <= 32`, at least N
+frames, and no `--clip` or `--effect-plugin`. Workers honor preview/draft
+scaling and render ranges merged in order. Each worker has its own memory,
+cache, and limiter; size N to available RAM/CPU. `NINOCUT_GPU_DEVICES`
+(comma-separated names or indices) assigns GPU adapters to workers. Split
+metadata (`split_jobs`, `split_chunks`, `split_workers`, `split_devices`)
+is in the response.
+
+**Backends**: CPU is deterministic reference and handles gradients, masks,
+text, effects, paths, HTML, and timeline audio. GPU backend uses wgpu where
+possible and falls back to the CPU reference for unsupported display lists,
+reporting `gpu_cpu_fallback`. Use `--backend cpu` for reference parity.
+
+`render stop` and `render status` report/control render jobs (session
+required).
+
+## Performance, cache, and resource limiter
+
+### Bounded CPU effects
+
+CPU offscreen effect passes (blur, shadow, glow, color adjust) operate on
+bounded regions derived from content bounds plus effect reach instead of
+full-target buffers, preserving byte-identical output. CPU still handles
+gradients/masks/text/effects; GPU fallback reports `gpu_cpu_fallback`.
+
+| Situation | Basis | Guidance |
+| --- | --- | --- |
+| Small layer blur/glow/shadow/color adjust | Verified in code/tests (bounded region, byte-identical parity) | Cost scales with content bounds + reach, not full frame; still one pass per effect layer |
+| GPU with gradients/masks/text/effects | Verified renderer behavior | Expect `gpu_cpu_fallback`; use `--backend cpu` for reference |
+| Many small glow layers (e.g. 28) | Guidance (no timing benchmark claimed) | Replace decorative glows with radial gradient ellipses + `--blend-mode add`; reserve real glow for hero elements; merge where possible; use `--split` only with enough RAM/CPU |
+| Full-frame blur/glow | Guidance | Reach is target-sized; lower resolution/output size; keep radius <= 128 px (clamp warning) |
+| Long multi-core render | Guidance | `--split N` over frame ranges; size to CPU/RAM; each worker has its own cache |
+| Render slower under pressure | Verified limiter behavior | Auto limiter may lower threads/cache and throttle frames; use `session start --no-limit` or adjust limits |
+
+### Frame cache (from implementation)
+
+- Per-`SceneRenderer` in-memory bounded LRU cache, default **256 MiB** of
+  RGBA8 frame payload. `NINOCUT_FRAME_CACHE_BYTES` overrides at renderer
+  construction (`0` disables; missing/non-numeric/negative uses default).
+  No persistent disk frame cache.
+- Cache key includes: scene content hash, asset-map content hash, frame index,
+  rational fps numerator/denominator, render width×height, effective backend,
+  forced HTML interaction states, and timeline overlays (id, opacity bits,
+  content hash prefix).
+- Cache hits return stored frame plus warnings and effective backend.
+  Partial/dirty renders are not inserted; a dirty fallback to full render may
+  populate the cache.
+- After external `project.json` edits, run `project validate --stats` and
+  render/inspect again; do not assume anything beyond the content-hash key
+  above.
+
+### Resource limiter
+
+Sessions use an adaptive limiter by default: it samples RAM/CPU, reports
+effective RAM/thread limits and throttle percent, can lower the frame-cache
+budget under memory pressure, and adds frame pacing delays (up to 2 seconds per
+frame). It changes speed, not rendered pixels or frame timing. `session start
+--no-limit` disables it; `--limit-ram SIZE`, `--min-ram SIZE`, and
+`--sample-seconds N` configure it. Render responses include a `limiter`
+report; `resources [--probe] [--frames START:END]` reports the global budget
+and split plan. Split workers each render ranges in their own processes.
+
+## Inspection, validation, and contact sheets
+
+- `project validate [--stats]` — see Project commands.
+- `node show ID [--frame N] [--fps RATE]` and `node bounds ID [--frame N]
+  [--fps RATE]` — effective node, sampled animation values, and
+  measured/animated bounds/anchor mode/visibility/opacity.
+- `inspect --frame N [--values] [--reference PATH] [--output PATH]
+  [--evidence DIR] [--fps RATE] [--backend auto|cpu|gpu]` — frame metadata
+  (dimensions, alpha stats, mean luma, perceptual hash, warnings). `--values`
+  adds sampled animation values per node/channel at the frame.
+- `inspect --timeline START:END [--output PATH] [--evidence DIR] [--fps RATE]
+  [--backend ...]` — metadata for every frame in the range.
+- `inspect --timeline START:END --sheet DIR [--step N] [--columns N]
+  [--cell-width PX] [--cell-height PX]` — writes a contact-sheet PNG plus JSON
+  manifest (storyboard) using `ninocut-verify`. Use the manifest for frame/cell
+  mapping instead of writing custom sheet scripts.
+- `inspect --reference PATH` — global/windowed SSIM, RGB PSNR, perceptual
+  hashes with Hamming distance, per-pixel difference stats. Media references
+  (MP4, WebM, Matroska, AVI, PNG) are decoded with native Rust codecs.
+- `inspect --evidence DIR` — writes `evidence.json`, `frame.png`, up to 64
+  issue crops with sanitized names, optional `difference.png`, metrics, and
+  relative links.
+- `timeline audio` and `audio analyze <FILE>` — audio mix/file metrics and
+  warnings.
+- `project export-html` — structural frame export; see the `html-scenes`
+  skill.
+
+## Existing helper command groups
+
+These already-implemented groups remain available; use `capabilities --json`
+for full flags. Session requirement follows the rules in "Sessions and
+containment":
+
+- **Native codec helpers (session-required):** `codec probe`, `codec h264`,
+  `codec webm`, `codec mp4`, `codec avi`, `codec frames`, `codec apng`
+  encode/decode PNG sequences and native media containers (see each command's
+  `--help`/capability metadata).
+- **AI helpers:** global configuration/model commands `ai providers`,
+  `ai models list`, `ai models presets`, `ai models install-preset`,
+  `ai models install`, `ai models resolve`; session-required output commands
+  `ai tts` and `ai stt`.
+- **Plugins:** plugin registry/marketplace commands are global (see the
+  `plugin-usage` skill and `docs/plugin-sdk.md`/`docs/plugin-development.md`);
+  `render start --effect-plugin` is session-required and incompatible with
+  `--split`.
+
+## History and checkpoints
 
 Checkpoints remain the only history persistence format:
-`checkpoint create --label NAME --session-id <ID>`,
-`checkpoint list`, `checkpoint restore <ID>`, and
-`checkpoint compare <A> <B>`. They store scene snapshots in the existing
-checkpoint schema; no separate project snapshot/history format is introduced.
-Use `project info`, `project validate`, `node show`, `node bounds`,
-`node tree`, `node mask list`, `node effect list`, `asset info`,
-`animation clip show`, `timeline info`, and `project export-html` for
-inspection. Checkpoint commands require the active session ID like every other
-project command.
+`checkpoint create --label NAME --session-id <ID>`, `checkpoint list`,
+`checkpoint restore <ID>`, and `checkpoint compare <A> <B>`. They store hash-
+verified scene snapshots in the existing checkpoint schema; no separate project
+snapshot/history format is introduced. Checkpoint commands require the active
+session ID like every other project command.
 
 ## Extension points
 
-The engine model is authoritative. Future engine primitives add their typed
-fields to `ninocut-scene`/`ninocut-anim`/`ninocut-engine` first, then
-extend `crates/ninocut-cli/src/editor_cli.rs` and the matching module under
+The engine model is authoritative. New engine primitives add their typed
+fields to `ninocut-scene`/`ninocut-anim`/`ninocut-engine` first, then extend
+`crates/ninocut-cli/src/editor_cli.rs` and the matching module under
 `crates/ninocut-cli/src/editor/` with explicit flags/branches. Shared
 session/project resolution, time/value/gradient/path parsers, transactional
-node update, transactional timeline mutation, atomic persist + watcher
-notify, and JSON/human output plumbing keep new commands consistent with
-validation, containment, and deterministic output. The CLI runs parsing and
-dispatch on a dedicated 16 MiB-stack thread so the growing command surface
-stays safe on Windows debug main-thread stacks.
+node update, transactional timeline mutation, atomic persist + watcher notify,
+and JSON/human output plumbing keep new commands consistent with validation,
+containment, and deterministic output. The CLI runs parsing and dispatch on a
+dedicated 16 MiB-stack thread so the growing command surface stays safe on
+Windows debug main-thread stacks.

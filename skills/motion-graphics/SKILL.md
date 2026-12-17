@@ -1,68 +1,233 @@
 ---
 name: ninocut-motion-graphics
-description: Build deterministic 2D motion-graphics scenes in NinoCut with native transforms, animation data, and visual checks.
+description: Build deterministic 2D motion graphics in NinoCut with native nodes, anchor/pivot semantics, text and path layout, keyframes, easing aliases, channel modifiers, stagger/offset helpers, and linear-light-safe colors.
 ---
 
 # NinoCut Motion Graphics
 
-Use native scene nodes for motion graphics: groups, rects, ellipses, vector
-paths, images, and text, with solid or linear/radial gradient fills and
-strokes, node masks, and blur/shadow/glow/color-adjust effects. Keep object
-IDs and mask IDs stable.
+Author native scene nodes for motion graphics: groups, rects, ellipses, vector
+paths, images, and text, with solid or linear/radial gradient fills and strokes,
+node masks, and blur/shadow/glow/color-adjust effects. Keep node IDs, mask IDs,
+clip IDs, and track IDs explicit and stable. For the complete CLI surface read
+the `editor-cli` skill and `docs/editor-cli.md`; discover flags with
+`capabilities --json [COMMAND]`.
 
-## Current authoring reality
+Every command needs an active folder-owned session (`session start --folder
+<existing-dir> --json` → `--session-id <ID>` on every project/node/animation/
+timeline/render/capture/inspect/checkpoint command). Keep paths inside the
+session folder. State and snapshots live under `<folder>/.ninocut/`; the
+watcher autosaves about every 3 seconds and on `session stop`.
 
-Scene animation is stored in `ninocut.scene/v1` under `animations` using the
-`ninocut-anim` keyframe schema and is fully CLI-authorable with the
-`animation clip|channel|keyframe` commands and `node update` /
-`node effect` / `node mask` commands. A frame's appearance is evaluated at an
-exact rational time, so the same scene and frame always produce the same
-pixels on the same build/backend. Masks, gradient stops, and effect
-parameters can be animated with `GenericScalar`, `GenericColor`,
-`GenericBool`, and `GenericTransform` channels using the names documented in
-ADR 0013 (for example `mask.focus.opacity`, `gradient.stop.0.color`,
-`effect.0.intensity`).
+## Authoring model
 
-## Workflow
+- Scene animation lives in `ninocut.scene/v1` under `animations` using the
+  `ninocut-anim` keyframe schema; evaluate at exact rational times (zero-based
+  frame indices), so the same scene/frame/build/backend/asset/font bytes give
+  the same pixels. No wall-clock or unseeded randomness.
+- Layer order is sibling order (earlier siblings paint below later ones).
+  Transforms, opacity, and visibility inherit down groups.
+- Use `--anchor-mode pivot` for predictable motion transforms. With intrinsic
+  size W,H, anchor `(ax,ay)`, position `(px,py)`:
 
-1. Start a folder-owned session in an existing folder and pass `--session-id <ID>`
-   to every command:
-   ```pwsh
-   ninocut session start --folder .\work --json
-   ```
-   Build the base layout from rects/text/groups/paths/text with stable IDs,
-   explicit sizes, and documented z-order (earlier siblings paint below later
-   ones).
-2. Add animation with explicit commands (time flags accept `NUM/DEN` or
-   frames at the project rate; use linear, step, or cubic-bezier easing):
-   ```pwsh
-   ninocut animation clip add card --id fade --duration-frames 30 --session-id <ID> --json
-   ninocut animation channel add card fade --path opacity --frame 0 --value 0 --session-id <ID> --json
-   ninocut animation keyframe add card fade --path opacity --frame 30 --value 1 --session-id <ID> --json
-   ninocut node effect add card --type blur --radius 4 --session-id <ID> --json
-   ```
-   Use `node create`/`node update` for static transforms, fill/stroke,
-   corner radii, text styles, and HTML markup; `project add-preset` remains
-   available for the native presets. Use checkpoint snapshots before risky
-   changes.
-3. Preview individual frames:
-   Start a session in an existing folder (`session start --folder DIR`) and
-   pass `--session-id <ID>` to each command:
-   ```pwsh
-   ninocut capture --session-id <ID> --project scene.json --frame 0 --output .\frames --backend cpu --json
-   ninocut inspect --session-id <ID> --project scene.json --timeline 0:120 --backend cpu --json
-   ```
-4. Render a range to MP4 and compare key frames against references:
-   ```pwsh
-   ninocut render start --session-id <ID> --output draft.mp4 --frames 0:120 --fps 30 --quality preview --json
-   ninocut inspect --session-id <ID> --frame 30 --reference expected-030.png --backend cpu --json
-   ```
+```text
+legacy (default, double-anchor): x = [px - 2*ax*W, px + (1-2*ax)*W]  (y analogous)
+pivot:                           x = [px - ax*W,   px + (1-ax)*W]    (y analogous)
+```
 
-## Quality rules
+Legacy is preserved for compatibility and shifts the effective pivot to
+`position - anchor*size`. Pivot makes `position` the pivot location:
+rotation/scale happen around it. Groups (size 0) pivot at `position`; paths
+normalize their intrinsic origin into their pivot-local box. Example: W=100,
+px=200, ax=0.5 gives legacy x=[100,200] but pivot x=[150,250]. So:
 
-- Prefer `backend=cpu` for reference comparisons; GPU rendering is a separate
-  environment.
-- Read warnings: unsupported effects/strokes/nodes are not silently rendered.
-- Do not promise motion that the current animation schema cannot express.
-- Keep the composition within the scene canvas; use inspection bounds to catch
-  out-of-frame elements.
+```pwsh
+ninocut node create --kind rect --id card --size 320,180 --position 540,960 --anchor 0.5,0.5 --anchor-mode pivot --fill "#1d3557" --corner-radius 18 --session-id <ID> --json
+```
+
+- **Paths**: normalize points to the 0..W/H box (e.g. 0..200 for a 200×200
+  path). Commands are `move_to`, `line_to`, `cubic_to`
+  (`control1`,`control2`,`to`), `close`; polygons/stars are move/line
+  sequences. Fill rule JSON accepts `non_zero`/`nonzero`/`non-zero` and
+  `even_odd`/`evenodd`/`even-odd` (canonical output `non_zero`/`even_odd`).
+  Paths support native gradients, filled or stroked.
+- **Text**: `--box-size auto` (also omitted or `--clear-box`) measures laid-out
+  text honoring `--max-width` and renders into the measured box; `node bounds`
+  reports real measured bounds. Fixed `--box-size W,H` clips and can emit
+  `text_truncated`. Fonts: system + bundled dirs + embedded Noto fallback, or
+  `NINOCUT_FONTS=<dir>` override; family accepts comma-separated fallbacks and
+  weight-suffix aliases (`"Orbitron Black"` → Orbitron 900, `"Barlow Condensed
+  Bold"` → Barlow Condensed 700). Read `missing_font`, `missing_glyph`, and
+  `text_truncated` warnings.
+- **Linear light warning**: compositing is linear, then encoded to sRGB. White
+  at opacity 0.2 over black is linear 0.2 → ≈ #7c7c7c (~50% brightness), not
+  20%; 0.16 linear ≈ #6f6f6f and can look like a gray wash. Practical values:
+  0.05→≈#3f3f3f, 0.10→≈#595959, 0.25→≈#898989, 0.50→≈#bcbcbc,
+  0.75→≈#e1e1e1. The black→white gradient midpoint is ≈#bcbcbc, not #808080.
+  Use explicit dark hex fills or lower alpha; `#333333` is linear ≈0.033.
+
+## Animation workflow
+
+1. Start a session and build the static layout with stable IDs.
+2. Create a clip on the node, add channels/keyframes with explicit values and
+   easing.
+3. Attach at most one modifier per channel; use clip helpers to copy/stagger.
+4. Validate (`project validate --stats`), inspect sampled values/bounds/contact
+   sheet, render, read warnings.
+
+```pwsh
+ninocut animation clip add title --id intro --duration-frames 30 --session-id <ID> --json
+ninocut animation channel add title intro --path opacity --frame 0 --value 0 --easing ease-out --session-id <ID> --json
+ninocut animation keyframe add title intro --path opacity --frame 15 --value 1 --easing ease-in-out --session-id <ID> --json
+ninocut animation keyframe add title intro --path opacity --frame 30 --value 1 --session-id <ID> --json
+ninocut animation channel add title intro --path transform.position --frame 0 --value 540,420,0 --easing ease-out --session-id <ID> --json
+ninocut animation keyframe add title intro --path transform.position --frame 18 --value 540,340,0 --session-id <ID> --json
+```
+
+### Keyframe rules
+
+- Clip start/duration are rational times (`--start`/`--start-frame`,
+  `--duration`/`--duration-frames`).
+- Keyframe times are **clip-relative**, strictly increasing, and `<= clip
+  duration`; duplicate times and empty channels are rejected. Channels cannot
+  be empty, so `animation channel add` creates the channel with its first
+  keyframe; `animation keyframe remove` refuses to remove the last keyframe.
+- An out-of-range keyframe error names the channel, keyframe time, and clip
+  duration and hints to extend the clip or move the keyframe. Fix with
+  `animation clip update <node> <clip> [--name] [--start/--start-frame]
+  [--duration/--duration-frames]`, `animation keyframe update ... --new-frame`,
+  or `animation channel shift <node> <clip> --path PATH (--frames N|--time TIME)`.
+- Use `node show <node> [--frame N] [--fps RATE]` and `node bounds <node>
+  [--frame N] [--fps RATE]` to inspect sampled values and measured/animated
+  bounds; use `inspect --frame N --values` for all nodes at a frame.
+
+### Value formats by path
+
+| Type | CLI value | Paths |
+| --- | --- | --- |
+| scalar | number | `opacity`, `style.font_size` (>0), `style.letter_spacing`, `corner_radius`, `stroke.width` (>=0), `generic.scalar:*` |
+| bool | `true`/`false` | `visible`, `generic.bool:*` (holds earlier value on segments) |
+| color | `#rgb`/`#rgba`/`#rrggbb`/`#rrggbbaa` or JSON `{r,g,b,a}` | `fill_color`, `style.color`, `stroke.color`, `generic.color:*` (hex is sRGB→linear; JSON is linear) |
+| vec2 | `x,y` | `size` (rect/image/video/html size; ellipse radii = size/2) |
+| vec3 | `x,y,z` or `x,y` (z=0) | `transform.position`, `.rotation` (degrees), `.scale` |
+| transform | JSON object with optional `position`, `rotation`, `scale`, `anchor` | `transform`, `generic.transform:*`; omitted fields take identity defaults (position 0, rotation 0, scale 1, anchor 0) — include every field you mean |
+
+Aliases: `position`, `rotation`, `scale`, `fill`/`fill-color` are accepted for
+the typed paths. `fill_color` on a Text node also updates `style.color`.
+Compatibility generic names remain honored: `generic.scalar:stroke.width`,
+`generic.color:stroke.color`, `generic.scalar:mask.<id>.invert` (>=0.5 is
+true), and `mask.<id>.enabled` (via `generic.bool:mask.<id>.enabled`).
+Existing ADR 0013 generic names cover `mask.<id>.*`, `gradient.*`,
+`stroke.gradient.*`, and `effect.<index>.*` (see editor-cli skill).
+
+### Easing (stored on the STARTING keyframe)
+
+Easing on keyframe K applies from K to the next keyframe; the last keyframe's
+easing is unused. Exact keyframe times snap to the keyframe value.
+
+- `linear` (default), `step`/`hold` (hold start value)
+- `ease` = cubic-bezier(0.25,0.1,0.25,1.0)
+- `ease-in` = (0.42,0,1,1)
+- `ease-out` = (0,0,0.58,1)
+- `ease-in-out` = (0.42,0,0.58,1)
+- `back-in` = (0.36,0,0.66,-0.56)
+- `back-out` = (0.34,1.56,0.64,1) — overshoots above the end value
+- `back-in-out` = (0.68,-0.6,0.32,1.6)
+- `cubic-bezier:x1,y1,x2,y2` (or `cubic-bezier(x1,y1,x2,y2)`); x1,x2 in
+  0..1, y finite.
+
+Back curves intentionally overshoot; interpolation does not clamp scalars or
+vectors. The renderer clamps opacity to 0..1.
+
+### Channel modifiers
+
+```pwsh
+ninocut animation modifier list card float --session-id <ID> --json
+ninocut animation modifier add card float --path transform.position --type loop --session-id <ID> --json
+ninocut animation modifier add card float --path opacity --type ping-pong --count 4 --session-id <ID> --json
+ninocut animation modifier remove card float --path opacity --session-id <ID> --json
+```
+
+- One modifier maximum per channel; adding a second errors (remove first).
+- `--type loop|ping-pong [--count N]`. `count` is total traversals including
+  the initial forward traversal (`1` = play once; must be >= 1). Omit count to
+  repeat for the whole clip time.
+- Evaluation wraps (`loop`) or reflects (`ping-pong`) the keyframe span
+  `[first,last]` after the last keyframe using exact rational time. Before the
+  first keyframe the first value holds; up to the last keyframe normal
+  interpolation applies.
+
+### Copying, staggering, shifting
+
+```pwsh
+# copy a clip with explicit new id and relative offset (or absolute --start/--start-frame)
+ninocut animation clip duplicate card pulse --new-id pulse2 --offset-frames 8 --session-id <ID> --json
+
+# copy the source clip to several nodes with staggered starts and deterministic ids
+ninocut animation clip stagger card pulse --nodes card2,card3,card4 --offset-frames 4 --id-prefix pulse --session-id <ID> --json
+
+# move all keyframes of one channel in time
+ninocut animation channel shift card pulse --path opacity --frames 2 --session-id <ID> --json
+
+# extend the clip when keyframes need more room
+ninocut animation clip update card pulse --duration-frames 60 --session-id <ID> --json
+```
+
+`animation clip stagger` processes `--nodes` in list order, spaced by
+`--offset-frames` per target (each subsequent target starts N frames later),
+with deterministic IDs (inspect `animation clip list`). `duplicate` accepts
+`--name`, absolute `--start`/`--start-frame`, or relative
+`--offset-frames`/`--offset-time`.
+
+## Motion recipes
+
+- **Fade/slide/pop**: use native presets `project add-preset <fade-in|fade-out|
+  slide-in|pop-in> --node ID --start N --duration N [--from x,y,z] [--to x,y,z]
+  [--scale S] --session-id <ID>` or explicit `opacity`, `transform.position`,
+  `transform.scale` channels. Keep IDs stable and avoid duplicate channels for
+  the same property in one clip.
+- **Staggered cards**: author one looped float clip on `card1`, extend its
+  duration, then `animation clip stagger card1 float --nodes card2,card3,card4
+  --offset-frames 4 --id-prefix float`. With `--type loop` and omitted count
+  the motion repeats for the whole clip time.
+- **Ping-pong pulse**: scalar `opacity` 0→1 with `ping-pong` and `--count 4`
+  traverses forward, back, forward, back (four total traversals) over the keyframe
+  span.
+- **Animated text**: animate `style.font_size`, `style.color`,
+  `style.letter_spacing`, `opacity`, and `transform.*`; use `node bounds
+  --frame` to see measured bounds when auto-sizing.
+- **Animated shapes/media**: `size` animates rect/image/video/html dimensions and
+  ellipse radii (`size/2`); `corner_radius` animates uniform rect radii; use
+  `node show --frame` to confirm effective properties.
+- **Masks/gradients/effects**: animate with generic names documented in ADR
+  0013, e.g. `generic.scalar:mask.focus.opacity`,
+  `generic.bool:mask.focus.enabled`, `generic.scalar:gradient.angle`,
+  `generic.color:gradient.stop.0.color`,
+  `generic.scalar:gradient.stop.0.position`,
+  `generic.scalar:effect.0.intensity`. Unknown generic names stay inert.
+
+## Preview, verify, and quality rules
+
+- Preview frames: `capture --session-id <ID> --project scene.json --frame N
+  --output .\frames --backend cpu --json` or `inspect --frame N --values
+  --backend cpu --session-id <ID>`.
+- Storyboard: `inspect --timeline 0:120 --sheet .\storyboard --step 10
+  --columns 4 --backend cpu --session-id <ID>`. Do not write custom
+  contact-sheet scripts.
+- Render draft MP4: `render start --output draft.mp4 --frames 0:120 --fps 30
+  --quality preview --backend cpu --session-id <ID> --json`. Read warnings;
+  use `--strict-warnings` (alias `--fail-on-warning`) for final renders.
+- Use `--backend cpu` for reference comparisons; `gpu`/`auto` report
+  `gpu_cpu_fallback` when effects/gradients/masks/text use the CPU reference.
+- **Performance**: CPU effects (blur/shadow/glow/color_adjust) process bounded
+  regions (content bounds + reach) and are byte-identical to the reference.
+  For many decorative glows (e.g. 28 small glow layers), guidance is to replace
+  them with radial-gradient ellipses plus `--blend-mode add` and reserve real
+  glow for hero elements; use `--split` only with enough RAM/CPU. No timing
+  numbers are invented here; measure on your machine.
+- Keep blur/shadow/glow radius <= 128 px (larger clamps with a warning).
+- Do not promise motion the schema cannot express: no morphing between path
+  command sets, no JS runtime (`project run-script` is a typed
+  `not_implemented` stub), no HTML CSS transition/keyframe sampling.
+- Checkpoint before risky edits (`checkpoint create --label NAME`, `list`,
+  `restore ID`, `compare A B` with `--session-id`). Stop sessions with
+  `session stop --id <ID>`.

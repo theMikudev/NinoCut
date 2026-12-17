@@ -1,53 +1,121 @@
 ---
 name: ninocut-visual-inspection
-description: Verify NinoCut frames with metadata, alpha checks, reference comparison, checkpoints, and machine-readable reports.
+description: Verify NinoCut frames and timelines with metadata, sampled animation values, reference SSIM/PSNR comparisons, storyboard contact sheets, evidence packs, audio/timeline stats, validation stats, and checkpoints.
 ---
 
 # NinoCut Visual Inspection
 
-## Frame and timeline checks
+Inspection commands require an active session from
+`ninocut session start --folder <existing-dir> --json`; pass
+`--session-id <ID>` and keep outputs inside the session folder. Use
+`--json` and parse the single envelope. Discover flags with
+`capabilities --json [COMMAND]` rather than probing.
 
-Start a session in an existing folder and pass its id to every command
-(`session start --folder <DIR> --json`; there is no implicit session):
+## Frame, timeline, and sampled-value checks
 
 ```pwsh
-ninocut inspect --session-id <ID> --project scene.json --frame 120 --backend cpu --json
-ninocut inspect --session-id <ID> --project scene.json --timeline 0:300 --backend cpu --json
+# metadata for one frame
+ninocut inspect --session-id <ID> --frame 120 --backend cpu --json
+
+# metadata for every frame in a range (START:END, end-exclusive)
+ninocut inspect --session-id <ID> --timeline 0:300 --backend cpu --json
+
+# add sampled animation values per node/channel at a frame
+ninocut inspect --session-id <ID> --frame 30 --values --backend cpu --json
+
+# inspect measured/animated bounds and effective properties for one node
+ninocut node show title --frame 30 --session-id <ID> --json
+ninocut node bounds title --frame 30 --session-id <ID> --json
 ```
 
-The report includes frame dimensions, alpha statistics, mean luma, perceptual
-hash, and a render-warning list. A timeline report contains metadata for every
-frame in the range.
+The frame report includes dimensions, alpha statistics, mean luma, perceptual
+hash, and render warnings; a timeline report contains metadata for every frame
+in the range. `--frame N --values` adds sampled animation values per
+node/channel at that frame (same deterministic evaluation as rendering).
+`--fps RATE` overrides the project frame rate. Use `--backend cpu` for
+deterministic reference checks; `auto`/`gpu` may report `gpu_cpu_fallback`.
+
+## Storyboard contact sheets (no custom sheet scripts)
+
+```pwsh
+ninocut inspect --session-id <ID> --timeline 0:300 --sheet .\storyboard --step 15 --columns 5 --cell-width 320 --cell-height 180 --backend cpu --json
+```
+
+`inspect --timeline START:END --sheet DIR [--step N] [--columns N]
+[--cell-width PX] [--cell-height PX]` writes a contact-sheet PNG plus a JSON
+manifest (storyboard) using `ninocut-verify`. The manifest maps frames to grid
+cells and output paths; read it for frame order and metadata. Use this instead
+of writing custom image-grid scripts. Keep DIR inside the session folder.
 
 ## Reference comparison
 
-Render a reference PNG, then compare:
+Render or supply a reference PNG, then compare like with like (same backend,
+dimensions, fps, assets, fonts, and build):
 
 ```pwsh
-ninocut inspect --session-id <ID> --project scene.json --frame 0 --reference reference.png --backend cpu --json
+ninocut inspect --session-id <ID> --frame 0 --reference reference.png --backend cpu --json
+ninocut inspect --session-id <ID> --frame 0 --reference reference.png --output report.json --backend cpu --json
 ```
 
-The report contains:
-- global and windowed SSIM (1.0 is identical),
-- RGB PSNR (absent for identical frames),
-- perceptual hashes and Hamming distance,
-- per-pixel difference stats.
-
-Use `--output report.json` to write the same JSON to disk. MP4, WebM,
-Matroska, AVI, and PNG references are decoded with the native Rust codecs;
+The report contains global and windowed SSIM (1.0 = identical), RGB PSNR
+(absent for identical frames), perceptual hashes with Hamming distance, and
+per-pixel difference stats. `--output FILE` writes the same JSON report to disk.
+MP4, WebM, Matroska, AVI, and PNG references are decoded with native Rust codecs;
 unsupported reference containers return a typed error.
 
 ## Evidence packs
 
 ```pwsh
-ninocut inspect --session-id <ID> --project project.json --frame 0 --evidence .\evidence --backend cpu --json
-ninocut inspect --session-id <ID> --project project.json --timeline 0:60 --evidence .\evidence --backend cpu --json
+ninocut inspect --session-id <ID> --frame 0 --evidence .\evidence --backend cpu --json
+ninocut inspect --session-id <ID> --timeline 0:60 --evidence .\evidence --backend cpu --json
 ```
 
 Technical checks run against the real scene. A pack contains `evidence.json`,
 `frame.png`, up to 64 issue crops with sanitized names, optional
 `difference.png`, metrics, and relative links. Use the manifest's issue IDs and
 bounds to give a vision model only the relevant crops.
+
+## Project validation and audio/timeline inspection
+
+```pwsh
+ninocut project validate --stats --session-id <ID> --json
+ninocut timeline audio --session-id <ID> --json
+ninocut audio analyze .\whoosh.wav --session-id <ID> --json
+```
+
+- `project validate` reports diagnostics errors/warnings and reports unused
+  assets as warnings; `--stats` adds nodes/roots/depth, animation counts
+  (clips/channels/keyframes/modifiers), asset counts (missing/unused),
+  inactive/effective visibility, and per-frame active node counts for timelines.
+- `timeline audio` reports audio tracks/clips (asset availability, gain, pan,
+  solo, mute, fades, unsupported speed warnings), mix peak/RMS/integrated
+  LUFS/clipping, and warnings. Pan is linear balance, fades are linear, mix
+  clamps ±1, speed ≠ 1 is skipped with `timeline_audio_speed`.
+- `audio analyze <FILE>` (WAV) reports sample rate/channels/frames/duration,
+  peak/RMS dBFS, integrated LUFS (BS.1770-style gated; null if <400 ms or
+  silent), clipped sample count, and clipping flag.
+- Render `--normalize-audio --target-lufs -14` is deterministic gain + -1 dBFS
+  peak ceiling, not a dynamic limiter; AAC can raise peak ≈0.15 dB, so leave
+  headroom.
+
+## Structural inspection
+
+```pwsh
+ninocut project info --session-id <ID> --json
+ninocut node tree --node root --session-id <ID> --json
+ninocut node list --session-id <ID> --json
+ninocut animation clip list --session-id <ID> --json
+ninocut animation clip show card pulse --session-id <ID> --json
+ninocut timeline info --session-id <ID> --json
+ninocut asset info logo --session-id <ID> --json
+ninocut project export-html --session-id <ID> --frame 45 --fps 30 --backend cpu --output .\frame-045.html --json
+```
+
+`project export-html` exports the complete evaluated frame as inert standalone
+HTML with per-node parity metadata and comments (current sampled values,
+evaluated transforms, clips/keyframes/easing, masks/gradients/effects, timeline
+overlay metadata); see the `html-scenes` skill. It is for reading a frame's
+objects/styles/animations, not a browser pixel-parity guarantee.
 
 ## Checkpoints
 
@@ -59,12 +127,25 @@ ninocut checkpoint restore --session-id <ID> <id> --json
 ```
 
 Checkpoints are hash-verified scene snapshots. Restoring rewrites the project
-scene (or scene file) only after the snapshot hash validates.
+scene (or scene file) only after the snapshot hash validates. They are the only
+history mechanism; no separate history format exists.
 
 ## Rules
 
-- Compare like with like: same backend, dimensions, frame rate, and assets.
+- Compare like with like: same backend, dimensions, frame rate, assets, and
+  font bytes. Pin `NINOCUT_FONTS` for reproducible typography; check
+  `status --json` for active fonts source/counts.
 - Treat a render warning as a defect unless the limitation is explicitly
-  accepted and documented.
+  accepted and documented. Warning codes include text `missing_font`,
+  `missing_glyph`, `text_truncated`, missing asset warnings, and
+  `gpu_cpu_fallback`. `render start --strict-warnings` (alias
+  `--fail-on-warning`) fails typed with warnings and removes incomplete output.
 - Do not claim visual quality from a single thumbnail; inspect multiple frames,
-  transitions, alpha, and out-of-bounds content.
+  transitions, alpha, bounds, and out-of-bounds content, plus contact sheet and
+  sampled values where motion is involved.
+- After external `project.json` edits, run `project validate --stats` and
+  re-inspect/render; the in-memory frame cache is keyed by content hashes, not
+  a claim about external reloads.
+- Stop sessions with `session stop --id <ID>` to flush the watcher save.
+- Exit codes: 0 success, 2 invalid argument, 10 not_implemented, 20 not found,
+  30 invalid state, 40 I/O, 50 internal. Read the envelope's `error`/`warnings`.

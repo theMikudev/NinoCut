@@ -1,50 +1,92 @@
 ---
 name: ninocut-3d-scenes
-description: Import glTF/GLB assets into NinoCut and understand the current 3D composition limits.
+description: Import glTF/GLB assets into NinoCut, place Mesh3D nodes with the CLI, understand animation playback, renderer/backend fallback warnings, and current 3D composition limits.
 ---
 
 # NinoCut 3D Scenes
 
 NinoCut imports glTF 2.0 and GLB with meshes, PBR materials, textures, skins,
 animations, cameras, and `KHR_lights_punctual` lights. The importer and CPU
-rasterizer are implemented and tested; Mesh3D nodes composite as native layers
+rasterizer are deterministic; Mesh3D nodes composite as native image layers
 and play their first animation on the shared render timeline.
 
-## Import
+Every project/asset/render/inspect command requires an active folder-owned
+session from `ninocut session start --folder <existing-dir> --json`; pass
+`--session-id <ID>` and keep assets/outputs inside that folder. Discover flags
+with `capabilities --json [COMMAND]`.
 
-The `ninocut-3d` API exposes `Scene3D`, nodes, meshes, materials, images,
-cameras, lights, skins, and animations. Use it from Rust or a tool adapter:
+## Import and place a Mesh3D node (CLI workflow)
+
+```pwsh
+# source must already be inside the session folder; asset import copies it atomically
+ninocut asset import .\model.glb --id hero --session-id <ID> --json
+ninocut node create --kind mesh3d --id model --asset hero --size 640,360 --position 960,540 --anchor 0.5,0.5 --anchor-mode pivot --session-id <ID> --json
+ninocut node bounds model --session-id <ID> --json
+ninocut inspect --frame 0 --values --backend cpu --session-id <ID> --json
+ninocut render start --output model-preview.png --frame 0 --backend cpu --strict-warnings --session-id <ID> --json
+```
+
+- Supported asset extensions include `glb` and `gltf`. External buffers and
+  images are constrained to the asset directory; path traversal and remote
+  schemes are rejected. Missing external images are reported as diagnostics;
+  missing buffers fail the import.
+- A Mesh3D node carries an asset id and optional `size` (viewport
+  `--size W,H` / `--clear-size`). Without `size`, it renders at scene
+  dimensions. Use `--anchor-mode pivot` for predictable centered placement;
+  the default legacy anchor mode applies the historical double-anchor offset.
+  The node transform, opacity, masks, effects, and blend mode composite the
+  rendered image layer; Mesh3D does not support solid fill/stroke material or
+  per-pixel depth with 2D layers.
+- If the asset is missing, the renderer emits `missing_3d_asset` instead of
+  silently dropping the node. Read all warnings; use `--strict-warnings` for
+  deliverables.
+
+The `ninocut-3d` Rust API also exposes `Scene3D`, nodes, meshes, materials,
+images, cameras, lights, skins, and animations for tooling:
 
 ```rust
 let scene = ninocut_3d::import("model.glb")?;
 ```
 
-External buffers/images are constrained to the asset directory; path traversal
-and remote schemes are rejected. Missing external images are reported as
-diagnostics; missing buffers fail the import.
+## Rendering, cameras, and animation
 
-## Scene nodes today
-
-A scene node can carry `kind: "mesh3d"` with an `asset` id and an optional
-`size` (the viewport). Imported models render through the deterministic CPU
-rasterizer and composite as a native image layer; a glTF camera is used when
-present. If the asset is missing, the renderer emits a warning instead of
-silently dropping the node. When the model has animations, the first animation
-plays on the shared render timeline with looping enabled.
+- CPU backend: deterministic CPU rasterizer (reference). GPU backend: the
+  engine attempts the GPU 3D renderer and reports `gpu_3d_unavailable` or
+  `gpu_3d_fallback` and uses the CPU rasterizer when unavailable or failed.
+  Use `--backend cpu` for reproducible reference checks.
+- A glTF camera is used when present; otherwise a deterministic perspective
+  fallback camera is used. If no usable camera can be constructed the renderer
+  warns (`3d_camera_error`); 3D render failures warn `3d_render_error`.
+- When the model has animations, the **first animation** plays on the shared
+  render timeline with looping enabled, sampled at exact rational frame times.
+- Verify motion by rendering frames at start and midpoint (and a
+  `inspect --timeline START:END --sheet DIR` storyboard): identical frames mean
+  sampling/asset wiring is wrong. `inspect --frame N --values` shows sampled
+  animation channels for the scene node.
 
 ## Safe workflow
 
-1. Validate the asset with the importer and inspect mesh/node/material/animation
-   counts and bounds.
+1. Validate the asset with the importer (mesh/node/material/animation counts and
+   bounds) and import it through `asset import`.
 2. Keep model creation external; NinoCut is not a modeling suite.
 3. Use a camera named in the glTF and record its transform in the scene.
-4. Render frames at the animation start and midpoint and compare them; identical
-   frames mean sampling or asset wiring is wrong.
-5. Composite 2D/HTML over the rendered Mesh3D layer, then inspect the result.
+4. Render frames at the animation start and midpoint with `--backend cpu` and
+   compare them; fix asset/camera/timing warnings before compositing.
+5. Composite 2D/HTML over the rendered Mesh3D layer, then inspect the result
+   with multiple frames/contact sheet and check bounds for out-of-frame content.
 
 ## Limits
 
-Morph-target geometry, vertex colors, and JPEG/WebP/KTX2 textures are not
-interpreted. Animation blending across multiple clips, GPU 3D, and per-pixel
-depth between 3D and 2D layers are not implemented; Mesh3D is an image layer.
-Only ambient/key and glTF punctual lights in the shared light budget are used.
+- Morph-target geometry, vertex colors, and JPEG/WebP/KTX2 textures are not
+  interpreted.
+- Animation blending across multiple clips is not implemented; only the first
+  animation plays (looping).
+- Mesh3D composites as an image layer; per-pixel depth between 3D and 2D layers
+  is not implemented. Only ambient/key and glTF punctual lights in the shared
+  light budget are used.
+- Embedded JavaScript/HTML scenes cannot script 3D; use CLI nodes and standard
+  animation channels. HTML frame export treats Mesh3D as a per-node raster
+  fallback layer (see `html-scenes`).
+- Checkpoints (`checkpoint create|list|restore|compare`) are snapshots of scene
+  state; stop sessions with `session stop --id <ID>` so the watcher save
+  flushes.

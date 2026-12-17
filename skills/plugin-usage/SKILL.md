@@ -27,8 +27,14 @@ quickstart/template `sdk/README.md` and `sdk/template/`.
   dimensions, stack, trace entries, and deterministic fuel.
 - After copying output the host calls `dealloc` in reverse allocation order:
   output, parameters, input.
-- All plugin commands are global and need no session id. `render start` and
-  other project/render commands require an active `--session-id <ID>`.
+- All plugin registry/marketplace commands are global and need no session id
+  (`version`, `status`, `capabilities`, `session *`, `install`, `uninstall`,
+  `update`, daemon/resource commands, and AI model/config commands are also
+  global). Use `ninocut capabilities --json plugin.list` (or any command path)
+  for authoritative flags, defaults, and `requires_session`/`mutating`
+  metadata. Project, node, asset, animation, timeline, render, capture,
+  inspect, checkpoint, codec, audio synth/analyze, and AI output commands
+  require an active `--session-id <ID>`.
 
 ## Local plugin workflow
 
@@ -198,6 +204,11 @@ expression nesting up to 64.
 - Literals are finite f32 decimals (`0`, `1.5`, `.25`, `1e-3`).
 
 ### Parameters and `--effect-params`
+
+In JSON mode, read the render `warnings` array. Use `render start
+--strict-warnings` (alias `--fail-on-warning`) for deliverables so any warning
+fails typed and removes incomplete output. `--split` cannot be combined with
+`--effect-plugin`, `--clip`, or non-MP4 outputs.
 
 `--effect-params` accepts a JSON object mapping declared names to numbers
 (omitted names use declared defaults; unknown/non-numeric rejected), packed as
