@@ -1601,7 +1601,7 @@ mod tests {
             &V3.replace(r#""options": ["soft", "hard"]"#, r#""options": ["soft", "soft"]"#),
             "duplicate",
         );
-        rejected(&V3.replace(r#""min": 1"#, r#""min": 9"#), "default");
+        rejected(&V3.replace(r#""min": 1"#, r#""min": 9"#), "min");
         rejected(&V3.replace(r#""skills": ["SKILL.md", "skills/guide/SKILL.md"]"#, r#""skills": ["../SKILL.md"]"#), "skill path");
         rejected(&V3.replace(r#""role": "image""#, r#""role": "audio""#), "role");
         rejected(&V3.replace(r#""formats": ["rgba8", "rgba32f"]"#, r#""formats": []"#), "formats");

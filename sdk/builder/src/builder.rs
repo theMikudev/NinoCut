@@ -80,7 +80,11 @@ pub fn validate_project(dir: &Path) -> Result<ValidatedProject, BuildError> {
     validate_skill_files(dir, &metadata.skills)?;
     let readme_name = find_readme(dir)?;
     let source = read_required_utf8(dir, EFFECT_FILE)?;
-    let compiled = compile_shader(&source, &metadata.params)?;
+    let compiled = if metadata.is_v3() {
+        crate::v3::compile_v3(&source, &metadata)?
+    } else {
+        compile_shader(&source, &metadata.params)?
+    };
 
     Ok(ValidatedProject {
         metadata,
