@@ -1195,9 +1195,9 @@ impl<'a> RenderState<'a> {
         };
         let target_aabb = placement.aabb(local_aabb);
         let target_region = self.arena.textures[canvas].region;
-        if pixel_bounds(target_aabb, target_region).is_none() {
+        let Some((start_x, start_y, end_x, end_y)) = pixel_bounds(target_aabb, target_region) else {
             return Ok(canvas);
-        }
+        };
         let segments = build_path_segments(shape, stroke);
         if segments.is_empty() {
             return Ok(canvas);
@@ -1255,6 +1255,12 @@ impl<'a> RenderState<'a> {
             shape_kind,
             paint_kind,
         );
+        uniform.source_region = [
+            start_x as f32,
+            start_y as f32,
+            end_x as f32,
+            end_y as f32,
+        ];
         uniform.flags_u2[2] = match shape.fill_rule {
             FillRule::NonZero => 0,
             FillRule::EvenOdd => 1,
@@ -2246,16 +2252,6 @@ mod tests {
     }
 
     use crate::{Backend, CpuRenderer, Frame, Renderer};
-
-    fn gpu_renderer() -> Option<GpuRenderer> {
-        match GpuRenderer::new() {
-            Ok(renderer) => Some(renderer),
-            Err(error) => {
-                eprintln!("GPU unavailable, skipping GPU test: {error}");
-                None
-            }
-        }
-    }
 
     fn assert_close(gpu: &Frame, cpu: &Frame, tolerance: u8) {
         assert_eq!(gpu.width(), cpu.width());

@@ -47,9 +47,9 @@ fn vs_fullscreen(@builtin(vertex_index) index: u32) -> VertexOut {
         vec2<f32>(3.0, -1.0),
         vec2<f32>(-1.0, 3.0),
     );
-    var output: VertexOut;
-    output.position = vec4<f32>(positions[index], 0.0, 1.0);
-    return output;
+    var vertex_output: VertexOut;
+    vertex_output.position = vec4<f32>(positions[index], 0.0, 1.0);
+    return vertex_output;
 }
 
 fn pos_inf() -> f32 {
@@ -60,44 +60,44 @@ fn is_finite_f32(value: f32) -> bool {
     return abs(value) < bitcast<f32>(0x7f800000u);
 }
 
-fn blend_channel(destination: f32, source: f32, mode: u32) -> f32 {
+fn blend_channel(dst: f32, src: f32, mode: u32) -> f32 {
     if (mode == 1u) {
-        return destination * source;
+        return dst * src;
     }
     if (mode == 2u) {
-        return destination + source - destination * source;
+        return dst + src - dst * src;
     }
     if (mode == 3u) {
-        return min(destination + source, 1.0);
+        return min(dst + src, 1.0);
     }
     if (mode == 4u) {
-        if (destination <= 0.5) {
-            return 2.0 * destination * source;
+        if (dst <= 0.5) {
+            return 2.0 * dst * src;
         }
-        return 1.0 - 2.0 * (1.0 - destination) * (1.0 - source);
+        return 1.0 - 2.0 * (1.0 - dst) * (1.0 - src);
     }
-    return source;
+    return src;
 }
 
-fn composite(destination: vec4<f32>, source: vec4<f32>, mode: u32) -> vec4<f32> {
-    let source_alpha = clamp(source.a, 0.0, 1.0);
-    let destination_alpha = clamp(destination.a, 0.0, 1.0);
+fn composite(dst: vec4<f32>, src: vec4<f32>, mode: u32) -> vec4<f32> {
+    let source_alpha = clamp(src.a, 0.0, 1.0);
+    let destination_alpha = clamp(dst.a, 0.0, 1.0);
     if (source_alpha <= 0.0) {
-        return destination;
+        return dst;
     }
     let output_alpha = source_alpha + destination_alpha * (1.0 - source_alpha);
     if (output_alpha <= 0.0) {
         return vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }
-    let red_blended = blend_channel(destination.r, source.r, mode);
-    let green_blended = blend_channel(destination.g, source.g, mode);
-    let blue_blended = blend_channel(destination.b, source.b, mode);
-    let red_mixed = (1.0 - destination_alpha) * source.r + destination_alpha * red_blended;
-    let green_mixed = (1.0 - destination_alpha) * source.g + destination_alpha * green_blended;
-    let blue_mixed = (1.0 - destination_alpha) * source.b + destination_alpha * blue_blended;
-    let red = (source_alpha * red_mixed + destination_alpha * (1.0 - source_alpha) * destination.r) / output_alpha;
-    let green = (source_alpha * green_mixed + destination_alpha * (1.0 - source_alpha) * destination.g) / output_alpha;
-    let blue = (source_alpha * blue_mixed + destination_alpha * (1.0 - source_alpha) * destination.b) / output_alpha;
+    let red_blended = blend_channel(dst.r, src.r, mode);
+    let green_blended = blend_channel(dst.g, src.g, mode);
+    let blue_blended = blend_channel(dst.b, src.b, mode);
+    let red_mixed = (1.0 - destination_alpha) * src.r + destination_alpha * red_blended;
+    let green_mixed = (1.0 - destination_alpha) * src.g + destination_alpha * green_blended;
+    let blue_mixed = (1.0 - destination_alpha) * src.b + destination_alpha * blue_blended;
+    let red = (source_alpha * red_mixed + destination_alpha * (1.0 - source_alpha) * dst.r) / output_alpha;
+    let green = (source_alpha * green_mixed + destination_alpha * (1.0 - source_alpha) * dst.g) / output_alpha;
+    let blue = (source_alpha * blue_mixed + destination_alpha * (1.0 - source_alpha) * dst.b) / output_alpha;
     return vec4<f32>(
         clamp(red, 0.0, 1.0),
         clamp(green, 0.0, 1.0),
@@ -107,7 +107,7 @@ fn composite(destination: vec4<f32>, source: vec4<f32>, mode: u32) -> vec4<f32> 
 }
 
 @fragment
-fn fs_fill(input: FragmentIn) -> @location(0) vec4<f32> {
+fn fs_fill(frag: FragmentIn) -> @location(0) vec4<f32> {
     return vec4<f32>(u.color.r, u.color.g, u.color.b, u.color.a);
 }
 
@@ -214,11 +214,11 @@ fn path_fill_coverage(x: f32, y: f32, segment_count: u32, fill_rule: u32) -> f32
     if (fill_rule == 1u) {
         inside = (winding % 2) != 0;
     }
-    var signed = nearest;
+    var signed_distance = nearest;
     if (inside) {
-        signed = -nearest;
+        signed_distance = -nearest;
     }
-    return clamp(0.5 - signed, 0.0, 1.0);
+    return clamp(0.5 - signed_distance, 0.0, 1.0);
 }
 
 fn path_stroke_coverage(x: f32, y: f32, width: f32, segment_count: u32) -> f32 {
@@ -389,10 +389,10 @@ fn sample_image_linear(bounds: vec4<f32>, local: vec2<f32>) -> vec4<f32> {
 }
 
 @fragment
-fn fs_paint(input: FragmentIn) -> @location(0) vec4<f32> {
-    let local_pixel = vec2<i32>(input.position.xy);
-    let destination = textureLoad(tex_a, local_pixel, 0);
-    let target_center = u.region.xy + input.position.xy;
+fn fs_paint(frag: FragmentIn) -> @location(0) vec4<f32> {
+    let local_pixel = vec2<i32>(frag.position.xy);
+    let dst = textureLoad(tex_a, local_pixel, 0);
+    let target_center = u.region.xy + frag.position.xy;
     if (u.flags_u2.y != 0u) {
         let clip = u.clip;
         if (target_center.x < clip.x
@@ -400,7 +400,7 @@ fn fs_paint(input: FragmentIn) -> @location(0) vec4<f32> {
             || target_center.y < clip.y
             || target_center.y > clip.y + clip.w
         ) {
-            return destination;
+            return dst;
         }
     }
     let local = vec2<f32>(
@@ -423,15 +423,26 @@ fn fs_paint(input: FragmentIn) -> @location(0) vec4<f32> {
         let point = local - vec2<f32>(u.bounds.x, u.bounds.y) - half_size;
         let distance = ellipse_distance(point, half_size);
         coverage = coverage_from_distance(distance, stroke);
-    } else if (shape_kind == 2u) {
-        coverage = path_fill_coverage(local.x, local.y, u.flags_u3.x, u.flags_u2.z);
-    } else {
-        coverage = path_stroke_coverage(local.x, local.y, stroke, u.flags_u3.x);
+    } else if (shape_kind >= 2u) {
+        let pixel_x = i32(floor(target_center.x));
+        let pixel_y = i32(floor(target_center.y));
+        if (pixel_x < i32(u.source_region.x)
+            || pixel_x >= i32(u.source_region.z)
+            || pixel_y < i32(u.source_region.y)
+            || pixel_y >= i32(u.source_region.w)
+        ) {
+            return dst;
+        }
+        if (shape_kind == 2u) {
+            coverage = path_fill_coverage(local.x, local.y, u.flags_u3.x, u.flags_u2.z);
+        } else {
+            coverage = path_stroke_coverage(local.x, local.y, stroke, u.flags_u3.x);
+        }
     }
     if (!(coverage > 0.0)) {
-        return destination;
+        return dst;
     }
-    var source = vec4<f32>(u.color.r, u.color.g, u.color.b, u.color.a);
+    var src = vec4<f32>(u.color.r, u.color.g, u.color.b, u.color.a);
     if (paint_kind == 1u) {
         let parameter = gradient_parameter(
             u.bounds,
@@ -442,22 +453,22 @@ fn fs_paint(input: FragmentIn) -> @location(0) vec4<f32> {
             vec2<f32>(u.gradient.x, u.gradient.y),
             u.flags_u4.x != 0u,
         );
-        source = sample_gradient(parameter, u.flags_u2.w);
+        src = sample_gradient(parameter, u.flags_u2.w);
     } else if (paint_kind == 2u) {
-        source = sample_image_linear(u.bounds, local);
+        src = sample_image_linear(u.bounds, local);
     }
-    let alpha = clamp(source.a * opacity * coverage, 0.0, 1.0);
+    let alpha = clamp(src.a * opacity * coverage, 0.0, 1.0);
     if (!(alpha > 0.0)) {
-        return destination;
+        return dst;
     }
-    let painted = vec4<f32>(source.r, source.g, source.b, alpha);
-    return composite(destination, painted, u.flags_u2.x);
+    let painted = vec4<f32>(src.r, src.g, src.b, alpha);
+    return composite(dst, painted, u.flags_u2.x);
 }
 
 @fragment
-fn fs_composite(input: FragmentIn) -> @location(0) vec4<f32> {
-    let local_pixel = vec2<i32>(input.position.xy);
-    let destination = textureLoad(tex_a, local_pixel, 0);
+fn fs_composite(frag: FragmentIn) -> @location(0) vec4<f32> {
+    let local_pixel = vec2<i32>(frag.position.xy);
+    let dst = textureLoad(tex_a, local_pixel, 0);
     let target_x = i32(u.target_region.x) + local_pixel.x;
     let target_y = i32(u.target_region.y) + local_pixel.y;
     let tail = u.flags_u4.x != 0u;
@@ -475,7 +486,7 @@ fn fs_composite(input: FragmentIn) -> @location(0) vec4<f32> {
             && target_y < source_bottom;
     }
     if (!inside) {
-        return destination;
+        return dst;
     }
     let center_x = f32(target_x) + 0.5;
     let center_y = f32(target_y) + 0.5;
@@ -486,7 +497,7 @@ fn fs_composite(input: FragmentIn) -> @location(0) vec4<f32> {
             || center_y < clip.y
             || center_y > clip.y + clip.w
         ) {
-            return destination;
+            return dst;
         }
     }
     var sample_x = target_x;
@@ -499,31 +510,31 @@ fn fs_composite(input: FragmentIn) -> @location(0) vec4<f32> {
         sample_x - i32(u.source_region.x),
         sample_y - i32(u.source_region.y),
     );
-    let source = textureLoad(tex_b, source_local, 0);
-    if (!(source.a > 0.0)) {
-        return destination;
+    let src = textureLoad(tex_b, source_local, 0);
+    if (!(src.a > 0.0)) {
+        return dst;
     }
-    let alpha = clamp(source.a * u.params.x, 0.0, 1.0);
+    let alpha = clamp(src.a * u.params.x, 0.0, 1.0);
     if (!(alpha > 0.0)) {
-        return destination;
+        return dst;
     }
     return composite(
-        destination,
-        vec4<f32>(source.r, source.g, source.b, alpha),
+        dst,
+        vec4<f32>(src.r, src.g, src.b, alpha),
         u.flags_u2.x,
     );
 }
 
 @fragment
-fn fs_premultiply(input: FragmentIn) -> @location(0) vec4<f32> {
-    let pixel = textureLoad(tex_a, vec2<i32>(input.position.xy), 0);
+fn fs_premultiply(frag: FragmentIn) -> @location(0) vec4<f32> {
+    let pixel = textureLoad(tex_a, vec2<i32>(frag.position.xy), 0);
     let alpha = clamp(pixel.a, 0.0, 1.0);
     return vec4<f32>(pixel.r * alpha, pixel.g * alpha, pixel.b * alpha, alpha);
 }
 
 @fragment
-fn fs_blur_h(input: FragmentIn) -> @location(0) vec4<f32> {
-    let pixel = vec2<i32>(input.position.xy);
+fn fs_blur_h(frag: FragmentIn) -> @location(0) vec4<f32> {
+    let pixel = vec2<i32>(frag.position.xy);
     let dimensions = textureDimensions(tex_a);
     let width = i32(dimensions.x);
     let radius = i32(u.flags_u4.x);
@@ -536,8 +547,8 @@ fn fs_blur_h(input: FragmentIn) -> @location(0) vec4<f32> {
 }
 
 @fragment
-fn fs_blur_v(input: FragmentIn) -> @location(0) vec4<f32> {
-    let pixel = vec2<i32>(input.position.xy);
+fn fs_blur_v(frag: FragmentIn) -> @location(0) vec4<f32> {
+    let pixel = vec2<i32>(frag.position.xy);
     let dimensions = textureDimensions(tex_a);
     let height = i32(dimensions.y);
     let radius = i32(u.flags_u4.x);
@@ -550,8 +561,8 @@ fn fs_blur_v(input: FragmentIn) -> @location(0) vec4<f32> {
 }
 
 @fragment
-fn fs_unpremultiply(input: FragmentIn) -> @location(0) vec4<f32> {
-    let pixel = textureLoad(tex_a, vec2<i32>(input.position.xy), 0);
+fn fs_unpremultiply(frag: FragmentIn) -> @location(0) vec4<f32> {
+    let pixel = textureLoad(tex_a, vec2<i32>(frag.position.xy), 0);
     let alpha = clamp(pixel.a, 0.0, 1.0);
     if (alpha <= 1.0e-5) {
         return vec4<f32>(0.0, 0.0, 0.0, 0.0);
@@ -565,15 +576,15 @@ fn fs_unpremultiply(input: FragmentIn) -> @location(0) vec4<f32> {
 }
 
 @fragment
-fn fs_extract_alpha(input: FragmentIn) -> @location(0) vec4<f32> {
-    let pixel = textureLoad(tex_a, vec2<i32>(input.position.xy), 0);
+fn fs_extract_alpha(frag: FragmentIn) -> @location(0) vec4<f32> {
+    let pixel = textureLoad(tex_a, vec2<i32>(frag.position.xy), 0);
     let alpha = clamp(pixel.a, 0.0, 1.0);
     return vec4<f32>(alpha, alpha, alpha, alpha);
 }
 
 @fragment
-fn fs_color_adjust(input: FragmentIn) -> @location(0) vec4<f32> {
-    let pixel = textureLoad(tex_a, vec2<i32>(input.position.xy), 0);
+fn fs_color_adjust(frag: FragmentIn) -> @location(0) vec4<f32> {
+    let pixel = textureLoad(tex_a, vec2<i32>(frag.position.xy), 0);
     let brightness = u.flags_f.x;
     let contrast = u.flags_f.y;
     let saturation = u.flags_f.z;
@@ -590,8 +601,8 @@ fn fs_color_adjust(input: FragmentIn) -> @location(0) vec4<f32> {
 }
 
 @fragment
-fn fs_glow(input: FragmentIn) -> @location(0) vec4<f32> {
-    let local_pixel = vec2<i32>(input.position.xy);
+fn fs_glow(frag: FragmentIn) -> @location(0) vec4<f32> {
+    let local_pixel = vec2<i32>(frag.position.xy);
     let content = textureLoad(tex_a, local_pixel, 0);
     let mask = clamp(textureLoad(tex_b, local_pixel, 0).x, 0.0, 1.0);
     let halo_alpha = clamp(mask * u.color.a * u.flags_f.x, 0.0, 1.0);
@@ -600,8 +611,8 @@ fn fs_glow(input: FragmentIn) -> @location(0) vec4<f32> {
 }
 
 @fragment
-fn fs_shadow(input: FragmentIn) -> @location(0) vec4<f32> {
-    let local_pixel = vec2<i32>(input.position.xy);
+fn fs_shadow(frag: FragmentIn) -> @location(0) vec4<f32> {
+    let local_pixel = vec2<i32>(frag.position.xy);
     let region_x = i32(u.region.x);
     let region_y = i32(u.region.y);
     let region_width = i32(u.region.z);
@@ -730,11 +741,11 @@ fn mask_polygon_coverage(
     if (!is_finite_f32(nearest)) {
         return 0.0;
     }
-    var signed = nearest;
+    var signed_distance = nearest;
     if (winding != 0) {
-        signed = -nearest;
+        signed_distance = -nearest;
     }
-    return mask_distance_coverage(signed, feather);
+    return mask_distance_coverage(signed_distance, feather);
 }
 
 fn mask_shape_coverage(
@@ -793,10 +804,10 @@ fn single_mask_coverage(mask_index: u32, center: vec2<f32>) -> f32 {
 }
 
 @fragment
-fn fs_mask(input: FragmentIn) -> @location(0) vec4<f32> {
-    let local_pixel = vec2<i32>(input.position.xy);
+fn fs_mask(frag: FragmentIn) -> @location(0) vec4<f32> {
+    let local_pixel = vec2<i32>(frag.position.xy);
     let pixel = textureLoad(tex_a, local_pixel, 0);
-    let center = u.region.xy + input.position.xy;
+    let center = u.region.xy + frag.position.xy;
     let mask_count = u.flags_u4.x;
     var combined = 0.0;
     var initialized = false;
@@ -834,8 +845,8 @@ fn fs_mask(input: FragmentIn) -> @location(0) vec4<f32> {
 }
 
 @fragment
-fn fs_final(input: FragmentIn) -> @location(0) vec4<f32> {
-    let pixel = textureLoad(tex_a, vec2<i32>(input.position.xy), 0);
+fn fs_final(frag: FragmentIn) -> @location(0) vec4<f32> {
+    let pixel = textureLoad(tex_a, vec2<i32>(frag.position.xy), 0);
     return vec4<f32>(
         clamp(pixel.r, 0.0, 1.0),
         clamp(pixel.g, 0.0, 1.0),

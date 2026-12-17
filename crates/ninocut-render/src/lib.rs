@@ -108,8 +108,10 @@ pub enum Backend {
     Gpu,
 }
 
-/// Renderer facade. The GPU path falls back to the CPU reference for display
-/// lists that use features not yet implemented on the GPU.
+/// Renderer facade. The GPU path renders the complete 2D display-list feature
+/// set and falls back to the CPU reference only when the GPU backend returns
+/// an explicit [`RenderError::Gpu`] (data/texture limit or device validation
+/// failure), reporting a `gpu_cpu_fallback` warning.
 pub struct Renderer {
     backend: Backend,
     gpu: Option<GpuRenderer>,
