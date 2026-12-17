@@ -641,6 +641,14 @@ mod tests {
             min: Some(-1.0),
             max: Some(1.0),
             description: String::new(),
+            kind: crate::metadata::ParamKind::Float,
+            default_value: crate::metadata::ParamValue::Float(0.0),
+            label: String::new(),
+            group: String::new(),
+            unit: String::new(),
+            ui: String::new(),
+            animatable: true,
+            options: Vec::new(),
         }]
     }
 

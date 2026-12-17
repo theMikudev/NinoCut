@@ -44,6 +44,8 @@ struct JsonSuccess<'a> {
     statements: usize,
     locals: usize,
     params: usize,
+    schema: &'a str,
+    skills: usize,
     wasm_bytes: usize,
     diagnostics: Vec<Diagnostic>,
 }
@@ -170,6 +172,8 @@ fn report_success(outcome: &BuildOutcome, json: bool) -> i32 {
             statements: outcome.statements,
             locals: outcome.locals,
             params: outcome.metadata.params.len(),
+            schema: &outcome.metadata.schema,
+            skills: outcome.metadata.skills.len(),
             wasm_bytes: outcome.wasm.len(),
             diagnostics: Vec::new(),
         };

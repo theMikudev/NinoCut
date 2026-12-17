@@ -145,6 +145,14 @@ fn param(name: &str, default: f32) -> EffectParam {
         min: None,
         max: None,
         description: String::new(),
+        kind: ninocut_plugin_builder::metadata::ParamKind::Float,
+        default_value: ninocut_plugin_builder::metadata::ParamValue::Float(default),
+        label: String::new(),
+        group: String::new(),
+        unit: String::new(),
+        ui: String::new(),
+        animatable: true,
+        options: Vec::new(),
     }
 }
 

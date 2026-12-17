@@ -597,6 +597,14 @@ mod tests {
             min: Some(0.0),
             max: Some(1.0),
             description: String::new(),
+            kind: crate::metadata::ParamKind::Float,
+            default_value: crate::metadata::ParamValue::Float(0.5),
+            label: String::new(),
+            group: String::new(),
+            unit: String::new(),
+            ui: String::new(),
+            animatable: true,
+            options: Vec::new(),
         }];
         let compiled = compile_shader("shader { r = r * param(\"gain\"); }", &params).unwrap();
         assert!(compiled.wat.contains("f32.load offset=0"));
