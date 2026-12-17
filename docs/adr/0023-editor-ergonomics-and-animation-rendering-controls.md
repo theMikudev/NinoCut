@@ -100,7 +100,7 @@ the v1 scene/project schema must remain compatible.
   Split workers honor preview/draft scaling; audio analysis/clipping warnings
   are reported and normalization is deterministic. `--help`/docs describe
   file-size expectations and linear-light opacity (example: 0.2 linear alpha
-  over black is about 50% sRGB brightness, roughly #bcbcbc, not 20%).
+  over black is about 50% sRGB brightness, roughly #7c7c7c, not 20%).
 - `project validate --stats` reports structure/animation/asset counts,
   unused assets, and per-frame active node counts for timelines.
 - Storyboard contact sheet via `inspect --timeline START:END --sheet DIR`
