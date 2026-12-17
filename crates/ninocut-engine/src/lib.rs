@@ -16,14 +16,24 @@ pub mod html_export;
 pub mod html_frame_export;
 mod html_frame_semantic;
 pub mod html_frame_timeline;
+pub mod music;
 pub mod project;
 pub mod render;
 pub mod timeline;
 
 pub use assets::AssetMap;
 pub use audio_tools::{
-    analyze_audio, normalize_to_lufs, synthesize, to_timeline_buffer, AudioAnalysis,
-    NormalizeReport, SfxPreset, SynthSource, SynthSpec, Waveform,
+    analyze_audio, master_audio, normalize_to_lufs, normalize_to_lufs_mastering, synthesize,
+    to_timeline_buffer, AudioAnalysis, CompressorBandConfig, MasteringConfig, MasteringReport,
+    MultibandCompressorConfig, NormalizeReport, SfxPreset, SynthSource, SynthSpec,
+    TruePeakLimiterConfig, Waveform,
+};
+pub use music::{
+    music_instruments, render_music_score, validate_score, AdsrEnvelope, DelayEffect, FilterConfig,
+    InstrumentConfig, InstrumentInfo, InstrumentKind, MusicNote, MusicRender, MusicScore,
+    MusicTrack, ReverbEffect, TimeSignature, MUSIC_DEFAULT_SAMPLE_RATE, MUSIC_MAX_DURATION_SECONDS,
+    MUSIC_MAX_NOTES, MUSIC_MAX_SAMPLE_RATE, MUSIC_MAX_TEMPO_BPM, MUSIC_MAX_TRACKS,
+    MUSIC_MIN_SAMPLE_RATE, MUSIC_MIN_TEMPO_BPM, MUSIC_SCHEMA,
 };
 pub use html_bridge::{
     html_node_has_element, materialize_html, materialize_html_report, materialize_html_system,

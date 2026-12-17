@@ -5,6 +5,7 @@
 //! are treated as digital silence so malformed buffers cannot poison metrics,
 //! gains, or synthesized output.
 
+use std::collections::VecDeque;
 use std::f64::consts::TAU;
 
 use serde::{Deserialize, Serialize};
@@ -73,6 +74,124 @@ pub struct NormalizeReport {
     pub peak_dbfs_after: f32,
     pub peak_limiting_applied: bool,
     pub target_reached: bool,
+}
+
+/// True-peak look-ahead limiter configuration for dynamic mastering.
+///
+/// \`ceiling_dbfs\` is the maximum allowed output peak (-20..=0 dBFS),
+/// \`lookahead_ms\` the look-ahead window (0..=50 ms), \`release_ms\` the
+/// exponential release time (0.1..=2000 ms), and \`oversample\` must be 4
+/// (4x Catmull-Rom true-peak estimation).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TruePeakLimiterConfig {
+    pub ceiling_dbfs: f32,
+    pub lookahead_ms: f32,
+    pub release_ms: f32,
+    pub oversample: u32,
+}
+
+impl Default for TruePeakLimiterConfig {
+    fn default() -> Self {
+        Self {
+            ceiling_dbfs: -1.0,
+            lookahead_ms: 5.0,
+            release_ms: 80.0,
+            oversample: 4,
+        }
+    }
+}
+
+/// Per-band compressor parameters (threshold/ratio, attack/release, makeup).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CompressorBandConfig {
+    pub threshold_db: f32,
+    pub ratio: f32,
+    pub attack_ms: f32,
+    pub release_ms: f32,
+    pub makeup_db: f32,
+}
+
+impl Default for CompressorBandConfig {
+    fn default() -> Self {
+        Self {
+            threshold_db: -18.0,
+            ratio: 2.5,
+            attack_ms: 10.0,
+            release_ms: 150.0,
+            makeup_db: 0.0,
+        }
+    }
+}
+
+/// Three-band compressor configuration.
+///
+/// \`bands\` are ordered low, mid, high. Crossovers are 2nd-order Butterworth
+/// biquads (Q = 1/sqrt(2), RBJ coefficients) applied as a tree: low =
+/// LP(low_crossover), mid = LP(high_crossover) of HP(low_crossover), high =
+/// HP(high_crossover) of HP(low_crossover).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MultibandCompressorConfig {
+    pub enabled: bool,
+    pub low_crossover_hz: f32,
+    pub high_crossover_hz: f32,
+    pub bands: [CompressorBandConfig; 3],
+}
+
+impl Default for MultibandCompressorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            low_crossover_hz: 200.0,
+            high_crossover_hz: 2000.0,
+            bands: [CompressorBandConfig::default(); 3],
+        }
+    }
+}
+
+/// Dynamic mastering configuration.
+///
+/// Processing order is: sanitize non-finite input to 0, multiband compressor
+/// (when enabled), \`output_gain_db\`, optional target-LUFS gain, then the
+/// true-peak look-ahead limiter with final 4x true-peak trim and safety clamp.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MasteringConfig {
+    pub true_peak_limiter: TruePeakLimiterConfig,
+    pub multiband_compressor: MultibandCompressorConfig,
+    pub target_lufs: Option<f32>,
+    pub output_gain_db: f32,
+}
+
+impl Default for MasteringConfig {
+    fn default() -> Self {
+        Self {
+            true_peak_limiter: TruePeakLimiterConfig::default(),
+            multiband_compressor: MultibandCompressorConfig::default(),
+            target_lufs: None,
+            output_gain_db: 0.0,
+        }
+    }
+}
+
+/// Machine-readable report from dynamic mastering.
+///
+/// Gain-reduction values are positive decibels of reduction. \`clipped_samples\`
+/// counts samples clamped by the final safety clamp.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MasteringReport {
+    pub lufs_before: Option<f32>,
+    pub lufs_after: Option<f32>,
+    pub peak_dbfs_before: f32,
+    pub peak_dbfs_after: f32,
+    pub max_gain_reduction_db: f32,
+    pub average_gain_reduction_db: f32,
+    pub limiter_max_reduction_db: f32,
+    pub target_reached: bool,
+    pub clipped_samples: usize,
+    pub config: Option<MasteringConfig>,
 }
 
 /// Periodic waveform for the deterministic synthesizer.
@@ -500,6 +619,567 @@ pub fn normalize_to_lufs(
         peak_limiting_applied: gain_capped || clamp_applied,
         target_reached,
     })
+}
+
+fn db_to_linear(db: f32) -> f64 {
+    10f64.powf(f64::from(db) / 20.0)
+}
+
+fn validate_mastering_config(sample_rate: u32, config: &MasteringConfig) -> EngineResult<()> {
+    let limiter = &config.true_peak_limiter;
+    if !limiter.ceiling_dbfs.is_finite()
+        || limiter.ceiling_dbfs < -20.0
+        || limiter.ceiling_dbfs > 0.0
+    {
+        return Err(EngineError::invalid(
+            "mastering: true_peak_limiter ceiling_dbfs must be finite and within -20..=0 dBFS",
+        ));
+    }
+    if !limiter.lookahead_ms.is_finite()
+        || limiter.lookahead_ms < 0.0
+        || limiter.lookahead_ms > 50.0
+    {
+        return Err(EngineError::invalid(
+            "mastering: true_peak_limiter lookahead_ms must be finite and within 0..=50",
+        ));
+    }
+    if !limiter.release_ms.is_finite()
+        || limiter.release_ms < 0.1
+        || limiter.release_ms > 2_000.0
+    {
+        return Err(EngineError::invalid(
+            "mastering: true_peak_limiter release_ms must be finite and within 0.1..=2000",
+        ));
+    }
+    if limiter.oversample != 4 {
+        return Err(EngineError::invalid(
+            "mastering: true_peak_limiter oversample must be 4",
+        ));
+    }
+    let multiband = &config.multiband_compressor;
+    if !multiband.low_crossover_hz.is_finite()
+        || multiband.low_crossover_hz < 20.0
+        || multiband.low_crossover_hz > 2_000.0
+    {
+        return Err(EngineError::invalid(
+            "mastering: low_crossover_hz must be finite and within 20..=2000",
+        ));
+    }
+    if !multiband.high_crossover_hz.is_finite()
+        || multiband.high_crossover_hz > 20_000.0
+        || multiband.high_crossover_hz <= multiband.low_crossover_hz
+    {
+        return Err(EngineError::invalid(
+            "mastering: high_crossover_hz must be finite, > low_crossover_hz and <= 20000",
+        ));
+    }
+    let fs = f64::from(sample_rate);
+    if f64::from(multiband.high_crossover_hz) >= fs * 0.5 {
+        return Err(EngineError::invalid(
+            "mastering: high_crossover_hz must be below Nyquist",
+        ));
+    }
+    for (index, band) in multiband.bands.iter().enumerate() {
+        if !band.threshold_db.is_finite() || band.threshold_db < -60.0 || band.threshold_db > 0.0 {
+            return Err(EngineError::invalid(format!(
+                "mastering: band {index} threshold_db must be finite and within -60..=0"
+            )));
+        }
+        if !band.ratio.is_finite() || band.ratio < 1.0 || band.ratio > 20.0 {
+            return Err(EngineError::invalid(format!(
+                "mastering: band {index} ratio must be finite and within 1..=20"
+            )));
+        }
+        if !band.attack_ms.is_finite() || band.attack_ms < 0.0 || band.attack_ms > 1_000.0 {
+            return Err(EngineError::invalid(format!(
+                "mastering: band {index} attack_ms must be finite and within 0..=1000"
+            )));
+        }
+        if !band.release_ms.is_finite() || band.release_ms < 0.1 || band.release_ms > 5_000.0 {
+            return Err(EngineError::invalid(format!(
+                "mastering: band {index} release_ms must be finite and within 0.1..=5000"
+            )));
+        }
+        if !band.makeup_db.is_finite() || band.makeup_db < -24.0 || band.makeup_db > 24.0 {
+            return Err(EngineError::invalid(format!(
+                "mastering: band {index} makeup_db must be finite and within -24..=24"
+            )));
+        }
+    }
+    if let Some(target) = config.target_lufs {
+        if !target.is_finite() || target < -70.0 || target > -5.0 {
+            return Err(EngineError::invalid(
+                "mastering: target_lufs must be finite and within -70..=-5 LUFS",
+            ));
+        }
+    }
+    if !config.output_gain_db.is_finite()
+        || config.output_gain_db < -60.0
+        || config.output_gain_db > 24.0
+    {
+        return Err(EngineError::invalid(
+            "mastering: output_gain_db must be finite and within -60..=24",
+        ));
+    }
+    Ok(())
+}
+
+fn butterworth_lowpass(cutoff_hz: f64, sample_rate: f64) -> Biquad {
+    let w0 = TAU * cutoff_hz / sample_rate;
+    let cos_w0 = w0.cos();
+    let alpha = w0.sin() * std::f64::consts::FRAC_1_SQRT_2;
+    let a0 = 1.0 + alpha;
+    Biquad {
+        b0: ((1.0 - cos_w0) * 0.5) / a0,
+        b1: (1.0 - cos_w0) / a0,
+        b2: ((1.0 - cos_w0) * 0.5) / a0,
+        a1: (-2.0 * cos_w0) / a0,
+        a2: (1.0 - alpha) / a0,
+    }
+}
+
+fn butterworth_highpass(cutoff_hz: f64, sample_rate: f64) -> Biquad {
+    let w0 = TAU * cutoff_hz / sample_rate;
+    let cos_w0 = w0.cos();
+    let alpha = w0.sin() * std::f64::consts::FRAC_1_SQRT_2;
+    let a0 = 1.0 + alpha;
+    Biquad {
+        b0: ((1.0 + cos_w0) * 0.5) / a0,
+        b1: (-(1.0 + cos_w0)) / a0,
+        b2: ((1.0 + cos_w0) * 0.5) / a0,
+        a1: (-2.0 * cos_w0) / a0,
+        a2: (1.0 - alpha) / a0,
+    }
+}
+
+struct BandCompressor {
+    env: f64,
+    reduction_gain: f64,
+    attack_coeff: f64,
+    release_coeff: f64,
+    smooth_coeff: f64,
+    threshold_db: f64,
+    ratio: f64,
+    makeup_gain: f64,
+    last_gr_db: f64,
+}
+
+impl BandCompressor {
+    fn new(config: &CompressorBandConfig, sample_rate: f64) -> Self {
+        let attack_coeff = if config.attack_ms <= 0.0 {
+            1.0
+        } else {
+            1.0 - (-1.0 / (f64::from(config.attack_ms) * 0.001 * sample_rate)).exp()
+        };
+        let release_coeff =
+            1.0 - (-1.0 / (f64::from(config.release_ms) * 0.001 * sample_rate)).exp();
+        let smooth_coeff = 1.0 - (-1.0 / (0.001 * sample_rate)).exp();
+        Self {
+            env: 0.0,
+            reduction_gain: 1.0,
+            attack_coeff,
+            release_coeff,
+            smooth_coeff,
+            threshold_db: f64::from(config.threshold_db),
+            ratio: f64::from(config.ratio),
+            makeup_gain: db_to_linear(config.makeup_db),
+            last_gr_db: 0.0,
+        }
+    }
+
+    fn process(&mut self, detector: f64) -> f64 {
+        let detector = if detector.is_finite() && detector > 0.0 {
+            detector
+        } else {
+            0.0
+        };
+        if detector > self.env {
+            self.env += (detector - self.env) * self.attack_coeff;
+        } else {
+            self.env += (detector - self.env) * self.release_coeff;
+        }
+        if !self.env.is_finite() || self.env < 0.0 {
+            self.env = 0.0;
+        }
+        let level_db = if self.env > 1e-12 {
+            20.0 * self.env.log10()
+        } else {
+            -240.0
+        };
+        let gr_target_db = if level_db > self.threshold_db {
+            ((level_db - self.threshold_db) * (1.0 - 1.0 / self.ratio)).clamp(0.0, 60.0)
+        } else {
+            0.0
+        };
+        let target_gain = 10f64.powf(-gr_target_db / 20.0);
+        self.reduction_gain += (target_gain - self.reduction_gain) * self.smooth_coeff;
+        if !self.reduction_gain.is_finite() {
+            self.reduction_gain = 1.0;
+        }
+        self.reduction_gain = self.reduction_gain.clamp(0.0, 1.0);
+        self.last_gr_db = if self.reduction_gain >= 1.0 {
+            0.0
+        } else {
+            f64::from(-(20.0 * self.reduction_gain.max(1e-12).log10()) as f32)
+        };
+        self.reduction_gain * self.makeup_gain
+    }
+}
+
+/// Streaming three-band Butterworth crossover compressor with stereo-linked
+/// per-band envelope followers and 1 ms linear gain smoothing. Returns
+/// (max_gain_reduction_db, average_gain_reduction_db) over all band-frames.
+fn apply_multiband_compressor(
+    samples: &mut [f32],
+    sample_rate: u32,
+    channels: u16,
+    config: &MultibandCompressorConfig,
+) -> (f32, f32) {
+    let channel_count = usize::from(channels);
+    let frames = samples.len() / channel_count;
+    if frames == 0 {
+        return (0.0, 0.0);
+    }
+    let fs = f64::from(sample_rate);
+    let filters = [
+        butterworth_lowpass(f64::from(config.low_crossover_hz), fs),
+        butterworth_highpass(f64::from(config.low_crossover_hz), fs),
+        butterworth_lowpass(f64::from(config.high_crossover_hz), fs),
+        butterworth_highpass(f64::from(config.high_crossover_hz), fs),
+    ];
+    let mut states = [[(0.0f64, 0.0f64); 4]; 2];
+    let mut compressors = [
+        BandCompressor::new(&config.bands[0], fs),
+        BandCompressor::new(&config.bands[1], fs),
+        BandCompressor::new(&config.bands[2], fs),
+    ];
+    let mut max_gr = 0.0f64;
+    let mut sum_gr = 0.0f64;
+    let mut count = 0u64;
+    for frame in 0..frames {
+        let mut low = [0.0f64; 2];
+        let mut mid = [0.0f64; 2];
+        let mut high = [0.0f64; 2];
+        for channel in 0..channel_count {
+            let input = f64::from(finite_sample(samples[frame * channel_count + channel]));
+            let state = &mut states[channel];
+            let low_sample = filters[0].process(input, &mut state[0]);
+            let highpass_low = filters[1].process(input, &mut state[1]);
+            let mid_sample = filters[2].process(highpass_low, &mut state[2]);
+            let high_sample = filters[3].process(highpass_low, &mut state[3]);
+            low[channel] = low_sample;
+            mid[channel] = mid_sample;
+            high[channel] = high_sample;
+        }
+        let detector = |band: &[f64; 2]| {
+            band[..channel_count]
+                .iter()
+                .fold(0.0f64, |peak, value| peak.max(value.abs()))
+        };
+        let gains = [
+            compressors[0].process(detector(&low)),
+            compressors[1].process(detector(&mid)),
+            compressors[2].process(detector(&high)),
+        ];
+        for compressor in &compressors {
+            let gr = compressor.last_gr_db;
+            max_gr = max_gr.max(gr);
+            sum_gr += gr;
+            count += 1;
+        }
+        for channel in 0..channel_count {
+            let output =
+                low[channel] * gains[0] + mid[channel] * gains[1] + high[channel] * gains[2];
+            samples[frame * channel_count + channel] = if output.is_finite() {
+                output.clamp(-1_000_000.0, 1_000_000.0) as f32
+            } else {
+                0.0
+            };
+        }
+    }
+    let average = if count > 0 {
+        sum_gr / count as f64
+    } else {
+        0.0
+    };
+    if max_gr.is_finite() && average.is_finite() {
+        (max_gr as f32, average as f32)
+    } else {
+        (0.0, 0.0)
+    }
+}
+
+fn catmull_rom(x0: f64, x1: f64, x2: f64, x3: f64, t: f64) -> f64 {
+    let a = -0.5 * x0 + 1.5 * x1 - 1.5 * x2 + 0.5 * x3;
+    let b = x0 - 2.5 * x1 + 2.0 * x2 - 0.5 * x3;
+    let c = -0.5 * x0 + 0.5 * x2;
+    a * t * t * t + b * t * t + c * t + x1
+}
+
+/// 4x oversampled per-frame peak estimate using Catmull-Rom interpolation
+/// over each interval [frame, frame+1] across all channels.
+fn oversampled_peak_per_frame(samples: &[f32], channels: usize, frames: usize) -> Vec<f64> {
+    let mut peaks = vec![0.0f64; frames];
+    if frames == 0 || channels == 0 {
+        return peaks;
+    }
+    for channel in 0..channels {
+        for frame in 0..frames {
+            let x1 = f64::from(finite_sample(samples[frame * channels + channel]));
+            if x1.abs() > peaks[frame] {
+                peaks[frame] = x1.abs();
+            }
+            if frame + 1 < frames {
+                let x0 = f64::from(finite_sample(
+                    samples[frame.saturating_sub(1) * channels + channel],
+                ));
+                let x2 = f64::from(finite_sample(samples[(frame + 1) * channels + channel]));
+                let x3 = f64::from(finite_sample(
+                    samples[(frame + 2).min(frames - 1) * channels + channel],
+                ));
+                for step in 1..4 {
+                    let t = step as f64 * 0.25;
+                    let value = catmull_rom(x0, x1, x2, x3, t);
+                    if value.is_finite() && value.abs() > peaks[frame] {
+                        peaks[frame] = value.abs();
+                    }
+                }
+            }
+        }
+    }
+    peaks
+}
+
+/// Deterministic look-ahead true-peak limiter. Returns
+/// (limiter_max_reduction_db, clipped_samples_by_final_safety_clamp).
+fn apply_true_peak_limiter(
+    samples: &mut [f32],
+    sample_rate: u32,
+    channels: u16,
+    config: &TruePeakLimiterConfig,
+) -> (f32, usize) {
+    let channel_count = usize::from(channels);
+    let frames = samples.len() / channel_count;
+    if frames == 0 {
+        return (0.0, 0);
+    }
+    let ceiling_f32 = db_to_linear(config.ceiling_dbfs).max(1e-9) as f32;
+    let ceiling = f64::from(ceiling_f32);
+    let peaks = oversampled_peak_per_frame(samples, channel_count, frames);
+    let mut required = vec![1.0f64; frames];
+    for frame in 0..frames {
+        if peaks[frame] > ceiling && peaks[frame] > 0.0 {
+            required[frame] = (ceiling / peaks[frame]).clamp(0.0, 1.0);
+        }
+    }
+    let lookahead = ((f64::from(config.lookahead_ms) * 0.001 * f64::from(sample_rate)).round()
+        as usize)
+        .min(frames.saturating_sub(1));
+    let mut target = vec![1.0f64; frames];
+    let mut window: VecDeque<usize> = VecDeque::new();
+    for frame in (0..frames).rev() {
+        while let Some(&back) = window.back() {
+            if required[back] >= required[frame] {
+                window.pop_back();
+            } else {
+                break;
+            }
+        }
+        window.push_back(frame);
+        while let Some(&front) = window.front() {
+            if front > frame + lookahead {
+                window.pop_front();
+            } else {
+                break;
+            }
+        }
+        if let Some(&minimum) = window.front() {
+            target[frame] = required[minimum];
+        }
+    }
+    let release_coeff = 1.0
+        - (-1.0 / (f64::from(config.release_ms) * 0.001 * f64::from(sample_rate))).exp();
+    let mut gains = vec![1.0f64; frames];
+    let mut current = 1.0f64;
+    for frame in 0..frames {
+        let wanted = target[frame];
+        if wanted < current {
+            current = wanted;
+        } else {
+            current += (wanted - current) * release_coeff;
+        }
+        if !current.is_finite() {
+            current = 1.0;
+        }
+        current = current.clamp(0.0, 1.0);
+        gains[frame] = current;
+    }
+    let mut min_gain = 1.0f64;
+    for frame in 0..frames {
+        let gain = gains[frame];
+        if gain < min_gain {
+            min_gain = gain;
+        }
+        for channel in 0..channel_count {
+            let index = frame * channel_count + channel;
+            let scaled = f64::from(finite_sample(samples[index])) * gain;
+            samples[index] = if scaled.is_finite() { scaled as f32 } else { 0.0 };
+        }
+    }
+    let residual = oversampled_peak_per_frame(samples, channel_count, frames)
+        .into_iter()
+        .fold(0.0f64, |peak, value| peak.max(value));
+    let mut trim = 1.0f64;
+    if residual > ceiling && residual > 0.0 {
+        trim = ceiling / residual;
+        if trim.is_finite() {
+            for sample in samples.iter_mut() {
+                *sample = (f64::from(*sample) * trim) as f32;
+            }
+        } else {
+            trim = 1.0;
+        }
+    }
+    let mut clipped_samples = 0usize;
+    for sample in samples.iter_mut() {
+        let value = f64::from(*sample);
+        if !value.is_finite() {
+            *sample = 0.0;
+            continue;
+        }
+        if value.abs() > ceiling {
+            clipped_samples += 1;
+            let clamped = value.clamp(-ceiling, ceiling) as f32;
+            *sample = clamped.clamp(-ceiling_f32, ceiling_f32);
+        } else {
+            *sample = (value as f32).clamp(-ceiling_f32, ceiling_f32);
+        }
+    }
+    let total_min_gain = min_gain * trim;
+    let limiter_max_reduction_db = if total_min_gain.is_finite()
+        && total_min_gain > 0.0
+        && total_min_gain < 1.0
+    {
+        (-(20.0 * total_min_gain.log10())) as f32
+    } else {
+        0.0
+    };
+    (limiter_max_reduction_db, clipped_samples)
+}
+
+/// Apply deterministic dynamic mastering to interleaved mono or stereo f32
+/// samples.
+///
+/// Validation: channels must be 1 or 2, sample_rate positive, buffers whole
+/// frames, and all configuration fields finite and in range. Non-finite input
+/// samples are replaced with 0.0. Processing order is multiband compressor
+/// (when enabled), output gain, optional target-LUFS normalization gain, then
+/// true-peak look-ahead limiter. The limiter estimates peaks with 4x
+/// Catmull-Rom oversampling, applies a look-ahead sliding-minimum gain
+/// envelope with exponential release, performs a final global 4x true-peak
+/// trim, and clamps samples to the ceiling. Output peak never exceeds the
+/// limiter ceiling.
+pub fn master_audio(
+    samples: &mut [f32],
+    sample_rate: u32,
+    channels: u16,
+    config: &MasteringConfig,
+) -> EngineResult<MasteringReport> {
+    validate_buffer(samples, sample_rate, channels, "audio mastering")?;
+    validate_mastering_config(sample_rate, config)?;
+    for sample in samples.iter_mut() {
+        *sample = finite_sample(*sample);
+    }
+    let before = analyze_audio(samples, sample_rate, channels)?;
+    let mut max_gain_reduction_db = 0.0f32;
+    let mut average_gain_reduction_db = 0.0f32;
+    if config.multiband_compressor.enabled {
+        let (max_gr, average_gr) = apply_multiband_compressor(
+            samples,
+            sample_rate,
+            channels,
+            &config.multiband_compressor,
+        );
+        max_gain_reduction_db = max_gr;
+        average_gain_reduction_db = average_gr;
+    }
+    if config.output_gain_db != 0.0 {
+        let gain = db_to_linear(config.output_gain_db);
+        if gain.is_finite() {
+            for sample in samples.iter_mut() {
+                *sample = (f64::from(*sample) * gain) as f32;
+            }
+        }
+    }
+    if let Some(target) = config.target_lufs {
+        if let Some(current) = integrated_loudness(samples, sample_rate, channels) {
+            let difference = (f64::from(target) - f64::from(current)).clamp(-60.0, 60.0);
+            let gain = 10f64.powf(difference / 20.0);
+            if gain.is_finite() {
+                for sample in samples.iter_mut() {
+                    *sample = (f64::from(*sample) * gain) as f32;
+                }
+            }
+        }
+    }
+    let (limiter_max_reduction_db, clipped_samples) = apply_true_peak_limiter(
+        samples,
+        sample_rate,
+        channels,
+        &config.true_peak_limiter,
+    );
+    let after = analyze_audio(samples, sample_rate, channels)?;
+    let target_reached = match config.target_lufs {
+        Some(target) => after
+            .integrated_lufs
+            .is_some_and(|lufs| (lufs - target).abs() <= 0.1),
+        None => false,
+    };
+    Ok(MasteringReport {
+        lufs_before: before.integrated_lufs,
+        lufs_after: after.integrated_lufs,
+        peak_dbfs_before: before.peak_dbfs,
+        peak_dbfs_after: after.peak_dbfs,
+        max_gain_reduction_db,
+        average_gain_reduction_db,
+        limiter_max_reduction_db,
+        target_reached,
+        clipped_samples,
+        config: Some(config.clone()),
+    })
+}
+
+/// LUFS normalization with optional multiband dynamics and true-peak limiting.
+///
+/// Mirrors \`normalize_to_lufs\` validation for \`target_lufs\` (-70..=-5) and
+/// \`peak_ceiling_dbfs\` (-20..=0), clones \`config\`, sets
+/// \`config.target_lufs = Some(target_lufs)\` and
+/// \`config.true_peak_limiter.ceiling_dbfs = peak_ceiling_dbfs\`, then runs
+/// \`master_audio\`. This preserves compatibility with the existing linear
+/// \`normalize_to_lufs\` while enabling dynamic mastering.
+pub fn normalize_to_lufs_mastering(
+    samples: &mut [f32],
+    sample_rate: u32,
+    channels: u16,
+    target_lufs: f32,
+    peak_ceiling_dbfs: f32,
+    config: &MasteringConfig,
+) -> EngineResult<MasteringReport> {
+    validate_buffer(samples, sample_rate, channels, "audio mastering")?;
+    if !target_lufs.is_finite() || target_lufs < -70.0 || target_lufs > -5.0 {
+        return Err(EngineError::invalid(
+            "target_lufs must be finite and within -70..=-5 LUFS",
+        ));
+    }
+    if !peak_ceiling_dbfs.is_finite() || peak_ceiling_dbfs < -20.0 || peak_ceiling_dbfs > 0.0 {
+        return Err(EngineError::invalid(
+            "peak_ceiling_dbfs must be finite and within -20..=0 dBFS",
+        ));
+    }
+    let mut effective = config.clone();
+    effective.target_lufs = Some(target_lufs);
+    effective.true_peak_limiter.ceiling_dbfs = peak_ceiling_dbfs;
+    master_audio(samples, sample_rate, channels, &effective)
 }
 
 struct SplitMix64 {
@@ -1426,3 +2106,328 @@ mod tests {
         assert_eq!(round_trip, silence);
     }
 }
+#[cfg(test)]
+mod mastering_tests {
+    use super::{
+        master_audio, normalize_to_lufs_mastering, CompressorBandConfig, MasteringConfig,
+        MultibandCompressorConfig, TruePeakLimiterConfig,
+    };
+
+    fn sine(frequency: f64, amplitude: f64, seconds: f64, sample_rate: u32, channels: u16) -> Vec<f32> {
+        let frames = (seconds * f64::from(sample_rate)).round() as usize;
+        let mut out = Vec::with_capacity(frames * usize::from(channels));
+        for frame in 0..frames {
+            let t = frame as f64 / f64::from(sample_rate);
+            let value = (amplitude * (std::f64::consts::TAU * frequency * t).sin()) as f32;
+            for _ in 0..channels {
+                out.push(value);
+            }
+        }
+        out
+    }
+
+    fn rms(samples: &[f32], channels: usize) -> f64 {
+        let mut sum = 0.0f64;
+        for sample in samples {
+            let value = f64::from(*sample);
+            sum += value * value;
+        }
+        if samples.is_empty() {
+            0.0
+        } else {
+            (sum / samples.len() as f64).sqrt() * (channels as f64).sqrt()
+        }
+    }
+
+    fn catmull(x0: f64, x1: f64, x2: f64, x3: f64, t: f64) -> f64 {
+        let a = -0.5 * x0 + 1.5 * x1 - 1.5 * x2 + 0.5 * x3;
+        let b = x0 - 2.5 * x1 + 2.0 * x2 - 0.5 * x3;
+        let c = -0.5 * x0 + 0.5 * x2;
+        a * t * t * t + b * t * t + c * t + x1
+    }
+
+    fn true_peak_4x(samples: &[f32], channels: usize) -> f64 {
+        let frames = samples.len() / channels;
+        let mut peak = 0.0f64;
+        for channel in 0..channels {
+            for frame in 0..frames {
+                let x1 = f64::from(samples[frame * channels + channel]);
+                peak = peak.max(x1.abs());
+                if frame + 1 < frames {
+                    let x0 = f64::from(samples[frame.saturating_sub(1) * channels + channel]);
+                    let x2 = f64::from(samples[(frame + 1) * channels + channel]);
+                    let x3 = f64::from(samples[(frame + 2).min(frames - 1) * channels + channel]);
+                    for step in 1..4 {
+                        let value = catmull(x0, x1, x2, x3, step as f64 * 0.25);
+                        peak = peak.max(value.abs());
+                    }
+                }
+            }
+        }
+        peak
+    }
+
+    #[test]
+    fn true_peak_limiter_never_exceeds_ceiling_at_4x() {
+        let sample_rate = 48_000u32;
+        let frames = 48_000usize;
+        let mut samples: Vec<f32> = (0..frames)
+            .map(|n| {
+                (2.0 * (std::f64::consts::TAU * 12_000.0 * n as f64 / 48_000.0
+                    + std::f64::consts::FRAC_PI_4)
+                    .sin()) as f32
+            })
+            .collect();
+        let sample_peak_before = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(sample_peak_before > 1.4);
+        let mut config = MasteringConfig::default();
+        config.multiband_compressor.enabled = false;
+        config.true_peak_limiter.ceiling_dbfs = -1.0;
+        let report = master_audio(&mut samples, sample_rate, 1, &config).expect("limit");
+        let ceiling = 10f64.powf(-1.0 / 20.0);
+        let peak_4x = true_peak_4x(&samples, 1);
+        assert!(
+            peak_4x <= ceiling + 2e-4,
+            "4x true peak {peak_4x} exceeds ceiling {ceiling}"
+        );
+        let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(f64::from(peak) <= ceiling + 1e-6, "sample peak {peak} exceeds {ceiling}");
+        assert!(report.limiter_max_reduction_db > 0.5);
+        assert!(report.peak_dbfs_after <= -0.99);
+        assert!(samples.iter().all(|s| s.is_finite()));
+
+        // Stereo extreme input is clamped to the ceiling without NaN.
+        let mut extreme = vec![10.0f32, -10.0; 2_000];
+        extreme[10] = f32::NAN;
+        extreme[11] = f32::INFINITY;
+        let report = master_audio(&mut extreme, sample_rate, 2, &config).expect("extreme");
+        let ceiling_f32 = ceiling as f32;
+        assert!(extreme.iter().all(|s| s.is_finite()));
+        assert!(extreme.iter().all(|s| s.abs() <= ceiling_f32));
+        assert!(true_peak_4x(&extreme, 2) <= ceiling + 2e-4);
+        assert!(report.peak_dbfs_after <= -0.99);
+    }
+
+    #[test]
+    fn multiband_compressor_reduces_dynamics_and_lufs() {
+        let sample_rate = 48_000u32;
+        let segment = 48_000usize;
+        let mut samples = sine(440.0, 0.9, 1.0, sample_rate, 1);
+        samples.extend(sine(440.0, 0.15, 1.0, sample_rate, 1));
+        let before_loud = rms(&samples[4_800..segment], 1);
+        let before_quiet = rms(&samples[segment + 4_800..segment * 2], 1);
+        let ratio_before = before_loud / before_quiet;
+        assert!((ratio_before - 6.0).abs() < 0.1, "ratio before {ratio_before}");
+
+        let band = CompressorBandConfig {
+            threshold_db: -30.0,
+            ratio: 8.0,
+            attack_ms: 5.0,
+            release_ms: 100.0,
+            makeup_db: 0.0,
+        };
+        let mut config = MasteringConfig::default();
+        config.multiband_compressor = MultibandCompressorConfig {
+            enabled: true,
+            low_crossover_hz: 200.0,
+            high_crossover_hz: 2_000.0,
+            bands: [band; 3],
+        };
+        config.true_peak_limiter.ceiling_dbfs = -0.5;
+        let report = master_audio(&mut samples, sample_rate, 1, &config).expect("compress");
+        let after_loud = rms(&samples[4_800..segment], 1);
+        let after_quiet = rms(&samples[segment + 4_800..segment * 2], 1);
+        let ratio_after = after_loud / after_quiet;
+        assert!(
+            ratio_after < ratio_before * 0.7,
+            "dynamics not compressed: before {ratio_before}, after {ratio_after}"
+        );
+        assert!(report.max_gain_reduction_db > 1.0);
+        assert!(report.average_gain_reduction_db > 0.0);
+        assert!(report.max_gain_reduction_db >= report.average_gain_reduction_db);
+        let (before, after) = (
+            report.lufs_before.expect("before lufs"),
+            report.lufs_after.expect("after lufs"),
+        );
+        assert!(after < before - 1.0, "LUFS should drop without makeup: {before} -> {after}");
+        assert!(samples.iter().all(|s| s.is_finite()));
+        let ceiling = 10f64.powf(-0.5 / 20.0);
+        assert!(true_peak_4x(&samples, 1) <= ceiling + 2e-4);
+
+        // Makeup gain restores level while still reducing dynamics.
+        let mut boosted = sine(440.0, 0.9, 1.0, sample_rate, 1);
+        boosted.extend(sine(440.0, 0.15, 1.0, sample_rate, 1));
+        let mut boosted_config = config.clone();
+        for b in &mut boosted_config.multiband_compressor.bands {
+            b.makeup_db = 12.0;
+        }
+        let report_boosted = master_audio(&mut boosted, sample_rate, 1, &boosted_config)
+            .expect("compressed with makeup");
+        assert!(report_boosted.lufs_after.expect("lufs") > report.lufs_after.expect("lufs"));
+    }
+
+    #[test]
+    fn target_lufs_is_hit_when_limiter_not_blocking() {
+        let sample_rate = 48_000u32;
+        let mut samples = sine(440.0, 0.05, 2.0, sample_rate, 1);
+        let mut config = MasteringConfig::default();
+        config.multiband_compressor.enabled = false;
+        config.target_lufs = Some(-20.0);
+        let report = master_audio(&mut samples, sample_rate, 1, &config).expect("normalize");
+        assert!(report.target_reached, "target not reached: {report:?}");
+        let after = report.lufs_after.expect("lufs after");
+        assert!((after - (-20.0)).abs() <= 0.1, "after lufs {after}");
+        assert_eq!(report.limiter_max_reduction_db, 0.0);
+        assert!(samples.iter().all(|s| s.is_finite()));
+
+        let mut samples = sine(440.0, 0.05, 2.0, sample_rate, 2);
+        config.target_lufs = Some(-18.0);
+        let report = master_audio(&mut samples, sample_rate, 2, &config).expect("stereo");
+        assert!(report.target_reached, "stereo target not reached: {report:?}");
+        assert!((report.lufs_after.expect("stereo lufs") - (-18.0)).abs() <= 0.1);
+
+        // normalize_to_lufs_mastering sets target and ceiling and validates.
+        let mut samples = sine(440.0, 0.05, 2.0, sample_rate, 1);
+        let mut base = MasteringConfig::default();
+        base.multiband_compressor.enabled = false;
+        let report = normalize_to_lufs_mastering(&mut samples, sample_rate, 1, -20.0, -1.0, &base)
+            .expect("normalize mastering");
+        assert!(report.target_reached);
+        assert_eq!(report.config.as_ref().expect("config").target_lufs, Some(-20.0));
+        assert_eq!(
+            report.config.as_ref().expect("config").true_peak_limiter.ceiling_dbfs,
+            -1.0
+        );
+        let mut invalid = sine(440.0, 0.05, 1.0, sample_rate, 1);
+        assert!(normalize_to_lufs_mastering(&mut invalid, sample_rate, 1, -4.0, -1.0, &base).is_err());
+        assert!(normalize_to_lufs_mastering(&mut invalid, sample_rate, 1, -14.0, 0.5, &base).is_err());
+    }
+
+    #[test]
+    fn mastering_is_deterministic_and_sanitizes_non_finite_samples() {
+        let sample_rate = 48_000u32;
+        let build = || {
+            let mut left = sine(220.0, 0.7, 1.0, sample_rate, 1);
+            let right = sine(660.0, 0.25, 1.0, sample_rate, 1);
+            let mut stereo = Vec::with_capacity(left.len() * 2);
+            for (index, (l, r)) in left.drain(..).zip(right).enumerate() {
+                if index == 100 {
+                    stereo.push(f32::NAN);
+                    stereo.push(f32::NEG_INFINITY);
+                } else {
+                    stereo.push(l);
+                    stereo.push(r);
+                }
+            }
+            stereo
+        };
+        let config = MasteringConfig {
+            true_peak_limiter: TruePeakLimiterConfig {
+                ceiling_dbfs: -1.5,
+                lookahead_ms: 4.0,
+                release_ms: 60.0,
+                oversample: 4,
+            },
+            multiband_compressor: MultibandCompressorConfig {
+                enabled: true,
+                low_crossover_hz: 180.0,
+                high_crossover_hz: 1_800.0,
+                bands: [CompressorBandConfig {
+                    threshold_db: -20.0,
+                    ratio: 3.0,
+                    attack_ms: 8.0,
+                    release_ms: 120.0,
+                    makeup_db: 2.0,
+                }; 3],
+            },
+            target_lufs: Some(-16.0),
+            output_gain_db: 1.5,
+        };
+        let mut first = build();
+        let mut second = build();
+        let report_first = master_audio(&mut first, sample_rate, 2, &config).expect("first");
+        let report_second = master_audio(&mut second, sample_rate, 2, &config).expect("second");
+        assert_eq!(first, second);
+        assert_eq!(report_first, report_second);
+        assert!(first.iter().all(|s| s.is_finite()));
+        assert!(first.iter().all(|s| s.abs() <= 10f32.powf(-1.5 / 20.0) + 1e-6));
+        assert!(report_first.lufs_before.is_some());
+        assert!(report_first.lufs_after.is_some());
+        assert!(report_first.peak_dbfs_before.is_finite());
+        assert!(report_first.peak_dbfs_after.is_finite());
+        assert!(report_first.max_gain_reduction_db.is_finite());
+        assert!(report_first.average_gain_reduction_db.is_finite());
+        assert!(report_first.limiter_max_reduction_db.is_finite());
+        assert_eq!(report_first.config, Some(config));
+        assert!(true_peak_4x(&first, 2) <= 10f64.powf(-1.5 / 20.0) + 2e-4);
+
+        // NaN-only and empty buffers stay finite/correct.
+        let mut nan_buffer = vec![f32::NAN, f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+        let report = master_audio(&mut nan_buffer, sample_rate, 2, &MasteringConfig::default())
+            .expect("nan buffer");
+        assert!(nan_buffer.iter().all(|s| *s == 0.0));
+        assert_eq!(report.lufs_before, None);
+        assert_eq!(report.lufs_after, None);
+        assert!(!report.target_reached);
+        let mut empty: Vec<f32> = Vec::new();
+        let report = master_audio(&mut empty, sample_rate, 1, &MasteringConfig::default())
+            .expect("empty");
+        assert_eq!(report.peak_dbfs_before, super::ANALYSIS_DBFS_FLOOR);
+        assert!(!report.target_reached);
+    }
+
+    #[test]
+    fn mastering_validation_and_output_gain() {
+        let base = MasteringConfig::default();
+        let parsed: MasteringConfig = serde_json::from_str("{}").expect("default config");
+        assert_eq!(parsed, base);
+        let json = serde_json::to_value(&base).expect("serialize config");
+        assert_eq!(json["true_peak_limiter"]["ceiling_dbfs"], -1.0);
+        assert_eq!(json["true_peak_limiter"]["lookahead_ms"], 5.0);
+        assert_eq!(json["true_peak_limiter"]["release_ms"], 80.0);
+        assert_eq!(json["true_peak_limiter"]["oversample"], 4);
+        assert_eq!(json["multiband_compressor"]["low_crossover_hz"], 200.0);
+        assert_eq!(json["multiband_compressor"]["high_crossover_hz"], 2000.0);
+        assert_eq!(json["multiband_compressor"]["bands"].as_array().map(Vec::len), Some(3));
+
+        let mut samples = sine(440.0, 0.1, 0.5, 48_000, 1);
+        let mut config = base.clone();
+        config.multiband_compressor.enabled = false;
+        config.output_gain_db = 6.0;
+        let peak_before = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        let report = master_audio(&mut samples, 48_000, 1, &config).expect("gain");
+        let peak_after = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        let expected = f64::from(peak_before) * 10f64.powf(6.0 / 20.0);
+        assert!((f64::from(peak_after) - expected).abs() < 1e-4);
+        assert_eq!(report.limiter_max_reduction_db, 0.0);
+
+        let mut bad = sine(440.0, 0.1, 0.1, 48_000, 1);
+        assert!(master_audio(&mut bad, 0, 1, &base).is_err());
+        assert!(master_audio(&mut bad, 48_000, 0, &base).is_err());
+        assert!(master_audio(&mut bad, 48_000, 3, &base).is_err());
+        assert!(master_audio(&mut [0.0; 3], 48_000, 2, &base).is_err());
+
+        let check = |mutate: &dyn Fn(&mut MasteringConfig), sample_rate: u32| {
+            let mut cfg = base.clone();
+            mutate(&mut cfg);
+            let mut buffer = sine(440.0, 0.1, 0.1, sample_rate, 1);
+            assert!(master_audio(&mut buffer, sample_rate, 1, &cfg).is_err());
+        };
+        check(&|c| c.true_peak_limiter.ceiling_dbfs = f32::NAN, 48_000);
+        check(&|c| c.true_peak_limiter.ceiling_dbfs = -25.0, 48_000);
+        check(&|c| c.true_peak_limiter.lookahead_ms = -1.0, 48_000);
+        check(&|c| c.true_peak_limiter.release_ms = 0.0, 48_000);
+        check(&|c| c.true_peak_limiter.oversample = 2, 48_000);
+        check(&|c| c.multiband_compressor.low_crossover_hz = 10.0, 48_000);
+        check(&|c| c.multiband_compressor.high_crossover_hz = 200.0, 48_000);
+        check(&|c| c.multiband_compressor.high_crossover_hz = 5_000.0, 8_000);
+        check(&|c| c.multiband_compressor.bands[1].threshold_db = -70.0, 48_000);
+        check(&|c| c.multiband_compressor.bands[0].ratio = 0.5, 48_000);
+        check(&|c| c.multiband_compressor.bands[2].attack_ms = -1.0, 48_000);
+        check(&|c| c.multiband_compressor.bands[0].release_ms = 0.0, 48_000);
+        check(&|c| c.multiband_compressor.bands[1].makeup_db = 30.0, 48_000);
+        check(&|c| c.target_lufs = Some(-80.0), 48_000);
+        check(&|c| c.output_gain_db = 100.0, 48_000);
+    }
+}
+
