@@ -26,14 +26,17 @@ to drive.
 - **Built for AI, not clicks.** Every feature is native through the JSON CLI:
   stable envelopes, capability discovery with per-command flag/alias metadata,
   precision bulk authoring (`node import`, `node query`, `animation clip
-  import`, `animation channel set-keyframes`), dry-run render planning,
-  concurrent sessions, and bundled skills mean fewer round trips and fewer
-  tokens.
+  import`, `animation channel set-keyframes`), precision inspection without
+  rendering (`font list`, `text measure`, `animation evaluate`, `codec
+  probe` `info`), dry-run render planning, concurrent sessions, a zero-trial
+  skill playbook, and bundled skills mean fewer round trips and fewer tokens.
 - **Own codecs optimized for video editing.** Native pure-Rust PNG/APNG, GIF,
-  lossless WebP, MJPEG AVI/MP4, H.264/AAC-LC/PCM MP4, VP9/Opus WebM, PCM16
-  WAV, MP3, and FLAC I/O are built directly into the engine, with bounded
-  decode limits, typed errors, magic-byte probing, and `codec gif|webp|mp3|flac`
-  conversion commands (see [docs/codecs.md](docs/codecs.md)).
+  lossless WebP, JPEG, MJPEG AVI/MP4, H.264/AAC-LC/PCM MP4, VP9/Opus WebM,
+  PCM16 WAV, MP3, FLAC, and Ogg (Opus encode/decode, Vorbis decode) I/O are
+  built directly into the engine, with bounded decode limits, typed errors,
+  magic-byte probing with media `info`, and `codec
+  jpeg|ogg|convert|gif|webp|mp3|flac` conversion commands (see
+  [docs/codecs.md](docs/codecs.md)).
 - **Folder-owned sessions + adaptive resource limiter.** Each session needs an
   existing project folder (one live session and one project per folder), keeps
   state/snapshots in `<folder>/.ninocut/`, runs a small per-session watcher that
@@ -77,9 +80,11 @@ current release version.
 - **Rendering:** headless GPU (`wgpu`) renderer with CPU fallback, alpha,
   transforms, groups, images, text/font discovery, native linear/radial
   gradients, vector paths, node masks, shadows, blur, glow, color adjust, and
-  deterministic output to PNG, MP4 (H.264/AAC or PCM), WebM (VP9/Opus or silent
-  VP9), animated GIF, and lossless WebP, with strict warnings, audio
-  normalization, split MP4 rendering, and `--dry-run` plan validation.
+  deterministic output to PNG, JPEG (`.jpg`/`.jpeg` single still frame), MP4
+  (H.264/AAC or PCM), WebM (VP9/Opus or silent VP9), animated GIF, and lossless
+  WebP, with strict warnings, audio normalization, split MP4 rendering, and
+  `--dry-run` plan validation. `font list` and `text measure` inspect the
+  render font source and text layout without rasterizing.
 - **HTML/CSS authoring bridge + frame export:** HTML/CSS compiles into
   individually addressable scene nodes; `project export-html` exports the current
   frame as standalone inert HTML with per-object elements, machine-readable
@@ -93,17 +98,24 @@ current release version.
   keyframes, easing aliases, animatable style/size/stroke properties, clip
   update/duplicate/stagger, channel loop/ping-pong modifiers, clip fades, track
   gain/pan/solo, slide/dip transitions, timeline tracks, deterministic 48 kHz
-  stereo audio mixing (WAV/MP3/FLAC), and frame-accurate export, all
-  CLI-authorable through the agent-first `node`, `asset`, `animation`,
-  `timeline`, and `project` JSON commands under strict session IDs.
+  stereo audio mixing (WAV/MP3/FLAC/Ogg Opus/Vorbis), `animation evaluate`
+  sampling without rendering, and frame-accurate export, all CLI-authorable
+  through the agent-first `node`, `asset`, `animation`, `timeline`,
+  `font list`, `text measure`, and `project` JSON commands under strict
+  session IDs.
 - **3D:** glTF/GLB import, PBR materials, skins, animations, cameras, lights, CPU
   rasterizer, and optional headless `wgpu` 3D renderer.
-- **Native codecs:** PNG/APNG sequences, animated GIF, lossless WebP, MJPEG
-  AVI/MP4, H.264/AAC-LC MP4, VP9/Opus WebM, PCM16 WAV, MP3, FLAC, magic-byte
-  probing (`codec probe`), GIF/WebP frame extraction (`codec frames`), and
-  JSON `codec capabilities` reporting formats, encode/decode availability,
-  limits, and supported render outputs. GIF/WebP assets decode as first-frame
-  images; MP3/FLAC audio is supported by timeline mixing and `audio analyze`.
+- **Native codecs:** PNG/APNG sequences, animated GIF, lossless WebP, JPEG
+  stills, MJPEG AVI/MP4, H.264/AAC-LC MP4, VP9/Opus WebM, PCM16 WAV, MP3, FLAC,
+  and Ogg (Opus encode/decode, Vorbis decode only), magic-byte probing with
+  additive `info` metadata (`codec probe`), single-file `codec convert`
+  (PNG/JPEG/WebP images; WAV/MP3/FLAC/Ogg Opus audio), `codec jpeg`, `codec
+  ogg`, GIF/WebP/JPEG frame extraction (`codec frames`), and JSON `codec
+  capabilities` reporting formats, encode/decode availability, limits, and
+  supported render outputs. GIF/WebP/JPEG assets decode as first/still-frame
+  images; MP3/FLAC/Ogg Opus/Vorbis audio is supported by timeline mixing and
+  `audio analyze`. Vorbis encoding, VP8, AV1, HEVC, ProRes, HE-AAC/SBR, and
+  hardware codecs remain unsupported natively.
 - **Sessions + resource governor:** existing-folder sessions with strict IDs,
   labels, resume, watcher autosave, adaptive auto limits with periodic sampling
   and a minimum allocation floor, custom fixed limits, `--no-limit` sessions,
@@ -119,10 +131,13 @@ current release version.
 - **Agent skills:** exactly eight bundled skills (`editor-cli`,
   `video-creation`, `rendering`, `html-scenes`, `motion-graphics`,
   `3d-scenes`, `visual-inspection`, `plugin-usage`) plus `skills/README.md`,
-  covering codec/render workflows, bulk authoring, precision JSON examples,
-  errors/exit codes, and a complete capability-path index. Each release also
-  attaches the bundled `skills/` tree as `NinoCut-<version>-skills.zip` and
-  the plugin SDK as `NinoCut-<version>-plugin-sdk.zip`.
+  with a zero-trial playbook (first commands, copy-paste workflow, decision
+  trees, exact error/exit-code table, common pitfalls), JPEG/Ogg/convert,
+  `font list`, `text measure`, and `animation evaluate` coverage,
+  codec/render workflows, bulk authoring, precision JSON examples, and a
+  complete capability-path index. Each release also attaches the bundled
+  `skills/` tree as `NinoCut-<version>-skills.zip` and the plugin SDK as
+  `NinoCut-<version>-plugin-sdk.zip`.
 
 ## Installation
 

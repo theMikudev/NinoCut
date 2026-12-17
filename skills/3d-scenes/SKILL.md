@@ -1,6 +1,6 @@
 ---
 name: ninocut-3d-scenes
-description: Import glTF/GLB assets into NinoCut, place Mesh3D nodes with the CLI (including bulk node import/query), understand animation playback, renderer/backend fallback warnings, current 3D composition limits, and M24 codec/render format facts.
+description: Import glTF/GLB assets into NinoCut, place Mesh3D nodes with the CLI (including bulk node import/query), understand animation playback, renderer/backend fallback warnings, current 3D composition limits, and M24/M25 codec/render format facts (JPEG/Ogg/convert, font list, text measure, animation evaluate).
 ---
 
 # NinoCut 3D Scenes
@@ -15,7 +15,7 @@ session from `ninocut session start --folder <existing-dir> --json`; pass
 `--session-id <ID>` and keep assets/outputs inside that folder. Discover flags
 with `capabilities --json [COMMAND]` (flags metadata includes `aliases`).
 `docs/codecs.md` is the codec/render/asset reference; `codec capabilities
---json` is global (no session).
+--json`, `font list`, and `text measure` are global non-mutating commands.
 
 ## Import and place a Mesh3D node (CLI workflow)
 
@@ -28,18 +28,19 @@ ninocut inspect --frame 0 --values --backend cpu --session-id <ID> --json
 ninocut render start --output model-preview.png --frame 0 --backend cpu --strict-warnings --session-id <ID> --json
 ```
 
-M24 bulk authoring and querying work for Mesh3D nodes too: `node import FILE
-[--parent ID] [--replace]` imports complete Node JSON arrays or
-`{"nodes":[...]}` atomically, and `node query --kind mesh3d` returns
-preorder bounds/effective state at `--frame/--fps`.
+M24/M25 bulk authoring and querying work for Mesh3D nodes too: `node import
+FILE [--parent ID] [--replace]` imports complete Node JSON arrays or
+`{"nodes":[...]}` atomically, `node query --kind mesh3d` returns preorder
+bounds/effective state at `--frame/--fps`, and `animation evaluate <node>
+--frame N` samples scene-node animation channels (not glTF internal clips).
 
-- Supported asset extensions overall are `png`, `gif`, `webp`, `glb`, `gltf`,
-  `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`; 3D assets are `glb` and `gltf`.
-  External buffers and images are constrained to the asset directory; path
-  traversal and remote schemes are rejected. Missing external images are
-  reported as diagnostics; missing buffers fail the import. M24 GIF/WebP
-  first-frame image assets apply to 2D image nodes/timeline image clips, not
-  to 3D model textures.
+- Supported asset extensions overall are `png`, `gif`, `webp`, `jpg`, `jpeg`,
+  `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`, `ogg`, `opus`;
+  3D assets are `glb` and `gltf`. External buffers and images are constrained
+  to the asset directory; path traversal and remote schemes are rejected.
+  Missing external images are reported as diagnostics; missing buffers fail the
+  import. M24/M25 GIF/WebP/JPEG image assets apply to 2D image nodes/timeline
+  image clips and codec commands, not to 3D model textures.
 - A Mesh3D node carries an asset id and optional `size` (viewport
   `--size W,H` / `--clear-size`). Without `size`, it renders at scene
   dimensions. Use `--anchor-mode pivot` for predictable centered placement;
@@ -74,16 +75,21 @@ let scene = ninocut_3d::import("model.glb")?;
   sampling/asset wiring is wrong. `inspect --frame N --values` shows sampled
   animation channels for the scene node; `node query --kind mesh3d --frame N`
   reports bounds/effective state.
-- Render formats (M24): extension selects output — `.mp4` (H.264/AAC or PCM),
-  `.png` (one frame), `.webm` (VP9/Opus or silent VP9; single-process,
-  `--split` rejected), `.gif` (animated, silent, no explicit
-  audio/normalize/split), `.webp` (single-frame lossless). Unsupported
-  combinations fail typed. `render start --dry-run` validates
-  format/audio/encoding/fonts and returns a `dry_run: true` plan without
-  writing media or creating directories; summaries include `format`,
-  `video_codec`, `audio_codec`. Codec commands: `codec capabilities` (global),
-  `codec gif`, `codec webp`, `codec mp3`, `codec flac`, `codec probe`,
-  `codec frames`; see `docs/codecs.md`.
+- Render formats (M24/M25): extension selects output — `.mp4` (H.264/AAC or
+  PCM), `.png` (one frame), `.jpg`/`.jpeg` (one JPEG still frame, silent),
+  `.webm` (VP9/Opus or silent VP9; single-process, `--split` rejected),
+  `.gif` (animated, silent, no explicit audio/normalize/audio-bitrate/split),
+  `.webp` (single-frame lossless, silent). Unsupported combinations fail
+  typed. `render start --dry-run` validates format/audio/encoding/fonts and
+  returns a `dry_run: true` plan with `warnings` empty on a valid plan
+  (invalid combinations fail typed) without writing media or creating
+  directories; summaries include `format`, `video_codec`, `audio_codec`.
+  Codec commands: `codec capabilities` (global), `codec jpeg`, `codec ogg`,
+  `codec convert`, `codec gif`, `codec webp`, `codec mp3`, `codec flac`,
+  `codec probe` (format + `info` metadata), `codec frames` (JPEG -> one PNG
+  frame; audio-only Ogg typed error); Vorbis encoding is unsupported (decode
+  only). `font list` and `text measure` are global non-mutating helpers; see
+  `docs/codecs.md`.
 
 ## Safe workflow
 
@@ -99,8 +105,8 @@ let scene = ninocut_3d::import("model.glb")?;
 ## Limits
 
 - Morph-target geometry, vertex colors, and JPEG/WebP/KTX2 textures are not
-  interpreted (M24 WebP support is for 2D image assets/codec commands, not 3D
-  texture decoding).
+  interpreted (M24/M25 JPEG/WebP support is for 2D image assets/codec
+  commands, not 3D texture decoding).
 - Animation blending across multiple clips is not implemented; only the first
   animation plays (looping).
 - Mesh3D composites as an image layer; per-pixel depth between 3D and 2D layers

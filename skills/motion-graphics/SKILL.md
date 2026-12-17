@@ -1,6 +1,6 @@
 ---
 name: ninocut-motion-graphics
-description: Build deterministic 2D motion graphics in NinoCut with native nodes, bulk node import/query, anchor/pivot semantics, text/fonts and path layout, keyframes, easing aliases, channel modifiers, bulk animation clip/set-keyframes imports, stagger/offset helpers, and linear-light-safe colors.
+description: Build deterministic 2D motion graphics in NinoCut with native nodes, bulk node import/query, anchor/pivot semantics, text/fonts and text measurement, path layout, keyframes, easing aliases, channel modifiers, animation evaluation, bulk animation imports, stagger/offset helpers, JPEG/Ogg codecs, and linear-light-safe colors.
 ---
 
 # NinoCut Motion Graphics
@@ -17,8 +17,9 @@ Every command needs an active folder-owned session (`session start --folder
 timeline/render/capture/inspect/checkpoint command). Keep paths inside the
 session folder. State and snapshots live under `<folder>/.ninocut/`; the
 watcher autosaves about every 3 seconds and on `session stop`. `node import`
-and animation bulk commands are atomic; `codec capabilities` is the only
-global codec command.
+and animation bulk commands are atomic; `font list`, `text measure`, and
+`codec capabilities` are global non-mutating commands. `animation evaluate`
+and `inspect --values` sample animations without rendering.
 
 ## Authoring model
 
@@ -61,7 +62,11 @@ ninocut node create --kind rect --id card --size 320,180 --position 540,960 --an
   ninocut_fonts/sources/optional error); family accepts comma-separated fallbacks and
   weight-suffix aliases (`"Orbitron Black"` → Orbitron 900, `"Barlow Condensed
   Bold"` → Barlow Condensed 700). Read `missing_font`, `missing_glyph`, and
-  `text_truncated` warnings.
+  `text_truncated` warnings. Use global `font list --contains TEXT` to discover
+  real families and `text measure --content ... --font-family ... --font-size
+  ... --box-size auto|W,H --anchor ... --anchor-mode legacy|pivot` to preview
+  layout, line boxes, effective box, `local_bounds`, and warnings before
+  creating text nodes (no rasterization).
 - **Linear light warning**: compositing is linear, then encoded to sRGB. White
   at opacity 0.2 over black is linear 0.2 → ≈ #7c7c7c (~50% brightness), not
   20%; 0.16 linear ≈ #6f6f6f and can look like a gray wash. Practical values:
@@ -86,6 +91,18 @@ ninocut animation keyframe add title intro --path opacity --frame 30 --value 1 -
 ninocut animation channel add title intro --path transform.position --frame 0 --value 540,420,0 --easing ease-out --session-id <ID> --json
 ninocut animation keyframe add title intro --path transform.position --frame 18 --value 540,340,0 --session-id <ID> --json
 ```
+
+### Evaluate animation (`animation evaluate`)
+
+`animation evaluate <NODE> [--clip ID] [--path PATH] [--frame N|--time TIME]
+[--fps RATE] [--project FILE] --session-id <ID> --json` returns sampled values
+without rendering. Without `--clip` it evaluates active clips at the timeline
+frame/time (default frame 0, project fps); with `--clip` it evaluates one clip
+over the inclusive timeline range `[start, start+duration]` and returns
+`active: true/false` (inactive -> empty `values`). Keyframes are clip-relative:
+values use `timeline_time - clip.start`; `--path` filters to one exact
+property path. `--frame` and `--time` conflict; `--project FILE` selects a
+session-contained project.
 
 ### Bulk animation authoring (M24)
 
@@ -216,23 +233,32 @@ with deterministic IDs (inspect `animation clip list`). `duplicate` accepts
 `--name`, absolute `--start`/`--start-frame`, or relative
 `--offset-frames`/`--offset-time`.
 
-## Media and codec facts (M24)
+## Media and codec facts (M24-M25)
 
-- Asset extensions: `png`, `gif`, `webp`, `glb`, `gltf`, `mp4`, `webm`, `avi`,
-  `wav`, `mp3`, `flac`. GIF/WebP decode as the first frame for `image` nodes
-  and timeline image clips; MP3/FLAC are audio assets for timeline mixing.
-- Render formats: `.mp4` (H.264/AAC or PCM), `.png` (one frame), `.webm`
-  (VP9/Opus or silent VP9, single-process only), `.gif` (animated, loop
-  infinite, silent, no explicit audio/normalize/split), `.webp` (single frame
-  lossless). Extension chooses format; unsupported combinations fail typed.
-  Validate with `render start --dry-run` (returns `dry_run: true` plan without
-  writing files/directories); summary includes `format`, `video_codec`,
-  `audio_codec`.
+- Asset extensions (M25): `png`, `gif`, `webp`, `jpg`, `jpeg`, `glb`, `gltf`,
+  `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`, `ogg`, `opus`. GIF/WebP decode
+  as the first frame and JPEG as its still frame for `image` nodes and timeline
+  image clips; MP3/FLAC/Ogg Opus/Vorbis are audio assets for timeline mixing
+  and `audio analyze`.
+- Render formats: `.mp4` (H.264/AAC or PCM), `.png` (one frame), `.jpg`/
+  `.jpeg` (one JPEG still frame, silent; `--video-quality` controls JPEG
+  quality when given, otherwise resolved encoding default/preset, default 85),
+  `.webm` (VP9/Opus or silent VP9, single-process only), `.gif` (animated,
+  loop infinite, silent, rejects explicit audio/normalize/audio-bitrate/split),
+  `.webp` (single frame lossless, silent; rejects audio/normalize/
+  audio-bitrate/split). Extension chooses format; unsupported combinations
+  fail typed. Validate with `render start --dry-run` (returns `dry_run: true`
+  plan with `warnings` empty on a valid plan; no files/directories written);
+  summary includes `format`, `video_codec`, `audio_codec`.
 - GIF output is quantized with 1-bit alpha thresholded at 128; WebP output is
-  lossless still; MP3 codec is CBR with no gapless trim; FLAC is PCM16
-  mono/stereo 8-96 kHz exact. Codec CLI: `codec capabilities` (global),
-  `codec gif`, `codec webp`, `codec mp3`, `codec flac`, `codec probe`,
-  `codec frames`; see `docs/codecs.md`.
+  lossless still; JPEG is a bounded still; Ogg Opus encode is 48 kHz
+  mono/stereo deterministic and Ogg Vorbis decode is supported (Vorbis encoding
+  is not); MP3 codec is CBR with no gapless trim; FLAC is PCM16 mono/stereo
+  8-96 kHz exact. Codec CLI: `codec capabilities` (global), `codec jpeg`,
+  `codec ogg`, `codec convert`, `codec gif`, `codec webp`, `codec mp3`,
+  `codec flac`, `codec probe` (format + `info`), `codec frames`; `codec
+  convert` defaults JPEG 85 / Ogg Opus 80 / MP3 192 and treats inapplicable
+  `--quality`/`--bitrate` flags as typed errors. See `docs/codecs.md`.
 
 ## Motion recipes
 
@@ -274,9 +300,10 @@ with deterministic IDs (inspect `animation clip list`). `duplicate` accepts
   --json`; preview plan first with `render start --dry-run --json` (validates
   format/audio plan/encoding/fonts, `dry_run: true`, no writes). Read warnings;
   use `--strict-warnings` (alias `--fail-on-warning`) for final renders.
-  WebM/GIF/WebP are single-process (`--split` rejected); `.gif` is silent and
-  rejects explicit `--audio`/`--normalize-audio`; `.png`/`.webp` take exactly
-  one frame.
+  WebM/GIF/WebP/PNG/JPEG are single-process (`--split` rejected); `.gif` is
+  silent and rejects explicit `--audio`/`--normalize-audio`/`--audio-bitrate`;
+  `.png`, `.jpg`/`.jpeg`, and `.webp` take exactly one frame and reject
+  audio/split.
 - Use `--backend cpu` for reference comparisons; `gpu`/`auto` report
   `gpu_cpu_fallback` when effects/gradients/masks/text use the CPU reference.
 - **Performance**: CPU effects (blur/shadow/glow/color_adjust) process bounded

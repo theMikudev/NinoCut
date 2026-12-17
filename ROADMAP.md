@@ -8,7 +8,7 @@
 > rasterization, resources, schemas, and the local daemon are implemented.
 > Clean Windows validation runs on GitHub-hosted `windows-latest`, context-free
 > audits passed after fixes, and code signing is waived by user decision
-> (2026-12-15). Post-1.0 milestones M12-M24 are implemented: concurrent
+> (2026-12-15). Post-1.0 milestones M12-M25 are implemented: concurrent
 > sessions, the HTML/CSS-only bridge, native codecs, the bundled offline
 > TTS/STT runtime; M16 release-artifact scope and M17 repository presentation
 > and GitHub automation; M18 current-frame HTML export with per-node raster
@@ -819,6 +819,54 @@ capability flag metadata. The merged tree is verified by the full main CI
 workflow (Linux check/tests and Windows tests + install matrix); no local
 build/test commands were run per `AGENTS.md`.
 
+### M25 - Open codecs, precision inspection commands, zero-trial skills (implemented; final CI verification pending)
+
+Implements ADR 0025: pure-Rust JPEG still encode/decode (bounded dimensions,
+pixels, bytes; grayscale expands to RGBA8), deterministic pure-Rust Ogg page
+muxer/parser with Opus encode (48 kHz mono/stereo, library quality 0..=100,
+CLI 1..=100, 20 ms CELT-only frames, pre-skip) and Opus/Vorbis decode (Vorbis
+decode via pure-Rust Symphonia; Vorbis encoding remains unsupported), and
+`ContainerFormat::Jpeg`/`Ogg` probing with sample rate/channels metadata.
+CLI adds session-scoped atomic `codec jpeg <in> <out> [--quality 1..=100
+default 85]`, `codec ogg <in> <out> [--quality 1..=100 default 80]`, and
+`codec convert <in> <out> [--quality 1..=100] [--bitrate KBPS]` (images
+PNG/JPEG/WebP/GIF-first-frame -> PNG/JPEG/WebP; audio WAV/MP3/FLAC/Ogg
+Opus/Vorbis -> WAV/MP3/FLAC/Ogg Opus; defaults JPEG 85, Ogg Opus 80, MP3 192;
+inapplicable flags/unsupported combinations fail typed with no partial
+output), extends `codec probe` with additive `info` `MediaInfo` fields, and
+`codec frames` decodes JPEG to one PNG frame (audio-only Ogg is a typed
+error). Render output adds single-frame silent `.jpg`/`.jpeg` (JPEG quality
+from `--video-quality` when given, otherwise resolved encoding default/preset,
+default 85); assets accept `jpg`, `jpeg`, `ogg`, `opus`; timeline audio,
+`audio analyze`, asset import/validation, and codec capabilities cover the
+new formats. Global non-mutating `font list [--contains TEXT]` returns the
+render font source, face/family counts, sorted filtered families, applied
+filter, `ninocut_fonts`, and `sources`. Global non-mutating `text measure`
+(`--content`, `--font-family`, `--font-size`, `--font-weight`,
+`--line-height`, `--letter-spacing`, `--align`, `--max-width`,
+`--box-size auto|W,H`, `--anchor X,Y`, `--anchor-mode legacy|pivot`) returns
+measured layout, effective box, `local_bounds`, clipped line count, and
+`missing_font`/`missing_glyph`/`text_truncated` warnings without
+rasterizing. Session-scoped non-mutating `animation evaluate <NODE>` adds
+`--clip`, `--path`, `--frame`/`--time` (conflict), `--fps`, and `--project`
+for timeline-time sampling (clip-local values subtract clip start; inclusive
+clip activity; inactive returns empty values). Capability paths add
+`codec.jpeg`, `codec.ogg`, `codec.convert`, `font.list`, `text.measure`,
+and `animation.evaluate`. `skills/editor-cli/SKILL.md` opens with a
+zero-trial playbook (first commands, copy-paste minimal workflow, decision
+trees, exact error/exit-code table from the CLI source, common pitfalls) and
+all eight skills, `skills/README.md`, `docs/codecs.md`, `docs/editor-cli.md`,
+README, SECURITY/security docs, and the codec crate README are updated with
+honest unsupported statements (VP8, AV1, HEVC, ProRes, Vorbis encoding,
+HE-AAC/SBR, hardware codecs).
+
+Acceptance evidence: parallel M25 codec-primitive and CLI branches implement
+the primitives, commands, capabilities, render/asset integration, and tests;
+this branch updates the bundled skills and documentation and reconciles prior
+M23/M24 statements with the base CLI. Final CI run IDs and merged-tree
+verification are pending and will be recorded by the final reconciliation;
+no local builds or tests are run per `AGENTS.md`.
+
 ## 11. Status and change policy
 
 - Milestones are numbered, not dated. Dates appear only when a release date is
@@ -871,6 +919,7 @@ build/test commands were run per `AGENTS.md`.
 | M24 codec primitives | `crates/ninocut-codec/src/{gif_codec,webp,mp3,flac,probe,media}.rs`; `tests/expanded_codec.rs`: GIF/WebP/MP3/FLAC roundtrips/determinism/limits/malformed input/probe metadata and AAC explicit bitrate; workflow run 49945075379 green on Linux + Windows. | - |
 | M24 CLI/integration | `tests/m24.rs`, engine asset tests, codec commands, render `.gif`/`.webm`/`.webp` + `--dry-run`, bulk node/animation imports, `node query`, capabilities metadata; workflow run 49981744220 green on Linux + Windows. | - |
 | M24 docs/skills/coverage | All eight skills + `skills/README.md`, `docs/editor-cli.md`, new `docs/codecs.md`, README, ROADMAP, CHANGELOG, SECURITY/security docs; `crates/ninocut-cli/tests/skills_coverage.rs` enforces exactly eight SKILL.md files, literal coverage of every implemented capability path, help notice/env docs, and capability flag metadata. | - |
+| M25 docs/skills | Zero-trial playbook and M25 coverage across all eight skills + `skills/README.md`; updated `docs/codecs.md`, `docs/editor-cli.md`, README, ROADMAP, CHANGELOG, SECURITY/security docs, and `crates/ninocut-codec/README.md`; M23/M24 accuracy fixes (capabilities filter syntax, dry-run warnings, Ogg/JPEG asset lists, WebM/MP4 audio flags, codec exit-code mapping). | Final CI run IDs for the M25 codec/CLI branches and this docs/skills branch are pending; final reconciliation must confirm exact JSON key names/limits/JPEG quality mapping against merged code. |
 
 This log records evidence, not milestone completion. A milestone is complete
 only when its acceptance section says so.

@@ -1,6 +1,6 @@
 ---
 name: ninocut-editor-cli
-description: Authoritative agent manual for NinoCut's AI-agent-first JSON CLI covering sessions, capability discovery and flags metadata, nodes including bulk node import/query, anchor/pivot, text/fonts and path model, animation clips/channels/modifiers and bulk set-keyframes, codecs and codec commands, render formats/dry-run/audio controls, validation, inspection, contact sheets, errors, performance, cache, and resource limits.
+description: Authoritative agent manual and zero-trial playbook for NinoCut's AI-agent-first JSON CLI covering sessions, capability discovery and flags metadata, nodes including bulk node import/query, anchor/pivot, text/fonts and text measurement, animation clips/channels/modifiers/evaluation, JPEG/Ogg/convert codecs, render formats/dry-run/audio controls, validation, inspection, contact sheets, errors, performance, cache, and resource limits.
 ---
 
 # NinoCut Editor CLI — Authoritative Agent Manual
@@ -17,57 +17,213 @@ If you are a AI agent run: ninocut --get-skills --dir "path" for skills.
 
 Read every response's `ok`, `error`, and `warnings` fields and check the exit
 code. Never parse human output in automation. This manual is compact; full
-flag tables live in `docs/editor-cli.md`; codec formats, limits, encode/decode behavior, and render/asset support live in `docs/codecs.md`. Exactly eight bundled skill folders (`SKILL.md`) plus `skills/README.md` ship with NinoCut.
+flag tables live in `docs/editor-cli.md`; codec formats, limits, encode/decode behavior, and render/asset support live in `docs/codecs.md`. M25 adds JPEG/Ogg codecs, `codec convert`, `font list`, `text measure`, and `animation evaluate`. Exactly eight bundled skill folders (`SKILL.md`) plus `skills/README.md` ship with NinoCut.
 
-## 1. Start here: a working 60-second workflow
+## 0. Zero-trial playbook (start here)
 
-All commands below need an active session id (`<ID>`) returned by
-`session start`. Start in an existing folder; the CLI never creates the
-session folder. Paths (project, asset sources, markup/commands files, outputs)
-must stay inside that folder.
+### First commands (discover before authoring)
+
+Run these before experimenting; they are global unless noted:
 
 ```pwsh
-ninocut session start --folder .\work --label edit-1 --json
-ninocut project create "Demo" --session-id <ID> --json
-ninocut project update --name "Demo" --width 1080 --height 1920 --fps 30 --background "#0b1020" --session-id <ID> --json
+ninocut --help                                      # agent notice + documented env vars
+ninocut --get-skills --dir .\skills --json          # extract skills, then read .\skills\editor-cli\SKILL.md
+ninocut capabilities --json                         # every command path + implemented metadata
+ninocut capabilities --json render.start            # exact flags/defaults/aliases/possible values
+ninocut status --json                               # engine status + fonts block
+ninocut font list --contains "Noto" --json          # real font families loaded by the render font source
+ninocut codec capabilities --json                   # authoritative codec formats/limits/render_outputs
+```
 
-ninocut node create --kind rect --id bg --size 1080,1920 --fill "#0b1020" --session-id <ID> --json
-ninocut node create --kind text --id title --content "NinoCut" --font-family "Orbitron, Noto Sans" --font-weight 900 --font-size 96 --text-color "#ffffff" --position 540,340 --anchor 0.5,0.5 --anchor-mode pivot --session-id <ID> --json
+Inside a session, the first checks are `project validate --stats`,
+`render start --dry-run`, and (for inspection) `inspect --frame --values`.
+Use `ninocut capabilities --json <command>` (canonical dotted path as one
+argument) instead of guessing flags. All text/codec formats, limits, and
+constraints are in `docs/codecs.md` and `codec capabilities --json`.
 
-ninocut animation clip add title --id intro --duration-frames 45 --session-id <ID> --json
-ninocut animation channel add title intro --path transform.position --frame 0 --value 540,460,0 --easing ease-out --session-id <ID> --json
-ninocut animation keyframe add title intro --path transform.position --frame 15 --value 540,340,0 --easing linear --session-id <ID> --json
+### Copy-paste minimal workflow (project -> node/text -> animation -> audio -> render)
+
+Create an existing session folder first; `session start` never creates it.
+The session start JSON returns the id as `data.id`; substitute it for `<ID>`
+below. All source/output paths must stay inside `.\work`.
+
+```pwsh
+New-Item -ItemType Directory -Force .\work | Out-Null
+ninocut session start --folder .\work --label zero-trial --json   # use data.id as <ID>
+
+ninocut project create "Zero Trial" --session-id <ID> --json
+ninocut project update --width 1280 --height 720 --fps 30 --background "#0b1020" --session-id <ID> --json
+ninocut node create --kind rect --id bg --size 1280,720 --fill "#0b1020" --session-id <ID> --json
+ninocut node create --kind text --id title --content "Hello NinoCut" --font-family "Noto Sans" --font-size 72 --font-weight 700 --text-color "#ffffff" --max-width 900 --text-align center --position 640,260 --anchor 0.5,0.5 --anchor-mode pivot --session-id <ID> --json
+ninocut text measure --content "Hello NinoCut" --font-family "Noto Sans" --font-size 72 --font-weight 700 --align center --max-width 900 --anchor 0.5,0.5 --anchor-mode pivot --json
+
+ninocut animation clip add title --id intro --duration-frames 30 --session-id <ID> --json
 ninocut animation channel add title intro --path opacity --frame 0 --value 0 --easing ease-out --session-id <ID> --json
-ninocut animation keyframe add title intro --path opacity --frame 15 --value 1 --session-id <ID> --json
+ninocut animation keyframe add title intro --path opacity --frame 10 --value 1 --easing ease-in-out --session-id <ID> --json
+ninocut animation keyframe add title intro --path opacity --frame 30 --value 1 --session-id <ID> --json
+ninocut animation evaluate title --frame 5 --session-id <ID> --json
+ninocut animation evaluate title --clip intro --frame 15 --path opacity --session-id <ID> --json
+
+ninocut audio synth --output .\work\tone.wav --waveform sine --duration 1 --frequency 440 --amplitude 0.4 --session-id <ID> --json
+ninocut asset import .\work\tone.wav --id tone --session-id <ID> --json
+ninocut timeline create --duration 1 --fps 30 --session-id <ID> --json
+ninocut timeline track add --id audio.main --kind audio --gain 0.8 --pan 0 --session-id <ID> --json
+ninocut timeline clip add audio.main --id bed --kind audio --asset tone --start 0 --duration 1 --fade-out 0.2 --session-id <ID> --json
+ninocut timeline audio --session-id <ID> --json
 
 ninocut project validate --stats --session-id <ID> --json
-ninocut node bounds title --frame 10 --session-id <ID> --json
-ninocut inspect --timeline 0:45 --sheet .\storyboard --step 10 --columns 4 --session-id <ID> --json
-ninocut render start --output out.mp4 --frames 0:45 --fps 30 --quality preview --dry-run --session-id <ID> --json
-ninocut render start --output out.mp4 --frames 0:45 --fps 30 --quality preview --backend cpu --strict-warnings --session-id <ID> --json
+ninocut inspect --frame 5 --values --backend cpu --session-id <ID> --json
+ninocut render start --output .\work\out.mp4 --frames 0:30 --fps 30 --quality preview --dry-run --session-id <ID> --json
+ninocut render start --output .\work\out.mp4 --frames 0:30 --fps 30 --quality preview --backend cpu --strict-warnings --session-id <ID> --json
 ninocut session stop --id <ID> --json
 ```
 
-Iterate in this order: author → `project validate --stats` → `node show/bounds`
-→ `inspect --frame --values` / `inspect --timeline --sheet` → `render start`
-(read warnings, use `--strict-warnings` for deliverables) → inspect output →
-checkpoint or fix.
+Iterate in this order: author -> `project validate --stats` -> `node show/bounds`
+/ `animation evaluate` -> `inspect --frame --values` / `inspect --timeline
+--sheet` -> `render start --dry-run` -> `render start` (read warnings, use
+`--strict-warnings` for deliverables) -> inspect output -> checkpoint or fix.
+
+### Decision tree: which anchor mode?
+
+- **New scene/layout, text, or motion needing centered pivots and predictable
+  rotation/scale** -> `--anchor-mode pivot`, set `--anchor 0.5,0.5` (or the
+  desired normalized pivot) and set `--position` to the pivot location.
+- **Existing project or legacy-compatible scene** -> `legacy` (default,
+  omitted from JSON). The anchor applies twice; bounds shift by
+  `-2*anchor*size`. Use pivot only when you want deterministic transforms.
+- Formula: legacy `x=[px-2*ax*W, px+(1-2*ax)*W]`; pivot
+  `x=[px-ax*W, px+(1-ax)*W]` (y analogous).
+
+### Decision tree: which value kind for an animation path?
+
+| If the path is... | Value kind | Pass as |
+| --- | --- | --- |
+| `opacity`, `style.font_size` (>0), `style.letter_spacing`, `corner_radius`, `stroke.width` (>=0), `generic.scalar:*` | scalar | finite number |
+| `visible`, `generic.bool:*` | bool | `true`/`false` (holds earlier value on segments) |
+| `fill_color`, `style.color`, `stroke.color`, `generic.color:*` | color | `#rgb`/`#rgba`/`#rrggbb`/`#rrggbbaa` or JSON `{r,g,b,a}` |
+| `size` | vec2 | `x,y` |
+| `transform.position/rotation/scale` | vec3 | `x,y,z` or `x,y` (z=0) |
+| `transform` | transform | JSON with optional `position`, `rotation`, `scale`, `anchor` (include all fields you mean) |
+
+### Decision tree: which codec/command?
+
+- File format/metadata? `codec probe <file>` (returns `format` plus additive
+  `info` media metadata; unknown files report `unknown`); capability/limits?
+  `codec capabilities`.
+- Single image conversion? `codec convert <in> <out>` for PNG/JPEG/WebP
+  targets from PNG/JPEG/WebP/GIF (first frame); use `codec jpeg` for PNG <->
+  JPEG and `codec webp` for PNG <-> lossless WebP. GIF output needs a frame
+  sequence (`codec gif`), not `codec convert`.
+- Single audio conversion? `codec convert <in> <out>` for WAV/MP3/FLAC/Ogg
+  Opus targets from WAV/MP3/FLAC/Ogg Opus/Vorbis; use `codec ogg` for
+  WAV <-> Ogg Opus or Ogg Vorbis -> WAV, `codec mp3` for WAV <-> MP3,
+  `codec flac` for WAV <-> FLAC. **Vorbis encoding is not supported** (decode
+  is). Unknown Ogg codecs fail typed `unsupported`.
+- Frames? `codec frames` decodes GIF/WebP/JPEG/AVI/MP4/WebM (Matroska
+  subset) to PNG frames (`--audio WAV` extracts audio where present). JPEG
+  yields one frame; audio-only Ogg returns a typed error.
+- Render output? Extension chooses format: `.mp4` (H.264/AAC or PCM; split
+  allowed), `.webm` (VP9/Opus or silent VP9; single-process), `.png` /
+  `.jpg` / `.jpeg` / `.webp` (one silent still frame), `.gif` (animated
+  silent). Unsupported combinations fail typed; check `--dry-run`.
+- Fonts or text layout before creating nodes? `font list --contains ...` and
+  `text measure ...` (both global, no session, non-mutating).
+- Sampled animation values? `animation evaluate <node> [--clip ...] [--path
+  ...]` for one node, or `inspect --frame N --values` for all nodes.
+
+```pwsh
+# concise new-command examples (paths inside the active session folder)
+ninocut codec jpeg .\work\frame.png .\work\frame.jpg --quality 85 --session-id <ID> --json
+ninocut codec jpeg .\work\frame.jpg .\work\frame.png --session-id <ID> --json
+ninocut codec ogg .\work\tone.wav .\work\tone.ogg --quality 80 --session-id <ID> --json
+ninocut codec ogg .\work\tone.ogg .\work\tone-decoded.wav --session-id <ID> --json
+ninocut codec convert .\work\frame.png .\work\frame.webp --session-id <ID> --json
+ninocut codec convert .\work\tone.wav .\work\tone.mp3 --bitrate 192 --session-id <ID> --json
+ninocut codec probe .\work\tone.ogg --session-id <ID> --json
+ninocut font list --contains Noto --json
+ninocut text measure --content "Title" --font-family "Noto Sans" --font-size 64 --json
+```
+
+### Exact error and exit-code contract
+
+Every command supports `--json`: stdout is exactly one `ninocut.cli/v1`
+envelope (success: `schema`, `ok: true`, `command`, `version`, `data`;
+failure: `schema`, `ok: false`, `command`, `version`, `error: {code,
+message}`). Usage/parse errors in `--json` mode still emit one
+`invalid_argument` envelope (command `cli`). `--help`/`--version` exit 0.
+Source contract: `crates/ninocut-core/src/lib.rs` (`ErrorCode::exit_code`),
+`crates/ninocut-cli/src/output.rs`, `crates/ninocut-cli/src/main.rs`.
+
+| Exit | Code | When |
+| --- | --- | --- |
+| 0 | - | success; also `--help`/`--version` |
+| 2 | `invalid_argument` | malformed or out-of-range flags/values, bad JSON/IDs/easing, clap usage errors, codec decode/encode/limit errors, render codec `unsupported`; unknown capability filter is `not_found` |
+| 10 | `not_implemented` | intentional stubs (`project run-script`, removed `plugin marketplace-publish`) and codec-command `CodecError::unsupported` (unsupported format/codec, Vorbis encoding, unknown Ogg codec) |
+| 20 | `not_found` | missing node/clip/track/mask/asset/project/capability; unknown or inactive session ID |
+| 30 | `invalid_state` | missing `--session-id`, path outside the session folder, duplicate IDs, conflicting state/edits |
+| 40 | `io` | filesystem read/write failure (including codec `io`) |
+| 50 | `internal` | internal error, including render encode failures |
+
+Codec nuance: codec CLI commands map `CodecError::Unsupported` to
+`not_implemented` (10); render-time codec `unsupported` maps to
+`invalid_argument` (2) and render codec encode failure to `internal` (50).
+Read the envelope's `error` and `warnings`; use `--strict-warnings` for
+deliverables.
+
+### Common pitfalls (fix before rendering)
+
+- **Linear-light alpha**: compositing is linear then sRGB-encoded. White at
+  opacity 0.2 over black is `#7c7c7c` (~50% sRGB), not 20% gray; use explicit
+  dark hex colors or lower opacity. 0.16 linear is ~#6f6f6f.
+- **Easing on the wrong keyframe**: easing belongs to the **starting**
+  keyframe of each segment; the last keyframe's easing is unused.
+- **Keyframes are clip-relative**: strictly increasing, `<= clip duration`;
+  out-of-range errors name the channel/time/duration. Extend the clip with
+  `animation clip update --duration-frames N` instead of recreating it.
+- **Path normalization**: author path points inside the `0..W/H` box; fill
+  rules canonicalize to `non_zero`/`even_odd` (aliases accepted). Use
+  `--anchor-mode pivot --anchor 0.5,0.5` for centered path pivots.
+- **Fixed box clipping**: omitted/`auto` `box_size` measures text; fixed
+  `--box-size W,H` clips and emits `text_truncated`. Check `font list` and
+  `text measure` before authoring.
+- **Fonts environment**: `NINOCUT_FONTS=<dir>` overrides discovery (plus
+  embedded fallback); invalid explicit paths fail render/inspect/`font list`
+  typed `invalid_argument` while `status` reports `fonts.error`. Pin fonts
+  for deterministic output; read `missing_font`/`missing_glyph`/
+  `text_truncated`.
+- **Strict warnings**: missing assets, text warnings, audio clipping, and
+  `gpu_cpu_fallback` are reported; `--strict-warnings` makes any warning fail
+  typed and removes incomplete output.
+- **Cache invalidation**: the frame cache is in-memory and keyed by scene
+  content hash, asset-map hash, frame/fps/size/backend/HTML states/timeline
+  overlays. After external `project.json` edits run `project validate
+  --stats` and render again; there is no persistent disk cache to clear.
+- **Codec flags/limits**: `--quality` only applies to JPEG/Ogg Opus targets in
+  `codec convert`, `--bitrate` only to MP3; inapplicable flags fail typed.
+  JPEG/Ogg/MP3/FLAC/GIF/WebP all have bounded limits (see `codec
+  capabilities`); outputs are atomic and never partial.
+- **Session paths**: source files, markup/commands JSON, asset imports, codec
+  and render outputs must stay inside the session folder; pass `--session-id`
+  on every session-scoped command and stop the session to flush.
 
 ## 2. Sessions, discovery, and conventions
 
 ### Sessions are mandatory and folder-owned
 
 - Global commands that work **without** a session: `version`, `status`,
-  `capabilities`, `codec capabilities`, `session start|list|show|update|stop`,
-  `install`, `uninstall`, `update`, `start`, `stop`, `logs`, `resources`,
-  `--get-skills`, plugin registry/marketplace commands, and AI model/config
-  commands.
+  `capabilities`, `font list`, `text measure`, `codec capabilities`,
+  `session start|list|show|update|stop`, `install`, `uninstall`, `update`,
+  `start`, `stop`, `logs`, `resources`, `--get-skills`, plugin
+  registry/marketplace commands, and AI model/config commands. `font list`
+  and `text measure` are non-mutating.
 - **Session-required** commands: `project.*`, `node.*`, `asset.*`,
-  `animation.*`, `timeline.*`, `render.*`, `capture`, `inspect`,
-  `checkpoint.*`, `codec gif|webp|mp3|flac|probe|frames|h264|webm|mp4|avi|apng`,
+  `animation.*` (including `animation evaluate`), `timeline.*`, `render.*`,
+  `capture`, `inspect`, `checkpoint.*`,
+  `codec gif|webp|mp3|flac|jpeg|ogg|convert|probe|frames|h264|webm|mp4|avi|apng`,
   `audio synth`, `audio analyze`, and AI output commands (`ai tts`, `ai stt`).
   Pass `--session-id <ID>` on every one; only `codec capabilities` is the
-  global codec command. There is no implicit/current session.
+  global codec command. There is no implicit/current session; unknown/inactive
+  session IDs return `not_found`.
 - `session start --folder DIR [--label L] [--id ID] [--no-limit]
   [--limit-ram SIZE] [--min-ram SIZE] [--sample-seconds N]` requires an existing
   folder and starts a background watcher. `--id` is optional (1–64 chars:
@@ -97,27 +253,38 @@ ninocut --help                             # global usage, agent notice, documen
 ninocut capabilities --json                # every command path + implemented flag
 ninocut capabilities --json render.start   # one command with argument metadata
 ninocut status --json                      # engine status + fonts block
+ninocut font list --contains Noto --json   # global: families from the render font source
+ninocut text measure --content "Hi" --font-family "Noto Sans" --json  # global: layout metrics
+ninocut codec capabilities --json          # global: formats/limits/render_outputs
 ninocut --get-skills --dir .\skills --json # extract bundled skills (global)
 ```
 
-`capabilities --json [COMMAND]` is authoritative (generated from clap; filter
-accepts the canonical path or space-separated words). Each entry includes its
-`command` path, summary, `implemented`, `requires_session`, `mutating`, and
-`flags` metadata: `name`, `long`, `short`, `value_name`, `takes_value`,
-`required`, `positional`, `global`, `default`, `possible_values`, `help`, and
-`aliases` (visible and hidden aliases such as `fail-on-warning` and
-`ping_pong`). Use it for exact flag names, defaults, aliases, and enum choices
-rather than guessing. M24 implements `codec.gif`, `codec.webp`, `codec.mp3`,
-`codec.flac`, `codec.capabilities` (global, non-mutating), `node.import`,
-`node.query` (non-mutating), `animation.clip.import`, and
-`animation.channel.set-keyframes`.
+`capabilities --json [COMMAND]` is authoritative (generated from clap; pass
+the canonical dotted path as one argument, e.g. `render.start`; a single
+quoted `"render start"` is normalized too, but multiple unquoted words are
+rejected). Each entry includes its `command` path, summary, `implemented`,
+`requires_session`, `mutating`, and `flags` metadata: `name`, `long`,
+`short`, `value_name`, `takes_value`, `required`, `positional`, `global`,
+`default`, `possible_values`, `help`, and `aliases` (visible and hidden
+aliases such as `fail-on-warning` and `ping_pong`). Use it for exact flag
+names, defaults, aliases, and enum choices rather than guessing.
+
+M24 implemented `codec.gif`, `codec.webp`, `codec.mp3`, `codec.flac`,
+`codec.capabilities` (global, non-mutating), `node.import`, `node.query`
+(non-mutating), `animation.clip.import`, and
+`animation.channel.set-keyframes`. M25 adds `codec.jpeg`, `codec.ogg`,
+`codec.convert`, `font.list`, `text.measure`, and `animation.evaluate`.
+`font.list` and `text.measure` are global non-mutating; `codec.capabilities`
+stays global non-mutating; `codec.probe` and `animation.evaluate` are
+session-scoped non-mutating; `codec.frames` (writes PNG frames) and
+`codec.jpeg`, `codec.ogg`, `codec.convert` are session-scoped mutating.
 
 `status --json` includes a `fonts` report with `source`, `faces`,
 `face_count`, `families`, `family_count`, `family_names`, `ninocut_fonts`,
 `sources`, and optional `error`. Default source is `system+bundled`; override
-is `NINOCUT_FONTS`. An invalid explicit `NINOCUT_FONTS` directory makes render/
-inspect fail typed `invalid_argument`, while `status` still succeeds with
-`fonts.error` set.
+is `NINOCUT_FONTS`. An invalid explicit `NINOCUT_FONTS` directory makes
+render/inspect/`font list` fail typed `invalid_argument`, while `status`
+still succeeds with `fonts.error` set.
 
 ### Conventions
 
@@ -276,12 +443,14 @@ Flags: `--content TEXT` (alias `--text`), `--font-family`, `--font-size`,
   `app/<version>/fonts/`, cwd `assets/fonts/`) and the embedded Noto fallback.
   `NINOCUT_FONTS=<dir>` (non-empty) overrides the source: it loads that
   directory plus the embedded fallback. An invalid explicit path (missing dir,
-  no font files/faces, load error) fails render/inspect and other font-loading
-  commands typed `invalid_argument` (exit 2); `status --json` still succeeds
-  with `fonts.source: "NINOCUT_FONTS"`, `ninocut_fonts`, and `fonts.error`.
-  `status --json` reports `source`, `faces`/`face_count`,
+  no font files/faces, load error) fails render/inspect, `font list`, and other
+  font-loading commands typed `invalid_argument` (exit 2); `status --json`
+  still succeeds with `fonts.source: "NINOCUT_FONTS"`, `ninocut_fonts`, and
+  `fonts.error`. `status --json` reports `source`, `faces`/`face_count`,
   `families`/`family_count`, `family_names`, `ninocut_fonts`, `sources`, and
-  optional `error`; `--help` documents the variable.
+  optional `error`; `--help` documents the variable. `font list --contains
+  TEXT` (global) lists real families; `text measure` (global) computes layout,
+  box, bounds, and warnings without rendering (see below).
 - `--font-family` accepts a comma-separated fallback family list (for example
   `"Orbitron, Barlow Condensed, Noto Sans"`). Weight-suffix aliases are
   recognized when the exact family name is absent: `"Orbitron Black"` resolves
@@ -298,6 +467,33 @@ Flags: `--content TEXT` (alias `--text`), `--font-family`, `--font-size`,
 Treat these warnings as defects unless the fallback/truncation is intentional.
 For deterministic renders pin `NINOCUT_FONTS` (or use identical installed fonts
 and build).
+
+**Inspect fonts and measure text without rendering (global, non-mutating):**
+
+```pwsh
+ninocut font list --contains Noto --json
+ninocut font list --json
+ninocut text measure --content "NinoCut" --font-family "Orbitron, Noto Sans" --font-size 72 --font-weight 900 --line-height 1.2 --letter-spacing 0 --align center --max-width 800 --anchor 0.5,0.5 --anchor-mode pivot --json
+ninocut text measure --content "Long paragraph..." --font-size 32 --box-size 400,80 --json
+```
+
+- `font list [--contains TEXT]` loads the same font source as render/inspect
+  and returns `source`, `face_count`, `family_count`, `families` (sorted;
+  case-insensitive substring filter when `--contains` is given), the applied
+  `contains` filter, `ninocut_fonts`, and `sources`. Invalid explicit
+  `NINOCUT_FONTS` fails typed `invalid_argument`. Use it before choosing
+  `--font-family`.
+- `text measure` flags (defaults): `--content TEXT` (required),
+  `--font-family FAMILY` (`sans-serif`), `--font-size PX` (`16`),
+  `--font-weight N` (`400`), `--line-height F` (`1.2`),
+  `--letter-spacing PX` (`0`), `--align left|center|right|justify` (`left`),
+  `--max-width PX` (optional), `--box-size auto|W,H` (`auto`),
+  `--anchor X,Y` (`0,0`), `--anchor-mode legacy|pivot` (`legacy`).
+- `text measure` returns measured layout (width/height, line boxes, warnings),
+  the effective box (mode auto/fixed, width/height, measured width/height),
+  `local_bounds` placed with `--anchor` under the selected legacy or pivot
+  formula, clipped line count, and warnings (`missing_font`,
+  `missing_glyph`, `text_truncated`). It never rasterizes or writes files.
 
 ### Vector paths: normalized box, fill-rule aliases, gradients
 
@@ -467,6 +663,30 @@ ninocut animation clip import title --file .\intro-clip.json --replace --session
 ninocut animation channel set-keyframes title intro --path opacity --file .\opacity-keys.json --create --session-id <ID> --json
 ```
 
+### Evaluate animation without rendering: `animation evaluate`
+
+```pwsh
+ninocut animation evaluate title --frame 15 --session-id <ID> --json
+ninocut animation evaluate title --clip intro --frame 15 --path opacity --session-id <ID> --json
+ninocut animation evaluate title --clip intro --time 1/2 --fps 30 --session-id <ID> --json
+```
+
+`animation evaluate <NODE> [--clip ID] [--path PATH] [--frame N|--time TIME]
+[--fps RATE] [--project FILE] --session-id <ID> --json` samples animation
+deterministically without rendering (`animation.evaluate`, session-scoped,
+non-mutating). `--frame` and `--time` conflict (default frame 0, project fps or
+`--fps`); `--project FILE` selects a session-contained project. Without
+`--clip`, it evaluates the node's active scene animation at the timeline
+frame/time (all active clips merged, same as rendering). With `--clip ID`, it
+evaluates only that clip at the timeline time: active over the inclusive range
+`[start, start+duration]`; inactive returns `active: false` with empty
+`values`; active returns clip-local time and values. Keyframes are
+clip-relative, so **values are evaluated at `timeline_time - clip.start`**;
+the reported time/frame is the timeline position. `--path` filters to one exact
+property path. The payload includes the node, whether it is animated, the
+evaluated frame/time, clip/active metadata, and `values` keyed by canonical
+property path (e.g. `opacity`, `transform.position`).
+
 ### Channel modifiers
 
 ```pwsh
@@ -509,9 +729,10 @@ combinations typed (never silently changes format):
 | --- | --- | --- | --- |
 | `.mp4` | range or single frame | H.264 + AAC-LC (or PCM) | `--split` allowed; audio/normalize controls apply |
 | `.png` | exactly one frame | PNG RGBA8, silent | rejects ranges/audio; no split |
+| `.jpg` / `.jpeg` | exactly one frame | JPEG still, silent | rejects ranges/audio; no split; `--video-quality 1..=100` controls JPEG quality when given, otherwise the resolved default/preset applies (default 85; see `encoding.video_quality`) |
 | `.webm` | range or single frame | VP9 + Opus, or silent VP9 | single-process only; `--split` rejected |
-| `.gif` | range or single frame | animated GIF, loop infinite, silent | rejects explicit `--audio`, `--normalize-audio`, `--split`; quantized palette/1-bit alpha |
-| `.webp` | exactly one frame | lossless WebP still, silent | single frame only; no audio/split |
+| `.gif` | range or single frame | animated GIF, loop infinite, silent | rejects explicit `--audio`, `--normalize-audio`, `--audio-bitrate`, `--split`; quantized palette/1-bit alpha |
+| `.webp` | exactly one frame | lossless WebP still, silent | single frame only; rejects `--audio`, `--normalize-audio`, `--audio-bitrate`, `--split` |
 
 `--frame N` or `--frames START:END` (end-exclusive); `--fps RATE` integer or
 rational (defaults project fps); `--width`/`--height` override output size.
@@ -519,15 +740,15 @@ rational (defaults project fps); `--width`/`--height` override output size.
 | Flag | Meaning |
 | --- | --- |
 | `--quality final|preview|draft` | Resolution/quality preset (see table below) |
-| `--video-quality 1..=100` | Override H.264 quality (higher = better/larger; maps to QP = 51 - floor(q*50/100), so 85->9, 60->21, 40->31; 100->1) |
+| `--video-quality 1..=100` | Override H.264 quality (higher = better/larger; QP = 51 - floor(q*50/100), so 85->9, 60->21, 40->31; 100->1) and JPEG quality for `.jpg`/`.jpeg` output (used directly; otherwise resolved encoding default/preset applies, default 85) |
 | `--audio-bitrate <KBPS>` | Override AAC bitrate; range 16..=192 kbps (`invalid_argument` outside range) |
 | `--encoding-preset web|balanced|high` | Exact mapping `(video quality, AAC kbps)`: `web` = (55, 96), `balanced` = (70, 128), `high` = (85, 168). Explicit `--video-quality`/`--audio-bitrate` override the corresponding value. |
-| `--dry-run` | Validate session/project/range/format/audio plan/encoding/fonts and return the render plan with `dry_run: true`; no media written, no directories created |
+| `--dry-run` | Validate session/project/range/format/audio plan/encoding/fonts; return the render plan with `dry_run: true` and `warnings` (empty for a valid plan; invalid combinations fail typed); no media written, no directories created |
 | `--strict-warnings` (alias `--fail-on-warning`) | Any render warning makes the command exit non-zero with a typed error carrying the warnings; incomplete output is removed/never published |
-| `--normalize-audio` | Deterministic LUFS-targeted gain normalization before AAC encoding (MP4; rejected/not applicable for `.gif`) |
+| `--normalize-audio` | Deterministic LUFS-targeted gain normalization before audio encode (MP4 AAC or WebM Opus; rejected for `.gif`/`.webp`) |
 | `--target-lufs <LUFS>` | Target loudness for normalization, default `-14`, valid `-70..=-5`; peak ceiling is `-1 dBFS` |
 | `--backend auto|cpu|gpu` | `cpu` is the deterministic reference; `auto` tries GPU and falls back; `gpu` reports `gpu_cpu_fallback` when a frame must use CPU (gradients/masks/text/effects etc.) |
-| `--audio WAV` | External PCM16 WAV soundtrack for MP4; replaces automatic timeline audio mix when supplied |
+| `--audio WAV` | External PCM16 WAV soundtrack for MP4 or WebM; replaces automatic timeline audio mix when supplied (rejected for `.gif`, `.png`, `.jpg`/`.jpeg`, `.webp`) |
 | `--split N` (alias `--split-jobs`) | Render frames across N parallel worker processes and merge in order (MP4 only; rejected for `.webm`, `.gif`, `.webp`, `.png`) |
 | `--clip ID` | Render one timeline clip (range relative to the clip); not with `--split` |
 | `--effect-plugin ID [--effect-params JSON]` | Apply an installed WASM effect plugin to every frame; not with `--split` |
@@ -552,11 +773,12 @@ Every render summary includes `format`, `video_codec`, and `audio_codec` plus
 `output`, optional `clip`, `frames`, `width`, `height`, `fps`, `backend`,
 `warnings`, split metadata when split, `limiter`, `encoding`, and optional
 `audio` (silent outputs have no audio codec/audio block). `render start
---dry-run` validates project/session/range/format/audio plan/encoding/fonts and
-returns the planned resolution, fps, frame count, output extension/codecs,
-encoding plan, audio plan, font source, and warnings with `dry_run: true`
-without writing media or creating output directories. Use it before real
-renders to catch format/flag/audio/font errors.
+--dry-run` validates project/session/range/format/audio plan/encoding/fonts;
+on success it returns the planned resolution, fps, frame count, output
+extension/codecs, encoding plan, audio plan, font source, and `warnings`
+(empty for a valid plan) with `dry_run: true` without writing media or
+creating output directories; invalid combinations fail typed before a render.
+Use it before real renders to catch format/flag/audio/font errors.
 
 **File size expectations**: the native H.264 baseline at final quality is
 high-bitrate; 1080p60 for 10 seconds at final can be on the order of 100+ Mbit/s
@@ -574,14 +796,15 @@ fails typed and does not leave incomplete output behind.
 
 **Split rendering**: `--split N` (2-32) runs N worker processes over frame
 ranges and merges frames in order; it requires MP4 output, at least N frames,
-and does not support `--clip` or `--effect-plugin`. WebM, GIF, WebP, and PNG
-outputs are single-process (`--split` rejected). Workers honor preview/draft
+and does not support `--clip` or `--effect-plugin`. WebM, GIF, WebP, PNG,
+and JPEG (`.jpg`/`.jpeg`) outputs are single-process (`--split` rejected). Workers honor preview/draft
 scaling, each needs its own memory/CPU (and in-memory cache), and the summary
 reports `split_jobs`/`split_chunks`/`split_workers`/`split_devices`. For GPU
 workers set `NINOCUT_GPU_DEVICES` (comma-separated adapter names or indices).
-Do not over-subscribe RAM/CPU. GIF/WebP codec limits (GIF 4096 frames/16M
-pixels/256 MiB, 1-bit alpha, quantized palette; WebP lossless still/first-frame
-decode) are in `docs/codecs.md`.
+Do not over-subscribe RAM/CPU. JPEG/GIF/WebP codec limits (JPEG single frame/bounded dimensions/bytes;
+GIF 4096 frames/16M pixels/256 MiB, 1-bit alpha, quantized palette; WebP
+lossless still/first-frame decode) are in `docs/codecs.md` and `codec
+capabilities --json`.
 
 ### Linear-light compositing (important for opacity/colors)
 
@@ -635,16 +858,17 @@ ninocut audio analyze .\kick.wav --session-id <ID> --json
   Engine validation: duration 0.01–30 s, frequency/end-frequency 1–20000 Hz,
   amplitude 0–1, sustain 0–1, attack/decay/release 0–30 s, pan -1..1, sample rate
   8000–192000. Noise/presets are deterministic from `--seed`.
-- `audio analyze <FILE>` accepts WAV, MP3, and FLAC files plus decoded audio
-  streams from MP4, AVI, WebM, and Matroska containers. It reports sample
-  rate/channels/duration, peak/RMS dBFS (floor -120), integrated LUFS (ITU-R
-  BS.1770-style K-weighted, 400 ms blocks, 75% overlap, -70 LUFS absolute
-  gate, -10 LU relative gate; null if <400 ms or silent), clipped sample count
-  (samples with abs >= 1.0), and a clipping flag.
+- `audio analyze <FILE>` accepts WAV, MP3, FLAC, and Ogg Opus/Vorbis files
+  plus decoded audio streams from MP4, AVI, WebM, and Matroska containers. It
+  reports sample rate/channels/duration, peak/RMS dBFS (floor -120), integrated
+  LUFS (ITU-R BS.1770-style K-weighted, 400 ms blocks, 75% overlap, -70 LUFS
+  absolute gate, -10 LU relative gate; null if <400 ms or silent), clipped
+  sample count (samples with abs >= 1.0), and a clipping flag.
 - `--normalize-audio` is deterministic **gain + peak ceiling**, not a dynamic
   multiband limiter or compressor: it computes the scalar gain toward
   `--target-lufs` (default -14), caps it so peak stays at or below -1 dBFS, and
-  clamps. Silent/too-short audio has no integrated loudness and is unchanged.
+  clamps. It applies to MP4/WebM audio and is rejected for GIF/WebP silent
+  outputs. Silent/too-short audio has no integrated loudness and is unchanged.
   Leave headroom for AAC's ~0.15 dB peak rise.
 - **Bring-your-own-WAV workflow**: generate music/stems in an external tool as
   PCM16 WAV inside the session folder (or synthesize SFX with `audio synth`),
@@ -656,16 +880,24 @@ ninocut audio analyze .\kick.wav --session-id <ID> --json
   for an external WAV soundtrack. For sculpted SFX, synth → analyze → import →
   place on audio track.
 
-### Codec commands (M24)
+### Codec commands (M24-M25)
 
-`codec capabilities --json` is global (no session) and reports formats,
-encode/decode availability, limits, and `render_outputs`. All other codec
-commands require `--session-id <ID>` and session-contained paths. Full matrix
-and limits live in `docs/codecs.md`; key commands:
+`codec capabilities --json` is global (no session, non-mutating) and reports
+formats (including JPEG, Ogg Opus, Ogg Vorbis decode-only), encode/decode
+availability, limits, and `render_outputs` (including `.jpg`/`.jpeg`). All
+other codec commands require `--session-id <ID>`, keep paths inside the
+session folder, and write outputs atomically; `codec probe` is read-only.
+Full matrix and limits live in `docs/codecs.md`:
 
 ```pwsh
 ninocut codec capabilities --json
-ninocut codec probe .\media.gif --session-id <ID> --json
+ninocut codec probe .\media.ogg --session-id <ID> --json
+ninocut codec jpeg .\frame.png .\frame.jpg --quality 85 --session-id <ID> --json
+ninocut codec jpeg .\frame.jpg .\frame.png --session-id <ID> --json
+ninocut codec ogg .\sound.wav .\sound.ogg --quality 80 --session-id <ID> --json
+ninocut codec ogg .\sound.ogg .\sound.wav --session-id <ID> --json
+ninocut codec convert .\frame.png .\frame.webp --session-id <ID> --json
+ninocut codec convert .\sound.wav .\sound.mp3 --bitrate 192 --session-id <ID> --json
 ninocut codec gif .\frames .\anim.gif --fps 30 --session-id <ID> --json
 ninocut codec gif .\frames .\once.gif --fps 30 --once --session-id <ID> --json
 ninocut codec webp .\frame.png .\frame.webp --session-id <ID> --json
@@ -674,9 +906,36 @@ ninocut codec mp3 .\sound.wav .\sound.mp3 --bitrate 192 --session-id <ID> --json
 ninocut codec mp3 .\sound.mp3 .\sound.wav --session-id <ID> --json
 ninocut codec flac .\sound.wav .\sound.flac --session-id <ID> --json
 ninocut codec flac .\sound.flac .\sound.wav --session-id <ID> --json
+ninocut codec frames .\still.jpg .\frames-out --session-id <ID> --json
 ninocut codec frames .\anim.gif .\frames-out --session-id <ID> --json
 ```
 
+- `codec probe` reports `format` (png, png-sequence, gif, webp, jpeg, wav, avi,
+  mp4, mp3, flac, ogg, webm, matroska, unknown; unknown files are reported,
+  not rejected by probe) and adds an additive `info` object from `MediaInfo`:
+  container, width/height, frame rate/count, `duration_ms`,
+  `has_video`/`has_audio`, audio sample rate/channels/sample frames/duration,
+  optional codec labels (fields absent/null when not derivable).
+- `codec jpeg <input> <output> [--quality 1..=100 default 85]`: PNG <-> JPEG
+  still (output extension chooses direction); grayscale decode expands to
+  RGBA8; malformed input typed. JPEG is bounded (dimensions/pixels/bytes).
+- `codec ogg <input> <output> [--quality 1..=100 default 80]`: WAV -> Ogg
+  Opus (`.ogg`/`.opus`) or Ogg Opus/Vorbis -> WAV. Opus encode requires
+  48 kHz mono/stereo PCM16, uses 20 ms CELT-only frames and the native Opus
+  bitrate mapping (mono 24-96 kbps, stereo 32-160 kbps), and is deterministic;
+  Opus decode handles pre-skip. Vorbis decoding is pure-Rust Symphonia to
+  PCM16 mono/stereo; **Vorbis encoding is not supported** (typed `unsupported`
+  -> exit 10). Unknown Ogg codecs fail typed `unsupported`.
+- `codec convert <input> <output> [--quality 1..=100] [--bitrate KBPS]`:
+  session-scoped atomic single-file conversion, output format from extension.
+  Image inputs: PNG/JPEG/WebP/GIF (first frame); image targets: PNG/JPEG/WebP.
+  Audio inputs: WAV/MP3/FLAC/Ogg Opus/Ogg Vorbis; audio targets: WAV/MP3/FLAC/
+  Ogg Opus. Defaults: JPEG quality 85, Ogg Opus quality 80, MP3 bitrate 192
+  (range 32..=320). `--quality` is valid only for JPEG/Ogg Opus targets;
+  `--bitrate` only for MP3 targets; inapplicable flags and unsupported
+  input/target combinations fail typed `invalid_argument` with no partial
+  output. The payload reports input/output formats, format details, and output
+  bytes.
 - `codec gif <input-dir> <output.gif> [--fps RATE default 30] [--once]`: PNG
   sequence -> animated GIF; default infinite loop, `--once` plays once;
   palette is deterministically quantized and alpha thresholded at 128.
@@ -684,15 +943,28 @@ ninocut codec frames .\anim.gif .\frames-out --session-id <ID> --json
   (first frame only); `codec mp3 <input> <output> [--bitrate KBPS default 192,
   range 32..=320]`: WAV <-> MP3 CBR (no gapless trim); `codec flac <input>
   <output>`: WAV <-> lossless PCM16 FLAC (mono/stereo 8-96 kHz, exact).
-- `codec probe` identifies png, png-sequence, gif, webp, wav, avi, mp4, mp3,
-  flac, webm, matroska, unknown. `codec frames` decodes GIF/WebP/AVI/MP4/WebM
-  (and Matroska subset) to a PNG sequence; `--audio WAV` extracts audio where
-  present. Existing `codec h264|webm|mp4|avi|apng` stay available.
-- GIF/WebP assets are first-frame images for image nodes and timeline image
-  clips; MP3/FLAC audio is supported in timeline mixing and `audio analyze`.
-  GIF/WebP still limitations: GIF alpha threshold/quantized palette, WebP
-  lossless still encode/first-frame decode; MP3 CBR/no gapless trim; FLAC
+- `codec frames` decodes GIF/WebP/JPEG/AVI/MP4/WebM (and Matroska subset) to a
+  PNG sequence; JPEG yields exactly one frame; `--audio WAV` extracts audio
+  where present. Audio-only Ogg is not applicable to `codec frames` and
+  returns a typed error. Existing `codec h264|webm|mp4|avi|apng` stay
+  available.
+- JPEG/Ogg/Opus/Vorbis limits are bounded (JPEG dimensions/pixels/bytes; Ogg
+  pages/bytes/PCM samples; exact numeric limits in `codec capabilities
+  --json`). Unsupported natively: VP8, AV1, HEVC, ProRes, Vorbis encoding,
+  HE-AAC/SBR, animated WebP encoding, hardware codecs.
+- GIF/WebP/JPEG assets are still/first-frame images for image nodes and
+  timeline image clips; MP3/FLAC and Ogg Opus/Vorbis audio is supported in
+  timeline mixing, `timeline audio`, and `audio analyze`. GIF/WebP/JPEG
+  limitations: GIF alpha threshold/quantized palette, WebP lossless still
+  encode/first-frame decode, JPEG bounded still; MP3 CBR/no gapless trim; FLAC
   PCM16 mono/stereo 8-96 kHz exact.
+
+### Timeline audio formats and timeline commands
+
+Timeline audio mixing and `audio analyze` accept WAV, MP3, FLAC, and Ogg
+Opus/Vorbis audio assets (plus decoded container audio for analysis). Ogg
+Opus/Vorbis `.ogg`/`.opus` assets are imported with `asset import` and placed on
+audio tracks like WAV. The mixer behavior is documented above.
 
 ### Timeline commands (for audio/video overlays)
 
@@ -720,9 +992,10 @@ WebP outputs are silent.
   with `--node`, `--start`, `--duration`, plus preset-specific flags).
   `project run-script` is a typed `not_implemented` stub because the embedded
   JavaScript runtime was removed.
-- Assets (M24): supported extensions `png`, `gif`, `webp`, `glb`, `gltf`,
-  `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`. GIF/WebP decode as the first
-  frame for `image` nodes and timeline image clips; MP3/FLAC are audio assets
+- Assets (M25): supported extensions `png`, `gif`, `webp`, `jpg`, `jpeg`,
+  `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`, `ogg`, `opus`.
+  GIF/WebP decode as the first frame and JPEG as its still frame for `image`
+  nodes and timeline image clips; MP3/FLAC and Ogg Opus/Vorbis are audio assets
   for timeline mixing, `timeline audio`, and `audio analyze`. Other extensions
   fail `invalid_argument` on import/relink and report
   `unsupported_asset_extension` in `project validate`. `asset import SOURCE --id ID [--filename NAME] [--overwrite]`
@@ -795,6 +1068,14 @@ ninocut inspect --frame 30 --evidence .\evidence --backend cpu --session-id <ID>
   up to 64 issue crops, optional `difference.png`, metrics, and relative links.
 - Compare like with like: same backend, dimensions, frame rate, and assets.
   Use `--backend cpu` for reference parity claims.
+- `animation evaluate NODE [--clip ID] [--path PATH] [--frame N|--time TIME]
+  [--fps RATE] [--project FILE]` samples one node's animation at timeline
+  frame/time (or one clip with clip-local evaluation) without rendering; use it
+  for exact values, then `inspect --frame --values` for all nodes.
+- `codec probe <file>` adds `info` media metadata (container, dimensions,
+  frame rate/count, duration, audio sample rate/channels/sample frames,
+  `has_video`/`has_audio`, optional codec labels) alongside `format`;
+  `codec capabilities --json` lists formats, limits, and render outputs.
 
 ### Checkpoints
 
@@ -807,24 +1088,31 @@ the snapshot hash validates. They are the only history persistence format.
 
 ### Errors and exit codes
 
-| Exit | Typical error code | Meaning |
+| Exit | Error code | Meaning |
 | --- | --- | --- |
-| 0 | — | success (`ok: true`) |
-| 2 | `invalid_argument` | malformed flags/values, out-of-range input, bad easing/value/path |
-| 20 | `not_found` | missing node/clip/track/mask/asset/project |
-| 30 | `invalid_state` | missing/conflicting session, duplicate ID, out-of-session state, conflicting edits |
-| 40 | `io` | filesystem read/write failure |
-| 50 | `internal` | internal error |
-| 10 | `not_implemented` | intentionally unimplemented stub (e.g. `project run-script`) |
+| 0 | — | success (`ok: true`); also `--help`/`--version` |
+| 2 | `invalid_argument` | malformed/out-of-range flags or values, bad JSON/IDs/easing, clap usage errors (JSON mode still emits one `invalid_argument` envelope with command `cli`), codec decode/encode/limit errors, render codec `unsupported` |
+| 10 | `not_implemented` | intentional stubs (`project run-script`, removed `plugin marketplace-publish`) and codec-command `CodecError::unsupported` (unsupported format/codec, Vorbis encoding, unknown Ogg codec) |
+| 20 | `not_found` | missing node/clip/track/mask/asset/project/capability; unknown or inactive session ID |
+| 30 | `invalid_state` | missing `--session-id`, path outside session folder, duplicate IDs, conflicting session/state/edits |
+| 40 | `io` | filesystem read/write failure (including codec `io`) |
+| 50 | `internal` | internal error, including render encode failures |
 
-In JSON mode stdout is exactly one envelope; diagnostics also appear in
-`error`/`warnings`. Never ignore warnings: `--strict-warnings` turns any render
-warning into a non-zero typed failure and removes incomplete output.
+Codec nuance: codec CLI commands (`codec jpeg|ogg|convert|...`) map
+`CodecError::Unsupported` to `not_implemented` (exit 10) and `io` to `io`
+(exit 40); render-time codec `unsupported` maps to `invalid_argument` (2), and
+render codec encode failure to `internal` (50). In JSON mode stdout is exactly
+one envelope; diagnostics also appear in `error`/`warnings`. Never ignore
+warnings: `--strict-warnings` turns any render warning into a non-zero typed
+failure and removes incomplete output.
 
 ### Common pitfalls and fixes
 
 - **Missing session** → start a session in an existing folder and pass
-  `--session-id <ID>`; only the global commands listed in §2 skip it.
+  `--session-id <ID>`; only the global commands listed in §2 skip it (including
+  `font list`, `text measure`, `codec capabilities`). A missing flag is
+  `invalid_state` (30); an unknown/inactive ID is `not_found` (20); paths
+  outside the session folder are `invalid_state` (30).
 - **Path outside session folder** → keep projects, assets, markup/commands
   files, and outputs inside the session folder.
 - **Anchored box is offset** → you are in legacy double-anchor mode; use
@@ -863,17 +1151,22 @@ warning into a non-zero typed failure and removes incomplete output.
 - **Unsupported format/flag combo** → extension chooses render format; never
   assume a silent fallback. Use `.mp4` for split/audio work, `.webm` for
   VP9/Opus single-process, `.gif` for silent animated output, `.webp` for a
-  single lossless still. Read `docs/codecs.md` and the typed error.
+  single lossless still, `.png`/`.jpg`/`.jpeg` for one silent still frame.
+  Read `docs/codecs.md` and the typed error.
 - **Bulk import rejected** → `node import` accepts complete Node JSON (array
   or `{"nodes":[...]}`); existing IDs need `--replace`; `animation clip
   import` needs full AnimationClip JSON; `set-keyframes` expects tagged
   Keyframe JSON with strictly increasing rational times and preserves channel
   modifiers. Validate via `project validate --stats` after import.
 - **Codec conversion fails or looks wrong** → check `codec capabilities`,
-  `codec probe`, and `docs/codecs.md` limits. GIF is quantized with 1-bit
-  alpha; WebP assets/decode use first frame; MP3 is CBR with no gapless trim;
-  FLAC is PCM16 mono/stereo 8-96 kHz exact; supported asset extensions are
-  png/gif/webp/glb/gltf/mp4/webm/avi/wav/mp3/flac.
+  `codec probe` (now with `info` metadata), and `docs/codecs.md` limits. GIF
+  is quantized with 1-bit alpha; WebP assets/decode use first frame; JPEG is a
+  bounded still; Ogg Opus encode needs 48 kHz mono/stereo PCM16 and Vorbis
+  encoding is unsupported (decode only); `codec convert` rejects
+  inapplicable flags and unsupported input/target pairs with no partial
+  output; MP3 is CBR with no gapless trim; FLAC is PCM16 mono/stereo 8-96 kHz
+  exact. Supported asset extensions are
+  png/gif/webp/jpg/jpeg/glb/gltf/mp4/webm/avi/wav/mp3/flac/ogg/opus.
 - **Audio missing or clipped** → check `timeline audio` (speed ≠ 1 is skipped
   with `timeline_audio_speed`; muted/solo filtering; linear pan/fades; mix
   clamps ±1). Use `--normalize-audio --target-lufs -14` (gain + -1 dBFS
@@ -980,6 +1273,16 @@ evidence if needed.
   fields: `source`, `faces`, `face_count`, `families`, `family_count`,
   `family_names`, `ninocut_fonts`, `sources`, optional `error`. `--help`
   documents the env var.
+- `font list [--contains TEXT]` (global, non-mutating) loads the same source
+  and returns `source`, `face_count`, `family_count`, sorted `families`
+  (case-insensitive substring filtered when `--contains` is set), applied
+  `contains`, `ninocut_fonts`, and `sources`. Invalid explicit
+  `NINOCUT_FONTS` fails typed `invalid_argument`.
+- `text measure` (global, non-mutating) returns measured layout/line boxes,
+  effective box (auto/fixed + measured dimensions), `local_bounds` for the
+  selected legacy/pivot anchor mode, clipped line count, and
+  `missing_font`/`missing_glyph`/`text_truncated` warnings without
+  rasterizing.
 - Deterministic rendering requires identical font bytes on the same machine or
   a pinned `NINOCUT_FONTS` directory. System font sets differ per machine.
 - Comma-separated family fallback lists and weight-suffix aliases
@@ -1042,7 +1345,7 @@ spaces (for example `project.validate` is `ninocut project validate`).
 - Animation: `animation.clip.add`, `animation.clip.remove`,
   `animation.clip.list`, `animation.clip.show`, `animation.clip.update`,
   `animation.clip.duplicate`, `animation.clip.stagger`, `animation.clip.import`,
-  `animation.channel.add`, `animation.channel.remove`,
+  `animation.evaluate`, `animation.channel.add`, `animation.channel.remove`,
   `animation.channel.list`, `animation.channel.shift`,
   `animation.channel.set-keyframes`, `animation.keyframe.add`,
   `animation.keyframe.update`, `animation.keyframe.remove`,
@@ -1060,10 +1363,14 @@ spaces (for example `project.validate` is `ninocut project validate`).
   `inspect`.
 - Checkpoints: `checkpoint.create`, `checkpoint.list`, `checkpoint.restore`,
   `checkpoint.compare`.
-- Codec (M24): `codec.capabilities` (global, no session, non-mutating),
-  `codec.gif`, `codec.webp`, `codec.mp3`, `codec.flac`, `codec.probe`,
-  `codec.frames`, `codec.h264`, `codec.webm`, `codec.mp4`, `codec.avi`,
-  `codec.apng` (all except `codec.capabilities` are session-required).
+- Fonts/text (M25, global, non-mutating): `font.list`, `text.measure`.
+- Codec (M24-M25): `codec.capabilities` (global, no session, non-mutating),
+  `codec.jpeg`, `codec.ogg`, `codec.convert`, `codec.gif`, `codec.webp`,
+  `codec.mp3`, `codec.flac`, `codec.probe` (non-mutating), `codec.frames`,
+  `codec.h264`, `codec.webm`, `codec.mp4`, `codec.avi`, `codec.apng` (all
+  except `codec.capabilities` are session-required; `codec.jpeg`, `codec.ogg`,
+  `codec.convert`, `codec.gif`, `codec.webp`, `codec.mp3`, `codec.flac`, and
+  `codec.frames` mutate output files).
 - Existing AI helpers: global config/model commands `ai.providers`,
   `ai.models.list`, `ai.models.presets`, `ai.models.install-preset`,
   `ai.models.install`, `ai.models.resolve`; session-required output commands

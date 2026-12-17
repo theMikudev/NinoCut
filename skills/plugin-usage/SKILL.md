@@ -28,18 +28,19 @@ quickstart/template `sdk/README.md` and `sdk/template/`.
 - After copying output the host calls `dealloc` in reverse allocation order:
   output, parameters, input.
 - All plugin registry/marketplace commands are global and need no session id
-  (`version`, `status`, `capabilities`, `codec capabilities`, `session *`,
-  `install`, `uninstall`, `update`, daemon/resource commands, and AI
-  model/config commands are also global). Use `ninocut capabilities --json
-  plugin.list` (or any command path) for authoritative flags, defaults,
-  aliases, and `requires_session`/`mutating` metadata (M24 flags include
-  `aliases`). Project, node (including bulk `node import`/`node query`), asset,
-  animation (including `animation clip import`/`animation channel
-  set-keyframes`), timeline, render, capture, inspect, checkpoint, all codec
-  commands except global `codec capabilities` (`codec gif`, `codec webp`,
-  `codec mp3`, `codec flac`, `codec probe`, `codec frames`, `codec h264`,
-  `codec webm`, `codec mp4`, `codec avi`, `codec apng`), audio synth/analyze,
-  and AI output commands require an active `--session-id <ID>`.
+  (`version`, `status`, `capabilities`, `font list`, `text measure`,
+  `codec capabilities`, `session *`, `install`, `uninstall`, `update`,
+  daemon/resource commands, and AI model/config commands are also global). Use
+  `ninocut capabilities --json plugin.list` (or any command path) for
+  authoritative flags, defaults, aliases, and `requires_session`/`mutating`
+  metadata (flags include `aliases`). Project, node (including bulk `node
+  import`/`node query`), asset, animation (including `animation clip
+  import`/`animation channel set-keyframes`/`animation evaluate`), timeline,
+  render, capture, inspect, checkpoint, all codec commands except global `codec
+  capabilities` (`codec jpeg`, `codec ogg`, `codec convert`, `codec gif`,
+  `codec webp`, `codec mp3`, `codec flac`, `codec probe`, `codec frames`,
+  `codec h264`, `codec webm`, `codec mp4`, `codec avi`, `codec apng`), audio
+  synth/analyze, and AI output commands require an active `--session-id <ID>`.
 
 ## Local plugin workflow
 
@@ -213,17 +214,24 @@ expression nesting up to 64.
 In JSON mode, read the render `warnings` array. Use `render start
 --strict-warnings` (alias `--fail-on-warning`) for deliverables so any warning
 fails typed and removes incomplete output. `--split` cannot be combined with
-`--effect-plugin`, `--clip`, or non-MP4 outputs.
+`--effect-plugin`, `--clip`, or non-MP4 outputs (WebM/GIF/WebP/PNG/JPEG are
+single-process). Plugins are session-scoped (not global).
 
-M24 render formats: extension selects `.mp4` (H.264/AAC or PCM), `.png`
-(single frame), `.webm` (VP9/Opus or silent VP9; single-process), `.gif`
-(animated, silent, no explicit audio/normalize/split), or `.webp`
-(single-frame lossless). Unsupported combinations fail typed. Use `render
-start --dry-run` to validate format/audio plan/encoding/fonts and return a
-`dry_run: true` plan without writing media or creating directories; render
-summaries include `format`, `video_codec`, and `audio_codec`. Codec formats,
-limits, and asset support (`png`, `gif`, `webp`, `glb`, `gltf`, `mp4`, `webm`,
-`avi`, `wav`, `mp3`, `flac`) are documented in `docs/codecs.md`.
+M24/M25 render formats: extension selects `.mp4` (H.264/AAC or PCM), `.png`
+(single frame), `.jpg`/`.jpeg` (single JPEG still frame, silent), `.webm`
+(VP9/Opus or silent VP9; single-process), `.gif` (animated, silent, no
+explicit audio/normalize/audio-bitrate/split), or `.webp` (single-frame
+lossless, silent). Unsupported combinations fail typed. Use `render start
+--dry-run` to validate format/audio plan/encoding/fonts and return a
+`dry_run: true` plan with `warnings` empty on a valid plan (invalid
+combinations fail typed) without writing media or creating directories; render
+summaries include `format`, `video_codec`, and `audio_codec`. Codec commands
+include `codec jpeg`, `codec ogg`, `codec convert`, `codec probe` (format +
+`info` metadata), and session-scoped paths; Vorbis decode is supported but
+Vorbis encoding is not. Codec formats, limits, and asset support (`png`,
+`gif`, `webp`, `jpg`, `jpeg`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`,
+`mp3`, `flac`, `ogg`, `opus`) are documented in `docs/codecs.md`. Global
+`font list`, `text measure`, and `codec capabilities` are non-mutating.
 
 `--effect-params` accepts a JSON object mapping declared names to numbers
 (omitted names use declared defaults; unknown/non-numeric rejected), packed as

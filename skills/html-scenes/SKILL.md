@@ -1,6 +1,6 @@
 ---
 name: ninocut-html-scenes
-description: Author native NinoCut scenes from HTML/CSS, understand the supported subset and warnings, control HTML node anchors/text/size and bulk animation imports (M23/M24), use codec/render formats (M24), and export the current frame as inert HTML with parity metadata.
+description: Author native NinoCut scenes from HTML/CSS, understand the supported subset and warnings, control HTML node anchors/text/size and bulk animation imports, use JPEG/Ogg/convert codecs, font list, text measure and animation evaluate (M23-M25), inspect render formats (PNG/JPEG/MP4/WebM/GIF/WebP), and export the current frame as inert HTML with parity metadata.
 ---
 
 # NinoCut HTML/CSS Scenes
@@ -11,8 +11,9 @@ from `ninocut session start --folder <existing-dir> --json`; pass
 There is no implicit session. Use `--json` and discover flags with
 `capabilities --json [COMMAND]` (for example `capabilities --json
 project.export-html`); `capabilities --json` entries include flag metadata
-including `aliases`. `codec capabilities --json` is global (no session) and
-`docs/codecs.md` documents codec/render/asset support.
+including `aliases`. `font list`, `text measure`, and `codec capabilities
+--json` are global non-mutating commands, and `docs/codecs.md` documents
+codec/render/asset support.
 
 HTML/CSS is an authoring bridge to native layers, not a browser. Unsupported
 properties appear in render/export warnings and parity metadata.
@@ -48,11 +49,15 @@ ninocut node update html-card --markup-file scene.html --size 640,360 --session-
   `families`/`family_count`, `family_names`, `ninocut_fonts`, `sources`, and
   optional `error`. Invalid explicit `NINOCUT_FONTS` directories fail
   render/inspect typed `invalid_argument` while `status` reports the error.
-  Pin `NINOCUT_FONTS` for deterministic typography. Read render warnings;
-  distinct text codes are `missing_font`, `missing_glyph`, `text_truncated`
-  (font fallback/wrapping respects `max_width`; `box_size` absent/auto
-  measures; fixed boxes clip and can emit `text_truncated`). Use `render start
-  --strict-warnings` for deliverables.
+  Pin `NINOCUT_FONTS` for deterministic typography and run `font list
+  --contains TEXT` (global) to see families available to HTML and text nodes.
+  Read render warnings; distinct text codes are `missing_font`,
+  `missing_glyph`, `text_truncated` (font fallback/wrapping respects
+  `max_width`; `box_size` absent/auto measures; fixed boxes clip and can emit
+  `text_truncated`). For native text nodes, `text measure` (global) previews
+  layout, box, `local_bounds`, and these warnings without rasterizing; it does
+  not perform HTML/CSS layout. Use `render start --strict-warnings` for
+  deliverables.
 - Namespaced/unsupported CSS and HTML parse/layout issues appear in compile/
   render warnings. JS was removed in M13; `project run-script` is a typed
   `not_implemented` stub. Use HTML/CSS, native presets, and forced interaction
@@ -176,18 +181,24 @@ M19 engine features are integrated as follows:
   `animation clip import`, and `animation channel set-keyframes` accept full
   validated JSON (complete Node/AnimationClip/Keyframe serialization) in one
   atomic save.
-- **M24 asset/render coverage:** accepted asset extensions include `png`, `gif`,
-  `webp`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`; GIF/WebP
-  decode as first-frame images where image/clip assets are used (HTML markup
-  URL images remain unsupported). Render outputs include `.mp4` (H.264/AAC or
-  PCM), `.png` (one frame), `.webm` (VP9/Opus or silent VP9; single-process),
-  `.gif` (animated, silent), `.webp` (single-frame lossless); extension selects
-  format and unsupported combinations fail typed. `render start --dry-run`
-  validates format/audio plan/encoding/fonts and returns a `dry_run: true`
-  plan without writing files/directories; summaries include `format`,
-  `video_codec`, and `audio_codec`. Codec helpers: `codec capabilities`
-  (global), `codec gif`, `codec webp`, `codec mp3`, `codec flac`, `codec
-  probe`, `codec frames` (see `docs/codecs.md`).
+- **M24/M25 asset/render coverage:** accepted asset extensions include `png`,
+  `gif`, `webp`, `jpg`, `jpeg`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`,
+  `mp3`, `flac`, `ogg`, `opus`; GIF/WebP/JPEG decode as first/still-frame
+  images where image/clip assets are used (HTML markup URL images remain
+  unsupported). Render outputs include `.mp4` (H.264/AAC or PCM), `.png` (one
+  frame), `.jpg`/`.jpeg` (one JPEG still frame, silent), `.webm` (VP9/Opus or
+  silent VP9; single-process), `.gif` (animated, silent), `.webp`
+  (single-frame lossless); extension selects format and unsupported
+  combinations fail typed. `render start --dry-run` validates format/audio
+  plan/encoding/fonts and returns a `dry_run: true` plan with `warnings`
+  empty on a valid plan (invalid combinations fail typed) without writing
+  files/directories; summaries include `format`, `video_codec`, and
+  `audio_codec`. Codec helpers: `codec capabilities` (global), `codec jpeg`,
+  `codec ogg`, `codec convert`, `codec gif`, `codec webp`, `codec mp3`,
+  `codec flac`, `codec probe` (format + `info` metadata), `codec frames`
+  (JPEG -> one PNG frame; audio-only Ogg is a typed error). `font list`
+  enumerates families; `text measure` previews native text layout; `animation
+  evaluate` samples one node/clip without rendering. See `docs/codecs.md`.
 - **Timeline transitions:** `slide` shifts the overlay tile by
   `(1 - visible) * target_width` without opacity multiplication;
   `dip_to_color` includes the opaque black backdrop and `opacity * visible` in

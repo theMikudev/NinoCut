@@ -7,6 +7,83 @@ may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- M25 open codecs, precision inspection commands, and zero-trial skills
+  (ADR 0025):
+  - Pure-Rust, bounded JPEG still encode/decode (quality 1..=100, CLI default
+    85; grayscale expands to RGBA8; malformed input typed), `ContainerFormat`
+    JPEG probing, session-scoped atomic `codec jpeg <input> <output>
+    [--quality 1..=100]` PNG <-> JPEG conversion, and `codec frames` JPEG
+    decoding to one PNG frame.
+  - Deterministic pure-Rust Ogg page muxer/parser (CRC32, lacing, BOS/EOS,
+    serial, granule positions, bounded pages/bytes) with Ogg Opus encode
+    (48 kHz mono/stereo PCM16, library quality 0..=100, CLI default 80, 20 ms
+    CELT-only frames, `OpusHead`/`OpusTags`, deterministic output), Ogg Opus
+    decode (pre-skip, bounded), and pure-Rust Symphonia Ogg Vorbis decode
+    (PCM16 mono/stereo, bounded); `decode_ogg` auto-detects Opus/Vorbis and
+    unknown Ogg codecs fail typed `unsupported`. Vorbis encoding remains
+    unsupported. Session-scoped atomic `codec ogg <input> <output>
+    [--quality 1..=100]` converts WAV -> Ogg Opus (`.ogg`/`.opus`) and Ogg
+    Opus/Vorbis -> WAV; `ContainerFormat` Ogg probing reports sample
+    rate/channels.
+  - Session-scoped atomic `codec convert <input> <output> [--quality 1..=100]
+    [--bitrate KBPS]`: still-image conversion among PNG/JPEG/WebP targets from
+    PNG/JPEG/WebP/GIF (first frame), and audio conversion from
+    WAV/MP3/FLAC/Ogg Opus/Vorbis to WAV/MP3/FLAC/Ogg Opus. Defaults: JPEG
+    quality 85, Ogg Opus quality 80, MP3 bitrate 192 (32..=320); `--quality`
+    only applies to JPEG/Ogg targets and `--bitrate` only to MP3;
+    inapplicable flags and unsupported input/target combinations fail typed
+    `invalid_argument` with no partial output.
+  - `codec probe` adds an additive `info` object from `MediaInfo`
+    (container, dimensions, frame rate/count, duration, has_video/has_audio,
+    audio sample rate/channels/sample frames/duration, optional codec labels)
+    while keeping `format`; `codec capabilities` reports JPEG and Ogg formats
+    (Ogg Vorbis decode-only) and `.jpg`/`.jpeg` render output.
+  - Render output accepts `.jpg`/`.jpeg` for single-frame silent JPEG stills
+    (`--video-quality 1..=100` controls JPEG quality when given; otherwise the
+    resolved encoding default/preset applies, default 85). Engine asset support
+    adds `jpg`/`jpeg` still images and `ogg`/`opus` audio (Ogg Opus/Vorbis
+    decode) for asset import/relink/validate, image nodes/timeline image
+    clips, timeline audio mixing, `timeline audio`, and `audio analyze`.
+  - Global non-mutating `font list [--contains TEXT]` loads the render font
+    source and returns `source`, `face_count`, `family_count`, sorted
+    (optionally case-insensitive substring-filtered) `families`, applied
+    `contains`, `ninocut_fonts`, and `sources`; invalid explicit
+    `NINOCUT_FONTS` fails typed `invalid_argument`.
+  - Global non-mutating `text measure` (`--content`, `--font-family`,
+    `--font-size`, `--font-weight`, `--line-height`, `--letter-spacing`,
+    `--align`, `--max-width`, `--box-size auto|W,H`, `--anchor X,Y`,
+    `--anchor-mode legacy|pivot`) returns measured layout/line boxes,
+    effective box, `local_bounds`, clipped line count, and
+    `missing_font`/`missing_glyph`/`text_truncated` warnings without
+    rasterizing.
+  - Session-scoped non-mutating `animation evaluate <NODE> [--clip ID]
+    [--path PATH] [--frame N|--time TIME] [--fps RATE] [--project FILE]`
+    samples active scene animation at a timeline frame/time or one clip over
+    its inclusive range (clip-local values subtract clip start; inactive clips
+    return empty values), with optional exact path filter.
+  - Capabilities add implemented paths `codec.jpeg`, `codec.ogg`,
+    `codec.convert`, `font.list`, `text.measure`, and `animation.evaluate`
+    with global non-mutating classification for `font.list`/`text.measure`
+    and non-mutating session classification for `codec.probe` and
+    `animation.evaluate`.
+  - `skills/editor-cli/SKILL.md` opens with a zero-trial playbook: first
+    discovery commands, copy-paste minimal project -> node/text -> animation
+    -> audio -> render workflow, decision trees (anchor mode, animation value
+    kind, codec/command), exact error/exit-code table derived from the CLI
+    source, and common pitfalls. All eight skills, `skills/README.md`,
+    `docs/codecs.md`, `docs/editor-cli.md`, README, ROADMAP, SECURITY/security
+    docs, and `crates/ninocut-codec/README.md` updated; exactly eight
+    `SKILL.md` files remain and the capability-path index covers every
+    implemented path (including the six M25 paths).
+  - Reconciled M23/M24 documentation inaccuracies: capabilities filter takes a
+    single canonical dotted path argument, `render start --dry-run` returns an
+    empty `warnings` array for a valid plan (invalid combinations are typed
+    errors), `--audio`/`--normalize-audio` apply to MP4 and WebM while
+    GIF/WebP reject audio/normalize/audio-bitrate, and codec vs render error
+    exit-code mapping is documented exactly.
+
 ## [1.2.0] - 2026-12-17
 
 ### Added
