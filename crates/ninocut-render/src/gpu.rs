@@ -1,53 +1,146 @@
-//! Headless wgpu renderer.
+//! Headless wgpu renderer for the complete 2D display-list feature set.
 //!
-//! The GPU path rasterizes solid colours, rounded rectangles, ellipses, inside
-//! strokes, images, and affine placements in one full-screen-safe pipeline. It
-//! reports [`RenderError::Gpu`] instead of drawing anything unsupported:
-//! layer clips, non-normal blend modes, effects (blur/shadow), gradients, and
-//! paint groups
-//! make the top-level [`crate::Renderer`] fall back to the CPU reference and
-//! record a machine-readable `gpu_cpu_fallback` warning through
-//! [`crate::Renderer::render_outcome`]. No layer is ever silently skipped
-//! because of an unsupported feature (invisible or fully transparent layers
-//! are skipped by design in both backends).
+//! The GPU path runs every pass through a small set of full-screen WGSL
+//! shaders over linear straight-alpha \`RGBA16F\` working textures and a final
+//! \`RGBA8Srgb\` conversion pass:
+//!
+//! * solid and rounded shapes, ellipses, inside strokes, gradients (linear and
+//!   radial with resolved stop interpolation), images, and vector path fills
+//!   and centered strokes, using the same analytic coverage and affine rules
+//!   as the CPU reference;
+//! * target-space clips, layer masks (rounded rect, ellipse, and polygon with
+//!   feather/invert/opacity and add/subtract/intersect combination), and
+//!   paint groups with offscreen compositing and opacity;
+//! * non-normal blend modes (multiply, screen, add, overlay) through the same
+//!   straight-alpha compositing equations as the CPU reference;
+//! * bounded offscreen effect passes for blur, glow, shadow, and color adjust
+//!   in declaration order, including nested masks/groups/effects. Effect
+//!   scratch textures cover the deterministic layer content support expanded
+//!   by the exact kernel reach (with the same one-pixel right/bottom tail
+//!   extension and target-edge clamping as the CPU bounded path).
+//!
+//! The renderer never silently skips content. Genuinely unsupported inputs
+//! (for example data textures that exceed the device's texture limits, more
+//! than 64 masks on one layer, or GPU validation failures) return an explicit
+//! [\`RenderError::Gpu\`]; the top-level [\`crate::Renderer\`] then reports a
+//! machine-readable \`gpu_cpu_fallback\` warning and produces the CPU reference
+//! frame. Numerical differences from the CPU reference come from half-float
+//! intermediate storage, hardware shader math, and hardware sRGB conversion;
+//! they are deterministic on a fixed adapter/driver and stay within a few
+//! 8-bit code values.
 
 use std::borrow::Cow;
 
 use bytemuck::{Pod, Zeroable};
-use ninocut_core::{BlendMode, Color};
-use crate::display::Affine;
+use ninocut_core::{BlendMode, Color, Rect};
 use wgpu::util::DeviceExt;
 
-use crate::display::{DisplayList, LayerContent, StrokeShape};
-use crate::{Frame, RenderError, RenderResult};
+use crate::display::{
+    Affine, DisplayList, FillRule, Gradient, GradientGeometry, GradientShape, Layer, LayerContent,
+    LayerEffect, LayerMask, MaskCombine, MaskShape, Paint, PathShape, RadialShape, StrokeShape,
+};
+use crate::{
+    blur_reach_pixels, quantize_shadow_offset, Frame, PixelRect, RenderError, RenderResult,
+    MAX_BLUR_RADIUS,
+};
 
-/// Uniform `shape` values understood by `shader.wgsl`.
+const INTERMEDIATE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const DATA_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+const FINAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+const MAX_GPU_GROUP_DEPTH: usize = 8;
+const MAX_GPU_MASKS: usize = 64;
+const MAX_BOX_RADIUS: u32 = 64;
+const MAX_DATA_WIDTH: u32 = 1024;
+
+const BLEND_NORMAL: u32 = 0;
+const BLEND_MULTIPLY: u32 = 1;
+const BLEND_SCREEN: u32 = 2;
+const BLEND_ADD: u32 = 3;
+const BLEND_OVERLAY: u32 = 4;
+
 const SHAPE_ROUNDED_BOX: u32 = 0;
 const SHAPE_ELLIPSE: u32 = 1;
+const SHAPE_PATH_FILL: u32 = 2;
+const SHAPE_PATH_STROKE: u32 = 3;
 
+const PAINT_SOLID: u32 = 0;
+const PAINT_GRADIENT: u32 = 1;
+const PAINT_IMAGE: u32 = 2;
+
+/// Shared uniform layout for every shader pass. All fields are \`vec4\` blocks
+/// so the Rust and WGSL layouts match exactly; unused fields are zeroed.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct LayerUniform {
-    rect: [f32; 4],
+struct ShaderUniform {
+    region: [f32; 4],
+    target: [f32; 4],
+    bounds: [f32; 4],
     color: [f32; 4],
-    viewport: [f32; 2],
-    radius: f32,
-    opacity: f32,
-    matrix: [f32; 4],
-    translation: [f32; 2],
-    shape: u32,
-    stroke: f32,
+    inv_m: [f32; 4],
+    inv_t: [f32; 4],
+    clip: [f32; 4],
+    params: [f32; 4],
+    gradient: [f32; 4],
+    source_region: [f32; 4],
+    target_region: [f32; 4],
+    support: [f32; 4],
+    flags_f: [f32; 4],
+    flags_u: [u32; 4],
+    flags_u2: [u32; 4],
+    flags_u3: [u32; 4],
+    flags_u4: [u32; 4],
+    masks: [[f32; 4]; 320],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PipelineKind {
+    Fill,
+    Paint,
+    Composite,
+    Premultiply,
+    BlurH,
+    BlurV,
+    Unpremultiply,
+    ExtractAlpha,
+    ColorAdjust,
+    Glow,
+    Shadow,
+    Mask,
+    Final,
+}
+
+struct GpuTexture {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    region: PixelRect,
+}
+
+#[derive(Default)]
+struct Arena {
+    textures: Vec<GpuTexture>,
+    buffers: Vec<wgpu::Buffer>,
+    bind_groups: Vec<wgpu::BindGroup>,
 }
 
 #[derive(Debug)]
 pub struct GpuRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    pipeline: wgpu::RenderPipeline,
-    bind_group_layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
-    _white_texture: wgpu::Texture,
-    white_view: wgpu::TextureView,
+    fill_pipeline: wgpu::RenderPipeline,
+    paint_pipeline: wgpu::RenderPipeline,
+    composite_pipeline: wgpu::RenderPipeline,
+    premultiply_pipeline: wgpu::RenderPipeline,
+    blur_h_pipeline: wgpu::RenderPipeline,
+    blur_v_pipeline: wgpu::RenderPipeline,
+    unpremultiply_pipeline: wgpu::RenderPipeline,
+    extract_alpha_pipeline: wgpu::RenderPipeline,
+    color_adjust_pipeline: wgpu::RenderPipeline,
+    glow_pipeline: wgpu::RenderPipeline,
+    shadow_pipeline: wgpu::RenderPipeline,
+    mask_pipeline: wgpu::RenderPipeline,
+    final_pipeline: wgpu::RenderPipeline,
+    dummy_view: wgpu::TextureView,
+    _dummy_texture: wgpu::Texture,
     adapter_name: String,
 }
 
@@ -114,11 +207,11 @@ impl GpuRenderer {
         });
 
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("ninocut layer bind group layout"),
+            label: Some("ninocut pass bind group layout"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -130,7 +223,7 @@ impl GpuRenderer {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
@@ -139,56 +232,139 @@ impl GpuRenderer {
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
                     visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
                     count: None,
                 },
             ],
         });
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("ninocut layer pipeline layout"),
+            label: Some("ninocut pass pipeline layout"),
             bind_group_layouts: &[&bind_group_layout],
             push_constant_ranges: &[],
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ninocut 2d pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: "vs_main",
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: "fs_main",
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-        });
+        let fill_pipeline = create_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            "ninocut fill pipeline",
+            "fs_fill",
+            INTERMEDIATE_FORMAT,
+        );
+        let paint_pipeline = create_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            "ninocut paint pipeline",
+            "fs_paint",
+            INTERMEDIATE_FORMAT,
+        );
+        let composite_pipeline = create_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            "ninocut composite pipeline",
+            "fs_composite",
+            INTERMEDIATE_FORMAT,
+        );
+        let premultiply_pipeline = create_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            "ninocut premultiply pipeline",
+            "fs_premultiply",
+            INTERMEDIATE_FORMAT,
+        );
+        let blur_h_pipeline = create_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            "ninocut blur h pipeline",
+            "fs_blur_h",
+            INTERMEDIATE_FORMAT,
+        );
+        let blur_v_pipeline = create_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            "ninocut blur v pipeline",
+            "fs_blur_v",
+            INTERMEDIATE_FORMAT,
+        );
+        let unpremultiply_pipeline = create_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            "ninocut unpremultiply pipeline",
+            "fs_unpremultiply",
+            INTERMEDIATE_FORMAT,
+        );
+        let extract_alpha_pipeline = create_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            "ninocut alpha extract pipeline",
+            "fs_extract_alpha",
+            INTERMEDIATE_FORMAT,
+        );
+        let color_adjust_pipeline = create_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            "ninocut color adjust pipeline",
+            "fs_color_adjust",
+            INTERMEDIATE_FORMAT,
+        );
+        let glow_pipeline = create_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            "ninocut glow pipeline",
+            "fs_glow",
+            INTERMEDIATE_FORMAT,
+        );
+        let shadow_pipeline = create_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            "ninocut shadow pipeline",
+            "fs_shadow",
+            INTERMEDIATE_FORMAT,
+        );
+        let mask_pipeline = create_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            "ninocut mask pipeline",
+            "fs_mask",
+            INTERMEDIATE_FORMAT,
+        );
+        let final_pipeline = create_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            "ninocut final pipeline",
+            "fs_final",
+            FINAL_FORMAT,
+        );
 
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("ninocut layer sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::FilterMode::Nearest,
-            ..Default::default()
-        });
-
-        let white_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("ninocut white texture"),
+        let dummy_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ninocut dummy data texture"),
             size: wgpu::Extent3d {
                 width: 1,
                 height: 1,
@@ -197,21 +373,22 @@ impl GpuRenderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            format: DATA_FORMAT,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
+        let dummy_bytes = vec![0u8; 256];
         queue.write_texture(
             wgpu::ImageCopyTexture {
-                texture: &white_texture,
+                texture: &dummy_texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &[255, 255, 255, 255],
+            &dummy_bytes,
             wgpu::ImageDataLayout {
                 offset: 0,
-                bytes_per_row: Some(4),
+                bytes_per_row: Some(256),
                 rows_per_image: Some(1),
             },
             wgpu::Extent3d {
@@ -220,16 +397,26 @@ impl GpuRenderer {
                 depth_or_array_layers: 1,
             },
         );
-        let white_view = white_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let dummy_view = dummy_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         Ok(Self {
             device,
             queue,
-            pipeline,
-            bind_group_layout,
-            sampler,
-            _white_texture: white_texture,
-            white_view,
+            fill_pipeline,
+            paint_pipeline,
+            composite_pipeline,
+            premultiply_pipeline,
+            blur_h_pipeline,
+            blur_v_pipeline,
+            unpremultiply_pipeline,
+            extract_alpha_pipeline,
+            color_adjust_pipeline,
+            glow_pipeline,
+            shadow_pipeline,
+            mask_pipeline,
+            final_pipeline,
+            dummy_view,
+            _dummy_texture: dummy_texture,
             adapter_name: format!("{} ({:?})", info.name, info.backend),
         })
     }
@@ -245,178 +432,51 @@ impl GpuRenderer {
         if width == 0 || height == 0 {
             return Err(RenderError::invalid("render target must not be empty"));
         }
-
-        // Paint groups whose opacity/blend reduce to the default can be
-        // flattened into their children: with opacity 1 and normal blending,
-        // sequential compositing is associative. Groups with effects, a clip,
-        // opacity, or a non-normal blend need the CPU reference.
-        let mut paint: Vec<&crate::display::Layer> = Vec::new();
-        for layer in &display.layers {
-            collect_gpu_layers(layer, &mut paint, 0).map_err(RenderError::gpu)?;
+        let max_texture = self.device.limits().max_texture_dimension_2d;
+        if width > max_texture || height > max_texture {
+            return Err(RenderError::gpu(format!(
+                "render target {width}x{height} exceeds GPU texture dimension limit {max_texture}"
+            )));
         }
-
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("ninocut render target"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-
-        let mut textures: Vec<wgpu::Texture> = Vec::new();
-        let mut views: Vec<wgpu::TextureView> = Vec::new();
-        let mut drawables: Vec<(wgpu::Buffer, wgpu::BindGroup)> = Vec::new();
-        let background = display.target.background;
-        if background.a > 0.0 {
-            drawables.push(self.make_binding(
-                [0.0, 0.0, width as f32, height as f32],
-                background,
-                width,
-                height,
-                0.0,
-                1.0,
-                &self.white_view,
-                [1.0, 0.0, 0.0, 1.0],
-                [0.0, 0.0],
-                SHAPE_ROUNDED_BOX,
-                0.0,
-            ));
-        }
-
-        for layer in paint {
-            if !is_drawable(layer) {
-                continue;
-            }
-            if let LayerContent::Stroke { width, .. } = &layer.content {
-                if !width.is_finite() || *width <= 0.0 {
-                    continue;
-                }
-            }
-            let (color, radius, stroke, shape, view) = match &layer.content {
-                LayerContent::Solid(color) => {
-                    (*color, 0.0, 0.0, SHAPE_ROUNDED_BOX, &self.white_view)
-                }
-                LayerContent::RoundedRect { fill, radius } => (
-                    *fill,
-                    sanitize_radius(*radius),
-                    0.0,
-                    SHAPE_ROUNDED_BOX,
-                    &self.white_view,
-                ),
-                LayerContent::Ellipse { fill } => {
-                    (*fill, 0.0, 0.0, SHAPE_ELLIPSE, &self.white_view)
-                }
-                LayerContent::Stroke {
-                    color,
-                    width: stroke_width,
-                    shape,
-                } => match shape {
-                    StrokeShape::RoundedRect { radius } => (
-                        *color,
-                        sanitize_radius(*radius),
-                        *stroke_width,
-                        SHAPE_ROUNDED_BOX,
-                        &self.white_view,
-                    ),
-                    StrokeShape::Ellipse => (
-                        *color,
-                        0.0,
-                        *stroke_width,
-                        SHAPE_ELLIPSE,
-                        &self.white_view,
-                    ),
-                },
-                LayerContent::Image(frame) => {
-                    let (texture, view) = self.upload_texture(frame);
-                    textures.push(texture);
-                    views.push(view);
-                    let view = views
-                        .last()
-                        .ok_or_else(|| RenderError::gpu("image texture view missing"))?;
-                    (Color::WHITE, 0.0, 0.0, SHAPE_ROUNDED_BOX, view)
-                }
-                LayerContent::Gradient(_) => {
-                    return Err(RenderError::gpu(
-                        "gradient fills require CPU fallback",
-                    ));
-                }
-                LayerContent::GradientStroke { .. } => {
-                    return Err(RenderError::gpu(
-                        "gradient strokes require CPU fallback",
-                    ));
-                }
-                LayerContent::PathFill { .. } | LayerContent::PathStroke { .. } => {
-                    return Err(RenderError::gpu(
-                        "vector path layers require CPU fallback",
-                    ));
-                }
-                LayerContent::Group(_) => {
-                    return Err(RenderError::gpu(
-                        "paint groups (combined effect content) require CPU fallback",
-                    ));
-                }
-            };
-            let affine = layer
-                .affine
-                .unwrap_or_else(|| Affine::from_transform(layer.bounds, layer.transform));
-            if !affine_is_finite(affine) {
-                return Err(RenderError::gpu("non-finite layer transform requires CPU fallback"));
-            }
-            drawables.push(self.make_binding(
-                [
-                    layer.bounds.x,
-                    layer.bounds.y,
-                    layer.bounds.width,
-                    layer.bounds.height,
-                ],
-                color,
-                width,
-                height,
-                radius,
-                layer.opacity,
-                view,
-                [affine.m11, affine.m12, affine.m21, affine.m22],
-                [affine.tx, affine.ty],
-                shape,
-                stroke,
-            ));
-        }
-
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("ninocut render encoder"),
-            });
-
+        if std::mem::size_of::<ShaderUniform>() as u64
+            > u64::from(self.device.limits().max_uniform_buffer_binding_size)
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("ninocut 2d pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-            pass.set_pipeline(&self.pipeline);
-            for (_, bind_group) in &drawables {
-                pass.set_bind_group(0, bind_group, &[]);
-                pass.draw(0..6, 0..1);
-            }
+            return Err(RenderError::gpu(
+                "shader uniform exceeds GPU uniform binding limit",
+            ));
         }
+
+        let mut state = RenderState::new(
+            self,
+            "ninocut render encoder",
+            width,
+            height,
+        );
+        let full = PixelRect::full(width, height);
+        let mut canvas = state.fill(
+            "background",
+            full,
+            display.target.background.to_array(),
+        );
+        for layer in &display.layers {
+            canvas = state.render_layer(layer, canvas, 0)?;
+        }
+        let uniform = ShaderUniform::zeroed();
+        let final_texture =
+            self.create_render_texture("final target", FINAL_FORMAT, full);
+        let final_index = state.run_pass(
+            "final",
+            PipelineKind::Final,
+            &uniform,
+            [Some(canvas), None, None],
+            final_texture,
+        );
+
+        let RenderState {
+            mut encoder,
+            arena,
+            ..
+        } = state;
 
         let padded_bytes_per_row = align_to(width * 4, 256);
         let output_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -425,10 +485,9 @@ impl GpuRenderer {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-
         encoder.copy_texture_to_buffer(
             wgpu::ImageCopyTexture {
-                texture: &texture,
+                texture: &arena.textures[final_index].texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -447,7 +506,6 @@ impl GpuRenderer {
                 depth_or_array_layers: 1,
             },
         );
-
         self.queue.submit([encoder.finish()]);
 
         let slice = output_buffer.slice(..);
@@ -470,80 +528,95 @@ impl GpuRenderer {
         }
         drop(data);
         output_buffer.unmap();
-        drop(drawables);
+        drop(arena);
 
         Frame::from_rgba8(width, height, pixels)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn make_binding(
+    fn create_render_texture(
         &self,
-        rect: [f32; 4],
-        color: Color,
-        target_width: u32,
-        target_height: u32,
-        radius: f32,
-        opacity: f32,
-        view: &wgpu::TextureView,
-        matrix: [f32; 4],
-        translation: [f32; 2],
-        shape: u32,
-        stroke: f32,
-    ) -> (wgpu::Buffer, wgpu::BindGroup) {
-        let uniform = LayerUniform {
-            rect,
-            color: color.to_array(),
-            viewport: [target_width as f32, target_height as f32],
-            radius,
-            opacity,
-            matrix,
-            translation,
-            shape,
-            stroke,
-        };
-        let buffer = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("ninocut layer uniform"),
-                contents: bytemuck::bytes_of(&uniform),
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            });
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ninocut layer bind group"),
-            layout: &self.bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
-        });
-        (buffer, bind_group)
-    }
-
-    fn upload_texture(&self, frame: &Frame) -> (wgpu::Texture, wgpu::TextureView) {
+        label: &str,
+        format: wgpu::TextureFormat,
+        region: PixelRect,
+    ) -> GpuTexture {
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("ninocut layer image"),
+            label: Some(label),
             size: wgpu::Extent3d {
-                width: frame.width(),
-                height: frame.height(),
+                width: region.width,
+                height: region.height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        GpuTexture {
+            texture,
+            view,
+            region,
+        }
+    }
+
+    fn upload_rgba32f(
+        &self,
+        label: &str,
+        width: u32,
+        height: u32,
+        data: &[[f32; 4]],
+    ) -> RenderResult<wgpu::Texture> {
+        let max_texture = self.device.limits().max_texture_dimension_2d;
+        if width == 0 || height == 0 {
+            return Err(RenderError::gpu(format!(
+                "{label} data texture must not be empty"
+            )));
+        }
+        if width > max_texture || height > max_texture {
+            return Err(RenderError::gpu(format!(
+                "{label} data texture {width}x{height} exceeds GPU texture dimension limit {max_texture}"
+            )));
+        }
+        let expected = usize::try_from(width)
+            .ok()
+            .and_then(|width| {
+                usize::try_from(height)
+                    .ok()
+                    .and_then(|height| width.checked_mul(height))
+            })
+            .ok_or_else(|| RenderError::gpu(format!("{label} data texture is too large")))?;
+        if data.len() != expected {
+            return Err(RenderError::gpu(format!(
+                "{label} data texture expected {expected} texels, got {}",
+                data.len()
+            )));
+        }
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DATA_FORMAT,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
+        let row_bytes = width as usize * 16;
+        let padded = align_to(width * 16, 256) as usize;
+        let mut bytes = vec![0u8; padded * height as usize];
+        for row in 0..height as usize {
+            let source = &data[row * width as usize..(row + 1) * width as usize];
+            let destination = &mut bytes[row * padded..row * padded + row_bytes];
+            destination.copy_from_slice(bytemuck::cast_slice(source));
+        }
         self.queue.write_texture(
             wgpu::ImageCopyTexture {
                 texture: &texture,
@@ -551,72 +624,1147 @@ impl GpuRenderer {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            frame.pixels(),
+            &bytes,
             wgpu::ImageDataLayout {
                 offset: 0,
-                bytes_per_row: Some(frame.width() * 4),
-                rows_per_image: Some(frame.height()),
+                bytes_per_row: Some(padded as u32),
+                rows_per_image: Some(height),
             },
             wgpu::Extent3d {
-                width: frame.width(),
-                height: frame.height(),
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
         );
+        Ok(texture)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        arena: &mut Arena,
+        label: &str,
+        pipeline: &wgpu::RenderPipeline,
+        uniform: &ShaderUniform,
+        inputs: [Option<usize>; 3],
+        output: GpuTexture,
+    ) -> usize {
+        let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents: bytemuck::bytes_of(uniform),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let bind_group = {
+            let view_a = match inputs[0] {
+                Some(index) => &arena.textures[index].view,
+                None => &self.dummy_view,
+            };
+            let view_b = match inputs[1] {
+                Some(index) => &arena.textures[index].view,
+                None => &self.dummy_view,
+            };
+            let view_c = match inputs[2] {
+                Some(index) => &arena.textures[index].view,
+                None => &self.dummy_view,
+            };
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("ninocut pass bind group"),
+                layout: &self.mask_pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(view_a),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(view_b),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(view_c),
+                    },
+                ],
+            })
+        };
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(label),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &output.view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        arena.buffers.push(buffer);
+        arena.bind_groups.push(bind_group);
+        let index = arena.textures.len();
+        arena.textures.push(output);
+        index
+    }
+}
+
+fn create_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    label: &str,
+    entry_point: &str,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: "vs_fullscreen",
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point,
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview: None,
+    })
+}
+
+struct RenderState<'a> {
+    renderer: &'a GpuRenderer,
+    encoder: wgpu::CommandEncoder,
+    arena: Arena,
+    target_width: u32,
+    target_height: u32,
+}
+
+impl<'a> RenderState<'a> {
+    fn new(
+        renderer: &'a GpuRenderer,
+        label: &str,
+        target_width: u32,
+        target_height: u32,
+    ) -> Self {
+        let encoder = renderer
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some(label),
+            });
+        Self {
+            renderer,
+            encoder,
+            arena: Arena::default(),
+            target_width,
+            target_height,
+        }
+    }
+
+    fn run_pass(
+        &mut self,
+        label: &str,
+        kind: PipelineKind,
+        uniform: &ShaderUniform,
+        inputs: [Option<usize>; 3],
+        output: GpuTexture,
+    ) -> usize {
+        let renderer = self.renderer;
+        let pipeline = match kind {
+            PipelineKind::Fill => &renderer.fill_pipeline,
+            PipelineKind::Paint => &renderer.paint_pipeline,
+            PipelineKind::Composite => &renderer.composite_pipeline,
+            PipelineKind::Premultiply => &renderer.premultiply_pipeline,
+            PipelineKind::BlurH => &renderer.blur_h_pipeline,
+            PipelineKind::BlurV => &renderer.blur_v_pipeline,
+            PipelineKind::Unpremultiply => &renderer.unpremultiply_pipeline,
+            PipelineKind::ExtractAlpha => &renderer.extract_alpha_pipeline,
+            PipelineKind::ColorAdjust => &renderer.color_adjust_pipeline,
+            PipelineKind::Glow => &renderer.glow_pipeline,
+            PipelineKind::Shadow => &renderer.shadow_pipeline,
+            PipelineKind::Mask => &renderer.mask_pipeline,
+            PipelineKind::Final => &renderer.final_pipeline,
+        };
+        renderer.record_pass(
+            &mut self.encoder,
+            &mut self.arena,
+            label,
+            pipeline,
+            uniform,
+            inputs,
+            output,
+        )
+    }
+
+    fn fill(&mut self, label: &str, region: PixelRect, color: [f32; 4]) -> usize {
+        let mut uniform = ShaderUniform::zeroed();
+        uniform.color = color;
+        let output =
+            self.renderer
+                .create_render_texture(label, INTERMEDIATE_FORMAT, region);
+        self.run_pass(
+            label,
+            PipelineKind::Fill,
+            &uniform,
+            [None, None, None],
+            output,
+        )
+    }
+
+    fn add_data_texture(
+        &mut self,
+        label: &str,
+        width: u32,
+        height: u32,
+        data: &[[f32; 4]],
+    ) -> RenderResult<usize> {
+        let texture = self.renderer.upload_rgba32f(label, width, height, data)?;
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        (texture, view)
+        let index = self.arena.textures.len();
+        self.arena.textures.push(GpuTexture {
+            texture,
+            view,
+            region: PixelRect::new(0, 0, width, height),
+        });
+        Ok(index)
+    }
+
+    fn data_texture_dims(
+        &self,
+        label: &str,
+        count: usize,
+    ) -> RenderResult<(u32, u32)> {
+        let count = u32::try_from(count)
+            .map_err(|_| RenderError::gpu(format!("{label} count exceeds GPU limits")))?;
+        if count == 0 {
+            return Ok((1, 1));
+        }
+        let max_dimension = self.renderer.device.limits().max_texture_dimension_2d;
+        let width = count.min(MAX_DATA_WIDTH).min(max_dimension).max(1);
+        let height = count.div_ceil(width);
+        if height > max_dimension {
+            return Err(RenderError::gpu(format!(
+                "{label} requires {count} texels, exceeding GPU data texture limit {max_dimension}"
+            )));
+        }
+        Ok((width, height))
+    }
+
+    fn run_same_region_pass(
+        &mut self,
+        label: &str,
+        kind: PipelineKind,
+        uniform: &ShaderUniform,
+        texture_a: usize,
+        texture_b: Option<usize>,
+        texture_c: Option<usize>,
+    ) -> usize {
+        let region = self.arena.textures[texture_a].region;
+        let output =
+            self.renderer
+                .create_render_texture(label, INTERMEDIATE_FORMAT, region);
+        self.run_pass(
+            label,
+            kind,
+            uniform,
+            [Some(texture_a), texture_b, texture_c],
+            output,
+        )
+    }
+
+    fn render_layer(
+        &mut self,
+        layer: &Layer,
+        canvas: usize,
+        depth: usize,
+    ) -> RenderResult<usize> {
+        if !layer.visible || depth > MAX_GPU_GROUP_DEPTH {
+            return Ok(canvas);
+        }
+        if !layer.opacity.is_finite() || layer.opacity <= 0.0 {
+            return Ok(canvas);
+        }
+        if let Some(clip) = layer.clip {
+            if !rect_is_finite(clip) {
+                return Ok(canvas);
+            }
+        }
+        let opacity = layer.opacity.clamp(0.0, 1.0);
+        let is_group = matches!(layer.content, LayerContent::Group(_));
+        let flatten = is_group
+            && layer.effects.is_empty()
+            && layer.masks.is_empty()
+            && layer.clip.is_none()
+            && layer.blend == BlendMode::Normal
+            && (layer.opacity - 1.0).abs() <= 1.0e-4;
+        let offscreen = !layer.effects.is_empty()
+            || !layer.masks.is_empty()
+            || (is_group && !flatten);
+        if !offscreen {
+            if let LayerContent::Group(children) = &layer.content {
+                let mut current = canvas;
+                for child in children {
+                    current = self.render_layer(child, current, depth + 1)?;
+                }
+                return Ok(current);
+            }
+            return self.paint_content(layer, canvas, opacity);
+        }
+
+        let bounded_support = if !layer.effects.is_empty() {
+            match layer_pre_clip_bounds(layer, depth, self.target_width, self.target_height) {
+                LayerBounds::Empty => return Ok(canvas),
+                LayerBounds::Bounded(region) => Some(region),
+                LayerBounds::FullTarget => None,
+            }
+        } else {
+            None
+        };
+        let scratch_region = match bounded_support {
+            Some(region) => {
+                extend_effect_scratch_region(region, self.target_width, self.target_height)
+            }
+            None => self.arena.textures[canvas].region,
+        };
+        let mut scratch = self.fill("scratch", scratch_region, [0.0, 0.0, 0.0, 0.0]);
+        match &layer.content {
+            LayerContent::Group(children) => {
+                for child in children {
+                    scratch = self.render_layer(child, scratch, depth + 1)?;
+                }
+            }
+            _ => {
+                scratch = self.paint_content(layer, scratch, 1.0)?;
+            }
+        }
+        if !layer.masks.is_empty() {
+            scratch = self.apply_masks(scratch, &layer.masks)?;
+        }
+        if !layer.effects.is_empty() {
+            scratch = self.apply_effects(scratch, &layer.effects)?;
+        }
+        self.composite_offscreen(canvas, scratch, layer, opacity, bounded_support)
+    }
+
+    fn paint_content(
+        &mut self,
+        layer: &Layer,
+        canvas: usize,
+        opacity: f32,
+    ) -> RenderResult<usize> {
+        match &layer.content {
+            LayerContent::PathFill { shape, paint } => {
+                return self.paint_path_layer(layer, shape, None, paint, canvas, opacity);
+            }
+            LayerContent::PathStroke { shape, width, paint } => {
+                return self.paint_path_layer(
+                    layer,
+                    shape,
+                    Some(*width),
+                    paint,
+                    canvas,
+                    opacity,
+                );
+            }
+            _ => {}
+        }
+        let bounds = layer.bounds;
+        if !rect_is_finite(bounds) || !(bounds.width > 0.0) || !(bounds.height > 0.0) {
+            return Ok(canvas);
+        }
+        let Some(placement) = Placement::new(bounds, layer.transform, layer.affine) else {
+            return Ok(canvas);
+        };
+        let target_region = self.arena.textures[canvas].region;
+        let bounds_aabb = placement.aabb(bounds);
+        if pixel_bounds(bounds_aabb, target_region).is_none() {
+            return Ok(canvas);
+        }
+
+        let mut shape_kind = SHAPE_ROUNDED_BOX;
+        let mut radius = 0.0f32;
+        let mut stroke_width = 0.0f32;
+        let mut color = Color::WHITE;
+        let mut paint_kind = PAINT_SOLID;
+        let mut gradient: Option<&Gradient> = None;
+        let mut image_frame: Option<&std::sync::Arc<Frame>> = None;
+        match &layer.content {
+            LayerContent::Solid(fill) => {
+                color = sanitize_color(*fill);
+            }
+            LayerContent::RoundedRect { fill, radius: r } => {
+                color = sanitize_color(*fill);
+                radius = sanitize_radius(*r);
+            }
+            LayerContent::Ellipse { fill } => {
+                color = sanitize_color(*fill);
+                shape_kind = SHAPE_ELLIPSE;
+            }
+            LayerContent::Stroke {
+                color: stroke_color,
+                width,
+                shape,
+            } => {
+                if !width.is_finite() || *width <= 0.0 {
+                    return Ok(canvas);
+                }
+                color = sanitize_color(*stroke_color);
+                stroke_width = *width;
+                match shape {
+                    StrokeShape::RoundedRect { radius: r } => {
+                        radius = sanitize_radius(*r);
+                    }
+                    StrokeShape::Ellipse => {
+                        shape_kind = SHAPE_ELLIPSE;
+                    }
+                }
+            }
+            LayerContent::Gradient(layer_gradient) => {
+                shape_kind = match layer_gradient.shape {
+                    GradientShape::RoundedRect => SHAPE_ROUNDED_BOX,
+                    GradientShape::Ellipse => SHAPE_ELLIPSE,
+                };
+                radius = sanitize_radius(layer_gradient.radius);
+                paint_kind = PAINT_GRADIENT;
+                gradient = Some(layer_gradient);
+            }
+            LayerContent::GradientStroke {
+                gradient: layer_gradient,
+                width,
+                shape,
+            } => {
+                if !width.is_finite() || *width <= 0.0 {
+                    return Ok(canvas);
+                }
+                stroke_width = *width;
+                match shape {
+                    StrokeShape::RoundedRect { radius: r } => {
+                        radius = sanitize_radius(*r);
+                    }
+                    StrokeShape::Ellipse => {
+                        shape_kind = SHAPE_ELLIPSE;
+                    }
+                }
+                paint_kind = PAINT_GRADIENT;
+                gradient = Some(layer_gradient);
+            }
+            LayerContent::Image(frame) => {
+                paint_kind = PAINT_IMAGE;
+                image_frame = Some(frame);
+            }
+            LayerContent::PathFill { .. }
+            | LayerContent::PathStroke { .. }
+            | LayerContent::Group(_) => return Ok(canvas),
+        }
+
+        let mut uniform = ShaderUniform::zeroed();
+        apply_paint_uniform_base(
+            &mut uniform,
+            target_region,
+            bounds,
+            placement.inverse,
+            layer,
+            opacity,
+            radius,
+            stroke_width,
+            color,
+            shape_kind,
+            paint_kind,
+        );
+
+        let mut data_texture = None;
+        if let Some(layer_gradient) = gradient {
+            let Some((stops_texture, stop_count, geometry)) =
+                self.upload_gradient(layer_gradient)?
+            else {
+                return Ok(canvas);
+            };
+            data_texture = Some(stops_texture);
+            uniform.flags_u2[3] = stop_count;
+            apply_gradient_uniform(&mut uniform, geometry);
+        } else if let Some(frame) = image_frame {
+            let data = frame_to_linear_texels(frame);
+            let index = self.add_data_texture(
+                "image data",
+                frame.width(),
+                frame.height(),
+                &data,
+            )?;
+            data_texture = Some(index);
+        }
+
+        let output =
+            self.renderer
+                .create_render_texture("paint", INTERMEDIATE_FORMAT, target_region);
+        let index = self.run_pass(
+            "paint",
+            PipelineKind::Paint,
+            &uniform,
+            [Some(canvas), None, data_texture],
+            output,
+        );
+        Ok(index)
+    }
+
+    fn upload_gradient(
+        &mut self,
+        gradient: &Gradient,
+    ) -> RenderResult<Option<(usize, u32, GradientGeometry)>> {
+        let resolved = crate::display::resolve_gradient_stops(&gradient.stops);
+        if resolved.is_empty() {
+            return Ok(None);
+        }
+        let max_texture = self.renderer.device.limits().max_texture_dimension_2d;
+        let height = (resolved.len() as u64) * 2;
+        if height > u64::from(max_texture) {
+            return Err(RenderError::gpu(format!(
+                "gradient has {} stops, exceeding GPU data texture height limit {max_texture}",
+                resolved.len()
+            )));
+        }
+        let mut data = Vec::with_capacity(resolved.len() * 2);
+        for stop in &resolved {
+            let color = sanitize_gradient_color(stop.color);
+            let position = stop.position.unwrap_or(0.0).clamp(0.0, 1.0);
+            data.push([color.r, color.g, color.b, color.a]);
+            data.push([position, 0.0, 0.0, 0.0]);
+        }
+        let index = self.add_data_texture(
+            "gradient stops",
+            1,
+            height as u32,
+            &data,
+        )?;
+        Ok(Some((index, resolved.len() as u32, gradient.geometry)))
+    }
+
+    fn paint_path_layer(
+        &mut self,
+        layer: &Layer,
+        shape: &PathShape,
+        stroke: Option<f32>,
+        paint: &Paint,
+        canvas: usize,
+        opacity: f32,
+    ) -> RenderResult<usize> {
+        let bounds = layer.bounds;
+        if !rect_is_finite(bounds) {
+            return Ok(canvas);
+        }
+        let stroke_half = match stroke {
+            Some(width) => {
+                if !width.is_finite() || width <= 0.0 {
+                    return Ok(canvas);
+                }
+                width * 0.5
+            }
+            None => 0.0,
+        };
+        let Some(placement) = Placement::new(bounds, layer.transform, layer.affine) else {
+            return Ok(canvas);
+        };
+        let local_aabb = if stroke_half > 0.0 {
+            Rect::new(
+                bounds.x - stroke_half,
+                bounds.y - stroke_half,
+                bounds.width + stroke_half * 2.0,
+                bounds.height + stroke_half * 2.0,
+            )
+        } else {
+            bounds
+        };
+        let target_aabb = placement.aabb(local_aabb);
+        let target_region = self.arena.textures[canvas].region;
+        if pixel_bounds(target_aabb, target_region).is_none() {
+            return Ok(canvas);
+        }
+        let segments = build_path_segments(shape, stroke);
+        if segments.is_empty() {
+            return Ok(canvas);
+        }
+        let segment_count = u32::try_from(segments.len())
+            .map_err(|_| RenderError::gpu("path has too many segments for GPU"))?;
+        let (segment_width, segment_height) =
+            self.data_texture_dims("path segments", segments.len())?;
+        let mut segment_data = segments;
+        segment_data.resize((segment_width * segment_height) as usize, [0.0; 4]);
+        let segment_texture = self.add_data_texture(
+            "path segments",
+            segment_width,
+            segment_height,
+            &segment_data,
+        )?;
+
+        let mut uniform = ShaderUniform::zeroed();
+        let shape_kind = if stroke.is_some() {
+            SHAPE_PATH_STROKE
+        } else {
+            SHAPE_PATH_FILL
+        };
+        let mut color = Color::WHITE;
+        let mut paint_kind = PAINT_SOLID;
+        let mut stop_count = 0u32;
+        let mut gradient_geometry = None;
+        let mut data_texture = None;
+        match paint {
+            Paint::Solid(fill) => {
+                color = sanitize_color(*fill);
+            }
+            Paint::Gradient(layer_gradient) => {
+                let Some((stops_texture, stops, geometry)) =
+                    self.upload_gradient(layer_gradient)?
+                else {
+                    return Ok(canvas);
+                };
+                data_texture = Some(stops_texture);
+                paint_kind = PAINT_GRADIENT;
+                stop_count = stops;
+                gradient_geometry = Some(geometry);
+            }
+        }
+        apply_paint_uniform_base(
+            &mut uniform,
+            target_region,
+            bounds,
+            placement.inverse,
+            layer,
+            opacity,
+            0.0,
+            stroke.unwrap_or(0.0),
+            color,
+            shape_kind,
+            paint_kind,
+        );
+        uniform.flags_u2[2] = match shape.fill_rule {
+            FillRule::NonZero => 0,
+            FillRule::EvenOdd => 1,
+        };
+        uniform.flags_u2[3] = stop_count;
+        if let Some(geometry) = gradient_geometry {
+            apply_gradient_uniform(&mut uniform, geometry);
+        }
+        uniform.flags_u3[0] = segment_count;
+        let output =
+            self.renderer
+                .create_render_texture("path paint", INTERMEDIATE_FORMAT, target_region);
+        let index = self.run_pass(
+            "path paint",
+            PipelineKind::Paint,
+            &uniform,
+            [Some(canvas), Some(segment_texture), data_texture],
+            output,
+        );
+        Ok(index)
+    }
+
+    fn apply_masks(&mut self, content: usize, masks: &[LayerMask]) -> RenderResult<usize> {
+        if masks.is_empty() {
+            return Ok(content);
+        }
+        if masks.len() > MAX_GPU_MASKS {
+            return Err(RenderError::gpu(format!(
+                "layer has {} masks; GPU backend supports at most {MAX_GPU_MASKS}",
+                masks.len()
+            )));
+        }
+        let region = self.arena.textures[content].region;
+        let mut uniform = ShaderUniform::zeroed();
+        uniform.region = region_to_array(region);
+        uniform.flags_u4[0] = masks.len() as u32;
+        let mut points: Vec<[f32; 4]> = Vec::new();
+        for (index, mask) in masks.iter().enumerate() {
+            let base = index * 5;
+            let (valid, inverse) = if affine_is_finite(mask.affine) {
+                match mask.affine.inverse() {
+                    Some(inverse) if affine_is_finite(inverse) => (true, inverse),
+                    _ => (false, Affine::IDENTITY),
+                }
+            } else {
+                (false, Affine::IDENTITY)
+            };
+            uniform.masks[base] = [inverse.m11, inverse.m12, inverse.m21, inverse.m22];
+            let opacity = if mask.opacity.is_finite() {
+                mask.opacity.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            uniform.masks[base + 1] = [inverse.tx, inverse.ty, mask.feather, opacity];
+            let (kind, a, b, c, d, e) = match &mask.shape {
+                MaskShape::Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                    corner_radius,
+                } => (
+                    0.0,
+                    *x,
+                    *y,
+                    *width,
+                    *height,
+                    sanitize_radius(*corner_radius),
+                ),
+                MaskShape::Ellipse { center, radii } => (
+                    1.0,
+                    center.x,
+                    center.y,
+                    radii.x,
+                    radii.y,
+                    0.0,
+                ),
+                MaskShape::Polygon {
+                    points: polygon_points,
+                } => {
+                    let start = points.len();
+                    for point in polygon_points {
+                        points.push([point.x, point.y, 0.0, 0.0]);
+                    }
+                    (
+                        2.0,
+                        start as f32,
+                        polygon_points.len() as f32,
+                        0.0,
+                        0.0,
+                        0.0,
+                    )
+                }
+            };
+            let mode = match mask.mode {
+                MaskCombine::Add => 0.0,
+                MaskCombine::Subtract => 1.0,
+                MaskCombine::Intersect => 2.0,
+            };
+            uniform.masks[base + 2] = [kind, a, b, c];
+            uniform.masks[base + 3] = [
+                d,
+                e,
+                mode,
+                if mask.invert { 1.0 } else { 0.0 },
+            ];
+            uniform.masks[base + 4] = [if valid { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0];
+        }
+        let points_texture = if points.is_empty() {
+            None
+        } else {
+            let (width, height) = self.data_texture_dims("mask polygon points", points.len())?;
+            let mut padded = points;
+            padded.resize((width * height) as usize, [0.0; 4]);
+            Some(self.add_data_texture(
+                "mask polygon points",
+                width,
+                height,
+                &padded,
+            )?)
+        };
+        let output =
+            self.renderer
+                .create_render_texture("mask", INTERMEDIATE_FORMAT, region);
+        let index = self.run_pass(
+            "mask",
+            PipelineKind::Mask,
+            &uniform,
+            [Some(content), points_texture, None],
+            output,
+        );
+        Ok(index)
+    }
+
+    fn apply_effects(
+        &mut self,
+        mut current: usize,
+        effects: &[LayerEffect],
+    ) -> RenderResult<usize> {
+        let region = self.arena.textures[current].region;
+        for effect in effects {
+            match *effect {
+                LayerEffect::Blur { radius } => {
+                    let box_radius = box_radius_gpu(radius);
+                    if box_radius == 0 {
+                        continue;
+                    }
+                    let uniform = ShaderUniform::zeroed();
+                    current = self.run_same_region_pass(
+                        "blur premultiply",
+                        PipelineKind::Premultiply,
+                        &uniform,
+                        current,
+                        None,
+                        None,
+                    );
+                    let mut blur_uniform = ShaderUniform::zeroed();
+                    blur_uniform.flags_u4[0] = box_radius;
+                    for _ in 0..3 {
+                        current = self.run_same_region_pass(
+                            "blur horizontal",
+                            PipelineKind::BlurH,
+                            &blur_uniform,
+                            current,
+                            None,
+                            None,
+                        );
+                        current = self.run_same_region_pass(
+                            "blur vertical",
+                            PipelineKind::BlurV,
+                            &blur_uniform,
+                            current,
+                            None,
+                            None,
+                        );
+                    }
+                    let uniform = ShaderUniform::zeroed();
+                    current = self.run_same_region_pass(
+                        "blur unpremultiply",
+                        PipelineKind::Unpremultiply,
+                        &uniform,
+                        current,
+                        None,
+                        None,
+                    );
+                }
+                LayerEffect::ColorAdjust {
+                    brightness,
+                    contrast,
+                    saturation,
+                } => {
+                    let mut uniform = ShaderUniform::zeroed();
+                    uniform.flags_f = [
+                        sanitize_unit_or_neutral(brightness),
+                        sanitize_unit_or_neutral(contrast),
+                        sanitize_unit_or_neutral(saturation),
+                        0.0,
+                    ];
+                    current = self.run_same_region_pass(
+                        "color adjust",
+                        PipelineKind::ColorAdjust,
+                        &uniform,
+                        current,
+                        None,
+                        None,
+                    );
+                }
+                LayerEffect::Glow {
+                    color,
+                    radius,
+                    intensity,
+                } => {
+                    let mask = self.blur_alpha_chain(current, radius)?;
+                    let color = sanitize_color(color);
+                    let mut uniform = ShaderUniform::zeroed();
+                    uniform.color = [
+                        color.r.clamp(0.0, 1.0),
+                        color.g.clamp(0.0, 1.0),
+                        color.b.clamp(0.0, 1.0),
+                        color.a.clamp(0.0, 1.0),
+                    ];
+                    uniform.flags_f[0] = if intensity.is_finite() {
+                        intensity.max(0.0)
+                    } else {
+                        0.0
+                    };
+                    current = self.run_same_region_pass(
+                        "glow",
+                        PipelineKind::Glow,
+                        &uniform,
+                        current,
+                        Some(mask),
+                        None,
+                    );
+                }
+                LayerEffect::Shadow {
+                    color,
+                    offset,
+                    blur,
+                } => {
+                    let mask = self.blur_alpha_chain(current, blur)?;
+                    let color = sanitize_color(color);
+                    let mut uniform = ShaderUniform::zeroed();
+                    uniform.color = [
+                        color.r.clamp(0.0, 1.0),
+                        color.g.clamp(0.0, 1.0),
+                        color.b.clamp(0.0, 1.0),
+                        color.a.clamp(0.0, 1.0),
+                    ];
+                    uniform.region = region_to_array(region);
+                    uniform.target = [
+                        self.target_width as f32,
+                        self.target_height as f32,
+                        quantize_shadow_offset(offset.x) as f32,
+                        quantize_shadow_offset(offset.y) as f32,
+                    ];
+                    current = self.run_same_region_pass(
+                        "shadow",
+                        PipelineKind::Shadow,
+                        &uniform,
+                        current,
+                        Some(mask),
+                        None,
+                    );
+                }
+            }
+        }
+        Ok(current)
+    }
+
+    fn blur_alpha_chain(&mut self, content: usize, radius: f32) -> RenderResult<usize> {
+        let uniform = ShaderUniform::zeroed();
+        let mut current = self.run_same_region_pass(
+            "alpha extract",
+            PipelineKind::ExtractAlpha,
+            &uniform,
+            content,
+            None,
+            None,
+        );
+        let box_radius = box_radius_gpu(radius);
+        if box_radius == 0 {
+            return Ok(current);
+        }
+        let mut blur_uniform = ShaderUniform::zeroed();
+        blur_uniform.flags_u4[0] = box_radius;
+        for _ in 0..3 {
+            current = self.run_same_region_pass(
+                "alpha blur horizontal",
+                PipelineKind::BlurH,
+                &blur_uniform,
+                current,
+                None,
+                None,
+            );
+            current = self.run_same_region_pass(
+                "alpha blur vertical",
+                PipelineKind::BlurV,
+                &blur_uniform,
+                current,
+                None,
+                None,
+            );
+        }
+        Ok(current)
+    }
+
+    fn composite_offscreen(
+        &mut self,
+        canvas: usize,
+        source: usize,
+        layer: &Layer,
+        opacity: f32,
+        bounded_support: Option<PixelRect>,
+    ) -> RenderResult<usize> {
+        let canvas_region = self.arena.textures[canvas].region;
+        let source_region = self.arena.textures[source].region;
+        let mut uniform = ShaderUniform::zeroed();
+        uniform.source_region = region_to_array(source_region);
+        uniform.target_region = region_to_array(canvas_region);
+        uniform.params[0] = opacity;
+        uniform.flags_u2[0] = blend_mode_id(layer.blend);
+        if let Some(clip) = layer.clip {
+            uniform.clip = [clip.x, clip.y, clip.width, clip.height];
+            uniform.flags_u2[1] = 1;
+        }
+        if let Some(support) = bounded_support {
+            uniform.support = region_to_array(support);
+            uniform.flags_u4[0] = 1;
+        }
+        let output =
+            self.renderer
+                .create_render_texture("composite", INTERMEDIATE_FORMAT, canvas_region);
+        let index = self.run_pass(
+            "composite",
+            PipelineKind::Composite,
+            &uniform,
+            [Some(canvas), Some(source), None],
+            output,
+        );
+        Ok(index)
     }
 }
 
-fn align_to(value: u32, alignment: u32) -> u32 {
-    value.div_ceil(alignment) * alignment
+#[allow(clippy::too_many_arguments)]
+fn apply_paint_uniform_base(
+    uniform: &mut ShaderUniform,
+    region: PixelRect,
+    bounds: Rect,
+    inverse: Affine,
+    layer: &Layer,
+    opacity: f32,
+    radius: f32,
+    stroke_width: f32,
+    color: Color,
+    shape_kind: u32,
+    paint_kind: u32,
+) {
+    uniform.region = region_to_array(region);
+    uniform.bounds = [bounds.x, bounds.y, bounds.width, bounds.height];
+    uniform.color = [color.r, color.g, color.b, color.a];
+    uniform.inv_m = [inverse.m11, inverse.m12, inverse.m21, inverse.m22];
+    uniform.inv_t = [inverse.tx, inverse.ty, 0.0, 0.0];
+    if let Some(clip) = layer.clip {
+        uniform.clip = [clip.x, clip.y, clip.width, clip.height];
+        uniform.flags_u2[1] = 1;
+    }
+    uniform.params = [radius, stroke_width, opacity, 0.0];
+    uniform.flags_u[0] = shape_kind;
+    uniform.flags_u[1] = paint_kind;
+    uniform.flags_u2[0] = blend_mode_id(layer.blend);
 }
 
-/// Maximum paint-group nesting the GPU flattener accepts before deferring to
-/// the CPU reference.
-const MAX_GPU_GROUP_DEPTH: usize = 8;
+fn apply_gradient_uniform(uniform: &mut ShaderUniform, geometry: GradientGeometry) {
+    match geometry {
+        GradientGeometry::Linear { angle_deg } => {
+            uniform.flags_u[2] = 0;
+            uniform.flags_u[3] = 0;
+            uniform.params[3] = angle_deg;
+            uniform.gradient = [0.0, 0.0, 0.0, 0.0];
+            uniform.flags_u4[0] = u32::from(angle_deg.is_finite());
+        }
+        GradientGeometry::Radial { shape, center } => {
+            uniform.flags_u[2] = 1;
+            uniform.flags_u[3] = match shape {
+                RadialShape::Circle => 0,
+                RadialShape::Ellipse => 1,
+            };
+            uniform.gradient = [center.x, center.y, 0.0, 0.0];
+            uniform.flags_u4[0] =
+                u32::from(center.x.is_finite() && center.y.is_finite());
+        }
+    }
+}
 
-fn collect_gpu_layers<'a>(
-    layer: &'a crate::display::Layer,
-    output: &mut Vec<&'a crate::display::Layer>,
-    depth: usize,
-) -> Result<(), String> {
-    if !layer.visible || !layer.opacity.is_finite() || layer.opacity <= 0.0 {
-        return Ok(());
+fn region_to_array(region: PixelRect) -> [f32; 4] {
+    [
+        region.x as f32,
+        region.y as f32,
+        region.width as f32,
+        region.height as f32,
+    ]
+}
+
+fn frame_to_linear_texels(frame: &Frame) -> Vec<[f32; 4]> {
+    let mut data = Vec::with_capacity((frame.width() * frame.height()) as usize);
+    for chunk in frame.pixels().chunks_exact(4) {
+        let color = Color::from_srgba8(chunk[0], chunk[1], chunk[2], chunk[3]);
+        data.push(color.to_array());
     }
-    if depth > MAX_GPU_GROUP_DEPTH {
-        return Err(
-            "paint groups are nested too deeply for the GPU backend; CPU fallback".to_string(),
-        );
-    }
-    if layer.clip.is_some() {
-        return Err("layer clip requires CPU fallback".to_string());
-    }
-    if layer.blend != BlendMode::Normal {
-        return Err("non-normal blend requires CPU fallback".to_string());
-    }
-    if !layer.effects.is_empty() {
-        return Err(
-            "layer effects (blur/shadow/glow/color adjust) require CPU fallback".to_string(),
-        );
-    }
-    if !layer.masks.is_empty() {
-        return Err("layer masks require CPU fallback".to_string());
-    }
-    match &layer.content {
-        LayerContent::Group(children) => {
-            if (layer.opacity - 1.0).abs() > 1.0e-4 {
-                return Err("group opacity requires CPU fallback".to_string());
+    data
+}
+
+fn build_path_segments(shape: &PathShape, stroke: Option<f32>) -> Vec<[f32; 4]> {
+    let mut segments = Vec::new();
+    match stroke {
+        None => {
+            for contour in &shape.contours {
+                let points = &contour.points;
+                if points.len() < 3 {
+                    continue;
+                }
+                let count = points.len();
+                for index in 0..count {
+                    let a = points[index];
+                    let b = points[(index + 1) % count];
+                    segments.push([a.x, a.y, b.x, b.y]);
+                }
             }
-            for child in children {
-                collect_gpu_layers(child, output, depth + 1)?;
+        }
+        Some(_) => {
+            for contour in &shape.contours {
+                let points = &contour.points;
+                let count = points.len();
+                if count < 2 {
+                    continue;
+                }
+                let edge_count = if contour.closed { count } else { count - 1 };
+                for index in 0..edge_count {
+                    let a = points[index];
+                    let b = points[(index + 1) % count];
+                    segments.push([a.x, a.y, b.x, b.y]);
+                }
             }
-            Ok(())
         }
-        _ => {
-            output.push(layer);
-            Ok(())
-        }
+    }
+    segments
+}
+
+fn blend_mode_id(blend: BlendMode) -> u32 {
+    match blend {
+        BlendMode::Normal => BLEND_NORMAL,
+        BlendMode::Multiply => BLEND_MULTIPLY,
+        BlendMode::Screen => BLEND_SCREEN,
+        BlendMode::Add => BLEND_ADD,
+        BlendMode::Overlay => BLEND_OVERLAY,
+    }
+}
+
+fn box_radius_gpu(radius: f32) -> u32 {
+    if radius.is_nan() {
+        return 0;
+    }
+    let radius = radius.clamp(0.0, MAX_BLUR_RADIUS);
+    if radius <= 0.0 {
+        return 0;
+    }
+    let sigma = radius * 0.5;
+    let quantized = (((1.0 + 4.0 * sigma * sigma).sqrt() - 1.0) * 0.5).round();
+    if quantized < 1.0 {
+        1
+    } else {
+        (quantized as u32).min(MAX_BOX_RADIUS)
+    }
+}
+
+fn sanitize_color(color: Color) -> Color {
+    if color.r.is_finite()
+        && color.g.is_finite()
+        && color.b.is_finite()
+        && color.a.is_finite()
+    {
+        color
+    } else {
+        Color::TRANSPARENT
+    }
+}
+
+fn sanitize_gradient_color(color: Color) -> Color {
+    if color.r.is_finite()
+        && color.g.is_finite()
+        && color.b.is_finite()
+        && color.a.is_finite()
+    {
+        Color::new(
+            color.r.clamp(0.0, 1.0),
+            color.g.clamp(0.0, 1.0),
+            color.b.clamp(0.0, 1.0),
+            color.a.clamp(0.0, 1.0),
+        )
+    } else {
+        Color::TRANSPARENT
+    }
+}
+
+fn sanitize_unit_or_neutral(value: f32) -> f32 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        1.0
     }
 }
 
@@ -628,14 +1776,8 @@ fn sanitize_radius(radius: f32) -> f32 {
     }
 }
 
-fn is_drawable(layer: &crate::display::Layer) -> bool {
-    let bounds = layer.bounds;
-    bounds.x.is_finite()
-        && bounds.y.is_finite()
-        && bounds.width.is_finite()
-        && bounds.height.is_finite()
-        && bounds.width > 0.0
-        && bounds.height > 0.0
+fn rect_is_finite(rect: Rect) -> bool {
+    rect.x.is_finite() && rect.y.is_finite() && rect.width.is_finite() && rect.height.is_finite()
 }
 
 fn affine_is_finite(affine: Affine) -> bool {
@@ -647,13 +1789,340 @@ fn affine_is_finite(affine: Affine) -> bool {
         && affine.ty.is_finite()
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Placement {
+    affine: Affine,
+    inverse: Affine,
+}
+
+impl Placement {
+    fn new(bounds: Rect, transform: ninocut_core::Transform, affine: Option<Affine>) -> Option<Self> {
+        let affine = affine.unwrap_or_else(|| Affine::from_transform(bounds, transform));
+        if !affine_is_finite(affine) {
+            return None;
+        }
+        let inverse = affine.inverse()?;
+        if !affine_is_finite(inverse) {
+            return None;
+        }
+        Some(Self { affine, inverse })
+    }
+
+    fn aabb(&self, bounds: Rect) -> Rect {
+        self.affine.transform_rect(bounds)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum LayerBounds {
+    Empty,
+    Bounded(PixelRect),
+    FullTarget,
+}
+
+fn layer_pre_clip_bounds(
+    layer: &Layer,
+    depth: usize,
+    target_w: u32,
+    target_h: u32,
+) -> LayerBounds {
+    if !layer.visible
+        || depth > MAX_GPU_GROUP_DEPTH
+        || !layer.opacity.is_finite()
+        || layer.opacity <= 0.0
+    {
+        return LayerBounds::Empty;
+    }
+    let mut bounds = match &layer.content {
+        LayerContent::Group(children) => {
+            if children.iter().any(subtree_has_effects) {
+                return LayerBounds::FullTarget;
+            }
+            let mut union: Option<PixelRect> = None;
+            for child in children {
+                match layer_bounds(child, depth + 1, target_w, target_h) {
+                    LayerBounds::Empty => {}
+                    LayerBounds::FullTarget => return LayerBounds::FullTarget,
+                    LayerBounds::Bounded(rect) => union = union_pixel_rect(union, rect),
+                }
+            }
+            match union {
+                Some(rect) => LayerBounds::Bounded(rect),
+                None => LayerBounds::Empty,
+            }
+        }
+        _ => raw_content_bounds(layer, target_w, target_h),
+    };
+    if let LayerBounds::Bounded(rect) = bounds {
+        if !layer.effects.is_empty() {
+            bounds = LayerBounds::Bounded(effect_region_bounds(
+                rect,
+                &layer.effects,
+                target_w,
+                target_h,
+            ));
+        }
+    }
+    bounds
+}
+
+fn layer_bounds(layer: &Layer, depth: usize, target_w: u32, target_h: u32) -> LayerBounds {
+    let mut bounds = layer_pre_clip_bounds(layer, depth, target_w, target_h);
+    if let Some(clip) = layer.clip {
+        if !rect_is_finite(clip) {
+            return LayerBounds::Empty;
+        }
+        let clip_bounds = pixel_bounds_in_target(clip, target_w, target_h);
+        bounds = match (bounds, clip_bounds) {
+            (LayerBounds::Empty, _) | (_, None) => LayerBounds::Empty,
+            (LayerBounds::FullTarget, Some(rect)) => LayerBounds::Bounded(rect),
+            (LayerBounds::Bounded(rect), Some(clip_rect)) => {
+                match intersect_pixel_rect(rect, clip_rect) {
+                    Some(intersected) => LayerBounds::Bounded(intersected),
+                    None => LayerBounds::Empty,
+                }
+            }
+        };
+    }
+    bounds
+}
+
+fn subtree_has_effects(layer: &Layer) -> bool {
+    !layer.effects.is_empty()
+        || matches!(&layer.content, LayerContent::Group(children) if children.iter().any(subtree_has_effects))
+}
+
+fn raw_content_bounds(layer: &Layer, target_w: u32, target_h: u32) -> LayerBounds {
+    let target = PixelRect::full(target_w, target_h);
+    let bounds = layer.bounds;
+    match &layer.content {
+        LayerContent::PathFill { .. } => {
+            return path_content_bounds(layer, None, target);
+        }
+        LayerContent::PathStroke { width, .. } => {
+            return path_content_bounds(layer, Some(*width), target);
+        }
+        LayerContent::Group(_) => return LayerBounds::FullTarget,
+        _ => {}
+    }
+    if !rect_is_finite(bounds) || bounds.width <= 0.0 || bounds.height <= 0.0 {
+        return LayerBounds::Empty;
+    }
+    let Some(placement) = Placement::new(bounds, layer.transform, layer.affine) else {
+        return LayerBounds::Empty;
+    };
+    match &layer.content {
+        LayerContent::Stroke { width, .. } | LayerContent::GradientStroke { width, .. } => {
+            if !width.is_finite() || *width <= 0.0 {
+                return LayerBounds::Empty;
+            }
+        }
+        LayerContent::Solid(_)
+        | LayerContent::RoundedRect { .. }
+        | LayerContent::Ellipse { .. }
+        | LayerContent::Image(_)
+        | LayerContent::Gradient(_) => {}
+        LayerContent::PathFill { .. }
+        | LayerContent::PathStroke { .. }
+        | LayerContent::Group(_) => return LayerBounds::FullTarget,
+    }
+    let target_aabb = placement.aabb(bounds);
+    match pixel_bounds_in_target(target_aabb, target_w, target_h) {
+        Some(rect) => LayerBounds::Bounded(rect),
+        None => LayerBounds::Empty,
+    }
+}
+
+fn path_content_bounds(
+    layer: &Layer,
+    stroke: Option<f32>,
+    target: PixelRect,
+) -> LayerBounds {
+    let bounds = layer.bounds;
+    if !rect_is_finite(bounds) {
+        return LayerBounds::Empty;
+    }
+    let stroke_half = match stroke {
+        Some(width) => {
+            if !width.is_finite() || width <= 0.0 {
+                return LayerBounds::Empty;
+            }
+            width * 0.5
+        }
+        None => 0.0,
+    };
+    let Some(placement) = Placement::new(bounds, layer.transform, layer.affine) else {
+        return LayerBounds::Empty;
+    };
+    let local_aabb = if stroke_half > 0.0 {
+        Rect::new(
+            bounds.x - stroke_half,
+            bounds.y - stroke_half,
+            bounds.width + stroke_half * 2.0,
+            bounds.height + stroke_half * 2.0,
+        )
+    } else {
+        bounds
+    };
+    let target_aabb = placement.aabb(local_aabb);
+    match pixel_bounds(target_aabb, target) {
+        Some((start_x, start_y, end_x, end_y)) => LayerBounds::Bounded(PixelRect::new(
+            start_x,
+            start_y,
+            end_x - start_x,
+            end_y - start_y,
+        )),
+        None => LayerBounds::Empty,
+    }
+}
+
+fn pixel_bounds(bounds: Rect, region: PixelRect) -> Option<(u32, u32, u32, u32)> {
+    if !rect_is_finite(bounds) {
+        return None;
+    }
+    let region_left = region.x as f32;
+    let region_top = region.y as f32;
+    let region_right = region.right() as f32;
+    let region_bottom = region.bottom() as f32;
+    let start_x = bounds.left().floor().clamp(region_left, region_right) as u32;
+    let start_y = bounds.top().floor().clamp(region_top, region_bottom) as u32;
+    let end_x = bounds.right().ceil().clamp(region_left, region_right) as u32;
+    let end_y = bounds.bottom().ceil().clamp(region_top, region_bottom) as u32;
+    if start_x >= end_x || start_y >= end_y {
+        return None;
+    }
+    Some((start_x, start_y, end_x, end_y))
+}
+
+fn pixel_bounds_in_target(rect: Rect, target_w: u32, target_h: u32) -> Option<PixelRect> {
+    let target = PixelRect::full(target_w, target_h);
+    pixel_bounds(rect, target).map(|(start_x, start_y, end_x, end_y)| {
+        PixelRect::new(start_x, start_y, end_x - start_x, end_y - start_y)
+    })
+}
+
+fn union_pixel_rect(a: Option<PixelRect>, b: PixelRect) -> Option<PixelRect> {
+    match a {
+        None => Some(b),
+        Some(a) => {
+            let left = a.x.min(b.x);
+            let top = a.y.min(b.y);
+            let right = a.right().max(b.right());
+            let bottom = a.bottom().max(b.bottom());
+            Some(PixelRect::new(left, top, right - left, bottom - top))
+        }
+    }
+}
+
+fn intersect_pixel_rect(a: PixelRect, b: PixelRect) -> Option<PixelRect> {
+    let left = a.x.max(b.x);
+    let top = a.y.max(b.y);
+    let right = a.right().min(b.right());
+    let bottom = a.bottom().min(b.bottom());
+    if left < right && top < bottom {
+        Some(PixelRect::new(left, top, right - left, bottom - top))
+    } else {
+        None
+    }
+}
+
+fn expand_pixel_rect(rect: PixelRect, reach: u32, target_w: u32, target_h: u32) -> PixelRect {
+    let left = rect.x.saturating_sub(reach);
+    let top = rect.y.saturating_sub(reach);
+    let right = rect.right().saturating_add(reach).min(target_w);
+    let bottom = rect.bottom().saturating_add(reach).min(target_h);
+    PixelRect::new(left, top, right - left, bottom - top)
+}
+
+fn extend_effect_scratch_region(rect: PixelRect, target_w: u32, target_h: u32) -> PixelRect {
+    let right = rect.right().saturating_add(1).min(target_w);
+    let bottom = rect.bottom().saturating_add(1).min(target_h);
+    PixelRect::new(rect.x, rect.y, right - rect.x, bottom - rect.y)
+}
+
+fn shift_pixel_rect(
+    rect: PixelRect,
+    dx: i64,
+    dy: i64,
+    target_w: u32,
+    target_h: u32,
+) -> Option<PixelRect> {
+    let width = i64::from(target_w);
+    let height = i64::from(target_h);
+    let left = (i64::from(rect.x) + dx).clamp(0, width);
+    let right = (i64::from(rect.right()) + dx).clamp(0, width);
+    let top = (i64::from(rect.y) + dy).clamp(0, height);
+    let bottom = (i64::from(rect.bottom()) + dy).clamp(0, height);
+    if left < right && top < bottom {
+        Some(PixelRect::new(
+            left as u32,
+            top as u32,
+            (right - left) as u32,
+            (bottom - top) as u32,
+        ))
+    } else {
+        None
+    }
+}
+
+fn effect_region_bounds(
+    mut bounds: PixelRect,
+    effects: &[LayerEffect],
+    target_w: u32,
+    target_h: u32,
+) -> PixelRect {
+    for effect in effects {
+        match *effect {
+            LayerEffect::Blur { radius } => {
+                bounds = expand_pixel_rect(bounds, blur_reach_pixels(radius), target_w, target_h);
+            }
+            LayerEffect::Glow { radius, .. } => {
+                bounds = expand_pixel_rect(bounds, blur_reach_pixels(radius), target_w, target_h);
+            }
+            LayerEffect::ColorAdjust { .. } => {}
+            LayerEffect::Shadow { offset, blur, .. } => {
+                let expanded =
+                    expand_pixel_rect(bounds, blur_reach_pixels(blur), target_w, target_h);
+                let shifted = shift_pixel_rect(
+                    expanded,
+                    i64::from(quantize_shadow_offset(offset.x)),
+                    i64::from(quantize_shadow_offset(offset.y)),
+                    target_w,
+                    target_h,
+                );
+                bounds = match shifted {
+                    Some(shifted) => union_pixel_rect(Some(expanded), shifted).unwrap_or(expanded),
+                    None => expanded,
+                };
+            }
+        }
+    }
+    bounds
+}
+
+fn align_to(value: u32, alignment: u32) -> u32 {
+    value.div_ceil(alignment) * alignment
+}
+
 #[cfg(test)]
 mod tests {
     use ninocut_core::{Color, NodeId, Rect};
 
-    use super::{GpuRenderer, LayerUniform};
-    use crate::display::{DisplayList, Layer, LayerEffect};
-    use crate::{Backend, CpuRenderer, Frame, Renderer};
+    use super::{box_radius_gpu, ShaderUniform};
+    use crate::display::{DisplayList, Layer};
+    use crate::{GpuRenderer, MAX_BLUR_RADIUS};
+
+    #[test]
+    fn uniform_matches_the_wgsl_layout() {
+        assert_eq!(std::mem::size_of::<ShaderUniform>(), 5392);
+        assert_eq!(box_radius_gpu(0.0), 0);
+        assert_eq!(box_radius_gpu(f32::NAN), 0);
+        assert_eq!(box_radius_gpu(1.0e30), 64);
+        assert_eq!(
+            crate::blur_reach_pixels(1.0e30),
+            box_radius_gpu(MAX_BLUR_RADIUS) * 3
+        );
+    }
 
     #[test]
     fn gpu_renders_a_solid_rectangle_when_available() {
@@ -749,57 +2218,6 @@ mod tests {
     }
 
     #[test]
-    fn gpu_falls_back_to_the_cpu_reference_for_gradients() {
-        let renderer = match Renderer::new(Backend::Gpu) {
-            Ok(renderer) => renderer,
-            Err(error) => {
-                eprintln!("GPU unavailable, skipping GPU test: {error}");
-                return;
-            }
-        };
-        let gradient = crate::display::Gradient::new(
-            crate::display::GradientGeometry::Linear { angle_deg: 90.0 },
-            vec![
-                crate::display::GradientStop {
-                    color: Color::from_srgba8(255, 0, 0, 255),
-                    position: Some(0.0),
-                },
-                crate::display::GradientStop {
-                    color: Color::from_srgba8(0, 0, 255, 255),
-                    position: Some(1.0),
-                },
-            ],
-        );
-        let list = DisplayList::new(32, 32).with_layer(Layer::gradient(
-            NodeId::new("gradient").unwrap(),
-            Rect::new(4.0, 4.0, 24.0, 24.0),
-            gradient,
-        ));
-        let outcome = renderer.render_outcome(&list).unwrap();
-        assert_eq!(outcome.backend, Backend::Cpu);
-        assert!(
-            outcome
-                .warnings
-                .iter()
-                .any(|warning| warning.code == "gpu_cpu_fallback"
-                    && warning.message.contains("gradient")),
-            "expected a gradient fallback warning: {:?}",
-            outcome.warnings
-        );
-        let reference = CpuRenderer::render(&list).unwrap();
-        assert_eq!(outcome.frame.content_hash(), reference.content_hash());
-        // The fallback still paints the gradient instead of drawing nothing.
-        let left = outcome.frame.pixel(6, 16).unwrap();
-        let right = outcome.frame.pixel(26, 16).unwrap();
-        assert!(left[0] > 200, "left was {left:?}");
-        assert!(right[2] > 200, "right was {right:?}");
-    }
-    #[test]
-    fn uniform_matches_the_wgsl_layout() {
-        assert_eq!(std::mem::size_of::<LayerUniform>(), 80);
-    }
-
-    #[test]
     fn gpu_renders_ellipses_and_inside_strokes() {
         let renderer = match GpuRenderer::new() {
             Ok(renderer) => renderer,
@@ -824,9 +2242,45 @@ mod tests {
         let frame = renderer.render(&list).unwrap();
         assert!(frame.pixel(16, 16).unwrap()[0] > 200, "ellipse fill missing");
         assert_eq!(frame.pixel(4, 4).unwrap()[3], 0);
-        // The blue stroke band sits one pixel inside the left edge at the
-        // vertical center; the centre of the ring stays unfilled.
         assert!(frame.pixel(9, 16).unwrap()[2] > 100);
+    }
+
+    use crate::{Backend, CpuRenderer, Frame, Renderer};
+
+    fn gpu_renderer() -> Option<GpuRenderer> {
+        match GpuRenderer::new() {
+            Ok(renderer) => Some(renderer),
+            Err(error) => {
+                eprintln!("GPU unavailable, skipping GPU test: {error}");
+                None
+            }
+        }
+    }
+
+    fn assert_close(gpu: &Frame, cpu: &Frame, tolerance: u8) {
+        assert_eq!(gpu.width(), cpu.width());
+        assert_eq!(gpu.height(), cpu.height());
+        let mut worst = 0u8;
+        let mut first = None;
+        for y in 0..gpu.height() {
+            for x in 0..gpu.width() {
+                let actual = gpu.pixel(x, y).unwrap();
+                let expected = cpu.pixel(x, y).unwrap();
+                for channel in 0..4 {
+                    let difference = actual[channel].abs_diff(expected[channel]);
+                    if difference > worst {
+                        worst = difference;
+                    }
+                    if difference > tolerance && first.is_none() {
+                        first = Some((x, y, actual, expected, channel));
+                    }
+                }
+            }
+        }
+        assert!(
+            first.is_none(),
+            "GPU/CPU pixel difference {worst} exceeds tolerance {tolerance}: first {first:?}"
+        );
     }
 
     #[test]
@@ -838,8 +2292,6 @@ mod tests {
                 return;
             }
         };
-        // A fill + stroke paint group with default opacity/blend is flattened
-        // by the GPU backend instead of forcing a CPU fallback.
         let group = Layer::group(
             NodeId::new("badge").unwrap(),
             vec![
@@ -865,8 +2317,384 @@ mod tests {
         assert!(outcome.frame.pixel(12, 12).unwrap()[3] > 0);
     }
 
+    fn gpu_outcome(list: &DisplayList) -> Option<crate::RenderOutcome> {
+        let renderer = match Renderer::new(Backend::Gpu) {
+            Ok(renderer) => renderer,
+            Err(error) => {
+                eprintln!("GPU unavailable, skipping GPU test: {error}");
+                return None;
+            }
+        };
+        Some(renderer.render_outcome(list).unwrap())
+    }
+
     #[test]
-    fn gpu_falls_back_to_the_cpu_reference_with_a_warning_for_effects() {
+    fn gpu_matches_cpu_for_gradients_paths_masks_blends_groups_and_clips() {
+        use crate::display::{
+            Affine, FillRule, Gradient, GradientGeometry, GradientShape, GradientStop, LayerMask,
+            MaskCombine, MaskShape, Paint, PathContour, PathShape, RadialShape,
+        };
+        let stops = vec![
+            GradientStop {
+                color: Color::from_srgba8(255, 60, 20, 255),
+                position: Some(0.0),
+            },
+            GradientStop {
+                color: Color::from_srgba8(20, 80, 255, 180),
+                position: Some(1.0),
+            },
+        ];
+        let triangle = PathShape {
+            contours: vec![PathContour {
+                points: vec![
+                    ninocut_core::Vec2::new(6.0, 6.0),
+                    ninocut_core::Vec2::new(30.0, 10.0),
+                    ninocut_core::Vec2::new(16.0, 28.0),
+                ],
+                closed: true,
+            }],
+            fill_rule: FillRule::NonZero,
+        };
+        let mut image = Frame::filled(3, 2, Color::from_srgba8(220, 80, 40, 255)).unwrap();
+        image.set_pixel(1, 0, [30, 220, 100, 180]);
+        image.set_pixel(2, 1, [40, 60, 240, 120]);
+        let image = std::sync::Arc::new(image);
+        let mask = LayerMask {
+            shape: MaskShape::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 18.0,
+                height: 26.0,
+                corner_radius: 4.0,
+            },
+            affine: Affine {
+                tx: 4.0,
+                ty: 3.0,
+                ..Affine::IDENTITY
+            },
+            feather: 2.0,
+            invert: false,
+            opacity: 0.8,
+            mode: MaskCombine::Add,
+        };
+        let polygon_mask = LayerMask {
+            shape: MaskShape::Polygon {
+                points: vec![
+                    ninocut_core::Vec2::new(0.0, 0.0),
+                    ninocut_core::Vec2::new(16.0, 0.0),
+                    ninocut_core::Vec2::new(8.0, 16.0),
+                ],
+            },
+            affine: Affine {
+                tx: 8.0,
+                ty: 6.0,
+                ..Affine::IDENTITY
+            },
+            feather: 0.0,
+            invert: false,
+            opacity: 1.0,
+            mode: MaskCombine::Intersect,
+        };
+        let list = DisplayList::new(48, 40)
+            .with_background(Color::from_srgba8(25, 35, 55, 255))
+            .with_layer(
+                Layer::gradient(
+                    NodeId::new("linear").unwrap(),
+                    Rect::new(2.0, 2.0, 20.0, 14.0),
+                    Gradient::new(GradientGeometry::Linear { angle_deg: 35.0 }, stops.clone())
+                        .with_radius(4.0)
+                        .with_shape(GradientShape::RoundedRect),
+                )
+                .with_opacity(0.85),
+            )
+            .with_layer(Layer::gradient(
+                NodeId::new("radial").unwrap(),
+                Rect::new(3.0, 20.0, 18.0, 14.0),
+                Gradient::new(
+                    GradientGeometry::Radial {
+                        shape: RadialShape::Ellipse,
+                        center: ninocut_core::Vec2::new(7.0, 5.0),
+                    },
+                    stops.clone(),
+                )
+                .with_shape(GradientShape::Ellipse),
+            ))
+            .with_layer(Layer::gradient_stroke(
+                NodeId::new("gradient-stroke").unwrap(),
+                Rect::new(24.0, 2.0, 18.0, 16.0),
+                Gradient::new(GradientGeometry::Linear { angle_deg: 90.0 }, stops),
+                3.0,
+                crate::StrokeShape::RoundedRect { radius: 4.0 },
+            ))
+            .with_layer(
+                Layer::solid(
+                    NodeId::new("masked").unwrap(),
+                    Rect::new(28.0, 18.0, 16.0, 16.0),
+                    Color::from_srgba8(240, 230, 70, 230),
+                )
+                .with_masks(vec![mask, polygon_mask]),
+            )
+            .with_layer(
+                Layer::path_fill(
+                    NodeId::new("path-fill").unwrap(),
+                    Rect::new(6.0, 6.0, 24.0, 22.0),
+                    triangle.clone(),
+                    Paint::Solid(Color::from_srgba8(70, 200, 240, 220)),
+                )
+                .with_transform(ninocut_core::Transform {
+                    position: ninocut_core::Vec3::new(2.0, 4.0, 0.0),
+                    rotation: ninocut_core::Vec3::new(0.0, 0.0, 15.0),
+                    scale: ninocut_core::Vec3::new(0.9, 0.8, 1.0),
+                    anchor: ninocut_core::Vec2::new(0.5, 0.5),
+                }),
+            )
+            .with_layer(Layer::path_stroke(
+                NodeId::new("path-stroke").unwrap(),
+                Rect::new(12.0, 12.0, 24.0, 22.0),
+                triangle,
+                3.0,
+                Paint::Gradient(Gradient::new(
+                    GradientGeometry::Linear { angle_deg: 45.0 },
+                    vec![
+                        GradientStop {
+                            color: Color::from_srgba8(250, 250, 250, 255),
+                            position: Some(0.0),
+                        },
+                        GradientStop {
+                            color: Color::from_srgba8(30, 30, 30, 255),
+                            position: Some(1.0),
+                        },
+                    ],
+                )),
+            ))
+            .with_layer(
+                Layer::image(
+                    NodeId::new("image").unwrap(),
+                    Rect::new(36.0, 20.0, 10.0, 8.0),
+                    image,
+                )
+                .with_transform(ninocut_core::Transform {
+                    position: ninocut_core::Vec3::new(1.0, 2.0, 0.0),
+                    rotation: ninocut_core::Vec3::new(0.0, 0.0, -12.0),
+                    scale: ninocut_core::Vec3::new(1.2, 0.9, 1.0),
+                    anchor: ninocut_core::Vec2::new(0.5, 0.5),
+                })
+                .with_opacity(0.9),
+            )
+            .with_layer(
+                Layer::rounded(
+                    NodeId::new("multiply").unwrap(),
+                    Rect::new(30.0, 24.0, 12.0, 10.0),
+                    Color::from_srgba8(180, 120, 200, 200),
+                    2.0,
+                )
+                .with_blend(BlendMode::Multiply),
+            )
+            .with_layer(
+                Layer::ellipse(
+                    NodeId::new("screen").unwrap(),
+                    Rect::new(34.0, 28.0, 12.0, 10.0),
+                    Color::from_srgba8(40, 200, 140, 180),
+                )
+                .with_blend(BlendMode::Screen),
+            )
+            .with_layer(
+                Layer::solid(
+                    NodeId::new("add").unwrap(),
+                    Rect::new(38.0, 18.0, 8.0, 8.0),
+                    Color::from_srgba8(80, 80, 80, 160),
+                )
+                .with_blend(BlendMode::Add)
+                .with_clip(Rect::new(38.0, 18.0, 6.0, 8.0)),
+            )
+            .with_layer(
+                Layer::solid(
+                    NodeId::new("overlay").unwrap(),
+                    Rect::new(4.0, 30.0, 18.0, 8.0),
+                    Color::from_srgba8(180, 180, 180, 200),
+                )
+                .with_blend(BlendMode::Overlay),
+            )
+            .with_layer(
+                Layer::group(
+                    NodeId::new("group").unwrap(),
+                    vec![
+                        Layer::rounded(
+                            NodeId::new("group-a").unwrap(),
+                            Rect::new(14.0, 22.0, 14.0, 10.0),
+                            Color::from_srgba8(255, 90, 40, 230),
+                            3.0,
+                        ),
+                        Layer::stroke(
+                            NodeId::new("group-b").unwrap(),
+                            Rect::new(14.0, 22.0, 14.0, 10.0),
+                            Color::WHITE,
+                            2.0,
+                            crate::StrokeShape::RoundedRect { radius: 3.0 },
+                        ),
+                    ],
+                )
+                .with_opacity(0.7)
+                .with_blend(BlendMode::Screen)
+                .with_clip(Rect::new(12.0, 20.0, 18.0, 14.0)),
+            );
+        let Some(outcome) = gpu_outcome(&list) else {
+            return;
+        };
+        assert_eq!(outcome.backend, Backend::Gpu, "{:?}", outcome.warnings);
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+        let cpu = CpuRenderer::render(&list).unwrap();
+        assert_close(&outcome.frame, &cpu, 6);
+    }
+
+    #[test]
+    fn gpu_matches_cpu_for_effects_masks_and_nested_groups() {
+        use crate::display::{
+            Affine, LayerMask, MaskCombine, MaskShape,
+        };
+        let mask = LayerMask {
+            shape: MaskShape::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 22.0,
+                height: 18.0,
+                corner_radius: 4.0,
+            },
+            affine: Affine {
+                tx: 10.0,
+                ty: 8.0,
+                ..Affine::IDENTITY
+            },
+            feather: 2.5,
+            invert: false,
+            opacity: 0.8,
+            mode: MaskCombine::Add,
+        };
+        let list = DisplayList::new(48, 40)
+            .with_background(Color::from_srgba8(18, 22, 34, 255))
+            .with_layer(
+                Layer::solid(
+                    NodeId::new("blur").unwrap(),
+                    Rect::new(4.0, 4.0, 14.0, 10.0),
+                    Color::from_srgba8(240, 210, 80, 230),
+                )
+                .with_effect(LayerEffect::Blur { radius: 3.0 }),
+            )
+            .with_layer(
+                Layer::ellipse(
+                    NodeId::new("glow").unwrap(),
+                    Rect::new(24.0, 5.0, 12.0, 12.0),
+                    Color::WHITE,
+                )
+                .with_effect(LayerEffect::Glow {
+                    color: Color::from_srgba8(255, 50, 110, 255),
+                    radius: 4.0,
+                    intensity: 0.9,
+                }),
+            )
+            .with_layer(
+                Layer::rounded(
+                    NodeId::new("shadow").unwrap(),
+                    Rect::new(6.0, 22.0, 18.0, 10.0),
+                    Color::from_srgba8(80, 200, 130, 240),
+                    3.0,
+                )
+                .with_transform(ninocut_core::Transform {
+                    position: ninocut_core::Vec3::new(2.0, 1.0, 0.0),
+                    rotation: ninocut_core::Vec3::new(0.0, 0.0, 17.0),
+                    scale: ninocut_core::Vec3::new(1.1, 0.9, 1.0),
+                    anchor: ninocut_core::Vec2::new(0.5, 0.5),
+                })
+                .with_effect(LayerEffect::Shadow {
+                    color: Color::new(0.0, 0.0, 0.0, 0.65),
+                    offset: ninocut_core::Vec2::new(5.0, -3.0),
+                    blur: 3.0,
+                }),
+            )
+            .with_layer(
+                Layer::solid(
+                    NodeId::new("ordered-chain").unwrap(),
+                    Rect::new(30.0, 22.0, 12.0, 10.0),
+                    Color::from_srgba8(220, 90, 130, 220),
+                )
+                .with_mask(mask)
+                .with_effects(vec![
+                    LayerEffect::Shadow {
+                        color: Color::new(0.0, 0.0, 0.0, 0.55),
+                        offset: ninocut_core::Vec2::new(3.0, 2.0),
+                        blur: 2.0,
+                    },
+                    LayerEffect::Glow {
+                        color: Color::from_srgba8(80, 210, 255, 255),
+                        radius: 3.0,
+                        intensity: 0.6,
+                    },
+                    LayerEffect::Blur { radius: 2.0 },
+                    LayerEffect::ColorAdjust {
+                        brightness: 1.1,
+                        contrast: 0.95,
+                        saturation: 0.5,
+                    },
+                ]),
+            )
+            .with_layer(
+                Layer::group(
+                    NodeId::new("outer-group").unwrap(),
+                    vec![Layer::group(
+                        NodeId::new("inner-group").unwrap(),
+                        vec![Layer::rounded(
+                            NodeId::new("inner-card").unwrap(),
+                            Rect::new(16.0, 24.0, 14.0, 10.0),
+                            Color::from_srgba8(250, 250, 250, 230),
+                            3.0,
+                        )
+                        .with_effect(LayerEffect::Shadow {
+                            color: Color::new(0.0, 0.0, 0.0, 0.5),
+                            offset: ninocut_core::Vec2::new(2.0, 3.0),
+                            blur: 2.0,
+                        })],
+                    )
+                    .with_effect(LayerEffect::Blur { radius: 2.0 })],
+                )
+                .with_effect(LayerEffect::Glow {
+                    color: Color::from_srgba8(0, 255, 200, 255),
+                    radius: 3.0,
+                    intensity: 0.5,
+                })
+                .with_opacity(0.85),
+            )
+            .with_layer(
+                Layer::solid(
+                    NodeId::new("edge-shadow").unwrap(),
+                    Rect::new(56.0, 28.0, 8.0, 8.0),
+                    Color::WHITE,
+                )
+                .with_effect(LayerEffect::Shadow {
+                    color: Color::new(0.0, 0.0, 0.0, 0.8),
+                    offset: ninocut_core::Vec2::new(12.0, 10.0),
+                    blur: 3.0,
+                }),
+            );
+        let Some(outcome) = gpu_outcome(&list) else {
+            return;
+        };
+        assert_eq!(outcome.backend, Backend::Gpu, "{:?}", outcome.warnings);
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+        let cpu = CpuRenderer::render(&list).unwrap();
+        assert_close(&outcome.frame, &cpu, 8);
+    }
+
+    #[test]
+    fn gpu_render_region_crops_the_rendered_effects_exactly() {
+        let numeric_id = |name: &str| NodeId::new(name).unwrap();
+        let list = DisplayList::new(40, 32).with_layer(
+            Layer::solid(
+                numeric_id("card"),
+                Rect::new(8.0, 6.0, 14.0, 12.0),
+                Color::from_srgba8(255, 80, 40, 240),
+            )
+            .with_effect(LayerEffect::Blur { radius: 3.0 }),
+        );
         let renderer = match Renderer::new(Backend::Gpu) {
             Ok(renderer) => renderer,
             Err(error) => {
@@ -874,25 +2702,16 @@ mod tests {
                 return;
             }
         };
-        let list = DisplayList::new(32, 32).with_layer(
-            Layer::ellipse(
-                NodeId::new("blurred").unwrap(),
-                Rect::new(8.0, 8.0, 16.0, 16.0),
-                Color::from_srgba8(255, 255, 255, 255),
-            )
-            .with_effect(LayerEffect::Blur { radius: 4.0 }),
+        let full = renderer.render_outcome(&list).unwrap();
+        assert_eq!(full.backend, Backend::Gpu, "{:?}", full.warnings);
+        let region = ninocut_core::Rect::new(6.0, 4.0, 18.0, 16.0);
+        let outcome = renderer.render_region_outcome(&list, region).unwrap();
+        assert_eq!(outcome.backend, Backend::Gpu, "{:?}", outcome.warnings);
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+        let pixels = crate::PixelRect::from_rect(region, 40, 32).unwrap();
+        assert_eq!(
+            outcome.frame.pixels(),
+            full.frame.crop(pixels).unwrap().pixels()
         );
-        let outcome = renderer.render_outcome(&list).unwrap();
-        assert_eq!(outcome.backend, Backend::Cpu);
-        assert!(
-            outcome
-                .warnings
-                .iter()
-                .any(|warning| warning.code == "gpu_cpu_fallback"),
-            "expected a machine-readable fallback warning: {:?}",
-            outcome.warnings
-        );
-        let reference = CpuRenderer::render(&list).unwrap();
-        assert_eq!(outcome.frame.content_hash(), reference.content_hash());
     }
 }

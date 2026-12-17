@@ -28,12 +28,54 @@ pub use gpu::GpuRenderer;
 /// machine-readable warning when a scene effect is clamped.
 pub const MAX_BLUR_RADIUS: f32 = 128.0;
 
+/// Blur kernel reach in target pixels for a blur, shadow, or glow radius.
+///
+/// Both backends quantize the radius to an integer box radius using
+/// `sigma = radius / 2` and `round((sqrt(1 + 4 * sigma^2) - 1) / 2)`,
+/// clamped to 64, then run three separable box passes. The combined reach is
+/// therefore `3 * box_radius` target pixels on every side. This helper exposes
+/// that exact reach so dirty-rectangle callers can expand bounds without
+/// duplicating the kernel formula.
+#[must_use]
+pub fn blur_reach_pixels(radius: f32) -> u32 {
+    if radius.is_nan() {
+        return 0;
+    }
+    let radius = radius.clamp(0.0, MAX_BLUR_RADIUS);
+    if radius <= 0.0 {
+        return 0;
+    }
+    let sigma = radius * 0.5;
+    let quantized = (((1.0 + 4.0 * sigma * sigma).sqrt() - 1.0) * 0.5).round();
+    let box_radius = if quantized < 1.0 {
+        1
+    } else {
+        (quantized as u32).min(64)
+    };
+    box_radius.saturating_mul(3)
+}
+
+/// Quantize a shadow offset to whole target pixels.
+///
+/// Non-finite values become `0`; finite values use `f32::round` (half away
+/// from zero) and are clamped to the deterministic limit of +/-1,000,000
+/// pixels used by the effects implementation.
+#[must_use]
+pub fn quantize_shadow_offset(value: f32) -> i32 {
+    if !value.is_finite() {
+        return 0;
+    }
+    value.round().clamp(-1_000_000.0, 1_000_000.0) as i32
+}
+
 /// A machine-readable renderer warning.
 ///
-/// The current GPU backend defers whole display lists to the CPU reference
-/// when it meets unsupported content (clips, non-normal blends, effects,
-/// gradient fills, or paint groups) and reports that through
-/// [`Renderer::render_outcome`] with the code `gpu_cpu_fallback`.
+/// The GPU backend renders the full 2D feature set (solid shapes, gradients,
+/// images, paths, masks, effects, non-normal blends, clips, and paint groups)
+/// without deferring normal display lists. It reports `gpu_cpu_fallback`
+/// through [`Renderer::render_outcome`] only when it returns an explicit
+/// [`RenderError::Gpu`] (for example a GPU texture-size/data-limit exceeded
+/// or a device/driver validation failure), never by silently skipping layers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderWarning {
     pub code: String,
@@ -113,18 +155,12 @@ impl Renderer {
     ///
     /// `region` is clamped to whole target pixels with
     /// [`PixelRect::from_rect`]; the returned frame is exactly that rectangle.
-    /// The CPU backend rasterizes only the requested pixels, so the result is
-    /// byte-identical to cropping a full [`Self::render`] (the CPU path is the
-    /// reference for partial re-render). The GPU backend has no region path:
-    /// it renders the full target through the normal GPU/fallback path and
-    /// crops, which is exact but not faster than a full render.
-    ///
-    /// Display lists containing any [`LayerEffect`] are rejected with
-    /// [`RenderError::RegionUnsupported`] on the CPU backend: effects run on
-    /// region-bounded offscreen buffers derived from full layer content
-    /// bounds (with deterministic box-blur tail extrapolation and a
-    /// target-sized fallback for nested effect groups), so content outside the
-    /// requested crop can influence pixels inside it.
+    /// The CPU backend rasterizes only the requested pixels (including masks,
+    /// clips, groups, and effects whose bounded scratch regions are derived
+    /// from full display-list bounds), so the result is byte-identical to
+    /// cropping a full [`Self::render`]. The GPU backend has no region path:
+    /// it renders the full target through the normal GPU path and crops, which
+    /// is exact but not faster than a full render.
     pub fn render_region(
         &self,
         display: &DisplayList,
@@ -163,7 +199,8 @@ impl Renderer {
     }
 
     /// Render and report the backend that produced the frame plus any
-    /// machine-readable warnings (currently only GPU-to-CPU fallbacks).
+    /// machine-readable warnings (currently GPU-to-CPU fallbacks when the GPU
+    /// backend returns an explicit [`RenderError::Gpu`]).
     pub fn render_outcome(&self, display: &DisplayList) -> RenderResult<RenderOutcome> {
         match (&self.backend, &self.gpu) {
             (Backend::Gpu, Some(gpu)) => match gpu.render(display) {
@@ -204,10 +241,11 @@ pub enum RenderError {
     Io(io::Error),
     Png(String),
     Gpu(String),
-    /// The requested region cannot be rendered exactly by this backend, for
-    /// example because the display list uses layer effects whose bounded
-    /// regions depend on content outside the crop. Callers that need a result
-    /// must render the full target instead.
+    /// The requested region cannot be rendered exactly by this backend.
+    /// Callers that need a result must render the full target instead. The CPU
+    /// reference region rasterizer now supports effects, masks, clips, and
+    /// groups, so this variant is reserved for backends or future inputs that
+    /// genuinely cannot produce an exact crop.
     RegionUnsupported(String),
 }
 

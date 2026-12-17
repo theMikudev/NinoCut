@@ -67,15 +67,13 @@ impl CpuRenderer {
     ///
     /// The rasterizer loops over region pixels only and the result is
     /// byte-identical to cropping [`Self::render`]. Layers, clips, affines,
-    /// opacity, blending, text/image sampling, groups, and the background all
-    /// use the same per-pixel rules as the full render.
-    ///
-    /// Effects run on region-bounded offscreen buffers derived from the full
-    /// display list's content bounds, so an arbitrary cropped region cannot be
-    /// rendered independently without changing their pixels. A display list
-    /// containing any [`LayerEffect`] is therefore rejected with
-    /// [`RenderError::RegionUnsupported`] instead of silently producing
-    /// different pixels. Use [`Self::render`] for those lists.
+    /// opacity, blending, text/image sampling, groups, masks, and effects all
+    /// use the same per-pixel rules as the full render. Effect offscreen
+    /// scratch buffers are still derived from the full display list's bounds
+    /// (never shrunk to the requested crop), and nested effect groups use a
+    /// target-sized scratch buffer when needed, so content outside the crop
+    /// contributes exactly as it does to the full render while the final
+    /// compositing canvas only touches region pixels.
     pub fn render_region(display: &DisplayList, region: PixelRect) -> RenderResult<Frame> {
         if region.is_empty() {
             return Err(RenderError::invalid("render region must not be empty"));
@@ -91,12 +89,7 @@ impl CpuRenderer {
                 display.target.height
             )));
         }
-        if display_has_effects(&display.layers) {
-            return Err(RenderError::region_unsupported(
-                "display list contains layer effects whose bounded regions depend on content outside the crop",
-            ));
-        }
-        render_pixels(display, region, false, false)
+        render_pixels(display, region, true, true)
     }
 }
 
@@ -187,13 +180,6 @@ fn render_pixels(
         pixels[offset..offset + 4].copy_from_slice(&rgba);
     }
     Ok(frame)
-}
-
-fn display_has_effects(layers: &[Layer]) -> bool {
-    layers.iter().any(|layer| {
-        !layer.effects.is_empty()
-            || matches!(&layer.content, LayerContent::Group(children) if display_has_effects(children))
-    })
 }
 
 /// Bounding result for a layer's output in target pixel coordinates.
@@ -546,8 +532,9 @@ fn paint_layer(
         }
         return;
     }
-    // A region render rejects every effect up front, so this only happens for
-    // effect-free groups whose opacity, clip, or blend needs a paint scope.
+    // Region renders now allow effects; this guard remains for callers that
+    // explicitly disable effect evaluation (used by full-target reference
+    // checks in tests).
     if !allow_effects && !layer.effects.is_empty() {
         return;
     }
@@ -568,7 +555,17 @@ fn paint_layer(
             canvas.target_width,
             canvas.target_height,
         ),
-        None => canvas.region,
+        None => {
+            // Full-target bounded effect evaluation needs the whole target
+            // even when the final compositing canvas is a requested sub-region
+            // (nested effect groups can propagate box-blur tails to the
+            // target's right/bottom edges).
+            if bounded_effects && allow_effects && !layer.effects.is_empty() {
+                PixelRect::full(canvas.target_width, canvas.target_height)
+            } else {
+                canvas.region
+            }
+        }
     };
     let mut scratch =
         match Canvas::blank(scratch_region, canvas.target_width, canvas.target_height) {
@@ -2638,35 +2635,59 @@ mod tests {
     }
 
     #[test]
-    fn region_render_rejects_target_sized_effects() {
-        let list = DisplayList::new(32, 32).with_layer(
-            Layer::solid(id("card"), Rect::new(4.0, 4.0, 12.0, 12.0), Color::WHITE)
-                .with_effect(LayerEffect::Blur { radius: 4.0 }),
-        );
-        let error = CpuRenderer::render_region(&list, crate::PixelRect::new(0, 0, 8, 8))
-            .expect_err("effects must not render as a region");
-        assert!(
-            matches!(error, crate::RenderError::RegionUnsupported(_)),
-            "unexpected error: {error}"
-        );
-
-        let nested = DisplayList::new(32, 32).with_layer(Layer::group(
-            id("outer"),
-            vec![Layer::ellipse(
-                id("inner"),
-                Rect::new(4.0, 4.0, 12.0, 12.0),
-                Color::WHITE,
+    fn region_render_with_effects_matches_the_full_render_crop() {
+        let list = DisplayList::new(48, 40)
+            .with_background(Color::from_srgba8(12, 20, 30, 255))
+            .with_layer(
+                Layer::solid(id("card"), Rect::new(4.0, 4.0, 12.0, 12.0), Color::WHITE).with_effects(
+                    vec![
+                        LayerEffect::Blur { radius: 4.0 },
+                        LayerEffect::Glow {
+                            color: Color::from_srgba8(255, 60, 20, 255),
+                            radius: 3.0,
+                            intensity: 0.8,
+                        },
+                        LayerEffect::Shadow {
+                            color: Color::new(0.0, 0.0, 0.0, 0.6),
+                            offset: ninocut_core::Vec2::new(5.0, -3.0),
+                            blur: 2.0,
+                        },
+                        LayerEffect::ColorAdjust {
+                            brightness: 1.1,
+                            contrast: 0.9,
+                            saturation: 0.5,
+                        },
+                    ],
+                ),
             )
-            .with_effect(LayerEffect::Shadow {
-                color: Color::BLACK,
-                offset: ninocut_core::Vec2::new(2.0, 2.0),
-                blur: 2.0,
-            })],
-        ));
-        assert!(matches!(
-            CpuRenderer::render_region(&nested, crate::PixelRect::new(0, 0, 8, 8)),
-            Err(crate::RenderError::RegionUnsupported(_))
-        ));
+            .with_layer(Layer::group(
+                id("outer"),
+                vec![Layer::ellipse(
+                    id("inner"),
+                    Rect::new(20.0, 12.0, 14.0, 14.0),
+                    Color::from_srgba8(40, 180, 240, 230),
+                )
+                .with_effect(LayerEffect::Shadow {
+                    color: Color::BLACK,
+                    offset: ninocut_core::Vec2::new(2.0, 2.0),
+                    blur: 2.0,
+                })],
+            )
+            .with_effect(LayerEffect::Blur { radius: 2.0 }));
+        let full = CpuRenderer::render(&list).unwrap();
+        for region in [
+            crate::PixelRect::new(0, 0, 16, 16),
+            crate::PixelRect::new(8, 8, 24, 20),
+            crate::PixelRect::new(30, 24, 18, 16),
+            crate::PixelRect::new(47, 39, 1, 1),
+        ] {
+            let rendered = CpuRenderer::render_region(&list, region).unwrap();
+            assert_eq!(
+                rendered.pixels(),
+                full.crop(region).unwrap().pixels(),
+                "region {region:?} differed from the full render crop"
+            );
+        }
     }
 
     #[test]

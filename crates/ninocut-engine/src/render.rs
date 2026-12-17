@@ -12,7 +12,10 @@ use ninocut_render::display::{
     PathContour as RenderPathContour, PathShape as RenderPathShape,
     RadialShape as RenderRadialShape, StrokeShape,
 };
-use ninocut_render::{Backend, Frame, PixelRect, RenderError, Renderer, MAX_BLUR_RADIUS};
+use ninocut_render::{
+    blur_reach_pixels, quantize_shadow_offset, Backend, Frame, PixelRect, RenderError, Renderer,
+    MAX_BLUR_RADIUS,
+};
 use ninocut_scene::{
     flatten_path, AnchorMode, CornerRadii, Effect, Gradient as SceneGradient,
     GradientKind as SceneGradientKind, ImageFit, Mask, MaskMode, Node, NodeKind, PathFillRule,
@@ -468,17 +471,19 @@ impl SceneRenderer {
     /// [`Self::render_with_states`], renders only the dirty region on the CPU
     /// reference path, and returns a full-size frame: pixels outside `dirty`
     /// are copied byte-for-byte from `previous`, pixels inside come from the
-    /// region render. For scenes without target-sized effects the result is
-    /// byte-identical to a full [`Self::render`] inside and outside `dirty`,
-    /// provided `previous` is the full frame of the same scene state and
-    /// `dirty` covers every changed pixel.
+    /// region render. Display lists may use effects (blur, shadow, glow,
+    /// color adjust), masks, clips, groups, gradients, paths, and blends; the
+    /// CPU region rasterizer still derives each layer's bounded scratch region
+    /// from the full display list so the result inside `dirty` is
+    /// byte-identical to a full [`Self::render`], provided `previous` is the
+    /// full frame of the same scene state and `dirty` covers every changed
+    /// pixel including effect reach.
     ///
-    /// Blur and shadow effects run on target-sized buffers, so a display list
-    /// that contains any effect (or a dirty rectangle that cannot be clamped
-    /// to the target) falls back to a complete render and reports a
-    /// machine-readable [`RenderWarning`] with code
-    /// `partial_render_fallback`. An empty or non-positive dirty rectangle is
-    /// a no-op that returns `previous` unchanged.
+    /// A dirty rectangle that cannot be clamped to the target, or a backend
+    /// that reports [`RenderError::RegionUnsupported`], falls back to a
+    /// complete render and reports a machine-readable [`RenderWarning`] with
+    /// code `partial_render_fallback`. An empty or non-positive dirty
+    /// rectangle is a no-op that returns `previous` unchanged.
     ///
     /// Callers can compute a conservative dirty union with
     /// [`dirty_rect_for_nodes`] and [`node_world_bounds`]. Partial results
@@ -796,9 +801,12 @@ struct RenderSetup {
 /// The result includes the scene-to-target scale that the renderer applies.
 /// Animated transforms are not sampled; callers tracking animation should
 /// union the bounds at the relevant times. [`None`] means the node does not
-/// exist, is invisible, or has no visible subtree. Effects, HTML nodes without
-/// materialized children, and unsized 3D meshes return the whole target
-/// rectangle because their painted extent is not known without rasterizing.
+/// exist, is invisible, or has no visible subtree. Node effects expand the
+/// content bounds by their exact target-pixel kernel reach (blur/glow/color
+/// adjust and the quantized shadow offset union); masks and clips only remove
+/// painted pixels and never expand bounds. HTML nodes without materialized
+/// children and unsized 3D meshes return the whole target rectangle because
+/// their painted extent is not known without rasterizing.
 ///
 /// This is a conservative helper for [`SceneRenderer::render_dirty`]: the
 /// dirty rectangle should be the union of the bounds before and after a
@@ -821,10 +829,6 @@ pub fn node_world_bounds(
     if !node_chain_is_visible(scene, node) {
         return Ok(None);
     }
-    let full = Rect::new(0.0, 0.0, width as f32, height as f32);
-    if node_chain_has_effects(scene, node) {
-        return Ok(Some(full));
-    }
     let root_affine = Affine {
         m11: width as f32 / scene.width(),
         m22: height as f32 / scene.height(),
@@ -842,6 +846,9 @@ pub fn node_world_bounds(
 ///
 /// Callers compute the changed area by unioning the result for the scene
 /// before and after a mutation. Nodes missing from the scene are skipped.
+/// Effect kernel reach (blur/glow/shadow spread) is included by
+/// [`node_world_bounds`]; masks, clips, and groups are pointwise or
+/// bounded-content operations and never add pixels outside node content.
 pub fn dirty_rect_for_nodes(
     scene: &Scene,
     nodes: &[NodeId],
@@ -898,20 +905,6 @@ fn node_chain_is_visible(scene: &Scene, node: &NodeId) -> bool {
     true
 }
 
-fn node_chain_has_effects(scene: &Scene, node: &NodeId) -> bool {
-    let mut current = Some(node.clone());
-    while let Some(id) = current {
-        let Some(found) = scene.node(&id) else {
-            return false;
-        };
-        if !found.effects.is_empty() {
-            return true;
-        }
-        current = found.parent.clone();
-    }
-    false
-}
-
 fn ancestor_affine(scene: &Scene, node: &NodeId, root_affine: Affine) -> Option<Affine> {
     let mut chain = Vec::new();
     let mut current = scene.node(node)?.parent.clone();
@@ -942,21 +935,53 @@ fn node_bounds(
     let local_bounds = conservative_text_local_bounds(found).unwrap_or_else(|| found.local_bounds());
     let world = parent_affine.compose(local_affine_for_node(found, local_bounds));
     let full = Rect::new(0.0, 0.0, width as f32, height as f32);
-    if !found.effects.is_empty() {
-        return Some(full);
-    }
-    match &found.kind {
-        NodeKind::Group => child_bounds(scene, node, world, width, height),
+    let base = match &found.kind {
+        NodeKind::Group => child_bounds(scene, node, world, width, height)?,
         NodeKind::Html { .. } => {
             if scene.children(node).map_or(true, |children| children.is_empty()) {
-                Some(full)
+                full
             } else {
-                child_bounds(scene, node, world, width, height)
+                child_bounds(scene, node, world, width, height)?
             }
         }
-        NodeKind::Mesh3D { size: None, .. } => Some(full),
-        _ => Some(world.transform_rect(local_bounds)),
+        NodeKind::Mesh3D { size: None, .. } => full,
+        _ => world.transform_rect(local_bounds),
+    };
+    Some(expand_bounds_for_effects(base, &found.effects))
+}
+
+fn expand_bounds_for_effects(mut bounds: Rect, effects: &[Effect]) -> Rect {
+    for effect in effects {
+        match *effect {
+            Effect::Blur { radius } => {
+                bounds = expand_bounds(bounds, blur_reach_pixels(radius) as f32);
+            }
+            Effect::Glow { radius, .. } => {
+                bounds = expand_bounds(bounds, blur_reach_pixels(radius) as f32);
+            }
+            Effect::Shadow { offset, blur, .. } => {
+                let expanded = expand_bounds(bounds, blur_reach_pixels(blur) as f32);
+                let shifted = Rect::new(
+                    expanded.x + quantize_shadow_offset(offset.x) as f32,
+                    expanded.y + quantize_shadow_offset(offset.y) as f32,
+                    expanded.width,
+                    expanded.height,
+                );
+                bounds = expanded.union(shifted);
+            }
+            Effect::ColorAdjust { .. } => {}
+        }
     }
+    bounds
+}
+
+fn expand_bounds(bounds: Rect, reach: f32) -> Rect {
+    Rect::new(
+        bounds.x - reach,
+        bounds.y - reach,
+        bounds.width + reach * 2.0,
+        bounds.height + reach * 2.0,
+    )
 }
 
 /// Conservative font-independent local bounds for auto-size text, used only
@@ -4081,7 +4106,7 @@ mod tests {
     }
 
     #[test]
-    fn gpu_backend_reports_a_machine_readable_fallback_for_effects() {
+    fn gpu_backend_renders_effects_without_a_fallback_warning() {
         let renderer = match SceneRenderer::new(Backend::Gpu) {
             Ok(renderer) => renderer,
             Err(error) => {
@@ -4093,13 +4118,10 @@ mod tests {
         let rendered = renderer
             .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
             .unwrap();
-        assert_eq!(rendered.backend, Backend::Cpu);
+        assert_eq!(rendered.backend, Backend::Gpu, "{:?}", rendered.warnings);
         assert!(
-            rendered
-                .warnings
-                .iter()
-                .any(|warning| warning.code == "gpu_cpu_fallback"),
-            "{:?}",
+            rendered.warnings.is_empty(),
+            "effects must render on the GPU without fallback: {:?}",
             rendered.warnings
         );
         assert!(!rendered
@@ -4109,7 +4131,7 @@ mod tests {
     }
 
     #[test]
-    fn gpu_backend_falls_back_to_the_cpu_reference_for_html_gradients() {
+    fn gpu_backend_renders_html_gradients_without_a_fallback_warning() {
         let renderer = match SceneRenderer::new(Backend::Gpu) {
             Ok(renderer) => renderer,
             Err(error) => {
@@ -4129,20 +4151,20 @@ mod tests {
         let rendered = renderer
             .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
             .unwrap();
-        assert_eq!(rendered.backend, Backend::Cpu);
+        assert_eq!(rendered.backend, Backend::Gpu, "{:?}", rendered.warnings);
         assert!(
-            rendered
+            !rendered
                 .warnings
                 .iter()
                 .any(|warning| warning.code == "gpu_cpu_fallback"),
-            "gradients must defer to the CPU reference with a typed warning: {:?}",
+            "gradients must render on the GPU without fallback: {:?}",
             rendered.warnings
         );
         let left = rendered.frame.pixel(4, 20).unwrap();
         let right = rendered.frame.pixel(74, 20).unwrap();
         assert!(
             left[0] > right[0],
-            "gradient did not paint on the fallback: left {left:?}, right {right:?}"
+            "gradient did not paint on the GPU: left {left:?}, right {right:?}"
         );
         assert!(
             right[2] > left[2],
@@ -4491,7 +4513,7 @@ mod tests {
     }
 
     #[test]
-    fn partial_render_falls_back_for_blur_effects() {
+    fn partial_render_matches_full_for_blur_effects_without_fallback() {
         let mut scene = Scene::new(32.0, 32.0, black()).unwrap();
         let id = NodeId::new("soft").unwrap();
         let mut node = Node::rect(id.clone(), Vec2::new(12.0, 12.0));
@@ -4519,13 +4541,344 @@ mod tests {
             .unwrap();
         assert_eq!(partial.frame.pixels(), full.frame.pixels());
         assert!(
-            partial
+            !partial
                 .warnings
                 .iter()
                 .any(|warning| warning.code == "partial_render_fallback"),
             "{:?}",
             partial.warnings
         );
+    }
+
+    fn effect_dirty_scene(
+        id: &NodeId,
+        position: Vec3,
+        rotation_deg: f32,
+        effects: Vec<ninocut_scene::Effect>,
+        fill: Color,
+    ) -> Scene {
+        let mut scene = Scene::new(64.0, 64.0, black()).unwrap();
+        let mut node = Node::rect(id.clone(), Vec2::new(16.0, 12.0));
+        node.transform.position = position;
+        node.transform.rotation = Vec3::new(0.0, 0.0, rotation_deg);
+        node.material.fill = Some(fill);
+        node.effects = effects;
+        scene.add_node(node).unwrap();
+        scene
+    }
+
+    #[test]
+    fn dirty_rect_includes_effect_reach_and_masks_do_not_expand_it() {
+        let id = NodeId::new("spread").unwrap();
+        let base = ninocut_core::Rect::new(20.0, 20.0, 16.0, 12.0);
+
+        let blur_scene = effect_dirty_scene(
+            &id,
+            Vec3::new(20.0, 20.0, 0.0),
+            0.0,
+            vec![ninocut_scene::Effect::Blur { radius: 4.0 }],
+            red(),
+        );
+        let reach = ninocut_render::blur_reach_pixels(4.0) as f32;
+        let dirty = dirty_rect_for_nodes(&blur_scene, &[id.clone()], 64, 64)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            dirty,
+            ninocut_core::Rect::new(
+                base.x - reach,
+                base.y - reach,
+                base.width + reach * 2.0,
+                base.height + reach * 2.0
+            )
+        );
+        assert!(dirty.width() < 64.0 && dirty.height() < 64.0);
+
+        let glow_scene = effect_dirty_scene(
+            &id,
+            Vec3::new(20.0, 20.0, 0.0),
+            0.0,
+            vec![ninocut_scene::Effect::Glow {
+                color: Color::from_srgba8(0, 255, 180, 255),
+                radius: 5.0,
+                intensity: 0.8,
+            }],
+            red(),
+        );
+        let glow_reach = ninocut_render::blur_reach_pixels(5.0) as f32;
+        let glow_dirty = dirty_rect_for_nodes(&glow_scene, &[id.clone()], 64, 64)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            glow_dirty,
+            ninocut_core::Rect::new(
+                base.x - glow_reach,
+                base.y - glow_reach,
+                base.width + glow_reach * 2.0,
+                base.height + glow_reach * 2.0
+            )
+        );
+
+        let shadow_scene = effect_dirty_scene(
+            &id,
+            Vec3::new(20.0, 20.0, 0.0),
+            0.0,
+            vec![ninocut_scene::Effect::Shadow {
+                color: Color::new(0.0, 0.0, 0.0, 0.6),
+                offset: Vec2::new(5.0, -3.0),
+                blur: 4.0,
+            }],
+            red(),
+        );
+        let shadow_reach = ninocut_render::blur_reach_pixels(4.0) as f32;
+        let expanded = ninocut_core::Rect::new(
+            base.x - shadow_reach,
+            base.y - shadow_reach,
+            base.width + shadow_reach * 2.0,
+            base.height + shadow_reach * 2.0,
+        );
+        let shifted = ninocut_core::Rect::new(
+            expanded.x
+                + ninocut_render::quantize_shadow_offset(5.0) as f32,
+            expanded.y
+                + ninocut_render::quantize_shadow_offset(-3.0) as f32,
+            expanded.width,
+            expanded.height,
+        );
+        let shadow_dirty = dirty_rect_for_nodes(&shadow_scene, &[id.clone()], 64, 64)
+            .unwrap()
+            .unwrap();
+        assert_eq!(shadow_dirty, expanded.union(shifted));
+
+        let adjust_scene = effect_dirty_scene(
+            &id,
+            Vec3::new(20.0, 20.0, 0.0),
+            0.0,
+            vec![ninocut_scene::Effect::ColorAdjust {
+                brightness: 1.1,
+                contrast: 0.9,
+                saturation: 0.5,
+            }],
+            red(),
+        );
+        let adjust_dirty = dirty_rect_for_nodes(&adjust_scene, &[id.clone()], 64, 64)
+            .unwrap()
+            .unwrap();
+        assert_eq!(adjust_dirty, base);
+
+        let mut masked_scene = effect_dirty_scene(
+            &id,
+            Vec3::new(20.0, 20.0, 0.0),
+            0.0,
+            vec![ninocut_scene::Effect::Blur { radius: 4.0 }],
+            red(),
+        );
+        masked_scene
+            .update_node(&id, |node| {
+                node.masks.push(ninocut_scene::Mask::new(
+                    ninocut_scene::MaskId::new("mask").unwrap(),
+                    ninocut_scene::MaskShape::Ellipse {
+                        center: Vec2::new(8.0, 6.0),
+                        radii: Vec2::new(6.0, 4.0),
+                    },
+                ));
+                Ok(())
+            })
+            .unwrap();
+        let masked_dirty = dirty_rect_for_nodes(&masked_scene, &[id], 64, 64)
+            .unwrap()
+            .unwrap();
+        assert_eq!(masked_dirty, dirty);
+    }
+
+    #[test]
+    fn partial_render_matches_full_for_single_effects_with_moves_and_rotation() {
+        let cases = [
+            vec![ninocut_scene::Effect::Blur { radius: 4.0 }],
+            vec![ninocut_scene::Effect::Glow {
+                color: Color::from_srgba8(255, 40, 90, 255),
+                radius: 4.0,
+                intensity: 1.1,
+            }],
+            vec![ninocut_scene::Effect::Shadow {
+                color: Color::new(0.0, 0.0, 0.0, 0.65),
+                offset: Vec2::new(5.0, 4.0),
+                blur: 3.0,
+            }],
+            vec![ninocut_scene::Effect::ColorAdjust {
+                brightness: 1.15,
+                contrast: 1.1,
+                saturation: 0.4,
+            }],
+        ];
+        let renderer = renderer();
+        for (index, effects) in cases.into_iter().enumerate() {
+            let id = NodeId::new("effect-node").unwrap();
+            let before = effect_dirty_scene(
+                &id,
+                Vec3::new(20.0, 20.0, 0.0),
+                18.0,
+                effects.clone(),
+                red(),
+            );
+            let after = effect_dirty_scene(
+                &id,
+                Vec3::new(25.0, 22.0, 0.0),
+                18.0,
+                effects,
+                Color::from_srgba8(30, 200, 120, 255),
+            );
+            let first = renderer
+                .render(&before, &AssetMap::new(), 0, rate(), RenderOptions::default())
+                .unwrap();
+            let second = renderer
+                .render(&after, &AssetMap::new(), 0, rate(), RenderOptions::default())
+                .unwrap();
+            let old_dirty = dirty_rect_for_nodes(&before, &[id.clone()], 64, 64)
+                .unwrap()
+                .unwrap();
+            let new_dirty = dirty_rect_for_nodes(&after, &[id.clone()], 64, 64)
+                .unwrap()
+                .unwrap();
+            let dirty = old_dirty.union(new_dirty);
+            assert!(dirty.width() < 64.0 || dirty.height() < 64.0);
+            let entries_before = renderer.cache_entries();
+            let partial = renderer
+                .render_dirty(
+                    &after,
+                    &AssetMap::new(),
+                    &crate::HtmlStates::new(),
+                    0,
+                    rate(),
+                    RenderOptions::default(),
+                    &first.frame,
+                    dirty,
+                )
+                .unwrap();
+            assert_eq!(
+                partial.frame.pixels(),
+                second.frame.pixels(),
+                "case {index} differed from full render"
+            );
+            assert!(
+                !partial
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.code == "partial_render_fallback"),
+                "case {index}: {:?}",
+                partial.warnings
+            );
+            assert_eq!(
+                renderer.cache_entries(),
+                entries_before,
+                "case {index}: partial result must not populate the full-frame cache"
+            );
+            for y in 0..first.frame.height() {
+                for x in 0..first.frame.width() {
+                    if !pixel_inside_dirty(x, y, dirty) {
+                        assert_eq!(
+                            partial.frame.pixel(x, y),
+                            first.frame.pixel(x, y),
+                            "case {index}: pixel {x},{y} outside dirty changed"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn partial_render_matches_full_for_effect_chains_at_target_edges() {
+        let id = NodeId::new("edge-effects").unwrap();
+        let effects = vec![
+            ninocut_scene::Effect::Shadow {
+                color: Color::new(0.0, 0.0, 0.0, 0.55),
+                offset: Vec2::new(7.0, 5.0),
+                blur: 3.0,
+            },
+            ninocut_scene::Effect::Glow {
+                color: Color::from_srgba8(0, 220, 255, 255),
+                radius: 4.0,
+                intensity: 0.7,
+            },
+            ninocut_scene::Effect::Blur { radius: 3.0 },
+            ninocut_scene::Effect::ColorAdjust {
+                brightness: 1.05,
+                contrast: 0.95,
+                saturation: 1.3,
+            },
+        ];
+        let before = {
+            let mut scene = Scene::new(64.0, 64.0, black()).unwrap();
+            let mut node = Node::rect(id.clone(), Vec2::new(18.0, 14.0));
+            node.transform.position = Vec3::new(52.0, 54.0, 0.0);
+            node.transform.rotation = Vec3::new(0.0, 0.0, 28.0);
+            node.transform.anchor = Vec2::new(0.5, 0.5);
+            node.material.fill = Some(red());
+            node.effects = effects.clone();
+            scene.add_node(node).unwrap();
+            scene
+        };
+        let after = {
+            let mut scene = Scene::new(64.0, 64.0, black()).unwrap();
+            let mut node = Node::rect(id.clone(), Vec2::new(20.0, 12.0));
+            node.transform.position = Vec3::new(56.0, 58.0, 0.0);
+            node.transform.rotation = Vec3::new(0.0, 0.0, 28.0);
+            node.transform.anchor = Vec2::new(0.5, 0.5);
+            node.material.fill = Some(Color::from_srgba8(255, 210, 40, 255));
+            node.effects = effects;
+            scene.add_node(node).unwrap();
+            scene
+        };
+        let renderer = renderer();
+        let first = renderer
+            .render(&before, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        let second = renderer
+            .render(&after, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        let old_dirty = dirty_rect_for_nodes(&before, &[id.clone()], 64, 64)
+            .unwrap()
+            .unwrap();
+        let new_dirty = dirty_rect_for_nodes(&after, &[id], 64, 64)
+            .unwrap()
+            .unwrap();
+        let dirty = old_dirty.union(new_dirty);
+        assert!(dirty.width() < 64.0 || dirty.height() < 64.0);
+        let entries_before = renderer.cache_entries();
+        let partial = renderer
+            .render_dirty(
+                &after,
+                &AssetMap::new(),
+                &crate::HtmlStates::new(),
+                0,
+                rate(),
+                RenderOptions::default(),
+                &first.frame,
+                dirty,
+            )
+            .unwrap();
+        assert_eq!(partial.frame.pixels(), second.frame.pixels());
+        assert!(
+            !partial
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "partial_render_fallback"),
+            "{:?}",
+            partial.warnings
+        );
+        assert_eq!(renderer.cache_entries(), entries_before);
+        for y in 0..first.frame.height() {
+            for x in 0..first.frame.width() {
+                if !pixel_inside_dirty(x, y, dirty) {
+                    assert_eq!(
+                        partial.frame.pixel(x, y),
+                        first.frame.pixel(x, y),
+                        "pixel {x},{y} outside dirty changed"
+                    );
+                }
+            }
+        }
     }
 
     fn text_scene(id: &NodeId, content: &str) -> Scene {
