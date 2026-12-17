@@ -7,13 +7,41 @@ use ninocut_anim::{
 };
 use ninocut_core::{ErrorCode, ErrorInfo, FrameRate, NodeId, Time};
 use ninocut_engine::Project;
+use serde::Deserialize;
 use serde_json::json;
 
 use crate::editor::common::{
     anim_error, finish, load_project, optional_time, parse_anim_value, parse_clip_id,
     parse_easing_arg, parse_node_id, parse_property_path, parse_rational_time, project_payload,
-    required_time, save_project, scene_error, ProjectArg,
+    read_session_text_file, required_time, save_project, scene_error, ProjectArg,
 };
+
+const MAX_IMPORT_JSON_BYTES: u64 = 16 * 1024 * 1024;
+
+#[derive(Debug, Deserialize)]
+struct KeyframesDocument {
+    keyframes: Vec<Keyframe>,
+}
+
+fn parse_keyframes_document(raw: &str) -> Result<Vec<Keyframe>, ErrorInfo> {
+    let trimmed = raw.trim_start();
+    let parsed = if trimmed.starts_with('[') {
+        serde_json::from_str::<Vec<Keyframe>>(raw)
+    } else if trimmed.starts_with('{') {
+        serde_json::from_str::<KeyframesDocument>(raw).map(|document| document.keyframes)
+    } else {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "keyframe JSON must be an array or an object with a keyframes array",
+        ));
+    };
+    parsed.map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("invalid keyframe JSON: {error}"),
+        )
+    })
+}
 use crate::editor_cli::{
     AnimationChannelCommand, AnimationClipCommand, AnimationCommand, AnimationKeyframeCommand,
     AnimationModifierCommand, ChannelModifierArg,
@@ -231,6 +259,96 @@ fn dispatch_clip(
                 "animation.clip.remove",
                 payload,
                 format!("removed animation clip `{clip_id}` from node `{node_id}`"),
+            )
+        }
+        AnimationClipCommand::Import {
+            node,
+            file,
+            replace,
+            project: project_arg,
+        } => {
+            let (project_file, mut project) = load_project(project_arg.project, session_id)?;
+            let node_id = parse_node_id(&node)?;
+            if project.scene.node(&node_id).is_none() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::NotFound,
+                    format!("scene node `{node_id}` does not exist"),
+                ));
+            }
+            let raw = read_session_text_file(
+                &file,
+                session_id,
+                "animation clip import",
+                MAX_IMPORT_JSON_BYTES,
+            )?;
+            let clip: AnimationClip = serde_json::from_str(&raw).map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("invalid animation clip JSON: {error}"),
+                )
+            })?;
+            clip.validate().map_err(anim_error)?;
+            let clip_id = clip.id.clone();
+            let existing = project
+                .scene
+                .animations_for(&node_id)
+                .iter()
+                .any(|candidate| candidate.id == clip_id);
+            if existing && !replace {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidState,
+                    format!(
+                        "node `{node_id}` already has animation clip `{clip_id}`; pass --replace to replace it"
+                    ),
+                ));
+            }
+            if existing {
+                let previous = project
+                    .scene
+                    .detach_animation(&node_id, &clip_id)
+                    .map_err(scene_error)?;
+                if let Err(error) = project.scene.attach_animation(&node_id, clip.clone()) {
+                    let _ = project.scene.attach_animation(&node_id, previous);
+                    return Err(scene_error(error));
+                }
+            } else {
+                project
+                    .scene
+                    .attach_animation(&node_id, clip.clone())
+                    .map_err(scene_error)?;
+            }
+            project.scene.validate().map_err(scene_error)?;
+            save_project(&project_file, &project, session_id)?;
+            let saved = find_clip(&project.scene, &node_id, &clip_id)?;
+            let keyframes: usize = saved
+                .channels
+                .iter()
+                .map(|channel| channel.keyframes.len())
+                .sum();
+            let modifiers: usize = saved
+                .channels
+                .iter()
+                .map(|channel| channel.modifiers.len())
+                .sum();
+            let mut payload = project_payload(&project_file, session_id);
+            payload["node"] = json!(node_id.to_string());
+            payload["id"] = json!(clip_id.to_string());
+            payload["replaced"] = json!(existing);
+            payload["channels"] = json!(saved.channels.len());
+            payload["keyframes"] = json!(keyframes);
+            payload["modifiers"] = json!(modifiers);
+            payload["clip"] = clip_json(&saved)?;
+            finish(
+                output,
+                "animation.clip.import",
+                payload,
+                format!(
+                    "{} animation clip `{clip_id}` on node `{node_id}` ({} channel(s), {} keyframe(s), {} modifier(s))",
+                    if existing { "replaced" } else { "imported" },
+                    saved.channels.len(),
+                    keyframes,
+                    modifiers
+                ),
             )
         }
         AnimationClipCommand::List {
@@ -688,6 +806,82 @@ fn dispatch_channel(
                 payload,
                 format!(
                     "removed channel `{path}` from clip `{clip_id}` on node `{node_id}`"
+                ),
+            )
+        }
+        AnimationChannelCommand::SetKeyframes {
+            node,
+            clip,
+            path,
+            file,
+            create,
+            project: project_arg,
+        } => {
+            let path = parse_property_path(&path)?;
+            let (project_file, mut project) = load_project(project_arg.project, session_id)?;
+            let node_id = parse_node_id(&node)?;
+            if project.scene.node(&node_id).is_none() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::NotFound,
+                    format!("scene node `{node_id}` does not exist"),
+                ));
+            }
+            let clip_id = parse_clip_id(&clip)?;
+            let original = find_clip(&project.scene, &node_id, &clip_id)?;
+            let raw = read_session_text_file(
+                &file,
+                session_id,
+                "keyframe JSON",
+                MAX_IMPORT_JSON_BYTES,
+            )?;
+            let keyframes = parse_keyframes_document(&raw)?;
+            let mut updated = original.clone();
+            let created = if let Some(position) = updated
+                .channels
+                .iter()
+                .position(|channel| channel.path == path)
+            {
+                let modifiers = updated.channels[position].modifiers.clone();
+                let mut channel = AnimationChannel::new(path.clone(), keyframes).map_err(anim_error)?;
+                channel.modifiers = modifiers;
+                channel.validate().map_err(anim_error)?;
+                updated.channels[position] = channel;
+                false
+            } else {
+                if !create {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::NotFound,
+                        format!(
+                            "clip `{clip_id}` has no channel `{path}`; pass --create to create it"
+                        ),
+                    ));
+                }
+                let channel = AnimationChannel::new(path.clone(), keyframes).map_err(anim_error)?;
+                updated.channels.push(channel);
+                true
+            };
+            store_clip(&mut project.scene, &node_id, original, updated)?;
+            project.scene.validate().map_err(scene_error)?;
+            save_project(&project_file, &project, session_id)?;
+            let saved = find_clip(&project.scene, &node_id, &clip_id)?;
+            let saved_channel = require_channel(&saved, &path)?;
+            let mut payload = project_payload(&project_file, session_id);
+            payload["node"] = json!(node_id.to_string());
+            payload["clip"] = json!(clip_id.to_string());
+            payload["path"] = json!(path.to_string());
+            payload["created"] = json!(created);
+            payload["keyframes"] = json!(saved_channel.keyframes.len());
+            payload["modifiers"] = json!(saved_channel.modifiers.len());
+            payload["channel"] = channel_json(saved_channel)?;
+            finish(
+                output,
+                "animation.channel.set-keyframes",
+                payload,
+                format!(
+                    "{} channel `{path}` on clip `{clip_id}` for node `{node_id}` with {} keyframe(s) and {} modifier(s)",
+                    if created { "created" } else { "updated" },
+                    saved_channel.keyframes.len(),
+                    saved_channel.modifiers.len()
                 ),
             )
         }

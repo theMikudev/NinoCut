@@ -437,6 +437,54 @@ pub enum NodeCommand {
         #[command(flatten)]
         project: ProjectArg,
     },
+    /// Import nodes from a UTF-8 JSON array or {"nodes":[...]} atomically.
+    Import {
+        /// JSON file inside the active session folder (max 16 MiB).
+        file: PathBuf,
+        /// Existing parent id assigned to imported top-level nodes with parent null.
+        #[arg(long, value_name = "ID")]
+        parent: Option<String>,
+        /// Replace existing scene nodes with matching ids.
+        #[arg(long)]
+        replace: bool,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Query nodes with deterministic filters and evaluated bounds/metadata.
+    Query {
+        /// Filter by node kind: group, rect, ellipse, image, text, video, html, mesh3d, or path.
+        #[arg(long, value_name = "KIND")]
+        kind: Option<String>,
+        /// Filter by parent node id.
+        #[arg(long, value_name = "ID", conflicts_with = "root")]
+        parent: Option<String>,
+        /// Filter to root nodes (no parent).
+        #[arg(long, conflicts_with = "parent")]
+        root: bool,
+        /// Case-insensitive substring matched against node names.
+        #[arg(long, value_name = "TEXT")]
+        name_contains: Option<String>,
+        /// Filter by effective visibility (evaluated at --frame when given).
+        #[arg(long, value_name = "BOOL")]
+        visible: Option<bool>,
+        /// Filter by whether the node has animation clips.
+        #[arg(long, value_name = "BOOL")]
+        animated: Option<bool>,
+        /// Filter by whether the node has masks.
+        #[arg(long, value_name = "BOOL")]
+        has_masks: Option<bool>,
+        /// Filter by whether the node has effects.
+        #[arg(long, value_name = "BOOL")]
+        has_effects: Option<bool>,
+        /// Evaluate animation and measured text bounds at this frame index.
+        #[arg(long, value_name = "FRAME")]
+        frame: Option<u64>,
+        /// Frame rate for --frame as an integer or fraction.
+        #[arg(long, value_name = "RATE")]
+        fps: Option<String>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
     /// Add, update, remove, or list node effects.
     Effect {
         #[command(subcommand)]
@@ -462,6 +510,8 @@ impl NodeCommand {
             Self::Duplicate { .. } => "node.duplicate",
             Self::Reparent { .. } => "node.reparent",
             Self::Reorder { .. } => "node.reorder",
+            Self::Import { .. } => "node.import",
+            Self::Query { .. } => "node.query",
             Self::Effect { command } => command.path(),
             Self::Mask { command } => command.path(),
         }
@@ -750,9 +800,9 @@ pub enum AssetCommand {
         #[command(flatten)]
         project: ProjectArg,
     },
-    /// Copy a source file into the project asset folder and map an asset id.
+    /// Copy a source file into the project asset folder and map an asset id (GIF/WebP images use their first frame).
     Import {
-        /// Source file to copy.
+        /// Source file to copy (png, gif, webp, glb, gltf, mp4, webm, avi, wav, mp3, or flac).
         source: PathBuf,
         /// Asset id to map.
         #[arg(long, value_name = "ID")]
@@ -968,6 +1018,19 @@ pub enum AnimationClipCommand {
         #[command(flatten)]
         project: ProjectArg,
     },
+    /// Import one complete animation clip from JSON atomically.
+    Import {
+        /// Target node id.
+        node: String,
+        /// AnimationClip JSON file inside the active session folder (max 16 MiB).
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        /// Replace an existing clip with the same id.
+        #[arg(long)]
+        replace: bool,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
 }
 
 impl AnimationClipCommand {
@@ -980,6 +1043,7 @@ impl AnimationClipCommand {
             Self::Update { .. } => "animation.clip.update",
             Self::Duplicate { .. } => "animation.clip.duplicate",
             Self::Stagger { .. } => "animation.clip.stagger",
+            Self::Import { .. } => "animation.clip.import",
         }
     }
 }
@@ -1049,6 +1113,24 @@ pub enum AnimationChannelCommand {
         #[command(flatten)]
         project: ProjectArg,
     },
+    /// Replace all keyframes of one channel from a JSON array or {"keyframes":[...]}.
+    SetKeyframes {
+        /// Target node id.
+        node: String,
+        /// Clip id.
+        clip: String,
+        /// Property path of the channel.
+        #[arg(long, value_name = "PATH")]
+        path: String,
+        /// JSON file with keyframes inside the active session folder (max 16 MiB).
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        /// Create the channel with empty modifiers if it does not exist.
+        #[arg(long)]
+        create: bool,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
 }
 
 impl AnimationChannelCommand {
@@ -1058,6 +1140,7 @@ impl AnimationChannelCommand {
             Self::Remove { .. } => "animation.channel.remove",
             Self::List { .. } => "animation.channel.list",
             Self::Shift { .. } => "animation.channel.shift",
+            Self::SetKeyframes { .. } => "animation.channel.set-keyframes",
         }
     }
 }

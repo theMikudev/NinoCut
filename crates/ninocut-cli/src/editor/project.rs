@@ -17,7 +17,9 @@ use crate::editor_cli::ProjectEditArgs;
 use crate::output::Output;
 
 const MAX_METADATA_BYTES: u64 = 1024 * 1024;
-const SUPPORTED_ASSET_EXTENSIONS: &[&str] = &["png", "glb", "gltf", "mp4", "webm", "avi", "wav"];
+const SUPPORTED_ASSET_EXTENSIONS: &[&str] = &[
+    "png", "gif", "webp", "glb", "gltf", "mp4", "webm", "avi", "wav", "mp3", "flac",
+];
 
 fn color_hex(color: Color) -> String {
     let [r, g, b, a] = color.to_srgba8();
@@ -480,7 +482,7 @@ pub fn validate(
                     "error",
                     "unsupported_asset_extension",
                     format!(
-                        "asset `{asset}` has unsupported extension `{extension}`; expected png, glb, gltf, mp4, webm, avi, or wav"
+                        "asset `{asset}` has unsupported extension `{extension}`; expected png, gif, webp, glb, gltf, mp4, webm, avi, wav, mp3, or flac"
                     ),
                     &[("asset", json!(asset.to_string())), ("path", json!(relative))],
                 ));

@@ -519,11 +519,14 @@ impl AiCommand {
 /// Native codec commands.
 #[derive(Debug, Subcommand)]
 pub enum CodecCommand {
-    /// Identify a PNG, WAV, or PNG sequence directory.
+    /// Identify a PNG, GIF, WebP, WAV, MP3, FLAC, or media container or PNG sequence directory.
     Probe {
         /// File or directory to inspect.
         path: PathBuf,
     },
+
+    /// List native codec/container support, encode/decode availability, limits, and render outputs.
+    Capabilities,
 
     /// Encode a PNG sequence as a native H.264 MP4 with AAC-LC or PCM audio.
     H264 {
@@ -617,15 +620,15 @@ pub enum CodecCommand {
         audio: Option<PathBuf>,
     },
 
-    /// Decode an MJPEG AVI or native MJPEG/H.264 PCM MP4 into a PNG sequence.
+    /// Decode an MJPEG AVI, native MP4/WebM, animated GIF, or WebP into a PNG sequence.
     Frames {
-        /// Source AVI or MP4 file.
+        /// Source AVI, MP4, WebM, GIF, or WebP file.
         input: PathBuf,
 
         /// Destination frame directory.
         output: PathBuf,
 
-        /// Optional destination WAV for the source's PCM audio stream.
+        /// Optional destination WAV for the source's PCM audio stream (not supported for GIF/WebP).
         #[arg(long, value_name = "FILE")]
         audio: Option<PathBuf>,
     },
@@ -642,18 +645,71 @@ pub enum CodecCommand {
         #[arg(long, default_value = "30", value_name = "RATE")]
         fps: String,
     },
+
+    /// Encode a PNG sequence as an animated GIF (loops forever unless --once).
+    Gif {
+        /// Directory containing frame-000000.png, ...
+        input: PathBuf,
+
+        /// Destination GIF file (must end in .gif).
+        output: PathBuf,
+
+        /// Frame rate as an integer or fraction.
+        #[arg(long, default_value = "30", value_name = "RATE")]
+        fps: String,
+
+        /// Emit a single-play GIF without the infinite loop extension.
+        #[arg(long)]
+        once: bool,
+    },
+
+    /// Convert a PNG still to lossless WebP, or decode a WebP first frame to PNG.
+    Webp {
+        /// Source PNG or WebP file.
+        input: PathBuf,
+
+        /// Destination WebP or PNG file (must pair with the source format).
+        output: PathBuf,
+    },
+
+    /// Encode PCM16 WAV to CBR MP3, or decode MP3 to PCM16 WAV.
+    Mp3 {
+        /// Source WAV or MP3 file.
+        input: PathBuf,
+
+        /// Destination MP3 or WAV file (must pair with the source format).
+        output: PathBuf,
+
+        /// MP3 CBR bitrate in kbps (32..=320, encode only).
+        #[arg(long, default_value_t = 192, value_name = "KBPS")]
+        bitrate: u32,
+    },
+
+    /// Encode PCM16 WAV to lossless FLAC, or decode FLAC to PCM16 WAV.
+    Flac {
+        /// Source WAV or FLAC file.
+        input: PathBuf,
+
+        /// Destination FLAC or WAV file (must pair with the source format).
+        output: PathBuf,
+    },
 }
 
 impl CodecCommand {
     fn path(&self) -> &'static str {
         match self {
             Self::Probe { .. } => "codec.probe",
+            Self::Capabilities => "codec.capabilities",
             Self::H264 { .. } => "codec.h264",
             Self::Webm { .. } => "codec.webm",
             Self::Mp4 { .. } => "codec.mp4",
             Self::Avi { .. } => "codec.avi",
             Self::Frames { .. } => "codec.frames",
             Self::Apng { .. } => "codec.apng",
+            Self::Gif { .. } => "codec.gif",
+            Self::Webp { .. } => "codec.webp",
+            Self::Mp3 { .. } => "codec.mp3",
+            Self::Flac { .. } => "codec.flac",
         }
     }
 }
@@ -963,17 +1019,18 @@ impl SessionCommand {
 pub enum RenderCommand {
     /// Start rendering a project.
     ///
+    /// Output format follows the --output extension: .mp4 (H.264 with AAC-LC or PCM audio), .webm (VP9 with Opus audio), .gif (animated silent GIF, looping forever), .webp (lossless still, one frame), or .png (still, one frame). GIF and WebP image assets use their first frame when loaded into scenes.
     /// File size expectations: final-quality native H.264 baseline is high-bitrate (1080p60 for 10 seconds can exceed 100 MB). Reduce size with --quality preview/draft, --video-quality 50..70, --encoding-preset web, and --audio-bitrate.
     /// Linear-light opacity: 0.20 linear alpha of white over black encodes to about #7c7c7c (~50% sRGB brightness), not 20%.
     Start {
         /// Project or scene file to render. Defaults to the open session.
         project: Option<PathBuf>,
 
-        /// Output file or directory.
+        /// Output file (.mp4, .png, .gif, .webm, or .webp). Format is chosen by extension.
         #[arg(long, value_name = "PATH")]
         output: Option<PathBuf>,
 
-        /// Optional PCM WAV soundtrack to mux into MP4 output.
+        /// Optional PCM16 WAV soundtrack to mux into MP4 or WebM output.
         #[arg(long, value_name = "WAV")]
         audio: Option<PathBuf>,
 
@@ -1016,7 +1073,7 @@ pub enum RenderCommand {
         #[arg(long, default_value = "auto", value_name = "BACKEND")]
         backend: String,
 
-        /// Render the range in N parallel worker processes and merge frames in order.
+        /// Render the range in N parallel worker processes and merge frames in order (MP4 output only).
         #[arg(
             long,
             visible_alias = "split-jobs",
@@ -1029,11 +1086,11 @@ pub enum RenderCommand {
         #[arg(long, visible_alias = "fail-on-warning")]
         strict_warnings: bool,
 
-        /// Override H.264 video quality 1..=100 (higher is better/larger).
+        /// Override H.264/VP9 video quality 1..=100 (higher is better/larger).
         #[arg(long, value_name = "1..=100")]
         video_quality: Option<u8>,
 
-        /// Override AAC audio bitrate in kbps (16..=192).
+        /// Override AAC bitrate (16..=192 kbps) or map to the nearest Opus quality for WebM.
         #[arg(long, value_name = "KBPS")]
         audio_bitrate: Option<u16>,
 
@@ -1045,7 +1102,7 @@ pub enum RenderCommand {
         )]
         encoding_preset: Option<String>,
 
-        /// Deterministically normalize audio loudness before AAC encoding.
+        /// Deterministically normalize audio loudness before encoding (not supported for GIF/WebP).
         #[arg(long)]
         normalize_audio: bool,
 
@@ -1058,6 +1115,10 @@ pub enum RenderCommand {
             requires = "normalize_audio"
         )]
         target_lufs: f32,
+
+        /// Validate and report the render plan as JSON/human output without writing media or creating output directories.
+        #[arg(long)]
+        dry_run: bool,
     },
 
     /// Stop the active render job.

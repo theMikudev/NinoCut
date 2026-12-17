@@ -1,5 +1,7 @@
 //! Node authoring, inspection, hierarchy, material, text, and effect handlers.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use ninocut_core::{AssetId, Color, ErrorCode, ErrorInfo, NodeId, Transform, Vec2};
 use ninocut_scene::{
     AnchorMode, CornerRadii, Effect, Gradient, GradientStop, ImageFit, Mask, MaskId, MaskMode,
@@ -16,6 +18,7 @@ use crate::editor_cli::{NodeCommand, NodeEditArgs, NodeEffectCommand, NodeMaskCo
 use crate::output::Output;
 
 const MAX_MARKUP_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_IMPORT_JSON_BYTES: u64 = 16 * 1024 * 1024;
 
 fn parse_blend_mode(value: &str) -> Result<ninocut_core::BlendMode, ErrorInfo> {
     match value.trim().to_ascii_lowercase().as_str() {
@@ -101,6 +104,330 @@ fn parse_kind(kind: &str) -> Result<&'static str, ErrorInfo> {
             ),
         )),
     }
+}
+
+fn parse_node_import_document(raw: &str) -> Result<Vec<Node>, ErrorInfo> {
+    #[derive(serde::Deserialize)]
+    struct NodeImportDocument {
+        nodes: Vec<Node>,
+    }
+
+    let trimmed = raw.trim_start();
+    let parsed = if trimmed.starts_with('[') {
+        serde_json::from_str::<Vec<Node>>(raw)
+    } else if trimmed.starts_with('{') {
+        serde_json::from_str::<NodeImportDocument>(raw).map(|document| document.nodes)
+    } else {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "node import JSON must be an array of nodes or an object with a nodes array",
+        ));
+    };
+    let nodes = parsed.map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("invalid node import JSON: {error}"),
+        )
+    })?;
+    if nodes.is_empty() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "node import JSON must contain at least one node",
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    for node in &nodes {
+        node.validate().map_err(scene_error)?;
+        if !seen.insert(node.id.clone()) {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("duplicate node id `{}` in import", node.id),
+            ));
+        }
+    }
+    Ok(nodes)
+}
+
+fn import_nodes_into_scene(
+    scene: &mut ninocut_scene::Scene,
+    nodes: Vec<Node>,
+    parent_override: Option<NodeId>,
+    replace: bool,
+) -> Result<(Vec<String>, Vec<String>), ErrorInfo> {
+    if let Some(parent) = &parent_override {
+        if scene.node(parent).is_none() {
+            return Err(ErrorInfo::new(
+                ErrorCode::NotFound,
+                format!("parent node `{parent}` does not exist"),
+            ));
+        }
+    }
+    let existing_ids: BTreeSet<NodeId> = scene.nodes().map(|node| node.id.clone()).collect();
+    let import_ids: BTreeSet<NodeId> = nodes.iter().map(|node| node.id.clone()).collect();
+    let mut ids = Vec::with_capacity(nodes.len());
+    let mut replaced = Vec::new();
+    for node in &nodes {
+        ids.push(node.id.to_string());
+        if existing_ids.contains(&node.id) {
+            if !replace {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidState,
+                    format!(
+                        "scene node `{}` already exists; pass --replace to replace it",
+                        node.id
+                    ),
+                ));
+            }
+            replaced.push(node.id.to_string());
+        }
+    }
+    let mut child_owner: BTreeMap<NodeId, NodeId> = BTreeMap::new();
+    for node in &nodes {
+        for child in &node.children {
+            if !import_ids.contains(child) && !existing_ids.contains(child) {
+                return Err(ErrorInfo::new(
+                    ErrorCode::NotFound,
+                    format!(
+                        "node `{}` declares missing child `{child}`",
+                        node.id
+                    ),
+                ));
+            }
+            if let Some(previous) = child_owner.insert(child.clone(), node.id.clone()) {
+                if previous != node.id {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!(
+                            "child `{child}` is declared by multiple imported parents (`{previous}` and `{}`)",
+                            node.id
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    let mut final_parents: BTreeMap<NodeId, Option<NodeId>> = BTreeMap::new();
+    for node in &nodes {
+        let implied_parent = child_owner.get(&node.id).cloned();
+        let desired_parent = match (&node.parent, implied_parent) {
+            (Some(explicit), Some(owner)) if explicit != &owner => {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "node `{}` declares parent `{explicit}` but is listed as a child of `{owner}`",
+                        node.id
+                    ),
+                ));
+            }
+            (Some(explicit), _) => Some(explicit.clone()),
+            (None, Some(owner)) => Some(owner),
+            (None, None) => parent_override.clone(),
+        };
+        if let Some(parent) = &desired_parent {
+            if parent == &node.id {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("node `{}` cannot be its own parent", node.id),
+                ));
+            }
+            if !import_ids.contains(parent) && !existing_ids.contains(parent) {
+                return Err(ErrorInfo::new(
+                    ErrorCode::NotFound,
+                    format!(
+                        "parent node `{parent}` for node `{}` does not exist",
+                        node.id
+                    ),
+                ));
+            }
+        }
+        final_parents.insert(node.id.clone(), desired_parent);
+    }
+    let mut final_children: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+    for node in &nodes {
+        final_children.insert(node.id.clone(), node.children.clone());
+    }
+    for node in &nodes {
+        if let Some(Some(parent)) = final_parents.get(&node.id) {
+            if import_ids.contains(parent) {
+                if let Some(children) = final_children.get_mut(parent) {
+                    if !children.contains(&node.id) {
+                        children.push(node.id.clone());
+                    }
+                }
+            }
+        }
+    }
+    let mut moved_existing_parent: BTreeMap<NodeId, NodeId> = BTreeMap::new();
+    for node in &nodes {
+        if let Some(children) = final_children.get(&node.id) {
+            for child in children {
+                if !import_ids.contains(child) {
+                    moved_existing_parent.insert(child.clone(), node.id.clone());
+                }
+            }
+        }
+    }
+    for existing in scene.nodes() {
+        if import_ids.contains(&existing.id) {
+            continue;
+        }
+        if let Some(current_parent) = &existing.parent {
+            if import_ids.contains(current_parent) {
+                let included = final_children
+                    .get(current_parent)
+                    .is_some_and(|children| children.contains(&existing.id));
+                if !included && !moved_existing_parent.contains_key(&existing.id) {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidState,
+                        format!(
+                            "imported node `{current_parent}` omits existing child `{}`; include `children` in the imported JSON or reparent `{}` first",
+                            existing.id, existing.id
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
+    let mut scene_value = serde_json::to_value(&*scene).map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::Internal,
+            format!("serialize scene for node import: {error}"),
+        )
+    })?;
+    {
+        let scene_object = scene_value.as_object_mut().ok_or_else(|| {
+            ErrorInfo::new(ErrorCode::Internal, "serialized scene is not a JSON object")
+        })?;
+        {
+            let nodes_object = scene_object
+                .get_mut("nodes")
+                .and_then(Value::as_object_mut)
+                .ok_or_else(|| {
+                    ErrorInfo::new(ErrorCode::Internal, "serialized scene has no nodes object")
+                })?;
+            for node in &nodes {
+                let mut updated = node.clone();
+                updated.parent = final_parents.get(&node.id).cloned().flatten();
+                updated.children = final_children
+                    .get(&node.id)
+                    .cloned()
+                    .unwrap_or_default();
+                let value = serde_json::to_value(&updated).map_err(|error| {
+                    ErrorInfo::new(
+                        ErrorCode::Internal,
+                        format!("serialize imported node `{}`: {error}", node.id),
+                    )
+                })?;
+                nodes_object.insert(node.id.to_string(), value);
+            }
+            for (child, new_parent) in &moved_existing_parent {
+                let child_value = nodes_object.get_mut(child.as_str()).ok_or_else(|| {
+                    ErrorInfo::new(
+                        ErrorCode::Internal,
+                        format!("serialized scene is missing node `{child}`"),
+                    )
+                })?;
+                let child_object = child_value.as_object_mut().ok_or_else(|| {
+                    ErrorInfo::new(
+                        ErrorCode::Internal,
+                        format!("serialized node `{child}` is not an object"),
+                    )
+                })?;
+                child_object.insert("parent".to_string(), Value::String(new_parent.to_string()));
+            }
+            for existing in scene.nodes() {
+                if import_ids.contains(&existing.id) {
+                    continue;
+                }
+                let mut children: Vec<NodeId> = Vec::new();
+                for child in &existing.children {
+                    let keep = if import_ids.contains(child) {
+                        final_parents
+                            .get(child)
+                            .and_then(|parent| parent.as_ref())
+                            == Some(&existing.id)
+                    } else {
+                        !moved_existing_parent.contains_key(child)
+                    };
+                    if keep {
+                        children.push(child.clone());
+                    }
+                }
+                for node in &nodes {
+                    let parent = final_parents.get(&node.id).and_then(|parent| parent.as_ref());
+                    if parent == Some(&existing.id) && !children.contains(&node.id) {
+                        children.push(node.id.clone());
+                    }
+                }
+                let value = nodes_object.get_mut(existing.id.as_str()).ok_or_else(|| {
+                    ErrorInfo::new(
+                        ErrorCode::Internal,
+                        format!("serialized scene is missing node `{}`", existing.id),
+                    )
+                })?;
+                let object = value.as_object_mut().ok_or_else(|| {
+                    ErrorInfo::new(
+                        ErrorCode::Internal,
+                        format!("serialized node `{}` is not an object", existing.id),
+                    )
+                })?;
+                let child_values = children
+                    .iter()
+                    .map(|child| Value::String(child.to_string()))
+                    .collect();
+                object.insert("children".to_string(), Value::Array(child_values));
+            }
+        }
+        let roots_value = scene_object.get_mut("roots").ok_or_else(|| {
+            ErrorInfo::new(ErrorCode::Internal, "serialized scene has no roots array")
+        })?;
+        let roots_array = roots_value.as_array_mut().ok_or_else(|| {
+            ErrorInfo::new(ErrorCode::Internal, "serialized scene roots is not an array")
+        })?;
+        roots_array.retain(|value| {
+            let Some(id_text) = value.as_str() else {
+                return false;
+            };
+            let Ok(id) = NodeId::new(id_text.to_owned()) else {
+                return false;
+            };
+            if moved_existing_parent.contains_key(&id) {
+                return false;
+            }
+            if import_ids.contains(&id) {
+                return final_parents
+                    .get(&id)
+                    .and_then(|parent| parent.as_ref())
+                    .is_none();
+            }
+            true
+        });
+        for node in &nodes {
+            let is_root = final_parents
+                .get(&node.id)
+                .and_then(|parent| parent.as_ref())
+                .is_none();
+            if is_root {
+                let name = node.id.to_string();
+                let present = roots_array
+                    .iter()
+                    .any(|value| value.as_str() == Some(name.as_str()));
+                if !present {
+                    roots_array.push(Value::String(name));
+                }
+            }
+        }
+    }
+    let raw = serde_json::to_string(&scene_value).map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::Internal,
+            format!("serialize scene after node import: {error}"),
+        )
+    })?;
+    let candidate = ninocut_scene::Scene::from_json(&raw).map_err(scene_error)?;
+    *scene = candidate;
+    Ok((ids, replaced))
 }
 
 fn placeholder_kind(kind: &str) -> Result<NodeKind, ErrorInfo> {
@@ -2148,6 +2475,195 @@ pub fn dispatch(
                 payload,
                 format!("reordered node `{id}` to sibling index {index}"),
             )
+        }
+        NodeCommand::Import {
+            file,
+            parent,
+            replace,
+            project: project_arg,
+        } => {
+            let (project_file, mut project) = load_project(project_arg.project, session_id)?;
+            let raw = read_session_text_file(
+                &file,
+                session_id,
+                "node import",
+                MAX_IMPORT_JSON_BYTES,
+            )?;
+            let nodes = parse_node_import_document(&raw)?;
+            let parent_id = parent
+                .as_deref()
+                .map(parse_node_id)
+                .transpose()?;
+            let (ids, replaced_ids) =
+                import_nodes_into_scene(&mut project.scene, nodes, parent_id.clone(), replace)?;
+            save_project(&project_file, &project, session_id)?;
+            let count = ids.len();
+            let mut payload = project_payload(&project_file, session_id);
+            payload["ids"] = json!(ids);
+            payload["count"] = json!(count);
+            payload["replaced"] = json!(replaced_ids);
+            payload["parent"] = json!(parent_id.as_ref().map(ToString::to_string));
+            payload["nodes"] = json!(project.scene.node_count());
+            finish(
+                output,
+                "node.import",
+                payload,
+                format!(
+                    "imported {} node(s) ({} replaced, {} total in scene){}",
+                    count,
+                    replaced_ids.len(),
+                    project.scene.node_count(),
+                    parent_id
+                        .as_ref()
+                        .map_or_else(String::new, |parent| format!(" under `{parent}`"))
+                ),
+            )
+        }
+        NodeCommand::Query {
+            kind,
+            parent,
+            root,
+            name_contains,
+            visible,
+            animated,
+            has_masks,
+            has_effects,
+            frame,
+            fps,
+            project: project_arg,
+        } => {
+            if root && parent.is_some() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "--parent conflicts with --root",
+                ));
+            }
+            let (project_file, project) = load_project(project_arg.project, session_id)?;
+            let kind_filter = kind.as_deref().map(parse_kind).transpose()?;
+            let parent_filter = parent
+                .as_deref()
+                .map(parse_node_id)
+                .transpose()?;
+            if let Some(parent_id) = &parent_filter {
+                if project.scene.node(parent_id).is_none() {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::NotFound,
+                        format!("parent node `{parent_id}` does not exist"),
+                    ));
+                }
+            }
+            let name_filter = name_contains.as_deref().map(str::to_lowercase);
+            let frame_info = resolve_node_frame(&project, frame, fps.as_deref())?;
+            let renderer = crate::select_renderer("cpu")?;
+            let mut results = Vec::new();
+            for id in project.scene.preorder() {
+                let Some(node) = project.scene.node(&id) else {
+                    continue;
+                };
+                if let Some(kind_filter) = kind_filter {
+                    if node.kind.kind_name() != kind_filter {
+                        continue;
+                    }
+                }
+                if let Some(parent_id) = &parent_filter {
+                    if node.parent.as_ref() != Some(parent_id) {
+                        continue;
+                    }
+                }
+                if root && node.parent.is_some() {
+                    continue;
+                }
+                if let Some(needle) = &name_filter {
+                    if !node.name.to_lowercase().contains(needle) {
+                        continue;
+                    }
+                }
+                if let Some(expected) = animated {
+                    let is_animated = !project.scene.animations_for(&id).is_empty();
+                    if is_animated != expected {
+                        continue;
+                    }
+                }
+                if let Some(expected) = has_masks {
+                    if (!node.masks.is_empty()) != expected {
+                        continue;
+                    }
+                }
+                if let Some(expected) = has_effects {
+                    if (!node.effects.is_empty()) != expected {
+                        continue;
+                    }
+                }
+                let evaluated = renderer
+                    .evaluate_node_at_frame(&project.scene, &id, frame_info)
+                    .map_err(engine_error)?
+                    .ok_or_else(|| {
+                        ErrorInfo::new(
+                            ErrorCode::NotFound,
+                            format!("scene node `{id}` does not exist"),
+                        )
+                    })?;
+                if let Some(expected) = visible {
+                    if evaluated.effective_visible != expected {
+                        continue;
+                    }
+                }
+                results.push(json!({
+                    "id": id.to_string(),
+                    "name": evaluated.node.name,
+                    "kind": evaluated.node.kind.kind_name(),
+                    "parent": evaluated.node.parent.as_ref().map(ToString::to_string),
+                    "child_count": evaluated.node.children.len(),
+                    "visible": evaluated.node.visible,
+                    "opacity": evaluated.node.opacity,
+                    "animated": evaluated.animated,
+                    "has_masks": !evaluated.node.masks.is_empty(),
+                    "has_effects": !evaluated.node.effects.is_empty(),
+                    "anchor_mode": evaluated.anchor_mode,
+                    "local_bounds": &evaluated.local_bounds,
+                    "world_bounds": &evaluated.world_bounds,
+                    "effective_visible": evaluated.effective_visible,
+                    "effective_opacity": evaluated.effective_opacity,
+                    "text_metrics": &evaluated.text_metrics,
+                }));
+            }
+            let count = results.len();
+            let mut payload = project_payload(&project_file, session_id);
+            payload["nodes"] = json!(results);
+            payload["count"] = json!(count);
+            payload["filters"] = json!({
+                "kind": kind_filter,
+                "parent": parent_filter.as_ref().map(ToString::to_string),
+                "root": root,
+                "name_contains": name_contains,
+                "visible": visible,
+                "animated": animated,
+                "has_masks": has_masks,
+                "has_effects": has_effects,
+                "frame": frame_info.map(|(index, _)| index),
+                "fps": frame_info.map(|(_, rate)| format!("{}/{}", rate.numerator, rate.denominator)),
+            });
+            if output.is_json() {
+                output.success("node.query", &payload)
+            } else if results.is_empty() {
+                println!("no nodes match the query");
+                Ok(())
+            } else {
+                for entry in &results {
+                    println!(
+                        "{} {} ({}) parent={} animated={} visible={} masks={} effects={}",
+                        entry["id"].as_str().unwrap_or("?"),
+                        entry["name"].as_str().unwrap_or(""),
+                        entry["kind"].as_str().unwrap_or("?"),
+                        entry["parent"].as_str().unwrap_or("-"),
+                        entry["animated"],
+                        entry["effective_visible"],
+                        entry["has_masks"],
+                        entry["has_effects"]
+                    );
+                }
+                Ok(())
+            }
         }
         NodeCommand::Effect { command } => dispatch_effect(command, session_id, output),
         NodeCommand::Mask { command } => dispatch_mask(command, session_id, output),

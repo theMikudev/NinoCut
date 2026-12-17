@@ -16,7 +16,11 @@ use crate::output::Output;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-const SUPPORTED_ASSET_EXTENSIONS: &[&str] = &["png", "glb", "gltf", "mp4", "webm", "avi", "wav"];
+const SUPPORTED_ASSET_EXTENSIONS: &[&str] = &[
+    "png", "gif", "webp", "glb", "gltf", "mp4", "webm", "avi", "wav", "mp3", "flac",
+];
+const SUPPORTED_ASSET_EXTENSION_LIST: &str =
+    "png, gif, webp, glb, gltf, mp4, webm, avi, wav, mp3, or flac";
 
 fn extension_of(path: &str) -> Option<String> {
     Path::new(path)
@@ -28,11 +32,15 @@ fn extension_of(path: &str) -> Option<String> {
 fn asset_kind(relative: &str) -> &'static str {
     match extension_of(relative).as_deref() {
         Some("png") => "image",
+        Some("gif") => "image_gif",
+        Some("webp") => "image_webp",
         Some("glb" | "gltf") => "mesh",
         Some("mp4") => "video_mp4",
         Some("webm") => "video_webm",
         Some("avi") => "video_avi",
         Some("wav") => "audio_wav",
+        Some("mp3") => "audio_mp3",
+        Some("flac") => "audio_flac",
         _ => "unsupported",
     }
 }
@@ -41,14 +49,16 @@ fn ensure_supported_extension(relative: &str, label: &str) -> Result<(), ErrorIn
     let extension = extension_of(relative).ok_or_else(|| {
         ErrorInfo::new(
             ErrorCode::InvalidArgument,
-            format!("{label} `{relative}` has no file extension; expected png, glb, gltf, mp4, webm, avi, or wav"),
+            format!(
+                "{label} `{relative}` has no file extension; expected {SUPPORTED_ASSET_EXTENSION_LIST}"
+            ),
         )
     })?;
     if !SUPPORTED_ASSET_EXTENSIONS.contains(&extension.as_str()) {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!(
-                "{label} `{relative}` has unsupported extension `{extension}`; expected png, glb, gltf, mp4, webm, avi, or wav"
+                "{label} `{relative}` has unsupported extension `{extension}`; expected {SUPPORTED_ASSET_EXTENSION_LIST}"
             ),
         ));
     }
@@ -128,14 +138,17 @@ fn sanitize_source_filename(source: &Path) -> Result<String, ErrorInfo> {
     let extension = extension_of(raw).ok_or_else(|| {
         ErrorInfo::new(
             ErrorCode::InvalidArgument,
-            format!("source file has no extension; expected png, glb, gltf, mp4, webm, avi, or wav: {}", source.display()),
+            format!(
+                "source file has no extension; expected {SUPPORTED_ASSET_EXTENSION_LIST}: {}",
+                source.display()
+            ),
         )
     })?;
     if !SUPPORTED_ASSET_EXTENSIONS.contains(&extension.as_str()) {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!(
-                "unsupported asset extension `{extension}`; expected png, glb, gltf, mp4, webm, avi, or wav"
+                "unsupported asset extension `{extension}`; expected {SUPPORTED_ASSET_EXTENSION_LIST}"
             ),
         ));
     }

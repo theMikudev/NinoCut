@@ -240,7 +240,7 @@ impl Project {
                 .and_then(|extension| extension.to_str())
                 .unwrap_or_default()
                 .to_ascii_lowercase();
-            if extension == "png" {
+            if matches!(extension.as_str(), "png" | "gif" | "webp") {
                 match asset_map.load_image(asset.clone(), &path) {
                     Ok(_) => {}
                     Err(error) => warnings.push(ProjectAssetWarning {
@@ -256,11 +256,16 @@ impl Project {
                         message: error.to_string(),
                     }),
                 }
+            } else if matches!(
+                extension.as_str(),
+                "mp4" | "webm" | "avi" | "wav" | "mp3" | "flac"
+            ) {
+                // Media assets are resolved lazily by the render/timeline media context.
             } else {
                 warnings.push(ProjectAssetWarning {
                     asset: asset.to_string(),
                     message: format!(
-                        "unsupported asset type `{extension}`; expected PNG, GLB, or glTF"
+                        "unsupported asset type `{extension}`; expected PNG, GIF, WebP, GLB, or glTF"
                     ),
                 });
             }
@@ -422,5 +427,74 @@ mod tests {
             "../outside.png".to_string(),
         );
         assert!(project.validate().is_err());
+    }
+
+    #[test]
+    fn load_assets_decodes_gif_webp_and_handles_media_lazily() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "ninocut-project-m24-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let gif_frames = vec![
+            ninocut_codec::Frame::new(1, 1, vec![0, 0, 0, 255]).unwrap(),
+            ninocut_codec::Frame::new(1, 1, vec![255, 255, 255, 255]).unwrap(),
+        ];
+        std::fs::write(
+            root.join("anim.gif"),
+            ninocut_codec::encode_gif(&gif_frames, 30, 1, true).unwrap(),
+        )
+        .unwrap();
+        let webp_frame = ninocut_codec::Frame::new(1, 1, vec![12, 34, 56, 200]).unwrap();
+        std::fs::write(
+            root.join("still.webp"),
+            ninocut_codec::encode_webp(&webp_frame).unwrap(),
+        )
+        .unwrap();
+        for name in [
+            "clip.mp4",
+            "clip.webm",
+            "clip.avi",
+            "tone.wav",
+            "tone.mp3",
+            "tone.flac",
+        ] {
+            std::fs::write(root.join(name), b"placeholder").unwrap();
+        }
+        std::fs::write(root.join("font.ttf"), b"font").unwrap();
+
+        let mut project = Project::new("Media", 320.0, 180.0).unwrap();
+        for (id, name) in [
+            ("gif", "anim.gif"),
+            ("webp", "still.webp"),
+            ("mp4", "clip.mp4"),
+            ("webm", "clip.webm"),
+            ("avi", "clip.avi"),
+            ("wav", "tone.wav"),
+            ("mp3", "tone.mp3"),
+            ("flac", "tone.flac"),
+            ("font", "font.ttf"),
+        ] {
+            project
+                .assets
+                .insert(AssetId::new(id).unwrap(), name.to_string());
+        }
+
+        let (assets, warnings) = project.load_assets(&root);
+        assert_eq!(assets.images().count(), 2);
+        assert_eq!(warnings.len(), 1, "unexpected warnings: {warnings:?}");
+        assert_eq!(warnings[0].asset, "font");
+        assert!(!warnings[0].message.contains("unsupported asset type `mp4`"));
+        assert!(warnings[0].message.contains("expected PNG, GIF, WebP, GLB, or glTF"));
+        let gif = assets.image(&AssetId::new("gif").unwrap()).unwrap();
+        assert_eq!(gif.pixel(0, 0), Some([0, 0, 0, 255]));
+        let webp = assets.image(&AssetId::new("webp").unwrap()).unwrap();
+        assert_eq!(webp.pixel(0, 0), Some([12, 34, 56, 200]));
+        let _ = std::fs::remove_dir_all(root);
     }
 }

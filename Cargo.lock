@@ -2319,6 +2319,7 @@ version = "1.1.0"
 dependencies = [
  "ninocut-3d",
  "ninocut-anim",
+ "ninocut-codec",
  "ninocut-core",
  "ninocut-html",
  "ninocut-render",
