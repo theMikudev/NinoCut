@@ -25,3 +25,4 @@ current design; superseding records must reference the one they replace.
 | 0017 | GitHub-hosted effect-plugin marketplace, effect-only WASM plugins, and SDK |
 | 0023 | Editor ergonomics, animatable model extensions, rendering/audio controls, diagnostics (M23) |
 | 0024 | Expanded native codecs, precision AI command surface, and self-teaching skills (M24) |
+| 0025 | Remaining open codecs (JPEG, Ogg Opus/Vorbis), precision inspection commands, zero-trial skills (M25) |
