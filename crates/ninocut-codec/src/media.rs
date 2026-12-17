@@ -18,6 +18,7 @@ pub struct MediaInfo {
     pub frame_rate: Option<(u32, u32)>,
     pub frame_count: Option<u64>,
     pub duration_ms: Option<u64>,
+    pub has_video: bool,
     pub has_audio: bool,
     pub audio_sample_rate: Option<u32>,
     pub audio_channels: Option<u16>,
@@ -36,6 +37,7 @@ impl MediaInfo {
             frame_rate: None,
             frame_count: None,
             duration_ms: None,
+            has_video: false,
             has_audio: false,
             audio_sample_rate: None,
             audio_channels: None,
@@ -51,9 +53,13 @@ pub fn probe_media(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
     let container = crate::probe::classify_prefix(&bytes[..prefix_len]);
     match container {
         ContainerFormat::Png => probe_png(bytes),
+        ContainerFormat::Gif => crate::gif_codec::probe_gif(bytes),
+        ContainerFormat::Webp => crate::webp::probe_webp(bytes),
         ContainerFormat::Wav => crate::wav::probe_wav(bytes),
         ContainerFormat::Avi => crate::avi::probe_avi(bytes),
         ContainerFormat::Mp4 => crate::mp4::probe_mp4(bytes),
+        ContainerFormat::Mp3 => crate::mp3::probe_mp3(bytes),
+        ContainerFormat::Flac => crate::flac::probe_flac(bytes),
         ContainerFormat::Webm => crate::webm::probe_webm(bytes),
         ContainerFormat::Matroska => {
             let mut info = crate::webm::probe_webm(bytes)?;
@@ -113,6 +119,7 @@ fn probe_png(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
     let mut info = MediaInfo::empty(ContainerFormat::Png);
     info.width = Some(width);
     info.height = Some(height);
+    info.has_video = true;
     Ok(info)
 }
 
@@ -245,6 +252,7 @@ mod tests {
         let info = probe_media(&bytes).unwrap();
         assert_eq!(info.container, ContainerFormat::Png);
         assert_eq!((info.width, info.height), (Some(3), Some(2)));
+        assert!(info.has_video);
     }
 
     #[test]
@@ -253,6 +261,7 @@ mod tests {
         let bytes = crate::encode_wav_pcm16(&audio).unwrap();
         let info = probe_media(&bytes).unwrap();
         assert_eq!(info.container, ContainerFormat::Wav);
+        assert!(!info.has_video);
         assert!(info.has_audio);
         assert_eq!(info.audio_sample_rate, Some(8_000));
         assert_eq!(info.audio_channels, Some(2));
@@ -271,6 +280,7 @@ mod tests {
         let info = probe_media(&bytes).unwrap();
         assert_eq!(info.container, ContainerFormat::Mp4);
         assert_eq!((info.width, info.height), (Some(16), Some(16)));
+        assert!(info.has_video);
         assert_eq!(info.frame_rate, Some((30, 1)));
         assert_eq!(info.frame_count, Some(2));
         assert_eq!(info.duration_ms, Some(100));
@@ -293,6 +303,7 @@ mod tests {
         let info = probe_media(&bytes).unwrap();
         assert_eq!(info.container, ContainerFormat::Avi);
         assert_eq!((info.width, info.height), (Some(8), Some(8)));
+        assert!(info.has_video);
         assert_eq!(info.frame_rate, Some((30, 1)));
         assert_eq!(info.frame_count, Some(2));
         assert!(info.has_audio);
@@ -319,6 +330,7 @@ mod tests {
         let info = probe_media(&bytes).unwrap();
         assert_eq!(info.container, ContainerFormat::Webm);
         assert_eq!((info.width, info.height), (Some(32), Some(32)));
+        assert!(info.has_video);
         assert_eq!(info.frame_rate, Some((30, 1)));
         assert_eq!(info.frame_count, Some(2));
         assert_eq!(info.duration_ms, Some(200));

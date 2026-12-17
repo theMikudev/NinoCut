@@ -1195,6 +1195,7 @@ pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
                 info.frame_count = Some(frame_count);
                 info.frame_rate = rate;
             }
+            info.has_video = true;
             found_track = true;
         } else if &handler == b"soun" {
             let sample_rate: u32;

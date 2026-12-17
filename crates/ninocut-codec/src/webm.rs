@@ -1846,6 +1846,7 @@ pub(crate) fn probe_webm(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
     let mut info = crate::MediaInfo::empty(crate::ContainerFormat::Webm);
     info.width = Some(parsed.width);
     info.height = Some(parsed.height);
+    info.has_video = true;
     let frame_count = parsed.video_packets.len() as u64;
     info.frame_count = Some(frame_count);
     let duration_ms = parsed.duration_ticks.and_then(|ticks| {

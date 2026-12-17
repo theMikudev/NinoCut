@@ -8,9 +8,13 @@ use crate::CodecError;
 pub enum ContainerFormat {
     Png,
     PngSequence,
+    Gif,
+    Webp,
     Wav,
     Avi,
     Mp4,
+    Mp3,
+    Flac,
     Webm,
     Matroska,
     Unknown,
@@ -27,6 +31,14 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
         ContainerFormat::Wav
     } else if prefix.len() >= 12 && &prefix[0..4] == b"RIFF" && &prefix[8..12] == b"AVI " {
         ContainerFormat::Avi
+    } else if prefix.len() >= 12 && &prefix[0..4] == b"RIFF" && &prefix[8..12] == b"WEBP" {
+        ContainerFormat::Webp
+    } else if prefix.starts_with(b"fLaC") {
+        ContainerFormat::Flac
+    } else if prefix.starts_with(b"GIF87a") || prefix.starts_with(b"GIF89a") {
+        ContainerFormat::Gif
+    } else if crate::mp3::looks_like_mp3(prefix) {
+        ContainerFormat::Mp3
     } else if prefix.len() >= 8 && &prefix[4..8] == b"ftyp" {
         ContainerFormat::Mp4
     } else if prefix.starts_with(&EBML_MAGIC) {
@@ -105,6 +117,30 @@ mod tests {
         mp4[4..8].copy_from_slice(b"ftyp");
         assert_eq!(classify_prefix(&mp4), ContainerFormat::Mp4);
         assert_eq!(classify_prefix(b"not a container"), ContainerFormat::Unknown);
+    }
+
+    #[test]
+    fn classifies_gif_webp_mp3_and_flac_prefixes() {
+        assert_eq!(classify_prefix(b"GIF87a"), ContainerFormat::Gif);
+        assert_eq!(classify_prefix(b"GIF89a"), ContainerFormat::Gif);
+        let mut webp = vec![0u8; 12];
+        webp[0..4].copy_from_slice(b"RIFF");
+        webp[8..12].copy_from_slice(b"WEBP");
+        assert_eq!(classify_prefix(&webp), ContainerFormat::Webp);
+        assert_eq!(classify_prefix(b"fLaC"), ContainerFormat::Flac);
+        assert_eq!(
+            classify_prefix(&[0xff, 0xfb, 0x90, 0x00]),
+            ContainerFormat::Mp3
+        );
+        let mut id3 = vec![0u8; 10];
+        id3[0..3].copy_from_slice(b"ID3");
+        id3[3] = 4;
+        id3[6..10].copy_from_slice(&[0, 0, 0, 16]);
+        assert_eq!(classify_prefix(&id3), ContainerFormat::Mp3);
+        assert_eq!(
+            classify_prefix(&[0xff, 0xfb, 0x00, 0x00]),
+            ContainerFormat::Unknown
+        );
     }
 
     #[test]

@@ -3,7 +3,7 @@ name = "ninocut-codec"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Native codec primitives for NinoCut (PNG/APNG, MJPEG/H.264/AAC MP4, VP9/Opus WebM, AVI, and PCM WAV)."
+description = "Native codec primitives for NinoCut (PNG/APNG, GIF, WebP, MJPEG/H.264/AAC MP4, VP9/Opus WebM, AVI, PCM WAV, MP3, and FLAC)."
 publish = false
 
 [dependencies]
@@ -14,3 +14,8 @@ rusty-opus = { version = "=1.2.1", default-features = false }
 rusty_aac = { version = "=2.3.0", default-features = false }
 rusty_h264 = { version = "=0.17.4", default-features = false, features = ["std"] }
 rusty_vp9 = { version = "=0.3.0", default-features = false }
+gif = "=0.14.2"
+image-webp = "=0.2.5"
+rusty_mp3 = "=1.3.0"
+flacenc = { version = "=0.5.1", default-features = false }
+claxon = "=0.4.3"

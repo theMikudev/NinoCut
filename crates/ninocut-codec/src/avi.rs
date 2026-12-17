@@ -771,6 +771,7 @@ pub(crate) fn probe_avi(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
         info.audio_duration_ms = audio_duration_ms;
     }
     info.duration_ms = video_duration_ms.or(audio_duration_ms);
+    info.has_video = info.width.is_some();
     if info.width.is_none() && !info.has_audio {
         return Err(CodecError::Decode(
             "AVI contains no supported video or audio streams".to_string(),

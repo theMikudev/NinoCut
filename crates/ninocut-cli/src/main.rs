@@ -1554,9 +1554,13 @@ fn dispatch_codec(
             let label = match format {
                 ninocut_codec::ContainerFormat::Png => "png",
                 ninocut_codec::ContainerFormat::PngSequence => "png-sequence",
+                ninocut_codec::ContainerFormat::Gif => "gif",
+                ninocut_codec::ContainerFormat::Webp => "webp",
                 ninocut_codec::ContainerFormat::Wav => "wav",
                 ninocut_codec::ContainerFormat::Avi => "avi",
                 ninocut_codec::ContainerFormat::Mp4 => "mp4",
+                ninocut_codec::ContainerFormat::Mp3 => "mp3",
+                ninocut_codec::ContainerFormat::Flac => "flac",
                 ninocut_codec::ContainerFormat::Webm => "webm",
                 ninocut_codec::ContainerFormat::Matroska => "matroska",
                 ninocut_codec::ContainerFormat::Unknown => "unknown",
