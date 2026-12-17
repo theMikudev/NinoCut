@@ -50,10 +50,12 @@ to drive.
   allocation floor, or use a custom fixed limit or `--no-limit`, evicting caches
   and throttling work before the PC runs out of resources.
 - **Extensible.** Effect-only, sandboxed WebAssembly plugins built with our
-  self-contained SDK and mini-shader language, discovered through a
-  GitHub-topic marketplace with official multi-effect suite support
-  (`plugin marketplace-install NinoCut-MainFX --plugin <ID>`), plus bundled
-  agent skills - including 3D scene and rendering workflows.
+  self-contained SDK: rich v3 manifests/ABI v2 (typed and animatable
+  parameters, presets, extra inputs, rgba8/rgba32f output, multipass/HDR DSL)
+  plus legacy v2 support, plugin-shipped `SKILL.md` skills, GitHub-topic
+  marketplace and official multi-effect suite support, and one-command
+  official suite install (`plugin install-official`). Bundled agent skills cover
+  3D scene, rendering, and plugin authoring/usage workflows.
 
 ## Real statistics
 
@@ -161,15 +163,21 @@ current release version.
   labels, resume, watcher autosave, adaptive auto limits with periodic sampling
   and a minimum allocation floor, custom fixed limits, `--no-limit` sessions,
   cache eviction, throttling, and multi-GPU split planning.
-- **Plugins + marketplace:** effect-only WASM host, GitHub-topic marketplace
-  index refreshed hourly by workflow (with `official`/`suite` flags),
-  hash-based local cache refresh, metadata and release discovery, version-pinned
-  install/update, and a plugin SDK with self-contained `Build.exe` mini-shader
-  compiler. Supports single-effect repos and multi-effect suites
-  (`ninocut.plugin-suite/v1`); the official suite is
-  [NinoCut-MainFX](https://github.com/theMikudev/NinoCut-MainFX)
-  (`plugin marketplace-install NinoCut-MainFX --plugin <ID>`). No native DLL
-  or web plugins.
+- **Plugins + marketplace:** effect-only WASM host supporting
+  `ninocut.plugin/v3`/ABI v2 (typed and animated parameters, presets, extra
+  inputs, previous/next frame sampling, rgba8/rgba32f output, skills) and
+  legacy `ninocut.plugin/v2`/ABI v1; GitHub-topic marketplace index refreshed
+  hourly by workflow (with `official`/`suite` flags), hash-based local cache
+  refresh, metadata and release discovery, version-pinned install/update, and
+  a plugin SDK with self-contained `Build.exe` compiler. Supports
+  single-effect repos and multi-effect suites (`ninocut.plugin-suite/v1`,
+  optional per-plugin `path`, nested v2/v3 manifests); the official suite is
+  [NinoCut-MainFX](https://github.com/theMikudev/NinoCut-MainFX). **Official
+  effect plugins (including glow, deep glow, drop shadow, and the rest of the
+  ~1,100-effect MainFX suite) are not bundled with NinoCut**; install them
+  with `ninocut plugin install-official --json` (or
+  `plugin marketplace-install NinoCut-MainFX --plugin <ID>` for one plugin).
+  No native DLL or web plugins.
 - **Audio + music:** deterministic `audio compose` music sequencer/arranger
   (`ninocut.music/v1` score, 13 built-in instruments listed by `audio
   instruments`, tracks/ADSR/filters/notes/delay/reverb, stereo PCM16 WAV) and
@@ -181,7 +189,9 @@ current release version.
   presets, and SHA-256-verified model installation.
 - **Agent skills:** exactly eight bundled skills (`editor-cli`,
   `video-creation`, `rendering`, `html-scenes`, `motion-graphics`,
-  `3d-scenes`, `visual-inspection`, `plugin-usage`) plus `skills/README.md`,
+  `3d-scenes`, `visual-inspection`, `plugin-usage`) plus `skills/README.md`
+  (enabled installed v3 plugins can add their own `SKILL.md` files to
+  `--get-skills` output),
   with a zero-trial playbook (first commands, copy-paste workflow, decision
   trees, exact error/exit-code table, common pitfalls), full M26 codec/audio/
   render/GPU/animated-asset/user-font coverage, `font list`, `text measure`,
@@ -195,6 +205,13 @@ current release version.
 
 ## Installation
 
+> **Official effect plugins are not bundled with NinoCut.** Effects such as
+> glow, deep glow, and drop shadow, and the rest of the roughly 1,100-effect
+> official [NinoCut-MainFX](https://github.com/theMikudev/NinoCut-MainFX) suite,
+> must be installed explicitly after installation with
+> `ninocut plugin install-official --json`. Preview plugin counts and download
+> size first with `ninocut plugin install-official --dry-run --json`.
+
 ### Windows
 
 One command downloads the latest release installer and runs it (no administrator
@@ -207,6 +224,12 @@ iwr https://github.com/theMikudev/NinoCut/releases/latest/download/NinoCut-Setup
 Prefer zero installation? Download `NinoCut-Portable.exe` from
 [Releases](https://github.com/theMikudev/NinoCut/releases) — it is a single
 self-contained EXE that runs directly.
+
+The interactive installer (including `NinoCut-Setup.exe` with no arguments)
+asks once whether to install the official NinoCut-MainFX effect suite, showing
+local/official plugin counts and download size; `install --official-plugins`
+runs the batch without prompting and `install --no-official-plugins` skips the
+prompt. JSON and non-interactive installs never prompt.
 
 Installed copies update automatically from the latest GitHub release:
 

@@ -18,20 +18,25 @@ verified by SHA-256 before execution.
 - The embedded JavaScript runtime was removed in M13 (ADR 0009); the
   `project run-script` command is a typed `not_implemented` stub.
 - Plugins are effect-only, sandboxed WASM modules validated against
-  `ninocut.plugin/v2` (`type: "effect"`, exactly one effect, finite float
-  params) and run in wasmtime with an empty-allowlist linker; only
-  `env.ninocut_trace(i32,i32)` is linked; memory/table/module/input/output/
-  params/stack/fuel limits apply. Native DLL plugins, web plugins, and plugin
-  capability/permission grants were removed in M22.
+  `ninocut.plugin/v2` (ABI v1: float-only params) or `ninocut.plugin/v3`
+  (ABI v2: typed/animatable params, inputs, output, presets, bounded
+  `SKILL.md` skills), each with `type: "effect"` and exactly one effect, and
+  run in wasmtime with an empty-allowlist linker; only
+  `env.ninocut_trace(i32,i32)` is linked; memory/table/module/input/total-input/
+  output/params/stack/fuel limits apply. Native DLL plugins, web plugins, and
+  plugin capability/permission grants were removed in M22.
 - The plugin marketplace uses explicit GitHub HTTPS CLI commands. Refresh
   compares the main index Git blob `sha` against the local cache before
   downloading; single-plugin releases accept only `v<semver>` tags with a fixed
   `plugin.wasm` asset, while suite repositories (`ninocut.plugin-suite/v1`)
   are accepted only when the cached index entry has `suite: true` and use
-  validated nested `ninocut.plugin/v2` manifests plus safe per-plugin `.wasm`
-  assets selected by `--plugin ID`; downloads are size-capped and verify the
-  GitHub asset SHA-256 digest when present plus BLAKE3 before atomic
-  install/update with rollback. The hourly index workflow rebuilds
+  validated nested `ninocut.plugin/v2`/`v3` manifests plus safe per-plugin
+  `.wasm` assets, optional safe relative `path`, and bounded skill files
+  selected by `--plugin ID`; downloads are size-capped and verify the GitHub
+  asset SHA-256 digest when present plus BLAKE3 before atomic install/update
+  with rollback. `plugin install-official` is the explicit-network batch
+  wrapper reusing the same verification; interactive install prompts once
+  (`install --official-plugins`/`--no-official-plugins` control it). The hourly index workflow rebuilds
   `marketplace.json` from topic `NinoCut-marketplace` with 10 search
   requests/minute pacing and a 1000-result cap, adds `suite` from topic
   `NinoCut-suite`, and marks `official` only for the allowlisted canonical
