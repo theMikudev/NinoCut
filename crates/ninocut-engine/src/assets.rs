@@ -317,9 +317,12 @@ mod tests {
         assert_eq!(webp.pixel(1, 0), Some([40, 50, 60, 128]));
 
         let jpeg_frame = ninocut_codec::Frame::new(
-            3,
-            2,
-            vec![200, 100, 50, 255, 10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255, 130, 140, 150, 255],
+            4,
+            4,
+            vec![
+                200, 100, 50, 255, 10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255,
+            ]
+            .repeat(4),
         )
         .unwrap();
         let jpeg_bytes = ninocut_codec::encode_jpeg(&jpeg_frame, 90).unwrap();
@@ -328,15 +331,14 @@ mod tests {
         let jpeg = assets
             .load_image(AssetId::new("jpeg").unwrap(), &jpeg_path)
             .unwrap();
-        assert_eq!(jpeg.width(), 3);
-        assert_eq!(jpeg.height(), 2);
-        for y in 0..2 {
-            for x in 0..3 {
+        assert_eq!(jpeg.width(), 4);
+        assert_eq!(jpeg.height(), 4);
+        for y in 0..4 {
+            for x in 0..4 {
                 let pixel = jpeg.pixel(x, y).expect("JPEG pixel");
                 assert_eq!(pixel[3], 255, "JPEG decodes opaque RGBA8");
             }
         }
-        let _ = jpeg.pixel(0, 0).expect("JPEG pixel");
 
         let broken_jpeg_path = root.join("broken.jpg");
         std::fs::write(&broken_jpeg_path, b"\xff\xd8\xff not a jpeg").unwrap();

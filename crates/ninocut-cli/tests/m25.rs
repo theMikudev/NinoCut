@@ -658,7 +658,7 @@ fn codec_convert_images_audio_flags_and_no_partial_output() {
     assert_eq!(webp_back_result["output_format"], "png");
 
     let frames_dir = root.join("gif-frames");
-    ninocut_codec::write_png_sequence(&[frame.clone(), ninocut_codec::Frame::black(2, 2).unwrap()], &frames_dir).unwrap();
+    ninocut_codec::write_png_sequence(&[frame.clone(), ninocut_codec::Frame::black(4, 4).unwrap()], &frames_dir).unwrap();
     let gif = root.join("anim.gif");
     ok(
         &session,
@@ -1848,7 +1848,10 @@ fn animation_evaluate_frame_time_clip_path_and_errors() {
     assert_eq!(fps_override["frame"], 30);
     assert_eq!(fps_override["fps"], "60/1");
     assert_eq!(time_pair(&fps_override["time"]), (1, 2));
-    assert!(close(fps_override["values"]["opacity"]["value"].as_f64().unwrap(), 1.0));
+    assert!(
+        close(fps_override["values"]["opacity"]["value"].as_f64().unwrap(), 0.5),
+        "later active clip overrides earlier clip for the same path: {fps_override}"
+    );
 
     let time_eval = ok(
         &session,
@@ -1867,7 +1870,7 @@ fn animation_evaluate_frame_time_clip_path_and_errors() {
     assert_eq!(time_pair(&time_eval["time"]), (1, 2));
     assert_eq!(time_eval["frame"], 15);
     assert_eq!(time_eval["fps"], "30/1");
-    assert!(close(time_eval["values"]["opacity"]["value"].as_f64().unwrap(), 1.0));
+    assert!(close(time_eval["values"]["opacity"]["value"].as_f64().unwrap(), 0.5));
 
     let project_eval = ok(
         &session,

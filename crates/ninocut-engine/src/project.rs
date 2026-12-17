@@ -460,11 +460,12 @@ mod tests {
         )
         .unwrap();
         let jpeg_frame = ninocut_codec::Frame::new(
-            2,
-            2,
+            4,
+            4,
             vec![
                 200, 100, 50, 255, 10, 20, 30, 255, 200, 100, 50, 255, 10, 20, 30, 255,
-            ],
+            ]
+            .repeat(4),
         )
         .unwrap();
         let jpeg_bytes = ninocut_codec::encode_jpeg(&jpeg_frame, 90).unwrap();
@@ -518,10 +519,10 @@ mod tests {
         let webp = assets.image(&AssetId::new("webp").unwrap()).unwrap();
         assert_eq!(webp.pixel(0, 0), Some([12, 34, 56, 200]));
         let jpg = assets.image(&AssetId::new("jpg").unwrap()).unwrap();
-        assert_eq!((jpg.width(), jpg.height()), (2, 2));
+        assert_eq!((jpg.width(), jpg.height()), (4, 4));
         assert_eq!(jpg.pixel(0, 0).unwrap()[3], 255);
         let jpeg = assets.image(&AssetId::new("jpeg").unwrap()).unwrap();
-        assert_eq!((jpeg.width(), jpeg.height()), (2, 2));
+        assert_eq!((jpeg.width(), jpeg.height()), (4, 4));
         assert_eq!(jpeg.pixel(0, 0).unwrap()[3], 255);
         let _ = std::fs::remove_dir_all(root);
     }
