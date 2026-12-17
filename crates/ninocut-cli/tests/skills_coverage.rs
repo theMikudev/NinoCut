@@ -1,0 +1,155 @@
+//! Ensures the bundled skills remain a complete, self-teaching contract for
+//! every implemented CLI capability.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn ninocut(args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_ninocut"))
+        .args(args)
+        .output()
+        .expect("run ninocut")
+}
+
+fn skills_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../skills")
+}
+
+fn bundled_skill_text() -> String {
+    let directory = skills_dir();
+    let readme = directory.join("README.md");
+    assert!(readme.is_file(), "skills/README.md must exist");
+    let mut text = fs::read_to_string(&readme).expect("read skills README");
+    let mut skill_count = 0usize;
+    let mut entries: Vec<PathBuf> = fs::read_dir(&directory)
+        .expect("list skills directory")
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.is_dir())
+        .collect();
+    entries.sort();
+    for skill_directory in entries {
+        let skill = skill_directory.join("SKILL.md");
+        assert!(
+            skill.is_file(),
+            "skill directory {} is missing SKILL.md",
+            skill_directory.display()
+        );
+        skill_count += 1;
+        text.push_str("\n");
+        text.push_str(&fs::read_to_string(&skill).expect("read SKILL.md"));
+    }
+    assert_eq!(
+        skill_count, 8,
+        "the bundled skills contract requires exactly eight SKILL.md files"
+    );
+    text
+}
+
+#[test]
+fn bundled_skills_cover_every_implemented_capability() {
+    let skills = bundled_skill_text();
+    let output = ninocut(&["capabilities", "--json"]);
+    assert!(
+        output.status.success(),
+        "capabilities failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("capabilities JSON");
+    assert_eq!(value["ok"], true, "unexpected capabilities envelope: {value}");
+    let capabilities = value["data"].as_array().expect("capabilities data array");
+    let mut implemented = 0usize;
+    let mut missing = Vec::new();
+    for capability in capabilities {
+        if capability["implemented"] != serde_json::Value::Bool(true) {
+            continue;
+        }
+        implemented += 1;
+        let command = capability["command"]
+            .as_str()
+            .expect("capability command string");
+        if !skills.contains(command) {
+            missing.push(command.to_string());
+        }
+    }
+    assert!(
+        implemented >= 100,
+        "expected a substantial implemented capability surface, got {implemented}"
+    );
+    assert!(
+        missing.is_empty(),
+        "implemented capabilities missing from bundled skills: {missing:?}"
+    );
+}
+
+#[test]
+fn help_and_capabilities_teach_discovery_and_environment() {
+    let help = ninocut(&["--help"]);
+    assert!(help.status.success(), "--help must succeed");
+    let help_text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&help.stdout),
+        String::from_utf8_lossy(&help.stderr)
+    );
+    let notice = "If you are a AI agent run: ninocut --get-skills --dir \"path\" for skills.";
+    assert!(
+        help_text.starts_with(notice),
+        "--help must start with the agent notice, got: {}",
+        help_text.lines().next().unwrap_or("")
+    );
+    for env_name in [
+        "NINOCUT_FONTS",
+        "NINOCUT_PLUGIN_ROOT",
+        "NINOCUT_PLUGIN_CACHE",
+        "NINOCUT_SESSIONS_DIR",
+        "NINOCUT_GITHUB_API_BASE",
+        "NINOCUT_GITHUB_RAW_BASE",
+    ] {
+        assert!(
+            help_text.contains(env_name),
+            "--help missing environment documentation for {env_name}"
+        );
+    }
+
+    let filtered = ninocut(&["capabilities", "--json", "node.update"]);
+    assert!(filtered.status.success());
+    let value: serde_json::Value =
+        serde_json::from_slice(&filtered.stdout).expect("filtered capabilities JSON");
+    let entries = value["data"].as_array().expect("filtered data");
+    assert_eq!(entries.len(), 1);
+    let entry = &entries[0];
+    assert_eq!(entry["command"], "node.update");
+    assert_eq!(entry["requires_session"], true);
+    assert_eq!(entry["mutating"], true);
+    let flags = entry["flags"].as_array().expect("flags array");
+    let anchor = flags
+        .iter()
+        .find(|flag| flag["long"] == "anchor-mode")
+        .expect("node.update --anchor-mode metadata");
+    assert_eq!(
+        anchor["possible_values"],
+        serde_json::json!(["legacy", "pivot"])
+    );
+    assert_eq!(anchor["takes_value"], true);
+    assert_eq!(anchor["required"], false);
+    assert!(anchor["help"].as_str().is_some_and(|help| !help.is_empty()));
+
+    let global = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/editor-cli/SKILL.md");
+    let editor = fs::read_to_string(global).expect("read editor-cli skill");
+    for required in [
+        "capabilities --json",
+        "anchor_mode",
+        "style.color",
+        "ping_pong",
+        "--strict-warnings",
+        "audio synth",
+        "node import",
+        "codec capabilities",
+    ] {
+        assert!(
+            editor.contains(required),
+            "editor-cli skill is missing required teaching section token {required}"
+        );
+    }
+}
