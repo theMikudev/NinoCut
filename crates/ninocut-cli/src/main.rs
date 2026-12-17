@@ -24,6 +24,7 @@ use std::time::Duration;
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use cli::{
     AiCommand, CheckpointCommand, Cli, CodecCommand, Command, FontCommand, PluginCommand,
@@ -469,6 +470,11 @@ struct FontStatus {
     family_count: usize,
     family_names: Vec<String>,
     ninocut_fonts: Option<String>,
+    user_fonts: String,
+    user_fonts_count: usize,
+    user_font_faces: usize,
+    user_font_family_count: usize,
+    user_font_families: Vec<String>,
     sources: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
@@ -585,7 +591,13 @@ fn capability_path_requires_session(path: &str) -> bool {
     }
     if matches!(
         path,
-        "ui" | "help" | "codec.capabilities" | "font.list" | "text.measure"
+        "ui"
+            | "help"
+            | "codec.capabilities"
+            | "font.list"
+            | "font.import"
+            | "font.remove"
+            | "text.measure"
     ) {
         return false;
     }
@@ -622,6 +634,9 @@ fn capability_path_is_mutating(path: &str) -> bool {
             | "checkpoint.compare"
     ) {
         return false;
+    }
+    if matches!(path, "font.import" | "font.remove") {
+        return true;
     }
     if let Some(last) = path.rsplit('.').next() {
         if matches!(
@@ -743,6 +758,8 @@ fn capabilities() -> Vec<Capability> {
         "capture",
         "inspect",
         "font.list",
+        "font.import",
+        "font.remove",
         "text.measure",
         "install",
         "uninstall",
@@ -5064,6 +5081,9 @@ struct RenderFontsSummary {
     families: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     ninocut_fonts: Option<String>,
+    user_fonts: String,
+    user_fonts_count: usize,
+    user_font_faces: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -5744,6 +5764,9 @@ fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
         faces: status.faces,
         families: status.families,
         ninocut_fonts: status.ninocut_fonts,
+        user_fonts: status.user_fonts,
+        user_fonts_count: status.user_fonts_count,
+        user_font_faces: status.user_font_faces,
     };
     let frame = if plan.end == plan.start.saturating_add(1) {
         Some(plan.start)
@@ -7168,6 +7191,26 @@ fn render_timeline_frame(
     append_warnings(warnings, rendered.warnings.clone());
     Ok(rendered)
 }
+#[derive(Debug, Serialize)]
+struct FontImportReport {
+    source: String,
+    destination: String,
+    filename: String,
+    replaced: bool,
+    faces: usize,
+    families: Vec<String>,
+    family_count: usize,
+    bytes: usize,
+    user_fonts: String,
+}
+
+#[derive(Debug, Serialize)]
+struct FontRemoveReport {
+    filename: String,
+    removed: bool,
+    path: String,
+}
+
 fn dispatch_font(command: FontCommand, output: Output) -> Result<(), ErrorInfo> {
     match command {
         FontCommand::List { contains } => {
@@ -7184,6 +7227,11 @@ fn dispatch_font(command: FontCommand, output: Output) -> Result<(), ErrorInfo> 
                 "families": &families,
                 "contains": &contains,
                 "ninocut_fonts": &status.ninocut_fonts,
+                "user_fonts": &status.user_fonts,
+                "user_fonts_count": status.user_fonts_count,
+                "user_font_faces": status.user_font_faces,
+                "user_font_family_count": status.user_font_family_count,
+                "user_font_families": &status.user_font_families,
                 "sources": &status.sources,
             });
             if output.is_json() {
@@ -7202,6 +7250,36 @@ fn dispatch_font(command: FontCommand, output: Output) -> Result<(), ErrorInfo> 
                 if !families.is_empty() {
                     println!("{}", families.join(", "));
                 }
+                Ok(())
+            }
+        }
+        FontCommand::Import {
+            source,
+            name,
+            replace,
+        } => {
+            let report = import_user_font(&source, name.as_deref(), replace)?;
+            if output.is_json() {
+                output.success("font.import", &report)
+            } else {
+                println!(
+                    "imported font {} -> {} ({} face(s), {} family(ies), {} bytes{})",
+                    report.filename,
+                    report.destination,
+                    report.faces,
+                    report.family_count,
+                    report.bytes,
+                    if report.replaced { ", replaced" } else { "" }
+                );
+                Ok(())
+            }
+        }
+        FontCommand::Remove { name } => {
+            let report = remove_user_font(&name)?;
+            if output.is_json() {
+                output.success("font.remove", &report)
+            } else {
+                println!("removed font {} from {}", report.filename, report.path);
                 Ok(())
             }
         }
@@ -7406,6 +7484,476 @@ fn fonts_override_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+fn user_fonts_dir() -> PathBuf {
+    std::env::var_os("NINOCUT_USER_FONTS")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_install_root().join("config").join("fonts"))
+}
+
+const MAX_USER_FONT_BYTES: u64 = 64 * 1024 * 1024;
+const SUPPORTED_FONT_EXTENSIONS: &[&str] = &["ttf", "otf", "ttc", "otc"];
+const SUPPORTED_FONT_FORMAT_LIST: &str = ".ttf, .otf, .ttc, and .otc";
+static FONT_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn supported_font_extension(path: &Path) -> Option<String> {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .filter(|extension| SUPPORTED_FONT_EXTENSIONS.contains(&extension.as_str()))
+}
+
+fn is_supported_font_path(path: &Path) -> bool {
+    supported_font_extension(path).is_some()
+}
+
+fn validate_font_extension(file_name: &str, label: &str) -> Result<String, ErrorInfo> {
+    let extension = Path::new(file_name)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase);
+    let Some(extension) = extension else {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "{label} `{file_name}` has no file extension; supported font formats are {SUPPORTED_FONT_FORMAT_LIST}"
+            ),
+        ));
+    };
+    if !SUPPORTED_FONT_EXTENSIONS.contains(&extension.as_str()) {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "{label} `{file_name}` has unsupported font format extension `.{extension}`; supported font formats are {SUPPORTED_FONT_FORMAT_LIST}"
+            ),
+        ));
+    }
+    Ok(extension)
+}
+
+fn validate_safe_font_basename(value: &str, label: &str) -> Result<String, ErrorInfo> {
+    let name = value.trim();
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.starts_with('.')
+        || name.contains('/')
+        || name.contains('\\')
+        || name.chars().any(char::is_control)
+        || name
+            .chars()
+            .any(|character| matches!(character, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+    {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "invalid {label} `{value}`: use a safe basename with no path separators, traversal, or reserved characters"
+            ),
+        ));
+    }
+    Ok(name.to_owned())
+}
+
+fn validate_user_font_filename(value: &str, label: &str) -> Result<String, ErrorInfo> {
+    let name = validate_safe_font_basename(value, label)?;
+    validate_font_extension(&name, label)?;
+    Ok(name)
+}
+
+fn sanitize_source_font_filename(source: &Path) -> Result<String, ErrorInfo> {
+    let raw = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("font source has no portable file name: {}", source.display()),
+            )
+        })?;
+    let extension = validate_font_extension(raw, "font source")?;
+    let stem = Path::new(raw)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("font");
+    let mut sanitized = String::new();
+    for character in stem.chars() {
+        if character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-') {
+            sanitized.push(character);
+        } else {
+            sanitized.push('-');
+        }
+    }
+    let sanitized =
+        sanitized.trim_matches(|character| character == '.' || character == '-' || character == '_');
+    let stem = if sanitized.is_empty() { "font" } else { sanitized };
+    let candidate = format!("{stem}.{extension}");
+    validate_user_font_filename(&candidate, "font file name")
+}
+
+fn sha256_font_bytes(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+#[derive(Debug, Clone)]
+struct UserFontsSummary {
+    path: String,
+    files: usize,
+    faces: usize,
+    families: Vec<String>,
+}
+
+impl UserFontsSummary {
+    fn empty(path: String) -> Self {
+        Self {
+            path,
+            files: 0,
+            faces: 0,
+            families: Vec::new(),
+        }
+    }
+}
+
+fn write_user_font_atomically(destination: &Path, bytes: &[u8]) -> Result<(), ErrorInfo> {
+    let parent = destination.parent().ok_or_else(|| {
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "user font destination has no parent directory",
+        )
+    })?;
+    std::fs::create_dir_all(parent)
+        .map_err(|error| ErrorInfo::io("create user fonts directory", error))?;
+    let name = destination
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("font");
+    for _ in 0..16 {
+        let counter = FONT_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temporary = parent.join(format!(".{name}.tmp-{}-{counter}", std::process::id()));
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(ErrorInfo::io("create temporary user font file", error)),
+        };
+        let written = (|| -> std::io::Result<()> {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&temporary, destination)
+        })();
+        if let Err(error) = written {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(ErrorInfo::io("write user font file", error));
+        }
+        return Ok(());
+    }
+    Err(ErrorInfo::new(
+        ErrorCode::Io,
+        "could not allocate a temporary user font file",
+    ))
+}
+
+fn import_user_font(
+    source: &Path,
+    name: Option<&str>,
+    replace: bool,
+) -> Result<FontImportReport, ErrorInfo> {
+    let metadata = std::fs::symlink_metadata(source).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            ErrorInfo::new(
+                ErrorCode::NotFound,
+                format!("font source does not exist: {}", source.display()),
+            )
+        } else {
+            ErrorInfo::io("read font source metadata", error)
+        }
+    })?;
+    if metadata.file_type().is_symlink() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "font source must not be a symbolic link: {}; pass the real font file path",
+                source.display()
+            ),
+        ));
+    }
+    if !metadata.is_file() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("font source is not a regular file: {}", source.display()),
+        ));
+    }
+    let source_name = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("font source has no portable file name: {}", source.display()),
+            )
+        })?;
+    validate_font_extension(source_name, "font source")?;
+    if metadata.len() > MAX_USER_FONT_BYTES {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "font source {} exceeds the 64 MiB user font size limit",
+                source.display()
+            ),
+        ));
+    }
+    let bytes = std::fs::read(source).map_err(|error| ErrorInfo::io("read font source", error))?;
+    if bytes.len() as u64 > MAX_USER_FONT_BYTES {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "font source {} exceeds the 64 MiB user font size limit",
+                source.display()
+            ),
+        ));
+    }
+    let mut probe = ninocut_text::FontBook::empty();
+    let loaded = probe
+        .load_bytes(&source.display().to_string(), bytes.clone())
+        .map_err(|error| {
+            ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "font source {} is not a valid font: {error}",
+                    source.display()
+                ),
+            )
+        })?;
+    if loaded.faces == 0 || loaded.families.is_empty() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "font source {} contains no usable faces or family names",
+                source.display()
+            ),
+        ));
+    }
+    let filename = match name {
+        Some(value) => validate_user_font_filename(value, "font name")?,
+        None => sanitize_source_font_filename(source)?,
+    };
+    let user_dir = user_fonts_dir();
+    let destination = user_dir.join(&filename);
+    let destination_metadata = match std::fs::symlink_metadata(&destination) {
+        Ok(metadata) => Some(metadata),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(ErrorInfo::io("inspect user font destination", error)),
+    };
+    let mut replaced = false;
+    if let Some(metadata) = destination_metadata {
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidState,
+                format!(
+                    "user font destination is not a regular file: {}",
+                    destination.display()
+                ),
+            ));
+        }
+        if !replace {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidState,
+                format!(
+                    "user font `{filename}` already exists at {}; pass --replace to overwrite it",
+                    destination.display()
+                ),
+            ));
+        }
+        replaced = true;
+    }
+    let byte_count = bytes.len();
+    write_user_font_atomically(&destination, &bytes)?;
+    let family_count = loaded.families.len();
+    Ok(FontImportReport {
+        source: source.display().to_string(),
+        destination: destination.display().to_string(),
+        filename,
+        replaced,
+        faces: loaded.faces,
+        families: loaded.families,
+        family_count,
+        bytes: byte_count,
+        user_fonts: user_dir.display().to_string(),
+    })
+}
+
+fn resolve_remove_font_filename(user_dir: &Path, name: &str) -> Result<String, ErrorInfo> {
+    let base = validate_safe_font_basename(name, "font name")?;
+    let has_extension = Path::new(&base).extension().is_some();
+    if has_extension {
+        validate_font_extension(&base, "font name")?;
+        return Ok(base);
+    }
+    let entries = std::fs::read_dir(user_dir).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            ErrorInfo::new(
+                ErrorCode::NotFound,
+                format!(
+                    "user font `{base}` was not found in {}",
+                    user_dir.display()
+                ),
+            )
+        } else {
+            ErrorInfo::io("read user fonts directory", error)
+        }
+    })?;
+    let mut matches = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| ErrorInfo::io("read user fonts directory", error))?;
+        let path = entry.path();
+        if !path.is_file() || !is_supported_font_path(&path) {
+            continue;
+        }
+        let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let stem = Path::new(file_name)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or_default();
+        if stem.eq_ignore_ascii_case(&base) {
+            matches.push(file_name.to_owned());
+        }
+    }
+    matches.sort();
+    match matches.len() {
+        0 => Err(ErrorInfo::new(
+            ErrorCode::NotFound,
+            format!(
+                "user font `{base}` was not found in {}",
+                user_dir.display()
+            ),
+        )),
+        1 => Ok(matches.remove(0)),
+        _ => Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "user font name `{base}` is ambiguous; matches {}; include the extension",
+                matches.join(", ")
+            ),
+        )),
+    }
+}
+
+fn remove_user_font(name: &str) -> Result<FontRemoveReport, ErrorInfo> {
+    let user_dir = user_fonts_dir();
+    let filename = resolve_remove_font_filename(&user_dir, name)?;
+    let path = user_dir.join(&filename);
+    let metadata = match std::fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ErrorInfo::new(
+                ErrorCode::NotFound,
+                format!(
+                    "user font `{filename}` was not found in {}",
+                    user_dir.display()
+                ),
+            ));
+        }
+        Err(error) => return Err(ErrorInfo::io("inspect user font file", error)),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("user font is not a regular file: {}", path.display()),
+        ));
+    }
+    std::fs::remove_file(&path).map_err(|error| ErrorInfo::io("remove user font file", error))?;
+    Ok(FontRemoveReport {
+        filename,
+        removed: true,
+        path: path.display().to_string(),
+    })
+}
+
+fn load_font_dir_dedup(
+    book: &mut ninocut_text::FontBook,
+    directory: &Path,
+    loaded_by_hash: &mut std::collections::HashMap<String, ninocut_text::LoadedFaces>,
+) -> Result<ninocut_text::FontLoadReport, String> {
+    let entries = std::fs::read_dir(directory).map_err(|error| {
+        format!(
+            "reading font directory {}: {error}",
+            directory.display()
+        )
+    })?;
+    let mut paths = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            format!(
+                "reading font directory {}: {error}",
+                directory.display()
+            )
+        })?;
+        let path = entry.path();
+        if path.is_file() && is_supported_font_path(&path) {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    let mut files = 0usize;
+    let mut faces = 0usize;
+    let mut families = BTreeSet::new();
+    for path in paths {
+        let bytes = std::fs::read(&path)
+            .map_err(|error| format!("reading font file {}: {error}", path.display()))?;
+        let digest = sha256_font_bytes(&bytes);
+        let loaded = if let Some(cached) = loaded_by_hash.get(&digest) {
+            cached.clone()
+        } else {
+            let label = path.display().to_string();
+            let loaded = book
+                .load_bytes(&label, bytes)
+                .map_err(|error| error.to_string())?;
+            loaded_by_hash.insert(digest, loaded.clone());
+            loaded
+        };
+        files += 1;
+        faces += loaded.faces;
+        families.extend(loaded.families);
+    }
+    Ok(ninocut_text::FontLoadReport {
+        files,
+        faces,
+        families: families.into_iter().collect(),
+    })
+}
+
+fn load_embedded_fallback_dedup(
+    book: &mut ninocut_text::FontBook,
+    loaded_by_hash: &mut std::collections::HashMap<String, ninocut_text::LoadedFaces>,
+) -> Result<(), ErrorInfo> {
+    let bytes = include_bytes!("../../../assets/fonts/NotoSans-Regular.ttf").to_vec();
+    let digest = sha256_font_bytes(&bytes);
+    if loaded_by_hash.contains_key(&digest) {
+        return Ok(());
+    }
+    let loaded = book
+        .load_bytes(EMBEDDED_FONT_LABEL, bytes)
+        .map_err(|error| {
+            ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("embedded Noto Sans fallback font could not be loaded: {error}"),
+            )
+        })?;
+    loaded_by_hash.insert(digest, loaded);
+    Ok(())
+}
+
 const EMBEDDED_FONT_LABEL: &str = "embedded:NotoSans-Regular.ttf";
 
 fn load_embedded_fallback(book: &mut ninocut_text::FontBook) -> Result<(), ErrorInfo> {
@@ -7422,7 +7970,13 @@ fn load_embedded_fallback(book: &mut ninocut_text::FontBook) -> Result<(), Error
     })
 }
 
-fn font_status_from_book(book: &ninocut_text::FontBook, source: &str, override_display: Option<String>, sources: Vec<String>) -> FontStatus {
+fn font_status_from_book(
+    book: &ninocut_text::FontBook,
+    source: &str,
+    override_display: Option<String>,
+    user_fonts: &UserFontsSummary,
+    sources: Vec<String>,
+) -> FontStatus {
     let faces = book.face_count();
     let family_names = book.families();
     let families = family_names.len();
@@ -7434,12 +7988,19 @@ fn font_status_from_book(book: &ninocut_text::FontBook, source: &str, override_d
         family_count: families,
         family_names,
         ninocut_fonts: override_display,
+        user_fonts: user_fonts.path.clone(),
+        user_fonts_count: user_fonts.files,
+        user_font_faces: user_fonts.faces,
+        user_font_family_count: user_fonts.families.len(),
+        user_font_families: user_fonts.families.clone(),
         sources,
         error: None,
     }
 }
 
 fn load_fonts_result() -> Result<(ninocut_text::FontBook, FontStatus), ErrorInfo> {
+    let user_dir = user_fonts_dir();
+    let user_display = user_dir.display().to_string();
     if let Some(directory) = fonts_override_dir() {
         let display = directory.display().to_string();
         if !directory.is_dir() {
@@ -7471,10 +8032,12 @@ fn load_fonts_result() -> Result<(ninocut_text::FontBook, FontStatus), ErrorInfo
             ));
         }
         load_embedded_fallback(&mut book)?;
+        let user_fonts = UserFontsSummary::empty(user_display);
         let status = font_status_from_book(
             &book,
             "NINOCUT_FONTS",
             Some(display.clone()),
+            &user_fonts,
             vec![display, EMBEDDED_FONT_LABEL.to_string()],
         );
         return Ok((book, status));
@@ -7482,6 +8045,7 @@ fn load_fonts_result() -> Result<(ninocut_text::FontBook, FontStatus), ErrorInfo
 
     let mut book = ninocut_text::FontBook::new_system();
     let mut sources = vec!["system".to_string()];
+    let mut loaded_by_hash = std::collections::HashMap::new();
     let executable_dir = std::env::current_exe()
         .ok()
         .and_then(|path| path.parent().map(Path::to_path_buf));
@@ -7510,16 +8074,54 @@ fn load_fonts_result() -> Result<(ninocut_text::FontBook, FontStatus), ErrorInfo
         if !directory.is_dir() {
             continue;
         }
-        match book.load_dir(&directory) {
+        match load_font_dir_dedup(&mut book, &directory, &mut loaded_by_hash) {
             Ok(report) if report.faces > 0 => {
                 sources.push(directory.display().to_string());
             }
             _ => {}
         }
     }
-    load_embedded_fallback(&mut book)?;
+    load_embedded_fallback_dedup(&mut book, &mut loaded_by_hash)?;
     sources.push(EMBEDDED_FONT_LABEL.to_string());
-    let status = font_status_from_book(&book, "system+bundled", None, sources);
+    let mut user_fonts = UserFontsSummary::empty(user_display);
+    match std::fs::symlink_metadata(&user_dir) {
+        Ok(metadata) if metadata.is_dir() => {
+            let report = load_font_dir_dedup(&mut book, &user_dir, &mut loaded_by_hash)
+                .map_err(|error| {
+                    ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!(
+                            "user fonts directory {} could not be loaded: {error}",
+                            user_dir.display()
+                        ),
+                    )
+                })?;
+            user_fonts.files = report.files;
+            user_fonts.faces = report.faces;
+            user_fonts.families = report.families;
+            if report.files > 0 {
+                sources.push(user_dir.display().to_string());
+            }
+        }
+        Ok(_) => {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "user fonts path is not a directory: {}",
+                    user_dir.display()
+                ),
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(ErrorInfo::io("inspect user fonts directory", error)),
+    }
+    let status = font_status_from_book(
+        &book,
+        "system+bundled",
+        None,
+        &user_fonts,
+        sources,
+    );
     Ok((book, status))
 }
 
@@ -7541,6 +8143,11 @@ fn font_status() -> FontStatus {
                 family_count: 0,
                 family_names: Vec::new(),
                 ninocut_fonts: override_dir.map(|path| path.display().to_string()),
+                user_fonts: user_fonts_dir().display().to_string(),
+                user_fonts_count: 0,
+                user_font_faces: 0,
+                user_font_family_count: 0,
+                user_font_families: Vec::new(),
                 sources: Vec::new(),
                 error: Some(error.message),
             }

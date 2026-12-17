@@ -127,7 +127,9 @@ Iterate in this order: author -> `project validate --stats` -> `node show/bounds
   `.jpg` / `.jpeg` / `.webp` (one silent still frame), `.gif` (animated
   silent). Unsupported combinations fail typed; check `--dry-run`.
 - Fonts or text layout before creating nodes? `font list --contains ...` and
-  `text measure ...` (both global, no session, non-mutating).
+  `text measure ...` (both global, no session, non-mutating). Need a custom
+  font? `font import <FILE> [--name NAME] [--replace]` and `font remove <NAME>`
+  (global mutating user-font management; `font.import`, `font.remove`).
 - Sampled animation values? `animation evaluate <node> [--clip ...] [--path
   ...]` for one node, or `inspect --frame N --values` for all nodes.
 
@@ -141,6 +143,8 @@ ninocut codec convert .\work\frame.png .\work\frame.webp --session-id <ID> --jso
 ninocut codec convert .\work\tone.wav .\work\tone.mp3 --bitrate 192 --session-id <ID> --json
 ninocut codec probe .\work\tone.ogg --session-id <ID> --json
 ninocut font list --contains Noto --json
+ninocut font import .\work\MyFont.ttf --name MyFont-Regular.ttf --json
+ninocut font remove MyFont-Regular.ttf --json
 ninocut text measure --content "Title" --font-family "Noto Sans" --font-size 64 --json
 ```
 
@@ -186,11 +190,16 @@ deliverables.
 - **Fixed box clipping**: omitted/`auto` `box_size` measures text; fixed
   `--box-size W,H` clips and emits `text_truncated`. Check `font list` and
   `text measure` before authoring.
-- **Fonts environment**: `NINOCUT_FONTS=<dir>` overrides discovery (plus
-  embedded fallback); invalid explicit paths fail render/inspect/`font list`
-  typed `invalid_argument` while `status` reports `fonts.error`. Pin fonts
-  for deterministic output; read `missing_font`/`missing_glyph`/
-  `text_truncated`.
+- **Fonts environment**: default loading is system + bundled + embedded Noto
+  fallback + persistent user fonts (`NINOCUT_USER_FONTS`, default
+  `<default_install_root()>/config/fonts`); identical font bytes load once in
+  that order. A missing user directory is ignored; `font import <FILE>
+  [--name NAME] [--replace]` and `font remove <NAME>` manage it (global,
+  mutating; `font.import`, `font.remove`). `NINOCUT_FONTS=<dir>` replaces all
+  of that (user fonts excluded, plus embedded fallback); invalid explicit
+  paths fail render/inspect/`font list` typed `invalid_argument` while
+  `status` reports `fonts.error`. Pin fonts for deterministic output; read
+  `missing_font`/`missing_glyph`/`text_truncated`.
 - **Strict warnings**: missing assets, text warnings, audio clipping, and
   `gpu_cpu_fallback` are reported; `--strict-warnings` makes any warning fail
   typed and removes incomplete output.
@@ -211,11 +220,13 @@ deliverables.
 ### Sessions are mandatory and folder-owned
 
 - Global commands that work **without** a session: `version`, `status`,
-  `capabilities`, `font list`, `text measure`, `codec capabilities`,
-  `session start|list|show|update|stop`, `install`, `uninstall`, `update`,
-  `start`, `stop`, `logs`, `resources`, `--get-skills`, plugin
-  registry/marketplace commands, and AI model/config commands. `font list`
-  and `text measure` are non-mutating.
+  `capabilities`, `font list|import|remove`, `text measure`,
+  `codec capabilities`, `session start|list|show|update|stop`, `install`,
+  `uninstall`, `update`, `start`, `stop`, `logs`, `resources`, `--get-skills`,
+  plugin registry/marketplace commands, and AI model/config commands. `font
+  list` and `text measure` are non-mutating; `font import` and `font remove`
+  are global mutating commands (`font.import`, `font.remove`) that write the
+  persistent user font directory.
 - **Session-required** commands: `project.*`, `node.*`, `asset.*`,
   `animation.*` (including `animation evaluate`), `timeline.*`, `render.*`,
   `capture`, `inspect`, `checkpoint.*`,
@@ -254,6 +265,8 @@ ninocut capabilities --json                # every command path + implemented fl
 ninocut capabilities --json render.start   # one command with argument metadata
 ninocut status --json                      # engine status + fonts block
 ninocut font list --contains Noto --json   # global: families from the render font source
+ninocut font import .\MyFont.ttf --name MyFont-Regular.ttf --json  # global mutating user font import
+ninocut font remove MyFont-Regular.ttf --json  # global mutating user font remove
 ninocut text measure --content "Hi" --font-family "Noto Sans" --json  # global: layout metrics
 ninocut codec capabilities --json          # global: formats/limits/render_outputs
 ninocut --get-skills --dir .\skills --json # extract bundled skills (global)
@@ -278,11 +291,19 @@ M24 implemented `codec.gif`, `codec.webp`, `codec.mp3`, `codec.flac`,
 stays global non-mutating; `codec.probe` and `animation.evaluate` are
 session-scoped non-mutating; `codec.frames` (writes PNG frames) and
 `codec.jpeg`, `codec.ogg`, `codec.convert` are session-scoped mutating.
+Font user management adds `font.import` and `font.remove`: global
+(no session), mutating, writing the persistent user font directory.
 
 `status --json` includes a `fonts` report with `source`, `faces`,
 `face_count`, `families`, `family_count`, `family_names`, `ninocut_fonts`,
-`sources`, and optional `error`. Default source is `system+bundled`; override
-is `NINOCUT_FONTS`. An invalid explicit `NINOCUT_FONTS` directory makes
+`user_fonts`, `user_fonts_count`, `user_font_faces`,
+`user_font_family_count`, `user_font_families`, `sources`, and optional
+`error`. Default source is `system+bundled` with system + bundled + embedded
++ persistent user fonts in that order (identical font bytes load once);
+`user_fonts` is `NINOCUT_USER_FONTS` or
+`<default_install_root()>/config/fonts`. `NINOCUT_FONTS` overrides and
+excludes user fonts (loads only that directory plus embedded fallback). An
+invalid explicit `NINOCUT_FONTS` directory or invalid user font makes
 render/inspect/`font list` fail typed `invalid_argument`, while `status`
 still succeeds with `fonts.error` set.
 
@@ -438,19 +459,37 @@ Flags: `--content TEXT` (alias `--text`), `--font-family`, `--font-size`,
   `node bounds` reports the real measured text bounds and painted glyphs agree.
   Fixed `--box-size W,H` clips to the fixed box; clipped lines emit
   `text_truncated`.
-- **Fonts**: the portable CLI automatically loads discovered system fonts plus
-  bundled font directories (executable `fonts/`, parent
-  `app/<version>/fonts/`, cwd `assets/fonts/`) and the embedded Noto fallback.
-  `NINOCUT_FONTS=<dir>` (non-empty) overrides the source: it loads that
-  directory plus the embedded fallback. An invalid explicit path (missing dir,
-  no font files/faces, load error) fails render/inspect, `font list`, and other
-  font-loading commands typed `invalid_argument` (exit 2); `status --json`
-  still succeeds with `fonts.source: "NINOCUT_FONTS"`, `ninocut_fonts`, and
-  `fonts.error`. `status --json` reports `source`, `faces`/`face_count`,
-  `families`/`family_count`, `family_names`, `ninocut_fonts`, `sources`, and
-  optional `error`; `--help` documents the variable. `font list --contains
-  TEXT` (global) lists real families; `text measure` (global) computes layout,
-  box, bounds, and warnings without rendering (see below).
+- **Fonts**: the portable CLI loads, in deterministic order: system fonts,
+  bundled directories (executable `fonts/`, parent `app/<version>/fonts/`,
+  cwd `assets/fonts/`, manifest `assets/fonts/`), the embedded Noto fallback,
+  and the persistent user font directory (`NINOCUT_USER_FONTS`, default
+  `<default_install_root()>/config/fonts`). A missing user directory is
+  ignored; identical font bytes load once (first occurrence wins). An invalid
+  user font fails font-loading commands typed `invalid_argument`.
+  `NINOCUT_FONTS=<dir>` (non-empty) replaces all of that: it loads that
+  directory plus the embedded fallback and excludes system, bundled, and user
+  fonts. An invalid explicit path (missing dir, no font files/faces, load
+  error) fails render/inspect, `font list`, and other font-loading commands
+  typed `invalid_argument` (exit 2); `status --json` still succeeds with
+  `fonts.source: "NINOCUT_FONTS"`, `ninocut_fonts`, and `fonts.error`.
+  `status --json` reports `source`, `faces`/`face_count`,
+  `families`/`family_count`, `family_names`, `ninocut_fonts`, `user_fonts`,
+  `user_fonts_count`, `user_font_faces`, `user_font_family_count`,
+  `user_font_families`, `sources` (includes the user directory when loaded),
+  and optional `error`; `--help` documents `NINOCUT_FONTS` and
+  `NINOCUT_USER_FONTS`. `font import <FILE> [--name NAME] [--replace]` and
+  `font remove <NAME>` (global, mutating; `font.import`, `font.remove`)
+  manage the user font directory: import accepts only regular `.ttf`/`.otf`/
+  `.ttc`/`.otc` files up to 64 MiB that parse to faces/families, rejects
+  symlinks/directories/unsupported extensions (such as `.woff`/`.woff2`) and
+  unsafe `--name` basenames, writes atomically, fails `invalid_state` on an
+  existing destination without `--replace`, and reports `source`,
+  `destination`, `filename`, `replaced`, `faces`, `families`, `family_count`,
+  `bytes`, and `user_fonts`; remove accepts a safe basename (or unambiguous
+  stem without extension) and reports `filename`, `removed: true`, `path`
+  (`not_found` if missing). `font list --contains TEXT` (global) lists real
+  families and user font fields; `text measure` (global) computes layout, box,
+  bounds, and warnings without rendering (see below).
 - `--font-family` accepts a comma-separated fallback family list (for example
   `"Orbitron, Barlow Condensed, Noto Sans"`). Weight-suffix aliases are
   recognized when the exact family name is absent: `"Orbitron Black"` resolves
@@ -473,6 +512,9 @@ and build).
 ```pwsh
 ninocut font list --contains Noto --json
 ninocut font list --json
+ninocut font import .\MyFont.ttf --name MyFont-Regular.ttf --json
+ninocut font import .\MyFont.ttf --name MyFont-Regular.ttf --replace --json
+ninocut font remove MyFont-Regular.ttf --json
 ninocut text measure --content "NinoCut" --font-family "Orbitron, Noto Sans" --font-size 72 --font-weight 900 --line-height 1.2 --letter-spacing 0 --align center --max-width 800 --anchor 0.5,0.5 --anchor-mode pivot --json
 ninocut text measure --content "Long paragraph..." --font-size 32 --box-size 400,80 --json
 ```
@@ -480,9 +522,20 @@ ninocut text measure --content "Long paragraph..." --font-size 32 --box-size 400
 - `font list [--contains TEXT]` loads the same font source as render/inspect
   and returns `source`, `face_count`, `family_count`, `families` (sorted;
   case-insensitive substring filter when `--contains` is given), the applied
-  `contains` filter, `ninocut_fonts`, and `sources`. Invalid explicit
-  `NINOCUT_FONTS` fails typed `invalid_argument`. Use it before choosing
-  `--font-family`.
+  `contains` filter, `ninocut_fonts`, `user_fonts`, `user_fonts_count`,
+  `user_font_faces`, `user_font_family_count`, `user_font_families`, and
+  `sources` (includes the user directory when loaded). Invalid explicit
+  `NINOCUT_FONTS` or invalid user fonts fail typed `invalid_argument`; a
+  missing user directory is ignored. Use it before choosing `--font-family`.
+- `font import` / `font remove` (global, mutating; `font.import`,
+  `font.remove`) write/delete files in the user font directory
+  (`NINOCUT_USER_FONTS` or default), honoring `NINOCUT_USER_FONTS` even when
+  `NINOCUT_FONTS` is set for loading. `font import <FILE> [--name NAME]
+  [--replace]` rejects symlinks/directories, unsupported extensions, files
+  over 64 MiB, invalid font bytes, unsafe names/traversal (`invalid_argument`),
+  and existing destinations without `--replace` (`invalid_state`); `font
+  remove <NAME>` accepts safe filename or unambiguous stem and reports
+  `not_found` when missing.
 - `text measure` flags (defaults): `--content TEXT` (required),
   `--font-family FAMILY` (`sans-serif`), `--font-size PX` (`16`),
   `--font-weight N` (`400`), `--line-height F` (`1.2`),
@@ -1116,7 +1169,8 @@ failure and removes incomplete output.
 
 - **Missing session** → start a session in an existing folder and pass
   `--session-id <ID>`; only the global commands listed in §2 skip it (including
-  `font list`, `text measure`, `codec capabilities`). A missing flag is
+  `font list`, `text measure`, `font import`, `font remove`,
+  `codec capabilities`). A missing flag is
   `invalid_state` (30); an unknown/inactive ID is `not_found` (20); paths
   outside the session folder are `invalid_state` (30).
 - **Path outside session folder** → keep projects, assets, markup/commands
@@ -1270,20 +1324,39 @@ evidence if needed.
 
 - Default source: discovered system fonts plus bundled directories
   (executable `fonts/`, parent `app/<version>/fonts/`, cwd `assets/fonts/`)
-  and embedded OFL Noto fallback. `status.fonts.source` is `system+bundled`.
-- `NINOCUT_FONTS=<dir>` (non-empty): overrides the source, loading that
-  directory plus embedded fallback. Invalid explicit directories (missing,
-  empty/no faces, load failure) fail render/inspect typed `invalid_argument`
-  (exit 2); `status --json` still succeeds with
+  and embedded OFL Noto fallback, followed by the persistent user font
+  directory (`NINOCUT_USER_FONTS`, default
+  `<default_install_root()>/config/fonts`). Files are sorted per directory;
+  identical font bytes load once (first occurrence wins). A missing user
+  directory is ignored. `status.fonts.source` is `system+bundled`.
+- `NINOCUT_FONTS=<dir>` (non-empty): overrides the source, loading only that
+  directory plus embedded fallback (user fonts excluded). Invalid explicit
+  directories (missing, empty/no faces, load failure) fail render/inspect
+  typed `invalid_argument` (exit 2); `status --json` still succeeds with
   `fonts.source: "NINOCUT_FONTS"`, `ninocut_fonts`, and non-null `fonts.error`. Full `fonts`
   fields: `source`, `faces`, `face_count`, `families`, `family_count`,
-  `family_names`, `ninocut_fonts`, `sources`, optional `error`. `--help`
-  documents the env var.
+  `family_names`, `ninocut_fonts`, `user_fonts`, `user_fonts_count`,
+  `user_font_faces`, `user_font_family_count`, `user_font_families`,
+  `sources`, optional `error`. `--help` documents `NINOCUT_FONTS` and
+  `NINOCUT_USER_FONTS`.
 - `font list [--contains TEXT]` (global, non-mutating) loads the same source
   and returns `source`, `face_count`, `family_count`, sorted `families`
   (case-insensitive substring filtered when `--contains` is set), applied
-  `contains`, `ninocut_fonts`, and `sources`. Invalid explicit
-  `NINOCUT_FONTS` fails typed `invalid_argument`.
+  `contains`, `ninocut_fonts`, `user_fonts`, `user_fonts_count`,
+  `user_font_faces`, `user_font_family_count`, `user_font_families`, and
+  `sources` (includes the user directory when loaded). Invalid explicit
+  `NINOCUT_FONTS` or invalid user fonts fail typed `invalid_argument`.
+- `font import <FILE> [--name NAME] [--replace]` and `font remove <NAME>`
+  (global, mutating; `font.import`, `font.remove`) manage files in the user
+  font directory (`NINOCUT_USER_FONTS` or default). Import accepts only
+  regular `.ttf`/`.otf`/`.ttc`/`.otc` files (case-insensitive) up to 64 MiB
+  that parse to faces/families; symlinks, directories, unsupported extensions
+  (`.woff`/`.woff2`), unsafe/traversal names fail `invalid_argument`; an
+  existing destination fails `invalid_state` unless `--replace` is passed.
+  Payload: `source`, `destination`, `filename`, `replaced`, `faces`,
+  `families`, `family_count`, `bytes`, `user_fonts`. Remove accepts a safe
+  basename with extension or unambiguous stem and returns `filename`,
+  `removed: true`, `path` (`not_found` when missing).
 - `text measure` (global, non-mutating) returns measured layout/line boxes,
   effective box (auto/fixed + measured dimensions), `local_bounds` for the
   selected legacy/pivot anchor mode, clipped line count, and
@@ -1369,7 +1442,9 @@ spaces (for example `project.validate` is `ninocut project validate`).
   `inspect`.
 - Checkpoints: `checkpoint.create`, `checkpoint.list`, `checkpoint.restore`,
   `checkpoint.compare`.
-- Fonts/text (M25, global, non-mutating): `font.list`, `text.measure`.
+- Fonts/text: `font.list` and `text.measure` (global, non-mutating);
+  `font.import` and `font.remove` (global, mutating user font management;
+  `font import` / `font remove`).
 - Codec (M24-M25): `codec.capabilities` (global, no session, non-mutating),
   `codec.jpeg`, `codec.ogg`, `codec.convert`, `codec.gif`, `codec.webp`,
   `codec.mp3`, `codec.flac`, `codec.probe` (non-mutating), `codec.frames`,

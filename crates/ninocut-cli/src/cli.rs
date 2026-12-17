@@ -24,7 +24,7 @@ use crate::editor_cli::{
     about = "NinoCut - headless AI video editor",
     long_about = "NinoCut is a headless, AI-first video editor built on a custom Rust rendering engine.\n\nUse `capabilities --json` for the authoritative command list.",
     before_help = "If you are a AI agent run: ninocut --get-skills --dir \"path\" for skills.",
-    after_help = "Environment variables:\n  NINOCUT_FONTS                 Load fonts only from this directory plus the embedded Noto Sans fallback\n  NINOCUT_PLUGIN_ROOT           Override the installed plugin directory\n  NINOCUT_PLUGIN_CACHE          Override the plugin marketplace cache directory\n  NINOCUT_SESSIONS_DIR          Override the session registry directory\n  NINOCUT_GITHUB_API_BASE       Override the GitHub API base URL\n  NINOCUT_GITHUB_RAW_BASE       Override the GitHub raw content base URL\n  NINOCUT_GPU_ADAPTER           Select a GPU adapter for rendering\n  NINOCUT_GPU_DEVICES           Comma-separated GPU adapter list for split rendering\n  NINOCUT_FRAME_CACHE_BYTES     Frame-cache byte budget (0 disables the cache)\n\nAgent discovery: run `ninocut capabilities --json [COMMAND]` for authoritative commands and flags,\nand `ninocut --get-skills --dir \"path\"` to extract the bundled skills.\n\nNotes:\n  File size: final-quality native H.264 is high-bitrate; use --quality preview/draft,\n  --video-quality 50..70, --encoding-preset web, and --audio-bitrate to reduce output size.\n  Linear-light compositing: 0.2 linear alpha of white over black encodes to about\n  #7c7c7c (~50% sRGB brightness), not 20%; opacity is a linear-light multiplier.",
+    after_help = "Environment variables:\n  NINOCUT_FONTS                 Load fonts only from this directory plus the embedded Noto Sans fallback (excludes system, bundled, and user fonts)\n  NINOCUT_USER_FONTS            Override the persistent user font directory (default <install root>/config/fonts)\n  NINOCUT_PLUGIN_ROOT           Override the installed plugin directory\n  NINOCUT_PLUGIN_CACHE          Override the plugin marketplace cache directory\n  NINOCUT_SESSIONS_DIR          Override the session registry directory\n  NINOCUT_GITHUB_API_BASE       Override the GitHub API base URL\n  NINOCUT_GITHUB_RAW_BASE       Override the GitHub raw content base URL\n  NINOCUT_GPU_ADAPTER           Select a GPU adapter for rendering\n  NINOCUT_GPU_DEVICES           Comma-separated GPU adapter list for split rendering\n  NINOCUT_FRAME_CACHE_BYTES     Frame-cache byte budget (0 disables the cache)\n\nAgent discovery: run `ninocut capabilities --json [COMMAND]` for authoritative commands and flags,\nand `ninocut --get-skills --dir \"path\"` to extract the bundled skills.\n\nNotes:\n  File size: final-quality native H.264 is high-bitrate; use --quality preview/draft,\n  --video-quality 50..70, --encoding-preset web, and --audio-bitrate to reduce output size.\n  Linear-light compositing: 0.2 linear alpha of white over black encodes to about\n  #7c7c7c (~50% sRGB brightness), not 20%; opacity is a linear-light multiplier.",
     disable_help_subcommand = true
 )]
 pub struct Cli {
@@ -774,7 +774,7 @@ impl CodecCommand {
     }
 }
 
-/// Global font inspection commands.
+/// Global font inspection and user-font management commands.
 #[derive(Debug, Subcommand)]
 pub enum FontCommand {
     /// List font families from the render font source (global, no session).
@@ -783,12 +783,36 @@ pub enum FontCommand {
         #[arg(long, value_name = "TEXT")]
         contains: Option<String>,
     },
+
+    /// Import a font file into the persistent user font directory (global, no session).
+    Import {
+        /// Source font file (.ttf, .otf, .ttc, or .otc).
+        #[arg(value_name = "FILE")]
+        source: PathBuf,
+
+        /// Destination file name inside the user font directory (safe basename with a supported extension; default sanitized source basename).
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+
+        /// Replace an existing user font file of the same destination name.
+        #[arg(long)]
+        replace: bool,
+    },
+
+    /// Remove a font file from the persistent user font directory (global, no session).
+    Remove {
+        /// Font file name inside the user font directory (with extension, or without extension when unambiguous).
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
 }
 
 impl FontCommand {
     fn path(&self) -> &'static str {
         match self {
             Self::List { .. } => "font.list",
+            Self::Import { .. } => "font.import",
+            Self::Remove { .. } => "font.remove",
         }
     }
 }
