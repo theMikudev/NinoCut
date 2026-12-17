@@ -2106,7 +2106,7 @@ fn align_to(value: u32, alignment: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use ninocut_core::{Color, NodeId, Rect};
+    use ninocut_core::{BlendMode, Color, NodeId, Rect};
 
     use super::{box_radius_gpu, ShaderUniform};
     use crate::display::{DisplayList, Layer, LayerEffect};
@@ -2332,7 +2332,7 @@ mod tests {
     fn gpu_matches_cpu_for_gradients_paths_masks_blends_groups_and_clips() {
         use crate::display::{
             Affine, FillRule, Gradient, GradientGeometry, GradientShape, GradientStop, LayerMask,
-            MaskCombine, MaskShape, Paint, PathContour, PathShape, RadialShape,
+            MaskCombine, MaskShape, Paint, PathContour, RadialShape,
         };
         let stops = vec![
             GradientStop {
