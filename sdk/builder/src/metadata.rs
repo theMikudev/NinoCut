@@ -1451,7 +1451,7 @@ mod tests {
         }
     }"#;
 
-    const V3: &str = r#"{
+    const V3: &str = r##"{
         "schema": "ninocut.plugin/v3",
         "id": "com.example.glow",
         "name": "Glow",
@@ -1481,7 +1481,7 @@ mod tests {
             "output": {"formats": ["rgba8", "rgba32f"], "dimensions": "same"},
             "presets": [{"name": "soft", "params": {"intensity": 0.5, "mode": "hard"}}]
         }
-    }"#;
+    }"##;
 
     #[test]
     fn v2_metadata_remains_compatible() {
