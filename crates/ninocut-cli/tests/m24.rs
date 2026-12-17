@@ -1780,7 +1780,10 @@ fn animation_clip_import_channel_set_keyframes_and_errors() {
         .expect("opacity channel");
     assert_eq!(opacity["keyframes"].as_array().unwrap().len(), 2);
     assert_eq!(opacity["modifiers"][0]["type"], "loop");
-    assert_eq!(opacity["keyframes"][0]["value"]["value"], 0.2);
+    assert!(close(
+        opacity["keyframes"][0]["value"]["value"].as_f64().unwrap(),
+        0.2
+    ));
 }
 
 #[test]
