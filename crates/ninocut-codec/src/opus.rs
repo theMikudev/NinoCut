@@ -877,7 +877,10 @@ pub(crate) fn decode_opus_ogg(
     let raw_max_frames = max_frames
         .checked_add(65_535 + 5_760)
         .ok_or_else(|| CodecError::Unsupported("decoded Opus frame budget overflows".to_string()))?;
-    let multistream_output = channels_usize > 2;
+    let family1_nonstandard = head.channel_mapping.is_some()
+        && (head.stream_count != 1
+            || usize::from(head.coupled_count) + 1 != channels_usize);
+    let multistream_output = channels_usize > 2 || family1_nonstandard;
     let (pcm, total_samples) = if multistream_output {
         decode_opus_ms_pcm(packets, &head, Some(raw_max_frames))?
     } else {
