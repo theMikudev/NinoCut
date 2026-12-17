@@ -492,13 +492,14 @@ pub fn typecheck(program: &Program, metadata: &EffectMetadata) -> Result<TypedPr
         }
     }
 
-    let mut sigs = vec![
-        FunctionSig {
+    let mut sigs: Vec<FunctionSig> = program
+        .functions
+        .iter()
+        .map(|decl| FunctionSig {
             param_count: decl.params.len(),
             ret: None,
-        };
-        program.functions.len()
-    ];
+        })
+        .collect();
     let mut typed_functions: Vec<Option<TypedFunction>> = vec![None; program.functions.len()];
     let empty_pass_names: BTreeMap<String, usize> = BTreeMap::new();
     for index in order {
@@ -1640,7 +1641,7 @@ impl<'a> Checker<'a> {
                 ty: VType::Float,
             });
         }
-        if let Some((channel, alias)) = param_component_fn(name) {
+        if let Some((_channel, alias)) = param_component_fn(name) {
             self.expect_arity(name, args, 1, line, column)?;
             let param_name = self.expect_string_arg(name, args, 0)?;
             let param_index = self.param_index(&param_name, line, column)?;

@@ -1014,7 +1014,7 @@ impl<'a> Compiler<'a> {
             }
             let _ = writeln!(
                 self.out,
-                "            (global.set $x (i32.add (global.get $x) (i32.const 1)))\n            (br $pixel_{pass_index})))\n        (global.set $y (i32.add (global.get $y) (i32.const 1)))\n        (br $row_{pass_index})))\n    )"
+                "            (global.set $x (i32.add (global.get $x) (i32.const 1)))\n            (br $pixel_{pass_index})))\n        (global.set $y (i32.add (global.get $y) (i32.const 1)))\n        (br $row_{pass_index})))"
             );
         }
 
