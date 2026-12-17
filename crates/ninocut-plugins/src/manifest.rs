@@ -2147,6 +2147,7 @@ mod tests {
             ])),
             v3_param("path", "pa", json!([[0.25, 0.5]])),
         ];
+        manifest.effect.presets.clear();
         manifest.validate().expect("valid typed manifest");
         let bytes = manifest.default_params_bytes();
         assert_eq!(bytes.len(), 1968);
