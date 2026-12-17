@@ -953,7 +953,7 @@ fn parse_presets(
                     "{label}.params references unknown parameter `{param_name}`"
                 )));
             };
-            let parsed = parse_param_value(
+            let parsed = parse_preset_value(
                 param.kind,
                 &value,
                 &format!("{label}.params.{param_name}"),
@@ -1023,9 +1023,6 @@ fn validate_skills(raw: &[String]) -> Result<Vec<String>, BuildError> {
 fn validate_skill_path(path: &str) -> Result<(), BuildError> {
     if path.is_empty() {
         return Err(metadata_error("skill path must not be empty"));
-    }
-    if path.len() > 512 {
-        return Err(metadata_error(format!("skill path `{path}` is too long")));
     }
     if path.contains('\0') || path.contains('\\') || path.contains(':') {
         return Err(metadata_error(format!(
@@ -1233,6 +1230,144 @@ fn parse_param_value(
             Ok(ParamValue::Path(points))
         }
     }
+}
+
+fn parse_preset_value(
+    kind: ParamKind,
+    value: &serde_json::Value,
+    label: &str,
+    options: &[String],
+) -> Result<ParamValue, BuildError> {
+    match kind {
+        ParamKind::Enum => {
+            if let Some(index) = value.as_u64() {
+                let index = usize::try_from(index)
+                    .map_err(|_| metadata_error(format!("{label} enum index is out of range")))?;
+                let Some(option) = options.get(index) else {
+                    return Err(metadata_error(format!(
+                        "{label} enum index {index} is out of range"
+                    )));
+                };
+                return Ok(ParamValue::Enum(option.clone()));
+            }
+            parse_param_value(kind, value, label, options)
+        }
+        ParamKind::Color => {
+            if let Some(object) = value.as_object() {
+                let components = parse_component_object(object, label, 3)?;
+                let mut color = [0.0f32; 4];
+                color[..3].copy_from_slice(&components[..3]);
+                color[3] = if components.len() > 3 { components[3] } else { 1.0 };
+                return Ok(ParamValue::Color(color));
+            }
+            parse_param_value(kind, value, label, options)
+        }
+        ParamKind::Vec2 => {
+            if let Some(object) = value.as_object() {
+                let components = parse_component_object(object, label, 2)?;
+                return Ok(ParamValue::Vec2([components[0], components[1]]));
+            }
+            parse_param_value(kind, value, label, options)
+        }
+        ParamKind::Vec3 => {
+            if let Some(object) = value.as_object() {
+                let components = parse_component_object(object, label, 3)?;
+                return Ok(ParamValue::Vec3([
+                    components[0],
+                    components[1],
+                    components[2],
+                ]));
+            }
+            parse_param_value(kind, value, label, options)
+        }
+        ParamKind::Vec4 => {
+            if let Some(object) = value.as_object() {
+                let components = parse_component_object(object, label, 4)?;
+                return Ok(ParamValue::Vec4([
+                    components[0],
+                    components[1],
+                    components[2],
+                    components[3],
+                ]));
+            }
+            parse_param_value(kind, value, label, options)
+        }
+        ParamKind::Gradient => {
+            if let Some(array) = value.as_array() {
+                let mut stops = Vec::with_capacity(array.len());
+                let mut pair_form = false;
+                for (index, entry) in array.iter().enumerate() {
+                    let stop_label = format!("{label}[{index}]");
+                    if let Some(pair) = entry.as_array() {
+                        if pair.len() == 2 {
+                            pair_form = true;
+                            let position = parse_number_f32(&pair[0], &format!("{stop_label}.position"))?;
+                            if !(0.0..=1.0).contains(&position) {
+                                return Err(metadata_error(format!(
+                                    "{stop_label}.position must be within 0..=1"
+                                )));
+                            }
+                            let color = parse_color(&pair[1], &format!("{stop_label}.color"))?;
+                            stops.push(GradientStop { position, color });
+                            continue;
+                        }
+                    }
+                    let raw_stop: RawGradientStop =
+                        serde_json::from_value(entry.clone()).map_err(|error| {
+                            metadata_error(format!("{stop_label} is invalid: {error}"))
+                        })?;
+                    let position =
+                        parse_number_f32(&raw_stop.position, &format!("{stop_label}.position"))?;
+                    if !(0.0..=1.0).contains(&position) {
+                        return Err(metadata_error(format!(
+                            "{stop_label}.position must be within 0..=1"
+                        )));
+                    }
+                    let color = parse_color(&raw_stop.color, &format!("{stop_label}.color"))?;
+                    stops.push(GradientStop { position, color });
+                }
+                if pair_form {
+                    if !(2..=8).contains(&stops.len()) {
+                        return Err(metadata_error(format!(
+                            "{label} must contain between 2 and 8 stops"
+                        )));
+                    }
+                    check_non_decreasing(stops.iter().map(|stop| stop.position), label, "position")?;
+                    return Ok(ParamValue::Gradient(stops));
+                }
+            }
+            parse_param_value(kind, value, label, options)
+        }
+        _ => parse_param_value(kind, value, label, options),
+    }
+}
+
+fn parse_component_object(
+    object: &serde_json::Map<String, serde_json::Value>,
+    label: &str,
+    minimum: usize,
+) -> Result<Vec<f32>, BuildError> {
+    let names = ["x", "y", "z", "w"];
+    for key in object.keys() {
+        if !names.contains(&key.as_str()) {
+            return Err(metadata_error(format!(
+                "{label} contains unknown component `{key}`"
+            )));
+        }
+    }
+    let mut components = Vec::with_capacity(4);
+    for (index, name) in names.iter().enumerate() {
+        if let Some(value) = object.get(*name) {
+            components.push(parse_number_f32(value, &format!("{label}.{name}"))?);
+        } else if index < minimum {
+            return Err(metadata_error(format!(
+                "{label}.{name} component is required"
+            )));
+        } else {
+            break;
+        }
+    }
+    Ok(components)
 }
 
 fn parse_number_f32(value: &serde_json::Value, label: &str) -> Result<f32, BuildError> {

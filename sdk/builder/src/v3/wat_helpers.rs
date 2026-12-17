@@ -477,7 +477,7 @@ pub const RUNTIME_WAT: &str = r###"
       (then
         (return
           (f32.add
-            (f32.sub (f32.mul (f32.const -1.5) (local.get $t3)) (f32.mul (f32.const 2) (local.get $t2)))
+            (f32.add (f32.mul (f32.const -1.5) (local.get $t3)) (f32.mul (f32.const 2) (local.get $t2)))
             (f32.mul (f32.const 0.5) (local.get $t))))))
     (if (i32.eq (local.get $k) (i32.const 2))
       (then

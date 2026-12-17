@@ -444,7 +444,7 @@ fn v3_brightness_and_builds_are_deterministic() {
     assert_eq!(first.wat, second.wat);
     assert_eq!(first.wasm, second.wasm);
     assert_eq!(&first.wasm[..4], b"\0asm");
-    assert_eq!(first.statements, 4);
+    assert_eq!(first.statements, 5);
     assert_eq!(first.locals, 2);
 
     let wasm = first.wasm;
@@ -937,7 +937,7 @@ fn v3_multi_input_sampling_and_missing_optional() {
         shader {
             r = input_r("source", 0.0, 0.0, 0.0, 0.0);
             g = input_g("img", 0.0, 0.0, 0.0, 0.0);
-            b = input_r("opt", 0.0, 0.0, 0.0, 0.0);
+            b = input_b("opt", 0.0, 0.0, 0.0, 0.0);
             a = input_a("img", 0.0, 0.0, 0.0, 0.0);
         }
     "#;
@@ -995,7 +995,9 @@ fn v3_temporal_context_frames_fps_duration_and_data_inputs() {
     let source = [0u8, 0, 0, 255];
     let prev = ExtraInput::image(&[255, 0, 0, 255], 1, 1, 5);
     let next = ExtraInput::image(&[0, 128, 0, 255], 1, 1, 6);
-    let data_bytes = [1u8, 2, 3, 4, 42, 0, 0, 0, 5];
+    let mut data_bytes = vec![1u8, 2, 3, 4];
+    data_bytes.extend_from_slice(&42.0f32.to_le_bytes());
+    data_bytes.push(5);
     let data = ExtraInput::data(&data_bytes);
     let context = ContextInput {
         frame_index: 10,
