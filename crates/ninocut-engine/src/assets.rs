@@ -63,10 +63,11 @@ impl AssetMap {
 
     /// Decode an image asset into the asset map.
     ///
-    /// PNG files use the existing PNG decoder. GIF and WebP files are decoded
-    /// through `ninocut-codec`: animated GIF and animated WebP images use their
-    /// first composited frame only, deterministically. Inputs are bounded to
-    /// 256 MiB and codec failures map to `EngineError::Invalid`.
+    /// PNG files use the existing PNG decoder. GIF, WebP, and JPEG files are
+    /// decoded through `ninocut-codec`: animated GIF and animated WebP images
+    /// use their first composited frame only, JPEG is a still image, and all
+    /// are deterministic. Inputs are bounded to 256 MiB and codec failures map
+    /// to `EngineError::Invalid`.
     pub fn load_image(&mut self, id: AssetId, path: &Path) -> EngineResult<Arc<Frame>> {
         let metadata = std::fs::metadata(path)?;
         if !metadata.is_file() {
@@ -105,9 +106,14 @@ impl AssetMap {
         let webp_magic = prefix.len() >= 12
             && &prefix[0..4] == b"RIFF"
             && &prefix[8..12] == b"WEBP";
-        let frame = if png_magic || (!gif_magic && !webp_magic && extension == "png") {
+        let jpeg_magic = prefix.starts_with(&[0xff, 0xd8, 0xff]);
+        let frame = if png_magic
+            || (!gif_magic && !webp_magic && !jpeg_magic && extension == "png")
+        {
             Frame::load_png(path)?
-        } else if gif_magic || (!png_magic && !webp_magic && extension == "gif") {
+        } else if gif_magic
+            || (!png_magic && !webp_magic && !jpeg_magic && extension == "gif")
+        {
             let bytes = read_image_bytes_bounded(path)?;
             let frames = ninocut_codec::decode_gif(&bytes).map_err(|error| {
                 EngineError::invalid(format!("decode GIF image {}: {error}", path.display()))
@@ -119,15 +125,28 @@ impl AssetMap {
                 ))
             })?;
             codec_frame_to_render(first, "GIF", path)?
-        } else if webp_magic || (!png_magic && !gif_magic && extension == "webp") {
+        } else if webp_magic
+            || (!png_magic && !gif_magic && !jpeg_magic && extension == "webp")
+        {
             let bytes = read_image_bytes_bounded(path)?;
             let decoded = ninocut_codec::decode_webp(&bytes).map_err(|error| {
                 EngineError::invalid(format!("decode WebP image {}: {error}", path.display()))
             })?;
             codec_frame_to_render(decoded, "WebP", path)?
+        } else if jpeg_magic
+            || (!png_magic
+                && !gif_magic
+                && !webp_magic
+                && matches!(extension.as_str(), "jpg" | "jpeg"))
+        {
+            let bytes = read_image_bytes_bounded(path)?;
+            let decoded = ninocut_codec::decode_jpeg(&bytes).map_err(|error| {
+                EngineError::invalid(format!("decode JPEG image {}: {error}", path.display()))
+            })?;
+            codec_frame_to_render(decoded, "JPEG", path)?
         } else {
             return Err(EngineError::invalid(format!(
-                "unsupported image asset format {}; expected PNG, GIF, or WebP",
+                "unsupported image asset format {}; expected PNG, GIF, WebP, or JPEG",
                 path.display()
             )));
         };
@@ -296,6 +315,36 @@ mod tests {
         assert_eq!(webp.height(), 2);
         assert_eq!(webp.pixel(0, 0), Some([10, 20, 30, 255]));
         assert_eq!(webp.pixel(1, 0), Some([40, 50, 60, 128]));
+
+        let jpeg_frame = ninocut_codec::Frame::new(
+            3,
+            2,
+            vec![200, 100, 50, 255, 10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255, 130, 140, 150, 255],
+        )
+        .unwrap();
+        let jpeg_bytes = ninocut_codec::encode_jpeg(&jpeg_frame, 90).unwrap();
+        let jpeg_path = root.join("still.jpeg");
+        std::fs::write(&jpeg_path, jpeg_bytes).unwrap();
+        let jpeg = assets
+            .load_image(AssetId::new("jpeg").unwrap(), &jpeg_path)
+            .unwrap();
+        assert_eq!(jpeg.width(), 3);
+        assert_eq!(jpeg.height(), 2);
+        for y in 0..2 {
+            for x in 0..3 {
+                let pixel = jpeg.pixel(x, y).expect("JPEG pixel");
+                assert_eq!(pixel[3], 255, "JPEG decodes opaque RGBA8");
+            }
+        }
+        let _ = jpeg.pixel(0, 0).expect("JPEG pixel");
+
+        let broken_jpeg_path = root.join("broken.jpg");
+        std::fs::write(&broken_jpeg_path, b"\xff\xd8\xff not a jpeg").unwrap();
+        let error = match assets.load_image(AssetId::new("broken-jpeg").unwrap(), &broken_jpeg_path) {
+            Ok(_) => panic!("broken JPEG must fail"),
+            Err(error) => error,
+        };
+        assert!(matches!(error, crate::EngineError::Invalid(_)));
 
         let broken_path = root.join("broken.gif");
         std::fs::write(&broken_path, b"GIF89a not a gif").unwrap();

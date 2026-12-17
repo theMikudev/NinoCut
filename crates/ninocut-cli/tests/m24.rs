@@ -127,7 +127,7 @@ fn codec_capabilities_and_new_codec_roundtrips() {
     }
     assert_eq!(
         capabilities["data"]["render_outputs"],
-        json!(["png", "mp4", "webm", "gif", "webp"])
+        json!(["png", "mp4", "webm", "gif", "webp", "jpg", "jpeg"])
     );
     assert!(capabilities["data"]["notes"].as_array().unwrap().len() >= 2);
 

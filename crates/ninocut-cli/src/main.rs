@@ -26,8 +26,8 @@ use clap::{CommandFactory, Parser};
 use serde::{Deserialize, Serialize};
 
 use cli::{
-    AiCommand, CheckpointCommand, Cli, CodecCommand, Command, PluginCommand, ProjectCommand,
-    RenderCommand, SessionCommand,
+    AiCommand, CheckpointCommand, Cli, CodecCommand, Command, FontCommand, PluginCommand,
+    ProjectCommand, RenderCommand, SessionCommand, TextCommand,
 };
 use ninocut_core::{
     default_install_root, BuildInfo, ErrorCode, ErrorInfo, FrameRate, NodeId, PRODUCT_NAME,
@@ -354,6 +354,8 @@ fn dispatch(
         Command::Plugin { command } => dispatch_plugin(command, output),
         Command::Ai { command } => dispatch_ai(command, session_id, output),
         Command::Codec { command } => dispatch_codec(command, session_id, output),
+        Command::Font { command } => dispatch_font(command, output),
+        Command::Text { command } => dispatch_text(command, output),
         Command::Project { command } => dispatch_project(command, session_id, output),
         Command::Node { command } => editor::dispatch_node(command, session_id, output),
         Command::Asset { command } => editor::dispatch_asset(command, session_id, output),
@@ -581,7 +583,10 @@ fn capability_path_requires_session(path: &str) -> bool {
     ) {
         return false;
     }
-    if matches!(path, "ui" | "help" | "codec.capabilities") {
+    if matches!(
+        path,
+        "ui" | "help" | "codec.capabilities" | "font.list" | "text.measure"
+    ) {
         return false;
     }
     if path == "ai" || path == "ai.providers" || path.starts_with("ai.models") {
@@ -610,6 +615,9 @@ fn capability_path_is_mutating(path: &str) -> bool {
             | "timeline.audio"
             | "codec.probe"
             | "codec.capabilities"
+            | "animation.evaluate"
+            | "font.list"
+            | "text.measure"
             | "audio.analyze"
             | "checkpoint.compare"
     ) {
@@ -734,6 +742,8 @@ fn capabilities() -> Vec<Capability> {
         "render.start",
         "capture",
         "inspect",
+        "font.list",
+        "text.measure",
         "install",
         "uninstall",
         "project.create",
@@ -754,6 +764,9 @@ fn capabilities() -> Vec<Capability> {
         "codec.webp",
         "codec.mp3",
         "codec.flac",
+        "codec.jpeg",
+        "codec.ogg",
+        "codec.convert",
         "ai.providers",
         "ai.models.list",
         "ai.models.presets",
@@ -802,6 +815,7 @@ fn capabilities() -> Vec<Capability> {
         "animation.clip.duplicate",
         "animation.clip.stagger",
         "animation.clip.import",
+        "animation.evaluate",
         "animation.channel.add",
         "animation.channel.remove",
         "animation.channel.list",
@@ -1025,8 +1039,11 @@ fn decode_native_audio(
         ninocut_codec::ContainerFormat::Flac => ninocut_codec::decode_flac(&bytes)
             .map(Some)
             .map_err(|error| error.to_string()),
+        ninocut_codec::ContainerFormat::Ogg => ninocut_codec::decode_ogg(&bytes)
+            .map(Some)
+            .map_err(|error| error.to_string()),
         _ => Err(
-            "unsupported audio container; native decoding supports WAV, MP3, FLAC, MP4, AVI, and WebM"
+            "unsupported audio container; native decoding supports WAV, MP3, FLAC, Ogg, MP4, AVI, and WebM"
                 .to_string(),
         ),
     }
@@ -1923,6 +1940,16 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "limits": {"max_side": 16384, "max_pixels": 16777216, "max_bytes": 268435456}
             },
             {
+                "name": "jpeg",
+                "container_format": "jpeg",
+                "kind": "image",
+                "extensions": ["jpg", "jpeg"],
+                "encode": true,
+                "decode": true,
+                "notes": "Pure-Rust baseline JPEG still encode (quality 1..=100, CLI default 85) and decode normalized to opaque RGBA8; grayscale expands to RGBA8; malformed input is typed decode, limits are typed unsupported; alpha is dropped on encode.",
+                "limits": {"max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456}
+            },
+            {
                 "name": "mjpeg-avi",
                 "container_format": "avi",
                 "kind": "video",
@@ -2011,13 +2038,33 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "decode": true,
                 "notes": "Lossless PCM16 FLAC preserving samples exactly; mono/stereo at 8000..=96000 Hz.",
                 "limits": {"bit_depth": 16, "sample_rate": "8000..=96000", "channels": "mono/stereo"}
+            },
+            {
+                "name": "ogg-opus",
+                "container_format": "ogg",
+                "kind": "audio",
+                "extensions": ["ogg", "opus"],
+                "encode": true,
+                "decode": true,
+                "notes": "Deterministic pure-Rust Ogg page muxer/parser with Opus encode at 48 kHz mono/stereo PCM16 in 20 ms CELT-only frames, OpusHead/OpusTags, pre-skip, and bounded decode; CLI quality 1..=100 default 80 (library 0..=100).",
+                "limits": {"max_bytes": 268435456, "max_pages": 2000000, "max_packets": 1000000, "max_packet_bytes": 67108864, "max_pcm_samples": 64000000, "max_duration_seconds": 3600, "sample_rate": 48000, "channels": "mono/stereo", "quality": "0..=100 (CLI 1..=100)"}
+            },
+            {
+                "name": "ogg-vorbis",
+                "container_format": "ogg",
+                "kind": "audio",
+                "extensions": ["ogg"],
+                "encode": false,
+                "decode": true,
+                "notes": "Pure-Rust Symphonia Ogg Vorbis decode to PCM16 mono/stereo at the stream sample rate; bounded; Vorbis encoding is not supported.",
+                "limits": {"max_bytes": 268435456, "max_pages": 2000000, "max_packets": 1000000, "max_packet_bytes": 67108864, "max_pcm_samples": 64000000, "max_duration_seconds": 3600, "channels": "mono/stereo"}
             }
         ],
-        "render_outputs": ["png", "mp4", "webm", "gif", "webp"],
+        "render_outputs": ["png", "mp4", "webm", "gif", "webp", "jpg", "jpeg"],
         "notes": [
             "All codec primitives are pure Rust, deterministic, offline-first, and bounded; malformed input returns typed errors.",
-            "Render output format is selected by extension: .png (one frame), .mp4 (H.264/AAC or PCM), .webm (VP9/Opus), .gif (animated, silent, loop forever), .webp (lossless still, one frame).",
-            "GIF and WebP images are decoded by their first frame for scene image nodes, timeline image clips, and asset imports.",
+            "Render output format is selected by extension: .png (one frame), .jpg/.jpeg (JPEG still, one frame), .mp4 (H.264/AAC or PCM), .webm (VP9/Opus), .gif (animated, silent, loop forever), .webp (lossless still, one frame).",
+            "GIF/WebP image assets use their first frame and JPEG uses its still frame for scene image nodes, timeline image clips, and asset imports; Ogg Opus/Vorbis audio is accepted in timeline mixing, audio analyze, and asset imports.",
             "Codec filesystem inputs and outputs are contained in the active session folder; outputs are written atomically."
         ]
     })
@@ -2088,31 +2135,28 @@ fn dispatch_codec(
         CodecCommand::Probe { path } => {
             let path = session::ensure_within(&record.folder, &path)?;
             let format = ninocut_codec::probe_path(&path).map_err(codec_error)?;
-            let label = match format {
-                ninocut_codec::ContainerFormat::Png => "png",
-                ninocut_codec::ContainerFormat::PngSequence => "png-sequence",
-                ninocut_codec::ContainerFormat::Gif => "gif",
-                ninocut_codec::ContainerFormat::Webp => "webp",
-                ninocut_codec::ContainerFormat::Jpeg => "jpeg",
-                ninocut_codec::ContainerFormat::Wav => "wav",
-                ninocut_codec::ContainerFormat::Avi => "avi",
-                ninocut_codec::ContainerFormat::Mp4 => "mp4",
-                ninocut_codec::ContainerFormat::Mp3 => "mp3",
-                ninocut_codec::ContainerFormat::Flac => "flac",
-                ninocut_codec::ContainerFormat::Webm => "webm",
-                ninocut_codec::ContainerFormat::Matroska => "matroska",
-                ninocut_codec::ContainerFormat::Ogg => "ogg",
-                ninocut_codec::ContainerFormat::Unknown => "unknown",
+            let label = container_label(format);
+            let info = if format == ninocut_codec::ContainerFormat::PngSequence {
+                None
+            } else {
+                match ninocut_codec::probe_media_path(&path) {
+                    Ok(info) => Some(media_info_json(&info)),
+                    Err(_) => None,
+                }
             };
             let mut payload = serde_json::json!({
                 "path": path.display().to_string(),
                 "format": label,
+                "info": info,
             });
             attach_session(&mut payload, Some(session_id_value));
             if output.is_json() {
                 output.success("codec.probe", &payload)
             } else {
                 println!("{}: {label}", path.display());
+                if let Some(info) = payload.get("info").filter(|value| value.is_object()) {
+                    print_media_info_human(info);
+                }
                 Ok(())
             }
         }
@@ -2172,10 +2216,26 @@ fn dispatch_codec(
                     let frame = ninocut_codec::decode_webp(&bytes).map_err(codec_error)?;
                     (vec![frame], None)
                 }
+                ninocut_codec::ContainerFormat::Jpeg => {
+                    if audio_output.is_some() {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            "codec frames: JPEG image has no audio stream; omit --audio",
+                        ));
+                    }
+                    let frame = ninocut_codec::decode_jpeg(&bytes).map_err(codec_error)?;
+                    (vec![frame], None)
+                }
+                ninocut_codec::ContainerFormat::Ogg => {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        "codec frames: Ogg input is audio-only and has no video frames; use codec ogg to decode it to WAV",
+                    ));
+                }
                 _ => {
                     return Err(ErrorInfo::new(
                         ErrorCode::InvalidArgument,
-                        "codec frames accepts MJPEG AVI, native MP4 (MJPEG/H.264 with optional PCM16/AAC audio), native VP9/Opus WebM, animated GIF, or WebP",
+                        "codec frames accepts MJPEG AVI, native MP4 (MJPEG/H.264 with optional PCM16/AAC audio), native VP9/Opus WebM, animated GIF, WebP, or JPEG",
                     ));
                 }
             };
@@ -2615,6 +2675,44 @@ fn dispatch_codec(
                 Ok(())
             }
         }
+        CodecCommand::Jpeg {
+            input,
+            output: output_path,
+            quality,
+        } => dispatch_codec_jpeg(
+            input,
+            output_path,
+            quality,
+            &record,
+            session_id_value,
+            output,
+        ),
+        CodecCommand::Ogg {
+            input,
+            output: output_path,
+            quality,
+        } => dispatch_codec_ogg(
+            input,
+            output_path,
+            quality,
+            &record,
+            session_id_value,
+            output,
+        ),
+        CodecCommand::Convert {
+            input,
+            output: output_path,
+            quality,
+            bitrate,
+        } => dispatch_codec_convert(
+            input,
+            output_path,
+            quality,
+            bitrate,
+            &record,
+            session_id_value,
+            output,
+        ),
         CodecCommand::Webp {
             input,
             output: output_path,
@@ -2801,6 +2899,626 @@ fn dispatch_codec(
                 Ok(())
             }
         }
+    }
+}
+
+fn container_label(format: ninocut_codec::ContainerFormat) -> &'static str {
+    match format {
+        ninocut_codec::ContainerFormat::Png => "png",
+        ninocut_codec::ContainerFormat::PngSequence => "png-sequence",
+        ninocut_codec::ContainerFormat::Gif => "gif",
+        ninocut_codec::ContainerFormat::Webp => "webp",
+        ninocut_codec::ContainerFormat::Jpeg => "jpeg",
+        ninocut_codec::ContainerFormat::Wav => "wav",
+        ninocut_codec::ContainerFormat::Avi => "avi",
+        ninocut_codec::ContainerFormat::Mp4 => "mp4",
+        ninocut_codec::ContainerFormat::Mp3 => "mp3",
+        ninocut_codec::ContainerFormat::Flac => "flac",
+        ninocut_codec::ContainerFormat::Webm => "webm",
+        ninocut_codec::ContainerFormat::Matroska => "matroska",
+        ninocut_codec::ContainerFormat::Ogg => "ogg",
+        ninocut_codec::ContainerFormat::Unknown => "unknown",
+    }
+}
+
+fn media_info_json(info: &ninocut_codec::MediaInfo) -> serde_json::Value {
+    serde_json::json!({
+        "container": container_label(info.container),
+        "width": info.width,
+        "height": info.height,
+        "frame_rate": info
+            .frame_rate
+            .map(|(numerator, denominator)| serde_json::json!([numerator, denominator])),
+        "frame_count": info.frame_count,
+        "duration_ms": info.duration_ms,
+        "has_video": info.has_video,
+        "has_audio": info.has_audio,
+        "audio_sample_rate": info.audio_sample_rate,
+        "audio_channels": info.audio_channels,
+        "audio_sample_frames": info.audio_sample_frames,
+        "audio_duration_ms": info.audio_duration_ms,
+        "video_codec": info.video_codec.as_deref(),
+        "audio_codec": info.audio_codec.as_deref(),
+    })
+}
+
+fn print_media_info_human(info: &serde_json::Value) {
+    let container = info["container"].as_str().unwrap_or("unknown");
+    let mut details = vec![format!("container={container}")];
+    if let (Some(width), Some(height)) = (info["width"].as_u64(), info["height"].as_u64()) {
+        details.push(format!("size={width}x{height}"));
+    }
+    if let Some(rate) = info["frame_rate"].as_array() {
+        if rate.len() == 2 {
+            details.push(format!(
+                "fps={}/{}",
+                rate[0].as_u64().unwrap_or(0),
+                rate[1].as_u64().unwrap_or(0)
+            ));
+        }
+    }
+    if let Some(count) = info["frame_count"].as_u64() {
+        details.push(format!("frames={count}"));
+    }
+    if let Some(duration) = info["duration_ms"].as_u64() {
+        details.push(format!("duration_ms={duration}"));
+    }
+    if let Some(codec) = info["video_codec"].as_str() {
+        details.push(format!("video_codec={codec}"));
+    }
+    if let Some(codec) = info["audio_codec"].as_str() {
+        details.push(format!("audio_codec={codec}"));
+    }
+    if let Some(rate) = info["audio_sample_rate"].as_u64() {
+        details.push(format!("audio_sample_rate={rate}"));
+    }
+    if let Some(channels) = info["audio_channels"].as_u64() {
+        details.push(format!("audio_channels={channels}"));
+    }
+    if let Some(frames) = info["audio_sample_frames"].as_u64() {
+        details.push(format!("audio_sample_frames={frames}"));
+    }
+    if let Some(duration) = info["audio_duration_ms"].as_u64() {
+        details.push(format!("audio_duration_ms={duration}"));
+    }
+    println!("  info: {}", details.join(" "));
+}
+
+fn detect_ogg_codec(bytes: &[u8]) -> Option<&'static str> {
+    if let Ok(info) = ninocut_codec::probe_media(bytes) {
+        match info.audio_codec.as_deref() {
+            Some("opus") => return Some("opus"),
+            Some("vorbis") => return Some("vorbis"),
+            _ => {}
+        }
+    }
+    if bytes.len() < 27 || &bytes[0..4] != b"OggS" {
+        return None;
+    }
+    let segments = usize::from(bytes[26]);
+    let table_end = 27usize.checked_add(segments)?;
+    if table_end > bytes.len() {
+        return None;
+    }
+    let payload = &bytes[table_end..];
+    if payload.starts_with(b"OpusHead") {
+        Some("opus")
+    } else if payload.len() >= 7 && payload[0] == 1 && &payload[1..7] == b"vorbis" {
+        Some("vorbis")
+    } else {
+        None
+    }
+}
+
+fn validate_quality_flag(value: u8, flag: &str) -> Result<(), ErrorInfo> {
+    if !(1..=100).contains(&value) {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("{flag} must be between 1 and 100, got {value}"),
+        ));
+    }
+    Ok(())
+}
+
+fn dispatch_codec_jpeg(
+    input: PathBuf,
+    output_path: PathBuf,
+    quality: u8,
+    record: &session::SessionRecord,
+    session_id: &str,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    let input = session::ensure_within(&record.folder, &input)?;
+    let destination = session::ensure_within(&record.folder, &output_path)?;
+    let input_extension = path_extension_lower(&input);
+    let output_extension = path_extension_lower(&destination);
+    match (input_extension.as_str(), output_extension.as_str()) {
+        ("png", "jpg" | "jpeg") => {
+            validate_quality_flag(quality, "--quality")?;
+            let raw = read_codec_input(&input, "PNG input")?;
+            let frame = ninocut_codec::decode_png(&raw).map_err(codec_error)?;
+            let width = frame.width();
+            let height = frame.height();
+            let encoded = ninocut_codec::encode_jpeg(&frame, quality).map_err(codec_error)?;
+            write_output_atomically(&destination, &encoded, "jpeg")?;
+            let mut payload = serde_json::json!({
+                "input": input.display().to_string(),
+                "output": destination.display().to_string(),
+                "direction": "encode",
+                "width": width,
+                "height": height,
+                "quality": quality,
+                "bytes": encoded.len(),
+            });
+            attach_session(&mut payload, Some(session_id));
+            if output.is_json() {
+                output.success("codec.jpeg", &payload)
+            } else {
+                println!(
+                    "encode JPEG image {} -> {} ({}x{}, quality={}, {} bytes)",
+                    input.display(),
+                    destination.display(),
+                    width,
+                    height,
+                    quality,
+                    encoded.len()
+                );
+                Ok(())
+            }
+        }
+        ("jpg" | "jpeg", "png") => {
+            let raw = read_codec_input(&input, "JPEG input")?;
+            let frame = ninocut_codec::decode_jpeg(&raw).map_err(codec_error)?;
+            let width = frame.width();
+            let height = frame.height();
+            let encoded = ninocut_codec::encode_png(&frame).map_err(codec_error)?;
+            write_output_atomically(&destination, &encoded, "png")?;
+            let mut payload = serde_json::json!({
+                "input": input.display().to_string(),
+                "output": destination.display().to_string(),
+                "direction": "decode",
+                "width": width,
+                "height": height,
+                "bytes": encoded.len(),
+            });
+            attach_session(&mut payload, Some(session_id));
+            if output.is_json() {
+                output.success("codec.jpeg", &payload)
+            } else {
+                println!(
+                    "decode JPEG image {} -> {} ({}x{}, {} bytes)",
+                    input.display(),
+                    destination.display(),
+                    width,
+                    height,
+                    encoded.len()
+                );
+                Ok(())
+            }
+        }
+        _ => Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "codec jpeg supports PNG input -> .jpg/.jpeg output or JPEG (.jpg/.jpeg) input -> .png output, got {} -> {}",
+                input.display(),
+                destination.display()
+            ),
+        )),
+    }
+}
+
+fn dispatch_codec_ogg(
+    input: PathBuf,
+    output_path: PathBuf,
+    quality: u8,
+    record: &session::SessionRecord,
+    session_id: &str,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    let input = session::ensure_within(&record.folder, &input)?;
+    let destination = session::ensure_within(&record.folder, &output_path)?;
+    let input_extension = path_extension_lower(&input);
+    let output_extension = path_extension_lower(&destination);
+    match (input_extension.as_str(), output_extension.as_str()) {
+        ("wav", "ogg" | "opus") => {
+            validate_quality_flag(quality, "--quality")?;
+            let raw = read_codec_input(&input, "WAV input")?;
+            let audio = ninocut_codec::decode_wav_pcm16(&raw).map_err(codec_error)?;
+            let frames = audio_sample_frames(&audio);
+            let encoded =
+                ninocut_codec::encode_ogg_opus(&audio, quality).map_err(codec_error)?;
+            write_output_atomically(&destination, &encoded, "ogg")?;
+            let mut payload = serde_json::json!({
+                "input": input.display().to_string(),
+                "output": destination.display().to_string(),
+                "direction": "encode",
+                "codec": "opus",
+                "sample_rate": audio.sample_rate(),
+                "channels": audio.channels(),
+                "frames": frames,
+                "quality": quality,
+                "bytes": encoded.len(),
+            });
+            attach_session(&mut payload, Some(session_id));
+            if output.is_json() {
+                output.success("codec.ogg", &payload)
+            } else {
+                println!(
+                    "encode Ogg Opus audio {} -> {} ({} Hz, {} ch, {} frames, quality={}, {} bytes)",
+                    input.display(),
+                    destination.display(),
+                    audio.sample_rate(),
+                    audio.channels(),
+                    frames,
+                    quality,
+                    encoded.len()
+                );
+                Ok(())
+            }
+        }
+        ("ogg" | "opus", "wav") => {
+            let raw = read_codec_input(&input, "Ogg input")?;
+            let codec = detect_ogg_codec(&raw).unwrap_or("unknown");
+            let audio = ninocut_codec::decode_ogg(&raw).map_err(codec_error)?;
+            let frames = audio_sample_frames(&audio);
+            let encoded = ninocut_codec::encode_wav_pcm16(&audio).map_err(codec_error)?;
+            write_output_atomically(&destination, &encoded, "wav")?;
+            let mut payload = serde_json::json!({
+                "input": input.display().to_string(),
+                "output": destination.display().to_string(),
+                "direction": "decode",
+                "codec": codec,
+                "sample_rate": audio.sample_rate(),
+                "channels": audio.channels(),
+                "frames": frames,
+                "bytes": encoded.len(),
+            });
+            attach_session(&mut payload, Some(session_id));
+            if output.is_json() {
+                output.success("codec.ogg", &payload)
+            } else {
+                println!(
+                    "decode Ogg {} audio {} -> {} ({} Hz, {} ch, {} frames, {} bytes)",
+                    codec,
+                    input.display(),
+                    destination.display(),
+                    audio.sample_rate(),
+                    audio.channels(),
+                    frames,
+                    encoded.len()
+                );
+                Ok(())
+            }
+        }
+        _ => Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "codec ogg supports WAV input -> .ogg/.opus output or Ogg (.ogg/.opus) input -> .wav output, got {} -> {}",
+                input.display(),
+                destination.display()
+            ),
+        )),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConvertTarget {
+    ImagePng,
+    ImageJpeg,
+    ImageWebp,
+    AudioWav,
+    AudioMp3,
+    AudioFlac,
+    AudioOggOpus,
+}
+
+impl ConvertTarget {
+    fn kind(self) -> &'static str {
+        match self {
+            Self::ImagePng | Self::ImageJpeg | Self::ImageWebp => "image",
+            Self::AudioWav | Self::AudioMp3 | Self::AudioFlac | Self::AudioOggOpus => "audio",
+        }
+    }
+
+    fn output_format(self) -> &'static str {
+        match self {
+            Self::ImagePng => "png",
+            Self::ImageJpeg => "jpeg",
+            Self::ImageWebp => "webp",
+            Self::AudioWav => "wav",
+            Self::AudioMp3 => "mp3",
+            Self::AudioFlac => "flac",
+            Self::AudioOggOpus => "ogg-opus",
+        }
+    }
+
+    fn temp_kind(self) -> &'static str {
+        match self {
+            Self::ImagePng => "png",
+            Self::ImageJpeg => "jpeg",
+            Self::ImageWebp => "webp",
+            Self::AudioWav => "wav",
+            Self::AudioMp3 => "mp3",
+            Self::AudioFlac => "flac",
+            Self::AudioOggOpus => "ogg",
+        }
+    }
+}
+
+fn decode_convert_image(
+    container: ninocut_codec::ContainerFormat,
+    bytes: &[u8],
+) -> Result<ninocut_codec::Frame, ErrorInfo> {
+    match container {
+        ninocut_codec::ContainerFormat::Png => ninocut_codec::decode_png(bytes).map_err(codec_error),
+        ninocut_codec::ContainerFormat::Jpeg => {
+            ninocut_codec::decode_jpeg(bytes).map_err(codec_error)
+        }
+        ninocut_codec::ContainerFormat::Gif => {
+            let frames = ninocut_codec::decode_gif(bytes).map_err(codec_error)?;
+            frames.into_iter().next().ok_or_else(|| {
+                ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "codec convert: GIF input contains no frames",
+                )
+            })
+        }
+        ninocut_codec::ContainerFormat::Webp => {
+            ninocut_codec::decode_webp(bytes).map_err(codec_error)
+        }
+        _ => Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "codec convert: input is not a supported image format",
+        )),
+    }
+}
+
+fn decode_convert_audio(
+    container: ninocut_codec::ContainerFormat,
+    bytes: &[u8],
+) -> Result<ninocut_codec::AudioBuffer, ErrorInfo> {
+    match container {
+        ninocut_codec::ContainerFormat::Wav => {
+            ninocut_codec::decode_wav_pcm16(bytes).map_err(codec_error)
+        }
+        ninocut_codec::ContainerFormat::Mp3 => {
+            ninocut_codec::decode_mp3(bytes).map_err(codec_error)
+        }
+        ninocut_codec::ContainerFormat::Flac => {
+            ninocut_codec::decode_flac(bytes).map_err(codec_error)
+        }
+        ninocut_codec::ContainerFormat::Ogg => {
+            ninocut_codec::decode_ogg(bytes).map_err(codec_error)
+        }
+        _ => Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "codec convert: input is not a supported audio format",
+        )),
+    }
+}
+
+fn dispatch_codec_convert(
+    input: PathBuf,
+    output_path: PathBuf,
+    quality: Option<u8>,
+    bitrate: Option<u32>,
+    record: &session::SessionRecord,
+    session_id: &str,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    let input = session::ensure_within(&record.folder, &input)?;
+    let destination = session::ensure_within(&record.folder, &output_path)?;
+    let output_extension = path_extension_lower(&destination);
+    let target = match output_extension.as_str() {
+        "png" => ConvertTarget::ImagePng,
+        "jpg" | "jpeg" => ConvertTarget::ImageJpeg,
+        "webp" => ConvertTarget::ImageWebp,
+        "wav" => ConvertTarget::AudioWav,
+        "mp3" => ConvertTarget::AudioMp3,
+        "flac" => ConvertTarget::AudioFlac,
+        "ogg" | "opus" => ConvertTarget::AudioOggOpus,
+        "gif" => {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "codec convert output {} uses .gif, which is not a single-frame target; use codec gif for an animated GIF sequence",
+                    destination.display()
+                ),
+            ));
+        }
+        other => {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp and audio targets are .wav/.mp3/.flac/.ogg/.opus",
+                    destination.display()
+                ),
+            ));
+        }
+    };
+    let quality_target = matches!(target, ConvertTarget::ImageJpeg | ConvertTarget::AudioOggOpus);
+    if quality.is_some() && !quality_target {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "--quality applies only to JPEG and Ogg Opus targets in codec convert, not {} output",
+                target.output_format()
+            ),
+        ));
+    }
+    if bitrate.is_some() && target != ConvertTarget::AudioMp3 {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "--bitrate applies only to MP3 targets in codec convert, not {} output",
+                target.output_format()
+            ),
+        ));
+    }
+    let effective_quality = match target {
+        ConvertTarget::ImageJpeg => {
+            let value = quality.unwrap_or(85);
+            validate_quality_flag(value, "--quality")?;
+            Some(value)
+        }
+        ConvertTarget::AudioOggOpus => {
+            let value = quality.unwrap_or(80);
+            validate_quality_flag(value, "--quality")?;
+            Some(value)
+        }
+        _ => None,
+    };
+    let effective_bitrate = match target {
+        ConvertTarget::AudioMp3 => {
+            let value = bitrate.unwrap_or(192);
+            if !(32..=320).contains(&value) {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("--bitrate must be between 32 and 320 kbps, got {value}"),
+                ));
+            }
+            Some(value)
+        }
+        _ => None,
+    };
+
+    let input_bytes = read_codec_input(&input, "codec convert input")?;
+    let container = ninocut_codec::probe_path(&input).map_err(codec_error)?;
+    let (input_kind, input_format) = match container {
+        ninocut_codec::ContainerFormat::Png => ("image", "png"),
+        ninocut_codec::ContainerFormat::Jpeg => ("image", "jpeg"),
+        ninocut_codec::ContainerFormat::Gif => ("image", "gif"),
+        ninocut_codec::ContainerFormat::Webp => ("image", "webp"),
+        ninocut_codec::ContainerFormat::Wav => ("audio", "wav"),
+        ninocut_codec::ContainerFormat::Mp3 => ("audio", "mp3"),
+        ninocut_codec::ContainerFormat::Flac => ("audio", "flac"),
+        ninocut_codec::ContainerFormat::Ogg => {
+            let format = match detect_ogg_codec(&input_bytes) {
+                Some("opus") => "ogg-opus",
+                Some("vorbis") => "ogg-vorbis",
+                _ => "ogg",
+            };
+            ("audio", format)
+        }
+        _ => {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, WebP, GIF (first frame) and audio inputs are WAV, MP3, FLAC, Ogg Opus/Vorbis",
+                    input.display()
+                ),
+            ));
+        }
+    };
+    let target_kind = target.kind();
+    if input_kind != target_kind {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "codec convert cannot convert {input_kind} input `{input_format}` to {target_kind} output `{}`: image/audio kind mismatch",
+                target.output_format()
+            ),
+        ));
+    }
+
+    let mut payload = serde_json::json!({
+        "input": input.display().to_string(),
+        "output": destination.display().to_string(),
+        "kind": target_kind,
+        "input_format": input_format,
+        "output_format": target.output_format(),
+    });
+    let encoded: Vec<u8> = match target {
+        ConvertTarget::ImagePng => {
+            let frame = decode_convert_image(container, &input_bytes)?;
+            payload["width"] = serde_json::json!(frame.width());
+            payload["height"] = serde_json::json!(frame.height());
+            ninocut_codec::encode_png(&frame).map_err(codec_error)?
+        }
+        ConvertTarget::ImageJpeg => {
+            let frame = decode_convert_image(container, &input_bytes)?;
+            let quality = effective_quality.ok_or_else(|| {
+                ErrorInfo::new(ErrorCode::Internal, "missing JPEG quality for conversion")
+            })?;
+            payload["width"] = serde_json::json!(frame.width());
+            payload["height"] = serde_json::json!(frame.height());
+            payload["quality"] = serde_json::json!(quality);
+            ninocut_codec::encode_jpeg(&frame, quality).map_err(codec_error)?
+        }
+        ConvertTarget::ImageWebp => {
+            let frame = decode_convert_image(container, &input_bytes)?;
+            payload["width"] = serde_json::json!(frame.width());
+            payload["height"] = serde_json::json!(frame.height());
+            ninocut_codec::encode_webp(&frame).map_err(codec_error)?
+        }
+        ConvertTarget::AudioWav => {
+            let audio = decode_convert_audio(container, &input_bytes)?;
+            payload["sample_rate"] = serde_json::json!(audio.sample_rate());
+            payload["channels"] = serde_json::json!(audio.channels());
+            payload["frames"] = serde_json::json!(audio_sample_frames(&audio));
+            ninocut_codec::encode_wav_pcm16(&audio).map_err(codec_error)?
+        }
+        ConvertTarget::AudioMp3 => {
+            let audio = decode_convert_audio(container, &input_bytes)?;
+            let bitrate = effective_bitrate.ok_or_else(|| {
+                ErrorInfo::new(ErrorCode::Internal, "missing MP3 bitrate for conversion")
+            })?;
+            payload["sample_rate"] = serde_json::json!(audio.sample_rate());
+            payload["channels"] = serde_json::json!(audio.channels());
+            payload["frames"] = serde_json::json!(audio_sample_frames(&audio));
+            payload["bitrate_kbps"] = serde_json::json!(bitrate);
+            ninocut_codec::encode_mp3(&audio, bitrate).map_err(codec_error)?
+        }
+        ConvertTarget::AudioFlac => {
+            let audio = decode_convert_audio(container, &input_bytes)?;
+            payload["sample_rate"] = serde_json::json!(audio.sample_rate());
+            payload["channels"] = serde_json::json!(audio.channels());
+            payload["frames"] = serde_json::json!(audio_sample_frames(&audio));
+            ninocut_codec::encode_flac(&audio).map_err(codec_error)?
+        }
+        ConvertTarget::AudioOggOpus => {
+            let audio = decode_convert_audio(container, &input_bytes)?;
+            let quality = effective_quality.ok_or_else(|| {
+                ErrorInfo::new(ErrorCode::Internal, "missing Opus quality for conversion")
+            })?;
+            payload["sample_rate"] = serde_json::json!(audio.sample_rate());
+            payload["channels"] = serde_json::json!(audio.channels());
+            payload["frames"] = serde_json::json!(audio_sample_frames(&audio));
+            payload["quality"] = serde_json::json!(quality);
+            ninocut_codec::encode_ogg_opus(&audio, quality).map_err(codec_error)?
+        }
+    };
+    payload["bytes"] = serde_json::json!(encoded.len());
+    write_output_atomically(&destination, &encoded, target.temp_kind())?;
+    attach_session(&mut payload, Some(session_id));
+    if output.is_json() {
+        output.success("codec.convert", &payload)
+    } else {
+        if target_kind == "image" {
+            println!(
+                "converted image {} ({}) -> {} ({}, {}x{}, {} bytes)",
+                input.display(),
+                input_format,
+                destination.display(),
+                target.output_format(),
+                payload["width"].as_u64().unwrap_or(0),
+                payload["height"].as_u64().unwrap_or(0),
+                encoded.len()
+            );
+        } else {
+            println!(
+                "converted audio {} ({}) -> {} ({}, {} Hz, {} ch, {} frames, {} bytes)",
+                input.display(),
+                input_format,
+                destination.display(),
+                target.output_format(),
+                payload["sample_rate"].as_u64().unwrap_or(0),
+                payload["channels"].as_u64().unwrap_or(0),
+                payload["frames"].as_u64().unwrap_or(0),
+                encoded.len()
+            );
+        }
+        Ok(())
     }
 }
 
@@ -4259,6 +4977,7 @@ struct RenderAudioSummary {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RenderOutputFormat {
     Png,
+    Jpeg,
     Mp4,
     Gif,
     Webm,
@@ -4269,6 +4988,7 @@ impl RenderOutputFormat {
     fn from_extension(extension: &str) -> Option<Self> {
         match extension {
             "png" => Some(Self::Png),
+            "jpg" | "jpeg" => Some(Self::Jpeg),
             "mp4" => Some(Self::Mp4),
             "gif" => Some(Self::Gif),
             "webm" => Some(Self::Webm),
@@ -4280,6 +5000,7 @@ impl RenderOutputFormat {
     const fn format_name(self) -> &'static str {
         match self {
             Self::Png => "png",
+            Self::Jpeg => "jpeg",
             Self::Mp4 => "mp4",
             Self::Gif => "gif",
             Self::Webm => "webm",
@@ -4290,6 +5011,7 @@ impl RenderOutputFormat {
     const fn video_codec(self) -> &'static str {
         match self {
             Self::Png => "png",
+            Self::Jpeg => "jpeg",
             Self::Mp4 => "h264",
             Self::Gif => "gif",
             Self::Webm => "vp9",
@@ -4305,7 +5027,7 @@ impl RenderOutputFormat {
         match self {
             Self::Mp4 => Some("aac"),
             Self::Webm => Some("opus"),
-            Self::Png | Self::Gif | Self::Webp => None,
+            Self::Png | Self::Jpeg | Self::Gif | Self::Webp => None,
         }
     }
 }
@@ -4606,7 +5328,7 @@ fn resolve_render_plan(
         ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!(
-                "unsupported output extension `{extension}`; use .png, .mp4, .gif, .webm, or .webp"
+                "unsupported output extension `{extension}`; use .png, .jpg, .jpeg, .mp4, .gif, .webm, or .webp"
             ),
         )
     })?;
@@ -4684,6 +5406,32 @@ fn resolve_render_plan(
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
                     "audio muxing requires an .mp4 or .webm output",
+                ));
+            }
+        }
+        RenderOutputFormat::Jpeg => {
+            if end - start != 1 {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "JPEG output requires exactly one frame; use a video output (.mp4, .webm, or .gif) for a range",
+                ));
+            }
+            if audio.is_some() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "--audio is not supported for JPEG output; JPEG is a silent still image",
+                ));
+            }
+            if normalize_audio {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "--normalize-audio is not supported for JPEG output; JPEG is a silent still image",
+                ));
+            }
+            if audio_bitrate.is_some() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "--audio-bitrate is not supported for JPEG output; JPEG is a silent still image",
                 ));
             }
         }
@@ -5197,6 +5945,28 @@ fn render_start(
                 None => rendered.frame,
             };
             frame.save_png(&output_path).map_err(render_error)?;
+        }
+        RenderOutputFormat::Jpeg => {
+            let rendered = render_timeline_frame(
+                &renderer,
+                &input,
+                &mut media,
+                start,
+                frame_rate,
+                options,
+                &mut warnings,
+            )?;
+            if strict_warnings {
+                strict_warnings_error(&warnings)?;
+            }
+            let frame = match post_effect.as_mut() {
+                Some(effect) => effect.apply(&rendered.frame)?,
+                None => rendered.frame,
+            };
+            let codec_frame = render_frame_to_codec(&frame, 0, "native JPEG export")?;
+            let bytes = ninocut_codec::encode_jpeg(&codec_frame, effective_video_quality)
+                .map_err(|error| render_codec_error("native JPEG export", error))?;
+            write_output_atomically(&output_path, &bytes, "jpeg")?;
         }
         RenderOutputFormat::Webp => {
             let rendered = render_timeline_frame(
@@ -6393,6 +7163,238 @@ fn render_timeline_frame(
     append_warnings(warnings, rendered.warnings.clone());
     Ok(rendered)
 }
+fn dispatch_font(command: FontCommand, output: Output) -> Result<(), ErrorInfo> {
+    match command {
+        FontCommand::List { contains } => {
+            let (book, status) = load_fonts_result()?;
+            let mut families = book.families();
+            if let Some(needle) = contains.as_deref().map(str::to_lowercase) {
+                families.retain(|family| family.to_lowercase().contains(&needle));
+            }
+            families.sort();
+            let payload = serde_json::json!({
+                "source": &status.source,
+                "face_count": status.face_count,
+                "family_count": status.family_count,
+                "families": &families,
+                "contains": &contains,
+                "ninocut_fonts": &status.ninocut_fonts,
+                "sources": &status.sources,
+            });
+            if output.is_json() {
+                output.success("font.list", &payload)
+            } else {
+                println!(
+                    "fonts: {} - {} face(s), {} family(ies){}",
+                    status.source,
+                    status.face_count,
+                    status.family_count,
+                    contains
+                        .as_deref()
+                        .map(|value| format!("; contains '{value}' matches {}", families.len()))
+                        .unwrap_or_default()
+                );
+                if !families.is_empty() {
+                    println!("{}", families.join(", "));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+enum TextBoxArg {
+    Auto,
+    Fixed(ninocut_core::Vec2),
+}
+
+fn parse_text_box_arg(value: &str) -> Result<TextBoxArg, ErrorInfo> {
+    let trimmed = value.trim();
+    if trimmed.eq_ignore_ascii_case("auto") {
+        return Ok(TextBoxArg::Auto);
+    }
+    let size = crate::parse_vec2(trimmed, "box size")?;
+    if !(size.x > 0.0 && size.y > 0.0) {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "box size must be auto or W,H with positive finite numbers",
+        ));
+    }
+    Ok(TextBoxArg::Fixed(size))
+}
+
+fn dispatch_text(command: TextCommand, output: Output) -> Result<(), ErrorInfo> {
+    match command {
+        TextCommand::Measure {
+            content,
+            font_family,
+            font_size,
+            font_weight,
+            line_height,
+            letter_spacing,
+            align,
+            max_width,
+            box_size,
+            anchor,
+            anchor_mode,
+        } => {
+            let align = match align.as_str() {
+                "left" => ninocut_text::TextAlign::Left,
+                "center" => ninocut_text::TextAlign::Center,
+                "right" => ninocut_text::TextAlign::Right,
+                "justify" => ninocut_text::TextAlign::Justify,
+                other => {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!(
+                            "unknown text alignment `{other}`; use left, center, right, or justify"
+                        ),
+                    ));
+                }
+            };
+            let box_arg = parse_text_box_arg(&box_size)?;
+            let anchor = crate::parse_vec2(&anchor, "anchor")?;
+            let anchor_mode = anchor_mode.as_str();
+            if !matches!(anchor_mode, "legacy" | "pivot") {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("unknown anchor mode `{anchor_mode}`; use legacy or pivot"),
+                ));
+            }
+            let mut style = ninocut_text::TextStyle::new(font_family.clone(), font_size);
+            style.weight = ninocut_text::FontWeight::new(font_weight);
+            style.line_height = line_height;
+            style.letter_spacing = letter_spacing;
+            style.align = align;
+            style.max_width = max_width;
+            if let TextBoxArg::Fixed(size) = &box_arg {
+                if style.max_width.is_none() {
+                    style.max_width = Some(size.x);
+                }
+            }
+            style.validate().map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("text measure: {error}"),
+                )
+            })?;
+            let (book, _status) = load_fonts_result()?;
+            let mut renderer = ninocut_text::TextRenderer::new(book);
+            let layout = renderer.layout(&content, &style).map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("text measure: {error}"),
+                )
+            })?;
+            let (box_mode, box_width, box_height) = match &box_arg {
+                TextBoxArg::Fixed(size) => ("fixed", size.x, size.y),
+                TextBoxArg::Auto => {
+                    if content.is_empty() {
+                        ("auto", 0.0, 0.0)
+                    } else {
+                        let ceil_min_one = |value: f32| {
+                            if value.is_finite() {
+                                value.ceil().max(1.0)
+                            } else {
+                                1.0
+                            }
+                        };
+                        let measured_width = style.max_width.unwrap_or(layout.width);
+                        ("auto", ceil_min_one(measured_width), ceil_min_one(layout.height))
+                    }
+                }
+            };
+            let clipped_line_count = match &box_arg {
+                TextBoxArg::Fixed(_) => layout.clipped_line_count(box_height as f32),
+                TextBoxArg::Auto => 0,
+            };
+            let mut warnings = layout.warnings.clone();
+            if clipped_line_count > 0 {
+                warnings.push(ninocut_text::TextWarning::Clipped {
+                    hidden_lines: clipped_line_count,
+                });
+            }
+            let warnings_json = serde_json::to_value(&warnings).map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::Internal,
+                    format!("serialize text warnings: {error}"),
+                )
+            })?;
+            let layout_warnings_json =
+                serde_json::to_value(&layout.warnings).map_err(|error| {
+                    ErrorInfo::new(
+                        ErrorCode::Internal,
+                        format!("serialize layout warnings: {error}"),
+                    )
+                })?;
+            let lines_json = serde_json::to_value(&layout.lines).map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::Internal,
+                    format!("serialize text lines: {error}"),
+                )
+            })?;
+            let (local_x, local_y) = match anchor_mode {
+                "legacy" => (
+                    -2.0 * anchor.x * box_width,
+                    -2.0 * anchor.y * box_height,
+                ),
+                "pivot" => (-anchor.x * box_width, -anchor.y * box_height),
+                _ => {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!("unknown anchor mode `{anchor_mode}`; use legacy or pivot"),
+                    ));
+                }
+            };
+            let local_bounds = ninocut_core::Rect::new(local_x, local_y, box_width, box_height);
+            let payload = serde_json::json!({
+                "content": content,
+                "font_family": font_family,
+                "box": {
+                    "mode": box_mode,
+                    "width": box_width,
+                    "height": box_height,
+                    "measured_width": layout.width,
+                    "measured_height": layout.height,
+                },
+                "layout": {
+                    "width": layout.width,
+                    "height": layout.height,
+                    "line_count": layout.line_count(),
+                    "lines": &lines_json,
+                    "warnings": &layout_warnings_json,
+                },
+                "warnings": &warnings_json,
+                "clipped_line_count": clipped_line_count,
+                "clipped": clipped_line_count > 0,
+                "anchor_mode": anchor_mode,
+                "anchor": [anchor.x, anchor.y],
+                "local_bounds": &local_bounds,
+            });
+            if output.is_json() {
+                output.success("text.measure", &payload)
+            } else {
+                println!(
+                    "text: {} line(s), layout {:.2}x{:.2}, {} box {:.2}x{:.2}, clipped={} line(s), warnings={}, local_bounds=({:.2},{:.2},{:.2},{:.2})",
+                    layout.line_count(),
+                    layout.width,
+                    layout.height,
+                    box_mode,
+                    box_width,
+                    box_height,
+                    clipped_line_count,
+                    warnings_json.as_array().map_or(0, Vec::len),
+                    local_x,
+                    local_y,
+                    box_width,
+                    box_height
+                );
+                Ok(())
+            }
+        }
+    }
+}
+
 fn fonts_override_dir() -> Option<PathBuf> {
     std::env::var_os("NINOCUT_FONTS")
         .filter(|value| !value.is_empty())

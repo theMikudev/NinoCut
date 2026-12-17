@@ -800,9 +800,9 @@ pub enum AssetCommand {
         #[command(flatten)]
         project: ProjectArg,
     },
-    /// Copy a source file into the project asset folder and map an asset id (GIF/WebP images use their first frame).
+    /// Copy a source file into the project asset folder and map an asset id (GIF/WebP/JPEG images use their first frame/still).
     Import {
-        /// Source file to copy (png, gif, webp, glb, gltf, mp4, webm, avi, wav, mp3, or flac).
+        /// Source file to copy (png, gif, webp, jpg, jpeg, glb, gltf, mp4, webm, avi, wav, mp3, flac, ogg, or opus).
         source: PathBuf,
         /// Asset id to map.
         #[arg(long, value_name = "ID")]
@@ -883,6 +883,28 @@ pub enum AnimationCommand {
         #[command(subcommand)]
         command: AnimationModifierCommand,
     },
+    /// Evaluate one node's animation at a timeline frame/time without rendering.
+    Evaluate {
+        /// Target node id.
+        node: String,
+        /// Restrict evaluation to one animation clip on the node.
+        #[arg(long, value_name = "ID")]
+        clip: Option<String>,
+        /// Restrict values to one exact property path.
+        #[arg(long, value_name = "PATH")]
+        path: Option<String>,
+        /// Timeline frame index at the project frame rate or --fps.
+        #[arg(long, value_name = "FRAME", conflicts_with = "time")]
+        frame: Option<u64>,
+        /// Timeline time as rational seconds (NUM/DEN) or decimal seconds.
+        #[arg(long, value_name = "TIME", conflicts_with = "frame")]
+        time: Option<String>,
+        /// Frame rate for --frame as an integer or fraction (defaults to project fps).
+        #[arg(long, value_name = "RATE")]
+        fps: Option<String>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
 }
 
 impl AnimationCommand {
@@ -892,6 +914,7 @@ impl AnimationCommand {
             Self::Channel { command } => command.path(),
             Self::Keyframe { command } => command.path(),
             Self::Modifier { command } => command.path(),
+            Self::Evaluate { .. } => "animation.evaluate",
         }
     }
 }

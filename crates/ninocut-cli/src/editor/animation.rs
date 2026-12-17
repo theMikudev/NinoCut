@@ -12,8 +12,9 @@ use serde_json::json;
 
 use crate::editor::common::{
     anim_error, finish, load_project, optional_time, parse_anim_value, parse_clip_id,
-    parse_easing_arg, parse_node_id, parse_property_path, parse_rational_time, project_payload,
-    read_session_text_file, required_time, save_project, scene_error, ProjectArg,
+    parse_easing_arg, parse_frame_rate_arg, parse_node_id, parse_property_path,
+    parse_rational_time, project_payload, read_session_text_file, required_time, save_project,
+    scene_error, ProjectArg,
 };
 
 const MAX_IMPORT_JSON_BYTES: u64 = 16 * 1024 * 1024;
@@ -169,7 +170,171 @@ pub fn dispatch(
         AnimationCommand::Modifier { command } => {
             dispatch_modifier(command, session_id, output)
         }
+        AnimationCommand::Evaluate {
+            node,
+            clip,
+            path,
+            frame,
+            time,
+            fps,
+            project: project_arg,
+        } => dispatch_evaluate(
+            project_arg,
+            session_id,
+            &node,
+            clip,
+            path,
+            frame,
+            time,
+            fps,
+            output,
+        ),
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_evaluate(
+    project_arg: ProjectArg,
+    session_id: Option<&str>,
+    node: &str,
+    clip: Option<String>,
+    path: Option<String>,
+    frame: Option<u64>,
+    time: Option<String>,
+    fps: Option<String>,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    let (project_file, project) = load_project(project_arg.project, session_id)?;
+    let node_id = parse_node_id(node)?;
+    if project.scene.node(&node_id).is_none() {
+        return Err(ErrorInfo::new(
+            ErrorCode::NotFound,
+            format!("scene node `{node_id}` does not exist"),
+        ));
+    }
+    if frame.is_some() && time.is_some() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "--frame conflicts with --time; specify only one timeline position",
+        ));
+    }
+    let frame_rate = match fps.as_deref() {
+        Some(value) => parse_frame_rate_arg(value, "--fps")?,
+        None => project.fps,
+    };
+    let timeline_time = match time {
+        Some(value) => parse_rational_time(&value, "--time")?,
+        None => Time::from_frames(frame.unwrap_or(0), frame_rate),
+    };
+    let filter = path
+        .as_deref()
+        .map(parse_property_path)
+        .transpose()?;
+    let path_text = filter.as_ref().map(ToString::to_string);
+    let animated = !project.scene.animations_for(&node_id).is_empty();
+    let mut payload = project_payload(&project_file, session_id);
+    payload["node"] = json!(node_id.to_string());
+    payload["animated"] = json!(animated);
+    payload["path"] = json!(path_text.as_deref());
+
+    let human;
+    if let Some(clip_ref) = clip.as_deref() {
+        let clip_id = parse_clip_id(clip_ref)?;
+        let clip = find_clip(&project.scene, &node_id, &clip_id)?;
+        let local = clip.local_time(timeline_time).map_err(anim_error)?;
+        let active = local.is_some();
+        let mut values = serde_json::Map::new();
+        let local_time_json = match local {
+            Some(local_time) => {
+                let sample = clip.evaluate_local_time(local_time).map_err(anim_error)?;
+                for (path, value) in sample.iter() {
+                    if filter.as_ref().is_some_and(|wanted| wanted != path) {
+                        continue;
+                    }
+                    let serialized = serde_json::to_value(value).map_err(|error| {
+                        ErrorInfo::new(
+                            ErrorCode::Internal,
+                            format!("serialize evaluated animation value: {error}"),
+                        )
+                    })?;
+                    values.insert(path.to_string(), serialized);
+                }
+                serde_json::to_value(local_time).map_err(|error| {
+                    ErrorInfo::new(
+                        ErrorCode::Internal,
+                        format!("serialize clip local time: {error}"),
+                    )
+                })?
+            }
+            None => serde_json::Value::Null,
+        };
+        payload["clip_id"] = json!(clip_id.to_string());
+        payload["active"] = json!(active);
+        payload["clip"] = json!({
+            "id": clip_id.to_string(),
+            "name": clip.name,
+            "start": clip.start,
+            "duration": clip.duration,
+        });
+        payload["local_time"] = local_time_json;
+        payload["values"] = serde_json::Value::Object(values);
+        human = if active {
+            format!(
+                "node `{node_id}` clip `{clip_id}` active at local time {}/{} with {} value(s){}",
+                payload["local_time"]["numerator"].as_i64().unwrap_or(0),
+                payload["local_time"]["denominator"].as_i64().unwrap_or(1),
+                payload["values"].as_object().map_or(0, serde_json::Map::len),
+                path_text
+                    .as_deref()
+                    .map(|value| format!(" (path {value})"))
+                    .unwrap_or_default()
+            )
+        } else {
+            format!("node `{node_id}` clip `{clip_id}` is inactive at the requested timeline time")
+        };
+    } else {
+        let sample = project
+            .scene
+            .evaluate_node_animations(&node_id, timeline_time)
+            .map_err(scene_error)?;
+        let mut values = serde_json::Map::new();
+        for (path, value) in sample.iter() {
+            if filter.as_ref().is_some_and(|wanted| wanted != path) {
+                continue;
+            }
+            let serialized = serde_json::to_value(value).map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::Internal,
+                    format!("serialize evaluated animation value: {error}"),
+                )
+            })?;
+            values.insert(path.to_string(), serialized);
+        }
+        let time_json = serde_json::to_value(timeline_time).map_err(|error| {
+            ErrorInfo::new(
+                ErrorCode::Internal,
+                format!("serialize evaluated animation time: {error}"),
+            )
+        })?;
+        let frame_index = timeline_time.frame_at(frame_rate);
+        payload["time"] = time_json;
+        payload["frame"] = json!(frame_index);
+        payload["fps"] = json!(format!(
+            "{}/{}",
+            frame_rate.numerator, frame_rate.denominator
+        ));
+        payload["values"] = serde_json::Value::Object(values);
+        human = format!(
+            "node `{node_id}` at frame {frame_index} ({} fps) has {} value(s){}",
+            format!("{}/{}", frame_rate.numerator, frame_rate.denominator),
+            payload["values"].as_object().map_or(0, serde_json::Map::len),
+            path_text
+                .as_deref()
+                .map(|value| format!(" (path {value})"))
+                .unwrap_or_default()
+        );
+    }
+    finish(output, "animation.evaluate", payload, human)
 }
 
 fn dispatch_clip(

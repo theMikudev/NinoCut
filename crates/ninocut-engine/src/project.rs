@@ -240,7 +240,10 @@ impl Project {
                 .and_then(|extension| extension.to_str())
                 .unwrap_or_default()
                 .to_ascii_lowercase();
-            if matches!(extension.as_str(), "png" | "gif" | "webp") {
+            if matches!(
+                extension.as_str(),
+                "png" | "gif" | "webp" | "jpg" | "jpeg"
+            ) {
                 match asset_map.load_image(asset.clone(), &path) {
                     Ok(_) => {}
                     Err(error) => warnings.push(ProjectAssetWarning {
@@ -258,14 +261,14 @@ impl Project {
                 }
             } else if matches!(
                 extension.as_str(),
-                "mp4" | "webm" | "avi" | "wav" | "mp3" | "flac"
+                "mp4" | "webm" | "avi" | "wav" | "mp3" | "flac" | "ogg" | "opus"
             ) {
                 // Media assets are resolved lazily by the render/timeline media context.
             } else {
                 warnings.push(ProjectAssetWarning {
                     asset: asset.to_string(),
                     message: format!(
-                        "unsupported asset type `{extension}`; expected PNG, GIF, WebP, GLB, or glTF"
+                        "unsupported asset type `{extension}`; expected PNG, JPEG, GIF, WebP, GLB, or glTF"
                     ),
                 });
             }
@@ -456,6 +459,17 @@ mod tests {
             ninocut_codec::encode_webp(&webp_frame).unwrap(),
         )
         .unwrap();
+        let jpeg_frame = ninocut_codec::Frame::new(
+            2,
+            2,
+            vec![
+                200, 100, 50, 255, 10, 20, 30, 255, 200, 100, 50, 255, 10, 20, 30, 255,
+            ],
+        )
+        .unwrap();
+        let jpeg_bytes = ninocut_codec::encode_jpeg(&jpeg_frame, 90).unwrap();
+        std::fs::write(root.join("still.jpg"), &jpeg_bytes).unwrap();
+        std::fs::write(root.join("still.jpeg"), &jpeg_bytes).unwrap();
         for name in [
             "clip.mp4",
             "clip.webm",
@@ -463,6 +477,8 @@ mod tests {
             "tone.wav",
             "tone.mp3",
             "tone.flac",
+            "tone.ogg",
+            "tone.opus",
         ] {
             std::fs::write(root.join(name), b"placeholder").unwrap();
         }
@@ -472,12 +488,16 @@ mod tests {
         for (id, name) in [
             ("gif", "anim.gif"),
             ("webp", "still.webp"),
+            ("jpg", "still.jpg"),
+            ("jpeg", "still.jpeg"),
             ("mp4", "clip.mp4"),
             ("webm", "clip.webm"),
             ("avi", "clip.avi"),
             ("wav", "tone.wav"),
             ("mp3", "tone.mp3"),
             ("flac", "tone.flac"),
+            ("ogg", "tone.ogg"),
+            ("opus", "tone.opus"),
             ("font", "font.ttf"),
         ] {
             project
@@ -486,15 +506,23 @@ mod tests {
         }
 
         let (assets, warnings) = project.load_assets(&root);
-        assert_eq!(assets.images().count(), 2);
+        assert_eq!(assets.images().count(), 4);
         assert_eq!(warnings.len(), 1, "unexpected warnings: {warnings:?}");
         assert_eq!(warnings[0].asset, "font");
         assert!(!warnings[0].message.contains("unsupported asset type `mp4`"));
-        assert!(warnings[0].message.contains("expected PNG, GIF, WebP, GLB, or glTF"));
+        assert!(!warnings[0].message.contains("unsupported asset type `ogg`"));
+        assert!(!warnings[0].message.contains("unsupported asset type `opus`"));
+        assert!(warnings[0].message.contains("expected PNG, JPEG, GIF, WebP, GLB, or glTF"));
         let gif = assets.image(&AssetId::new("gif").unwrap()).unwrap();
         assert_eq!(gif.pixel(0, 0), Some([0, 0, 0, 255]));
         let webp = assets.image(&AssetId::new("webp").unwrap()).unwrap();
         assert_eq!(webp.pixel(0, 0), Some([12, 34, 56, 200]));
+        let jpg = assets.image(&AssetId::new("jpg").unwrap()).unwrap();
+        assert_eq!((jpg.width(), jpg.height()), (2, 2));
+        assert_eq!(jpg.pixel(0, 0).unwrap()[3], 255);
+        let jpeg = assets.image(&AssetId::new("jpeg").unwrap()).unwrap();
+        assert_eq!((jpeg.width(), jpeg.height()), (2, 2));
+        assert_eq!(jpeg.pixel(0, 0).unwrap()[3], 255);
         let _ = std::fs::remove_dir_all(root);
     }
 }

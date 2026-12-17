@@ -89,6 +89,18 @@ pub enum Command {
         command: CodecCommand,
     },
 
+    /// List font families from the render font source (global, no session).
+    Font {
+        #[command(subcommand)]
+        command: FontCommand,
+    },
+
+    /// Measure text layout without rasterizing (global, no session).
+    Text {
+        #[command(subcommand)]
+        command: TextCommand,
+    },
+
     /// Manage projects.
     Project {
         #[command(subcommand)]
@@ -349,6 +361,8 @@ impl Command {
             Self::Logs { .. } => "logs",
             Self::Ai { command } => command.path(),
             Self::Codec { command } => command.path(),
+            Self::Font { command } => command.path(),
+            Self::Text { command } => command.path(),
             Self::Project { command } => command.path(),
             Self::Node { command } => command.path(),
             Self::Asset { command } => command.path(),
@@ -519,7 +533,7 @@ impl AiCommand {
 /// Native codec commands.
 #[derive(Debug, Subcommand)]
 pub enum CodecCommand {
-    /// Identify a PNG, GIF, WebP, WAV, MP3, FLAC, or media container or PNG sequence directory.
+    /// Identify a PNG, GIF, WebP, JPEG, WAV, MP3, FLAC, Ogg, or media container or PNG sequence directory.
     Probe {
         /// File or directory to inspect.
         path: PathBuf,
@@ -620,15 +634,15 @@ pub enum CodecCommand {
         audio: Option<PathBuf>,
     },
 
-    /// Decode an MJPEG AVI, native MP4/WebM, animated GIF, or WebP into a PNG sequence.
+    /// Decode an MJPEG AVI, native MP4/WebM, animated GIF, WebP, or JPEG into a PNG sequence.
     Frames {
-        /// Source AVI, MP4, WebM, GIF, or WebP file.
+        /// Source AVI, MP4, WebM, GIF, WebP, or JPEG file.
         input: PathBuf,
 
         /// Destination frame directory.
         output: PathBuf,
 
-        /// Optional destination WAV for the source's PCM audio stream (not supported for GIF/WebP).
+        /// Optional destination WAV for the source's PCM audio stream (not supported for GIF/WebP/JPEG).
         #[arg(long, value_name = "FILE")]
         audio: Option<PathBuf>,
     },
@@ -661,6 +675,49 @@ pub enum CodecCommand {
         /// Emit a single-play GIF without the infinite loop extension.
         #[arg(long)]
         once: bool,
+    },
+
+    /// Convert a PNG still to JPEG, or decode a JPEG still to PNG.
+    Jpeg {
+        /// Source PNG or JPEG file.
+        input: PathBuf,
+
+        /// Destination JPEG (.jpg/.jpeg) or PNG file (must pair with the source format).
+        output: PathBuf,
+
+        /// JPEG quality 1..=100 (encode only; default 85).
+        #[arg(long, default_value_t = 85, value_name = "QUALITY")]
+        quality: u8,
+    },
+
+    /// Encode PCM16 WAV to Ogg Opus, or decode Ogg Opus/Vorbis to PCM16 WAV.
+    Ogg {
+        /// Source WAV or Ogg (.ogg/.opus) file.
+        input: PathBuf,
+
+        /// Destination Ogg Opus (.ogg/.opus) or WAV file (must pair with the source format).
+        output: PathBuf,
+
+        /// Opus quality 1..=100 (encode only; default 80).
+        #[arg(long, default_value_t = 80, value_name = "QUALITY")]
+        quality: u8,
+    },
+
+    /// Convert a still image or audio file; output extension selects the target format.
+    Convert {
+        /// Source media file (image: PNG/JPEG/WebP/GIF first frame; audio: WAV/MP3/FLAC/Ogg Opus/Vorbis).
+        input: PathBuf,
+
+        /// Destination media file (image: .png/.jpg/.jpeg/.webp; audio: .wav/.mp3/.flac/.ogg/.opus).
+        output: PathBuf,
+
+        /// Quality 1..=100 for JPEG (default 85) or Ogg Opus (default 80) targets only.
+        #[arg(long, value_name = "QUALITY")]
+        quality: Option<u8>,
+
+        /// Bitrate in kbps for MP3 targets only (32..=320, default 192).
+        #[arg(long, value_name = "KBPS")]
+        bitrate: Option<u32>,
     },
 
     /// Convert a PNG still to lossless WebP, or decode a WebP first frame to PNG.
@@ -707,9 +764,100 @@ impl CodecCommand {
             Self::Frames { .. } => "codec.frames",
             Self::Apng { .. } => "codec.apng",
             Self::Gif { .. } => "codec.gif",
+            Self::Jpeg { .. } => "codec.jpeg",
+            Self::Ogg { .. } => "codec.ogg",
+            Self::Convert { .. } => "codec.convert",
             Self::Webp { .. } => "codec.webp",
             Self::Mp3 { .. } => "codec.mp3",
             Self::Flac { .. } => "codec.flac",
+        }
+    }
+}
+
+/// Global font inspection commands.
+#[derive(Debug, Subcommand)]
+pub enum FontCommand {
+    /// List font families from the render font source (global, no session).
+    List {
+        /// Case-insensitive substring filter applied to family names.
+        #[arg(long, value_name = "TEXT")]
+        contains: Option<String>,
+    },
+}
+
+impl FontCommand {
+    fn path(&self) -> &'static str {
+        match self {
+            Self::List { .. } => "font.list",
+        }
+    }
+}
+
+/// Global text layout/measurement commands.
+#[derive(Debug, Subcommand)]
+pub enum TextCommand {
+    /// Measure text layout and effective box without rasterizing or writing files.
+    Measure {
+        /// Text content to lay out.
+        #[arg(long, value_name = "TEXT")]
+        content: String,
+
+        /// Font family, comma-separated fallback list, or weight-suffix alias.
+        #[arg(long, default_value = "sans-serif", value_name = "FAMILY")]
+        font_family: String,
+
+        /// Font size in pixels (> 0).
+        #[arg(long, default_value_t = 16.0, value_name = "PX", allow_hyphen_values = true)]
+        font_size: f32,
+
+        /// Numeric CSS font weight 1..=1000.
+        #[arg(long, default_value_t = 400, value_name = "N")]
+        font_weight: u16,
+
+        /// Line-height multiplier (> 0).
+        #[arg(long, default_value_t = 1.2, value_name = "FACTOR", allow_hyphen_values = true)]
+        line_height: f32,
+
+        /// Extra glyph advance spacing in pixels.
+        #[arg(long, default_value_t = 0.0, value_name = "PX", allow_hyphen_values = true)]
+        letter_spacing: f32,
+
+        /// Horizontal alignment: left, center, right, or justify.
+        #[arg(
+            long,
+            default_value = "left",
+            value_name = "ALIGN",
+            value_parser = clap::builder::PossibleValuesParser::new(["left", "center", "right", "justify"])
+        )]
+        align: String,
+
+        /// Optional wrap width in pixels (> 0).
+        #[arg(long, value_name = "PX", allow_hyphen_values = true)]
+        max_width: Option<f32>,
+
+        /// Effective box: auto or fixed W,H (W and H > 0).
+        #[arg(long, default_value = "auto", value_name = "AUTO|W,H")]
+        box_size: String,
+
+        /// Anchor coordinates as x,y.
+        #[arg(long, default_value = "0,0", value_name = "X,Y", allow_hyphen_values = true)]
+        anchor: String,
+
+        /// Anchor semantics: legacy (default) or pivot.
+        #[arg(
+            long,
+            default_value = "legacy",
+            value_name = "MODE",
+            value_parser = clap::builder::PossibleValuesParser::new(["legacy", "pivot"])
+        )]
+        anchor_mode: String,
+    },
+}
+
+impl TextCommand {
+    fn path(&self) -> &'static str {
+        match self {
+            Self::Measure { .. } => "text.measure",
         }
     }
 }
@@ -1019,14 +1167,14 @@ impl SessionCommand {
 pub enum RenderCommand {
     /// Start rendering a project.
     ///
-    /// Output format follows the --output extension: .mp4 (H.264 with AAC-LC or PCM audio), .webm (VP9 with Opus audio), .gif (animated silent GIF, looping forever), .webp (lossless still, one frame), or .png (still, one frame). GIF and WebP image assets use their first frame when loaded into scenes.
+    /// Output format follows the --output extension: .mp4 (H.264 with AAC-LC or PCM audio), .webm (VP9 with Opus audio), .gif (animated silent GIF, looping forever), .webp (lossless still, one frame), .jpg/.jpeg (JPEG still, one frame), or .png (still, one frame). GIF/WebP/JPEG image assets use their first frame/still when loaded into scenes.
     /// File size expectations: final-quality native H.264 baseline is high-bitrate (1080p60 for 10 seconds can exceed 100 MB). Reduce size with --quality preview/draft, --video-quality 50..70, --encoding-preset web, and --audio-bitrate.
     /// Linear-light opacity: 0.20 linear alpha of white over black encodes to about #7c7c7c (~50% sRGB brightness), not 20%.
     Start {
         /// Project or scene file to render. Defaults to the open session.
         project: Option<PathBuf>,
 
-        /// Output file (.mp4, .png, .gif, .webm, or .webp). Format is chosen by extension.
+        /// Output file (.mp4, .png, .jpg, .jpeg, .gif, .webm, or .webp). Format is chosen by extension.
         #[arg(long, value_name = "PATH")]
         output: Option<PathBuf>,
 
@@ -1086,7 +1234,7 @@ pub enum RenderCommand {
         #[arg(long, visible_alias = "fail-on-warning")]
         strict_warnings: bool,
 
-        /// Override H.264/VP9 video quality 1..=100 (higher is better/larger).
+        /// Override H.264/VP9 video quality or JPEG still quality 1..=100 (higher is better/larger).
         #[arg(long, value_name = "1..=100")]
         video_quality: Option<u8>,
 

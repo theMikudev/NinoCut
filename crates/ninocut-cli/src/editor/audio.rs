@@ -229,6 +229,9 @@ fn decode_audio_for_analysis(
         ContainerFormat::Flac => ninocut_codec::decode_flac(bytes)
             .map(|audio| (audio, "flac"))
             .map_err(crate::codec_error),
+        ContainerFormat::Ogg => ninocut_codec::decode_ogg(bytes)
+            .map(|audio| (audio, "ogg"))
+            .map_err(crate::codec_error),
         ContainerFormat::Mp4 => {
             let (_, audio) = ninocut_codec::decode_native_mp4(bytes).map_err(crate::codec_error)?;
             let audio = audio.ok_or_else(|| {
@@ -275,7 +278,7 @@ fn decode_audio_for_analysis(
         other => Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!(
-                "unsupported audio container {:?}; audio analyze supports WAV, MP3, FLAC, MP4, AVI, and WebM audio streams",
+                "unsupported audio container {:?}; audio analyze supports WAV, MP3, FLAC, Ogg Opus/Vorbis, MP4, AVI, and WebM audio streams",
                 other
             ),
         )),

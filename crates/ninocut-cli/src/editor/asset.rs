@@ -17,10 +17,11 @@ use crate::output::Output;
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const SUPPORTED_ASSET_EXTENSIONS: &[&str] = &[
-    "png", "gif", "webp", "glb", "gltf", "mp4", "webm", "avi", "wav", "mp3", "flac",
+    "png", "gif", "webp", "jpg", "jpeg", "glb", "gltf", "mp4", "webm", "avi", "wav", "mp3",
+    "flac", "ogg", "opus",
 ];
 const SUPPORTED_ASSET_EXTENSION_LIST: &str =
-    "png, gif, webp, glb, gltf, mp4, webm, avi, wav, mp3, or flac";
+    "png, gif, webp, jpg, jpeg, glb, gltf, mp4, webm, avi, wav, mp3, flac, ogg, or opus";
 
 fn extension_of(path: &str) -> Option<String> {
     Path::new(path)
@@ -34,6 +35,7 @@ fn asset_kind(relative: &str) -> &'static str {
         Some("png") => "image",
         Some("gif") => "image_gif",
         Some("webp") => "image_webp",
+        Some("jpg" | "jpeg") => "image_jpeg",
         Some("glb" | "gltf") => "mesh",
         Some("mp4") => "video_mp4",
         Some("webm") => "video_webm",
@@ -41,6 +43,8 @@ fn asset_kind(relative: &str) -> &'static str {
         Some("wav") => "audio_wav",
         Some("mp3") => "audio_mp3",
         Some("flac") => "audio_flac",
+        Some("ogg") => "audio_ogg",
+        Some("opus") => "audio_opus",
         _ => "unsupported",
     }
 }
