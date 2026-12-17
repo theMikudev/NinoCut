@@ -9,6 +9,7 @@ use std::fmt;
 use std::io;
 
 pub mod assets;
+pub mod audio_tools;
 mod cache;
 mod html_bridge;
 pub mod html_export;
@@ -20,6 +21,10 @@ pub mod render;
 pub mod timeline;
 
 pub use assets::AssetMap;
+pub use audio_tools::{
+    analyze_audio, normalize_to_lufs, synthesize, to_timeline_buffer, AudioAnalysis,
+    NormalizeReport, SfxPreset, SynthSource, SynthSpec, Waveform,
+};
 pub use html_bridge::{
     html_node_has_element, materialize_html, materialize_html_report, materialize_html_system,
     HtmlStates,

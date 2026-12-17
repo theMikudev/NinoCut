@@ -244,8 +244,17 @@ impl TimelineAudioBuffer {
 pub struct TimelineAudioMix {
     pub sample_rate: u32,
     pub channels: u16,
-    /// Interleaved stereo f32 samples.
+    /// Interleaved stereo f32 samples after final clamping to -1..=1.
     pub samples: Vec<f32>,
+    /// Maximum absolute accumulated output sample observed before the final
+    /// per-addition clamp to -1..=1. Values above 1.0 indicate that at least
+    /// one clip addition was clamped.
+    pub pre_clamp_peak: f32,
+    /// Number of stereo output samples whose accumulated sum fell outside
+    /// -1..=1 at a clip-addition step. Each clipping addition to a sample is
+    /// counted, so a sample can be counted more than once when several clips
+    /// keep pushing it outside the range.
+    pub clipped_samples: usize,
     pub mixed_clips: usize,
     pub warnings: Vec<RenderWarning>,
 }
@@ -335,6 +344,8 @@ where
         .checked_mul(usize::from(TIMELINE_AUDIO_CHANNELS))
         .ok_or_else(|| EngineError::invalid("timeline audio mix is too large"))?;
     let mut mix = vec![0.0f32; sample_count];
+    let mut pre_clamp_peak = 0.0f32;
+    let mut clipped_samples = 0usize;
     let mut mixed_clips = 0usize;
     let mut warnings = Vec::new();
 
@@ -515,8 +526,19 @@ where
                 let gain = clip_gain * track_gain * fade;
                 let left = (left * gain * left_pan).clamp(-1.0, 1.0);
                 let right = (right * gain * right_pan).clamp(-1.0, 1.0);
-                mix[base] = (mix[base] + left).clamp(-1.0, 1.0);
-                mix[last] = (mix[last] + right).clamp(-1.0, 1.0);
+                let left_sum = mix[base] + left;
+                let right_sum = mix[last] + right;
+                pre_clamp_peak = pre_clamp_peak
+                    .max(left_sum.abs())
+                    .max(right_sum.abs());
+                if left_sum < -1.0 || left_sum > 1.0 {
+                    clipped_samples += 1;
+                }
+                if right_sum < -1.0 || right_sum > 1.0 {
+                    clipped_samples += 1;
+                }
+                mix[base] = left_sum.clamp(-1.0, 1.0);
+                mix[last] = right_sum.clamp(-1.0, 1.0);
             }
             mixed_clips += 1;
         }
@@ -526,6 +548,8 @@ where
         sample_rate: TIMELINE_AUDIO_SAMPLE_RATE,
         channels: TIMELINE_AUDIO_CHANNELS,
         samples: mix,
+        pre_clamp_peak,
+        clipped_samples,
         mixed_clips,
         warnings,
     }))
@@ -773,6 +797,71 @@ mod tests {
         .expect("panned mix");
         assert!(mix.samples[0].abs() < 1.0e-6);
         assert!((mix.samples[1] - expected_base * 0.25).abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn mixer_reports_clean_and_clipped_metrics() {
+        use super::{mix_timeline_audio, TimelineAudioBuffer};
+
+        let timeline = tone_timeline();
+        let clean = mix_timeline_audio(
+            &timeline,
+            Time::ZERO,
+            Time::new(1, 1).unwrap(),
+            |_| Some(TimelineAudioBuffer::new(48_000, 1, vec![10_000i16; 48_000])),
+        )
+        .unwrap()
+        .expect("clean mix");
+        let observed_peak = clean
+            .samples
+            .iter()
+            .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+        assert_eq!(clean.clipped_samples, 0);
+        assert!((clean.pre_clamp_peak - observed_peak).abs() < 1.0e-6);
+        assert!(clean.pre_clamp_peak <= 1.0);
+
+        let mut clipped_timeline =
+            Timeline::new(FrameRate::new(30, 1).unwrap(), Time::new(1, 1).unwrap()).unwrap();
+        for index in 0..2 {
+            let mut track = Track::new(
+                TrackId::new(format!("audio-{index}")).unwrap(),
+                "Audio",
+                TrackKind::Audio,
+            );
+            let mut clip = TimelineClip::new(
+                ClipId::new(format!("clip-{index}")).unwrap(),
+                "Clip",
+                ClipKind::Audio,
+                Time::ZERO,
+                Time::new(1, 1).unwrap(),
+            )
+            .with_asset(AssetId::new(format!("tone-{index}.wav")).unwrap());
+            clip.fade_in = Time::ZERO;
+            clip.fade_out = Time::ZERO;
+            track.clips.push(clip);
+            clipped_timeline.add_track(track).unwrap();
+        }
+        let clipped = mix_timeline_audio(
+            &clipped_timeline,
+            Time::ZERO,
+            Time::new(1, 1).unwrap(),
+            |_| {
+                Some(TimelineAudioBuffer::new(
+                    48_000,
+                    2,
+                    vec![i16::MAX; 48_000 * 2],
+                ))
+            },
+        )
+        .unwrap()
+        .expect("clipped mix");
+        assert_eq!(clipped.mixed_clips, 2);
+        // The first clip sums to 0.99997 (inside range); the second clip pushes
+        // every stereo output sample beyond 1.0, so each addition counts once.
+        assert_eq!(clipped.clipped_samples, 48_000 * 2);
+        assert!(clipped.pre_clamp_peak > 1.9);
+        assert!(clipped.samples.iter().all(|sample| (*sample - 1.0).abs() < 1.0e-6));
+        assert!(clipped.to_pcm16().iter().all(|sample| *sample == i16::MAX));
     }
 
     #[test]
