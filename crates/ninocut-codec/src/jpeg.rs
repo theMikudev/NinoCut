@@ -1,10 +1,12 @@
-//! Native JPEG still encoder/decoder on top of pure-Rust `jpeg-encoder` and
-//! `jpeg-decoder`.
+//! Native JPEG still encoder/decoder on top of pure-Rust `jpeg-encoder`,
+//! `jpeg-decoder`, and `zune-jpeg`.
 //!
-//! Decoding returns RGBA8: 8-bit grayscale (L8) and RGB24 JPEGs are expanded
-//! with alpha 255. CMYK32 and 16-bit grayscale (L16) JPEGs are rejected with a
-//! typed `unsupported` error. JPEG has no alpha channel, so encoding discards
-//! the input alpha and produces an opaque image.
+//! Decoding returns RGBA8 with alpha 255: 8-bit grayscale (L8) and RGB24 are
+//! decoded by `jpeg-decoder`, 16-bit/12-bit grayscale lossless JPEG (L16) is
+//! decoded by `jpeg-decoder` and scaled to 8-bit luma, and CMYK/YCCK JPEGs are
+//! decoded with `zune-jpeg` (honoring Adobe APP14 inversion and transform) and
+//! converted to RGB. JPEG has no alpha channel, so encoding discards the input
+//! alpha and produces an opaque image.
 
 use std::io::Cursor;
 
@@ -99,9 +101,10 @@ pub fn encode_jpeg(frame: &Frame, quality: u8) -> Result<Vec<u8>, CodecError> {
 ///
 /// Inputs are bounded to 256 MiB and decoded dimensions to 16,384 pixels per
 /// side, 64 Mi pixels, and 256 MiB RGBA output. Malformed input returns
-/// `CodecError::Decode`; resource-limit violations and unsupported pixel
-/// formats (CMYK32, L16) return `CodecError::Unsupported`. Grayscale (L8) and
-/// RGB24 inputs are expanded with alpha 255.
+/// `CodecError::Decode` and resource-limit violations return
+/// `CodecError::Unsupported`. Grayscale (L8), RGB24, CMYK/YCCK (converted to
+/// RGB with Adobe APP14 handling), and 12/16-bit lossless grayscale (L16,
+/// scaled to 8-bit) are decoded with alpha 255.
 pub fn decode_jpeg(bytes: &[u8]) -> Result<Frame, CodecError> {
     validate_input_len(bytes.len())?;
     let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
@@ -115,22 +118,44 @@ pub fn decode_jpeg(bytes: &[u8]) -> Result<Frame, CodecError> {
     let height = u32::from(info.height);
     let pixels = validate_dimensions(width, height).map_err(map_dimension_limit_error)?;
     let pixel_format = info.pixel_format;
-    match pixel_format {
-        PixelFormat::RGB24 | PixelFormat::L8 => {}
-        PixelFormat::L16 | PixelFormat::CMYK32 => {
-            return Err(CodecError::Unsupported(format!(
-                "JPEG pixel format {pixel_format:?} is not supported"
-            )));
-        }
-    }
-    let decoded = decoder
-        .decode()
-        .map_err(|error| CodecError::Decode(format!("JPEG decode failed: {error}")))?;
     let pixel_count = usize::try_from(pixels)
         .map_err(|_| CodecError::Unsupported("JPEG pixel count exceeds memory".to_string()))?;
     let output_bytes = pixel_count
         .checked_mul(4)
         .ok_or_else(|| CodecError::Unsupported("JPEG output size overflows".to_string()))?;
+
+    if pixel_format == PixelFormat::CMYK32 {
+        return decode_cmyk_jpeg(bytes, width, height);
+    }
+
+    let decoded = decoder
+        .decode()
+        .map_err(|error| CodecError::Decode(format!("JPEG decode failed: {error}")))?;
+    if pixel_format == PixelFormat::L16 {
+        let precision = jpeg_sof_precision(bytes)?;
+        if !(9..=16).contains(&precision) {
+            return Err(CodecError::Decode(format!(
+                "JPEG L16 frame has invalid sample precision {precision}"
+            )));
+        }
+        let expected = pixel_count
+            .checked_mul(2)
+            .ok_or_else(|| CodecError::Unsupported("JPEG L16 size overflows".to_string()))?;
+        if decoded.len() != expected {
+            return Err(CodecError::Decode(
+                "JPEG L16 buffer size is inconsistent".to_string(),
+            ));
+        }
+        let mut rgba = Vec::with_capacity(output_bytes);
+        for sample in decoded.chunks_exact(2) {
+            let value = u16::from_ne_bytes([sample[0], sample[1]]);
+            let gray = scale_lossless_sample(value, precision);
+            rgba.extend_from_slice(&[gray, gray, gray, 255]);
+        }
+        return Frame::new(width, height, rgba)
+            .map_err(|error| CodecError::Decode(error.to_string()));
+    }
+
     let mut rgba = Vec::with_capacity(output_bytes);
     match pixel_format {
         PixelFormat::L8 => {
@@ -157,12 +182,135 @@ pub fn decode_jpeg(bytes: &[u8]) -> Result<Frame, CodecError> {
             }
         }
         PixelFormat::L16 | PixelFormat::CMYK32 => {
-            return Err(CodecError::Unsupported(format!(
-                "JPEG pixel format {pixel_format:?} is not supported"
+            return Err(CodecError::Decode(format!(
+                "JPEG pixel format {pixel_format:?} was handled inconsistently"
             )));
         }
     }
     Frame::new(width, height, rgba).map_err(|error| CodecError::Decode(error.to_string()))
+}
+
+fn decode_cmyk_jpeg(bytes: &[u8], width: u32, height: u32) -> Result<Frame, CodecError> {
+    use zune_jpeg::zune_core::bytestream::ZCursor;
+    use zune_jpeg::zune_core::colorspace::ColorSpace;
+    use zune_jpeg::zune_core::options::DecoderOptions;
+    use zune_jpeg::JpegDecoder;
+
+    let max_side = usize::try_from(MAX_JPEG_DIMENSION)
+        .map_err(|_| CodecError::Unsupported("JPEG side limit exceeds memory".to_string()))?;
+    let options = DecoderOptions::default()
+        .jpeg_set_out_colorspace(ColorSpace::RGBA)
+        .set_strict_mode(true)
+        .set_use_unsafe(false)
+        .set_max_width(max_side)
+        .set_max_height(max_side);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+    decoder
+        .decode_headers()
+        .map_err(|error| CodecError::Decode(format!("JPEG decode failed: {error}")))?;
+    let dimensions = decoder
+        .dimensions()
+        .ok_or_else(|| CodecError::Decode("JPEG CMYK has no dimensions".to_string()))?;
+    if dimensions != (width as usize, height as usize) {
+        return Err(CodecError::Decode(
+            "JPEG CMYK dimensions are inconsistent".to_string(),
+        ));
+    }
+    let expected = usize::try_from(width)
+        .ok()
+        .and_then(|width| {
+            usize::try_from(height)
+                .ok()
+                .and_then(|height| width.checked_mul(height))
+        })
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| CodecError::Unsupported("JPEG CMYK size overflows".to_string()))?;
+    if decoder.output_buffer_size() != Some(expected) {
+        return Err(CodecError::Decode(
+            "JPEG CMYK output buffer size is inconsistent".to_string(),
+        ));
+    }
+    let mut rgba = vec![0u8; expected];
+    decoder
+        .decode_into(&mut rgba)
+        .map_err(|error| CodecError::Decode(format!("JPEG decode failed: {error}")))?;
+    for pixel in rgba.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+    Frame::new(width, height, rgba).map_err(|error| CodecError::Decode(error.to_string()))
+}
+
+fn jpeg_sof_precision(bytes: &[u8]) -> Result<u8, CodecError> {
+    if bytes.len() < 2 || bytes[0] != 0xff || bytes[1] != 0xd8 {
+        return Err(CodecError::Decode(
+            "JPEG SOF precision requires a JPEG stream".to_string(),
+        ));
+    }
+    let mut offset = 2usize;
+    while offset < bytes.len() {
+        if bytes[offset] != 0xff {
+            return Err(CodecError::Decode(
+                "JPEG marker stream is malformed".to_string(),
+            ));
+        }
+        while offset < bytes.len() && bytes[offset] == 0xff {
+            offset += 1;
+        }
+        if offset >= bytes.len() {
+            return Err(CodecError::Decode(
+                "JPEG marker stream is truncated".to_string(),
+            ));
+        }
+        let marker = bytes[offset];
+        offset += 1;
+        if marker == 0xd9 {
+            return Err(CodecError::Decode(
+                "JPEG ended before its frame header".to_string(),
+            ));
+        }
+        if marker == 0xd8
+            || marker == 0x01
+            || (0xd0..=0xd7).contains(&marker)
+        {
+            continue;
+        }
+        if offset + 2 > bytes.len() {
+            return Err(CodecError::Decode(
+                "JPEG segment length is truncated".to_string(),
+            ));
+        }
+        let length = usize::from(u16::from_be_bytes([bytes[offset], bytes[offset + 1]]));
+        if length < 2 || offset + length > bytes.len() {
+            return Err(CodecError::Decode(
+                "JPEG segment length is invalid".to_string(),
+            ));
+        }
+        let is_sof = (0xc0..=0xcf).contains(&marker)
+            && !matches!(marker, 0xc4 | 0xc8 | 0xcc);
+        if is_sof {
+            if length < 3 {
+                return Err(CodecError::Decode(
+                    "JPEG frame header is too short".to_string(),
+                ));
+            }
+            return Ok(bytes[offset + 2]);
+        }
+        if marker == 0xda {
+            return Err(CodecError::Decode(
+                "JPEG scan appeared before its frame header".to_string(),
+            ));
+        }
+        offset += length;
+    }
+    Err(CodecError::Decode(
+        "JPEG has no frame header".to_string(),
+    ))
+}
+
+fn scale_lossless_sample(value: u16, precision: u8) -> u8 {
+    let maximum = (1u32 << precision) - 1;
+    let clamped = u32::from(value).min(maximum);
+    ((clamped * 255 + maximum / 2) / maximum) as u8
 }
 
 /// Probe JPEG metadata without decoding the pixel buffer.
