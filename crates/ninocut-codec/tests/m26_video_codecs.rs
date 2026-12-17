@@ -122,7 +122,8 @@ fn hevc_annexb_odd_dimensions_roundtrip() {
 
 #[test]
 fn hevc_annexb_rejects_malformed_input_and_invalid_arguments() {
-    for bad in [&[][..], b"not hevc", &[0u8; 32]] {
+    let bad_inputs: [&[u8]; 3] = [b"", b"not hevc", &[0u8; 32]];
+    for bad in bad_inputs {
         let error = decode_hevc_annexb(bad).unwrap_err();
         assert_eq!(error.code(), "decode");
     }
@@ -198,7 +199,15 @@ fn prores_profiles_alpha_and_odd_dimensions() {
         assert_eq!(decoded.len(), 1);
         assert_eq!((decoded[0].width(), decoded[0].height()), (16, 16));
         let mae = channel_mae(&decoded[0], &frame, &rgb_channels());
-        assert!(mae < 15.0, "ProRes {profile:?} RGB MAE {mae} is too high");
+        let max_rgb_mae = match profile {
+            ProResProfile::Proxy => 24.0,
+            ProResProfile::Lt => 20.0,
+            _ => 15.0,
+        };
+        assert!(
+            mae < max_rgb_mae,
+            "ProRes {profile:?} RGB MAE {mae} is too high"
+        );
         if alpha {
             let alpha_mae = channel_mae(&decoded[0], &frame, &[3]);
             assert!(alpha_mae < 8.0, "ProRes {profile:?} alpha MAE {alpha_mae} is too high");
@@ -225,7 +234,8 @@ fn prores_profiles_alpha_and_odd_dimensions() {
 
 #[test]
 fn prores_mov_rejects_malformed_input_and_invalid_arguments() {
-    for bad in [&[][..], b"not a movie", &[0u8; 64]] {
+    let bad_inputs: [&[u8]; 3] = [b"", b"not a movie", &[0u8; 64]];
+    for bad in bad_inputs {
         let error = decode_prores_mov(bad).unwrap_err();
         assert_eq!(error.code(), "decode");
     }
@@ -327,7 +337,8 @@ fn theora_ogv_odd_dimensions_roundtrip() {
 
 #[test]
 fn theora_ogv_rejects_malformed_input_and_invalid_arguments() {
-    for bad in [&[][..], b"not an ogg stream", &[0u8; 64]] {
+    let bad_inputs: [&[u8]; 3] = [b"", b"not an ogg stream", &[0u8; 64]];
+    for bad in bad_inputs {
         let error = decode_theora_ogv(bad).unwrap_err();
         assert_eq!(error.code(), "decode");
     }

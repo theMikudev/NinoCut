@@ -1494,7 +1494,7 @@ fn parse_mov(bytes: &[u8]) -> Result<ParsedMov, CodecError> {
         ));
     }
     let parsed_moov = parse_moov(bytes, moov_start, moov_end)?;
-    let mut track = parsed_moov.track.ok_or_else(|| {
+    let track = parsed_moov.track.ok_or_else(|| {
         CodecError::Decode("QuickTime movie has no ProRes video track".to_string())
     })?;
     if track.width == 0
