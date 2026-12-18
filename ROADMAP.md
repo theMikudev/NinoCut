@@ -8,7 +8,7 @@
 > rasterization, resources, schemas, and the local daemon are implemented.
 > Clean Windows validation runs on GitHub-hosted `windows-latest`, context-free
 > audits passed after fixes, and code signing is waived by user decision
-> (2026-12-15). Post-1.0 milestones M12-M28 are implemented: concurrent
+> (2026-12-15). Post-1.0 milestones M12-M29 are implemented: concurrent
 > sessions, the HTML/CSS-only bridge, native codecs, the bundled offline
 > TTS/STT runtime; M16 release-artifact scope and M17 repository presentation
 > and GitHub automation; M18 current-frame HTML export with per-node raster
@@ -52,6 +52,9 @@
 > HE-AAC muxing are not implemented; 3D GPU `fragments_written` and
 > `triangles_culled` remain unavailable (0); unbounded nested 2D effect groups
 > still use full-target GPU scratch.
+> and M29 node plugin effect parameter keyframes (generic vec2/vec3 channels)
+> plus the GPU plugin-effect readback/upload path without full CPU fallback
+> (ADRs 0036-0037).
 > GPU 3D, partial region re-render, split rendering, and the 2-hour soak are
 > implemented.
 >
@@ -1248,6 +1251,42 @@ output-cli 50309163612, SDK 50291332734, node 50335034328, and integration CI
 tree is performed by the main CI/release workflow after merge; no local
 build/test commands are run per AGENTS.md.
 
+### M29 - Node plugin effect keyframes and GPU plugin-effect path (implemented)
+
+Implements ADRs 0036 and 0037.
+- **Keyframes (ADR 0036):** `PropertyPath::GenericVec2`/`GenericVec3` in
+  `ninocut-anim` (ValueKind Vec2/Vec3, serde/display/CLI aliases, schema
+  branches in scene/project/checkpoint); `apply_animation_sample` maps
+  `plugin_effect.<index>.<param>` generic scalar/bool/color/vec2/vec3 channels
+  into node plugin effect `params` (finite sanitization, missing/incompatible
+  ignored); CLI animation channel/keyframe/evaluate commands support the new
+  vector paths; `CliPluginHost` recompiles per-frame params from incoming
+  `LayerPluginEffect.params` with a last-compiled cache, preserves state, and
+  returns typed errors for invalid animated values. Complex params
+  (curve/gradient/lut/matrix/path), vec4 and enum option names remain static.
+- **GPU plugin-effect path (ADR 0037):** `GpuRenderer` render/region paths
+  accept the optional `PluginEffectHost`; after native effects each enabled
+  node plugin effect reads back only its bounded scratch region, uses shared
+  linear-to-sRGB premult RGBA8 conversion, calls the WASM host,
+  validates same dimensions, converts back and uploads into a same-region GPU
+  texture to continue native/plugin chains and compositing. Scenes with plugin
+  effects keep `backend: Gpu` and no `gpu_cpu_fallback` warning on
+  Windows WARP/Linux lavapipe; CPU bytes unchanged; region render equals full
+  GPU crop; missing host/wrong dims/host errors propagate typed.
+
+Remaining honest limits: real platform hardware codec backend is not compiled
+(framework/probe/dispatch only; ADR 0038 work is separate/not part of this
+release); node plugin params beyond scalar/bool/color/vec2/vec3 remain static;
+Ogg Vorbis >2ch encode, HE-AAC v2/PS and M4A/MP4 HE-AAC remain unimplemented;
+3D GPU `fragments_written`/`triangles_culled` remain 0; unbounded nested
+2D GPU effect groups keep full-target scratch.
+
+Acceptance evidence: keyframes branch run 50362192764, GPU plugin branch run
+50360482865, M29 docs run 50369733292, M29 integration run 50373520795 (all
+Linux + Windows green); merged v1.7.0 tree verified by main CI including the
+2-hour soak and release workflow after merge. No local build/test commands are
+run per AGENTS.md.
+
 ## 11. Status and change policy
 
 - Milestones are numbered, not dated. Dates appear only when a release date is
@@ -1312,6 +1351,8 @@ build/test commands are run per AGENTS.md.
 | --- | --- | --- |
 | M27 plugin SDK v3 / ABI v2 | ADR 0029; docs/schemas run 50170678896, core run 50183535558, SDK run 50185379473, CLI run 50193370537 all Linux+Windows green; integration run 50196467435; main CI 50197564735 green incl. 2h soak; release 50214748278 published v1.5.0 with 6 assets and verified skills/SDK ZIPs; plugin manifest v3 typed/keyframed params/presets/inputs/output/skills, ABI v2 context/multi-input/temporal/rgba32f host, SDK v3 loops/functions/buffers/passes/math/noise/sampling, CLI `--effect-preset`/`--effect-input`/split effects/plugin skills/`plugin install-official`/installer prompt, docs+skills no-bundled-official-effects notice; v1.5.1 adds `html_parse` marker on built-in node effects. | Hardware codecs documented unavailable/unsupported (user-confirmed); DSL custom output dimensions not exposed in syntax. |
 | M28 audio/state/node/output/codec/GPU docs+integration | ADRs 0030-0035; branch CI evidence codec 50280004219, render 50280779812 + ci.yml 50283151965, audio 50283946110, CLI 50299849335, state 50309987836, output-cli 50309163612, SDK 50291332734, node 50335034328, integration CI 50314237152 (Linux+Windows green); docs/schemas/skills/ADR README updated (v3 schema optional `effect.state_bytes`, audio ABI/DSL/CLI, persistent state, custom output dimensions, node plugin effects, codec render formats/assets/Ogg selection/FLAC 32-bit + hardware framework, GPU region/Linux lavapipe/3D counters, watcher Windows blocking-socket fix), workspace version 1.6.0. Final merged v1.6.0 tree verification is performed by the main CI/release workflow after merge. | No real hardware codec backend compiled (framework/probe/dispatch only); node plugin effects static-params/CPU-only with GPU→CPU fallback warning; Vorbis >2ch, HE-AAC v2/PS, M4A/MP4 HE-AAC not implemented; GPU 3D `fragments_written`/`triangles_culled` unavailable 0; unbounded nested 2D effect GPU scratch still full-target. |
+
+| M29 node plugin keyframes + GPU plugin path | ADR 0036/0037; keyframes branch run 50362192764, GPU plugin branch run 50360482865, M29 docs run 50369733292, M29 integration run 50373520795 all Linux+Windows green; generic_vec2/vec3 channels + plugin_effect.<index>.<param> mapping in engine/CLI host per-frame params, GPU bounded readback/upload host call keeping backend Gpu/no fallback; docs/skills updated; remaining limits as above; main CI/release after merge. | Hardware real backend (separate ADR 0038), remaining codec/audio profiles, complex/vec4 plugin param animation. |
 
 This log records evidence, not milestone completion. A milestone is complete
 only when its acceptance section says so.
