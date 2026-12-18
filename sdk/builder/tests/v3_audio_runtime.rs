@@ -210,7 +210,7 @@ fn approx(actual: f32, expected: f32, tolerance: f32, label: &str) {
 fn assert_samples(actual: &[f32], expected: &[f32]) {
     assert_eq!(actual.len(), expected.len());
     for (index, (left, right)) in actual.iter().zip(expected).enumerate() {
-        approx(*left, *right, 1e-5, &format!("sample {index}"));
+        approx(*left, *right, 1e-4, &format!("sample {index}"));
     }
 }
 

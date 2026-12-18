@@ -1820,7 +1820,9 @@ mod tests {
         assert_eq!(metadata.output.formats.len(), 1);
         assert_eq!(metadata.presets[0].params["gain"], ParamValue::Float(2.0));
 
-        let without_media = audio.replace(r#""media": "audio","#, "");
+        let without_media = audio
+            .replace(r#""media": "audio","#, "")
+            .replace(r#""output": {"formats": []},"#, "");
         assert_eq!(parse_metadata(&without_media).unwrap().media, EffectMedia::Image);
 
         let wrong_type = audio.replace(r#""media": "audio""#, r#""media": 3"#);
