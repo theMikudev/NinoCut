@@ -5,12 +5,14 @@
 //! (including CMYK/YCCK and 12/16-bit lossless grayscale), animated GIF,
 //! lossless/lossy WebP stills and animated WebP, MJPEG AVI/MP4, H.264 MP4 with
 //! AAC-LC or PCM16 audio, native VP9/Opus WebM, native VP8 and AV1 IVF, HEVC
-//! Annex-B, ProRes MOV, Ogg Theora, 16-bit PCM WAV, Ogg Opus mono/stereo and
+//! Annex-B, ProRes MOV, Ogg Theora, PCM WAV, Ogg Opus mono/stereo and
 //! mapping-family-1 multichannel encode/decode, Ogg Vorbis mono/stereo encode
 //! and 1-8 channel decode, Ogg multi-logical-stream decode, HE-AAC v1 ADTS
-//! encode/decode, MP3 CBR/VBR encode with gapless LAME-tag trimming, and
-//! 8/16/24-bit 1-8 channel FLAC. Containers and codecs outside that native
-//! subset expose typed unsupported errors and are never accepted silently.
+//! encode/decode, MP3 CBR/VBR encode with gapless LAME-tag trimming, 8/16/24/32-bit
+//! 1-8 channel FLAC, and an optional deterministic hardware codec dispatch
+//! framework with honest software fallback. Containers and codecs outside that
+//! native subset expose typed unsupported errors and are never accepted
+//! silently.
 
 #![deny(unsafe_code)]
 
@@ -24,6 +26,7 @@ mod flac;
 mod frame;
 mod gif_codec;
 mod h264;
+mod hardware;
 mod hevc;
 mod ivf;
 mod jpeg;
@@ -54,6 +57,11 @@ pub use flac::{
 };
 pub use frame::Frame;
 pub use gif_codec::{decode_gif, decode_gif_animation, encode_gif, GifAnimation};
+pub use hardware::{
+    probe_hardware, try_hardware_decode, try_hardware_encode, HardwareBackend,
+    HardwareBackendInfo, HardwareCapabilities, HardwareCodec, HardwareDecodeRequest,
+    HardwareDispatchError, HardwareEncodeRequest,
+};
 pub use hevc::{decode_hevc_annexb, encode_hevc_annexb};
 pub use jpeg::{decode_jpeg, encode_jpeg};
 pub use media::{MediaInfo, probe_media, probe_media_path};

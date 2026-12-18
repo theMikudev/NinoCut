@@ -261,14 +261,26 @@ impl Project {
                 }
             } else if matches!(
                 extension.as_str(),
-                "mp4" | "webm" | "avi" | "wav" | "mp3" | "flac" | "ogg" | "opus"
+                "mp4"
+                    | "webm"
+                    | "avi"
+                    | "mov"
+                    | "ogv"
+                    | "ivf"
+                    | "hevc"
+                    | "h265"
+                    | "wav"
+                    | "mp3"
+                    | "flac"
+                    | "ogg"
+                    | "opus"
             ) {
                 // Media assets are resolved lazily by the render/timeline media context.
             } else {
                 warnings.push(ProjectAssetWarning {
                     asset: asset.to_string(),
                     message: format!(
-                        "unsupported asset type `{extension}`; expected PNG, JPEG, GIF, WebP, GLB, or glTF"
+                        "unsupported asset type `{extension}`; expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, or OPUS"
                     ),
                 });
             }

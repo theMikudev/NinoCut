@@ -158,7 +158,7 @@ pub fn decode_wav_pcm16(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
     AudioBuffer::new(sample_rate, channels, samples)
 }
 
-/// Decode a canonical or chunked RIFF/WAVE PCM stream with 8, 16, or 24-bit
+/// Decode a canonical or chunked RIFF/WAVE PCM stream with 8, 16, 24, or 32-bit
 /// samples, 1-8 channels, as extended FLAC-compatible interleaved i32 audio.
 pub fn decode_wav_pcm_extended(bytes: &[u8]) -> Result<FlacAudio, CodecError> {
     if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
@@ -200,9 +200,9 @@ pub fn decode_wav_pcm_extended(bytes: &[u8]) -> Result<FlacAudio, CodecError> {
                         "WAV format tag {format_tag} is not PCM"
                     )));
                 }
-                if !matches!(bits, 8 | 16 | 24) {
+                if !matches!(bits, 8 | 16 | 24 | 32) {
                     return Err(CodecError::Unsupported(format!(
-                        "WAV bit depth {bits} is not 8, 16, or 24"
+                        "WAV bit depth {bits} is not 8, 16, 24, or 32"
                     )));
                 }
                 if channels == 0 || channels > 8 {
@@ -258,6 +258,11 @@ pub fn decode_wav_pcm_extended(bytes: &[u8]) -> Result<FlacAudio, CodecError> {
                 samples.push(value);
             }
         }
+        32 => {
+            for quad in data.chunks_exact(4) {
+                samples.push(i32::from_le_bytes([quad[0], quad[1], quad[2], quad[3]]));
+            }
+        }
         _ => unreachable!("WAV bit depth was validated above"),
     }
     Ok(FlacAudio {
@@ -268,14 +273,14 @@ pub fn decode_wav_pcm_extended(bytes: &[u8]) -> Result<FlacAudio, CodecError> {
     })
 }
 
-/// Encode 8/16/24-bit PCM extended audio as a canonical RIFF/WAVE stream.
+/// Encode 8/16/24/32-bit PCM extended audio as a canonical RIFF/WAVE stream.
 ///
 /// The layout mirrors the canonical PCM16 writer for 16-bit input and
-/// preserves 8-bit unsigned and 24-bit signed little-endian WAV conventions.
+/// preserves 8-bit unsigned and 24/32-bit signed little-endian WAV conventions.
 pub fn encode_wav_pcm_extended(audio: &FlacAudio) -> Result<Vec<u8>, CodecError> {
-    if !matches!(audio.bits_per_sample, 8 | 16 | 24) {
+    if !matches!(audio.bits_per_sample, 8 | 16 | 24 | 32) {
         return Err(CodecError::Unsupported(format!(
-            "WAV bit depth {} is not 8, 16, or 24",
+            "WAV bit depth {} is not 8, 16, 24, or 32",
             audio.bits_per_sample
         )));
     }
@@ -299,6 +304,7 @@ pub fn encode_wav_pcm_extended(audio: &FlacAudio) -> Result<Vec<u8>, CodecError>
         8 => (-128i32, 127i32),
         16 => (i32::from(i16::MIN), i32::from(i16::MAX)),
         24 => (-8_388_608i32, 8_388_607i32),
+        32 => (i32::MIN, i32::MAX),
         _ => unreachable!("bit depth was validated above"),
     };
     for &sample in &audio.samples_interleaved_i32 {
@@ -347,6 +353,7 @@ pub fn encode_wav_pcm_extended(audio: &FlacAudio) -> Result<Vec<u8>, CodecError>
                 let raw = sample.to_le_bytes();
                 bytes.extend_from_slice(&raw[0..3]);
             }
+            32 => bytes.extend_from_slice(&sample.to_le_bytes()),
             _ => unreachable!("bit depth was validated above"),
         }
     }
@@ -403,9 +410,9 @@ pub(crate) fn probe_wav(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
                         "WAV format tag {format_tag} is not PCM"
                     )));
                 }
-                if !matches!(bits, 8 | 16 | 24) {
+                if !matches!(bits, 8 | 16 | 24 | 32) {
                     return Err(CodecError::Unsupported(format!(
-                        "WAV bit depth {bits} is not 8, 16, or 24"
+                        "WAV bit depth {bits} is not 8, 16, 24, or 32"
                     )));
                 }
                 if channels == 0 || channels > 8 {

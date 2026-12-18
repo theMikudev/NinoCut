@@ -1346,11 +1346,15 @@ pub fn decode_ogg(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
 /// its BOS identification packet and EOS granule position.
 pub(crate) fn probe_ogg(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
     let ogg = inspect_ogg(bytes)?;
-    let stream = single_ogg_stream(&ogg)?;
+    let stream = ogg
+        .streams
+        .first()
+        .ok_or_else(|| CodecError::Decode("Ogg file has no logical streams".to_string()))?;
     let first = stream
         .bos_packet()
         .ok_or_else(|| CodecError::Decode("Ogg stream has no BOS packet".to_string()))?;
     let mut info = MediaInfo::empty(crate::ContainerFormat::Ogg);
+    info.stream_count = u32::try_from(ogg.streams.len()).ok();
     if first.starts_with(b"OpusHead") {
         let head = crate::opus::parse_opus_head_ogg(first)?;
         info.has_audio = true;
@@ -1925,6 +1929,9 @@ mod tests {
             decode_ogg_stream(&multiplexed, 0xdead_beef).unwrap_err(),
             CodecError::Decode(_)
         ));
+        let info = probe_ogg(&multiplexed).unwrap();
+        assert_eq!(info.stream_count, Some(2));
+        assert_eq!(info.audio_codec.as_deref(), Some("opus"));
 
         // Multiplex an Opus stream with a Vorbis stream.
         let vorbis_stream = rewrite_serial(

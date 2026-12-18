@@ -1118,9 +1118,14 @@ pub(crate) fn extended_audio_to_buffer(
             .iter()
             .map(|sample| (*sample >> 8) as i16)
             .collect(),
+        32 => audio
+            .samples_interleaved_i32
+            .iter()
+            .map(|sample| (*sample >> 16) as i16)
+            .collect(),
         other => {
             return Err(ninocut_codec::CodecError::Unsupported(format!(
-                "audio bit depth {other} is not 8, 16, or 24"
+                "audio bit depth {other} is not 8, 16, 24, or 32"
             )));
         }
     };
@@ -1134,9 +1139,10 @@ pub(crate) fn extended_audio_to_f32(
         8 => 128.0f32,
         16 => 32768.0f32,
         24 => 8_388_608.0f32,
+        32 => 2_147_483_648.0f32,
         other => {
             return Err(ninocut_codec::CodecError::Unsupported(format!(
-                "audio bit depth {other} is not 8, 16, or 24"
+                "audio bit depth {other} is not 8, 16, 24, or 32"
             )));
         }
     };
@@ -2130,19 +2136,29 @@ fn audio_sample_frames(audio: &ninocut_codec::AudioBuffer) -> u64 {
     (audio.samples().len() / channels) as u64
 }
 
-fn codec_software_codecs() -> Vec<&'static str> {
-    vec![
-        "png", "apng", "gif", "webp", "jpeg", "vp8", "vp9", "av1", "h264", "hevc", "prores",
-        "theora", "pcm", "mp3", "flac", "aac", "he-aac", "opus", "vorbis",
-    ]
-}
-
 fn codec_hardware_payload() -> serde_json::Value {
+    let probe = ninocut_codec::probe_hardware();
+    let backends: Vec<serde_json::Value> = probe
+        .backends
+        .iter()
+        .map(|backend| {
+            serde_json::json!({
+                "id": backend.id,
+                "name": backend.name,
+                "platform": backend.platform,
+                "codecs": backend.codecs.iter().map(|codec| codec.as_str()).collect::<Vec<_>>(),
+                "available": backend.available,
+                "probe_detail": backend.probe_detail,
+            })
+        })
+        .collect();
     serde_json::json!({
-        "available": false,
-        "supported": false,
-        "reason": "no cross-platform pure-Rust hardware codec backend is bundled; software codecs are deterministic and remain available",
-        "software_codecs": codec_software_codecs(),
+        "available": probe.available,
+        "supported": probe.supported,
+        "reason": probe.reason,
+        "backends": backends,
+        "extension_point": "Implement ninocut_codec::hardware::HardwareBackend and register it in the compile-time backend registry in crates/ninocut-codec/src/hardware.rs; hardware probes are deterministic and side-effect-free, and software codecs provide the fallback.",
+        "software_codecs": probe.software_codecs,
     })
 }
 
@@ -2267,8 +2283,8 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "extensions": ["wav"],
                 "encode": true,
                 "decode": true,
-                "notes": "Canonical PCM16 RIFF/WAVE audio for codec conversion, audio analyze/synth/compose/master, and render --audio; codec flac also reads/writes extended PCM WAV at 8/16/24-bit, 1-8 channels, 8-192 kHz.",
-                "limits": {"bit_depth": 16, "mode": "PCM", "extended_bit_depth": "8/16/24 via codec flac", "channels": "1..=8"}
+                "notes": "Canonical PCM16 RIFF/WAVE audio for codec conversion, audio analyze/synth/compose/master, and render --audio; codec flac also reads/writes extended PCM WAV at 8/16/24/32-bit, 1-8 channels, 8-192 kHz.",
+                "limits": {"bit_depth": 16, "mode": "PCM", "extended_bit_depth": "8/16/24/32 via codec flac", "channels": "1..=8"}
             },
             {
                 "name": "mp3",
@@ -2287,8 +2303,8 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "extensions": ["flac"],
                 "encode": true,
                 "decode": true,
-                "notes": "Lossless deterministic FLAC preserving samples exactly; legacy PCM16 mono/stereo 8-96 kHz plus extended 8/16/24-bit, 1-8 channels, 8-192 kHz via extended APIs.",
-                "limits": {"bit_depth": "8/16/24", "sample_rate": "8000..=192000", "channels": "1..=8", "legacy_bit_depth": 16, "legacy_sample_rate": "8000..=96000", "legacy_channels": "mono/stereo", "max_bytes": 268435456, "max_pcm_samples": 32000000}
+                "notes": "Lossless deterministic FLAC preserving samples exactly; legacy PCM16 mono/stereo 8-96 kHz plus extended 8/16/24/32-bit, 1-8 channels, 8-192 kHz via extended APIs (8-24-bit at <=96 kHz uses flacenc, 32-bit and >96 kHz use pure-Rust rusty_flac).",
+                "limits": {"bit_depth": "8/16/24/32", "sample_rate": "8000..=192000", "channels": "1..=8", "legacy_bit_depth": 16, "legacy_sample_rate": "8000..=96000", "legacy_channels": "mono/stereo", "max_bytes": 268435456, "max_pcm_samples": 32000000}
             },
             {
                 "name": "ogg-opus",
@@ -2307,7 +2323,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "extensions": ["ogg"],
                 "encode": true,
                 "decode": true,
-                "notes": "Pure-Rust Vorbis encode (mono/stereo, 8-192 kHz, quality 0..=100, CLI 1..=100 default 80) and Symphonia decode (1-8 channels at source rate, gapless, bounded); Ogg multi-logical-stream API exposes per-stream decode and CLI selects the first logical stream.",
+                "notes": "Pure-Rust Vorbis encode (mono/stereo, 8-192 kHz, quality 0..=100, CLI 1..=100 default 80; >2-channel encode is not exposed by the encoder crate) and Symphonia decode (1-8 channels at source rate, gapless, bounded); Ogg multi-logical-stream API exposes per-stream decode and CLI codec ogg selects streams with --stream INDEX or --serial U32 (default first stream).",
                 "limits": {"max_bytes": 268435456, "max_pages": 2000000, "max_packets": 1000000, "max_packet_bytes": 67108864, "max_pcm_samples": 64000000, "max_duration_seconds": 3600, "channels": "mono/stereo encode; 1..=8 decode", "quality": "0..=100 (CLI 1..=100)"}
             },
             {
@@ -2317,7 +2333,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "extensions": ["ivf"],
                 "encode": true,
                 "decode": true,
-                "notes": "Pure-Rust VP8 IVF encode/decode (vp8-encoder/vp8-decoder), BT.709 limited 8-bit 4:2:0 opaque, exact rational fps, visible crop; deterministic. Not a render output or engine asset extension.",
+                "notes": "Pure-Rust VP8 IVF encode/decode (vp8-encoder/vp8-decoder), BT.709 limited 8-bit 4:2:0 opaque, exact rational fps, visible crop; deterministic. Supported as render .ivf default output (--video-codec vp8) and as scene Video/timeline .ivf assets.",
                 "limits": {"max_frames": 100000, "max_side": 16384, "max_pixels_per_frame": 67108864, "max_encoded_bytes": 536870912, "max_decoded_bytes": 1073741824, "quality": "1..=100"}
             },
             {
@@ -2327,7 +2343,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "extensions": ["ivf"],
                 "encode": true,
                 "decode": true,
-                "notes": "Pure-Rust rav1e AV1 IVF encode (single-threaded low-latency constant quantizer, 8-bit 4:2:0) and rav1d pure-Rust decode via isolated FFI adapter; opaque, exact rational fps; deterministic. Not a render output or engine asset extension.",
+                "notes": "Pure-Rust rav1e AV1 IVF encode (single-threaded low-latency constant quantizer, 8-bit 4:2:0) and rav1d pure-Rust decode via isolated FFI adapter; opaque, exact rational fps; deterministic. Supported as render .ivf output with --video-codec av1 and as scene Video/timeline .ivf assets.",
                 "limits": {"max_frames": 100000, "max_side": 16384, "max_pixels_per_frame": 67108864, "max_encoded_bytes": 536870912, "max_decoded_bytes": 1073741824, "quality": "1..=100"}
             },
             {
@@ -2337,7 +2353,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "extensions": ["hevc", "h265"],
                 "encode": true,
                 "decode": true,
-                "notes": "Pure-Rust HEVC Main-profile 8-bit 4:2:0 Annex-B encode/decode; odd dimensions carried in SEI NINOCUT-HEVCDIM1; keyint 60; deterministic. Not a render output or engine asset extension.",
+                "notes": "Pure-Rust HEVC Main-profile 8-bit 4:2:0 Annex-B encode/decode; odd dimensions carried in SEI NINOCUT-HEVCDIM1; keyint 60; deterministic. Supported as silent render .hevc output and as scene Video/timeline .hevc assets.",
                 "limits": {"max_frames": 100000, "max_side": 16384, "max_nals": 2000000, "max_bytes": 1073741824, "quality": "1..=100"}
             },
             {
@@ -2347,7 +2363,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "extensions": ["mov"],
                 "encode": true,
                 "decode": true,
-                "notes": "Pure-Rust ProRes in a bounded single-video-track QuickTime MOV; profiles proxy/lt/standard/422/422hq/4444/4444xq; 4:2:2 10-bit opaque for 422 profiles, 4:4:4 10-bit with alpha for 4444/4444XQ; deterministic. Not a render output or engine asset extension.",
+                "notes": "Pure-Rust ProRes in a bounded single-video-track QuickTime MOV; profiles proxy/lt/standard/422/422hq/4444/4444xq; 4:2:2 10-bit opaque for 422 profiles, 4:4:4 10-bit with alpha for 4444/4444XQ; deterministic. Supported as silent render .mov output using the 422hq profile and as scene Video/timeline .mov assets.",
                 "limits": {"max_frames": 100000, "max_side": 16384, "max_bytes": 1073741824, "max_boxes": 100000, "max_entries": 1000000, "profiles": ["proxy", "lt", "standard", "422", "422hq", "4444", "4444xq"]}
             },
             {
@@ -2357,7 +2373,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "extensions": ["ogv"],
                 "encode": true,
                 "decode": true,
-                "notes": "Pure-Rust Ogg Theora .ogv encode/decode with bounded Ogg muxer/demuxer, fixed serial, 8-bit 4:2:0 opaque encode and 4:2:0 decode only; keyint 30; deterministic. Not a render output or engine asset extension.",
+                "notes": "Pure-Rust Ogg Theora .ogv encode/decode with bounded Ogg muxer/demuxer, fixed serial, 8-bit 4:2:0 opaque encode and 4:2:0 decode only; keyint 30; deterministic. Supported as silent render .ogv output and as scene Video/timeline .ogv assets.",
                 "limits": {"max_frames": 100000, "max_side": 16384, "max_bytes": 1073741824, "max_pages": 2000000, "max_packets": 100064, "quality": "1..=100"}
             },
             {
@@ -2371,7 +2387,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "limits": {"max_coded_bytes": 268435456, "max_pcm_samples": 64000000, "max_frames": 1000000, "channels": "mono/stereo", "sample_rates": "SBR 16000..=96000", "bitrate_kbps": "8..=192"}
             }
         ],
-        "render_outputs": ["png", "mp4", "webm", "gif", "webp", "jpg", "jpeg"],
+        "render_outputs": ["png", "mp4", "webm", "gif", "webp", "jpg", "jpeg", "mov", "ogv", "ivf", "hevc"],
         "limits": {
             "cli_media_bytes": 2_147_483_648u64,
             "codec_input_bytes": 268435456,
@@ -2386,9 +2402,9 @@ fn codec_capabilities_payload() -> serde_json::Value {
         "hardware_acceleration": hardware,
         "notes": [
             "All codec primitives are pure Rust (rav1d AV1 decode isolated FFI adapter only), deterministic, offline-first, and bounded; malformed input returns typed errors.",
-            "Render output format is selected by extension: .png (one frame), .jpg/.jpeg (JPEG still, one frame), .mp4 (H.264/AAC or PCM), .webm (VP9/Opus), .gif (animated, silent, loop forever), .webp (lossless still, one frame).",
+            "Render output format is selected by extension: .png (one frame), .jpg/.jpeg (JPEG still, one frame), .mp4 (H.264/AAC or PCM), .webm (VP9/Opus), .mov (silent ProRes 422 HQ), .ogv (silent Ogg Theora), .ivf (silent VP8 by default or AV1 with --video-codec av1), .hevc (silent HEVC Annex-B), .gif (animated, silent, loop forever), .webp (lossless still, one frame).",
             "Multi-frame GIF/WebP image assets store all frames/timing and animate deterministically in image nodes and timeline image clips; Ogg Opus/Vorbis audio is accepted in timeline mixing, audio analyze, and asset imports; audio analyze also accepts extended FLAC and HE-AAC ADTS files.",
-            "Codec filesystem inputs and outputs are contained in the active session folder; outputs are written atomically. No hardware codec backend is bundled; software codecs remain deterministic."
+            "Codec filesystem inputs and outputs are contained in the active session folder; outputs are written atomically. No hardware codec backend is bundled; probe_hardware reports backends honestly and software codecs remain deterministic fallbacks."
         ]
     })
 }
@@ -2449,9 +2465,30 @@ fn dispatch_codec_hardware(output: Output) -> Result<(), ErrorInfo> {
         output.success("codec.hardware", &payload)
     } else {
         println!(
-            "hardware codec acceleration: unavailable (supported=false)"
+            "hardware codec acceleration: {} (supported={})",
+            if payload["available"].as_bool() == Some(true) { "available" } else { "unavailable" },
+            if payload["supported"].as_bool() == Some(true) { "true" } else { "false" }
         );
         println!("reason: {}", payload["reason"].as_str().unwrap_or(""));
+        if let Some(backends) = payload["backends"].as_array() {
+            for backend in backends {
+                println!(
+                    "backend {}: platform={} available={} codecs={} ({})",
+                    backend["id"].as_str().unwrap_or("?"),
+                    backend["platform"].as_str().unwrap_or("?"),
+                    backend["available"].as_bool() == Some(true),
+                    backend["codecs"]
+                        .as_array()
+                        .map(|items| items
+                            .iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(","))
+                        .unwrap_or_default(),
+                    backend["probe_detail"].as_str().unwrap_or("")
+                );
+            }
+        }
         println!(
             "software codecs: {}",
             payload["software_codecs"]
@@ -3462,11 +3499,15 @@ fn dispatch_codec(
             output: output_path,
             quality,
             codec,
+            stream,
+            serial,
         } => dispatch_codec_ogg(
             input,
             output_path,
             quality,
             &codec,
+            stream,
+            serial,
             &record,
             session_id_value,
             output,
@@ -3938,6 +3979,7 @@ fn media_info_json(info: &ninocut_codec::MediaInfo) -> serde_json::Value {
         "audio_duration_ms": info.audio_duration_ms,
         "video_codec": info.video_codec.as_deref(),
         "audio_codec": info.audio_codec.as_deref(),
+        "stream_count": info.stream_count,
     })
 }
 
@@ -4106,15 +4148,66 @@ fn dispatch_codec_jpeg(
     }
 }
 
+fn detect_ogg_stream_codec(bytes: &[u8], serial: u32) -> Option<&'static str> {
+    let mut offset = 0usize;
+    while offset + 27 <= bytes.len() {
+        if &bytes[offset..offset + 4] != b"OggS" {
+            return None;
+        }
+        let header_type = bytes[offset + 5];
+        let page_serial = u32::from_le_bytes([
+            bytes[offset + 14],
+            bytes[offset + 15],
+            bytes[offset + 16],
+            bytes[offset + 17],
+        ]);
+        let segments = usize::from(bytes[offset + 26]);
+        let table_end = offset
+            .checked_add(27)
+            .and_then(|value| value.checked_add(segments))?;
+        if table_end > bytes.len() {
+            return None;
+        }
+        let mut payload_len = 0usize;
+        for segment in 0..segments {
+            payload_len = payload_len.checked_add(usize::from(bytes[offset + 27 + segment]))?;
+        }
+        let page_end = table_end.checked_add(payload_len)?;
+        if page_end > bytes.len() {
+            return None;
+        }
+        if page_serial == serial && header_type & 0x02 != 0 {
+            let payload = &bytes[table_end..page_end];
+            if payload.starts_with(b"OpusHead") {
+                return Some("opus");
+            }
+            if payload.len() >= 7 && payload[0] == 1 && &payload[1..7] == b"vorbis" {
+                return Some("vorbis");
+            }
+            return None;
+        }
+        offset = page_end;
+    }
+    None
+}
+
 fn dispatch_codec_ogg(
     input: PathBuf,
     output_path: PathBuf,
     quality: u8,
     codec: &str,
+    stream: Option<u32>,
+    serial: Option<u32>,
     record: &session::SessionRecord,
     session_id: &str,
     output: Output,
 ) -> Result<(), ErrorInfo> {
+    if stream.is_some() && serial.is_some() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "--stream and --serial are mutually exclusive",
+        ));
+    }
     let input = session::ensure_within(&record.folder, &input)?;
     let destination = session::ensure_within(&record.folder, &output_path)?;
     let input_extension = path_extension_lower(&input);
@@ -4122,6 +4215,12 @@ fn dispatch_codec_ogg(
     let requested_codec = codec.to_ascii_lowercase();
     match (input_extension.as_str(), output_extension.as_str()) {
         ("wav", "ogg" | "opus") => {
+            if stream.is_some() || serial.is_some() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "codec ogg --stream/--serial are only supported when decoding Ogg to WAV",
+                ));
+            }
             if requested_codec == "vorbis" && output_extension != "ogg" {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
@@ -4181,8 +4280,58 @@ fn dispatch_codec_ogg(
         }
         ("ogg" | "opus", "wav") => {
             let raw = read_codec_input(&input, "Ogg input")?;
-            let codec_label = detect_ogg_codec(&raw).unwrap_or("unknown");
-            let audio = decode_ogg_first_stream(&raw).map_err(codec_error)?;
+            let serials = ninocut_codec::ogg_stream_serials(&raw).map_err(codec_error)?;
+            let (selected_index, selected_serial) = match (stream, serial) {
+                (Some(index), None) => {
+                    let position = usize::try_from(index).map_err(|_| {
+                        ErrorInfo::new(
+                            ErrorCode::NotFound,
+                            format!("Ogg stream index {index} is out of range"),
+                        )
+                    })?;
+                    let selected = serials.get(position).copied().ok_or_else(|| {
+                        ErrorInfo::new(
+                            ErrorCode::NotFound,
+                            format!(
+                                "Ogg stream index {index} is out of range; file has {} logical stream(s)",
+                                serials.len()
+                            ),
+                        )
+                    })?;
+                    (position, selected)
+                }
+                (None, Some(wanted)) => {
+                    let position = serials.iter().position(|value| *value == wanted).ok_or_else(|| {
+                        ErrorInfo::new(
+                            ErrorCode::NotFound,
+                            format!(
+                                "Ogg stream serial {wanted} was not found; available serials: {}",
+                                serials
+                                    .iter()
+                                    .map(ToString::to_string)
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            ),
+                        )
+                    })?;
+                    (position, wanted)
+                }
+                (None, None) => {
+                    let selected = serials.first().copied().ok_or_else(|| {
+                        ErrorInfo::new(
+                            ErrorCode::NotFound,
+                            "Ogg file contains no logical streams",
+                        )
+                    })?;
+                    (0, selected)
+                }
+                (Some(_), Some(_)) => unreachable!("mutual exclusion checked above"),
+            };
+            let codec_label = detect_ogg_stream_codec(&raw, selected_serial)
+                .or_else(|| detect_ogg_codec(&raw))
+                .unwrap_or("unknown");
+            let audio =
+                ninocut_codec::decode_ogg_stream(&raw, selected_serial).map_err(codec_error)?;
             let frames = audio_sample_frames(&audio);
             let encoded = ninocut_codec::encode_wav_pcm16(&audio).map_err(codec_error)?;
             write_output_atomically(&destination, &encoded, "wav")?;
@@ -4191,6 +4340,9 @@ fn dispatch_codec_ogg(
                 "output": destination.display().to_string(),
                 "direction": "decode",
                 "codec": codec_label,
+                "serial": selected_serial,
+                "stream_index": selected_index,
+                "stream_count": serials.len(),
                 "sample_rate": audio.sample_rate(),
                 "channels": audio.channels(),
                 "frames": frames,
@@ -4201,10 +4353,12 @@ fn dispatch_codec_ogg(
                 output.success("codec.ogg", &payload)
             } else {
                 println!(
-                    "decode Ogg {} audio {} -> {} ({} Hz, {} ch, {} frames, {} bytes)",
+                    "decode Ogg {} audio {} -> {} (stream {} serial {}, {} Hz, {} ch, {} frames, {} bytes)",
                     codec_label,
                     input.display(),
                     destination.display(),
+                    selected_index,
+                    selected_serial,
                     audio.sample_rate(),
                     audio.channels(),
                     frames,
@@ -6596,6 +6750,10 @@ enum RenderOutputFormat {
     Gif,
     Webm,
     Webp,
+    Mov,
+    Ogv,
+    Ivf,
+    Hevc,
 }
 
 impl RenderOutputFormat {
@@ -6607,6 +6765,10 @@ impl RenderOutputFormat {
             "gif" => Some(Self::Gif),
             "webm" => Some(Self::Webm),
             "webp" => Some(Self::Webp),
+            "mov" => Some(Self::Mov),
+            "ogv" => Some(Self::Ogv),
+            "ivf" => Some(Self::Ivf),
+            "hevc" => Some(Self::Hevc),
             _ => None,
         }
     }
@@ -6619,10 +6781,14 @@ impl RenderOutputFormat {
             Self::Gif => "gif",
             Self::Webm => "webm",
             Self::Webp => "webp",
+            Self::Mov => "mov",
+            Self::Ogv => "ogv",
+            Self::Ivf => "ivf",
+            Self::Hevc => "hevc",
         }
     }
 
-    const fn video_codec(self) -> &'static str {
+    const fn default_video_codec(self) -> &'static str {
         match self {
             Self::Png => "png",
             Self::Jpeg => "jpeg",
@@ -6630,6 +6796,10 @@ impl RenderOutputFormat {
             Self::Gif => "gif",
             Self::Webm => "vp9",
             Self::Webp => "webp",
+            Self::Mov => "prores",
+            Self::Ogv => "theora",
+            Self::Ivf => "vp8",
+            Self::Hevc => "hevc",
         }
     }
 
@@ -6641,7 +6811,14 @@ impl RenderOutputFormat {
         match self {
             Self::Mp4 => Some("aac"),
             Self::Webm => Some("opus"),
-            Self::Png | Self::Jpeg | Self::Gif | Self::Webp => None,
+            Self::Png
+            | Self::Jpeg
+            | Self::Gif
+            | Self::Webp
+            | Self::Mov
+            | Self::Ogv
+            | Self::Ivf
+            | Self::Hevc => None,
         }
     }
 }
@@ -6721,6 +6898,7 @@ struct RenderPlan {
     frame_rate: FrameRate,
     output_path: PathBuf,
     format: RenderOutputFormat,
+    video_codec: &'static str,
     quality: String,
     width: u32,
     height: u32,
@@ -6770,6 +6948,7 @@ fn dispatch_render(
             split,
             strict_warnings,
             video_quality,
+            video_codec,
             audio_bitrate,
             encoding_preset,
             normalize_audio,
@@ -6795,6 +6974,7 @@ fn dispatch_render(
             split,
             strict_warnings,
             video_quality,
+            &video_codec,
             audio_bitrate,
             encoding_preset,
             normalize_audio,
@@ -6858,6 +7038,7 @@ fn resolve_render_plan(
     split: Option<u32>,
     strict_warnings: bool,
     video_quality: Option<u8>,
+    video_codec: &str,
     audio_bitrate: Option<u16>,
     encoding_preset: Option<String>,
     normalize_audio: bool,
@@ -6974,10 +7155,35 @@ fn resolve_render_plan(
         ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!(
-                "unsupported output extension `{extension}`; use .png, .jpg, .jpeg, .mp4, .gif, .webm, or .webp"
+                "unsupported output extension `{extension}`; use .png, .jpg, .jpeg, .mp4, .gif, .webm, .webp, .mov, .ogv, .ivf, or .hevc"
             ),
         )
     })?;
+    let requested_video_codec = video_codec.trim().to_ascii_lowercase();
+    let resolved_video_codec = match requested_video_codec.as_str() {
+        "" | "auto" => format.default_video_codec(),
+        "vp8" | "av1" => {
+            if format != RenderOutputFormat::Ivf {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "--video-codec `{requested_video_codec}` is only supported for .ivf output; .{} uses {}",
+                        format.format_name(),
+                        format.default_video_codec()
+                    ),
+                ));
+            }
+            if requested_video_codec == "av1" { "av1" } else { "vp8" }
+        }
+        other => {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "unknown --video-codec `{other}`; use auto, vp8, or av1 (vp8/av1 are valid only for .ivf output)"
+                ),
+            ));
+        }
+    };
 
     let (start, end) = if let Some(clip_id) = clip.as_deref() {
         let Some(timeline) = input.timeline.as_ref() else {
@@ -7155,35 +7361,47 @@ fn resolve_render_plan(
                 ));
             }
         }
-        RenderOutputFormat::Gif => {
+        RenderOutputFormat::Gif
+        | RenderOutputFormat::Mov
+        | RenderOutputFormat::Ogv
+        | RenderOutputFormat::Ivf
+        | RenderOutputFormat::Hevc => {
+            let (label, silent) = match format {
+                RenderOutputFormat::Gif => ("GIF", "GIF is silent"),
+                RenderOutputFormat::Mov => ("MOV", "MOV ProRes is silent"),
+                RenderOutputFormat::Ogv => ("OGV", "Ogg Theora is silent"),
+                RenderOutputFormat::Ivf => ("IVF", "IVF is silent"),
+                RenderOutputFormat::Hevc => ("HEVC", "HEVC is silent"),
+                _ => unreachable!("silent format match"),
+            };
             if audio.is_some() {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
-                    "--audio is not supported for GIF output; GIF is silent",
+                    format!("--audio is not supported for {label} output; {silent}"),
                 ));
             }
             if normalize_audio {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
-                    "--normalize-audio is not supported for GIF output; GIF is silent",
+                    format!("--normalize-audio is not supported for {label} output; {silent}"),
                 ));
             }
             if mastering {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
-                    "--mastering is not supported for GIF output; GIF is silent",
+                    format!("--mastering is not supported for {label} output; {silent}"),
                 ));
             }
             if audio_bitrate.is_some() {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
-                    "--audio-bitrate is not supported for GIF output; GIF is silent",
+                    format!("--audio-bitrate is not supported for {label} output; {silent}"),
                 ));
             }
             if target_lufs.is_some() {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
-                    "--target-lufs is not supported for GIF output; GIF is silent",
+                    format!("--target-lufs is not supported for {label} output; {silent}"),
                 ));
             }
         }
@@ -7231,6 +7449,7 @@ fn resolve_render_plan(
         frame_rate,
         output_path,
         format,
+        video_codec: resolved_video_codec,
         quality,
         width,
         height,
@@ -7536,7 +7755,7 @@ fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
         output: plan.output_path.display().to_string(),
         clip: plan.clip.clone(),
         format: plan.format.format_name().to_string(),
-        video_codec: plan.format.video_codec().to_string(),
+        video_codec: plan.video_codec.to_string(),
         audio_codec,
         width: plan.width,
         height: plan.height,
@@ -7628,6 +7847,7 @@ fn render_start(
     split: Option<u32>,
     strict_warnings: bool,
     video_quality: Option<u8>,
+    video_codec: &str,
     audio_bitrate: Option<u16>,
     encoding_preset: Option<String>,
     normalize_audio: bool,
@@ -7652,6 +7872,7 @@ fn render_start(
         split,
         strict_warnings,
         video_quality,
+        video_codec,
         audio_bitrate,
         encoding_preset,
         normalize_audio,
@@ -7673,6 +7894,7 @@ fn render_start(
         frame_rate,
         output_path,
         format,
+        video_codec,
         width,
         height,
         start,
@@ -7919,6 +8141,110 @@ fn render_start(
             write_output_atomically(&output_path, &bytes, "webm")?;
             audio_summary = prepared_audio.summary.take();
         }
+        RenderOutputFormat::Mov
+        | RenderOutputFormat::Ogv
+        | RenderOutputFormat::Ivf
+        | RenderOutputFormat::Hevc => {
+            let frames = if let Some(jobs) = split {
+                let (report, frames) = render_split_frames(
+                    SplitRenderRequest {
+                        jobs,
+                        session_id: session_required(session_id)?,
+                        project: &project_file,
+                        start,
+                        end,
+                        backend: &backend,
+                        work_root: &session_record.folder,
+                        width,
+                        height,
+                        strict_warnings,
+                    },
+                    frame_rate,
+                    &mut warnings,
+                )?;
+                split_report = Some(report);
+                frames
+            } else {
+                let mut frames = Vec::new();
+                for frame_index in start..end {
+                    let frame_started = std::time::Instant::now();
+                    let rendered = render_timeline_frame(
+                        &renderer,
+                        &input,
+                        &mut media,
+                        frame_index,
+                        frame_rate,
+                        options,
+                        &mut warnings,
+                    )?;
+                    frames.push(rendered.frame);
+                    if let Some(limiter) = limiter.as_mut() {
+                        limiter.throttle_after_frame(&renderer, frame_started.elapsed())?;
+                    }
+                }
+                if strict_warnings {
+                    strict_warnings_error(&warnings)?;
+                }
+                frames
+            };
+            let frames = apply_post_effect_frames(
+                post_effect.as_mut(),
+                frames,
+                start,
+                frame_rate,
+                frame_count,
+            )?;
+            let context = match format {
+                RenderOutputFormat::Mov => "native MOV export",
+                RenderOutputFormat::Ogv => "native Ogg Theora export",
+                RenderOutputFormat::Ivf => "native IVF export",
+                RenderOutputFormat::Hevc => "native HEVC export",
+                _ => unreachable!("video export format mismatch"),
+            };
+            let codec_frames = render_frames_to_codec(&frames, context)?;
+            let bytes = match format {
+                RenderOutputFormat::Mov => ninocut_codec::encode_prores_mov(
+                    &codec_frames,
+                    frame_rate.numerator,
+                    frame_rate.denominator,
+                    ninocut_codec::ProResProfile::Hq,
+                ),
+                RenderOutputFormat::Ogv => ninocut_codec::encode_theora_ogv(
+                    &codec_frames,
+                    frame_rate.numerator,
+                    frame_rate.denominator,
+                    effective_video_quality,
+                ),
+                RenderOutputFormat::Ivf if video_codec == "av1" => ninocut_codec::encode_av1_ivf(
+                    &codec_frames,
+                    frame_rate.numerator,
+                    frame_rate.denominator,
+                    effective_video_quality,
+                ),
+                RenderOutputFormat::Ivf => ninocut_codec::encode_vp8_ivf(
+                    &codec_frames,
+                    frame_rate.numerator,
+                    frame_rate.denominator,
+                    effective_video_quality,
+                ),
+                RenderOutputFormat::Hevc => ninocut_codec::encode_hevc_annexb(
+                    &codec_frames,
+                    frame_rate.numerator,
+                    frame_rate.denominator,
+                    effective_video_quality,
+                ),
+                _ => unreachable!("video encoder format mismatch"),
+            }
+            .map_err(|error| render_codec_error(context, error))?;
+            let kind = match format {
+                RenderOutputFormat::Mov => "mov",
+                RenderOutputFormat::Ogv => "ogv",
+                RenderOutputFormat::Ivf => "ivf",
+                RenderOutputFormat::Hevc => "hevc",
+                _ => unreachable!("video output kind mismatch"),
+            };
+            write_output_atomically(&output_path, &bytes, kind)?;
+        }
         RenderOutputFormat::Mp4 => {
             let mut prepared_audio = prepare_render_audio(
                 &input,
@@ -8020,7 +8346,7 @@ fn render_start(
         ),
         backend: format!("{:?}", renderer.backend()).to_ascii_lowercase(),
         format: format.format_name().to_string(),
-        video_codec: format.video_codec().to_string(),
+        video_codec: video_codec.to_string(),
         audio_codec,
         dry_run: false,
         warnings,
@@ -11517,7 +11843,10 @@ fn load_reference(
     if extension == "png" {
         return FrameImage::load_png(path).map_err(verify_error);
     }
-    if matches!(extension.as_str(), "mp4" | "mov" | "mkv" | "webm" | "avi") {
+    if matches!(
+        extension.as_str(),
+        "mp4" | "mov" | "mkv" | "webm" | "avi" | "ogv" | "ivf" | "hevc" | "h265"
+    ) {
         let bytes = std::fs::read(path).map_err(|error| ErrorInfo::io("read reference video", error))?;
         let info = ninocut_codec::probe_media(&bytes)
             .map_err(|error| reference_video_error(path, error))?;
@@ -11532,11 +11861,21 @@ fn load_reference(
                     .map_err(|error| reference_video_error(path, error))?
                     .0
             }
+            ninocut_codec::ContainerFormat::ProRes => ninocut_codec::decode_prores_mov(&bytes)
+                .map_err(|error| reference_video_error(path, error))?,
+            ninocut_codec::ContainerFormat::OggTheora => ninocut_codec::decode_theora_ogv(&bytes)
+                .map_err(|error| reference_video_error(path, error))?,
+            ninocut_codec::ContainerFormat::IvfVp8 => ninocut_codec::decode_vp8_ivf(&bytes)
+                .map_err(|error| reference_video_error(path, error))?,
+            ninocut_codec::ContainerFormat::IvfAv1 => ninocut_codec::decode_av1_ivf(&bytes)
+                .map_err(|error| reference_video_error(path, error))?,
+            ninocut_codec::ContainerFormat::Hevc => ninocut_codec::decode_hevc_annexb(&bytes)
+                .map_err(|error| reference_video_error(path, error))?,
             other => {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
                     format!(
-                        "reference video {} uses unsupported container `{other:?}`; native references support MP4, MJPEG AVI, and VP9/Opus WebM",
+                        "reference video {} uses unsupported container `{other:?}`; native references support MP4, MJPEG AVI, VP9/Opus WebM/Matroska, ProRes MOV, Ogg Theora, VP8/AV1 IVF, and HEVC Annex-B",
                         path.display()
                     ),
                 ));

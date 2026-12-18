@@ -806,7 +806,7 @@ pub enum CodecCommand {
         quality: u8,
     },
 
-    /// Encode PCM16 WAV to Ogg Opus or Vorbis, or decode Ogg Opus/Vorbis to PCM16 WAV.
+    /// Encode PCM16 WAV to Ogg Opus or Vorbis, or decode Ogg Opus/Vorbis to PCM16 WAV (optionally selecting one logical stream with --stream or --serial).
     Ogg {
         /// Source WAV or Ogg (.ogg/.opus) file.
         input: PathBuf,
@@ -826,6 +826,14 @@ pub enum CodecCommand {
             value_parser = clap::builder::PossibleValuesParser::new(["opus", "vorbis"])
         )]
         codec: String,
+
+        /// Zero-based logical stream index in BOS order (decode only; default first stream).
+        #[arg(long, value_name = "INDEX")]
+        stream: Option<u32>,
+
+        /// Logical stream serial number (decode only; mutually exclusive with --stream).
+        #[arg(long, value_name = "U32")]
+        serial: Option<u32>,
     },
 
     /// Convert a still image or audio file; output extension selects the target format.
@@ -904,7 +912,7 @@ pub enum CodecCommand {
         quality: Option<u8>,
     },
 
-    /// Encode PCM WAV (8/16/24-bit, 1-8 channels, 8-192 kHz) to lossless FLAC, or decode FLAC to WAV.
+    /// Encode PCM WAV (8/16/24/32-bit, 1-8 channels, 8-192 kHz) to lossless FLAC, or decode FLAC to WAV.
     Flac {
         /// Source WAV or FLAC file.
         input: PathBuf,
@@ -1360,18 +1368,18 @@ impl SessionCommand {
 pub enum RenderCommand {
     /// Start rendering a project.
     ///
-    /// Output format follows the --output extension: .mp4 (H.264 with AAC-LC or PCM audio), .webm (VP9 with Opus audio), .gif (animated silent GIF, looping forever), .webp (lossless still, one frame), .jpg/.jpeg (JPEG still, one frame), or .png (still, one frame). GIF/WebP/JPEG image assets use their first frame/still when loaded into scenes.
+    /// Output format follows the --output extension: .mp4 (H.264 with AAC-LC or PCM audio), .webm (VP9 with Opus audio), .mov (silent ProRes 422 HQ), .ogv (silent Ogg Theora), .ivf (silent VP8 by default or AV1 with --video-codec av1), .hevc (silent HEVC Annex-B), .gif (animated silent GIF, looping forever), .webp (lossless still, one frame), .jpg/.jpeg (JPEG still, one frame), or .png (still, one frame). GIF/WebP/JPEG image assets use their first frame/still when loaded into scenes.
     /// File size expectations: final-quality native H.264 baseline is high-bitrate (1080p60 for 10 seconds can exceed 100 MB). Reduce size with --quality preview/draft, --video-quality 50..70, --encoding-preset web, and --audio-bitrate.
     /// Linear-light opacity: 0.20 linear alpha of white over black encodes to about #7c7c7c (~50% sRGB brightness), not 20%.
     Start {
         /// Project or scene file to render. Defaults to the open session.
         project: Option<PathBuf>,
 
-        /// Output file (.mp4, .png, .jpg, .jpeg, .gif, .webm, or .webp). Format is chosen by extension.
+        /// Output file (.mp4, .png, .jpg, .jpeg, .gif, .webm, .webp, .mov, .ogv, .ivf, or .hevc). Format is chosen by extension.
         #[arg(long, value_name = "PATH")]
         output: Option<PathBuf>,
 
-        /// Optional PCM16 WAV soundtrack to mux into MP4 or WebM output.
+        /// Optional PCM16 WAV soundtrack to mux into MP4 or WebM output (MOV, OGV, IVF, and HEVC outputs are silent and reject audio).
         #[arg(long, value_name = "WAV")]
         audio: Option<PathBuf>,
 
@@ -1431,9 +1439,18 @@ pub enum RenderCommand {
         #[arg(long, visible_alias = "fail-on-warning")]
         strict_warnings: bool,
 
-        /// Override H.264/VP9 video quality or JPEG still quality 1..=100 (higher is better/larger).
+        /// Override H.264/VP9/Theora/VP8/AV1/HEVC video quality or JPEG/WebP still quality 1..=100 (higher is better/larger); ProRes MOV uses the fixed 422hq profile.
         #[arg(long, value_name = "1..=100")]
         video_quality: Option<u8>,
+
+        /// Video codec override: auto (default per format), vp8, or av1; vp8/av1 are valid only for .ivf output.
+        #[arg(
+            long,
+            default_value = "auto",
+            value_name = "CODEC",
+            value_parser = clap::builder::PossibleValuesParser::new(["auto", "vp8", "av1"])
+        )]
+        video_codec: String,
 
         /// Override AAC bitrate (16..=192 kbps) or map to the nearest Opus quality for WebM.
         #[arg(long, value_name = "KBPS")]
