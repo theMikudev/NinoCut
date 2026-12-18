@@ -56,12 +56,19 @@
 //!   `unsupported_primitive_mode` report warning.
 //! - Unsupported or malformed images fall back to material factors with the
 //!   same `texture_unavailable`/`texture_decode_failed` report warnings.
-//! - GPU visibility queries are unavailable, so
-//!   [`RenderReport::fragments_written`],
-//!   [`RenderReport::triangles_rasterized`], and
-//!   [`RenderReport::triangles_clipped`] stay zero. Submitted primitives,
-//!   instances, triangles, light counts, degenerate triangles, and warnings are
-//!   reported.
+//! - Visibility counters: `fragments_written` and `triangles_rasterized`
+//!   come from one hardware occlusion query per triangle draw (batched in
+//!   query sets of at most `QUERY_SET_MAX_QUERIES`, chained across consecutive
+//!   render passes that load/store the same color and depth targets). Native
+//!   Vulkan/DX12 return sample counts; results are deterministic on a fixed
+//!   adapter/driver but may differ from the CPU reference at rasterization
+//!   boundaries. `triangles_clipped` is classified deterministically on the
+//!   CPU with the same near/far polygon clipping test as the CPU reference.
+//!   `triangles_culled` stays zero on the GPU path because CPU culling also
+//!   depends on rasterization/depth/alpha visibility, so leaving it at its
+//!   documented unavailable value avoids reporting a partial count. Submitted
+//!   primitives, instances, triangles, light counts, degenerate triangles, and
+//!   warnings are reported.
 //!
 //! Genuinely unsupported GPU resources (for example an image wider than the
 //! adapter's 2D texture limit) return a typed [`RenderErrorCode::GpuRender`]
@@ -165,6 +172,26 @@ impl GpuSceneOptions {
     }
 }
 
+async fn request_adapter_with_fallback(instance: &wgpu::Instance) -> Option<wgpu::Adapter> {
+    if let Some(adapter) = instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        })
+        .await
+    {
+        return Some(adapter);
+    }
+    instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: true,
+        })
+        .await
+}
+
 /// A GPU 3D renderer that owns one device and queue for repeated frames.
 ///
 /// Construction prefers Vulkan and falls back to DX12. Rendering creates
@@ -225,13 +252,7 @@ impl GpuSceneRenderer {
                     })
                     .map(|(_, adapter)| adapter)
             } else {
-                instance
-                    .request_adapter(&wgpu::RequestAdapterOptions {
-                        power_preference: wgpu::PowerPreference::HighPerformance,
-                        compatible_surface: None,
-                        force_fallback_adapter: false,
-                    })
-                    .await
+                request_adapter_with_fallback(&instance).await
             };
             let Some(adapter) = adapter else {
                 continue;
@@ -508,8 +529,15 @@ impl GpuSceneRenderer {
             }
         }
         report.ignored_lights = ignored_lights;
-        let prepared =
-            prepare_geometry(scene, &instances, &materials, options, &mut report, &mut warnings)?;
+        let prepared = prepare_geometry(
+            scene,
+            &instances,
+            &materials,
+            view_projection,
+            options,
+            &mut report,
+            &mut warnings,
+        )?;
         let uniform = build_uniform(view_projection, camera.eye, &options.lighting, &lights);
         let frame = self.render_geometry(
             &prepared.vertices,
@@ -519,6 +547,7 @@ impl GpuSceneRenderer {
             options.background,
             options.width,
             options.height,
+            &mut report,
         )?;
 
         report.warnings = warnings.into_items();
@@ -534,6 +563,7 @@ impl GpuSceneRenderer {
         background: Color,
         width: u32,
         height: u32,
+        report: &mut RenderReport,
     ) -> Result<ninocut_render::Frame, RenderError> {
         let limits = self.device.limits();
 
@@ -608,6 +638,60 @@ impl GpuSceneRenderer {
             )
         };
 
+        struct PreparedTriangle {
+            draw_index: usize,
+            vertex_start: u32,
+        }
+        let mut triangles: Vec<PreparedTriangle> = Vec::new();
+        for (draw_index, draw) in draws.iter().enumerate() {
+            let triangle_count = draw.vertex_count / 3;
+            for triangle in 0..triangle_count {
+                triangles.push(PreparedTriangle {
+                    draw_index,
+                    vertex_start: draw.vertex_start + triangle * 3,
+                });
+            }
+        }
+        let query_batch = (wgpu::QUERY_SET_MAX_QUERIES as usize).max(1);
+        let mut query_offsets: Vec<u64> = Vec::new();
+        let mut query_buffer_size = 0u64;
+        for chunk in triangles.chunks(query_batch) {
+            query_offsets.push(query_buffer_size);
+            let bytes = (chunk.len() as u64) * (wgpu::QUERY_SIZE as u64);
+            let alignment = wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT;
+            let aligned = bytes.div_ceil(alignment) * alignment;
+            query_buffer_size = query_buffer_size.saturating_add(aligned);
+        }
+        if query_buffer_size > limits.max_buffer_size {
+            return Err(RenderError::new(
+                RenderErrorCode::GpuRender,
+                format!(
+                    "3D visibility query buffer needs {query_buffer_size} bytes, which exceeds the device buffer limit of {}",
+                    limits.max_buffer_size
+                ),
+            ));
+        }
+        let query_resolve_buffer = if query_buffer_size > 0 {
+            Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ninocut 3d visibility query resolve buffer"),
+                size: query_buffer_size,
+                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            }))
+        } else {
+            None
+        };
+        let query_readback_buffer = if query_buffer_size > 0 {
+            Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ninocut 3d visibility query readback buffer"),
+                size: query_buffer_size,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }))
+        } else {
+            None
+        };
+
         let padded_bytes_per_row = align_to(width * BYTES_PER_PIXEL, COPY_ALIGNMENT);
         let output_buffer_size = u64::from(padded_bytes_per_row) * u64::from(height);
         if output_buffer_size > limits.max_buffer_size {
@@ -631,8 +715,9 @@ impl GpuSceneRenderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("ninocut 3d encoder"),
             });
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut query_sets = Vec::new();
+        if triangles.is_empty() {
+            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ninocut 3d pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &color_view,
@@ -653,19 +738,82 @@ impl GpuSceneRenderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            pass.set_bind_group(0, &bind_group, &[]);
-            if let Some(vertex_buffer) = &vertex_buffer {
-                pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-                for draw in draws {
-                    pass.set_pipeline(self.pipelines.select(draw.blend, draw.cull_back));
-                    let material_bind_group = match draw.material {
-                        MaterialSlot::Scene(index) => &materials.scene[index].bind_group,
-                        MaterialSlot::Default => &materials.default.bind_group,
-                    };
-                    pass.set_bind_group(1, material_bind_group, &[]);
-                    let end = draw.vertex_start + draw.vertex_count;
-                    pass.draw(draw.vertex_start..end, 0..1);
+        } else {
+            for (batch_index, chunk) in triangles.chunks(query_batch).enumerate() {
+                let query_set = self.device.create_query_set(&wgpu::QuerySetDescriptor {
+                    label: Some("ninocut 3d visibility queries"),
+                    ty: wgpu::QueryType::Occlusion,
+                    count: chunk.len() as u32,
+                });
+                let first_batch = batch_index == 0;
+                {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some(if first_batch {
+                            "ninocut 3d pass"
+                        } else {
+                            "ninocut 3d continuation pass"
+                        }),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &color_view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: if first_batch {
+                                    wgpu::LoadOp::Clear(clear_color(background))
+                                } else {
+                                    wgpu::LoadOp::Load
+                                },
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: Some(
+                            wgpu::RenderPassDepthStencilAttachment {
+                                view: &depth_view,
+                                depth_ops: Some(wgpu::Operations {
+                                    load: if first_batch {
+                                        wgpu::LoadOp::Clear(1.0)
+                                    } else {
+                                        wgpu::LoadOp::Load
+                                    },
+                                    store: wgpu::StoreOp::Store,
+                                }),
+                                stencil_ops: None,
+                            },
+                        ),
+                        timestamp_writes: None,
+                        occlusion_query_set: Some(&query_set),
+                    });
+                    pass.set_bind_group(0, &bind_group, &[]);
+                    if let Some(vertex_buffer) = &vertex_buffer {
+                        pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+                    }
+                    let mut current_draw: Option<usize> = None;
+                    for (query_index, triangle) in chunk.iter().enumerate() {
+                        let draw = &draws[triangle.draw_index];
+                        if current_draw != Some(triangle.draw_index) {
+                            pass.set_pipeline(
+                                self.pipelines.select(draw.blend, draw.cull_back),
+                            );
+                            let material_bind_group = match draw.material {
+                                MaterialSlot::Scene(index) => &materials.scene[index].bind_group,
+                                MaterialSlot::Default => &materials.default.bind_group,
+                            };
+                            pass.set_bind_group(1, material_bind_group, &[]);
+                            current_draw = Some(triangle.draw_index);
+                        }
+                        pass.begin_occlusion_query(query_index as u32);
+                        pass.draw(triangle.vertex_start..triangle.vertex_start + 3, 0..1);
+                        pass.end_occlusion_query();
+                    }
                 }
+                if let Some(resolve_buffer) = &query_resolve_buffer {
+                    encoder.resolve_query_set(
+                        &query_set,
+                        0..chunk.len() as u32,
+                        resolve_buffer,
+                        query_offsets[batch_index],
+                    );
+                }
+                query_sets.push(query_set);
             }
         }
 
@@ -690,13 +838,33 @@ impl GpuSceneRenderer {
                 depth_or_array_layers: 1,
             },
         );
+        if let (Some(resolve_buffer), Some(readback_buffer)) =
+            (&query_resolve_buffer, &query_readback_buffer)
+        {
+            encoder.copy_buffer_to_buffer(
+                resolve_buffer,
+                0,
+                readback_buffer,
+                0,
+                query_buffer_size,
+            );
+        }
 
         self.queue.submit([encoder.finish()]);
+        let _query_sets = query_sets;
 
         let slice = output_buffer.slice(..);
         let (sender, receiver) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |result| {
             let _ = sender.send(result);
+        });
+        let query_slice = query_readback_buffer.as_ref().map(|buffer| buffer.slice(..));
+        let query_mapping = query_slice.as_ref().map(|query_slice| {
+            let (query_sender, query_receiver) = std::sync::mpsc::channel();
+            query_slice.map_async(wgpu::MapMode::Read, move |result| {
+                let _ = query_sender.send(result);
+            });
+            query_receiver
         });
         self.device.poll(wgpu::Maintain::Wait);
         receiver
@@ -745,6 +913,64 @@ impl GpuSceneRenderer {
         }
         drop(data);
         output_buffer.unmap();
+
+        let mut fragments_written = 0usize;
+        let mut triangles_rasterized = 0usize;
+        if let (Some(query_buffer), Some(query_slice), Some(query_receiver)) = (
+            query_readback_buffer.as_ref(),
+            query_slice.as_ref(),
+            query_mapping,
+        ) {
+            query_receiver
+                .recv()
+                .map_err(|error| {
+                    RenderError::new(
+                        RenderErrorCode::GpuRender,
+                        format!("3D visibility query channel failed: {error}"),
+                    )
+                })?
+                .map_err(|error| {
+                    RenderError::new(
+                        RenderErrorCode::GpuRender,
+                        format!("3D visibility query mapping failed: {error}"),
+                    )
+                })?;
+            let query_data = query_slice.get_mapped_range();
+            for (batch_index, chunk) in triangles.chunks(query_batch).enumerate() {
+                let base_offset = query_offsets[batch_index] as usize;
+                for query_index in 0..chunk.len() {
+                    let start = base_offset + query_index * 8;
+                    let bytes = query_data.get(start..start + 8).ok_or_else(|| {
+                        RenderError::new(
+                            RenderErrorCode::GpuRender,
+                            "3D visibility query readback is truncated",
+                        )
+                    })?;
+                    let samples = u64::from_le_bytes([
+                        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6],
+                        bytes[7],
+                    ]);
+                    let samples = usize::try_from(samples).map_err(|_| {
+                        RenderError::new(
+                            RenderErrorCode::GpuRender,
+                            "3D visibility query result is out of range",
+                        )
+                    })?;
+                    fragments_written = fragments_written.saturating_add(samples);
+                    if samples > 0 {
+                        triangles_rasterized = triangles_rasterized.saturating_add(1);
+                    }
+                }
+            }
+            drop(query_data);
+            query_buffer.unmap();
+        }
+        report.fragments_written =
+            report.fragments_written.saturating_add(fragments_written);
+        report.triangles_rasterized = report
+            .triangles_rasterized
+            .saturating_add(triangles_rasterized);
+
         ninocut_render::Frame::from_rgba8(width, height, pixels).map_err(RenderError::from)
     }
 }
@@ -904,13 +1130,7 @@ pub fn gpu_adapter_info() -> Option<GpuAdapterInfo> {
                     })
                     .map(|(_, adapter)| adapter)
             } else {
-                instance
-                    .request_adapter(&wgpu::RequestAdapterOptions {
-                        power_preference: wgpu::PowerPreference::HighPerformance,
-                        compatible_surface: None,
-                        force_fallback_adapter: false,
-                    })
-                    .await
+                request_adapter_with_fallback(&instance).await
             };
             if let Some(adapter) = adapter {
                 return Some(GpuAdapterInfo::from(adapter.get_info()));
@@ -2003,6 +2223,100 @@ fn build_uniform(
 // Geometry preparation
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClipClass {
+    Whole,
+    Clipped,
+    Culled,
+    NonFinite,
+}
+
+fn clip_plane_distance(vertex: [f32; 4], far: bool) -> f32 {
+    if far {
+        vertex[3] - vertex[2]
+    } else {
+        vertex[2]
+    }
+}
+
+fn clip_polygon_plane(input: &[[f32; 4]], far: bool, output: &mut [[f32; 4]; 8]) -> usize {
+    if input.is_empty() {
+        return 0;
+    }
+    let mut count = 0;
+    for index in 0..input.len() {
+        let current = input[index];
+        let next = input[(index + 1) % input.len()];
+        let current_distance = clip_plane_distance(current, far);
+        let next_distance = clip_plane_distance(next, far);
+        let current_inside = current_distance >= 0.0;
+        let next_inside = next_distance >= 0.0;
+        if current_inside {
+            if count >= output.len() {
+                return count;
+            }
+            output[count] = current;
+            count += 1;
+        }
+        if current_inside != next_inside {
+            let denominator = current_distance - next_distance;
+            if denominator.abs() > 1.0e-12 {
+                let factor = current_distance / denominator;
+                if count >= output.len() {
+                    return count;
+                }
+                let mut interpolated = [0.0f32; 4];
+                for (component, value) in interpolated.iter_mut().enumerate() {
+                    *value = current[component] + (next[component] - current[component]) * factor;
+                }
+                output[count] = interpolated;
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+fn classify_triangle_clip(
+    view_projection: Mat4,
+    a: Vec3,
+    b: Vec3,
+    c: Vec3,
+) -> ClipClass {
+    let mut polygon = [[0.0f32; 4]; 3];
+    for (slot, point) in polygon.iter_mut().zip([a, b, c]) {
+        let clip = view_projection.transform_homogeneous([point.x, point.y, point.z, 1.0]);
+        if !clip.iter().all(|value| value.is_finite()) {
+            return ClipClass::NonFinite;
+        }
+        *slot = clip;
+    }
+    let needs_near = polygon.iter().any(|vertex| vertex[2] < 0.0);
+    let needs_far = polygon
+        .iter()
+        .any(|vertex| vertex[3] - vertex[2] < 0.0);
+    if !needs_near && !needs_far {
+        return ClipClass::Whole;
+    }
+    let mut near_buffer = [[0.0f32; 4]; 8];
+    let mut far_buffer = [[0.0f32; 4]; 8];
+    let mut clipped: &[[f32; 4]] = &polygon[..];
+    let mut count = 3;
+    if needs_near {
+        count = clip_polygon_plane(clipped, false, &mut near_buffer);
+        clipped = &near_buffer[..count];
+    }
+    if needs_far {
+        let input = clipped;
+        count = clip_polygon_plane(input, true, &mut far_buffer);
+    }
+    if count < 3 {
+        ClipClass::Culled
+    } else {
+        ClipClass::Clipped
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct PreparedVertex {
     world: Vec3,
@@ -2028,6 +2342,7 @@ fn prepare_geometry(
     scene: &Scene3D,
     instances: &[Instance],
     materials: &PreparedMaterials,
+    view_projection: Mat4,
     options: &RenderOptions,
     report: &mut RenderReport,
     warnings: &mut Warnings,
@@ -2151,6 +2466,15 @@ fn prepare_geometry(
                     );
                     report.triangles_degenerate += 1;
                     continue;
+                }
+                match classify_triangle_clip(
+                    view_projection,
+                    corners[0].world,
+                    corners[1].world,
+                    corners[2].world,
+                ) {
+                    ClipClass::Clipped => report.triangles_clipped += 1,
+                    ClipClass::Whole | ClipClass::Culled | ClipClass::NonFinite => {}
                 }
                 for corner in corners {
                     vertices.push(SceneVertex {

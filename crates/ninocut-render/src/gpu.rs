@@ -18,6 +18,11 @@
 //!   scratch textures cover the deterministic layer content support expanded
 //!   by the exact kernel reach (with the same one-pixel right/bottom tail
 //!   extension and target-edge clamping as the CPU bounded path).
+//! * region-limited rendering through [`GpuRenderer::render_region`]: canvas,
+//!   final, and readback resources are sized to the requested pixel rectangle
+//!   while shaders evaluate absolute target coordinates; bounded effect
+//!   scratch keeps content-plus-reach bounds and nested full-target effect
+//!   groups use a full-target scratch before compositing only the region.
 //!
 //! The renderer never silently skips content. Genuinely unsupported inputs
 //! (for example data textures that exceed the device's texture limits, more
@@ -176,14 +181,24 @@ impl GpuRenderer {
                     ))
                 })?
         } else {
-            instance
+            match instance
                 .request_adapter(&wgpu::RequestAdapterOptions {
                     power_preference: wgpu::PowerPreference::HighPerformance,
                     compatible_surface: None,
                     force_fallback_adapter: false,
                 })
                 .await
-                .ok_or_else(|| RenderError::gpu("no suitable GPU adapter found"))?
+            {
+                Some(adapter) => adapter,
+                None => instance
+                    .request_adapter(&wgpu::RequestAdapterOptions {
+                        power_preference: wgpu::PowerPreference::HighPerformance,
+                        compatible_surface: None,
+                        force_fallback_adapter: true,
+                    })
+                    .await
+                    .ok_or_else(|| RenderError::gpu("no suitable GPU adapter found"))?,
+            }
         };
 
         let info = adapter.get_info();
@@ -430,6 +445,47 @@ impl GpuRenderer {
         if width == 0 || height == 0 {
             return Err(RenderError::invalid("render target must not be empty"));
         }
+        self.render_pixels(display, PixelRect::full(width, height))
+    }
+
+    /// Render only the pixels inside `region`.
+    ///
+    /// The GPU path renders into region-sized canvas/final textures and reads
+    /// back only the region. Shader passes still evaluate in absolute target
+    /// coordinates, so the result matches cropping a full GPU render exactly on
+    /// a fixed adapter/driver. Bounded effects keep their content-plus-reach
+    /// scratch region; nested effect groups whose scratch is classified as
+    /// full-target still allocate a full-target scratch buffer, then composite
+    /// only the requested region.
+    pub fn render_region(
+        &self,
+        display: &DisplayList,
+        region: PixelRect,
+    ) -> RenderResult<Frame> {
+        let width = display.target.width;
+        let height = display.target.height;
+        if width == 0 || height == 0 {
+            return Err(RenderError::invalid("render target must not be empty"));
+        }
+        if region.is_empty() {
+            return Err(RenderError::invalid("render region must not be empty"));
+        }
+        if region.right() > width || region.bottom() > height {
+            return Err(RenderError::invalid(format!(
+                "render region {}x{}+{}+{} exceeds the {}x{} target",
+                region.width, region.height, region.x, region.y, width, height
+            )));
+        }
+        self.render_pixels(display, region)
+    }
+
+    fn render_pixels(
+        &self,
+        display: &DisplayList,
+        region: PixelRect,
+    ) -> RenderResult<Frame> {
+        let width = display.target.width;
+        let height = display.target.height;
         let max_texture = self.device.limits().max_texture_dimension_2d;
         if width > max_texture || height > max_texture {
             return Err(RenderError::gpu(format!(
@@ -450,10 +506,9 @@ impl GpuRenderer {
             width,
             height,
         );
-        let full = PixelRect::full(width, height);
         let mut canvas = state.fill(
             "background",
-            full,
+            region,
             display.target.background.to_array(),
         );
         for layer in &display.layers {
@@ -461,7 +516,7 @@ impl GpuRenderer {
         }
         let uniform = ShaderUniform::zeroed();
         let final_texture =
-            self.create_render_texture("final target", FINAL_FORMAT, full);
+            self.create_render_texture("final target", FINAL_FORMAT, region);
         let final_index = state.run_pass(
             "final",
             PipelineKind::Final,
@@ -476,10 +531,12 @@ impl GpuRenderer {
             ..
         } = state;
 
-        let padded_bytes_per_row = align_to(width * 4, 256);
+        let readback_width = region.width;
+        let readback_height = region.height;
+        let padded_bytes_per_row = align_to(readback_width * 4, 256);
         let output_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ninocut readback buffer"),
-            size: u64::from(padded_bytes_per_row) * u64::from(height),
+            size: u64::from(padded_bytes_per_row) * u64::from(readback_height),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -495,12 +552,12 @@ impl GpuRenderer {
                 layout: wgpu::ImageDataLayout {
                     offset: 0,
                     bytes_per_row: Some(padded_bytes_per_row),
-                    rows_per_image: Some(height),
+                    rows_per_image: Some(readback_height),
                 },
             },
             wgpu::Extent3d {
-                width,
-                height,
+                width: readback_width,
+                height: readback_height,
                 depth_or_array_layers: 1,
             },
         );
@@ -518,17 +575,19 @@ impl GpuRenderer {
             .map_err(|error| RenderError::gpu(format!("readback mapping failed: {error}")))?;
 
         let data = slice.get_mapped_range();
-        let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
-        for row in 0..height as usize {
+        let mut pixels = Vec::with_capacity(
+            readback_width as usize * readback_height as usize * 4,
+        );
+        for row in 0..readback_height as usize {
             let start = row * padded_bytes_per_row as usize;
-            let end = start + width as usize * 4;
+            let end = start + readback_width as usize * 4;
             pixels.extend_from_slice(&data[start..end]);
         }
         drop(data);
         output_buffer.unmap();
         drop(arena);
 
-        Frame::from_rgba8(width, height, pixels)
+        Frame::from_rgba8(readback_width, readback_height, pixels)
     }
 
     fn create_render_texture(
@@ -941,6 +1000,14 @@ impl<'a> RenderState<'a> {
         let scratch_region = match bounded_support {
             Some(region) => {
                 extend_effect_scratch_region(region, self.target_width, self.target_height)
+            }
+            None if !layer.effects.is_empty() => {
+                // Unbounded effect support (for example a group containing
+                // nested effect groups) needs the whole target even when the
+                // final compositing canvas is a requested sub-region, so
+                // box-blur tails at the target's right/bottom edges match the
+                // full-target render.
+                PixelRect::full(self.target_width, self.target_height)
             }
             None => self.arena.textures[canvas].region,
         };
@@ -2098,6 +2165,32 @@ mod tests {
     use crate::display::{DisplayList, Layer, LayerEffect};
     use crate::{GpuRenderer, MAX_BLUR_RADIUS};
 
+    fn gpu_renderer_for_test() -> Option<GpuRenderer> {
+        match GpuRenderer::new() {
+            Ok(renderer) => Some(renderer),
+            Err(error) => {
+                if std::env::var("NINOCUT_REQUIRE_GPU").as_deref() == Ok("1") {
+                    panic!("NINOCUT_REQUIRE_GPU=1 requires a GPU adapter: {error}");
+                }
+                eprintln!("GPU unavailable, skipping GPU test: {error}");
+                None
+            }
+        }
+    }
+
+    fn gpu_facade_for_test() -> Option<crate::Renderer> {
+        match crate::Renderer::new(crate::Backend::Gpu) {
+            Ok(renderer) => Some(renderer),
+            Err(error) => {
+                if std::env::var("NINOCUT_REQUIRE_GPU").as_deref() == Ok("1") {
+                    panic!("NINOCUT_REQUIRE_GPU=1 requires a GPU adapter: {error}");
+                }
+                eprintln!("GPU unavailable, skipping GPU test: {error}");
+                None
+            }
+        }
+    }
+
     #[test]
     fn uniform_matches_the_wgsl_layout() {
         assert_eq!(std::mem::size_of::<ShaderUniform>(), 272);
@@ -2112,12 +2205,8 @@ mod tests {
 
     #[test]
     fn gpu_renders_a_solid_rectangle_when_available() {
-        let renderer = match GpuRenderer::new() {
-            Ok(renderer) => renderer,
-            Err(error) => {
-                eprintln!("GPU unavailable, skipping GPU test: {error}");
-                return;
-            }
+        let Some(renderer) = gpu_renderer_for_test() else {
+            return;
         };
         eprintln!("GPU adapter: {}", renderer.adapter_name());
 
@@ -2137,12 +2226,8 @@ mod tests {
 
     #[test]
     fn gpu_respects_rectangle_bounds() {
-        let renderer = match GpuRenderer::new() {
-            Ok(renderer) => renderer,
-            Err(error) => {
-                eprintln!("GPU unavailable, skipping GPU test: {error}");
-                return;
-            }
+        let Some(renderer) = gpu_renderer_for_test() else {
+            return;
         };
         let list = DisplayList::new(32, 32).with_layer(Layer::solid(
             NodeId::new("quad").unwrap(),
@@ -2156,12 +2241,8 @@ mod tests {
 
     #[test]
     fn gpu_applies_translations() {
-        let renderer = match GpuRenderer::new() {
-            Ok(renderer) => renderer,
-            Err(error) => {
-                eprintln!("GPU unavailable, skipping GPU test: {error}");
-                return;
-            }
+        let Some(renderer) = gpu_renderer_for_test() else {
+            return;
         };
         let transform = ninocut_core::Transform {
             position: ninocut_core::Vec3::new(8.0, 8.0, 0.0),
@@ -2182,12 +2263,8 @@ mod tests {
 
     #[test]
     fn gpu_renders_image_layers() {
-        let renderer = match GpuRenderer::new() {
-            Ok(renderer) => renderer,
-            Err(error) => {
-                eprintln!("GPU unavailable, skipping GPU test: {error}");
-                return;
-            }
+        let Some(renderer) = gpu_renderer_for_test() else {
+            return;
         };
         let image = std::sync::Arc::new(
             Frame::filled(2, 2, Color::from_srgba8(0, 255, 0, 255)).unwrap(),
@@ -2205,12 +2282,8 @@ mod tests {
 
     #[test]
     fn gpu_renders_ellipses_and_inside_strokes() {
-        let renderer = match GpuRenderer::new() {
-            Ok(renderer) => renderer,
-            Err(error) => {
-                eprintln!("GPU unavailable, skipping GPU test: {error}");
-                return;
-            }
+        let Some(renderer) = gpu_renderer_for_test() else {
+            return;
         };
         let list = DisplayList::new(32, 32)
             .with_layer(Layer::ellipse(
@@ -2261,12 +2334,8 @@ mod tests {
 
     #[test]
     fn gpu_reports_no_warning_for_supported_content() {
-        let renderer = match Renderer::new(Backend::Gpu) {
-            Ok(renderer) => renderer,
-            Err(error) => {
-                eprintln!("GPU unavailable, skipping GPU test: {error}");
-                return;
-            }
+        let Some(renderer) = gpu_facade_for_test() else {
+            return;
         };
         let group = Layer::group(
             NodeId::new("badge").unwrap(),
@@ -2294,13 +2363,7 @@ mod tests {
     }
 
     fn gpu_outcome(list: &DisplayList) -> Option<crate::RenderOutcome> {
-        let renderer = match Renderer::new(Backend::Gpu) {
-            Ok(renderer) => renderer,
-            Err(error) => {
-                eprintln!("GPU unavailable, skipping GPU test: {error}");
-                return None;
-            }
-        };
+        let renderer = gpu_facade_for_test()?;
         Some(renderer.render_outcome(list).unwrap())
     }
 
@@ -2671,12 +2734,8 @@ mod tests {
             )
             .with_effect(LayerEffect::Blur { radius: 3.0 }),
         );
-        let renderer = match Renderer::new(Backend::Gpu) {
-            Ok(renderer) => renderer,
-            Err(error) => {
-                eprintln!("GPU unavailable, skipping GPU test: {error}");
-                return;
-            }
+        let Some(renderer) = gpu_facade_for_test() else {
+            return;
         };
         let full = renderer.render_outcome(&list).unwrap();
         assert_eq!(full.backend, Backend::Gpu, "{:?}", full.warnings);
@@ -2689,5 +2748,296 @@ mod tests {
             outcome.frame.pixels(),
             full.frame.crop(pixels).unwrap().pixels()
         );
+    }
+
+    #[test]
+    fn gpu_required_adapter_smoke_renders_region_deterministically() {
+        let Some(renderer) = gpu_facade_for_test() else {
+            return;
+        };
+        eprintln!(
+            "GPU 2D required-adapter smoke adapter: {}",
+            renderer.adapter_name().unwrap_or("unknown")
+        );
+        let list = DisplayList::new(48, 32)
+            .with_background(Color::from_srgba8(12, 18, 28, 255))
+            .with_layer(
+                Layer::rounded(
+                    NodeId::new("smoke-card").unwrap(),
+                    Rect::new(8.0, 6.0, 20.0, 14.0),
+                    Color::from_srgba8(240, 130, 50, 235),
+                    4.0,
+                )
+                .with_effect(LayerEffect::Blur { radius: 2.0 }),
+            );
+        let first = renderer.render_outcome(&list).unwrap();
+        assert_eq!(first.backend, Backend::Gpu, "{:?}", first.warnings);
+        assert!(first.warnings.is_empty(), "{:?}", first.warnings);
+        let second = renderer.render_outcome(&list).unwrap();
+        assert_eq!(
+            first.frame.pixels(),
+            second.frame.pixels(),
+            "2D GPU rendering must be deterministic on a fixed adapter"
+        );
+        let region = Rect::new(5.0, 4.0, 22.0, 18.0);
+        let outcome = renderer.render_region_outcome(&list, region).unwrap();
+        assert_eq!(outcome.backend, Backend::Gpu, "{:?}", outcome.warnings);
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+        let pixels = crate::PixelRect::from_rect(region, 48, 32).unwrap();
+        assert_eq!(
+            outcome.frame.pixels(),
+            first.frame.crop(pixels).unwrap().pixels()
+        );
+        eprintln!("GPU 2D required-adapter smoke test executed");
+    }
+
+    #[test]
+    fn gpu_region_matches_full_crop_for_all_effects_masks_and_groups() {
+        use crate::display::{
+            Affine, FillRule, Gradient, GradientGeometry, GradientShape, GradientStop, LayerMask,
+            MaskCombine, MaskShape, Paint, PathContour, PathShape, RadialShape,
+        };
+        let stops = vec![
+            GradientStop {
+                color: Color::from_srgba8(255, 60, 20, 255),
+                position: Some(0.0),
+            },
+            GradientStop {
+                color: Color::from_srgba8(20, 80, 255, 180),
+                position: Some(1.0),
+            },
+        ];
+        let triangle = PathShape {
+            contours: vec![PathContour {
+                points: vec![
+                    ninocut_core::Vec2::new(4.0, 4.0),
+                    ninocut_core::Vec2::new(28.0, 9.0),
+                    ninocut_core::Vec2::new(15.0, 27.0),
+                ],
+                closed: true,
+            }],
+            fill_rule: FillRule::NonZero,
+        };
+        let rect_mask = LayerMask {
+            shape: MaskShape::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 22.0,
+                height: 18.0,
+                corner_radius: 4.0,
+            },
+            affine: Affine {
+                tx: 8.0,
+                ty: 8.0,
+                ..Affine::IDENTITY
+            },
+            feather: 2.0,
+            invert: false,
+            opacity: 0.85,
+            mode: MaskCombine::Add,
+        };
+        let polygon_mask = LayerMask {
+            shape: MaskShape::Polygon {
+                points: vec![
+                    ninocut_core::Vec2::new(0.0, 0.0),
+                    ninocut_core::Vec2::new(24.0, 0.0),
+                    ninocut_core::Vec2::new(12.0, 22.0),
+                ],
+            },
+            affine: Affine {
+                tx: 24.0,
+                ty: 12.0,
+                ..Affine::IDENTITY
+            },
+            feather: 1.5,
+            invert: false,
+            opacity: 1.0,
+            mode: MaskCombine::Intersect,
+        };
+        let mut image = Frame::filled(3, 2, Color::from_srgba8(220, 80, 40, 255)).unwrap();
+        image.set_pixel(1, 0, [30, 220, 100, 180]);
+        image.set_pixel(2, 1, [40, 60, 240, 120]);
+        let image = std::sync::Arc::new(image);
+        let list = DisplayList::new(64, 48)
+            .with_background(Color::from_srgba8(18, 22, 34, 255))
+            .with_layer(
+                Layer::gradient(
+                    NodeId::new("linear").unwrap(),
+                    Rect::new(4.0, 4.0, 24.0, 16.0),
+                    Gradient::new(GradientGeometry::Linear { angle_deg: 35.0 }, stops.clone())
+                        .with_radius(4.0)
+                        .with_shape(GradientShape::RoundedRect),
+                )
+                .with_opacity(0.85),
+            )
+            .with_layer(
+                Layer::gradient(
+                    NodeId::new("radial").unwrap(),
+                    Rect::new(6.0, 24.0, 22.0, 16.0),
+                    Gradient::new(
+                        GradientGeometry::Radial {
+                            shape: RadialShape::Ellipse,
+                            center: ninocut_core::Vec2::new(9.0, 6.0),
+                        },
+                        stops,
+                    )
+                    .with_shape(GradientShape::Ellipse),
+                )
+                .with_effect(LayerEffect::ColorAdjust {
+                    brightness: 1.1,
+                    contrast: 0.95,
+                    saturation: 0.6,
+                }),
+            )
+            .with_layer(
+                Layer::path_fill(
+                    NodeId::new("path-fill").unwrap(),
+                    Rect::new(8.0, 8.0, 28.0, 24.0),
+                    triangle.clone(),
+                    Paint::Solid(Color::from_srgba8(70, 200, 240, 220)),
+                )
+                .with_effect(LayerEffect::Blur { radius: 2.0 }),
+            )
+            .with_layer(
+                Layer::path_stroke(
+                    NodeId::new("path-stroke").unwrap(),
+                    Rect::new(16.0, 12.0, 26.0, 22.0),
+                    triangle,
+                    3.0,
+                    Paint::Gradient(Gradient::new(
+                        GradientGeometry::Linear { angle_deg: 45.0 },
+                        vec![
+                            GradientStop {
+                                color: Color::from_srgba8(250, 250, 250, 255),
+                                position: Some(0.0),
+                            },
+                            GradientStop {
+                                color: Color::from_srgba8(30, 30, 30, 255),
+                                position: Some(1.0),
+                            },
+                        ],
+                    )),
+                ),
+            )
+            .with_layer(
+                Layer::ellipse(
+                    NodeId::new("masked-glow").unwrap(),
+                    Rect::new(38.0, 5.0, 16.0, 14.0),
+                    Color::WHITE,
+                )
+                .with_mask(rect_mask)
+                .with_effects(vec![
+                    LayerEffect::Glow {
+                        color: Color::from_srgba8(255, 50, 110, 255),
+                        radius: 3.0,
+                        intensity: 0.8,
+                    },
+                    LayerEffect::Shadow {
+                        color: Color::new(0.0, 0.0, 0.0, 0.5),
+                        offset: ninocut_core::Vec2::new(3.0, 2.0),
+                        blur: 2.0,
+                    },
+                ]),
+            )
+            .with_layer(
+                Layer::image(
+                    NodeId::new("image").unwrap(),
+                    Rect::new(46.0, 24.0, 10.0, 8.0),
+                    image,
+                )
+                .with_transform(ninocut_core::Transform {
+                    position: ninocut_core::Vec3::new(1.0, 2.0, 0.0),
+                    rotation: ninocut_core::Vec3::new(0.0, 0.0, -12.0),
+                    scale: ninocut_core::Vec3::new(1.2, 0.9, 1.0),
+                    anchor: ninocut_core::Vec2::new(0.5, 0.5),
+                })
+                .with_opacity(0.9),
+            )
+            .with_layer(
+                Layer::rounded(
+                    NodeId::new("multiply").unwrap(),
+                    Rect::new(40.0, 26.0, 14.0, 12.0),
+                    Color::from_srgba8(180, 120, 200, 200),
+                    2.0,
+                )
+                .with_blend(BlendMode::Multiply),
+            )
+            .with_layer(
+                Layer::solid(
+                    NodeId::new("masked-polygon").unwrap(),
+                    Rect::new(26.0, 18.0, 26.0, 22.0),
+                    Color::from_srgba8(240, 230, 70, 230),
+                )
+                .with_mask(polygon_mask)
+                .with_blend(BlendMode::Add)
+                .with_clip(Rect::new(26.0, 18.0, 22.0, 20.0)),
+            )
+            .with_layer(
+                Layer::group(
+                    NodeId::new("outer-group").unwrap(),
+                    vec![Layer::group(
+                        NodeId::new("inner-group").unwrap(),
+                        vec![Layer::rounded(
+                            NodeId::new("inner-card").unwrap(),
+                            Rect::new(20.0, 26.0, 16.0, 12.0),
+                            Color::from_srgba8(250, 250, 250, 230),
+                            3.0,
+                        )
+                        .with_effect(LayerEffect::Shadow {
+                            color: Color::new(0.0, 0.0, 0.0, 0.5),
+                            offset: ninocut_core::Vec2::new(2.0, 3.0),
+                            blur: 2.0,
+                        })],
+                    )
+                    .with_effect(LayerEffect::Blur { radius: 2.0 })],
+                )
+                .with_effect(LayerEffect::Glow {
+                    color: Color::from_srgba8(0, 255, 200, 255),
+                    radius: 3.0,
+                    intensity: 0.5,
+                })
+                .with_opacity(0.85)
+                .with_blend(BlendMode::Screen),
+            );
+        let Some(renderer) = gpu_facade_for_test() else {
+            return;
+        };
+        let full = renderer.render_outcome(&list).unwrap();
+        assert_eq!(full.backend, Backend::Gpu, "{:?}", full.warnings);
+        assert!(full.warnings.is_empty(), "{:?}", full.warnings);
+        let cpu_full = CpuRenderer::render(&list).unwrap();
+        assert_close(&full.frame, &cpu_full, 8);
+        for region in [
+            Rect::new(4.0, 4.0, 28.0, 22.0),
+            Rect::new(24.0, 16.0, 30.0, 24.0),
+            Rect::new(40.0, 26.0, 24.0, 22.0),
+            Rect::new(0.0, 0.0, 64.0, 48.0),
+        ] {
+            let outcome = renderer.render_region_outcome(&list, region).unwrap();
+            assert_eq!(outcome.backend, Backend::Gpu, "{:?}", outcome.warnings);
+            assert!(
+                outcome.warnings.is_empty(),
+                "GPU region render unexpectedly fell back: {:?}",
+                outcome.warnings
+            );
+            let pixels = crate::PixelRect::from_rect(region, 64, 48).unwrap();
+            assert_eq!(
+                outcome.frame.width(),
+                pixels.width,
+                "region width for {region:?}"
+            );
+            assert_eq!(
+                outcome.frame.height(),
+                pixels.height,
+                "region height for {region:?}"
+            );
+            assert_eq!(
+                outcome.frame.pixels(),
+                full.frame.crop(pixels).unwrap().pixels(),
+                "GPU region {region:?} differed from the full GPU crop"
+            );
+            let cpu_region = CpuRenderer::render_region(&list, pixels).unwrap();
+            assert_close(&outcome.frame, &cpu_region, 8);
+        }
     }
 }

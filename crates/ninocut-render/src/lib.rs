@@ -160,9 +160,14 @@ impl Renderer {
     /// The CPU backend rasterizes only the requested pixels (including masks,
     /// clips, groups, and effects whose bounded scratch regions are derived
     /// from full display-list bounds), so the result is byte-identical to
-    /// cropping a full [`Self::render`]. The GPU backend has no region path:
-    /// it renders the full target through the normal GPU path and crops, which
-    /// is exact but not faster than a full render.
+    /// cropping a full [`Self::render`]. The GPU backend renders into
+    /// region-sized canvas/final textures and reads back only the region, so
+    /// normal dirty-region renders avoid full-frame work while matching a full
+    /// GPU render crop exactly on a fixed adapter/driver. Bounded effects keep
+    /// their content-plus-reach scratch regions; nested effect groups whose
+    /// scratch cannot be bounded still use a full-target intermediate and then
+    /// composite the requested region. All 2D display-list features are
+    /// supported on both region paths without a fallback warning.
     pub fn render_region(
         &self,
         display: &DisplayList,
@@ -181,17 +186,27 @@ impl Renderer {
     ) -> RenderResult<RenderOutcome> {
         let pixels = PixelRect::from_rect(region, display.target.width, display.target.height)?;
         match (&self.backend, &self.gpu) {
-            (Backend::Gpu, Some(_)) => {
-                // Exactness first: the GPU has no scissor path here, so render
-                // the complete target and crop the readback.
-                let outcome = self.render_outcome(display)?;
-                let frame = outcome.frame.crop(pixels)?;
-                Ok(RenderOutcome {
+            (Backend::Gpu, Some(gpu)) => match gpu.render_region(display, pixels) {
+                Ok(frame) => Ok(RenderOutcome {
                     frame,
-                    warnings: outcome.warnings,
-                    backend: outcome.backend,
-                })
-            }
+                    warnings: Vec::new(),
+                    backend: Backend::Gpu,
+                }),
+                Err(RenderError::Gpu(reason)) => {
+                    let frame = CpuRenderer::render_region(display, pixels)?;
+                    Ok(RenderOutcome {
+                        frame,
+                        warnings: vec![RenderWarning::new(
+                            "gpu_cpu_fallback",
+                            format!(
+                                "GPU backend deferred this display list to the CPU reference: {reason}"
+                            ),
+                        )],
+                        backend: Backend::Cpu,
+                    })
+                }
+                Err(error) => Err(error),
+            },
             _ => Ok(RenderOutcome {
                 frame: CpuRenderer::render_region(display, pixels)?,
                 warnings: Vec::new(),

@@ -20,6 +20,9 @@ fn gpu_renderer() -> Option<GpuSceneRenderer> {
             Some(renderer)
         }
         Err(error) => {
+            if std::env::var("NINOCUT_REQUIRE_GPU").as_deref() == Ok("1") {
+                panic!("NINOCUT_REQUIRE_GPU=1 requires a 3D GPU adapter: {error}");
+            }
             eprintln!("GPU 3D unavailable, skipping GPU test: {error}");
             None
         }
@@ -601,6 +604,9 @@ fn gpu_directional_lights_follow_scene_transforms() {
 #[test]
 fn gpu_adapter_probe_reports_the_renderer_identity_when_available() {
     if !ninocut_3d::gpu_available() {
+        if std::env::var("NINOCUT_REQUIRE_GPU").as_deref() == Ok("1") {
+            panic!("NINOCUT_REQUIRE_GPU=1 requires a 3D GPU adapter");
+        }
         eprintln!("GPU unavailable, skipping adapter probe test");
         return;
     }
@@ -631,6 +637,14 @@ fn gpu_alpha_mask_cutoff_discards_low_alpha() {
         [0, 0, 0, 0],
         "alpha below the cutoff must be discarded"
     );
+    assert_eq!(
+        discarded.report.fragments_written, 0,
+        "discarded alpha-mask fragments must not reach occlusion counters"
+    );
+    assert_eq!(
+        discarded.report.triangles_rasterized, 0,
+        "fully discarded triangles must not be reported rasterized"
+    );
 
     scene.materials[0].alpha_cutoff = Some(0.25);
     let kept = renderer
@@ -638,6 +652,11 @@ fn gpu_alpha_mask_cutoff_discards_low_alpha() {
         .expect("mask GPU render succeeds");
     let pixel = center(&kept.frame);
     assert!(pixel[0] > 200 && pixel[3] == 255, "pixel was {pixel:?}");
+    assert!(
+        kept.report.fragments_written > 0,
+        "kept alpha-mask fragments must be counted"
+    );
+    assert_eq!(kept.report.triangles_rasterized, 1);
 }
 fn assert_frames_within(label: &str, cpu: &Frame, gpu: &Frame, tolerance: u8) {
     assert_eq!(cpu.width(), gpu.width(), "{label}: width mismatch");
@@ -708,6 +727,10 @@ fn assert_cpu_gpu_match(
     assert_eq!(
         cpu.report.triangles_degenerate, gpu.report.triangles_degenerate,
         "{label}: degenerate triangles"
+    );
+    assert_eq!(
+        cpu.report.triangles_clipped, gpu.report.triangles_clipped,
+        "{label}: clipped triangles"
     );
     assert_eq!(
         cpu.report.directional_lights, gpu.report.directional_lights,
@@ -1181,7 +1204,7 @@ fn gpu_matches_cpu_for_background_orthographic_camera_and_near_clipping() {
     let mut clipped_scene = triangle_scene(white_material());
     clipped_scene.meshes[0].primitives[0] = clipped_primitive;
     let clip_options = options(lighting);
-    assert_cpu_gpu_match(
+    let (_, clipped_gpu) = assert_cpu_gpu_match(
         &renderer,
         "near plane clipping",
         &clipped_scene,
@@ -1190,6 +1213,91 @@ fn gpu_matches_cpu_for_background_orthographic_camera_and_near_clipping() {
         None,
         2,
     );
+    assert!(
+        clipped_gpu.report.triangles_clipped >= 1,
+        "a triangle crossing the near plane must be reported clipped"
+    );
+    assert!(
+        clipped_gpu.report.fragments_written > 0,
+        "the surviving clipped portion must write fragments"
+    );
+    assert_eq!(clipped_gpu.report.triangles_rasterized, 1);
+}
+
+#[test]
+fn gpu_reports_deterministic_visibility_counters_and_depth_occlusion() {
+    let Some(renderer) = gpu_renderer() else {
+        return;
+    };
+    let camera = perspective_camera();
+    let render_options = options(unlit_white());
+    let scene = triangle_scene(white_material());
+    let first = renderer
+        .render(&scene, &camera, &render_options, None)
+        .expect("GPU render succeeds");
+    let second = renderer
+        .render(&scene, &camera, &render_options, None)
+        .expect("GPU render succeeds");
+    assert_eq!(first.report.fragments_written, second.report.fragments_written);
+    assert_eq!(
+        first.report.triangles_rasterized,
+        second.report.triangles_rasterized
+    );
+    assert_eq!(first.report.triangles_clipped, 0);
+    assert_eq!(first.report.triangles_rasterized, 1);
+    assert!(
+        first.report.fragments_written > 100
+            && first.report.fragments_written <= (SIZE * SIZE) as usize,
+        "unexpected fragment count {}",
+        first.report.fragments_written
+    );
+
+    // A farther triangle fully covered by the nearer one must not inflate
+    // either counter: occlusion queries observe the same depth test as color.
+    let mut occluded_scene = triangle_scene(white_material());
+    let mut far = occluded_scene.nodes[0].clone();
+    far.local_transform = LocalTransform::Trs(Trs {
+        translation: Vec3::new(0.0, 0.0, -2.0),
+        ..Trs::identity()
+    });
+    occluded_scene.nodes.push(far);
+    occluded_scene.scenes[0].nodes.push(1);
+    let occluded = renderer
+        .render(&occluded_scene, &camera, &render_options, None)
+        .expect("occluded GPU render succeeds");
+    assert_eq!(
+        occluded.report.fragments_written,
+        first.report.fragments_written,
+        "a fully occluded triangle must not add fragments"
+    );
+    assert_eq!(occluded.report.triangles_rasterized, 1);
+    assert_eq!(occluded.report.triangles_submitted, 2);
+}
+
+#[test]
+fn gpu_required_adapter_smoke_renders_deterministically() {
+    let Some(renderer) = gpu_renderer() else {
+        return;
+    };
+    eprintln!(
+        "GPU 3D required-adapter smoke adapter: {:?}",
+        renderer.adapter_info()
+    );
+    let scene = triangle_scene(white_material());
+    let camera = perspective_camera();
+    let render_options = options(unlit_white());
+    let first = renderer
+        .render(&scene, &camera, &render_options, None)
+        .expect("GPU render succeeds");
+    let second = renderer
+        .render(&scene, &camera, &render_options, None)
+        .expect("GPU render succeeds");
+    assert_eq!(first.frame, second.frame);
+    assert_eq!(first.report, second.report);
+    assert_eq!(first.report.triangles_rasterized, 1);
+    assert!(first.report.fragments_written > 0);
+    assert_eq!(first.report.triangles_clipped, 0);
+    eprintln!("GPU 3D required-adapter smoke test executed");
 }
 
 #[test]
