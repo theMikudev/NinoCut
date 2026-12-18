@@ -709,6 +709,30 @@ impl<'a> Compiler<'a> {
             TypedExprKind::DataLen { desc_index } => {
                 let _ = write!(self.out, "(call $data_len (i32.const {desc_index}))");
             }
+            TypedExprKind::InputAvailable { input } => match input {
+                InputRef::Source => self.out.push_str("(i32.const 1)"),
+                InputRef::Descriptor(desc) => {
+                    let _ = write!(self.out, "(call $input_available (i32.const {desc}))");
+                }
+            },
+            TypedExprKind::InputWidth { input } => match input {
+                InputRef::Source => {
+                    self.out
+                        .push_str("(f32.convert_i32_u (global.get $src_w))");
+                }
+                InputRef::Descriptor(desc) => {
+                    let _ = write!(self.out, "(call $input_width (i32.const {desc}))");
+                }
+            },
+            TypedExprKind::InputHeight { input } => match input {
+                InputRef::Source => {
+                    self.out
+                        .push_str("(f32.convert_i32_u (global.get $src_h))");
+                }
+                InputRef::Descriptor(desc) => {
+                    let _ = write!(self.out, "(call $input_height (i32.const {desc}))");
+                }
+            },
             TypedExprKind::BufferRead { buffer, index } => {
                 let layout = &self.layout.buffers[*buffer];
                 let _ = write!(

@@ -864,6 +864,13 @@ Parameter access:
 - `data_u8("name", i)`: byte as f32 0..255; `data_f32("name", i)`: LE f32 at
   byte offset `i * 4`; `data_len("name")`: byte length as f32. Only valid
   for `data`-role inputs.
+- `input_available("name")` returns Bool; `input_width("name")` and
+  `input_height("name")` return f32 pixel dimensions. `"name"` is
+  `"source"` or a declared manifest input name (unknown names are build
+  diagnostics). `"source"` is always available with the source dimensions;
+  missing/unavailable optional inputs and `data`-role inputs return
+  false/0/0 deterministically. These are image-only built-ins and cannot be
+  used in `output` dimension/bounds expressions.
 
 ### Math built-ins
 
@@ -895,11 +902,20 @@ buffers max 32 with 4096 elements each and 65536 total floats; state arrays max
 state bytes; functions max 32; locals max 256 per pass; expression nesting is
 bounded by the builder.
 Host ABI v2 defaults: memory 256 MiB, input 64 MiB, total inputs 256 MiB,
-output 256 MiB, params 1 MiB, max dimension 16384, fuel 200M. Custom output
-width/height must be finite and >= 1 after rounding, within max dimension
-16384, and fit max_output_bytes (256 MiB); offsets are finite rounded i32
-pixels stored as descriptor bounds_x/bounds_y; invalid dimensions or overflow
-return guest status 1/2.
+output 256 MiB, params 1 MiB, max dimension 16384. Fuel is deterministic and
+bounded per invocation: `EffectLimits::fuel` (base, default 200,000,000) plus
+scaling clamped to `max_fuel` (default 2,000,000,000, must be >= `fuel`).
+Image calls (`process`/`process_v2`) get
+`min(max_fuel, fuel + source_width * source_height * fuel_per_pixel)` with
+`fuel_per_pixel` default 1024 (source pixel count; 0 disables scaling); audio
+calls get `min(max_fuel, fuel + interleaved_samples * fuel_per_audio_sample)`
+with `fuel_per_audio_sample` default 512 (0 disables scaling). Arithmetic
+saturates and `max_fuel` is the hard upper bound. `fuel_used` reports
+consumed fuel and `plugin.fuel_exhausted` reports the effective per-call
+budget in `fuel`. Custom output width/height must be finite and >= 1 after
+rounding, within max dimension 16384, and fit max_output_bytes (256 MiB);
+offsets are finite rounded i32 pixels stored as descriptor bounds_x/bounds_y;
+invalid dimensions or overflow return guest status 1/2.
 
 ### Examples
 
@@ -1197,7 +1213,9 @@ It emits the 32-byte result descriptor at guest offset 0..32, returns status 1
 for bad context and 2 for allocation failure, and frees all allocations in
 reverse order. Host limits add `max_audio_samples` (default 16,000,000
 interleaved samples, valid 1..=64,000,000); audio rate is 8000..=192000 Hz and
-channels 1..=8.
+channels 1..=8. Audio calls use the bounded sample-scaled fuel formula (see
+Limits): base 200,000,000 plus 512 per interleaved sample, capped at
+`max_fuel` 2,000,000,000.
 
 Example stereo swap:
 
@@ -1630,11 +1648,15 @@ available offline.
   `process_audio` (audio), v2 requires `process`; mismatch is `plugin.abi`.
 - The host enforces budgets on module size, linear memory, table elements,
   input/output/parameter sizes, total input bytes, input count, dimensions,
-  audio samples, and per-call fuel. v3 defaults: memory 256 MiB, input 64 MiB,
-  total inputs 256 MiB, output 256 MiB, params 1 MiB, max inputs 16, max
-  dimension 16384, max audio samples 16,000,000, fuel 200M. Memory growth is
-  limited by the host. A trap or guest failure is reported as a typed host
-  error; a poisoned instance is not reused.
+  audio samples, and deterministic per-call fuel. v3 defaults: memory 256 MiB,
+  input 64 MiB, total inputs 256 MiB, output 256 MiB, params 1 MiB, max inputs
+  16, max dimension 16384, max audio samples 16,000,000. Fuel is base 200M
+  plus 1024 per source pixel (image) or 512 per interleaved sample (audio),
+  clamped to the hard cap `max_fuel` 2,000,000,000 (configurable
+  `fuel_per_pixel`/`fuel_per_audio_sample`; 0 disables scaling);
+  `fuel_exhausted` reports the effective budget. Memory growth is limited by
+  the host. A trap or guest failure is reported as a typed host error; a
+  poisoned instance is not reused.
 - Effects are deterministic per pixel/frame (image) or per sample buffer
   (audio) and operate only on the supplied inputs (RGBA8 image inputs,
   optional previous/next frames, bounded raw data input <=16 MiB, or

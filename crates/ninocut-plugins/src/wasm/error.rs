@@ -31,7 +31,8 @@ pub enum HostError {
     GuestFailure { plugin: String, status: u32 },
     /// The guest trapped (out of bounds, unreachable, stack overflow, ...).
     Trap { plugin: String, detail: String },
-    /// The guest exceeded its deterministic fuel budget.
+    /// The guest exceeded its deterministic effective per-invocation fuel
+    /// budget; `fuel` is that effective budget.
     FuelExhausted { plugin: String, fuel: u64 },
     /// A host-side resource limit was exceeded.
     ResourceLimit { plugin: String, detail: String },

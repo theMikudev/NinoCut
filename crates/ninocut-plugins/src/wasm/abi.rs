@@ -173,8 +173,17 @@ pub struct EffectLimits {
     pub max_trace_entries: usize,
     /// Host stack granted to guest execution, in bytes.
     pub max_wasm_stack_bytes: usize,
-    /// Fuel (deterministic instruction budget) per `process` call.
+    /// Base fuel (deterministic instruction budget) per effect invocation.
     pub fuel: u64,
+    /// Additional fuel granted per source pixel (`width * height`) for image
+    /// invocations. `0` disables image scaling.
+    pub fuel_per_pixel: u64,
+    /// Additional fuel granted per interleaved audio sample for audio
+    /// invocations. `0` disables audio scaling.
+    pub fuel_per_audio_sample: u64,
+    /// Hard upper bound on the effective per-invocation fuel budget after
+    /// scaling. Must be greater than or equal to `fuel`.
+    pub max_fuel: u64,
     /// Require a manifest checksum before loading the payload.
     pub require_checksum: bool,
 }
@@ -195,6 +204,9 @@ impl Default for EffectLimits {
             max_trace_entries: 64,
             max_wasm_stack_bytes: 512 * 1024,
             fuel: 200_000_000,
+            fuel_per_pixel: 1024,
+            fuel_per_audio_sample: 512,
+            max_fuel: 2_000_000_000,
             require_checksum: true,
         }
     }
@@ -256,7 +268,37 @@ impl EffectLimits {
                 "fuel budget is too small to run an effect".to_string(),
             ));
         }
+        if self.max_fuel < self.fuel {
+            return Err(HostError::InvalidInput(
+                "max_fuel must be greater than or equal to fuel".to_string(),
+            ));
+        }
         Ok(())
+    }
+
+    /// Deterministic effective fuel budget for one image invocation:
+    /// `min(max_fuel, fuel + width * height * fuel_per_pixel)`.
+    ///
+    /// Scaling uses the source pixel count because guest-selected output
+    /// dimensions are only validated after execution. All arithmetic saturates
+    /// and the result never exceeds `max_fuel`.
+    #[must_use]
+    pub fn fuel_for_image(&self, width: u32, height: u32) -> u64 {
+        let pixels = u64::from(width).saturating_mul(u64::from(height));
+        let scaled = pixels.saturating_mul(self.fuel_per_pixel);
+        self.fuel.saturating_add(scaled).min(self.max_fuel)
+    }
+
+    /// Deterministic effective fuel budget for one audio invocation with
+    /// `samples` interleaved samples:
+    /// `min(max_fuel, fuel + samples * fuel_per_audio_sample)`.
+    ///
+    /// All arithmetic saturates and the result never exceeds `max_fuel`.
+    #[must_use]
+    pub fn fuel_for_audio(&self, samples: usize) -> u64 {
+        let samples = u64::try_from(samples).unwrap_or(u64::MAX);
+        let scaled = samples.saturating_mul(self.fuel_per_audio_sample);
+        self.fuel.saturating_add(scaled).min(self.max_fuel)
     }
 }
 
@@ -640,6 +682,45 @@ mod tests {
         let mut limits = EffectLimits::default();
         limits.max_wasm_stack_bytes = 1024;
         assert!(limits.validate().is_err());
+
+        let mut limits = EffectLimits::default();
+        limits.max_fuel = limits.fuel - 1;
+        assert!(limits.validate().is_err());
+    }
+
+    #[test]
+    fn scales_fuel_deterministically_and_clamps_to_max() {
+        let limits = EffectLimits::default();
+        assert_eq!(limits.fuel_for_image(0, 0), limits.fuel);
+        assert_eq!(limits.fuel_for_image(64, 64), 200_000_000 + 4096 * 1024);
+        assert_eq!(
+            limits.fuel_for_image(1920, 1080),
+            limits.max_fuel,
+            "1080p scaling clamps to the hard cap"
+        );
+        assert_eq!(
+            limits.fuel_for_image(u32::MAX, u32::MAX),
+            limits.max_fuel,
+            "overflowing pixel counts saturate and clamp"
+        );
+        assert_eq!(limits.fuel_for_audio(0), limits.fuel);
+        assert_eq!(limits.fuel_for_audio(1_000), 200_000_000 + 1000 * 512);
+        assert_eq!(
+            limits.fuel_for_audio(usize::MAX),
+            limits.max_fuel,
+            "overflowing sample counts saturate and clamp"
+        );
+
+        let flat = EffectLimits {
+            fuel: 10_000,
+            fuel_per_pixel: 0,
+            fuel_per_audio_sample: 0,
+            max_fuel: 10_000,
+            ..EffectLimits::default()
+        };
+        assert!(flat.validate().is_ok());
+        assert_eq!(flat.fuel_for_image(1920, 1080), 10_000);
+        assert_eq!(flat.fuel_for_audio(1_000_000), 10_000);
     }
 
     #[test]

@@ -183,6 +183,54 @@ pub const LOOPING_WAT: &str = r#"
     (i32.const 64)))
 "#;
 
+/// A v1 module that burns a fixed deterministic amount of fuel in a
+/// 10,000-iteration loop before copying the input to a bump-allocated output.
+pub const FINITE_LOOP_WAT: &str = r#"
+(module
+  (memory (export "memory") 2 8)
+  (global $heap (mut i32) (i32.const 1024))
+  (func $alloc_impl (param $len i32) (result i32)
+    (local $pointer i32)
+    (local.set $pointer (global.get $heap))
+    (global.set $heap
+      (i32.and
+        (i32.add
+          (i32.add (local.get $pointer) (local.get $len))
+          (i32.const 7))
+        (i32.const -8)))
+    (local.get $pointer))
+  (func (export "alloc") (param $len i32) (result i32)
+    (call $alloc_impl (local.get $len)))
+  (func (export "dealloc") (param $pointer i32) (param $len i32))
+  (func (export "process")
+    (param $input i32) (param $len i32) (param $width i32) (param $height i32)
+    (param $params i32) (param $params_len i32)
+    (result i32)
+    (local $out i32) (local $index i32) (local $count i32)
+    (local.set $count (i32.const 0))
+    (block $burn_done
+      (loop $burn
+        (br_if $burn_done (i32.ge_u (local.get $count) (i32.const 10000)))
+        (local.set $count (i32.add (local.get $count) (i32.const 1)))
+        (br $burn)))
+    (local.set $out (call $alloc_impl (local.get $len)))
+    (local.set $index (i32.const 0))
+    (block $done
+      (loop $loop
+        (br_if $done (i32.ge_u (local.get $index) (local.get $len)))
+        (i32.store8
+          (i32.add (local.get $out) (local.get $index))
+          (i32.load8_u (i32.add (local.get $input) (local.get $index))))
+        (local.set $index (i32.add (local.get $index) (i32.const 1)))
+        (br $loop)))
+    (i32.store (i32.const 64) (i32.const 0))
+    (i32.store (i32.const 68) (local.get $out))
+    (i32.store (i32.const 72) (local.get $len))
+    (i32.store (i32.const 76) (local.get $width))
+    (i32.store (i32.const 80) (local.get $height))
+    (i32.const 64)))
+"#;
+
 /// A module that declares 32 MiB of minimum memory.
 pub const MEMORY_HUNGRY_WAT: &str = r#"
 (module
@@ -302,6 +350,71 @@ pub const V2_CONTEXT_WAT: &str = r#"
           (i32.load8_u (i32.add (local.get $source_ptr) (local.get $index))))
         (local.set $index (i32.add (local.get $index) (i32.const 1)))
         (br $loop)))
+    (i32.store (i32.const 0) (i32.const 0))
+    (i32.store (i32.const 4) (local.get $out))
+    (i32.store (i32.const 8) (local.get $len))
+    (i32.store (i32.const 12) (local.get $width))
+    (i32.store (i32.const 16) (local.get $height))
+    (i32.store (i32.const 20) (i32.const 0))
+    (i32.store (i32.const 24) (i32.const 0))
+    (i32.store (i32.const 28) (i32.const 0))
+    (i32.store (i32.const 32) (i32.const 0))
+    (i32.store (i32.const 36) (i32.const 0))
+    (i32.const 0)))
+"#;
+
+/// ABI v2 module that traces availability, width, height, and format for up
+/// to four input descriptors (source plus three named inputs), then copies the
+/// source pixels to output.
+pub const V2_QUERY_WAT: &str = r#"
+(module
+  (import "env" "ninocut_trace" (func $trace (param i32 i32)))
+  (memory (export "memory") 2 8)
+  (global $heap (mut i32) (i32.const 4096))
+  (func $alloc_impl (param $len i32) (result i32)
+    (local $pointer i32)
+    (local.set $pointer (global.get $heap))
+    (global.set $heap
+      (i32.and
+        (i32.add
+          (i32.add (local.get $pointer) (local.get $len))
+          (i32.const 3))
+        (i32.const -4)))
+    (local.get $pointer))
+  (func (export "alloc") (param $len i32) (result i32)
+    (call $alloc_impl (local.get $len)))
+  (func (export "dealloc") (param $pointer i32) (param $len i32))
+  (func (export "process_v2") (param $ctx i32) (result i32)
+    (local $inputs i32) (local $addr i32) (local $i i32)
+    (local $width i32) (local $height i32)
+    (local $out i32) (local $len i32) (local $index i32) (local $source i32)
+    (local.set $inputs (i32.load offset=60 (local.get $ctx)))
+    (local.set $i (i32.const 0))
+    (block $done
+      (loop $loop
+        (br_if $done (i32.ge_u (local.get $i) (i32.const 4)))
+        (local.set $addr (i32.add (local.get $inputs) (i32.shl (local.get $i) (i32.const 5))))
+        (call $trace (i32.add (i32.const 10) (local.get $i))
+          (i32.and (i32.load offset=24 (local.get $addr)) (i32.const 1)))
+        (call $trace (i32.add (i32.const 20) (local.get $i)) (i32.load offset=8 (local.get $addr)))
+        (call $trace (i32.add (i32.const 30) (local.get $i)) (i32.load offset=12 (local.get $addr)))
+        (call $trace (i32.add (i32.const 40) (local.get $i)) (i32.load offset=16 (local.get $addr)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $loop)))
+    (local.set $width (i32.load offset=8 (local.get $ctx)))
+    (local.set $height (i32.load offset=12 (local.get $ctx)))
+    (local.set $source (i32.load (local.get $inputs)))
+    (local.set $len (i32.mul (i32.mul (local.get $width) (local.get $height)) (i32.const 4)))
+    (local.set $out (call $alloc_impl (local.get $len)))
+    (local.set $index (i32.const 0))
+    (block $copy_done
+      (loop $copy
+        (br_if $copy_done (i32.ge_u (local.get $index) (local.get $len)))
+        (i32.store8
+          (i32.add (local.get $out) (local.get $index))
+          (i32.load8_u (i32.add (local.get $source) (local.get $index))))
+        (local.set $index (i32.add (local.get $index) (i32.const 1)))
+        (br $copy)))
     (i32.store (i32.const 0) (i32.const 0))
     (i32.store (i32.const 4) (local.get $out))
     (i32.store (i32.const 8) (local.get $len))
@@ -988,6 +1101,57 @@ pub const AUDIO_LOOPING_WAT: &str = r#"
   (func (export "dealloc") (param i32) (param i32))
   (func (export "process_audio") (param $ctx i32) (result i32)
     (loop $forever (br $forever))
+    (i32.const 0)))
+"#;
+
+/// Audio ABI module that burns a fixed deterministic amount of fuel in a
+/// 5,000-iteration loop and then copies interleaved f32 input to output.
+pub const AUDIO_FINITE_LOOP_WAT: &str = r#"
+(module
+  (memory (export "memory") 2)
+  (global $heap (mut i32) (i32.const 1024))
+  (func $alloc_impl (param $len i32) (result i32)
+    (local $pointer i32)
+    (local.set $pointer (global.get $heap))
+    (global.set $heap
+      (i32.and
+        (i32.add (i32.add (local.get $pointer) (local.get $len)) (i32.const 3))
+        (i32.const -4)))
+    (local.get $pointer))
+  (func (export "alloc") (param $len i32) (result i32)
+    (call $alloc_impl (local.get $len)))
+  (func (export "dealloc") (param $pointer i32) (param $len i32))
+  (func (export "process_audio") (param $ctx i32) (result i32)
+    (local $in i32) (local $in_len i32) (local $out i32) (local $index i32)
+    (local $channels i32) (local $frames i32) (local $count i32)
+    (local.set $in (i32.load offset=28 (local.get $ctx)))
+    (local.set $in_len (i32.load offset=32 (local.get $ctx)))
+    (local.set $channels (i32.load offset=12 (local.get $ctx)))
+    (local.set $frames (i32.load offset=16 (local.get $ctx)))
+    (local.set $count (i32.const 0))
+    (block $burn_done
+      (loop $burn
+        (br_if $burn_done (i32.ge_u (local.get $count) (i32.const 5000)))
+        (local.set $count (i32.add (local.get $count) (i32.const 1)))
+        (br $burn)))
+    (local.set $out (call $alloc_impl (local.get $in_len)))
+    (local.set $index (i32.const 0))
+    (block $done
+      (loop $loop
+        (br_if $done (i32.ge_u (i32.shl (local.get $index) (i32.const 2)) (local.get $in_len)))
+        (f32.store
+          (i32.add (local.get $out) (i32.shl (local.get $index) (i32.const 2)))
+          (f32.load (i32.add (local.get $in) (i32.shl (local.get $index) (i32.const 2)))))
+        (local.set $index (i32.add (local.get $index) (i32.const 1)))
+        (br $loop)))
+    (i32.store offset=0 (i32.const 0) (i32.const 0))
+    (i32.store offset=4 (i32.const 0) (local.get $out))
+    (i32.store offset=8 (i32.const 0) (local.get $in_len))
+    (i32.store offset=12 (i32.const 0) (local.get $channels))
+    (i32.store offset=16 (i32.const 0) (local.get $frames))
+    (i32.store offset=20 (i32.const 0) (i32.const 0))
+    (i32.store offset=24 (i32.const 0) (i32.const 0))
+    (i32.store offset=28 (i32.const 0) (i32.const 0))
     (i32.const 0)))
 "#;
 

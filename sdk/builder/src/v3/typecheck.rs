@@ -384,6 +384,15 @@ pub enum TypedExprKind {
     DataLen {
         desc_index: usize,
     },
+    InputAvailable {
+        input: InputRef,
+    },
+    InputWidth {
+        input: InputRef,
+    },
+    InputHeight {
+        input: InputRef,
+    },
     BufferRead {
         buffer: usize,
         index: Box<TypedExpr>,
@@ -1279,7 +1288,15 @@ fn is_image_only_function(name: &str) -> bool {
         || input_channel(name).is_some()
         || temporal_channel(name).is_some()
         || pass_channel(name).is_some()
-        || matches!(name, "data_u8" | "data_f32" | "data_len")
+        || matches!(
+            name,
+            "data_u8"
+                | "data_f32"
+                | "data_len"
+                | "input_available"
+                | "input_width"
+                | "input_height"
+        )
 }
 
 fn is_reserved_function_name(name: &str) -> bool {
@@ -1338,6 +1355,9 @@ fn is_reserved_function_name(name: &str) -> bool {
             | "data_u8"
             | "data_f32"
             | "data_len"
+            | "input_available"
+            | "input_width"
+            | "input_height"
     )
 }
 
@@ -2359,6 +2379,27 @@ impl<'a> Checker<'a> {
                 column,
             ));
         }
+        if matches!(name, "input_available" | "input_width" | "input_height") {
+            self.expect_arity(name, args, 1, line, column)?;
+            let input_name = self.expect_string_arg(name, args, 0)?;
+            let input = if input_name == "source" {
+                InputRef::Source
+            } else if let Some((input_index, _)) = self.find_input(&input_name) {
+                InputRef::Descriptor(input_index + 1)
+            } else {
+                return Err(DslError::new(
+                    format!("unknown input `{input_name}` in `{name}`"),
+                    line,
+                    column,
+                ));
+            };
+            let (kind, ty) = match name {
+                "input_available" => (TypedExprKind::InputAvailable { input }, VType::Bool),
+                "input_width" => (TypedExprKind::InputWidth { input }, VType::Float),
+                _ => (TypedExprKind::InputHeight { input }, VType::Float),
+            };
+            return Ok(TypedExpr { kind, ty });
+        }
         if let Some(channel) = sample_channel(name) {
             self.expect_arity(name, args, 2, line, column)?;
             let dx = self.expect_float_arg(name, args, 0)?;
@@ -3038,7 +3079,16 @@ fn is_output_disallowed_call(name: &str) -> bool {
         || input_channel(name).is_some()
         || temporal_channel(name).is_some()
         || pass_channel(name).is_some()
-        || matches!(name, "input_at" | "data_u8" | "data_f32" | "data_len")
+        || matches!(
+            name,
+            "input_at"
+                | "data_u8"
+                | "data_f32"
+                | "data_len"
+                | "input_available"
+                | "input_width"
+                | "input_height"
+        )
 }
 
 fn typed_expr_output_safe(expr: &TypedExpr, sigs: &[FunctionSig]) -> bool {
@@ -3092,6 +3142,9 @@ fn typed_expr_output_safe(expr: &TypedExpr, sigs: &[FunctionSig]) -> bool {
         | TypedExprKind::DataU8 { .. }
         | TypedExprKind::DataF32 { .. }
         | TypedExprKind::DataLen { .. }
+        | TypedExprKind::InputAvailable { .. }
+        | TypedExprKind::InputWidth { .. }
+        | TypedExprKind::InputHeight { .. }
         | TypedExprKind::BufferRead { .. }
         | TypedExprKind::StateRead { .. } => false,
     }

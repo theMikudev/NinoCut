@@ -70,6 +70,7 @@ pub struct WasmEffect {
     media: EffectMedia,
     abi_version: u32,
     limits: EffectLimits,
+    active_fuel: u64,
     poisoned: bool,
     state: Vec<u8>,
     state_fresh: bool,
@@ -301,6 +302,7 @@ impl WasmHost {
             media,
             abi_version,
             limits: self.limits.clone(),
+            active_fuel: self.limits.fuel,
             poisoned: false,
             state: vec![0u8; state_bytes],
             state_fresh: true,
@@ -476,9 +478,11 @@ impl WasmEffect {
             HostError::InvalidInput("audio input exceeds the 32-bit guest address space".to_string())
         })?;
 
+        let fuel_budget = self.limits.fuel_for_audio(input.interleaved.len());
         self.store
-            .set_fuel(self.limits.fuel)
+            .set_fuel(fuel_budget)
             .map_err(|error| HostError::Backend(error.to_string()))?;
+        self.active_fuel = fuel_budget;
         let fuel_before = self.fuel_now()?;
 
         let state_bytes = self.state.len();
@@ -565,7 +569,7 @@ impl WasmEffect {
             }
             Err(error) => {
                 self.poisoned = true;
-                return Err(classify_call(&self.plugin, self.limits.fuel, error));
+                return Err(classify_call(&self.plugin, self.active_fuel, error));
             }
         };
 
@@ -780,9 +784,11 @@ impl WasmEffect {
         let input_bytes = input
             .validate(&self.limits)
             .map_err(|error| attribute_input_error(&self.plugin, error))?;
+        let fuel_budget = self.limits.fuel_for_image(input.width, input.height);
         self.store
-            .set_fuel(self.limits.fuel)
+            .set_fuel(fuel_budget)
             .map_err(|error| HostError::Backend(error.to_string()))?;
+        self.active_fuel = fuel_budget;
         let fuel_before = self.fuel_now()?;
 
         // Allocation order: input, then optional parameters. The guest allocates
@@ -838,7 +844,7 @@ impl WasmEffect {
             Ok(pointer) => pointer,
             Err(error) => {
                 self.poisoned = true;
-                return Err(classify_call(&self.plugin, self.limits.fuel, error));
+                return Err(classify_call(&self.plugin, self.active_fuel, error));
             }
         };
 
@@ -1031,9 +1037,11 @@ impl WasmEffect {
             });
         }
 
+        let fuel_budget = self.limits.fuel_for_image(input.width, input.height);
         self.store
-            .set_fuel(self.limits.fuel)
+            .set_fuel(fuel_budget)
             .map_err(|error| HostError::Backend(error.to_string()))?;
+        self.active_fuel = fuel_budget;
         let fuel_before = self.fuel_now()?;
 
         let descriptor_count = 1usize
@@ -1276,7 +1284,7 @@ impl WasmEffect {
             }
             Err(error) => {
                 self.poisoned = true;
-                return Err(classify_call(&self.plugin, self.limits.fuel, error));
+                return Err(classify_call(&self.plugin, self.active_fuel, error));
             }
         };
 
@@ -1600,7 +1608,7 @@ impl WasmEffect {
             Ok(pointer) => Ok(pointer),
             Err(error) => {
                 self.poisoned = true;
-                Err(classify_call(&self.plugin, self.limits.fuel, error))
+                Err(classify_call(&self.plugin, self.active_fuel, error))
             }
         }
     }
@@ -1610,7 +1618,7 @@ impl WasmEffect {
             Ok(()) => Ok(()),
             Err(error) => {
                 self.poisoned = true;
-                Err(classify_call(&self.plugin, self.limits.fuel, error))
+                Err(classify_call(&self.plugin, self.active_fuel, error))
             }
         }
     }
