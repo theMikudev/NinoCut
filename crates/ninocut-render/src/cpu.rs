@@ -697,58 +697,6 @@ fn paint_layer(
     Ok(())
 }
 
-/// Convert the straight-alpha linear scratch region to the sRGB premultiplied
-/// RGBA8 frame handed to plugin hosts.
-fn scratch_to_plugin_frame(scratch: &Canvas) -> RenderResult<Frame> {
-    let mut frame = Frame::new(scratch.region.width, scratch.region.height)?;
-    for (destination, source) in frame.pixels_mut().chunks_exact_mut(4).zip(&scratch.pixels) {
-        let alpha = if source[3].is_finite() {
-            source[3].clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let red = if source[0].is_finite() {
-            source[0].clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let green = if source[1].is_finite() {
-            source[1].clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let blue = if source[2].is_finite() {
-            source[2].clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let rgba = Color::new(red * alpha, green * alpha, blue * alpha, alpha).to_srgba8();
-        destination.copy_from_slice(&rgba);
-    }
-    Ok(frame)
-}
-
-/// Convert a host-returned sRGB premultiplied RGBA8 frame back into the
-/// straight-alpha linear scratch representation used by compositing.
-fn plugin_frame_to_scratch(frame: &Frame) -> Vec<[f32; 4]> {
-    let mut pixels = Vec::with_capacity(frame.pixels().len() / 4);
-    for chunk in frame.pixels().chunks_exact(4) {
-        let color = Color::from_srgba8(chunk[0], chunk[1], chunk[2], chunk[3]);
-        let alpha = color.a.clamp(0.0, 1.0);
-        if alpha <= 1.0e-5 {
-            pixels.push([0.0, 0.0, 0.0, 0.0]);
-        } else {
-            pixels.push([
-                (color.r / alpha).clamp(0.0, 1.0),
-                (color.g / alpha).clamp(0.0, 1.0),
-                (color.b / alpha).clamp(0.0, 1.0),
-                alpha,
-            ]);
-        }
-    }
-    pixels
-}
-
 fn apply_plugin_effects(
     scratch: &mut Canvas,
     effects: &[LayerPluginEffect],
@@ -765,7 +713,11 @@ fn apply_plugin_effects(
         )));
     };
     for (effect_index, effect) in effects.iter().enumerate() {
-        let frame = scratch_to_plugin_frame(scratch)?;
+        let frame = crate::linear_straight_pixels_to_plugin_frame(
+            &scratch.pixels,
+            scratch.region.width,
+            scratch.region.height,
+        )?;
         let context = PluginEffectContext {
             node: node.clone(),
             effect_index,
@@ -782,7 +734,7 @@ fn apply_plugin_effects(
                 frame.height()
             )));
         }
-        scratch.pixels = plugin_frame_to_scratch(&output);
+        scratch.pixels = crate::plugin_frame_to_linear_straight_pixels(&output);
     }
     Ok(())
 }

@@ -5853,6 +5853,75 @@ mod tests {
     }
 
     #[test]
+    fn gpu_backend_renders_node_plugin_effects_without_fallback_warning() {
+        let renderer = match SceneRenderer::new(Backend::Gpu) {
+            Ok(renderer) => renderer,
+            Err(error) => {
+                if std::env::var("NINOCUT_REQUIRE_GPU").as_deref() == Ok("1") {
+                    panic!("NINOCUT_REQUIRE_GPU=1 requires a 2D GPU adapter: {error}");
+                }
+                eprintln!("GPU unavailable, skipping GPU test: {error}");
+                return;
+            }
+        };
+        let (scene, id) = scene_with_plugin_effect(true);
+        let host = NodeEffectHost {
+            calls: RefCell::new(Vec::new()),
+        };
+        let rendered = renderer
+            .render_with_plugins(
+                &scene,
+                &AssetMap::new(),
+                5,
+                rate(),
+                RenderOptions::default(),
+                Some(&host),
+            )
+            .unwrap();
+        assert_eq!(rendered.backend, Backend::Gpu, "{:?}", rendered.warnings);
+        assert!(
+            !rendered
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "gpu_cpu_fallback"),
+            "plugin effects must render on the GPU without fallback: {:?}",
+            rendered.warnings
+        );
+        assert!(rendered.warnings.is_empty(), "{:?}", rendered.warnings);
+        assert_eq!(rendered.frame.pixel(4, 4), Some([0, 0, 0, 255]));
+        assert_eq!(
+            host.calls.borrow().as_slice(),
+            &[(id, 0usize, 5u64)]
+        );
+
+        let (disabled_scene, _) = scene_with_plugin_effect(false);
+        let unchanged = renderer
+            .render(
+                &disabled_scene,
+                &AssetMap::new(),
+                0,
+                rate(),
+                RenderOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            unchanged.backend,
+            Backend::Gpu,
+            "{:?}",
+            unchanged.warnings
+        );
+        assert!(
+            !unchanged
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "gpu_cpu_fallback"),
+            "{:?}",
+            unchanged.warnings
+        );
+        assert_eq!(unchanged.frame.pixel(4, 4), Some([255, 0, 0, 255]));
+    }
+
+    #[test]
     fn dirty_rect_for_nodes_includes_enabled_plugin_padding_reach() {
         let mut scene = Scene::new(20.0, 20.0, black()).unwrap();
         let id = NodeId::new("box").unwrap();
