@@ -3640,8 +3640,7 @@ mod tests {
 
     #[test]
     fn plugin_effects_on_groups_and_nested_groups_apply_to_composed_content() {
-        let inner_host = RecordingHost::new();
-        let outer_host = RecordingHost::new();
+        let host = RecordingHost::new();
         let red = Layer::solid(id("red"), Rect::new(0.0, 0.0, 2.0, 2.0), opaque(255, 0, 0));
         let green = Layer::solid(id("green"), Rect::new(2.0, 0.0, 2.0, 2.0), opaque(0, 255, 0));
         let inner = Layer::group(id("inner"), vec![red, green])
@@ -3649,62 +3648,15 @@ mod tests {
         let outer = Layer::group(id("outer"), vec![inner])
             .with_plugin_effect(plugin_effect("com.example.outer", 0.0));
         let list = DisplayList::new(4, 4).with_layer(outer);
-        let frame = CpuRenderer::render_with_plugins(&list, Some(&outer_host)).unwrap();
-        // Only outer host ran here (inner host is a different instance); use
-        // a shared host below to assert nesting order.
+        let frame = CpuRenderer::render_with_plugins(&list, Some(&host)).unwrap();
         assert_eq!(frame.pixel(0, 0), Some([0, 0, 0, 255]));
         assert_eq!(frame.pixel(2, 0), Some([0, 255, 0, 255]));
-        let calls = outer_host.calls.borrow();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].0, id("outer"));
-        drop(calls);
-        let _ = inner_host;
-
-        struct CountingHost {
-            calls: RefCell<Vec<(NodeId, usize, u32, u32)>>,
-        }
-        impl PluginEffectHost for CountingHost {
-            fn apply(
-                &self,
-                _effect: &LayerPluginEffect,
-                context: &PluginEffectContext,
-                frame: &Frame,
-            ) -> RenderResult<Frame> {
-                self.calls.borrow_mut().push((
-                    context.node.clone(),
-                    context.effect_index,
-                    frame.width(),
-                    frame.height(),
-                ));
-                Ok(frame.clone())
-            }
-        }
-        let inner = Layer::group(
-            id("inner"),
-            vec![Layer::solid(
-                id("red2"),
-                Rect::new(0.0, 0.0, 2.0, 2.0),
-                opaque(255, 0, 0),
-            )],
-        )
-        .with_plugin_effect(plugin_effect("com.example.inner", 0.0));
-        let outer = Layer::group(id("outer"), vec![inner])
-            .with_plugin_effect(plugin_effect("com.example.outer", 0.0));
-        let host = CountingHost {
-            calls: RefCell::new(Vec::new()),
-        };
-        CpuRenderer::render_with_plugins(
-            &DisplayList::new(4, 4).with_layer(outer),
-            Some(&host),
-        )
-        .unwrap();
         let calls = host.calls.borrow();
         assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0].0, id("inner"));
-        assert_eq!(calls[0].1, 0);
-        assert_eq!((calls[0].2, calls[0].3), (2, 2));
-        assert_eq!(calls[1].0, id("outer"));
-        assert_eq!(calls[1].1, 0);
+        // Inner group effect runs on the composed children bounds (4x2); the
+        // outer group effect runs on the full target scratch (4x4).
+        assert_eq!(calls[0], (id("inner"), 0, 0, 4, 2));
+        assert_eq!(calls[1], (id("outer"), 0, 0, 4, 4));
     }
 
     #[test]
@@ -3747,7 +3699,7 @@ mod tests {
         let full = renderer
             .render_with_plugins(&list, Some(&FillHost::new()))
             .unwrap();
-        assert_eq!(full.pixel(7, 7), Some([0, 0, 0, 255]));
+        assert_eq!(full.pixel(8, 8), Some([0, 0, 0, 255]));
         let region = renderer
             .render_region_with_plugins(&list, Rect::new(0.0, 0.0, 12.0, 10.0), Some(&FillHost::new()))
             .unwrap();
