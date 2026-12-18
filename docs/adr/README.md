@@ -36,3 +36,7 @@ current design; superseding records must reference the one they replace.
 | 0033 | SDK v3 output dimensions/bounds and custom-sized plugin output |
 | 0034 | Persistent plugin state for temporal/simulation effects |
 | 0035 | Node/layer plugin effects (per-node WASM effects) |
+| 0036 | Node plugin effect parameter animation via keyframed generic channels |
+| 0037 | GPU renderer plugin-effect path (bounded scratch readback/upload around host call) |
+| 0038 | Optional Windows Media Foundation H.264/HEVC hardware codec backend (probe/dispatch/fallback; target-specific) |
+| 0039 | M31 remaining gaps: vec4 plugin keyframes, GPU triangles_culled, HE-AAC v1 M4A/MP4, 10 GiB metadata limit, post-release soak/auto-issue and periodic GitHub checks |

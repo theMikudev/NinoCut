@@ -80,9 +80,11 @@ let scene = ninocut_3d::import("model.glb")?;
   Windows WARP and Linux Mesa lavapipe GPU tests run in CI with
   `NINOCUT_REQUIRE_GPU=1` and required 2D/3D adapter smoke tests; local runs
   without an adapter skip when the variable is unset. GPU 3D reports real
-  occlusion-query-derived `triangles_rasterized` and CPU-classified
-  `triangles_clipped`; `fragments_written` and `triangles_culled` remain 0 as
-  explicitly unavailable counters.
+  occlusion-query-derived `triangles_rasterized`, shared deterministic
+  `triangles_clipped`, and deterministic `triangles_culled` (clip/projection
+  classifier + occlusion queries, CPU parity); `fragments_written` remains 0
+  as an explicitly unavailable counter (DX12/WARP lacks pipeline statistics,
+  occlusion queries are boolean only).
   Submitted primitives/instances/triangles, light counts, degenerate
   triangles, and warnings are reported. Unsupported GPU resources return a typed
   `GpuRender` error so the engine's fallback warning stays accurate.

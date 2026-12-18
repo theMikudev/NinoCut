@@ -90,6 +90,7 @@
 
 - Run all project builds, tests, lint checks, and release-build jobs through GitHub Actions. Do not run project build, test, or lint commands locally.
 - Use GitHub Actions as the authoritative source for build and test results. Do not report a check as passing unless its corresponding workflow completed successfully.
+- Two-hour soaks run after releases (post-publish job in the release workflow) and on explicit manual dispatch, not on every push to `main`. CI/release failures on non-PR runs automatically open or update a GitHub issue.
 - Ensure relevant workflows run for changes that affect the product. Add or update workflow coverage when introducing a new crate, target, or test requirement.
 - Keep automated tests independent of network access and real Windows installations. Use temporary directories and dependency injection instead.
 - Include the appropriate unit, integration, determinism, schema, installer/update/uninstall, and fuzz tests for the behavior being changed.
@@ -114,6 +115,13 @@
 - You may create, publish, tag, or otherwise initiate a release when all applicable tests pass, the release build succeeds, the built artifact is verified working, and you judge that the repository is at a good release point. Do not release when any required check is failing, incomplete, or unverified.
 - Run release builds and release publishing through GitHub Actions only.
 - Do not publish packages, binaries, containers, or other public artifacts outside such a release.
+
+## Periodic GitHub issues and pull requests check
+
+- Only do this when the local `gh` CLI active account is `theMikudev` or `TheNinoDev` (compare case-insensitively with `gh api user --jq .login`). If any other account is active or `gh` is not logged in, skip this section without GitHub mutations.
+- Whenever you are waiting (for example on a CI run, build, or soak) or have finished a task, check the repository's open GitHub issues and pull requests once.
+- Check every open issue (no assignment filter).
+- Review only pull requests where the active account was assigned by the pull request review action bot (the bot assigns `TheMikudev` after a `looks_good` decision). Do not review unassigned pull requests or pull requests not assigned by that bot.
 
 ## Pull request review agent
 

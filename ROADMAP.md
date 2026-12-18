@@ -8,7 +8,7 @@
 > rasterization, resources, schemas, and the local daemon are implemented.
 > Clean Windows validation runs on GitHub-hosted `windows-latest`, context-free
 > audits passed after fixes, and code signing is waived by user decision
-> (2026-12-15). Post-1.0 milestones M12-M28 are implemented: concurrent
+> (2026-12-15). Post-1.0 milestones M12-M29 are implemented: concurrent
 > sessions, the HTML/CSS-only bridge, native codecs, the bundled offline
 > TTS/STT runtime; M16 release-artifact scope and M17 repository presentation
 > and GitHub automation; M18 current-frame HTML export with per-node raster
@@ -27,7 +27,7 @@
 > self-teaching skills; M25 JPEG/Ogg codecs, codec convert, font list/text
 > measure, animation evaluate, and the zero-trial playbook; and M26 completion
 > of native codecs (VP8/AV1 IVF, HEVC Annex-B, ProRes MOV, Ogg Theora, WebP
-> lossy/animated, HE-AAC v1 ADTS, Ogg Vorbis encode + multichannel Ogg, MP3
+> lossy/animated, HE-AAC v1 ADTS/M4A/MP4, Ogg Vorbis encode + multichannel Ogg, MP3
 > VBR/gapless, extended FLAC, JPEG CMYK/YCCK/L12/L16), full 2D GPU parity and
 > 3D GPU PBR/light/depth parity, partial dirty-region effects, animated
 > GIF/WebP engine assets, all-format split rendering, render mastering, the
@@ -44,14 +44,25 @@
 > GPU region path/Linux lavapipe CI/3D GPU visibility counters, node plugin
 > effects, and the Windows session watcher accepted-socket blocking fix (ADRs
 > 0030-0035). Built-in node effects remain as HTML/CSS parse effects marked
-> `html_parse`. Remaining honest limits: no real platform hardware codec
-> backend is compiled (framework/probe/dispatch only; honest `available:false`
-> / `supported:false` in default/CI builds); node plugin effects are static
-> params only (no keyframes/extra inputs/prev-next) and CPU-only with explicit
-> `gpu_cpu_fallback`; Ogg Vorbis encode >2 channels, HE-AAC v2/PS, and M4A/MP4
-> HE-AAC muxing are not implemented; 3D GPU `fragments_written` and
-> `triangles_culled` remain unavailable (0); unbounded nested 2D effect groups
-> still use full-target GPU scratch.
+> `html_parse`. M29 (ADRs 0036-0037) adds node plugin effect keyframes via
+> generic vec2/vec3/vec4/plugin_effect channels and the GPU plugin-effect path
+> without full CPU fallback; ADR 0038 adds an optional Windows Media Foundation
+> hardware-only H.264+HEVC decode/encode backend with honest probe/fallback.
+> Remaining
+> honest limits: Linux has no hardware backend and Windows wires H.264+HEVC
+> hardware MFTs (AV1/VP9/audio hardware not wired; real hardware execution
+> not exercised on hosted CI; honest `available:false`/`supported:false` without
+> a hardware MFT); complex/enum-name node plugin params remain static;
+> Ogg Vorbis encode >2 channels and HE-AAC v2/PS are not implemented
+> (M4A/MP4 HE-AAC v1 is implemented in M31 without gapless edit-list trim);
+> 3D GPU `fragments_written` remains 0 (DX12/WARP lacks
+> pipeline statistics; occlusion queries are boolean only) while GPU
+> `triangles_culled` is deterministic with CPU parity (shared clip/projection
+> classifier + occlusion queries); unbounded nested 2D effect groups still use
+> full-target GPU scratch.
+> and M29/M31 node plugin effect parameter keyframes (generic vec2/vec3/vec4 channels)
+> plus the GPU plugin-effect readback/upload path without full CPU fallback
+> (ADRs 0036-0037).
 > GPU 3D, partial region re-render, split rendering, and the 2-hour soak are
 > implemented.
 >
@@ -1017,8 +1028,10 @@ complete the documented gaps:
   `codec.theora`, `codec.heaac`, `codec.hardware`, `audio.compose`,
   `audio.instruments`, `audio.master`), `docs/codecs.md` full matrix/limits,
   `docs/editor-cli.md`, `docs/github-actions.md`, README, CHANGELOG,
-  SECURITY/security docs; two-hour soak runs on every main push as well as
-  schedule/manual dispatch; official plugin suite docs/ADR 0028 kept.
+  SECURITY/security docs; two-hour soak runs post-release in the release
+  workflow and on manual dispatch (not on every main push); CI/release
+  failures auto-open or update a GitHub issue; official plugin suite docs/ADR
+  0028 kept.
 
 Acceptance evidence: M26 backend tests (`m26_video_codecs.rs`,
 `m26_audio_codecs.rs`, `m26_image_codecs.rs`, `m26_gif_animation.rs`,
@@ -1238,7 +1251,9 @@ Remaining honest limits:
 - Ogg Vorbis encode >2 channels, HE-AAC v2/PS, and M4A/MP4 HE-AAC muxing are
   not implemented with the current pure-Rust crates; new render containers
   (`.mov`/`.ogv`/`.ivf`/`.hevc`) are silent.
-- 3D GPU `fragments_written`/`triangles_culled` remain 0 (unavailable);
+- 3D GPU `fragments_written` remains 0 (unavailable; DX12/WARP lacks
+  pipeline statistics and occlusion queries are boolean only), while
+  `triangles_culled` is deterministic with CPU parity (M31);
   2D GPU region nesting with unbounded effect groups keeps full-target scratch.
 
 Acceptance evidence: branch CI runs codec 50280004219, render 50280779812 +
@@ -1247,6 +1262,62 @@ output-cli 50309163612, SDK 50291332734, node 50335034328, and integration CI
 50314237152 (Linux + Windows green). Final verification of the merged v1.6.0
 tree is performed by the main CI/release workflow after merge; no local
 build/test commands are run per AGENTS.md.
+
+### M29 - Node plugin effect keyframes and GPU plugin-effect path (implemented)
+
+Implements ADRs 0036 and 0037.
+- **Keyframes (ADR 0036 + M31 vec4):** `PropertyPath::GenericVec2`/
+  `GenericVec3`/`GenericVec4` (and `ninocut_core::Vec4`, ValueKind Vec2/Vec3/
+  Vec4, serde/display/CLI aliases, schema branches in scene/project/checkpoint);
+  `apply_animation_sample` maps `plugin_effect.<index>.<param>` generic
+  scalar/bool/color/vec2/vec3/vec4 channels into node plugin effect `params`
+  (finite sanitization, missing/incompatible ignored); CLI animation
+  channel/keyframe/evaluate commands support the new vector paths;
+  `CliPluginHost` recompiles per-frame params from incoming
+  `LayerPluginEffect.params` with a last-compiled cache, preserves state, and
+  returns typed errors for invalid animated values. Complex params
+  (curve/gradient/lut/matrix/path) and enum option names remain static.
+- **GPU plugin-effect path (ADR 0037):** `GpuRenderer` render/region paths
+  accept the optional `PluginEffectHost`; after native effects each enabled
+  node plugin effect reads back only its bounded scratch region, uses shared
+  linear-to-sRGB premult RGBA8 conversion, calls the WASM host,
+  validates same dimensions, converts back and uploads into a same-region GPU
+  texture to continue native/plugin chains and compositing. Scenes with plugin
+  effects keep `backend: Gpu` and no `gpu_cpu_fallback` warning on
+  Windows WARP/Linux lavapipe; CPU bytes unchanged; region render equals full
+  GPU crop; missing host/wrong dims/host errors propagate typed.
+
+- **Optional Windows Media Foundation hardware backend (ADR 0038):**
+  target-specific `windows` 0.52 dependency on `cfg(windows)`; new
+  `hardware_windows.rs` (all unsafe FFI/COM isolated with SAFETY comments)
+  registers `windows-media-foundation` with hardware-only H.264 and HEVC
+  decoder/encoder MFT enumeration (`MFT_ENUM_FLAG_HARDWARE |
+  MFT_ENUM_FLAG_SORTANDFILTER`; software MFTs are never counted), cached
+  deterministic probe with balanced COM/MF init, Annex-B/SPS/PPS + NV12/RGB32
+  decode with BT.709 conversion, hardware H.264/HEVC encode with
+  AVCC-to-Annex-B normalization and HEVC VPS/SPS/PPS sequence-header
+  prepending, bounded frame/sample/dimension limits, and safe byte-identical
+  software fallback on any MF failure. Linux keeps only the unavailable
+  placeholder; `codec hardware` and `codec capabilities` report real
+  availability/backends honestly; real hardware execution requires a Windows
+  machine with a hardware H.264/HEVC MFT and is not exercised on hosted CI.
+
+Remaining honest limits: Linux has no hardware codec backend, Windows wires
+only H.264/HEVC hardware MFTs (AV1/VP9/audio hardware not wired), and hosted CI
+has no hardware MFT so real hardware execution is unverified; node plugin params
+beyond scalar/bool/color/vec2/vec3/vec4 remain static; Ogg Vorbis >2ch encode
+and HE-AAC v2/PS remain unimplemented (M4A/MP4 HE-AAC v1 implemented, no
+gapless edit-list trim); 3D GPU
+`fragments_written` remains 0 (DX12/WARP lacks pipeline statistics;
+occlusion queries are boolean only) while `triangles_culled` is deterministic
+with CPU parity; unbounded nested 2D GPU effect groups keep full-target scratch.
+
+Acceptance evidence: keyframes branch run 50362192764, GPU plugin branch run
+50360482865, M29 docs run 50369733292, M29 integration run 50373520795, Windows
+MF hardware backend run 50378467411 (all Linux + Windows green); merged v1.7.0
+tree verified by main CI and release workflow; automatic 2-hour soak runs in
+the release workflow after publishing and failures auto-open GitHub issues
+(user decision 2026-12-18). No local build/test commands are run per AGENTS.md.
 
 ## 11. Status and change policy
 
@@ -1312,6 +1383,8 @@ build/test commands are run per AGENTS.md.
 | --- | --- | --- |
 | M27 plugin SDK v3 / ABI v2 | ADR 0029; docs/schemas run 50170678896, core run 50183535558, SDK run 50185379473, CLI run 50193370537 all Linux+Windows green; integration run 50196467435; main CI 50197564735 green incl. 2h soak; release 50214748278 published v1.5.0 with 6 assets and verified skills/SDK ZIPs; plugin manifest v3 typed/keyframed params/presets/inputs/output/skills, ABI v2 context/multi-input/temporal/rgba32f host, SDK v3 loops/functions/buffers/passes/math/noise/sampling, CLI `--effect-preset`/`--effect-input`/split effects/plugin skills/`plugin install-official`/installer prompt, docs+skills no-bundled-official-effects notice; v1.5.1 adds `html_parse` marker on built-in node effects. | Hardware codecs documented unavailable/unsupported (user-confirmed); DSL custom output dimensions not exposed in syntax. |
 | M28 audio/state/node/output/codec/GPU docs+integration | ADRs 0030-0035; branch CI evidence codec 50280004219, render 50280779812 + ci.yml 50283151965, audio 50283946110, CLI 50299849335, state 50309987836, output-cli 50309163612, SDK 50291332734, node 50335034328, integration CI 50314237152 (Linux+Windows green); docs/schemas/skills/ADR README updated (v3 schema optional `effect.state_bytes`, audio ABI/DSL/CLI, persistent state, custom output dimensions, node plugin effects, codec render formats/assets/Ogg selection/FLAC 32-bit + hardware framework, GPU region/Linux lavapipe/3D counters, watcher Windows blocking-socket fix), workspace version 1.6.0. Final merged v1.6.0 tree verification is performed by the main CI/release workflow after merge. | No real hardware codec backend compiled (framework/probe/dispatch only); node plugin effects static-params/CPU-only with GPU→CPU fallback warning; Vorbis >2ch, HE-AAC v2/PS, M4A/MP4 HE-AAC not implemented; GPU 3D `fragments_written`/`triangles_culled` unavailable 0; unbounded nested 2D effect GPU scratch still full-target. |
+
+| M29/M30/M31 node keyframes, GPU plugin path, 3D counters, Windows MF H.264/HEVC, HE-AAC M4A/MP4, metadata hotfix | ADR 0036/0037/0038; keyframes run 50362192764, GPU plugin 50360482865, M29 docs 50369733292, M29 integration 50373520795, Windows MF H.264 50378467411, metadata limit 50383959405, 3D counters 50384441632, vec4 keyframes 50385493941, Windows MF HEVC 50389812745, HE-AAC M4A/MP4 50391274073 (all Linux+Windows green); generic_vec2/vec3/vec4 channels + plugin_effect.<index>.<param> mapping, GPU bounded readback/upload host call keeping backend Gpu/no fallback, deterministic GPU triangles_culled (fragments_written honestly 0), optional Windows hardware-only H.264/HEVC MF backend with honest probe/fallback, HE-AAC v1 M4A/MP4 mux/probe/decode + CLI, 10 GiB metadata limit; main CI/release after merge. | Linux/AV1/VP9/audio hardware backends, remaining codec/audio profiles (Vorbis >2ch, HE-AAC v2/PS), complex/enum-name plugin param animation. |
 
 This log records evidence, not milestone completion. A milestone is complete
 only when its acceptance section says so.

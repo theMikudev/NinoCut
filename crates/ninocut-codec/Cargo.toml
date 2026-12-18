@@ -37,5 +37,12 @@ symphonia-codec-vorbis = { version = "=0.5.5", default-features = false }
 zvidlib-vorbis-encoder = "=0.5.988"
 oxideav-aac = "=0.1.7"
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+] }
+
 [dev-dependencies]
 vorbis-enc = "=0.1.2"

@@ -129,7 +129,7 @@ ninocut audio analyze .\whoosh.wav --session-id <ID> --json
   clamps ±1, speed ≠ 1 is skipped with `timeline_audio_speed`. Audio assets may
   be WAV/MP3/FLAC/Ogg Opus/Vorbis.
 - `audio analyze <FILE>` accepts WAV, MP3, FLAC (including extended
-  8/16/24/32-bit 1-8 ch), Ogg Opus/Vorbis, and HE-AAC ADTS plus decoded audio
+  8/16/24/32-bit 1-8 ch), Ogg Opus/Vorbis, and HE-AAC ADTS/M4A/MP4 plus decoded audio
   streams from MP4, AVI, WebM, and Matroska containers. It reports sample
   rate/channels/duration, peak/RMS dBFS, integrated LUFS (BS.1770-style gated;
   null if <400 ms or silent), clipped sample count, and clipping flag.
@@ -182,7 +182,7 @@ Asset extensions include png, gif, webp, jpg, jpeg, glb, gltf, mp4, webm,
 avi, wav, mp3, flac, ogg, opus; multi-frame GIF/WebP store all frames/timing
 and animate on image nodes/timeline clips; MP3/FLAC/Ogg Opus/Vorbis as
 timeline/analysis audio; `audio analyze` also accepts extended FLAC and
-HE-AAC ADTS. Render outputs can be `.mp4` (H.264/AAC or PCM), `.png` (one
+HE-AAC ADTS/M4A/MP4. Render outputs can be `.mp4` (H.264/AAC-LC/HE-AAC v1/PCM), `.png` (one
 frame), `.jpg`/`.jpeg` (one JPEG still frame), `.webm` (VP9/Opus or silent
 VP9), `.gif` (animated, silent), or `.webp` (single-frame lossless);
 `--split N` works for all formats (single-frame PNG/JPEG/WebP fail typed

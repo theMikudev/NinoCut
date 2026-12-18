@@ -95,7 +95,7 @@ ninocut session stop --id <ID> --json
   `ogg`/`opus` assets), global non-mutating `font list` and `text measure`,
   non-mutating `animation evaluate`, and the zero-trial playbook in `editor-cli`.
 - M26 adds VP8/AV1 IVF, HEVC Annex-B, ProRes MOV, Ogg Theora, WebP
-  lossy/animated encode + all-frame decode, HE-AAC v1 ADTS, Ogg Vorbis encode
+  lossy/animated encode + all-frame decode, HE-AAC v1 ADTS/M4A/MP4, Ogg Vorbis encode
   and multichannel Opus/Vorbis decode, MP3 VBR + gapless LAME trimming,
   extended FLAC 8/16/24/32-bit 1-8ch 8-192 kHz, JPEG CMYK/YCCK/L12/L16 decode,
   `codec vp8|av1|hevc|prores|theora|heaac`, global `codec hardware` (reports
@@ -108,11 +108,19 @@ ninocut session stop --id <ID> --json
   limits/errors), partial dirty-region effects support, 3D GPU parity
   (textures/lights/depth/skinning), `font import`/`font remove` user fonts,
   and portable Linux GLIBC 2.35 builds.
+- M29 adds node plugin effect parameter keyframes through scene generic
+  channels (`plugin_effect.<index>.<param>` under generic
+  scalar/bool/color/vec2/vec3/vec4), generic `vec2`/`vec3`/`vec4` animation channels
+  (`generic.vec2:<name>`/`generic.vec3:<name>`/`generic.vec4:<name>`), and the GPU node plugin
+  effect path via bounded scratch-region readback/upload around the host call
+  (remains `backend: "gpu"` with no `gpu_cpu_fallback`; WASM execution
+  remains CPU-sandboxed).
 - `codec capabilities --json` plus `docs/codecs.md` are authoritative for
   formats, encode/decode availability, limits, render outputs, and remaining
-  unsupported items (hardware acceleration; alpha in VP8/AV1/HEVC/Theora/ProRes
-  422; HEVC Main 8 4:2:0 only; Vorbis encode mono/stereo only; HE-AAC v1 ADTS
-  only; ProRes single video track no audio; Theora 4:2:0 decode only).
+  unsupported items (optional Windows H.264/HEVC hardware only; alpha in
+  VP8/AV1/HEVC/Theora/ProRes 422; HEVC Main 8 4:2:0 only; Vorbis encode mono/stereo only; HE-AAC v1
+  ADTS/M4A/MP4 only (no v2/PS; M4A/MP4 no gapless edit-list trim); ProRes
+  single video track no audio; Theora 4:2:0 decode only).
 
 The installer copies these into `<install>/skills/`; each GitHub release also
 attaches the same `skills/` tree as `NinoCut-<version>-skills.zip` and the

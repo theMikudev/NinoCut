@@ -645,6 +645,13 @@ fn gpu_alpha_mask_cutoff_discards_low_alpha() {
         discarded.report.triangles_rasterized, 0,
         "fully discarded triangles must not be reported rasterized"
     );
+    assert_eq!(discarded.report.triangles_culled, 1);
+    let discarded_cpu = render_scene(&scene, &camera, &options)
+        .expect("CPU reference render succeeds");
+    assert_eq!(
+        discarded.report.triangles_culled,
+        discarded_cpu.report.triangles_culled
+    );
 
     scene.materials[0].alpha_cutoff = Some(0.25);
     let kept = renderer
@@ -657,6 +664,13 @@ fn gpu_alpha_mask_cutoff_discards_low_alpha() {
         "GPU fragments_written is an explicitly unavailable counter"
     );
     assert_eq!(kept.report.triangles_rasterized, 1);
+    assert_eq!(kept.report.triangles_culled, 0);
+    let kept_cpu = render_scene(&scene, &camera, &options)
+        .expect("CPU reference render succeeds");
+    assert_eq!(
+        kept.report.triangles_culled,
+        kept_cpu.report.triangles_culled
+    );
 }
 fn assert_frames_within(label: &str, cpu: &Frame, gpu: &Frame, tolerance: u8) {
     assert_eq!(cpu.width(), gpu.width(), "{label}: width mismatch");
@@ -731,6 +745,10 @@ fn assert_cpu_gpu_match(
     assert_eq!(
         cpu.report.triangles_clipped, gpu.report.triangles_clipped,
         "{label}: clipped triangles"
+    );
+    assert_eq!(
+        cpu.report.triangles_culled, gpu.report.triangles_culled,
+        "{label}: culled triangles"
     );
     assert_eq!(
         cpu.report.directional_lights, gpu.report.directional_lights,
@@ -1234,12 +1252,20 @@ fn gpu_reports_deterministic_visibility_counters_and_depth_occlusion() {
         second.report.triangles_rasterized
     );
     assert_eq!(first.report.triangles_clipped, second.report.triangles_clipped);
+    assert_eq!(first.report.triangles_culled, second.report.triangles_culled);
     assert_eq!(
         first.report.fragments_written, 0,
         "GPU fragments_written is an explicitly unavailable counter"
     );
     assert_eq!(first.report.triangles_clipped, 0);
+    assert_eq!(first.report.triangles_culled, 0);
     assert_eq!(first.report.triangles_rasterized, 1);
+    let cpu_first = render_scene(&scene, &camera, &render_options)
+        .expect("CPU reference render succeeds");
+    assert_eq!(
+        first.report.triangles_culled,
+        cpu_first.report.triangles_culled
+    );
 
     // A farther triangle fully covered by the nearer one must not be reported
     // rasterized: occlusion queries observe the same depth test as color.
@@ -1256,7 +1282,14 @@ fn gpu_reports_deterministic_visibility_counters_and_depth_occlusion() {
         .expect("occluded GPU render succeeds");
     assert_eq!(occluded.report.triangles_rasterized, 1);
     assert_eq!(occluded.report.triangles_submitted, 2);
+    assert_eq!(occluded.report.triangles_culled, 1);
     assert_eq!(occluded.report.fragments_written, 0);
+    let cpu_occluded = render_scene(&occluded_scene, &camera, &render_options)
+        .expect("CPU reference render succeeds");
+    assert_eq!(
+        occluded.report.triangles_culled,
+        cpu_occluded.report.triangles_culled
+    );
 
     // A triangle crossing the perspective near plane must report the same
     // clipped count as the CPU reference while still drawing its visible part.
@@ -1284,8 +1317,42 @@ fn gpu_reports_deterministic_visibility_counters_and_depth_occlusion() {
         gpu_clipped.report.triangles_clipped,
         cpu_clipped.report.triangles_clipped
     );
+    assert_eq!(
+        gpu_clipped.report.triangles_culled,
+        cpu_clipped.report.triangles_culled
+    );
     assert_eq!(gpu_clipped.report.triangles_rasterized, 1);
+    assert_eq!(gpu_clipped.report.triangles_culled, 0);
     assert_eq!(gpu_clipped.report.fragments_written, 0);
+
+    // A fully clipped triangle and a back-facing triangle are both culled on
+    // the GPU path with the same count as the CPU reference.
+    let mut beyond_scene = triangle_scene(white_material());
+    beyond_scene.nodes[0].local_transform = LocalTransform::Trs(Trs {
+        translation: Vec3::new(0.0, 0.0, -150.0),
+        ..Trs::identity()
+    });
+    let cpu_beyond = render_scene(&beyond_scene, &camera, &render_options)
+        .expect("CPU reference render succeeds");
+    let gpu_beyond = renderer
+        .render(&beyond_scene, &camera, &render_options, None)
+        .expect("fully clipped GPU render succeeds");
+    assert_eq!(cpu_beyond.report.triangles_culled, 1);
+    assert_eq!(gpu_beyond.report.triangles_culled, 1);
+    assert_eq!(gpu_beyond.report.triangles_rasterized, 0);
+    assert_eq!(gpu_beyond.report.fragments_written, 0);
+
+    let mut backface_scene = triangle_scene(white_material());
+    backface_scene.meshes[0].primitives[0].indices = vec![0, 2, 1];
+    let cpu_backface = render_scene(&backface_scene, &camera, &render_options)
+        .expect("CPU reference render succeeds");
+    let gpu_backface = renderer
+        .render(&backface_scene, &camera, &render_options, None)
+        .expect("back-face GPU render succeeds");
+    assert_eq!(cpu_backface.report.triangles_culled, 1);
+    assert_eq!(gpu_backface.report.triangles_culled, 1);
+    assert_eq!(gpu_backface.report.triangles_rasterized, 0);
+    assert_eq!(gpu_backface.report.fragments_written, 0);
 }
 
 #[test]
@@ -1311,6 +1378,7 @@ fn gpu_required_adapter_smoke_renders_deterministically() {
     assert_eq!(first.report.triangles_rasterized, 1);
     assert_eq!(first.report.fragments_written, 0);
     assert_eq!(first.report.triangles_clipped, 0);
+    assert_eq!(first.report.triangles_culled, 0);
     eprintln!("GPU 3D required-adapter smoke test executed");
 }
 

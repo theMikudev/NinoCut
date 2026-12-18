@@ -1,7 +1,8 @@
 # Internal security audit
 
 Date: 2026-12-15 (revised 2026-12-17 for M22 plugin marketplace/SDK; revised
-2026-12-18 for M28 audio/state/node plugin effects, codecs, and hardware framework)
+2026-12-18 for M28 audio/state/node plugin effects, M29 node plugin effect
+keyframes and GPU plugin effect path, codecs, and hardware framework)
 Scope: repository source, CLI surface, plugins, install/update, daemon, native
 media codecs, bundled offline AI inference, and font payloads. This is an
 internal review, not an independent audit.
@@ -37,15 +38,25 @@ verified by SHA-256 before execution.
   allocated after inputs/params and freed before them in reverse order, and
   kept unchanged on non-zero guest status, host state/descriptor read failure,
   or trap (traps poison the instance); legacy v2 rejects state/media. Per-node plugin effects
-  (ADR 0035) store additive scene `plugin_effects` (NodeId plugin id, static
-  JSON object params, enabled, padding finite 0..=1024 target pixels) managed
-  by `node plugin-effect add/update/remove/list`; enabled attachments are
-  validated/loaded through the CPU plugin host (image effects only, RGBA8
-  same-size output, no keyframes/extra inputs/prev-next, typed errors with
-  node id), applied on bounded node scratch regions, cache one instance per
-  plugin/node/effect across sequential frames, force CPU rendering with
-  `gpu_cpu_fallback` on GPU, and render as `effect.plugin` `raster_fallback`
-  tiles in HTML export. Audio plugins add no ambient filesystem, network,
+  (ADR 0035/0036/0037) store additive scene `plugin_effects` (NodeId plugin
+  id, JSON object params, enabled, padding finite 0..=1024 target pixels)
+  managed by `node plugin-effect add/update/remove/list`; params can be
+  keyframed through scene generic channels `plugin_effect.<index>.<param>`
+  (generic scalar/bool/color/vec2/vec3/vec4; complex params and enum option
+  names stay static; malformed/missing indices or params are ignored
+  deterministically), and the plugin host compiles sampled params per frame
+  (last JSON/bytes cached per plugin/node/effect) with invalid animated values
+  failing render as typed errors naming node/plugin/param. Enabled attachments
+  are validated/loaded through the sandboxed WASM plugin host (image effects
+  only, RGBA8 same-size output, no inline keyframe objects/extra
+  inputs/prev-next, typed errors with node id), applied on bounded node
+  scratch regions, and cache one instance per plugin/node/effect across
+  sequential frames without animated params resetting state. The GPU path
+  reads back and uploads only the bounded scratch region around the host call
+  and keeps `backend: "gpu"` with no `gpu_cpu_fallback` (WASM execution
+  remains CPU-sandboxed; no full CPU fallback), and HTML export renders them
+  as `effect.plugin` `raster_fallback` tiles with sampled animated params.
+  Audio plugins add no ambient filesystem, network,
   process, clock, randomness, or capability grants; the CLI audio-effect
   conversion (`round(clamp(x,-1,1)*32767)` to PCM16 WAV) and render
   `--audio-effect-plugin` path (MP4/WebM with audio, applied once in the
@@ -70,14 +81,18 @@ verified by SHA-256 before execution.
   `theMikudev/NinoCut-MainFX` repository.
 - Native codecs remain pure Rust with bounded inputs; the M28 render formats
   (`.mov` ProRes, `.ogv` Theora, `.ivf` VP8/AV1, `.hevc` Annex-B), FLAC 32-bit,
-  Ogg `--stream`/`--serial` selection, and new video asset extensions reuse
+  Ogg `--stream`/`--serial` selection, HE-AAC v1 M4A/MP4 mux/probe/decode
+  (explicit hierarchical SBR ASC, bounded oxideav raw-block decode, additive
+  `audio_profile`), and new video asset extensions reuse
   the existing bounded codec decoders/encoders. The hardware codec framework
-  (`ninocut-codec::hardware`) has no system codec library/runtime loader/device
-  side effects, a deterministic side-effect-free probe, a compile-time
-  `HardwareBackend` registry with only an unavailable platform placeholder in
-  normal builds, optional H.264/HEVC dispatch returning `None` for
-  byte-identical software fallback, typed hardware-failure metadata with safe
-  fallback, and never claims hardware support (`available:false` in CI).
+  (`ninocut-codec::hardware`) uses a deterministic cached probe and compile-time
+  `HardwareBackend` registry; Linux registers only an unavailable placeholder,
+  while Windows uses a target-specific `windows` 0.52 Media Foundation backend
+  (`hardware_windows.rs`, `unsafe` isolated with SAFETY comments, balanced
+  COM/MF init, hardware-only H.264/HEVC MFT enumeration excluding software MFTs,
+  bounded Annex-B/NV12 processing, typed hardware-failure metadata and safe
+  byte-identical software fallback). AV1/VP9/audio hardware operations are
+  not wired; availability is never faked (`available:false` on hosted CI).
 - The daemon and per-session watcher bind loopback only and require a random
   per-process token.
 - Uninstall deletes only manifest-listed paths.

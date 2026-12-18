@@ -1,6 +1,6 @@
 ---
 name: ninocut-rendering
-description: Render NinoCut projects to PNG/JPEG/MP4/WebM/GIF/WebP/MOV/OGV/IVF/HEVC with the correct backend, codec limits, dry-run planning, quality/bitrate/encoding/audio-effect-plugin controls, v3 custom-sized effect plugin output/bounds, strict warnings, linear normalization and dynamic mastering, all-format split workers, animated image assets, full 2D GPU parity with region-sized dirty rendering, 3D GPU visibility counters, Linux lavapipe/Windows WARP CI, font/user-font environment, bounded-effect/partial-region performance guidance, frame cache, and resource limiter behavior.
+description: Render NinoCut projects to PNG/JPEG/MP4/WebM/GIF/WebP/MOV/OGV/IVF/HEVC with the correct backend, codec limits, dry-run planning, quality/bitrate/encoding/audio-effect-plugin controls, v3 custom-sized effect plugin output/bounds, strict warnings, linear normalization and dynamic mastering, all-format split workers, animated image assets, full 2D GPU parity including node plugin effects via bounded scratch readback/upload with region-sized dirty rendering, 3D GPU visibility counters, Linux lavapipe/Windows WARP CI, font/user-font environment, bounded-effect/partial-region performance guidance, frame cache, and resource limiter behavior.
 ---
 
 # NinoCut Rendering
@@ -122,9 +122,21 @@ trial and error.
   The 2D GPU path renders the complete display list (gradients, paths, masks,
   HTML/CSS parse effects (`html_parse`: blur/shadow/glow/color adjust)
   including nested masks/groups/effects,
-  non-normal blends, clips, groups, opacity, images; text glyphs are rasterized
-  CPU-side into an image layer) over linear `RGBA16F` intermediates without
-  `gpu_cpu_fallback`. Explicit CPU fallback with `gpu_cpu_fallback` happens
+  non-normal blends, clips, groups, opacity, images, and per-node WASM plugin
+  effects; text glyphs are rasterized CPU-side into an image layer) over
+  linear `RGBA16F` intermediates without `gpu_cpu_fallback`. Node plugin
+  effects stay on the GPU path (ADR 0037): after native layer effects, only
+  the layer's bounded scratch texture region is read back to the shared sRGB
+  premultiplied RGBA8 host frame, passed to the sandboxed WASM host (WASM
+  execution remains CPU-sandboxed), dimension-checked, converted back, and
+  uploaded into a same-region GPU texture so remaining effects/compositing
+  stay on GPU. Renders report `backend: "gpu"` with no `gpu_cpu_fallback`
+  warning when an adapter is available; missing host, wrong output size, and
+  host errors are typed errors (never silently skipped or CPU-retried). Region
+  renders read back/upload only the scratch region and match the full GPU
+  render crop exactly; plugin inputs are byte-identical across backends and
+  native+plugin chains match CPU within the existing GPU tolerance (tests use
+  up to 8 code values). Explicit CPU fallback with `gpu_cpu_fallback` happens
   only when the GPU backend returns an explicit GPU error for genuinely
   unsupported adapter limits/data-texture sizes (>64 masks on a layer, huge
   gradient-stop/path-segment/mask tables, target exceeding adapter limit) or
@@ -141,8 +153,11 @@ trial and error.
   text, native linear/radial gradients, node masks, static HTML
   backgrounds/text, transforms, opacity, blend modes, blur/shadow/glow/color
   adjust, all animation paths (including typed `style.*`, `size`,
-  `corner_radius`, `stroke.*`), channel modifiers, PNG alpha, and deterministic
-  48 kHz stereo timeline audio mixing (WAV/MP3/FLAC/Ogg Opus/Vorbis assets).
+  `corner_radius`, `stroke.*`, generic `vec2`/`vec3` channels, and keyframed
+  node plugin effect params via `plugin_effect.<index>.<param>` generic
+  scalar/bool/color/vec2/vec3/vec4 channels), channel modifiers, PNG alpha, and
+  deterministic 48 kHz stereo timeline audio mixing (WAV/MP3/FLAC/Ogg
+  Opus/Vorbis assets).
 - Not native browser parity: HTML CSS transforms/animations are documented
   subsets; embedded JavaScript was removed; 3D Mesh3D composites as an image
   layer; see `html-scenes` and `3d-scenes` skills for limits and warnings.
@@ -226,7 +241,7 @@ high-bitrate. A 1080p60 10-second final render can be on the order of
   `timeline audio --session-id <ID> --json` (peak/RMS/integrated LUFS/clipping
   and track/clip warnings). Audio assets may be WAV, MP3, FLAC (legacy or
   extended), or Ogg Opus/Vorbis; `audio analyze <FILE>` accepts WAV/MP3/FLAC/
-  Ogg Opus/Vorbis/HE-AAC ADTS and decoded audio from MP4/AVI/WebM/Matroska.
+  Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4 and decoded audio from MP4/AVI/WebM/Matroska.
 - Without `--mastering`, `--normalize-audio --target-lufs -14` is the unchanged
   deterministic **linear scalar gain + peak ceiling** path (ceiling fixed at
   -1 dBFS): computes scalar gain to target, caps it so peak stays <= ceiling,
@@ -295,26 +310,30 @@ approx #bcbcbc. Use explicit dark hex colors or lower alpha.
 CPU offscreen HTML/CSS parse effects (`html_parse`: blur, shadow, glow, color adjust) operate on
 **bounded regions** = content bounds + effect reach, rather than full
 target-sized buffers; parity tests verify byte-identical output. The 2D GPU
-path handles gradients, paths, masks, effects, blends, clips, and groups
-without `gpu_cpu_fallback` (explicit fallback only on adapter limits, >64
+path handles gradients, paths, masks, effects, blends, clips, groups, and
+node plugin effects without `gpu_cpu_fallback` (GPU plugin effects use bounded
+scratch-region readback/upload around the sandboxed host call; `backend` stays
+`gpu`, no full CPU fallback; explicit fallback only on adapter limits, >64
 masks, huge data textures, target-limit/GPU validation errors; uses RGBA16F
 intermediates, fixed adapter/driver deterministic, ~6-8 code values from
-CPU). Partial dirty-region re-render supports effects/masks/clips/groups: CPU
+CPU; plugin inputs byte-identical across backends). Partial dirty-region re-render supports effects/masks/clips/groups: CPU
 region path is byte-identical inside the dirty rect (expanded by effect
 reach). The 2D GPU region path renders the requested rectangle into
 region-sized canvas/intermediate/final/readback resources with bounded effect
 scratch (content bounds + kernel reach); nested effect groups whose scratch
 cannot be bounded from content alone remain full-target scratch and composite
 only the requested region. Failures/fallbacks report `partial_render_fallback`.
-3D GPU reports real occlusion-query-derived `triangles_rasterized` and
-deterministic CPU-classified `triangles_clipped`; `fragments_written` and
-`triangles_culled` stay 0 as explicitly unavailable counters. CI runs Windows
+3D GPU reports real occlusion-query-derived `triangles_rasterized`,
+deterministic shared-classifier `triangles_clipped`, and deterministic
+`triangles_culled` (clip/projection + occlusion queries, CPU parity);
+`fragments_written` stays 0 as an explicitly unavailable counter. CI runs Windows
 WARP and Linux Mesa lavapipe (`NINOCUT_REQUIRE_GPU=1` + required smoke tests).
 
 | Situation | Basis | Guidance |
 | --- | --- | --- |
 | Small layer blur/glow/shadow/color adjust | Verified in code/tests (bounded region, byte-identical parity) | Cost tracks content bounds + reach, not full frame; still a pass per effect layer |
-| GPU with gradients/masks/paths/effects/blends | Verified renderer behavior | Full 2D support without `gpu_cpu_fallback`; use `--backend cpu` for byte-reference claims |
+| GPU with gradients/masks/paths/effects/blends | Verified renderer behavior | Full 2D support including node plugin effects (bounded scratch readback/upload, `backend` stays `gpu`) without `gpu_cpu_fallback`; use `--backend cpu` for byte-reference claims |
+| Per-node WASM plugin effects | Verified host application on bounded node scratch region with padding; CPU/GPU paths share conversion helpers; GPU region render matches full GPU crop exactly | Keyframed params via `plugin_effect.<index>.<param>` generic scalar/bool/color/vec2/vec3/vec4 channels; state cached per node/effect across sequential frames (`--split` fresh per chunk) |
 | Partial dirty-region re-render | Verified CPU region parity; 2D GPU region-sized resources/readback with bounded effect scratch | CPU/GPU byte-identical if dirty covers effect reach; GPU avoids full-frame work except nested full-target effect scratch |
 | 28 small glow layers | Guidance (no timing benchmark claimed here) | Replace decorative glows with radial gradient ellipses + `--blend-mode add`; reserve real glow for hero elements; merge layers; use `--split` with sufficient RAM/CPU |
 | Full-frame large blur/glow | Guidance | Reach is target-sized; lower output resolution/`--quality preview|draft`; keep radius <= 128 px (larger clamps with warning) |
@@ -441,8 +460,11 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   alpha; single video track no audio). 8-bit 4:2:0 opaque except ProRes 4444;
   bounds <=100000 frames, <=16384 side, 512 MiB (VP8/AV1) or 1 GiB others.
 - `codec heaac <input> <output> [--bitrate KBPS default 96, 8..=192]`: WAV ->
-  HE-AAC v1 ADTS `.aac` (`profile: heaac_v1`) or `.aac` -> WAV; mono/stereo
-  SBR rates 16-96 kHz; probe reports core rate (half SBR output rate).
+  HE-AAC v1 ADTS `.aac` or M4A `.m4a` (`profile: heaac_v1`), or
+  `.aac`/`.m4a`/`.mp4` -> WAV; mono/stereo SBR rates 16-96 kHz subject to
+  `oxideav-aac` band tables; M4A/MP4 use explicit hierarchical SBR ASC and
+  have no gapless edit-list trim; `codec h264 --audio-codec heaac` and render
+  `.mp4 --audio-codec heaac` mux H.264+HE-AAC; probe adds `audio_profile`.
 - `codec ogg <in> <out> [--quality 1..=100 default 80] [--codec opus|vorbis default opus]`:
   WAV -> Ogg Opus (48 kHz 1-8ch; mono/stereo 24-96/32-160 kbps mapping) or
   Ogg Vorbis (mono/stereo 8-192 kHz; `--codec vorbis`); Ogg Opus/Vorbis -> WAV
@@ -469,10 +491,10 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   alpha threshold 128, quantized palette).
 - `codec convert <in> <out> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis]`:
   image inputs PNG/JPEG/WebP/GIF (first frame) -> PNG/JPEG/WebP; audio inputs
-  WAV/MP3/FLAC (including extended)/Ogg Opus/Vorbis/HE-AAC ADTS ->
-  WAV/MP3/FLAC/Ogg (Opus or Vorbis via `--codec`)/HE-AAC `.aac`. Defaults:
-  JPEG 85, Ogg 80, MP3 192, HE-AAC 96. `--quality` only JPEG/Ogg;
-  `--bitrate` only MP3/HE-AAC; `--codec` only Ogg; inapplicable flags fail
+  WAV/MP3/FLAC (including extended)/Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4 ->
+  WAV/MP3/FLAC/Ogg (Opus or Vorbis via `--codec`)/HE-AAC `.aac`/`.m4a`.
+  Defaults: JPEG 85, Ogg 80, MP3 192, HE-AAC 96. `--quality` only JPEG/Ogg;
+  `--bitrate` only MP3/HE-AAC `.aac`/`.m4a`; `--codec` only Ogg; inapplicable flags fail
   typed; payload labels include `aac-he`, `ogg-vorbis`, `ogg-opus`.
 - `codec probe` recognizes PNG/PNG-sequence/GIF/WebP/JPEG/WAV/AVI/MP4/MP3/
   FLAC/AAC-ADTS/Ogg/Ogg Theora/WebM/Matroska/IVF-VP8/IVF-AV1/HEVC/ProRes and
@@ -488,7 +510,7 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   metadata and animate on image nodes at the playhead and timeline image
   clips at source time; finite loops hold the last frame; cache hash includes
   frames/timing. MP3/FLAC/Ogg audio assets work in timeline/`audio analyze`;
-  `audio analyze` also accepts extended FLAC and HE-AAC ADTS files. See
+  `audio analyze` also accepts extended FLAC and HE-AAC ADTS/M4A/MP4 files. See
   `docs/codecs.md`.
 
 ## Output contract and exit codes

@@ -18,6 +18,11 @@
 //!   scratch textures cover the deterministic layer content support expanded
 //!   by the exact kernel reach (with the same one-pixel right/bottom tail
 //!   extension and target-edge clamping as the CPU bounded path).
+//! * per-node plugin effects applied after native effects in declaration
+//!   order: only the layer's current bounded scratch texture region is read
+//!   back tightly, converted to the CPU-identical sRGB premultiplied RGBA8
+//!   host frame, and the host result is uploaded back into a same-region GPU
+//!   texture so native/plugin chains and compositing stay on the GPU path.
 //! * region-limited rendering through [`GpuRenderer::render_region`]: canvas,
 //!   final, and readback resources are sized to the requested pixel rectangle
 //!   while shaders evaluate absolute target coordinates; bounded effect
@@ -37,7 +42,7 @@
 use std::borrow::Cow;
 
 use bytemuck::{Pod, Zeroable};
-use ninocut_core::{BlendMode, Color, Rect};
+use ninocut_core::{BlendMode, Color, NodeId, Rect};
 use wgpu::util::DeviceExt;
 
 use crate::display::{
@@ -47,7 +52,7 @@ use crate::display::{
 };
 use crate::{
     blur_reach_pixels, plugin_effect_padding_pixels, quantize_shadow_offset, Frame, PixelRect,
-    RenderError, RenderResult, MAX_BLUR_RADIUS,
+    PluginEffectContext, PluginEffectHost, RenderError, RenderResult, MAX_BLUR_RADIUS,
 };
 
 const INTERMEDIATE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -441,12 +446,21 @@ impl GpuRenderer {
     }
 
     pub fn render(&self, display: &DisplayList) -> RenderResult<Frame> {
+        self.render_with_plugins(display, None)
+    }
+
+    /// Render the complete target with an optional plugin effect host.
+    pub fn render_with_plugins(
+        &self,
+        display: &DisplayList,
+        plugins: Option<&dyn PluginEffectHost>,
+    ) -> RenderResult<Frame> {
         let width = display.target.width;
         let height = display.target.height;
         if width == 0 || height == 0 {
             return Err(RenderError::invalid("render target must not be empty"));
         }
-        self.render_pixels(display, PixelRect::full(width, height))
+        self.render_pixels(display, PixelRect::full(width, height), plugins)
     }
 
     /// Render only the pixels inside `region`.
@@ -457,11 +471,23 @@ impl GpuRenderer {
     /// a fixed adapter/driver. Bounded effects keep their content-plus-reach
     /// scratch region; nested effect groups whose scratch is classified as
     /// full-target still allocate a full-target scratch buffer, then composite
-    /// only the requested region.
+    /// only the requested region. Plugin effects use the same scratch-region
+    /// readback/upload path as full renders, so their host frames and region
+    /// crops match the full GPU render.
     pub fn render_region(
         &self,
         display: &DisplayList,
         region: PixelRect,
+    ) -> RenderResult<Frame> {
+        self.render_region_with_plugins(display, region, None)
+    }
+
+    /// Region-render with an optional plugin effect host.
+    pub fn render_region_with_plugins(
+        &self,
+        display: &DisplayList,
+        region: PixelRect,
+        plugins: Option<&dyn PluginEffectHost>,
     ) -> RenderResult<Frame> {
         let width = display.target.width;
         let height = display.target.height;
@@ -477,16 +503,19 @@ impl GpuRenderer {
                 region.width, region.height, region.x, region.y, width, height
             )));
         }
-        self.render_pixels(display, region)
+        self.render_pixels(display, region, plugins)
     }
 
     fn render_pixels(
         &self,
         display: &DisplayList,
         region: PixelRect,
+        plugins: Option<&dyn PluginEffectHost>,
     ) -> RenderResult<Frame> {
-        if display.has_plugin_effects() {
-            return Err(RenderError::gpu("plugin effects require CPU"));
+        if display.has_plugin_effects() && plugins.is_none() {
+            return Err(RenderError::invalid(
+                "display list contains plugin effects but no plugin host was provided",
+            ));
         }
         let width = display.target.width;
         let height = display.target.height;
@@ -509,6 +538,8 @@ impl GpuRenderer {
             "ninocut render encoder",
             width,
             height,
+            display.frame_index,
+            plugins,
         );
         let mut canvas = state.fill(
             "background",
@@ -613,7 +644,8 @@ impl GpuRenderer {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC,
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -813,20 +845,24 @@ fn create_pipeline(
     })
 }
 
-struct RenderState<'a> {
+struct RenderState<'a, 'p> {
     renderer: &'a GpuRenderer,
     encoder: wgpu::CommandEncoder,
     arena: Arena,
     target_width: u32,
     target_height: u32,
+    frame_index: u64,
+    plugins: Option<&'p dyn PluginEffectHost>,
 }
 
-impl<'a> RenderState<'a> {
+impl<'a, 'p> RenderState<'a, 'p> {
     fn new(
         renderer: &'a GpuRenderer,
         label: &str,
         target_width: u32,
         target_height: u32,
+        frame_index: u64,
+        plugins: Option<&'p dyn PluginEffectHost>,
     ) -> Self {
         let encoder = renderer
             .device
@@ -839,6 +875,8 @@ impl<'a> RenderState<'a> {
             arena: Arena::default(),
             target_width,
             target_height,
+            frame_index,
+            plugins,
         }
     }
 
@@ -971,14 +1009,17 @@ impl<'a> RenderState<'a> {
             }
         }
         let opacity = layer.opacity.clamp(0.0, 1.0);
+        let has_native_effects = !layer.effects.is_empty();
+        let has_plugin_effects = !layer.plugin_effects.is_empty();
+        let has_effects = has_native_effects || has_plugin_effects;
         let is_group = matches!(layer.content, LayerContent::Group(_));
         let flatten = is_group
-            && layer.effects.is_empty()
+            && !has_effects
             && layer.masks.is_empty()
             && layer.clip.is_none()
             && layer.blend == BlendMode::Normal
             && (layer.opacity - 1.0).abs() <= 1.0e-4;
-        let offscreen = !layer.effects.is_empty()
+        let offscreen = has_effects
             || !layer.masks.is_empty()
             || (is_group && !flatten);
         if !offscreen {
@@ -992,7 +1033,7 @@ impl<'a> RenderState<'a> {
             return self.paint_content(layer, canvas, opacity);
         }
 
-        let bounded_support = if !layer.effects.is_empty() {
+        let bounded_support = if has_effects {
             match layer_pre_clip_bounds(layer, depth, self.target_width, self.target_height) {
                 LayerBounds::Empty => return Ok(canvas),
                 LayerBounds::Bounded(region) => Some(region),
@@ -1003,9 +1044,13 @@ impl<'a> RenderState<'a> {
         };
         let scratch_region = match bounded_support {
             Some(region) => {
-                extend_effect_scratch_region(region, self.target_width, self.target_height)
+                if has_native_effects {
+                    extend_effect_scratch_region(region, self.target_width, self.target_height)
+                } else {
+                    region
+                }
             }
-            None if !layer.effects.is_empty() => {
+            None if has_effects => {
                 // Unbounded effect support (for example a group containing
                 // nested effect groups) needs the whole target even when the
                 // final compositing canvas is a requested sub-region, so
@@ -1029,8 +1074,19 @@ impl<'a> RenderState<'a> {
         if !layer.masks.is_empty() {
             scratch = self.apply_masks(scratch, &layer.masks)?;
         }
-        if !layer.effects.is_empty() {
+        if has_native_effects {
             scratch = self.apply_effects(scratch, &layer.effects)?;
+        }
+        if has_plugin_effects {
+            let frame_index = self.frame_index;
+            let plugins = self.plugins;
+            scratch = self.apply_plugin_effects(
+                scratch,
+                &layer.plugin_effects,
+                &layer.id,
+                frame_index,
+                plugins,
+            )?;
         }
         self.composite_offscreen(canvas, scratch, layer, opacity, bounded_support)
     }
@@ -1582,6 +1638,210 @@ impl<'a> RenderState<'a> {
         Ok(current)
     }
 
+    fn apply_plugin_effects(
+        &mut self,
+        mut current: usize,
+        effects: &[LayerPluginEffect],
+        node: &NodeId,
+        frame_index: u64,
+        plugins: Option<&dyn PluginEffectHost>,
+    ) -> RenderResult<usize> {
+        if effects.is_empty() {
+            return Ok(current);
+        }
+        let Some(host) = plugins else {
+            return Err(RenderError::invalid(format!(
+                "node `{node}` has plugin effects but no plugin host was provided"
+            )));
+        };
+        for (effect_index, effect) in effects.iter().enumerate() {
+            let region = self.arena.textures[current].region;
+            let pixels = self.read_intermediate_pixels(current)?;
+            let frame = crate::linear_straight_pixels_to_plugin_frame(
+                &pixels,
+                region.width,
+                region.height,
+            )?;
+            let context = PluginEffectContext {
+                node: node.clone(),
+                effect_index,
+                frame_index,
+            };
+            let output = host.apply(effect, &context, &frame)?;
+            if output.width() != frame.width() || output.height() != frame.height() {
+                return Err(RenderError::invalid(format!(
+                    "plugin effect `{}` on node `{node}` (index {effect_index}) returned {}x{}, expected {}x{}",
+                    effect.plugin,
+                    output.width(),
+                    output.height(),
+                    frame.width(),
+                    frame.height()
+                )));
+            }
+            let pixels = crate::plugin_frame_to_linear_straight_pixels(&output);
+            current = self.upload_intermediate_pixels("plugin effect output", region, &pixels)?;
+        }
+        Ok(current)
+    }
+
+    fn read_intermediate_pixels(&mut self, texture_index: usize) -> RenderResult<Vec<[f32; 4]>> {
+        let region = self.arena.textures[texture_index].region;
+        if region.is_empty() {
+            return Err(RenderError::invalid(
+                "plugin effect scratch region must not be empty",
+            ));
+        }
+        let row_bytes = region
+            .width
+            .checked_mul(8)
+            .ok_or_else(|| RenderError::gpu("plugin effect scratch region is too large"))?;
+        let padded_bytes_per_row = align_to(row_bytes, 256);
+        let buffer_size = u64::from(padded_bytes_per_row)
+            .checked_mul(u64::from(region.height))
+            .ok_or_else(|| RenderError::gpu("plugin effect scratch readback is too large"))?;
+        let readback = self.renderer.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ninocut plugin readback buffer"),
+            size: buffer_size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let texture = &self.arena.textures[texture_index].texture;
+        self.encoder.copy_texture_to_buffer(
+            wgpu::ImageCopyTexture {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::ImageCopyBuffer {
+                buffer: &readback,
+                layout: wgpu::ImageDataLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded_bytes_per_row),
+                    rows_per_image: Some(region.height),
+                },
+            },
+            wgpu::Extent3d {
+                width: region.width,
+                height: region.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        let next_encoder = self.renderer.device.create_command_encoder(
+            &wgpu::CommandEncoderDescriptor {
+                label: Some("ninocut render encoder"),
+            },
+        );
+        let encoder = std::mem::replace(&mut self.encoder, next_encoder);
+        self.renderer.queue.submit([encoder.finish()]);
+
+        let slice = readback.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        self.renderer.device.poll(wgpu::Maintain::Wait);
+        receiver
+            .recv()
+            .map_err(|error| {
+                RenderError::gpu(format!("plugin readback channel failed: {error}"))
+            })?
+            .map_err(|error| RenderError::gpu(format!("plugin readback mapping failed: {error}")))?;
+
+        let data = slice.get_mapped_range();
+        let mut pixels =
+            Vec::with_capacity(region.width as usize * region.height as usize);
+        let padded_row = padded_bytes_per_row as usize;
+        for row in 0..region.height as usize {
+            let row_start = row * padded_row;
+            for column in 0..region.width as usize {
+                let offset = row_start + column * 8;
+                let channels = [
+                    u16::from_le_bytes([data[offset], data[offset + 1]]),
+                    u16::from_le_bytes([data[offset + 2], data[offset + 3]]),
+                    u16::from_le_bytes([data[offset + 4], data[offset + 5]]),
+                    u16::from_le_bytes([data[offset + 6], data[offset + 7]]),
+                ];
+                pixels.push([
+                    f16_bits_to_f32(channels[0]),
+                    f16_bits_to_f32(channels[1]),
+                    f16_bits_to_f32(channels[2]),
+                    f16_bits_to_f32(channels[3]),
+                ]);
+            }
+        }
+        drop(data);
+        readback.unmap();
+        Ok(pixels)
+    }
+
+    fn upload_intermediate_pixels(
+        &mut self,
+        label: &str,
+        region: PixelRect,
+        pixels: &[[f32; 4]],
+    ) -> RenderResult<usize> {
+        if region.is_empty() {
+            return Err(RenderError::invalid(
+                "plugin effect scratch region must not be empty",
+            ));
+        }
+        let width = region.width as usize;
+        let height = region.height as usize;
+        let expected = width
+            .checked_mul(height)
+            .ok_or_else(|| RenderError::gpu("plugin effect scratch region is too large"))?;
+        if pixels.len() != expected {
+            return Err(RenderError::invalid(format!(
+                "plugin effect output expected {expected} texels, got {}",
+                pixels.len()
+            )));
+        }
+        let row_bytes = region
+            .width
+            .checked_mul(8)
+            .ok_or_else(|| RenderError::gpu("plugin effect scratch region is too large"))?;
+        let padded_bytes_per_row = align_to(row_bytes, 256) as usize;
+        let mut bytes = vec![0u8; padded_bytes_per_row * height];
+        for (row_index, row) in pixels.chunks_exact(width).enumerate() {
+            let destination =
+                &mut bytes[row_index * padded_bytes_per_row..(row_index + 1) * padded_bytes_per_row];
+            for (column, texel) in row.iter().enumerate() {
+                let base = column * 8;
+                for (channel, value) in texel.iter().enumerate() {
+                    let encoded = f32_to_f16_bits(*value).to_le_bytes();
+                    let offset = base + channel * 2;
+                    destination[offset..offset + 2].copy_from_slice(&encoded);
+                }
+            }
+        }
+        let output = self
+            .renderer
+            .create_render_texture(label, INTERMEDIATE_FORMAT, region);
+        self.renderer.queue.write_texture(
+            wgpu::ImageCopyTexture {
+                texture: &output.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &bytes,
+            wgpu::ImageDataLayout {
+                offset: 0,
+                bytes_per_row: Some(padded_bytes_per_row as u32),
+                rows_per_image: Some(region.height),
+            },
+            wgpu::Extent3d {
+                width: region.width,
+                height: region.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        let index = self.arena.textures.len();
+        self.arena.textures.push(output);
+        Ok(index)
+    }
+
     fn blur_alpha_chain(&mut self, content: usize, radius: f32) -> RenderResult<usize> {
         let uniform = ShaderUniform::zeroed();
         let mut current = self.run_same_region_pass(
@@ -1640,7 +1900,13 @@ impl<'a> RenderState<'a> {
         }
         if let Some(support) = bounded_support {
             uniform.support = region_to_array(support);
-            uniform.flags_u4[0] = 1;
+            // Native blur/shadow scratch regions extend one column/row past
+            // the bounded support and replicate that tail to the target edge;
+            // plugin-only scratch regions are exactly the support rectangle
+            // and must not smear their edge pixels beyond it.
+            let has_tail = source_region.right() > support.right()
+                || source_region.bottom() > support.bottom();
+            uniform.flags_u4[0] = u32::from(has_tail);
         }
         let output =
             self.renderer
@@ -2180,14 +2446,95 @@ fn align_to(value: u32, alignment: u32) -> u32 {
     value.div_ceil(alignment) * alignment
 }
 
+/// Decode an IEEE 754 binary16 value (as read back from `RGBA16F` working
+/// textures) into f32 without depending on platform float helpers.
+fn f16_bits_to_f32(bits: u16) -> f32 {
+    let sign = u32::from(bits & 0x8000) << 16;
+    let exponent = u32::from((bits >> 10) & 0x1f);
+    let mantissa = u32::from(bits & 0x03ff);
+    let value = if exponent == 0 {
+        if mantissa == 0 {
+            sign
+        } else {
+            let mut mantissa = mantissa;
+            let mut exponent = -14i32;
+            while mantissa & 0x0400 == 0 {
+                mantissa <<= 1;
+                exponent -= 1;
+            }
+            let mantissa = mantissa & 0x03ff;
+            let exponent = (exponent + 127) as u32;
+            sign | (exponent << 23) | (mantissa << 13)
+        }
+    } else if exponent == 31 {
+        sign | 0x7f80_0000 | (mantissa << 13)
+    } else {
+        let exponent = exponent + 112;
+        sign | (exponent << 23) | (mantissa << 13)
+    };
+    f32::from_bits(value)
+}
+
+/// Encode an f32 value into IEEE 754 binary16 with round-to-nearest-even for
+/// uploading linear straight-alpha texels back into `RGBA16F` textures.
+fn f32_to_f16_bits(value: f32) -> u16 {
+    let bits = value.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exponent = ((bits >> 23) & 0xff) as i32;
+    let mantissa = bits & 0x007f_ffff;
+    if exponent == 0xff {
+        if mantissa == 0 {
+            return sign | 0x7c00;
+        }
+        let payload = ((mantissa >> 13) as u16) | 0x0200;
+        return sign | 0x7c00 | payload;
+    }
+    let unbiased = exponent - 127;
+    if unbiased > 15 {
+        return sign | 0x7c00;
+    }
+    if unbiased >= -14 {
+        let mut half_exponent = (unbiased + 15) as u32;
+        let mut half_mantissa = mantissa >> 13;
+        let round = (mantissa >> 12) & 1;
+        let sticky = (mantissa & 0x0fff) != 0;
+        if round == 1 && (sticky || (half_mantissa & 1) == 1) {
+            half_mantissa += 1;
+            if half_mantissa == 0x0400 {
+                half_mantissa = 0;
+                half_exponent += 1;
+                if half_exponent >= 31 {
+                    return sign | 0x7c00;
+                }
+            }
+        }
+        return sign | ((half_exponent as u16) << 10) | (half_mantissa as u16);
+    }
+    if unbiased < -25 {
+        return sign;
+    }
+    let shift = (-unbiased - 1) as u32;
+    let significand = 0x0080_0000 | mantissa;
+    let mut half_mantissa = significand >> shift;
+    let remainder = significand & ((1u32 << shift) - 1);
+    let halfway = 1u32 << (shift - 1);
+    if remainder > halfway || (remainder == halfway && (half_mantissa & 1) == 1) {
+        half_mantissa += 1;
+    }
+    sign | (half_mantissa as u16)
+}
+
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+
     use ninocut_core::{BlendMode, Color, NodeId, Rect};
 
-    use super::{box_radius_gpu, ShaderUniform};
+    use super::{box_radius_gpu, f16_bits_to_f32, f32_to_f16_bits, ShaderUniform};
     use crate::display::{DisplayList, Layer, LayerEffect, LayerPluginEffect};
     use crate::{
-        GpuRenderer, PluginEffectContext, PluginEffectHost, RenderResult, MAX_BLUR_RADIUS,
+        GpuRenderer, PluginEffectContext, PluginEffectHost, RenderError, RenderResult,
+        MAX_BLUR_RADIUS,
     };
 
     fn gpu_renderer_for_test() -> Option<GpuRenderer> {
@@ -2226,6 +2573,38 @@ mod tests {
             crate::blur_reach_pixels(1.0e30),
             box_radius_gpu(MAX_BLUR_RADIUS) * 3
         );
+    }
+
+    #[test]
+    fn half_float_conversion_round_trips_plugin_texels() {
+        assert_eq!(f32_to_f16_bits(0.0), 0x0000);
+        assert_eq!(f32_to_f16_bits(-0.0), 0x8000);
+        assert_eq!(f32_to_f16_bits(0.5), 0x3800);
+        assert_eq!(f32_to_f16_bits(1.0), 0x3c00);
+        assert_eq!(f16_bits_to_f32(0x3c00), 1.0);
+        assert_eq!(f16_bits_to_f32(0x3800), 0.5);
+        assert_eq!(f16_bits_to_f32(0x0001), 5.960_464_5e-8);
+        assert_eq!(f32_to_f16_bits(2.980_232_2e-8), 0x0000);
+        assert_eq!(f32_to_f16_bits(4.470_348_4e-8), 0x0001);
+        assert_eq!(f32_to_f16_bits(f32::INFINITY), 0x7c00);
+        assert!(f16_bits_to_f32(0x7c00).is_infinite());
+        assert!(f16_bits_to_f32(f32_to_f16_bits(f32::NAN)).is_nan());
+        for value in [
+            0.0f32,
+            1.0,
+            0.5,
+            0.25,
+            0.1,
+            1.0 / 255.0,
+            0.003,
+            5.960_464_5e-8,
+        ] {
+            let round_trip = f16_bits_to_f32(f32_to_f16_bits(value));
+            assert!(
+                (round_trip - value).abs() <= value.abs() * 0.001 + 1.0e-7,
+                "half round trip failed for {value}: got {round_trip}"
+            );
+        }
     }
 
     #[test]
@@ -3066,15 +3445,32 @@ mod tests {
         }
     }
 
-    struct PluginTintHost;
+    struct RecordingHost {
+        calls: RefCell<Vec<(NodeId, usize, u64, u32, u32)>>,
+    }
 
-    impl PluginEffectHost for PluginTintHost {
+    impl RecordingHost {
+        fn new() -> Self {
+            Self {
+                calls: RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl PluginEffectHost for RecordingHost {
         fn apply(
             &self,
             _effect: &LayerPluginEffect,
-            _context: &PluginEffectContext,
+            context: &PluginEffectContext,
             frame: &Frame,
         ) -> RenderResult<Frame> {
+            self.calls.borrow_mut().push((
+                context.node.clone(),
+                context.effect_index,
+                context.frame_index,
+                frame.width(),
+                frame.height(),
+            ));
             let mut output = frame.clone();
             for pixel in output.pixels_mut().chunks_exact_mut(4) {
                 if pixel[3] > 0 {
@@ -3085,37 +3481,413 @@ mod tests {
         }
     }
 
+    struct FillHost {
+        calls: RefCell<Vec<(u32, u32)>>,
+    }
+
+    impl FillHost {
+        fn new() -> Self {
+            Self {
+                calls: RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl PluginEffectHost for FillHost {
+        fn apply(
+            &self,
+            _effect: &LayerPluginEffect,
+            _context: &PluginEffectContext,
+            frame: &Frame,
+        ) -> RenderResult<Frame> {
+            self.calls.borrow_mut().push((frame.width(), frame.height()));
+            let mut output = frame.clone();
+            for pixel in output.pixels_mut().chunks_exact_mut(4) {
+                pixel.copy_from_slice(&[255, 0, 255, 255]);
+            }
+            Ok(output)
+        }
+    }
+
+    struct ChainOrderHost {
+        calls: RefCell<Vec<(String, usize, u64, u32, u32)>>,
+    }
+
+    impl ChainOrderHost {
+        fn new() -> Self {
+            Self {
+                calls: RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl PluginEffectHost for ChainOrderHost {
+        fn apply(
+            &self,
+            effect: &LayerPluginEffect,
+            context: &PluginEffectContext,
+            frame: &Frame,
+        ) -> RenderResult<Frame> {
+            self.calls.borrow_mut().push((
+                effect.plugin.clone(),
+                context.effect_index,
+                context.frame_index,
+                frame.width(),
+                frame.height(),
+            ));
+            let mut output = frame.clone();
+            for pixel in output.pixels_mut().chunks_exact_mut(4) {
+                if pixel[3] == 0 {
+                    continue;
+                }
+                match effect.plugin.as_str() {
+                    "com.example.zero-red" => pixel[0] = 0,
+                    "com.example.green-from-red" => pixel[1] = pixel[0],
+                    _ => {}
+                }
+            }
+            Ok(output)
+        }
+    }
+
+    struct WrongSizeHost;
+
+    impl PluginEffectHost for WrongSizeHost {
+        fn apply(
+            &self,
+            _effect: &LayerPluginEffect,
+            _context: &PluginEffectContext,
+            _frame: &Frame,
+        ) -> RenderResult<Frame> {
+            Frame::new(1, 1)
+        }
+    }
+
+    struct RejectMediaHost {
+        calls: Cell<usize>,
+    }
+
+    impl PluginEffectHost for RejectMediaHost {
+        fn apply(
+            &self,
+            _effect: &LayerPluginEffect,
+            _context: &PluginEffectContext,
+            _frame: &Frame,
+        ) -> RenderResult<Frame> {
+            self.calls.set(self.calls.get() + 1);
+            Err(RenderError::invalid(
+                "node plugin effect is an audio effect; image effect required",
+            ))
+        }
+    }
+
+    fn plugin_effect(plugin: &str, padding: f32) -> LayerPluginEffect {
+        LayerPluginEffect {
+            plugin: plugin.to_owned(),
+            params: serde_json::json!({}),
+            padding,
+        }
+    }
+
     #[test]
-    fn gpu_plugin_effects_fall_back_to_cpu_with_warning_and_host() {
+    fn gpu_plugin_effects_render_on_gpu_without_fallback_warning() {
         let Some(renderer) = gpu_facade_for_test() else {
             return;
         };
-        let list = DisplayList::new(8, 8).with_layer(
-            Layer::solid(
-                NodeId::new("box").unwrap(),
-                Rect::new(0.0, 0.0, 8.0, 8.0),
-                Color::from_srgba8(255, 0, 0, 255),
-            )
-            .with_plugin_effect(LayerPluginEffect {
-                plugin: "com.example.tint".to_owned(),
-                params: serde_json::json!({}),
-                padding: 0.0,
-            }),
-        );
+        let host = RecordingHost::new();
+        let node_id = NodeId::new("box").unwrap();
+        let list = DisplayList::new(8, 8)
+            .with_frame_index(7)
+            .with_layer(
+                Layer::solid(
+                    node_id.clone(),
+                    Rect::new(0.0, 0.0, 8.0, 8.0),
+                    Color::from_srgba8(255, 0, 0, 255),
+                )
+                .with_plugin_effect(plugin_effect("com.example.tint", 0.0)),
+            );
         let outcome = renderer
-            .render_outcome_with_plugins(&list, Some(&PluginTintHost))
+            .render_outcome_with_plugins(&list, Some(&host))
             .unwrap();
-        assert_eq!(outcome.backend, Backend::Cpu);
-        assert!(outcome
-            .warnings
-            .iter()
-            .any(|warning| warning.code == "gpu_cpu_fallback"
-                && warning.message.contains("plugin effects require CPU")));
-        let expected = CpuRenderer::render_with_plugins(&list, Some(&PluginTintHost)).unwrap();
+        assert_eq!(outcome.backend, Backend::Gpu, "{:?}", outcome.warnings);
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+        let expected =
+            CpuRenderer::render_with_plugins(&list, Some(&RecordingHost::new())).unwrap();
         assert_eq!(outcome.frame.pixels(), expected.pixels());
         assert_eq!(outcome.frame.pixel(4, 4), Some([0, 0, 0, 255]));
+        assert_eq!(
+            host.calls.borrow().as_slice(),
+            &[(node_id, 0usize, 7u64, 8u32, 8u32)]
+        );
 
         let error = renderer.render_outcome(&list).unwrap_err();
-        assert!(matches!(error, crate::RenderError::Invalid(_)), "{error:?}");
+        match error {
+            RenderError::Invalid(message) => {
+                assert!(message.contains("no plugin host"), "{message}");
+            }
+            other => panic!("expected RenderError::Invalid, got {other:?}"),
+        }
+        let error = renderer
+            .render_outcome_with_plugins(&list, Some(&WrongSizeHost))
+            .unwrap_err();
+        match error {
+            RenderError::Invalid(message) => {
+                assert!(message.contains("expected 8x8"), "{message}");
+                assert!(message.contains("returned"), "{message}");
+            }
+            other => panic!("expected RenderError::Invalid, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn gpu_plugin_effect_host_errors_propagate_without_cpu_retry() {
+        let Some(renderer) = gpu_facade_for_test() else {
+            return;
+        };
+        let list = DisplayList::new(4, 4).with_layer(
+            Layer::solid(
+                NodeId::new("box").unwrap(),
+                Rect::new(0.0, 0.0, 2.0, 2.0),
+                Color::WHITE,
+            )
+            .with_plugin_effect(plugin_effect("com.example.audio", 0.0)),
+        );
+        let host = RejectMediaHost { calls: Cell::new(0) };
+        let error = renderer
+            .render_outcome_with_plugins(&list, Some(&host))
+            .unwrap_err();
+        match error {
+            RenderError::Invalid(message) => {
+                assert!(message.contains("audio effect"), "{message}");
+            }
+            other => panic!("expected RenderError::Invalid, got {other:?}"),
+        }
+        assert_eq!(
+            host.calls.get(),
+            1,
+            "host failure must propagate without a CPU retry"
+        );
+        let error = renderer
+            .render_region_outcome(&list, Rect::new(0.0, 0.0, 2.0, 2.0))
+            .unwrap_err();
+        match error {
+            RenderError::Invalid(message) => {
+                assert!(message.contains("no plugin host"), "{message}");
+            }
+            other => panic!("expected RenderError::Invalid, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn gpu_plugin_effect_padding_matches_cpu_and_uses_bounded_scratch() {
+        let Some(renderer) = gpu_facade_for_test() else {
+            return;
+        };
+        let host = FillHost::new();
+        let list = DisplayList::new(6, 6).with_layer(
+            Layer::solid(
+                NodeId::new("box").unwrap(),
+                Rect::new(1.0, 1.0, 2.0, 2.0),
+                Color::from_srgba8(255, 0, 0, 255),
+            )
+            .with_plugin_effect(plugin_effect("com.example.fill", 1.0)),
+        );
+        let outcome = renderer
+            .render_outcome_with_plugins(&list, Some(&host))
+            .unwrap();
+        assert_eq!(outcome.backend, Backend::Gpu, "{:?}", outcome.warnings);
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+        assert_eq!(host.calls.borrow().as_slice(), &[(4u32, 4u32)]);
+        let expected =
+            CpuRenderer::render_with_plugins(&list, Some(&FillHost::new())).unwrap();
+        assert_eq!(
+            outcome.frame.pixels(),
+            expected.pixels(),
+            "GPU plugin padding output must match the CPU reference bytes"
+        );
+        assert_eq!(outcome.frame.pixel(0, 0), Some([255, 0, 255, 255]));
+        assert_eq!(outcome.frame.pixel(3, 3), Some([255, 0, 255, 255]));
+        assert_eq!(outcome.frame.pixel(4, 4), Some([0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn gpu_plugin_effects_on_groups_and_nested_groups_match_cpu() {
+        let Some(renderer) = gpu_facade_for_test() else {
+            return;
+        };
+        let host = RecordingHost::new();
+        let red = Layer::solid(
+            NodeId::new("red").unwrap(),
+            Rect::new(0.0, 0.0, 2.0, 2.0),
+            Color::from_srgba8(255, 0, 0, 255),
+        );
+        let green = Layer::solid(
+            NodeId::new("green").unwrap(),
+            Rect::new(2.0, 0.0, 2.0, 2.0),
+            Color::from_srgba8(0, 255, 0, 255),
+        );
+        let inner = Layer::group(NodeId::new("inner").unwrap(), vec![red, green])
+            .with_plugin_effect(plugin_effect("com.example.inner", 0.0));
+        let outer = Layer::group(NodeId::new("outer").unwrap(), vec![inner])
+            .with_plugin_effect(plugin_effect("com.example.outer", 0.0));
+        let list = DisplayList::new(4, 4).with_layer(outer);
+        let outcome = renderer
+            .render_outcome_with_plugins(&list, Some(&host))
+            .unwrap();
+        assert_eq!(outcome.backend, Backend::Gpu, "{:?}", outcome.warnings);
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+        let expected =
+            CpuRenderer::render_with_plugins(&list, Some(&RecordingHost::new())).unwrap();
+        assert_eq!(outcome.frame.pixels(), expected.pixels());
+        assert_eq!(outcome.frame.pixel(0, 0), Some([0, 0, 0, 255]));
+        assert_eq!(outcome.frame.pixel(2, 0), Some([0, 255, 0, 255]));
+        let expected_calls: Vec<(NodeId, usize, u64, u32, u32)> = vec![
+            (NodeId::new("inner").unwrap(), 0usize, 0u64, 4u32, 2u32),
+            (NodeId::new("outer").unwrap(), 0usize, 0u64, 4u32, 4u32),
+        ];
+        assert_eq!(host.calls.borrow().as_slice(), expected_calls.as_slice());
+
+        let region_host = RecordingHost::new();
+        let region = Rect::new(0.0, 0.0, 3.0, 2.0);
+        let region_outcome = renderer
+            .render_region_outcome_with_plugins(&list, region, Some(&region_host))
+            .unwrap();
+        assert_eq!(
+            region_outcome.backend,
+            Backend::Gpu,
+            "{:?}",
+            region_outcome.warnings
+        );
+        assert!(
+            region_outcome.warnings.is_empty(),
+            "{:?}",
+            region_outcome.warnings
+        );
+        let pixels = crate::PixelRect::from_rect(region, 4, 4).unwrap();
+        assert_eq!(
+            region_outcome.frame.pixels(),
+            outcome.frame.crop(pixels).unwrap().pixels()
+        );
+        assert_eq!(
+            region_host.calls.borrow().as_slice(),
+            expected_calls.as_slice()
+        );
+    }
+
+    #[test]
+    fn gpu_native_and_plugin_effect_chain_matches_cpu_and_region_crop() {
+        let Some(renderer) = gpu_facade_for_test() else {
+            return;
+        };
+        let host = ChainOrderHost::new();
+        let list = DisplayList::new(12, 10)
+            .with_frame_index(3)
+            .with_layer(
+                Layer::solid(
+                    NodeId::new("chained").unwrap(),
+                    Rect::new(2.0, 2.0, 6.0, 5.0),
+                    Color::from_srgba8(200, 120, 60, 255),
+                )
+                .with_effect(LayerEffect::ColorAdjust {
+                    brightness: 0.5,
+                    contrast: 1.0,
+                    saturation: 1.0,
+                })
+                .with_plugin_effects(vec![
+                    plugin_effect("com.example.zero-red", 0.0),
+                    plugin_effect("com.example.green-from-red", 0.0),
+                ]),
+            );
+        let outcome = renderer
+            .render_outcome_with_plugins(&list, Some(&host))
+            .unwrap();
+        assert_eq!(outcome.backend, Backend::Gpu, "{:?}", outcome.warnings);
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+        let cpu_host = ChainOrderHost::new();
+        let cpu = CpuRenderer::render_with_plugins(&list, Some(&cpu_host)).unwrap();
+        assert_close(&outcome.frame, &cpu, 8);
+        let calls = host.calls.borrow().clone();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "com.example.zero-red");
+        assert_eq!(calls[0].1, 0);
+        assert_eq!(calls[0].2, 3);
+        assert_eq!(calls[1].0, "com.example.green-from-red");
+        assert_eq!(calls[1].1, 1);
+        assert_eq!(calls[1].2, 3);
+        assert_eq!(calls, cpu_host.calls.borrow().clone());
+        let pixel = outcome.frame.pixel(4, 4).unwrap();
+        assert_eq!(pixel[0], 0, "pixel {pixel:?}");
+        assert_eq!(pixel[1], 0, "pixel {pixel:?}");
+        assert!(pixel[2] > 0, "pixel {pixel:?}");
+
+        let region_host = ChainOrderHost::new();
+        let region = Rect::new(1.0, 1.0, 8.0, 7.0);
+        let region_outcome = renderer
+            .render_region_outcome_with_plugins(&list, region, Some(&region_host))
+            .unwrap();
+        assert_eq!(
+            region_outcome.backend,
+            Backend::Gpu,
+            "{:?}",
+            region_outcome.warnings
+        );
+        assert!(
+            region_outcome.warnings.is_empty(),
+            "{:?}",
+            region_outcome.warnings
+        );
+        let pixels = crate::PixelRect::from_rect(region, 12, 10).unwrap();
+        assert_eq!(
+            region_outcome.frame.pixels(),
+            outcome.frame.crop(pixels).unwrap().pixels()
+        );
+        assert_eq!(region_host.calls.borrow().as_slice(), calls.as_slice());
+    }
+
+    #[test]
+    fn gpu_plugin_effect_region_render_matches_full_gpu_crop_exactly() {
+        let Some(renderer) = gpu_facade_for_test() else {
+            return;
+        };
+        let list = DisplayList::new(14, 12)
+            .with_background(Color::BLACK)
+            .with_layer(
+                Layer::solid(
+                    NodeId::new("box").unwrap(),
+                    Rect::new(2.0, 2.0, 4.0, 4.0),
+                    Color::from_srgba8(255, 0, 0, 255),
+                )
+                .with_plugin_effect(plugin_effect("com.example.fill", 2.0)),
+            );
+        let full = renderer
+            .render_outcome_with_plugins(&list, Some(&FillHost::new()))
+            .unwrap();
+        assert_eq!(full.backend, Backend::Gpu, "{:?}", full.warnings);
+        assert!(full.warnings.is_empty(), "{:?}", full.warnings);
+        assert_eq!(full.frame.pixel(8, 8), Some([0, 0, 0, 255]));
+        let region = Rect::new(0.0, 0.0, 12.0, 10.0);
+        let region_host = FillHost::new();
+        let region_outcome = renderer
+            .render_region_outcome_with_plugins(&list, region, Some(&region_host))
+            .unwrap();
+        assert_eq!(
+            region_outcome.backend,
+            Backend::Gpu,
+            "{:?}",
+            region_outcome.warnings
+        );
+        assert!(
+            region_outcome.warnings.is_empty(),
+            "{:?}",
+            region_outcome.warnings
+        );
+        let pixels = crate::PixelRect::from_rect(region, 14, 12).unwrap();
+        assert_eq!(
+            region_outcome.frame.pixels(),
+            full.frame.crop(pixels).unwrap().pixels()
+        );
+        assert_eq!(region_outcome.frame.pixel(0, 0), Some([255, 0, 255, 255]));
+        assert_eq!(region_outcome.frame.pixel(8, 0), Some([0, 0, 0, 255]));
+        assert_eq!(region_host.calls.borrow().as_slice(), &[(8u32, 8u32)]);
     }
 }

@@ -7,6 +7,91 @@ may contain breaking changes.
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-18
+
+### Added
+
+- **Node plugin effect parameter animation (ADR 0036):** animation model adds
+  `PropertyPath::GenericVec2`/`GenericVec3` (serde `generic_vec2`/
+  `generic_vec3`, display `generic.vec2:<name>`/`generic.vec3:<name>`,
+  CLI aliases and bracketed/comma values), schemas scene/project/checkpoint
+  updated; `apply_animation_sample` applies generic channels named
+  `plugin_effect.<index>.<param>` to node plugin effect params for finite
+  scalars (float/int/enum index), bool, sanitized color [r,g,b,a], vec2,
+  vec3 and vec4, ignoring missing indices/params/incompatible or non-finite
+  values. M31 extends the model with `PropertyPath::GenericVec4`/
+  `ValueKind::Vec4`/`AnimValue::Vec4` plus `ninocut_core::Vec4` (`generic_vec4`
+  serde tag, `generic.vec4:<name>` display, CLI aliases and `[x,y,z,w]`/
+  comma values, interpolation, finite validation, scene/project/checkpoint
+  schema branches), and `apply_animation_sample` maps
+  `plugin_effect.<index>.<param>` vec4 channels to JSON `[x,y,z,w]` arrays;
+  CLI/WASM tests verify each component drives distinct output. `CliPluginHost`
+  compiles animated `LayerPluginEffect.params` per frame (with
+  last-compiled cache), preserves per-node/effect WASM state, validates initial
+  params in dry-run, and reports invalid animated values as typed errors with
+  node/plugin detail. Complex params (curve/gradient/lut/matrix/path) and
+  enum option-name keyframes remain static.
+- **GPU node plugin-effect path (ADR 0037):** the 2D GPU renderer now applies
+  enabled node plugin effects in order after native effects by reading back
+  only the bounded scratch texture region (shared linear-to-sRGB premult RGBA8
+  conversion), calling the sandboxed WASM host with frame/node context,
+  validating dimensions, and uploading the result back into the same GPU
+  region to continue native/plugin chains and compositing. Scenes with node
+  plugin effects stay on `backend: Gpu` without `gpu_cpu_fallback` when an
+  adapter is available (Windows WARP + Linux lavapipe CI); missing host and
+  dimension/plugin errors remain typed errors; CPU bytes unchanged; region
+  renders match full GPU crops. Multiple plugin effects, padding, groups/
+  nested groups, disabled effects and native+plugin chains covered by tests.
+- **HE-AAC v1 M4A/MP4:** `encode_heaac_m4a` (audio-only ISO BMFF `M4A ` +
+  `mp4a`/`esds`) and `encode_h264_heaac_mp4` use explicit hierarchical SBR
+  AudioSpecificConfig (AOT 5, core+extension rate, inner AAC-LC AOT 2) and are
+  verified against `oxideav_aac` and `rusty_aac` ASC parsers; `decode_m4a`
+  demuxes the first `sowt`/`mp4a` audio track and decodes HE-AAC via
+  `oxideav-aac` raw data blocks (AAC-LC path unchanged), bounded to 256 MiB
+  coded / 64M PCM samples / 1M frames. `MediaInfo` adds additive
+  `audio_profile` (`heaac_v1`/`heaac_v2`/`aac_lc`); MP4 probe uses SBR output
+  rate. CLI: `codec heaac` WAV -> `.aac`/`.m4a`, `.aac`/`.m4a`/`.mp4` -> WAV,
+  `codec convert` `.m4a` target and MP4/M4A audio inputs, `codec h264
+  --audio-codec heaac [--audio-bitrate 8..=192]`, render `.mp4 --audio-codec
+  auto|aac|heaac`, `audio analyze` HE-AAC M4A/MP4. No gapless edit-list trim
+  (priming/flush frames retained); HE-AAC v2/PS and Vorbis >2ch encode remain
+  unsupported; SBR rates depend on `oxideav-aac` band tables (88.2/96 kHz may
+  return typed unsupported).
+- **CI soak/auto-issue policy:** the automatic 2-hour soak moved from every
+  push to `main` into the release workflow as a post-publish job (manual
+  `workflow_dispatch` soak remains available in CI); non-PR CI and release
+  failures automatically open or update a GitHub issue with event/ref/commit/run
+  details and failed-job names (`issues: write` via `github.token`).
+- **Marketplace metadata limit:** repository metadata and suite manifests
+  (`marketplace.json`) are bounded to 10 GiB (`MAX_METADATA_BYTES =
+  10 * 1024 * 1024 * 1024`) instead of 256 KiB so large suites such as the
+  official MainFX suite no longer fail `plugin.install-official` with
+  `resource limit`; suite parsing test covers >256 KiB metadata.
+- Docs/skills/ADR README updated for generic vector channels, animated node
+  plugin params, GPU plugin path, and limits; workspace version bumped to
+  1.7.0.
+- **3D GPU deterministic `triangles_culled`:** CPU and GPU now share
+  `render/clip.rs` (`clip_and_project_triangle`: near/far clipping, projection
+  validity, degenerate classification); GPU skips clip-culled/degenerate
+  triangles, reports `triangles_clipped` parity, and adds per-triangle
+  occlusion-query zero results (backface/offscreen/depth/alpha-mask rejection)
+  to `triangles_culled` for CPU parity including alpha-mask tests.
+  `fragments_written` stays honestly 0 because wgpu DX12/WARP lacks
+  pipeline-statistics queries and occlusion queries are only boolean.
+- **Optional Windows Media Foundation hardware backend (ADR 0038):**
+  target-specific `windows` 0.52 dependency on Windows; new
+  `hardware_windows.rs` (unsafe FFI/COM isolated with SAFETY comments) registers
+  `windows-media-foundation` with hardware-only H.264 and HEVC decoder/encoder
+  MFT enumeration (software MFTs excluded), cached deterministic probe, balanced
+  COM/MF init, H.264/HEVC Annex-B/NV12/RGB32 decode with BT.709 conversion,
+  H.264/HEVC hardware encode with AVCC-to-Annex-B normalization and HEVC
+  VPS/SPS/PPS sequence headers + dimension SEI, bounded limits, and safe
+  byte-identical software fallback on any failure; Linux keeps the unavailable
+  placeholder; `codec hardware`/`codec capabilities` report real availability
+  and backends honestly. Real hardware MFT execution is not exercised on hosted
+  CI (and is unverified there); AV1/VP9/audio hardware codecs remain software.
+
+
 ## [1.6.0] - 2026-12-18
 
 ### Added

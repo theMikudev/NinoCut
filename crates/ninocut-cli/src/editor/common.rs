@@ -414,11 +414,29 @@ pub fn parse_property_path(value: &str) -> Result<PropertyPath, ErrorInfo> {
                 .or_else(|| text.strip_prefix("generic-bool:"))
             {
                 PropertyPath::GenericBool(name.to_owned())
+            } else if let Some(name) = text
+                .strip_prefix("generic.vec2:")
+                .or_else(|| text.strip_prefix("generic_vec2:"))
+                .or_else(|| text.strip_prefix("generic-vec2:"))
+            {
+                PropertyPath::GenericVec2(name.to_owned())
+            } else if let Some(name) = text
+                .strip_prefix("generic.vec3:")
+                .or_else(|| text.strip_prefix("generic_vec3:"))
+                .or_else(|| text.strip_prefix("generic-vec3:"))
+            {
+                PropertyPath::GenericVec3(name.to_owned())
+            } else if let Some(name) = text
+                .strip_prefix("generic.vec4:")
+                .or_else(|| text.strip_prefix("generic_vec4:"))
+                .or_else(|| text.strip_prefix("generic-vec4:"))
+            {
+                PropertyPath::GenericVec4(name.to_owned())
             } else {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
                     format!(
-                        "unknown property path `{value}`; use transform.position, transform.rotation, transform.scale, transform, opacity, visible, fill_color, style.color, style.font_size, style.letter_spacing, size, corner_radius, stroke.width, stroke.color, generic.scalar:<name>, generic.color:<name>, generic.transform:<name>, or generic.bool:<name>"
+                        "unknown property path `{value}`; use transform.position, transform.rotation, transform.scale, transform, opacity, visible, fill_color, style.color, style.font_size, style.letter_spacing, size, corner_radius, stroke.width, stroke.color, generic.scalar:<name>, generic.color:<name>, generic.transform:<name>, generic.bool:<name>, generic.vec2:<name>, generic.vec3:<name>, or generic.vec4:<name>"
                     ),
                 ));
             }
@@ -426,6 +444,13 @@ pub fn parse_property_path(value: &str) -> Result<PropertyPath, ErrorInfo> {
     };
     path.validate().map_err(anim_error)?;
     Ok(path)
+}
+
+fn strip_vector_brackets(value: &str) -> &str {
+    value
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(value)
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -466,8 +491,11 @@ pub fn parse_anim_value(path: &PropertyPath, value: &str) -> Result<AnimValue, E
             };
             AnimValue::color(color)
         }
-        ValueKind::Vec2 => AnimValue::vec2(crate::parse_vec2(value, "vec2 value")?),
-        ValueKind::Vec3 => AnimValue::vec3(crate::parse_vec3(value)?),
+        ValueKind::Vec2 => {
+            AnimValue::vec2(crate::parse_vec2(strip_vector_brackets(value), "vec2 value")?)
+        }
+        ValueKind::Vec3 => AnimValue::vec3(crate::parse_vec3(strip_vector_brackets(value))?),
+        ValueKind::Vec4 => AnimValue::vec4(crate::parse_vec4(strip_vector_brackets(value))?),
         ValueKind::Transform => {
             let patch: TransformPatch = serde_json::from_str(value).map_err(|error| {
                 ErrorInfo::new(

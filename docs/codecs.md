@@ -23,9 +23,9 @@ or succeeding with empty output.
 | FLAC | Legacy PCM16 mono/stereo 8-96 kHz; extended 8/16/24/32-bit, 1-8 channels, 8-192 kHz | Legacy PCM16 mono/stereo 8-96 kHz; extended 8/16/24/32-bit, 1-8 channels, 8-192 kHz | `codec flac`, `codec convert`, `codec probe`, `audio analyze`, `audio master`, `audio effect` | - | `flac` (audio) |
 | Ogg Opus | Deterministic pure-Rust Ogg page muxer + Opus encode at 48 kHz, 1-8 channels (mapping family 0 mono/stereo, family 1 multichannel), library quality 0..=100 (CLI 1..=100 default 80) | Pure-Rust Ogg Opus decode (pre-skip, mapping family 0/1 1-8 channels, nonstandard family-1 layouts via multistream decoder, bounded samples) | `codec ogg`, `codec convert`, `codec probe`, `audio analyze`, `audio master` | - | `ogg`, `opus` (audio) |
 | Ogg Vorbis | Pure-Rust Vorbis encode (mono/stereo, 8-192 kHz, quality 0..=100, CLI 1..=100 default 80) | Pure-Rust Symphonia decode to PCM16, 1-8 channels at source rate, gapless trim, bounded | `codec ogg` (`--codec vorbis` encode or Ogg -> WAV decode), `codec convert`, `codec probe`, `audio analyze`, `audio master` | - | `ogg` (audio) |
-| HE-AAC v1 ADTS | HE-AAC v1 (AAC-LC core + implicit SBR) ADTS, mono/stereo, 8-192 kbps (CLI default 96), SBR rates 16-96 kHz | HE-AAC v1 ADTS to PCM16 at SBR output rate/channels, all decoded frames (no gapless trim) | `codec heaac`, `codec convert` (`.aac`), `codec probe`, `audio analyze`, `audio master` | - | - (not an engine asset extension) |
+| HE-AAC v1 ADTS / M4A / MP4 | HE-AAC v1 (AAC-LC core + SBR), mono/stereo, 8-192 kbps (CLI default 96), SBR rates 16-96 kHz subject to `oxideav-aac` SBR band tables; ADTS (implicit SBR) and ISO BMFF `.m4a`/H.264 `.mp4` (explicit hierarchical SBR AudioSpecificConfig AOT 5 in `mp4a`/`esds`) | HE-AAC v1 ADTS/M4A/MP4 to PCM16 at SBR output rate/channels, all decoded frames (no gapless edit list/trim); MP4 `mp4a` also accepts AAC-LC | `codec heaac`, `codec h264 --audio-codec heaac`, `render --audio-codec heaac`, `codec convert` (`.aac`/`.m4a`), `codec probe`, `audio analyze`, `audio master` | `.mp4` with `--audio-codec heaac` | - (not an engine asset extension) |
 | AVI | MJPEG video with optional PCM16 audio | MJPEG frames and optional PCM16 audio | `codec avi`, `codec frames` (`--audio WAV`), `codec probe` | - | `avi` (video) |
-| MP4 | Native MJPEG/PCM16 MP4 and H.264 (Constrained Baseline) with PCM16 or AAC-LC audio | MJPEG/H.264 frames and PCM16/AAC-LC audio | `codec mp4`, `codec h264`, `codec frames`, `codec probe` | `.mp4` | `mp4` (video) |
+| MP4 | Native MJPEG/PCM16 MP4 and H.264 (Constrained Baseline) with PCM16, AAC-LC, or HE-AAC v1 audio | MJPEG/H.264 frames and PCM16/AAC-LC/HE-AAC v1 audio | `codec mp4`, `codec h264`, `codec frames`, `codec probe` | `.mp4` | `mp4` (video) |
 | WebM / Matroska subset | Deterministic in-repo EBML WebM with VP9 video and optional Opus audio (silent VP9 supported) | VP9 frames and Opus/PCM16 audio from the same subset; Matroska DocType accepted | `codec webm`, `codec frames`, `codec probe` | `.webm` | `webm` (video) |
 | VP8 IVF | Raw VP8 packets in standard IVF (BT.709 limited 4:2:0, opaque) | VP8 IVF to RGBA8 at IVF visible dimensions | `codec vp8`, `codec frames`, `codec probe`, engine video asset decode | `.ivf` (silent VP8; `--video-codec vp8`) | `ivf` (video; VP8/AV1 detected) |
 | AV1 IVF | `rav1e` pure-Rust AV1 8-bit 4:2:0 IVF (opaque, single-threaded low-latency) | `rav1d` pure-Rust AV1 decode via isolated FFI adapter (8-bit 4:2:0) | `codec av1`, `codec frames`, `codec probe`, engine video asset decode | `.ivf` with `--video-codec av1` (silent AV1) | `ivf` (video; VP8/AV1 detected) |
@@ -39,13 +39,21 @@ Unknown Ogg codecs return typed `unsupported`.
 
 ### Remaining unsupported items
 
-- **Hardware codecs.** No platform hardware backend is compiled into the
-  pure-Rust build. `codec hardware` / `codec capabilities.hardware_acceleration`
-  report the deterministic probe result (`available: false`, `supported:
-  false` in CI, reason, `backends` array with `id/name/platform/codecs/
-  available/probe_detail`, `software_codecs` list, and the compile-time
-  `HardwareBackend` extension point). No hardware acceleration is faked; see
-  "Codec capabilities and hardware report".
+- **Hardware codecs (remaining limits).** The default build keeps deterministic
+  pure-Rust software codecs. On Windows an optional `windows-media-foundation`
+  backend probes hardware-only H.264 and HEVC decoder/encoder MFTs
+  (`MFT_ENUM_FLAG_HARDWARE`, software MFTs are never counted), and implements
+  H.264/HEVC decode/encode with safe software fallback on any MF failure; real
+  hardware execution requires a Windows machine with a hardware H.264/HEVC MFT
+  and is not exercised on hosted CI.
+  Linux has only the unavailable platform placeholder; AV1/VP9/audio
+  hardware codecs are not wired yet. `codec hardware` /
+  `codec capabilities.hardware_acceleration` report the deterministic probe
+  result (`available: false`, `supported: false` in CI without hardware MFTs,
+  reason, `backends` array with `id/name/platform/codecs/available/probe_detail`,
+  `software_codecs` list, and the compile-time `HardwareBackend` extension
+  point). No hardware acceleration is faked; see "Codec capabilities and
+  hardware report".
 - **Alpha:** VP8, AV1, HEVC, Ogg Theora, and ProRes 422 profiles ignore alpha
   (opaque output). ProRes 4444 and 4444 XQ preserve alpha. PNG/APNG, GIF,
   WebP, and JPEG (no alpha in JPEG) follow their own alpha rules.
@@ -58,8 +66,9 @@ Unknown Ogg codecs return typed `unsupported`.
   audio-bearing render formats.
 - **Audio profiles (remaining limits):** Ogg Vorbis encode supports mono/stereo
   only (1-8 channel Vorbis decode is supported; Vorbis encode >2 channels is
-  not implemented); HE-AAC is v1 ADTS (mono/stereo) only — HE-AAC v2/PS and
-  M4A/MP4 HE-AAC muxing are not implemented; MP3 encode supports mono/stereo
+  not implemented); HE-AAC v1 (mono/stereo) is supported in ADTS, M4A, and
+  H.264+MP4 with explicit hierarchical SBR signaling and no gapless edit-list
+  trim, but HE-AAC v2/PS is not implemented; MP3 encode supports mono/stereo
   only; FLAC supports 8/16/24/32-bit, 1-8 channels, 8-192 kHz; Ogg Opus encode
   requires 48 kHz and 1-8 channels.
 - **Multi-logical-stream Ogg CLI:** `codec ogg` decodes WAV output with
@@ -220,6 +229,17 @@ Theora probe width, height, reduced rational `frame_rate`, `frame_count`,
 
 ## Audio codec details
 
+- **HE-AAC v1 M4A/MP4** (`encode_heaac_m4a`/`encode_h264_heaac_mp4`/
+  `decode_m4a`, pure-Rust `oxideav-aac`): audio-only ISO BMFF `.m4a` (`M4A `
+  `ftyp`, `mp4a` + `esds`) and H.264+HE-AAC v1 `.mp4` use an explicit
+  hierarchical SBR AudioSpecificConfig (AOT 5, core SBR rate index, extension
+  SBR rate index, inner AAC-LC AOT 2) and decode through `oxideav-aac`
+  `StreamDecoder::decode_raw_data_block`; `mp4a` input also accepts AAC-LC
+  via the existing `rusty_aac` path. `codec probe` adds additive
+  `audio_profile` (`heaac_v1`/`heaac_v2`/`aac_lc`). M4A/MP4 audio tracks have
+  no gapless edit list, so decoded PCM includes encoder priming/flush frames
+  (2048 output samples per packet, matching the ADTS API). Bounds mirror ADTS
+  (coded <=256 MiB, PCM <=64,000,000 samples, <=1,000,000 frames).
 - **HE-AAC v1 ADTS** (`encode_heaac_adts`/`decode_heaac_adts`, pure-Rust
   `oxideav-aac`): encodes PCM16 mono/stereo at SBR output rates 16000, 22050,
   24000, 32000, 44100, 48000, 64000, 88200, 96000 Hz (subject to the encoder's
@@ -282,7 +302,7 @@ Theora probe width, height, reduced rational `frame_rate`, `frame_count`,
 | ProRes MOV | <=100,000 frames; side <=16,384; <=1 GiB; <=100,000 boxes; <=1,000,000 entries | Single QuickTime video track no audio; 6 profiles/fourccs; 10-bit 4:2:2 (422 profiles, opaque) or 4:4:4 (4444/4444XQ with alpha); BT.709 limited; deterministic |
 | Ogg Theora | <=100,000 frames; side <=16,384; <=1 GiB; <=2,000,000 pages; <=100,064 packets | Ogg `.ogv` fixed serial; 8-bit 4:2:0 BT.709; alpha ignored; quality 1..=100; keyint 30; 4:2:0 decode only; odd picture sizes in 16-aligned coded frames; deterministic |
 | Ogg Opus / Vorbis | Ogg input/output <=256 MiB; pages <=2,000,000; packets <=1,000,000; packet <=64 MiB; PCM <=64,000,000 samples; duration <=3600 s | Version 0, CRC-32 0x04C11DB7 init 0 no xorout, lacing, continued packets, BOS/EOS, granule positions; Opus encode 48 kHz 1-8 ch, quality 0..=100 (CLI 1..=100), pre-skip 120, mapping family 0/1, fixed serial, deterministic; Opus decode family 0/1 1-8 ch incl. nonstandard family-1 multistream, pre-skip/EOS trim; Vorbis encode mono/stereo 8-192 kHz quality 0..=100 (CLI 1..=100), fixed serial, gapless; Vorbis decode 1-8 ch, f32 `round(x*32768)` clamp, Symphonia gapless + EOS; `decode_ogg*` single-stream only, multi-stream API by serial; unknown codecs `unsupported`; bad CRC/truncation/missing EOS `decode` |
-| HE-AAC v1 ADTS | Coded <=256 MiB; PCM <=64,000,000 samples; <=1,000,000 frames; encode mono/stereo; SBR rates 16-96 kHz; bitrate 8..=192 kbps | Implicit SBR in ADTS fill element; deterministic; decode returns all SBR frames without gapless trim; malformed/truncated/trailing garbage `decode`; unsupported rate/channels `unsupported`; out-of-range bitrate `encode`; probe reports core ADTS rate (half SBR output rate) and codec `aac` |
+| HE-AAC v1 ADTS / M4A / MP4 | Coded <=256 MiB; PCM <=64,000,000 samples; <=1,000,000 frames; encode mono/stereo; SBR rates 16-96 kHz subject to `oxideav-aac` SBR band tables; bitrate 8..=192 kbps | ADTS uses implicit SBR in fill element; M4A/MP4 use explicit hierarchical SBR ASC (AOT 5) in `mp4a`/`esds`; deterministic; decode returns all SBR frames without gapless trim/edit list; malformed/truncated/trailing garbage `decode`; unsupported rate/channels `unsupported`; out-of-range bitrate `encode`; probe adds `audio_profile`; M4A/MP4 decode also accepts AAC-LC |
 | MP3 | Coded <=256 MiB; PCM <=64,000,000 samples; CBR 32..=320 kbps; VBR quality 0..=9; mono/stereo; MPEG Layer III rates 8-48 kHz | CBR snaps legal bitrate (MPEG-2/2.5 cap 160 kbps); LAME/Info or Xing tag with delay/padding; deterministic; decode skips ID3v2, trims valid LAME tags by encoder delay + 529 decoder delay + padding for exact NinoCut round-trip, untrimmed otherwise; empty `invalid_frame`; unsupported `unsupported` |
 | FLAC | Coded <=256 MiB; PCM <=32,000,000 samples; 8/16/24/32-bit; 1-8 channels; 8-192 kHz (legacy wrapper PCM16 mono/stereo 8-96 kHz) | Exact lossless deterministic single-threaded; empty `invalid_frame`; unsupported bits/channels/rates/caps `unsupported`; malformed/truncated `decode` |
 | Other native codecs | PNG/AVI decoded <=1 GiB; H.264/VP9 <=100,000 frames; VP9/Opus/WebM streams <=512 MiB; WebM <=512 MiB, dimensions <=16,384, elements <=4,000,000; CLI codec helper inputs <=256 MiB where the codec input cap applies; CLI media files <=2 GiB | All demuxers/muxers validate bounds, table/sample counts, typed errors; AAC-LC bitrate 16..=192 kbps; WebM Opus 48 kHz mono/stereo CELT-only with pre-skip/DiscardPadding |
@@ -306,28 +326,38 @@ side-effect-free `probe_hardware()` with:
   backends, software_codecs }`, and optional dispatch seams
   `try_hardware_decode` / `try_hardware_encode`.
 - A compile-time backend registry (`HardwareBackend` trait; static entries
-  registered in `crates/ninocut-codec/src/hardware.rs`). The default build
-  registers only an unavailable platform placeholder; unit tests compile a
-  mock backend under `cfg(test)` to verify probe/dispatch/fallback without
-  claiming real hardware. Adding a real backend means implementing
-  `HardwareBackend`, registering it at compile time, reporting accurate
-  availability, and returning `None` for unsupported codecs; `Some(Err(..))`
-  carries `HardwareDispatchError { backend_id, codec, message }` so callers
-  fall back safely without corrupting output.
+  registered in `crates/ninocut-codec/src/hardware.rs`). On Windows it registers
+  `windows-media-foundation` (H.264/HEVC decode/encode via hardware MFTs
+  enumerated with `MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER`; cached
+  deterministic probe; COM/MF init balanced; `windows` is a target-specific
+  0.52 dependency; all `unsafe` FFI/COM isolated in `hardware_windows.rs` with
+  SAFETY comments) alongside the unavailable placeholder. Linux registers only
+  the placeholder. Unit tests compile a mock backend under `cfg(test)` to
+  verify probe/dispatch/fallback without claiming real hardware. Adding a real
+  backend means implementing `HardwareBackend`, registering it at compile time,
+  reporting accurate availability, and returning `None` for unsupported
+  codecs; `Some(Err(..))` carries `HardwareDispatchError { backend_id, codec,
+  message }` so callers fall back safely without corrupting output.
 - Optional H.264/HEVC decode/encode dispatch seams: when no backend is
   available they return `None` and the existing pure-Rust software path
   produces byte-identical output; hardware failures fall back safely and the
-  fallback metadata stays observable.
+  fallback metadata stays observable. Windows MF H.264/HEVC decode/encode is
+  wired through these seams (Annex-B access units/SPS/PPS, NV12/RGB32 output,
+  AVCC-to-Annex-B output normalization, HEVC VPS/SPS/PPS sequence headers and
+  dimension SEI); AV1/VP9/audio hardware operations remain unwired and fall
+  back to software.
 - No system codec library, runtime loader, device enumeration side effect, or
   network access is required.
 
-`codec hardware --json` returns the probe payload. In current CI (Linux and
-Windows without a compiled hardware backend) `available: false`,
+`codec hardware --json` returns the probe payload. In current hosted CI
+(Linux; Windows runners without a real hardware H.264/HEVC MFT) `available: false`,
 `supported: false`, a `reason` explaining no usable hardware backend is
 available and software codecs are deterministic, a non-empty `backends` array
-with each backend's `available: false` and `probe_detail`, `software_codecs`,
+with each backend's availability/`probe_detail` (including the Windows
+hardware-MFT enumeration detail or the unavailable placeholder), `software_codecs`,
 and the `extension_point` description. Hardware acceleration is never faked;
-software codecs remain deterministic across machines.
+software codecs remain deterministic across machines, and any hardware failure
+falls back byte-identically to software.
 
 ## Render output formats
 
@@ -450,9 +480,11 @@ ninocut codec hevc .\frames .\out.hevc --fps 30 --quality 80 --session-id <ID> -
 ninocut codec prores .\frames .\out.mov --fps 30 --profile 422hq --session-id <ID> --json
 ninocut codec theora .\frames .\out.ogv --fps 30 --quality 80 --session-id <ID> --json
 
-# HE-AAC v1 ADTS (default bitrate 96, range 8..=192) WAV <-> .aac
+# HE-AAC v1 (default bitrate 96, range 8..=192) WAV <-> .aac/.m4a/.mp4
 ninocut codec heaac .\sound.wav .\sound.aac --bitrate 96 --session-id <ID> --json
-ninocut codec heaac .\sound.aac .\sound.wav --session-id <ID> --json
+ninocut codec heaac .\sound.wav .\sound.m4a --bitrate 96 --session-id <ID> --json
+ninocut codec heaac .\sound.m4a .\sound.wav --session-id <ID> --json
+ninocut codec h264 .\frames .\out.mp4 --audio .\sound.wav --audio-codec heaac --session-id <ID> --json
 
 # Ogg Opus or Vorbis encode; Ogg Opus/Vorbis decode (default first stream; --stream/--serial select another)
 ninocut codec ogg .\sound.wav .\sound.ogg --quality 80 --session-id <ID> --json
@@ -522,9 +554,12 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   frame/dimension/fps metadata, quality/profile where used, codec label, and
   output bytes.
 - `codec heaac <input> <output> [--bitrate KBPS default 96, 8..=192]`: WAV ->
-  HE-AAC v1 ADTS `.aac` or `.aac` -> WAV decode; payload reports
-  `profile: "heaac_v1"`, codec/profile, sample rate/channels/frames, bitrate
-  when encoding, and bytes.
+  HE-AAC v1 ADTS `.aac` or M4A `.m4a`, or `.aac`/`.m4a`/`.mp4` -> WAV
+  decode; payload reports `profile: "heaac_v1"` (`container: "m4a"` for
+  M4A), codec/profile, sample rate/channels/frames, bitrate when encoding, and
+  bytes. `codec h264 --audio heaac --audio-bitrate` and render `.mp4`
+  `--audio-codec heaac` mux H.264+HE-AAC; `--audio-bitrate` accepts 8..=192
+  for HE-AAC and 16..=192 for AAC-LC.
 - `codec ogg <input> <output> [--quality 1..=100 default 80] [--codec opus|vorbis default opus] [--stream INDEX] [--serial U32]`:
   WAV -> Ogg Opus (`.ogg`/`.opus`) or Ogg Vorbis (`--codec vorbis`), or
   Ogg Opus/Vorbis -> WAV. Opus encode requires 48 kHz input; Vorbis encode
@@ -554,11 +589,12 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   single-file conversion with target selected by extension. Image inputs are
   PNG/JPEG/WebP/GIF (first frame) and targets are PNG/JPEG/WebP. Audio inputs
   are WAV/MP3/FLAC (including extended 8/16/24/32-bit FLAC)/Ogg Opus/Ogg
-  Vorbis/HE-AAC ADTS and targets are WAV/MP3/FLAC/Ogg (`--codec opus|vorbis`
-  selects the Ogg codec, default `opus`)/HE-AAC `.aac`. Defaults: JPEG quality
+  Vorbis/HE-AAC ADTS/M4A/MP4 audio and targets are WAV/MP3/FLAC/Ogg (`--codec
+  opus|vorbis` selects the Ogg codec, default `opus`)/HE-AAC `.aac`/`.m4a`.
+  Defaults: JPEG quality
   85, Ogg quality 80, MP3 bitrate 192 (range 32..=320), HE-AAC bitrate 96
   (range 8..=192). `--quality` applies only to JPEG and Ogg targets;
-  `--bitrate` applies only to MP3 and HE-AAC `.aac` targets; `--codec` applies
+  `--bitrate` applies only to MP3 and HE-AAC `.aac`/`.m4a` targets; `--codec` applies
   only to Ogg targets; inapplicable flags and unsupported input/target
   combinations fail typed `invalid_argument` with no partial output. The JSON
   payload reports `kind`, `input_format`/`output_format` labels (image
@@ -592,7 +628,7 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
 
 - `audio synth` and `audio analyze` are documented in
   [docs/editor-cli.md](editor-cli.md); `audio analyze` now also accepts
-  HE-AAC ADTS and extended FLAC.
+  HE-AAC ADTS/M4A/MP4 and extended FLAC.
 - `audio compose --score FILE --output WAV [--session-id <ID>] --json`:
   session-required mutating command rendering a `ninocut.music/v1` score JSON
   to deterministic stereo PCM16 WAV (sample rate from the score, default
@@ -607,8 +643,8 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   (default instrument configuration).
 - `audio master <input> <output> [--config FILE] [--target-lufs LUFS] [--ceiling-dbfs DB] [--no-multiband] [--output-gain-db DB] --session-id <ID> --json`:
   session-required mutating command decoding a supported audio input (WAV,
-  MP3, FLAC including extended, Ogg Opus/Vorbis, HE-AAC ADTS, and supported
-  container audio streams), applying `MasteringConfig` (true-peak look-ahead
+  MP3, FLAC including extended, Ogg Opus/Vorbis, HE-AAC ADTS/M4A/MP4, and
+  supported container audio streams), applying `MasteringConfig` (true-peak look-ahead
   limiter + 3-band multiband compressor + optional target LUFS), encoding PCM16
   WAV atomically. `--config FILE` reads a session-contained JSON
   `MasteringConfig`; CLI flags override fields (`--no-multiband` disables the
