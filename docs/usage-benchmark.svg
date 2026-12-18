@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="920" height="556" viewBox="0 0 920 556" role="img" aria-labelledby="t d">
 <title id="t">NinoCut usage benchmark</title>
-<desc id="d">Latest release v1.4.0, measured 2026-12-17 UTC with 10, 50 and 100 instances. Total memory, idle versus active load: 109.5 vs 1077.9 MiB at 10, 547.6 vs 3381.6 MiB at 50, 1096.7 vs 6062.6 MiB at 100. Machine CPU load, idle versus active: 0.5% vs 68.7% at 10, 1.5% vs 60.4% at 50, 1.4% vs 73.9% at 100. Per instance at 100 instances: 11.0 MiB idle, 60.6 MiB active. GPU memory: 0.0 MiB.</desc>
+<desc id="d">Latest release v1.5.0, measured 2026-12-18 UTC with 10, 50 and 100 instances. Total memory, idle versus active load: 109.9 vs 997.5 MiB at 10, 549.3 vs 4180.0 MiB at 50, 1100.2 vs 5115.5 MiB at 100. Machine CPU load, idle versus active: 0.6% vs 72.0% at 10, 0.6% vs 73.3% at 50, 2.3% vs 67.8% at 100. Per instance at 100 instances: 11.0 MiB idle, 51.2 MiB active. GPU memory: 0.0 MiB.</desc>
 <defs>
   <style>
     text{font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif}
@@ -44,8 +44,8 @@
 <text x="84" y="73" font-size="14" fill="#9a9aa3">Memory and CPU cost of running 10, 50 or 100 instances, idle and under load</text>
 <rect x="722" y="26" width="162" height="28" rx="14" fill="#1f1f23" stroke="#c4313c" stroke-opacity=".55"/>
 <text x="738" y="44.5" font-size="12.5" fill="#9a9aa3">Latest release</text>
-<text x="826" y="44.5" font-size="12.5" font-weight="700" fill="#ffffff">v1.4.0</text>
-<text x="884" y="74" text-anchor="end" font-size="12" fill="#9a9aa3">Measured 2026-12-17 UTC</text>
+<text x="826" y="44.5" font-size="12.5" font-weight="700" fill="#ffffff">v1.5.0</text>
+<text x="884" y="74" text-anchor="end" font-size="12" fill="#9a9aa3">Measured 2026-12-18 UTC</text>
 <!-- snapshot strip -->
 <rect x="36" y="108" width="848" height="96" rx="16" fill="#ffffff" fill-opacity=".035" stroke="#303035"/>
 <text x="60" y="136" font-size="15" font-weight="700" fill="#f2f2f4">At 100 instances</text>
@@ -56,12 +56,12 @@
 <line x1="750" y1="124" x2="750" y2="188" stroke="#303035"/>
 <text x="286" y="132" font-size="12.5" fill="#9a9aa3">RAM per instance</text>
 <text x="286" y="166" font-size="26" font-weight="700" fill="#b4b4bc" class="num">11.0<tspan font-size="13" font-weight="600" dx="5">MiB</tspan></text>
-<text x="392" y="166" font-size="26" font-weight="700" fill="#ee5a60" class="num">60.6<tspan font-size="13" font-weight="600" dx="5">MiB</tspan></text>
+<text x="392" y="166" font-size="26" font-weight="700" fill="#ee5a60" class="num">51.2<tspan font-size="13" font-weight="600" dx="5">MiB</tspan></text>
 <text x="286" y="186" font-size="12.5" font-weight="600" fill="#b4b4bc">Idle</text>
 <text x="392" y="186" font-size="12.5" font-weight="600" fill="#ee5a60">Active load</text>
 <text x="530" y="132" font-size="12.5" fill="#9a9aa3">CPU load, whole machine</text>
-<text x="530" y="166" font-size="26" font-weight="700" fill="#b4b4bc" class="num">1.4<tspan font-size="13" font-weight="600" dx="1">%</tspan></text>
-<text x="636" y="166" font-size="26" font-weight="700" fill="#ee5a60" class="num">73.9<tspan font-size="13" font-weight="600" dx="1">%</tspan></text>
+<text x="530" y="166" font-size="26" font-weight="700" fill="#b4b4bc" class="num">2.3<tspan font-size="13" font-weight="600" dx="1">%</tspan></text>
+<text x="636" y="166" font-size="26" font-weight="700" fill="#ee5a60" class="num">67.8<tspan font-size="13" font-weight="600" dx="1">%</tspan></text>
 <text x="530" y="186" font-size="12.5" font-weight="600" fill="#b4b4bc">Idle</text>
 <text x="636" y="186" font-size="12.5" font-weight="600" fill="#ee5a60">Active load</text>
 <text x="774" y="132" font-size="12.5" fill="#9a9aa3">GPU memory</text>
@@ -78,36 +78,36 @@
 <text x="36" y="250" font-size="18" font-weight="700" fill="#f2f2f4">Memory</text>
 <text x="36" y="270" font-size="12.5" fill="#9a9aa3">Total RAM (RSS) across all instances, in MiB</text>
 <line x1="92" y1="440.0" x2="444" y2="440.0" stroke="#2a2a2e" stroke-width="1" stroke-dasharray="3 5"/>
-<text x="82" y="444.0" text-anchor="end" font-size="11.5" fill="#9a9aa3">2,000</text>
+<text x="82" y="444.0" text-anchor="end" font-size="11.5" fill="#9a9aa3">1,500</text>
 <line x1="92" y1="396.0" x2="444" y2="396.0" stroke="#2a2a2e" stroke-width="1" stroke-dasharray="3 5"/>
-<text x="82" y="400.0" text-anchor="end" font-size="11.5" fill="#9a9aa3">4,000</text>
+<text x="82" y="400.0" text-anchor="end" font-size="11.5" fill="#9a9aa3">3,000</text>
 <line x1="92" y1="352.0" x2="444" y2="352.0" stroke="#2a2a2e" stroke-width="1" stroke-dasharray="3 5"/>
-<text x="82" y="356.0" text-anchor="end" font-size="11.5" fill="#9a9aa3">6,000</text>
+<text x="82" y="356.0" text-anchor="end" font-size="11.5" fill="#9a9aa3">4,500</text>
 <line x1="92" y1="308.0" x2="444" y2="308.0" stroke="#2a2a2e" stroke-width="1" stroke-dasharray="3 5"/>
-<text x="82" y="312.0" text-anchor="end" font-size="11.5" fill="#9a9aa3">8,000</text>
+<text x="82" y="312.0" text-anchor="end" font-size="11.5" fill="#9a9aa3">6,000</text>
 <text x="82" y="488.0" text-anchor="end" font-size="11.5" fill="#9a9aa3">0</text>
 <line x1="92" y1="484" x2="444" y2="484" stroke="#4a4a50" stroke-width="1.2"/>
-<path class="bar" style="animation-delay:0.22s" d="M153.7 484.0V467.3Q153.7 460.3 160.7 460.3H188.7Q195.7 460.3 195.7 467.3V484.0Z" fill="#c4313c" opacity=".42" filter="url(#fGlow)"/>
-<path class="bar" style="animation-delay:0.35s" d="M271.0 484.0V416.6Q271.0 409.6 278.0 409.6H306.0Q313.0 409.6 313.0 416.6V484.0Z" fill="#c4313c" opacity=".42" filter="url(#fGlow)"/>
-<path class="bar" style="animation-delay:0.48s" d="M388.3 484.0V357.6Q388.3 350.6 395.3 350.6H423.3Q430.3 350.6 430.3 357.6V484.0Z" fill="#c4313c" opacity=".42" filter="url(#fGlow)"/>
-<path class="bar" style="animation-delay:0.15s" d="M105.7 484.0V482.5Q105.7 481.0 107.2 481.0H146.2Q147.7 481.0 147.7 482.5V484.0Z" fill="url(#gIdle)"/>
-<path class="bar" style="animation-delay:0.22s" d="M153.7 484.0V467.3Q153.7 460.3 160.7 460.3H188.7Q195.7 460.3 195.7 467.3V484.0Z" fill="url(#gActive)"/>
-<path class="bar" style="animation-delay:0.28s" d="M223.0 484.0V478.0Q223.0 472.0 229.0 472.0H259.0Q265.0 472.0 265.0 478.0V484.0Z" fill="url(#gIdle)"/>
-<path class="bar" style="animation-delay:0.35s" d="M271.0 484.0V416.6Q271.0 409.6 278.0 409.6H306.0Q313.0 409.6 313.0 416.6V484.0Z" fill="url(#gActive)"/>
-<path class="bar" style="animation-delay:0.41s" d="M340.3 484.0V466.9Q340.3 459.9 347.3 459.9H375.3Q382.3 459.9 382.3 466.9V484.0Z" fill="url(#gIdle)"/>
-<path class="bar" style="animation-delay:0.48s" d="M388.3 484.0V357.6Q388.3 350.6 395.3 350.6H423.3Q430.3 350.6 430.3 357.6V484.0Z" fill="url(#gActive)"/>
-<text class="val" style="animation-delay:0.70s" x="126.7" y="473.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">109.5</text>
-<text class="val" style="animation-delay:0.70s" x="126.7" y="473.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">109.5</text>
-<text class="val" style="animation-delay:0.77s" x="174.7" y="452.3" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">1,077.9</text>
-<text class="val" style="animation-delay:0.77s" x="174.7" y="452.3" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">1,077.9</text>
-<text class="val" style="animation-delay:0.83s" x="244.0" y="464.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">547.6</text>
-<text class="val" style="animation-delay:0.83s" x="244.0" y="464.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">547.6</text>
-<text class="val" style="animation-delay:0.90s" x="292.0" y="401.6" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">3,381.6</text>
-<text class="val" style="animation-delay:0.90s" x="292.0" y="401.6" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">3,381.6</text>
-<text class="val" style="animation-delay:0.96s" x="361.3" y="451.9" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">1,096.7</text>
-<text class="val" style="animation-delay:0.96s" x="361.3" y="451.9" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">1,096.7</text>
-<text class="val" style="animation-delay:1.03s" x="409.3" y="342.6" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">6,062.6</text>
-<text class="val" style="animation-delay:1.03s" x="409.3" y="342.6" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">6,062.6</text>
+<path class="bar" style="animation-delay:0.22s" d="M153.7 484.0V461.7Q153.7 454.7 160.7 454.7H188.7Q195.7 454.7 195.7 461.7V484.0Z" fill="#c4313c" opacity=".42" filter="url(#fGlow)"/>
+<path class="bar" style="animation-delay:0.35s" d="M271.0 484.0V368.4Q271.0 361.4 278.0 361.4H306.0Q313.0 361.4 313.0 368.4V484.0Z" fill="#c4313c" opacity=".42" filter="url(#fGlow)"/>
+<path class="bar" style="animation-delay:0.48s" d="M388.3 484.0V340.9Q388.3 333.9 395.3 333.9H423.3Q430.3 333.9 430.3 340.9V484.0Z" fill="#c4313c" opacity=".42" filter="url(#fGlow)"/>
+<path class="bar" style="animation-delay:0.15s" d="M105.7 484.0V482.4Q105.7 480.8 107.3 480.8H146.1Q147.7 480.8 147.7 482.4V484.0Z" fill="url(#gIdle)"/>
+<path class="bar" style="animation-delay:0.22s" d="M153.7 484.0V461.7Q153.7 454.7 160.7 454.7H188.7Q195.7 454.7 195.7 461.7V484.0Z" fill="url(#gActive)"/>
+<path class="bar" style="animation-delay:0.28s" d="M223.0 484.0V474.9Q223.0 467.9 230.0 467.9H258.0Q265.0 467.9 265.0 474.9V484.0Z" fill="url(#gIdle)"/>
+<path class="bar" style="animation-delay:0.35s" d="M271.0 484.0V368.4Q271.0 361.4 278.0 361.4H306.0Q313.0 361.4 313.0 368.4V484.0Z" fill="url(#gActive)"/>
+<path class="bar" style="animation-delay:0.41s" d="M340.3 484.0V458.7Q340.3 451.7 347.3 451.7H375.3Q382.3 451.7 382.3 458.7V484.0Z" fill="url(#gIdle)"/>
+<path class="bar" style="animation-delay:0.48s" d="M388.3 484.0V340.9Q388.3 333.9 395.3 333.9H423.3Q430.3 333.9 430.3 340.9V484.0Z" fill="url(#gActive)"/>
+<text class="val" style="animation-delay:0.70s" x="126.7" y="472.8" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">109.9</text>
+<text class="val" style="animation-delay:0.70s" x="126.7" y="472.8" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">109.9</text>
+<text class="val" style="animation-delay:0.77s" x="174.7" y="446.7" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">997.5</text>
+<text class="val" style="animation-delay:0.77s" x="174.7" y="446.7" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">997.5</text>
+<text class="val" style="animation-delay:0.83s" x="244.0" y="459.9" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">549.3</text>
+<text class="val" style="animation-delay:0.83s" x="244.0" y="459.9" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">549.3</text>
+<text class="val" style="animation-delay:0.90s" x="292.0" y="353.4" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">4,180.0</text>
+<text class="val" style="animation-delay:0.90s" x="292.0" y="353.4" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">4,180.0</text>
+<text class="val" style="animation-delay:0.96s" x="361.3" y="443.7" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">1,100.2</text>
+<text class="val" style="animation-delay:0.96s" x="361.3" y="443.7" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">1,100.2</text>
+<text class="val" style="animation-delay:1.03s" x="409.3" y="325.9" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">5,115.5</text>
+<text class="val" style="animation-delay:1.03s" x="409.3" y="325.9" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">5,115.5</text>
 <text x="150.7" y="508" text-anchor="middle" font-size="15" font-weight="700" fill="#d8d8dc">10</text>
 <text x="268.0" y="508" text-anchor="middle" font-size="15" font-weight="700" fill="#d8d8dc">50</text>
 <text x="385.3" y="508" text-anchor="middle" font-size="15" font-weight="700" fill="#d8d8dc">100</text>
@@ -124,27 +124,27 @@
 <text x="522" y="312.0" text-anchor="end" font-size="11.5" fill="#9a9aa3">100%</text>
 <text x="522" y="488.0" text-anchor="end" font-size="11.5" fill="#9a9aa3">0%</text>
 <line x1="532" y1="484" x2="884" y2="484" stroke="#4a4a50" stroke-width="1.2"/>
-<path class="bar" style="animation-delay:0.22s" d="M593.7 484.0V370.0Q593.7 363.0 600.7 363.0H628.7Q635.7 363.0 635.7 370.0V484.0Z" fill="#c4313c" opacity=".42" filter="url(#fGlow)"/>
-<path class="bar" style="animation-delay:0.35s" d="M711.0 484.0V384.6Q711.0 377.6 718.0 377.6H746.0Q753.0 377.6 753.0 384.6V484.0Z" fill="#c4313c" opacity=".42" filter="url(#fGlow)"/>
-<path class="bar" style="animation-delay:0.48s" d="M828.3 484.0V361.0Q828.3 354.0 835.3 354.0H863.3Q870.3 354.0 870.3 361.0V484.0Z" fill="#c4313c" opacity=".42" filter="url(#fGlow)"/>
+<path class="bar" style="animation-delay:0.22s" d="M593.7 484.0V364.4Q593.7 357.4 600.7 357.4H628.7Q635.7 357.4 635.7 364.4V484.0Z" fill="#c4313c" opacity=".42" filter="url(#fGlow)"/>
+<path class="bar" style="animation-delay:0.35s" d="M711.0 484.0V361.9Q711.0 354.9 718.0 354.9H746.0Q753.0 354.9 753.0 361.9V484.0Z" fill="#c4313c" opacity=".42" filter="url(#fGlow)"/>
+<path class="bar" style="animation-delay:0.48s" d="M828.3 484.0V371.7Q828.3 364.7 835.3 364.7H863.3Q870.3 364.7 870.3 371.7V484.0Z" fill="#c4313c" opacity=".42" filter="url(#fGlow)"/>
 <path class="bar" style="animation-delay:0.15s" d="M545.7 484.0V482.5Q545.7 481.0 547.2 481.0H586.2Q587.7 481.0 587.7 482.5V484.0Z" fill="url(#gIdle)"/>
-<path class="bar" style="animation-delay:0.22s" d="M593.7 484.0V370.0Q593.7 363.0 600.7 363.0H628.7Q635.7 363.0 635.7 370.0V484.0Z" fill="url(#gActive)"/>
+<path class="bar" style="animation-delay:0.22s" d="M593.7 484.0V364.4Q593.7 357.4 600.7 357.4H628.7Q635.7 357.4 635.7 364.4V484.0Z" fill="url(#gActive)"/>
 <path class="bar" style="animation-delay:0.28s" d="M663.0 484.0V482.5Q663.0 481.0 664.5 481.0H703.5Q705.0 481.0 705.0 482.5V484.0Z" fill="url(#gIdle)"/>
-<path class="bar" style="animation-delay:0.35s" d="M711.0 484.0V384.6Q711.0 377.6 718.0 377.6H746.0Q753.0 377.6 753.0 384.6V484.0Z" fill="url(#gActive)"/>
-<path class="bar" style="animation-delay:0.41s" d="M780.3 484.0V482.5Q780.3 481.0 781.8 481.0H820.8Q822.3 481.0 822.3 482.5V484.0Z" fill="url(#gIdle)"/>
-<path class="bar" style="animation-delay:0.48s" d="M828.3 484.0V361.0Q828.3 354.0 835.3 354.0H863.3Q870.3 354.0 870.3 361.0V484.0Z" fill="url(#gActive)"/>
-<text class="val" style="animation-delay:0.70s" x="566.7" y="473.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">0.5%</text>
-<text class="val" style="animation-delay:0.70s" x="566.7" y="473.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">0.5%</text>
-<text class="val" style="animation-delay:0.77s" x="614.7" y="355.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">68.7%</text>
-<text class="val" style="animation-delay:0.77s" x="614.7" y="355.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">68.7%</text>
-<text class="val" style="animation-delay:0.83s" x="684.0" y="473.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">1.5%</text>
-<text class="val" style="animation-delay:0.83s" x="684.0" y="473.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">1.5%</text>
-<text class="val" style="animation-delay:0.90s" x="732.0" y="369.6" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">60.4%</text>
-<text class="val" style="animation-delay:0.90s" x="732.0" y="369.6" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">60.4%</text>
-<text class="val" style="animation-delay:0.96s" x="801.3" y="473.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">1.4%</text>
-<text class="val" style="animation-delay:0.96s" x="801.3" y="473.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">1.4%</text>
-<text class="val" style="animation-delay:1.03s" x="849.3" y="346.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">73.9%</text>
-<text class="val" style="animation-delay:1.03s" x="849.3" y="346.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">73.9%</text>
+<path class="bar" style="animation-delay:0.35s" d="M711.0 484.0V361.9Q711.0 354.9 718.0 354.9H746.0Q753.0 354.9 753.0 361.9V484.0Z" fill="url(#gActive)"/>
+<path class="bar" style="animation-delay:0.41s" d="M780.3 484.0V482.0Q780.3 480.0 782.4 480.0H820.3Q822.3 480.0 822.3 482.0V484.0Z" fill="url(#gIdle)"/>
+<path class="bar" style="animation-delay:0.48s" d="M828.3 484.0V371.7Q828.3 364.7 835.3 364.7H863.3Q870.3 364.7 870.3 371.7V484.0Z" fill="url(#gActive)"/>
+<text class="val" style="animation-delay:0.70s" x="566.7" y="473.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">0.6%</text>
+<text class="val" style="animation-delay:0.70s" x="566.7" y="473.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">0.6%</text>
+<text class="val" style="animation-delay:0.77s" x="614.7" y="349.4" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">72.0%</text>
+<text class="val" style="animation-delay:0.77s" x="614.7" y="349.4" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">72.0%</text>
+<text class="val" style="animation-delay:0.83s" x="684.0" y="473.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">0.6%</text>
+<text class="val" style="animation-delay:0.83s" x="684.0" y="473.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">0.6%</text>
+<text class="val" style="animation-delay:0.90s" x="732.0" y="346.9" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">73.3%</text>
+<text class="val" style="animation-delay:0.90s" x="732.0" y="346.9" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">73.3%</text>
+<text class="val" style="animation-delay:0.96s" x="801.3" y="472.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">2.3%</text>
+<text class="val" style="animation-delay:0.96s" x="801.3" y="472.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">2.3%</text>
+<text class="val" style="animation-delay:1.03s" x="849.3" y="356.7" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">67.8%</text>
+<text class="val" style="animation-delay:1.03s" x="849.3" y="356.7" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">67.8%</text>
 <text x="590.7" y="508" text-anchor="middle" font-size="15" font-weight="700" fill="#d8d8dc">10</text>
 <text x="708.0" y="508" text-anchor="middle" font-size="15" font-weight="700" fill="#d8d8dc">50</text>
 <text x="825.3" y="508" text-anchor="middle" font-size="15" font-weight="700" fill="#d8d8dc">100</text>
