@@ -15,7 +15,9 @@ Theora/WebP lossy+animated/HE-AAC/MP3 VBR+gapless/extended FLAC/Vorbis encode
 and multichannel Ogg codecs, animated GIF/WebP assets, all-format split
 rendering, dynamic audio mastering, the music arranger, full 2D/3D GPU parity,
 user font management, and portable Linux GLIBC 2.35 builds; M28 audio effect
-plugins/CLI (`audio effect`, render audio plugin flags), `.mov`/`.ogv`/`.ivf`/
+plugins/CLI (`audio effect`, render audio plugin flags), persistent plugin state
+(`effect.state_bytes` + DSL `state` arrays), custom-sized plugin output,
+per-node plugin effects (`node plugin-effect`), `.mov`/`.ogv`/`.ivf`/
 `.hevc` render outputs and video assets, FLAC 32-bit, Ogg `--stream`/`--serial`
 decode selection, the maintainable hardware codec framework/probe, true
 region-sized 2D GPU rendering, Linux lavapipe GPU CI, and real 3D GPU
@@ -126,8 +128,11 @@ ninocut status --json
   M26 adds `codec.vp8`, `codec.av1`, `codec.hevc`, `codec.prores`,
   `codec.theora`, `codec.heaac`, `codec.hardware`, `audio.compose`,
   `audio.instruments`, and `audio.master`. M28 adds implemented
-  `audio.effect` (session-required, mutating) and the render flags
-  `--audio-effect-plugin`, `--audio-effect-params`, `--audio-effect-preset`.
+  `audio.effect` (session-required, mutating), `node.plugin-effect.add`,
+  `node.plugin-effect.update`, `node.plugin-effect.remove`,
+  `node.plugin-effect.list`, and the render flags
+  `--audio-effect-plugin`, `--audio-effect-params`, `--audio-effect-preset`,
+  `--video-codec`.
   `font.list`, `text.measure`, `codec.capabilities`, `codec.hardware`, and
   `audio.instruments` are global non-mutating (`requires_session: false`,
   `mutating: false`); `font.import` and `font.remove` are global mutating
@@ -563,15 +568,99 @@ include `"source": "html_parse"` on every effect object. Official effect
 plugins (including glow, deep glow, drop shadow, and the MainFX suite) are
 installed separately with `plugin install-official --json`.
 
+### Node plugin effects
+
+Per-node WASM plugin effects attach installed image effect plugins directly to
+one scene node (ADR 0035). They are separate from the built-in `node effect`
+HTML/CSS parse effects and from the global `render start --effect-plugin`
+post-render effect. All four commands are session-required; add, update, and
+remove are mutating atomic project writes, while list is non-mutating. They
+return the normal envelope and human summaries.
+
+```pwsh
+ninocut node plugin-effect add NODE --plugin ID [--params JSON] [--enabled BOOL] [--padding PX]
+ninocut node plugin-effect update NODE --index N [--plugin ID] [--params JSON] [--enabled BOOL] [--padding PX]
+ninocut node plugin-effect remove NODE --index N
+ninocut node plugin-effect list NODE
+```
+
+Flags and validation:
+
+| Flag/field | Meaning |
+| --- | --- |
+| `--plugin ID` | Required on add; optional replacement on update. Must be a valid NodeId-grammar plugin id (1–128 ASCII letters/digits/`._:-`, no `..`). The plugin must be installed and enabled at render/dry-run/export time (not checked by the edit command itself). |
+| `--params JSON` | Static parameter JSON object, default `{}`. JSON `null` normalizes to `{}`; any non-object JSON fails typed `invalid_argument`. Values are compiled with the installed manifest at frame 0 and must match declared types/bounds. Keyframe/animation objects are rejected in node effect v1 (static params only). |
+| `--enabled BOOL` | Explicit `true`/`false`; default `true` on add. Disabled attachments are stored but skipped during rendering/host loading. |
+| `--padding PX` | Finite target-pixel reach in `0..=1024`, default `0`. Expands the node's bounded effect region by the padding (rounded up to whole pixels, clamped to the target) for kernels that grow beyond content bounds; included in node/effect bounds for dirty-region calculations. Invalid/NaN/out-of-range values fail `invalid_argument`. |
+| `--index N` | Zero-based attachment index for update/remove. Unknown node or out-of-range index fails `not_found`; scene validation errors are typed. `update` requires at least one of `--plugin`, `--params`, `--enabled`, or `--padding` (otherwise `invalid_argument`) and preserves unspecified fields. |
+
+Payloads: every command returns `project`, `session`, `node` (node id string),
+`plugin_effects` (array in declaration order), and `count`. `add`,
+`update`, and `remove` also return `index` and `plugin_effect` (the
+created/updated/removed attachment; `remove` returns the removed object while
+`plugin_effects` is the remaining list). `list` returns `plugin_effects` and
+`count` and prints one `index: plugin=... enabled=... padding=... params=...`
+line per attachment (or a no-effects message) in human mode.
+
+Scene model and rendering:
+
+- Each node gains additive `plugin_effects: [{plugin, params, enabled,
+  padding}]`; scene/project/checkpoint schemas include the optional array and
+  old scenes are unchanged. `node show`, `node list`, and `node query` include
+  `plugin_effects` in the node object; `--has-effects true` matches nodes with
+  built-in effects or plugin effects (and `has_effects` is true when either is
+  non-empty). `node duplicate`, reparent, delete, and animation/clone operations
+  preserve or remove attachments with the node.
+- Installed enabled image plugins work: v3 image plugins (ABI
+  `ninocut.effect/v2`) and legacy v2 image plugins (ABI `ninocut.effect/v1`).
+  Audio plugins, schema/ABI mismatches, RGBA32F output, custom-sized output that
+  changes the region dimensions, required extra inputs, and animated params are
+  rejected with typed errors including the node id. Node effect v1 supplies no
+  extra inputs or automatic previous/next frames (optional declared inputs are
+  unavailable and `prev_*`/`next_*` sample as 0).
+- CPU rendering applies enabled attachments after native layer effects in
+  declaration order to the layer's offscreen scratch region (content bounds
+  plus padding, bounded by the render target; nested groups work and group
+  effects apply to composed children). The scratch linear premultiplied f32
+  frame is converted to sRGB premultiplied RGBA8 for the plugin, and the
+  returned RGBA8 frame must match the region dimensions before being converted
+  back. Missing/uninstalled/disabled plugins, bad params, and plugin failures
+  fail typed (never silently skipped); existing engine render entry points
+  without a plugin host reject scenes with enabled plugin effects.
+- The GPU backend reports `RenderError::Gpu("plugin effects require CPU")`
+  for display lists with plugin effects. Under `--backend auto`/`gpu` the
+  renderer therefore falls back to the CPU reference with a machine-readable
+  `gpu_cpu_fallback` warning (use `--backend cpu` to avoid the warning;
+  `--strict-warnings` treats the warning as a failure). No GPU plugin execution
+  is claimed.
+- One `WasmEffect` instance is cached per `(plugin id, node id, enabled effect
+  slot)`, so persistent plugin state (`effect.state_bytes`) carries across
+  sequential frames in frame order within one render/capture/inspect/
+  `project export-html` invocation. State starts fresh zero at each new CLI
+  invocation. `--split` workers are separate `capture` processes, so each
+  chunk starts fresh node plugin state (state is not shared across chunks);
+  the global `--effect-plugin` post-effect is still applied once sequentially
+  in the parent after merging.
+- Enabled node plugin effects disable the frame cache for that scene so
+  sequential state is deterministic. `render start --dry-run` loads and
+  validates all enabled attachments (plugin/ABI/media/params/padding) before
+  writing any media, as do render, capture, inspect, and HTML export.
+- `project export-html` loads the referenced plugins from the registry
+  (`NINOCUT_PLUGIN_ROOT` isolates it) and renders node plugin effects through
+  the CPU plugin host inside the per-node raster fallback tile; parity metadata
+  reports `effects` and `effect.plugin` as `raster_fallback`. Missing or
+  broken plugins fail typed instead of rendering without the effect.
+
 ### Other node commands
 
 - `node list` — deterministic pre-order with full node objects (masks,
-  material gradients, path commands, effects).
+  material gradients, path commands, effects, plugin effects).
 - `node query [--kind KIND] [--parent ID|--root] [--name-contains TEXT]
   [--visible BOOL] [--animated BOOL] [--has-masks BOOL]
   [--has-effects BOOL] [--frame N --fps RATE]` — deterministic preorder query
   list filtered by kind, parent/root, name substring, effective visibility,
-  animated channels/clips, masks, or effects. With `--frame`/`--fps` results
+  animated channels/clips, masks, or effects (built-in `effects` or
+  `plugin_effects`). With `--frame`/`--fps` results
   report sampled bounds/effective state at that frame; text nodes include
   measured `text_metrics`. Use this to plan edits instead of filtering
   `node list` manually.
@@ -581,9 +670,10 @@ installed separately with `plugin install-official --json`.
   existing node. Existing node IDs are rejected unless `--replace` is given;
   the whole document is validated before anything is saved. Use the exact
   full node objects from `node show`/`node list`/scene JSON.
-- `node show ID [--frame N] [--fps RATE]` — full node, top-level `masks`,
-  bounds, effective values, and when a frame is given, sampled animation
-  values at that frame.
+- `node show ID [--frame N] [--fps RATE]` — full node (including
+  `masks`, `effects`, and `plugin_effects`), top-level `masks`, bounds,
+  effective values, and when a frame is given, sampled animation values at
+  that frame.
 - `node bounds ID [--frame N] [--fps RATE]` — measured/animated
   `local_bounds`, `world_bounds`, `visible_world_bounds`, `anchor_mode`,
   visibility/effective visibility, opacity/effective opacity, ancestors, and
@@ -683,12 +773,17 @@ linear `{r,g,b,a}`):
   `frame`, `fps`, rational `time`, dimensions, backend, node/overlay counts,
   scene hash, bytes, parity counts, and warnings. Browser byte-parity is not
   claimed; read per-node parity classes and warnings. The HTML contains no
-  scripts or remote URLs. Full metadata details are in the `html-scenes` skill.
+  scripts or remote URLs. Node plugin effects are loaded from the plugin
+  registry (`NINOCUT_PLUGIN_ROOT`) and rendered by the CPU plugin host inside
+  per-node raster tiles; parity metadata reports `effects` and
+  `effect.plugin` as `raster_fallback`, and missing/broken plugins fail typed.
+  Full metadata details are in the `html-scenes` skill.
 
 ## Asset commands
 
 Supported asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`,
-`glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`, `ogg`, `opus`.
+`glb`, `gltf`, `mp4`, `webm`, `avi`, `mov`, `ogv`, `ivf`, `hevc`,
+`h265`, `wav`, `mp3`, `flac`, `ogg`, `opus`.
 PNG/JPEG and single-frame GIF/WebP are still images. Multi-frame GIF and WebP
 assets are decoded into all composited RGBA frames with per-frame millisecond
 delays and loop metadata; `image` nodes select the frame at the render
@@ -1260,7 +1355,8 @@ sequentially over raw source-sized frames, keep prev/next inputs source-sized,
 and require all final frames to share identical dimensions (varying plugin
 sizes fail typed `invalid_state`). Real render summary `width`/`height`
 reflect final output dimensions when they change; `--dry-run` reports
-planned/source dimensions and validates plugin/params/preset/inputs.
+planned/source dimensions and validates plugin/params/preset/inputs,
+audio-effect plugins, and enabled per-node plugin effects.
 
 | Flag | Meaning |
 | --- | --- |
@@ -1268,14 +1364,14 @@ planned/source dimensions and validates plugin/params/preset/inputs.
 | `--video-quality 1..=100` | Override H.264 quality (native QP = 51 - floor(q*50/100); higher is better/larger; 85→QP 9, 60→21, 40→31, 100→1) and JPEG quality for `.jpg`/`.jpeg` output (used directly as JPEG quality; otherwise the resolved encoding default/preset applies, default 85) |
 | `--audio-bitrate <KBPS>` | Override AAC bitrate; range 16..=192 kbps for AAC (`invalid_argument` outside range) |
 | `--encoding-preset web|balanced|high` | Exact preset mapping: `web` = video quality 55 + AAC 96 kbps; `balanced` = 70 + 128 kbps; `high` = 85 + 168 kbps. Explicit `--video-quality`/`--audio-bitrate` override the corresponding preset value. |
-| `--dry-run` | Validate session/project/range/format/effect plugin/params/preset/inputs/audio-mastering plan/encoding/fonts and return the render plan with `dry_run: true`; reports planned/source `width`/`height` (custom effect dimensions are applied at render time); writes no media and creates no output directories |
+| `--dry-run` | Validate session/project/range/format/effect plugin/params/preset/inputs, enabled node plugin effects, audio-effect plugin, audio-mastering plan/encoding/fonts and return the render plan with `dry_run: true`; reports planned/source `width`/`height` (custom effect dimensions are applied at render time); writes no media and creates no output directories |
 | `--strict-warnings` (alias `--fail-on-warning`) | Any warning fails typed with warnings; incomplete output is removed/never published |
 | `--normalize-audio` | Deterministic linear LUFS-targeted scalar gain + peak ceiling before audio encode (MP4 AAC or WebM Opus; rejected for silent formats). Without `--mastering` this legacy path is unchanged. |
 | `--mastering` | Enable dynamic mastering for MP4/WebM with audio: multiband compressor + optional target-LUFS gain + 4x true-peak look-ahead limiter; requires audio and is rejected for silent formats |
 | `--audio-effect-plugin ID [--audio-effect-params JSON] [--audio-effect-preset NAME]` | Apply an installed enabled v3 audio effect plugin (`effect.media = "audio"`) once in the parent to prepared render audio after file/timeline mixing and before normalize/mastering; MP4/WebM with audio only; silent formats/no audio/wrong-media/disabled/missing plugins fail typed; validated by `--dry-run`; params/preset require the plugin; split applies audio once in the parent |
 | `--video-codec auto|vp8|av1` | Video codec override for render; default `auto` per extension (`vp8` for `.ivf`, per-format codec otherwise); `vp8`/`av1` are valid only for `.ivf` output, other combinations fail typed `invalid_argument` |
 | `--target-lufs <LUFS>` | Target loudness for normalization/mastering (default -14; finite range -70..=-5); requires `--normalize-audio` or `--mastering` |
-| `--backend auto|cpu|gpu` | `cpu` deterministic reference; `auto` tries GPU then CPU; GPU renders the full 2D feature set and reports `gpu_cpu_fallback` only on explicit adapter/resource failure |
+| `--backend auto|cpu|gpu` | `cpu` deterministic reference; `auto` tries GPU then CPU; GPU renders the full 2D feature set and reports `gpu_cpu_fallback` only on explicit adapter/resource failure or CPU-only per-node plugin effects |
 | `--audio WAV` | External PCM16 WAV soundtrack for MP4 or WebM; replaces timeline audio mixing (rejected for silent formats) |
 | `--split N` (alias `--split-jobs`) | N parallel worker processes (2-32) for every render format; workers render raw source frames, parent merges in frame order, applies any `--effect-plugin` once in the parent, and encodes target; requires >=N frames; incompatible with `--clip` |
 | `--clip ID` | Render one timeline clip (relative range); not with `--split` |
@@ -1358,8 +1454,8 @@ fuel_used}`. When mastering is enabled, the `audio` block includes a
 `peak_dbfs_after`, `max_gain_reduction_db`, `average_gain_reduction_db`,
 `limiter_max_reduction_db`, `target_reached`, `clipped_samples`, `config`).
 `render start --dry-run` runs all validation (project/session/range/format/
-effect plugin/params/preset/inputs/audio-mastering plan/audio-effect plugin+
-params+input limits/encoding/fonts); on success it returns the planned/source
+effect plugin/params/preset/inputs, enabled node plugin effects, audio-mastering
+plan/audio-effect plugin+params+input limits/encoding/fonts); on success it returns the planned/source
 resolution (custom v3 effect output dimensions are applied at render time), fps,
 frame count, output extension/codecs, encoding plan, audio plan (additive
 `plugin` and optional `plugin_preset` when an audio effect plugin is
@@ -1402,7 +1498,9 @@ format (MP4/WebM including the audio plan/audio effect plugin applied once,
 PNG/JPEG/WebP). `--effect-plugin` is applied once in the parent after merging
 raw frames (prev/next neighbors come from the full raw source-sized sequence,
 so custom output dimensions work with split renders; varying plugin frame
-sizes still fail typed `invalid_state`). Single-frame formats `.png`,
+sizes still fail typed `invalid_state`). Enabled node plugin effects run in
+each worker `capture` process over its chunk, so stateful node plugins start
+from fresh zero state per chunk and are not shared across workers. Single-frame formats `.png`,
 `.jpg`/`.jpeg`, and `.webp` render exactly one frame, so `--split N`
 (N >= 2) fails with a typed frame-count/frame-range error rather than writing a
 partial file. Strict warnings from plan/workers are aggregated; any warning
@@ -1414,7 +1512,8 @@ to workers. Split metadata (`split_jobs`, `split_chunks`, `split_workers`,
 
 **Backends**: CPU is the deterministic reference and handles the complete 2D
 display list (gradients, paths, masks, effects, blends, clips, groups, text
-layering, HTML, timeline audio). The GPU backend uses wgpu over linear
+layering, HTML, timeline audio, and per-node WASM plugin effects). The GPU
+backend uses wgpu over linear
 `RGBA16F` working textures with a final sRGB conversion and now supports
 gradients, paths, masks, blur/shadow/glow/color adjust effects (including
 nested masks/groups/effects), non-normal blend modes, clips, groups, opacity,
@@ -1423,8 +1522,11 @@ CPU into an image layer that the GPU composites. `gpu_cpu_fallback` is
 reported only when the GPU backend returns an explicit GPU error for genuinely
 unsupported inputs/limits (for example data textures exceeding adapter texture
 limits such as very large gradient-stop/path-segment/mask tables, more than 64
-masks on one layer, target dimensions beyond the adapter limit, or device
-validation failure). GPU output is deterministic on a fixed adapter/driver but
+masks on one layer, target dimensions beyond the adapter limit, device
+validation failure, or enabled node plugin effects because plugin effects
+require CPU execution). Node plugin effects therefore run correctly under
+`--backend auto`/`gpu` via that explicit CPU fallback; `--backend cpu` avoids
+the warning. GPU output is deterministic on a fixed adapter/driver but
 can differ from the CPU reference by roughly 6–8 8-bit code values because of
 half-float intermediate storage, shader math, and hardware sRGB conversion;
 use `--backend cpu` for byte-reference parity claims.
@@ -1461,7 +1563,7 @@ in the `3d-scenes` skill.
 `render stop` and `render status` report/control render jobs (session
 required).
 
-## Codec commands (M24-M26)
+## Codec commands (M24-M28)
 
 Codec formats, encode/decode availability, limits, and render/asset support
 are documented in [`docs/codecs.md`](codecs.md). `codec capabilities --json`
@@ -1656,10 +1758,12 @@ bounded regions derived from content bounds plus effect reach instead of
 full-target buffers, preserving byte-identical output. The 2D GPU path now
 supports gradients, paths, masks, effects (blur/shadow/glow/color adjust,
 including nested masks/groups/effects), non-normal blends, clips, groups and
-opacity over `RGBA16F` intermediates without `gpu_cpu_fallback`;
+opacity over `RGBA16F` intermediates without `gpu_cpu_fallback` except for
+CPU-only per-node WASM plugin effects;
 `gpu_cpu_fallback` is reserved for explicit adapter limits/GPU validation
 failures (e.g. data textures over adapter limits, >64 masks on one layer,
-targets over the adapter limit). CPU and GPU can differ by about 6–8 8-bit
+targets over the adapter limit) and CPU-only per-node WASM plugin effects
+(`plugin effects require CPU`). CPU and GPU can differ by about 6–8 8-bit
 code values from half-float/shader math and hardware sRGB conversion; GPU
 output is deterministic on a fixed adapter/driver. Use `--backend cpu` for
 byte-reference parity.
@@ -1693,8 +1797,9 @@ backend `RegionUnsupported` fall back to a full render with a
 | Situation | Basis | Guidance |
 | --- | --- | --- |
 | Small layer blur/glow/shadow/color adjust | Verified in code/tests (bounded region, byte-identical parity) | Cost scales with content bounds + reach, not full frame; still one pass per effect layer |
-| GPU with gradients/masks/paths/effects/blends | Verified renderer behavior | Supported without `gpu_cpu_fallback`; fixed adapter/driver deterministic within ~6–8 code values of CPU; use `--backend cpu` for reference claims |
+| GPU with gradients/masks/paths/effects/blends | Verified renderer behavior | Supported without `gpu_cpu_fallback` for native effects; per-node WASM plugin effects are CPU-only and report `gpu_cpu_fallback`; fixed adapter/driver deterministic within ~6-8 code values of CPU; use `--backend cpu` for reference claims |
 | Partial dirty-region re-render | Verified CPU region parity; 2D GPU renders region-sized resources/readback with bounded effect scratch | CPU and GPU regions are byte-identical inside the dirty rect if it covers effect reach; GPU avoids full-frame work except nested effect groups whose scratch stays full-target |
+| Per-node WASM plugin effects | Verified CPU host application on bounded node scratch region with padding; GPU reports `gpu_cpu_fallback` and CPU renders | Use `--backend cpu` to avoid the fallback warning; plugin state carries across sequential frames in one invocation, `--split` workers start fresh state per chunk |
 | Many small glow layers (e.g. 28) | Guidance (no timing benchmark claimed) | Replace decorative glows with radial gradient ellipses + `--blend-mode add`; reserve real glow for hero elements; merge where possible; use `--split` only with enough RAM/CPU |
 | Full-frame blur/glow | Guidance | Reach is target-sized; lower resolution/output size; keep radius <= 128 px (clamp warning) |
 | Long multi-core render | Guidance | `--split N` over frame ranges works for all render formats; size to CPU/RAM; each worker has its own cache |
@@ -1822,8 +1927,16 @@ containment":
   v3 manifests (`ninocut.plugin/v3`, ABI v2) add typed/animated parameters,
   presets, extra inputs, rgba8/rgba32f output, custom output
   dimensions/bounds (`output { format/width/height/offset_x/offset_y; }` with
-  manifest `output.dimensions = "custom"`), and plugin `SKILL.md` skills
-  delivered by `--get-skills`; legacy v2 stays supported. Suite entries accept
+  manifest `output.dimensions = "custom"`), optional persistent state
+  (`effect.state_bytes` 0..=1 MiB + DSL `state` arrays), and plugin
+  `SKILL.md` skills delivered by `--get-skills`; v3 audio plugins use
+  `effect.media = "audio"` + ABI `ninocut.audio-effect/v1`
+  (`process_audio`) with `audio effect` and render
+  `--audio-effect-plugin`; per-node image attachments use
+  `node plugin-effect add/update/remove/list` (static params, padding
+  0..=1024, CPU host with `gpu_cpu_fallback` on GPU, state cached per
+  node/effect, HTML export `effect.plugin` raster fallback); legacy v2 stays
+  supported. Suite entries accept
   nested v2 or v3 manifests plus optional safe relative `path` (max 256 bytes,
   default `""`, no `..`/backslashes/absolute prefixes). `render start
   --effect-plugin` is session-required and works with `--split` (applied once
