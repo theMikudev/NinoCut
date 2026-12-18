@@ -34,14 +34,16 @@ to drive.
   GIF, lossless/lossy/animated WebP, JPEG (including CMYK/YCCK/L12/L16
   decode), MJPEG AVI/MP4, H.264/AAC-LC/PCM MP4, VP9/Opus WebM, VP8/AV1 IVF,
   HEVC Annex-B, ProRes MOV, Ogg Theora, PCM WAV, MP3 (CBR/VBR + gapless LAME
-  trim), FLAC (8/16/24-bit, 1-8ch, 8-192 kHz), HE-AAC v1 ADTS, and Ogg
+  trim), FLAC (8/16/24/32-bit, 1-8ch, 8-192 kHz), HE-AAC v1 ADTS, and Ogg
   (Opus 1-8ch encode/decode, Vorbis mono/stereo encode + 1-8ch decode) I/O are
   built directly into the engine, with bounded decode limits, typed errors,
-  magic-byte probing with media `info`, deterministic software codecs, an
-  honest `codec hardware` report (available:false, no fake acceleration), and
-  `codec vp8|av1|hevc|prores|theora|heaac|jpeg|ogg|convert|gif|webp|mp3|flac`
-  conversion commands plus `codec frames`/`codec capabilities` (see
-  [docs/codecs.md](docs/codecs.md)).
+  magic-byte probing with media `info`/Ogg `stream_count`, deterministic
+  software codecs, and a maintainable pure-Rust hardware codec framework whose
+  deterministic probe/backends honestly report `available:false` in CI
+  (compile-time `HardwareBackend` extension point, optional H.264/HEVC dispatch
+  with software fallback, no system deps, no fake acceleration). Conversion
+  commands are `codec vp8|av1|hevc|prores|theora|heaac|jpeg|ogg|convert|gif|webp|mp3|flac`
+  plus `codec frames`/`codec capabilities` (see [docs/codecs.md](docs/codecs.md)).
 - **Folder-owned sessions + adaptive resource limiter.** Each session needs an
   existing project folder (one live session and one project per folder), keeps
   state/snapshots in `<folder>/.ninocut/`, runs a small per-session watcher that
@@ -52,10 +54,14 @@ to drive.
 - **Extensible.** Effect-only, sandboxed WebAssembly plugins built with our
   self-contained SDK: rich v3 manifests/ABI v2 (typed and animatable
   parameters, presets, extra inputs, rgba8/rgba32f output, multipass/HDR DSL)
-  plus legacy v2 support, plugin-shipped `SKILL.md` skills, GitHub-topic
-  marketplace and official multi-effect suite support, and one-command
-  official suite install (`plugin install-official`). Bundled agent skills cover
-  3D scene, rendering, and plugin authoring/usage workflows.
+  plus v3 audio plugins (`effect.media = "audio"`, ABI
+  `ninocut.audio-effect/v1`, `process_audio`, `audio { ... }` DSL, 1-8
+  channels/8000-192000 Hz, `max_audio_samples` limit) and legacy v2 support,
+  plugin-shipped `SKILL.md` skills, GitHub-topic marketplace and official
+  multi-effect suite support, and one-command official suite install
+  (`plugin install-official`). Audio plugins run via `audio effect` and render
+  `--audio-effect-plugin` flags. Bundled agent skills cover 3D scene,
+  rendering, and plugin authoring/usage workflows.
 
 ## Real statistics
 
@@ -91,17 +97,21 @@ current release version.
   blends, clips, groups and opacity
   over `RGBA16F` intermediates without `gpu_cpu_fallback` (explicit fallback
   only for adapter/resource limits; fixed adapter/driver deterministic within
-  ~6-8 code values of CPU), partial dirty-region rendering with
-  effects/masks/clips/groups (CPU region byte-identical, GPU full-target crop),
-  CPU reference, alpha, transforms, images (including animated GIF/WebP assets
-  with all frames/timing selected deterministically at playhead/source time),
-  text/font discovery + persistent user fonts (`font import`/`font remove`,
-  `NINOCUT_USER_FONTS`), and deterministic output to PNG, JPEG (`.jpg`/`.jpeg`
-  single still frame), MP4 (H.264/AAC or PCM), WebM (VP9/Opus or silent VP9),
-  animated GIF, and lossless WebP, with strict warnings, linear audio
-  normalization and dynamic `--mastering` (multiband compressor + 4x
-  true-peak limiter + target LUFS), `--split N` across workers for all render
-  formats, and `--dry-run` plan validation. `font list`, `font import`,
+  ~6-8 code values of CPU), region-sized GPU dirty rendering (region-sized
+  canvas/intermediate/final/readback; bounded effect scratch; nested
+  unbounded effect groups still use full-target scratch; CPU region
+  byte-identical), CPU reference, alpha, transforms, images (including
+  animated GIF/WebP assets with all frames/timing selected deterministically
+  at playhead/source time), text/font discovery + persistent user fonts
+  (`font import`/`font remove`, `NINOCUT_USER_FONTS`), and deterministic
+  output to PNG, JPEG (`.jpg`/`.jpeg` single still frame), MP4 (H.264/AAC or
+  PCM), WebM (VP9/Opus or silent VP9), `.mov` (silent ProRes 422 HQ), `.ogv`
+  (silent Ogg Theora), `.ivf` (silent VP8 or AV1 with `--video-codec av1`),
+  `.hevc` (silent HEVC Annex-B), animated GIF, and lossless WebP, with strict
+  warnings, linear audio normalization, audio effect plugins, dynamic
+  `--mastering` (multiband compressor + 4x true-peak limiter + target LUFS),
+  `--split N` across workers for all render formats, and `--dry-run` plan
+  validation. `font list`, `font import`,
   `font remove`, and `text measure` inspect/manage the render font source and
   text layout without rasterizing.
 - **Fonts + text:** per-user font import/removal (`font import`, `font remove`,
@@ -132,29 +142,37 @@ current release version.
 - **3D:** glTF/GLB import, PBR materials, skins, animations, cameras, lights,
   CPU rasterizer, and optional headless `wgpu` 3D renderer with GPU parity for
   base/MR/normal/occlusion/emissive textures, directional/point/spot lights,
-  per-pixel depth, alpha modes, skinning/hierarchy/cameras/near clipping, and
-  warning parity (2 code values opaque, 3 blended; Windows WARP tested, Linux
-  skips GPU runtime without adapter).
+  per-pixel depth, alpha modes, skinning/hierarchy/cameras/near clipping,
+  warning parity (2 code values opaque, 3 blended), real GPU occlusion-derived
+  `triangles_rasterized`, deterministic CPU-classified `triangles_clipped`,
+  and explicit unavailable-zero `fragments_written`/`triangles_culled`; Windows
+  WARP and Linux Mesa lavapipe (`NINOCUT_REQUIRE_GPU=1` + required GPU smoke
+  tests) are exercised in CI.
 - **Native codecs:** PNG/APNG sequences, animated GIF, lossless/lossy/animated
   WebP, JPEG stills (CMYK/YCCK/L12/L16 decode), MJPEG AVI/MP4,
   H.264/AAC-LC MP4, VP9/Opus WebM, VP8/AV1 IVF, HEVC Annex-B, ProRes MOV
   (Proxy/LT/422/422HQ/4444/4444XQ), Ogg Theora, PCM16 WAV, MP3 CBR/VBR with
-  gapless LAME trimming, FLAC 8/16/24-bit 1-8ch 8-192 kHz, HE-AAC v1 ADTS, and
-  Ogg (Opus 1-8ch encode/decode, Vorbis mono/stereo encode + 1-8ch decode,
-  multi-logical-stream API), magic-byte probing with additive `info` metadata
-  (`codec probe` formats include ivf-vp8, ivf-av1, hevc, prores, ogg-theora,
-  aac-adts), single-file `codec convert` (images PNG/JPEG/WebP/GIF-first-frame;
-  audio WAV/MP3/FLAC/Ogg Opus+Vorbis/HE-AAC ADTS), dedicated `codec
+  gapless LAME trimming, FLAC 8/16/24/32-bit 1-8ch 8-192 kHz, HE-AAC v1 ADTS,
+  and Ogg (Opus 1-8ch encode/decode, Vorbis mono/stereo encode + 1-8ch decode,
+  multi-logical-stream API + CLI `codec ogg --stream INDEX|--serial U32`),
+  magic-byte probing with additive `info` metadata (`codec probe` formats
+  include ivf-vp8, ivf-av1, hevc, prores, ogg-theora, aac-adts; Ogg adds
+  `stream_count`), single-file `codec convert` (images PNG/JPEG/WebP/GIF-first-
+  frame; audio WAV/MP3/FLAC/Ogg Opus+Vorbis/HE-AAC ADTS), dedicated `codec
   vp8|av1|hevc|prores|theora|heaac|jpeg|ogg|mp3|flac|webp|gif` commands,
   all-container/all-animated-frame `codec frames`, and JSON `codec
-  capabilities` + `codec hardware` (reports available:false; no hardware
+  capabilities` + `codec hardware` (pure-Rust hardware framework with
+  deterministic probe/backends/extensions/optional H.264+HEVC dispatch with
+  byte-identical software fallback; reports available:false in CI; no hardware
   acceleration faked; software codecs deterministic). Multi-frame GIF/WebP
   assets animate deterministically on image nodes and timeline image clips;
-  MP3/FLAC/Ogg Opus/Vorbis audio is supported by timeline mixing and `audio
-  analyze` (plus extended FLAC and HE-AAC ADTS files). Remaining limits:
-  hardware acceleration, alpha in VP8/AV1/HEVC/Theora/ProRes 422, HEVC Main 8
-  4:2:0 only, Vorbis encode mono/stereo only, HE-AAC v1 ADTS only, ProRes
-  single video track no audio, Theora 4:2:0 decode only.
+  MP3/FLAC/Ogg Opus/Vorbis audio is supported by timeline mixing, `audio
+  analyze`, and `audio effect` (plus extended FLAC and HE-AAC ADTS files).
+  Remaining limits: no compiled hardware codec backend (honest probe),
+  alpha in VP8/AV1/HEVC/Theora/ProRes 422, HEVC Main 8 4:2:0 only, Vorbis
+  encode mono/stereo only (>2ch not implemented), HE-AAC v1 ADTS only
+  (HE-AAC v2/PS and M4A/MP4 HE-AAC not implemented), ProRes single video track
+  no audio, Theora 4:2:0 decode only.
 - **Portable Linux release:** binaries and `.deb` packages are built on
   Ubuntu 22.04 with a maximum required `GLIBC_2.35` symbol baseline
   (`scripts/check-glibc-compat.sh` fails on newer GLIBC symbols or
@@ -165,9 +183,15 @@ current release version.
   and a minimum allocation floor, custom fixed limits, `--no-limit` sessions,
   cache eviction, throttling, and multi-GPU split planning.
 - **Plugins + marketplace:** effect-only WASM host supporting
-  `ninocut.plugin/v3`/ABI v2 (typed and animated parameters, presets, extra
-  inputs, previous/next frame sampling, rgba8/rgba32f output, skills) and
-  legacy `ninocut.plugin/v2`/ABI v1; GitHub-topic marketplace index refreshed
+  `ninocut.plugin/v3`/ABI v2 images (typed and animated parameters, presets,
+  extra inputs, previous/next frame sampling, rgba8/rgba32f output, skills)
+  and v3 audio effects (`effect.media = "audio"`, ABI
+  `ninocut.audio-effect/v1` with `process_audio`, interleaved f32 1-8
+  channels/8000-192000 Hz/`max_audio_samples` 16,000,000, audio DSL
+  `audio { ... }`, typed params/presets, `audio effect` CLI and render
+  `--audio-effect-plugin/--audio-effect-params/--audio-effect-preset`
+  integration) plus legacy `ninocut.plugin/v2`/ABI v1 (image-only);
+  GitHub-topic marketplace index refreshed
   hourly by workflow (with `official`/`suite` flags), hash-based local cache
   refresh, metadata and release discovery, version-pinned install/update, and
   a plugin SDK with self-contained `Build.exe` compiler. Supports
@@ -181,10 +205,12 @@ current release version.
   No native DLL or web plugins.
 - **Audio + music:** deterministic `audio compose` music sequencer/arranger
   (`ninocut.music/v1` score, 13 built-in instruments listed by `audio
-  instruments`, tracks/ADSR/filters/notes/delay/reverb, stereo PCM16 WAV) and
+  instruments`, tracks/ADSR/filters/notes/delay/reverb, stereo PCM16 WAV),
   `audio master` dynamic mastering (`MasteringConfig`: 3-band multiband
   compressor, output gain, optional target LUFS, 4x true-peak look-ahead
-  limiter, machine-readable report) plus render `--mastering`. AI audio: TTS/STT
+  limiter, machine-readable report), `audio effect` WASM audio-effect
+  processing (1-8 channels, PCM16 WAV output, analysis/fuel payload), and
+  render `--mastering`/audio-effect plugin flags. AI audio: TTS/STT
   HTTP providers, local command bridge, bundled offline inference runtime for
   verified Kokoro/Kitten TTS and Whisper/Parakeet STT models, curated pinned
   presets, and SHA-256-verified model installation.
@@ -199,7 +225,8 @@ current release version.
   and `animation evaluate`, codec/render workflows, bulk authoring, precision
   JSON examples, and a complete capability-path index (including `codec.vp8`,
   `codec.av1`, `codec.hevc`, `codec.prores`, `codec.theora`, `codec.heaac`,
-  `codec.hardware`, `audio.compose`, `audio.instruments`, `audio.master`).
+  `codec.hardware`, `audio.compose`, `audio.instruments`, `audio.master`,
+  `audio.effect`).
   Each release also attaches the bundled `skills/` tree as
   `NinoCut-<version>-skills.zip` and the plugin SDK as
   `NinoCut-<version>-plugin-sdk.zip`.

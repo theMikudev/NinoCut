@@ -1472,6 +1472,18 @@ pub enum RenderCommand {
         #[arg(long)]
         mastering: bool,
 
+        /// Apply an installed audio effect plugin to rendered audio after mixing and before normalization/mastering (MP4/WebM with audio only).
+        #[arg(long, value_name = "PLUGIN")]
+        audio_effect_plugin: Option<String>,
+
+        /// Audio effect parameters as a JSON object of typed values (frame 0); overrides preset values.
+        #[arg(long, default_value = "", value_name = "JSON")]
+        audio_effect_params: String,
+
+        /// Named audio effect parameter preset declared by the plugin; applied before --audio-effect-params overrides.
+        #[arg(long, default_value = "", value_name = "NAME")]
+        audio_effect_preset: String,
+
         /// Target integrated loudness for --normalize-audio or --mastering (default -14 LUFS; range -70..=-5).
         #[arg(
             long,
@@ -1818,6 +1830,27 @@ pub enum AudioCommand {
         #[arg(long, value_name = "DB", allow_hyphen_values = true)]
         output_gain_db: Option<f32>,
     },
+
+    /// Apply an installed audio effect plugin to an audio/media file and write PCM16 WAV.
+    Effect {
+        /// Input audio or media file inside the session folder.
+        input: PathBuf,
+
+        /// Destination WAV file inside the session folder.
+        output: PathBuf,
+
+        /// Installed audio effect plugin id (ninocut.plugin/v3, effect.media = "audio").
+        #[arg(long, value_name = "PLUGIN")]
+        plugin: String,
+
+        /// Audio effect parameters as a JSON object of typed values (frame 0); overrides preset values.
+        #[arg(long, default_value = "", value_name = "JSON")]
+        effect_params: String,
+
+        /// Named audio effect parameter preset declared by the plugin; applied before --effect-params overrides.
+        #[arg(long, default_value = "", value_name = "NAME")]
+        effect_preset: String,
+    },
 }
 
 impl AudioCommand {
@@ -1828,6 +1861,7 @@ impl AudioCommand {
             Self::Compose { .. } => "audio.compose",
             Self::Instruments => "audio.instruments",
             Self::Master { .. } => "audio.master",
+            Self::Effect { .. } => "audio.effect",
         }
     }
 }

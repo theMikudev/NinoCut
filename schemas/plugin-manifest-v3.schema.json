@@ -260,6 +260,14 @@
         "description": {
           "type": "string"
         },
+        "media": {
+          "type": "string",
+          "enum": [
+            "image",
+            "audio"
+          ],
+          "description": "Media kind for v3 manifests: image (default when omitted; ABI ninocut.effect/v2) or audio (ABI ninocut.audio-effect/v1; effect.inputs must be empty/omitted and effect.output is ignored)."
+        },
         "params": {
           "type": "array",
           "maxItems": 256,

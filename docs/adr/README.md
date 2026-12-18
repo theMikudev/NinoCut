@@ -30,3 +30,6 @@ current design; superseding records must reference the one they replace.
 | 0027 | User font import and portable Linux GLIBC baseline (M26 addendum) |
 | 0028 | Official NinoCut-MainFX plugin suite, suite manifest schema, and additive official/suite index flags |
 | 0029 | Rich effect plugin ABI v2, SDK v3, plugin SKILL.md delivery, and one-command official suite install |
+| 0030 | Audio effect plugin ABI, SDK audio DSL, and audio CLI integration |
+| 0031 | Codec/container profile completion and maintainable hardware codec framework |
+| 0032 | M28 renderer GPU region path, Linux software-Vulkan CI, and 3D GPU visibility counters |

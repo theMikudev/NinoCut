@@ -96,7 +96,7 @@ ninocut session stop --id <ID> --json
 - M26 adds VP8/AV1 IVF, HEVC Annex-B, ProRes MOV, Ogg Theora, WebP
   lossy/animated encode + all-frame decode, HE-AAC v1 ADTS, Ogg Vorbis encode
   and multichannel Opus/Vorbis decode, MP3 VBR + gapless LAME trimming,
-  extended FLAC 8/16/24-bit 1-8ch 8-192 kHz, JPEG CMYK/YCCK/L12/L16 decode,
+  extended FLAC 8/16/24/32-bit 1-8ch 8-192 kHz, JPEG CMYK/YCCK/L12/L16 decode,
   `codec vp8|av1|hevc|prores|theora|heaac`, global `codec hardware` (reports
   available:false, no fake acceleration), animated GIF/WebP engine assets
   (all frames/timing on image nodes and timeline image clips), `--split N` for

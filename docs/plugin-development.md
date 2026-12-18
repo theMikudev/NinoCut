@@ -76,6 +76,10 @@ Optional top-level fields: `description`, `author`, `license`, and
 - `effect` is exactly one object:
   - `name` is required and non-empty (max 200 bytes).
   - `description` is optional.
+  - `media` is optional: `"image"` (default when omitted) or `"audio"`
+    (ABI `ninocut.audio-effect/v1`; `inputs` must be empty/omitted and
+    `output` is ignored). Unknown media values are rejected and legacy v2
+    stays image-only.
   - `params` is optional: at most 256 parameters in declaration order.
   - `inputs` is optional: at most 16 extra inputs in declaration order.
   - `output` is optional: declared output formats/dimensions.
@@ -234,6 +238,43 @@ interpolate componentwise; bounds are checked on every keyframe value.
 non-animatable parameters reject keyframes. At each rendered frame the host
 packs the sampled parameter blob for that frame (`bytes_at(frame)`); static
 values use frame 0.
+
+#### Audio effects (`effect.media = "audio"`)
+
+Audio plugins declare `"media": "audio"` and use the audio DSL. `inputs`
+must be empty or omitted, `output` is ignored, and typed params/presets/skills
+work as for image plugins. Example manifest:
+
+```json
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.example.audiogain",
+  "name": "Audio Gain",
+  "type": "effect",
+  "description": "Multiplies interleaved audio samples by a gain parameter.",
+  "author": "Example",
+  "license": "MIT",
+  "effect": {
+    "name": "Audio Gain",
+    "media": "audio",
+    "params": [
+      { "name": "gain", "type": "float", "default": 1.0, "min": 0.0, "max": 4.0 }
+    ],
+    "presets": [
+      { "name": "loud", "params": { "gain": 2.0 } }
+    ]
+  }
+}
+```
+
+```text
+audio {
+  out = out * param("gain");
+}
+```
+
+The builder emits ABI `ninocut.audio-effect/v1` with `process_audio` instead of
+`process_v2`. Manifest JSON reports `"media": "audio"`.
 
 ### Legacy manifest `ninocut.plugin/v2`
 
@@ -544,10 +585,14 @@ The builder routes by the manifest `schema` field:
   using the v2 DSL, and emits an ABI `ninocut.effect/v1` module exporting
   `process`.
 - `ninocut.plugin/v3`: rich compiler. Validates all v3 fields (typed param
-  defaults/bounds/options, inputs, output, presets, animation metadata, safe
-  skill paths), validates that listed skill files exist and fit the limits,
-  compiles the v3 DSL (outputs, buffers, functions, passes/shader), and emits
-  an ABI `ninocut.effect/v2` module exporting `process_v2`.
+  defaults/bounds/options, media, inputs, output, presets, animation metadata,
+  safe skill paths), validates that listed skill files exist and fit the
+  limits, and compiles the v3 DSL. Image manifests (`effect.media` omitted or
+  `"image"`) compile image outputs/buffers/functions/passes/shader to ABI
+  `ninocut.effect/v2` exporting `process_v2`; audio manifests
+  (`"media": "audio"`) require a top-level `audio { ... }` block and emit ABI
+  `ninocut.audio-effect/v1` exporting `process_audio`. Manifest JSON adds
+  `"media": "image"|"audio"`.
 
 Both modes validate `marketplace.json`, `README.md` presence, and
 `effect.ncut`; `--check` writes nothing. Metadata and DSL failures are
@@ -944,6 +989,59 @@ The host validates finite floats and converts the linear premultiplied RGBA32F
 result to sRGB premultiplied RGBA8 in `EffectOutput.rgba`, while exposing the
 raw linear floats in `EffectOutput.linear_rgba`.
 
+### Audio DSL (`effect.media = "audio"` + `ninocut.audio-effect/v1`)
+
+An audio v3 source has one top-level `audio { statements }` block and optional
+`buffer NAME[SIZE];` and `fn NAME(...) = expr;` declarations. It cannot be
+combined with `output`, `pass`, or `shader` (those are image DSL). Channels
+`r/g/b/a`, `x/y`, pixel sampling, `frame/fps`, passes, and data inputs are
+image-only and rejected in audio sources.
+
+Audio built-ins (all f32 unless noted):
+
+- `sample`: current input sample (default `out = sample`, so `out` starts as
+  the input sample for each channel/frame).
+- `out`: writable output sample.
+- `channel`: zero-based channel index; `channels`: channel count.
+- `index`: zero-based frame index; `frames`: total frames.
+- `sample_rate`: Hz; `time = index / sample_rate`; `duration = frames /
+  sample_rate`.
+- `input_at(ch, frame)`: interleaved input sample at channel `ch`, frame
+  `frame` with bounds checks (returns 0 outside); useful for stereo swaps or
+  cross-channel processing.
+
+Statements, locals, `if`/`while`/`for`, functions, buffers (zeroed once per
+`process_audio` call), typed params/presets, math, and deterministic hash/
+noise work as in the image v3 DSL. The compiler loops frames then channels:
+loads `sample`, defaults `out = sample`, runs statements, stores `out` as f32.
+It emits the 32-byte result descriptor at guest offset 0..32, returns status 1
+for bad context and 2 for allocation failure, and frees all allocations in
+reverse order. Host limits add `max_audio_samples` (default 16,000,000
+interleaved samples, valid 1..=64,000,000); audio rate is 8000..=192000 Hz and
+channels 1..=8.
+
+Example stereo swap:
+
+```text
+audio {
+  let other = 1.0 - channel;
+  out = input_at(other, index);
+}
+```
+
+Example gain with typed parameter/preset:
+
+```text
+audio {
+  out = out * param("gain");
+}
+```
+
+Apply with `ninocut audio effect input.wav output.wav --plugin
+com.example.audiogain --effect-params '{"gain":0.5}' --session-id <ID> --json`
+or during a render with `render start ... --audio-effect-plugin
+com.example.audiogain --audio-effect-preset loud` (MP4/WebM with audio).
+
 ### 4.1 Legacy DSL v2 (for `ninocut.plugin/v2`)
 
 Legacy sources contain comments (`//`, `/* ... */`) and exactly one
@@ -988,6 +1086,31 @@ ninocut render start project.json --output out.mp4 --frames 0:120 `
 
 Legacy v2 hex blob example: `cdcc4c3e0000803f` is `0.2f32` followed by
 `1.0f32` in declaration order; missing trailing bytes fall back to defaults.
+
+Audio plugins use the same typed `--effect-params` JSON and `--effect-preset`
+semantics (frame 0, no hex blob) with two CLI entry points:
+
+```pwsh
+# one-shot audio file/stream processing -> PCM16 WAV
+ninocut audio effect input.wav output.wav --plugin com.example.audiogain `
+  --effect-preset soft --effect-params '{"gain":0.75}' --session-id <ID> --json
+
+# render audio plugin for MP4/WebM with audio (after mix, before normalize/mastering)
+ninocut render start project.json --output out.mp4 --frames 0:120 `
+  --audio-effect-plugin com.example.audiogain --audio-effect-params '{"gain":0.75}' `
+  --session-id <ID> --json
+```
+
+`audio effect` decodes supported audio/media input to interleaved f32 (1-8
+channels, 8000-192000 Hz, <= `max_audio_samples`), compiles plugin params at
+frame 0, runs `run_audio`, converts `round(clamp(x,-1,1)*32767)` to PCM16,
+writes `.wav` atomically inside the session, and returns plugin id/media,
+sample rate/channels/frames/duration, `fuel_used`, analysis, and output path.
+Image plugins and silent/no-audio inputs fail typed `invalid_argument`.
+`render start --audio-effect-plugin` rejects silent formats/no audio, validates
+the plugin/params/input in `--dry-run`, applies once in the parent (including
+`--split`), and reports optional `audio.plugin` =
+`{plugin_id, frames, channels, sample_rate, fuel_used}`.
 
 ## 6. Local testing with NinoCut
 
@@ -1215,19 +1338,26 @@ available offline.
 - The compiled module is self-contained: it has **no imports** (no WASI, no
   network, no filesystem, no process spawning, no clock, no randomness, no
   host calls other than the ABI permits; the builder emits no imports at all).
-  ABI v1 exports `memory`, `alloc`, `dealloc`, `process`; ABI v2 exports
-  `memory`, `alloc`, `dealloc`, `process_v2` (v3 manifests require
-  `process_v2`, v2 manifests require `process`, mismatch is `plugin.abi`).
+  ABI v1 exports `memory`, `alloc`, `dealloc`, `process`; image ABI v2 exports
+  `memory`, `alloc`, `dealloc`, `process_v2`; audio ABI
+  `ninocut.audio-effect/v1` exports `memory`, `alloc`, `dealloc`,
+  `process_audio`. v3 manifests require `process_v2` (image) or
+  `process_audio` (audio), v2 requires `process`; mismatch is `plugin.abi`.
 - The host enforces budgets on module size, linear memory, table elements,
-  input/output/parameter sizes, total input bytes, input count, dimensions, and
-  per-call fuel. v3 defaults: memory 256 MiB, input 64 MiB, total inputs
-  256 MiB, output 256 MiB, params 1 MiB, max inputs 16, max dimension 16384,
-  fuel 200M. Memory growth is limited by the host. A trap or guest failure is
-  reported as a typed host error; a poisoned instance is not reused.
-- Effects are deterministic per pixel and frame and operate only on the
-  supplied inputs (RGBA8 image inputs, optional previous/next frames, bounded
-  raw data input <=16 MiB), frame context, and parameter blob. They cannot read
-  arbitrary user files, spawn processes, or make network requests.
+  input/output/parameter sizes, total input bytes, input count, dimensions,
+  audio samples, and per-call fuel. v3 defaults: memory 256 MiB, input 64 MiB,
+  total inputs 256 MiB, output 256 MiB, params 1 MiB, max inputs 16, max
+  dimension 16384, max audio samples 16,000,000, fuel 200M. Memory growth is
+  limited by the host. A trap or guest failure is reported as a typed host
+  error; a poisoned instance is not reused.
+- Effects are deterministic per pixel/frame (image) or per sample buffer
+  (audio) and operate only on the supplied inputs (RGBA8 image inputs,
+  optional previous/next frames, bounded raw data input <=16 MiB, or
+  interleaved f32 audio + typed params) and context metadata. Audio plugins
+  grant no filesystem, network, clock, randomness, or capability access; they
+  cannot read arbitrary user files, spawn processes, or make network requests.
+  `process_audio` descriptors are validated for matching channels/frames,
+  byte length, format, limits, and finite f32 samples.
 - Installation and updates validate individual `ninocut.plugin/v2`/`v3`
   manifests or `ninocut.plugin-suite/v1` suite manifests (including nested
   effect manifests, unique ids/assets, safe `.wasm` asset basenames, and safe

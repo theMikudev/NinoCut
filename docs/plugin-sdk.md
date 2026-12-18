@@ -10,7 +10,10 @@ sandboxed `wasmtime` host. Two manifest/ABI generations are supported:
 - **`ninocut.plugin/v3` (rich, ABI `ninocut.effect/v2`)**: typed and
   animatable parameters, presets, extra named inputs, output formats and
   custom dimensions, plugin-shipped `SKILL.md` skills, and the rich
-  `.ncut` DSL compiled to `process_v2`.
+  `.ncut` DSL compiled to `process_v2`. v3 manifests may instead select
+  `effect.media = "audio"`, which uses ABI `ninocut.audio-effect/v1` and
+  the `process_audio` export (see below); `effect.media` defaults to
+  `"image"` when omitted and v2 manifests remain image-only.
 
 Both generations ship a compiled `plugin.wasm` release asset. Multiple effect
 plugins may also be distributed from one multi-effect suite repository using
@@ -62,9 +65,14 @@ Optional top-level fields: `description`, `author`, `license`, and
 rejected.
 
 `effect` is one object with required non-empty `name` and optional
-`description`, `params`, `inputs`, `output`, and `presets`. A v3 manifest
-selects the rich ABI `ninocut.effect/v2` and requires the `process_v2`
-export; v2 manifests keep ABI `ninocut.effect/v1` and `process`.
+`description`, `media`, `params`, `inputs`, `output`, and `presets`.
+`effect.media` is optional and defaults to `"image"`; allowed values are
+`"image"` and `"audio"` (unknown values are rejected; legacy v2 is always
+image and rejects audio). An image v3 manifest selects the rich ABI
+`ninocut.effect/v2` and requires the `process_v2` export; an audio v3
+manifest selects ABI `ninocut.audio-effect/v1`, requires `process_audio`,
+must omit or leave empty `effect.inputs`, and ignores `effect.output`.
+v2 manifests keep ABI `ninocut.effect/v1` and `process`.
 
 ### Parameters (max 256, declaration order)
 
@@ -337,6 +345,71 @@ Default limits: memory 256 MiB, input 64 MiB, total inputs 256 MiB, output
 `EffectLimits` gains `max_total_input_bytes` and `max_inputs`; existing
 fields keep their names and defaults are updated. v1 behavior is unchanged.
 
+## WebAssembly ABI `ninocut.audio-effect/v1` (v3 audio plugins)
+
+Audio plugins are v3 manifests with `effect.media = "audio"` and require
+`memory`, `alloc`, `dealloc`, and
+`process_audio(ctx_ptr: u32) -> u32` exports. No WASI/imports are allowed
+except optional `env.ninocut_trace`; an audio v3 manifest without
+`process_audio` is rejected with `plugin.abi`. Audio inputs are interleaved
+f32 PCM `[frame * channels + channel]`; one call processes the whole buffer.
+
+### Audio context (64 bytes, little-endian)
+
+| Offset | Field |
+| --- | --- |
+| 0 | u32 version = 1 |
+| 4 | u32 flags = 0 |
+| 8 | u32 sample_rate (8000..=192000) |
+| 12 | u32 channels (1..=8) |
+| 16 | u32 frames |
+| 20 | u32 params_ptr |
+| 24 | u32 params_len |
+| 28 | u32 in_ptr |
+| 32 | u32 in_len_bytes (= frames * channels * 4) |
+| 36..64 | reserved, zero |
+
+`params_ptr`/`params_len` are zero when there are no parameters; otherwise
+they point to the typed v3 parameter blob (same encoding as image ABI v2, max
+1 MiB). The CLI compiles presets plus `--effect-params` JSON and uses frame 0
+for one-shot audio invocation.
+
+### Audio result descriptor (32 bytes, guest offset returned by `process_audio`)
+
+| Offset | Field |
+| --- | --- |
+| 0 | u32 status (0 = ok) |
+| 4 | u32 out_ptr |
+| 8 | u32 out_len |
+| 12 | u32 out_channels |
+| 16 | u32 out_frames |
+| 20 | u32 format (0 = interleaved f32) |
+| 24 | reserved, zero |
+| 28 | reserved, zero |
+
+The host validates `out_channels == channels`, `out_frames == frames`,
+`out_len == frames * channels * 4`, `format == 0`, output limits, and finite
+f32 samples (non-finite output is `plugin.abi`). Allocation order is context,
+input bytes, params (if any), then the guest output; after copying output the
+host frees output, params, input, and context in reverse order.
+
+### Host API and limits
+
+```rust
+pub enum EffectMedia { Image, Audio }
+pub struct AudioEffectInput<'a> { sample_rate: u32, channels: u32, interleaved: &'a [f32], params: &'a [u8] }
+pub struct AudioEffectOutput { sample_rate: u32, channels: u32, frames: u32, interleaved: Vec<f32>, fuel_used: u64 }
+pub fn WasmEffect::media(&self) -> EffectMedia
+pub fn WasmEffect::run_audio(&mut self, input: &AudioEffectInput<'_>) -> Result<AudioEffectOutput, HostError>
+```
+
+`EffectLimits` adds `max_audio_samples` (interleaved samples, default
+16,000,000, valid 1..=64,000,000); the default byte limits remain input 64 MiB,
+output 256 MiB, params 1 MiB, plus memory/table/stack/fuel budgets. Wrong
+media or entrypoint returns typed `HostError::WrongMedia` (`plugin.wrong_media`)
+or `Abi` (`plugin.abi`). Calling `run`/`run_v2` on an audio plugin or
+`run_audio` on an image plugin is rejected without running the guest.
+
 ## CLI commands
 
 Plugin commands are global and do not require `--session-id`. JSON output uses
@@ -572,3 +645,47 @@ Unknown parameter names, options, and invalid value types are rejected. The
 plugin must be installed and enabled; disabled plugins, checksum mismatches,
 invalid metadata, unsupported imports, traps, and budget overruns return typed
 errors.
+
+### Applying an audio effect plugin
+
+`audio effect` is session-scoped and requires `--session-id <ID>`
+(capability path `audio.effect`, mutation output inside the session folder):
+
+```pwsh
+ninocut audio effect input.wav output.wav --plugin com.example.audiogain `
+  --effect-params '{"gain":0.5}' --session-id <ID> --json
+ninocut audio effect input.wav output.wav --plugin com.example.audiogain `
+  --effect-preset loud --session-id <ID> --json
+```
+
+- Input is any supported audio/media input decoded by the CLI audio loader
+  (WAV, MP3, FLAC incl. extended 32-bit, Ogg Opus/Vorbis, HE-AAC ADTS, and
+  audio streams from MP4/AVI/WebM/Matroska) to interleaved f32 at the source
+  sample rate/channels. Inputs with no audio stream (for example PNG or
+  Ogg Theora) are typed `invalid_argument`.
+- Channels must be 1..=8, sample rate 8000..=192000, and interleaved samples
+  <= `max_audio_samples`; larger inputs fail typed `invalid_argument`.
+- The plugin must be installed and enabled, have v3 manifest
+  `effect.media = "audio"`, and pass `process_audio`. Image/v2 plugins are
+  typed `invalid_argument`; missing plugins are `not_found`; disabled or
+  broken plugins are `invalid_state`/`invalid_argument` as appropriate.
+- Parameters/preset compile from the manifest at frame 0; unknown presets,
+  keys, or wrong types are typed `invalid_argument`.
+- Output f32 samples are converted to PCM16 with
+  `round(clamp(x, -1, 1) * 32767)` and written atomically as a .wav file
+  (output extension must be `.wav`). The JSON payload includes `input`,
+  `output`, `plugin_id`, `media: "audio"`, `format`, `sample_rate`,
+  `channels`, `frames`, `duration_seconds`, `fuel_used`, and `analysis`
+  (existing AudioAnalysis helper, including multichannel fold-down stats);
+  non-JSON output prints a short summary.
+
+`render start` also accepts `--audio-effect-plugin ID` with
+`--audio-effect-params JSON` and `--audio-effect-preset NAME` for
+`.mp4`/`.webm` renders with audio (an `--audio` WAV or audible timeline
+clips). The plugin is applied once in the parent to prepared render audio after
+file/timeline mixing and before `--normalize-audio`/`--mastering`; silent
+formats, silent/missing audio, and wrong-media/disabled/missing plugins fail
+typed (dry-run validates plugin, params, and audio input limits). Split
+renders apply the plugin once in the parent. Render summaries add optional
+`audio.plugin` = `{plugin_id, frames, channels, sample_rate, fuel_used}`;
+dry-run `audio_plan` adds `plugin` and optional `plugin_preset`.
