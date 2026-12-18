@@ -24,8 +24,9 @@ pub const EFFECT_PARAM_TYPE_FLOAT: &str = "float";
 pub const MAX_EFFECT_PARAMS: usize = 64;
 /// Maximum number of declared effect parameters in a v3 manifest.
 pub const MAX_EFFECT_PARAMS_V3: usize = 256;
-/// Maximum accepted metadata document size.
-pub const MAX_METADATA_BYTES: u64 = 256 * 1024;
+/// Maximum accepted metadata document size (10 GiB; large suite manifests
+/// such as the official MainFX suite can exceed the former 256 KiB cap).
+pub const MAX_METADATA_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 /// Fixed WebAssembly entrypoint file name inside an installed plugin.
 pub const PLUGIN_WASM_FILE: &str = "plugin.wasm";
 /// Maximum number of plugin-shipped skill files.

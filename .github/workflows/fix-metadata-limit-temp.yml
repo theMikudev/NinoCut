@@ -1,0 +1,50 @@
+name: Fix Marketplace Metadata Limit (temporary)
+
+on:
+  push:
+    branches:
+      - fix/marketplace-metadata-limit
+      - fix/marketplace-metadata-*
+  workflow_dispatch:
+
+concurrency:
+  group: fix-marketplace-metadata-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux check and plugin tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - name: Check workspace
+        run: cargo check --workspace --all-targets
+      - name: Test plugins
+        run: cargo test -p ninocut-plugins
+
+  windows:
+    name: Windows check and plugin tests
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - name: Check workspace
+        run: cargo check --workspace --all-targets
+      - name: Test plugins
+        run: cargo test -p ninocut-plugins

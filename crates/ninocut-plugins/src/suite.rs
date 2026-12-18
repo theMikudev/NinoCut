@@ -254,7 +254,7 @@ mod tests {
         PLUGIN_SUITE_SCHEMA,
     };
     use crate::manifest::{
-        EffectMetadata, PluginManifest, PLUGIN_SCHEMA, PLUGIN_SCHEMA_V3,
+        EffectMetadata, PluginManifest, MAX_METADATA_BYTES, PLUGIN_SCHEMA, PLUGIN_SCHEMA_V3,
     };
 
     fn plugin(id: &str) -> PluginManifest {
@@ -415,5 +415,16 @@ mod tests {
         let mut bad = suite();
         bad.plugins[0].path = Some("../escape".to_string());
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn accepts_large_suite_metadata_under_10gb_cap() {
+        assert_eq!(MAX_METADATA_BYTES, 10 * 1024 * 1024 * 1024);
+        let mut large = suite();
+        large.description = "a".repeat(600 * 1024);
+        let json = serde_json::to_string(&large).expect("large suite JSON");
+        assert!(json.len() as u64 > 256 * 1024);
+        let parsed = PluginSuite::from_json(&json).expect("large suite parses");
+        assert_eq!(parsed.plugin_ids(), large.plugin_ids());
     }
 }
