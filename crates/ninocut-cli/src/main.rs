@@ -5489,6 +5489,33 @@ fn parse_vec3(value: &str) -> Result<ninocut_core::Vec3, ErrorInfo> {
     }
     Ok(ninocut_core::Vec3::new(numbers[0], numbers[1], numbers[2]))
 }
+fn parse_vec4(value: &str) -> Result<ninocut_core::Vec4, ErrorInfo> {
+    let parts: Vec<&str> = value.split(',').map(str::trim).collect();
+    if parts.len() != 4 {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("`{value}` must be x,y,z,w"),
+        ));
+    }
+    let mut numbers = [0.0f32; 4];
+    for (index, part) in parts.iter().enumerate() {
+        numbers[index] = part.parse::<f32>().map_err(|_| {
+            ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("`{value}` must be x,y,z,w with finite numbers"),
+            )
+        })?;
+        if !numbers[index].is_finite() {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("`{value}` must be x,y,z,w with finite numbers"),
+            ));
+        }
+    }
+    Ok(ninocut_core::Vec4::new(
+        numbers[0], numbers[1], numbers[2], numbers[3],
+    ))
+}
 fn sanitize_project_name(name: &str) -> String {
     let mut output = String::new();
     for character in name.chars() {

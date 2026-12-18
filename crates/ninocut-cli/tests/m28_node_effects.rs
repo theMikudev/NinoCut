@@ -883,6 +883,7 @@ fn build_m29_animate_plugin(harness: &Harness) -> (Value, Vec<u8>) {
                 { "name": "tint", "type": "color", "default": "#000000" },
                 { "name": "offset", "type": "vec2", "default": [0.0, 0.0] },
                 { "name": "bias", "type": "vec3", "default": [0.0, 0.0, 0.0] },
+                { "name": "quad", "type": "vec4", "default": [0.0, 0.0, 0.0, 0.0] },
                 { "name": "enabled", "type": "bool", "default": false },
                 {
                     "name": "curve",
@@ -933,7 +934,7 @@ fn keyframed_node_plugin_effect_params_change_frames_vectors_evaluate_and_html_m
         &[
             "node", "plugin-effect", "add", "box", "--plugin", "com.example.m29animate",
             "--params",
-            r##"{"intensity":0.0,"tint":"#000000","offset":[0,0],"bias":[0,0,0],"enabled":false,"curve":[[0.0,0.0],[0.5,1.0],[1.0,0.0]]}"##,
+            r##"{"intensity":0.0,"tint":"#000000","offset":[0,0],"bias":[0,0,0],"quad":[0,0,0,0],"enabled":false,"curve":[[0.0,0.0],[0.5,1.0],[1.0,0.0]]}"##,
         ],
         &project,
     ));
@@ -986,6 +987,19 @@ fn keyframed_node_plugin_effect_params_change_frames_vectors_evaluate_and_html_m
     assert_eq!(vec3_channel["channel"]["path"]["name"], "plugin_effect.0.bias");
     assert_eq!(vec3_channel["channel"]["path_text"], "generic.vec3:plugin_effect.0.bias");
     assert_eq!(vec3_channel["channel"]["keyframes"][0]["value"]["type"], "vec3");
+    let vec4_channel = harness.ok(&with_project(
+        &[
+            "animation", "channel", "add", "box", "anim", "--path",
+            "generic-vec4:plugin_effect.0.quad", "--frame", "0", "--value", "[0,0,0,0]",
+        ],
+        &project,
+    ));
+    assert_eq!(vec4_channel["path"], "generic.vec4:plugin_effect.0.quad");
+    assert_eq!(vec4_channel["channel"]["path"]["channel"], "generic_vec4");
+    assert_eq!(vec4_channel["channel"]["path"]["name"], "plugin_effect.0.quad");
+    assert_eq!(vec4_channel["channel"]["path_text"], "generic.vec4:plugin_effect.0.quad");
+    assert_eq!(vec4_channel["channel"]["keyframes"][0]["value"]["type"], "vec4");
+    assert_eq!(vec4_channel["channel"]["keyframes"][0]["value"]["value"]["w"], 0.0);
     harness.ok(&with_project(
         &[
             "animation", "channel", "add", "box", "anim", "--path",
@@ -1020,6 +1034,14 @@ fn keyframed_node_plugin_effect_params_change_frames_vectors_evaluate_and_html_m
             "animation", "keyframe", "add", "box", "anim", "--path",
             "generic.vec3:plugin_effect.0.bias", "--frame", "4",
             "--value", "[0.2,0.4,0.6]",
+        ],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &[
+            "animation", "keyframe", "add", "box", "anim", "--path",
+            "generic.vec4:plugin_effect.0.quad", "--frame", "4",
+            "--value", "[0.25,0.5,0.75,1.0]",
         ],
         &project,
     ));
@@ -1069,6 +1091,18 @@ fn keyframed_node_plugin_effect_params_change_frames_vectors_evaluate_and_html_m
         .as_f64()
         .expect("bias z");
     assert!((bias_z - 0.3).abs() < 1.0e-5, "bias z was {bias_z}");
+    assert_eq!(
+        values["generic.vec4:plugin_effect.0.quad"]["type"],
+        "vec4"
+    );
+    let quad = &values["generic.vec4:plugin_effect.0.quad"]["value"];
+    for (component, expected) in [("x", 0.125), ("y", 0.25), ("z", 0.375), ("w", 0.5)] {
+        let actual = quad[component].as_f64().expect("quad component");
+        assert!(
+            (actual - expected).abs() < 1.0e-5,
+            "quad {component} was {actual}, expected {expected}"
+        );
+    }
 
     let capture_dir = harness.root.join("keyframe-capture");
     let summary = harness.ok(&[
@@ -1136,6 +1170,8 @@ fn keyframed_node_plugin_effect_params_change_frames_vectors_evaluate_and_html_m
     assert!(html.contains(r#""property":"generic.vec3:plugin_effect.0.bias""#));
     assert!(html.contains(r#""channel":"generic_vec2""#));
     assert!(html.contains(r#""channel":"generic_vec3""#));
+    assert!(html.contains(r#""property":"generic.vec4:plugin_effect.0.quad""#));
+    assert!(html.contains(r#""channel":"generic_vec4""#));
 }
 
 #[test]
@@ -1215,4 +1251,187 @@ fn invalid_animated_node_plugin_param_fails_render_with_typed_node_error() {
     assert!(message.contains("node `box`"), "message: {message}");
     assert!(message.contains("com.example.m29animate"), "message: {message}");
     assert!(message.contains("intensity"), "message: {message}");
+}
+
+const M31_VEC4_SOURCE: &str = r#"
+shader {
+  r = clamp(param_x("quad") + param_w("quad"), 0.0, 1.0);
+  g = clamp(param_y("quad"), 0.0, 1.0);
+  b = clamp(param_z("quad"), 0.0, 1.0);
+  a = 1.0;
+}
+"#;
+
+fn build_m31_vec4_plugin(harness: &Harness) -> (Value, Vec<u8>) {
+    use ninocut_plugin_builder::builder::{build, BuildRequest};
+
+    let source = harness.root.join("m31-vec4-source");
+    std::fs::create_dir_all(&source).expect("create plugin source");
+    std::fs::write(source.join("README.md"), "# M31 Vec4\n").expect("write README");
+    let manifest = json!({
+        "schema": "ninocut.plugin/v3",
+        "id": "com.example.m31vec4",
+        "name": "M31 Vec4",
+        "type": "effect",
+        "effect": {
+            "name": "M31 Vec4",
+            "media": "image",
+            "params": [
+                { "name": "quad", "type": "vec4", "default": [0.0, 0.0, 0.0, 0.0] }
+            ],
+            "output": { "formats": ["rgba8"], "dimensions": "same" }
+        }
+    });
+    std::fs::write(
+        source.join("marketplace.json"),
+        serde_json::to_string_pretty(&manifest).expect("manifest JSON"),
+    )
+    .expect("write manifest");
+    std::fs::write(source.join("effect.ncut"), M31_VEC4_SOURCE).expect("write effect");
+    build(&BuildRequest {
+        dir: source.clone(),
+        out: None,
+        check: false,
+    })
+    .expect("build M31 vec4 plugin");
+    let wasm = std::fs::read(source.join("plugin.wasm")).expect("read wasm");
+    (manifest, wasm)
+}
+
+#[test]
+fn keyframed_vec4_node_plugin_param_reaches_wasm_and_changes_frames() {
+    let harness = Harness::new("node-keyframes-vec4");
+    let (manifest, wasm) = build_m31_vec4_plugin(&harness);
+    harness.install("m31vec4", manifest, &wasm);
+
+    let project = harness.project("Vec4Keyframes");
+    harness.ok(&with_project(
+        &[
+            "project", "update", "--width", "8", "--height", "8", "--background", "#000000",
+        ],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &[
+            "node", "create", "--kind", "rect", "--id", "box", "--size", "8,8", "--fill",
+            "#ff0000",
+        ],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &[
+            "node", "plugin-effect", "add", "box", "--plugin", "com.example.m31vec4",
+            "--params", r#"{"quad":[0,0,0,0]}"#,
+        ],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &[
+            "animation", "clip", "add", "box", "--id", "anim", "--duration-frames", "10",
+        ],
+        &project,
+    ));
+    let channel = harness.ok(&with_project(
+        &[
+            "animation", "channel", "add", "box", "anim", "--path",
+            "generic.vec4:plugin_effect.0.quad", "--frame", "0", "--value", "[0,0,0,0]",
+        ],
+        &project,
+    ));
+    assert_eq!(channel["path"], "generic.vec4:plugin_effect.0.quad");
+    assert_eq!(channel["channel"]["path"]["channel"], "generic_vec4");
+    assert_eq!(channel["channel"]["keyframes"][0]["value"]["type"], "vec4");
+    assert_eq!(
+        channel["channel"]["keyframes"][0]["value"]["value"],
+        json!({"x": 0.0, "y": 0.0, "z": 0.0, "w": 0.0})
+    );
+
+    for (frame, path, value) in [
+        ("2", "generic_vec4:plugin_effect.0.quad", "[1,0,0,0]"),
+        ("4", "generic.vec4:plugin_effect.0.quad", "0,1,0,0"),
+        ("6", "generic-vec4:plugin_effect.0.quad", "[0,0,1,0]"),
+        ("8", "generic.vec4:plugin_effect.0.quad", "0,0,0,1"),
+    ] {
+        harness.ok(&with_project(
+            &[
+                "animation", "keyframe", "add", "box", "anim", "--path", path, "--frame", frame,
+                "--value", value,
+            ],
+            &project,
+        ));
+    }
+
+    let evaluated = harness.ok(&with_project(
+        &[
+            "animation", "evaluate", "box", "--frame", "4", "--path",
+            "generic.vec4:plugin_effect.0.quad",
+        ],
+        &project,
+    ));
+    assert_eq!(evaluated["animated"], true);
+    assert_eq!(evaluated["path"], "generic.vec4:plugin_effect.0.quad");
+    let values = evaluated["values"].as_object().expect("evaluated values");
+    assert_eq!(values.len(), 1);
+    let value = &values["generic.vec4:plugin_effect.0.quad"];
+    assert_eq!(value["type"], "vec4");
+    assert_eq!(
+        value["value"],
+        json!({"x": 0.0, "y": 1.0, "z": 0.0, "w": 0.0})
+    );
+
+    let invalid_length = harness.err(
+        &with_project(
+            &[
+                "animation", "channel", "add", "box", "anim", "--path",
+                "generic.vec4:plugin_effect.0.other", "--frame", "0", "--value", "[1,2,3]",
+            ],
+            &project,
+        ),
+        "invalid_argument",
+    );
+    assert!(invalid_length["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("x,y,z,w"));
+    let invalid_number = harness.err(
+        &with_project(
+            &[
+                "animation", "channel", "add", "box", "anim", "--path",
+                "generic.vec4:plugin_effect.0.other", "--frame", "0",
+                "--value", "[1,2,NaN,4]",
+            ],
+            &project,
+        ),
+        "invalid_argument",
+    );
+    assert!(invalid_number["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("finite numbers"));
+
+    let capture_dir = harness.root.join("vec4-capture");
+    let summary = harness.ok(&[
+        "capture".to_owned(),
+        "--project".to_owned(),
+        project.to_string_lossy().into_owned(),
+        "--range".to_owned(),
+        "0:9".to_owned(),
+        "--output".to_owned(),
+        capture_dir.to_string_lossy().into_owned(),
+        "--fps".to_owned(),
+        "30".to_owned(),
+        "--backend".to_owned(),
+        "cpu".to_owned(),
+    ]);
+    assert_eq!(summary["count"], 9);
+    let pixel_at = |frame_index: u64| -> [u8; 4] {
+        let path = capture_dir.join(format!("frame-{frame_index:06}.png"));
+        let frame = ninocut_render::Frame::load_png(&path).unwrap();
+        frame.pixel(4, 4).unwrap()
+    };
+    assert_eq!(pixel_at(0), [0, 0, 0, 255]);
+    assert_eq!(pixel_at(2), [255, 0, 0, 255]);
+    assert_eq!(pixel_at(4), [0, 255, 0, 255]);
+    assert_eq!(pixel_at(6), [0, 0, 255, 255]);
+    assert_eq!(pixel_at(8), [255, 0, 0, 255]);
 }

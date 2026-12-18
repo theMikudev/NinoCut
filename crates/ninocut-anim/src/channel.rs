@@ -389,7 +389,7 @@ impl AnimationChannel {
 
 #[cfg(test)]
 mod tests {
-    use ninocut_core::{Color, FrameRate, Time, Vec3};
+    use ninocut_core::{Color, FrameRate, Time, Vec3, Vec4};
     use serde_json::json;
 
     use super::{AnimationChannel, ChannelModifier, ChannelModifierKind, Keyframe};
@@ -510,6 +510,22 @@ mod tests {
             AnimValue::vec3(Vec3::new(5.0, -5.0, 2.0))
         );
 
+        let quad = AnimationChannel::new(
+            PropertyPath::GenericVec4("plugin_effect.0.quad".to_owned()),
+            vec![
+                Keyframe::new(time(0, 1), AnimValue::vec4(Vec4::ZERO)),
+                Keyframe::new(
+                    time(1, 1),
+                    AnimValue::vec4(Vec4::new(10.0, -10.0, 4.0, 2.0)),
+                ),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            quad.evaluate_at_time(time(1, 2)).unwrap(),
+            AnimValue::vec4(Vec4::new(5.0, -5.0, 2.0, 1.0))
+        );
+
         let fill = AnimationChannel::new(
             PropertyPath::FillColor,
             vec![
@@ -583,6 +599,27 @@ mod tests {
                 vec![Keyframe::new(time(0, 1), AnimValue::boolean(true))],
             ),
             Err(AnimError::ValueTypeMismatch { .. })
+        ));
+        assert!(matches!(
+            AnimationChannel::new(
+                PropertyPath::GenericVec4("plugin_effect.0.quad".to_owned()),
+                vec![Keyframe::new(
+                    time(0, 1),
+                    AnimValue::vec4(Vec4::new(0.0, 0.0, f32::NAN, 0.0)),
+                )],
+            ),
+            Err(AnimError::NonFiniteValue { .. })
+        ));
+        assert!(matches!(
+            AnimationChannel::new(
+                PropertyPath::GenericVec4("plugin_effect.0.quad".to_owned()),
+                vec![Keyframe::new(time(0, 1), AnimValue::vec3(Vec3::ZERO))],
+            ),
+            Err(AnimError::ValueTypeMismatch {
+                expected: crate::ValueKind::Vec4,
+                found: crate::ValueKind::Vec3,
+                ..
+            })
         ));
     }
 

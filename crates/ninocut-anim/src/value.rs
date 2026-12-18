@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use ninocut_core::{Color, Transform, Vec2, Vec3};
+use ninocut_core::{Color, Transform, Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
 /// The value stored by a keyframe.
@@ -16,6 +16,7 @@ pub enum AnimValue {
     Color { value: Color },
     Vec2 { value: Vec2 },
     Vec3 { value: Vec3 },
+    Vec4 { value: Vec4 },
     Transform { value: Transform },
 }
 
@@ -46,6 +47,11 @@ impl AnimValue {
     }
 
     #[must_use]
+    pub const fn vec4(value: Vec4) -> Self {
+        Self::Vec4 { value }
+    }
+
+    #[must_use]
     pub const fn transform(value: Transform) -> Self {
         Self::Transform { value }
     }
@@ -58,6 +64,7 @@ impl AnimValue {
             Self::Color { .. } => ValueKind::Color,
             Self::Vec2 { .. } => ValueKind::Vec2,
             Self::Vec3 { .. } => ValueKind::Vec3,
+            Self::Vec4 { .. } => ValueKind::Vec4,
             Self::Transform { .. } => ValueKind::Transform,
         }
     }
@@ -76,6 +83,12 @@ impl AnimValue {
             Self::Vec2 { value } => value.x.is_finite() && value.y.is_finite(),
             Self::Vec3 { value } => {
                 value.x.is_finite() && value.y.is_finite() && value.z.is_finite()
+            }
+            Self::Vec4 { value } => {
+                value.x.is_finite()
+                    && value.y.is_finite()
+                    && value.z.is_finite()
+                    && value.w.is_finite()
             }
             Self::Transform { value } => {
                 let position = value.position;
@@ -112,6 +125,11 @@ impl fmt::Display for AnimValue {
             Self::Vec3 { value } => {
                 write!(formatter, "({}, {}, {})", value.x, value.y, value.z)
             }
+            Self::Vec4 { value } => write!(
+                formatter,
+                "({}, {}, {}, {})",
+                value.x, value.y, value.z, value.w
+            ),
             Self::Transform { value } => write!(
                 formatter,
                 "transform({}, {}, {})",
@@ -130,6 +148,7 @@ pub enum ValueKind {
     Color,
     Vec2,
     Vec3,
+    Vec4,
     Transform,
 }
 
@@ -141,6 +160,7 @@ impl fmt::Display for ValueKind {
             Self::Color => "color",
             Self::Vec2 => "vec2",
             Self::Vec3 => "vec3",
+            Self::Vec4 => "vec4",
             Self::Transform => "transform",
         };
         formatter.write_str(name)
@@ -171,6 +191,14 @@ pub(crate) fn interpolate(start: AnimValue, end: AnimValue, t: f32) -> Option<An
         )),
         (AnimValue::Vec3 { value: a }, AnimValue::Vec3 { value: b }) => Some(AnimValue::vec3(
             Vec3::new(lerp(a.x, b.x, t), lerp(a.y, b.y, t), lerp(a.z, b.z, t)),
+        )),
+        (AnimValue::Vec4 { value: a }, AnimValue::Vec4 { value: b }) => Some(AnimValue::vec4(
+            Vec4::new(
+                lerp(a.x, b.x, t),
+                lerp(a.y, b.y, t),
+                lerp(a.z, b.z, t),
+                lerp(a.w, b.w, t),
+            ),
         )),
         (AnimValue::Transform { value: a }, AnimValue::Transform { value: b }) => {
             Some(AnimValue::transform(Transform {
@@ -205,7 +233,7 @@ fn lerp(start: f32, end: f32, t: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use ninocut_core::{Color, Transform, Vec3};
+    use ninocut_core::{Color, Transform, Vec3, Vec4};
 
     use super::{interpolate, AnimValue, ValueKind};
 
@@ -216,6 +244,10 @@ mod tests {
         assert_eq!(
             AnimValue::color(Color::WHITE).kind(),
             ValueKind::Color
+        );
+        assert_eq!(
+            AnimValue::vec4(Vec4::new(1.0, 2.0, 3.0, 4.0)).kind(),
+            ValueKind::Vec4
         );
         assert_eq!(
             AnimValue::transform(Transform::identity()).kind(),
@@ -237,6 +269,17 @@ mod tests {
         assert_eq!(
             vector,
             AnimValue::vec3(Vec3::new(2.5, 5.0, -2.5))
+        );
+
+        let vec4 = interpolate(
+            AnimValue::vec4(Vec4::new(0.0, 0.0, 0.0, 0.0)),
+            AnimValue::vec4(Vec4::new(10.0, -4.0, 8.0, 2.0)),
+            0.25,
+        )
+        .unwrap();
+        assert_eq!(
+            vec4,
+            AnimValue::vec4(Vec4::new(2.5, -1.0, 2.0, 0.5))
         );
     }
 
@@ -278,6 +321,25 @@ mod tests {
     #[test]
     fn non_finite_values_are_rejected() {
         assert!(!AnimValue::scalar(f32::NAN).is_finite());
+        assert!(AnimValue::vec4(Vec4::new(0.0, 1.0, 2.0, 3.0)).is_finite());
+        assert!(!AnimValue::vec4(Vec4::new(0.0, 1.0, 2.0, f32::INFINITY)).is_finite());
+        assert!(!AnimValue::vec4(Vec4::new(f32::NAN, 1.0, 2.0, 3.0)).is_finite());
         assert!(AnimValue::transform(Transform::identity()).is_finite());
+    }
+
+    #[test]
+    fn vec4_values_display_and_serialize() {
+        let value = AnimValue::vec4(Vec4::new(0.25, 0.5, 0.75, 1.0));
+        assert_eq!(value.to_string(), "(0.25, 0.5, 0.75, 1)");
+        let json = serde_json::to_value(value).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "type": "vec4",
+                "value": {"x": 0.25, "y": 0.5, "z": 0.75, "w": 1.0}
+            })
+        );
+        let back: AnimValue = serde_json::from_value(json).unwrap();
+        assert_eq!(back, value);
     }
 }

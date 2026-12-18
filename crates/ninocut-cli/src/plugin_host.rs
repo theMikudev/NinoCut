@@ -4,8 +4,12 @@
 //! initial JSON params through the installed manifest, and caches one
 //! `WasmEffect` instance per `(plugin id, node id, effect index)` so stateful
 //! plugins preserve guest state across sequential frames of one render
-//! invocation. Incoming frame params are compiled on each apply, caching only
-//! the last serialized JSON and compiled bytes per entry.
+//! invocation. Incoming frame params, including keyframed scalar, bool,
+//! color, vec2, vec3, and vec4 node plugin effect parameters sampled by the
+//! engine, are compiled on each apply, caching only the last serialized JSON
+//! and compiled bytes per entry. Complex params (curve, gradient, lut, matrix,
+//! path) and enum option names remain static and must be supplied through
+//! static JSON params.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;

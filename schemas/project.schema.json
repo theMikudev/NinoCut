@@ -184,6 +184,30 @@
       },
       "additionalProperties": false
     },
+    "vec4": {
+      "type": "object",
+      "required": [
+        "x",
+        "y",
+        "z",
+        "w"
+      ],
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "z": {
+          "type": "number"
+        },
+        "w": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false
+    },
     "size2": {
       "type": "object",
       "required": [
@@ -1452,6 +1476,15 @@
             "name": { "$ref": "#/$defs/identifier" }
           },
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["channel", "name"],
+          "properties": {
+            "channel": { "const": "generic_vec4" },
+            "name": { "$ref": "#/$defs/identifier" }
+          },
+          "additionalProperties": false
         }
       ]
     },
@@ -1726,6 +1759,22 @@
             },
             "value": {
               "$ref": "#/$defs/vec3"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "value"
+          ],
+          "properties": {
+            "type": {
+              "const": "vec4"
+            },
+            "value": {
+              "$ref": "#/$defs/vec4"
             }
           },
           "additionalProperties": false

@@ -53,6 +53,39 @@ impl Vec3 {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Vec4 {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub w: f32,
+}
+
+impl Vec4 {
+    pub const ZERO: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        w: 0.0,
+    };
+    pub const ONE: Self = Self {
+        x: 1.0,
+        y: 1.0,
+        z: 1.0,
+        w: 1.0,
+    };
+
+    #[must_use]
+    pub const fn new(x: f32, y: f32, z: f32, w: f32) -> Self {
+        Self { x, y, z, w }
+    }
+
+    #[must_use]
+    pub const fn to_array(self) -> [f32; 4] {
+        [self.x, self.y, self.z, self.w]
+    }
+}
+
 /// Position, Euler rotation in degrees, scale, and normalized anchor point.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Transform {
@@ -166,7 +199,7 @@ impl Rect {
 
 #[cfg(test)]
 mod tests {
-    use super::{Rect, Transform, Vec2, Vec3};
+    use super::{Rect, Transform, Vec2, Vec3, Vec4};
 
     #[test]
     fn transform_defaults_to_identity() {
@@ -190,5 +223,13 @@ mod tests {
     fn zero_sized_rectangles_are_empty() {
         assert!(Rect::new(0.0, 0.0, 0.0, 10.0).is_empty());
         assert!(!Rect::new(0.0, 0.0, 1.0, 10.0).is_empty());
+    }
+
+    #[test]
+    fn vec4_constants_and_array_conversion() {
+        assert_eq!(Vec4::ZERO.to_array(), [0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(Vec4::ONE.to_array(), [1.0, 1.0, 1.0, 1.0]);
+        let value = Vec4::new(1.0, 2.0, 3.0, 4.0);
+        assert_eq!(value.to_array(), [1.0, 2.0, 3.0, 4.0]);
     }
 }

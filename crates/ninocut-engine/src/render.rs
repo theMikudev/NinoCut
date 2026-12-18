@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 
 use ninocut_anim::{AnimValue, AnimationSample, PropertyPath};
-use ninocut_core::{BlendMode, Color, FrameIndex, FrameRate, NodeId, Rect, Time, Transform, Vec2};
+use ninocut_core::{
+    BlendMode, Color, FrameIndex, FrameRate, NodeId, Rect, Time, Transform, Vec2, Vec4,
+};
 use ninocut_render::display::{
     Affine, DisplayList, FillRule as RenderFillRule, Gradient as RenderGradient,
     GradientGeometry, GradientShape, GradientStop as RenderGradientStop, Layer, LayerEffect,
@@ -1962,10 +1964,14 @@ fn sanitize_animated_color(color: Color) -> Color {
 ///
 /// This is the deterministic evaluation shared by rendering and HTML frame
 /// export. It applies transform/opacity/visibility, material and mask generic
-/// channels, and the M23 typed paths (`style.color`, `style.font_size`,
+/// channels, the M23 typed paths (`style.color`, `style.font_size`,
 /// `style.letter_spacing`, `size`, `corner_radius`, `stroke.width`,
-/// `stroke.color`). Values are sanitized/clamped so animated nodes stay valid
-/// for layout and rendering.
+/// `stroke.color`), and node plugin effect parameters addressed by
+/// `plugin_effect.<index>.<param>` generic channels. Scalar, bool, color,
+/// vec2, vec3, and vec4 plugin parameters are animatable; complex parameters
+/// (curve, gradient, lut, matrix, path) and enum option names remain static.
+/// Values are sanitized/clamped so animated nodes stay valid for layout and
+/// rendering.
 pub fn apply_animation_sample(node: &mut Node, sample: &AnimationSample) {
     if let Some(AnimValue::Transform { value }) = sample.get(&PropertyPath::Transform) {
         node.transform = *value;
@@ -2107,6 +2113,15 @@ pub fn apply_animation_sample(node: &mut Node, sample: &AnimationSample) {
                     );
                 }
             }
+            PropertyPath::GenericVec4(name) => {
+                if let AnimValue::Vec4 { value } = value {
+                    apply_plugin_effect_channel(
+                        name,
+                        PluginEffectAnimValue::Vec4(*value),
+                        &mut node.plugin_effects,
+                    );
+                }
+            }
             PropertyPath::GenericTransform(name) => {
                 if let AnimValue::Transform { value } = value {
                     if let Some(mask_id) = name
@@ -2132,6 +2147,7 @@ enum PluginEffectAnimValue {
     Color(Color),
     Vec2(Vec2),
     Vec3(ninocut_core::Vec3),
+    Vec4(Vec4),
 }
 
 fn valid_plugin_effect_param(name: &str) -> bool {
@@ -2186,6 +2202,19 @@ fn plugin_effect_param_json(value: PluginEffectAnimValue) -> Option<serde_json::
                 f64::from(value.x),
                 f64::from(value.y),
                 f64::from(value.z),
+            ]))
+        }
+        PluginEffectAnimValue::Vec4(value)
+            if value.x.is_finite()
+                && value.y.is_finite()
+                && value.z.is_finite()
+                && value.w.is_finite() =>
+        {
+            Some(serde_json::json!([
+                f64::from(value.x),
+                f64::from(value.y),
+                f64::from(value.z),
+                f64::from(value.w),
             ]))
         }
         _ => None,
@@ -3160,7 +3189,7 @@ mod tests {
         PropertyPath,
     };
     use ninocut_core::{
-        AssetId, Color, FrameRate, NodeId, Time, Vec2, Vec3,
+        AssetId, Color, FrameRate, NodeId, Time, Vec2, Vec3, Vec4,
     };
     use ninocut_render::{
         Backend, Frame, LayerPluginEffect, PluginEffectContext, PluginEffectHost, RenderError,
@@ -6094,6 +6123,7 @@ mod tests {
                 "tint": [0.0, 0.0, 0.0, 1.0],
                 "offset": [0.0, 0.0],
                 "bias": [0.0, 0.0, 0.0],
+                "quad": [0.0, 0.0, 0.0, 0.0],
                 "nested": [1, 2]
             }),
             enabled: true,
@@ -6101,7 +6131,7 @@ mod tests {
         });
         node.plugin_effects.push(PluginEffect {
             plugin: "com.example.second".to_owned(),
-            params: serde_json::json!({"intensity": 0.25}),
+            params: serde_json::json!({"intensity": 0.25, "quad": [0.0, 0.0, 0.0, 0.0]}),
             enabled: true,
             padding: 0.0,
         });
@@ -6132,8 +6162,16 @@ mod tests {
             AnimValue::vec3(Vec3::new(1.0, 2.0, 3.0)),
         );
         sample.insert(
+            PropertyPath::GenericVec4("plugin_effect.0.quad".to_owned()),
+            AnimValue::vec4(Vec4::new(1.5, -2.0, 3.25, 4.0)),
+        );
+        sample.insert(
             PropertyPath::GenericScalar("plugin_effect.1.intensity".to_owned()),
             AnimValue::scalar(0.5),
+        );
+        sample.insert(
+            PropertyPath::GenericVec4("plugin_effect.1.quad".to_owned()),
+            AnimValue::vec4(Vec4::new(-1.0, 0.5, 2.0, 0.25)),
         );
 
         apply_animation_sample(&mut node, &sample);
@@ -6147,12 +6185,16 @@ mod tests {
                 "tint": [1.0, 0.0, 0.5, 0.25],
                 "offset": [3.0, 4.0],
                 "bias": [1.0, 2.0, 3.0],
+                "quad": [1.5, -2.0, 3.25, 4.0],
                 "nested": [1, 2]
             })
         );
         assert_eq!(
             node.plugin_effects[1].params,
-            serde_json::json!({"intensity": 0.5})
+            serde_json::json!({
+                "intensity": 0.5,
+                "quad": [-1.0, 0.5, 2.0, 0.25]
+            })
         );
     }
 
@@ -6161,7 +6203,7 @@ mod tests {
         let mut node = Node::rect(NodeId::new("box").unwrap(), Vec2::new(8.0, 8.0));
         node.plugin_effects.push(PluginEffect {
             plugin: "com.example.first".to_owned(),
-            params: serde_json::json!({"intensity": 0.1}),
+            params: serde_json::json!({"intensity": 0.1, "quad": [0.0, 0.0, 0.0, 0.0]}),
             enabled: true,
             padding: 0.0,
         });
@@ -6181,16 +6223,34 @@ mod tests {
                 AnimValue::scalar(0.9),
             );
         }
+        for name in [
+            "plugin_effect.0.missing",
+            "plugin_effect.4.quad",
+            "plugin_effect.0.sub.value",
+            "plugin_effect.0..bad",
+            "plugin_effect.not-an-index.quad",
+            "plugin_effect.0",
+            "plugin_effect.0.",
+        ] {
+            sample.insert(
+                PropertyPath::GenericVec4(name.to_owned()),
+                AnimValue::vec4(Vec4::new(1.0, 2.0, 3.0, 4.0)),
+            );
+        }
         sample.insert(
             PropertyPath::GenericScalar("plugin_effect.0.intensity".to_owned()),
             AnimValue::boolean(true),
+        );
+        sample.insert(
+            PropertyPath::GenericVec4("plugin_effect.0.quad".to_owned()),
+            AnimValue::scalar(0.9),
         );
 
         apply_animation_sample(&mut node, &sample);
 
         assert_eq!(
             node.plugin_effects[0].params,
-            serde_json::json!({"intensity": 0.1})
+            serde_json::json!({"intensity": 0.1, "quad": [0.0, 0.0, 0.0, 0.0]})
         );
     }
 
@@ -6204,7 +6264,8 @@ mod tests {
                 "enabled": true,
                 "tint": [0.25, 0.5, 0.75, 1.0],
                 "offset": [1.0, 2.0],
-                "bias": [1.0, 2.0, 3.0]
+                "bias": [1.0, 2.0, 3.0],
+                "quad": [1.0, 2.0, 3.0, 4.0]
             }),
             enabled: true,
             padding: 0.0,
@@ -6228,9 +6289,103 @@ mod tests {
             PropertyPath::GenericVec3("plugin_effect.0.bias".to_owned()),
             AnimValue::vec3(Vec3::new(1.0, f32::NEG_INFINITY, 3.0)),
         );
+        sample.insert(
+            PropertyPath::GenericVec4("plugin_effect.0.quad".to_owned()),
+            AnimValue::vec4(Vec4::new(1.0, 2.0, f32::NAN, 4.0)),
+        );
 
         apply_animation_sample(&mut node, &sample);
 
         assert_eq!(node.plugin_effects[0].params, original);
+    }
+
+    struct ParamsHost {
+        params: RefCell<Vec<serde_json::Value>>,
+    }
+
+    impl PluginEffectHost for ParamsHost {
+        fn apply(
+            &self,
+            effect: &LayerPluginEffect,
+            _context: &PluginEffectContext,
+            frame: &Frame,
+        ) -> RenderResult<Frame> {
+            self.params.borrow_mut().push(effect.params.clone());
+            Ok(frame.clone())
+        }
+    }
+
+    #[test]
+    fn render_passes_animated_vec4_plugin_effect_params_to_host() {
+        let mut scene = Scene::new(8.0, 8.0, black()).unwrap();
+        let id = NodeId::new("box").unwrap();
+        let mut node = Node::rect(id.clone(), Vec2::new(8.0, 8.0));
+        node.material.fill = Some(red());
+        node.plugin_effects.push(PluginEffect {
+            plugin: "com.example.vec4".to_owned(),
+            params: serde_json::json!({"quad": [0.0, 0.0, 0.0, 0.0], "keep": true}),
+            enabled: true,
+            padding: 0.0,
+        });
+        scene.add_node(node).unwrap();
+        let mut clip = AnimationClip::new(
+            ClipId::new("anim").unwrap(),
+            "Animate",
+            Time::new(1, 1).unwrap(),
+        )
+        .unwrap();
+        clip.add_channel(
+            AnimationChannel::new(
+                PropertyPath::GenericVec4("plugin_effect.0.quad".to_owned()),
+                vec![
+                    Keyframe::new(Time::ZERO, AnimValue::vec4(Vec4::ZERO)),
+                    Keyframe::new(
+                        Time::new(1, 1).unwrap(),
+                        AnimValue::vec4(Vec4::new(1.0, 0.5, -0.25, 4.0)),
+                    ),
+                ],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        scene.attach_animation(&id, clip).unwrap();
+
+        let host = ParamsHost {
+            params: RefCell::new(Vec::new()),
+        };
+        let renderer = renderer();
+        let first = renderer
+            .render_with_plugins(
+                &scene,
+                &AssetMap::new(),
+                0,
+                rate(),
+                RenderOptions::default(),
+                Some(&host),
+            )
+            .unwrap();
+        let middle = renderer
+            .render_with_plugins(
+                &scene,
+                &AssetMap::new(),
+                15,
+                rate(),
+                RenderOptions::default(),
+                Some(&host),
+            )
+            .unwrap();
+        assert_eq!(first.frame.pixel(4, 4), Some([255, 0, 0, 255]));
+        assert_eq!(middle.frame.pixel(4, 4), Some([255, 0, 0, 255]));
+
+        let params = host.params.borrow();
+        assert_eq!(params.len(), 2);
+        assert_eq!(
+            params[0],
+            serde_json::json!({"quad": [0.0, 0.0, 0.0, 0.0], "keep": true})
+        );
+        assert_eq!(
+            params[1],
+            serde_json::json!({"quad": [0.5, 0.25, -0.125, 2.0], "keep": true})
+        );
     }
 }

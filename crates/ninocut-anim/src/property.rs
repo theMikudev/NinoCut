@@ -35,6 +35,7 @@ pub enum PropertyPath {
     GenericBool(String),
     GenericVec2(String),
     GenericVec3(String),
+    GenericVec4(String),
 }
 
 impl PropertyPath {
@@ -59,6 +60,7 @@ impl PropertyPath {
             Self::GenericBool(_) => ValueKind::Bool,
             Self::GenericVec2(_) => ValueKind::Vec2,
             Self::GenericVec3(_) => ValueKind::Vec3,
+            Self::GenericVec4(_) => ValueKind::Vec4,
         }
     }
 
@@ -69,7 +71,8 @@ impl PropertyPath {
             | Self::GenericTransform(name)
             | Self::GenericBool(name)
             | Self::GenericVec2(name)
-            | Self::GenericVec3(name) => name,
+            | Self::GenericVec3(name)
+            | Self::GenericVec4(name) => name,
             _ => return Ok(()),
         };
         valid_identifier(name).map_err(|reason| AnimError::InvalidChannelName {
@@ -102,6 +105,7 @@ impl fmt::Display for PropertyPath {
             Self::GenericBool(name) => write!(formatter, "generic.bool:{name}"),
             Self::GenericVec2(name) => write!(formatter, "generic.vec2:{name}"),
             Self::GenericVec3(name) => write!(formatter, "generic.vec3:{name}"),
+            Self::GenericVec4(name) => write!(formatter, "generic.vec4:{name}"),
         }
     }
 }
@@ -143,6 +147,10 @@ mod tests {
             PropertyPath::GenericVec3("plugin_effect.0.bias".to_owned()).expected_kind(),
             ValueKind::Vec3
         );
+        assert_eq!(
+            PropertyPath::GenericVec4("plugin_effect.0.quad".to_owned()).expected_kind(),
+            ValueKind::Vec4
+        );
     }
 
     #[test]
@@ -163,8 +171,13 @@ mod tests {
         assert!(PropertyPath::GenericVec3("plugin_effect.0.bias".to_owned())
             .validate()
             .is_ok());
+        assert!(PropertyPath::GenericVec4("plugin_effect.0.quad".to_owned())
+            .validate()
+            .is_ok());
         assert!(PropertyPath::GenericVec2("bad vec".to_owned()).validate().is_err());
         assert!(PropertyPath::GenericVec3("../escape".to_owned()).validate().is_err());
+        assert!(PropertyPath::GenericVec4("bad vec".to_owned()).validate().is_err());
+        assert!(PropertyPath::GenericVec4("../escape".to_owned()).validate().is_err());
     }
 
     #[test]
@@ -188,6 +201,11 @@ mod tests {
                 "generic_vec3",
                 "generic.vec3:plugin_effect.0.bias",
             ),
+            (
+                PropertyPath::GenericVec4("plugin_effect.0.quad".to_owned()),
+                "generic_vec4",
+                "generic.vec4:plugin_effect.0.quad",
+            ),
         ] {
             assert_eq!(path.to_string(), display);
             let json = serde_json::to_value(&path).unwrap();
@@ -205,7 +223,9 @@ mod tests {
 
     fn path_name(path: &PropertyPath) -> &str {
         match path {
-            PropertyPath::GenericVec2(name) | PropertyPath::GenericVec3(name) => name,
+            PropertyPath::GenericVec2(name)
+            | PropertyPath::GenericVec3(name)
+            | PropertyPath::GenericVec4(name) => name,
             _ => unreachable!(),
         }
     }
@@ -258,6 +278,7 @@ mod tests {
         );
 
         let mut generic_vectors = vec![
+            PropertyPath::GenericVec4("c".to_owned()),
             PropertyPath::GenericVec3("b".to_owned()),
             PropertyPath::GenericScalar("z".to_owned()),
             PropertyPath::GenericVec2("a".to_owned()),
@@ -269,6 +290,7 @@ mod tests {
                 PropertyPath::GenericScalar("z".to_owned()),
                 PropertyPath::GenericVec2("a".to_owned()),
                 PropertyPath::GenericVec3("b".to_owned()),
+                PropertyPath::GenericVec4("c".to_owned()),
             ]
         );
     }

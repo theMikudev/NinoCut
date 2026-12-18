@@ -15,7 +15,7 @@ pub mod time;
 
 pub use color::{BlendMode, Color};
 pub use id::{AssetId, IdError, NodeId};
-pub use math::{Rect, Transform, Vec2, Vec3};
+pub use math::{Rect, Transform, Vec2, Vec3, Vec4};
 pub use time::{FrameIndex, FrameRate, Time, TimeError};
 
 /// Human-facing product name.
