@@ -65,13 +65,7 @@ fn zip_bytes(entries: Vec<(String, Vec<u8>)>) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
-fn v3_entries(
-    manifest: &Value,
-    version: &str,
-    wasm: &[u8],
-    asset_name: &str,
-    asset_body: &str,
-) -> BTreeMap<String, Vec<u8>> {
+fn v3_wrapper_bytes(manifest: &Value, version: &str, wasm: &[u8]) -> Vec<u8> {
     let wrapper = json!({
         "schema": "ninocut.plugin-package/v1",
         "version": version,
@@ -83,10 +77,20 @@ fn v3_entries(
             "sha256": sha256_hex(wasm),
         }
     });
+    serde_json::to_vec_pretty(&wrapper).unwrap()
+}
+
+fn v3_entries(
+    manifest: &Value,
+    version: &str,
+    wasm: &[u8],
+    asset_name: &str,
+    asset_body: &str,
+) -> BTreeMap<String, Vec<u8>> {
     let mut entries = BTreeMap::new();
     entries.insert(
         "manifest.json".to_string(),
-        serde_json::to_vec_pretty(&wrapper).unwrap(),
+        v3_wrapper_bytes(manifest, version, wasm),
     );
     entries.insert("effect.wasm".to_string(), wasm.to_vec());
     entries.insert("README.md".to_string(), b"# NCX CLI\n".to_vec());
@@ -177,20 +181,12 @@ fn ncx_inspect_install_list_skills_assets_update_and_remove() {
         json!(["SKILL.md", "skills/ui/SKILL.md"])
     );
     assert_eq!(data["assets"], json!(["assets/presets/soft.json"]));
+    let expected_manifest = v3_wrapper_bytes(&manifest, "1.2.3", WASM);
     let files = data["files"].as_array().unwrap();
     assert!(files.iter().any(|file| file["path"] == "manifest.json"
         && file["kind"] == "manifest"
-        && file["blake3"] == blake3_hex(&serde_json::to_vec_pretty(&json!({
-            "schema": "ninocut.plugin-package/v1",
-            "version": "1.2.3",
-            "effect_version": "1.2.3",
-            "plugin": manifest,
-            "effect_wasm": {
-                "size": WASM.len(),
-                "blake3": blake3_hex(WASM),
-                "sha256": sha256_hex(WASM),
-            }
-        })).unwrap())));
+        && file["blake3"] == blake3_hex(&expected_manifest)
+        && file["sha256"] == sha256_hex(&expected_manifest)));
     assert!(files.iter().any(|file| file["path"] == "assets/presets/soft.json"
         && file["kind"] == "asset"));
     assert!(!plugin_root.exists(), "inspect must not create registry dirs");

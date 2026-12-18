@@ -188,16 +188,13 @@ fn builder_creates_deterministic_ncx_package_with_assets_and_metadata() {
     assert_eq!(manifest["plugin"]["schema"], "ninocut.plugin/v3");
     assert_eq!(manifest["plugin"]["id"], "com.example.builderncx");
     assert_eq!(manifest["plugin"]["skills"], json!(["SKILL.md"]));
-    assert_eq!(manifest["effect_wasm"]["size"], wasm.len());
+    assert_eq!(
+        manifest["effect_wasm"]["size"].as_u64().unwrap() as usize,
+        wasm.len()
+    );
     assert_eq!(
         manifest["effect_wasm"]["blake3"],
         blake3::hash(&wasm).to_hex().to_string()
-    );
-    assert_eq!(
-        manifest["effect_wasm"]["size"]
-            .as_u64()
-            .unwrap() as usize,
-        wasm.len()
     );
 
     let rebuild = run(&["--dir", &dir_text, "--package-version", "1.2.3", "--json"]);

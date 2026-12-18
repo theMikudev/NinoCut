@@ -41,19 +41,11 @@ jobs:
           sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
 
       - name: Check workspace
-        run: cargo check --workspace --all-targets
+        run: cargo check --workspace --all-targets --locked
 
       - name: Test plugin and schema packages
-        run: cargo test -p ninocut-plugins -p ninocut-cli -p ninocut-plugin-builder -p ninocut-schemas
+        run: cargo test --locked -p ninocut-plugins -p ninocut-cli -p ninocut-plugin-builder -p ninocut-schemas
 
-      - name: Upload updated Cargo.lock
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: cargo-lock-linux
-          if-no-files-found: error
-          path: Cargo.lock
-          retention-days: 1
 
   windows:
     name: M33 Windows check and tests
@@ -71,16 +63,8 @@ jobs:
           workspaces: ". -> target"
 
       - name: Check workspace
-        run: cargo check --workspace --all-targets
+        run: cargo check --workspace --all-targets --locked
 
       - name: Test plugin and schema packages
-        run: cargo test -p ninocut-plugins -p ninocut-cli -p ninocut-plugin-builder -p ninocut-schemas
+        run: cargo test --locked -p ninocut-plugins -p ninocut-cli -p ninocut-plugin-builder -p ninocut-schemas
 
-      - name: Upload updated Cargo.lock
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: cargo-lock-windows
-          if-no-files-found: error
-          path: Cargo.lock
-          retention-days: 1

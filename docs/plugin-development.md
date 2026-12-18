@@ -1521,18 +1521,25 @@ ninocut node plugin-effect remove title --index 0 --session-id <ID> --json
 
 ## 6. Local testing with NinoCut
 
-Install and enable the plugin from its local project directory (the directory
-containing `marketplace.json` and `plugin.wasm`):
+Build, inspect, install, and enable the plugin offline. `Build.exe --json`
+automatically writes `plugin.wasm` and a native `.ncx` package (`plugin.ncx`
+by default; pass `--package-version 1.0.0` for the release version):
 
 ```powershell
-.\Build.exe --dir . --json
-ninocut plugin install . --version 1.0.0 --json
+.\Build.exe --dir . --package-version 1.0.0 --json
+ninocut plugin inspect .\plugin.ncx --json
+ninocut plugin install .\plugin.ncx --json
 ninocut plugin enable com.example.glow --json
 ninocut plugin list --json
 ```
 
-`--version` is optional for local installs; when omitted, the local version is
-recorded as `0.0.0-local`. Local install works offline without the marketplace.
+`plugin inspect` validates the `.ncx` without changing the registry.
+`plugin install .\plugin.ncx` installs from the package manifest version and
+records package provenance; reinstalling an updated `.ncx` for the same id
+updates atomically and preserves `enabled`. The legacy directory install
+`ninocut plugin install . --version 1.0.0 --json` remains supported; its
+`--version` defaults to `0.0.0-local` when omitted. Local install works
+offline without the marketplace.
 For v3 plugins, listed skill files are validated, copied into the installed
 plugin directory, and recorded in `installed.json`. Set `NINOCUT_PLUGIN_ROOT`
 to isolate the plugin registry during tests or automation, and inspect the JSON

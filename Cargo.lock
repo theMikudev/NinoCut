@@ -2626,7 +2626,7 @@ dependencies = [
  "sha2",
  "wasmtime",
  "wat",
- "zip",
+ "zip 2.6.1",
 ]
 
 [[package]]
@@ -2642,7 +2642,7 @@ dependencies = [
  "ureq",
  "wasmtime",
  "wat",
- "zip",
+ "zip 2.6.1",
 ]
 
 [[package]]

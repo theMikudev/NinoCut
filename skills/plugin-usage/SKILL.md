@@ -168,7 +168,7 @@ to `0.0.0-local`) or a native `.ncx` ZIP package file (type
 `ninocut.plugin-package/v1`; wrapper `manifest.json` with `version`,
 optional `effect_version`, embedded `plugin` manifest, optional `effect_wasm`
 BLAKE3/SHA-256 checksums, `effect.wasm`, optional `README.md`, declared
-`SKILL.md` files, optional `assets/...`). `plugin inspect <file.ncx>` is
+`SKILL.md` files, optional `assets/...`). `plugin inspect <file.ncx>` (capability `plugin.inspect`) is
 non-mutating and returns package/effect version, checksums, files, skills, and
 assets summary. `.ncx` install uses the manifest version (no `--version`
 override), records `package` provenance plus version/tag/archive BLAKE3 +
