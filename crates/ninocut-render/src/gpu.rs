@@ -2187,8 +2187,7 @@ mod tests {
     use super::{box_radius_gpu, ShaderUniform};
     use crate::display::{DisplayList, Layer, LayerEffect, LayerPluginEffect};
     use crate::{
-        Backend, CpuRenderer, Frame, GpuRenderer, PluginEffectContext, PluginEffectHost,
-        RenderResult, MAX_BLUR_RADIUS,
+        GpuRenderer, PluginEffectContext, PluginEffectHost, RenderResult, MAX_BLUR_RADIUS,
     };
 
     fn gpu_renderer_for_test() -> Option<GpuRenderer> {
