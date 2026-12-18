@@ -1234,7 +1234,7 @@ deterministic 48 kHz stereo mixer (unless `--audio WAV` overrides it):
   than 1.0 are skipped with a `timeline_audio_speed` warning.
 - `timeline audio` exposes these reports without writing media. `audio
   analyze <FILE>` accepts WAV, MP3, FLAC (including extended 8/16/24/32-bit
-  1-8 channels), Ogg Opus/Vorbis, and HE-AAC ADTS (`.aac`) files plus decoded
+  1-8 channels), Ogg Opus/Vorbis, and HE-AAC ADTS/M4A/MP4 files plus decoded
   audio streams from MP4, AVI, WebM, and Matroska containers. It reports sample
   rate/channels/duration, peak/RMS dBFS with -120 floor, integrated LUFS,
   clipped samples with abs >= 1.0, and a clipping flag.
@@ -1369,8 +1369,8 @@ The score schema is `ninocut.music/v1`:
 `audio master <input> <output> [--config FILE] [--target-lufs LUFS]
 [--ceiling-dbfs DB] [--no-multiband] [--output-gain-db DB] --session-id <ID>
 --json` is session-required and mutating. It decodes a supported audio input
-(WAV, MP3, FLAC including extended, Ogg Opus/Vorbis, HE-AAC ADTS, and supported
-container audio streams), applies `MasteringConfig`, and writes PCM16 WAV
+(WAV, MP3, FLAC including extended, Ogg Opus/Vorbis, HE-AAC ADTS/M4A/MP4, and
+supported container audio streams), applies `MasteringConfig`, and writes PCM16 WAV
 atomically. `--config FILE` is a session-contained JSON
 `MasteringConfig`:
 
@@ -1418,8 +1418,8 @@ atomically. `--config FILE` is a session-contained JSON
 `audio effect <input> <output> --plugin ID [--effect-params JSON]
 [--effect-preset NAME] --session-id <ID> --json` is session-required and
 mutating. It decodes any supported audio/media input (WAV/MP3/FLAC including
-extended 32-bit/Ogg Opus/Vorbis/HE-AAC ADTS and MP4/AVI/WebM/Matroska audio
-streams) to interleaved f32 at the source sample rate/channels (1-8 channels,
+extended 32-bit/Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4 and MP4/AVI/WebM/Matroska
+audio streams) to interleaved f32 at the source sample rate/channels (1-8 channels,
 8000..=192000 Hz, at most `max_audio_samples` = 16,000,000 samples), loads an
 installed enabled v3 audio plugin (`effect.media = "audio"`, ABI
 `ninocut.audio-effect/v1` / `process_audio`), compiles typed params/preset at
@@ -1690,7 +1690,7 @@ Codec formats, encode/decode availability, limits, and render/asset support
 are documented in [`docs/codecs.md`](codecs.md). `codec capabilities --json`
 and `codec hardware --json` are global (no session, non-mutating). `codec
 capabilities` returns the authoritative machine-readable formats (including
-VP8/AV1 IVF, HEVC Annex-B, ProRes MOV, Ogg Theora, HE-AAC ADTS, Ogg
+VP8/AV1 IVF, HEVC Annex-B, ProRes MOV, Ogg Theora, HE-AAC v1 ADTS/M4A/MP4, Ogg
 Opus/Vorbis encode/decode, WebP lossy/animated, JPEG CMYK/L16, MP3 CBR/VBR,
 extended FLAC including 32-bit), encode/decode availability, limits,
 `render_outputs` (`png`, `mp4`, `webm`, `gif`, `webp`, `jpg`, `jpeg`, `mov`,
@@ -1724,7 +1724,10 @@ ninocut codec hevc .\frames .\out.hevc --fps 30 --quality 80 --session-id <ID> -
 ninocut codec prores .\frames .\out.mov --fps 30 --profile 422hq --session-id <ID> --json
 ninocut codec theora .\frames .\out.ogv --fps 30 --quality 80 --session-id <ID> --json
 ninocut codec heaac .\sound.wav .\sound.aac --bitrate 96 --session-id <ID> --json
+ninocut codec heaac .\sound.wav .\sound.m4a --bitrate 96 --session-id <ID> --json
 ninocut codec heaac .\sound.aac .\sound.wav --session-id <ID> --json
+ninocut codec heaac .\sound.m4a .\sound.wav --session-id <ID> --json
+ninocut codec h264 .\frames .\out.mp4 --audio .\sound.wav --audio-codec heaac --session-id <ID> --json
 ninocut codec ogg .\sound.wav .\sound.ogg --quality 80 --session-id <ID> --json
 ninocut codec ogg .\sound.wav .\sound-vorbis.ogg --codec vorbis --quality 80 --session-id <ID> --json
 ninocut codec ogg .\sound.ogg .\sound.wav --session-id <ID> --json
@@ -1778,10 +1781,14 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   encodes a single-video-track QuickTime ProRes MOV; profiles map ProRes
   Proxy/LT/422/422HQ/4444/4444XQ and 4444 profiles preserve alpha (422
   profiles opaque); no audio track.
-- `codec heaac <input.wav> <output.aac> [--bitrate KBPS default 96, range 8..=192]`
-  encodes HE-AAC v1 ADTS (mono/stereo; payload includes `profile:
-  "heaac_v1"`); `.aac -> .wav` decodes HE-AAC v1 to PCM16 at the SBR output
-  rate/channels.
+- `codec heaac <input> <output> [--bitrate KBPS default 96, range 8..=192]`
+  encodes WAV to HE-AAC v1 ADTS `.aac` or M4A `.m4a` (mono/stereo; payload
+  includes `profile: "heaac_v1"`, M4A adds `container: "m4a"`);
+  `.aac`/`.m4a`/`.mp4` -> `.wav` decodes HE-AAC v1 to PCM16 at the SBR output
+  rate/channels (MP4 `mp4a` also accepts AAC-LC). `codec h264 --audio heaac
+  --audio-bitrate` muxes H.264+HE-AAC and render `.mp4 --audio-codec
+  auto|aac|heaac` selects it; HE-AAC bitrate is 8..=192, AAC-LC 16..=192;
+  M4A/MP4 have no gapless edit-list trim and HE-AAC v2/PS is unsupported.
 - `codec ogg <input> <output> [--quality 1..=100 default 80] [--codec opus|vorbis default opus] [--stream INDEX] [--serial U32]`:
   WAV -> Ogg Opus (`.ogg`/`.opus`) or Ogg Vorbis (`--codec vorbis`), or
   Ogg Opus/Vorbis -> WAV. Opus encode requires 48 kHz 1-8 channel PCM16
@@ -1816,11 +1823,11 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   performs one session-scoped atomic conversion with target format chosen by
   output extension. Images: inputs PNG/JPEG/WebP/GIF (first frame), targets
   PNG/JPEG/WebP. Audio: inputs WAV/MP3/FLAC (including extended 8/16/24/32-bit)/
-  Ogg Opus/Ogg Vorbis/HE-AAC ADTS, targets WAV/MP3/FLAC/Ogg (Opus or Vorbis
-  via `--codec`; default opus)/HE-AAC `.aac`. Defaults: JPEG quality 85,
-  Ogg quality 80, MP3 bitrate 192 (32..=320), HE-AAC bitrate 96 (8..=192).
-  `--quality` applies only to JPEG and Ogg targets; `--bitrate` applies only
-  to MP3 and HE-AAC `.aac` targets; `--codec` applies only to Ogg targets;
+  Ogg Opus/Ogg Vorbis/HE-AAC ADTS/M4A/MP4 audio, targets WAV/MP3/FLAC/Ogg
+  (Opus or Vorbis via `--codec`; default opus)/HE-AAC `.aac`/`.m4a`. Defaults:
+  JPEG quality 85, Ogg quality 80, MP3 bitrate 192 (32..=320), HE-AAC bitrate
+  96 (8..=192). `--quality` applies only to JPEG and Ogg targets; `--bitrate`
+  applies only to MP3 and HE-AAC `.aac`/`.m4a` targets; `--codec` applies only to Ogg targets;
   inapplicable flags and unsupported input/target combinations fail typed
   `invalid_argument` with no partial output. Payload reports `kind`,
   `input_format`/`output_format` labels (`png`, `jpeg`, `gif`, `webp`, `wav`,
@@ -1857,7 +1864,7 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   SAFETY-justified FFI-boundary blocks), deterministic, and bounded. New
   audio commands/formats also accept Ogg/FLAC/HE-AAC where documented;
   `audio analyze` accepts WAV/MP3/FLAC (including extended)/Ogg Opus/Vorbis/
-  HE-AAC ADTS and container audio streams.
+  HE-AAC ADTS/M4A/MP4 and container audio streams.
 - Codec errors map to the standard envelope: codec `unsupported` -> exit 10
   `not_implemented`, codec `io` -> exit 40 `io`, other codec errors -> exit 2
   `invalid_argument`. Render codec failures map `unsupported` to
@@ -1997,13 +2004,15 @@ for full flags. Session requirement follows the rules in "Sessions and
 containment":
 
 - **Native codec commands:** `codec capabilities` and `codec hardware` are
-  global non-mutating; `codec hardware` reports hardware acceleration
-  unsupported (`available: false`, `supported: false`, reason, deterministic
-  `software_codecs`). Session-required commands are `codec vp8|av1|hevc|prores|theora`
+  global non-mutating; `codec hardware` reports deterministic backend
+  availability (optional Windows Media Foundation hardware-only H.264/HEVC
+  with safe fallback; `available: false`, `supported: false` on hosted CI
+  without hardware MFTs; reason and `software_codecs`). Session-required commands are `codec vp8|av1|hevc|prores|theora`
   (PNG sequence -> IVF/Annex-B MOV/OGV; `--fps` default 30, `--quality`
   1..=100 default 80, ProRes `--profile` default 422hq), `codec heaac`
-  (WAV <-> HE-AAC v1 ADTS, `--bitrate` default 96, range 8..=192, profile
-  `heaac_v1`), `codec ogg` (WAV <-> Ogg Opus or Vorbis via `--codec`,
+  (WAV <-> HE-AAC v1 ADTS/M4A/MP4, `--bitrate` default 96, range 8..=192,
+  profile `heaac_v1`; `codec h264 --audio-codec heaac`, render `.mp4
+  --audio-codec heaac`), `codec ogg` (WAV <-> Ogg Opus or Vorbis via `--codec`,
   `--quality` 1..=100 default 80; WAV decode `--stream INDEX` or `--serial U32` selects a multiplexed logical stream, default first, payload `stream_count`),
   `codec mp3` (WAV <-> MP3, `--mode cbr|vbr`, `--bitrate` default 192,
   `--quality` default 4, gapless CBR/VBR trim), `codec flac` (PCM WAV
@@ -2011,7 +2020,7 @@ containment":
   `codec jpeg` (PNG <-> JPEG, CMYK/YCCK/L12/L16 decode), `codec webp`
   (lossless/lossy still, animated WebP with `--fps`/`--lossy`/`--once`,
   still/first-frame decode), `codec gif`, `codec convert` (image + audio to
-  WAV/MP3/FLAC/Ogg Opus or Vorbis/HE-AAC `.aac`; strict flag rules),
+  WAV/MP3/FLAC/Ogg Opus or Vorbis/HE-AAC `.aac`/`.m4a`; strict flag rules),
   `codec probe` (all new container labels + `MediaInfo` labels + Ogg `stream_count`), `codec
   frames` (all new video containers + all animated GIF/WebP frames; optional
   `--audio WAV` only for containers with audio), `codec h264`, `codec
