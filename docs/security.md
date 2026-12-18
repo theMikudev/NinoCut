@@ -43,7 +43,9 @@ endpoint file.
   against declared manifest types/bounds with typed errors (complex params and
   inline keyframe objects remain static/rejected; malformed or missing channel
   indices/params are ignored deterministically).
-- Plugin marketplace: bounded index/metadata/module download sizes, HTTP
+- Plugin marketplace: bounded index/metadata/module download sizes (repository
+  metadata/suite manifests up to 10 GiB, index 4 MiB, contents API 256 KiB,
+  release API 4 MiB, plugin WASM size-capped), HTTP
   connect/total timeouts, cache under the install root, and hourly indexer
   search request/page caps with retry limits; `plugin install-official` uses
   the same bounded fetches/verification and explicit network access only.

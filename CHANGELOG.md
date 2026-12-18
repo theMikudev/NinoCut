@@ -35,6 +35,11 @@ may contain breaking changes.
   dimension/plugin errors remain typed errors; CPU bytes unchanged; region
   renders match full GPU crops. Multiple plugin effects, padding, groups/
   nested groups, disabled effects and native+plugin chains covered by tests.
+- **Marketplace metadata limit:** repository metadata and suite manifests
+  (`marketplace.json`) are bounded to 10 GiB (`MAX_METADATA_BYTES =
+  10 * 1024 * 1024 * 1024`) instead of 256 KiB so large suites such as the
+  official MainFX suite no longer fail `plugin.install-official` with
+  `resource limit`; suite parsing test covers >256 KiB metadata.
 - Docs/skills/ADR README updated for generic vector channels, animated node
   plugin params, GPU plugin path, and limits; workspace version bumped to
   1.7.0.

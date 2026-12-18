@@ -537,7 +537,11 @@ index includes that entry with `name: "NinoCut-MainFX"`, `official: true`,
 and `suite: true`. Search output always exposes `official` and `suite`
 booleans; info output adds `kind`, `official`, and `suite`.
 
-Network access happens only in explicit marketplace commands. Base URLs can be
+Network access happens only in explicit marketplace commands. Repository
+metadata and suite manifests (`marketplace.json`) are accepted up to a 10 GiB
+(`10 * 1024 * 1024 * 1024` bytes) resource limit so large suites such as the
+official MainFX suite are not rejected; metadata is still validated as UTF-8
+JSON with the schema rules below. Base URLs can be
 overridden for tests/mirrors with `NINOCUT_GITHUB_API_BASE` (default
 `https://api.github.com`) and `NINOCUT_GITHUB_RAW_BASE` (default
 `https://raw.githubusercontent.com`). The cache directory is
