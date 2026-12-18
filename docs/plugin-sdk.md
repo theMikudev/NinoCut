@@ -537,7 +537,34 @@ index includes that entry with `name: "NinoCut-MainFX"`, `official: true`,
 and `suite: true`. Search output always exposes `official` and `suite`
 booleans; info output adds `kind`, `official`, and `suite`.
 
-Network access happens only in explicit marketplace commands. Repository
+Marketplace network access happens only while marketplace commands run; there
+is no background service. The client lazily keeps the cached main index fresh:
+when a cache exists, every marketplace command (`plugin search`,
+`marketplace-info`, `marketplace-versions`, `marketplace-install`,
+`marketplace-update`, `plugin install-official`, and the installer
+official-suite prompt/plan) checks `schedule.json` beside `marketplace.json`
+and, once due, compares the GitHub contents API blob `sha` with cached
+`meta.json` and downloads the index only when it changed. The schedule follows
+the hourly Plugin Marketplace Index workflow
+(`.github/workflows/plugin-marketplace.yml`, cron `0 * * * *`): after a
+successful check the client queries
+`GET {api-base}/repos/{owner}/{repo}/actions/workflows/plugin-marketplace.yml/runs?per_page=1`
+for the latest run timestamp, infers the next hourly index run, and allows the
+next remote check 30 minutes later (for example a 22:00 run allows the next
+check at or after 23:30). If GitHub Actions metadata is unreadable (404, 403,
+network, or invalid JSON) or the run is missing/stale, the local fallback
+allows the next check at the next UTC top-of-hour plus 30 minutes. The
+schedule file is written atomically with schema
+`ninocut.marketplace-schedule/v1` and fields `schema`, `repository`,
+`ref`, `last_checked_unix`, `next_check_unix`, optional
+`latest_run_unix`, and `source` (`github-actions`, `local-fallback`, or
+`offline-fallback`). Before the allowed time, marketplace commands make no
+index request and use the cache. Automatic freshness-check failures never fail
+a cached marketplace operation; with no local cache the existing typed
+`plugin.marketplace.not_found` error instructs running
+`marketplace-refresh`. Explicit `marketplace-refresh` bypasses the schedule,
+always performs a remote contents check, reports failures as typed errors, and
+updates `schedule.json` on success. Repository
 metadata and suite manifests (`marketplace.json`) are accepted up to a 10 GiB
 (`10 * 1024 * 1024 * 1024` bytes) resource limit so large suites such as the
 official MainFX suite are not rejected; metadata is still validated as UTF-8
@@ -557,15 +584,17 @@ ninocut plugin marketplace-install <name-or-repository> [--version TAG|latest] [
 ninocut plugin marketplace-update <plugin-id> [--version TAG|latest] [--cache DIR] --json
 ```
 
-- `marketplace-refresh` queries the GitHub contents API for the main index
-  blob `sha`. If cached `meta.json` matches the same `sha`, repository, and
-  ref, it reports `unchanged` without downloading the index; otherwise it
-  downloads, validates, and atomically writes `marketplace.json` and
-  `meta.json`.
-- `search` is offline and searches the cached index by case-insensitive
-  substring over names and repositories, returning `name`, `repository`,
-  `official`, and `suite` for each entry. With no cache it errors and instructs
-  running `marketplace-refresh`.
+- `marketplace-refresh` is the explicit immediate check: it bypasses the lazy
+  schedule, queries the GitHub contents API for the main index blob `sha`, and
+  updates `schedule.json` on success. If cached `meta.json` matches the same
+  `sha`, repository, and ref, it reports `unchanged` without downloading the
+  index; otherwise it downloads, validates, and atomically writes
+  `marketplace.json` and `meta.json`.
+- `search` searches the cached index by case-insensitive substring over names
+  and repositories, returning `name`, `repository`, `official`, and
+  `suite` for each entry. It triggers the lazy freshness check when due and
+  makes no index request within the schedule buffer. With no cache it errors and
+  instructs running `marketplace-refresh`.
 - Selectors accept a plugin name, `OWNER/REPO`, or
   `https://github.com/OWNER/REPO` (official suite name `NinoCut-MainFX`).
   Duplicate names produce an ambiguity error listing candidate repositories.

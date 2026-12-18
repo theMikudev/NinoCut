@@ -31,6 +31,11 @@ use super::release::{
     build_releases, select_release, select_release_for_asset, GitHubRelease, PluginRelease,
     MAX_RELEASES, MAX_RELEASE_API_BYTES, MAX_RELEASE_PAGES, RELEASES_PER_PAGE,
 };
+use super::schedule::{
+    next_check_from_latest_run, next_local_check_unix, parse_rfc3339_unix, CacheSchedule,
+    CACHE_SCHEDULE_FILE, CACHE_SCHEDULE_SCHEMA, MARKETPLACE_WORKFLOW_FILE, SCHEDULE_SOURCE_OFFLINE,
+};
+pub use super::schedule::{MAX_ACTIONS_RESPONSE_BYTES, MAX_SCHEDULE_BYTES};
 
 /// Default GitHub API base.
 pub const DEFAULT_API_BASE: &str = "https://api.github.com";
@@ -307,11 +312,28 @@ struct ContentsResponse {
     kind: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct WorkflowRun {
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    run_started_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WorkflowRunsResponse {
+    #[serde(default)]
+    workflow_runs: Vec<WorkflowRun>,
+}
+
 /// HTTP client for the GitHub-hosted effect-plugin marketplace.
 #[derive(Debug, Clone)]
 pub struct MarketplaceClient {
     config: MarketplaceConfig,
     agent: ureq::Agent,
+    now_unix: Option<i64>,
 }
 
 impl MarketplaceClient {
@@ -324,7 +346,20 @@ impl MarketplaceClient {
             .timeout_read(Duration::from_secs(60))
             .timeout_write(Duration::from_secs(10))
             .build();
-        Self { config, agent }
+        Self {
+            config,
+            agent,
+            now_unix: None,
+        }
+    }
+
+    /// Fixes the client's UTC time in Unix seconds for deterministic schedule
+    /// evaluation. Without this, operations read `SystemTime::now()`; the CLI
+    /// always injects the current UTC time at its command boundary.
+    #[must_use]
+    pub fn with_now_unix(mut self, now_unix: i64) -> Self {
+        self.now_unix = Some(now_unix);
+        self
     }
 
     #[must_use]
@@ -345,6 +380,15 @@ impl MarketplaceClient {
     #[must_use]
     pub fn meta_path(&self) -> PathBuf {
         self.config.cache_dir.join(CACHE_META_FILE)
+    }
+
+    #[must_use]
+    pub fn schedule_path(&self) -> PathBuf {
+        self.config.cache_dir.join(CACHE_SCHEDULE_FILE)
+    }
+
+    fn now_unix(&self) -> i64 {
+        self.now_unix.unwrap_or_else(current_unix_seconds)
     }
 
     fn api_url(&self, path: &str) -> String {
@@ -385,8 +429,17 @@ impl MarketplaceClient {
     ///
     /// The contents API is queried for the Git blob sha. If the cached metadata
     /// still matches the sha, repository, and ref, the index file is not
-    /// downloaded again.
+    /// downloaded again. Every successful explicit refresh advances the lazy
+    /// freshness schedule using the latest hourly marketplace index workflow
+    /// run when GitHub Actions metadata is publicly readable, or the local next
+    /// top-of-hour plus 30 minutes fallback. Explicit refresh failures are
+    /// returned as typed errors.
     pub fn refresh(&self) -> Result<RefreshReport, MarketplaceError> {
+        let now_unix = self.now_unix();
+        self.refresh_at(now_unix)
+    }
+
+    fn refresh_at(&self, now_unix: i64) -> Result<RefreshReport, MarketplaceError> {
         let repository = self.repository_ref()?;
         let repository_name = repository.full_name();
         let reference = self.validate_ref()?.to_string();
@@ -418,22 +471,24 @@ impl MarketplaceClient {
         }
 
         let cached_meta = self.read_meta().ok();
-        let cached_index = self.cached_index().ok();
+        let cached_index = self.cached_index_local().ok();
         if let (Some(meta), Some(index)) = (&cached_meta, &cached_index) {
             if meta.sha == sha
                 && meta.repository == repository_name
                 && meta.reference == reference
             {
-                return Ok(RefreshReport {
+                let report = RefreshReport {
                     changed: false,
                     unchanged: true,
-                    sha,
-                    repository: repository_name,
-                    reference,
+                    sha: sha.clone(),
+                    repository: repository_name.clone(),
+                    reference: reference.clone(),
                     plugins: index.plugins.len(),
                     index: self.index_path(),
                     meta: self.meta_path(),
-                });
+                };
+                self.write_schedule_after_refresh(now_unix, &repository_name, &reference)?;
+                return Ok(report);
             }
         }
 
@@ -469,14 +524,131 @@ impl MarketplaceClient {
         fsutil::write_atomic(&self.index_path(), &bytes)?;
         let meta = CacheMeta {
             sha,
-            repository: repository_name,
-            reference,
+            repository: repository_name.clone(),
+            reference: reference.clone(),
         };
         let meta_bytes = serde_json::to_vec_pretty(&meta).map_err(|error| {
             MarketplaceError::Invalid(format!("cannot encode cache metadata: {error}"))
         })?;
         fsutil::write_atomic(&self.meta_path(), &meta_bytes)?;
+        self.write_schedule_after_refresh(now_unix, &repository_name, &reference)?;
         Ok(report)
+    }
+
+    fn fetch_latest_workflow_run_unix(&self, repository_name: &str) -> Option<i64> {
+        let url = self.api_url(&format!(
+            "/repos/{repository_name}/actions/workflows/{MARKETPLACE_WORKFLOW_FILE}/runs?per_page=1"
+        ));
+        let bytes = self
+            .get_bytes(
+                &url,
+                MAX_ACTIONS_RESPONSE_BYTES,
+                "application/vnd.github+json",
+            )
+            .ok()?;
+        let response: WorkflowRunsResponse = serde_json::from_slice(&bytes).ok()?;
+        let mut latest: Option<i64> = None;
+        for run in response.workflow_runs {
+            let timestamp = run
+                .created_at
+                .as_deref()
+                .and_then(parse_rfc3339_unix)
+                .or_else(|| run.run_started_at.as_deref().and_then(parse_rfc3339_unix))
+                .or_else(|| run.updated_at.as_deref().and_then(parse_rfc3339_unix));
+            if let Some(timestamp) = timestamp {
+                latest = Some(latest.map_or(timestamp, |current| current.max(timestamp)));
+            }
+        }
+        latest
+    }
+
+    fn write_schedule_after_refresh(
+        &self,
+        now_unix: i64,
+        repository_name: &str,
+        reference: &str,
+    ) -> Result<(), MarketplaceError> {
+        let latest_run_unix = self.fetch_latest_workflow_run_unix(repository_name);
+        let (next_check_unix, source, latest_run_unix) =
+            next_check_from_latest_run(now_unix, latest_run_unix);
+        let schedule = CacheSchedule {
+            schema: CACHE_SCHEDULE_SCHEMA.to_string(),
+            repository: repository_name.to_string(),
+            reference: reference.to_string(),
+            last_checked_unix: now_unix,
+            next_check_unix,
+            latest_run_unix,
+            source: source.to_string(),
+        };
+        self.write_schedule(&schedule)
+    }
+
+    fn read_schedule(&self) -> Option<CacheSchedule> {
+        let bytes =
+            fsutil::read_regular_file_bounded(&self.schedule_path(), MAX_SCHEDULE_BYTES).ok()?;
+        let schedule: CacheSchedule = serde_json::from_slice(&bytes).ok()?;
+        if schedule.schema != CACHE_SCHEDULE_SCHEMA
+            || schedule.last_checked_unix < 0
+            || schedule.next_check_unix < schedule.last_checked_unix
+            || schedule.latest_run_unix.is_some_and(|value| value < 0)
+        {
+            return None;
+        }
+        Some(schedule)
+    }
+
+    fn write_schedule(&self, schedule: &CacheSchedule) -> Result<(), MarketplaceError> {
+        let bytes = serde_json::to_vec_pretty(schedule).map_err(|error| {
+            MarketplaceError::Invalid(format!("cannot encode marketplace schedule: {error}"))
+        })?;
+        fsutil::write_atomic(&self.schedule_path(), &bytes)?;
+        Ok(())
+    }
+
+    fn schedule_is_fresh(&self, now_unix: i64, repository: &str, reference: &str) -> bool {
+        self.read_schedule().is_some_and(|schedule| {
+            schedule.repository == repository
+                && schedule.reference == reference
+                && schedule.next_check_unix > now_unix
+        })
+    }
+
+    fn ensure_fresh(&self) {
+        let now_unix = self.now_unix();
+        self.ensure_fresh_at(now_unix);
+    }
+
+    /// Lazily checks the remote index only when a local cache exists and the
+    /// stored schedule allows another check. Failures are ignored so cached
+    /// marketplace operations keep working offline; a failed automatic check
+    /// records a local schedule backoff so repeated operations do not hammer
+    /// GitHub.
+    fn ensure_fresh_at(&self, now_unix: i64) {
+        let Ok(repository) = self.repository_ref() else {
+            return;
+        };
+        let Ok(reference) = self.validate_ref() else {
+            return;
+        };
+        if !self.index_path().is_file() {
+            return;
+        }
+        let repository_name = repository.full_name();
+        if self.schedule_is_fresh(now_unix, &repository_name, reference) {
+            return;
+        }
+        if self.refresh_at(now_unix).is_err() {
+            let schedule = CacheSchedule {
+                schema: CACHE_SCHEDULE_SCHEMA.to_string(),
+                repository: repository_name,
+                reference: reference.to_string(),
+                last_checked_unix: now_unix,
+                next_check_unix: next_local_check_unix(now_unix),
+                latest_run_unix: None,
+                source: SCHEDULE_SOURCE_OFFLINE.to_string(),
+            };
+            let _ = self.write_schedule(&schedule);
+        }
     }
 
     fn read_meta(&self) -> Result<CacheMeta, MarketplaceError> {
@@ -508,8 +680,14 @@ impl MarketplaceClient {
         })
     }
 
-    /// Loads and validates the cached main index without network access.
+    /// Loads and validates the cached main index, first lazily checking remote
+    /// freshness when the cached index exists and the stored schedule allows it.
     pub fn cached_index(&self) -> Result<MarketplaceIndex, MarketplaceError> {
+        self.ensure_fresh();
+        self.cached_index_local()
+    }
+
+    fn cached_index_local(&self) -> Result<MarketplaceIndex, MarketplaceError> {
         let bytes = self.read_cache_file(&self.index_path(), MAX_INDEX_BYTES)?;
         let raw = std::str::from_utf8(&bytes).map_err(|error| {
             MarketplaceError::Invalid(format!("cached marketplace index is not UTF-8: {error}"))
@@ -517,15 +695,23 @@ impl MarketplaceClient {
         MarketplaceIndex::from_json(raw)
     }
 
-    /// Searches the cached main index without network access.
+    /// Searches the cached main index, lazily checking remote freshness when a
+    /// local cache exists and the schedule allows it.
     pub fn search_local(&self, query: &str) -> Result<Vec<MarketplaceEntry>, MarketplaceError> {
-        Ok(self.cached_index()?.search(query))
+        self.ensure_fresh();
+        Ok(self.cached_index_local()?.search(query))
     }
 
     /// Resolves a name, `owner/repo`, or repository URL from the cached main
-    /// index.
+    /// index, lazily checking remote freshness when a local cache exists and
+    /// the schedule allows it.
     pub fn resolve(&self, selector: &str) -> Result<ResolvedEntry, MarketplaceError> {
-        self.cached_index()?.resolve(selector)
+        self.ensure_fresh();
+        self.resolve_local(selector)
+    }
+
+    fn resolve_local(&self, selector: &str) -> Result<ResolvedEntry, MarketplaceError> {
+        self.cached_index_local()?.resolve(selector)
     }
 
     fn fetch_repository_metadata(
@@ -577,7 +763,8 @@ impl MarketplaceClient {
 
     /// Fetches and validates repository metadata for a selector.
     pub fn info(&self, selector: &str) -> Result<PluginInfo, MarketplaceError> {
-        let resolved = self.resolve(selector)?;
+        self.ensure_fresh();
+        let resolved = self.resolve_local(selector)?;
         let metadata = self.fetch_repository_metadata(&resolved.repository_ref())?;
         self.validate_repository_kind(&resolved, &metadata)?;
         let official = resolved.official;
@@ -603,7 +790,8 @@ impl MarketplaceClient {
 
     /// Fetches and sorts installable releases for a selector.
     pub fn versions(&self, selector: &str) -> Result<VersionsReport, MarketplaceError> {
-        let resolved = self.resolve(selector)?;
+        self.ensure_fresh();
+        let resolved = self.resolve_local(selector)?;
         let repository = resolved.repository_ref();
         let expected_assets = if resolved.suite {
             match self.fetch_repository_metadata(&repository)? {
@@ -683,7 +871,8 @@ impl MarketplaceClient {
         version: Option<&str>,
         plugin: Option<&str>,
     ) -> Result<InstalledPlugin, MarketplaceError> {
-        let resolved = self.resolve(selector)?;
+        self.ensure_fresh();
+        let resolved = self.resolve_local(selector)?;
         let repository = resolved.repository_ref();
         let metadata = self.fetch_repository_metadata(&repository)?;
         self.validate_repository_kind(&resolved, &metadata)?;
@@ -801,6 +990,7 @@ impl MarketplaceClient {
         plugin_id: &str,
         version: Option<&str>,
     ) -> Result<InstalledPlugin, MarketplaceError> {
+        self.ensure_fresh();
         let existing = registry.get(plugin_id)?;
         let repository_url = existing.record.repository.ok_or_else(|| {
             MarketplaceError::Invalid(format!(
@@ -811,7 +1001,7 @@ impl MarketplaceClient {
         let metadata = self.fetch_repository_metadata(&repository)?;
         match metadata {
             RepositoryMetadata::Plugin(manifest) => {
-                if let Ok(index) = self.cached_index() {
+                if let Ok(index) = self.cached_index_local() {
                     if let Ok(resolved) = index.resolve(&repository_url) {
                         if resolved.suite {
                             return Err(MarketplaceError::Invalid(format!(
@@ -850,7 +1040,7 @@ impl MarketplaceClient {
                 Ok(updated)
             }
             RepositoryMetadata::Suite(suite) => {
-                let resolved = self.resolve(&repository_url)?;
+                let resolved = self.resolve_local(&repository_url)?;
                 if !resolved.suite {
                     return Err(MarketplaceError::SuiteNotIndexed {
                         repository: resolved.repository,
@@ -900,9 +1090,9 @@ impl MarketplaceClient {
         }
     }
 
-    fn resolve_official_suite(&self) -> Result<ResolvedEntry, MarketplaceError> {
+    fn resolve_official_suite(&self, now_unix: i64) -> Result<ResolvedEntry, MarketplaceError> {
         let canonical = RepositoryRef::parse_url(OFFICIAL_SUITE_REPOSITORY)?;
-        let cached_valid = match self.cached_index() {
+        let cached_valid = match self.cached_index_local() {
             Ok(index) => index.plugins.iter().any(|entry| {
                 entry.official
                     && entry.suite
@@ -913,9 +1103,9 @@ impl MarketplaceClient {
             Err(_) => false,
         };
         if !cached_valid {
-            self.refresh()?;
+            self.refresh_at(now_unix)?;
         }
-        let index = self.cached_index()?;
+        let index = self.cached_index_local()?;
         let entry = index
             .plugins
             .iter()
@@ -937,8 +1127,9 @@ impl MarketplaceClient {
     fn official_suite_context(
         &self,
         requested: Option<&str>,
+        now_unix: i64,
     ) -> Result<OfficialSuiteContext, MarketplaceError> {
-        let resolved = self.resolve_official_suite()?;
+        let resolved = self.resolve_official_suite(now_unix)?;
         let repository = resolved.repository_ref();
         let metadata = self.fetch_repository_metadata(&repository)?;
         let suite = match metadata {
@@ -1037,7 +1228,9 @@ impl MarketplaceClient {
         version: Option<&str>,
     ) -> Result<OfficialSuitePlan, MarketplaceError> {
         let requested = normalize_version_request(version);
-        self.official_suite_context(requested)
+        let now_unix = self.now_unix();
+        self.ensure_fresh_at(now_unix);
+        self.official_suite_context(requested, now_unix)
             .map(|context| context.plan)
     }
 
@@ -1050,12 +1243,14 @@ impl MarketplaceClient {
         dry_run: bool,
     ) -> Result<OfficialSuiteReport, MarketplaceError> {
         let requested = normalize_version_request(version);
+        let now_unix = self.now_unix();
+        self.ensure_fresh_at(now_unix);
         let OfficialSuiteContext {
             plan,
             repository,
             repository_url,
             targets,
-        } = self.official_suite_context(requested)?;
+        } = self.official_suite_context(requested, now_unix)?;
         let installed_plugins = registry.list()?;
         let local_plugins = installed_plugins.len();
         let suite_ids: BTreeSet<&str> = plan.plugins.iter().map(|entry| entry.id.as_str()).collect();
@@ -1375,6 +1570,13 @@ fn parse_json<T: DeserializeOwned>(bytes: &[u8], url: &str) -> Result<T, Marketp
 fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     hex::encode(&digest)
+}
+
+fn current_unix_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
 }
 
 fn env_non_empty(name: &str) -> Option<String> {

@@ -1528,17 +1528,30 @@ any time. Do not try to publish to a central index yourself, and do not expect
 
 ## 8. Marketplace install, update, and official suite install
 
-All marketplace network access is explicit; there are no background requests.
-Commands support `--json`, use the configured GitHub API/raw bases (override
-with `NINOCUT_GITHUB_API_BASE` / `NINOCUT_GITHUB_RAW_BASE` for tests or
-mirrors), and cache the index under the install root or
+Marketplace network access happens only while marketplace commands run; there
+is no background daemon. When a cached index exists, every marketplace command
+lazily checks `schedule.json` beside `marketplace.json` and, once due
+(roughly hourly, at least 30 minutes after the next inferred hourly Plugin
+Marketplace Index run; local fallback is the next UTC top-of-hour plus 30
+minutes), compares the contents API blob `sha` with cached `meta.json` and
+downloads only when it changed. The schedule queries
+`GET {api-base}/repos/{owner}/{repo}/actions/workflows/plugin-marketplace.yml/runs?per_page=1`
+when GitHub Actions metadata is publicly readable; 404/403/network/stale
+fallbacks use the local schedule. Within the schedule buffer no index request
+is made. Automatic freshness failures keep using a cached local index; with no
+cache the existing typed not-found error asks for `marketplace-refresh`.
+`plugin marketplace-refresh` remains the explicit immediate check (bypassing
+the schedule) and reports failures honestly. Commands support `--json`, use
+the configured GitHub API/raw bases (override with
+`NINOCUT_GITHUB_API_BASE` / `NINOCUT_GITHUB_RAW_BASE` for tests or
+mirrors), and cache the index and schedule under the install root or
 `NINOCUT_PLUGIN_CACHE`/`--cache DIR`.
 
 ```powershell
-# Refresh the cached main index (fetches only when the remote sha changed)
+# Explicit immediate refresh of the cached main index (fetches only when the remote sha changed)
 ninocut plugin marketplace-refresh --json
 
-# Search the local cache; no network request
+# Search the cached index (lazily refreshes when the schedule is due; no network within the buffer)
 ninocut plugin search glow --json
 
 # Inspect a plugin from the local cache and its repository metadata
@@ -1728,7 +1741,7 @@ available offline.
 | `plugin.marketplace.suite_not_indexed` | The repository's root `marketplace.json` is a suite but its cached index entry lacks `suite: true`. Add topics `NinoCut-suite` and `NinoCut-marketplace`, then run `ninocut plugin marketplace-refresh --json`. |
 | Suite release has no asset for the selected plugin | The chosen tag does not contain the suite entry's asset (for example `glow.wasm`). Attach the asset to the release, choose a tag that includes it, or use `latest` on update to select the newest release containing it. |
 | Suite manifest rejected | Validate `schema` is `ninocut.plugin-suite/v1`, `plugins` is non-empty (max 256), each nested `manifest` is a valid `ninocut.plugin/v3` or `v2` effect, plugin ids and resolved assets are unique, each `asset` is a safe `.wasm` basename (no path separators/`..`; omitted defaults to `<id>.wasm` only when safe), and optional `path` is a safe relative project directory <=256 bytes without `..`/backslash/absolute prefix. |
-| New release not found in marketplace | Run `ninocut plugin marketplace-refresh --json` explicitly; the index workflow runs hourly and network access is never automatic. |
+| New release not found in marketplace | The index workflow runs hourly and marketplace commands lazily refresh the cached index when due (about 30 minutes after the next hourly run); run `ninocut plugin marketplace-refresh --json` for an immediate explicit check. |
 | `--effect-params` JSON rejected | Use declared parameter names with valid typed values (or keyframes for animatable scalar/color/vec params), a declared `--effect-preset`, or a legacy hex blob. Unknown names/options/keys and invalid types fail typed. |
 | `--effect-input` rejected | Name must match a declared v3 `effect.inputs` entry; image roles decode the first frame, data roles are capped at 16 MiB; previous/next frame roles are auto-supplied from the render sequence when omitted. |
 | Plugin fails to load/run | Confirm the builder produced `plugin.wasm` from the current sources, install/enable it locally, inspect the typed CLI error, and check the schema/ABI pairing (`v3` + `process_v2`, `v2` + `process`) and parameter/input/dimension limits. |

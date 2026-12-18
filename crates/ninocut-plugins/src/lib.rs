@@ -39,14 +39,18 @@ pub use manifest::{
     PLUGIN_SCHEMA_V3, PLUGIN_TYPE_EFFECT, PLUGIN_WASM_FILE,
 };
 pub use marketplace::{
-    normalize_version_request, CacheMeta, MarketplaceClient, MarketplaceConfig, MarketplaceEntry,
-    MarketplaceError, MarketplaceIndex, OfficialSuiteCounts, OfficialSuitePlan,
-    OfficialSuitePluginReport, OfficialSuiteReport, PluginInfo, PluginRelease, RefreshReport,
-    ReleaseAssetInfo, RepositoryRef, ResolvedEntry, SuiteMetadata, SuitePluginInfo,
-    VersionsReport, CACHE_INDEX_FILE, CACHE_META_FILE, DEFAULT_API_BASE,
-    DEFAULT_MARKETPLACE_REF, DEFAULT_MARKETPLACE_REPOSITORY, DEFAULT_RAW_BASE,
-    MARKETPLACE_INDEX_SCHEMA, MAX_INDEX_BYTES, MAX_RELEASE_API_BYTES, MAX_RELEASE_PAGES,
-    MAX_RELEASES, OFFICIAL_SUITE_REPOSITORY, RELEASES_PER_PAGE,
+    floor_hour_unix, next_check_from_latest_run, next_local_check_unix, next_top_of_hour_unix,
+    normalize_version_request, parse_rfc3339_unix, CacheMeta, CacheSchedule, MarketplaceClient,
+    MarketplaceConfig, MarketplaceEntry, MarketplaceError, MarketplaceIndex, OfficialSuiteCounts,
+    OfficialSuitePlan, OfficialSuitePluginReport, OfficialSuiteReport, PluginInfo, PluginRelease,
+    RefreshReport, ReleaseAssetInfo, RepositoryRef, ResolvedEntry, SuiteMetadata,
+    SuitePluginInfo, VersionsReport, CACHE_INDEX_FILE, CACHE_META_FILE, CACHE_SCHEDULE_FILE,
+    CACHE_SCHEDULE_SCHEMA, DEFAULT_API_BASE, DEFAULT_MARKETPLACE_REF,
+    DEFAULT_MARKETPLACE_REPOSITORY, DEFAULT_RAW_BASE, INDEX_INTERVAL_SECONDS,
+    MARKETPLACE_INDEX_SCHEMA, MARKETPLACE_WORKFLOW_FILE, MARKETPLACE_WORKFLOW_NAME,
+    MAX_ACTIONS_RESPONSE_BYTES, MAX_INDEX_BYTES, MAX_RELEASE_API_BYTES, MAX_RELEASE_PAGES,
+    MAX_RELEASES, MAX_SCHEDULE_BYTES, OFFICIAL_SUITE_REPOSITORY, REFRESH_BUFFER_SECONDS,
+    RELEASES_PER_PAGE, SCHEDULE_SOURCE_ACTIONS, SCHEDULE_SOURCE_LOCAL, SCHEDULE_SOURCE_OFFLINE,
 };
 pub use registry::{
     InstalledPlugin, InstalledRecord, PluginRegistry, DEFAULT_LOCAL_VERSION, MAX_PLUGIN_WASM_BYTES,
