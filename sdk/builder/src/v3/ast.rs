@@ -11,6 +11,7 @@ pub enum PassFormat {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Program {
     pub output: Option<OutputDecl>,
+    pub states: Vec<StateDecl>,
     pub buffers: Vec<BufferDecl>,
     pub functions: Vec<FunctionDecl>,
     pub passes: Vec<PassDecl>,
@@ -33,6 +34,15 @@ pub struct OutputDecl {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AudioDecl {
     pub statements: Vec<Stmt>,
+    pub line: usize,
+    pub column: usize,
+}
+
+/// `state NAME[SIZE];`
+#[derive(Debug, Clone, PartialEq)]
+pub struct StateDecl {
+    pub name: String,
+    pub size: usize,
     pub line: usize,
     pub column: usize,
 }

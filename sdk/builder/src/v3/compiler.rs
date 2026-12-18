@@ -7,8 +7,8 @@ use super::ast::PassFormat;
 use super::parser::parse_program;
 use super::typecheck::{
     typecheck, typecheck_audio, BuiltinFn, InputRef, ParamLoad, TypedAudioProgram, TypedBuffer,
-    TypedExpr, TypedExprKind, TypedFunction, TypedOutputDecl, TypedProgram, TypedStmt, TypedTarget,
-    VType, VarRef,
+    TypedExpr, TypedExprKind, TypedFunction, TypedOutputDecl, TypedProgram, TypedStmt, TypedState,
+    TypedTarget, VType, VarRef,
 };
 use super::wat_helpers::{AUDIO_WAT, CORE_WAT, MATH_WAT, RUNTIME_WAT};
 use crate::compiler::CompiledShader;
@@ -115,6 +115,8 @@ struct BufferLayout {
 }
 
 struct Layout {
+    states: Vec<BufferLayout>,
+    state_bytes: usize,
     buffers: Vec<BufferLayout>,
     buffer_bytes_end: usize,
     defaults_base: usize,
@@ -126,10 +128,23 @@ struct Layout {
 
 impl Layout {
     fn new(program: &TypedProgram, metadata: &EffectMetadata) -> Self {
-        Self::from_buffers(&program.buffers, metadata)
+        Self::from_decls(&program.buffers, &program.states, metadata)
     }
 
-    fn from_buffers(buffers_decl: &[TypedBuffer], metadata: &EffectMetadata) -> Self {
+    fn from_decls(
+        buffers_decl: &[TypedBuffer],
+        states_decl: &[TypedState],
+        metadata: &EffectMetadata,
+    ) -> Self {
+        let mut states = Vec::with_capacity(states_decl.len());
+        let mut state_bytes = 0usize;
+        for state in states_decl {
+            states.push(BufferLayout {
+                base: state_bytes,
+                size: state.size,
+            });
+            state_bytes += state.size * 4;
+        }
         let mut buffers = Vec::with_capacity(buffers_decl.len());
         let mut cursor = RESERVED_BYTES;
         for buffer in buffers_decl {
@@ -153,6 +168,8 @@ impl Layout {
             offset += size;
         }
         Self {
+            states,
+            state_bytes,
             buffers,
             buffer_bytes_end,
             defaults_base,
@@ -199,7 +216,7 @@ impl<'a> Compiler<'a> {
     }
 
     fn new_audio(program: &'a TypedAudioProgram, metadata: &'a EffectMetadata) -> Self {
-        let layout = Layout::from_buffers(&program.buffers, metadata);
+        let layout = Layout::from_decls(&program.buffers, &program.states, metadata);
         Self {
             program: ProgramRef::Audio(program),
             metadata,
@@ -257,6 +274,8 @@ impl<'a> Compiler<'a> {
         self.out.push_str("  (global $params_len (mut i32) (i32.const 0))\n");
         self.out.push_str("  (global $inputs_ptr (mut i32) (i32.const 0))\n");
         self.out.push_str("  (global $input_count (mut i32) (i32.const 0))\n");
+        self.out.push_str("  (global $state_ptr (mut i32) (i32.const 0))\n");
+        self.out.push_str("  (global $state_len (mut i32) (i32.const 0))\n");
         self.out.push_str("  (global $x (mut i32) (i32.const 0))\n");
         self.out.push_str("  (global $y (mut i32) (i32.const 0))\n");
         for channel in ["$cur_r", "$cur_g", "$cur_b", "$cur_a"] {
@@ -297,6 +316,8 @@ impl<'a> Compiler<'a> {
         self.out.push_str("  (global $params_len (mut i32) (i32.const 0))\n");
         self.out.push_str("  (global $inputs_ptr (mut i32) (i32.const 0))\n");
         self.out.push_str("  (global $input_count (mut i32) (i32.const 0))\n");
+        self.out.push_str("  (global $state_ptr (mut i32) (i32.const 0))\n");
+        self.out.push_str("  (global $state_len (mut i32) (i32.const 0))\n");
         self.out.push_str("  (global $sample_rate (mut i32) (i32.const 0))\n");
         self.out.push_str("  (global $channels (mut i32) (i32.const 0))\n");
         self.out.push_str("  (global $frames (mut i32) (i32.const 0))\n");
@@ -698,6 +719,16 @@ impl<'a> Compiler<'a> {
                 self.emit_expr(index, pass);
                 self.out.push(')');
             }
+            TypedExprKind::StateRead { state, index } => {
+                let layout = &self.layout.states[*state];
+                let _ = write!(
+                    self.out,
+                    "(call $buf_read (i32.add (global.get $state_ptr) (i32.const {})) (i32.const {}) ",
+                    layout.base, layout.size
+                );
+                self.emit_expr(index, pass);
+                self.out.push(')');
+            }
             TypedExprKind::Math { func, args } => self.emit_math(*func, args, pass),
             TypedExprKind::UserCall { func, args } => {
                 let _ = write!(self.out, "(call $uf{func}");
@@ -996,6 +1027,38 @@ impl<'a> Compiler<'a> {
                     self.out.push_str("))\n");
                 }
             },
+            TypedTarget::State { state, index } => {
+                let layout = &self.layout.states[*state];
+                let base = layout.base;
+                let size = layout.size;
+                match op_instruction {
+                    None => {
+                        let _ = write!(
+                            self.out,
+                            "(call $buf_write (i32.add (global.get $state_ptr) (i32.const {base})) (i32.const {size}) "
+                        );
+                        self.emit_expr(index, Some(pass));
+                        self.out.push(' ');
+                        self.emit_expr(value, Some(pass));
+                        self.out.push_str(")\n");
+                    }
+                    Some(instruction) => {
+                        let _ = write!(
+                            self.out,
+                            "(call $buf_write (i32.add (global.get $state_ptr) (i32.const {base})) (i32.const {size}) "
+                        );
+                        self.emit_expr(index, Some(pass));
+                        let _ = write!(
+                            self.out,
+                            " ({instruction} (call $buf_read (i32.add (global.get $state_ptr) (i32.const {base})) (i32.const {size}) "
+                        );
+                        self.emit_expr(index, Some(pass));
+                        self.out.push_str(") ");
+                        self.emit_expr(value, Some(pass));
+                        self.out.push_str("))\n");
+                    }
+                }
+            }
             TypedTarget::Buffer { buffer, index } => {
                 let layout = &self.layout.buffers[*buffer];
                 let base = layout.base;
@@ -1092,6 +1155,37 @@ impl<'a> Compiler<'a> {
         );
     }
 
+    fn append_state_validation(&self, validation: &mut String, fail_1: &str, ctx_expr: &str) {
+        let required = self.layout.state_bytes;
+        let _ = writeln!(
+            validation,
+            "    (global.set $state_ptr (i32.load offset=64 {ctx_expr}))"
+        );
+        let _ = writeln!(
+            validation,
+            "    (global.set $state_len (i32.load offset=68 {ctx_expr}))"
+        );
+        validation.push_str("    (if (i32.eqz (global.get $state_ptr))");
+        validation.push_str(fail_1);
+        let _ = write!(
+            validation,
+            "    (if (i32.lt_u (global.get $state_len) (i32.const {required}))"
+        );
+        validation.push_str(fail_1);
+        let _ = write!(
+            validation,
+            "    (if (i64.gt_u (i64.add (i64.extend_i32_u (global.get $state_ptr)) (i64.const {required})) (i64.mul (i64.extend_i32_u (memory.size)) (i64.const 65536)))"
+        );
+        validation.push_str(fail_1);
+        for offset in [76usize, 80, 84, 88, 92] {
+            let _ = write!(
+                validation,
+                "    (if (i32.ne (i32.load offset={offset} {ctx_expr}) (i32.const 0))"
+            );
+            validation.push_str(fail_1);
+        }
+    }
+
     fn emit_process_image(&mut self, program: &'a TypedProgram) {
         let last_index = program.passes.len().saturating_sub(1);
         self.out
@@ -1160,6 +1254,9 @@ impl<'a> Compiler<'a> {
         validation.push_str(fail_1);
         validation.push_str("    (if (i64.ne (i64.extend_i32_u (i32.load offset=4 (global.get $inputs_ptr))) (i64.mul (i64.extend_i32_u (global.get $src_w)) (i64.shl (i64.extend_i32_u (global.get $src_h)) (i64.const 2))))");
         validation.push_str(fail_1);
+        if !program.states.is_empty() {
+            self.append_state_validation(&mut validation, fail_1, "(local.get $ctx_ptr)");
+        }
         self.out.push_str(&validation);
 
         // Evaluate output dimensions and bounds once per invocation.
@@ -1309,7 +1406,7 @@ impl<'a> Compiler<'a> {
         let mut validation = String::new();
         validation.push_str("    (if (i32.eqz (local.get $ctx_ptr))");
         validation.push_str(fail_1);
-        validation.push_str("    (if (i32.gt_u (local.get $ctx_ptr) (i32.sub (i32.shl (memory.size) (i32.const 16)) (i32.const 64)))");
+        validation.push_str("    (if (i32.gt_u (local.get $ctx_ptr) (i32.sub (i32.shl (memory.size) (i32.const 16)) (i32.const 96)))");
         validation.push_str(fail_1);
         validation.push_str("    (if (i32.ne (i32.load offset=0 (local.get $ctx_ptr)) (i32.const 1))");
         validation.push_str(fail_1);
@@ -1346,6 +1443,9 @@ impl<'a> Compiler<'a> {
                 "    (if (i32.ne (i32.load offset={offset} (local.get $ctx_ptr)) (i32.const 0))"
             );
             validation.push_str(fail_1);
+        }
+        if !program.states.is_empty() {
+            self.append_state_validation(&mut validation, fail_1, "(local.get $ctx_ptr)");
         }
         validation.push_str("    (global.set $ctx (local.get $ctx_ptr))\n");
         self.out.push_str(&validation);

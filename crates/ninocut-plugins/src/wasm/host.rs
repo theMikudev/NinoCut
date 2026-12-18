@@ -25,7 +25,8 @@ use super::abi::{
     INPUT_FLAG_AVAILABLE, INPUT_FORMAT_RAW, INPUT_FORMAT_RGBA8, INPUT_ROLE_BACKGROUND,
     INPUT_ROLE_DATA, INPUT_ROLE_IMAGE, INPUT_ROLE_MAP, INPUT_ROLE_MATTE, INPUT_ROLE_NEXT_FRAME,
     INPUT_ROLE_PREVIOUS_FRAME, INPUT_ROLE_SOURCE, OUTPUT_FORMAT_RGBA32F, OUTPUT_FORMAT_RGBA8,
-    RESULT_DESCRIPTOR_SIZE, RESULT_DESCRIPTOR_SIZE_V2, RESULT_STATUS_OK, WASM_PAGE_BYTES,
+    RESULT_DESCRIPTOR_SIZE, RESULT_DESCRIPTOR_SIZE_V2, RESULT_STATUS_OK, STATE_FLAGS_OFFSET,
+    STATE_FLAG_FRESH_ZERO, STATE_LEN_OFFSET, STATE_PTR_OFFSET, WASM_PAGE_BYTES,
 };
 use super::error::HostError;
 
@@ -70,6 +71,8 @@ pub struct WasmEffect {
     abi_version: u32,
     limits: EffectLimits,
     poisoned: bool,
+    state: Vec<u8>,
+    state_fresh: bool,
 }
 
 impl WasmHost {
@@ -282,6 +285,11 @@ impl WasmHost {
             (ProcessEntrypoint::V2(entrypoint), EFFECT_ABI_VERSION_V2)
         };
 
+        let state_bytes = usize::try_from(plugin.manifest.effect.state_bytes).map_err(|_| {
+            HostError::Manifest(format!(
+                "{id}: effect.state_bytes exceeds the host address space"
+            ))
+        })?;
         Ok(WasmEffect {
             store,
             memory,
@@ -294,6 +302,8 @@ impl WasmHost {
             abi_version,
             limits: self.limits.clone(),
             poisoned: false,
+            state: vec![0u8; state_bytes],
+            state_fresh: true,
         })
     }
 }
@@ -324,6 +334,18 @@ impl WasmEffect {
     #[must_use]
     pub fn abi_version(&self) -> u32 {
         self.abi_version
+    }
+
+    /// Size of this instance's persistent state buffer in bytes.
+    #[must_use]
+    pub fn state_len(&self) -> usize {
+        self.state.len()
+    }
+
+    /// Zeroes the persistent state buffer and marks the next run as fresh.
+    pub fn reset_state(&mut self) {
+        self.state.fill(0);
+        self.state_fresh = true;
     }
 
     /// Runs the effect once.
@@ -405,11 +427,11 @@ impl WasmEffect {
     ///
     /// Audio plugins must be loaded from a v3 manifest with
     /// `effect.media = "audio"`; calling this on an image plugin returns
-    /// [`HostError::WrongMedia`]. The host allocates the context, input, and
-    /// parameters through guest `alloc`, calls `process_audio(ctx_ptr)`, validates
-    /// the 32-byte result descriptor and finite output samples, copies the
-    /// interleaved output, then frees output, parameters, input, and context in
-    /// reverse allocation order.
+    /// [`HostError::WrongMedia`]. The host allocates the context, parameters,
+    /// input, and optional persistent state through guest `alloc`, calls
+    /// `process_audio(ctx_ptr)`, validates the 32-byte result descriptor and
+    /// finite output samples, copies the interleaved output, then frees output,
+    /// state, input, parameters, and context in reverse allocation order.
     pub fn run_audio(
         &mut self,
         input: &AudioEffectInput<'_>,
@@ -459,12 +481,16 @@ impl WasmEffect {
             .map_err(|error| HostError::Backend(error.to_string()))?;
         let fuel_before = self.fuel_now()?;
 
-        // Allocation order: context, input, parameters; the guest allocates its
-        // output after these buffers. Deallocation unwinds in strict reverse:
-        // output, parameters, input, context.
+        let state_bytes = self.state.len();
+        let state_bytes_u32 = u32::try_from(state_bytes).map_err(|_| HostError::Abi {
+            plugin: self.plugin.clone(),
+            detail: "state buffer exceeds the 32-bit guest address space".to_string(),
+        })?;
+
+        // Allocation order: context, parameters, input, state; the guest
+        // allocates its output after these buffers. Deallocation unwinds in
+        // strict reverse: output, state, input, parameters, context.
         let context_ptr = self.alloc_guest(AUDIO_CONTEXT_SIZE)?;
-        let input_ptr = self.alloc_guest(input_bytes.len())?;
-        self.write_guest(input_ptr, &input_bytes)?;
         let (params_ptr, params_len) = if input.params.is_empty() {
             (0u32, 0u32)
         } else {
@@ -477,6 +503,15 @@ impl WasmEffect {
             })?;
             (pointer, length)
         };
+        let input_ptr = self.alloc_guest(input_bytes.len())?;
+        self.write_guest(input_ptr, &input_bytes)?;
+        let state_ptr = if state_bytes > 0 {
+            let pointer = self.alloc_guest(state_bytes)?;
+            self.write_state_guest(pointer)?;
+            pointer
+        } else {
+            0u32
+        };
 
         let mut block = vec![0u8; AUDIO_CONTEXT_SIZE];
         write_u32_le(&mut block, 0, AUDIO_EFFECT_ABI_VERSION);
@@ -487,9 +522,25 @@ impl WasmEffect {
         write_u32_le(&mut block, 24, params_len);
         write_u32_le(&mut block, 28, input_ptr);
         write_u32_le(&mut block, 32, input_len);
+        if state_bytes > 0 {
+            write_u32_le(&mut block, STATE_PTR_OFFSET, state_ptr);
+            write_u32_le(&mut block, STATE_LEN_OFFSET, state_bytes_u32);
+            let flags = if self.state_fresh {
+                STATE_FLAG_FRESH_ZERO
+            } else {
+                0
+            };
+            write_u32_le(&mut block, STATE_FLAGS_OFFSET, flags);
+        }
         if let Err(error) = self.write_guest(context_ptr, &block) {
             let _ = self.free_audio_host_buffers(
-                context_ptr, input_ptr, input_len, params_ptr, params_len,
+                context_ptr,
+                input_ptr,
+                input_len,
+                params_ptr,
+                params_len,
+                state_ptr,
+                state_bytes_u32,
             );
             return Err(error);
         }
@@ -506,7 +557,12 @@ impl WasmEffect {
             }
         };
         let descriptor_pointer = match outcome {
-            Ok(pointer) => pointer,
+            Ok(pointer) => {
+                if state_bytes > 0 {
+                    self.state_fresh = false;
+                }
+                pointer
+            }
             Err(error) => {
                 self.poisoned = true;
                 return Err(classify_call(&self.plugin, self.limits.fuel, error));
@@ -516,19 +572,47 @@ impl WasmEffect {
         let mut raw = [0u8; AUDIO_RESULT_DESCRIPTOR_SIZE];
         if let Err(error) = self.read_guest(descriptor_pointer, &mut raw) {
             let _ = self.free_audio_host_buffers(
-                context_ptr, input_ptr, input_len, params_ptr, params_len,
+                context_ptr,
+                input_ptr,
+                input_len,
+                params_ptr,
+                params_len,
+                state_ptr,
+                state_bytes_u32,
             );
             return Err(error);
         }
         let descriptor = AudioResultDescriptor::decode(&raw);
         if descriptor.status != RESULT_STATUS_OK {
             self.free_audio_host_buffers(
-                context_ptr, input_ptr, input_len, params_ptr, params_len,
+                context_ptr,
+                input_ptr,
+                input_len,
+                params_ptr,
+                params_len,
+                state_ptr,
+                state_bytes_u32,
             )?;
             return Err(HostError::GuestFailure {
                 plugin: self.plugin.clone(),
                 status: descriptor.status,
             });
+        }
+        if state_bytes > 0 {
+            let mut updated = vec![0u8; state_bytes];
+            if let Err(error) = self.read_guest(state_ptr, &mut updated) {
+                let _ = self.free_audio_host_buffers(
+                    context_ptr,
+                    input_ptr,
+                    input_len,
+                    params_ptr,
+                    params_len,
+                    state_ptr,
+                    state_bytes_u32,
+                );
+                return Err(error);
+            }
+            self.state = updated;
         }
 
         let interleaved = match self.decode_audio_output(
@@ -539,7 +623,13 @@ impl WasmEffect {
             Ok(output) => output,
             Err(error) => {
                 let cleanup = self.free_audio_host_buffers(
-                    context_ptr, input_ptr, input_len, params_ptr, params_len,
+                    context_ptr,
+                    input_ptr,
+                    input_len,
+                    params_ptr,
+                    params_len,
+                    state_ptr,
+                    state_bytes_u32,
                 );
                 if let Err(free_error) = cleanup {
                     return Err(free_error);
@@ -548,10 +638,18 @@ impl WasmEffect {
             }
         };
 
-        // The output has been copied; release output, parameters, input, and
-        // context in strict reverse allocation order.
+        // The output has been copied; release output, state, input, parameters,
+        // and context in strict reverse allocation order.
         self.free_guest(descriptor.out_ptr, descriptor.out_len)?;
-        self.free_audio_host_buffers(context_ptr, input_ptr, input_len, params_ptr, params_len)?;
+        self.free_audio_host_buffers(
+            context_ptr,
+            input_ptr,
+            input_len,
+            params_ptr,
+            params_len,
+            state_ptr,
+            state_bytes_u32,
+        )?;
 
         let fuel_after = self.fuel_now()?;
         Ok(AudioEffectOutput {
@@ -653,6 +751,7 @@ impl WasmEffect {
         Ok(output)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn free_audio_host_buffers(
         &mut self,
         context_ptr: u32,
@@ -660,11 +759,16 @@ impl WasmEffect {
         input_len: u32,
         params_ptr: u32,
         params_len: u32,
+        state_ptr: u32,
+        state_len: u32,
     ) -> Result<(), HostError> {
+        if state_len > 0 {
+            self.free_guest(state_ptr, state_len)?;
+        }
+        self.free_guest(input_ptr, input_len)?;
         if params_len > 0 {
             self.free_guest(params_ptr, params_len)?;
         }
-        self.free_guest(input_ptr, input_len)?;
         let context_len = u32::try_from(AUDIO_CONTEXT_SIZE).map_err(|_| HostError::Abi {
             plugin: self.plugin.clone(),
             detail: "audio context size overflow".to_string(),
@@ -1030,6 +1134,19 @@ impl WasmEffect {
             }
         }
 
+        let state_bytes = self.state.len();
+        let state_len_u32 = u32::try_from(state_bytes).map_err(|_| HostError::Abi {
+            plugin: self.plugin.clone(),
+            detail: "state buffer exceeds the 32-bit guest address space".to_string(),
+        })?;
+        let state_ptr = if state_bytes > 0 {
+            let pointer = self.alloc_guest(state_bytes)?;
+            self.write_state_guest(pointer)?;
+            pointer
+        } else {
+            0u32
+        };
+
         let mut block = vec![0u8; context_len];
         write_u32_le(&mut block, 0, EFFECT_ABI_VERSION_V2);
         write_u32_le(&mut block, 8, input.width);
@@ -1058,6 +1175,16 @@ impl WasmEffect {
                 detail: "input descriptor address overflow".to_string(),
             })?;
         write_u32_le(&mut block, 60, inputs_ptr);
+        if state_bytes > 0 {
+            write_u32_le(&mut block, STATE_PTR_OFFSET, state_ptr);
+            write_u32_le(&mut block, STATE_LEN_OFFSET, state_len_u32);
+            let flags = if self.state_fresh {
+                STATE_FLAG_FRESH_ZERO
+            } else {
+                0
+            };
+            write_u32_le(&mut block, STATE_FLAGS_OFFSET, flags);
+        }
         write_descriptor(
             &mut block,
             CONTEXT_SIZE_V2,
@@ -1109,7 +1236,20 @@ impl WasmEffect {
                 },
             }
         }
-        self.write_guest(context_ptr, &block)?;
+        if let Err(error) = self.write_guest(context_ptr, &block) {
+            let _ = self.free_v2_host_buffers(
+                &extra_allocations,
+                state_ptr,
+                state_len_u32,
+                source_ptr,
+                source_len,
+                params_ptr,
+                params_len,
+                context_ptr,
+                context_len_u32,
+            );
+            return Err(error);
+        }
 
         let outcome = match &self.process {
             ProcessEntrypoint::V2(function) => function.call(&mut self.store, context_ptr),
@@ -1128,7 +1268,12 @@ impl WasmEffect {
             }
         };
         let descriptor_pointer = match outcome {
-            Ok(pointer) => pointer,
+            Ok(pointer) => {
+                if state_bytes > 0 {
+                    self.state_fresh = false;
+                }
+                pointer
+            }
             Err(error) => {
                 self.poisoned = true;
                 return Err(classify_call(&self.plugin, self.limits.fuel, error));
@@ -1139,6 +1284,8 @@ impl WasmEffect {
         if let Err(error) = self.read_guest(descriptor_pointer, &mut raw) {
             let _ = self.free_v2_host_buffers(
                 &extra_allocations,
+                state_ptr,
+                state_len_u32,
                 source_ptr,
                 source_len,
                 params_ptr,
@@ -1152,6 +1299,8 @@ impl WasmEffect {
         if descriptor.status != RESULT_STATUS_OK {
             self.free_v2_host_buffers(
                 &extra_allocations,
+                state_ptr,
+                state_len_u32,
                 source_ptr,
                 source_len,
                 params_ptr,
@@ -1164,12 +1313,32 @@ impl WasmEffect {
                 status: descriptor.status,
             });
         }
+        if state_bytes > 0 {
+            let mut updated = vec![0u8; state_bytes];
+            if let Err(error) = self.read_guest(state_ptr, &mut updated) {
+                let _ = self.free_v2_host_buffers(
+                    &extra_allocations,
+                    state_ptr,
+                    state_len_u32,
+                    source_ptr,
+                    source_len,
+                    params_ptr,
+                    params_len,
+                    context_ptr,
+                    context_len_u32,
+                );
+                return Err(error);
+            }
+            self.state = updated;
+        }
 
         let output = match self.decode_output_v2(&descriptor, input.width, input.height) {
             Ok(output) => output,
             Err(error) => {
                 let cleanup = self.free_v2_host_buffers(
                     &extra_allocations,
+                    state_ptr,
+                    state_len_u32,
                     source_ptr,
                     source_len,
                     params_ptr,
@@ -1184,11 +1353,13 @@ impl WasmEffect {
             }
         };
 
-        // Output has been copied out; free output, extra inputs in reverse
-        // order, source, parameters, and context.
+        // Output has been copied out; free output, state, extra inputs in
+        // reverse order, source, parameters, and context.
         self.free_guest(descriptor.out_ptr, descriptor.out_len)?;
         self.free_v2_host_buffers(
             &extra_allocations,
+            state_ptr,
+            state_len_u32,
             source_ptr,
             source_len,
             params_ptr,
@@ -1388,9 +1559,12 @@ impl WasmEffect {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn free_v2_host_buffers(
         &mut self,
         extra_allocations: &[(u32, u32)],
+        state_ptr: u32,
+        state_len: u32,
         source_ptr: u32,
         source_len: u32,
         params_ptr: u32,
@@ -1398,6 +1572,9 @@ impl WasmEffect {
         context_ptr: u32,
         context_len: u32,
     ) -> Result<(), HostError> {
+        if state_len > 0 {
+            self.free_guest(state_ptr, state_len)?;
+        }
         for (pointer, length) in extra_allocations.iter().rev() {
             self.free_guest(*pointer, *length)?;
         }
@@ -1459,6 +1636,28 @@ impl WasmEffect {
                 plugin: self.plugin.clone(),
                 detail: format!("cannot write guest memory: {error}"),
             })
+    }
+
+    fn write_state_guest(&mut self, pointer: u32) -> Result<(), HostError> {
+        let start = pointer as usize;
+        let end = start.checked_add(self.state.len()).ok_or_else(|| HostError::Abi {
+            plugin: self.plugin.clone(),
+            detail: "state buffer address overflow".to_string(),
+        })?;
+        let size = self.memory.data_size(&self.store);
+        if end > size {
+            return Err(HostError::Abi {
+                plugin: self.plugin.clone(),
+                detail: format!(
+                    "allocated state buffer {start}..{end} is outside linear memory of {size} bytes"
+                ),
+            });
+        }
+        let result = self.memory.write(&mut self.store, start, &self.state);
+        result.map_err(|error| HostError::Abi {
+            plugin: self.plugin.clone(),
+            detail: format!("cannot write guest memory: {error}"),
+        })
     }
 
     fn read_guest(&self, pointer: u32, buffer: &mut [u8]) -> Result<(), HostError> {

@@ -123,13 +123,13 @@ impl Harness {
         for sample in input {
             input_bytes.extend_from_slice(&sample.to_le_bytes());
         }
-        let ctx_ptr = self.alloc.call(&mut self.store, 64).unwrap();
+        let ctx_ptr = self.alloc.call(&mut self.store, 96).unwrap();
         assert_ne!(ctx_ptr, 0);
         let (in_ptr, in_len_actual) = self.alloc_write(&input_bytes);
         let (params_ptr, params_len) = self.alloc_write(params);
         let in_len = spec.in_len_override.unwrap_or(in_len_actual);
 
-        let mut ctx = vec![0u8; 64];
+        let mut ctx = vec![0u8; 96];
         ctx[0..4].copy_from_slice(&spec.version.to_le_bytes());
         ctx[4..8].copy_from_slice(&spec.flags.to_le_bytes());
         ctx[8..12].copy_from_slice(&spec.sample_rate.to_le_bytes());
@@ -173,7 +173,7 @@ impl Harness {
         }
         self.free(params_ptr, params_len);
         self.free(in_ptr, in_len_actual);
-        self.free(ctx_ptr, 64);
+        self.free(ctx_ptr, 96);
         Outcome {
             status,
             out_ptr,
@@ -507,9 +507,9 @@ fn audio_guest_allocations_are_freed_before_return() {
     let first = harness.run(&input, &[], &spec);
     assert_eq!(first.status, 0);
     assert_samples(&first.samples, &input);
-    let reused = harness.alloc.call(&mut harness.store, 64).unwrap();
+    let reused = harness.alloc.call(&mut harness.store, 96).unwrap();
     assert_eq!(reused, first.ctx_ptr);
-    harness.free(reused, 64);
+    harness.free(reused, 96);
     let second = harness.run(&input, &[], &spec);
     assert_eq!(second.ctx_ptr, first.ctx_ptr);
     assert_samples(&second.samples, &first.samples);

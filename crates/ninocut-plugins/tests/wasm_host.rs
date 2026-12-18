@@ -448,6 +448,9 @@ fn runs_abi_v2_with_context_params_and_named_inputs() {
             (23, 0x22),
             (24, 0),
             (25, 0xab),
+            (26, 0),
+            (27, 0),
+            (28, 0),
         ]
     );
 }
@@ -988,5 +991,162 @@ fn validates_v2_custom_dimensions_bounds_and_limits() {
         .expect_err("overflowing output dimensions must fail");
     assert_eq!(error.code(), "plugin.abi");
     assert!(error.to_string().contains("overflow"), "{error}");
+}
+
+#[test]
+fn rejects_state_bytes_above_manifest_limit() {
+    use ninocut_plugins::manifest::MAX_STATE_BYTES;
+
+    let mut manifest = common::v3_manifest("com.example.state-limit", Vec::new());
+    manifest.effect.state_bytes = MAX_STATE_BYTES + 1;
+    let error = manifest
+        .validate()
+        .expect_err("state_bytes above limit must fail validation");
+    assert!(error.to_string().contains("state_bytes"));
+
+    let mut fixture = common::fixture_with_manifest(
+        "v2-state-limit",
+        common::v3_manifest("com.example.state-limit", Vec::new()),
+        common::V2_STATE_WAT,
+    );
+    fixture.plugin.manifest.effect.state_bytes = MAX_STATE_BYTES + 1;
+    fixture.plugin.record.effect.state_bytes = MAX_STATE_BYTES + 1;
+    let error = host()
+        .load(&fixture.plugin)
+        .expect_err("host must reject manifest with oversized state");
+    assert_eq!(error.code(), "plugin.manifest");
+}
+
+#[test]
+fn image_state_persists_fresh_flags_and_resets() {
+    use ninocut_plugins::wasm::{EffectFrameContext, EffectInputV2};
+
+    let mut manifest = common::v3_manifest("com.example.state", Vec::new());
+    manifest.effect.state_bytes = 4;
+    let fixture = common::fixture_with_manifest("v2-state", manifest, common::V2_STATE_WAT);
+    let mut effect = host().load(&fixture.plugin).expect("load state effect");
+    assert_eq!(effect.state_len(), 4);
+    let source = [10u8, 20, 30, 255];
+    let run = |effect: &mut ninocut_plugins::WasmEffect, params: &[u8]| {
+        effect.run_v2(&EffectInputV2 {
+            width: 1,
+            height: 1,
+            rgba: &source,
+            params,
+            context: EffectFrameContext::default(),
+            inputs: &[],
+        })
+    };
+
+    let first = run(&mut effect, &[]).expect("first run");
+    assert_eq!(first.rgba, [1, 20, 30, 255]);
+    assert_eq!(effect.trace()[0], (1, 1));
+    assert_eq!(effect.trace()[1], (3, 4));
+    assert_ne!(effect.trace()[2].1, 0);
+    assert_eq!(effect.trace()[3], (5, 0));
+
+    let mark = effect.trace().len();
+    let second = run(&mut effect, &[]).expect("second run");
+    assert_eq!(second.rgba, [2, 20, 30, 255]);
+    let trace = &effect.trace()[mark..];
+    assert_eq!(trace[0], (1, 0));
+    assert_eq!(trace[1], (3, 4));
+    assert_eq!(trace[3], (5, 1));
+
+    effect.reset_state();
+    assert_eq!(effect.state_len(), 4);
+    let mark = effect.trace().len();
+    let after_reset = run(&mut effect, &[]).expect("run after reset");
+    assert_eq!(after_reset.rgba, [1, 20, 30, 255]);
+    let trace = &effect.trace()[mark..];
+    assert_eq!(trace[0], (1, 1));
+    assert_eq!(trace[3], (5, 0));
+}
+
+#[test]
+fn image_state_failure_keeps_prior_state_and_trap_poisons() {
+    use ninocut_plugins::wasm::{EffectFrameContext, EffectInputV2};
+
+    let mut manifest = common::v3_manifest("com.example.state-fail", Vec::new());
+    manifest.effect.state_bytes = 4;
+    let fixture = common::fixture_with_manifest(
+        "v2-state-fail",
+        manifest,
+        common::V2_STATE_WAT,
+    );
+    let mut effect = host().load(&fixture.plugin).expect("load state effect");
+    let source = [0u8, 0, 0, 255];
+    let run = |effect: &mut ninocut_plugins::WasmEffect, params: &[u8]| {
+        effect.run_v2(&EffectInputV2 {
+            width: 1,
+            height: 1,
+            rgba: &source,
+            params,
+            context: EffectFrameContext::default(),
+            inputs: &[],
+        })
+    };
+    assert_eq!(run(&mut effect, &[]).expect("run one").rgba[0], 1);
+    assert_eq!(run(&mut effect, &[]).expect("run two").rgba[0], 2);
+
+    let error = run(&mut effect, &[1]).expect_err("guest failure");
+    assert_eq!(error.code(), "plugin.guest_failure");
+    match error {
+        HostError::GuestFailure { status, .. } => assert_eq!(status, 7),
+        other => panic!("unexpected error: {other:?}"),
+    }
+    assert!(!effect.is_poisoned());
+    assert_eq!(run(&mut effect, &[]).expect("run after failure").rgba[0], 3);
+
+    let error = run(&mut effect, &[2]).expect_err("guest trap");
+    assert_eq!(error.code(), "plugin.trap");
+    assert!(effect.is_poisoned());
+    let error = run(&mut effect, &[]).expect_err("poisoned");
+    assert_eq!(error.code(), "plugin.poisoned");
+}
+
+#[test]
+fn image_state_allocates_after_extras_and_frees_in_reverse_order() {
+    use ninocut_plugins::wasm::{EffectFrameContext, EffectInputV2};
+
+    let mut manifest = common::v3_manifest("com.example.state-order", Vec::new());
+    manifest.effect.state_bytes = 4;
+    let fixture = common::fixture_with_manifest(
+        "v2-state-order",
+        manifest,
+        common::V2_STATE_WAT,
+    );
+    let mut effect = host().load(&fixture.plugin).expect("load state effect");
+    let source = [10u8, 20, 30, 255];
+    let params = [0u8];
+    let output = effect
+        .run_v2(&EffectInputV2 {
+            width: 1,
+            height: 1,
+            rgba: &source,
+            params: &params,
+            context: EffectFrameContext::default(),
+            inputs: &[],
+        })
+        .expect("run state effect");
+    assert_eq!(output.rgba[0], 1);
+    // Image context is 96 bytes plus one 32-byte source descriptor = 128 bytes
+    // at 4096; params at 4224 (1 byte, aligned to 4228), source at 4228 (4),
+    // state at 4232 (4), guest output at 4236 (4). Reverse free order is
+    // output, state, source, params, context.
+    assert_eq!(
+        effect.trace(),
+        &[
+            (1, 1),
+            (3, 4),
+            (4, 4232),
+            (5, 0),
+            (2, 4236),
+            (2, 4232),
+            (2, 4228),
+            (2, 4224),
+            (2, 4096),
+        ]
+    );
 }
 

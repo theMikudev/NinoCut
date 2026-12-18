@@ -288,6 +288,9 @@ pub const V2_CONTEXT_WAT: &str = r#"
     (local.set $extra2_ptr (i32.load offset=64 (local.get $inputs)))
     (call $trace (i32.const 24) (i32.load8_u (local.get $extra2_ptr)))
     (call $trace (i32.const 25) (i32.load8_u (local.get $params_ptr)))
+    (call $trace (i32.const 26) (i32.load offset=64 (local.get $ctx)))
+    (call $trace (i32.const 27) (i32.load offset=68 (local.get $ctx)))
+    (call $trace (i32.const 28) (i32.load offset=72 (local.get $ctx)))
     (local.set $len (i32.mul (i32.mul (local.get $width) (local.get $height)) (i32.const 4)))
     (local.set $out (call $alloc_impl (local.get $len)))
     (local.set $index (i32.const 0))
@@ -357,6 +360,99 @@ pub const V2_DEALLOC_WAT: &str = r#"
           (i32.load8_u (i32.add (local.get $source_ptr) (local.get $index))))
         (local.set $index (i32.add (local.get $index) (i32.const 1)))
         (br $loop)))
+    (i32.store (i32.const 0) (i32.const 0))
+    (i32.store (i32.const 4) (local.get $out))
+    (i32.store (i32.const 8) (local.get $len))
+    (i32.store (i32.const 12) (local.get $width))
+    (i32.store (i32.const 16) (local.get $height))
+    (i32.store (i32.const 20) (i32.const 0))
+    (i32.store (i32.const 24) (i32.const 0))
+    (i32.store (i32.const 28) (i32.const 0))
+    (i32.store (i32.const 32) (i32.const 0))
+    (i32.store (i32.const 36) (i32.const 0))
+    (i32.const 0)))
+"#;
+
+/// ABI v2 module that increments a persistent 32-bit counter at state_ptr,
+/// copies source pixels, and writes the new counter into output byte 0.
+/// Traces state flags (1), dealloc pointers (2), state length (3), state
+/// pointer (4), and old counter (5). params[0] mode: 0 success, 1 non-zero
+/// status after mutating state, 2 trap after mutating state.
+pub const V2_STATE_WAT: &str = r#"
+(module
+  (import "env" "ninocut_trace" (func $trace (param i32 i32)))
+  (memory (export "memory") 2 8)
+  (global $heap (mut i32) (i32.const 4096))
+  (func $alloc_impl (param $len i32) (result i32)
+    (local $pointer i32)
+    (local.set $pointer (global.get $heap))
+    (global.set $heap
+      (i32.and
+        (i32.add
+          (i32.add (local.get $pointer) (local.get $len))
+          (i32.const 3))
+        (i32.const -4)))
+    (local.get $pointer))
+  (func (export "alloc") (param $len i32) (result i32)
+    (call $alloc_impl (local.get $len)))
+  (func (export "dealloc") (param $pointer i32) (param $len i32)
+    (call $trace (i32.const 2) (local.get $pointer))
+    (i32.store8 (local.get $pointer) (i32.const 0)))
+  (func (export "process_v2") (param $ctx i32) (result i32)
+    (local $out i32) (local $inputs i32) (local $source_ptr i32)
+    (local $width i32) (local $height i32) (local $len i32) (local $index i32)
+    (local $state_ptr i32) (local $state_len i32) (local $state_flags i32)
+    (local $old i32) (local $new i32) (local $mode i32)
+    (local $params i32) (local $params_len i32)
+    (local.set $state_flags (i32.load offset=72 (local.get $ctx)))
+    (local.set $state_len (i32.load offset=68 (local.get $ctx)))
+    (local.set $state_ptr (i32.load offset=64 (local.get $ctx)))
+    (call $trace (i32.const 1) (local.get $state_flags))
+    (call $trace (i32.const 3) (local.get $state_len))
+    (call $trace (i32.const 4) (local.get $state_ptr))
+    (local.set $old (i32.const 0))
+    (if
+      (i32.and
+        (i32.ge_u (local.get $state_len) (i32.const 4))
+        (i32.ne (local.get $state_ptr) (i32.const 0)))
+      (then (local.set $old (i32.load (local.get $state_ptr)))))
+    (call $trace (i32.const 5) (local.get $old))
+    (local.set $new (i32.add (local.get $old) (i32.const 1)))
+    (if
+      (i32.and
+        (i32.ge_u (local.get $state_len) (i32.const 4))
+        (i32.ne (local.get $state_ptr) (i32.const 0)))
+      (then (i32.store (local.get $state_ptr) (local.get $new))))
+    (local.set $params (i32.load offset=48 (local.get $ctx)))
+    (local.set $params_len (i32.load offset=52 (local.get $ctx)))
+    (local.set $mode (i32.const 0))
+    (if
+      (i32.and
+        (i32.ge_u (local.get $params_len) (i32.const 1))
+        (i32.ne (local.get $params) (i32.const 0)))
+      (then (local.set $mode (i32.load8_u (local.get $params)))))
+    (if (i32.eq (local.get $mode) (i32.const 1))
+      (then
+        (i32.store offset=0 (i32.const 0) (i32.const 7))
+        (return (i32.const 0))))
+    (if (i32.eq (local.get $mode) (i32.const 2))
+      (then (unreachable)))
+    (local.set $width (i32.load offset=8 (local.get $ctx)))
+    (local.set $height (i32.load offset=12 (local.get $ctx)))
+    (local.set $inputs (i32.load offset=60 (local.get $ctx)))
+    (local.set $source_ptr (i32.load (local.get $inputs)))
+    (local.set $len (i32.mul (i32.mul (local.get $width) (local.get $height)) (i32.const 4)))
+    (local.set $out (call $alloc_impl (local.get $len)))
+    (local.set $index (i32.const 0))
+    (block $done
+      (loop $loop
+        (br_if $done (i32.ge_u (local.get $index) (local.get $len)))
+        (i32.store8
+          (i32.add (local.get $out) (local.get $index))
+          (i32.load8_u (i32.add (local.get $source_ptr) (local.get $index))))
+        (local.set $index (i32.add (local.get $index) (i32.const 1)))
+        (br $loop)))
+    (i32.store8 (local.get $out) (local.get $new))
     (i32.store (i32.const 0) (i32.const 0))
     (i32.store (i32.const 4) (local.get $out))
     (i32.store (i32.const 8) (local.get $len))
@@ -616,6 +712,95 @@ pub const AUDIO_GAIN_WAT: &str = r#"
     (i32.const 0)))
 "#;
 
+/// Audio ABI module that increments a persistent 32-bit counter at state_ptr
+/// once per call and adds the new counter value to every input sample. Traces
+/// state flags (1), dealloc pointers (2), state length (3), state pointer (4),
+/// and old counter (5). params[0] mode: 0 success, 1 non-zero status after
+/// mutating state, 2 trap after mutating state.
+pub const AUDIO_STATE_WAT: &str = r#"
+(module
+  (import "env" "ninocut_trace" (func $trace (param i32 i32)))
+  (memory (export "memory") 2)
+  (global $heap (mut i32) (i32.const 4096))
+  (func $alloc_impl (param $len i32) (result i32)
+    (local $pointer i32)
+    (local.set $pointer (global.get $heap))
+    (global.set $heap
+      (i32.and
+        (i32.add (i32.add (local.get $pointer) (local.get $len)) (i32.const 3))
+        (i32.const -4)))
+    (local.get $pointer))
+  (func (export "alloc") (param $len i32) (result i32)
+    (call $alloc_impl (local.get $len)))
+  (func (export "dealloc") (param $pointer i32) (param $len i32)
+    (call $trace (i32.const 2) (local.get $pointer))
+    (i32.store8 (local.get $pointer) (i32.const 0)))
+  (func (export "process_audio") (param $ctx i32) (result i32)
+    (local $in i32) (local $in_len i32) (local $out i32) (local $index i32)
+    (local $channels i32) (local $frames i32)
+    (local $params i32) (local $params_len i32) (local $mode i32)
+    (local $state_ptr i32) (local $state_len i32) (local $state_flags i32)
+    (local $old i32) (local $new i32)
+    (local.set $state_flags (i32.load offset=72 (local.get $ctx)))
+    (local.set $state_len (i32.load offset=68 (local.get $ctx)))
+    (local.set $state_ptr (i32.load offset=64 (local.get $ctx)))
+    (call $trace (i32.const 1) (local.get $state_flags))
+    (call $trace (i32.const 3) (local.get $state_len))
+    (call $trace (i32.const 4) (local.get $state_ptr))
+    (local.set $old (i32.const 0))
+    (if
+      (i32.and
+        (i32.ge_u (local.get $state_len) (i32.const 4))
+        (i32.ne (local.get $state_ptr) (i32.const 0)))
+      (then (local.set $old (i32.load (local.get $state_ptr)))))
+    (call $trace (i32.const 5) (local.get $old))
+    (local.set $new (i32.add (local.get $old) (i32.const 1)))
+    (if
+      (i32.and
+        (i32.ge_u (local.get $state_len) (i32.const 4))
+        (i32.ne (local.get $state_ptr) (i32.const 0)))
+      (then (i32.store (local.get $state_ptr) (local.get $new))))
+    (local.set $params (i32.load offset=20 (local.get $ctx)))
+    (local.set $params_len (i32.load offset=24 (local.get $ctx)))
+    (local.set $mode (i32.const 0))
+    (if
+      (i32.and
+        (i32.ge_u (local.get $params_len) (i32.const 1))
+        (i32.ne (local.get $params) (i32.const 0)))
+      (then (local.set $mode (i32.load8_u (local.get $params)))))
+    (if (i32.eq (local.get $mode) (i32.const 1))
+      (then
+        (i32.store offset=0 (i32.const 0) (i32.const 9))
+        (return (i32.const 0))))
+    (if (i32.eq (local.get $mode) (i32.const 2))
+      (then (unreachable)))
+    (local.set $in (i32.load offset=28 (local.get $ctx)))
+    (local.set $in_len (i32.load offset=32 (local.get $ctx)))
+    (local.set $channels (i32.load offset=12 (local.get $ctx)))
+    (local.set $frames (i32.load offset=16 (local.get $ctx)))
+    (local.set $out (call $alloc_impl (local.get $in_len)))
+    (local.set $index (i32.const 0))
+    (block $done
+      (loop $loop
+        (br_if $done (i32.ge_u (i32.shl (local.get $index) (i32.const 2)) (local.get $in_len)))
+        (f32.store
+          (i32.add (local.get $out) (i32.shl (local.get $index) (i32.const 2)))
+          (f32.add
+            (f32.load (i32.add (local.get $in) (i32.shl (local.get $index) (i32.const 2))))
+            (f32.convert_i32_u (local.get $new))))
+        (local.set $index (i32.add (local.get $index) (i32.const 1)))
+        (br $loop)))
+    (i32.store offset=0 (i32.const 0) (i32.const 0))
+    (i32.store offset=4 (i32.const 0) (local.get $out))
+    (i32.store offset=8 (i32.const 0) (local.get $in_len))
+    (i32.store offset=12 (i32.const 0) (local.get $channels))
+    (i32.store offset=16 (i32.const 0) (local.get $frames))
+    (i32.store offset=20 (i32.const 0) (i32.const 0))
+    (i32.store offset=24 (i32.const 0) (i32.const 0))
+    (i32.store offset=28 (i32.const 0) (i32.const 0))
+    (i32.const 0)))
+"#;
+
 /// Audio ABI module that swaps the two channels of every stereo frame.
 pub const AUDIO_SWAP_WAT: &str = r#"
 (module
@@ -835,6 +1020,7 @@ pub fn effect_manifest(id: &str, params: Vec<EffectParam>) -> PluginManifest {
             name: "Test Effect".to_string(),
             description: "Integration fixture effect".to_string(),
             media: ninocut_plugins::manifest::EffectMedia::Image,
+            state_bytes: 0,
             params,
             inputs: Vec::new(),
             output: None,

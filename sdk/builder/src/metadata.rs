@@ -13,6 +13,7 @@ pub const MAX_PARAMS: usize = 64;
 pub const MAX_PARAMS_V3: usize = 256;
 pub const MAX_INPUTS: usize = 16;
 pub const MAX_SKILLS: usize = 16;
+pub const MAX_STATE_BYTES: u32 = 1_048_576;
 const MAX_ID_BYTES: usize = 128;
 
 /// Media kind compiled by the builder for a v3 effect.
@@ -53,6 +54,7 @@ pub struct EffectMetadata {
     pub effect_name: String,
     pub effect_description: String,
     pub media: EffectMedia,
+    pub state_bytes: u32,
     pub params: Vec<EffectParam>,
     pub schema: String,
     pub skills: Vec<String>,
@@ -395,6 +397,8 @@ struct RawEffectV2 {
     #[serde(default)]
     media: Option<serde_json::Value>,
     #[serde(default)]
+    state_bytes: Option<serde_json::Value>,
+    #[serde(default)]
     params: Vec<RawParamV2>,
 }
 
@@ -444,6 +448,8 @@ struct RawEffectV3 {
     description: String,
     #[serde(default)]
     media: Option<serde_json::Value>,
+    #[serde(default)]
+    state_bytes: Option<serde_json::Value>,
     #[serde(default)]
     params: Vec<RawParamV3>,
     #[serde(default)]
@@ -551,6 +557,32 @@ fn parse_media(
     }
 }
 
+fn parse_state_bytes(
+    value: Option<&serde_json::Value>,
+    schema: &str,
+) -> Result<u32, BuildError> {
+    let Some(value) = value else {
+        return Ok(0);
+    };
+    let Some(number) = value.as_u64() else {
+        return Err(metadata_error(
+            "effect.state_bytes must be an unsigned integer",
+        ));
+    };
+    if number > u64::from(MAX_STATE_BYTES) {
+        return Err(metadata_error(format!(
+            "effect.state_bytes ({number}) exceeds the maximum of {MAX_STATE_BYTES} bytes (1 MiB)"
+        )));
+    }
+    let bytes = number as u32;
+    if schema != PLUGIN_SCHEMA_V3 && bytes != 0 {
+        return Err(metadata_error(
+            "plugin schema `ninocut.plugin/v2` does not support `effect.state_bytes`",
+        ));
+    }
+    Ok(bytes)
+}
+
 /// Parses and validates `marketplace.json` for schema v2 or v3.
 pub fn parse_metadata(source: &str) -> Result<EffectMetadata, BuildError> {
     let probe: SchemaProbe = serde_json::from_str(source).map_err(json_error)?;
@@ -595,6 +627,7 @@ fn parse_metadata_v2(source: &str) -> Result<EffectMetadata, BuildError> {
         return Err(metadata_error("effect `name` must not be empty"));
     }
     let _media = parse_media(raw.effect.media.as_ref(), PLUGIN_SCHEMA_V2)?;
+    let state_bytes = parse_state_bytes(raw.effect.state_bytes.as_ref(), PLUGIN_SCHEMA_V2)?;
     if raw.effect.params.len() > MAX_PARAMS {
         return Err(metadata_error(format!(
             "effect declares {} parameters; at most {MAX_PARAMS} are allowed",
@@ -683,6 +716,7 @@ fn parse_metadata_v2(source: &str) -> Result<EffectMetadata, BuildError> {
         effect_name: raw.effect.name,
         effect_description: raw.effect.description,
         media: EffectMedia::Image,
+        state_bytes,
         params,
         schema: raw.schema,
         skills,
@@ -714,6 +748,7 @@ fn parse_metadata_v3(source: &str) -> Result<EffectMetadata, BuildError> {
         return Err(metadata_error("effect `name` must not be empty"));
     }
     let media = parse_media(raw.effect.media.as_ref(), PLUGIN_SCHEMA_V3)?;
+    let state_bytes = parse_state_bytes(raw.effect.state_bytes.as_ref(), PLUGIN_SCHEMA_V3)?;
     if raw.effect.params.len() > MAX_PARAMS_V3 {
         return Err(metadata_error(format!(
             "effect declares {} parameters; at most {MAX_PARAMS_V3} are allowed",
@@ -888,6 +923,7 @@ fn parse_metadata_v3(source: &str) -> Result<EffectMetadata, BuildError> {
         effect_name: raw.effect.name,
         effect_description: raw.effect.description,
         media,
+        state_bytes,
         params,
         schema: raw.schema,
         skills,

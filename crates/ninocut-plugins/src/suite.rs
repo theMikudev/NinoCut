@@ -271,6 +271,7 @@ mod tests {
                 name: "Effect".to_string(),
                 description: String::new(),
                 media: crate::manifest::EffectMedia::Image,
+                state_bytes: 0,
                 params: Vec::new(),
                 inputs: Vec::new(),
                 output: None,

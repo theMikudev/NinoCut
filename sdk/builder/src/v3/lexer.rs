@@ -8,6 +8,7 @@ pub enum TokenKind {
     Number(f32),
     String(String),
     Output,
+    State,
     Buffer,
     Fn,
     Pass,
@@ -58,6 +59,7 @@ impl TokenKind {
             Self::Number(_) => "number".to_string(),
             Self::String(_) => "string literal".to_string(),
             Self::Output => "`output`".to_string(),
+            Self::State => "`state`".to_string(),
             Self::Buffer => "`buffer`".to_string(),
             Self::Fn => "`fn`".to_string(),
             Self::Pass => "`pass`".to_string(),
@@ -397,6 +399,7 @@ impl Lexer {
         }
         let kind = match text.as_str() {
             "output" => TokenKind::Output,
+            "state" => TokenKind::State,
             "buffer" => TokenKind::Buffer,
             "fn" => TokenKind::Fn,
             "pass" => TokenKind::Pass,
