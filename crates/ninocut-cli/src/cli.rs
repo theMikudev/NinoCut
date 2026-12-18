@@ -645,12 +645,12 @@ pub enum CodecCommand {
         quality: u8,
     },
 
-    /// Encode PCM16 WAV as HE-AAC v1 ADTS, or decode HE-AAC ADTS to PCM16 WAV.
+    /// Encode PCM16 WAV as HE-AAC v1 ADTS (.aac) or M4A (.m4a), or decode HE-AAC ADTS/M4A/MP4 to PCM16 WAV.
     Heaac {
-        /// Source WAV or HE-AAC ADTS (.aac) file.
+        /// Source WAV or HE-AAC ADTS (.aac), M4A (.m4a), or MP4 (.mp4) file.
         input: PathBuf,
 
-        /// Destination HE-AAC ADTS (.aac) or WAV file (must pair with the source format).
+        /// Destination HE-AAC ADTS (.aac), M4A (.m4a), or WAV file (must pair with the source format).
         output: PathBuf,
 
         /// HE-AAC bitrate in kbps 8..=192 (encode only; default 96).
@@ -658,7 +658,7 @@ pub enum CodecCommand {
         bitrate: u32,
     },
 
-    /// Encode a PNG sequence as a native H.264 MP4 with AAC-LC or PCM audio.
+    /// Encode a PNG sequence as a native H.264 MP4 with AAC-LC, HE-AAC v1, or PCM audio.
     H264 {
         /// Directory containing frame-000000.png, ...
         input: PathBuf,
@@ -678,9 +678,18 @@ pub enum CodecCommand {
         #[arg(long, value_name = "FILE")]
         audio: Option<PathBuf>,
 
-        /// Audio codec for --audio: aac (native AAC-LC) or pcm (sowt PCM16).
-        #[arg(long, default_value = "aac", value_name = "CODEC")]
+        /// Audio codec for --audio: aac (native AAC-LC), heaac (HE-AAC v1), or pcm (sowt PCM16).
+        #[arg(
+            long,
+            default_value = "aac",
+            value_name = "CODEC",
+            value_parser = clap::builder::PossibleValuesParser::new(["aac", "heaac", "pcm"])
+        )]
         audio_codec: String,
+
+        /// Audio bitrate in kbps for --audio: AAC-LC 16..=192, HE-AAC 8..=192 (defaults: quality-mapped AAC-LC, 96 HE-AAC).
+        #[arg(long, value_name = "KBPS")]
+        audio_bitrate: Option<u32>,
     },
 
     /// Encode a PNG sequence as a native VP9/Opus WebM.
@@ -838,17 +847,17 @@ pub enum CodecCommand {
 
     /// Convert a still image or audio file; output extension selects the target format.
     Convert {
-        /// Source media file (image: PNG/JPEG/WebP/GIF first frame; audio: WAV/MP3/FLAC/Ogg Opus/Vorbis/HE-AAC ADTS).
+        /// Source media file (image: PNG/JPEG/WebP/GIF first frame; audio: WAV/MP3/FLAC/Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4 audio track).
         input: PathBuf,
 
-        /// Destination media file (image: .png/.jpg/.jpeg/.webp; audio: .wav/.mp3/.flac/.ogg/.opus/.aac).
+        /// Destination media file (image: .png/.jpg/.jpeg/.webp; audio: .wav/.mp3/.flac/.ogg/.opus/.aac/.m4a).
         output: PathBuf,
 
         /// Quality 1..=100 for JPEG (default 85) or Ogg (default 80) targets only.
         #[arg(long, value_name = "QUALITY")]
         quality: Option<u8>,
 
-        /// Bitrate in kbps for MP3 (32..=320, default 192) or HE-AAC .aac (8..=192, default 96) targets only.
+        /// Bitrate in kbps for MP3 (32..=320, default 192) or HE-AAC .aac/.m4a (8..=192, default 96) targets only.
         #[arg(long, value_name = "KBPS")]
         bitrate: Option<u32>,
 
@@ -1368,7 +1377,7 @@ impl SessionCommand {
 pub enum RenderCommand {
     /// Start rendering a project.
     ///
-    /// Output format follows the --output extension: .mp4 (H.264 with AAC-LC or PCM audio), .webm (VP9 with Opus audio), .mov (silent ProRes 422 HQ), .ogv (silent Ogg Theora), .ivf (silent VP8 by default or AV1 with --video-codec av1), .hevc (silent HEVC Annex-B), .gif (animated silent GIF, looping forever), .webp (lossless still, one frame), .jpg/.jpeg (JPEG still, one frame), or .png (still, one frame). GIF/WebP/JPEG image assets use their first frame/still when loaded into scenes.
+    /// Output format follows the --output extension: .mp4 (H.264 with AAC-LC by default, HE-AAC v1 with --audio-codec heaac, or no audio), .webm (VP9 with Opus audio), .mov (silent ProRes 422 HQ), .ogv (silent Ogg Theora), .ivf (silent VP8 by default or AV1 with --video-codec av1), .hevc (silent HEVC Annex-B), .gif (animated silent GIF, looping forever), .webp (lossless still, one frame), .jpg/.jpeg (JPEG still, one frame), or .png (still, one frame). GIF/WebP/JPEG image assets use their first frame/still when loaded into scenes.
     /// File size expectations: final-quality native H.264 baseline is high-bitrate (1080p60 for 10 seconds can exceed 100 MB). Reduce size with --quality preview/draft, --video-quality 50..70, --encoding-preset web, and --audio-bitrate.
     /// Linear-light opacity: 0.20 linear alpha of white over black encodes to about #7c7c7c (~50% sRGB brightness), not 20%.
     Start {
@@ -1452,7 +1461,16 @@ pub enum RenderCommand {
         )]
         video_codec: String,
 
-        /// Override AAC bitrate (16..=192 kbps) or map to the nearest Opus quality for WebM.
+        /// Audio codec for .mp4 output: auto/aac (AAC-LC) or heaac (HE-AAC v1); other formats use their fixed audio codec.
+        #[arg(
+            long,
+            default_value = "auto",
+            value_name = "CODEC",
+            value_parser = clap::builder::PossibleValuesParser::new(["auto", "aac", "heaac"])
+        )]
+        audio_codec: String,
+
+        /// Override AAC-LC bitrate (16..=192 kbps) or HE-AAC bitrate (8..=192 kbps), or map to the nearest Opus quality for WebM.
         #[arg(long, value_name = "KBPS")]
         audio_bitrate: Option<u16>,
 
@@ -1782,7 +1800,7 @@ pub enum AudioCommand {
         sample_rate: u32,
     },
 
-    /// Analyze a WAV, MP3, FLAC, Ogg, HE-AAC ADTS, or media-container audio stream.
+    /// Analyze a WAV, MP3, FLAC, Ogg, HE-AAC ADTS/M4A/MP4, or media-container audio stream.
     Analyze {
         /// Input audio or media file inside the session folder.
         input: PathBuf,

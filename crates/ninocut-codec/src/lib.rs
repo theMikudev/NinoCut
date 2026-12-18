@@ -4,15 +4,15 @@
 //! I/O. It currently covers PNG/APNG stills and sequences, JPEG stills
 //! (including CMYK/YCCK and 12/16-bit lossless grayscale), animated GIF,
 //! lossless/lossy WebP stills and animated WebP, MJPEG AVI/MP4, H.264 MP4 with
-//! AAC-LC or PCM16 audio, native VP9/Opus WebM, native VP8 and AV1 IVF, HEVC
-//! Annex-B, ProRes MOV, Ogg Theora, PCM WAV, Ogg Opus mono/stereo and
-//! mapping-family-1 multichannel encode/decode, Ogg Vorbis mono/stereo encode
-//! and 1-8 channel decode, Ogg multi-logical-stream decode, HE-AAC v1 ADTS
-//! encode/decode, MP3 CBR/VBR encode with gapless LAME-tag trimming, 8/16/24/32-bit
-//! 1-8 channel FLAC, and an optional deterministic hardware codec dispatch
-//! framework with honest software fallback. Containers and codecs outside that
-//! native subset expose typed unsupported errors and are never accepted
-//! silently.
+//! AAC-LC, HE-AAC v1, or PCM16 audio, audio-only HE-AAC v1 M4A, native
+//! VP9/Opus WebM, native VP8 and AV1 IVF, HEVC Annex-B, ProRes MOV, Ogg Theora,
+//! PCM WAV, Ogg Opus mono/stereo and mapping-family-1 multichannel
+//! encode/decode, Ogg Vorbis mono/stereo encode and 1-8 channel decode, Ogg
+//! multi-logical-stream decode, HE-AAC v1 ADTS/M4A/MP4 encode/decode, MP3
+//! CBR/VBR encode with gapless LAME-tag trimming, 8/16/24/32-bit 1-8 channel
+//! FLAC, and an optional deterministic hardware codec dispatch framework with
+//! honest software fallback. Containers and codecs outside that native subset
+//! expose typed unsupported errors and are never accepted silently.
 
 #![deny(unsafe_code)]
 
@@ -70,8 +70,9 @@ pub use jpeg::{decode_jpeg, encode_jpeg};
 pub use media::{MediaInfo, probe_media, probe_media_path};
 pub use mp3::{decode_mp3, encode_mp3, encode_mp3_vbr};
 pub use mp4::{
-    decode_mjpeg_mp4, decode_native_mp4, encode_h264_aac_mp4, encode_h264_aac_mp4_with_bitrate,
-    encode_h264_mp4, encode_mjpeg_mp4,
+    decode_m4a, decode_mjpeg_mp4, decode_native_mp4, encode_h264_aac_mp4,
+    encode_h264_aac_mp4_with_bitrate, encode_h264_heaac_mp4, encode_h264_mp4,
+    encode_heaac_m4a, encode_mjpeg_mp4,
 };
 pub use ogg::{
     decode_ogg, decode_ogg_opus, decode_ogg_stream, decode_ogg_streams, decode_ogg_vorbis,

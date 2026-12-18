@@ -4,8 +4,12 @@
 //! access units with an AudioSpecificConfig for MP4 `esds`, and decoded back
 //! to PCM16. AAC-LC has a 1024-sample encoder priming delay; callers can skip
 //! that delay and trim to the original sample count using the MP4 edit list.
-//! The separate ADTS API encodes and decodes HE-AAC v1 (AAC-LC core + SBR)
-//! mono/stereo streams with implicit SBR signaling.
+//! The ADTS API encodes and decodes HE-AAC v1 (AAC-LC core + SBR) mono/stereo
+//! streams with implicit SBR signaling. For M4A/MP4 carriage the HE-AAC access
+//! units are stripped from their ADTS headers and paired with an explicit
+//! hierarchical SBR AudioSpecificConfig (audioObjectType 5, core sample rate,
+//! extension sample rate, inner AAC-LC object type 2) in `esds`; decoding raw
+//! HE-AAC access units uses `oxideav-aac`'s raw data block entry point.
 
 use oxideav_aac::adts::AdtsHeader;
 use oxideav_aac::decode::StreamDecoder as HeAacStreamDecoder;
@@ -29,6 +33,12 @@ pub(crate) struct AacEncoded {
     pub priming_samples: u32,
     pub input_samples: u64,
     pub bitrate: u32,
+    /// Output samples per access unit (`1024` for AAC-LC, `2048` for HE-AAC v1 SBR).
+    pub samples_per_packet: u32,
+    /// Whether the MP4 track writes an edit list to skip priming and trim to input.
+    pub write_edit_list: bool,
+    /// Core AAC sample rate (`sample_rate` is the SBR output rate for HE-AAC).
+    pub core_sample_rate: u32,
 }
 
 fn encode_error(error: AacError) -> CodecError {
@@ -125,6 +135,9 @@ pub(crate) fn encode_aac_with_bitrate(
         priming_samples,
         input_samples,
         bitrate,
+        samples_per_packet: AAC_FRAME_SAMPLES as u32,
+        write_edit_list: true,
+        core_sample_rate: audio.sample_rate(),
     })
 }
 
@@ -290,6 +303,198 @@ pub(crate) fn parse_esds_audio_specific_config(payload: &[u8]) -> Result<Vec<u8>
     ))
 }
 
+/// Parsed AAC AudioSpecificConfig details needed by MP4 probe/decode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AacConfigInfo {
+    pub outer_aot: u8,
+    pub core_aot: u8,
+    pub core_sample_rate: u32,
+    pub sampling_frequency_index: u8,
+    pub output_sample_rate: u32,
+    pub channel_configuration: u8,
+    pub sbr_present: bool,
+    pub ps_present: bool,
+}
+
+impl AacConfigInfo {
+    pub fn is_he_aac(&self) -> bool {
+        self.sbr_present || self.ps_present
+    }
+
+    pub fn profile_label(&self) -> &'static str {
+        if self.ps_present {
+            "heaac_v2"
+        } else if self.sbr_present {
+            "heaac_v1"
+        } else if self.core_aot == 2 {
+            "aac_lc"
+        } else {
+            "aac"
+        }
+    }
+}
+
+/// Parse an AAC AudioSpecificConfig, including explicit hierarchical or
+/// backward-compatible SBR/PS signalling, and resolve the output sample rate.
+pub(crate) fn parse_aac_config(audio_specific_config: &[u8]) -> Result<AacConfigInfo, CodecError> {
+    if audio_specific_config.is_empty() {
+        return Err(CodecError::Decode(
+            "empty AAC AudioSpecificConfig".to_string(),
+        ));
+    }
+    let (asc, _bits) = oxideav_aac::asc::AudioSpecificConfig::parse(audio_specific_config)
+        .map_err(|error| CodecError::Decode(format!("AAC AudioSpecificConfig: {error:?}")))?;
+    let output_sample_rate = if asc.sbr_present || asc.ps_present {
+        asc.extension_sample_rate
+            .unwrap_or_else(|| asc.sample_rate.saturating_mul(2))
+    } else {
+        asc.sample_rate
+    };
+    Ok(AacConfigInfo {
+        outer_aot: asc.outer_aot,
+        core_aot: asc.aot,
+        core_sample_rate: asc.sample_rate,
+        sampling_frequency_index: asc.sampling_frequency_index,
+        output_sample_rate,
+        channel_configuration: asc.channel_configuration,
+        sbr_present: asc.sbr_present,
+        ps_present: asc.ps_present,
+    })
+}
+
+fn decode_heaac_samples(
+    samples: &[&[u8]],
+    config: &AacConfigInfo,
+    skip_samples: usize,
+    trim_samples: Option<usize>,
+) -> Result<AudioBuffer, CodecError> {
+    if samples.is_empty() {
+        return Err(CodecError::Decode(
+            "MP4 AAC stream contains no audio frames".to_string(),
+        ));
+    }
+    if samples.len() > MAX_HEAAC_FRAMES {
+        return Err(CodecError::Unsupported(format!(
+            "HE-AAC frame count exceeds the {MAX_HEAAC_FRAMES}-frame limit"
+        )));
+    }
+    let mut decoder = HeAacStreamDecoder::new();
+    if config.is_he_aac() {
+        if config.output_sample_rate == config.core_sample_rate {
+            decoder.set_sbr_downsampled(true);
+        } else if config.output_sample_rate != config.core_sample_rate.saturating_mul(2) {
+            return Err(CodecError::Unsupported(format!(
+                "HE-AAC extension sample rate {} is not the core rate {} or twice it",
+                config.output_sample_rate, config.core_sample_rate
+            )));
+        }
+    }
+    let mut pcm: Vec<i16> = Vec::new();
+    let mut sample_rate: Option<u32> = None;
+    let mut channels: Option<u16> = None;
+    for sample in samples {
+        if sample.is_empty() {
+            return Err(CodecError::Decode(
+                "MP4 HE-AAC access unit is empty".to_string(),
+            ));
+        }
+        let frame = decoder
+            .decode_raw_data_block(
+                config.core_aot,
+                config.sampling_frequency_index,
+                config.core_sample_rate,
+                config.channel_configuration,
+                1,
+                sample,
+            )
+            .map_err(map_heaac_decode_error)?;
+        if frame.channels == 0 || frame.channels > 8 {
+            return Err(CodecError::Decode(format!(
+                "HE-AAC decoder returned invalid channel count {}",
+                frame.channels
+            )));
+        }
+        if frame.sample_rate == 0 {
+            return Err(CodecError::Decode(
+                "HE-AAC decoder returned a zero sample rate".to_string(),
+            ));
+        }
+        if frame.pcm.len() % frame.channels != 0 {
+            return Err(CodecError::Decode(
+                "HE-AAC decoder returned a partial sample frame".to_string(),
+            ));
+        }
+        let frame_channels = u16::try_from(frame.channels)
+            .map_err(|_| CodecError::Decode("HE-AAC channel count overflows".to_string()))?;
+        match sample_rate {
+            Some(expected) if expected != frame.sample_rate => {
+                return Err(CodecError::Decode(
+                    "HE-AAC sample rate changed mid-stream".to_string(),
+                ));
+            }
+            None => sample_rate = Some(frame.sample_rate),
+            _ => {}
+        }
+        match channels {
+            Some(expected) if expected != frame_channels => {
+                return Err(CodecError::Decode(
+                    "HE-AAC channel count changed mid-stream".to_string(),
+                ));
+            }
+            None => channels = Some(frame_channels),
+            _ => {}
+        }
+        let new_len = pcm
+            .len()
+            .checked_add(frame.pcm.len())
+            .ok_or_else(|| CodecError::Unsupported("HE-AAC sample count overflows".to_string()))?;
+        if new_len > MAX_HEAAC_PCM_SAMPLES {
+            return Err(CodecError::Unsupported(format!(
+                "decoded HE-AAC audio exceeds the {MAX_HEAAC_PCM_SAMPLES}-sample limit"
+            )));
+        }
+        let new_bytes = (new_len as u64)
+            .checked_mul(2)
+            .ok_or_else(|| CodecError::Unsupported("decoded AAC size overflows".to_string()))?;
+        if new_bytes > MAX_AAC_DECODED_BYTES {
+            return Err(CodecError::Unsupported(
+                "decoded AAC audio exceeds the native size budget".to_string(),
+            ));
+        }
+        pcm.extend_from_slice(&frame.pcm);
+    }
+    let sample_rate = sample_rate.ok_or_else(|| {
+        CodecError::Decode("HE-AAC sample rate missing".to_string())
+    })?;
+    if sample_rate != config.output_sample_rate {
+        return Err(CodecError::Decode(format!(
+            "HE-AAC decoded sample rate {sample_rate} does not match AudioSpecificConfig {}",
+            config.output_sample_rate
+        )));
+    }
+    let channels = channels.ok_or_else(|| {
+        CodecError::Decode("HE-AAC channel count missing".to_string())
+    })?;
+    if pcm.is_empty() {
+        return Err(CodecError::Decode(
+            "HE-AAC stream decoded no audio".to_string(),
+        ));
+    }
+    let skip = skip_samples.saturating_mul(usize::from(channels));
+    let start = skip.min(pcm.len());
+    let mut trimmed = pcm[start..].to_vec();
+    if let Some(trim_samples) = trim_samples {
+        let target = trim_samples.saturating_mul(usize::from(channels));
+        if target < trimmed.len() {
+            trimmed.truncate(target);
+        }
+    }
+    if trimmed.len() % usize::from(channels) != 0 {
+        trimmed.truncate(trimmed.len() - trimmed.len() % usize::from(channels));
+    }
+    AudioBuffer::new(sample_rate, channels, trimmed)
+}
+
 fn f32_to_i16(sample: f32) -> i16 {
     if !sample.is_finite() {
         return 0;
@@ -306,6 +511,10 @@ pub(crate) fn decode_aac_samples(
     skip_samples: usize,
     trim_samples: Option<usize>,
 ) -> Result<AudioBuffer, CodecError> {
+    let config = parse_aac_config(audio_specific_config)?;
+    if config.is_he_aac() {
+        return decode_heaac_samples(samples, &config, skip_samples, trim_samples);
+    }
     let mut decoder =
         AacDecoder::with_config_bytes(audio_specific_config).map_err(decode_error)?;
     let mut sample_rate: Option<u32> = None;
@@ -449,18 +658,7 @@ fn adts_channel_count(channel_configuration: u8) -> Option<u16> {
     }
 }
 
-/// Encode PCM16 audio as HE-AAC v1 (AAC-LC core + SBR) in an ADTS stream.
-///
-/// Supports mono and stereo at SBR output rates 16000, 22050, 24000, 32000,
-/// 44100, 48000, 64000, 88200, and 96000 Hz (subject to the encoder's SBR
-/// band tables) and a target bitrate of 8 through 192 kbps. Each ADTS frame
-/// carries the AAC-LC core rate and SBR is signalled implicitly in the fill
-/// element, as required for standard ADTS HE-AAC carriage. Output is
-/// deterministic for the same input. Empty input returns `InvalidFrame`;
-/// unsupported sample rates or channel counts return `Unsupported`; an
-/// out-of-range bitrate returns `Encode`. The encoder adds its normal priming
-/// delay; [`decode_heaac_adts`] returns every decoded SBR frame.
-pub fn encode_heaac_adts(audio: &AudioBuffer, bitrate_kbps: u32) -> Result<Vec<u8>, CodecError> {
+fn heaac_encoder(audio: &AudioBuffer, bitrate_kbps: u32) -> Result<HeAacEncoder, CodecError> {
     let channels = audio.channels();
     if channels != 1 && channels != 2 {
         return Err(CodecError::Unsupported(format!(
@@ -491,12 +689,27 @@ pub fn encode_heaac_adts(audio: &AudioBuffer, bitrate_kbps: u32) -> Result<Vec<u
     let bitrate = bitrate_kbps
         .checked_mul(1_000)
         .ok_or_else(|| CodecError::Encode("HE-AAC bitrate overflows".to_string()))?;
-    let mut encoder = HeAacEncoder::new(HeAacConfig::new(
+    HeAacEncoder::new(HeAacConfig::new(
         audio.sample_rate(),
         channels as u8,
         bitrate,
     ))
-    .map_err(map_heaac_encode_error)?;
+    .map_err(map_heaac_encode_error)
+}
+
+/// Encode PCM16 audio as HE-AAC v1 (AAC-LC core + SBR) in an ADTS stream.
+///
+/// Supports mono and stereo at SBR output rates 16000, 22050, 24000, 32000,
+/// 44100, 48000, 64000, 88200, and 96000 Hz (subject to the encoder's SBR
+/// band tables) and a target bitrate of 8 through 192 kbps. Each ADTS frame
+/// carries the AAC-LC core rate and SBR is signalled implicitly in the fill
+/// element, as required for standard ADTS HE-AAC carriage. Output is
+/// deterministic for the same input. Empty input returns `InvalidFrame`;
+/// unsupported sample rates or channel counts return `Unsupported`; an
+/// out-of-range bitrate returns `Encode`. The encoder adds its normal priming
+/// delay; [`decode_heaac_adts`] returns every decoded SBR frame.
+pub fn encode_heaac_adts(audio: &AudioBuffer, bitrate_kbps: u32) -> Result<Vec<u8>, CodecError> {
+    let mut encoder = heaac_encoder(audio, bitrate_kbps)?;
     let bytes = encoder
         .encode_all(audio.samples())
         .map_err(map_heaac_encode_error)?;
@@ -511,6 +724,96 @@ pub fn encode_heaac_adts(audio: &AudioBuffer, bitrate_kbps: u32) -> Result<Vec<u
         )));
     }
     Ok(bytes)
+}
+
+/// Encode PCM16 audio as raw HE-AAC v1 access units plus an explicit
+/// hierarchical SBR AudioSpecificConfig for M4A/MP4 `mp4a`/`esds` carriage.
+///
+/// Accepts the same mono/stereo inputs, SBR output rates, and 8..=192 kbps
+/// bitrate range as [`encode_heaac_adts`]. Each ADTS frame emitted by the
+/// encoder is stripped to its raw data block payload; the AudioSpecificConfig
+/// uses audioObjectType 5 with the core sample rate, extension (SBR) sample
+/// rate, and inner AAC-LC object type 2. The returned track has 2048 output
+/// samples per access unit and no edit-list trim (decoded PCM includes the
+/// encoder priming and flush frames, matching the ADTS API).
+pub(crate) fn encode_heaac_packets(
+    audio: &AudioBuffer,
+    bitrate_kbps: u32,
+) -> Result<AacEncoded, CodecError> {
+    let mut encoder = heaac_encoder(audio, bitrate_kbps)?;
+    let adts = encoder
+        .encode_all(audio.samples())
+        .map_err(map_heaac_encode_error)?;
+    if adts.is_empty() {
+        return Err(CodecError::Encode(
+            "HE-AAC encoder produced no access units".to_string(),
+        ));
+    }
+    if adts.len() > MAX_HEAAC_CODED_BYTES {
+        return Err(CodecError::Unsupported(format!(
+            "HE-AAC output exceeds the {MAX_HEAAC_CODED_BYTES}-byte limit"
+        )));
+    }
+    let mut packets = Vec::new();
+    let mut position = 0usize;
+    while position < adts.len() {
+        if adts.len() - position < 7 {
+            return Err(CodecError::Encode(
+                "HE-AAC encoder emitted a truncated ADTS frame".to_string(),
+            ));
+        }
+        let (header, payload_offset) = AdtsHeader::parse(&adts[position..])
+            .map_err(map_heaac_encode_error)?;
+        let frame_len = usize::from(header.aac_frame_length);
+        if frame_len < payload_offset {
+            return Err(CodecError::Encode(
+                "HE-AAC ADTS frame length is smaller than its header".to_string(),
+            ));
+        }
+        let frame_end = position
+            .checked_add(frame_len)
+            .ok_or_else(|| CodecError::Encode("HE-AAC frame offset overflows".to_string()))?;
+        if frame_end > adts.len() {
+            return Err(CodecError::Encode(
+                "HE-AAC encoder emitted a truncated ADTS frame".to_string(),
+            ));
+        }
+        let payload = &adts[position + payload_offset..frame_end];
+        if payload.is_empty() {
+            return Err(CodecError::Encode(
+                "HE-AAC encoder emitted an empty access unit".to_string(),
+            ));
+        }
+        if packets.len() >= MAX_HEAAC_FRAMES {
+            return Err(CodecError::Unsupported(format!(
+                "HE-AAC frame count exceeds the {MAX_HEAAC_FRAMES}-frame limit"
+            )));
+        }
+        packets.push(payload.to_vec());
+        position = frame_end;
+    }
+    if packets.is_empty() {
+        return Err(CodecError::Encode(
+            "HE-AAC encoder produced no access units".to_string(),
+        ));
+    }
+    let audio_specific_config = encoder.audio_specific_config(true);
+    let channels = audio.channels();
+    let bitrate = bitrate_kbps
+        .checked_mul(1_000)
+        .ok_or_else(|| CodecError::Encode("HE-AAC bitrate overflows".to_string()))?;
+    Ok(AacEncoded {
+        packets,
+        audio_specific_config,
+        sample_rate: audio.sample_rate(),
+        channels,
+        priming_samples: 0,
+        input_samples: (audio.samples().len() / usize::from(channels)) as u64,
+        bitrate,
+        samples_per_packet: 2048,
+        write_edit_list: false,
+        core_sample_rate: encoder.core_sample_rate(),
+    })
 }
 
 /// Decode an HE-AAC ADTS byte stream into PCM16 audio.
@@ -725,7 +1028,8 @@ pub(crate) fn probe_heaac_adts(bytes: &[u8]) -> Result<crate::MediaInfo, CodecEr
 #[cfg(test)]
 mod tests {
     use super::{
-        build_esds, decode_aac_samples, encode_aac, parse_esds_audio_specific_config,
+        build_esds, decode_aac_samples, encode_aac, encode_heaac_packets, parse_aac_config,
+        parse_esds_audio_specific_config,
     };
     use crate::AudioBuffer;
 
@@ -769,5 +1073,56 @@ mod tests {
     fn aac_rejects_bad_esds() {
         assert!(parse_esds_audio_specific_config(&[]).is_err());
         assert!(parse_esds_audio_specific_config(&[0x03, 0x80]).is_err());
+    }
+
+    #[test]
+    fn heaac_hierarchical_asc_parses_in_oxideav_and_rusty_aac() {
+        let mut samples = Vec::new();
+        for index in 0..9_600usize {
+            let phase = (index as f32 * 440.0 / 48_000.0 * std::f32::consts::TAU).sin();
+            samples.push((phase * 16000.0).round() as i16);
+        }
+        let audio = AudioBuffer::new(48_000, 1, samples).unwrap();
+        let encoded = encode_heaac_packets(&audio, 32).unwrap();
+        assert_eq!(encoded.sample_rate, 48_000);
+        assert_eq!(encoded.core_sample_rate, 24_000);
+        assert_eq!(encoded.samples_per_packet, 2048);
+        assert!(!encoded.write_edit_list);
+        assert!(!encoded.packets.is_empty());
+
+        let config = parse_aac_config(&encoded.audio_specific_config).unwrap();
+        assert_eq!(config.outer_aot, 5);
+        assert_eq!(config.core_aot, 2);
+        assert_eq!(config.core_sample_rate, 24_000);
+        assert_eq!(config.output_sample_rate, 48_000);
+        assert_eq!(config.channel_configuration, 1);
+        assert!(config.sbr_present);
+        assert!(!config.ps_present);
+        assert_eq!(config.profile_label(), "heaac_v1");
+
+        let (oxide_asc, _) =
+            oxideav_aac::asc::AudioSpecificConfig::parse(&encoded.audio_specific_config)
+                .unwrap();
+        assert_eq!(oxide_asc.outer_aot, 5);
+        assert_eq!(oxide_asc.aot, 2);
+        assert_eq!(oxide_asc.sample_rate, 24_000);
+        assert_eq!(oxide_asc.extension_sample_rate, Some(48_000));
+        assert!(oxide_asc.sbr_present);
+
+        let legacy =
+            rusty_aac::parse_audio_specific_config(&encoded.audio_specific_config).unwrap();
+        assert_eq!(legacy.object_type, 5);
+        assert_eq!(legacy.sample_rate, 24_000);
+        assert_eq!(legacy.channels, 1);
+        let full = rusty_aac::config::parse(&encoded.audio_specific_config).unwrap();
+        assert!(full.sbr);
+        assert_eq!(full.sample_rate, 24_000);
+        assert_eq!(full.ext_sample_rate, 48_000);
+
+        let esds = build_esds(&encoded.audio_specific_config, encoded.bitrate);
+        assert_eq!(
+            parse_esds_audio_specific_config(&esds).unwrap(),
+            encoded.audio_specific_config
+        );
     }
 }
