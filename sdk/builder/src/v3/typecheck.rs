@@ -13,8 +13,10 @@ use crate::metadata::{
 
 pub const MAX_LOCALS_PER_PASS: usize = 256;
 pub const MAX_BUFFERS: usize = 32;
+pub const MAX_STATES: usize = 32;
 pub const MAX_BUFFER_SIZE: usize = 4096;
 pub const MAX_TOTAL_BUFFER_FLOATS: usize = 65536;
+pub const MAX_TOTAL_STATE_FLOATS: usize = 65536;
 pub const MAX_FUNCTIONS: usize = 32;
 pub const MAX_PASSES: usize = 8;
 
@@ -46,6 +48,7 @@ impl VType {
 /// Fully typed v3 audio program.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypedAudioProgram {
+    pub states: Vec<TypedState>,
     pub buffers: Vec<TypedBuffer>,
     pub functions: Vec<TypedFunction>,
     pub statements: Vec<TypedStmt>,
@@ -59,6 +62,7 @@ pub struct TypedAudioProgram {
 pub struct TypedProgram {
     pub output: PassFormat,
     pub output_decl: TypedOutputDecl,
+    pub states: Vec<TypedState>,
     pub buffers: Vec<TypedBuffer>,
     pub functions: Vec<TypedFunction>,
     pub passes: Vec<TypedPass>,
@@ -78,6 +82,12 @@ pub struct TypedOutputDecl {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypedBuffer {
+    pub name: String,
+    pub size: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypedState {
     pub name: String,
     pub size: usize,
 }
@@ -137,6 +147,7 @@ pub enum TypedTarget {
     Channel(u8),
     AudioOut,
     Buffer { buffer: usize, index: TypedExpr },
+    State { state: usize, index: TypedExpr },
 }
 
 /// Typed expression with its type.
@@ -377,6 +388,10 @@ pub enum TypedExprKind {
         buffer: usize,
         index: Box<TypedExpr>,
     },
+    StateRead {
+        state: usize,
+        index: Box<TypedExpr>,
+    },
     Math {
         func: BuiltinFn,
         args: Vec<TypedExpr>,
@@ -406,6 +421,117 @@ struct FunctionSig {
     param_count: usize,
     ret: Option<VType>,
     output_safe: bool,
+}
+
+fn typecheck_state_declarations(
+    program: &Program,
+    metadata: &EffectMetadata,
+    buffers: &[TypedBuffer],
+) -> Result<Vec<TypedState>, DslError> {
+    if !metadata.is_v3() {
+        if let Some(first) = program.states.first() {
+            return Err(DslError::new(
+                "`state` declarations require plugin schema `ninocut.plugin/v3`",
+                first.line,
+                first.column,
+            ));
+        }
+        if metadata.state_bytes != 0 {
+            return Err(DslError::new(
+                "manifest effect.state_bytes requires plugin schema `ninocut.plugin/v3`",
+                1,
+                1,
+            ));
+        }
+        return Ok(Vec::new());
+    }
+    if program.states.len() > MAX_STATES {
+        let decl = &program.states[MAX_STATES];
+        return Err(DslError::new(
+            format!(
+                "program declares {} state arrays; at most {MAX_STATES} are allowed",
+                program.states.len()
+            ),
+            decl.line,
+            decl.column,
+        ));
+    }
+    let mut states: Vec<TypedState> = Vec::with_capacity(program.states.len());
+    let mut total_state_floats: usize = 0;
+    for decl in &program.states {
+        if decl.name.is_empty() {
+            return Err(DslError::new(
+                "state name must not be empty",
+                decl.line,
+                decl.column,
+            ));
+        }
+        if states.iter().any(|existing| existing.name == decl.name) {
+            return Err(DslError::new(
+                format!("duplicate state `{}`", decl.name),
+                decl.line,
+                decl.column,
+            ));
+        }
+        if buffers.iter().any(|buffer| buffer.name == decl.name) {
+            return Err(DslError::new(
+                format!(
+                    "state `{}` conflicts with a buffer of the same name",
+                    decl.name
+                ),
+                decl.line,
+                decl.column,
+            ));
+        }
+        if decl.size == 0 || decl.size > MAX_BUFFER_SIZE {
+            return Err(DslError::new(
+                format!(
+                    "state `{}` size must be in 1..={MAX_BUFFER_SIZE}",
+                    decl.name
+                ),
+                decl.line,
+                decl.column,
+            ));
+        }
+        total_state_floats = total_state_floats.saturating_add(decl.size);
+        if total_state_floats > MAX_TOTAL_STATE_FLOATS {
+            return Err(DslError::new(
+                format!("total state size exceeds {MAX_TOTAL_STATE_FLOATS} floats"),
+                decl.line,
+                decl.column,
+            ));
+        }
+        states.push(TypedState {
+            name: decl.name.clone(),
+            size: decl.size,
+        });
+    }
+    let expected_bytes = total_state_floats.saturating_mul(4);
+    let manifest_bytes = metadata.state_bytes as usize;
+    if manifest_bytes != expected_bytes {
+        let (line, column) = program
+            .states
+            .first()
+            .map(|decl| (decl.line, decl.column))
+            .unwrap_or((1, 1));
+        let message = if total_state_floats == 0 {
+            format!(
+                "manifest effect.state_bytes is {} but the program declares no `state` arrays (expected 0)",
+                metadata.state_bytes
+            )
+        } else if metadata.state_bytes == 0 {
+            format!(
+                "manifest effect.state_bytes is missing (0) but the program declares {expected_bytes} state bytes (4 * {total_state_floats} state floats)"
+            )
+        } else {
+            format!(
+                "manifest effect.state_bytes ({}) does not match the program's {expected_bytes} state bytes (4 * {total_state_floats} state floats)",
+                metadata.state_bytes
+            )
+        };
+        return Err(DslError::new(message, line, column));
+    }
+    Ok(states)
 }
 
 /// Type-checks and lowers a parsed v3 program using the manifest metadata.
@@ -482,6 +608,7 @@ pub fn typecheck(program: &Program, metadata: &EffectMetadata) -> Result<TypedPr
             size: decl.size,
         });
     }
+    let typed_states = typecheck_state_declarations(program, metadata, &buffers)?;
 
     if program.functions.len() > MAX_FUNCTIONS {
         let decl = &program.functions[MAX_FUNCTIONS];
@@ -568,6 +695,7 @@ pub fn typecheck(program: &Program, metadata: &EffectMetadata) -> Result<TypedPr
             let mut checker = Checker::new(
                 metadata,
                 &buffers,
+                &typed_states,
                 &function_map,
                 &sigs_snapshot,
                 &empty_pass_names,
@@ -637,6 +765,7 @@ pub fn typecheck(program: &Program, metadata: &EffectMetadata) -> Result<TypedPr
             let mut checker = Checker::new_output(
                 metadata,
                 &buffers,
+                &typed_states,
                 &function_map,
                 &sigs,
                 &empty_pass_names,
@@ -716,6 +845,7 @@ pub fn typecheck(program: &Program, metadata: &EffectMetadata) -> Result<TypedPr
         let mut checker = Checker::new(
             metadata,
             &buffers,
+            &typed_states,
             &function_map,
             &sigs,
             &pass_names,
@@ -740,6 +870,7 @@ pub fn typecheck(program: &Program, metadata: &EffectMetadata) -> Result<TypedPr
     Ok(TypedProgram {
         output: output_format,
         output_decl,
+        states: typed_states,
         buffers,
         functions,
         passes: typed_passes,
@@ -834,6 +965,7 @@ pub fn typecheck_audio(
             size: decl.size,
         });
     }
+    let typed_states = typecheck_state_declarations(program, metadata, &buffers)?;
 
     if program.functions.len() > MAX_FUNCTIONS {
         let decl = &program.functions[MAX_FUNCTIONS];
@@ -918,6 +1050,7 @@ pub fn typecheck_audio(
         let mut checker = Checker::new_audio(
             metadata,
             &buffers,
+            &typed_states,
             &function_map,
             &sigs_snapshot,
             &empty_pass_names,
@@ -942,6 +1075,7 @@ pub fn typecheck_audio(
     let mut checker = Checker::new_audio(
         metadata,
         &buffers,
+        &typed_states,
         &function_map,
         &sigs,
         &empty_pass_names,
@@ -953,6 +1087,7 @@ pub fn typecheck_audio(
     let local_types = checker.local_types;
     let total_locals = local_types.len();
     Ok(TypedAudioProgram {
+        states: typed_states,
         buffers,
         functions,
         statements,
@@ -1209,6 +1344,7 @@ fn is_reserved_function_name(name: &str) -> bool {
 struct Checker<'a> {
     metadata: &'a EffectMetadata,
     buffers: &'a [TypedBuffer],
+    state_arrays: &'a [TypedState],
     function_map: &'a BTreeMap<String, usize>,
     function_sigs: &'a [FunctionSig],
     pass_names: &'a BTreeMap<String, usize>,
@@ -1226,6 +1362,7 @@ impl<'a> Checker<'a> {
     fn new(
         metadata: &'a EffectMetadata,
         buffers: &'a [TypedBuffer],
+        state_arrays: &'a [TypedState],
         function_map: &'a BTreeMap<String, usize>,
         function_sigs: &'a [FunctionSig],
         pass_names: &'a BTreeMap<String, usize>,
@@ -1235,6 +1372,7 @@ impl<'a> Checker<'a> {
         Self::new_mode(
             metadata,
             buffers,
+            state_arrays,
             function_map,
             function_sigs,
             pass_names,
@@ -1248,6 +1386,7 @@ impl<'a> Checker<'a> {
     fn new_output(
         metadata: &'a EffectMetadata,
         buffers: &'a [TypedBuffer],
+        state_arrays: &'a [TypedState],
         function_map: &'a BTreeMap<String, usize>,
         function_sigs: &'a [FunctionSig],
         pass_names: &'a BTreeMap<String, usize>,
@@ -1255,6 +1394,7 @@ impl<'a> Checker<'a> {
         Self::new_mode(
             metadata,
             buffers,
+            state_arrays,
             function_map,
             function_sigs,
             pass_names,
@@ -1269,6 +1409,7 @@ impl<'a> Checker<'a> {
     fn new_audio(
         metadata: &'a EffectMetadata,
         buffers: &'a [TypedBuffer],
+        state_arrays: &'a [TypedState],
         function_map: &'a BTreeMap<String, usize>,
         function_sigs: &'a [FunctionSig],
         pass_names: &'a BTreeMap<String, usize>,
@@ -1278,6 +1419,7 @@ impl<'a> Checker<'a> {
         Self::new_mode(
             metadata,
             buffers,
+            state_arrays,
             function_map,
             function_sigs,
             pass_names,
@@ -1292,6 +1434,7 @@ impl<'a> Checker<'a> {
     fn new_mode(
         metadata: &'a EffectMetadata,
         buffers: &'a [TypedBuffer],
+        state_arrays: &'a [TypedState],
         function_map: &'a BTreeMap<String, usize>,
         function_sigs: &'a [FunctionSig],
         pass_names: &'a BTreeMap<String, usize>,
@@ -1303,6 +1446,7 @@ impl<'a> Checker<'a> {
         Self {
             metadata,
             buffers,
+            state_arrays,
             function_map,
             function_sigs,
             pass_names,
@@ -1374,6 +1518,12 @@ impl<'a> Checker<'a> {
         self.buffers
             .iter()
             .position(|buffer| buffer.name == name)
+    }
+
+    fn state_index(&self, name: &str) -> Option<usize> {
+        self.state_arrays
+            .iter()
+            .position(|state| state.name == name)
     }
 
     fn param_index(&self, name: &str, line: usize, column: usize) -> Result<usize, DslError> {
@@ -1453,6 +1603,13 @@ impl<'a> Checker<'a> {
                         *name_column,
                     ));
                 }
+                if self.state_index(name).is_some() {
+                    return Err(DslError::new(
+                        format!("cannot declare local `{name}`: name is a state array"),
+                        *name_line,
+                        *name_column,
+                    ));
+                }
                 if let Some(scope) = self.scopes.last() {
                     if scope.contains_key(name) {
                         return Err(DslError::new(
@@ -1506,27 +1663,43 @@ impl<'a> Checker<'a> {
                         column: target_column,
                         index,
                     } => {
-                        let Some(buffer) = self.buffer_index(name) else {
+                        let checked_index = self.check_expr(index)?;
+                        if let Some(buffer) = self.buffer_index(name) {
+                            if checked_index.ty != VType::Float {
+                                return Err(DslError::new(
+                                    format!(
+                                        "buffer index must be a float, found {}",
+                                        checked_index.ty.name()
+                                    ),
+                                    index.line,
+                                    index.column,
+                                ));
+                            }
+                            TypedTarget::Buffer {
+                                buffer,
+                                index: checked_index,
+                            }
+                        } else if let Some(state) = self.state_index(name) {
+                            if checked_index.ty != VType::Float {
+                                return Err(DslError::new(
+                                    format!(
+                                        "state index must be a float, found {}",
+                                        checked_index.ty.name()
+                                    ),
+                                    index.line,
+                                    index.column,
+                                ));
+                            }
+                            TypedTarget::State {
+                                state,
+                                index: checked_index,
+                            }
+                        } else {
                             return Err(DslError::new(
                                 format!("unknown buffer `{name}`"),
                                 *target_line,
                                 *target_column,
                             ));
-                        };
-                        let checked_index = self.check_expr(index)?;
-                        if checked_index.ty != VType::Float {
-                            return Err(DslError::new(
-                                format!(
-                                    "buffer index must be a float, found {}",
-                                    checked_index.ty.name()
-                                ),
-                                index.line,
-                                index.column,
-                            ));
-                        }
-                        TypedTarget::Buffer {
-                            buffer,
-                            index: checked_index,
                         }
                     }
                 };
@@ -1695,6 +1868,13 @@ impl<'a> Checker<'a> {
                 column,
             ));
         }
+        if self.state_index(name).is_some() {
+            return Err(DslError::new(
+                format!("cannot assign to state array `{name}`; use `{name}[index]`"),
+                line,
+                column,
+            ));
+        }
         Err(DslError::new(
             format!("unknown variable `{name}`; declare it with `let` before assigning"),
             line,
@@ -1734,7 +1914,8 @@ impl<'a> Checker<'a> {
             }
             TypedTarget::Channel(_)
             | TypedTarget::AudioOut
-            | TypedTarget::Buffer { .. } => {
+            | TypedTarget::Buffer { .. }
+            | TypedTarget::State { .. } => {
                 if value.ty != VType::Float {
                     return Err(DslError::new(
                         format!(
@@ -1853,37 +2034,63 @@ impl<'a> Checker<'a> {
             }
             ExprKind::BufferIndex { name, index } => {
                 if self.output_mode {
+                    if self.state_index(name).is_some() {
+                        return Err(DslError::new(
+                            "state reads cannot be used in `output` expressions",
+                            expr.line,
+                            expr.column,
+                        ));
+                    }
                     return Err(DslError::new(
                         "buffer reads cannot be used in `output` expressions",
                         expr.line,
                         expr.column,
                     ));
                 }
-                let Some(buffer) = self.buffer_index(name) else {
-                    return Err(DslError::new(
-                        format!("unknown buffer `{name}`"),
-                        expr.line,
-                        expr.column,
-                    ));
-                };
                 let checked_index = self.check_expr(index)?;
-                if checked_index.ty != VType::Float {
-                    return Err(DslError::new(
-                        format!(
-                            "buffer index must be a float, found {}",
-                            checked_index.ty.name()
-                        ),
-                        index.line,
-                        index.column,
-                    ));
+                if let Some(buffer) = self.buffer_index(name) {
+                    if checked_index.ty != VType::Float {
+                        return Err(DslError::new(
+                            format!(
+                                "buffer index must be a float, found {}",
+                                checked_index.ty.name()
+                            ),
+                            index.line,
+                            index.column,
+                        ));
+                    }
+                    return Ok(TypedExpr {
+                        kind: TypedExprKind::BufferRead {
+                            buffer,
+                            index: Box::new(checked_index),
+                        },
+                        ty: VType::Float,
+                    });
                 }
-                Ok(TypedExpr {
-                    kind: TypedExprKind::BufferRead {
-                        buffer,
-                        index: Box::new(checked_index),
-                    },
-                    ty: VType::Float,
-                })
+                if let Some(state) = self.state_index(name) {
+                    if checked_index.ty != VType::Float {
+                        return Err(DslError::new(
+                            format!(
+                                "state index must be a float, found {}",
+                                checked_index.ty.name()
+                            ),
+                            index.line,
+                            index.column,
+                        ));
+                    }
+                    return Ok(TypedExpr {
+                        kind: TypedExprKind::StateRead {
+                            state,
+                            index: Box::new(checked_index),
+                        },
+                        ty: VType::Float,
+                    });
+                }
+                Err(DslError::new(
+                    format!("unknown buffer `{name}`"),
+                    expr.line,
+                    expr.column,
+                ))
             }
             ExprKind::Unary { op, operand } => {
                 let checked = self.check_expr(operand)?;
@@ -2885,6 +3092,7 @@ fn typed_expr_output_safe(expr: &TypedExpr, sigs: &[FunctionSig]) -> bool {
         | TypedExprKind::DataU8 { .. }
         | TypedExprKind::DataF32 { .. }
         | TypedExprKind::DataLen { .. }
-        | TypedExprKind::BufferRead { .. } => false,
+        | TypedExprKind::BufferRead { .. }
+        | TypedExprKind::StateRead { .. } => false,
     }
 }

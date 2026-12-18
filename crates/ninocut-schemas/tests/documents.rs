@@ -599,6 +599,7 @@ fn fixture_manifest() -> PluginManifest {
             name: "Blur".to_string(),
             description: "Gaussian blur".to_string(),
             media: ninocut_plugins::manifest::EffectMedia::Image,
+            state_bytes: 0,
             params: vec![EffectParam {
                 name: "radius".to_string(),
                 param_type: "float".to_string(),

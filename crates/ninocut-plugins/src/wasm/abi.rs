@@ -89,11 +89,19 @@ pub const RESULT_DESCRIPTOR_SIZE_V2: usize = 40;
 /// Size of the ABI v2 context in bytes.
 pub const CONTEXT_SIZE_V2: usize = 96;
 /// Size of the audio effect context in bytes.
-pub const AUDIO_CONTEXT_SIZE: usize = 64;
+pub const AUDIO_CONTEXT_SIZE: usize = 96;
 /// Alias for the audio effect context size.
 pub const CONTEXT_SIZE_AUDIO: usize = AUDIO_CONTEXT_SIZE;
 /// Size of the audio effect result descriptor in bytes.
 pub const AUDIO_RESULT_DESCRIPTOR_SIZE: usize = 32;
+/// ABI v2 context offset of the host-allocated state pointer (`u32`).
+pub const STATE_PTR_OFFSET: usize = 64;
+/// ABI v2 context offset of the state buffer length in bytes (`u32`).
+pub const STATE_LEN_OFFSET: usize = 68;
+/// ABI v2 context offset of the state flags word (`u32`).
+pub const STATE_FLAGS_OFFSET: usize = 72;
+/// State flag bit: the instance has not yet run since load or reset.
+pub const STATE_FLAG_FRESH_ZERO: u32 = 1;
 /// Alias for the audio effect result descriptor size.
 pub const RESULT_DESCRIPTOR_SIZE_AUDIO: usize = AUDIO_RESULT_DESCRIPTOR_SIZE;
 /// Audio output format code: interleaved f32 PCM.

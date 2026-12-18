@@ -36,6 +36,8 @@ pub const MAX_SKILL_FILE_BYTES: u64 = 256 * 1024;
 pub const MAX_SKILL_TOTAL_BYTES: u64 = 1024 * 1024;
 /// Maximum size of a v3 parameter blob.
 pub const MAX_PARAM_BLOB_BYTES: usize = 1024 * 1024;
+/// Maximum size of a v3 persistent plugin state buffer.
+pub const MAX_STATE_BYTES: u32 = 1_048_576;
 /// Maximum number of declared extra effect inputs.
 pub const MAX_EFFECT_INPUTS: usize = 16;
 
@@ -45,6 +47,10 @@ fn default_true() -> bool {
 
 fn is_true(value: &bool) -> bool {
     *value
+}
+
+fn is_zero_state_bytes(value: &u32) -> bool {
+    *value == 0
 }
 
 fn default_output_formats() -> Vec<OutputFormat> {
@@ -117,6 +123,9 @@ pub struct EffectMetadata {
     /// Media kind for v3 manifests. Omitted/legacy manifests are image effects.
     #[serde(default, skip_serializing_if = "is_image_media")]
     pub media: EffectMedia,
+    /// Persistent per-instance state buffer size in bytes (v3 only, default 0).
+    #[serde(default, skip_serializing_if = "is_zero_state_bytes")]
+    pub state_bytes: u32,
     #[serde(default)]
     pub params: Vec<EffectParam>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -314,6 +323,11 @@ impl PluginManifest {
                     "plugin metadata schema `ninocut.plugin/v2` does not support audio effects",
                 ));
             }
+            if self.effect.state_bytes != 0 {
+                return Err(PluginError::invalid(
+                    "plugin metadata schema `ninocut.plugin/v2` does not support `effect.state_bytes`",
+                ));
+            }
             if !self.skills.is_empty() {
                 return Err(PluginError::invalid(
                     "plugin metadata schema `ninocut.plugin/v2` does not support `skills`",
@@ -328,6 +342,12 @@ impl PluginManifest {
                 ));
             }
             return self.validate_v2_params();
+        }
+        if self.effect.state_bytes > MAX_STATE_BYTES {
+            return Err(PluginError::invalid(format!(
+                "effect.state_bytes ({}) exceeds the maximum of {MAX_STATE_BYTES} bytes (1 MiB)",
+                self.effect.state_bytes
+            )));
         }
         self.validate_skills()?;
         if self.effect.params.len() > MAX_EFFECT_PARAMS_V3 {
@@ -1862,7 +1882,7 @@ mod tests {
     use super::{
         validate_skill_path, validate_wasm_header, EffectMedia, EffectMetadata, EffectParam,
         InputRole, InputSpec, OutputDimensions, OutputFormat, OutputSpec, PluginManifest,
-        PresetSpec, PLUGIN_SCHEMA, PLUGIN_SCHEMA_V3,
+        PresetSpec, MAX_STATE_BYTES, PLUGIN_SCHEMA, PLUGIN_SCHEMA_V3,
     };
 
     fn float_param(name: &str, default: &str) -> EffectParam {
@@ -1913,6 +1933,7 @@ mod tests {
                 name: "Brightness".to_string(),
                 description: String::new(),
                 media: EffectMedia::Image,
+                state_bytes: 0,
                 params: vec![float_param("brightness", "0.0")],
                 inputs: Vec::new(),
                 output: None,
@@ -2020,6 +2041,48 @@ mod tests {
         let error = PluginManifest::from_json(&legacy_value.to_string())
             .expect_err("v2 audio json rejected");
         assert!(error.to_string().contains("audio"));
+    }
+
+    #[test]
+    fn validates_v3_state_bytes_defaults_limits_and_v2_rejection() {
+        let default = valid_v3_manifest();
+        assert_eq!(default.effect.state_bytes, 0);
+        let json = serde_json::to_string(&default).expect("serialize default state");
+        assert!(!json.contains("state_bytes"));
+
+        let mut image = valid_v3_manifest();
+        image.effect.state_bytes = MAX_STATE_BYTES;
+        image.validate().expect("max v3 image state accepted");
+        let json = serde_json::to_string(&image).expect("serialize state bytes");
+        assert!(json.contains("\"state_bytes\":1048576"));
+        let parsed = PluginManifest::from_json(&json).expect("parse state bytes");
+        assert_eq!(parsed.effect.state_bytes, MAX_STATE_BYTES);
+
+        let mut audio = valid_v3_manifest();
+        audio.effect.media = EffectMedia::Audio;
+        audio.effect.inputs.clear();
+        audio.effect.state_bytes = 64;
+        audio.validate().expect("v3 audio state accepted");
+
+        let raw = serde_json::to_string(&valid_manifest()).expect("legacy json");
+        let mut value: serde_json::Value = serde_json::from_str(&raw).expect("legacy value");
+        value["effect"]["state_bytes"] = json!(MAX_STATE_BYTES + 1);
+        let error = PluginManifest::from_json(&value.to_string())
+            .expect_err("state_bytes above limit rejected");
+        assert!(error.to_string().contains("state_bytes"));
+
+        value["effect"]["state_bytes"] = json!(4);
+        let error = PluginManifest::from_json(&value.to_string())
+            .expect_err("v2 nonzero state_bytes rejected");
+        assert!(error.to_string().contains("v2") && error.to_string().contains("state_bytes"));
+
+        value["effect"]["state_bytes"] = json!(-1);
+        assert!(PluginManifest::from_json(&value.to_string()).is_err());
+
+        value["effect"]["state_bytes"] = json!(0);
+        let legacy = PluginManifest::from_json(&value.to_string())
+            .expect("v2 default state_bytes accepted");
+        assert_eq!(legacy.effect.state_bytes, 0);
     }
 
     #[test]

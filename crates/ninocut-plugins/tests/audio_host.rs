@@ -169,12 +169,12 @@ fn frees_output_params_input_context_in_reverse_order() {
         })
         .expect("run tracing audio effect");
     assert_samples(&output.interleaved, &input);
-    // context 1024 (64 bytes) -> input 1088 (16 bytes) -> params 1104 (4 bytes)
-    // -> guest output 1108 (16 bytes); reverse free order output, params,
-    // input, context.
+    // context 1024 (96 bytes) -> params 1120 (4 bytes) -> input 1124 (16 bytes)
+    // -> guest output 1140 (16 bytes); reverse free order output, input,
+    // params, context.
     assert_eq!(
         effect.trace(),
-        &[(2, 1108), (2, 1104), (2, 1088), (2, 1024)]
+        &[(2, 1140), (2, 1124), (2, 1120), (2, 1024)]
     );
 }
 
@@ -420,4 +420,79 @@ fn traps_and_fuel_exhaustion_poison_audio_instances() {
         .expect_err("endless audio loop must exhaust fuel");
     assert_eq!(error.code(), "plugin.fuel_exhausted");
     assert!(looping.is_poisoned());
+}
+
+#[test]
+fn audio_state_persists_resets_and_frees_in_reverse_order() {
+    let mut manifest = common::v3_audio_manifest("com.example.audio-state", Vec::new());
+    manifest.effect.state_bytes = 4;
+    let fixture = common::fixture_with_manifest(
+        "audio-state",
+        manifest,
+        common::AUDIO_STATE_WAT,
+    );
+    let mut effect = host().load(&fixture.plugin).expect("load audio state plugin");
+    assert_eq!(effect.state_len(), 4);
+    let input = [0.0f32, 0.0];
+    let run = |effect: &mut ninocut_plugins::WasmEffect, params: &[u8]| {
+        effect.run_audio(&AudioEffectInput {
+            sample_rate: 48_000,
+            channels: 2,
+            interleaved: &input,
+            params,
+        })
+    };
+
+    let first = run(&mut effect, &[0]).expect("first audio run");
+    assert_samples(&first.interleaved, &[1.0, 1.0]);
+    // Context 96 at 4096 (ends 4192), params 1 at 4192 (ends 4196), input
+    // 8 bytes at 4196 (ends 4204), state 4 at 4204 (ends 4208), guest output
+    // 8 at 4208 (ends 4216); reverse free order output, state, input, params,
+    // context.
+    assert_eq!(
+        effect.trace(),
+        &[
+            (1, 1),
+            (3, 4),
+            (4, 4204),
+            (5, 0),
+            (2, 4208),
+            (2, 4204),
+            (2, 4196),
+            (2, 4192),
+            (2, 4096),
+        ]
+    );
+
+    let mark = effect.trace().len();
+    let second = run(&mut effect, &[0]).expect("second audio run");
+    assert_samples(&second.interleaved, &[2.0, 2.0]);
+    let trace = &effect.trace()[mark..];
+    assert_eq!(trace[0], (1, 0));
+    assert_eq!(trace[1], (3, 4));
+    assert_eq!(trace[3], (5, 1));
+
+    effect.reset_state();
+    let mark = effect.trace().len();
+    let after_reset = run(&mut effect, &[0]).expect("audio run after reset");
+    assert_samples(&after_reset.interleaved, &[1.0, 1.0]);
+    let trace = &effect.trace()[mark..];
+    assert_eq!(trace[0], (1, 1));
+    assert_eq!(trace[3], (5, 0));
+
+    let error = run(&mut effect, &[1]).expect_err("audio guest failure");
+    assert_eq!(error.code(), "plugin.guest_failure");
+    match error {
+        HostError::GuestFailure { status, .. } => assert_eq!(status, 9),
+        other => panic!("unexpected error: {other:?}"),
+    }
+    assert!(!effect.is_poisoned());
+    let after_failure = run(&mut effect, &[0]).expect("audio run after failure");
+    assert_samples(&after_failure.interleaved, &[2.0, 2.0]);
+
+    let error = run(&mut effect, &[2]).expect_err("audio guest trap");
+    assert_eq!(error.code(), "plugin.trap");
+    assert!(effect.is_poisoned());
+    let error = run(&mut effect, &[0]).expect_err("poisoned audio instance");
+    assert_eq!(error.code(), "plugin.poisoned");
 }

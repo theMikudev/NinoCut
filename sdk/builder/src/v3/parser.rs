@@ -2,7 +2,7 @@
 
 use super::ast::{
     AssignOp, AssignTarget, AudioDecl, BinaryOp, Block, BufferDecl, Expr, ExprKind, FunctionDecl,
-    OutputDecl, PassDecl, PassFormat, Program, Stmt, UnaryOp,
+    OutputDecl, PassDecl, PassFormat, Program, StateDecl, Stmt, UnaryOp,
 };
 use super::lexer::{tokenize, Token, TokenKind};
 use crate::dsl::DslError;
@@ -100,6 +100,7 @@ impl Parser {
 
     fn parse_program(&mut self) -> Result<Program, DslError> {
         let mut output = None;
+        let mut states = Vec::new();
         let mut buffers = Vec::new();
         let mut functions = Vec::new();
         let mut passes = Vec::new();
@@ -134,6 +135,51 @@ impl Parser {
                         ));
                     }
                     output = Some(declaration);
+                }
+                TokenKind::State => {
+                    let (line, column) = self.current_position();
+                    self.bump();
+                    let (name, name_line, name_column) =
+                        self.expect_identifier("state name after `state`")?;
+                    self.expect(TokenKind::LBracket, "`[` after state name")?;
+                    let number_token = self.bump();
+                    let (size_line, size_column) = (number_token.line, number_token.column);
+                    let size = match number_token.kind {
+                        TokenKind::Number(value)
+                            if value.is_finite()
+                                && value.fract() == 0.0
+                                && value >= 1.0
+                                && value <= 4096.0 =>
+                        {
+                            value as usize
+                        }
+                        TokenKind::Number(_) => {
+                            return Err(DslError::new(
+                                "state size must be an integer literal in 1..=4096",
+                                size_line,
+                                size_column,
+                            ));
+                        }
+                        other => {
+                            return Err(DslError::new(
+                                format!(
+                                    "state size must be an integer literal in 1..=4096, found {}",
+                                    other.describe()
+                                ),
+                                size_line,
+                                size_column,
+                            ));
+                        }
+                    };
+                    self.expect(TokenKind::RBracket, "`]` after state size")?;
+                    self.expect(TokenKind::Semicolon, "`;` after `state` declaration")?;
+                    let _ = (name_line, name_column);
+                    states.push(StateDecl {
+                        name,
+                        size,
+                        line,
+                        column,
+                    });
                 }
                 TokenKind::Buffer => {
                     let (line, column) = self.current_position();
@@ -264,7 +310,7 @@ impl Parser {
                     let (line, column) = self.current_position();
                     return Err(DslError::new(
                         format!(
-                            "expected top-level declaration (`output`, `buffer`, `fn`, `pass`, `shader`, `audio`), found {}",
+                            "expected top-level declaration (`output`, `state`, `buffer`, `fn`, `pass`, `shader`, `audio`), found {}",
                             other.describe()
                         ),
                         line,
@@ -276,6 +322,7 @@ impl Parser {
 
         Ok(Program {
             output,
+            states,
             buffers,
             functions,
             passes,
