@@ -161,7 +161,10 @@ current release version.
   per-pixel depth, alpha modes, skinning/hierarchy/cameras/near clipping,
   warning parity (2 code values opaque, 3 blended), real GPU occlusion-derived
   `triangles_rasterized`, deterministic CPU-classified `triangles_clipped`,
-  and explicit unavailable-zero `fragments_written`/`triangles_culled`; Windows
+  deterministic GPU `triangles_culled` matching CPU parity (clip/projection
+  classifier plus occlusion queries), and explicit unavailable-zero
+  `fragments_written` (DX12/WARP lacks pipeline statistics; occlusion queries
+  are boolean only); Windows
   WARP and Linux Mesa lavapipe (`NINOCUT_REQUIRE_GPU=1` + required GPU smoke
   tests) are exercised in CI.
 - **Native codecs:** PNG/APNG sequences, animated GIF, lossless/lossy/animated

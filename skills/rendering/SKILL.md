@@ -323,9 +323,10 @@ region-sized canvas/intermediate/final/readback resources with bounded effect
 scratch (content bounds + kernel reach); nested effect groups whose scratch
 cannot be bounded from content alone remain full-target scratch and composite
 only the requested region. Failures/fallbacks report `partial_render_fallback`.
-3D GPU reports real occlusion-query-derived `triangles_rasterized` and
-deterministic CPU-classified `triangles_clipped`; `fragments_written` and
-`triangles_culled` stay 0 as explicitly unavailable counters. CI runs Windows
+3D GPU reports real occlusion-query-derived `triangles_rasterized`,
+deterministic shared-classifier `triangles_clipped`, and deterministic
+`triangles_culled` (clip/projection + occlusion queries, CPU parity);
+`fragments_written` stays 0 as an explicitly unavailable counter. CI runs Windows
 WARP and Linux Mesa lavapipe (`NINOCUT_REQUIRE_GPU=1` + required smoke tests).
 
 | Situation | Basis | Guidance |

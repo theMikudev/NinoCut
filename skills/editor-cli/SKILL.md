@@ -1150,8 +1150,9 @@ with bounded effect scratch (nested unbounded effect groups still allocate
 full-target scratch and composite only the requested region), so it is exact
 and avoids full-frame work except that nested case; fallbacks report
 `partial_render_fallback`. 3D GPU reports real occlusion-derived
-`triangles_rasterized` and deterministic CPU-classified `triangles_clipped`;
-`fragments_written`/`triangles_culled` remain unavailable (0); CI uses Windows
+`triangles_rasterized`, deterministic shared-classifier `triangles_clipped`,
+and deterministic `triangles_culled` (clip/projection + occlusion queries, CPU
+parity); `fragments_written` remains unavailable (0); CI uses Windows
 WARP and Linux Mesa lavapipe (`NINOCUT_REQUIRE_GPU=1` + required smoke tests).
 
 ### Linear-light compositing (important for opacity/colors)
@@ -1782,9 +1783,10 @@ kernel reach, and only nested effect groups whose scratch cannot be bounded
 from content alone still allocate full-target scratch and composite the
 requested region. GPU region output is exact and avoids full-frame work except
 that nested scratch case. Failures/fallbacks report `partial_render_fallback`.
-3D GPU reports real occlusion-query-derived `triangles_rasterized` and
-deterministic CPU-classified `triangles_clipped`; `fragments_written` and
-`triangles_culled` remain explicitly unavailable (0). CI exercises Windows
+3D GPU reports real occlusion-query-derived `triangles_rasterized`,
+deterministic shared-classifier `triangles_clipped`, and deterministic
+`triangles_culled` (clip/projection + occlusion queries, CPU parity);
+`fragments_written` remains explicitly unavailable (0). CI exercises Windows
 WARP and Linux Mesa lavapipe software Vulkan with `NINOCUT_REQUIRE_GPU=1` and
 required GPU smoke tests.
 

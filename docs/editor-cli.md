@@ -1648,16 +1648,19 @@ textures (base color, metallic-roughness, normal, occlusion, emissive),
 directional/point/spot lights, per-pixel depth testing, alpha modes
 (opaque/mask/blend), double-sided/culling, skinning, node hierarchy, cameras
 and near clipping, and reports the same warning set as the CPU rasterizer.
-Visibility counters reflect ADR 0032: one draw per triangle is wrapped in
-hardware occlusion queries (sets split at 8192 queries into consecutive
-passes that load/store the same color/depth attachments), so
-`triangles_rasterized` is the number of triangles with a non-zero occlusion
-query result; `triangles_clipped` is computed deterministically on the CPU
-with the same near/far polygon clipping classification as the reference
-renderer; `fragments_written` and `triangles_culled` remain explicitly
-unavailable (0) on the GPU path because WebGPU occlusion queries only
-guarantee zero/non-zero visibility (WARP returns 1) and culling depends on
-rasterization/depth/alpha visibility. Submitted primitives/instances/
+Visibility counters reflect ADR 0032 plus the shared deterministic clipping
+classifier: one draw per triangle is wrapped in hardware occlusion queries
+(sets split at 8192 queries into consecutive passes that load/store the same
+color/depth attachments), so `triangles_rasterized` is the number of triangles
+with a non-zero occlusion query result; `triangles_clipped` and
+`triangles_culled` are computed deterministically with the same near/far
+polygon clipping/projection classification as the CPU reference renderer, and
+GPU `triangles_culled` additionally counts emitted triangles with a zero
+per-triangle occlusion query (matching CPU backface/offscreen/depth/alpha
+culling, including alpha-mask discards). `fragments_written` remains explicitly
+unavailable (0) on the GPU path because WebGPU occlusion queries only guarantee
+zero/non-zero visibility (WARP returns 1) and DX12/WARP does not expose
+pipeline-statistics queries. Submitted primitives/instances/
 triangles, light counts, degenerate triangles, and warnings are reported.
 Parity tests allow 2 code values for opaque output and 3 for alpha-blended
 output; GPU outputs are deterministic on a fixed adapter/driver. Windows CI

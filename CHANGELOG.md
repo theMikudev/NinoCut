@@ -43,6 +43,14 @@ may contain breaking changes.
 - Docs/skills/ADR README updated for generic vector channels, animated node
   plugin params, GPU plugin path, and limits; workspace version bumped to
   1.7.0.
+- **3D GPU deterministic `triangles_culled`:** CPU and GPU now share
+  `render/clip.rs` (`clip_and_project_triangle`: near/far clipping, projection
+  validity, degenerate classification); GPU skips clip-culled/degenerate
+  triangles, reports `triangles_clipped` parity, and adds per-triangle
+  occlusion-query zero results (backface/offscreen/depth/alpha-mask rejection)
+  to `triangles_culled` for CPU parity including alpha-mask tests.
+  `fragments_written` stays honestly 0 because wgpu DX12/WARP lacks
+  pipeline-statistics queries and occlusion queries are only boolean.
 - **Optional Windows Media Foundation hardware backend (ADR 0038):**
   target-specific `windows` 0.52 dependency on Windows; new
   `hardware_windows.rs` (unsafe FFI/COM isolated with SAFETY comments) registers
