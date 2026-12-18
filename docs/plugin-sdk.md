@@ -169,11 +169,25 @@ declared and not manually provided.
 `effect.output` is optional:
 
 - `formats`: non-empty subset of `rgba8`, `rgba32f` (default
-  `["rgba8"]`).
-- `dimensions`: `"same"` or `"custom"` (default `"same"`).
+  `["rgba8"]`); it must include every output format selected by the DSL
+  declaration.
+- `dimensions`: `"same"` (default) or `"custom"`. A v3 image plugin
+  that uses an `output { format; width; height; offset_x; offset_y; }`
+  block with non-default width/height/offset expressions must declare
+  `"dimensions": "custom"` (including the chosen format in `formats`).
+  The SDK builder rejects custom expressions under a `"same"` manifest with
+  `invalid_dsl` diagnostics mentioning dimensions/custom; legacy
+  `output rgba8;` / `output rgba32f;` declarations work with either mode.
+  See `docs/plugin-development.md` for output dimension/bounds DSL
+  semantics.
 
-The host validates the guest result descriptor format and dimensions against
-this declaration. RGBA32F results are linear premultiplied; the host converts
+The host validates the guest result descriptor format, dimensions, and bounds
+against this declaration and the host limits (`max_dimension`,
+`max_output_bytes`, width*height overflow). A `"same"` manifest rejects
+any output dimensions other than the source dimensions; a `"custom"`
+manifest accepts the descriptor width/height and exposes the signed pixel
+origin as `EffectOutput.bounds: Option<(i32, i32)>` (`bounds_x`,
+`bounds_y`). RGBA32F results are linear premultiplied; the host converts
 them to sRGB premultiplied RGBA8 for `EffectOutput.rgba` and exposes raw
 float pixels in `EffectOutput.linear_rgba` with `format`/`color_space`
 fields.
@@ -323,9 +337,12 @@ Optional missing inputs have `flags = 0` and `ptr = len = 0`.
 | 36 | reserved |
 
 The host validates output length, limits, formats/dimensions against the
-manifest, and finite floats; RGBA32F linear premultiplied output is converted
-to sRGB premultiplied RGBA8 for `EffectOutput.rgba` and raw float pixels are
-exposed in `EffectOutput.linear_rgba` (`format`/`color_space` fields).
+manifest, overflow checks, and finite floats; RGBA32F linear premultiplied
+output is converted to sRGB premultiplied RGBA8 for `EffectOutput.rgba` and
+raw float pixels are exposed in `EffectOutput.linear_rgba`
+(`format`/`color_space` fields). Custom-dimension output descriptors expose
+their width/height and signed bounds origin (`bounds_x`, `bounds_y`) in
+`EffectOutput.width`, `height`, and `bounds: Some((bounds_x, bounds_y))`.
 
 ### Host API and limits
 
@@ -335,6 +352,10 @@ pub enum EffectNamedInputData<'a> { Rgba8 { width: u32, height: u32, rgba: &'a [
 pub struct EffectNamedInput<'a> { name: &'a str, data: EffectNamedInputData<'a> }
 pub struct EffectInputV2<'a> { width, height, rgba, params, context, inputs: &'a [EffectNamedInput<'a>] }
 ```
+
+`EffectOutput` exposes `width`, `height`, `rgba`, `fuel_used`,
+`format`, `color_space`, `linear_rgba`, and
+`bounds: Option<(i32, i32)>`.
 
 Allocation order for v2: context, params (if any), source, extra inputs in
 manifest order; output is allocated by the guest. The host frees output, then
@@ -645,6 +666,26 @@ Unknown parameter names, options, and invalid value types are rejected. The
 plugin must be installed and enabled; disabled plugins, checksum mismatches,
 invalid metadata, unsupported imports, traps, and budget overruns return typed
 errors.
+
+**Custom-sized output:** a v3 image plugin with manifest
+`"output": {"formats": [...], "dimensions": "custom"}` may return frames
+with its own output width/height and bounds origin. The host validates the
+manifest format/dimensions and limits (`max_dimension` 16384,
+`max_output_bytes` 256 MiB, width*height overflow); the CLI accepts the
+resulting dimensions. Single-frame `.png`, `.jpg`/`.jpeg`, and `.webp`
+outputs are encoded with the effect output frame dimensions. Multi-frame
+`.gif`, `.webm`, `.mp4` (and `.mov`/`.ogv`/`.ivf`/`.hevc`) apply
+`PostEffect` sequentially over raw source-sized frames: declared
+`previous_frame`/`next_frame` inputs remain raw source-sized frames while
+output frames may be custom-sized, and all final frames must share identical
+dimensions (varying plugin output sizes fail typed `invalid_state`). The
+target is encoded with the final output dimensions. `--split N` renders raw
+source frames in workers and applies the effect once in the parent after
+merging them, so custom dimensions work with split renders. Render summaries
+report `width`/`height` as the final output dimensions when the effect
+changes them; `--dry-run` validates the plugin/params/preset/inputs and
+reports the planned/source dimensions without running the effect. Legacy v2
+and `"same"` manifests keep rejecting changed dimensions.
 
 ### Applying an audio effect plugin
 

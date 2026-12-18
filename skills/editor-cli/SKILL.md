@@ -851,6 +851,19 @@ combinations fail typed (never silently changes format):
 
 `--frame N` or `--frames START:END` (end-exclusive); `--fps RATE` integer or
 rational (defaults project fps); `--width`/`--height` override output size.
+`--effect-plugin` v3 image plugins with manifest
+`"output": {"formats": [...], "dimensions": "custom"}` and DSL
+`output { format = ...; width = ...; height = ...; offset_x = ...; offset_y = ...; }`
+may change final output dimensions/bounds (host validates manifest/format/
+limits; output files contain full output frame; bounds origin exposed on
+`EffectOutput`). Single-frame `.png`/`.jpg`/`.jpeg`/`.webp` encode at
+plugin output dimensions; multi-frame formats apply the effect sequentially
+over raw source-sized frames (prev/next inputs stay raw source-sized) and
+require all final frames to share identical dimensions (varying sizes fail
+typed `invalid_state`). Real render summary `width`/`height` report final
+output dimensions when changed; `--dry-run` validates plugin/params/preset/
+inputs and reports planned/source dimensions. `--split N` applies the effect
+once in the parent after merging raw frames, so custom dimensions work.
 
 | Flag | Meaning |
 | --- | --- |
@@ -858,7 +871,7 @@ rational (defaults project fps); `--width`/`--height` override output size.
 | `--video-quality 1..=100` | Override H.264 quality (higher = better/larger; QP = 51 - floor(q*50/100), so 85->9, 60->21, 40->31; 100->1) and JPEG quality for `.jpg`/`.jpeg` output (used directly; otherwise resolved encoding default/preset applies, default 85) |
 | `--audio-bitrate <KBPS>` | Override AAC bitrate; range 16..=192 kbps (`invalid_argument` outside range) |
 | `--encoding-preset web|balanced|high` | Exact mapping `(video quality, AAC kbps)`: `web` = (55, 96), `balanced` = (70, 128), `high` = (85, 168). Explicit `--video-quality`/`--audio-bitrate` override the corresponding value. |
-| `--dry-run` | Validate session/project/range/format/audio-mastering plan/encoding/fonts; return render plan with `dry_run: true` and `warnings` (empty for a valid plan; invalid combinations fail typed); no media written, no directories created |
+| `--dry-run` | Validate session/project/range/format/effect plugin/params/preset/inputs/audio-mastering plan/encoding/fonts; return render plan with `dry_run: true` and `warnings` (empty for a valid plan; invalid combinations fail typed); reports planned/source `width`/`height` (effect custom dimensions apply at render); no media written, no directories created |
 | `--strict-warnings` (alias `--fail-on-warning`) | Any render warning makes the command exit non-zero with a typed error carrying the warnings; incomplete output is removed/never published |
 | `--normalize-audio` | Deterministic linear LUFS-targeted scalar gain + -1 dBFS peak ceiling before audio encode (MP4 AAC or WebM Opus; rejected for silent formats). Without `--mastering`, this legacy path is unchanged. |
 | `--mastering` | Dynamic mastering for MP4/WebM with audio: 3-band multiband compressor + target LUFS + 4x true-peak look-ahead limiter; requires audio; rejected for silent formats |
@@ -867,9 +880,9 @@ rational (defaults project fps); `--width`/`--height` override output size.
 | `--target-lufs <LUFS>` | Target loudness for normalization/mastering, default `-14`, valid `-70..=-5`; requires `--normalize-audio` or `--mastering` |
 | `--backend auto|cpu|gpu` | `cpu` is the deterministic reference; `auto` tries GPU then CPU; GPU renders the full 2D feature set without `gpu_cpu_fallback` (explicit fallback only on adapter/resource/validation errors) |
 | `--audio WAV` | External PCM16 WAV soundtrack for MP4 or WebM; replaces automatic timeline audio mix when supplied (rejected for `.gif`, `.png`, `.jpg`/`.jpeg`, `.webp`) |
-| `--split N` (alias `--split-jobs`) | N parallel worker processes (2-32) for all render formats; parent merges frames in order and performs target encode; requires >=N frames; incompatible with `--clip`/`--effect-plugin` |
+| `--split N` (alias `--split-jobs`) | N parallel worker processes (2-32) for all render formats; workers render raw source frames, parent merges in order, applies any `--effect-plugin` once in the parent, and performs target encode; requires >=N frames; incompatible with `--clip` |
 | `--clip ID` | Render one timeline clip (range relative to the clip); not with `--split` |
-| `--effect-plugin ID [--effect-params JSON|HEX] [--effect-preset NAME] [--effect-input NAME=PATH]` | Apply an installed effect plugin to every frame (v3 typed/animated params, presets, extra inputs, prev/next frame auto-supply; legacy v2 floats/hex); not with `--split`. Official effect plugins (glow, deep glow, drop shadow, ~1,100-effect MainFX suite) are **not bundled**; install with `plugin install-official --json` (dry-run shows counts/size) |
+| `--effect-plugin ID [--effect-params JSON|HEX] [--effect-preset NAME] [--effect-input NAME=PATH]` | Apply an installed effect plugin to every frame (v3 typed/animated params, presets, extra inputs, prev/next frame auto-supply at raw source dimensions; legacy v2 floats/hex); works with `--split` (applied once in parent after merge, custom dimensions supported). v3 custom output dimensions/bounds require manifest `output.dimensions = "custom"` and DSL `output { format/width/height/offset_x/offset_y; }`; single-frame PNG/JPEG/WebP encode at output dims; multi-frame GIF/WebM/MP4 require identical final dims (varying sizes typed `invalid_state`); real summary `width`/`height` final dims; dry-run planned/source dims. Official effect plugins (glow, deep glow, drop shadow, ~1,100-effect MainFX suite) are **not bundled**; install with `plugin install-official --json` (dry-run shows counts/size) |
 
 **Audio effect plugins:** `render start --audio-effect-plugin ID
 [--audio-effect-params JSON] [--audio-effect-preset NAME]` applies an enabled
@@ -898,7 +911,24 @@ installer non-JSON TTY prompt asks once (or `install --official-plugins` /
 `--effect-preset NAME`, and repeatable `--effect-input NAME=PATH` (image first
 frame RGBA8; data raw bytes <=16 MiB; declared `previous_frame`/`next_frame`
 auto-supplied from the render sequence for temporal renders). Legacy v2 uses
-float JSON/hex `--effect-params`. Enabled v3 plugin skills are delivered by
+float JSON/hex `--effect-params`. Custom output dimensions/bounds: a v3 image
+manifest with `"output": {"formats": [...], "dimensions": "custom"}` may use
+`output { format = rgba8|rgba32f; width = ...; height = ...; offset_x = ...; offset_y = ...; }`
+output expressions (params/context/source dims/literals/math; width/height
+finite >=1 rounded positive; offsets rounded i32 bounds origin; same-dimension
+legacy `output rgba8;` works too). The host validates descriptor
+format/dimensions/bounds against manifest and limits (max dimension 16384,
+256 MiB output, overflow) and exposes `width`/`height`/`bounds` on
+`EffectOutput`; `"same"` manifests reject custom blocks in the builder and
+changed dims in the host. CLI renders: single-frame PNG/JPEG/WebP encode at
+plugin output dimensions; multi-frame GIF/WebM/MP4 (and MOV/OGV/IVF/HEVC) apply
+the effect sequentially over raw source-sized frames while prev/next stay raw
+source-sized, and require identical final-frame dimensions (varying frame
+sizes fail typed `invalid_state`); encoding uses final output dimensions;
+`--split N` applies the plugin once in the parent after merging raw frames
+(custom dims work); real summary `width`/`height` reflect final output dims
+when changed; `--dry-run` validates plugin/params/preset/inputs and reports
+planned/source dims. Enabled v3 plugin skills are delivered by
 `--get-skills --dir PATH --json` at `skills/plugin-<safe-id>[-<slug>]/SKILL.md`
 (`plugin.install-official` is the batch official suite command).
 
@@ -923,18 +953,22 @@ in `encoding` and is authoritative (use that block instead of assuming an
 Opus bitrate formula).
 
 Every render summary includes `format`, `video_codec`, and `audio_codec` plus
-`output`, optional `clip`, `frames`, `width`, `height`, `fps`, `backend`,
-`warnings`, split metadata when split, `limiter`, `encoding`, and optional
-`audio` (silent outputs have no audio codec/audio block). With `--mastering`,
+`output`, optional `clip`, `frames`, `width`, `height` (final output
+dimensions when a v3 custom-output effect plugin changes them), `fps`,
+`backend`, `warnings`, split metadata when split, `limiter`, `encoding`, and
+optional `audio` (silent outputs have no audio codec/audio block). With `--mastering`,
 `audio.mastering` reports `lufs_before`, `lufs_after`, `peak_dbfs_before`,
 `peak_dbfs_after`, `max_gain_reduction_db`, `average_gain_reduction_db`,
 `limiter_max_reduction_db`, `target_reached`, `clipped_samples`, `config`.
-`render start --dry-run` validates project/session/range/format/audio-mastering plan/encoding/fonts;
-on success it returns the planned resolution, fps, frame count, output
-extension/codecs, encoding plan, audio plan, font source, and `warnings`
-(empty for a valid plan) with `dry_run: true` without writing media or
-creating output directories; invalid combinations fail typed before a render.
-Use it before real renders to catch format/flag/audio/font errors.
+`render start --dry-run` validates project/session/range/format
+(including effect plugin/params/preset/inputs)/audio-mastering plan/encoding/
+fonts; on success it returns the planned/source resolution, fps, frame count,
+output extension/codecs, encoding plan, audio plan, font source, and
+`warnings` (empty for a valid plan) with `dry_run: true` without writing
+media or creating output directories; invalid combinations fail typed before a
+render. Custom effect output dimensions are computed at render time, so
+dry-run `width`/`height` are planned/source dimensions. Use it before real
+renders to catch format/flag/audio/font errors.
 
 **File size expectations**: the native H.264 baseline at final quality is
 high-bitrate; 1080p60 for 10 seconds at final can be on the order of 100+ Mbit/s
@@ -951,9 +985,12 @@ clipping, and explicit `gpu_cpu_fallback` are not silent. Use
 comparisons. Strict mode fails typed and does not leave incomplete output.
 
 **Split rendering**: `--split N` (2-32) works for every render format: workers
-render frame ranges, parent merges in order and encodes the target
+render raw source frame ranges, parent merges in order and encodes the target
 (MP4/WebM including audio plan, GIF, still formats). It requires at least N
-frames and rejects `--clip`/`--effect-plugin`. Single-frame `.png`,
+frames and rejects `--clip`; `--effect-plugin` is allowed and applied once in
+the parent after merging raw frames (prev/next neighbors come from the full
+raw source-sized sequence, so custom output dimensions work; varying plugin
+frame sizes fail typed `invalid_state`). Single-frame `.png`,
 `.jpg`/`.jpeg`, `.webp` always have one frame, so `--split N` (N >= 2)
 fails typed frame-count/frame-range error. Workers honor preview/draft
 scaling, each needs its own memory/CPU/cache, strict warnings are aggregated,
@@ -1446,7 +1483,12 @@ failure and removes incomplete output.
   appear via `--get-skills --dir PATH --json` only for enabled plugins with
   copied `SKILL.md` files (output unchanged at `written:9`, `skills:8` when
   none). Use `--effect-preset`, typed/animated `--effect-params`, and
-  `--effect-input NAME=PATH` for v3 effects; legacy v2 stays float-only.
+  `--effect-input NAME=PATH` for v3 effects; v3 custom output uses
+  `output { format/width/height/offset_x/offset_y; }` with manifest
+  `output.dimensions="custom"` (single-frame stills encode at output dims;
+  multi-frame require uniform final dims; split applies effect in parent;
+  summary `width`/`height` final dims; dry-run planned/source dims); legacy v2
+  stays float-only.
 - **Anchored box is offset** → you are in legacy double-anchor mode; use
   `--anchor-mode pivot` and set `--position` to the pivot location.
 - **Text clipped / wrong bounds** → omitted `box_size` and `auto` measure text;
@@ -1475,12 +1517,18 @@ failure and removes incomplete output.
 - **Everything looks washed out** → linear-light compositing: see §5 table.
   Use explicit dark hex colors or lower alpha; 0.2 white is ~50% sRGB gray.
 - **Unexpected output file / warnings** → use `--strict-warnings`; note
-  `--split` works for all formats (2–32, >=N frames, no `--clip` or
-  `--effect-plugin`, honors preview/draft scaling); single-frame PNG/JPEG/WebP
-  fail typed frame-count error with N>=2. GIF rejects explicit audio and
-  mastering/normalize flags; PNG/JPEG/WebP/GIF reject audio/mastering flags.
-  Run `render start --dry-run` to validate format/audio/mastering/encoding/fonts
-  without writing files.
+  `--split` works for all formats (2–32, >=N frames, no `--clip`; any
+  `--effect-plugin` is applied once in the parent after merge, so custom v3
+  output dimensions work; honors preview/draft scaling); single-frame
+  PNG/JPEG/WebP fail typed frame-count error with N>=2. GIF rejects explicit
+  audio and mastering/normalize flags; PNG/JPEG/WebP/GIF reject audio/mastering
+  flags. v3 custom-output plugins require manifest `output.dimensions="custom"`
+  and DSL `output { format/width/height/offset_x/offset_y; }`; single-frame
+  stills encode at plugin output dims; multi-frame final frames must share
+  identical dims (varying sizes fail typed `invalid_state`); real summary
+  `width`/`height` report final dims, dry-run planned/source dims. Run
+  `render start --dry-run` to validate format/effect plugin/audio/mastering/
+  encoding/fonts without writing files.
 - **Unsupported format/flag combo** → extension chooses render format; never
   assume a silent fallback. Use `.mp4`/`.webm` for audio/mastering work,
   `.gif` for silent animated output, `.webp` for a single lossless still,

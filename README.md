@@ -53,15 +53,23 @@ to drive.
   and throttling work before the PC runs out of resources.
 - **Extensible.** Effect-only, sandboxed WebAssembly plugins built with our
   self-contained SDK: rich v3 manifests/ABI v2 (typed and animatable
-  parameters, presets, extra inputs, rgba8/rgba32f output, multipass/HDR DSL)
+  parameters, presets, extra inputs, rgba8/rgba32f output, custom output
+  dimensions/bounds via `output { format/width/height/offset_x/offset_y; }`
+  and manifest `output.dimensions = "custom"`, multipass/HDR DSL)
   plus v3 audio plugins (`effect.media = "audio"`, ABI
   `ninocut.audio-effect/v1`, `process_audio`, `audio { ... }` DSL, 1-8
   channels/8000-192000 Hz, `max_audio_samples` limit) and legacy v2 support,
   plugin-shipped `SKILL.md` skills, GitHub-topic marketplace and official
   multi-effect suite support, and one-command official suite install
-  (`plugin install-official`). Audio plugins run via `audio effect` and render
-  `--audio-effect-plugin` flags. Bundled agent skills cover 3D scene,
-  rendering, and plugin authoring/usage workflows.
+  (`plugin install-official`). Custom-sized v3 plugin output renders with
+  host-validated dimensions/bounds at render time (single-frame stills encode
+  at plugin output dimensions; multi-frame GIF/WebM/MP4 require identical
+  final frame sizes and fail typed if a plugin varies them; `--split` applies
+  the plugin in the parent after merging raw frames; summaries report final
+  output `width`/`height`; dry-run reports planned/source dimensions).
+  Audio plugins run via `audio effect` and render `--audio-effect-plugin`
+  flags. Bundled agent skills cover 3D scene, rendering, and plugin
+  authoring/usage workflows.
 
 ## Real statistics
 
@@ -110,8 +118,9 @@ current release version.
   `.hevc` (silent HEVC Annex-B), animated GIF, and lossless WebP, with strict
   warnings, linear audio normalization, audio effect plugins, dynamic
   `--mastering` (multiband compressor + 4x true-peak limiter + target LUFS),
-  `--split N` across workers for all render formats, and `--dry-run` plan
-  validation. `font list`, `font import`,
+  `--split N` across workers for all render formats (effect plugins apply
+  once in the parent after merging raw frames, supporting custom-sized plugin
+  output), and `--dry-run` plan validation. `font list`, `font import`,
   `font remove`, and `text measure` inspect/manage the render font source and
   text layout without rasterizing.
 - **Fonts + text:** per-user font import/removal (`font import`, `font remove`,
@@ -184,7 +193,9 @@ current release version.
   cache eviction, throttling, and multi-GPU split planning.
 - **Plugins + marketplace:** effect-only WASM host supporting
   `ninocut.plugin/v3`/ABI v2 images (typed and animated parameters, presets,
-  extra inputs, previous/next frame sampling, rgba8/rgba32f output, skills)
+  extra inputs, previous/next frame sampling, rgba8/rgba32f output, custom
+  output dimensions/bounds via `output { format/width/height/offset_x/offset_y; }`
+  with manifest `output.dimensions = "custom"`, skills)
   and v3 audio effects (`effect.media = "audio"`, ABI
   `ninocut.audio-effect/v1` with `process_audio`, interleaved f32 1-8
   channels/8000-192000 Hz/`max_audio_samples` 16,000,000, audio DSL

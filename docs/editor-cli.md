@@ -1251,7 +1251,16 @@ combinations fail typed (never a silent format change):
 | `.hevc` | range or single frame | HEVC Main 8-bit 4:2:0 Annex-B, silent | Rejects audio flags; `--split` allowed (2-32) |
 
 `--frame N` or `--frames START:END` (end-exclusive); `--fps RATE`; `--width`/
-`--height` override dimensions.
+`--height` override dimensions. `--effect-plugin` v3 plugins whose manifest
+declares `"output": {"formats": [...], "dimensions": "custom"}` may change
+final output dimensions (bounds origin exposed as descriptor bounds; output
+files contain the full output frame): single-frame `.png`/`.jpg`/`.jpeg`/`.webp`
+encode at the plugin output dimensions; multi-frame formats apply the effect
+sequentially over raw source-sized frames, keep prev/next inputs source-sized,
+and require all final frames to share identical dimensions (varying plugin
+sizes fail typed `invalid_state`). Real render summary `width`/`height`
+reflect final output dimensions when they change; `--dry-run` reports
+planned/source dimensions and validates plugin/params/preset/inputs.
 
 | Flag | Meaning |
 | --- | --- |
@@ -1259,7 +1268,7 @@ combinations fail typed (never a silent format change):
 | `--video-quality 1..=100` | Override H.264 quality (native QP = 51 - floor(q*50/100); higher is better/larger; 85→QP 9, 60→21, 40→31, 100→1) and JPEG quality for `.jpg`/`.jpeg` output (used directly as JPEG quality; otherwise the resolved encoding default/preset applies, default 85) |
 | `--audio-bitrate <KBPS>` | Override AAC bitrate; range 16..=192 kbps for AAC (`invalid_argument` outside range) |
 | `--encoding-preset web|balanced|high` | Exact preset mapping: `web` = video quality 55 + AAC 96 kbps; `balanced` = 70 + 128 kbps; `high` = 85 + 168 kbps. Explicit `--video-quality`/`--audio-bitrate` override the corresponding preset value. |
-| `--dry-run` | Validate session/project/range/format/audio-mastering plan/encoding/fonts and return the render plan with `dry_run: true`; writes no media and creates no output directories |
+| `--dry-run` | Validate session/project/range/format/effect plugin/params/preset/inputs/audio-mastering plan/encoding/fonts and return the render plan with `dry_run: true`; reports planned/source `width`/`height` (custom effect dimensions are applied at render time); writes no media and creates no output directories |
 | `--strict-warnings` (alias `--fail-on-warning`) | Any warning fails typed with warnings; incomplete output is removed/never published |
 | `--normalize-audio` | Deterministic linear LUFS-targeted scalar gain + peak ceiling before audio encode (MP4 AAC or WebM Opus; rejected for silent formats). Without `--mastering` this legacy path is unchanged. |
 | `--mastering` | Enable dynamic mastering for MP4/WebM with audio: multiband compressor + optional target-LUFS gain + 4x true-peak look-ahead limiter; requires audio and is rejected for silent formats |
@@ -1268,12 +1277,13 @@ combinations fail typed (never a silent format change):
 | `--target-lufs <LUFS>` | Target loudness for normalization/mastering (default -14; finite range -70..=-5); requires `--normalize-audio` or `--mastering` |
 | `--backend auto|cpu|gpu` | `cpu` deterministic reference; `auto` tries GPU then CPU; GPU renders the full 2D feature set and reports `gpu_cpu_fallback` only on explicit adapter/resource failure |
 | `--audio WAV` | External PCM16 WAV soundtrack for MP4 or WebM; replaces timeline audio mixing (rejected for silent formats) |
-| `--split N` (alias `--split-jobs`) | N parallel worker processes (2-32) for every render format; workers render ranges, parent merges in frame order and encodes target; requires >=N frames |
+| `--split N` (alias `--split-jobs`) | N parallel worker processes (2-32) for every render format; workers render raw source frames, parent merges in frame order, applies any `--effect-plugin` once in the parent, and encodes target; requires >=N frames; incompatible with `--clip` |
 | `--clip ID` | Render one timeline clip (relative range); not with `--split` |
-| `--effect-plugin ID [--effect-params JSON|HEX] [--effect-preset NAME] [--effect-input NAME=PATH]` | Effect plugin per frame; not with `--split`. v3 typed/animated params, presets, extra image/data inputs (image first frame RGBA8, data raw bytes <=16 MiB; declared prev/next frames auto-supplied from the render sequence); legacy v2 float params/hex. Official effect plugins (glow, deep glow, drop shadow, ~1,100-effect MainFX suite) are **not bundled**; install with `plugin install-official --json` |
+| `--effect-plugin ID [--effect-params JSON|HEX] [--effect-preset NAME] [--effect-input NAME=PATH]` | Effect plugin per frame; works with `--split` (applied once in parent after merging raw frames, custom output dimensions supported). v3 typed/animated params, presets, extra image/data inputs (image first frame RGBA8, data raw bytes <=16 MiB; declared prev/next frames auto-supplied from the render sequence at raw source dimensions); legacy v2 float params/hex. v3 manifests with `effect.output.dimensions = "custom"` may return custom output dimensions/bounds (host validates manifest/format/limits; single-frame PNG/JPEG/WebP encode at output dims; multi-frame GIF/WebM/MP4 require identical final frame dims, varying sizes fail typed `invalid_state`; real summary `width`/`height` reflect final dims, dry-run reports planned/source dims). Official effect plugins (glow, deep glow, drop shadow, ~1,100-effect MainFX suite) are **not bundled**; install with `plugin install-official --json` |
 
 **Effect plugin renders:** `--effect-plugin ID` applies an installed, enabled
-effect plugin per frame (session-required, not with `--split`). For v3 plugins
+effect plugin per frame (session-required; `--split N` works and applies the
+effect once in the parent after merging raw frames). For v3 plugins
 (`ninocut.plugin/v3`, ABI `ninocut.effect/v2`), `--effect-preset NAME` applies
 a declared preset, typed `--effect-params JSON` values (including keyframe
 animation objects such as
@@ -1283,6 +1293,27 @@ inputs (image roles decode the first frame as RGBA8; `data` roles pass raw
 bytes up to 16 MiB; declared `previous_frame`/`next_frame` inputs are
 auto-supplied from the render sequence when omitted). Legacy v2 plugins keep
 float parameters (`--effect-params '{"brightness":0.2}'`) and raw hex blobs.
+
+Custom output dimensions: a v3 image plugin whose manifest declares
+`"output": {"formats": [...], "dimensions": "custom"}` may use the DSL block
+`output { format = rgba8; width = width * 2.0; height = height; offset_x = 0.0; offset_y = 0.0; }`
+(expressions may use params, context, source dimensions, literals, math/noise;
+width/height rounded positive integers, offsets rounded i32 bounds origin) and
+return frames with its own width/height and bounds (`EffectOutput` exposes
+descriptor width/height/bounds). The host validates requested dimensions and
+format against the manifest and limits (max dimension 16384, 256 MiB output,
+overflow); a `"same"` manifest rejects changed dimensions at runtime and the
+SDK builder rejects custom output blocks under `"same"`. Single-frame
+`.png`/`.jpg`/`.jpeg`/`.webp` encode with the output frame dimensions.
+Multi-frame `.gif`/`.webm`/`.mp4` (and `.mov`/`.ogv`/`.ivf`/`.hevc`)
+apply the effect sequentially over raw source-sized frames; prev/next inputs
+stay raw source-sized frames while output frames may be custom-sized, and all
+final frames must share identical dimensions (varying plugin output sizes fail
+typed `invalid_state`). Encoding uses the final output dimensions. Output
+files contain the full output frame; bounds origin is metadata only. Render
+summary `width`/`height` report final output dimensions when changed;
+`--dry-run` validates plugin/params/preset/inputs and reports planned/source
+dimensions.
 Official effect plugins (including glow, deep glow, drop shadow, and the rest of
 the roughly 1,100-effect MainFX suite) are **not bundled** with NinoCut; install
 them explicitly with `ninocut plugin install-official --json` (use
@@ -1314,7 +1345,8 @@ For `.webm`, the resolved video/audio encoding mapping is reported in
 
 **Render summary and dry-run**: every render summary includes
 `format`, `video_codec`, and `audio_codec` plus the existing fields `output`,
-`clip` (if set), `frames`, `width`, `height`, `fps`, `backend`, `warnings`,
+`clip` (if set), `frames`, `width`, `height` (final output dimensions when a
+v3 custom-output effect plugin changes them), `fps`, `backend`, `warnings`,
 split metadata (`split_jobs`, `split_chunks`, `split_workers`,
 `split_devices` when split), `limiter`, `encoding`, and `audio` (when audio is
 present). Tags follow the format: `mov`/`prores`, `ogv`/`theora`,
@@ -1362,19 +1394,22 @@ carrying warnings and removes incomplete output created by the failed render.
 
 **Split rendering**: `--split N` (alias `--split-jobs`) works for **all**
 render formats: `2 <= N <= 32`, at least N frames in the requested range, and
-no `--clip` or `--effect-plugin`. Workers honor preview/draft scaling and
-width/height, render frame ranges, and the parent merges frames in order and
-encodes the target format (MP4/WebM including the audio plan/audio effect
-plugin applied once, `.mov`/`.ogv`/`.ivf`/`.hevc` silent video, animated GIF,
-still PNG/JPEG/WebP). Single-frame formats `.png`, `.jpg`/`.jpeg`, and
-`.webp` render exactly one frame, so `--split N` (N >= 2) fails with a typed
-frame-count/frame-range error rather than writing a partial file. Strict
-warnings from plan/workers are aggregated; any warning fails before output is
-published, and failures leave no partial output. Each worker has its own
-memory, cache, and limiter; size N to available RAM/CPU. `NINOCUT_GPU_DEVICES`
-(comma-separated names or indices) assigns GPU adapters to workers. Split
-metadata (`split_jobs`, `split_chunks`, `split_workers`, `split_devices`)
-is in the response.
+no `--clip`. Workers honor preview/draft scaling and width/height, render raw
+source frames, and the parent merges frames in order and encodes the target
+format (MP4/WebM including the audio plan/audio effect plugin applied once,
+`.mov`/`.ogv`/`.ivf`/`.hevc` silent video, animated GIF, still
+PNG/JPEG/WebP). `--effect-plugin` is applied once in the parent after merging
+raw frames (prev/next neighbors come from the full raw source-sized sequence,
+so custom output dimensions work with split renders; varying plugin frame
+sizes still fail typed `invalid_state`). Single-frame formats `.png`,
+`.jpg`/`.jpeg`, and `.webp` render exactly one frame, so `--split N`
+(N >= 2) fails with a typed frame-count/frame-range error rather than writing a
+partial file. Strict warnings from plan/workers are aggregated; any warning
+fails before output is published, and failures leave no partial output. Each
+worker has its own memory, cache, and limiter; size N to available RAM/CPU.
+`NINOCUT_GPU_DEVICES` (comma-separated names or indices) assigns GPU adapters
+to workers. Split metadata (`split_jobs`, `split_chunks`, `split_workers`,
+`split_devices`) is in the response.
 
 **Backends**: CPU is the deterministic reference and handles the complete 2D
 display list (gradients, paths, masks, effects, blends, clips, groups, text
@@ -1784,13 +1819,21 @@ containment":
   `install --no-official-plugins` never prompts; JSON/non-interactive installs
   never prompt and report an `official_plugins_command` hint.
   v3 manifests (`ninocut.plugin/v3`, ABI v2) add typed/animated parameters,
-  presets, extra inputs, rgba8/rgba32f output, and plugin `SKILL.md` skills
+  presets, extra inputs, rgba8/rgba32f output, custom output
+  dimensions/bounds (`output { format/width/height/offset_x/offset_y; }` with
+  manifest `output.dimensions = "custom"`), and plugin `SKILL.md` skills
   delivered by `--get-skills`; legacy v2 stays supported. Suite entries accept
   nested v2 or v3 manifests plus optional safe relative `path` (max 256 bytes,
   default `""`, no `..`/backslashes/absolute prefixes). `render start
-  --effect-plugin` is session-required and incompatible with `--split`;
+  --effect-plugin` is session-required and works with `--split` (applied once
+  in the parent after merging raw frames so custom dimensions work);
   `--effect-preset`, typed/animated `--effect-params`, and
-  `--effect-input NAME=PATH` apply v3 effects.
+  `--effect-input NAME=PATH` apply v3 effects. Custom-output renders encode
+  single-frame stills at plugin output dimensions, require identical final
+  frame dimensions for multi-frame formats (varying sizes fail typed
+  `invalid_state`), keep prev/next inputs raw source-sized, report final
+  `width`/`height` in real summaries, and report planned/source dimensions in
+  `--dry-run` (which validates plugin/params/preset/inputs).
 
 ## History and checkpoints
 
