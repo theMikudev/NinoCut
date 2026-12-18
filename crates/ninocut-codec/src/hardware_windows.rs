@@ -1,11 +1,12 @@
 //! Optional Windows Media Foundation hardware codec backend (ADR 0038).
 //!
 //! This module is compiled only on Windows and uses Microsoft Media Foundation
-//! through the windows crate's target-specific dependency. It implements the
-//! H.264 decode and encode seams and reports availability only from hardware
-//! MFTs enumerated with MFT_ENUM_FLAG_HARDWARE. Any Media Foundation failure
-//! is returned as a typed CodecError so callers fall back to the deterministic
-//! software codec without corrupting output.
+//! through the windows crate's target-specific dependency. It wires hardware
+//! H.264 and HEVC decode and encode and reports availability only from hardware
+//! MFTs enumerated with MFT_ENUM_FLAG_HARDWARE; AV1, VP9, and audio hardware
+//! codecs remain unwired. Any Media Foundation failure is returned as a typed
+//! CodecError so callers fall back to the deterministic software codec without
+//! corrupting output.
 
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
@@ -14,14 +15,15 @@ use std::sync::{Mutex, OnceLock};
 use windows::core::{Error as WindowsError, GUID, HRESULT};
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::Media::MediaFoundation::{
-    eAVEncH264VProfile_Main, IMFActivate, IMFMediaType, IMFSample, IMFTransform, MFCreateMediaType,
-    MFCreateMemoryBuffer, MFCreateSample, MFShutdown, MFStartup, MFTEnumEx,
-    MFT_CATEGORY_VIDEO_DECODER, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE,
+    eAVEncH264VProfile_Main, eAVEncH265VProfile_Main_420_8, IMFActivate, IMFMediaType, IMFSample,
+    IMFTransform, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFShutdown, MFStartup,
+    MFTEnumEx, MFT_CATEGORY_VIDEO_DECODER, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE,
     MFT_ENUM_FLAG_SORTANDFILTER,
     MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_TYPE, MFT_OUTPUT_DATA_BUFFER,
     MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFMediaType_Video,
-    MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoFormat_RGB32, MFVideoInterlace_Progressive,
+    MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoFormat_RGB32,
+    MFVideoInterlace_Progressive,
     MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
     MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_MPEG_SEQUENCE_HEADER,
     MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_LOW_LATENCY, MF_TRANSFORM_ASYNC,
@@ -33,9 +35,10 @@ use windows::Win32::System::Com::{
 };
 
 use crate::hardware::{
-    bgrx_to_rgba8, nv12_to_rgba8, prepare_annex_b_h264, rgba_frame_to_bgrx, rgba_frame_to_nv12,
-    split_h264_access_units, HardwareBackend, HardwareBackendInfo, HardwareCodec,
-    HardwareDecodeRequest, HardwareEncodeRequest,
+    bgrx_to_rgba8, insert_hevc_prefix_sei, nv12_to_rgba8, prepare_annex_b_h264,
+    prepare_annex_b_hevc, rgba_frame_to_bgrx, rgba_frame_to_nv12_labeled,
+    split_h264_access_units, split_hevc_access_units, HardwareBackend, HardwareBackendInfo,
+    HardwareCodec, HardwareDecodeRequest, HardwareEncodeRequest,
 };
 use crate::{CodecError, Frame};
 
@@ -75,6 +78,35 @@ impl Op {
 
 fn hr_string(code: HRESULT) -> String {
     format!("0x{:08X}", code.0 as u32)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VideoCodec {
+    H264,
+    Hevc,
+}
+
+impl VideoCodec {
+    fn label(self) -> &'static str {
+        match self {
+            Self::H264 => "H.264",
+            Self::Hevc => "HEVC",
+        }
+    }
+
+    fn subtype(self) -> GUID {
+        match self {
+            Self::H264 => MFVideoFormat_H264,
+            Self::Hevc => MFVideoFormat_HEVC,
+        }
+    }
+
+    fn profile(self) -> u32 {
+        match self {
+            Self::H264 => eAVEncH264VProfile_Main.0 as u32,
+            Self::Hevc => eAVEncH265VProfile_Main_420_8.0 as u32,
+        }
+    }
 }
 
 static MF_SESSION_COUNT: Mutex<usize> = Mutex::new(0);
@@ -163,10 +195,13 @@ enum MftKind {
     Encoder,
 }
 
-fn enumerate_hardware_mfts(kind: MftKind) -> Result<Vec<IMFActivate>, WindowsError> {
+fn enumerate_hardware_mfts(
+    kind: MftKind,
+    subtype: &GUID,
+) -> Result<Vec<IMFActivate>, WindowsError> {
     let type_info = MFT_REGISTER_TYPE_INFO {
         guidMajorType: MFMediaType_Video,
-        guidSubtype: MFVideoFormat_H264,
+        guidSubtype: *subtype,
     };
     // Hardware MFTs always process asynchronously and form their own enumeration
     // category. Adding MFT_ENUM_FLAG_SYNCMFT/ASYNCMFT would OR in software MFTs.
@@ -237,12 +272,43 @@ fn count_activatable(activates: &[IMFActivate]) -> u32 {
     count
 }
 
+#[derive(Clone, Copy, Default)]
+struct ProbeCount {
+    enumerated: u32,
+    activatable: u32,
+}
+
+fn probe_mfts(
+    kind: MftKind,
+    codec: VideoCodec,
+    kind_label: &str,
+    count: &mut ProbeCount,
+    failures: &mut Vec<String>,
+) {
+    match enumerate_hardware_mfts(kind, &codec.subtype()) {
+        Ok(activates) => {
+            count.enumerated = activates.len() as u32;
+            count.activatable = count_activatable(&activates);
+        }
+        Err(error) => failures.push(format!(
+            "hardware {} {kind_label} enumeration failed ({})",
+            codec.label(),
+            hr_string(error.code())
+        )),
+    }
+}
+
 fn probe_backend() -> HardwareBackendInfo {
     let mut info = HardwareBackendInfo {
         id: BACKEND_ID.to_string(),
         name: "Windows Media Foundation hardware codec backend".to_string(),
         platform: "windows".to_string(),
-        codecs: vec![HardwareCodec::H264Decode, HardwareCodec::H264Encode],
+        codecs: vec![
+            HardwareCodec::H264Decode,
+            HardwareCodec::H264Encode,
+            HardwareCodec::HevcDecode,
+            HardwareCodec::HevcEncode,
+        ],
         available: false,
         probe_detail: String::new(),
     };
@@ -250,53 +316,75 @@ fn probe_backend() -> HardwareBackendInfo {
         Ok(guard) => guard,
         Err(reason) => {
             info.probe_detail = format!(
-                "Media Foundation runtime initialization failed ({reason}); no hardware H.264 MFT can be used and software fallback remains active"
+                "Media Foundation runtime initialization failed ({reason}); no hardware H.264 or HEVC MFT can be used and software fallback remains active"
             );
             return info;
         }
     };
-    let decoder = enumerate_hardware_mfts(MftKind::Decoder);
-    let encoder = enumerate_hardware_mfts(MftKind::Encoder);
-    let mut decoder_enumerated = 0u32;
-    let mut decoder_activatable = 0u32;
-    let mut encoder_enumerated = 0u32;
-    let mut encoder_activatable = 0u32;
+    let mut h264_decoder = ProbeCount::default();
+    let mut h264_encoder = ProbeCount::default();
+    let mut hevc_decoder = ProbeCount::default();
+    let mut hevc_encoder = ProbeCount::default();
     let mut failures: Vec<String> = Vec::new();
-    match decoder {
-        Ok(activates) => {
-            decoder_enumerated = activates.len() as u32;
-            decoder_activatable = count_activatable(&activates);
-        }
-        Err(error) => failures.push(format!(
-            "hardware H.264 decoder enumeration failed ({})",
-            hr_string(error.code())
-        )),
-    }
-    match encoder {
-        Ok(activates) => {
-            encoder_enumerated = activates.len() as u32;
-            encoder_activatable = count_activatable(&activates);
-        }
-        Err(error) => failures.push(format!(
-            "hardware H.264 encoder enumeration failed ({})",
-            hr_string(error.code())
-        )),
-    }
-    info.available = decoder_activatable.saturating_add(encoder_activatable) > 0;
+    probe_mfts(
+        MftKind::Decoder,
+        VideoCodec::H264,
+        "decoder",
+        &mut h264_decoder,
+        &mut failures,
+    );
+    probe_mfts(
+        MftKind::Encoder,
+        VideoCodec::H264,
+        "encoder",
+        &mut h264_encoder,
+        &mut failures,
+    );
+    probe_mfts(
+        MftKind::Decoder,
+        VideoCodec::Hevc,
+        "decoder",
+        &mut hevc_decoder,
+        &mut failures,
+    );
+    probe_mfts(
+        MftKind::Encoder,
+        VideoCodec::Hevc,
+        "encoder",
+        &mut hevc_encoder,
+        &mut failures,
+    );
+    let activatable_total = u64::from(h264_decoder.activatable)
+        .saturating_add(u64::from(h264_encoder.activatable))
+        .saturating_add(u64::from(hevc_decoder.activatable))
+        .saturating_add(u64::from(hevc_encoder.activatable));
+    let enumerated_total = u64::from(h264_decoder.enumerated)
+        .saturating_add(u64::from(h264_encoder.enumerated))
+        .saturating_add(u64::from(hevc_decoder.enumerated))
+        .saturating_add(u64::from(hevc_encoder.enumerated));
+    info.available = activatable_total > 0;
     let failures_text = if failures.is_empty() {
         String::new()
     } else {
         format!("; {}", failures.join("; "))
     };
     let state = if info.available {
-        "at least one activatable hardware H.264 MFT is available for wired H.264 decode/encode"
-    } else if decoder_enumerated.saturating_add(encoder_enumerated) > 0 {
-        "hardware H.264 MFTs were enumerated but none could be activated; software MFTs are not counted as hardware"
+        "at least one activatable hardware H.264/HEVC MFT is available for wired H.264/HEVC decode/encode"
+    } else if enumerated_total > 0 {
+        "hardware H.264/HEVC MFTs were enumerated but none could be activated; software MFTs are not counted as hardware"
     } else {
-        "no hardware H.264 MFT was enumerated; software MFTs are not counted as hardware"
+        "no hardware H.264 or HEVC MFT was enumerated; software MFTs are not counted as hardware"
     };
     info.probe_detail = format!(
-        "MFTEnumEx(MFT_ENUM_FLAG_HARDWARE|MFT_ENUM_FLAG_SORTANDFILTER) enumerated {decoder_enumerated} hardware H.264 decoder MFT(s) ({decoder_activatable} activatable) and {encoder_enumerated} hardware H.264 encoder MFT(s) ({encoder_activatable} activatable){failures_text}; {state}"
+        "MFTEnumEx(MFT_ENUM_FLAG_HARDWARE|MFT_ENUM_FLAG_SORTANDFILTER) enumerated {} hardware H.264 decoder MFT(s) ({} activatable), {} hardware H.264 encoder MFT(s) ({} activatable), {} hardware HEVC decoder MFT(s) ({} activatable) and {} hardware HEVC encoder MFT(s) ({} activatable){failures_text}; {state}",
+        h264_decoder.enumerated,
+        h264_decoder.activatable,
+        h264_encoder.enumerated,
+        h264_encoder.activatable,
+        hevc_decoder.enumerated,
+        hevc_decoder.activatable,
+        hevc_encoder.enumerated,
+        hevc_encoder.activatable,
     );
     info
 }
@@ -312,20 +400,28 @@ impl HardwareBackend for WindowsMediaFoundationBackend {
         &self,
         request: &HardwareDecodeRequest<'_>,
     ) -> Option<Result<Vec<Frame>, CodecError>> {
-        if request.codec != HardwareCodec::H264Decode || !self.probe_info().available {
+        if !self.probe_info().available {
             return None;
         }
-        Some(decode_h264(request))
+        match request.codec {
+            HardwareCodec::H264Decode => Some(decode_h264(request)),
+            HardwareCodec::HevcDecode => Some(decode_hevc(request)),
+            _ => None,
+        }
     }
 
     fn encode(
         &self,
         request: &HardwareEncodeRequest<'_>,
     ) -> Option<Result<Vec<u8>, CodecError>> {
-        if request.codec != HardwareCodec::H264Encode || !self.probe_info().available {
+        if !self.probe_info().available {
             return None;
         }
-        Some(encode_h264(request))
+        match request.codec {
+            HardwareCodec::H264Encode => Some(encode_h264(request)),
+            HardwareCodec::HevcEncode => Some(encode_hevc(request)),
+            _ => None,
+        }
     }
 }
 
@@ -601,6 +697,7 @@ fn set_decoder_output_available(
 
 fn select_decoder_output(
     op: Op,
+    codec: VideoCodec,
     transform: &IMFTransform,
     width: u32,
     height: u32,
@@ -610,31 +707,37 @@ fn select_decoder_output(
         || set_decoder_output_desired(op, transform, &MFVideoFormat_RGB32, width, height)
         || set_decoder_output_available(op, transform, &MFVideoFormat_RGB32, width, height);
     if !selected {
-        return Err(op.error(
-            "hardware H.264 decoder could not negotiate an NV12 or RGB32 output type",
-        ));
+        return Err(op.error(format!(
+            "hardware {} decoder could not negotiate an NV12 or RGB32 output type",
+            codec.label()
+        )));
     }
     read_output_format(op, transform, width, height)
 }
 
 fn configure_decoder_input(
     op: Op,
+    codec: VideoCodec,
     transform: &IMFTransform,
     sequence_header: &[u8],
 ) -> Result<(), CodecError> {
     let media_type = create_media_type(op)?;
     set_guid(op, &media_type, &MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-    set_guid(op, &media_type, &MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+    set_guid(op, &media_type, &MF_MT_SUBTYPE, &codec.subtype())?;
     set_blob(
         op,
         &media_type,
         &MF_MT_MPEG_SEQUENCE_HEADER,
         sequence_header,
     )?;
-    // SAFETY: SetInputType receives a fully initialized H.264 media type with sequence header for valid MFT input stream 0.
+    // SAFETY: SetInputType receives a fully initialized H.264/HEVC media type with sequence header for valid MFT input stream 0.
     unsafe { transform.SetInputType(0, &media_type, 0) }.map_err(|error| {
         op.hresult(
-            "hardware H.264 decoder rejected the H.264 input type",
+            &format!(
+                "hardware {} decoder rejected the {} input type",
+                codec.label(),
+                codec.label()
+            ),
             error.code(),
         )
     })
@@ -642,12 +745,13 @@ fn configure_decoder_input(
 
 fn configure_decoder(
     transform: &IMFTransform,
+    codec: VideoCodec,
     sequence_header: &[u8],
     width: u32,
     height: u32,
 ) -> Result<OutputFormat, CodecError> {
-    configure_decoder_input(Op::Decode, transform, sequence_header)?;
-    select_decoder_output(Op::Decode, transform, width, height)
+    configure_decoder_input(Op::Decode, codec, transform, sequence_header)?;
+    select_decoder_output(Op::Decode, codec, transform, width, height)
 }
 
 struct DecodeState {
@@ -656,52 +760,57 @@ struct DecodeState {
     stream_changes: u32,
 }
 
-fn padded_dimensions(width: u32, height: u32, op: Op) -> Result<(u32, u32), CodecError> {
+fn padded_dimensions(
+    width: u32,
+    height: u32,
+    op: Op,
+    codec: VideoCodec,
+) -> Result<(u32, u32), CodecError> {
+    let label = codec.label();
     if width == 0 || height == 0 {
-        return Err(op.error("H.264 dimensions must be positive"));
+        return Err(op.error(format!("{label} dimensions must be positive")));
     }
     if width > MAX_DIMENSION || height > MAX_DIMENSION {
         return Err(op.error(format!(
-            "H.264 dimensions {width}x{height} exceed the hardware backend limit of {MAX_DIMENSION}"
+            "{label} dimensions {width}x{height} exceed the hardware backend limit of {MAX_DIMENSION}"
         )));
     }
     let padded_width = width + (width & 1);
     let padded_height = height + (height & 1);
     if padded_width > MAX_DIMENSION || padded_height > MAX_DIMENSION {
         return Err(op.error(format!(
-            "padded H.264 dimensions {padded_width}x{padded_height} exceed the hardware backend limit of {MAX_DIMENSION}"
+            "padded {label} dimensions {padded_width}x{padded_height} exceed the hardware backend limit of {MAX_DIMENSION}"
         )));
     }
     Ok((padded_width, padded_height))
 }
 
-fn decode_h264(request: &HardwareDecodeRequest<'_>) -> Result<Vec<Frame>, CodecError> {
+#[allow(clippy::too_many_arguments)]
+fn decode_video(
+    codec: VideoCodec,
+    sequence_header: &[u8],
+    access_units: &[Vec<u8>],
+    width: u32,
+    height: u32,
+    padded_width: u32,
+    padded_height: u32,
+) -> Result<Vec<Frame>, CodecError> {
     let op = Op::Decode;
-    let width = request
-        .width
-        .ok_or_else(|| op.error("hardware H.264 decode requires a target width"))?;
-    let height = request
-        .height
-        .ok_or_else(|| op.error("hardware H.264 decode requires a target height"))?;
-    let (padded_width, padded_height) = padded_dimensions(width, height, op)?;
-    if request.payload.is_empty() {
-        return Err(op.error("hardware H.264 decode input is empty"));
-    }
-    if request.payload.len() > 1024 * 1024 * 1024 {
-        return Err(CodecError::Unsupported(
-            "H.264 bitstream exceeds the hardware backend size budget".to_string(),
-        ));
-    }
-    let parsed = split_h264_access_units(request.payload)?;
+    let label = codec.label();
     let _runtime = RuntimeGuard::acquire()
         .map_err(|reason| op.error(format!("Media Foundation runtime unavailable: {reason}")))?;
-    let activates = enumerate_hardware_mfts(MftKind::Decoder)
-        .map_err(|error| op.hresult("hardware H.264 decoder enumeration failed", error.code()))?;
+    let activates = enumerate_hardware_mfts(MftKind::Decoder, &codec.subtype()).map_err(|error| {
+        op.hresult(
+            &format!("hardware {label} decoder enumeration failed"),
+            error.code(),
+        )
+    })?;
     let transform = activate_transform(op, &activates)?;
     prepare_transform(op, &transform)?;
     let mut format = configure_decoder(
         &transform,
-        &parsed.sequence_header,
+        codec,
+        sequence_header,
         padded_width,
         padded_height,
     )?;
@@ -728,11 +837,11 @@ fn decode_h264(request: &HardwareDecodeRequest<'_>) -> Result<Vec<Frame>, CodecE
         total_bytes: 0,
         stream_changes: 0,
     };
-    for (index, unit) in parsed.access_units.iter().enumerate() {
+    for (index, unit) in access_units.iter().enumerate() {
         let timestamp = i64::try_from(index)
             .ok()
             .and_then(|value| value.checked_mul(DECODE_FRAME_DURATION_HNS))
-            .ok_or_else(|| op.error("hardware H.264 decode timestamp overflows"))?;
+            .ok_or_else(|| op.error(format!("hardware {label} decode timestamp overflows")))?;
         let sample =
             create_input_sample(op, unit, timestamp, DECODE_FRAME_DURATION_HNS)?;
         let mut attempts = 0u32;
@@ -744,6 +853,7 @@ fn decode_h264(request: &HardwareDecodeRequest<'_>) -> Result<Vec<Frame>, CodecE
                     attempts += 1;
                     drain_decoder_outputs(
                         op,
+                        codec,
                         &transform,
                         provides_samples,
                         output_info.cbSize,
@@ -757,7 +867,7 @@ fn decode_h264(request: &HardwareDecodeRequest<'_>) -> Result<Vec<Frame>, CodecE
                 }
                 Err(error) => {
                     return Err(op.hresult(
-                        "hardware H.264 decoder ProcessInput failed",
+                        &format!("hardware {label} decoder ProcessInput failed"),
                         error.code(),
                     ));
                 }
@@ -765,6 +875,7 @@ fn decode_h264(request: &HardwareDecodeRequest<'_>) -> Result<Vec<Frame>, CodecE
         }
         drain_decoder_outputs(
             op,
+            codec,
             &transform,
             provides_samples,
             output_info.cbSize,
@@ -779,6 +890,7 @@ fn decode_h264(request: &HardwareDecodeRequest<'_>) -> Result<Vec<Frame>, CodecE
     process_message(&transform, MFT_MESSAGE_COMMAND_DRAIN, op, "drain")?;
     drain_decoder_outputs(
         op,
+        codec,
         &transform,
         provides_samples,
         output_info.cbSize,
@@ -791,9 +903,67 @@ fn decode_h264(request: &HardwareDecodeRequest<'_>) -> Result<Vec<Frame>, CodecE
     )?;
     let _ = process_message(&transform, MFT_MESSAGE_COMMAND_FLUSH, op, "flush");
     if state.frames.is_empty() {
-        return Err(op.error("hardware H.264 decoder produced no frames"));
+        return Err(op.error(format!("hardware {label} decoder produced no frames")));
     }
     Ok(state.frames)
+}
+
+fn decode_h264(request: &HardwareDecodeRequest<'_>) -> Result<Vec<Frame>, CodecError> {
+    let op = Op::Decode;
+    let codec = VideoCodec::H264;
+    let width = request
+        .width
+        .ok_or_else(|| op.error("hardware H.264 decode requires a target width"))?;
+    let height = request
+        .height
+        .ok_or_else(|| op.error("hardware H.264 decode requires a target height"))?;
+    let (padded_width, padded_height) = padded_dimensions(width, height, op, codec)?;
+    if request.payload.is_empty() {
+        return Err(op.error("hardware H.264 decode input is empty"));
+    }
+    if request.payload.len() > 1024 * 1024 * 1024 {
+        return Err(CodecError::Unsupported(
+            "H.264 bitstream exceeds the hardware backend size budget".to_string(),
+        ));
+    }
+    let parsed = split_h264_access_units(request.payload)?;
+    decode_video(
+        codec,
+        &parsed.sequence_header,
+        &parsed.access_units,
+        width,
+        height,
+        padded_width,
+        padded_height,
+    )
+}
+
+fn decode_hevc(request: &HardwareDecodeRequest<'_>) -> Result<Vec<Frame>, CodecError> {
+    let op = Op::Decode;
+    let codec = VideoCodec::Hevc;
+    if request.payload.is_empty() {
+        return Err(op.error("hardware HEVC decode input is empty"));
+    }
+    if request.payload.len() > 1024 * 1024 * 1024 {
+        return Err(CodecError::Unsupported(
+            "HEVC bitstream exceeds the hardware backend size budget".to_string(),
+        ));
+    }
+    let parsed = split_hevc_access_units(request.payload)?;
+    let (width, height) = match (request.width, request.height) {
+        (Some(width), Some(height)) => (width, height),
+        _ => (parsed.visible_width, parsed.visible_height),
+    };
+    let (padded_width, padded_height) = padded_dimensions(width, height, op, codec)?;
+    decode_video(
+        codec,
+        &parsed.sequence_header,
+        &parsed.access_units,
+        width,
+        height,
+        padded_width,
+        padded_height,
+    )
 }
 
 fn decoder_output_buffer_size(
@@ -837,6 +1007,7 @@ fn decoder_output_buffer_size(
 #[allow(clippy::too_many_arguments)]
 fn drain_decoder_outputs(
     op: Op,
+    codec: VideoCodec,
     transform: &IMFTransform,
     provides_samples: bool,
     cb_size: u32,
@@ -847,11 +1018,14 @@ fn drain_decoder_outputs(
     padded_height: u32,
     state: &mut DecodeState,
 ) -> Result<(), CodecError> {
+    let label = codec.label();
     let mut iterations = 0usize;
     loop {
         iterations += 1;
         if iterations > MAX_DRAIN_ITERATIONS {
-            return Err(op.error("hardware H.264 decoder exceeded the output drain bound"));
+            return Err(op.error(format!(
+                "hardware {label} decoder exceeded the output drain bound"
+            )));
         }
         let requested_size = if provides_samples {
             0
@@ -863,17 +1037,17 @@ fn drain_decoder_outputs(
             OutputOutcome::StreamChange => {
                 state.stream_changes = state.stream_changes.saturating_add(1);
                 if state.stream_changes > MAX_STREAM_CHANGES {
-                    return Err(op.error(
-                        "hardware H.264 decoder exceeded the output stream change bound",
-                    ));
+                    return Err(op.error(format!(
+                        "hardware {label} decoder exceeded the output stream change bound"
+                    )));
                 }
-                *format = select_decoder_output(op, transform, padded_width, padded_height)?;
+                *format = select_decoder_output(op, codec, transform, padded_width, padded_height)?;
             }
             OutputOutcome::Sample(sample) => {
                 if state.frames.len() >= MAX_FRAMES {
-                    return Err(CodecError::Unsupported(
-                        "H.264 video has more than 100000 frames".to_string(),
-                    ));
+                    return Err(CodecError::Unsupported(format!(
+                        "{label} video has more than 100000 frames"
+                    )));
                 }
                 let frame = convert_decoder_sample(op, &sample, format, width, height)?;
                 let frame_bytes = u64::from(width)
@@ -885,9 +1059,9 @@ fn drain_decoder_outputs(
                     .checked_add(frame_bytes)
                     .ok_or_else(|| op.error("decoded size overflows"))?;
                 if state.total_bytes > MAX_DECODED_BYTES {
-                    return Err(CodecError::Unsupported(
-                        "decoded H.264 output exceeds the hardware backend size budget".to_string(),
-                    ));
+                    return Err(CodecError::Unsupported(format!(
+                        "decoded {label} output exceeds the hardware backend size budget"
+                    )));
                 }
                 state.frames.push(frame);
             }
@@ -1176,6 +1350,7 @@ enum EncoderInputMode {
 
 fn build_encoder_output_type(
     op: Op,
+    codec: VideoCodec,
     width: u32,
     height: u32,
     fps_num: u32,
@@ -1184,7 +1359,7 @@ fn build_encoder_output_type(
 ) -> Result<IMFMediaType, CodecError> {
     let media_type = build_video_type(
         op,
-        &MFVideoFormat_H264,
+        &codec.subtype(),
         width,
         height,
         fps_num,
@@ -1195,13 +1370,14 @@ fn build_encoder_output_type(
         op,
         &media_type,
         &MF_MT_MPEG2_PROFILE,
-        eAVEncH264VProfile_Main.0 as u32,
+        codec.profile(),
     )?;
     Ok(media_type)
 }
 
 fn select_encoder_output(
     op: Op,
+    codec: VideoCodec,
     transform: &IMFTransform,
     width: u32,
     height: u32,
@@ -1209,11 +1385,13 @@ fn select_encoder_output(
     fps_den: u32,
     bitrate: u32,
 ) -> Result<(), CodecError> {
-    let preferred = build_encoder_output_type(op, width, height, fps_num, fps_den, bitrate)?;
-    // SAFETY: SetOutputType receives a fully initialized H.264 media type for valid MFT output stream 0.
+    let label = codec.label();
+    let preferred = build_encoder_output_type(op, codec, width, height, fps_num, fps_den, bitrate)?;
+    // SAFETY: SetOutputType receives a fully initialized H.264/HEVC media type for valid MFT output stream 0.
     if unsafe { transform.SetOutputType(0, &preferred, 0) }.is_ok() {
         return Ok(());
     }
+    let subtype_guid = codec.subtype();
     for index in 0..MAX_OUTPUT_TYPES {
         // SAFETY: GetOutputAvailableType queries valid MFT output stream 0; an out-of-range index returns an error.
         let Ok(available) = (unsafe { transform.GetOutputAvailableType(0, index) }) else {
@@ -1223,7 +1401,7 @@ fn select_encoder_output(
         let Ok(subtype) = (unsafe { available.GetGUID(&MF_MT_SUBTYPE) }) else {
             continue;
         };
-        if subtype != MFVideoFormat_H264 {
+        if subtype != subtype_guid {
             continue;
         }
         let _ = set_u32(op, &available, &MF_MT_AVG_BITRATE, bitrate);
@@ -1241,7 +1419,7 @@ fn select_encoder_output(
             &MF_MT_PIXEL_ASPECT_RATIO,
             pack_pair(1, 1),
         );
-        // SAFETY: SetOutputType receives a media type derived from the MFT's available H.264 output types.
+        // SAFETY: SetOutputType receives a media type derived from the MFT's available H.264/HEVC output types.
         if unsafe { transform.SetOutputType(0, &available, 0) }.is_ok() {
             return Ok(());
         }
@@ -1254,11 +1432,14 @@ fn select_encoder_output(
             return Ok(());
         }
     }
-    Err(op.error("hardware H.264 encoder could not negotiate an H.264 output type"))
+    Err(op.error(format!(
+        "hardware {label} encoder could not negotiate an {label} output type"
+    )))
 }
 
 fn configure_encoder_input(
     op: Op,
+    codec: VideoCodec,
     transform: &IMFTransform,
     width: u32,
     height: u32,
@@ -1292,11 +1473,15 @@ fn configure_encoder_input(
     if unsafe { transform.SetInputType(0, &rgb32, 0) }.is_ok() {
         return Ok(EncoderInputMode::Rgb32TopDown);
     }
-    Err(op.error("hardware H.264 encoder accepted neither NV12 nor RGB32 input types"))
+    Err(op.error(format!(
+        "hardware {} encoder accepted neither NV12 nor RGB32 input types",
+        codec.label()
+    )))
 }
 
 fn configure_encoder(
     transform: &IMFTransform,
+    codec: VideoCodec,
     width: u32,
     height: u32,
     fps_num: u32,
@@ -1304,28 +1489,33 @@ fn configure_encoder(
     bitrate: u32,
 ) -> Result<EncoderInputMode, CodecError> {
     let op = Op::Encode;
-    if select_encoder_output(op, transform, width, height, fps_num, fps_den, bitrate).is_ok() {
-        return configure_encoder_input(op, transform, width, height, fps_num, fps_den);
+    if select_encoder_output(op, codec, transform, width, height, fps_num, fps_den, bitrate).is_ok() {
+        return configure_encoder_input(op, codec, transform, width, height, fps_num, fps_den);
     }
-    let input_mode = configure_encoder_input(op, transform, width, height, fps_num, fps_den)?;
-    select_encoder_output(op, transform, width, height, fps_num, fps_den, bitrate)?;
+    let input_mode = configure_encoder_input(op, codec, transform, width, height, fps_num, fps_den)?;
+    select_encoder_output(op, codec, transform, width, height, fps_num, fps_den, bitrate)?;
     Ok(input_mode)
 }
 
-fn frame_duration_hns(fps_num: u32, fps_den: u32) -> Result<i64, CodecError> {
+fn frame_duration_hns(
+    codec: VideoCodec,
+    fps_num: u32,
+    fps_den: u32,
+) -> Result<i64, CodecError> {
+    let label = codec.label();
     if fps_num == 0 || fps_den == 0 {
-        return Err(CodecError::InvalidFrame(
-            "H.264 frame rate must be greater than zero".to_string(),
-        ));
+        return Err(CodecError::InvalidFrame(format!(
+            "{label} frame rate must be greater than zero"
+        )));
     }
     let numerator = TICKS_PER_SECOND
         .checked_mul(i64::from(fps_den))
-        .ok_or_else(|| CodecError::Unsupported("H.264 frame rate overflows".to_string()))?;
+        .ok_or_else(|| CodecError::Unsupported(format!("{label} frame rate overflows")))?;
     let duration = numerator / i64::from(fps_num);
     if duration <= 0 {
-        return Err(CodecError::Unsupported(
-            "H.264 frame rate produces a zero timestamp step".to_string(),
-        ));
+        return Err(CodecError::Unsupported(format!(
+            "{label} frame rate produces a zero timestamp step"
+        )));
     }
     Ok(duration)
 }
@@ -1354,6 +1544,7 @@ fn bitrate_for(
 
 fn read_sequence_header(
     op: Op,
+    codec: VideoCodec,
     transform: &IMFTransform,
 ) -> Result<Option<Vec<u8>>, CodecError> {
     // SAFETY: GetOutputCurrentType reads the final negotiated output type from valid output stream 0.
@@ -1368,9 +1559,10 @@ fn read_sequence_header(
         return Ok(None);
     }
     if size as usize > MAX_PARAMETER_SET_BYTES {
-        return Err(CodecError::Unsupported(
-            "H.264 sequence header exceeds the hardware backend size budget".to_string(),
-        ));
+        return Err(CodecError::Unsupported(format!(
+            "{} sequence header exceeds the hardware backend size budget",
+            codec.label()
+        )));
     }
     let mut blob = vec![0u8; size as usize];
     let mut actual = 0u32;
@@ -1378,7 +1570,10 @@ fn read_sequence_header(
     unsafe { media_type.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut blob, Some(&mut actual as *mut u32)) }
         .map_err(|error| op.hresult("IMFMediaType::GetBlob failed", error.code()))?;
     if actual as usize > blob.len() {
-        return Err(op.error("hardware H.264 encoder returned an oversized sequence header"));
+        return Err(op.error(format!(
+            "hardware {} encoder returned an oversized sequence header",
+            codec.label()
+        )));
     }
     blob.truncate(actual as usize);
     if blob.is_empty() {
@@ -1390,6 +1585,7 @@ fn read_sequence_header(
 #[allow(clippy::too_many_arguments)]
 fn drain_encoder_outputs(
     op: Op,
+    codec: VideoCodec,
     transform: &IMFTransform,
     provides_samples: bool,
     cb_size: u32,
@@ -1402,11 +1598,14 @@ fn drain_encoder_outputs(
     total_bytes: &mut usize,
     stream_changes: &mut u32,
 ) -> Result<(), CodecError> {
+    let label = codec.label();
     let mut iterations = 0usize;
     loop {
         iterations += 1;
         if iterations > MAX_DRAIN_ITERATIONS {
-            return Err(op.error("hardware H.264 encoder exceeded the output drain bound"));
+            return Err(op.error(format!(
+                "hardware {label} encoder exceeded the output drain bound"
+            )));
         }
         let requested_size = if provides_samples {
             0
@@ -1420,11 +1619,13 @@ fn drain_encoder_outputs(
             OutputOutcome::StreamChange => {
                 *stream_changes = stream_changes.saturating_add(1);
                 if *stream_changes > MAX_STREAM_CHANGES {
-                    return Err(op.error(
-                        "hardware H.264 encoder exceeded the output stream change bound",
-                    ));
+                    return Err(op.error(format!(
+                        "hardware {label} encoder exceeded the output stream change bound"
+                    )));
                 }
-                select_encoder_output(op, transform, width, height, fps_num, fps_den, bitrate)?;
+                select_encoder_output(
+                    op, codec, transform, width, height, fps_num, fps_den, bitrate,
+                )?;
             }
             OutputOutcome::Sample(sample) => {
                 let bytes = sample_to_bytes(op, &sample, MAX_SAMPLE_BYTES as usize)?;
@@ -1433,11 +1634,11 @@ fn drain_encoder_outputs(
                 }
                 let new_total = total_bytes
                     .checked_add(bytes.len())
-                    .ok_or_else(|| CodecError::Unsupported("encoded H.264 size overflows".to_string()))?;
+                    .ok_or_else(|| CodecError::Unsupported(format!("encoded {label} size overflows")))?;
                 if new_total > MAX_ENCODED_BYTES {
-                    return Err(CodecError::Unsupported(
-                        "encoded H.264 stream exceeds the hardware backend size budget".to_string(),
-                    ));
+                    return Err(CodecError::Unsupported(format!(
+                        "encoded {label} stream exceeds the hardware backend size budget"
+                    )));
                 }
                 *total_bytes = new_total;
                 chunks.push(bytes);
@@ -1446,56 +1647,30 @@ fn drain_encoder_outputs(
     }
 }
 
-fn encode_h264(request: &HardwareEncodeRequest<'_>) -> Result<Vec<u8>, CodecError> {
+#[allow(clippy::too_many_arguments)]
+fn encode_video_stream(
+    request: &HardwareEncodeRequest<'_>,
+    codec: VideoCodec,
+    padded_width: u32,
+    padded_height: u32,
+    duration: i64,
+    bitrate: u32,
+) -> Result<(Vec<u8>, Option<Vec<u8>>), CodecError> {
     let op = Op::Encode;
-    if request.frames.is_empty() {
-        return Err(CodecError::InvalidFrame(
-            "an H.264 MP4 needs at least one frame".to_string(),
-        ));
-    }
-    if request.fps_numerator == 0 || request.fps_denominator == 0 {
-        return Err(CodecError::InvalidFrame(
-            "H.264 frame rate must be greater than zero".to_string(),
-        ));
-    }
-    if !(1..=100).contains(&request.quality) {
-        return Err(CodecError::Encode(
-            "H.264 quality must be between 1 and 100".to_string(),
-        ));
-    }
-    if request.frames.len() > MAX_FRAMES {
-        return Err(CodecError::Unsupported(
-            "H.264 video has more than 100000 frames".to_string(),
-        ));
-    }
-    let width = request.frames[0].width();
-    let height = request.frames[0].height();
-    let (padded_width, padded_height) = padded_dimensions(width, height, op)?;
-    for (index, frame) in request.frames.iter().enumerate() {
-        if frame.width() != width || frame.height() != height {
-            return Err(CodecError::InvalidFrame(format!(
-                "H.264 frame {index} is {}x{}, expected {width}x{height}",
-                frame.width(),
-                frame.height()
-            )));
-        }
-    }
-    let duration = frame_duration_hns(request.fps_numerator, request.fps_denominator)?;
-    let bitrate = bitrate_for(
-        padded_width,
-        padded_height,
-        request.fps_numerator,
-        request.fps_denominator,
-        request.quality,
-    );
+    let label = codec.label();
     let _runtime = RuntimeGuard::acquire()
         .map_err(|reason| op.error(format!("Media Foundation runtime unavailable: {reason}")))?;
-    let activates = enumerate_hardware_mfts(MftKind::Encoder)
-        .map_err(|error| op.hresult("hardware H.264 encoder enumeration failed", error.code()))?;
+    let activates = enumerate_hardware_mfts(MftKind::Encoder, &codec.subtype()).map_err(|error| {
+        op.hresult(
+            &format!("hardware {label} encoder enumeration failed"),
+            error.code(),
+        )
+    })?;
     let transform = activate_transform(op, &activates)?;
     prepare_transform(op, &transform)?;
     let input_mode = configure_encoder(
         &transform,
+        codec,
         padded_width,
         padded_height,
         request.fps_numerator,
@@ -1525,9 +1700,12 @@ fn encode_h264(request: &HardwareEncodeRequest<'_>) -> Result<Vec<u8>, CodecErro
     let mut stream_changes = 0u32;
     for (index, frame) in request.frames.iter().enumerate() {
         let data = match input_mode {
-            EncoderInputMode::Nv12 => {
-                rgba_frame_to_nv12(frame, padded_width as usize, padded_height as usize)?
-            }
+            EncoderInputMode::Nv12 => rgba_frame_to_nv12_labeled(
+                frame,
+                padded_width as usize,
+                padded_height as usize,
+                label,
+            )?,
             EncoderInputMode::Rgb32BottomUp => {
                 rgba_frame_to_bgrx(frame, padded_width as usize, padded_height as usize, true)?
             }
@@ -1538,7 +1716,7 @@ fn encode_h264(request: &HardwareEncodeRequest<'_>) -> Result<Vec<u8>, CodecErro
         let timestamp = i64::try_from(index)
             .ok()
             .and_then(|value| value.checked_mul(duration))
-            .ok_or_else(|| op.error("hardware H.264 encode timestamp overflows"))?;
+            .ok_or_else(|| op.error(format!("hardware {label} encode timestamp overflows")))?;
         let sample = create_input_sample(op, &data, timestamp, duration)?;
         let mut attempts = 0u32;
         loop {
@@ -1549,6 +1727,7 @@ fn encode_h264(request: &HardwareEncodeRequest<'_>) -> Result<Vec<u8>, CodecErro
                     attempts += 1;
                     drain_encoder_outputs(
                         op,
+                        codec,
                         &transform,
                         provides_samples,
                         output_info.cbSize,
@@ -1564,7 +1743,7 @@ fn encode_h264(request: &HardwareEncodeRequest<'_>) -> Result<Vec<u8>, CodecErro
                 }
                 Err(error) => {
                     return Err(op.hresult(
-                        "hardware H.264 encoder ProcessInput failed",
+                        &format!("hardware {label} encoder ProcessInput failed"),
                         error.code(),
                     ));
                 }
@@ -1572,6 +1751,7 @@ fn encode_h264(request: &HardwareEncodeRequest<'_>) -> Result<Vec<u8>, CodecErro
         }
         drain_encoder_outputs(
             op,
+            codec,
             &transform,
             provides_samples,
             output_info.cbSize,
@@ -1588,6 +1768,7 @@ fn encode_h264(request: &HardwareEncodeRequest<'_>) -> Result<Vec<u8>, CodecErro
     process_message(&transform, MFT_MESSAGE_COMMAND_DRAIN, op, "drain")?;
     drain_encoder_outputs(
         op,
+        codec,
         &transform,
         provides_samples,
         output_info.cbSize,
@@ -1602,13 +1783,67 @@ fn encode_h264(request: &HardwareEncodeRequest<'_>) -> Result<Vec<u8>, CodecErro
     )?;
     let _ = process_message(&transform, MFT_MESSAGE_COMMAND_FLUSH, op, "flush");
     if total_bytes == 0 {
-        return Err(op.error("hardware H.264 encoder produced no output bytes"));
+        return Err(op.error(format!("hardware {label} encoder produced no output bytes")));
     }
     let mut raw = Vec::with_capacity(total_bytes);
     for chunk in chunks {
         raw.extend_from_slice(&chunk);
     }
-    let sequence_header = read_sequence_header(op, &transform)?;
+    let sequence_header = read_sequence_header(op, codec, &transform)?;
+    Ok((raw, sequence_header))
+}
+
+fn encode_h264(request: &HardwareEncodeRequest<'_>) -> Result<Vec<u8>, CodecError> {
+    let op = Op::Encode;
+    let codec = VideoCodec::H264;
+    if request.frames.is_empty() {
+        return Err(CodecError::InvalidFrame(
+            "an H.264 MP4 needs at least one frame".to_string(),
+        ));
+    }
+    if request.fps_numerator == 0 || request.fps_denominator == 0 {
+        return Err(CodecError::InvalidFrame(
+            "H.264 frame rate must be greater than zero".to_string(),
+        ));
+    }
+    if !(1..=100).contains(&request.quality) {
+        return Err(CodecError::Encode(
+            "H.264 quality must be between 1 and 100".to_string(),
+        ));
+    }
+    if request.frames.len() > MAX_FRAMES {
+        return Err(CodecError::Unsupported(
+            "H.264 video has more than 100000 frames".to_string(),
+        ));
+    }
+    let width = request.frames[0].width();
+    let height = request.frames[0].height();
+    let (padded_width, padded_height) = padded_dimensions(width, height, op, codec)?;
+    for (index, frame) in request.frames.iter().enumerate() {
+        if frame.width() != width || frame.height() != height {
+            return Err(CodecError::InvalidFrame(format!(
+                "H.264 frame {index} is {}x{}, expected {width}x{height}",
+                frame.width(),
+                frame.height()
+            )));
+        }
+    }
+    let duration = frame_duration_hns(codec, request.fps_numerator, request.fps_denominator)?;
+    let bitrate = bitrate_for(
+        padded_width,
+        padded_height,
+        request.fps_numerator,
+        request.fps_denominator,
+        request.quality,
+    );
+    let (raw, sequence_header) = encode_video_stream(
+        request,
+        codec,
+        padded_width,
+        padded_height,
+        duration,
+        bitrate,
+    )?;
     let stream = prepare_annex_b_h264(&raw, sequence_header.as_deref())?;
     if stream.len() > MAX_ENCODED_BYTES {
         return Err(CodecError::Unsupported(
@@ -1620,6 +1855,82 @@ fn encode_h264(request: &HardwareEncodeRequest<'_>) -> Result<Vec<u8>, CodecErro
             "hardware H.264 encoder produced an invalid stream: {error}"
         ))
     })?;
+    Ok(stream)
+}
+
+fn encode_hevc(request: &HardwareEncodeRequest<'_>) -> Result<Vec<u8>, CodecError> {
+    let op = Op::Encode;
+    let codec = VideoCodec::Hevc;
+    if request.frames.is_empty() {
+        return Err(CodecError::InvalidFrame(
+            "an HEVC stream needs at least one frame".to_string(),
+        ));
+    }
+    if request.fps_numerator == 0 || request.fps_denominator == 0 {
+        return Err(CodecError::InvalidFrame(
+            "HEVC frame rate must be greater than zero".to_string(),
+        ));
+    }
+    if !(1..=100).contains(&request.quality) {
+        return Err(CodecError::Encode(
+            "HEVC quality must be between 1 and 100".to_string(),
+        ));
+    }
+    if request.frames.len() > MAX_FRAMES {
+        return Err(CodecError::Unsupported(
+            "HEVC video has more than 100000 frames".to_string(),
+        ));
+    }
+    let width = request.frames[0].width();
+    let height = request.frames[0].height();
+    let (padded_width, padded_height) = padded_dimensions(width, height, op, codec)?;
+    for (index, frame) in request.frames.iter().enumerate() {
+        if frame.width() != width || frame.height() != height {
+            return Err(CodecError::InvalidFrame(format!(
+                "HEVC frame {index} is {}x{}, expected {width}x{height}",
+                frame.width(),
+                frame.height()
+            )));
+        }
+    }
+    let duration = frame_duration_hns(codec, request.fps_numerator, request.fps_denominator)?;
+    let bitrate = bitrate_for(
+        padded_width,
+        padded_height,
+        request.fps_numerator,
+        request.fps_denominator,
+        request.quality,
+    );
+    let (raw, sequence_header) = encode_video_stream(
+        request,
+        codec,
+        padded_width,
+        padded_height,
+        duration,
+        bitrate,
+    )?;
+    let mut stream = prepare_annex_b_hevc(&raw, sequence_header.as_deref())?;
+    if padded_width != width || padded_height != height {
+        let sei = crate::hevc::build_dimension_sei(width, height);
+        stream = insert_hevc_prefix_sei(&stream, &sei)?;
+    }
+    if stream.len() > MAX_ENCODED_BYTES {
+        return Err(CodecError::Unsupported(
+            "encoded HEVC stream exceeds the hardware backend size budget".to_string(),
+        ));
+    }
+    let parsed = split_hevc_access_units(&stream).map_err(|error| {
+        op.error(format!(
+            "hardware HEVC encoder produced an invalid stream: {error}"
+        ))
+    })?;
+    if parsed.access_units.len() != request.frames.len() {
+        return Err(op.error(format!(
+            "hardware HEVC encoder produced {} access unit(s) for {} frame(s)",
+            parsed.access_units.len(),
+            request.frames.len()
+        )));
+    }
     Ok(stream)
 }
 
@@ -1641,7 +1952,12 @@ mod tests {
         assert_eq!(first.platform, "windows");
         assert_eq!(
             first.codecs,
-            vec![HardwareCodec::H264Decode, HardwareCodec::H264Encode]
+            vec![
+                HardwareCodec::H264Decode,
+                HardwareCodec::H264Encode,
+                HardwareCodec::HevcDecode,
+                HardwareCodec::HevcEncode
+            ]
         );
         assert!(!first.probe_detail.is_empty());
         assert!(
@@ -1650,6 +1966,14 @@ mod tests {
             "probe detail must explain the Media Foundation probe: {}",
             first.probe_detail
         );
+        let detail = first.probe_detail.to_ascii_lowercase();
+        assert!(detail.contains("h.264") && detail.contains("hevc"));
+        if first.probe_detail.contains("MFTEnumEx(") {
+            assert!(first.probe_detail.contains("hardware H.264 decoder MFT(s)"));
+            assert!(first.probe_detail.contains("hardware H.264 encoder MFT(s)"));
+            assert!(first.probe_detail.contains("hardware HEVC decoder MFT(s)"));
+            assert!(first.probe_detail.contains("hardware HEVC encoder MFT(s)"));
+        }
         let frame = Frame::new(16, 16, vec![40u8; 16 * 16 * 4]).expect("frame");
         if !first.available {
             let decode = WINDOWS_MEDIA_FOUNDATION_BACKEND.decode(&HardwareDecodeRequest {
@@ -1659,8 +1983,17 @@ mod tests {
                 height: Some(16),
             });
             assert!(decode.is_none());
+            let hevc_decode = WINDOWS_MEDIA_FOUNDATION_BACKEND.decode(&HardwareDecodeRequest {
+                codec: HardwareCodec::HevcDecode,
+                payload: b"x",
+                width: None,
+                height: None,
+            });
+            assert!(hevc_decode.is_none());
             assert!(try_hardware_decode(HardwareCodec::H264Decode, b"x", Some(16), Some(16)).is_none());
+            assert!(try_hardware_decode(HardwareCodec::HevcDecode, b"x", None, None).is_none());
             assert!(try_hardware_encode(HardwareCodec::H264Encode, &[frame], 30, 1, 80).is_none());
+            assert!(try_hardware_encode(HardwareCodec::HevcEncode, &[], 30, 1, 80).is_none());
         } else {
             let decode = WINDOWS_MEDIA_FOUNDATION_BACKEND.decode(&HardwareDecodeRequest {
                 codec: HardwareCodec::H264Decode,
@@ -1669,6 +2002,13 @@ mod tests {
                 height: Some(16),
             });
             assert!(matches!(decode, Some(Err(_))));
+            let hevc_decode = WINDOWS_MEDIA_FOUNDATION_BACKEND.decode(&HardwareDecodeRequest {
+                codec: HardwareCodec::HevcDecode,
+                payload: &[],
+                width: None,
+                height: None,
+            });
+            assert!(matches!(hevc_decode, Some(Err(_))));
             let encode = WINDOWS_MEDIA_FOUNDATION_BACKEND.encode(&HardwareEncodeRequest {
                 codec: HardwareCodec::H264Encode,
                 frames: &[],
@@ -1677,10 +2017,18 @@ mod tests {
                 quality: 80,
             });
             assert!(matches!(encode, Some(Err(_))));
+            let hevc_encode = WINDOWS_MEDIA_FOUNDATION_BACKEND.encode(&HardwareEncodeRequest {
+                codec: HardwareCodec::HevcEncode,
+                frames: &[],
+                fps_numerator: 30,
+                fps_denominator: 1,
+                quality: 80,
+            });
+            assert!(matches!(hevc_encode, Some(Err(_))));
             assert!(
                 WINDOWS_MEDIA_FOUNDATION_BACKEND
                     .decode(&HardwareDecodeRequest {
-                        codec: HardwareCodec::HevcDecode,
+                        codec: HardwareCodec::Av1Decode,
                         payload: &[],
                         width: None,
                         height: None,
