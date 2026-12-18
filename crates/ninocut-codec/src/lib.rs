@@ -27,6 +27,9 @@ mod frame;
 mod gif_codec;
 mod h264;
 mod hardware;
+#[allow(unsafe_code)]
+#[cfg(windows)]
+mod hardware_windows;
 mod hevc;
 mod ivf;
 mod jpeg;

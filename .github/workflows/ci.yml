@@ -33,6 +33,9 @@ jobs:
     timeout-minutes: 60
     env:
       NINOCUT_REQUIRE_GPU: "1"
+      # llvmpipe/lavapipe GPU contexts are not reliably safe when many tests
+      # create devices concurrently; keep workspace tests deterministic/serial.
+      RUST_TEST_THREADS: "1"
     steps:
       - uses: actions/checkout@v4
 

@@ -2521,6 +2521,7 @@ dependencies = [
  "vp8-decoder",
  "vp8-encoder",
  "webp-rust",
+ "windows 0.52.0",
  "zune-jpeg",
  "zvidlib-vorbis-encoder",
 ]

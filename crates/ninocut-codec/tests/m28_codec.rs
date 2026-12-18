@@ -76,16 +76,34 @@ fn hardware_probe_is_honest_and_software_fallback_is_unchanged() {
     let first = probe_hardware();
     let second = probe_hardware();
     assert_eq!(first, second, "hardware probe must be deterministic");
-    assert!(!first.available);
-    assert!(!first.supported);
+    assert_eq!(first.available, first.supported);
     assert!(first.reason.to_ascii_lowercase().contains("hardware"));
     assert!(!first.backends.is_empty());
     for backend in &first.backends {
         assert!(!backend.id.is_empty());
         assert!(!backend.name.is_empty());
         assert!(!backend.platform.is_empty());
-        assert!(!backend.available, "CI has no hardware codec backend");
         assert!(!backend.probe_detail.is_empty());
+        if backend.available {
+            assert!(
+                cfg!(windows) && backend.id == "windows-media-foundation",
+                "only the optional Windows Media Foundation backend may report available: {backend:?}"
+            );
+            assert_eq!(
+                backend.codecs,
+                vec![HardwareCodec::H264Decode, HardwareCodec::H264Encode]
+            );
+        }
+    }
+    if !first.available {
+        assert!(first.reason.contains("no usable hardware"));
+        assert!(
+            first
+                .backends
+                .iter()
+                .all(|backend| !backend.available),
+            "no backend may be available when the aggregate probe is unavailable"
+        );
     }
     for codec in ["h264", "hevc", "av1", "vp8", "prores", "theora", "opus", "vorbis", "flac"] {
         assert!(
@@ -93,9 +111,24 @@ fn hardware_probe_is_honest_and_software_fallback_is_unchanged() {
             "missing software codec {codec}"
         );
     }
+    let frame = Frame::new(2, 2, vec![0; 16]).expect("frame");
     for codec in HardwareCodec::ALL {
+        if first.available
+            && matches!(
+                codec,
+                HardwareCodec::H264Decode | HardwareCodec::H264Encode
+            )
+        {
+            continue;
+        }
         assert!(try_hardware_decode(codec, b"payload", None, None).is_none());
-        let frame = Frame::new(2, 2, vec![0; 16]).expect("frame");
-        assert!(try_hardware_encode(codec, &[frame], 30, 1, 80).is_none());
+        assert!(try_hardware_encode(codec, &[frame.clone()], 30, 1, 80).is_none());
+    }
+    if first.available {
+        let decode = try_hardware_decode(HardwareCodec::H264Decode, b"payload", None, None);
+        assert!(
+            matches!(decode, Some(Err(_))),
+            "malformed H.264 input on an available hardware backend must report a dispatch error, not fake frames"
+        );
     }
 }
