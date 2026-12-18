@@ -2267,7 +2267,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "extensions": ["mp4"],
                 "encode": true,
                 "decode": true,
-                "notes": "Native H.264 (Constrained Baseline) MP4 with HE-AAC v1 (AAC-LC core + explicit hierarchical SBR AudioSpecificConfig in mp4a/esds) audio via codec h264 --audio-codec heaac [--audio-bitrate] or render --audio-codec heaac; mono/stereo, SBR output rates 16-96 kHz, bitrate 8..=192 kbps; audio track has no gapless edit list (decoded PCM includes encoder priming/flush frames); deterministic.",
+                "notes": "Native H.264 (Constrained Baseline) MP4 with HE-AAC v1 (AAC-LC core + explicit hierarchical SBR AudioSpecificConfig in mp4a/esds) audio via codec h264 --audio-codec heaac [--audio-bitrate] or render --audio-codec heaac; mono/stereo, SBR output rates 16-96 kHz subject to the oxideav SBR band tables (unsupported configurations return typed unsupported), bitrate 8..=192 kbps; audio track has no gapless edit list (decoded PCM includes encoder priming/flush frames); deterministic.",
                 "limits": {"video_quality": "1..=100", "audio_bitrate_kbps": "8..=192", "channels": "mono/stereo", "sample_rates": "SBR 16000..=96000"}
             },
             {
@@ -2407,7 +2407,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "extensions": ["m4a"],
                 "encode": true,
                 "decode": true,
-                "notes": "Pure-Rust HE-AAC v1 (AAC-LC core + explicit hierarchical SBR AudioSpecificConfig AOT 5 in mp4a/esds) audio-only ISO BMFF M4A encode/decode, mono/stereo, SBR output rates 16-96 kHz, target bitrate 8..=192 kbps (CLI default 96); audio track has no gapless edit list (decoded PCM includes encoder priming/flush frames); deterministic. Probe reports audio_profile heaac_v1/aac_lc; decode of mp4a tracks uses oxideav-aac raw data block decoding and also accepts AAC-LC; HE-AAC v2/PS encoding is not implemented.",
+                "notes": "Pure-Rust HE-AAC v1 (AAC-LC core + explicit hierarchical SBR AudioSpecificConfig AOT 5 in mp4a/esds) audio-only ISO BMFF M4A encode/decode, mono/stereo, SBR output rates 16-96 kHz subject to the oxideav SBR band tables (unsupported configurations return typed unsupported), target bitrate 8..=192 kbps (CLI default 96); audio track has no gapless edit list (decoded PCM includes encoder priming/flush frames); deterministic. Probe reports audio_profile heaac_v1/aac_lc; decode of mp4a tracks uses oxideav-aac raw data block decoding and also accepts AAC-LC; HE-AAC v2/PS encoding is not implemented.",
                 "limits": {"max_coded_bytes": 268435456, "max_pcm_samples": 64000000, "max_frames": 1000000, "channels": "mono/stereo", "sample_rates": "SBR 16000..=96000", "bitrate_kbps": "8..=192"}
             }
         ],

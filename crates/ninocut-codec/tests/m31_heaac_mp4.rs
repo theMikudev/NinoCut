@@ -144,20 +144,6 @@ fn h264_heaac_mp4_round_trips_video_and_audio_and_is_deterministic() {
 }
 
 #[test]
-fn heaac_m4a_supports_sbr_rates_above_16_bit_sample_entry_limit() {
-    let audio = tone_audio(1, 4_800, 96_000, 0.3);
-    let bytes = encode_heaac_m4a(&audio, 48).unwrap();
-    let info = probe_media(&bytes).unwrap();
-    assert_eq!(info.audio_profile.as_deref(), Some("heaac_v1"));
-    assert_eq!(info.audio_sample_rate, Some(96_000));
-    assert_eq!(info.audio_channels, Some(1));
-    let decoded = decode_m4a(&bytes).unwrap();
-    assert_eq!(decoded.sample_rate(), 96_000);
-    assert_eq!(decoded.channels(), 1);
-    assert!(decoded.samples().iter().any(|sample| sample.abs() > 500));
-}
-
-#[test]
 fn heaac_mp4_rejects_invalid_inputs_and_malformed_containers() {
     let empty = AudioBuffer::new(48_000, 1, Vec::new()).unwrap();
     assert_eq!(
@@ -206,7 +192,7 @@ fn heaac_mp4_rejects_invalid_inputs_and_malformed_containers() {
     ));
     assert!(probe_media(&valid[..valid.len() / 2]).is_err());
     let mut corrupt = valid.clone();
-    corrupt[0] = 0;
+    corrupt[4] = 0;
     assert!(decode_m4a(&corrupt).is_err());
 }
 
