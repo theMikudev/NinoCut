@@ -265,7 +265,7 @@ fn audio_effect_capabilities_and_gain_params_presets_and_multichannel() {
     assert_eq!(payload["sample_rate"], 48_000);
     assert_eq!(payload["channels"], 1);
     assert_eq!(payload["frames"], 240);
-    assert_eq!(payload["output"], path_str(&output));
+    assert_eq!(payload["output"], common::display_canonical(&output));
     assert!(payload["fuel_used"].as_u64().is_some());
     assert!((payload["duration_seconds"].as_f64().unwrap() - 240.0 / 48_000.0).abs() < 1e-9);
     assert_eq!(payload["analysis"]["sample_rate"], 48_000);
