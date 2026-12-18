@@ -13,6 +13,11 @@
 //! carried in a standard prefix SEI user_data_unregistered message. The
 //! decoder crops back to those dimensions when the message is present and
 //! otherwise reports the cropped SPS dimensions.
+//!
+//! On Windows an optional Media Foundation hardware backend may accelerate
+//! HEVC decode and encode through the shared hardware codec framework. Any
+//! hardware failure falls back to the deterministic pure-Rust encoder and
+//! decoder in this module.
 
 use effectcraft_hevcenc::{Encoder, EncoderConfig, RateControl};
 use filmcraft_hevc::params::Sps;
@@ -62,7 +67,7 @@ fn escape_rbsp(rbsp: &[u8], out: &mut Vec<u8>) {
 }
 
 /// Split an Annex-B stream into NAL units, rejecting garbage and empty units.
-fn split_annex_b(stream: &[u8]) -> Result<Vec<&[u8]>, CodecError> {
+pub(crate) fn split_annex_b(stream: &[u8]) -> Result<Vec<&[u8]>, CodecError> {
     let first = (0..stream.len().saturating_sub(2)).find(|&index| {
         stream[index] == 0 && stream[index + 1] == 0 && stream[index + 2] == 1
     });
@@ -136,7 +141,7 @@ fn split_annex_b(stream: &[u8]) -> Result<Vec<&[u8]>, CodecError> {
     Ok(nals)
 }
 
-fn nal_unit_type(nal: &[u8]) -> Option<u8> {
+pub(crate) fn nal_unit_type(nal: &[u8]) -> Option<u8> {
     if nal.len() < 2 || nal[0] & 0x80 != 0 {
         return None;
     }
@@ -147,11 +152,11 @@ fn nal_unit_type(nal: &[u8]) -> Option<u8> {
     Some((nal[0] >> 1) & 0x3f)
 }
 
-fn is_vcl_nal(nal_type: u8) -> bool {
+pub(crate) fn is_vcl_nal(nal_type: u8) -> bool {
     matches!(nal_type, 0..=9 | 16..=21)
 }
 
-fn build_dimension_sei(width: u32, height: u32) -> Vec<u8> {
+pub(crate) fn build_dimension_sei(width: u32, height: u32) -> Vec<u8> {
     let mut payload = Vec::with_capacity(24);
     payload.extend_from_slice(&DIMENSION_SEI_MAGIC);
     payload.extend_from_slice(&width.to_be_bytes());
@@ -260,6 +265,38 @@ fn parse_first_sps(nals: &[&[u8]]) -> Result<Sps, CodecError> {
     Err(CodecError::Decode(
         "HEVC stream is missing its SPS".to_string(),
     ))
+}
+
+/// Parse the SPS and optional NinoCut dimension SEI to visible display
+/// dimensions, applying the shared HEVC dimension limits.
+pub(crate) fn hevc_visible_dimensions(nals: &[&[u8]]) -> Result<(u32, u32), CodecError> {
+    let sps = parse_first_sps(nals)?;
+    if sps.width == 0 || sps.height == 0 {
+        return Err(CodecError::Decode(
+            "HEVC SPS declares zero dimensions".to_string(),
+        ));
+    }
+    let (_, _, visible_width, visible_height) = sps.crop_rect();
+    if visible_width == 0
+        || visible_height == 0
+        || visible_width > MAX_HEVC_DIMENSION
+        || visible_height > MAX_HEVC_DIMENSION
+    {
+        return Err(CodecError::Unsupported(format!(
+            "HEVC dimensions exceed the {MAX_HEVC_DIMENSION} pixel limit"
+        )));
+    }
+    match parse_dimension_sei(nals)? {
+        Some((crop_width, crop_height)) => {
+            if crop_width > visible_width || crop_height > visible_height {
+                return Err(CodecError::Decode(
+                    "NinoCut HEVC dimension SEI exceeds the visible SPS dimensions".to_string(),
+                ));
+            }
+            Ok((crop_width, crop_height))
+        }
+        None => Ok((visible_width, visible_height)),
+    }
 }
 
 fn count_pictures(nals: &[&[u8]]) -> Result<u64, CodecError> {
@@ -567,18 +604,6 @@ pub fn decode_hevc_annexb(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
             "HEVC bitstream exceeds the native size budget".to_string(),
         ));
     }
-    if let Some(result) = crate::hardware::try_hardware_decode(
-        crate::hardware::HardwareCodec::HevcDecode,
-        bytes,
-        None,
-        None,
-    ) {
-        if let Ok(frames) = result {
-            if !frames.is_empty() {
-                return Ok(frames);
-            }
-        }
-    }
     let nals = split_annex_b(bytes)?;
     let sps = parse_first_sps(&nals)?;
     if sps.chroma_format_idc != 1 {
@@ -587,30 +612,21 @@ pub fn decode_hevc_annexb(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
             sps.chroma_format_idc
         )));
     }
-    if sps.width == 0 || sps.height == 0 {
-        return Err(CodecError::Decode(
-            "HEVC SPS declares zero dimensions".to_string(),
-        ));
-    }
-    let (_, _, visible_width, visible_height) = sps.crop_rect();
-    if visible_width == 0
-        || visible_height == 0
-        || visible_width > MAX_HEVC_DIMENSION
-        || visible_height > MAX_HEVC_DIMENSION
-    {
-        return Err(CodecError::Unsupported(format!(
-            "HEVC dimensions exceed the {MAX_HEVC_DIMENSION} pixel limit"
-        )));
-    }
+    let (display_width, display_height) = hevc_visible_dimensions(&nals)?;
     let dimension_sei = parse_dimension_sei(&nals)?;
-    if let Some((crop_width, crop_height)) = dimension_sei {
-        if crop_width > visible_width || crop_height > visible_height {
-            return Err(CodecError::Decode(
-                "NinoCut HEVC dimension SEI exceeds the visible SPS dimensions".to_string(),
-            ));
+    let _ = count_pictures(&nals)?;
+    if let Some(result) = crate::hardware::try_hardware_decode(
+        crate::hardware::HardwareCodec::HevcDecode,
+        bytes,
+        Some(display_width),
+        Some(display_height),
+    ) {
+        if let Ok(frames) = result {
+            if !frames.is_empty() {
+                return Ok(frames);
+            }
         }
     }
-    let _ = count_pictures(&nals)?;
     let mut decoder = Decoder::with_threads(1);
     let mut pictures = decoder
         .decode(bytes, 0)
@@ -712,33 +728,7 @@ pub(crate) fn probe_hevc(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
     }
     let nals = split_annex_b(bytes)?;
     let sps = parse_first_sps(&nals)?;
-    if sps.width == 0 || sps.height == 0 {
-        return Err(CodecError::Decode(
-            "HEVC SPS declares zero dimensions".to_string(),
-        ));
-    }
-    let (_, _, sps_width, sps_height) = sps.crop_rect();
-    if sps_width == 0
-        || sps_height == 0
-        || sps_width > MAX_HEVC_DIMENSION
-        || sps_height > MAX_HEVC_DIMENSION
-    {
-        return Err(CodecError::Unsupported(format!(
-            "HEVC dimensions exceed the {MAX_HEVC_DIMENSION} pixel limit"
-        )));
-    }
-    let dimension_sei = parse_dimension_sei(&nals)?;
-    let (width, height) = match dimension_sei {
-        Some((crop_width, crop_height)) => {
-            if crop_width > sps_width || crop_height > sps_height {
-                return Err(CodecError::Decode(
-                    "NinoCut HEVC dimension SEI exceeds the visible SPS dimensions".to_string(),
-                ));
-            }
-            (crop_width, crop_height)
-        }
-        None => (sps_width, sps_height),
-    };
+    let (width, height) = hevc_visible_dimensions(&nals)?;
     let frame_count = count_pictures(&nals)?;
     let frame_rate = sps.vui.as_ref().and_then(|vui| {
         let (units, scale) = vui.timing?;

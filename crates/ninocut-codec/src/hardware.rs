@@ -19,9 +19,11 @@
 //!
 //! The registry contains a platform placeholder that always reports
 //! `available: false` with an explicit reason, and on `cfg(windows)` the
-//! optional Windows Media Foundation backend, which reports availability only
-//! from enumerated hardware H.264 MFTs. No hardware support is claimed unless
-//! a backend can actually execute.
+//! optional Windows Media Foundation backend, which wires hardware H.264 and
+//! HEVC decode/encode and reports availability only from enumerated hardware
+//! MFTs. AV1, VP9, and audio hardware codecs remain unwired and use the
+//! deterministic software path. No hardware support is claimed unless a
+//! backend can actually execute.
 
 use crate::{CodecError, Frame};
 
@@ -569,8 +571,19 @@ pub(crate) fn rgba_frame_to_nv12(
     padded_width: usize,
     padded_height: usize,
 ) -> Result<Vec<u8>, CodecError> {
+    rgba_frame_to_nv12_labeled(frame, padded_width, padded_height, "H.264")
+}
+
+/// Convert an RGBA frame to NV12 at the padded even dimensions using an
+/// explicit codec label for conversion errors.
+pub(crate) fn rgba_frame_to_nv12_labeled(
+    frame: &Frame,
+    padded_width: usize,
+    padded_height: usize,
+    codec_label: &str,
+) -> Result<Vec<u8>, CodecError> {
     let ([y, u, v], [y_stride, u_stride, v_stride]) =
-        crate::yuv::rgba_to_yuv420(frame, padded_width, padded_height, "H.264")?;
+        crate::yuv::rgba_to_yuv420(frame, padded_width, padded_height, codec_label)?;
     let chroma_width = padded_width / 2;
     let chroma_height = padded_height / 2;
     if y_stride < padded_width || u_stride < chroma_width || v_stride < chroma_width {
@@ -865,6 +878,345 @@ pub(crate) fn prepare_annex_b_h264(
     Ok(combined)
 }
 
+const MAX_HARDWARE_HEVC_FRAMES: usize = 100_000;
+const MAX_HARDWARE_HEVC_STREAM_BYTES: usize = 1024 * 1024 * 1024;
+const MAX_HARDWARE_HEVC_PARAMETER_SET_BYTES: usize = 1024 * 1024;
+const MAX_HARDWARE_HEVC_ACCESS_UNIT_BYTES: usize = 128 * 1024 * 1024;
+
+/// Parsed HEVC Annex-B stream ready for a Media Foundation decoder.
+pub(crate) struct HevcAccessUnitStream {
+    /// Annex-B VPS/SPS/PPS sequence header for `MF_MT_MPEG_SEQUENCE_HEADER`.
+    pub sequence_header: Vec<u8>,
+    /// One Annex-B access unit per expected decoded picture.
+    pub access_units: Vec<Vec<u8>>,
+    /// Display dimensions from the SPS and optional NinoCut dimension SEI.
+    pub visible_width: u32,
+    pub visible_height: u32,
+}
+
+fn hevc_nal_type(nal: &[u8]) -> Result<u8, CodecError> {
+    crate::hevc::nal_unit_type(nal).ok_or_else(|| {
+        CodecError::Decode("HEVC NAL unit header is invalid".to_string())
+    })
+}
+
+fn append_bounded_hevc_stream_nal(out: &mut Vec<u8>, nal: &[u8]) -> Result<(), CodecError> {
+    let required = out
+        .len()
+        .checked_add(4)
+        .and_then(|value| value.checked_add(nal.len()))
+        .ok_or_else(|| CodecError::Unsupported("HEVC stream size overflows".to_string()))?;
+    if required > MAX_HARDWARE_HEVC_STREAM_BYTES {
+        return Err(CodecError::Unsupported(
+            "HEVC stream exceeds the hardware backend size budget".to_string(),
+        ));
+    }
+    out.extend_from_slice(&[0, 0, 0, 1]);
+    out.extend_from_slice(nal);
+    Ok(())
+}
+
+fn append_hevc_access_unit_nal(out: &mut Vec<u8>, nal: &[u8]) -> Result<(), CodecError> {
+    let required = out
+        .len()
+        .checked_add(4)
+        .and_then(|value| value.checked_add(nal.len()))
+        .ok_or_else(|| CodecError::Unsupported("HEVC access unit size overflows".to_string()))?;
+    if required > MAX_HARDWARE_HEVC_ACCESS_UNIT_BYTES {
+        return Err(CodecError::Unsupported(
+            "HEVC access unit exceeds the hardware backend size budget".to_string(),
+        ));
+    }
+    out.extend_from_slice(&[0, 0, 0, 1]);
+    out.extend_from_slice(nal);
+    Ok(())
+}
+
+fn flush_hevc_access_unit(
+    current: &mut Vec<u8>,
+    access_units: &mut Vec<Vec<u8>>,
+) -> Result<(), CodecError> {
+    if current.is_empty() {
+        return Ok(());
+    }
+    if access_units.len() >= MAX_HARDWARE_HEVC_FRAMES {
+        return Err(CodecError::Unsupported(
+            "HEVC video has more than 100000 frames".to_string(),
+        ));
+    }
+    access_units.push(std::mem::take(current));
+    Ok(())
+}
+
+/// Split an Annex-B HEVC stream into VPS/SPS/PPS sequence header, display
+/// dimensions, and access units.
+///
+/// NAL units are delimited by `first_slice_segment_in_pic_flag` for VCL NALs
+/// and by access-unit delimiters when present. This is a bounded structural
+/// split for the hardware backend; full decoding remains the decoder's
+/// responsibility.
+pub(crate) fn split_hevc_access_units(
+    stream: &[u8],
+) -> Result<HevcAccessUnitStream, CodecError> {
+    let nals = crate::hevc::split_annex_b(stream)?;
+    if nals.is_empty() {
+        return Err(CodecError::Decode(
+            "HEVC Annex-B stream contains no NAL units".to_string(),
+        ));
+    }
+    let mut vps: Vec<Vec<u8>> = Vec::new();
+    let mut sps: Vec<Vec<u8>> = Vec::new();
+    let mut pps: Vec<Vec<u8>> = Vec::new();
+    for nal in &nals {
+        let nal_type = hevc_nal_type(nal)?;
+        if !matches!(nal_type, 32..=34) {
+            continue;
+        }
+        if nal.len() > MAX_HARDWARE_HEVC_PARAMETER_SET_BYTES {
+            return Err(CodecError::Unsupported(
+                "HEVC parameter set exceeds the hardware backend size budget".to_string(),
+            ));
+        }
+        let target = match nal_type {
+            32 => &mut vps,
+            33 => &mut sps,
+            _ => &mut pps,
+        };
+        if !target.iter().any(|existing| existing.as_slice() == *nal) {
+            target.push(nal.to_vec());
+        }
+    }
+    if vps.is_empty() || sps.is_empty() || pps.is_empty() {
+        return Err(CodecError::Decode(
+            "HEVC stream is missing VPS, SPS, or PPS parameter sets".to_string(),
+        ));
+    }
+    let mut sequence_header = Vec::new();
+    for nal in vps.iter().chain(sps.iter()).chain(pps.iter()) {
+        let required = sequence_header
+            .len()
+            .checked_add(4)
+            .and_then(|value| value.checked_add(nal.len()))
+            .ok_or_else(|| CodecError::Unsupported("HEVC sequence header overflows".to_string()))?;
+        if required > MAX_HARDWARE_HEVC_PARAMETER_SET_BYTES {
+            return Err(CodecError::Unsupported(
+                "HEVC sequence header exceeds the hardware backend size budget".to_string(),
+            ));
+        }
+        sequence_header.extend_from_slice(&[0, 0, 0, 1]);
+        sequence_header.extend_from_slice(nal);
+    }
+    let (visible_width, visible_height) = crate::hevc::hevc_visible_dimensions(&nals)?;
+    let mut access_units: Vec<Vec<u8>> = Vec::new();
+    let mut current: Vec<u8> = Vec::new();
+    let mut current_has_vcl = false;
+    let mut pending: Vec<&[u8]> = Vec::new();
+    for nal in nals {
+        let nal_type = hevc_nal_type(nal)?;
+        if nal_type == 35 {
+            if current_has_vcl {
+                flush_hevc_access_unit(&mut current, &mut access_units)?;
+                current_has_vcl = false;
+            }
+            continue;
+        }
+        if crate::hevc::is_vcl_nal(nal_type) {
+            if nal.len() < 3 {
+                return Err(CodecError::Decode(
+                    "HEVC slice NAL is truncated".to_string(),
+                ));
+            }
+            let first_slice = (nal[2] & 0x80) != 0;
+            if first_slice && current_has_vcl {
+                flush_hevc_access_unit(&mut current, &mut access_units)?;
+                current_has_vcl = false;
+            }
+            if !current_has_vcl {
+                for prefix in pending.drain(..) {
+                    append_hevc_access_unit_nal(&mut current, prefix)?;
+                }
+            }
+            append_hevc_access_unit_nal(&mut current, nal)?;
+            current_has_vcl = true;
+            continue;
+        }
+        if current_has_vcl {
+            flush_hevc_access_unit(&mut current, &mut access_units)?;
+            current_has_vcl = false;
+        }
+        pending.push(nal);
+    }
+    if current_has_vcl {
+        flush_hevc_access_unit(&mut current, &mut access_units)?;
+    }
+    if access_units.is_empty() {
+        return Err(CodecError::Decode(
+            "HEVC stream contains no video slices".to_string(),
+        ));
+    }
+    Ok(HevcAccessUnitStream {
+        sequence_header,
+        access_units,
+        visible_width,
+        visible_height,
+    })
+}
+
+/// Convert length-prefixed HEVC NAL units into Annex-B.
+pub(crate) fn length_prefixed_hevc_to_annex_b(
+    data: &[u8],
+    length_size: usize,
+) -> Result<Vec<u8>, CodecError> {
+    if !(1..=4).contains(&length_size) {
+        return Err(CodecError::Decode(
+            "HEVC NAL length size must be between 1 and 4".to_string(),
+        ));
+    }
+    if data.is_empty() {
+        return Err(CodecError::Decode("HEVC stream is empty".to_string()));
+    }
+    let mut out = Vec::new();
+    let mut offset = 0usize;
+    while offset < data.len() {
+        let length_end = offset
+            .checked_add(length_size)
+            .ok_or_else(|| CodecError::Decode("HEVC NAL length overflows".to_string()))?;
+        let length_bytes = data
+            .get(offset..length_end)
+            .ok_or_else(|| CodecError::Decode("truncated HEVC NAL length".to_string()))?;
+        let mut length = 0usize;
+        for byte in length_bytes {
+            length = (length << 8) | usize::from(*byte);
+        }
+        if length == 0 {
+            return Err(CodecError::Decode(
+                "HEVC length-prefixed stream contains an empty NAL".to_string(),
+            ));
+        }
+        let body_end = length_end
+            .checked_add(length)
+            .ok_or_else(|| CodecError::Decode("HEVC NAL length overflows".to_string()))?;
+        let body = data
+            .get(length_end..body_end)
+            .ok_or_else(|| CodecError::Decode("truncated HEVC NAL body".to_string()))?;
+        hevc_nal_type(body).map_err(|_| {
+            CodecError::Decode(
+                "invalid HEVC NAL header in length-prefixed stream".to_string(),
+            )
+        })?;
+        append_bounded_hevc_stream_nal(&mut out, body)?;
+        offset = body_end;
+    }
+    Ok(out)
+}
+
+/// Normalize Annex-B or length-prefixed HEVC bytes to Annex-B.
+pub(crate) fn ensure_hevc_annex_b(data: &[u8]) -> Result<Vec<u8>, CodecError> {
+    if data.is_empty() {
+        return Err(CodecError::Decode("HEVC stream is empty".to_string()));
+    }
+    let starts_with_start_code = (data.len() >= 3
+        && data[0] == 0
+        && data[1] == 0
+        && data[2] == 1)
+        || (data.len() >= 4 && data[0] == 0 && data[1] == 0 && data[2] == 0 && data[3] == 1);
+    if starts_with_start_code {
+        let _ = crate::hevc::split_annex_b(data)?;
+        return Ok(data.to_vec());
+    }
+    let mut last_error = None;
+    for length_size in [4usize, 2, 1] {
+        match length_prefixed_hevc_to_annex_b(data, length_size) {
+            Ok(converted) => return Ok(converted),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(CodecError::Decode(format!(
+        "HEVC bitstream is neither Annex-B nor length-prefixed: {}",
+        last_error.map_or_else(|| "invalid stream".to_string(), |error| error.to_string())
+    )))
+}
+
+/// Ensure encoded HEVC bytes are Annex-B and contain VPS/SPS/PPS, prepending
+/// the sequence header reported by Media Foundation when parameter sets are
+/// absent.
+pub(crate) fn prepare_annex_b_hevc(
+    data: &[u8],
+    sequence_header: Option<&[u8]>,
+) -> Result<Vec<u8>, CodecError> {
+    let annex_b = ensure_hevc_annex_b(data)?;
+    let nals = crate::hevc::split_annex_b(&annex_b)?;
+    let has_vps = nals
+        .iter()
+        .any(|nal| crate::hevc::nal_unit_type(nal) == Some(32));
+    let has_sps = nals
+        .iter()
+        .any(|nal| crate::hevc::nal_unit_type(nal) == Some(33));
+    let has_pps = nals
+        .iter()
+        .any(|nal| crate::hevc::nal_unit_type(nal) == Some(34));
+    if has_vps && has_sps && has_pps {
+        return Ok(annex_b);
+    }
+    let Some(header) = sequence_header else {
+        return Ok(annex_b);
+    };
+    if header.is_empty() {
+        return Err(CodecError::Decode(
+            "HEVC sequence header is empty".to_string(),
+        ));
+    }
+    if header.len() > MAX_HARDWARE_HEVC_PARAMETER_SET_BYTES {
+        return Err(CodecError::Unsupported(
+            "HEVC sequence header exceeds the hardware backend size budget".to_string(),
+        ));
+    }
+    let header_annex_b = ensure_hevc_annex_b(header).map_err(|error| {
+        CodecError::Decode(format!("invalid HEVC sequence header from encoder: {error}"))
+    })?;
+    let required = header_annex_b
+        .len()
+        .checked_add(annex_b.len())
+        .ok_or_else(|| CodecError::Unsupported("HEVC stream size overflows".to_string()))?;
+    if required > MAX_HARDWARE_HEVC_STREAM_BYTES {
+        return Err(CodecError::Unsupported(
+            "HEVC stream exceeds the hardware backend size budget".to_string(),
+        ));
+    }
+    let mut combined = Vec::with_capacity(required);
+    combined.extend_from_slice(&header_annex_b);
+    combined.extend_from_slice(&annex_b);
+    Ok(combined)
+}
+
+/// Insert an Annex-B prefix SEI NAL immediately before the first VCL NAL of a
+/// structurally valid Annex-B HEVC stream.
+pub(crate) fn insert_hevc_prefix_sei(
+    stream: &[u8],
+    sei: &[u8],
+) -> Result<Vec<u8>, CodecError> {
+    if sei.is_empty() {
+        return Err(CodecError::Decode("HEVC prefix SEI is empty".to_string()));
+    }
+    let nals = crate::hevc::split_annex_b(stream)?;
+    let mut out = Vec::new();
+    let mut inserted = false;
+    for nal in nals {
+        let nal_type = hevc_nal_type(nal)?;
+        if !inserted && crate::hevc::is_vcl_nal(nal_type) {
+            append_bounded_hevc_stream_nal(&mut out, sei)?;
+            inserted = true;
+        }
+        append_bounded_hevc_stream_nal(&mut out, nal)?;
+    }
+    if !inserted {
+        return Err(CodecError::Decode(
+            "HEVC stream contains no video slices".to_string(),
+        ));
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 pub(crate) mod test_support {
     use std::cell::{Cell, RefCell};
@@ -1017,10 +1369,16 @@ mod tests {
             assert_eq!(mf.platform, "windows");
             assert_eq!(
                 mf.codecs,
-                vec![HardwareCodec::H264Decode, HardwareCodec::H264Encode]
+                vec![
+                    HardwareCodec::H264Decode,
+                    HardwareCodec::H264Encode,
+                    HardwareCodec::HevcDecode,
+                    HardwareCodec::HevcEncode
+                ]
             );
             assert!(!mf.probe_detail.is_empty());
-            assert!(!mf.probe_detail.to_ascii_lowercase().contains("hevc"));
+            let detail = mf.probe_detail.to_ascii_lowercase();
+            assert!(detail.contains("h.264") && detail.contains("hevc"));
             assert_eq!(mf.available, first.available);
             if mf.available {
                 assert!(mf.probe_detail.contains("available"));
@@ -1034,16 +1392,15 @@ mod tests {
                 .all(|backend| backend.id != "windows-media-foundation")
         );
         assert!(first.software_codecs.iter().any(|codec| codec == "h264"));
-        assert!(try_hardware_decode(HardwareCodec::HevcDecode, b"x", None, None).is_none());
-        let frame = Frame::new(2, 2, vec![0; 16]).expect("frame");
-        assert!(try_hardware_encode(
-            HardwareCodec::HevcEncode,
-            &[frame],
-            30,
-            1,
-            80
-        )
-        .is_none());
+        let hevc_decode = try_hardware_decode(HardwareCodec::HevcDecode, b"x", None, None);
+        let hevc_encode = try_hardware_encode(HardwareCodec::HevcEncode, &[], 30, 1, 80);
+        if cfg!(windows) && first.available {
+            assert!(matches!(hevc_decode, Some(Err(_))));
+            assert!(matches!(hevc_encode, Some(Err(_))));
+        } else {
+            assert!(hevc_decode.is_none());
+            assert!(hevc_encode.is_none());
+        }
         reset_mock();
     }
 
@@ -1245,6 +1602,127 @@ mod tests {
     fn bottom_uprgba_fix(data: &[u8], width: usize, height: usize, stride: i32) -> Frame {
         super::bgrx_to_rgba8(data, stride, width, height, width as u32, height as u32)
             .expect("bgrx to rgba")
+    }
+
+    fn build_software_hevc_fixture(frames: usize) -> (Vec<u8>, Vec<Vec<u8>>) {
+        let width = 16u32;
+        let height = 16u32;
+        let mut config = effectcraft_hevcenc::EncoderConfig::new(width, height, 30, 1);
+        config.rate = effectcraft_hevcenc::RateControl::ConstantQp(28);
+        config.keyint = 60;
+        config.full_range = false;
+        let mut encoder = effectcraft_hevcenc::Encoder::new(config).expect("fixture encoder");
+        let sets = encoder.parameter_sets();
+        let mut vps: Option<&[u8]> = None;
+        let mut sps: Option<&[u8]> = None;
+        let mut pps: Option<&[u8]> = None;
+        for set in &sets {
+            match crate::hevc::nal_unit_type(set) {
+                Some(32) => vps = Some(set.as_slice()),
+                Some(33) => sps = Some(set.as_slice()),
+                Some(34) => pps = Some(set.as_slice()),
+                _ => {}
+            }
+        }
+        let mut header = Vec::new();
+        for nal in [
+            vps.expect("fixture VPS"),
+            sps.expect("fixture SPS"),
+            pps.expect("fixture PPS"),
+        ] {
+            header.extend_from_slice(&[0, 0, 0, 1]);
+            header.extend_from_slice(nal);
+        }
+        let width_usize = width as usize;
+        let height_usize = height as usize;
+        let y: Vec<u16> = (0..width_usize * height_usize)
+            .map(|index| 100 + (index % 64) as u16)
+            .collect();
+        let u: Vec<u16> = vec![128; (width_usize / 2) * (height_usize / 2)];
+        let v: Vec<u16> = vec![128; (width_usize / 2) * (height_usize / 2)];
+        let mut packets = Vec::with_capacity(frames);
+        for _ in 0..frames {
+            let input = effectcraft_hevcenc::Frame {
+                y: &y,
+                u: &u,
+                v: &v,
+                y_stride: width_usize,
+                uv_stride: width_usize / 2,
+            };
+            let packet = encoder.encode(&input);
+            packets.push(packet.data.to_vec());
+        }
+        (header, packets)
+    }
+
+    #[test]
+    fn hevc_access_unit_split_dimensions_and_normalization() {
+        use super::{
+            ensure_hevc_annex_b, insert_hevc_prefix_sei, prepare_annex_b_hevc,
+            split_hevc_access_units,
+        };
+        let (header, packets) = build_software_hevc_fixture(2);
+        assert_eq!(packets.len(), 2);
+        let converted_packets: Vec<Vec<u8>> = packets
+            .iter()
+            .map(|packet| ensure_hevc_annex_b(packet).expect("length-prefixed fixture packet"))
+            .collect();
+        for (packet, converted) in packets.iter().zip(&converted_packets) {
+            assert_eq!(packet.len(), converted.len());
+            assert!(converted.starts_with(&[0, 0, 0, 1]));
+            assert_eq!(
+                ensure_hevc_annex_b(converted).expect("annex-b passthrough"),
+                *converted
+            );
+        }
+        let mut stream = header.clone();
+        for packet in &converted_packets {
+            stream.extend_from_slice(packet);
+        }
+        let parsed = split_hevc_access_units(&stream).expect("valid fixture stream");
+        assert_eq!(parsed.sequence_header, header);
+        assert_eq!(parsed.access_units.len(), 2);
+        assert_eq!((parsed.visible_width, parsed.visible_height), (16, 16));
+        assert!(parsed
+            .access_units
+            .iter()
+            .all(|unit| unit.windows(4).any(|window| window == &[0u8, 0, 0, 1][..])));
+
+        let nals = crate::hevc::split_annex_b(&stream).expect("fixture annex-b");
+        assert_eq!(
+            crate::hevc::hevc_visible_dimensions(&nals).expect("fixture dimensions"),
+            (16, 16)
+        );
+
+        let repaired = prepare_annex_b_hevc(&converted_packets[0], Some(&header))
+            .expect("sequence header prepended");
+        let repaired_parsed = split_hevc_access_units(&repaired).expect("repaired stream");
+        assert_eq!(repaired_parsed.sequence_header, header);
+        assert_eq!(repaired_parsed.access_units.len(), 1);
+        assert_eq!(
+            prepare_annex_b_hevc(&stream, None).expect("complete stream"),
+            stream
+        );
+
+        let sei = crate::hevc::build_dimension_sei(15, 15);
+        let with_sei = insert_hevc_prefix_sei(&repaired, &sei).expect("prefix SEI inserted");
+        let sei_parsed = split_hevc_access_units(&with_sei).expect("stream with dimension SEI");
+        assert_eq!(sei_parsed.access_units.len(), 1);
+        assert_eq!((sei_parsed.visible_width, sei_parsed.visible_height), (15, 15));
+        let sei_nals = crate::hevc::split_annex_b(&with_sei).expect("SEI annex-b");
+        assert_eq!(
+            crate::hevc::hevc_visible_dimensions(&sei_nals).expect("SEI dimensions"),
+            (15, 15)
+        );
+
+        let mut missing_sets = crate::hevc::build_dimension_sei(16, 16);
+        missing_sets.extend_from_slice(&[0, 0, 0, 1, 0x40, 0x01, 0x00]);
+        assert!(split_hevc_access_units(&missing_sets).is_err());
+        assert!(split_hevc_access_units(&[]).is_err());
+        assert!(ensure_hevc_annex_b(&[]).is_err());
+        assert!(ensure_hevc_annex_b(&[0, 0, 0, 4, 0x40, 0x01, 0x00]).is_err());
+        assert!(prepare_annex_b_hevc(&[], None).is_err());
+        assert!(insert_hevc_prefix_sei(&header, &sei).is_err());
     }
 
 }

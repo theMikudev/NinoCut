@@ -91,9 +91,33 @@ fn hardware_probe_is_honest_and_software_fallback_is_unchanged() {
             );
             assert_eq!(
                 backend.codecs,
-                vec![HardwareCodec::H264Decode, HardwareCodec::H264Encode]
+                vec![
+                    HardwareCodec::H264Decode,
+                    HardwareCodec::H264Encode,
+                    HardwareCodec::HevcDecode,
+                    HardwareCodec::HevcEncode
+                ]
             );
         }
+    }
+    #[cfg(windows)]
+    {
+        let mf = first
+            .backends
+            .iter()
+            .find(|backend| backend.id == "windows-media-foundation")
+            .expect("Windows Media Foundation backend must be registered");
+        assert_eq!(
+            mf.codecs,
+            vec![
+                HardwareCodec::H264Decode,
+                HardwareCodec::H264Encode,
+                HardwareCodec::HevcDecode,
+                HardwareCodec::HevcEncode
+            ]
+        );
+        let detail = mf.probe_detail.to_ascii_lowercase();
+        assert!(detail.contains("h.264") && detail.contains("hevc"));
     }
     if !first.available {
         assert!(first.reason.contains("no usable hardware"));
@@ -116,7 +140,10 @@ fn hardware_probe_is_honest_and_software_fallback_is_unchanged() {
         if first.available
             && matches!(
                 codec,
-                HardwareCodec::H264Decode | HardwareCodec::H264Encode
+                HardwareCodec::H264Decode
+                    | HardwareCodec::H264Encode
+                    | HardwareCodec::HevcDecode
+                    | HardwareCodec::HevcEncode
             )
         {
             continue;
@@ -129,6 +156,11 @@ fn hardware_probe_is_honest_and_software_fallback_is_unchanged() {
         assert!(
             matches!(decode, Some(Err(_))),
             "malformed H.264 input on an available hardware backend must report a dispatch error, not fake frames"
+        );
+        let hevc_decode = try_hardware_decode(HardwareCodec::HevcDecode, b"payload", None, None);
+        assert!(
+            matches!(hevc_decode, Some(Err(_))),
+            "malformed HEVC input on an available hardware backend must report a dispatch error, not fake frames"
         );
     }
 }
