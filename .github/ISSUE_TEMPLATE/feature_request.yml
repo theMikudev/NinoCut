@@ -37,3 +37,10 @@ body:
       description: Note how this fits NinoCut's headless, deterministic, offline-first, Rust-only design.
     validations:
       required: false
+  - type: textarea
+    id: extras
+    attributes:
+      label: Additional details or feature list
+      description: Anything else, examples, references, or a list of related features/ideas.
+    validations:
+      required: false

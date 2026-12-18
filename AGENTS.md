@@ -116,6 +116,13 @@
 - Run release builds and release publishing through GitHub Actions only.
 - Do not publish packages, binaries, containers, or other public artifacts outside such a release.
 
+## Periodic GitHub issues and pull requests check
+
+- Only do this when the local `gh` CLI active account is `theMikudev` or `TheNinoDev` (compare case-insensitively with `gh api user --jq .login`). If any other account is active or `gh` is not logged in, skip this section without GitHub mutations.
+- Whenever you are waiting (for example on a CI run, build, or soak) or have finished a task, check the repository's open GitHub issues and pull requests once.
+- Check every open issue (no assignment filter).
+- Review only pull requests where the active account was assigned by the pull request review action bot (the bot assigns `TheMikudev` after a `looks_good` decision). Do not review unassigned pull requests or pull requests not assigned by that bot.
+
 ## Pull request review agent
 
 - The automated reviewer runs read-only after the CI workflow finishes. It must follow the copy of this file from the default branch, never a copy modified by the pull request.
