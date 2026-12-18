@@ -60,16 +60,19 @@
 //!   per-triangle hardware occlusion query is non-zero (one query per triangle
 //!   draw, batched in query sets of at most `QUERY_SET_MAX_QUERIES` and
 //!   chained across consecutive render passes that load/store the same color
-//!   and depth targets). WebGPU defines occlusion query results only as
-//!   zero/non-zero and WARP returns 1 for any visible triangle, so the renderer
-//!   does not sum query results into `fragments_written`; that counter stays
-//!   zero instead of reporting a false pixel count. `triangles_clipped` is
-//!   classified deterministically on the CPU with the same near/far polygon
-//!   clipping test as the CPU reference. `triangles_culled` stays zero on the
-//!   GPU path because CPU culling also depends on rasterization/depth/alpha
-//!   visibility, so leaving it at its documented unavailable value avoids
-//!   reporting a partial count. Submitted primitives, instances, triangles,
-//!   light counts, degenerate triangles, and warnings are reported.
+//!   and depth targets). `triangles_culled` matches the CPU reference:
+//!   triangles rejected by the shared deterministic near/far clipping and
+//!   projection classifier are counted during geometry preparation, and
+//!   emitted triangles whose occlusion query is zero (back-face, off-screen,
+//!   depth, or alpha rejection) are counted after query resolution.
+//!   `triangles_clipped` is reported by the same shared classifier.
+//!   WebGPU defines occlusion query results only as zero/non-zero and WARP
+//!   returns 1 for any visible triangle, and wgpu does not expose usable
+//!   pipeline-statistics fragment counters on all required adapters, so the
+//!   renderer does not sum query results into `fragments_written`; that
+//!   counter stays zero instead of reporting a false pixel count. Submitted
+//!   primitives, instances, triangles, light counts, degenerate triangles, and
+//!   warnings are reported.
 //!
 //! Genuinely unsupported GPU resources (for example an image wider than the
 //! adapter's 2D texture limit) return a typed [`RenderErrorCode::GpuRender`]
@@ -112,6 +115,7 @@ use crate::math::{Mat4, Vec3Ext};
 use crate::model::{
     AlphaMode, LightKind, MagFilter, Primitive, PrimitiveMode, Scene3D, TextureRef, WrappingMode,
 };
+use crate::render::clip::{ClipInputVertex, TriangleClipResult, clip_and_project_triangle};
 use crate::render::skin;
 use crate::render::{
     CullMode, Lighting, MAX_FRAME_PIXELS, MAX_SCENE_LIGHTS, RenderDiagnostic, RenderError,
@@ -916,6 +920,7 @@ impl GpuSceneRenderer {
         output_buffer.unmap();
 
         let mut triangles_rasterized = 0usize;
+        let mut triangles_culled_by_query = 0usize;
         if let (Some(query_buffer), Some(query_slice), Some(query_receiver)) = (
             query_readback_buffer.as_ref(),
             query_slice.as_ref(),
@@ -952,17 +957,30 @@ impl GpuSceneRenderer {
                     ]);
                     if samples != 0 {
                         triangles_rasterized = triangles_rasterized.saturating_add(1);
+                    } else {
+                        triangles_culled_by_query =
+                            triangles_culled_by_query.saturating_add(1);
                     }
                 }
             }
             drop(query_data);
             query_buffer.unmap();
         }
-        // Occlusion queries are only guaranteed to be zero/non-zero by the
+        // Every emitted triangle whose occlusion query is zero produced no
+        // visible fragment, matching the CPU reference's culled triangles.
+        // Triangles removed earlier by shared clipping/projection culling were
+        // already counted in prepare_geometry.
+        report.triangles_culled = report
+            .triangles_culled
+            .saturating_add(triangles_culled_by_query);
+        // Occlusion queries are only guaranteed to be non-zero/zero by the
         // WebGPU contract (and WARP returns 1 per visible triangle), so they
-        // cannot provide an exact fragment-write count. Keep
-        // report.fragments_written at its documented unavailable value of 0
-        // rather than reporting a false pixel count.
+        // cannot provide an exact fragment-write count. wgpu's DX12 backend
+        // (used by Windows WARP) does not expose pipeline-statistics queries,
+        // and the Vulkan pipeline-statistics feature is not available across
+        // the required adapters. Keep report.fragments_written at its
+        // documented unavailable value of 0 rather than reporting a false
+        // pixel count.
         report.triangles_rasterized = report
             .triangles_rasterized
             .saturating_add(triangles_rasterized);
@@ -2219,100 +2237,6 @@ fn build_uniform(
 // Geometry preparation
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ClipClass {
-    Whole,
-    Clipped,
-    Culled,
-    NonFinite,
-}
-
-fn clip_plane_distance(vertex: [f32; 4], far: bool) -> f32 {
-    if far {
-        vertex[3] - vertex[2]
-    } else {
-        vertex[2]
-    }
-}
-
-fn clip_polygon_plane(input: &[[f32; 4]], far: bool, output: &mut [[f32; 4]; 8]) -> usize {
-    if input.is_empty() {
-        return 0;
-    }
-    let mut count = 0;
-    for index in 0..input.len() {
-        let current = input[index];
-        let next = input[(index + 1) % input.len()];
-        let current_distance = clip_plane_distance(current, far);
-        let next_distance = clip_plane_distance(next, far);
-        let current_inside = current_distance >= 0.0;
-        let next_inside = next_distance >= 0.0;
-        if current_inside {
-            if count >= output.len() {
-                return count;
-            }
-            output[count] = current;
-            count += 1;
-        }
-        if current_inside != next_inside {
-            let denominator = current_distance - next_distance;
-            if denominator.abs() > 1.0e-12 {
-                let factor = current_distance / denominator;
-                if count >= output.len() {
-                    return count;
-                }
-                let mut interpolated = [0.0f32; 4];
-                for (component, value) in interpolated.iter_mut().enumerate() {
-                    *value = current[component] + (next[component] - current[component]) * factor;
-                }
-                output[count] = interpolated;
-                count += 1;
-            }
-        }
-    }
-    count
-}
-
-fn classify_triangle_clip(
-    view_projection: Mat4,
-    a: Vec3,
-    b: Vec3,
-    c: Vec3,
-) -> ClipClass {
-    let mut polygon = [[0.0f32; 4]; 3];
-    for (slot, point) in polygon.iter_mut().zip([a, b, c]) {
-        let clip = view_projection.transform_homogeneous([point.x, point.y, point.z, 1.0]);
-        if !clip.iter().all(|value| value.is_finite()) {
-            return ClipClass::NonFinite;
-        }
-        *slot = clip;
-    }
-    let needs_near = polygon.iter().any(|vertex| vertex[2] < 0.0);
-    let needs_far = polygon
-        .iter()
-        .any(|vertex| vertex[3] - vertex[2] < 0.0);
-    if !needs_near && !needs_far {
-        return ClipClass::Whole;
-    }
-    let mut near_buffer = [[0.0f32; 4]; 8];
-    let mut far_buffer = [[0.0f32; 4]; 8];
-    let mut clipped: &[[f32; 4]] = &polygon[..];
-    let mut count = 3;
-    if needs_near {
-        count = clip_polygon_plane(clipped, false, &mut near_buffer);
-        clipped = &near_buffer[..count];
-    }
-    if needs_far {
-        let input = clipped;
-        count = clip_polygon_plane(input, true, &mut far_buffer);
-    }
-    if count < 3 {
-        ClipClass::Culled
-    } else {
-        ClipClass::Clipped
-    }
-}
-
 #[derive(Debug, Clone, Copy, Default)]
 struct PreparedVertex {
     world: Vec3,
@@ -2463,14 +2387,48 @@ fn prepare_geometry(
                     report.triangles_degenerate += 1;
                     continue;
                 }
-                match classify_triangle_clip(
+                let clip_input = [
+                    ClipInputVertex {
+                        world: corners[0].world,
+                        normal: corners[0].normal,
+                        uv: corners[0].uv,
+                        uv_normal: corners[0].uv_normal,
+                    },
+                    ClipInputVertex {
+                        world: corners[1].world,
+                        normal: corners[1].normal,
+                        uv: corners[1].uv,
+                        uv_normal: corners[1].uv_normal,
+                    },
+                    ClipInputVertex {
+                        world: corners[2].world,
+                        normal: corners[2].normal,
+                        uv: corners[2].uv,
+                        uv_normal: corners[2].uv_normal,
+                    },
+                ];
+                match clip_and_project_triangle(
                     view_projection,
-                    corners[0].world,
-                    corners[1].world,
-                    corners[2].world,
+                    clip_input,
+                    options.width,
+                    options.height,
                 ) {
-                    ClipClass::Clipped => report.triangles_clipped += 1,
-                    ClipClass::Whole | ClipClass::Culled | ClipClass::NonFinite => {}
+                    TriangleClipResult::Projected(triangle) => {
+                        if triangle.clipped {
+                            report.triangles_clipped += 1;
+                        }
+                    }
+                    TriangleClipResult::Culled => {
+                        report.triangles_culled += 1;
+                        continue;
+                    }
+                    TriangleClipResult::Degenerate { clipped } => {
+                        if clipped {
+                            report.triangles_clipped += 1;
+                        }
+                        report.triangles_degenerate += 1;
+                        continue;
+                    }
                 }
                 for corner in corners {
                     vertices.push(SceneVertex {
