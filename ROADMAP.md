@@ -1378,6 +1378,35 @@ release.
   automatically while preserving existing v2/v3 build modes and offline,
   self-contained SDK behavior.
 
+### M34 - After Effects-style compositing for layers and effects (planned direction)
+
+User direction (2026-12-19): NinoCut remains a video editor, but its core
+editing model should move from a Premiere-style timeline editor toward an
+After Effects-style **compositor** for motion graphics and VFX, driven fully by
+the headless JSON CLI (no GUI).
+
+- **Composition model:** nested compositions/precomps, first-class layers with
+  stable IDs, parenting, 2D/3D layers, camera/light layers, shape layers,
+  adjustment layers, track mattes (alpha/luma), pre/post-effect layers, blend
+  modes, layer styles, masks on layers/effects, and per-layer effect stacks
+  with multi-input chains.
+- **Unified compositing pipeline:** render layers and their effect stacks in a
+  deterministic composition graph (not only a linear timeline); explicit
+  layer + effect render order, bounds/dilation, motion blur/shutter, frame
+  blending, time remapping, and expression/controller rigs.
+- **CLI/agent surface:** versioned composition/effect-stack JSON commands and
+  schemas, capability/flag discovery, dry-run/plan inspection, and deterministic
+  CPU/GPU parity; the timeline remains for clip/audio editing while compositor
+  compositions become the primary motion-graphics workspace.
+- **Phasing:** (1) composition/layer/effect-stack data model + CLI + schema
+  migrations; (2) precomps, adjustment layers, mattes, layer/effect masks,
+  parenting and effect chains; (3) expressions/controls, motion blur, time
+  remapping and time-varying effect stacks; (4) GPU parity/caching and
+  migrations from existing scene/timeline nodes without breaking the CLI
+  contract. Leverages M32/M33 plugin capabilities (temporal access, host
+  masks/paths, source-before-effect-stack input, reductions, HDR inputs) as
+  they land.
+
 ## 11. Status and change policy
 
 - Milestones are numbered, not dated. Dates appear only when a release date is
