@@ -32,6 +32,9 @@ pub struct MediaInfo {
     /// Native audio codec label when an audio track is present (for example
     /// `pcm`, `mp3`, `flac`, `aac`, `opus`, or `vorbis`).
     pub audio_codec: Option<String>,
+    /// Number of logical Ogg streams in BOS order when reported by the
+    /// container; `None` for containers without logical-stream multiplexing.
+    pub stream_count: Option<u32>,
 }
 
 impl MediaInfo {
@@ -51,6 +54,7 @@ impl MediaInfo {
             audio_duration_ms: None,
             video_codec: None,
             audio_codec: None,
+            stream_count: None,
         }
     }
 }

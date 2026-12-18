@@ -391,6 +391,19 @@ pub fn encode_hevc_annexb(
             "HEVC dimensions exceed the {MAX_HEVC_DIMENSION} pixel limit"
         )));
     }
+    if let Some(result) = crate::hardware::try_hardware_encode(
+        crate::hardware::HardwareCodec::HevcEncode,
+        frames,
+        fps_num,
+        fps_den,
+        quality,
+    ) {
+        if let Ok(bytes) = result {
+            if !bytes.is_empty() {
+                return Ok(bytes);
+            }
+        }
+    }
     let qp = (51 - (u32::from(quality) * 50 / 100)) as u8;
     let mut config = EncoderConfig::new(padded_width, padded_height, fps_num, fps_den);
     config.rate = RateControl::ConstantQp(qp);
@@ -553,6 +566,18 @@ pub fn decode_hevc_annexb(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
         return Err(CodecError::Unsupported(
             "HEVC bitstream exceeds the native size budget".to_string(),
         ));
+    }
+    if let Some(result) = crate::hardware::try_hardware_decode(
+        crate::hardware::HardwareCodec::HevcDecode,
+        bytes,
+        None,
+        None,
+    ) {
+        if let Ok(frames) = result {
+            if !frames.is_empty() {
+                return Ok(frames);
+            }
+        }
     }
     let nals = split_annex_b(bytes)?;
     let sps = parse_first_sps(&nals)?;
@@ -739,4 +764,51 @@ pub(crate) fn probe_hevc(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
     info.has_video = true;
     info.video_codec = Some("hevc".to_string());
     Ok(info)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_hevc_annexb, encode_hevc_annexb};
+    use crate::hardware::test_support::{
+        reset_mock, set_mock_encode_bytes, set_mock_frames, set_mock_mode, MockMode,
+    };
+    use crate::Frame;
+
+    #[test]
+    fn hevc_hardware_dispatch_uses_mock_and_falls_back_cleanly() {
+        reset_mock();
+        let frame = Frame::new(16, 16, vec![80u8; 16 * 16 * 4]).unwrap();
+        let frames = vec![frame.clone(), frame];
+        let software = encode_hevc_annexb(&frames, 30, 1, 80).unwrap();
+        let software_decoded = decode_hevc_annexb(&software).unwrap();
+
+        set_mock_mode(MockMode::Failure);
+        assert_eq!(
+            encode_hevc_annexb(&frames, 30, 1, 80).unwrap(),
+            software,
+            "hardware encode failure must fall back to byte-identical software output"
+        );
+        assert_eq!(
+            decode_hevc_annexb(&software).unwrap(),
+            software_decoded,
+            "hardware decode failure must fall back to software output"
+        );
+
+        let mock_frame = Frame::new(2, 2, vec![11u8; 16]).unwrap();
+        set_mock_mode(MockMode::Success);
+        set_mock_frames(Some(vec![mock_frame.clone()]));
+        assert_eq!(
+            decode_hevc_annexb(&software).unwrap(),
+            vec![mock_frame],
+            "mock hardware decode must take the dispatch path"
+        );
+        set_mock_encode_bytes(Some(b"mock-hevc-stream".to_vec()));
+        assert_eq!(
+            encode_hevc_annexb(&frames, 30, 1, 80).unwrap(),
+            b"mock-hevc-stream".to_vec(),
+            "mock hardware encode must take the dispatch path"
+        );
+        reset_mock();
+        assert_eq!(encode_hevc_annexb(&frames, 30, 1, 80).unwrap(), software);
+    }
 }
