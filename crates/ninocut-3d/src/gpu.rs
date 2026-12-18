@@ -56,19 +56,20 @@
 //!   `unsupported_primitive_mode` report warning.
 //! - Unsupported or malformed images fall back to material factors with the
 //!   same `texture_unavailable`/`texture_decode_failed` report warnings.
-//! - Visibility counters: `fragments_written` and `triangles_rasterized`
-//!   come from one hardware occlusion query per triangle draw (batched in
-//!   query sets of at most `QUERY_SET_MAX_QUERIES`, chained across consecutive
-//!   render passes that load/store the same color and depth targets). Native
-//!   Vulkan/DX12 return sample counts; results are deterministic on a fixed
-//!   adapter/driver but may differ from the CPU reference at rasterization
-//!   boundaries. `triangles_clipped` is classified deterministically on the
-//!   CPU with the same near/far polygon clipping test as the CPU reference.
-//!   `triangles_culled` stays zero on the GPU path because CPU culling also
-//!   depends on rasterization/depth/alpha visibility, so leaving it at its
-//!   documented unavailable value avoids reporting a partial count. Submitted
-//!   primitives, instances, triangles, light counts, degenerate triangles, and
-//!   warnings are reported.
+//! - Visibility counters: `triangles_rasterized` counts triangles whose
+//!   per-triangle hardware occlusion query is non-zero (one query per triangle
+//!   draw, batched in query sets of at most `QUERY_SET_MAX_QUERIES` and
+//!   chained across consecutive render passes that load/store the same color
+//!   and depth targets). WebGPU defines occlusion query results only as
+//!   zero/non-zero and WARP returns 1 for any visible triangle, so the renderer
+//!   does not sum query results into `fragments_written`; that counter stays
+//!   zero instead of reporting a false pixel count. `triangles_clipped` is
+//!   classified deterministically on the CPU with the same near/far polygon
+//!   clipping test as the CPU reference. `triangles_culled` stays zero on the
+//!   GPU path because CPU culling also depends on rasterization/depth/alpha
+//!   visibility, so leaving it at its documented unavailable value avoids
+//!   reporting a partial count. Submitted primitives, instances, triangles,
+//!   light counts, degenerate triangles, and warnings are reported.
 //!
 //! Genuinely unsupported GPU resources (for example an image wider than the
 //! adapter's 2D texture limit) return a typed [`RenderErrorCode::GpuRender`]
@@ -914,7 +915,6 @@ impl GpuSceneRenderer {
         drop(data);
         output_buffer.unmap();
 
-        let mut fragments_written = 0usize;
         let mut triangles_rasterized = 0usize;
         if let (Some(query_buffer), Some(query_slice), Some(query_receiver)) = (
             query_readback_buffer.as_ref(),
@@ -950,14 +950,7 @@ impl GpuSceneRenderer {
                         bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6],
                         bytes[7],
                     ]);
-                    let samples = usize::try_from(samples).map_err(|_| {
-                        RenderError::new(
-                            RenderErrorCode::GpuRender,
-                            "3D visibility query result is out of range",
-                        )
-                    })?;
-                    fragments_written = fragments_written.saturating_add(samples);
-                    if samples > 0 {
+                    if samples != 0 {
                         triangles_rasterized = triangles_rasterized.saturating_add(1);
                     }
                 }
@@ -965,8 +958,11 @@ impl GpuSceneRenderer {
             drop(query_data);
             query_buffer.unmap();
         }
-        report.fragments_written =
-            report.fragments_written.saturating_add(fragments_written);
+        // Occlusion queries are only guaranteed to be zero/non-zero by the
+        // WebGPU contract (and WARP returns 1 per visible triangle), so they
+        // cannot provide an exact fragment-write count. Keep
+        // report.fragments_written at its documented unavailable value of 0
+        // rather than reporting a false pixel count.
         report.triangles_rasterized = report
             .triangles_rasterized
             .saturating_add(triangles_rasterized);

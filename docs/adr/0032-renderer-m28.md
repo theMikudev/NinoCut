@@ -58,12 +58,14 @@ The GPU forward renderer keeps one draw per triangle (drawing in the original
 primitive/triangle order) and wraps each triangle draw in a hardware occlusion
 query. Query sets contain at most `QUERY_SET_MAX_QUERIES` (8192) queries;
 larger scenes are split into consecutive render passes that load/store the
-same color and depth attachments, preserving order and blending. After
-readback, `RenderReport::fragments_written` is the sum of query sample counts
-and `RenderReport::triangles_rasterized` is the number of triangles with a
-non-zero query result. Native Vulkan and DX12 return exact sample counts;
-results are deterministic on a fixed adapter/driver and may differ from the
-CPU reference at rasterization boundaries.
+same color and depth attachments, preserving order and blending. WebGPU only
+guarantees that occlusion query results are zero/non-zero, and Windows WARP
+returns 1 for any visible triangle (verified by the GPU test suite), so query
+results cannot be summed into a pixel-accurate fragment count.
+`RenderReport::triangles_rasterized` is the number of triangles with a
+non-zero query result. `RenderReport::fragments_written` stays 0 on the GPU
+path as an explicitly unavailable counter instead of reporting a false pixel
+count.
 
 `RenderReport::triangles_clipped` is computed deterministically on the CPU
 during geometry preparation by running the same near/far polygon clipping
@@ -84,9 +86,9 @@ changed by the counter instrumentation.
 - Dirty-region 2D GPU renders avoid full-frame canvas/final/readback work and
   match a full GPU render crop exactly; full-target effect scratch remains only
   for unbounded nested effect groups.
-- GPU 3D reports real GPU occlusion-derived fragment/rasterized counters and
-  deterministic clipped-triangle counts; culling counts and cross-driver exact
-  counter parity remain explicitly unsupported.
+- GPU 3D reports real GPU occlusion-derived `triangles_rasterized` counts and
+  deterministic `triangles_clipped` counts; `fragments_written` and culling
+  counts remain explicitly unavailable (zero) rather than false values.
 - Documentation outside this ADR (for example the GPU region/3D parity
   paragraphs in `docs/editor-cli.md`) needs a follow-up update in the final
   M28 integration commit; code comments and tests reflect the implemented
