@@ -1358,12 +1358,13 @@ fuel_used}`. When mastering is enabled, the `audio` block includes a
 `peak_dbfs_after`, `max_gain_reduction_db`, `average_gain_reduction_db`,
 `limiter_max_reduction_db`, `target_reached`, `clipped_samples`, `config`).
 `render start --dry-run` runs all validation (project/session/range/format/
-audio-mastering plan/audio-effect plugin+params+input limits/encoding/fonts);
-on success it returns the planned resolution, fps, frame count, output
-extension/codecs, encoding plan, audio plan (additive `plugin` and optional
-`plugin_preset` when an audio effect plugin is configured), font source, and a
-`warnings` array (empty for a valid plan) with `dry_run: true`; invalid
-format/flag/audio/mastering combinations fail typed.
+effect plugin/params/preset/inputs/audio-mastering plan/audio-effect plugin+
+params+input limits/encoding/fonts); on success it returns the planned/source
+resolution (custom v3 effect output dimensions are applied at render time), fps,
+frame count, output extension/codecs, encoding plan, audio plan (additive
+`plugin` and optional `plugin_preset` when an audio effect plugin is
+configured), font source, and a `warnings` array (empty for a valid plan) with
+`dry_run: true`; invalid format/flag/audio/mastering combinations fail typed.
 It writes no output file and does not create output directories. Use it to
 catch unsupported format/flag combinations before a real render. JPEG/GIF/WebP
 still/clip limits (single frame, palette quantization, 1-bit alpha) are listed
