@@ -117,7 +117,9 @@ quickstart/template `sdk/README.md` and `sdk/template/`.
 - Host limits: ABI v2 defaults memory 256 MiB, input 64 MiB, total inputs
   256 MiB, output 256 MiB, params 1 MiB, state max 1 MiB (manifest max), max
   inputs 16, max dimension 16384,
-  fuel 200M; custom output dimensions are validated against max dimension
+  fuel base 200M plus 1024 per source pixel (image) or 512 per interleaved
+  audio sample, capped at `max_fuel` 2B (configurable `fuel_per_pixel`/
+  `fuel_per_audio_sample`; 0 disables scaling); custom output dimensions are validated against max dimension
   16384, max_output_bytes 256 MiB, width*height overflow, and manifest
   formats/dimensions; audio adds `max_audio_samples` default 16,000,000 (valid
   1..=64,000,000 interleaved samples), channels 1..=8, sample rate
@@ -778,7 +780,8 @@ The builder routes `"media":"audio"` to the audio compiler and emits
 and `state_bytes`. Apply via `audio effect` (above) or render
 `--audio-effect-plugin ...`.
 Limits: memory 256 MiB, input 64 MiB, output 256 MiB, params 1 MiB, state max
-1 MiB, `max_audio_samples` 16,000,000, 8000-192000 Hz, 1-8 channels, fuel 200M.
+1 MiB, `max_audio_samples` 16,000,000, 8000-192000 Hz, 1-8 channels, fuel
+base 200M + 512 per interleaved sample capped at `max_fuel` 2B.
 Stateful image/audio example (manifest `effect.state_bytes: 4`):
 ```text
 state counter[1];

@@ -852,6 +852,10 @@ Parameter access:
   declared image input at absolute continuous pixel coordinates (pixel centers
   at integer coordinates). `filter`: 0 nearest, 1 bilinear, 2 Catmull-Rom
   bicubic. `wrap`: 0 clamp, 1 repeat, 2 mirror.
+- `input_available("name")` returns Bool; `input_width("name")` and
+  `input_height("name")` return f32 pixel dimensions. `"name"` is
+  `"source"` or a declared image input; missing/unavailable inputs and
+  `data`-role inputs return false/0/0 deterministically.
 - `prev_r/g/b/a(dx, dy)` and `next_r/g/b/a(dx, dy)`: nearest clamp samples
   from declared `previous_frame`/`next_frame` inputs at
   `(x - origin_x + dx, y - origin_y + dy)` (0 when unavailable). During
