@@ -10635,7 +10635,10 @@ fn install_from_local(
         let (registry, client) = match setup {
             Ok(value) => value,
             Err(error) => {
-                println!("warning: could not prepare the official plugin suite: {error}");
+                println!(
+                    "warning: could not prepare the official plugin suite: {}",
+                    error.message
+                );
                 println!("install official effect plugins later with: {OFFICIAL_PLUGINS_COMMAND}");
                 return Ok(());
             }
@@ -10643,7 +10646,10 @@ fn install_from_local(
         let plan = match client.install_official_suite(&registry, None, true) {
             Ok(report) => report,
             Err(error) => {
-                println!("warning: could not plan the official plugin suite: {error}");
+                println!(
+                    "warning: could not plan the official plugin suite: {}",
+                    error.message
+                );
                 println!("install official effect plugins later with: {OFFICIAL_PLUGINS_COMMAND}");
                 return Ok(());
             }
