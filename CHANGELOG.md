@@ -42,6 +42,11 @@ may contain breaking changes.
   dimension/plugin errors remain typed errors; CPU bytes unchanged; region
   renders match full GPU crops. Multiple plugin effects, padding, groups/
   nested groups, disabled effects and native+plugin chains covered by tests.
+- **CI soak/auto-issue policy:** the automatic 2-hour soak moved from every
+  push to `main` into the release workflow as a post-publish job (manual
+  `workflow_dispatch` soak remains available in CI); non-PR CI and release
+  failures automatically open or update a GitHub issue with event/ref/commit/run
+  details and failed-job names (`issues: write` via `github.token`).
 - **Marketplace metadata limit:** repository metadata and suite manifests
   (`marketplace.json`) are bounded to 10 GiB (`MAX_METADATA_BYTES =
   10 * 1024 * 1024 * 1024`) instead of 256 KiB so large suites such as the
