@@ -666,8 +666,9 @@ version.
 Professional README with badges and Star History, repository description and
 topics, issue/PR templates, contributing/security/code-of-conduct guides, code
 owners, dependency updates, and automated PR review. Test code and
-`Cargo.lock` stay in the repository because `AGENTS.md` requires Windows/Linux
-CI and reproducible builds; they are excluded from release artifacts.
+`Cargo.lock` stay in the repository because project CI policy requires
+Windows/Linux CI and reproducible builds; they are excluded from release
+artifacts.
 
 ### M18 - Current-frame HTML export with parity metadata (implemented)
 
@@ -855,7 +856,7 @@ capabilities metadata (workflow run 49981744220, Linux + Windows);
 capability path in bundled skills, the help notice/environment docs, and
 capability flag metadata. The merged tree is verified by the full main CI
 workflow (Linux check/tests and Windows tests + install matrix); no local
-build/test commands were run per `AGENTS.md`.
+build/test commands were run per project policy.
 
 ### M25 - Open codecs, precision inspection commands, zero-trial skills (implemented)
 
@@ -906,7 +907,7 @@ animation evaluate, `tests/m25.rs`, `skills_coverage.rs`) passed Linux +
 Windows workflow run 50031942132; the merged docs/skills base passed main CI
 run 50020916525. The merged v1.3.0 tree is verified by the full main CI
 workflow (Linux check/tests + Windows tests/install matrix); no local builds
-or tests are run per `AGENTS.md`.
+or tests are run per project policy.
 
 ### M26 - Native codec completion, full GPU parity, music/mastering, fonts, GLIBC 2.35 (implemented)
 
@@ -1044,7 +1045,7 @@ renderer 50070689800, 3D GPU 50066352897, animated assets 50084666277, fonts
 50063038223, GLIBC 50059699270, plugin suite 50074574790, lockfile generation
 50082313796, CLI 50121769329. The merged v1.4.0 tree is verified by the full
 main CI workflow (Linux check/tests + Windows tests/install matrix + 2-hour
-soak on main push); no local build/test commands are run per AGENTS.md.
+soak on main push); no local build/test commands are run per project policy.
 
 ### Official plugin suite repository and additive index flags (post-M26 additive, implemented)
 
@@ -1083,7 +1084,7 @@ behavior is unchanged. Docs updated: ADR 0028, `docs/plugin-development.md`
 Tests cover suite schema/index flags, indexer fixture detection, plugin crate
 mock HTTP suite validation/info/versions/install/update flows, CLI JSON suite
 flows and capabilities metadata, and existing single-effect tests. No local
-build/test commands were run per `AGENTS.md`; verification uses the
+build/test commands were run per project policy; verification uses the
 branch-only GitHub Actions workflow on Linux and Windows.
 
 ### M27 - Rich plugin SDK v3, ABI v2, plugin skills, one-command official suite install (implemented)
@@ -1159,7 +1160,7 @@ workspace checks/tests); main CI run 50197564735 on merged v1.5.0 commit
 Windows tests/install matrix, 2-hour soak); release workflow 50214748278
 published v1.5.0 with six verified assets. The v1.5.1 HTML/CSS parse effect
 marker follow-up is verified by the main CI and release workflows after push.
-No local build/test commands are run per AGENTS.md.
+No local build/test commands are run per project policy.
 
 ### M28 - Audio plugins, persistent state, node plugin effects, codec profiles/hardware framework, GPU/3D completion (implemented)
 
@@ -1261,7 +1262,7 @@ ci.yml 50283151965, audio 50283946110, CLI 50299849335, state 50309987836,
 output-cli 50309163612, SDK 50291332734, node 50335034328, and integration CI
 50314237152 (Linux + Windows green). Final verification of the merged v1.6.0
 tree is performed by the main CI/release workflow after merge; no local
-build/test commands are run per AGENTS.md.
+build/test commands are run per project policy.
 
 ### M29 - Node plugin effect keyframes and GPU plugin-effect path (implemented)
 
@@ -1317,7 +1318,7 @@ Acceptance evidence: keyframes branch run 50362192764, GPU plugin branch run
 MF hardware backend run 50378467411 (all Linux + Windows green); merged v1.7.0
 tree verified by main CI and release workflow; automatic 2-hour soak runs in
 the release workflow after publishing and failures auto-open GitHub issues
-(user decision 2026-12-18). No local build/test commands are run per AGENTS.md.
+(user decision 2026-12-18). No local build/test commands are run per project policy.
 
 ### M32 - Plugin SDK v3 gap closure from GitHub issue #11 (verified, started after v1.7.0 release)
 
@@ -1384,7 +1385,7 @@ release.
 - A milestone's scope may shrink to protect its acceptance criteria; it may not
   silently add unreviewed features.
 - Changes to product constraints or technology choices require an ADR and an
-  update to `AGENTS.md`.
+  update to the engineering guidelines.
 - Every completed milestone updates `CHANGELOG.md` and the status line at the
   top of this file.
 

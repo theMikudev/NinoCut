@@ -28,6 +28,6 @@ Copy-Item "assets/fonts" (Join-Path $app "fonts") -Recurse
 Copy-Item "schemas" (Join-Path $app "schemas") -Recurse
 Copy-Item "skills" (Join-Path $app "skills") -Recurse
 Copy-Item "docs" (Join-Path $app "docs") -Recurse
-Copy-Item "README.md", "CHANGELOG.md", "ROADMAP.md", "AGENTS.md" $app
+Copy-Item "README.md", "CHANGELOG.md", "ROADMAP.md" $app
 
 Write-Host "packaged payload $payload for version $Version"

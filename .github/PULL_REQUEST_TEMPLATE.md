@@ -14,7 +14,7 @@ Closes #
 - [ ] Added or updated tests for the behavior change
 - [ ] Updated documentation, schemas, bundled skills, and `CHANGELOG.md` where needed
 - [ ] No secrets, tokens, credentials, generated binaries, caches, or logs are included
-- [ ] Followed the rules in `AGENTS.md`
+- [ ] Followed the guidelines in `CONTRIBUTING.md`
 
 ## Notes for the reviewer
 

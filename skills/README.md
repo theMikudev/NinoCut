@@ -126,5 +126,5 @@ The installer copies these into `<install>/skills/`; each GitHub release also
 attaches the same `skills/` tree as `NinoCut-<version>-skills.zip` and the
 plugin SDK as `NinoCut-<version>-plugin-sdk.zip`. With any NinoCut binary,
 `ninocut --get-skills --dir <PATH>` extracts all eight skills and this README
-directly into `<PATH>` without requiring a session. Repository-level agent
-rules live in `AGENTS.md`; roadmap scope is in `ROADMAP.md`.
+directly into `<PATH>` without requiring a session. Contribution guidelines
+live in `CONTRIBUTING.md`; roadmap scope is in `ROADMAP.md`.

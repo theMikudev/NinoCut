@@ -5,11 +5,10 @@ workspace="${GITHUB_WORKSPACE:-$PWD}"
 cd "$workspace"
 mkdir -p review
 
-if [ ! -f base/AGENTS.md ] || [ ! -f base/.github/pr-review-prompt.md ]; then
-  echo "trusted base checkout is missing required review files" >&2
+if [ ! -f base/.github/pr-review-prompt.md ]; then
+  echo "trusted base checkout is missing required review prompt" >&2
   exit 1
 fi
-cp base/AGENTS.md review/AGENTS.md
 cp base/.github/pr-review-prompt.md review/prompt.md
 
 pr_number=""

@@ -29,7 +29,7 @@ install -m 755 "$binary" "$tar_stage/bin/ninocut"
 cp -R assets/fonts "$tar_stage/app/$version/fonts"
 cp -R schemas "$tar_stage/app/$version/schemas"
 cp -R skills "$tar_stage/app/$version/skills"
-cp README.md CHANGELOG.md ROADMAP.md AGENTS.md "$tar_stage/"
+cp README.md CHANGELOG.md ROADMAP.md "$tar_stage/"
 if [ -d docs ]; then
   cp -R docs "$tar_stage/app/$version/docs"
 fi

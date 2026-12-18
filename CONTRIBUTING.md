@@ -5,7 +5,7 @@ Thanks for helping improve NinoCut. This repository is maintained by
 
 ## Before you start
 
-1. Read [AGENTS.md](AGENTS.md) and follow its engineering invariants.
+1. Follow the engineering invariants and guidelines in this file, `README.md`, and `docs/`.
 2. Search existing issues and pull requests to avoid duplicates.
 3. For security issues, follow [SECURITY.md](SECURITY.md) instead of opening a
    public issue.
@@ -19,7 +19,7 @@ Thanks for helping improve NinoCut. This repository is maintained by
   installation.
 - Update documentation, schemas, bundled skills, and `CHANGELOG.md` when the
   behavior or public interface changes.
-- Keep the JSON CLI contract and schema versioning rules in [AGENTS.md](AGENTS.md).
+- Keep the JSON CLI contract and schema versioning rules documented in `docs/editor-cli.md` and `schemas/`.
 
 ## Pull requests
 

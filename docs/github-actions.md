@@ -147,7 +147,7 @@ and uses read-only checkout/review tools:
    - `looks_good` — posts a review summary and assigns `TheMikudev`.
    Malformed or missing AI output fails the workflow without changing the PR.
 
-Review rules live in [AGENTS.md](../AGENTS.md#pull-request-review-agent).
+Review rules live in [.github/pr-review-prompt.md](../.github/pr-review-prompt.md).
 
 ## Usage benchmark workflow (`.github/workflows/usage-benchmark.yml`)
 
