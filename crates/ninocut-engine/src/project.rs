@@ -525,7 +525,9 @@ mod tests {
         assert!(!warnings[0].message.contains("unsupported asset type `mp4`"));
         assert!(!warnings[0].message.contains("unsupported asset type `ogg`"));
         assert!(!warnings[0].message.contains("unsupported asset type `opus`"));
-        assert!(warnings[0].message.contains("expected PNG, JPEG, GIF, WebP, GLB, or glTF"));
+        assert!(warnings[0].message.contains(
+            "expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, or OPUS"
+        ));
         let gif = assets.image(&AssetId::new("gif").unwrap()).unwrap();
         assert_eq!(gif.pixel(0, 0), Some([0, 0, 0, 255]));
         let webp = assets.image(&AssetId::new("webp").unwrap()).unwrap();
