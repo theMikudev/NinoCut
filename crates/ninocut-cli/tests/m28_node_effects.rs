@@ -561,17 +561,20 @@ fn node_plugin_effect_padding_and_disabled_effects_render_correctly() {
     assert_eq!(frame.pixel(4, 6), Some([0, 0, 0, 255]));
 
     // A disabled effect referencing a missing plugin is skipped and does not
-    // need a host on render or dry-run.
-    let disabled_project = create_rect_project(&harness, "Disabled", 4.0, 4.0, "#000000");
-    harness.ok(&with_project(
+    // need a host on render or dry-run. Each session folder allows one
+    // project, so this sub-case uses its own session.
+    let disabled_harness = Harness::new("node-padding-disabled");
+    let disabled_project =
+        create_rect_project(&disabled_harness, "Disabled", 4.0, 4.0, "#000000");
+    disabled_harness.ok(&with_project(
         &[
             "node", "plugin-effect", "add", "box", "--plugin", "com.example.missing",
             "--enabled", "false",
         ],
         &disabled_project,
     ));
-    let disabled_output = harness.root.join("disabled.png");
-    harness.ok(&[
+    let disabled_output = disabled_harness.root.join("disabled.png");
+    disabled_harness.ok(&[
         "render".to_owned(),
         "start".to_owned(),
         disabled_project.to_string_lossy().into_owned(),
@@ -584,12 +587,12 @@ fn node_plugin_effect_padding_and_disabled_effects_render_correctly() {
     ]);
     let frame = ninocut_render::Frame::load_png(&disabled_output).unwrap();
     assert_eq!(frame.pixel(2, 2), Some([255, 0, 0, 255]));
-    harness.ok(&[
+    disabled_harness.ok(&[
         "render".to_owned(),
         "start".to_owned(),
         disabled_project.to_string_lossy().into_owned(),
         "--output".to_owned(),
-        harness.root.join("disabled-dry.png").to_string_lossy().into_owned(),
+        disabled_harness.root.join("disabled-dry.png").to_string_lossy().into_owned(),
         "--frame".to_owned(),
         "0".to_owned(),
         "--backend".to_owned(),
