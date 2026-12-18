@@ -53,9 +53,9 @@
 > hardware MFTs (AV1/VP9/audio hardware not wired; real hardware execution
 > not exercised on hosted CI; honest `available:false`/`supported:false` without
 > a hardware MFT); complex/enum-name node plugin params remain static;
-> Ogg Vorbis encode >2 channels, HE-AAC v2/PS, and M4A/MP4 HE-AAC muxing are
-> not applicable (Ogg Vorbis >2ch encode, HE-AAC v2/PS); M4A/MP4 HE-AAC v1
-> muxing/probe/decode is implemented (M31); 3D GPU `fragments_written` remains 0 (DX12/WARP lacks
+> Ogg Vorbis encode >2 channels and HE-AAC v2/PS are not implemented
+> (M4A/MP4 HE-AAC v1 is implemented in M31 without gapless edit-list trim);
+> 3D GPU `fragments_written` remains 0 (DX12/WARP lacks
 > pipeline statistics; occlusion queries are boolean only) while GPU
 > `triangles_culled` is deterministic with CPU parity (shared clip/projection
 > classifier + occlusion queries); unbounded nested 2D effect groups still use
