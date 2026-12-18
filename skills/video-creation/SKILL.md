@@ -1,6 +1,6 @@
 ---
 name: ninocut-video-creation
-description: End-to-end NinoCut workflow to create, author, bulk import, measure text/fonts, import user fonts, animate/evaluate, compose music/master audio, apply audio effect plugins, render (MP4/WebM/PNG/JPEG/GIF/WebP/MOV/OGV/IVF/HEVC) with all-format split and dynamic mastering, inspect, and iterate a video project with the headless JSON CLI, including full M28 codecs (VP8/AV1/HEVC/ProRes/Theora/HE-AAC/WebP/MP3/FLAC-32/Ogg/hardware framework), dry-run plans, validation, contact sheets, and strict rendering.
+description: End-to-end NinoCut workflow to create, author, bulk import, measure text/fonts, import user fonts, animate/evaluate, compose music/master audio, apply audio effect plugins, render (MP4/WebM/PNG/JPEG/GIF/WebP/MOV/OGV/IVF/HEVC) with v3 custom-sized effect plugin output/bounds, all-format split, and dynamic mastering, inspect, and iterate a video project with the headless JSON CLI, including full M28 codecs (VP8/AV1/HEVC/ProRes/Theora/HE-AAC/WebP/MP3/FLAC-32/Ogg/hardware framework), dry-run plans, validation, contact sheets, and strict rendering.
 ---
 
 # NinoCut Video Creation
@@ -316,7 +316,7 @@ ninocut render start --session-id <ID> --output out.mp4 --frames 0:300 --fps 30 
 # dynamic mastering (MP4/WebM with audio; multiband + true-peak limiter + target LUFS default -14)
 ninocut render start --session-id <ID> --output mastered.mp4 --frames 0:300 --fps 30 --mastering --target-lufs -14 --strict-warnings --backend cpu --json
 
-# split across workers (all formats; no --clip/--effect-plugin; preview/draft scaling honored)
+# split across workers (all formats; no --clip; effect plugin if any applied in parent; preview/draft scaling honored)
 ninocut render start --session-id <ID> --output out.mp4 --frames 0:300 --split 4 --quality preview --json
 ninocut render start --session-id <ID> --output out.webm --frames 0:300 --split 4 --quality preview --json
 ninocut render start --session-id <ID> --output out.gif --frames 0:60 --split 2 --quality preview --json
@@ -345,18 +345,37 @@ ninocut capture --session-id <ID> --frame 30 --output .\captures --backend cpu -
   normalize/mastering (MP4/WebM with audio only; silent formats/missing audio/
   wrong-media/disabled/missing plugins fail typed; dry-run validates and
   reports `audio_plan.plugin`; summary adds `audio.plugin`; split applies once).
+  `--effect-plugin ID [--effect-params JSON|HEX] [--effect-preset NAME]
+  [--effect-input NAME=PATH]` applies an installed effect plugin per frame
+  (v3 typed/animated params/presets/extra inputs; prev/next raw source-sized
+  frames; legacy v2 floats/hex); `--split` applies it once in the parent after
+  merging raw frames. v3 image manifests with `"output": {"formats": [...],
+  "dimensions": "custom"}` and DSL `output { format = ...; width = ...;
+  height = ...; offset_x = ...; offset_y = ...; }` may change output
+  dimensions/bounds (expressions use params/context/source dims/literals/math;
+  width/height finite >=1 rounded positive; offsets rounded i32 bounds origin;
+  host validates format/dimensions/limits max 16384 px, 256 MiB output,
+  overflow and exposes `EffectOutput.width/height/bounds`; `"same"` manifests/
+  legacy reject changed dims in builder/host). Single-frame PNG/JPEG/WebP encode
+  at output dims; multi-frame GIF/WebM/MP4 (and MOV/OGV/IVF/HEVC) require
+  identical final frame dims (varying sizes fail typed `invalid_state`); real
+  summary `width`/`height` report final dims when changed; dry-run validates
+  plugin/params/preset/inputs and reports planned/source dims.
   `--backend cpu` is deterministic reference; `auto`/`gpu` supports the full 2D
   feature set without `gpu_cpu_fallback` (explicit fallback only on GPU
   adapter/resource/validation errors, ~6-8 code values from CPU on a fixed
   adapter); 2D GPU dirty regions render region-sized resources with bounded
   effect scratch (nested unbounded effect groups stay full-target scratch),
   and Linux lavapipe + Windows WARP GPU CI runs with `NINOCUT_REQUIRE_GPU=1`.
-- `render start --dry-run` validates session/project/range/format/audio
-  plan/encoding/fonts and returns a plan (`dry_run: true`) with resolution, fps,
-  frame count, output extension/codecs, audio/encoding plan, font source, and
-  `warnings` (empty for a valid plan; invalid combinations fail typed) without
-  writing media or creating directories. Render summaries include `format`,
-  `video_codec`, and `audio_codec`.
+- `render start --dry-run` validates session/project/range/format/effect
+  plugin/params/preset/inputs/audio plan/encoding/fonts and returns a plan
+  (`dry_run: true`) with planned/source resolution (custom effect output
+  dimensions apply at render time), fps, frame count, output extension/codecs,
+  audio/encoding plan, font source, and `warnings` (empty for a valid plan;
+  invalid combinations fail typed) without writing media or creating
+  directories. Render summaries include `format`, `video_codec`, and
+  `audio_codec`, with `width`/`height` reporting final output dimensions when
+  a custom v3 effect plugin changes them.
 - `--quality`: final = full scale/85, preview = 0.5/60, draft = 0.25/40.
   `--video-quality 1..=100` and `--audio-bitrate KBPS` (AAC valid 16..=192)
   override the corresponding native quality/bitrate. `--encoding-preset web|balanced|high` maps exactly to `(video quality, AAC kbps)`: web = (55,
@@ -377,11 +396,14 @@ ninocut capture --session-id <ID> --frame 30 --output .\captures --backend cpu -
   (ceiling -1 dBFS), with `audio.mastering` report. `--target-lufs` requires
   `--normalize-audio` or `--mastering`. AAC can raise peak approx 0.15 dB;
   leave headroom.
-- `--split N` (2-32) works for all render formats: workers render frame
-  ranges, parent merges in order and encodes target; requires >=N frames,
-  rejects `--clip`/`--effect-plugin`, aggregates strict warnings, leaves no
-  partial output, honors preview/draft scaling, and requires enough RAM/CPU per
-  worker. Single-frame PNG/JPEG/WebP fail typed frame-count error.
+- `--split N` (2-32) works for all render formats: workers render raw source
+  frame ranges, parent merges in order, applies any `--effect-plugin` once in
+  the parent after merge (prev/next from full raw source-sized range, custom
+  output dimensions supported; varying plugin frame sizes fail typed
+  `invalid_state`), and encodes target; requires >=N frames, rejects
+  `--clip`, aggregates strict warnings, leaves no partial output, honors
+  preview/draft scaling, and requires enough RAM/CPU per worker. Single-frame
+  PNG/JPEG/WebP fail typed frame-count error.
 - The session auto limiter can slow rendering (thread/RAM limits, throttle);
   `session start --no-limit` disables it. Frame cache is in-memory, bounded
   (default 256 MiB), keyed by scene/asset hashes, frame/fps/size/backend/HTML

@@ -10,8 +10,9 @@ toolchain requirement on the creator's side.
 Two manifest/ABI generations exist:
 
 - `ninocut.plugin/v3` + `ninocut.effect/v2` (recommended): typed and
-  animatable parameters, presets, extra inputs, output formats, plugin-shipped
-  `SKILL.md` skills, and the rich v3 DSL.
+  animatable parameters, presets, extra inputs, output formats, custom output
+  dimensions and bounds, plugin-shipped `SKILL.md` skills, and the rich v3
+  DSL.
 - `ninocut.plugin/v2` + `ninocut.effect/v1` (legacy, still supported):
   float-only parameters, one RGBA8 input/output, and the straight-line v2
   shader DSL.
@@ -82,7 +83,10 @@ Optional top-level fields: `description`, `author`, `license`, and
     stays image-only.
   - `params` is optional: at most 256 parameters in declaration order.
   - `inputs` is optional: at most 16 extra inputs in declaration order.
-  - `output` is optional: declared output formats/dimensions.
+  - `output` is optional: declared output formats and dimensions policy
+    (`formats`, `dimensions: "same"|"custom"`); custom DSL output dimensions
+    or bounds require `"dimensions": "custom"` and the chosen format listed in
+    `formats`.
   - `presets` is optional: named parameter sets for `--effect-preset`.
 - Unknown fields are rejected.
 
@@ -211,8 +215,17 @@ are RGBA8 premultiplied and `data` inputs are raw bytes.
 
 `effect.output` is optional: `formats` is a non-empty subset of
 `rgba8`/`rgba32f` (default `["rgba8"]`), and `dimensions` is `"same"` or
-`"custom"` (default `"same"`). The host validates the guest result descriptor
-format and dimensions against this declaration.
+`"custom"` (default `"same"`). A `"custom"` manifest must list the format
+chosen by the DSL `output { format = ...; }` block and is required whenever
+the DSL uses width/height expressions not statically equal to the source
+dimensions or non-zero `offset_x`/`offset_y`. The SDK builder rejects custom
+output expressions under a `"same"` manifest with `invalid_dsl` diagnostics
+mentioning dimensions/custom; legacy `output rgba8;`/`output rgba32f;`
+works with both modes. At runtime the host validates the guest result
+descriptor format, dimensions, bounds, and limits (max dimension 16384, 256 MiB
+output, width*height overflow) against the manifest and exposes descriptor
+`width`/`height` and `bounds: Some((bounds_x, bounds_y))` on
+`EffectOutput`; a `"same"` manifest rejects changed dimensions.
 
 #### Presets
 
@@ -703,8 +716,31 @@ section 4.1.
 
 ### Top-level declarations
 
-- `output rgba8;` or `output rgba32f;` — default is `rgba8`. RGBA8 stores
-  clamped quantized values; RGBA32F keeps unclamped linear floats.
+- Legacy `output rgba8;` or `output rgba32f;` — source-sized output,
+  bounds 0,0; default is `rgba8`. RGBA8 stores clamped quantized values;
+  RGBA32F keeps unclamped linear floats. v3 also accepts an output block:
+
+  ```text
+  output {
+    format = rgba8;          // optional: rgba8 (default) | rgba32f
+    width = width * 2.0;     // optional expression, default source width
+    height = height;         // optional expression, default source height
+    offset_x = 0.0;          // optional expression, default 0 (bounds origin)
+    offset_y = 0.0;          // optional expression, default 0 (bounds origin)
+  }
+  ```
+
+  Output expressions are evaluated once per `process_v2` call (deterministic
+  for frame/params). They may use params (all typed accessors), context
+  `frame`, `time`, `fps`, `duration`, source `width`/`height`, literals,
+  math/noise/functions, and ternary/boolean operators; they cannot reference
+  `x`/`y`/channel variables or sample/pass/input builtins. Result
+  width/height must be finite and >= 1 (rounded to the nearest positive
+  integer); offsets must be finite integer pixels after `f32.round()`, stored
+  in descriptor `bounds_x`/`bounds_y`. Guest overflow checks return status
+  1/2. Custom width/height/offset expressions require manifest
+  `"output": {"formats": [...], "dimensions": "custom"}` including the chosen
+  format; `"same"` manifests reject them during build.
 - `buffer NAME[SIZE];` — an f32 array. `SIZE` is an integer literal
   1..=4096; at most 32 buffers and at most 65536 total floats. Buffers are
   zeroed at each `process_v2` call. Out-of-range reads return 0 and
@@ -736,6 +772,25 @@ Channels `r`, `g`, `b`, `a` start as the normalized premultiplied RGBA
 input for RGBA8 passes/output; for `rgba32f` passes/output they are unclamped
 linear floats.
 
+### Output pixel semantics and bounds
+
+Pixel loops (all passes and the final shader) run over the output dimensions
+`out_width` x `out_height`. `x`/`y` are output pixel coordinates starting
+at 0. `width`/`height` remain source dimensions; output-grid built-ins are
+`out_width`, `out_height`, `origin_x`, and `origin_y` (offsets as f32).
+Default channel initialization (`r/g/b/a`) reads the source at
+`(x - origin_x, y - origin_y)` when in source bounds, else 0. `sample_*` and
+`prev_*`/`next_*` sample at `(x - origin_x + dx, y - origin_y + dy)`
+(identical to legacy when origin is 0 and dimensions match). `input_*` keeps
+absolute coordinates; named pass buffers use output dimensions and
+`pass_*(dx, dy)` offsets are relative to the current output pixel. The final
+result descriptor reports `out_width`/`out_height`, format/color space, and
+`bounds_x = origin_x`, `bounds_y = origin_y`; named pass allocations use the
+output dimensions. Same-dimension legacy programs produce identical output.
+Output files rendered by the CLI contain the full output frame; bounds origin
+is exposed programmatically as `EffectOutput.bounds` and is not embedded in
+image/video files.
+
 ### Expressions and built-ins
 
 Expressions use numbers, variables, string literals (only where a builtin
@@ -743,9 +798,11 @@ expects them), unary `-` and `!`, binary
 `+ - * / % < <= > >= == != && ||`, ternary `cond ? a : b` (both branches
 must have the same type), function calls, and `buffer[idx]`.
 
-Built-in variables (all f32): `x`, `y` (source pixel coordinates),
-`width`, `height` (source dimensions), `frame` (frame index), `time`
-(seconds), `fps`, and `duration` (seconds, `duration_frames / fps`).
+Built-in variables (all f32): `x`, `y` (output pixel coordinates
+starting at 0), `width`, `height` (source dimensions), `out_width`,
+`out_height`, `origin_x`, `origin_y` (output grid and bounds origin),
+`frame` (frame index), `time` (seconds), `fps`, and `duration`
+(seconds, `duration_frames / fps`).
 
 Parameter access:
 
@@ -765,17 +822,21 @@ Parameter access:
 
 ### Sampling
 
-- `sample_r/g/b/a(dx, dy)`: source nearest sample clamped at `x + dx, y + dy`.
+- `sample_r/g/b/a(dx, dy)`: source nearest sample at
+  `(x - origin_x + dx, y - origin_y + dy)` clamped to source bounds.
 - `input_r/g/b/a("name", x, y, filter, wrap)`: samples `"source"` or a
   declared image input at absolute continuous pixel coordinates (pixel centers
   at integer coordinates). `filter`: 0 nearest, 1 bilinear, 2 Catmull-Rom
   bicubic. `wrap`: 0 clamp, 1 repeat, 2 mirror.
 - `prev_r/g/b/a(dx, dy)` and `next_r/g/b/a(dx, dy)`: nearest clamp samples
-  from declared `previous_frame`/`next_frame` inputs (0 when unavailable).
-  During sequence renders the CLI supplies previous/next frames automatically
-  when declared and not manually provided via `--effect-input`.
+  from declared `previous_frame`/`next_frame` inputs at
+  `(x - origin_x + dx, y - origin_y + dy)` (0 when unavailable). During
+  sequence renders the CLI supplies previous/next frames automatically when
+  declared and not manually provided via `--effect-input`; those frames stay
+  raw source-sized inputs while effect output frames may use custom dimensions.
 - `pass_r/g/b/a("passname", dx, dy, filter, wrap)`: samples an earlier named
-  pass at `x + dx, y + dy`.
+  pass buffer (allocated at output dimensions) at `x + dx, y + dy` relative to
+  the current output pixel.
 - `data_u8("name", i)`: byte as f32 0..255; `data_f32("name", i)`: LE f32 at
   byte offset `i * 4`; `data_len("name")`: byte length as f32. Only valid
   for `data`-role inputs.
@@ -807,7 +868,11 @@ Parameter blob max 1 MiB; v3 params max 256; inputs max 16; passes max 8;
 buffers max 32 with 4096 elements each and 65536 total floats; functions max
 32; locals max 256 per pass; expression nesting is bounded by the builder.
 Host ABI v2 defaults: memory 256 MiB, input 64 MiB, total inputs 256 MiB,
-output 256 MiB, params 1 MiB, max dimension 16384, fuel 200M.
+output 256 MiB, params 1 MiB, max dimension 16384, fuel 200M. Custom output
+width/height must be finite and >= 1 after rounding, within max dimension
+16384, and fit max_output_bytes (256 MiB); offsets are finite rounded i32
+pixels stored as descriptor bounds_x/bounds_y; invalid dimensions or overflow
+return guest status 1/2.
 
 ### Examples
 
@@ -989,6 +1054,40 @@ The host validates finite floats and converts the linear premultiplied RGBA32F
 result to sRGB premultiplied RGBA8 in `EffectOutput.rgba`, while exposing the
 raw linear floats in `EffectOutput.linear_rgba`.
 
+#### Custom-sized output and bounds
+
+A manifest declaring `"output": {"formats": ["rgba8"], "dimensions": "custom"}`
+allows the output block to resize and offset the output grid:
+
+```text
+output {
+  format = rgba8;
+  width = width * 2.0;
+  height = height;
+  offset_x = width;
+  offset_y = 0.0;
+}
+shader {
+  r = r; g = g; b = b; a = a;
+}
+```
+
+This doubles the canvas width and shifts the source right by the source width
+(the left half initializes to transparent zero), reporting bounds origin
+`(width, 0)` in `EffectOutput.bounds`. The CLI encodes single-frame
+`.png`/`.jpg`/`.jpeg`/`.webp` outputs at the output frame dimensions.
+Multi-frame `.gif`/`.webm`/`.mp4` (and `.mov`/`.ogv`/`.ivf`/`.hevc`)
+apply the effect sequentially over raw source-sized frames, require every
+final frame to share identical dimensions (varying frame sizes fail typed
+`invalid_state`), and encode with the final output dimensions. `--split N`
+applies the effect once in the parent after merging raw frames, so custom
+dimensions work with split renders; `previous_frame`/`next_frame` inputs stay
+raw source-sized frames. Render summaries report `width`/`height` as the
+final output dimensions when they change; `--dry-run` validates
+plugin/params/preset/inputs and reports planned/source dimensions. A
+`"same"` manifest rejects changed dimensions in the host and custom output
+blocks in the builder.
+
 ### Audio DSL (`effect.media = "audio"` + `ninocut.audio-effect/v1`)
 
 An audio v3 source has one top-level `audio { statements }` block and optional
@@ -1087,6 +1186,25 @@ ninocut render start project.json --output out.mp4 --frames 0:120 `
 Legacy v2 hex blob example: `cdcc4c3e0000803f` is `0.2f32` followed by
 `1.0f32` in declaration order; missing trailing bytes fall back to defaults.
 
+Custom output dimensions at render time: `render start --effect-plugin`
+accepts v3 image plugins whose manifest declares
+`"output": {"formats": [...], "dimensions": "custom"}` and whose DSL
+`output { format; width; height; offset_x; offset_y; }` changes dimensions.
+The host validates the descriptor against manifest formats/dimensions and
+limits (max dimension 16384, 256 MiB output, overflow); CLI output files
+contain the full output frame (bounds origin is exposed in
+`EffectOutput.bounds`). Single-frame PNG/JPEG/WebP encode at the effect output
+dimensions. Multi-frame GIF/WebM/MP4 (and MOV/OGV/IVF/HEVC) apply the effect
+sequentially over raw source-sized frames with prev/next neighbors kept at
+source dimensions; all final frames must share identical dimensions, otherwise
+the render fails typed `invalid_state`. Encoding uses the final output
+dimensions. `--split N` applies the effect once in the parent after merging
+raw frames, so custom dimensions work with split renders. Render summary
+`width`/`height` reflect final output dimensions when the effect changes them;
+`--dry-run` validates plugin/params/preset/inputs and reports planned/source
+dimensions. Same-dimension manifests and legacy v2 plugins still reject
+changed dimensions.
+
 Audio plugins use the same typed `--effect-params` JSON and `--effect-preset`
 semantics (frame 0, no hex blob) with two CLI entry points:
 
@@ -1140,6 +1258,18 @@ ninocut render start project.json --output out.mp4 --frames 0:120 `
   --effect-params '{"intensity":1.2}' `
   --session-id <ID> --json
 ```
+
+For a v3 custom-output plugin (`"output": {"formats": ["rgba8"],
+"dimensions": "custom"}` with an `output { width = width * 2.0; ... }`
+block), the same command writes frames/encoded media at the plugin output
+dimensions: single-frame PNG/JPEG/WebP encode at output size; multi-frame
+GIF/WebM/MP4 require identical final-frame dimensions and fail typed
+`invalid_state` if the plugin varies frame sizes; `--split` applies the
+plugin once in the parent after merging raw source-sized frames; render
+summary `width`/`height` report final dimensions when changed; and
+`--dry-run` validates plugin/params/preset and reports planned/source
+dimensions. See `docs/plugin-sdk.md` for CLI details and
+`docs/editor-cli.md` for render summary fields.
 
 Verify that plugin skills are delivered with the bundled skills:
 

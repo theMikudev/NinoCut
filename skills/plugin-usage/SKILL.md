@@ -12,8 +12,8 @@ generations are supported:
 
 - **`ninocut.plugin/v3` + ABI `ninocut.effect/v2`** (rich image): typed and
   animatable parameters, presets, extra named inputs, rgba8/rgba32f output,
-  custom dimensions, plugin-shipped `SKILL.md` skills, rich DSL with passes,
-  buffers, functions, loops, math/noise, HDR, and `process_v2`.
+  custom output dimensions/bounds, plugin-shipped `SKILL.md` skills, rich DSL
+  with passes, buffers, functions, loops, math/noise, HDR, and `process_v2`.
 - **`ninocut.plugin/v3` + `effect.media = "audio"` + ABI
   `ninocut.audio-effect/v1`**: audio effect plugins (`process_audio`,
   interleaved f32 1-8 channels 8000-192000 Hz, `audio { ... }` DSL, typed
@@ -71,12 +71,34 @@ quickstart/template `sdk/README.md` and `sdk/template/`.
   (at most one previous_frame and one next_frame). Image roles are RGBA8;
   `data` is raw bytes. Output `formats` is a non-empty subset of
   `rgba8`/`rgba32f` (default `["rgba8"]`), `dimensions` `same` or `custom`
-  (default `same`). RGBA32F is linear premultiplied and converted to sRGB
-  premultiplied RGBA8 in `EffectOutput.rgba` plus raw floats in
-  `EffectOutput.linear_rgba`.
+  (default `same`). Custom output uses the v3 DSL block
+  `output { format = rgba8|rgba32f; width = ...; height = ...; offset_x = ...; offset_y = ...; }`
+  (legacy `output rgba8;`/`output rgba32f;` stays source-sized, bounds 0,0):
+  expressions evaluate once per `process_v2` call from params/context
+  (`frame`,`time`,`fps`,`duration`)/source `width`/`height`/literals/math/
+  noise/functions/ternary; they cannot use `x`/`y`/channels/samples/passes/
+  inputs. Width/height must be finite >=1 (rounded positive integer), offsets
+  finite rounded i32 pixels stored as descriptor `bounds_x`/`bounds_y`;
+  invalid/overflow dims return guest status 1/2. Custom expressions/offsets
+  require manifest `"output": {"formats": [...], "dimensions": "custom"}`
+  including the chosen format; `"same"` manifests reject them in the builder
+  (`invalid_dsl`) and changed dims at runtime in the host. Pixel loops use
+  output `out_width` x `out_height`; `x`/`y` are output coordinates;
+  `width`/`height` stay source dims; builtins `out_width`,`out_height`,
+  `origin_x`,`origin_y`; default channels init from source at
+  `(x-origin_x, y-origin_y)` or 0; `sample_*`/`prev_*`/`next_*` map via
+  origin; `input_*` stays absolute; named pass buffers use output dims and
+  `pass_*` offsets are relative output pixels; final descriptor uses output
+  dims and bounds_x/y=origin; same-dimension legacy output is unchanged.
+  RGBA32F is linear premultiplied and converted to sRGB premultiplied RGBA8 in
+  `EffectOutput.rgba` plus raw floats in `EffectOutput.linear_rgba`;
+  `EffectOutput` also exposes `width`,`height`, and
+  `bounds: Option<(i32, i32)>`.
 - Host limits: ABI v2 defaults memory 256 MiB, input 64 MiB, total inputs
   256 MiB, output 256 MiB, params 1 MiB, max inputs 16, max dimension 16384,
-  fuel 200M; audio adds `max_audio_samples` default 16,000,000 (valid
+  fuel 200M; custom output dimensions are validated against max dimension
+  16384, max_output_bytes 256 MiB, width*height overflow, and manifest
+  formats/dimensions; audio adds `max_audio_samples` default 16,000,000 (valid
   1..=64,000,000 interleaved samples), channels 1..=8, sample rate
   8000..=192000 Hz; v1 module size 16 MiB plus memory/table/stack/trace/fuel
   budgets.
@@ -139,7 +161,8 @@ contribute no skills; with no enabled plugin skills the output is unchanged
 
 ## Applying plugin effects at render time
 
-`render start` accepts (session-required, incompatible with `--split`):
+`render start` accepts (session-required; `--split` works and applies the
+effect once in the parent after merging raw frames):
 
 - `--effect-plugin ID`: installed and enabled plugin id.
 - `--effect-preset NAME`: v3 declared preset applied first.
@@ -173,11 +196,35 @@ Legacy v2 plugins accept `--effect-params '{"brightness":0.2,"contrast":1.1}'`
 (declared float names, packed little-endian f32 in declaration order) or a raw
 hex blob such as `cdcc4c3e0000803f`.
 
+**Custom-sized output at CLI:** v3 image plugins with manifest
+`"output": {"formats": [...], "dimensions": "custom"}` and a DSL output block
+`output { format = ...; width = ...; height = ...; offset_x = ...; offset_y = ...; }`
+may return frames with their own output width/height and bounds origin (host
+validates manifest format/dimensions/limits; CLI output files contain the full
+output frame, bounds are metadata on `EffectOutput`). Single-frame `.png`,
+`.jpg`/`.jpeg`, and `.webp` encode with the output frame dimensions.
+Multi-frame `.gif`, `.webm`, `.mp4` (and `.mov`/`.ogv`/`.ivf`/`.hevc`)
+apply the effect sequentially over raw source-sized frames; declared
+`previous_frame`/`next_frame` inputs stay raw source-sized frames while
+output frames may be custom-sized, and all final frames must share identical
+dimensions (varying plugin frame sizes fail typed `invalid_state`). Encoding
+uses final output dimensions. `--split N` renders raw source frames in
+workers and applies the effect once in the parent after merging, so custom
+dimensions work with split renders (prev/next neighbors come from the full raw
+source-sized range). Real render summaries report `width`/`height` as final
+output dimensions when the effect changes them; `--dry-run` validates
+plugin/params/preset/inputs and reports planned/source dimensions without
+running the effect. `"same"` manifests and legacy v2 plugins still reject
+changed dimensions (builder rejects custom blocks under `"same"`; host
+rejects runtime dimension changes).
+
 In JSON mode, read the render `warnings` array. Use `render start
 --strict-warnings` (alias `--fail-on-warning`) for deliverables so any warning
 fails typed and removes incomplete output. `--split N` (2-32) works for all
-render formats but still cannot be combined with `--effect-plugin` or
-`--clip` (single-frame PNG/JPEG/WebP fail typed frame-count error). Plugins are
+render formats including `--effect-plugin` (applied once in the parent after
+merging raw frames, supporting custom output dimensions) and remains
+incompatible with `--clip`; single-frame PNG/JPEG/WebP fail typed
+frame-count error. Plugins are
 session-scoped (not global). The 2D GPU backend supports the full display list
 (including effects) without `gpu_cpu_fallback`; explicit fallback is only for
 adapter limits/GPU validation errors, and rendered frames with
@@ -503,7 +550,14 @@ UTF-8; comments `//` and `/* ... */`; top-level declarations in any order,
 at least one pass/shader:
 
 - `output rgba8;` / `output rgba32f;` (default rgba8; rgba32f unclamped
-  linear floats).
+  linear floats) or v3 block
+  `output { format = rgba8; width = width * 2.0; height = height; offset_x = 0.0; offset_y = 0.0; }`
+  (format optional default rgba8; width/height optional default source dims;
+  offsets optional default 0 bounds origin). Expressions evaluate once per
+  call from params/context/source dims/literals/math (not x/y/channels/samples);
+  width/height finite >=1 rounded positive; offsets finite rounded i32 pixels
+  stored as descriptor bounds_x/bounds_y. Custom expressions require manifest
+  `"output": {"formats": [...], "dimensions": "custom"}` including the format.
 - `buffer NAME[SIZE];` f32 array, SIZE 1..=4096, max 32 buffers, <=65536 total
   floats, zeroed per `process_v2` call, out-of-range read 0/write ignored.
 - `fn NAME(a, b) = expr;` expression functions, f32 args, Float/Bool result,
@@ -522,20 +576,26 @@ at least one pass/shader:
 - Expressions: numbers, variables, string literals where a builtin expects
   them, unary `-`/`!`, binary `+ - * / % < <= > >= == != && ||`, ternary
   (same branch types), calls, `buffer[idx]`.
-- Builtins: `x,y,width,height` (source coords/dims f32), `frame` (f32),
-  `time` (s), `fps`, `duration` (s).
+- Builtins: `x,y` (output pixel coords f32), `width,height` (source
+  dims f32), `out_width,out_height,origin_x,origin_y` (output grid/bounds
+  origin f32), `frame` (f32), `time` (s), `fps`, `duration` (s). Pixel loops
+  use output dims; default channels init from source at `(x-origin_x,y-origin_y)`
+  or 0; same-dimension legacy output unchanged.
 - Param access: `param("name")` f32 for float/int/bool(0/1)/enum(index);
   `param_bool`, `param_int`, `param_enum`, `param_enum_is("p","opt")`,
   `param_x/y/z/w`, `param_r/g/b/a`, `curve_eval("p",t)`,
   `gradient_r/g/b/a("p",t)`, `lut_r/g/b/a("p",t)` (64-entry linear sample
   t 0..1), `matrix_m("p",row,col)`, `path_count`, `path_x`, `path_y`.
   Out-of-range complex indices return 0; missing/short blobs use defaults.
-- Sampling: `sample_r/g/b/a(dx,dy)` source nearest clamp at x+dx,y+dy;
-  `input_r/g/b/a("name",x,y,filter,wrap)` continuous absolute pixel coords
-  (centers at integers; filter 0 nearest/1 bilinear/2 Catmull-Rom bicubic; wrap
-  0 clamp/1 repeat/2 mirror); `prev_r/g/b/a(dx,dy)` / `next_r/g/b/a(dx,dy)`
-  nearest clamp on declared prev/next inputs (0 if unavailable);
-  `pass_r/g/b/a("passname",dx,dy,filter,wrap)` earlier pass at x+dx,y+dy;
+- Sampling: `sample_r/g/b/a(dx,dy)` source nearest clamp at
+  `(x-origin_x+dx,y-origin_y+dy)`; `input_r/g/b/a("name",x,y,filter,wrap)`
+  continuous absolute pixel coords (centers at integers; filter 0 nearest/1
+  bilinear/2 Catmull-Rom bicubic; wrap 0 clamp/1 repeat/2 mirror);
+  `prev_r/g/b/a(dx,dy)` / `next_r/g/b/a(dx,dy)` nearest clamp on declared
+  prev/next inputs at `(x-origin_x+dx,y-origin_y+dy)` (0 if unavailable; CLI
+  supplies raw source-sized frames); `pass_r/g/b/a("passname",dx,dy,filter,wrap)`
+  earlier pass buffer (output dims) at x+dx,y+dy relative to current output
+  pixel;
   `data_u8("name",i)`, `data_f32("name",i)` (LE f32 at byte i*4),
   `data_len("name")` only for data-role inputs.
 - Math: abs, min, max, clamp, mix, floor, ceil, round, trunc, fract, sign, sqrt,

@@ -33,3 +33,4 @@ current design; superseding records must reference the one they replace.
 | 0030 | Audio effect plugin ABI, SDK audio DSL, and audio CLI integration |
 | 0031 | Codec/container profile completion and maintainable hardware codec framework |
 | 0032 | M28 renderer GPU region path, Linux software-Vulkan CI, and 3D GPU visibility counters |
+| 0033 | SDK v3 output dimensions/bounds and custom-sized plugin output |

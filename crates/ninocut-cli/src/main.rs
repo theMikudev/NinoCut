@@ -48,8 +48,8 @@ use ninocut_install::{
 use ninocut_update::{plan_from_layout, SystemProcessBoundary, UpdateRequest, Updater};
 use ninocut_plugins::{
     EffectFrameContext, EffectNamedInput, EffectNamedInputData, EffectParams, InputRole,
-    InstalledPlugin, MarketplaceClient, MarketplaceConfig, MarketplaceError, PluginError,
-    PluginManifest, PluginRegistry,
+    InstalledPlugin, MarketplaceClient, MarketplaceConfig, MarketplaceError, OutputDimensions,
+    PluginError, PluginManifest, PluginRegistry,
 };
 use ninocut_render::Backend;
 use ninocut_scene::{NodeKind, Scene, SceneSnapshot};
@@ -6496,11 +6496,20 @@ fn load_effect_extra_inputs(
 fn effect_output_frame(
     source: &ninocut_render::Frame,
     output: ninocut_plugins::EffectOutput,
+    allow_custom_dimensions: bool,
 ) -> Result<ninocut_render::Frame, ErrorInfo> {
-    if output.width != source.width() || output.height != source.height() {
+    if !allow_custom_dimensions
+        && (output.width != source.width() || output.height != source.height())
+    {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidState,
-            "effect changed the frame dimensions",
+            format!(
+                "effect changed the frame dimensions from {}x{} to {}x{}; custom output requires a v3 manifest with effect.output.dimensions = \"custom\"",
+                source.width(),
+                source.height(),
+                output.width,
+                output.height
+            ),
         ));
     }
     if output.format != ninocut_plugins::OUTPUT_FORMAT_RGBA8
@@ -6655,6 +6664,7 @@ struct PostEffect {
     effect: ninocut_plugins::WasmEffect,
     params: PostEffectParams,
     extra_inputs: Vec<LoadedEffectInput>,
+    allow_custom_dimensions: bool,
 }
 
 impl PostEffect {
@@ -6669,6 +6679,12 @@ impl PostEffect {
         let manifest = installed.manifest.clone();
         let params = compile_effect_params(&manifest, params_arg, preset)?;
         let loaded_inputs = load_effect_extra_inputs(&manifest, extra_inputs)?;
+        let allow_custom_dimensions = manifest.is_abi_v2()
+            && manifest
+                .effect
+                .output
+                .as_ref()
+                .is_some_and(|output| output.dimensions == OutputDimensions::Custom);
         let host = ninocut_plugins::WasmHost::new(ninocut_plugins::EffectLimits::default())
             .map_err(|error| {
                 ErrorInfo::new(ErrorCode::InvalidState, format!("effect host: {error}"))
@@ -6681,6 +6697,7 @@ impl PostEffect {
             effect,
             params,
             extra_inputs: loaded_inputs,
+            allow_custom_dimensions,
         })
     }
 
@@ -6694,6 +6711,7 @@ impl PostEffect {
         next: Option<&ninocut_render::Frame>,
     ) -> Result<ninocut_render::Frame, ErrorInfo> {
         let params_bytes = self.params.bytes_at(frame_index);
+        let allow_custom_dimensions = self.allow_custom_dimensions;
         let abi_v2 = self.manifest.is_abi_v2();
         if abi_v2
             != (self.effect.abi_version() == ninocut_plugins::EFFECT_ABI_VERSION_V2)
@@ -6766,7 +6784,7 @@ impl PostEffect {
             let output = self.effect.run_v2(&input).map_err(|error| {
                 ErrorInfo::new(ErrorCode::InvalidState, format!("effect failed: {error}"))
             })?;
-            effect_output_frame(frame, output)
+            effect_output_frame(frame, output, allow_custom_dimensions)
         } else {
             let input = ninocut_plugins::EffectInput {
                 width: frame.width(),
@@ -6777,11 +6795,15 @@ impl PostEffect {
             let output = self.effect.run(&input).map_err(|error| {
                 ErrorInfo::new(ErrorCode::InvalidState, format!("effect failed: {error}"))
             })?;
-            effect_output_frame(frame, output)
+            effect_output_frame(frame, output, allow_custom_dimensions)
         }
     }
 }
 
+/// Applies an effect sequentially over raw source-sized frames. Temporal
+/// neighbor inputs always come from the raw `frames` slice (source
+/// dimensions); only returned output frames may use custom dimensions. All
+/// output frames must share identical dimensions.
 fn apply_post_effect_frames(
     effect: Option<&mut PostEffect>,
     frames: Vec<ninocut_render::Frame>,
@@ -6793,6 +6815,7 @@ fn apply_post_effect_frames(
         return Ok(frames);
     };
     let mut output = Vec::with_capacity(frames.len());
+    let mut output_dimensions: Option<(u32, u32)> = None;
     for index in 0..frames.len() {
         let previous = if index > 0 {
             Some(&frames[index - 1])
@@ -6805,14 +6828,29 @@ fn apply_post_effect_frames(
             None
         };
         let frame_index = start.saturating_add(index as u64);
-        output.push(effect.apply(
+        let applied = effect.apply(
             &frames[index],
             frame_index,
             frame_rate,
             duration_frames,
             previous,
             next,
-        )?);
+        )?;
+        if let Some((width, height)) = output_dimensions {
+            if applied.width() != width || applied.height() != height {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidState,
+                    format!(
+                        "effect produced varying output dimensions at frame {frame_index}: {}x{}, expected {width}x{height}; all final frames must share identical dimensions",
+                        applied.width(),
+                        applied.height()
+                    ),
+                ));
+            }
+        } else {
+            output_dimensions = Some((applied.width(), applied.height()));
+        }
+        output.push(applied);
     }
     Ok(output)
 }
@@ -8208,6 +8246,7 @@ fn render_start(
     }
     let mut split_report: Option<SplitReport> = None;
     let mut audio_summary: Option<RenderAudioSummary> = None;
+    let mut output_dimensions = (width, height);
 
     match format {
         RenderOutputFormat::Png => {
@@ -8229,6 +8268,7 @@ fn render_start(
                 }
                 None => rendered.frame,
             };
+            output_dimensions = (frame.width(), frame.height());
             frame.save_png(&output_path).map_err(render_error)?;
         }
         RenderOutputFormat::Jpeg => {
@@ -8250,6 +8290,7 @@ fn render_start(
                 }
                 None => rendered.frame,
             };
+            output_dimensions = (frame.width(), frame.height());
             let codec_frame = render_frame_to_codec(&frame, 0, "native JPEG export")?;
             let bytes = ninocut_codec::encode_jpeg(&codec_frame, effective_video_quality)
                 .map_err(|error| render_codec_error("native JPEG export", error))?;
@@ -8274,6 +8315,7 @@ fn render_start(
                 }
                 None => rendered.frame,
             };
+            output_dimensions = (frame.width(), frame.height());
             let codec_frame = render_frame_to_codec(&frame, 0, "native WebP export")?;
             let bytes = ninocut_codec::encode_webp(&codec_frame)
                 .map_err(|error| render_codec_error("native WebP export", error))?;
@@ -8329,6 +8371,9 @@ fn render_start(
                 frame_rate,
                 frame_count,
             )?;
+            if let Some(frame) = frames.first() {
+                output_dimensions = (frame.width(), frame.height());
+            }
             let bytes = encode_render_gif_frames(&frames, frame_rate)?;
             write_output_atomically(&output_path, &bytes, "gif")?;
         }
@@ -8398,6 +8443,9 @@ fn render_start(
                 frame_rate,
                 frame_count,
             )?;
+            if let Some(frame) = frames.first() {
+                output_dimensions = (frame.width(), frame.height());
+            }
             let bytes = encode_render_webm(
                 &frames,
                 frame_rate,
@@ -8462,6 +8510,9 @@ fn render_start(
                 frame_rate,
                 frame_count,
             )?;
+            if let Some(frame) = frames.first() {
+                output_dimensions = (frame.width(), frame.height());
+            }
             let context = match format {
                 RenderOutputFormat::Mov => "native MOV export",
                 RenderOutputFormat::Ogv => "native Ogg Theora export",
@@ -8588,6 +8639,9 @@ fn render_start(
                 frame_rate,
                 frame_count,
             )?;
+            if let Some(frame) = frames.first() {
+                output_dimensions = (frame.width(), frame.height());
+            }
             encode_native_mp4_with_options(
                 &frames,
                 frame_rate,
@@ -8609,8 +8663,8 @@ fn render_start(
         output: output_path.display().to_string(),
         clip,
         frames: frame_count,
-        width,
-        height,
+        width: output_dimensions.0,
+        height: output_dimensions.1,
         fps: format!(
             "{}/{}",
             frame_rate.numerator, frame_rate.denominator
