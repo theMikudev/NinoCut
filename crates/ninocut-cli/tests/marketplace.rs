@@ -1345,8 +1345,8 @@ fn plugin_install_official_dry_run_installs_with_skills_and_is_idempotent() {
     assert_eq!(data["counts"]["skipped"], 0);
     assert_eq!(data["counts"]["failed"], 0);
     assert_eq!(data["downloaded_bytes"], expected_total);
-    assert_eq!(data["local_plugins"], 2);
-    assert_eq!(data["local_matching_installed"], 2);
+    assert_eq!(data["local_plugins"], 0);
+    assert_eq!(data["local_matching_installed"], 0);
     let glow_dir = plugin_root.join("plugins").join("com.example.glow");
     let brightness_dir = plugin_root
         .join("plugins")
@@ -1390,6 +1390,8 @@ fn plugin_install_official_dry_run_installs_with_skills_and_is_idempotent() {
     assert_eq!(data["counts"]["skipped"], 2);
     assert_eq!(data["counts"]["failed"], 0);
     assert_eq!(data["downloaded_bytes"], 0);
+    assert_eq!(data["local_plugins"], 2);
+    assert_eq!(data["local_matching_installed"], 2);
     assert_eq!(data["plugins"][0]["status"], "skipped");
     assert_eq!(data["plugins"][1]["status"], "skipped");
 
