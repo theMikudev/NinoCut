@@ -1407,6 +1407,42 @@ the headless JSON CLI (no GUI).
   masks/paths, source-before-effect-stack input, reductions, HDR inputs) as
   they land.
 
+### M35 - Missing codec/container expansion (verified gaps, start after v1.7.0 release)
+
+Verified missing native media coverage (pure-Rust, offline-first, bounded, no
+FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
+
+**Containers / video container-codec combinations**
+- HEVC inside MP4/MOV (`hvc1`/`hev1` + `hvcC`, read/write/probe/CLI/render) —
+  currently HEVC is Annex-B only; start with this.
+- AV1 in WebM/MP4/Matroska (currently IVF only), VP9/AV1/H.264/HEVC in full
+  Matroska/MKV beyond the WebM subset, MPEG-TS, FLV, MXF, raw H.264 Annex-B
+  I/O, MPEG-2 / MPEG-4 Part 2 (DivX/Xvid) / VC-1, DNxHD/DNxHR, multi-track/
+  fragmented MP4, and HEVC/AV1/VP9 profile depths beyond 8-bit 4:2:0 where
+  feasible.
+- Audio containers/codecs: AIFF/AIFC and CAF PCM, ALAC in M4A, AC-3/E-AC-3,
+  DTS, WavPack, Ogg FLAC/FLAC-in-MP4, Speex, Opus/FLAC in additional
+  containers, Vorbis >2-channel encode, HE-AAC v2/PS.
+- Image/HDR codecs for compositing: OpenEXR (HDR/float EXR sequences),
+  TIFF (uncompressed/LZW/Deflate), BMP, TGA, ICO/ICNS, AVIF/HEIF
+  still+animation, Radiance HDR, PNG/JPEG HDR or 16-bit variants, KTX2/DDS.
+- Existing documented codec limits remain (HEVC Main 8-bit, AV1/VP8 8-bit
+  4:2:0, alpha rules, hardware-only Windows MF H.264/HEVC; AV1/VP9/audio
+  hardware not wired).
+
+**Suggested phases**
+1. HEVC-in-MP4/MOV (`hvc1`/`hvcC`) using existing pure-Rust HEVC codec;
+   AIFF/AIFC PCM; BMP still images; raw H.264 Annex-B I/O; add probe/CLI/
+   asset/render support and tests.
+2. OpenEXR/TIFF/AVIF/HEIF/TGA/ICO HDR and animation image support (chosen
+   pure-Rust maintained crates, license check, Cargo.lock via CI) for M34
+   compositing; ALAC/Caf/AC-3/Ogg FLAC containers.
+3. MPEG-2/MPEG-TS, MPEG-4 Part 2, full MKV (H.264/HEVC/AV1/VP9/AAC/FLAC),
+   MXF/DNx; AV1/VP9 container coverage; remaining audio profiles and hardware
+   expansions.
+- Each phase keeps deterministic encode/decode bounds, typed errors, probe
+  metadata, JSON CLI envelopes, docs/schemas/skills, and Windows+Linux CI.
+
 ## 11. Status and change policy
 
 - Milestones are numbered, not dated. Dates appear only when a release date is
