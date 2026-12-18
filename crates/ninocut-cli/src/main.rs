@@ -14,7 +14,7 @@ mod session;
 mod session_watcher;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, IsTerminal, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, ExitCode, Stdio};
@@ -47,8 +47,9 @@ use ninocut_install::{
 };
 use ninocut_update::{plan_from_layout, SystemProcessBoundary, UpdateRequest, Updater};
 use ninocut_plugins::{
+    EffectFrameContext, EffectNamedInput, EffectNamedInputData, EffectParams, InputRole,
     InstalledPlugin, MarketplaceClient, MarketplaceConfig, MarketplaceError, PluginError,
-    PluginRegistry,
+    PluginManifest, PluginRegistry,
 };
 use ninocut_render::Backend;
 use ninocut_scene::{NodeKind, Scene, SceneSnapshot};
@@ -259,6 +260,8 @@ fn preprocess_setup_arguments(mut raw_args: Vec<std::ffi::OsString>) -> Vec<std:
         "--tag",
         "--asset",
         "--github-token",
+        "--official-plugins",
+        "--no-official-plugins",
     ];
     if raw_args
         .get(1)
@@ -375,6 +378,8 @@ fn dispatch(
             asset,
             github_token,
             no_path,
+            official_plugins,
+            no_official_plugins,
         } => dispatch_install(
             path,
             from,
@@ -383,6 +388,8 @@ fn dispatch(
             asset,
             github_token,
             no_path,
+            official_plugins,
+            no_official_plugins,
             output,
         ),
         Command::Uninstall {
@@ -758,6 +765,7 @@ fn capabilities() -> Vec<Capability> {
         "plugin.marketplace-info",
         "plugin.marketplace-versions",
         "plugin.marketplace-install",
+        "plugin.install-official",
         "plugin.marketplace-update",
         "render.start",
         "capture",
@@ -5922,10 +5930,103 @@ fn dispatch_plugin(command: PluginCommand, output: Output) -> Result<(), ErrorIn
                 Ok(())
             }
         }
+        PluginCommand::InstallOfficial {
+            version,
+            cache,
+            dry_run,
+        } => {
+            let client = marketplace_client(cache, None)?;
+            let report = client
+                .install_official_suite(
+                    &registry,
+                    marketplace_version_request(&version),
+                    dry_run,
+                )
+                .map_err(marketplace_error)?;
+            if output.is_json() {
+                if report.counts.failed > 0 {
+                    return Err(official_suite_error(&report));
+                }
+                output.success("plugin.install-official", &report)
+            } else {
+                print_official_suite_summary(&report, "official plugin suite");
+                if report.counts.failed > 0 {
+                    return Err(official_suite_error(&report));
+                }
+                Ok(())
+            }
+        }
         PluginCommand::MarketplacePublish { .. } => Err(ErrorInfo::new(
             ErrorCode::NotImplemented,
             "plugin marketplace-publish is not implemented; plugin repositories are discovered through the NinoCut-marketplace GitHub topic",
         )),
+    }
+}
+
+const OFFICIAL_PLUGINS_COMMAND: &str = "ninocut plugin install-official --json";
+
+fn official_suite_error(report: &ninocut_plugins::OfficialSuiteReport) -> ErrorInfo {
+    let failures = if report.failures.is_empty() {
+        "no failure detail".to_string()
+    } else {
+        report.failures.join("; ")
+    };
+    ErrorInfo::new(
+        ErrorCode::InvalidState,
+        format!(
+            "official plugin suite install failed for {} plugin(s) (installed {}, updated {}, skipped {}): {failures}",
+            report.counts.failed,
+            report.counts.installed,
+            report.counts.updated,
+            report.counts.skipped
+        ),
+    )
+}
+
+fn print_official_suite_summary(report: &ninocut_plugins::OfficialSuiteReport, prefix: &str) {
+    let status = if report.counts.failed > 0 {
+        "failed"
+    } else if report.dry_run {
+        "dry_run"
+    } else {
+        "ok"
+    };
+    let total_mib = report.total_bytes as f64 / (1024.0 * 1024.0);
+    let downloaded_mib = report.downloaded_bytes as f64 / (1024.0 * 1024.0);
+    println!(
+        "{prefix}: {} ({}) release {} status {}",
+        report.target, report.repository, report.release_tag, status
+    );
+    println!(
+        "  official: {}; available: {}; missing: {}; local: {}; matching installed: {}",
+        report.official_plugins,
+        report.available_plugins,
+        report.missing_plugins,
+        report.local_plugins,
+        report.local_matching_installed
+    );
+    println!(
+        "  size: {:.2} MiB ({} bytes); downloaded: {:.2} MiB ({} bytes)",
+        total_mib, report.total_bytes, downloaded_mib, report.downloaded_bytes
+    );
+    println!(
+        "  counts: installed={} updated={} skipped={} failed={} missing={} planned={}",
+        report.counts.installed,
+        report.counts.updated,
+        report.counts.skipped,
+        report.counts.failed,
+        report.counts.missing,
+        report.counts.planned
+    );
+    for plugin in &report.plugins {
+        match &plugin.error {
+            Some(error) => println!("  {}: {} ({error})", plugin.id, plugin.status),
+            None => println!("  {}: {}", plugin.id, plugin.status),
+        }
+    }
+    for failure in &report.failures {
+        println!("  failure: {failure}");
+        println!("  hint: rerun `{OFFICIAL_PLUGINS_COMMAND}` to retry failed plugins");
     }
 }
 
@@ -5965,19 +6066,37 @@ fn marketplace_error(error: MarketplaceError) -> ErrorInfo {
     };
     ErrorInfo::new(code, error.to_string())
 }
-fn parse_effect_params(
-    manifest: &ninocut_plugins::PluginManifest,
-    raw: &str,
-) -> Result<Vec<u8>, ErrorInfo> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(Vec::new());
+const MAX_EFFECT_DATA_INPUT_BYTES: usize = 16 * 1024 * 1024;
+
+enum PostEffectParams {
+    Compiled(EffectParams),
+    LegacyHex(Vec<u8>),
+}
+
+impl PostEffectParams {
+    fn bytes_at(&self, frame_index: u64) -> Vec<u8> {
+        match self {
+            Self::Compiled(params) => params.bytes_at(frame_index),
+            Self::LegacyHex(bytes) => bytes.clone(),
+        }
     }
-    if trimmed.starts_with('{') || trimmed.starts_with('[') {
-        return manifest.encode_params_json(trimmed).map_err(|error| {
-            ErrorInfo::new(ErrorCode::InvalidArgument, error.to_string())
-        });
-    }
+}
+
+struct LoadedEffectInput {
+    name: String,
+    data: LoadedEffectInputData,
+}
+
+enum LoadedEffectInputData {
+    Rgba8 {
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
+    RawBytes(Vec<u8>),
+}
+
+fn parse_hex_effect_params(trimmed: &str) -> Result<Vec<u8>, ErrorInfo> {
     if trimmed.len() % 2 != 0 || !trimmed.is_ascii() {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
@@ -5997,15 +6116,269 @@ fn parse_effect_params(
     }
     Ok(params)
 }
+
+fn compile_effect_params(
+    manifest: &PluginManifest,
+    raw: &str,
+    preset: &str,
+) -> Result<PostEffectParams, ErrorInfo> {
+    let preset = if preset.is_empty() { None } else { Some(preset) };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with('{') || trimmed.starts_with('[') {
+        let params = manifest
+            .compile_params(trimmed, preset)
+            .map_err(|error| ErrorInfo::new(ErrorCode::InvalidArgument, error.to_string()))?;
+        Ok(PostEffectParams::Compiled(params))
+    } else {
+        if let Some(preset) = preset {
+            manifest
+                .compile_params("", Some(preset))
+                .map_err(|error| ErrorInfo::new(ErrorCode::InvalidArgument, error.to_string()))?;
+        }
+        let bytes = parse_hex_effect_params(trimmed)?;
+        Ok(PostEffectParams::LegacyHex(bytes))
+    }
+}
+
+fn read_effect_data_input(path: &Path, name: &str) -> Result<Vec<u8>, ErrorInfo> {
+    let metadata = std::fs::metadata(path)
+        .map_err(|error| ErrorInfo::io(&format!("read effect input '{name}'"), error))?;
+    if metadata.len() > MAX_EFFECT_DATA_INPUT_BYTES as u64 {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "effect data input '{name}' is {} bytes, above the {MAX_EFFECT_DATA_INPUT_BYTES} byte limit",
+                metadata.len()
+            ),
+        ));
+    }
+    let bytes = std::fs::read(path)
+        .map_err(|error| ErrorInfo::io(&format!("read effect input '{name}'"), error))?;
+    if bytes.len() > MAX_EFFECT_DATA_INPUT_BYTES {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "effect data input '{name}' is {} bytes, above the {MAX_EFFECT_DATA_INPUT_BYTES} byte limit",
+                bytes.len()
+            ),
+        ));
+    }
+    Ok(bytes)
+}
+
+fn effect_image_decode_error(name: &str, error: ninocut_codec::CodecError) -> ErrorInfo {
+    ErrorInfo::new(
+        ErrorCode::InvalidArgument,
+        format!("decode effect input '{name}': {error}"),
+    )
+}
+
+fn read_effect_image_input(
+    path: &Path,
+    name: &str,
+) -> Result<(u32, u32, Vec<u8>), ErrorInfo> {
+    let bytes = std::fs::read(path)
+        .map_err(|error| ErrorInfo::io(&format!("read effect input '{name}'"), error))?;
+    let format = ninocut_codec::probe_path(path).map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("probe effect input '{name}': {error}"),
+        )
+    })?;
+    let frame = match format {
+        ninocut_codec::ContainerFormat::Png => ninocut_codec::decode_png(&bytes)
+            .map_err(|error| effect_image_decode_error(name, error))?,
+        ninocut_codec::ContainerFormat::Jpeg => ninocut_codec::decode_jpeg(&bytes)
+            .map_err(|error| effect_image_decode_error(name, error))?,
+        ninocut_codec::ContainerFormat::Gif => {
+            let mut frames = ninocut_codec::decode_gif(&bytes)
+                .map_err(|error| effect_image_decode_error(name, error))?;
+            if frames.is_empty() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("effect input '{name}' is an empty GIF"),
+                ));
+            }
+            frames.remove(0)
+        }
+        ninocut_codec::ContainerFormat::Webp => match ninocut_codec::decode_webp(&bytes) {
+            Ok(frame) => frame,
+            Err(primary) => match ninocut_codec::decode_webp_frames(&bytes) {
+                Ok(mut frames) if !frames.is_empty() => frames.remove(0),
+                _ => return Err(effect_image_decode_error(name, primary)),
+            },
+        },
+        _ => {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("effect input '{name}' must be a PNG, JPEG, GIF, or WebP image"),
+            ));
+        }
+    };
+    let width = frame.width();
+    let height = frame.height();
+    let rgba = frame.into_rgba();
+    let limits = ninocut_plugins::EffectLimits::default();
+    if width == 0 || height == 0 {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("effect input '{name}' dimensions must be positive"),
+        ));
+    }
+    if width > limits.max_dimension || height > limits.max_dimension {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "effect input '{name}' {width}x{height} exceeds the {} pixel limit",
+                limits.max_dimension
+            ),
+        ));
+    }
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| {
+            ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("effect input '{name}' dimensions overflow a byte count"),
+            )
+        })?;
+    if rgba.len() != expected {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "effect input '{name}' has {} bytes, expected {expected} for {width}x{height} RGBA8",
+                rgba.len()
+            ),
+        ));
+    }
+    if expected > limits.max_input_bytes {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "effect input '{name}' of {expected} bytes exceeds the {} byte input limit",
+                limits.max_input_bytes
+            ),
+        ));
+    }
+    Ok((width, height, rgba))
+}
+
+fn load_effect_extra_inputs(
+    manifest: &PluginManifest,
+    extra_inputs: &[String],
+) -> Result<Vec<LoadedEffectInput>, ErrorInfo> {
+    let mut supplied: BTreeMap<String, PathBuf> = BTreeMap::new();
+    for argument in extra_inputs {
+        let Some((name, path)) = argument.split_once('=') else {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("--effect-input must be NAME=PATH, got '{argument}'"),
+            ));
+        };
+        let name = name.trim();
+        if name.is_empty() || path.is_empty() {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("--effect-input must be NAME=PATH, got '{argument}'"),
+            ));
+        }
+        if !manifest
+            .effect
+            .inputs
+            .iter()
+            .any(|input| input.name == name)
+        {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("unknown effect input '{name}'"),
+            ));
+        }
+        if supplied
+            .insert(name.to_string(), PathBuf::from(path))
+            .is_some()
+        {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("duplicate effect input '{name}'"),
+            ));
+        }
+    }
+    let mut loaded = Vec::new();
+    for spec in &manifest.effect.inputs {
+        let Some(path) = supplied.get(&spec.name) else {
+            if spec.required
+                && !matches!(
+                    spec.role,
+                    InputRole::PreviousFrame | InputRole::NextFrame
+                )
+            {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("missing required effect input '{}'", spec.name),
+                ));
+            }
+            continue;
+        };
+        let data = if spec.role == InputRole::Data {
+            LoadedEffectInputData::RawBytes(read_effect_data_input(path, &spec.name)?)
+        } else {
+            let (width, height, rgba) = read_effect_image_input(path, &spec.name)?;
+            LoadedEffectInputData::Rgba8 {
+                width,
+                height,
+                rgba,
+            }
+        };
+        loaded.push(LoadedEffectInput {
+            name: spec.name.clone(),
+            data,
+        });
+    }
+    Ok(loaded)
+}
+
+fn effect_output_frame(
+    source: &ninocut_render::Frame,
+    output: ninocut_plugins::EffectOutput,
+) -> Result<ninocut_render::Frame, ErrorInfo> {
+    if output.width != source.width() || output.height != source.height() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidState,
+            "effect changed the frame dimensions",
+        ));
+    }
+    if output.format != ninocut_plugins::OUTPUT_FORMAT_RGBA8
+        && output.format != ninocut_plugins::OUTPUT_FORMAT_RGBA32F
+    {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidState,
+            format!("effect produced unsupported output format {}", output.format),
+        ));
+    }
+    ninocut_render::Frame::from_rgba8(output.width, output.height, output.rgba)
+        .map_err(render_error)
+}
+
 struct PostEffect {
+    manifest: PluginManifest,
     effect: ninocut_plugins::WasmEffect,
-    params: Vec<u8>,
+    params: PostEffectParams,
+    extra_inputs: Vec<LoadedEffectInput>,
 }
 
 impl PostEffect {
-    fn load(plugin: &str, params_arg: &str) -> Result<Self, ErrorInfo> {
+    fn load(
+        plugin: &str,
+        params_arg: &str,
+        preset: &str,
+        extra_inputs: &[String],
+    ) -> Result<Self, ErrorInfo> {
         let registry = PluginRegistry::new(plugin_root()).map_err(plugin_error)?;
         let installed = registry.get(plugin).map_err(plugin_error)?;
+        let manifest = installed.manifest.clone();
+        let params = compile_effect_params(&manifest, params_arg, preset)?;
+        let loaded_inputs = load_effect_extra_inputs(&manifest, extra_inputs)?;
         let host = ninocut_plugins::WasmHost::new(ninocut_plugins::EffectLimits::default())
             .map_err(|error| {
                 ErrorInfo::new(ErrorCode::InvalidState, format!("effect host: {error}"))
@@ -6013,30 +6386,147 @@ impl PostEffect {
         let effect = host.load(&installed).map_err(|error| {
             ErrorInfo::new(ErrorCode::InvalidState, format!("load effect: {error}"))
         })?;
-        let params = parse_effect_params(&installed.manifest, params_arg)?;
-        Ok(Self { effect, params })
+        Ok(Self {
+            manifest,
+            effect,
+            params,
+            extra_inputs: loaded_inputs,
+        })
     }
 
-    fn apply(&mut self, frame: &ninocut_render::Frame) -> Result<ninocut_render::Frame, ErrorInfo> {
-        let input = ninocut_plugins::EffectInput {
-            width: frame.width(),
-            height: frame.height(),
-            rgba: frame.pixels(),
-            params: &self.params,
-        };
-        let output = self.effect.run(&input).map_err(|error| {
-            ErrorInfo::new(ErrorCode::InvalidState, format!("effect failed: {error}"))
-        })?;
-        if output.width != frame.width() || output.height != frame.height() {
+    fn apply(
+        &mut self,
+        frame: &ninocut_render::Frame,
+        frame_index: u64,
+        frame_rate: FrameRate,
+        duration_frames: u64,
+        previous: Option<&ninocut_render::Frame>,
+        next: Option<&ninocut_render::Frame>,
+    ) -> Result<ninocut_render::Frame, ErrorInfo> {
+        let params_bytes = self.params.bytes_at(frame_index);
+        let abi_v2 = self.manifest.is_abi_v2();
+        if abi_v2
+            != (self.effect.abi_version() == ninocut_plugins::EFFECT_ABI_VERSION_V2)
+        {
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidState,
-                "effect changed the frame dimensions",
+                "effect manifest schema does not match the loaded ABI version",
             ));
         }
-        ninocut_render::Frame::from_rgba8(output.width, output.height, output.rgba)
-            .map_err(render_error)
+        if abi_v2 {
+            let context = EffectFrameContext {
+                frame_index,
+                fps_num: frame_rate.numerator,
+                fps_den: frame_rate.denominator,
+                duration_frames,
+            };
+            let mut named_inputs: Vec<EffectNamedInput<'_>> =
+                Vec::with_capacity(self.manifest.effect.inputs.len());
+            for spec in &self.manifest.effect.inputs {
+                let name = spec.name.as_str();
+                if let Some(loaded) = self
+                    .extra_inputs
+                    .iter()
+                    .find(|input| input.name == spec.name)
+                {
+                    match &loaded.data {
+                        LoadedEffectInputData::Rgba8 {
+                            width,
+                            height,
+                            rgba,
+                        } => named_inputs.push(EffectNamedInput {
+                            name,
+                            data: EffectNamedInputData::Rgba8 {
+                                width: *width,
+                                height: *height,
+                                rgba: rgba.as_slice(),
+                            },
+                        }),
+                        LoadedEffectInputData::RawBytes(bytes) => named_inputs.push(EffectNamedInput {
+                            name,
+                            data: EffectNamedInputData::RawBytes(bytes.as_slice()),
+                        }),
+                    }
+                    continue;
+                }
+                let neighbor = match spec.role {
+                    InputRole::PreviousFrame => previous,
+                    InputRole::NextFrame => next,
+                    _ => None,
+                };
+                if let Some(neighbor) = neighbor {
+                    named_inputs.push(EffectNamedInput {
+                        name,
+                        data: EffectNamedInputData::Rgba8 {
+                            width: neighbor.width(),
+                            height: neighbor.height(),
+                            rgba: neighbor.pixels(),
+                        },
+                    });
+                }
+            }
+            let input = ninocut_plugins::EffectInputV2 {
+                width: frame.width(),
+                height: frame.height(),
+                rgba: frame.pixels(),
+                params: &params_bytes,
+                context,
+                inputs: &named_inputs,
+            };
+            let output = self.effect.run_v2(&input).map_err(|error| {
+                ErrorInfo::new(ErrorCode::InvalidState, format!("effect failed: {error}"))
+            })?;
+            effect_output_frame(frame, output)
+        } else {
+            let input = ninocut_plugins::EffectInput {
+                width: frame.width(),
+                height: frame.height(),
+                rgba: frame.pixels(),
+                params: &params_bytes,
+            };
+            let output = self.effect.run(&input).map_err(|error| {
+                ErrorInfo::new(ErrorCode::InvalidState, format!("effect failed: {error}"))
+            })?;
+            effect_output_frame(frame, output)
+        }
     }
 }
+
+fn apply_post_effect_frames(
+    effect: Option<&mut PostEffect>,
+    frames: Vec<ninocut_render::Frame>,
+    start: u64,
+    frame_rate: FrameRate,
+    duration_frames: u64,
+) -> Result<Vec<ninocut_render::Frame>, ErrorInfo> {
+    let Some(effect) = effect else {
+        return Ok(frames);
+    };
+    let mut output = Vec::with_capacity(frames.len());
+    for index in 0..frames.len() {
+        let previous = if index > 0 {
+            Some(&frames[index - 1])
+        } else {
+            None
+        };
+        let next = if index + 1 < frames.len() {
+            Some(&frames[index + 1])
+        } else {
+            None
+        };
+        let frame_index = start.saturating_add(index as u64);
+        output.push(effect.apply(
+            &frames[index],
+            frame_index,
+            frame_rate,
+            duration_frames,
+            previous,
+            next,
+        )?);
+    }
+    Ok(output)
+}
+
 #[derive(Debug, Serialize)]
 struct RenderSummary {
     output: String,
@@ -6216,6 +6706,12 @@ struct RenderDryRunSummary {
     split_jobs: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     split_chunks: Option<Vec<SplitChunkSummary>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effect_plugin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effect_preset: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effect_inputs: Option<Vec<String>>,
 }
 
 struct RenderPlan {
@@ -6245,6 +6741,8 @@ struct RenderPlan {
     target_lufs: f32,
     effect_plugin: Option<String>,
     effect_params: String,
+    effect_preset: String,
+    effect_inputs: Vec<String>,
 }
 
 fn dispatch_render(
@@ -6261,6 +6759,8 @@ fn dispatch_render(
             quality,
             effect_plugin,
             effect_params,
+            effect_preset,
+            effect_inputs,
             frame,
             frames,
             width,
@@ -6284,6 +6784,8 @@ fn dispatch_render(
             clip,
             effect_plugin,
             effect_params,
+            effect_preset,
+            effect_inputs,
             frame,
             frames,
             width,
@@ -6363,6 +6865,8 @@ fn resolve_render_plan(
     target_lufs: Option<f32>,
     effect_plugin: Option<&str>,
     effect_params: String,
+    effect_preset: String,
+    effect_inputs: Vec<String>,
     session_id: Option<&str>,
 ) -> Result<RenderPlan, ErrorInfo> {
     if let Some(value) = video_quality {
@@ -6706,12 +7210,6 @@ fn resolve_render_plan(
                 "--split does not support --clip; workers render the whole project",
             ));
         }
-        if effect_plugin.is_some() {
-            return Err(ErrorInfo::new(
-                ErrorCode::InvalidArgument,
-                "--split does not support --effect-plugin; render the effect in a separate pass",
-            ));
-        }
         if width == 0 || height == 0 {
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
@@ -6753,6 +7251,8 @@ fn resolve_render_plan(
         target_lufs: target_lufs_value,
         effect_plugin: effect_plugin.map(str::to_string),
         effect_params,
+        effect_preset,
+        effect_inputs,
     })
 }
 
@@ -6955,7 +7455,12 @@ fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
     let renderer = select_renderer(&plan.backend)?;
     let (_, status) = load_fonts_result()?;
     if let Some(plugin) = plan.effect_plugin.as_deref() {
-        let _effect = PostEffect::load(plugin, &plan.effect_params)?;
+        let _effect = PostEffect::load(
+            plugin,
+            &plan.effect_params,
+            &plan.effect_preset,
+            &plan.effect_inputs,
+        )?;
     }
     let explicit_audio_info = match plan.audio.as_ref() {
         Some(path) => Some(validate_explicit_audio_for_dry_run(path, plan.format)?),
@@ -7054,6 +7559,9 @@ fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
         warnings: Vec::new(),
         split_jobs: plan.split,
         split_chunks,
+        effect_plugin: plan.effect_plugin.clone(),
+        effect_preset: (!plan.effect_preset.is_empty()).then(|| plan.effect_preset.clone()),
+        effect_inputs: (!plan.effect_inputs.is_empty()).then(|| plan.effect_inputs.clone()),
     };
     if output.is_json() {
         output.success("render.start", &summary)
@@ -7109,6 +7617,8 @@ fn render_start(
     clip: Option<String>,
     effect_plugin: Option<String>,
     effect_params: String,
+    effect_preset: String,
+    effect_inputs: Vec<String>,
     frame: Option<u64>,
     frames: Option<String>,
     width: Option<u32>,
@@ -7149,6 +7659,8 @@ fn render_start(
         target_lufs,
         effect_plugin.as_deref(),
         effect_params,
+        effect_preset,
+        effect_inputs,
         session_id,
     )?;
     if dry_run {
@@ -7180,6 +7692,8 @@ fn render_start(
         target_lufs,
         effect_plugin,
         effect_params,
+        effect_preset,
+        effect_inputs,
         ..
     } = plan;
     let renderer = select_renderer(&backend)?;
@@ -7197,7 +7711,7 @@ fn render_start(
     let mut media = MediaContext::from_input(&input);
     let mut post_effect = effect_plugin
         .as_deref()
-        .map(|plugin| PostEffect::load(plugin, &effect_params))
+        .map(|plugin| PostEffect::load(plugin, &effect_params, &effect_preset, &effect_inputs))
         .transpose()?;
     if let Some(parent) = output_path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -7223,7 +7737,9 @@ fn render_start(
                 strict_warnings_error(&warnings)?;
             }
             let frame = match post_effect.as_mut() {
-                Some(effect) => effect.apply(&rendered.frame)?,
+                Some(effect) => {
+                    effect.apply(&rendered.frame, start, frame_rate, frame_count, None, None)?
+                }
                 None => rendered.frame,
             };
             frame.save_png(&output_path).map_err(render_error)?;
@@ -7242,7 +7758,9 @@ fn render_start(
                 strict_warnings_error(&warnings)?;
             }
             let frame = match post_effect.as_mut() {
-                Some(effect) => effect.apply(&rendered.frame)?,
+                Some(effect) => {
+                    effect.apply(&rendered.frame, start, frame_rate, frame_count, None, None)?
+                }
                 None => rendered.frame,
             };
             let codec_frame = render_frame_to_codec(&frame, 0, "native JPEG export")?;
@@ -7264,7 +7782,9 @@ fn render_start(
                 strict_warnings_error(&warnings)?;
             }
             let frame = match post_effect.as_mut() {
-                Some(effect) => effect.apply(&rendered.frame)?,
+                Some(effect) => {
+                    effect.apply(&rendered.frame, start, frame_rate, frame_count, None, None)?
+                }
                 None => rendered.frame,
             };
             let codec_frame = render_frame_to_codec(&frame, 0, "native WebP export")?;
@@ -7305,11 +7825,7 @@ fn render_start(
                         options,
                         &mut warnings,
                     )?;
-                    let frame = match post_effect.as_mut() {
-                        Some(effect) => effect.apply(&rendered.frame)?,
-                        None => rendered.frame,
-                    };
-                    frames.push(frame);
+                    frames.push(rendered.frame);
                     if let Some(limiter) = limiter.as_mut() {
                         limiter.throttle_after_frame(&renderer, frame_started.elapsed())?;
                     }
@@ -7319,6 +7835,13 @@ fn render_start(
                 }
                 frames
             };
+            let frames = apply_post_effect_frames(
+                post_effect.as_mut(),
+                frames,
+                start,
+                frame_rate,
+                frame_count,
+            )?;
             let bytes = encode_render_gif_frames(&frames, frame_rate)?;
             write_output_atomically(&output_path, &bytes, "gif")?;
         }
@@ -7368,11 +7891,7 @@ fn render_start(
                         options,
                         &mut warnings,
                     )?;
-                    let frame = match post_effect.as_mut() {
-                        Some(effect) => effect.apply(&rendered.frame)?,
-                        None => rendered.frame,
-                    };
-                    frames.push(frame);
+                    frames.push(rendered.frame);
                     if let Some(limiter) = limiter.as_mut() {
                         limiter.throttle_after_frame(&renderer, frame_started.elapsed())?;
                     }
@@ -7382,6 +7901,13 @@ fn render_start(
                 }
                 frames
             };
+            let frames = apply_post_effect_frames(
+                post_effect.as_mut(),
+                frames,
+                start,
+                frame_rate,
+                frame_count,
+            )?;
             let bytes = encode_render_webm(
                 &frames,
                 frame_rate,
@@ -7416,7 +7942,7 @@ fn render_start(
                 ),
                 None => None,
             };
-            if let Some(jobs) = split {
+            let frames = if let Some(jobs) = split {
                 let (report, frames) = render_split_frames(
                     SplitRenderRequest {
                         jobs,
@@ -7434,14 +7960,7 @@ fn render_start(
                     &mut warnings,
                 )?;
                 split_report = Some(report);
-                encode_native_mp4_with_options(
-                    &frames,
-                    frame_rate,
-                    effective_video_quality,
-                    audio_bitrate_bps,
-                    mux_audio.as_deref(),
-                    &output_path,
-                )?;
+                frames
             } else {
                 let mut frames = Vec::new();
                 for frame_index in start..end {
@@ -7455,11 +7974,7 @@ fn render_start(
                         options,
                         &mut warnings,
                     )?;
-                    let frame = match post_effect.as_mut() {
-                        Some(effect) => effect.apply(&rendered.frame)?,
-                        None => rendered.frame,
-                    };
-                    frames.push(frame);
+                    frames.push(rendered.frame);
                     if let Some(limiter) = limiter.as_mut() {
                         limiter.throttle_after_frame(&renderer, frame_started.elapsed())?;
                     }
@@ -7467,15 +7982,23 @@ fn render_start(
                 if strict_warnings {
                     strict_warnings_error(&warnings)?;
                 }
-                encode_native_mp4_with_options(
-                    &frames,
-                    frame_rate,
-                    effective_video_quality,
-                    audio_bitrate_bps,
-                    mux_audio.as_deref(),
-                    &output_path,
-                )?;
-            }
+                frames
+            };
+            let frames = apply_post_effect_frames(
+                post_effect.as_mut(),
+                frames,
+                start,
+                frame_rate,
+                frame_count,
+            )?;
+            encode_native_mp4_with_options(
+                &frames,
+                frame_rate,
+                effective_video_quality,
+                audio_bitrate_bps,
+                mux_audio.as_deref(),
+                &output_path,
+            )?;
             audio_summary = prepared_audio.summary.take();
         }
     }
@@ -9846,6 +10369,61 @@ fn write_skills_to_dir(directory: &Path) -> Result<SkillExtractionReport, ErrorI
         .map_err(|error| ErrorInfo::io("write skills README", error))?;
     files.push("README.md".to_string());
     written += 1;
+    let plugins_root = plugin_root();
+    if plugins_root.join(ninocut_plugins::PLUGINS_DIR).is_dir() {
+        let registry = PluginRegistry::new(plugins_root).map_err(plugin_error)?;
+        for plugin in registry.list().map_err(plugin_error)? {
+            if !plugin.enabled() {
+                continue;
+            }
+            let safe_id: String = plugin
+                .record
+                .id
+                .chars()
+                .map(|character| {
+                    if character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-') {
+                        character
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            for (skill_path, skill_text) in plugin.read_skills().map_err(plugin_error)? {
+                let (skill_name, skill_relative) = if skill_path == "SKILL.md" {
+                    (
+                        format!("plugin-{safe_id}"),
+                        format!("skills/plugin-{safe_id}/SKILL.md"),
+                    )
+                } else if let Some(slug) = skill_path
+                    .strip_prefix("skills/")
+                    .and_then(|rest| rest.strip_suffix("/SKILL.md"))
+                {
+                    (
+                        format!("plugin-{safe_id}-{slug}"),
+                        format!("skills/plugin-{safe_id}-{slug}/SKILL.md"),
+                    )
+                } else {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidState,
+                        format!(
+                            "installed plugin '{}' declares unsupported skill path '{skill_path}'",
+                            plugin.record.id
+                        ),
+                    ));
+                };
+                let destination = directory.join(&skill_relative);
+                if let Some(parent) = destination.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|error| ErrorInfo::io("create plugin skill directory", error))?;
+                }
+                std::fs::write(&destination, skill_text.as_bytes())
+                    .map_err(|error| ErrorInfo::io("write plugin skill file", error))?;
+                skills.insert(skill_name);
+                files.push(skill_relative);
+                written += 1;
+            }
+        }
+    }
     let resolved = std::fs::canonicalize(directory).unwrap_or_else(|_| directory.to_path_buf());
     Ok(SkillExtractionReport {
         dir: resolved.display().to_string(),
@@ -9881,6 +10459,8 @@ fn dispatch_install(
     asset: String,
     github_token: Option<String>,
     no_path: bool,
+    official_plugins: bool,
+    no_official_plugins: bool,
     output: Output,
 ) -> Result<(), ErrorInfo> {
     if let Some(repository) = github {
@@ -9892,6 +10472,7 @@ fn dispatch_install(
             token: github_token,
             path: destination.clone(),
             no_path,
+            official_plugins,
         };
         let data = github_install::install(&request).map_err(|message| {
             ErrorInfo::new(ErrorCode::Io, format!("GitHub install failed: {message}"))
@@ -9904,10 +10485,21 @@ fn dispatch_install(
                 data["tag"].as_str().unwrap_or("GitHub"),
                 data["data"]["root"].as_str().unwrap_or("the selected path")
             );
+            if !official_plugins && !no_official_plugins {
+                println!("note: official NinoCut-MainFX effect plugins are NOT bundled with NinoCut.");
+                println!("install them with: {OFFICIAL_PLUGINS_COMMAND}");
+            }
             Ok(())
         }
     } else {
-        install_from_local(path, from, no_path, output)
+        install_from_local(
+            path,
+            from,
+            no_path,
+            official_plugins,
+            no_official_plugins,
+            output,
+        )
     }
 }
 
@@ -9915,6 +10507,8 @@ fn install_from_local(
     path: Option<PathBuf>,
     from: Option<PathBuf>,
     no_path: bool,
+    official_plugins: bool,
+    no_official_plugins: bool,
     output: Output,
 ) -> Result<(), ErrorInfo> {
     let layout = match path {
@@ -9964,7 +10558,7 @@ fn install_from_local(
     // Report the final manifest, including bundled assets, not the smaller
     // pre-bundle installer payload count.
     let managed_files = manifest.files.len();
-    let payload = serde_json::json!({
+    let mut payload = serde_json::json!({
         "root": report.root.display().to_string(),
         "version": report.version.to_string(),
         "previous_version": report.previous_version.as_ref().map(ToString::to_string),
@@ -9978,28 +10572,129 @@ fn install_from_local(
         "path_changed": report.path_changed,
         "verified": report.verified,
         "embedded_assets": embedded_assets,
+        "official_plugins_command": OFFICIAL_PLUGINS_COMMAND,
     });
     if output.is_json() {
-        output.success("install", &payload)
-    } else {
-        println!(
-            "installed NinoCut {} at {} ({} managed files, {} written, PATH {})",
-            report.version,
-            report.root.display(),
-            managed_files,
-            report.files_copied,
-            if report.path_registered {
-                "registered"
-            } else {
-                "not registered"
+        if official_plugins {
+            let registry = PluginRegistry::new(plugin_root()).map_err(plugin_error)?;
+            let client = marketplace_client(None, None)?;
+            let suite_report = client
+                .install_official_suite(&registry, None, false)
+                .map_err(marketplace_error)?;
+            if suite_report.counts.failed > 0 {
+                return Err(official_suite_error(&suite_report));
             }
+            payload["official_suite"] = serde_json::to_value(&suite_report).map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::Internal,
+                    format!("encode official suite report: {error}"),
+                )
+            })?;
+        }
+        return output.success("install", &payload);
+    }
+    println!(
+        "installed NinoCut {} at {} ({} managed files, {} written, PATH {})",
+        report.version,
+        report.root.display(),
+        managed_files,
+        report.files_copied,
+        if report.path_registered {
+            "registered"
+        } else {
+            "not registered"
+        }
+    );
+    if report.already_installed {
+        println!("the requested version was already installed; files were left unchanged");
+    }
+    if !report.verified {
+        println!("warning: post-install manifest verification failed");
+    }
+    if official_plugins {
+        let registry = PluginRegistry::new(plugin_root()).map_err(plugin_error)?;
+        let client = marketplace_client(None, None)?;
+        let suite_report = client
+            .install_official_suite(&registry, None, false)
+            .map_err(marketplace_error)?;
+        print_official_suite_summary(&suite_report, "official plugin suite");
+        if suite_report.counts.failed > 0 {
+            return Err(official_suite_error(&suite_report));
+        }
+        return Ok(());
+    }
+    if no_official_plugins {
+        return Ok(());
+    }
+    if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+        let setup = (|| -> Result<(PluginRegistry, MarketplaceClient), ErrorInfo> {
+            let registry = PluginRegistry::new(plugin_root()).map_err(plugin_error)?;
+            let client = marketplace_client(None, None)?;
+            Ok((registry, client))
+        })();
+        let (registry, client) = match setup {
+            Ok(value) => value,
+            Err(error) => {
+                println!(
+                    "warning: could not prepare the official plugin suite: {}",
+                    error.message
+                );
+                println!("install official effect plugins later with: {OFFICIAL_PLUGINS_COMMAND}");
+                return Ok(());
+            }
+        };
+        let plan = match client.install_official_suite(&registry, None, true) {
+            Ok(report) => report,
+            Err(error) => {
+                println!("warning: could not plan the official plugin suite: {error}");
+                println!("install official effect plugins later with: {OFFICIAL_PLUGINS_COMMAND}");
+                return Ok(());
+            }
+        };
+        println!(
+            "official NinoCut-MainFX effect plugins: {} official, {} available (release {}, {:.2} MiB total)",
+            plan.official_plugins,
+            plan.available_plugins,
+            plan.release_tag,
+            plan.total_bytes as f64 / (1024.0 * 1024.0)
         );
-        if report.already_installed {
-            println!("the requested version was already installed; files were left unchanged");
+        println!(
+            "local installed plugins: {} ({} matching the official suite)",
+            plan.local_plugins, plan.local_matching_installed
+        );
+        print!("Install official NinoCut-MainFX effect suite now? [y/N]: ");
+        let _ = std::io::stdout().flush();
+        let mut answer = String::new();
+        std::io::stdin()
+            .read_line(&mut answer)
+            .map_err(|error| ErrorInfo::io("read installer prompt", error))?;
+        let answer = answer.trim();
+        if answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes") {
+            match client.install_official_suite(&registry, None, false) {
+                Ok(suite_report) => {
+                    print_official_suite_summary(&suite_report, "official plugin suite");
+                    if suite_report.counts.failed > 0 {
+                        println!(
+                            "warning: some official effect plugins failed to install; rerun `{OFFICIAL_PLUGINS_COMMAND}` to retry."
+                        );
+                    }
+                }
+                Err(error) => {
+                    println!("warning: official plugin suite install failed: {error}");
+                    println!("install official effect plugins later with: {OFFICIAL_PLUGINS_COMMAND}");
+                }
+            }
+        } else {
+            println!(
+                "skipped official effect plugins; install them later with: {OFFICIAL_PLUGINS_COMMAND}"
+            );
         }
-        if !report.verified {
-            println!("warning: post-install manifest verification failed");
-        }
+        Ok(())
+    } else {
+        println!("note: official NinoCut-MainFX effect plugins are NOT bundled with NinoCut.");
+        println!(
+            "install them with: {OFFICIAL_PLUGINS_COMMAND} (run `ninocut plugin install-official --dry-run` to see counts and size)"
+        );
         Ok(())
     }
 }
