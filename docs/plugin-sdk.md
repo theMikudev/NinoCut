@@ -276,7 +276,9 @@ be imported. Required v1 exports: `memory`, `alloc(len: u32) -> u32`,
 `status` (0 = success), `out_ptr`, `out_len`, `width`, `height`.
 Output length must be `width * height * 4` (RGBA8, premultiplied, row-major).
 Limits cover module size (16 MiB), memory, table, input/output, parameters,
-dimensions, stack, trace entries, and deterministic fuel.
+dimensions, stack, trace entries, and a deterministic bounded per-call fuel
+budget (base plus per-pixel scaling capped by `max_fuel`; see "Host API and
+limits" below).
 
 Allocation and deallocation are stack-ordered. The host allocates the input and
 optional parameter buffers through `alloc`; the guest allocates its output
@@ -332,6 +334,13 @@ Inputs are ordered source first, then manifest inputs in declaration order.
 | 28 | reserved |
 
 Optional missing inputs have `flags = 0` and `ptr = len = 0`.
+
+The v3 image DSL queries these descriptors with `input_available("name")`
+(Bool), `input_width("name")` (f32), and `input_height("name")` (f32).
+`"name"` is `"source"` or a declared manifest input name. Unavailable
+inputs, data-role inputs (format `0xFFFFFFFF`), and missing optional inputs
+return false/0/0 deterministically; the source input is always available with
+the context width/height.
 
 ### Result descriptor (40 bytes, guest offset returned by `process_v2`)
 
@@ -414,9 +423,22 @@ params, context.
 
 Default limits: memory 256 MiB, input 64 MiB, total inputs 256 MiB, output
 256 MiB, params 1 MiB, max inputs 16, max dimension 16384, state manifest
-max 1 MiB, fuel 200M. `EffectLimits` gains `max_total_input_bytes`
-and `max_inputs`; existing fields keep their names and defaults are updated.
-v1 behavior is unchanged.
+max 1 MiB. Fuel is deterministic and bounded per invocation:
+`EffectLimits::fuel` (base, default 200,000,000) plus scaling clamped to
+`max_fuel` (default 2,000,000,000; must be >= `fuel`). Image invocations
+(`process`/`process_v2`) get
+`min(max_fuel, fuel + width * height * fuel_per_pixel)` with
+`fuel_per_pixel` default 1024 (source pixel count; 0 disables scaling);
+audio invocations (`process_audio`) get
+`min(max_fuel, fuel + samples * fuel_per_audio_sample)` where `samples`
+is the interleaved sample count and `fuel_per_audio_sample` default 512
+(0 disables scaling). Arithmetic saturates and `max_fuel` is the hard upper
+bound, so huge inputs cannot demand unbounded fuel. `EffectLimits` also has
+`max_total_input_bytes` and `max_inputs`; existing fields keep their names
+and defaults. `fuel_used` reports deterministic consumed fuel and
+`HostError::FuelExhausted { plugin, fuel }` reports the effective per-call
+budget. v1 uses the same bounded fuel formula; other v1 behavior is
+unchanged.
 
 ## WebAssembly ABI `ninocut.audio-effect/v1` (v3 audio plugins)
 
@@ -488,10 +510,14 @@ pub fn WasmEffect::reset_state(&mut self)
 
 `EffectLimits` adds `max_audio_samples` (interleaved samples, default
 16,000,000, valid 1..=64,000,000); the default byte limits remain input 64 MiB,
-output 256 MiB, params 1 MiB, plus memory/table/stack/fuel budgets. Wrong
-media or entrypoint returns typed `HostError::WrongMedia` (`plugin.wrong_media`)
-or `Abi` (`plugin.abi`). Calling `run`/`run_v2` on an audio plugin or
-`run_audio` on an image plugin is rejected without running the guest.
+output 256 MiB, params 1 MiB, plus memory/table/stack/fuel budgets. Audio
+calls use the bounded sample-scaled fuel formula above
+(`fuel + samples * fuel_per_audio_sample`, clamped to `max_fuel`);
+`fuel_used` reports consumption and `FuelExhausted.fuel` the effective
+budget. Wrong media or entrypoint returns typed `HostError::WrongMedia`
+(`plugin.wrong_media`) or `Abi` (`plugin.abi`). Calling `run`/`run_v2` on
+an audio plugin or `run_audio` on an image plugin is rejected without running
+the guest.
 
 ## CLI commands
 

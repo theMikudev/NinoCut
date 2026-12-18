@@ -975,6 +975,126 @@ fn v3_multi_input_sampling_and_missing_optional() {
 }
 
 #[test]
+fn v3_input_query_builtins_report_availability_and_dimensions() {
+    let inputs = r#"[
+        {"name":"img","role":"image"},
+        {"name":"opt","role":"matte"},
+        {"name":"blob","role":"data"}
+    ]"#;
+    let shader = r#"
+        output rgba32f;
+        shader {
+            r = 0.0;
+            g = 0.0;
+            b = 0.0;
+            a = 0.0;
+            if (x == 0.0) {
+                r = input_available("source") ? 1.0 : 0.0;
+                g = input_available("opt") ? 1.0 : 0.0;
+                b = input_width("opt");
+                a = input_height("opt");
+            }
+            if (x == 1.0) {
+                r = input_available("img") ? 1.0 : 0.0;
+                g = input_width("img");
+                b = input_height("img");
+                a = input_width("source") * 100.0 + input_height("source");
+            }
+            if (x == 2.0) {
+                r = input_available("blob") ? 1.0 : 0.0;
+                g = input_width("blob");
+                b = input_height("blob");
+                a = input_available("source") ? 1.0 : 0.0;
+            }
+            if (x == 3.0) {
+                r = 1.0;
+                if (input_available("opt")) {
+                    r = 0.0;
+                }
+                if (input_available("source") && input_available("img")) {
+                    g = 1.0;
+                }
+                b = input_width("source");
+                a = input_height("source");
+            }
+        }
+    "#;
+    let wasm = compile(shader, "[]", inputs);
+    let mut harness = Harness::new(&wasm);
+    let source = [10u8; 16];
+    let img = vec![0x22u8; 3 * 2 * 4];
+    let missing_opt = ExtraInput::missing_image(9, 9, 2);
+    let blob = ExtraInput::data(&[1u8, 2, 3, 4]);
+    let out = harness.run(
+        4,
+        1,
+        &source,
+        &[],
+        &ContextInput::default(),
+        &[
+            ExtraInput::image(&img, 3, 2, 1),
+            missing_opt,
+            blob.clone(),
+        ],
+    );
+    assert_eq!(out.status, 0);
+    let pixels = out.floats();
+    assert_eq!(pixels[0], [1.0, 0.0, 0.0, 0.0]);
+    assert_eq!(pixels[1], [1.0, 3.0, 2.0, 401.0]);
+    assert_eq!(pixels[2], [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(pixels[3], [1.0, 1.0, 4.0, 1.0]);
+
+    let img2 = vec![0x33u8; 2 * 4 * 4];
+    let opt = vec![0x44u8; 5 * 3 * 4];
+    let out2 = harness.run(
+        4,
+        1,
+        &source,
+        &[],
+        &ContextInput::default(),
+        &[
+            ExtraInput::image(&img2, 2, 4, 1),
+            ExtraInput::image(&opt, 5, 3, 2),
+            blob,
+        ],
+    );
+    assert_eq!(out2.status, 0);
+    let pixels2 = out2.floats();
+    assert_eq!(pixels2[0], [1.0, 1.0, 5.0, 3.0]);
+    assert_eq!(pixels2[1], [1.0, 2.0, 4.0, 401.0]);
+    assert_eq!(pixels2[2], [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(pixels2[3], [0.0, 1.0, 4.0, 1.0]);
+
+    let metadata = parse_metadata(&metadata_json("[]", inputs)).unwrap();
+    let unknown = compile_v3(
+        "shader { r = input_width(\"missing\"); }",
+        &metadata,
+    )
+    .unwrap_err();
+    assert_eq!(unknown.code, "invalid_dsl");
+    assert!(
+        unknown.message.contains("unknown input `missing`"),
+        "message: {}",
+        unknown.message
+    );
+    let custom_metadata =
+        metadata_with_output("[]", inputs, r#"["rgba8","rgba32f"]"#, "custom");
+    let output_query = compile_v3(
+        "output { width = input_width(\"source\"); } shader { r = r; }",
+        &custom_metadata,
+    )
+    .unwrap_err();
+    assert_eq!(output_query.code, "invalid_dsl");
+    assert!(
+        output_query
+            .message
+            .contains("cannot be used in `output` expressions"),
+        "message: {}",
+        output_query.message
+    );
+}
+
+#[test]
 fn v3_temporal_context_frames_fps_duration_and_data_inputs() {
     let inputs = r#"[
         {"name":"prev","role":"previous_frame"},

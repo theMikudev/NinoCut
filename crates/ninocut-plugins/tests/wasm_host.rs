@@ -181,6 +181,7 @@ fn enforces_the_fuel_budget() {
     let fixture = common::fixture("fuel", "com.example.loop", common::LOOPING_WAT);
     let host = WasmHost::new(EffectLimits {
         fuel: 1_000_000,
+        fuel_per_pixel: 0,
         ..EffectLimits::default()
     })
     .expect("create fuel-limited host");
@@ -195,6 +196,13 @@ fn enforces_the_fuel_budget() {
         })
         .expect_err("endless loop must run out of fuel");
     assert_eq!(error.code(), "plugin.fuel_exhausted");
+    match error {
+        HostError::FuelExhausted { plugin, fuel } => {
+            assert_eq!(plugin, "com.example.loop");
+            assert_eq!(fuel, 1_000_000);
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
     assert!(effect.is_poisoned());
     assert_eq!(
         effect
@@ -208,6 +216,107 @@ fn enforces_the_fuel_budget() {
             .code(),
         "plugin.poisoned"
     );
+}
+
+#[test]
+fn scales_image_fuel_with_source_resolution() {
+    let fixture = common::fixture(
+        "finite-loop",
+        "com.example.finite-loop",
+        common::FINITE_LOOP_WAT,
+    );
+    let host = WasmHost::new(EffectLimits {
+        fuel: 10_000,
+        fuel_per_pixel: 1000,
+        max_fuel: 50_000_000,
+        ..EffectLimits::default()
+    })
+    .expect("create scaled-fuel host");
+    assert_eq!(host.limits().fuel_for_image(2, 2), 14_000);
+    assert_eq!(host.limits().fuel_for_image(64, 64), 10_000 + 4096 * 1000);
+
+    let low_input = [0u8; 16];
+    let mut low = host.load(&fixture.plugin).expect("load low-resolution fixture");
+    let error = low
+        .run(&EffectInput {
+            width: 2,
+            height: 2,
+            rgba: &low_input,
+            params: &[],
+        })
+        .expect_err("fixed burn exceeds the small base budget");
+    assert_eq!(error.code(), "plugin.fuel_exhausted");
+    match error {
+        HostError::FuelExhausted { plugin, fuel } => {
+            assert_eq!(plugin, "com.example.finite-loop");
+            assert_eq!(fuel, 14_000);
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+
+    let high_input: Vec<u8> = (0..(64 * 64 * 4))
+        .map(|index| (index % 251) as u8)
+        .collect();
+    let run = |effect: &mut ninocut_plugins::WasmEffect| {
+        effect
+            .run(&EffectInput {
+                width: 64,
+                height: 64,
+                rgba: &high_input,
+                params: &[],
+            })
+            .expect("scaled budget covers the fixed burn")
+    };
+    let mut high = host.load(&fixture.plugin).expect("load high-resolution fixture");
+    let first = run(&mut high);
+    assert_eq!(first.rgba, high_input);
+    assert!(
+        first.fuel_used > host.limits().fuel,
+        "high-resolution call uses more than the base budget"
+    );
+    assert!(first.fuel_used <= host.limits().fuel_for_image(64, 64));
+
+    let mut second_effect = host.load(&fixture.plugin).expect("load second fixture");
+    let second = run(&mut second_effect);
+    assert_eq!(
+        second.fuel_used, first.fuel_used,
+        "fuel accounting is deterministic"
+    );
+}
+
+#[test]
+fn caps_scaled_fuel_at_max_fuel() {
+    let fixture = common::fixture(
+        "fuel-cap",
+        "com.example.loop-cap",
+        common::LOOPING_WAT,
+    );
+    let host = WasmHost::new(EffectLimits {
+        fuel: 10_000,
+        fuel_per_pixel: 1000,
+        max_fuel: 50_000,
+        ..EffectLimits::default()
+    })
+    .expect("create capped-fuel host");
+    assert_eq!(host.limits().fuel_for_image(64, 64), 50_000);
+    let mut effect = host.load(&fixture.plugin).expect("load looping plugin");
+    let input = vec![0u8; 64 * 64 * 4];
+    let error = effect
+        .run(&EffectInput {
+            width: 64,
+            height: 64,
+            rgba: &input,
+            params: &[],
+        })
+        .expect_err("endless loop must exhaust the capped budget");
+    assert_eq!(error.code(), "plugin.fuel_exhausted");
+    match error {
+        HostError::FuelExhausted { plugin, fuel } => {
+            assert_eq!(plugin, "com.example.loop-cap");
+            assert_eq!(fuel, 50_000);
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
 }
 
 #[test]
@@ -1146,6 +1255,87 @@ fn image_state_allocates_after_extras_and_frees_in_reverse_order() {
             (2, 4228),
             (2, 4224),
             (2, 4096),
+        ]
+    );
+}
+
+#[test]
+fn exposes_v2_input_availability_and_dimensions_in_descriptors() {
+    use ninocut_plugins::manifest::{InputRole, InputSpec};
+    use ninocut_plugins::wasm::{
+        EffectFrameContext, EffectInputV2, EffectNamedInput, EffectNamedInputData,
+    };
+
+    let mut manifest = common::v3_manifest("com.example.v2-query", Vec::new());
+    manifest.effect.inputs = vec![
+        InputSpec {
+            name: "img".to_string(),
+            role: InputRole::Image,
+            required: false,
+            description: String::new(),
+        },
+        InputSpec {
+            name: "opt".to_string(),
+            role: InputRole::Matte,
+            required: false,
+            description: String::new(),
+        },
+        InputSpec {
+            name: "blob".to_string(),
+            role: InputRole::Data,
+            required: false,
+            description: String::new(),
+        },
+    ];
+    let fixture = common::fixture_with_manifest("v2-query", manifest, common::V2_QUERY_WAT);
+    let mut effect = host().load(&fixture.plugin).expect("load v2 query plugin");
+    let source = [0x11u8; 16];
+    let img = [0x22u8; 24];
+    let blob = [1u8, 2, 3, 4];
+    let inputs = [
+        EffectNamedInput {
+            name: "img",
+            data: EffectNamedInputData::Rgba8 {
+                width: 3,
+                height: 2,
+                rgba: &img,
+            },
+        },
+        EffectNamedInput {
+            name: "blob",
+            data: EffectNamedInputData::RawBytes(&blob),
+        },
+    ];
+    let output = effect
+        .run_v2(&EffectInputV2 {
+            width: 2,
+            height: 2,
+            rgba: &source,
+            params: &[],
+            context: EffectFrameContext::default(),
+            inputs: &inputs,
+        })
+        .expect("run v2 query plugin");
+    assert_eq!(output.rgba, source);
+    assert_eq!(
+        effect.trace(),
+        &[
+            (10, 1),
+            (20, 2),
+            (30, 2),
+            (40, 0),
+            (11, 1),
+            (21, 3),
+            (31, 2),
+            (41, 0),
+            (12, 0),
+            (22, 0),
+            (32, 0),
+            (42, 0),
+            (13, 1),
+            (23, 0),
+            (33, 0),
+            (43, u32::MAX),
         ]
     );
 }

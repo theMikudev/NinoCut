@@ -401,6 +401,7 @@ fn traps_and_fuel_exhaustion_poison_audio_instances() {
 
     let fuel_host = WasmHost::new(EffectLimits {
         fuel: 100_000,
+        fuel_per_audio_sample: 0,
         ..EffectLimits::default()
     })
     .expect("fuel-limited host");
@@ -419,6 +420,111 @@ fn traps_and_fuel_exhaustion_poison_audio_instances() {
         })
         .expect_err("endless audio loop must exhaust fuel");
     assert_eq!(error.code(), "plugin.fuel_exhausted");
+    match error {
+        HostError::FuelExhausted { plugin, fuel } => {
+            assert_eq!(plugin, "com.example.audio-loop");
+            assert_eq!(fuel, 100_000);
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+    assert!(looping.is_poisoned());
+}
+
+#[test]
+fn scales_audio_fuel_with_sample_count() {
+    let fixture = common::fixture_with_manifest(
+        "audio-finite-loop",
+        common::v3_audio_manifest("com.example.audio-finite-loop", Vec::new()),
+        common::AUDIO_FINITE_LOOP_WAT,
+    );
+    let host = WasmHost::new(EffectLimits {
+        fuel: 10_000,
+        fuel_per_audio_sample: 200,
+        max_fuel: 50_000_000,
+        ..EffectLimits::default()
+    })
+    .expect("create scaled audio fuel host");
+    assert_eq!(host.limits().fuel_for_audio(1), 10_200);
+    assert_eq!(host.limits().fuel_for_audio(4096), 10_000 + 4096 * 200);
+
+    let small = [0.25f32];
+    let mut small_effect = host.load(&fixture.plugin).expect("load small fixture");
+    let error = small_effect
+        .run_audio(&AudioEffectInput {
+            sample_rate: 48_000,
+            channels: 1,
+            interleaved: &small,
+            params: &[],
+        })
+        .expect_err("fixed loop exceeds the small audio budget");
+    assert_eq!(error.code(), "plugin.fuel_exhausted");
+    match error {
+        HostError::FuelExhausted { plugin, fuel } => {
+            assert_eq!(plugin, "com.example.audio-finite-loop");
+            assert_eq!(fuel, 10_200);
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+
+    let samples: Vec<f32> = (0..4096)
+        .map(|index| ((index % 101) as f32 - 50.0) / 100.0)
+        .collect();
+    let run = |effect: &mut ninocut_plugins::WasmEffect| {
+        effect
+            .run_audio(&AudioEffectInput {
+                sample_rate: 48_000,
+                channels: 1,
+                interleaved: &samples,
+                params: &[],
+            })
+            .expect("scaled audio budget covers the fixed loop")
+    };
+    let mut large_effect = host.load(&fixture.plugin).expect("load large fixture");
+    let first = run(&mut large_effect);
+    assert_eq!(first.interleaved, samples);
+    assert!(first.fuel_used > host.limits().fuel);
+    assert!(first.fuel_used <= host.limits().fuel_for_audio(samples.len()));
+    let mut second_effect = host.load(&fixture.plugin).expect("load second fixture");
+    let second = run(&mut second_effect);
+    assert_eq!(
+        second.fuel_used, first.fuel_used,
+        "fuel accounting is deterministic"
+    );
+}
+
+#[test]
+fn caps_scaled_audio_fuel_at_max_fuel() {
+    let loop_fixture = common::fixture_with_manifest(
+        "audio-fuel-cap",
+        common::v3_audio_manifest("com.example.audio-loop-cap", Vec::new()),
+        common::AUDIO_LOOPING_WAT,
+    );
+    let host = WasmHost::new(EffectLimits {
+        fuel: 10_000,
+        fuel_per_audio_sample: 1000,
+        max_fuel: 50_000,
+        ..EffectLimits::default()
+    })
+    .expect("create capped audio fuel host");
+    assert_eq!(host.limits().fuel_for_audio(4096), 50_000);
+    let samples = vec![0.0f32; 4096];
+    let mut looping = host.load(&loop_fixture.plugin).expect("load looping audio");
+    let error = looping
+        .run_audio(&AudioEffectInput {
+            sample_rate: 48_000,
+            channels: 1,
+            interleaved: &samples,
+            params: &[],
+        })
+        .expect_err("endless audio loop must exhaust the capped budget");
+    assert_eq!(error.code(), "plugin.fuel_exhausted");
+    match error {
+        HostError::FuelExhausted { plugin, fuel } => {
+            assert_eq!(plugin, "com.example.audio-loop-cap");
+            assert_eq!(fuel, 50_000);
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
     assert!(looping.is_poisoned());
 }
 
