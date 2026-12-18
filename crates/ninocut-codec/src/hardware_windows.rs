@@ -16,8 +16,8 @@ use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::Media::MediaFoundation::{
     eAVEncH264VProfile_Main, IMFActivate, IMFMediaType, IMFSample, IMFTransform, MFCreateMediaType,
     MFCreateMemoryBuffer, MFCreateSample, MFShutdown, MFStartup, MFTEnumEx,
-    MFT_CATEGORY_VIDEO_DECODER, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_ASYNCMFT,
-    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
+    MFT_CATEGORY_VIDEO_DECODER, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE,
+    MFT_ENUM_FLAG_SORTANDFILTER,
     MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_TYPE, MFT_OUTPUT_DATA_BUFFER,
     MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFMediaType_Video,
@@ -168,10 +168,9 @@ fn enumerate_hardware_mfts(kind: MftKind) -> Result<Vec<IMFActivate>, WindowsErr
         guidMajorType: MFMediaType_Video,
         guidSubtype: MFVideoFormat_H264,
     };
-    let flags = MFT_ENUM_FLAG_HARDWARE
-        | MFT_ENUM_FLAG_SYNCMFT
-        | MFT_ENUM_FLAG_ASYNCMFT
-        | MFT_ENUM_FLAG_SORTANDFILTER;
+    // Hardware MFTs always process asynchronously and form their own enumeration
+    // category. Adding MFT_ENUM_FLAG_SYNCMFT/ASYNCMFT would OR in software MFTs.
+    let flags = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER;
     let category: GUID = match kind {
         MftKind::Decoder => MFT_CATEGORY_VIDEO_DECODER,
         MftKind::Encoder => MFT_CATEGORY_VIDEO_ENCODER,
@@ -297,7 +296,7 @@ fn probe_backend() -> HardwareBackendInfo {
         "no hardware H.264 MFT was enumerated; software MFTs are not counted as hardware"
     };
     info.probe_detail = format!(
-        "MFTEnumEx(MFT_ENUM_FLAG_HARDWARE|MFT_ENUM_FLAG_SYNCMFT|MFT_ENUM_FLAG_ASYNCMFT|MFT_ENUM_FLAG_SORTANDFILTER) enumerated {decoder_enumerated} hardware H.264 decoder MFT(s) ({decoder_activatable} activatable) and {encoder_enumerated} hardware H.264 encoder MFT(s) ({encoder_activatable} activatable){failures_text}; {state}"
+        "MFTEnumEx(MFT_ENUM_FLAG_HARDWARE|MFT_ENUM_FLAG_SORTANDFILTER) enumerated {decoder_enumerated} hardware H.264 decoder MFT(s) ({decoder_activatable} activatable) and {encoder_enumerated} hardware H.264 encoder MFT(s) ({encoder_activatable} activatable){failures_text}; {state}"
     );
     info
 }
