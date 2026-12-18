@@ -30,7 +30,7 @@ jobs:
       - name: Check workspace
         run: cargo check --workspace --all-targets
       - name: Test anim/render/engine/schemas/CLI
-        run: cargo test -p ninocut-anim -p ninocut-render -p ninocut-engine -p ninocut-schemas -p ninocut-cli -p ninocut-plugin-builder
+        run: cargo test -p ninocut-anim -p ninocut-render -p ninocut-engine -p ninocut-codec -p ninocut-schemas -p ninocut-cli -p ninocut-plugin-builder
 
   windows-check-test:
     name: Windows check and M29 tests
@@ -47,4 +47,4 @@ jobs:
       - name: Check workspace
         run: cargo check --workspace --all-targets
       - name: Test anim/render/engine/schemas/CLI
-        run: cargo test -p ninocut-anim -p ninocut-render -p ninocut-engine -p ninocut-schemas -p ninocut-cli -p ninocut-plugin-builder
+        run: cargo test -p ninocut-anim -p ninocut-render -p ninocut-engine -p ninocut-codec -p ninocut-schemas -p ninocut-cli -p ninocut-plugin-builder

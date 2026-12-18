@@ -83,12 +83,14 @@ verified by SHA-256 before execution.
   (`.mov` ProRes, `.ogv` Theora, `.ivf` VP8/AV1, `.hevc` Annex-B), FLAC 32-bit,
   Ogg `--stream`/`--serial` selection, and new video asset extensions reuse
   the existing bounded codec decoders/encoders. The hardware codec framework
-  (`ninocut-codec::hardware`) has no system codec library/runtime loader/device
-  side effects, a deterministic side-effect-free probe, a compile-time
-  `HardwareBackend` registry with only an unavailable platform placeholder in
-  normal builds, optional H.264/HEVC dispatch returning `None` for
-  byte-identical software fallback, typed hardware-failure metadata with safe
-  fallback, and never claims hardware support (`available:false` in CI).
+  (`ninocut-codec::hardware`) uses a deterministic cached probe and compile-time
+  `HardwareBackend` registry; Linux registers only an unavailable placeholder,
+  while Windows uses a target-specific `windows` 0.52 Media Foundation backend
+  (`hardware_windows.rs`, `unsafe` isolated with SAFETY comments, balanced
+  COM/MF init, hardware-only H.264 MFT enumeration excluding software MFTs,
+  bounded Annex-B/NV12 processing, typed hardware-failure metadata and safe
+  byte-identical software fallback). HEVC/AV1/VP9/audio hardware operations are
+  not wired; availability is never faked (`available:false` on hosted CI).
 - The daemon and per-session watcher bind loopback only and require a random
   per-process token.
 - Uninstall deletes only manifest-listed paths.

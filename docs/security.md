@@ -86,11 +86,16 @@ endpoint file.
   `marketplace-update`, `plugin install-official`). The maintainer GitHub Action runs hourly only to
   rebuild `marketplace.json`. Bundled inference (`runtime: "bundled"`), local
   command providers, local plugin commands, and all other commands are offline.
-- Hardware codec acceleration is not provided by the default build: no
-  platform/media-foundation codec backend or system codec library is compiled,
-  the pure-Rust `HardwareBackend` framework probe/dispatch returns no hardware
-  backend, and `codec hardware`/`codec capabilities` report `available:false`/
-  `supported:false` honestly (software codecs remain deterministic fallbacks).
+- Hardware codec acceleration is optional and platform-scoped. The default
+  Linux build has only the unavailable placeholder; Windows adds a
+  target-specific `windows` 0.52 Media Foundation backend
+  (`hardware_windows.rs`, all `unsafe` FFI/COM isolated with SAFETY comments,
+  balanced COM/MF init, cached hardware-only H.264 MFT probe using
+  `MFT_ENUM_FLAG_HARDWARE`, software MFTs excluded, bounded inputs/outputs and
+  safe byte-identical software fallback on any failure). `codec hardware`/
+  `codec capabilities` honestly report `available:false`/`supported:false` when
+  no hardware MFT is present (including hosted CI); real hardware execution is
+  not claimed without a hardware MFT.
   Hardware GPU acceleration is optional (wgpu, including Linux software
   Vulkan/lavapipe in CI) with the CPU reference always available.
 

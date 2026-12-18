@@ -33,7 +33,7 @@ ninocut capabilities --json render.start            # exact flags/defaults/alias
 ninocut status --json                               # engine status + fonts block
 ninocut font list --contains "Noto" --json          # real font families loaded by the render font source
 ninocut codec capabilities --json                   # authoritative codec formats/limits/render_outputs/hardware status
-ninocut codec hardware --json                       # global: hardware codec status (available:false; no fake acceleration)
+ninocut codec hardware --json                       # global: hardware codec status (available:false in CI; optional Windows MF H.264 backend; no fake acceleration)
 ninocut audio instruments --json                    # global: 13 built-in deterministic music instruments
 ```
 
@@ -240,9 +240,10 @@ deliverables.
   Ogg targets; inapplicable flags fail typed. In `codec mp3`, explicit
   `--bitrate` with `--mode vbr` or `--quality` with `--mode cbr` fails typed.
   All codecs have bounded limits (see `codec capabilities`); outputs are
-  atomic and never partial. The hardware codec framework probe reports
-  available:false in CI (deterministic, no system deps, no fake support;
-  optional H.264/HEVC dispatch falls back byte-identically to software).
+  atomic and never partial. The hardware codec probe reports available:false
+  in CI (deterministic, no fake support; optional Windows Media Foundation
+  hardware-only H.264 decode/encode backend with safe byte-identical software
+  fallback; Linux placeholder; HEVC/AV1/VP9/audio hardware not wired).
 - **Session paths**: source files, markup/commands JSON, asset imports, codec
   and render outputs must stay inside the session folder; pass `--session-id`
   on every session-scoped command and stop the session to flush.
@@ -1305,10 +1306,12 @@ WebP lossy/animated, JPEG CMYK/L16, MP3 CBR/VBR, extended FLAC including
 pure-Rust `ninocut-codec::hardware` probe. `codec hardware` reports the probe:
 in CI `available:false`, `supported:false`, a reason, `backends` array
 (`id/name/platform/codecs/available/probe_detail`), `software_codecs`, and the
-compile-time `HardwareBackend` extension point; optional H.264/HEVC dispatch
-returns `None` for byte-identical software fallback and hardware failures fall
-back safely with observable metadata; no system codec libs/loaders/device side
-effects and no fake support. All other codec commands require `--session-id
+compile-time `HardwareBackend` extension point; Windows registers the
+optional hardware-only Media Foundation H.264 decode/encode backend (software
+MFTs excluded, safe software fallback on any failure; real hardware execution
+not exercised on hosted CI), while Linux keeps the unavailable placeholder;
+HEVC/AV1/VP9/audio hardware operations are not wired. No fake support. All
+other codec commands require `--session-id
 <ID>`, keep paths inside the session folder, and write outputs atomically;
 `codec probe` is read-only. Full matrix and limits live in `docs/codecs.md`:
 
@@ -1423,9 +1426,10 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   side/512 MiB encoded/1 GiB decoded; HEVC/ProRes/Theora <=100000 frames/16384
   side/1 GiB; Ogg <=256 MiB/2M pages/1M packets/64M PCM samples/3600 s; MP3
   <=256 MiB/64M PCM; FLAC <=256 MiB/32M PCM; HE-AAC <=256 MiB/64M PCM/1M
-  frames. Hardware codec framework probe reports available:false in CI
-  (deterministic, no system deps, no fake support; optional H.264/HEVC dispatch
-  falls back byte-identically to software). Vorbis encode is mono/stereo (no
+  frames. Hardware codec probe reports available:false on hosted CI
+  (deterministic; optional Windows Media Foundation hardware-only H.264
+  decode/encode with safe byte-identical software fallback; Linux placeholder;
+  HEVC/AV1/VP9/audio hardware not wired). Vorbis encode is mono/stereo (no
   >2ch encode); Ogg Vorbis decode 1-8 ch; Opus encode requires 48 kHz 1-8 ch;
   HE-AAC is v1 ADTS mono/stereo (no HE-AAC v2/PS, no M4A/MP4 HE-AAC muxing);
   video alpha unsupported except ProRes 4444/4444XQ and image codecs.

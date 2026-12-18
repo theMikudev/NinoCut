@@ -39,13 +39,20 @@ Unknown Ogg codecs return typed `unsupported`.
 
 ### Remaining unsupported items
 
-- **Hardware codecs.** No platform hardware backend is compiled into the
-  pure-Rust build. `codec hardware` / `codec capabilities.hardware_acceleration`
-  report the deterministic probe result (`available: false`, `supported:
-  false` in CI, reason, `backends` array with `id/name/platform/codecs/
-  available/probe_detail`, `software_codecs` list, and the compile-time
-  `HardwareBackend` extension point). No hardware acceleration is faked; see
-  "Codec capabilities and hardware report".
+- **Hardware codecs (remaining limits).** The default build keeps deterministic
+  pure-Rust software codecs. On Windows an optional `windows-media-foundation`
+  backend probes hardware-only H.264 decoder/encoder MFTs (`MFT_ENUM_FLAG_HARDWARE`,
+  software MFTs are never counted), and implements H.264 decode/encode with safe
+  software fallback on any MF failure; real hardware execution requires a
+  Windows machine with a hardware H.264 MFT and is not exercised on hosted CI.
+  Linux has only the unavailable platform placeholder; HEVC/AV1/VP9/audio
+  hardware codecs are not wired yet. `codec hardware` /
+  `codec capabilities.hardware_acceleration` report the deterministic probe
+  result (`available: false`, `supported: false` in CI without hardware MFTs,
+  reason, `backends` array with `id/name/platform/codecs/available/probe_detail`,
+  `software_codecs` list, and the compile-time `HardwareBackend` extension
+  point). No hardware acceleration is faked; see "Codec capabilities and
+  hardware report".
 - **Alpha:** VP8, AV1, HEVC, Ogg Theora, and ProRes 422 profiles ignore alpha
   (opaque output). ProRes 4444 and 4444 XQ preserve alpha. PNG/APNG, GIF,
   WebP, and JPEG (no alpha in JPEG) follow their own alpha rules.
@@ -306,28 +313,37 @@ side-effect-free `probe_hardware()` with:
   backends, software_codecs }`, and optional dispatch seams
   `try_hardware_decode` / `try_hardware_encode`.
 - A compile-time backend registry (`HardwareBackend` trait; static entries
-  registered in `crates/ninocut-codec/src/hardware.rs`). The default build
-  registers only an unavailable platform placeholder; unit tests compile a
-  mock backend under `cfg(test)` to verify probe/dispatch/fallback without
-  claiming real hardware. Adding a real backend means implementing
-  `HardwareBackend`, registering it at compile time, reporting accurate
-  availability, and returning `None` for unsupported codecs; `Some(Err(..))`
-  carries `HardwareDispatchError { backend_id, codec, message }` so callers
-  fall back safely without corrupting output.
+  registered in `crates/ninocut-codec/src/hardware.rs`). On Windows it registers
+  `windows-media-foundation` (H.264 decode/encode via hardware MFTs enumerated
+  with `MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER`; cached
+  deterministic probe; COM/MF init balanced; `windows` is a target-specific
+  0.52 dependency; all `unsafe` FFI/COM isolated in `hardware_windows.rs` with
+  SAFETY comments) alongside the unavailable placeholder. Linux registers only
+  the placeholder. Unit tests compile a mock backend under `cfg(test)` to
+  verify probe/dispatch/fallback without claiming real hardware. Adding a real
+  backend means implementing `HardwareBackend`, registering it at compile time,
+  reporting accurate availability, and returning `None` for unsupported
+  codecs; `Some(Err(..))` carries `HardwareDispatchError { backend_id, codec,
+  message }` so callers fall back safely without corrupting output.
 - Optional H.264/HEVC decode/encode dispatch seams: when no backend is
   available they return `None` and the existing pure-Rust software path
   produces byte-identical output; hardware failures fall back safely and the
-  fallback metadata stays observable.
+  fallback metadata stays observable. Windows MF H.264 decode/encode is
+  wired through these seams (Annex-B access units/SPS/PPS, NV12/RGB32 output,
+  AVCC-to-Annex-B output normalization); HEVC/AV1/VP9/audio hardware operations
+  remain unwired and fall back to software.
 - No system codec library, runtime loader, device enumeration side effect, or
   network access is required.
 
-`codec hardware --json` returns the probe payload. In current CI (Linux and
-Windows without a compiled hardware backend) `available: false`,
+`codec hardware --json` returns the probe payload. In current hosted CI
+(Linux; Windows runners without a real hardware H.264 MFT) `available: false`,
 `supported: false`, a `reason` explaining no usable hardware backend is
 available and software codecs are deterministic, a non-empty `backends` array
-with each backend's `available: false` and `probe_detail`, `software_codecs`,
+with each backend's availability/`probe_detail` (including the Windows
+hardware-MFT enumeration detail or the unavailable placeholder), `software_codecs`,
 and the `extension_point` description. Hardware acceleration is never faked;
-software codecs remain deterministic across machines.
+software codecs remain deterministic across machines, and any hardware failure
+falls back byte-identically to software.
 
 ## Render output formats
 

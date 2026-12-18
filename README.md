@@ -38,10 +38,12 @@ to drive.
   (Opus 1-8ch encode/decode, Vorbis mono/stereo encode + 1-8ch decode) I/O are
   built directly into the engine, with bounded decode limits, typed errors,
   magic-byte probing with media `info`/Ogg `stream_count`, deterministic
-  software codecs, and a maintainable pure-Rust hardware codec framework whose
-  deterministic probe/backends honestly report `available:false` in CI
-  (compile-time `HardwareBackend` extension point, optional H.264/HEVC dispatch
-  with software fallback, no system deps, no fake acceleration). Conversion
+  software codecs, and an optional maintainable hardware codec backend layer
+  whose deterministic probe reports `available:false` on hosted CI without
+  hardware MFTs (Windows Media Foundation hardware-only H.264 decode/encode with
+  safe byte-identical software fallback; Linux placeholder; compile-time
+  `HardwareBackend` extension point; no system runtime or fake acceleration).
+  Conversion
   commands are `codec vp8|av1|hevc|prores|theora|heaac|jpeg|ogg|convert|gif|webp|mp3|flac`
   plus `codec frames`/`codec capabilities` (see [docs/codecs.md](docs/codecs.md)).
 - **Folder-owned sessions + adaptive resource limiter.** Each session needs an
@@ -175,14 +177,17 @@ current release version.
   frame; audio WAV/MP3/FLAC/Ogg Opus+Vorbis/HE-AAC ADTS), dedicated `codec
   vp8|av1|hevc|prores|theora|heaac|jpeg|ogg|mp3|flac|webp|gif` commands,
   all-container/all-animated-frame `codec frames`, and JSON `codec
-  capabilities` + `codec hardware` (pure-Rust hardware framework with
-  deterministic probe/backends/extensions/optional H.264+HEVC dispatch with
-  byte-identical software fallback; reports available:false in CI; no hardware
+  capabilities` + `codec hardware` (optional Windows Media Foundation
+  hardware-only H.264 decode/encode backend with deterministic probe and safe
+  byte-identical software fallback; Linux placeholder; HEVC dispatch seam and
+  software fallback; reports available:false on hosted CI; no hardware
   acceleration faked; software codecs deterministic). Multi-frame GIF/WebP
   assets animate deterministically on image nodes and timeline image clips;
   MP3/FLAC/Ogg Opus/Vorbis audio is supported by timeline mixing, `audio
   analyze`, and `audio effect` (plus extended FLAC and HE-AAC ADTS files).
-  Remaining limits: no compiled hardware codec backend (honest probe),
+  Remaining limits: Linux has no hardware codec backend and Windows only
+  wires H.264 Media Foundation hardware MFTs (HEVC/AV1/VP9/audio hardware not
+  wired; real hardware execution not exercised on hosted CI; honest probe),
   alpha in VP8/AV1/HEVC/Theora/ProRes 422, HEVC Main 8 4:2:0 only, Vorbis
   encode mono/stereo only (>2ch not implemented), HE-AAC v1 ADTS only
   (HE-AAC v2/PS and M4A/MP4 HE-AAC not implemented), ProRes single video track

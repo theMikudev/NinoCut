@@ -38,3 +38,4 @@ current design; superseding records must reference the one they replace.
 | 0035 | Node/layer plugin effects (per-node WASM effects) |
 | 0036 | Node plugin effect parameter animation via keyframed generic channels |
 | 0037 | GPU renderer plugin-effect path (bounded scratch readback/upload around host call) |
+| 0038 | Optional Windows Media Foundation H.264 hardware codec backend (probe/dispatch/fallback; target-specific) |
