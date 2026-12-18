@@ -31,6 +31,8 @@ jobs:
     name: Linux check and tests
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      NINOCUT_REQUIRE_GPU: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -42,11 +44,23 @@ jobs:
         with:
           workspaces: ". -> target"
 
+      - name: Install software Vulkan driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
+          ls -l /usr/share/vulkan/icd.d
+          vulkaninfo --summary
+
       - name: Check workspace
         run: cargo check --workspace --all-targets
 
       - name: Test workspace
         run: cargo test --workspace
+
+      - name: Verify required GPU runtime smoke tests
+        run: |
+          cargo test -p ninocut-render gpu_required_adapter_smoke -- --nocapture
+          cargo test -p ninocut-3d gpu_required_adapter_smoke -- --nocapture
 
   linux-portability:
     name: Linux portability (GLIBC 2.35 + Debian 13)

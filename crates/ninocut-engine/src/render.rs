@@ -3520,6 +3520,9 @@ mod tests {
     #[test]
     fn gpu_backend_routes_mesh3d_through_the_gpu_renderer() {
         if !ninocut_3d::gpu_available() {
+            if std::env::var("NINOCUT_REQUIRE_GPU").as_deref() == Ok("1") {
+                panic!("NINOCUT_REQUIRE_GPU=1 requires a 3D GPU adapter");
+            }
             eprintln!("GPU unavailable, skipping 3D GPU engine test");
             return;
         }
@@ -4339,6 +4342,9 @@ mod tests {
         let renderer = match SceneRenderer::new(Backend::Gpu) {
             Ok(renderer) => renderer,
             Err(error) => {
+                if std::env::var("NINOCUT_REQUIRE_GPU").as_deref() == Ok("1") {
+                    panic!("NINOCUT_REQUIRE_GPU=1 requires a 2D GPU adapter: {error}");
+                }
                 eprintln!("GPU unavailable, skipping GPU test: {error}");
                 return;
             }
@@ -4367,6 +4373,9 @@ mod tests {
         let renderer = match SceneRenderer::new(Backend::Gpu) {
             Ok(renderer) => renderer,
             Err(error) => {
+                if std::env::var("NINOCUT_REQUIRE_GPU").as_deref() == Ok("1") {
+                    panic!("NINOCUT_REQUIRE_GPU=1 requires a 2D GPU adapter: {error}");
+                }
                 eprintln!("GPU unavailable, skipping GPU test: {error}");
                 return;
             }
@@ -4392,6 +4401,9 @@ mod tests {
         let renderer = match SceneRenderer::new(Backend::Gpu) {
             Ok(renderer) => renderer,
             Err(error) => {
+                if std::env::var("NINOCUT_REQUIRE_GPU").as_deref() == Ok("1") {
+                    panic!("NINOCUT_REQUIRE_GPU=1 requires a 2D GPU adapter: {error}");
+                }
                 eprintln!("GPU unavailable, skipping GPU test: {error}");
                 return;
             }
