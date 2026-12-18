@@ -9,21 +9,23 @@ use wasmtime::{
 };
 
 use crate::manifest::{
-    validate_wasm_header, InputRole, OutputDimensions, OutputFormat, PluginManifest,
+    validate_wasm_header, EffectMedia, InputRole, OutputDimensions, OutputFormat, PluginManifest,
     PLUGIN_TYPE_EFFECT, PLUGIN_WASM_FILE,
 };
 use crate::registry::InstalledPlugin;
 
 use super::abi::{
-    pixel_bytes, rgba32f_bytes, EffectFrameContext, EffectInput, EffectInputV2, EffectLimits,
-    EffectNamedInputData, EffectOutput, ResultDescriptor, ResultDescriptorV2, COLOR_SPACE_DISPLAY_SRGB,
-    COLOR_SPACE_LINEAR_SRGB, CONTEXT_SIZE_V2, EFFECT_ABI_VERSION, EFFECT_ABI_VERSION_V2,
-    EXPORT_ALLOC, EXPORT_DEALLOC, EXPORT_MEMORY, EXPORT_PROCESS, EXPORT_PROCESS_V2, HOST_MODULE,
-    HOST_TRACE, INPUT_DESCRIPTOR_SIZE, INPUT_FLAG_AVAILABLE, INPUT_FORMAT_RAW, INPUT_FORMAT_RGBA8,
-    INPUT_ROLE_BACKGROUND, INPUT_ROLE_DATA, INPUT_ROLE_IMAGE, INPUT_ROLE_MAP, INPUT_ROLE_MATTE,
-    INPUT_ROLE_NEXT_FRAME, INPUT_ROLE_PREVIOUS_FRAME, INPUT_ROLE_SOURCE, OUTPUT_FORMAT_RGBA32F,
-    OUTPUT_FORMAT_RGBA8, RESULT_DESCRIPTOR_SIZE, RESULT_DESCRIPTOR_SIZE_V2, RESULT_STATUS_OK,
-    WASM_PAGE_BYTES,
+    pixel_bytes, rgba32f_bytes, AudioEffectInput, AudioEffectOutput, AudioResultDescriptor,
+    EffectFrameContext, EffectInput, EffectInputV2, EffectLimits, EffectNamedInputData,
+    EffectOutput, ResultDescriptor, ResultDescriptorV2, AUDIO_CONTEXT_SIZE,
+    AUDIO_EFFECT_ABI_VERSION, AUDIO_FORMAT_INTERLEAVED_F32, AUDIO_RESULT_DESCRIPTOR_SIZE,
+    COLOR_SPACE_DISPLAY_SRGB, COLOR_SPACE_LINEAR_SRGB, CONTEXT_SIZE_V2, EFFECT_ABI_VERSION,
+    EFFECT_ABI_VERSION_V2, EXPORT_ALLOC, EXPORT_DEALLOC, EXPORT_MEMORY, EXPORT_PROCESS,
+    EXPORT_PROCESS_AUDIO, EXPORT_PROCESS_V2, HOST_MODULE, HOST_TRACE, INPUT_DESCRIPTOR_SIZE,
+    INPUT_FLAG_AVAILABLE, INPUT_FORMAT_RAW, INPUT_FORMAT_RGBA8, INPUT_ROLE_BACKGROUND,
+    INPUT_ROLE_DATA, INPUT_ROLE_IMAGE, INPUT_ROLE_MAP, INPUT_ROLE_MATTE, INPUT_ROLE_NEXT_FRAME,
+    INPUT_ROLE_PREVIOUS_FRAME, INPUT_ROLE_SOURCE, OUTPUT_FORMAT_RGBA32F, OUTPUT_FORMAT_RGBA8,
+    RESULT_DESCRIPTOR_SIZE, RESULT_DESCRIPTOR_SIZE_V2, RESULT_STATUS_OK, WASM_PAGE_BYTES,
 };
 use super::error::HostError;
 
@@ -53,6 +55,7 @@ pub struct WasmHost {
 enum ProcessEntrypoint {
     Legacy(TypedFunc<(u32, u32, u32, u32, u32, u32), u32>),
     V2(TypedFunc<u32, u32>),
+    Audio(TypedFunc<u32, u32>),
 }
 
 pub struct WasmEffect {
@@ -63,6 +66,7 @@ pub struct WasmEffect {
     process: ProcessEntrypoint,
     plugin: String,
     manifest: PluginManifest,
+    media: EffectMedia,
     abi_version: u32,
     limits: EffectLimits,
     poisoned: bool,
@@ -251,15 +255,12 @@ impl WasmHost {
         let alloc = typed_export::<u32, u32>(&instance, &mut store, EXPORT_ALLOC, &id)?;
         let dealloc =
             typed_export::<(u32, u32), ()>(&instance, &mut store, EXPORT_DEALLOC, &id)?;
-        let (process, abi_version) = if plugin.manifest.is_abi_v2() {
-            let entrypoint = typed_export::<u32, u32>(
-                &instance,
-                &mut store,
-                EXPORT_PROCESS_V2,
-                &id,
-            )?;
-            (ProcessEntrypoint::V2(entrypoint), EFFECT_ABI_VERSION_V2)
+        let media = if plugin.manifest.is_abi_v2() {
+            plugin.manifest.effect.media
         } else {
+            EffectMedia::Image
+        };
+        let (process, abi_version) = if !plugin.manifest.is_abi_v2() {
             let entrypoint = typed_export::<(u32, u32, u32, u32, u32, u32), u32>(
                 &instance,
                 &mut store,
@@ -267,6 +268,18 @@ impl WasmHost {
                 &id,
             )?;
             (ProcessEntrypoint::Legacy(entrypoint), EFFECT_ABI_VERSION)
+        } else if media.is_audio() {
+            let entrypoint =
+                typed_export::<u32, u32>(&instance, &mut store, EXPORT_PROCESS_AUDIO, &id)?;
+            (ProcessEntrypoint::Audio(entrypoint), AUDIO_EFFECT_ABI_VERSION)
+        } else {
+            let entrypoint = typed_export::<u32, u32>(
+                &instance,
+                &mut store,
+                EXPORT_PROCESS_V2,
+                &id,
+            )?;
+            (ProcessEntrypoint::V2(entrypoint), EFFECT_ABI_VERSION_V2)
         };
 
         Ok(WasmEffect {
@@ -277,6 +290,7 @@ impl WasmHost {
             process,
             plugin: id,
             manifest: plugin.manifest.clone(),
+            media,
             abi_version,
             limits: self.limits.clone(),
             poisoned: false,
@@ -288,6 +302,12 @@ impl WasmEffect {
     #[must_use]
     pub fn plugin_id(&self) -> &str {
         &self.plugin
+    }
+
+    /// Media kind declared by the loaded plugin manifest.
+    #[must_use]
+    pub fn media(&self) -> EffectMedia {
+        self.media
     }
 
     #[must_use]
@@ -318,6 +338,12 @@ impl WasmEffect {
     pub fn run(&mut self, input: &EffectInput<'_>) -> Result<EffectOutput, HostError> {
         if self.poisoned {
             return Err(HostError::Poisoned(self.plugin.clone()));
+        }
+        if self.media != EffectMedia::Image {
+            return Err(HostError::WrongMedia {
+                plugin: self.plugin.clone(),
+                detail: "run() requires an image effect plugin".to_string(),
+            });
         }
         match panic::catch_unwind(AssertUnwindSafe(|| {
             if self.abi_version == EFFECT_ABI_VERSION_V2 {
@@ -350,6 +376,12 @@ impl WasmEffect {
         if self.poisoned {
             return Err(HostError::Poisoned(self.plugin.clone()));
         }
+        if self.media != EffectMedia::Image {
+            return Err(HostError::WrongMedia {
+                plugin: self.plugin.clone(),
+                detail: "run_v2() requires an image effect plugin".to_string(),
+            });
+        }
         if self.abi_version != EFFECT_ABI_VERSION_V2 {
             return Err(HostError::Abi {
                 plugin: self.plugin.clone(),
@@ -367,6 +399,277 @@ impl WasmEffect {
                 })
             }
         }
+    }
+
+    /// Runs an ABI audio effect on interleaved f32 PCM.
+    ///
+    /// Audio plugins must be loaded from a v3 manifest with
+    /// `effect.media = "audio"`; calling this on an image plugin returns
+    /// [`HostError::WrongMedia`]. The host allocates the context, input, and
+    /// parameters through guest `alloc`, calls `process_audio(ctx_ptr)`, validates
+    /// the 32-byte result descriptor and finite output samples, copies the
+    /// interleaved output, then frees output, parameters, input, and context in
+    /// reverse allocation order.
+    pub fn run_audio(
+        &mut self,
+        input: &AudioEffectInput<'_>,
+    ) -> Result<AudioEffectOutput, HostError> {
+        if self.poisoned {
+            return Err(HostError::Poisoned(self.plugin.clone()));
+        }
+        if self.media != EffectMedia::Audio || !matches!(&self.process, ProcessEntrypoint::Audio(_))
+        {
+            return Err(HostError::WrongMedia {
+                plugin: self.plugin.clone(),
+                detail: "run_audio() requires a v3 audio effect plugin".to_string(),
+            });
+        }
+        match panic::catch_unwind(AssertUnwindSafe(|| self.run_audio_inner(input))) {
+            Ok(result) => result,
+            Err(payload) => {
+                self.poisoned = true;
+                Err(HostError::Panicked {
+                    plugin: self.plugin.clone(),
+                    detail: panic_detail(&*payload),
+                })
+            }
+        }
+    }
+
+    fn run_audio_inner(
+        &mut self,
+        input: &AudioEffectInput<'_>,
+    ) -> Result<AudioEffectOutput, HostError> {
+        let frames = input
+            .validate(&self.limits)
+            .map_err(|error| attribute_input_error(&self.plugin, error))?;
+        let frames_u32 = u32::try_from(frames).map_err(|_| {
+            HostError::InvalidInput("audio frame count exceeds the 32-bit range".to_string())
+        })?;
+        let mut input_bytes = Vec::with_capacity(input.interleaved.len() * 4);
+        for sample in input.interleaved {
+            input_bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        let input_len = u32::try_from(input_bytes.len()).map_err(|_| {
+            HostError::InvalidInput("audio input exceeds the 32-bit guest address space".to_string())
+        })?;
+
+        self.store
+            .set_fuel(self.limits.fuel)
+            .map_err(|error| HostError::Backend(error.to_string()))?;
+        let fuel_before = self.fuel_now()?;
+
+        // Allocation order: context, input, parameters; the guest allocates its
+        // output after these buffers. Deallocation unwinds in strict reverse:
+        // output, parameters, input, context.
+        let context_ptr = self.alloc_guest(AUDIO_CONTEXT_SIZE)?;
+        let input_ptr = self.alloc_guest(input_bytes.len())?;
+        self.write_guest(input_ptr, &input_bytes)?;
+        let (params_ptr, params_len) = if input.params.is_empty() {
+            (0u32, 0u32)
+        } else {
+            let pointer = self.alloc_guest(input.params.len())?;
+            self.write_guest(pointer, input.params)?;
+            let length = u32::try_from(input.params.len()).map_err(|_| {
+                HostError::InvalidInput(
+                    "parameters exceed the 32-bit guest address space".to_string(),
+                )
+            })?;
+            (pointer, length)
+        };
+
+        let mut block = vec![0u8; AUDIO_CONTEXT_SIZE];
+        write_u32_le(&mut block, 0, AUDIO_EFFECT_ABI_VERSION);
+        write_u32_le(&mut block, 8, input.sample_rate);
+        write_u32_le(&mut block, 12, input.channels);
+        write_u32_le(&mut block, 16, frames_u32);
+        write_u32_le(&mut block, 20, params_ptr);
+        write_u32_le(&mut block, 24, params_len);
+        write_u32_le(&mut block, 28, input_ptr);
+        write_u32_le(&mut block, 32, input_len);
+        if let Err(error) = self.write_guest(context_ptr, &block) {
+            let _ = self.free_audio_host_buffers(
+                context_ptr, input_ptr, input_len, params_ptr, params_len,
+            );
+            return Err(error);
+        }
+
+        let outcome = match &self.process {
+            ProcessEntrypoint::Audio(function) => {
+                function.call(&mut self.store, context_ptr)
+            }
+            _ => {
+                return Err(HostError::WrongMedia {
+                    plugin: self.plugin.clone(),
+                    detail: "audio effect plugin has no process_audio entrypoint".to_string(),
+                });
+            }
+        };
+        let descriptor_pointer = match outcome {
+            Ok(pointer) => pointer,
+            Err(error) => {
+                self.poisoned = true;
+                return Err(classify_call(&self.plugin, self.limits.fuel, error));
+            }
+        };
+
+        let mut raw = [0u8; AUDIO_RESULT_DESCRIPTOR_SIZE];
+        if let Err(error) = self.read_guest(descriptor_pointer, &mut raw) {
+            let _ = self.free_audio_host_buffers(
+                context_ptr, input_ptr, input_len, params_ptr, params_len,
+            );
+            return Err(error);
+        }
+        let descriptor = AudioResultDescriptor::decode(&raw);
+        if descriptor.status != RESULT_STATUS_OK {
+            self.free_audio_host_buffers(
+                context_ptr, input_ptr, input_len, params_ptr, params_len,
+            )?;
+            return Err(HostError::GuestFailure {
+                plugin: self.plugin.clone(),
+                status: descriptor.status,
+            });
+        }
+
+        let interleaved = match self.decode_audio_output(
+            &descriptor,
+            input.channels,
+            frames_u32,
+        ) {
+            Ok(output) => output,
+            Err(error) => {
+                let cleanup = self.free_audio_host_buffers(
+                    context_ptr, input_ptr, input_len, params_ptr, params_len,
+                );
+                if let Err(free_error) = cleanup {
+                    return Err(free_error);
+                }
+                return Err(error);
+            }
+        };
+
+        // The output has been copied; release output, parameters, input, and
+        // context in strict reverse allocation order.
+        self.free_guest(descriptor.out_ptr, descriptor.out_len)?;
+        self.free_audio_host_buffers(context_ptr, input_ptr, input_len, params_ptr, params_len)?;
+
+        let fuel_after = self.fuel_now()?;
+        Ok(AudioEffectOutput {
+            sample_rate: input.sample_rate,
+            channels: input.channels,
+            frames: frames_u32,
+            interleaved,
+            fuel_used: fuel_before.saturating_sub(fuel_after),
+        })
+    }
+
+    fn decode_audio_output(
+        &self,
+        descriptor: &AudioResultDescriptor,
+        expected_channels: u32,
+        expected_frames: u32,
+    ) -> Result<Vec<f32>, HostError> {
+        if descriptor.format != AUDIO_FORMAT_INTERLEAVED_F32 {
+            return Err(HostError::Abi {
+                plugin: self.plugin.clone(),
+                detail: format!(
+                    "unsupported audio output format code {}; expected {AUDIO_FORMAT_INTERLEAVED_F32}",
+                    descriptor.format
+                ),
+            });
+        }
+        if descriptor.out_channels != expected_channels {
+            return Err(HostError::Abi {
+                plugin: self.plugin.clone(),
+                detail: format!(
+                    "audio output channels {} does not match input channels {expected_channels}",
+                    descriptor.out_channels
+                ),
+            });
+        }
+        if descriptor.out_frames != expected_frames {
+            return Err(HostError::Abi {
+                plugin: self.plugin.clone(),
+                detail: format!(
+                    "audio output frames {} does not match input frames {expected_frames}",
+                    descriptor.out_frames
+                ),
+            });
+        }
+        let samples = (expected_channels as usize)
+            .checked_mul(expected_frames as usize)
+            .ok_or_else(|| HostError::Abi {
+                plugin: self.plugin.clone(),
+                detail: "audio output sample count overflow".to_string(),
+            })?;
+        if samples > self.limits.max_audio_samples {
+            return Err(HostError::ResourceLimit {
+                plugin: self.plugin.clone(),
+                detail: format!(
+                    "audio output has {samples} samples, above the {} sample limit",
+                    self.limits.max_audio_samples
+                ),
+            });
+        }
+        let expected_bytes = samples.checked_mul(4).ok_or_else(|| HostError::Abi {
+            plugin: self.plugin.clone(),
+            detail: "audio output byte count overflow".to_string(),
+        })?;
+        if expected_bytes > self.limits.max_output_bytes {
+            return Err(HostError::ResourceLimit {
+                plugin: self.plugin.clone(),
+                detail: format!(
+                    "audio output of {expected_bytes} bytes exceeds the {} byte limit",
+                    self.limits.max_output_bytes
+                ),
+            });
+        }
+        if descriptor.out_len as usize != expected_bytes {
+            return Err(HostError::Abi {
+                plugin: self.plugin.clone(),
+                detail: format!(
+                    "audio output length {} does not match {expected_frames}x{expected_channels}x4 = {expected_bytes}",
+                    descriptor.out_len
+                ),
+            });
+        }
+        let mut raw = vec![0u8; expected_bytes];
+        self.read_guest(descriptor.out_ptr, &mut raw)?;
+        let mut output = Vec::with_capacity(samples);
+        for chunk in raw.chunks_exact(4) {
+            let bytes: [u8; 4] = chunk.try_into().map_err(|_| HostError::Abi {
+                plugin: self.plugin.clone(),
+                detail: "invalid audio output byte layout".to_string(),
+            })?;
+            let value = f32::from_le_bytes(bytes);
+            if !value.is_finite() {
+                return Err(HostError::Abi {
+                    plugin: self.plugin.clone(),
+                    detail: "audio output contains a non-finite float".to_string(),
+                });
+            }
+            output.push(value);
+        }
+        Ok(output)
+    }
+
+    fn free_audio_host_buffers(
+        &mut self,
+        context_ptr: u32,
+        input_ptr: u32,
+        input_len: u32,
+        params_ptr: u32,
+        params_len: u32,
+    ) -> Result<(), HostError> {
+        if params_len > 0 {
+            self.free_guest(params_ptr, params_len)?;
+        }
+        self.free_guest(input_ptr, input_len)?;
+        let context_len = u32::try_from(AUDIO_CONTEXT_SIZE).map_err(|_| HostError::Abi {
+            plugin: self.plugin.clone(),
+            detail: "audio context size overflow".to_string(),
+        })?;
+        self.free_guest(context_ptr, context_len)
     }
 
     fn run_v1_inner(&mut self, input: &EffectInput<'_>) -> Result<EffectOutput, HostError> {
@@ -418,6 +721,12 @@ impl WasmEffect {
                     plugin: self.plugin.clone(),
                     detail: "ninocut.effect/v2 module cannot run without a frame context"
                         .to_string(),
+                });
+            }
+            ProcessEntrypoint::Audio(_) => {
+                return Err(HostError::WrongMedia {
+                    plugin: self.plugin.clone(),
+                    detail: "audio effect plugin cannot run process".to_string(),
                 });
             }
         };
@@ -809,6 +1118,12 @@ impl WasmEffect {
                 return Err(HostError::Abi {
                     plugin: self.plugin.clone(),
                     detail: "ninocut.effect/v1 module cannot run process_v2".to_string(),
+                });
+            }
+            ProcessEntrypoint::Audio(_) => {
+                return Err(HostError::WrongMedia {
+                    plugin: self.plugin.clone(),
+                    detail: "audio effect plugin cannot run process_v2".to_string(),
                 });
             }
         };

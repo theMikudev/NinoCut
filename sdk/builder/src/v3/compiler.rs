@@ -1,16 +1,17 @@
-//! WAT generation for the v3 effect DSL (`ninocut.effect/v2`).
+//! WAT generation for the v3 effect DSL (`ninocut.effect/v2` and
+//! `ninocut.audio-effect/v1`).
 
 use std::fmt::Write as _;
 
 use super::ast::PassFormat;
 use super::parser::parse_program;
 use super::typecheck::{
-    typecheck, BuiltinFn, InputRef, ParamLoad, TypedExpr, TypedExprKind, TypedProgram, TypedStmt,
-    TypedTarget, VType, VarRef,
+    typecheck, typecheck_audio, BuiltinFn, InputRef, ParamLoad, TypedAudioProgram, TypedBuffer,
+    TypedExpr, TypedExprKind, TypedFunction, TypedProgram, TypedStmt, TypedTarget, VType, VarRef,
 };
-use super::wat_helpers::{CORE_WAT, MATH_WAT, RUNTIME_WAT};
+use super::wat_helpers::{AUDIO_WAT, CORE_WAT, MATH_WAT, RUNTIME_WAT};
 use crate::compiler::CompiledShader;
-use crate::dsl::{DslError};
+use crate::dsl::DslError;
 use crate::error::BuildError;
 use crate::metadata::EffectMetadata;
 
@@ -26,12 +27,31 @@ fn dsl_error(error: DslError) -> BuildError {
     )
 }
 
-/// Parses, type-checks, and compiles DSL v3 source into a `ninocut.effect/v2` module.
+/// Parses, type-checks, and compiles DSL v3 source into a `ninocut.effect/v2`
+/// module for image manifests or a `ninocut.audio-effect/v1` module for audio
+/// manifests.
 pub fn compile_v3(source: &str, metadata: &EffectMetadata) -> Result<CompiledShader, BuildError> {
+    if metadata.media.is_audio() {
+        return compile_audio_v3(source, metadata);
+    }
     let program = parse_program(source).map_err(dsl_error)?;
     let typed = typecheck(&program, metadata).map_err(dsl_error)?;
     let mut compiler = Compiler::new(&typed, metadata);
     let wat = compiler.generate();
+    compile_wat(wat, typed.total_statements, typed.total_locals)
+}
+
+/// Parses, type-checks, and compiles an audio DSL v3 source into a
+/// `ninocut.audio-effect/v1` module.
+pub fn compile_audio_v3(source: &str, metadata: &EffectMetadata) -> Result<CompiledShader, BuildError> {
+    let program = parse_program(source).map_err(dsl_error)?;
+    let typed = typecheck_audio(&program, metadata).map_err(dsl_error)?;
+    let mut compiler = Compiler::new_audio(&typed, metadata);
+    let wat = compiler.generate();
+    compile_wat(wat, typed.total_statements, typed.total_locals)
+}
+
+fn compile_wat(wat: String, statements: usize, locals: usize) -> Result<CompiledShader, BuildError> {
     let wasm = wat::parse_str(&wat).map_err(|error| {
         BuildError::at(
             "compile_error",
@@ -44,8 +64,8 @@ pub fn compile_v3(source: &str, metadata: &EffectMetadata) -> Result<CompiledSha
     Ok(CompiledShader {
         wat,
         wasm,
-        statements: typed.total_statements,
-        locals: typed.total_locals,
+        statements,
+        locals,
     })
 }
 
@@ -105,9 +125,13 @@ struct Layout {
 
 impl Layout {
     fn new(program: &TypedProgram, metadata: &EffectMetadata) -> Self {
-        let mut buffers = Vec::with_capacity(program.buffers.len());
+        Self::from_buffers(&program.buffers, metadata)
+    }
+
+    fn from_buffers(buffers_decl: &[TypedBuffer], metadata: &EffectMetadata) -> Self {
+        let mut buffers = Vec::with_capacity(buffers_decl.len());
         let mut cursor = RESERVED_BYTES;
-        for buffer in &program.buffers {
+        for buffer in buffers_decl {
             buffers.push(BufferLayout {
                 base: cursor,
                 size: buffer.size,
@@ -147,8 +171,13 @@ fn wat_data_escape(bytes: &[u8]) -> String {
     out
 }
 
+enum ProgramRef<'a> {
+    Image(&'a TypedProgram),
+    Audio(&'a TypedAudioProgram),
+}
+
 struct Compiler<'a> {
-    program: &'a TypedProgram,
+    program: ProgramRef<'a>,
     metadata: &'a EffectMetadata,
     layout: Layout,
     out: String,
@@ -159,7 +188,18 @@ impl<'a> Compiler<'a> {
     fn new(program: &'a TypedProgram, metadata: &'a EffectMetadata) -> Self {
         let layout = Layout::new(program, metadata);
         Self {
-            program,
+            program: ProgramRef::Image(program),
+            metadata,
+            layout,
+            out: String::new(),
+            label_counter: 0,
+        }
+    }
+
+    fn new_audio(program: &'a TypedAudioProgram, metadata: &'a EffectMetadata) -> Self {
+        let layout = Layout::from_buffers(&program.buffers, metadata);
+        Self {
+            program: ProgramRef::Audio(program),
             metadata,
             layout,
             out: String::new(),
@@ -174,9 +214,13 @@ impl<'a> Compiler<'a> {
     }
 
     fn generate(&mut self) -> String {
-        let minimum_bytes = self.layout.heap_start.max(65536);
-        let pages = (minimum_bytes.saturating_add(65535)) / 65536;
-        let pages = pages.max(1);
+        match self.program {
+            ProgramRef::Image(program) => self.generate_image(program),
+            ProgramRef::Audio(program) => self.generate_audio(program),
+        }
+    }
+
+    fn emit_memory_and_data(&mut self, pages: usize) {
         self.out.push_str("(module\n");
         let _ = writeln!(self.out, "  (memory (export \"memory\") {pages})");
         if !self.layout.default_bytes.is_empty() {
@@ -187,6 +231,13 @@ impl<'a> Compiler<'a> {
                 wat_data_escape(&self.layout.default_bytes)
             );
         }
+    }
+
+    fn generate_image(&mut self, program: &'a TypedProgram) -> String {
+        let minimum_bytes = self.layout.heap_start.max(65536);
+        let pages = (minimum_bytes.saturating_add(65535)) / 65536;
+        let pages = pages.max(1);
+        self.emit_memory_and_data(pages);
         let heap_start = self.layout.heap_start;
         let _ = writeln!(self.out, "  (global $sp (mut i32) (i32.const {heap_start}))");
         self.out.push_str("  (global $top (mut i32) (i32.const 0))\n");
@@ -205,7 +256,7 @@ impl<'a> Compiler<'a> {
         for channel in ["$cur_r", "$cur_g", "$cur_b", "$cur_a"] {
             let _ = writeln!(self.out, "  (global {channel} (mut f32) (f32.const 0))");
         }
-        let intermediate = self.program.passes.len().saturating_sub(1);
+        let intermediate = program.passes.len().saturating_sub(1);
         for pass in 0..intermediate {
             let _ = writeln!(
                 self.out,
@@ -220,8 +271,43 @@ impl<'a> Compiler<'a> {
         self.out.push_str(CORE_WAT);
         self.out.push_str(MATH_WAT);
         self.out.push_str(RUNTIME_WAT);
-        self.emit_user_functions();
-        self.emit_process();
+        let functions = program.functions.clone();
+        self.emit_user_functions(&functions);
+        self.emit_process_image(program);
+        self.out.push_str(")\n");
+        std::mem::take(&mut self.out)
+    }
+
+    fn generate_audio(&mut self, program: &'a TypedAudioProgram) -> String {
+        let minimum_bytes = self.layout.heap_start.max(65536);
+        let pages = (minimum_bytes.saturating_add(65535)) / 65536;
+        let pages = pages.max(1);
+        self.emit_memory_and_data(pages);
+        let heap_start = self.layout.heap_start;
+        let _ = writeln!(self.out, "  (global $sp (mut i32) (i32.const {heap_start}))");
+        self.out.push_str("  (global $top (mut i32) (i32.const 0))\n");
+        self.out.push_str("  (global $ctx (mut i32) (i32.const 0))\n");
+        self.out.push_str("  (global $params_ptr (mut i32) (i32.const 0))\n");
+        self.out.push_str("  (global $params_len (mut i32) (i32.const 0))\n");
+        self.out.push_str("  (global $inputs_ptr (mut i32) (i32.const 0))\n");
+        self.out.push_str("  (global $input_count (mut i32) (i32.const 0))\n");
+        self.out.push_str("  (global $sample_rate (mut i32) (i32.const 0))\n");
+        self.out.push_str("  (global $channels (mut i32) (i32.const 0))\n");
+        self.out.push_str("  (global $frames (mut i32) (i32.const 0))\n");
+        self.out.push_str("  (global $in_ptr (mut i32) (i32.const 0))\n");
+        self.out.push_str("  (global $in_len (mut i32) (i32.const 0))\n");
+        self.out.push_str("  (global $frame_idx (mut i32) (i32.const 0))\n");
+        self.out.push_str("  (global $channel_idx (mut i32) (i32.const 0))\n");
+        self.out.push_str("  (global $sample (mut f32) (f32.const 0))\n");
+        self.out.push_str("  (global $out (mut f32) (f32.const 0))\n");
+        self.emit_allocator(heap_start);
+        self.out.push_str(CORE_WAT);
+        self.out.push_str(MATH_WAT);
+        self.out.push_str(RUNTIME_WAT);
+        self.out.push_str(AUDIO_WAT);
+        let functions = program.functions.clone();
+        self.emit_user_functions(&functions);
+        self.emit_process_audio(program);
         self.out.push_str(")\n");
         std::mem::take(&mut self.out)
     }
@@ -301,8 +387,7 @@ impl<'a> Compiler<'a> {
         );
     }
 
-    fn emit_user_functions(&mut self) {
-        let functions = self.program.functions.clone();
+    fn emit_user_functions(&mut self, functions: &[TypedFunction]) {
         for (index, function) in functions.iter().enumerate() {
             let _ = write!(self.out, "  (func $uf{index}");
             for (param, _) in function.params.iter().enumerate() {
@@ -374,6 +459,38 @@ impl<'a> Compiler<'a> {
                 }
                 VarRef::Fps => {
                     self.out.push_str("(if (result f32) (i32.eqz (i32.load offset=44 (global.get $ctx))) (then (f32.const 0)) (else (f32.div (f32.convert_i32_u (i32.load offset=40 (global.get $ctx))) (f32.convert_i32_u (i32.load offset=44 (global.get $ctx))))))");
+                }
+                VarRef::AudioSample => {
+                    self.out.push_str("(global.get $sample)");
+                }
+                VarRef::AudioOut => {
+                    self.out.push_str("(global.get $out)");
+                }
+                VarRef::AudioChannel => {
+                    self.out
+                        .push_str("(f32.convert_i32_u (global.get $channel_idx))");
+                }
+                VarRef::AudioChannels => {
+                    self.out
+                        .push_str("(f32.convert_i32_u (global.get $channels))");
+                }
+                VarRef::AudioIndex => {
+                    self.out
+                        .push_str("(f32.convert_i32_u (global.get $frame_idx))");
+                }
+                VarRef::AudioFrames => {
+                    self.out
+                        .push_str("(f32.convert_i32_u (global.get $frames))");
+                }
+                VarRef::AudioSampleRate => {
+                    self.out
+                        .push_str("(f32.convert_i32_u (global.get $sample_rate))");
+                }
+                VarRef::AudioTime => {
+                    self.out.push_str("(f32.div (f32.convert_i32_u (global.get $frame_idx)) (f32.convert_i32_u (global.get $sample_rate)))");
+                }
+                VarRef::AudioDuration => {
+                    self.out.push_str("(f32.div (f32.convert_i32_u (global.get $frames)) (f32.convert_i32_u (global.get $sample_rate)))");
                 }
             },
             TypedExprKind::ParamField {
@@ -532,6 +649,13 @@ impl<'a> Compiler<'a> {
                 self.out.push(' ');
                 self.emit_f32_to_i32(wrap, pass);
                 let _ = write!(self.out, " (i32.const {channel}))");
+            }
+            TypedExprKind::InputAt { channel, frame } => {
+                self.out.push_str("(call $input_at ");
+                self.emit_expr(channel, pass);
+                self.out.push(' ');
+                self.emit_expr(frame, pass);
+                self.out.push(')');
             }
             TypedExprKind::DataU8 { desc_index, index } => {
                 let _ = write!(self.out, "(call $data_u8 (i32.const {desc_index}) ");
@@ -839,6 +963,21 @@ impl<'a> Compiler<'a> {
                     }
                 }
             }
+            TypedTarget::AudioOut => match op_instruction {
+                None => {
+                    self.out.push_str("(global.set $out ");
+                    self.emit_expr(value, Some(pass));
+                    self.out.push_str(")\n");
+                }
+                Some(instruction) => {
+                    let _ = write!(
+                        self.out,
+                        "(global.set $out ({instruction} (global.get $out) "
+                    );
+                    self.emit_expr(value, Some(pass));
+                    self.out.push_str("))\n");
+                }
+            },
             TypedTarget::Buffer { buffer, index } => {
                 let layout = &self.layout.buffers[*buffer];
                 let base = layout.base;
@@ -874,15 +1013,15 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    fn emit_process(&mut self) {
-        let last_index = self.program.passes.len().saturating_sub(1);
+    fn emit_process_image(&mut self, program: &'a TypedProgram) {
+        let last_index = program.passes.len().saturating_sub(1);
         self.out
             .push_str("  (func $process_v2 (export \"process_v2\") (param $ctx_ptr i32) (result i32)\n");
         self.out.push_str("    (local $out_ptr i32)\n");
         self.out.push_str("    (local $out_len i64)\n");
         self.out.push_str("    (local $pixels i64)\n");
         self.out.push_str("    (local $scratch i32)\n");
-        for (pass_index, pass) in self.program.passes.iter().enumerate() {
+        for (pass_index, pass) in program.passes.iter().enumerate() {
             for (local_index, ty) in pass.local_types.iter().enumerate() {
                 let _ = writeln!(
                     self.out,
@@ -951,7 +1090,7 @@ impl<'a> Compiler<'a> {
         }
 
         // Pixel count and output allocation.
-        let output_format = self.program.output;
+        let output_format = program.output;
         let output_bpp = format_bytes_per_pixel(output_format);
         self.out.push_str("    (local.set $pixels (i64.mul (i64.extend_i32_u (global.get $width)) (i64.extend_i32_u (global.get $height))))\n");
         let _ = writeln!(
@@ -961,8 +1100,8 @@ impl<'a> Compiler<'a> {
 
         // Allocate intermediate pass buffers.
         for pass_index in 0..last_index {
-            let bpp = format_bytes_per_pixel(self.program.passes[pass_index].format);
-            let cleanup = self.pass_cleanup_code(pass_index);
+            let bpp = format_bytes_per_pixel(program.passes[pass_index].format);
+            let cleanup = self.pass_cleanup_code(program, pass_index);
             let _ = writeln!(
                 self.out,
                 "    (if (i64.gt_u (i64.mul (local.get $pixels) (i64.const {bpp})) (i64.const 2147483647)) (then {cleanup} (call $fail (i32.const 2)) (return (i32.const 0))))"
@@ -978,13 +1117,13 @@ impl<'a> Compiler<'a> {
             let _ = writeln!(
                 self.out,
                 "    (global.set $pass{pass_index}_fmt (i32.const {}))",
-                format_code(self.program.passes[pass_index].format)
+                format_code(program.passes[pass_index].format)
             );
         }
 
         // Render each pass.
-        for pass_index in 0..self.program.passes.len() {
-            let pass = &self.program.passes[pass_index];
+        for pass_index in 0..program.passes.len() {
+            let pass = &program.passes[pass_index];
             let is_final = pass.is_final;
             let pass_format = pass.format;
             let shift = if pass_format == PassFormat::Rgba8 { 2 } else { 4 };
@@ -1020,7 +1159,7 @@ impl<'a> Compiler<'a> {
 
         // Free intermediate pass buffers.
         for pass_index in (0..last_index).rev() {
-            let bpp = format_bytes_per_pixel(self.program.passes[pass_index].format);
+            let bpp = format_bytes_per_pixel(program.passes[pass_index].format);
             let _ = writeln!(
                 self.out,
                 "    (call $dealloc (global.get $pass{pass_index}_ptr) (i32.wrap_i64 (i64.mul (local.get $pixels) (i64.const {bpp}))))"
@@ -1035,10 +1174,120 @@ impl<'a> Compiler<'a> {
         );
     }
 
-    fn pass_cleanup_code(&self, current_pass: usize) -> String {
+    fn emit_process_audio(&mut self, program: &'a TypedAudioProgram) {
+        self.out
+            .push_str("  (func $process_audio (export \"process_audio\") (param $ctx_ptr i32) (result i32)\n");
+        self.out.push_str("    (local $out_ptr i32)\n");
+        self.out.push_str("    (local $out_len i64)\n");
+        self.out.push_str("    (local $samples i64)\n");
+        self.out.push_str("    (local $scratch i32)\n");
+        for (local_index, ty) in program.local_types.iter().enumerate() {
+            let _ = writeln!(
+                self.out,
+                "    (local $l0_{local_index} {})",
+                ty.wasm_type()
+            );
+        }
+
+        // Context validation: status 1 for any malformed context.
+        let fail_1 = "      (then (call $fail (i32.const 1)) (return (i32.const 0))))\n";
+        let mut validation = String::new();
+        validation.push_str("    (if (i32.eqz (local.get $ctx_ptr))");
+        validation.push_str(fail_1);
+        validation.push_str("    (if (i32.gt_u (local.get $ctx_ptr) (i32.sub (i32.shl (memory.size) (i32.const 16)) (i32.const 64)))");
+        validation.push_str(fail_1);
+        validation.push_str("    (if (i32.ne (i32.load offset=0 (local.get $ctx_ptr)) (i32.const 1))");
+        validation.push_str(fail_1);
+        validation.push_str("    (if (i32.ne (i32.load offset=4 (local.get $ctx_ptr)) (i32.const 0))");
+        validation.push_str(fail_1);
+        validation.push_str("    (global.set $sample_rate (i32.load offset=8 (local.get $ctx_ptr)))\n");
+        validation.push_str("    (if (i32.lt_u (global.get $sample_rate) (i32.const 8000))");
+        validation.push_str(fail_1);
+        validation.push_str("    (if (i32.gt_u (global.get $sample_rate) (i32.const 192000))");
+        validation.push_str(fail_1);
+        validation.push_str("    (global.set $channels (i32.load offset=12 (local.get $ctx_ptr)))\n");
+        validation.push_str("    (if (i32.eqz (global.get $channels))");
+        validation.push_str(fail_1);
+        validation.push_str("    (if (i32.gt_u (global.get $channels) (i32.const 8))");
+        validation.push_str(fail_1);
+        validation.push_str("    (global.set $frames (i32.load offset=16 (local.get $ctx_ptr)))\n");
+        validation.push_str("    (if (i32.eqz (global.get $frames))");
+        validation.push_str(fail_1);
+        validation.push_str("    (global.set $params_ptr (i32.load offset=20 (local.get $ctx_ptr)))\n");
+        validation.push_str("    (global.set $params_len (i32.load offset=24 (local.get $ctx_ptr)))\n");
+        validation.push_str("    (global.set $in_ptr (i32.load offset=28 (local.get $ctx_ptr)))\n");
+        validation.push_str("    (global.set $in_len (i32.load offset=32 (local.get $ctx_ptr)))\n");
+        validation.push_str("    (if (i32.gt_u (global.get $params_len) (i32.const 1048576))");
+        validation.push_str(fail_1);
+        validation.push_str("    (if (i32.and (i32.ne (global.get $params_len) (i32.const 0)) (i32.eqz (global.get $params_ptr)))");
+        validation.push_str(fail_1);
+        validation.push_str("    (if (i32.eqz (global.get $in_ptr))");
+        validation.push_str(fail_1);
+        validation.push_str("    (if (i64.ne (i64.extend_i32_u (global.get $in_len)) (i64.mul (i64.mul (i64.extend_i32_u (global.get $frames)) (i64.extend_i32_u (global.get $channels))) (i64.const 4)))");
+        validation.push_str(fail_1);
+        for offset in [36usize, 40, 44, 48, 52, 56, 60] {
+            let _ = write!(
+                validation,
+                "    (if (i32.ne (i32.load offset={offset} (local.get $ctx_ptr)) (i32.const 0))"
+            );
+            validation.push_str(fail_1);
+        }
+        validation.push_str("    (global.set $ctx (local.get $ctx_ptr))\n");
+        self.out.push_str(&validation);
+
+        // Buffers are zeroed once per call, not per sample.
+        if self.layout.buffer_bytes_end > RESERVED_BYTES {
+            let end = self.layout.buffer_bytes_end;
+            let _ = writeln!(
+                self.out,
+                "    (local.set $scratch (i32.const {RESERVED_BYTES}))\n    (block $zero_done (loop $zero_loop (br_if $zero_done (i32.ge_u (local.get $scratch) (i32.const {end}))) (i32.store (local.get $scratch) (i32.const 0)) (local.set $scratch (i32.add (local.get $scratch) (i32.const 4))) (br $zero_loop)))"
+            );
+        }
+
+        // Allocate the interleaved output buffer (status 2 on overflow/alloc failure).
+        self.out.push_str("    (local.set $samples (i64.mul (i64.extend_i32_u (global.get $frames)) (i64.extend_i32_u (global.get $channels))))\n");
+        self.out.push_str("    (local.set $out_len (i64.mul (local.get $samples) (i64.const 4)))\n");
+        self.out.push_str("    (if (i64.gt_u (local.get $out_len) (i64.const 2147483647)) (then (call $fail (i32.const 2)) (return (i32.const 0))))\n");
+        self.out.push_str("    (local.set $out_ptr (call $alloc (i32.wrap_i64 (local.get $out_len))))\n");
+        self.out.push_str("    (if (i32.eqz (local.get $out_ptr)) (then (call $fail (i32.const 2)) (return (i32.const 0))))\n");
+
+        // Loop frames then channels; each sample starts with out = sample.
+        self.out.push_str("    (global.set $frame_idx (i32.const 0))\n");
+        self.out.push_str("    (block $frames_done\n      (loop $frame_loop\n");
+        self.out.push_str("        (br_if $frames_done (i32.ge_u (global.get $frame_idx) (global.get $frames)))\n");
+        self.out.push_str("        (global.set $channel_idx (i32.const 0))\n");
+        self.out.push_str("        (block $channels_done\n          (loop $channel_loop\n");
+        self.out.push_str("            (br_if $channels_done (i32.ge_u (global.get $channel_idx) (global.get $channels)))\n");
+        self.out.push_str("            (local.set $scratch (i32.add (global.get $in_ptr) (i32.shl (i32.add (i32.mul (global.get $frame_idx) (global.get $channels)) (global.get $channel_idx)) (i32.const 2))))\n");
+        self.out.push_str("            (global.set $sample (f32.load (local.get $scratch)))\n");
+        self.out.push_str("            (global.set $out (global.get $sample))\n");
+        let statements = program.statements.clone();
+        for statement in &statements {
+            self.emit_stmt(statement, 0);
+        }
+        self.out.push_str("            (local.set $scratch (i32.add (local.get $out_ptr) (i32.shl (i32.add (i32.mul (global.get $frame_idx) (global.get $channels)) (global.get $channel_idx)) (i32.const 2))))\n");
+        self.out.push_str("            (f32.store (local.get $scratch) (global.get $out))\n");
+        self.out.push_str("            (global.set $channel_idx (i32.add (global.get $channel_idx) (i32.const 1)))\n");
+        self.out.push_str("            (br $channel_loop)))\n");
+        self.out.push_str("        (global.set $frame_idx (i32.add (global.get $frame_idx) (i32.const 1)))\n");
+        self.out.push_str("        (br $frame_loop)))\n");
+
+        // Result descriptor at guest offset 0..32.
+        self.out.push_str("    (i32.store offset=0 (i32.const 0) (i32.const 0))\n");
+        self.out.push_str("    (i32.store offset=4 (i32.const 0) (local.get $out_ptr))\n");
+        self.out.push_str("    (i32.store offset=8 (i32.const 0) (i32.wrap_i64 (local.get $out_len)))\n");
+        self.out.push_str("    (i32.store offset=12 (i32.const 0) (global.get $channels))\n");
+        self.out.push_str("    (i32.store offset=16 (i32.const 0) (global.get $frames))\n");
+        self.out.push_str("    (i32.store offset=20 (i32.const 0) (i32.const 0))\n");
+        self.out.push_str("    (i32.store offset=24 (i32.const 0) (i32.const 0))\n");
+        self.out.push_str("    (i32.store offset=28 (i32.const 0) (i32.const 0))\n");
+        self.out.push_str("    (i32.const 0))\n");
+    }
+
+    fn pass_cleanup_code(&self, program: &TypedProgram, current_pass: usize) -> String {
         let mut code = String::new();
         for pass_index in 0..current_pass {
-            let bpp = format_bytes_per_pixel(self.program.passes[pass_index].format);
+            let bpp = format_bytes_per_pixel(program.passes[pass_index].format);
             let _ = write!(
                 code,
                 "(call $dealloc (global.get $pass{pass_index}_ptr) (i32.wrap_i64 (i64.mul (local.get $pixels) (i64.const {bpp})))) "

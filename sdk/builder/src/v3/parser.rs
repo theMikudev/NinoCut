@@ -1,8 +1,8 @@
 //! Recursive-descent parser for the v3 effect DSL.
 
 use super::ast::{
-    AssignOp, AssignTarget, BinaryOp, Block, BufferDecl, Expr, ExprKind, FunctionDecl, PassDecl,
-    PassFormat, Program, Stmt, UnaryOp,
+    AssignOp, AssignTarget, AudioDecl, BinaryOp, Block, BufferDecl, Expr, ExprKind, FunctionDecl,
+    PassDecl, PassFormat, Program, Stmt, UnaryOp,
 };
 use super::lexer::{tokenize, Token, TokenKind};
 use crate::dsl::DslError;
@@ -103,6 +103,7 @@ impl Parser {
         let mut buffers = Vec::new();
         let mut functions = Vec::new();
         let mut passes = Vec::new();
+        let mut audio = None;
 
         loop {
             match self.current_kind() {
@@ -229,11 +230,28 @@ impl Parser {
                         column,
                     });
                 }
+                TokenKind::Audio => {
+                    let (line, column) = self.current_position();
+                    self.bump();
+                    if audio.is_some() {
+                        return Err(DslError::new(
+                            "only one `audio` block is allowed",
+                            line,
+                            column,
+                        ));
+                    }
+                    let block = self.parse_block()?;
+                    audio = Some(AudioDecl {
+                        statements: block.statements,
+                        line,
+                        column,
+                    });
+                }
                 other => {
                     let (line, column) = self.current_position();
                     return Err(DslError::new(
                         format!(
-                            "expected top-level declaration (`output`, `buffer`, `fn`, `pass`, `shader`), found {}",
+                            "expected top-level declaration (`output`, `buffer`, `fn`, `pass`, `shader`, `audio`), found {}",
                             other.describe()
                         ),
                         line,
@@ -248,6 +266,7 @@ impl Parser {
             buffers,
             functions,
             passes,
+            audio,
         })
     }
 

@@ -30,8 +30,9 @@ pub mod suite;
 pub mod wasm;
 
 pub use manifest::{
-    blake3_hex, validate_skill_bytes, validate_skill_path, validate_wasm_header, EffectMetadata,
-    EffectParam, EffectParams, InputRole, InputSpec, OutputDimensions, OutputFormat, OutputSpec,
+    blake3_hex, validate_skill_bytes, validate_skill_path, validate_wasm_header, EffectMedia,
+    EffectMetadata, EffectParam, EffectParams, InputRole, InputSpec, OutputDimensions,
+    OutputFormat, OutputSpec,
     PluginManifest, PresetSpec, EFFECT_PARAM_TYPE_FLOAT, MAX_EFFECT_INPUTS, MAX_EFFECT_PARAMS,
     MAX_EFFECT_PARAMS_V3, MAX_METADATA_BYTES, MAX_PARAM_BLOB_BYTES, MAX_SKILLS,
     MAX_SKILL_FILE_BYTES, MAX_SKILL_TOTAL_BYTES, PLUGIN_SCHEMA, PLUGIN_SCHEMA_V3,
@@ -58,10 +59,14 @@ pub use suite::{
 };
 #[cfg(feature = "wasm")]
 pub use wasm::{
-    EffectFrameContext, EffectInput, EffectInputV2, EffectLimits, EffectNamedInput,
-    EffectNamedInputData, EffectOutput, HostError, WasmEffect, WasmHost, COLOR_SPACE_DISPLAY_SRGB,
-    COLOR_SPACE_LINEAR_SRGB, EFFECT_ABI_NAME, EFFECT_ABI_NAME_V2, EFFECT_ABI_VERSION,
-    EFFECT_ABI_VERSION_V2, OUTPUT_FORMAT_RGBA32F, OUTPUT_FORMAT_RGBA8,
+    AudioEffectInput, AudioEffectOutput, EffectFrameContext, EffectInput, EffectInputV2,
+    EffectLimits, EffectNamedInput, EffectNamedInputData, EffectOutput, HostError, WasmEffect,
+    WasmHost, AUDIO_CONTEXT_SIZE, AUDIO_EFFECT_ABI_NAME, AUDIO_EFFECT_ABI_VERSION,
+    AUDIO_FORMAT_INTERLEAVED_F32, AUDIO_RESULT_DESCRIPTOR_SIZE, COLOR_SPACE_DISPLAY_SRGB,
+    COLOR_SPACE_LINEAR_SRGB, CONTEXT_SIZE_AUDIO, CONTEXT_SIZE_V2, EFFECT_ABI_NAME,
+    EFFECT_ABI_NAME_AUDIO, EFFECT_ABI_NAME_V2, EFFECT_ABI_VERSION, EFFECT_ABI_VERSION_AUDIO,
+    EFFECT_ABI_VERSION_V2, EXPORT_PROCESS_AUDIO, OUTPUT_FORMAT_RGBA32F, OUTPUT_FORMAT_RGBA8,
+    RESULT_DESCRIPTOR_SIZE_AUDIO, RESULT_DESCRIPTOR_SIZE_V2,
 };
 
 pub type PluginResult<T> = Result<T, PluginError>;

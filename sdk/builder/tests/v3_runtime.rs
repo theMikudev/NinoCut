@@ -345,7 +345,7 @@ impl Harness {
 
 fn metadata_json(params_json: &str, inputs_json: &str) -> String {
     format!(
-        r#"{{"schema":"ninocut.plugin/v3","id":"com.example.test","name":"Test","type":"effect","effect":{{"name":"Test","params":{params_json},"inputs":{inputs_json},"output":{{"formats":["rgba8","rgba32f"]}}}}}}"#
+        r#"{{"schema":"ninocut.plugin/v3","id":"com.example.test","name":"Test","type":"effect","effect":{{"name":"Test","media":"image","params":{params_json},"inputs":{inputs_json},"output":{{"formats":["rgba8","rgba32f"]}}}}}}"#
     )
 }
 

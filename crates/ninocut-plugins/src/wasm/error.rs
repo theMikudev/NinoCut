@@ -25,6 +25,8 @@ pub enum HostError {
     UnsupportedImport { module: String, name: String },
     /// The guest does not implement the documented ABI correctly.
     Abi { plugin: String, detail: String },
+    /// The caller invoked an effect through an entrypoint for another media kind.
+    WrongMedia { plugin: String, detail: String },
     /// The guest reported a non-zero status in its result descriptor.
     GuestFailure { plugin: String, status: u32 },
     /// The guest trapped (out of bounds, unreachable, stack overflow, ...).
@@ -58,6 +60,7 @@ impl HostError {
             Self::Manifest(_) => "plugin.manifest",
             Self::UnsupportedImport { .. } => "plugin.unsupported_import",
             Self::Abi { .. } => "plugin.abi",
+            Self::WrongMedia { .. } => "plugin.wrong_media",
             Self::GuestFailure { .. } => "plugin.guest_failure",
             Self::Trap { .. } => "plugin.trap",
             Self::FuelExhausted { .. } => "plugin.fuel_exhausted",
@@ -89,6 +92,9 @@ impl fmt::Display for HostError {
             ),
             Self::Abi { plugin, detail } => {
                 write!(formatter, "plugin `{plugin}` violates the effect ABI: {detail}")
+            }
+            Self::WrongMedia { plugin, detail } => {
+                write!(formatter, "plugin `{plugin}` has the wrong media kind: {detail}")
             }
             Self::GuestFailure { plugin, status } => write!(
                 formatter,
