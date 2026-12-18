@@ -34,3 +34,5 @@ current design; superseding records must reference the one they replace.
 | 0031 | Codec/container profile completion and maintainable hardware codec framework |
 | 0032 | M28 renderer GPU region path, Linux software-Vulkan CI, and 3D GPU visibility counters |
 | 0033 | SDK v3 output dimensions/bounds and custom-sized plugin output |
+| 0034 | Persistent plugin state for temporal/simulation effects |
+| 0035 | Node/layer plugin effects (per-node WASM effects) |

@@ -1,6 +1,7 @@
 # Internal security audit
 
-Date: 2026-12-15 (revised 2026-12-17 for M22 plugin marketplace/SDK)
+Date: 2026-12-15 (revised 2026-12-17 for M22 plugin marketplace/SDK; revised
+2026-12-18 for M28 audio/state/node plugin effects, codecs, and hardware framework)
 Scope: repository source, CLI surface, plugins, install/update, daemon, native
 media codecs, bundled offline AI inference, and font payloads. This is an
 internal review, not an independent audit.
@@ -22,16 +23,32 @@ verified by SHA-256 before execution.
   `ninocut.plugin/v3` (optional `effect.media` `image`/`audio` default image;
   image ABI v2 with typed/animatable params, inputs, output, presets; audio ABI
   `ninocut.audio-effect/v1` with `process_audio`, interleaved f32 1-8 channels
-  8000-192000 Hz, 64-byte context/32-byte result descriptor validation, finite
-  samples, `max_audio_samples` default 16,000,000 valid 1..=64,000,000; audio
-  manifests reject `effect.inputs` and ignore `effect.output`; bounded
-  `SKILL.md` skills), each with `type: "effect"` and exactly one effect, and
-  run in wasmtime with an empty-allowlist linker; only
-  `env.ninocut_trace(i32,i32)` is linked; memory/table/module/input/total-input/
-  output/params/stack/fuel limits apply. Audio plugins add no ambient
-  filesystem, network, process, clock, randomness, or capability grants; the
-  CLI audio-effect conversion (`round(clamp(x,-1,1)*32767)` to PCM16 WAV) and
-  render `--audio-effect-plugin` path (MP4/WebM with audio, applied once in the
+  8000-192000 Hz, 96-byte context (including state fields at offsets 64/68/72)/
+  32-byte result descriptor validation, finite samples, `max_audio_samples`
+  default 16,000,000 valid 1..=64,000,000; audio manifests reject
+  `effect.inputs` and ignore `effect.output`; bounded `SKILL.md` skills),
+  each with `type: "effect"` and exactly one effect, and run in wasmtime with
+  an empty-allowlist linker; only `env.ninocut_trace(i32,i32)` is linked;
+  memory/table/module/input/total-input/output/params/state/stack/fuel limits
+  apply. Optional persistent v3 state `effect.state_bytes` (max 1,048,576
+  bytes) is per `WasmEffect` instance, zero-initialized on load, retained
+  after image/audio calls returning guest status 0, cleared by `reset_state`, copied
+  through guest `alloc` at context offsets 64/68/72 with a `fresh_zero` flag,
+  allocated after inputs/params and freed before them in reverse order, and
+  kept unchanged on non-zero guest status, host state/descriptor read failure,
+  or trap (traps poison the instance); legacy v2 rejects state/media. Per-node plugin effects
+  (ADR 0035) store additive scene `plugin_effects` (NodeId plugin id, static
+  JSON object params, enabled, padding finite 0..=1024 target pixels) managed
+  by `node plugin-effect add/update/remove/list`; enabled attachments are
+  validated/loaded through the CPU plugin host (image effects only, RGBA8
+  same-size output, no keyframes/extra inputs/prev-next, typed errors with
+  node id), applied on bounded node scratch regions, cache one instance per
+  plugin/node/effect across sequential frames, force CPU rendering with
+  `gpu_cpu_fallback` on GPU, and render as `effect.plugin` `raster_fallback`
+  tiles in HTML export. Audio plugins add no ambient filesystem, network,
+  process, clock, randomness, or capability grants; the CLI audio-effect
+  conversion (`round(clamp(x,-1,1)*32767)` to PCM16 WAV) and render
+  `--audio-effect-plugin` path (MP4/WebM with audio, applied once in the
   parent before normalize/mastering) keep session containment, atomic output,
   and typed errors. Native DLL plugins, web plugins, and plugin
   capability/permission grants were removed in M22.

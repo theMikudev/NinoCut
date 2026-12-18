@@ -195,13 +195,22 @@ current release version.
   `ninocut.plugin/v3`/ABI v2 images (typed and animated parameters, presets,
   extra inputs, previous/next frame sampling, rgba8/rgba32f output, custom
   output dimensions/bounds via `output { format/width/height/offset_x/offset_y; }`
-  with manifest `output.dimensions = "custom"`, skills)
+  with manifest `output.dimensions = "custom"`, optional persistent
+  per-instance state via manifest `effect.state_bytes` + DSL
+  `state NAME[SIZE]` arrays with ABI context offsets 64/68/72 fresh flag,
+  reset, and sequential-frame retention, skills)
   and v3 audio effects (`effect.media = "audio"`, ABI
   `ninocut.audio-effect/v1` with `process_audio`, interleaved f32 1-8
   channels/8000-192000 Hz/`max_audio_samples` 16,000,000, audio DSL
-  `audio { ... }`, typed params/presets, `audio effect` CLI and render
+  `audio { ... }` including `state` arrays, typed params/presets,
+  `audio effect` CLI and render
   `--audio-effect-plugin/--audio-effect-params/--audio-effect-preset`
-  integration) plus legacy `ninocut.plugin/v2`/ABI v1 (image-only);
+  integration) plus legacy `ninocut.plugin/v2`/ABI v1 (image-only); per-node
+  image plugin attachments via scene `plugin_effects` and
+  `node plugin-effect add/update/remove/list` (static JSON params, enabled,
+  padding 0..=1024 target pixels, CPU host over bounded node scratch regions
+  with state cached per node/effect, GPU-to-CPU `gpu_cpu_fallback`, HTML
+  export `effect.plugin` raster fallback);
   GitHub-topic marketplace index refreshed
   hourly by workflow (with `official`/`suite` flags), hash-based local cache
   refresh, metadata and release discovery, version-pinned install/update, and
@@ -231,13 +240,14 @@ current release version.
   (enabled installed v3 plugins can add their own `SKILL.md` files to
   `--get-skills` output),
   with a zero-trial playbook (first commands, copy-paste workflow, decision
-  trees, exact error/exit-code table, common pitfalls), full M26 codec/audio/
-  render/GPU/animated-asset/user-font coverage, `font list`, `text measure`,
+  trees, exact error/exit-code table, common pitfalls), M28 codec/audio/
+  render/GPU/plugin/animated-asset/user-font coverage, `font list`, `text measure`,
   and `animation evaluate`, codec/render workflows, bulk authoring, precision
   JSON examples, and a complete capability-path index (including `codec.vp8`,
   `codec.av1`, `codec.hevc`, `codec.prores`, `codec.theora`, `codec.heaac`,
   `codec.hardware`, `audio.compose`, `audio.instruments`, `audio.master`,
-  `audio.effect`).
+  `audio.effect`, `node.plugin-effect.add`, `node.plugin-effect.update`,
+  `node.plugin-effect.remove`, and `node.plugin-effect.list`).
   Each release also attaches the bundled `skills/` tree as
   `NinoCut-<version>-skills.zip` and the plugin SDK as
   `NinoCut-<version>-plugin-sdk.zip`.

@@ -972,6 +972,75 @@ fn plugin_suite_documents_validate() {
 }
 
 #[test]
+fn plugin_v3_state_bytes_schema_validation() {
+    let v3_manifest = |state: Option<Value>| {
+        let mut effect = json!({
+            "name": "Stateful Effect",
+            "media": "image"
+        });
+        if let Some(state) = state {
+            effect["state_bytes"] = state;
+        }
+        json!({
+            "schema": "ninocut.plugin/v3",
+            "id": "com.example.stateful",
+            "name": "Stateful Effect",
+            "type": "effect",
+            "effect": effect
+        })
+    };
+    validate("plugin-manifest-v3", &v3_manifest(None));
+    validate("plugin-manifest-v3", &v3_manifest(Some(json!(0))));
+    validate("plugin-manifest-v3", &v3_manifest(Some(json!(64))));
+    validate("plugin-manifest-v3", &v3_manifest(Some(json!(1_048_576))));
+    assert!(
+        validate_document("plugin-manifest-v3", &v3_manifest(Some(json!(-1)))).is_err()
+    );
+    assert!(validate_document(
+        "plugin-manifest-v3",
+        &v3_manifest(Some(json!(1_048_577)))
+    )
+    .is_err());
+    assert!(
+        validate_document("plugin-manifest-v3", &v3_manifest(Some(json!("4")))).is_err()
+    );
+    let audio_state = json!({
+        "schema": "ninocut.plugin/v3",
+        "id": "com.example.audiostate",
+        "name": "Audio State",
+        "type": "effect",
+        "effect": {
+            "name": "Audio State",
+            "media": "audio",
+            "state_bytes": 16
+        }
+    });
+    validate("plugin-manifest-v3", &audio_state);
+    let suite = json!({
+        "schema": "ninocut.plugin-suite/v1",
+        "name": "State Suite",
+        "plugins": [
+            { "manifest": v3_manifest(Some(json!(16))) }
+        ]
+    });
+    validate("plugin-suite", &suite);
+    let mut suite_bad = suite.clone();
+    suite_bad["plugins"][0]["manifest"]["effect"]["state_bytes"] = json!(1_048_577);
+    assert!(validate_document("plugin-suite", &suite_bad).is_err());
+    let v2_with_state = json!({
+        "schema": "ninocut.plugin/v2",
+        "id": "com.example.legacy",
+        "name": "Legacy",
+        "type": "effect",
+        "effect": {
+            "name": "Legacy",
+            "state_bytes": 4
+        }
+    });
+    assert!(validate_document("plugin-manifest", &v2_with_state).is_err());
+}
+
+#[test]
 fn cli_envelopes_validate_for_success_and_failure() {
     let success = json!({
         "schema": CLI_SCHEMA,

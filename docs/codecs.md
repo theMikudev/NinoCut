@@ -1,7 +1,7 @@
 # NinoCut Native Codecs
 
 NinoCut owns its media pipeline in pure Rust (`ninocut-codec`, ADR 0010,
-ADR 0024, ADR 0025, and ADR 0026). There is no FFmpeg, C codec library, system
+ADR 0024, ADR 0025, ADR 0026, and ADR 0031). There is no FFmpeg, C codec library, system
 codec installation, network call, or external runtime. The only `unsafe` code
 is isolated in the `rav1d` AV1 decoder adapter (a pure-Rust port with a
 dav1d-compatible API) behind SAFETY-justified FFI-boundary blocks. Unsupported
