@@ -2036,6 +2036,13 @@ pub fn apply_animation_sample(node: &mut Node, sample: &AnimationSample) {
         match path {
             PropertyPath::GenericScalar(name) => {
                 if let AnimValue::Scalar { value } = value {
+                    if apply_plugin_effect_channel(
+                        name,
+                        PluginEffectAnimValue::Scalar(*value),
+                        &mut node.plugin_effects,
+                    ) {
+                        continue;
+                    }
                     if name.as_str() == "stroke.width" || name.as_str() == "stroke_width" {
                         apply_stroke_width_value(&mut node.material, *value);
                     } else {
@@ -2051,6 +2058,13 @@ pub fn apply_animation_sample(node: &mut Node, sample: &AnimationSample) {
             }
             PropertyPath::GenericColor(name) => {
                 if let AnimValue::Color { value } = value {
+                    if apply_plugin_effect_channel(
+                        name,
+                        PluginEffectAnimValue::Color(*value),
+                        &mut node.plugin_effects,
+                    ) {
+                        continue;
+                    }
                     let color = sanitize_animated_color(*value);
                     if name.as_str() == "stroke.color" {
                         apply_stroke_color_value(&mut node.material, color);
@@ -2065,7 +2079,32 @@ pub fn apply_animation_sample(node: &mut Node, sample: &AnimationSample) {
             }
             PropertyPath::GenericBool(name) => {
                 if let AnimValue::Bool { value } = value {
+                    if apply_plugin_effect_channel(
+                        name,
+                        PluginEffectAnimValue::Bool(*value),
+                        &mut node.plugin_effects,
+                    ) {
+                        continue;
+                    }
                     apply_generic_bool(name, *value, &mut node.masks);
+                }
+            }
+            PropertyPath::GenericVec2(name) => {
+                if let AnimValue::Vec2 { value } = value {
+                    apply_plugin_effect_channel(
+                        name,
+                        PluginEffectAnimValue::Vec2(*value),
+                        &mut node.plugin_effects,
+                    );
+                }
+            }
+            PropertyPath::GenericVec3(name) => {
+                if let AnimValue::Vec3 { value } = value {
+                    apply_plugin_effect_channel(
+                        name,
+                        PluginEffectAnimValue::Vec3(*value),
+                        &mut node.plugin_effects,
+                    );
                 }
             }
             PropertyPath::GenericTransform(name) => {
@@ -2085,6 +2124,107 @@ pub fn apply_animation_sample(node: &mut Node, sample: &AnimationSample) {
             _ => {}
         }
     }
+}
+
+enum PluginEffectAnimValue {
+    Scalar(f32),
+    Bool(bool),
+    Color(Color),
+    Vec2(Vec2),
+    Vec3(ninocut_core::Vec3),
+}
+
+fn valid_plugin_effect_param(name: &str) -> bool {
+    let mut characters = name.chars();
+    let Some(first) = characters.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
+}
+
+fn plugin_effect_scalar_json(value: f32) -> Option<serde_json::Value> {
+    if !value.is_finite() {
+        return None;
+    }
+    let number = f64::from(value);
+    if number.fract() == 0.0 && number >= i64::MIN as f64 && number <= i64::MAX as f64 {
+        Some(serde_json::Value::Number(serde_json::Number::from(
+            number as i64,
+        )))
+    } else {
+        serde_json::Number::from_f64(number).map(serde_json::Value::Number)
+    }
+}
+
+fn plugin_effect_param_json(value: PluginEffectAnimValue) -> Option<serde_json::Value> {
+    match value {
+        PluginEffectAnimValue::Scalar(value) => plugin_effect_scalar_json(value),
+        PluginEffectAnimValue::Bool(value) => Some(serde_json::Value::Bool(value)),
+        PluginEffectAnimValue::Color(color)
+            if color.r.is_finite()
+                && color.g.is_finite()
+                && color.b.is_finite()
+                && color.a.is_finite() =>
+        {
+            Some(serde_json::json!([
+                f64::from(color.r.clamp(0.0, 1.0)),
+                f64::from(color.g.clamp(0.0, 1.0)),
+                f64::from(color.b.clamp(0.0, 1.0)),
+                f64::from(color.a.clamp(0.0, 1.0)),
+            ]))
+        }
+        PluginEffectAnimValue::Vec2(value) if value.x.is_finite() && value.y.is_finite() => {
+            Some(serde_json::json!([f64::from(value.x), f64::from(value.y)]))
+        }
+        PluginEffectAnimValue::Vec3(value)
+            if value.x.is_finite() && value.y.is_finite() && value.z.is_finite() =>
+        {
+            Some(serde_json::json!([
+                f64::from(value.x),
+                f64::from(value.y),
+                f64::from(value.z),
+            ]))
+        }
+        _ => None,
+    }
+}
+
+/// Apply a `plugin_effect.<index>.<param>` channel to a node plugin effect
+/// parameter. Returns `false` only when the channel name is not in the plugin
+/// effect namespace, allowing existing generic handlers to run.
+fn apply_plugin_effect_channel(
+    name: &str,
+    value: PluginEffectAnimValue,
+    effects: &mut [PluginEffect],
+) -> bool {
+    let Some(rest) = name.strip_prefix("plugin_effect.") else {
+        return false;
+    };
+    let Some((index, param)) = rest.split_once('.') else {
+        return true;
+    };
+    let Ok(index) = index.parse::<usize>() else {
+        return true;
+    };
+    if !valid_plugin_effect_param(param) {
+        return true;
+    }
+    let Some(effect) = effects.get_mut(index) else {
+        return true;
+    };
+    let Some(object) = effect.params.as_object_mut() else {
+        return true;
+    };
+    let Some(slot) = object.get_mut(param) else {
+        return true;
+    };
+    if let Some(encoded) = plugin_effect_param_json(value) {
+        *slot = encoded;
+    }
+    true
 }
 
 fn apply_node_size(node: &mut Node, size: Vec2) {
@@ -3016,7 +3156,8 @@ mod tests {
     use std::cell::RefCell;
 
     use ninocut_anim::{
-        AnimValue, AnimationChannel, AnimationClip, ClipId, Keyframe, PropertyPath,
+        AnimValue, AnimationChannel, AnimationClip, AnimationSample, ClipId, Keyframe,
+        PropertyPath,
     };
     use ninocut_core::{
         AssetId, Color, FrameRate, NodeId, Time, Vec2, Vec3,
@@ -3028,7 +3169,7 @@ mod tests {
     use ninocut_scene::{Node, NodeKind, PluginEffect, Scene};
 
     use super::{
-        dirty_rect_for_nodes, node_world_bounds, parse_frame_cache_budget,
+        apply_animation_sample, dirty_rect_for_nodes, node_world_bounds, parse_frame_cache_budget,
         scene_has_enabled_plugin_effects, RenderOptions, SceneRenderer, DEFAULT_FRAME_CACHE_BYTES,
     };
     use crate::assets::{AnimatedImage, AssetMap};
@@ -5939,5 +6080,157 @@ mod tests {
             .unwrap()
             .expect("dirty bounds");
         assert_eq!(bounds, ninocut_core::Rect::new(2.0, 2.0, 10.0, 10.0));
+    }
+
+    #[test]
+    fn animation_sample_updates_node_plugin_effect_params() {
+        let mut node = Node::rect(NodeId::new("box").unwrap(), Vec2::new(8.0, 8.0));
+        node.plugin_effects.push(PluginEffect {
+            plugin: "com.example.first".to_owned(),
+            params: serde_json::json!({
+                "intensity": 0.0,
+                "count": 1,
+                "enabled": true,
+                "tint": [0.0, 0.0, 0.0, 1.0],
+                "offset": [0.0, 0.0],
+                "bias": [0.0, 0.0, 0.0],
+                "nested": [1, 2]
+            }),
+            enabled: true,
+            padding: 0.0,
+        });
+        node.plugin_effects.push(PluginEffect {
+            plugin: "com.example.second".to_owned(),
+            params: serde_json::json!({"intensity": 0.25}),
+            enabled: true,
+            padding: 0.0,
+        });
+
+        let mut sample = AnimationSample::default();
+        sample.insert(
+            PropertyPath::GenericScalar("plugin_effect.0.intensity".to_owned()),
+            AnimValue::scalar(0.75),
+        );
+        sample.insert(
+            PropertyPath::GenericScalar("plugin_effect.0.count".to_owned()),
+            AnimValue::scalar(3.0),
+        );
+        sample.insert(
+            PropertyPath::GenericBool("plugin_effect.0.enabled".to_owned()),
+            AnimValue::boolean(false),
+        );
+        sample.insert(
+            PropertyPath::GenericColor("plugin_effect.0.tint".to_owned()),
+            AnimValue::color(Color::new(1.5, -0.5, 0.5, 0.25)),
+        );
+        sample.insert(
+            PropertyPath::GenericVec2("plugin_effect.0.offset".to_owned()),
+            AnimValue::vec2(Vec2::new(3.0, 4.0)),
+        );
+        sample.insert(
+            PropertyPath::GenericVec3("plugin_effect.0.bias".to_owned()),
+            AnimValue::vec3(Vec3::new(1.0, 2.0, 3.0)),
+        );
+        sample.insert(
+            PropertyPath::GenericScalar("plugin_effect.1.intensity".to_owned()),
+            AnimValue::scalar(0.5),
+        );
+
+        apply_animation_sample(&mut node, &sample);
+
+        assert_eq!(
+            node.plugin_effects[0].params,
+            serde_json::json!({
+                "intensity": 0.75,
+                "count": 3,
+                "enabled": false,
+                "tint": [1.0, 0.0, 0.5, 0.25],
+                "offset": [3.0, 4.0],
+                "bias": [1.0, 2.0, 3.0],
+                "nested": [1, 2]
+            })
+        );
+        assert_eq!(
+            node.plugin_effects[1].params,
+            serde_json::json!({"intensity": 0.5})
+        );
+    }
+
+    #[test]
+    fn animation_sample_ignores_missing_or_out_of_range_plugin_effect_params() {
+        let mut node = Node::rect(NodeId::new("box").unwrap(), Vec2::new(8.0, 8.0));
+        node.plugin_effects.push(PluginEffect {
+            plugin: "com.example.first".to_owned(),
+            params: serde_json::json!({"intensity": 0.1}),
+            enabled: true,
+            padding: 0.0,
+        });
+
+        let mut sample = AnimationSample::default();
+        for name in [
+            "plugin_effect.0.missing",
+            "plugin_effect.4.intensity",
+            "plugin_effect.0.sub.value",
+            "plugin_effect.0..bad",
+            "plugin_effect.not-an-index.intensity",
+            "plugin_effect.0",
+            "plugin_effect.0.",
+        ] {
+            sample.insert(
+                PropertyPath::GenericScalar(name.to_owned()),
+                AnimValue::scalar(0.9),
+            );
+        }
+        sample.insert(
+            PropertyPath::GenericScalar("plugin_effect.0.intensity".to_owned()),
+            AnimValue::boolean(true),
+        );
+
+        apply_animation_sample(&mut node, &sample);
+
+        assert_eq!(
+            node.plugin_effects[0].params,
+            serde_json::json!({"intensity": 0.1})
+        );
+    }
+
+    #[test]
+    fn animation_sample_ignores_non_finite_plugin_effect_values() {
+        let mut node = Node::rect(NodeId::new("box").unwrap(), Vec2::new(8.0, 8.0));
+        node.plugin_effects.push(PluginEffect {
+            plugin: "com.example.first".to_owned(),
+            params: serde_json::json!({
+                "intensity": 0.25,
+                "enabled": true,
+                "tint": [0.25, 0.5, 0.75, 1.0],
+                "offset": [1.0, 2.0],
+                "bias": [1.0, 2.0, 3.0]
+            }),
+            enabled: true,
+            padding: 0.0,
+        });
+        let original = node.plugin_effects[0].params.clone();
+
+        let mut sample = AnimationSample::default();
+        sample.insert(
+            PropertyPath::GenericScalar("plugin_effect.0.intensity".to_owned()),
+            AnimValue::scalar(f32::NAN),
+        );
+        sample.insert(
+            PropertyPath::GenericColor("plugin_effect.0.tint".to_owned()),
+            AnimValue::color(Color::new(f32::INFINITY, 0.5, 0.5, 1.0)),
+        );
+        sample.insert(
+            PropertyPath::GenericVec2("plugin_effect.0.offset".to_owned()),
+            AnimValue::vec2(Vec2::new(1.0, f32::NAN)),
+        );
+        sample.insert(
+            PropertyPath::GenericVec3("plugin_effect.0.bias".to_owned()),
+            AnimValue::vec3(Vec3::new(1.0, f32::NEG_INFINITY, 3.0)),
+        );
+
+        apply_animation_sample(&mut node, &sample);
+
+        assert_eq!(node.plugin_effects[0].params, original);
     }
 }
