@@ -292,9 +292,132 @@ fn encode_h264_aac_mp4_inner(
             )
         },
         |sizes, offsets, duration| {
-            build_aac_audio_trak(&encoded_audio, sizes, offsets, duration, &audio_stsd)
+            build_aac_audio_trak(&encoded_audio, sizes, offsets, duration, &audio_stsd, 2)
         },
     )
+}
+
+/// Encode PCM16 audio as an audio-only HE-AAC v1 M4A (ISO BMFF).
+///
+/// Audio is encoded as HE-AAC v1 (AAC-LC core + SBR) at `bitrate_kbps`
+/// (8..=192 kbps) for mono or stereo and muxed into an 'mp4a' sample entry
+/// whose 'esds' AudioSpecificConfig explicitly signals SBR in the hierarchical
+/// audioObjectType 5 form (core sample rate + extension sample rate). The
+/// media timescale is the SBR output sample rate with 2048 output samples per
+/// access unit and no edit list (no gapless trim). Output is deterministic.
+pub fn encode_heaac_m4a(audio: &AudioBuffer, bitrate_kbps: u32) -> Result<Vec<u8>, CodecError> {
+    let encoded = crate::aac::encode_heaac_packets(audio, bitrate_kbps)?;
+    let esds = full_box(
+        b"esds",
+        0,
+        0,
+        &crate::aac::build_esds(&encoded.audio_specific_config, encoded.bitrate),
+    );
+    let stsd_rate = if encoded.sample_rate <= 65_535 {
+        encoded.sample_rate
+    } else {
+        encoded.core_sample_rate
+    };
+    let audio_stsd = audio_stsd_aac(stsd_rate, encoded.channels, &esds);
+    let audio_duration = heaac_audio_duration_ms(
+        encoded.packets.len(),
+        encoded.samples_per_packet,
+        encoded.sample_rate,
+    )?;
+    assemble_m4a(&encoded.packets, audio_duration, |sizes, offsets, duration| {
+        build_aac_audio_trak(&encoded, sizes, offsets, duration, &audio_stsd, 1)
+    })
+}
+
+/// Encode RGBA frames as H.264 video with HE-AAC v1 audio in a native MP4.
+///
+/// Video uses the same Constrained Baseline H.264 encoder as
+/// [`encode_h264_aac_mp4`] (quality 1..=100). Audio is encoded as HE-AAC v1
+/// (AAC-LC core + SBR) with `bitrate_kbps` in 8..=192 kbps and an explicit
+/// hierarchical SBR AudioSpecificConfig in `mp4a`/`esds`; mono and stereo are
+/// supported at the HE-AAC output rates (16000..=96000 Hz). The audio track
+/// has no edit list, so decoded PCM includes the encoder priming/flush frames.
+pub fn encode_h264_heaac_mp4(
+    frames: &[Frame],
+    fps_numerator: u32,
+    fps_denominator: u32,
+    quality: u8,
+    audio: &AudioBuffer,
+    bitrate_kbps: u32,
+) -> Result<Vec<u8>, CodecError> {
+    if frames.is_empty() {
+        return Err(CodecError::InvalidFrame(
+            "an H.264 MP4 needs at least one frame".to_string(),
+        ));
+    }
+    let width = frames[0].width();
+    let height = frames[0].height();
+    let width_u16 = u16::try_from(width)
+        .map_err(|_| CodecError::Unsupported("MP4 width exceeds 65535".to_string()))?;
+    let height_u16 = u16::try_from(height)
+        .map_err(|_| CodecError::Unsupported("MP4 height exceeds 65535".to_string()))?;
+    let encoded_video = crate::h264::encode_h264(frames, fps_numerator, fps_denominator, quality)?;
+    let encoded_audio = crate::aac::encode_heaac_packets(audio, bitrate_kbps)?;
+    let avcc = mp4_box(b"avcC", &crate::h264::build_avcc(&encoded_video)?);
+    let video_stsd = h264_stsd(width_u16, height_u16, &avcc);
+    let esds = full_box(
+        b"esds",
+        0,
+        0,
+        &crate::aac::build_esds(&encoded_audio.audio_specific_config, encoded_audio.bitrate),
+    );
+    let stsd_rate = if encoded_audio.sample_rate <= 65_535 {
+        encoded_audio.sample_rate
+    } else {
+        encoded_audio.core_sample_rate
+    };
+    let audio_stsd = audio_stsd_aac(stsd_rate, encoded_audio.channels, &esds);
+    let audio_duration = heaac_audio_duration_ms(
+        encoded_audio.packets.len(),
+        encoded_audio.samples_per_packet,
+        encoded_audio.sample_rate,
+    )?;
+    assemble_mp4(
+        &encoded_video.samples,
+        fps_numerator,
+        fps_denominator,
+        &encoded_audio.packets,
+        audio_duration,
+        |duration, sizes, offsets| {
+            build_video_trak(
+                frames.len(),
+                fps_numerator,
+                fps_denominator,
+                duration,
+                width,
+                height,
+                &video_stsd,
+                sizes,
+                offsets,
+                Some(&encoded_video.sync_samples),
+            )
+        },
+        |sizes, offsets, duration| {
+            build_aac_audio_trak(&encoded_audio, sizes, offsets, duration, &audio_stsd, 2)
+        },
+    )
+}
+
+fn heaac_audio_duration_ms(
+    packet_count: usize,
+    samples_per_packet: u32,
+    sample_rate: u32,
+) -> Result<u64, CodecError> {
+    if sample_rate == 0 {
+        return Err(CodecError::Encode(
+            "HE-AAC sample rate must be greater than zero".to_string(),
+        ));
+    }
+    let total_samples = u64::try_from(packet_count)
+        .ok()
+        .and_then(|count| count.checked_mul(u64::from(samples_per_packet)))
+        .ok_or_else(|| CodecError::Encode("HE-AAC duration overflows".to_string()))?;
+    Ok(total_samples.saturating_mul(u64::from(MOVIE_TIMESCALE)) / u64::from(sample_rate))
 }
 
 fn validate_mp4_audio_rate(audio: Option<&AudioBuffer>) -> Result<(), CodecError> {
@@ -439,6 +562,90 @@ fn assemble_mp4(
     out.extend_from_slice(&moov);
     Ok(out)
 }
+
+fn assemble_m4a(
+    audio_samples: &[Vec<u8>],
+    audio_duration: u64,
+    make_audio_track: impl FnOnce(&[u32], &[u32], u64) -> Result<Vec<u8>, CodecError>,
+) -> Result<Vec<u8>, CodecError> {
+    if audio_samples.is_empty() {
+        return Err(CodecError::Encode(
+            "an M4A needs at least one audio sample".to_string(),
+        ));
+    }
+    let movie_duration = u32::try_from(audio_duration)
+        .map_err(|_| CodecError::Unsupported("MP4 duration exceeds 32 bits".to_string()))?;
+    let ftyp = mp4_box(
+        b"ftyp",
+        &{
+            let mut payload = Vec::new();
+            payload.extend_from_slice(b"M4A ");
+            put_u32(&mut payload, 512);
+            payload.extend_from_slice(b"M4A ");
+            payload.extend_from_slice(b"isom");
+            payload.extend_from_slice(b"mp42");
+            payload
+        },
+    );
+    let mut mdat_payload_len = 0usize;
+    for sample in audio_samples {
+        mdat_payload_len = mdat_payload_len
+            .checked_add(sample.len())
+            .ok_or_else(|| CodecError::Encode("M4A size overflows".to_string()))?;
+    }
+    let data_start = ftyp
+        .len()
+        .checked_add(8)
+        .ok_or_else(|| CodecError::Encode("M4A size overflows".to_string()))?;
+    let mut offset = u32::try_from(data_start)
+        .map_err(|_| CodecError::Unsupported("MP4 mdat offset exceeds 32 bits".to_string()))?;
+    let mut audio_sizes = Vec::with_capacity(audio_samples.len());
+    let mut audio_offsets = Vec::with_capacity(audio_samples.len());
+    for sample in audio_samples {
+        audio_offsets.push(offset);
+        let size = u32::try_from(sample.len())
+            .map_err(|_| CodecError::Unsupported("MP4 audio sample exceeds 4 GiB".to_string()))?;
+        audio_sizes.push(size);
+        offset = offset
+            .checked_add(size)
+            .ok_or_else(|| CodecError::Encode("MP4 audio offset overflows".to_string()))?;
+    }
+    let audio_track = make_audio_track(&audio_sizes, &audio_offsets, audio_duration)?;
+    let mut mvhd_payload = Vec::new();
+    put_u32(&mut mvhd_payload, 0);
+    put_u32(&mut mvhd_payload, 0);
+    put_u32(&mut mvhd_payload, MOVIE_TIMESCALE);
+    put_u32(&mut mvhd_payload, movie_duration);
+    put_u32(&mut mvhd_payload, 0x0001_0000);
+    put_u16(&mut mvhd_payload, 0x0100);
+    put_u16(&mut mvhd_payload, 0);
+    put_u32(&mut mvhd_payload, 0);
+    put_u32(&mut mvhd_payload, 0);
+    put_matrix(&mut mvhd_payload);
+    for _ in 0..6 {
+        put_u32(&mut mvhd_payload, 0);
+    }
+    put_u32(&mut mvhd_payload, 2);
+    let mvhd = full_box(b"mvhd", 0, 0, &mvhd_payload);
+    let mut moov_payload = Vec::new();
+    moov_payload.extend_from_slice(&mvhd);
+    moov_payload.extend_from_slice(&audio_track);
+    let moov = mp4_box(b"moov", &moov_payload);
+
+    let mut out = Vec::with_capacity(ftyp.len() + 8 + mdat_payload_len + moov.len());
+    out.extend_from_slice(&ftyp);
+    put_u32(
+        &mut out,
+        u32::try_from(mdat_payload_len + 8)
+            .map_err(|_| CodecError::Unsupported("MP4 mdat exceeds 4 GiB".to_string()))?,
+    );
+    out.extend_from_slice(b"mdat");
+    for sample in audio_samples {
+        out.extend_from_slice(sample);
+    }
+    out.extend_from_slice(&moov);
+    Ok(out)
+}
 fn build_video_trak(
     frame_count: usize,
     fps_numerator: u32,
@@ -522,6 +729,7 @@ fn build_aac_audio_trak(
     offsets: &[u32],
     duration_ms: u64,
     stsd: &[u8],
+    track_id: u32,
 ) -> Result<Vec<u8>, CodecError> {
     let sample_count = u32::try_from(sizes.len())
         .map_err(|_| CodecError::Unsupported("too many AAC packets".to_string()))?;
@@ -533,7 +741,7 @@ fn build_aac_audio_trak(
     let mut stts_payload = Vec::new();
     put_u32(&mut stts_payload, 1);
     put_u32(&mut stts_payload, sample_count);
-    put_u32(&mut stts_payload, 1024);
+    put_u32(&mut stts_payload, encoded.samples_per_packet);
     let stts = full_box(b"stts", 0, 0, &stts_payload);
     let stbl = build_stbl(stsd, &stts, sizes, offsets, None)?;
     let mut minf_payload = Vec::new();
@@ -541,7 +749,9 @@ fn build_aac_audio_trak(
     minf_payload.extend_from_slice(&dinf());
     minf_payload.extend_from_slice(&stbl);
     let minf = mp4_box(b"minf", &minf_payload);
-    let media_duration = sample_count.checked_mul(1024).unwrap_or(u32::MAX);
+    let media_duration = sample_count
+        .checked_mul(encoded.samples_per_packet)
+        .unwrap_or(u32::MAX);
     let mdia = build_mdia(
         encoded.sample_rate,
         media_duration,
@@ -551,27 +761,29 @@ fn build_aac_audio_trak(
         &minf,
     );
     let tkhd = build_tkhd(
-        2,
+        track_id,
         3,
         u32::try_from(duration_ms).unwrap_or(u32::MAX),
         0x0100,
         0,
         0,
     );
-    let mut elst_payload = Vec::new();
-    put_u32(&mut elst_payload, 1);
-    put_u32(
-        &mut elst_payload,
-        u32::try_from(duration_ms).unwrap_or(u32::MAX),
-    );
-    put_u32(&mut elst_payload, encoded.priming_samples);
-    put_u16(&mut elst_payload, 1);
-    put_u16(&mut elst_payload, 0);
-    let elst = full_box(b"elst", 0, 0, &elst_payload);
-    let edts = mp4_box(b"edts", &elst);
     let mut payload = Vec::new();
     payload.extend_from_slice(&tkhd);
-    payload.extend_from_slice(&edts);
+    if encoded.write_edit_list {
+        let mut elst_payload = Vec::new();
+        put_u32(&mut elst_payload, 1);
+        put_u32(
+            &mut elst_payload,
+            u32::try_from(duration_ms).unwrap_or(u32::MAX),
+        );
+        put_u32(&mut elst_payload, encoded.priming_samples);
+        put_u16(&mut elst_payload, 1);
+        put_u16(&mut elst_payload, 0);
+        let elst = full_box(b"elst", 0, 0, &elst_payload);
+        let edts = mp4_box(b"edts", &elst);
+        payload.extend_from_slice(&edts);
+    }
     payload.extend_from_slice(&mdia);
     Ok(mp4_box(b"trak", &payload))
 }
@@ -1253,6 +1465,7 @@ pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
         } else if &handler == b"soun" {
             let sample_rate: u32;
             let channels: u16;
+            let mut audio_profile: Option<String> = None;
             match &entry_type[..] {
                 b"sowt" => {
                     let audio_end = probe_offset(entry_start, 36, "sowt sample entry")?;
@@ -1273,15 +1486,12 @@ pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
                     }
                     channels = probe_be_u16(bytes, entry_start + 24)?;
                     let mut rate = be_u32(bytes, entry_start + 32)? >> 16;
-                    if rate == 0 {
-                        let children_start =
-                            probe_offset(entry_start, 36, "mp4a sample entry")?;
-                        let esds = child_boxes(bytes, children_start, entry_end)?
-                            .into_iter()
-                            .find(|item| &item.key == b"esds")
-                            .ok_or_else(|| {
-                                CodecError::Decode("MP4 mp4a is missing esds".to_string())
-                            })?;
+                    let children_start =
+                        probe_offset(entry_start, 36, "mp4a sample entry")?;
+                    let esds = child_boxes(bytes, children_start, entry_end)?
+                        .into_iter()
+                        .find(|item| &item.key == b"esds");
+                    if let Some(esds) = esds {
                         let descriptor_start = probe_offset(esds.body_start, 4, "esds")?;
                         if descriptor_start > esds.body_end {
                             return Err(CodecError::Decode("short MP4 esds".to_string()));
@@ -1291,11 +1501,17 @@ pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
                             .ok_or_else(|| CodecError::Decode("truncated MP4 esds".to_string()))?;
                         let audio_specific_config =
                             crate::aac::parse_esds_audio_specific_config(esds_payload)?;
-                        let asc_config = rusty_aac::parse_audio_specific_config(
-                            &audio_specific_config,
-                        )
-                        .map_err(|error| CodecError::Decode(format!("AAC config: {error}")))?;
-                        rate = asc_config.sample_rate;
+                        let config = crate::aac::parse_aac_config(&audio_specific_config)?;
+                        audio_profile = Some(config.profile_label().to_string());
+                        if config.is_he_aac() {
+                            rate = config.output_sample_rate;
+                        } else if rate == 0 {
+                            rate = config.core_sample_rate;
+                        }
+                    } else if rate == 0 {
+                        return Err(CodecError::Decode(
+                            "MP4 mp4a is missing esds".to_string(),
+                        ));
                     }
                     sample_rate = rate;
                 }
@@ -1344,6 +1560,9 @@ pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
                 let audio_label = if &entry_type[..] == b"sowt" { "pcm" } else { "aac" };
                 info.audio_codec = Some(audio_label.to_string());
             }
+            if info.audio_profile.is_none() {
+                info.audio_profile = audio_profile;
+            }
             info.audio_sample_rate = Some(sample_rate);
             info.audio_channels = Some(channels);
             info.audio_duration_ms = audio_duration_ms;
@@ -1364,9 +1583,55 @@ pub fn decode_mjpeg_mp4(bytes: &[u8]) -> Result<(Vec<Frame>, Option<AudioBuffer>
     decode_mp4_inner(bytes, false)
 }
 
-/// Decode a NinoCut-style native MP4 (MJPEG or H.264 video, optional PCM16 audio).
+/// Decode a NinoCut-style native MP4 (MJPEG or H.264 video, optional PCM16/AAC/HE-AAC audio).
 pub fn decode_native_mp4(bytes: &[u8]) -> Result<(Vec<Frame>, Option<AudioBuffer>), CodecError> {
     decode_mp4_inner(bytes, true)
+}
+
+/// Decode the first supported audio track (`sowt` PCM16 or `mp4a` AAC-LC/HE-AAC,
+/// including explicit hierarchical SBR signaling) from an ISO BMFF M4A or MP4
+/// file into PCM16 without requiring a video track.
+pub fn decode_m4a(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
+    if bytes.len() < 8 || &bytes[4..8] != b"ftyp" {
+        return Err(CodecError::Decode("not an MP4 stream".to_string()));
+    }
+    let top = child_boxes(bytes, 0, bytes.len())?;
+    let moov = top
+        .iter()
+        .copied()
+        .find(|item| &item.key == b"moov")
+        .ok_or_else(|| CodecError::Decode("MP4 has no moov box".to_string()))?;
+    let movie_timescale = box_timescale(bytes, moov, b"mvhd", "moov")?;
+    for trak in child_boxes(bytes, moov.body_start, moov.body_end)? {
+        if &trak.key != b"trak" {
+            continue;
+        }
+        let mdia = required_child(bytes, trak, b"mdia", "trak")?;
+        let handler = probe_handler(bytes, mdia)?;
+        if &handler != b"soun" {
+            continue;
+        }
+        let minf = required_child(bytes, mdia, b"minf", "mdia")?;
+        let stbl = required_child(bytes, minf, b"stbl", "minf")?;
+        let (entry_start, entry_end, entry_type) = probe_sample_entry(bytes, stbl)?;
+        let ranges = sample_ranges(bytes, stbl)?;
+        if let Some(audio) = decode_audio_track(
+            bytes,
+            trak,
+            mdia,
+            movie_timescale,
+            entry_start,
+            entry_end,
+            &entry_type[..],
+            &ranges,
+            true,
+        )? {
+            return Ok(audio);
+        }
+    }
+    Err(CodecError::Decode(
+        "MP4 contains no supported audio track".to_string(),
+    ))
 }
 
 fn decode_mp4_inner(
@@ -1646,7 +1911,36 @@ fn parse_track(
             "MP4 video sample entry '{}' is not supported; native decoding supports MJPEG and H.264",
             String::from_utf8_lossy(entry_type)
         )));
-    } else if handler == b"soun" && entry_type == b"sowt" {
+    } else if handler == b"soun" {
+        if let Some(decoded) = decode_audio_track(
+            bytes,
+            trak,
+            mdia,
+            movie_timescale,
+            entry_start,
+            entry_end,
+            entry_type,
+            &ranges,
+            allow_h264,
+        )? {
+            *audio = Some(decoded);
+        }
+    }
+    Ok(())
+}
+
+fn decode_audio_track(
+    bytes: &[u8],
+    trak: BoxRef,
+    mdia: BoxRef,
+    movie_timescale: u32,
+    entry_start: usize,
+    entry_end: usize,
+    entry_type: &[u8],
+    ranges: &[(usize, usize)],
+    allow_aac: bool,
+) -> Result<Option<AudioBuffer>, CodecError> {
+    if entry_type == b"sowt" {
         let audio_end = entry_start
             .checked_add(36)
             .ok_or_else(|| CodecError::Decode("short sowt sample entry".to_string()))?;
@@ -1660,7 +1954,7 @@ fn parse_track(
         );
         let sample_rate = be_u32(bytes, entry_start + 32)? >> 16;
         let mut pcm = Vec::new();
-        for (offset, size) in ranges {
+        for &(offset, size) in ranges {
             let sample = sample_slice(bytes, offset, size, "audio sample")?;
             if pcm.len() as u64 + sample.len() as u64 > MAX_MP4_DECODED_BYTES {
                 return Err(CodecError::Unsupported(
@@ -1676,9 +1970,10 @@ fn parse_track(
             .chunks_exact(2)
             .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
             .collect();
-        *audio = Some(AudioBuffer::new(sample_rate, channels, samples)?);
-    } else if handler == b"soun" && entry_type == b"mp4a" {
-        if !allow_h264 {
+        return Ok(Some(AudioBuffer::new(sample_rate, channels, samples)?));
+    }
+    if entry_type == b"mp4a" {
+        if !allow_aac {
             return Err(CodecError::Unsupported(
                 "MP4 AAC audio requires the native MP4 decoder".to_string(),
             ));
@@ -1709,11 +2004,12 @@ fn parse_track(
             .ok_or_else(|| CodecError::Decode("truncated MP4 esds".to_string()))?;
         let audio_specific_config =
             crate::aac::parse_esds_audio_specific_config(esds_payload)?;
-        let asc_config = rusty_aac::parse_audio_specific_config(&audio_specific_config)
-            .map_err(|error| CodecError::Decode(format!("AAC config: {error}")))?;
+        let config = crate::aac::parse_aac_config(&audio_specific_config)?;
         let media_timescale = box_timescale(bytes, mdia, b"mdhd", "mdia")?;
-        let output_rate = if entry_sample_rate == 0 {
-            asc_config.sample_rate
+        let output_rate = if config.is_he_aac() {
+            config.output_sample_rate
+        } else if entry_sample_rate == 0 {
+            config.core_sample_rate
         } else {
             entry_sample_rate
         };
@@ -1739,7 +2035,7 @@ fn parse_track(
             Some(usize::try_from(scaled).unwrap_or(usize::MAX))
         });
         let mut sample_refs = Vec::with_capacity(ranges.len());
-        for (offset, size) in ranges {
+        for &(offset, size) in ranges {
             sample_refs.push(sample_slice(bytes, offset, size, "AAC sample")?);
         }
         let decoded = crate::aac::decode_aac_samples(
@@ -1748,9 +2044,9 @@ fn parse_track(
             skip_samples,
             trim_samples,
         )?;
-        *audio = Some(decoded);
+        return Ok(Some(decoded));
     }
-    Ok(())
+    Ok(None)
 }
 
 const MAX_MP4_DECODED_BYTES: u64 = 1024 * 1024 * 1024;
