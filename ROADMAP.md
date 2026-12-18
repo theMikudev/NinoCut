@@ -1351,6 +1351,32 @@ RGBA32F pass/output formats. Still verified missing and tracked here:
   larger/animatable complex params (curve >16 points), plus host layer-quality
   and working color-space queries.
 
+### M33 - Native .ncx plugin package format from GitHub issue #12 (verified, started after v1.7.0 release)
+
+Verified valid feature request: a self-contained NinoCutFX package format
+around the existing sandboxed WASM effect model, starting after the v1.7.0
+release.
+
+- **Format:** ZIP-compatible `.ncx` package containing `manifest.json`
+  (existing v3 or legacy v2 effect manifest plus package/effect version
+  declarations), `effect.wasm`, optional `SKILL.md`, and optional
+  `assets/` (presets/resources) with safe relative paths, bounded entry
+  count/sizes, deterministic validation, and an extensible structure for
+  future package capabilities. WASM remains the executable format; no native
+  DLLs, web plugins, external runtime, or new capability grants.
+- **CLI/host:** `plugin install <file.ncx>`, uninstall/update through the
+  existing registry, inspect/validate command with typed diagnostics, compact
+  installed-effect index so agent context loads only the selected effect's
+  embedded `SKILL.md` on demand, asset access bounded to the installed package,
+  and embedded WASM execution through the existing sandboxed host.
+- **Marketplace:** release assets may ship `.ncx` packages alongside or
+  instead of standalone `plugin.wasm`; suite `marketplace.json` stays compact
+  discovery metadata without per-effect full manifests.
+- **SDK:** bundled `Build.exe` / builder packages compiled `plugin.wasm`,
+  manifest, optional `SKILL.md`, and assets into a ready-to-release `.ncx`
+  automatically while preserving existing v2/v3 build modes and offline,
+  self-contained SDK behavior.
+
 ## 11. Status and change policy
 
 - Milestones are numbered, not dated. Dates appear only when a release date is
