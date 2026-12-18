@@ -137,6 +137,12 @@ fn fixture_scene() -> Scene {
         width: 3.0,
     });
     rect.effects.push(Effect::Blur { radius: 2.0 });
+    rect.plugin_effects.push(ninocut_scene::PluginEffect {
+        plugin: "com.example.tint".to_string(),
+        params: json!({"amount": 0.5}),
+        enabled: true,
+        padding: 4.0,
+    });
     scene.add_node(rect).expect("rect");
 
     let mut ellipse = Node::new(

@@ -1,0 +1,841 @@
+//! Integration coverage for ADR 0035 node/layer plugin effects.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::process::Output;
+
+use common::TestSession;
+use ninocut_plugins::PluginRegistry;
+use serde_json::{json, Value};
+
+struct Harness {
+    session: TestSession,
+    root: PathBuf,
+    plugins: PathBuf,
+}
+
+impl Harness {
+    fn new(label: &str) -> Self {
+        let session = TestSession::new(label);
+        let root = session.root.clone();
+        let plugins = root.join("plugins");
+        Self {
+            session,
+            root,
+            plugins,
+        }
+    }
+
+    fn run(&self, args: &[String]) -> Output {
+        self.session
+            .command()
+            .env("NINOCUT_PLUGIN_ROOT", &self.plugins)
+            .args(args)
+            .arg("--session-id")
+            .arg(&self.session.id)
+            .arg("--json")
+            .output()
+            .expect("run ninocut")
+    }
+
+    fn parse(&self, args: &[String]) -> (Output, Value) {
+        let output = self.run(args);
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+            panic!(
+                "invalid JSON stdout: {error}\nargs: {args:?}\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+        });
+        (output, value)
+    }
+
+    fn ok(&self, args: &[String]) -> Value {
+        let (output, value) = self.parse(args);
+        assert!(
+            output.status.success(),
+            "command failed: {args:?}\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(value["ok"], true, "unexpected failure envelope: {value}");
+        value["data"].clone()
+    }
+
+    fn err(&self, args: &[String], expected_code: &str) -> Value {
+        let (output, value) = self.parse(args);
+        assert!(
+            !output.status.success(),
+            "command unexpectedly succeeded: {args:?}\n{value}"
+        );
+        assert_eq!(value["ok"], false, "expected failure envelope: {value}");
+        assert_eq!(
+            value["error"]["code"], expected_code,
+            "wrong error code: {value}"
+        );
+        value
+    }
+
+    fn project(&self, name: &str) -> PathBuf {
+        let data = self.ok(&sv(&["project", "create", name]));
+        PathBuf::from(data["project"].as_str().expect("project path"))
+    }
+
+    fn install(&self, name: &str, manifest: Value, wasm: &[u8]) {
+        let source = self.root.join("sources").join(name);
+        std::fs::create_dir_all(&source).expect("create plugin source");
+        std::fs::write(source.join("plugin.wasm"), wasm).expect("write wasm");
+        std::fs::write(
+            source.join("marketplace.json"),
+            serde_json::to_string_pretty(&manifest).expect("manifest JSON"),
+        )
+        .expect("write manifest");
+        PluginRegistry::new(self.plugins.clone())
+            .expect("open registry")
+            .install_local(&source, Some("1.0.0"))
+            .expect("install plugin");
+    }
+
+    fn install_wat(&self, name: &str, manifest: Value, wat_source: &str) {
+        let wasm = wat::parse_str(wat_source).expect("compile test plugin WAT");
+        self.install(name, manifest, &wasm);
+    }
+}
+
+fn sv(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| (*item).to_owned()).collect()
+}
+
+fn with_project(items: &[&str], project: &Path) -> Vec<String> {
+    let mut args = sv(items);
+    args.push("--project".to_owned());
+    args.push(project.to_string_lossy().into_owned());
+    args
+}
+
+fn plugin_manifest(id: &str) -> Value {
+    json!({
+        "schema": "ninocut.plugin/v2",
+        "id": id,
+        "name": id,
+        "type": "effect",
+        "effect": {
+            "name": id,
+            "params": [
+                { "name": "mask", "type": "float", "default": 0.0, "min": 0.0, "max": 255.0 }
+            ]
+        }
+    })
+}
+
+const TINT_WAT: &str = r#"
+(module
+  (memory (export "memory") 2 8)
+  (global $heap (mut i32) (i32.const 1024))
+  (func $alloc_impl (param $len i32) (result i32)
+    (local $pointer i32)
+    (local.set $pointer (global.get $heap))
+    (global.set $heap
+      (i32.and
+        (i32.add
+          (i32.add (local.get $pointer) (local.get $len))
+          (i32.const 7))
+        (i32.const -8)))
+    (local.get $pointer))
+  (func (export "alloc") (param $len i32) (result i32)
+    (call $alloc_impl (local.get $len)))
+  (func (export "dealloc") (param $pointer i32) (param $len i32))
+  (func (export "process")
+    (param $input i32) (param $len i32) (param $width i32) (param $height i32)
+    (param $params i32) (param $params_len i32)
+    (result i32)
+    (local $out i32) (local $index i32) (local $mask i32)
+    (local.set $mask (i32.const 0))
+    (if (i32.ge_u (local.get $params_len) (i32.const 4))
+      (then
+        (local.set $mask (i32.and (i32.trunc_f32_s (f32.load (local.get $params))) (i32.const 255)))))
+    (local.set $out (call $alloc_impl (local.get $len)))
+    (local.set $index (i32.const 0))
+    (block $done
+      (loop $loop
+        (br_if $done (i32.ge_u (local.get $index) (local.get $len)))
+        (i32.store8 (i32.add (local.get $out) (local.get $index))
+          (i32.xor (i32.load8_u (i32.add (local.get $input) (local.get $index))) (local.get $mask)))
+        (i32.store8 (i32.add (local.get $out) (i32.add (local.get $index) (i32.const 1)))
+          (i32.xor (i32.load8_u (i32.add (local.get $input) (i32.add (local.get $index) (i32.const 1)))) (local.get $mask)))
+        (i32.store8 (i32.add (local.get $out) (i32.add (local.get $index) (i32.const 2)))
+          (i32.xor (i32.load8_u (i32.add (local.get $input) (i32.add (local.get $index) (i32.const 2)))) (local.get $mask)))
+        (i32.store8 (i32.add (local.get $out) (i32.add (local.get $index) (i32.const 3)))
+          (i32.load8_u (i32.add (local.get $input) (i32.add (local.get $index) (i32.const 3)))))
+        (local.set $index (i32.add (local.get $index) (i32.const 4)))
+        (br $loop)))
+    (i32.store (i32.const 64) (i32.const 0))
+    (i32.store (i32.const 68) (local.get $out))
+    (i32.store (i32.const 72) (local.get $len))
+    (i32.store (i32.const 76) (local.get $width))
+    (i32.store (i32.const 80) (local.get $height))
+    (i32.const 64)))
+"#;
+
+const FILL_WAT: &str = r#"
+(module
+  (memory (export "memory") 2 8)
+  (global $heap (mut i32) (i32.const 1024))
+  (func $alloc_impl (param $len i32) (result i32)
+    (local $pointer i32)
+    (local.set $pointer (global.get $heap))
+    (global.set $heap
+      (i32.and
+        (i32.add
+          (i32.add (local.get $pointer) (local.get $len))
+          (i32.const 7))
+        (i32.const -8)))
+    (local.get $pointer))
+  (func (export "alloc") (param $len i32) (result i32)
+    (call $alloc_impl (local.get $len)))
+  (func (export "dealloc") (param $pointer i32) (param $len i32))
+  (func (export "process")
+    (param $input i32) (param $len i32) (param $width i32) (param $height i32)
+    (param $params i32) (param $params_len i32)
+    (result i32)
+    (local $out i32) (local $index i32)
+    (local.set $out (call $alloc_impl (local.get $len)))
+    (local.set $index (i32.const 0))
+    (block $done
+      (loop $loop
+        (br_if $done (i32.ge_u (local.get $index) (local.get $len)))
+        (i32.store8 (i32.add (local.get $out) (local.get $index)) (i32.const 255))
+        (i32.store8 (i32.add (local.get $out) (i32.add (local.get $index) (i32.const 1))) (i32.const 0))
+        (i32.store8 (i32.add (local.get $out) (i32.add (local.get $index) (i32.const 2))) (i32.const 255))
+        (i32.store8 (i32.add (local.get $out) (i32.add (local.get $index) (i32.const 3))) (i32.const 255))
+        (local.set $index (i32.add (local.get $index) (i32.const 4)))
+        (br $loop)))
+    (i32.store (i32.const 64) (i32.const 0))
+    (i32.store (i32.const 68) (local.get $out))
+    (i32.store (i32.const 72) (local.get $len))
+    (i32.store (i32.const 76) (local.get $width))
+    (i32.store (i32.const 80) (local.get $height))
+    (i32.const 64)))
+"#;
+
+const COUNTER_WAT: &str = r#"
+(module
+  (memory (export "memory") 2 8)
+  (global $heap (mut i32) (i32.const 1024))
+  (global $counter (mut i32) (i32.const 0))
+  (func $alloc_impl (param $len i32) (result i32)
+    (local $pointer i32)
+    (local.set $pointer (global.get $heap))
+    (global.set $heap
+      (i32.and
+        (i32.add
+          (i32.add (local.get $pointer) (local.get $len))
+          (i32.const 7))
+        (i32.const -8)))
+    (local.get $pointer))
+  (func (export "alloc") (param $len i32) (result i32)
+    (call $alloc_impl (local.get $len)))
+  (func (export "dealloc") (param $pointer i32) (param $len i32))
+  (func (export "process_v2") (param $ctx i32) (result i32)
+    (local $width i32) (local $height i32) (local $len i32)
+    (local $out i32) (local $index i32) (local $value i32)
+    (local.set $width (i32.load offset=8 (local.get $ctx)))
+    (local.set $height (i32.load offset=12 (local.get $ctx)))
+    (global.set $counter (i32.add (global.get $counter) (i32.const 1)))
+    (local.set $value (i32.mul (global.get $counter) (i32.const 40)))
+    (local.set $len (i32.mul (i32.mul (local.get $width) (local.get $height)) (i32.const 4)))
+    (local.set $out (call $alloc_impl (local.get $len)))
+    (local.set $index (i32.const 0))
+    (block $done
+      (loop $loop
+        (br_if $done (i32.ge_u (local.get $index) (local.get $len)))
+        (i32.store8 (i32.add (local.get $out) (local.get $index)) (local.get $value))
+        (i32.store8 (i32.add (local.get $out) (i32.add (local.get $index) (i32.const 1))) (i32.const 0))
+        (i32.store8 (i32.add (local.get $out) (i32.add (local.get $index) (i32.const 2))) (i32.const 0))
+        (i32.store8 (i32.add (local.get $out) (i32.add (local.get $index) (i32.const 3))) (i32.const 255))
+        (local.set $index (i32.add (local.get $index) (i32.const 4)))
+        (br $loop)))
+    (i32.store (i32.const 0) (i32.const 0))
+    (i32.store (i32.const 4) (local.get $out))
+    (i32.store (i32.const 8) (local.get $len))
+    (i32.store (i32.const 12) (local.get $width))
+    (i32.store (i32.const 16) (local.get $height))
+    (i32.store (i32.const 20) (i32.const 0))
+    (i32.store (i32.const 24) (i32.const 0))
+    (i32.store (i32.const 28) (i32.const 0))
+    (i32.store (i32.const 32) (i32.const 0))
+    (i32.store (i32.const 36) (i32.const 0))
+    (i32.const 0)))
+"#;
+
+fn create_rect_project(
+    harness: &Harness,
+    name: &str,
+    width: f32,
+    height: f32,
+    background: &str,
+) -> PathBuf {
+    let project = harness.project(name);
+    let size = format!("{width},{height}");
+    let width_text = width.to_string();
+    let height_text = height.to_string();
+    harness.ok(&with_project(
+        &["node", "create", "--kind", "rect", "--id", "box", "--size", size.as_str(), "--fill", "#ff0000"],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &["project", "update", "--width", width_text.as_str(), "--height", height_text.as_str(), "--background", background],
+        &project,
+    ));
+    project
+}
+
+#[test]
+fn node_plugin_effect_crud_capabilities_and_query_include_plugin_effects() {
+    let harness = Harness::new("node-plugin-crud");
+    let capabilities = harness.ok(&sv(&["capabilities"]));
+    let capabilities = capabilities.as_array().expect("capabilities array");
+    for name in [
+        "node.plugin-effect.add",
+        "node.plugin-effect.update",
+        "node.plugin-effect.remove",
+        "node.plugin-effect.list",
+    ] {
+        let entry = capabilities
+            .iter()
+            .find(|entry| entry["command"] == name)
+            .unwrap_or_else(|| panic!("missing capability {name}"));
+        assert_eq!(entry["implemented"], true, "{name} must be implemented");
+    }
+
+    let project = harness.project("CRUD");
+    harness.ok(&with_project(
+        &["node", "create", "--kind", "rect", "--id", "box", "--size", "10,10", "--fill", "#ff0000"],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &["node", "create", "--kind", "rect", "--id", "plain", "--size", "10,10", "--fill", "#00ff00"],
+        &project,
+    ));
+
+    // Invalid arguments.
+    harness.err(
+        &with_project(&["node", "plugin-effect", "add", "missing", "--plugin", "com.example.tint"], &project),
+        "not_found",
+    );
+    harness.err(
+        &with_project(&["node", "plugin-effect", "add", "box", "--plugin", "../bad"], &project),
+        "invalid_argument",
+    );
+    harness.err(
+        &with_project(&["node", "plugin-effect", "add", "box", "--plugin", "com.example.tint", "--params", "[1]"], &project),
+        "invalid_argument",
+    );
+    harness.err(
+        &with_project(&["node", "plugin-effect", "add", "box", "--plugin", "com.example.tint", "--params", "not-json"], &project),
+        "invalid_argument",
+    );
+    harness.err(
+        &with_project(&["node", "plugin-effect", "add", "box", "--plugin", "com.example.tint", "--padding", "-1"], &project),
+        "invalid_argument",
+    );
+    harness.err(
+        &with_project(&["node", "plugin-effect", "add", "box", "--plugin", "com.example.tint", "--padding", "1024.5"], &project),
+        "invalid_argument",
+    );
+
+    // Add two effects, including null params normalization and defaults.
+    let added = harness.ok(&with_project(
+        &[
+            "node", "plugin-effect", "add", "box", "--plugin", "com.example.tint",
+            "--params", r#"{"mask":255}"#, "--padding", "3.5", "--enabled", "true",
+        ],
+        &project,
+    ));
+    assert_eq!(added["node"], "box");
+    assert_eq!(added["index"], 0);
+    assert_eq!(added["plugin_effect"]["plugin"], "com.example.tint");
+    assert_eq!(added["plugin_effect"]["params"]["mask"], 255);
+    assert_eq!(added["plugin_effect"]["enabled"], true);
+    assert_eq!(added["plugin_effect"]["padding"], 3.5);
+    assert_eq!(added["count"], 1);
+    assert_eq!(added["plugin_effects"].as_array().unwrap().len(), 1);
+    assert_eq!(added["session"], harness.session.id);
+
+    let added_second = harness.ok(&with_project(
+        &[
+            "node", "plugin-effect", "add", "box", "--plugin", "com.example.two",
+            "--params", "null", "--enabled", "false",
+        ],
+        &project,
+    ));
+    assert_eq!(added_second["index"], 1);
+    assert_eq!(added_second["count"], 2);
+    assert_eq!(added_second["plugin_effect"]["plugin"], "com.example.two");
+    assert_eq!(added_second["plugin_effect"]["params"], json!({}));
+    assert_eq!(added_second["plugin_effect"]["enabled"], false);
+    assert_eq!(added_second["plugin_effect"]["padding"], 0.0);
+
+    let listed = harness.ok(&with_project(&["node", "plugin-effect", "list", "box"], &project));
+    assert_eq!(listed["node"], "box");
+    assert_eq!(listed["count"], 2);
+    assert_eq!(listed["plugin_effects"].as_array().unwrap().len(), 2);
+    assert_eq!(listed["plugin_effects"][1]["plugin"], "com.example.two");
+
+    let shown = harness.ok(&with_project(&["node", "show", "box"], &project));
+    assert_eq!(shown["node"]["plugin_effects"].as_array().unwrap().len(), 2);
+    let node_list = harness.ok(&with_project(&["node", "list"], &project));
+    let listed_box = node_list["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["id"] == "box")
+        .unwrap();
+    assert_eq!(listed_box["plugin_effects"].as_array().unwrap().len(), 2);
+
+    let query = harness.ok(&with_project(&["node", "query", "--has-effects", "true"], &project));
+    assert_eq!(query["count"], 1);
+    assert_eq!(query["nodes"][0]["id"], "box");
+    assert_eq!(query["nodes"][0]["has_effects"], true);
+    let plain = harness.ok(&with_project(&["node", "query", "--name-contains", "plain"], &project));
+    assert_eq!(plain["nodes"][0]["has_effects"], false);
+
+    // Built-in node effect CRUD stays unchanged and counts as effects.
+    harness.ok(&with_project(
+        &["node", "effect", "add", "plain", "--type", "blur", "--radius", "1"],
+        &project,
+    ));
+    let plain = harness.ok(&with_project(&["node", "query", "--name-contains", "plain"], &project));
+    assert_eq!(plain["nodes"][0]["has_effects"], true);
+
+    // Update, validation, and removal.
+    harness.err(
+        &with_project(&["node", "plugin-effect", "update", "box", "--index", "0"], &project),
+        "invalid_argument",
+    );
+    harness.err(
+        &with_project(&["node", "plugin-effect", "update", "box", "--index", "9", "--padding", "1"], &project),
+        "not_found",
+    );
+    let updated = harness.ok(&with_project(
+        &[
+            "node", "plugin-effect", "update", "box", "--index", "0",
+            "--plugin", "com.example.renamed", "--params", r#"{"mask":128}"#,
+            "--enabled", "false", "--padding", "4",
+        ],
+        &project,
+    ));
+    assert_eq!(updated["index"], 0);
+    assert_eq!(updated["plugin_effect"]["plugin"], "com.example.renamed");
+    assert_eq!(updated["plugin_effect"]["params"]["mask"], 128);
+    assert_eq!(updated["plugin_effect"]["enabled"], false);
+    assert_eq!(updated["plugin_effect"]["padding"], 4.0);
+    assert_eq!(updated["count"], 2);
+
+    let removed = harness.ok(&with_project(
+        &["node", "plugin-effect", "remove", "box", "--index", "1"],
+        &project,
+    ));
+    assert_eq!(removed["index"], 1);
+    assert_eq!(removed["plugin_effect"]["plugin"], "com.example.two");
+    assert_eq!(removed["count"], 1);
+    assert_eq!(removed["plugin_effects"].as_array().unwrap().len(), 1);
+    harness.err(
+        &with_project(&["node", "plugin-effect", "remove", "box", "--index", "5"], &project),
+        "not_found",
+    );
+
+    // Persisted in the project document.
+    let loaded = ninocut_engine::Project::load(&project).expect("reload project");
+    let node = loaded.scene.node(&ninocut_core::NodeId::new("box").unwrap()).unwrap();
+    assert_eq!(node.plugin_effects.len(), 1);
+    assert_eq!(node.plugin_effects[0].plugin, "com.example.renamed");
+    assert_eq!(node.plugin_effects[0].padding, 4.0);
+}
+
+#[test]
+fn sdk_built_brightness_node_effect_modifies_only_its_node() {
+    use ninocut_plugin_builder::builder::{build, BuildRequest};
+
+    let harness = Harness::new("node-sdk-effect");
+    let source = harness.root.join("brightness-source");
+    std::fs::create_dir_all(&source).unwrap();
+    let template = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/template");
+    for name in ["marketplace.json", "README.md", "effect.ncut"] {
+        std::fs::copy(template.join(name), source.join(name)).unwrap();
+    }
+    build(&BuildRequest {
+        dir: source.clone(),
+        out: None,
+        check: false,
+    })
+    .expect("build SDK template plugin");
+    let wasm = std::fs::read(source.join("plugin.wasm")).unwrap();
+    harness.install("brightness", serde_json::from_str(&std::fs::read_to_string(source.join("marketplace.json")).unwrap()).unwrap(), &wasm);
+
+    let project = harness.project("SDK Node Effect");
+    harness.ok(&with_project(
+        &["project", "update", "--width", "16", "--height", "8", "--background", "#000000"],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &["node", "create", "--kind", "rect", "--id", "left", "--size", "8,8", "--fill", "#ff0000"],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &["node", "create", "--kind", "rect", "--id", "right", "--size", "8,8", "--fill", "#00ff00", "--position", "8,0"],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &[
+            "node", "plugin-effect", "add", "left", "--plugin", "com.example.brightness",
+            "--params", r#"{"brightness":0.2,"contrast":1.0}"#,
+        ],
+        &project,
+    ));
+
+    let output_path = harness.root.join("node-brightness.png");
+    harness.ok(&[
+        "render".to_owned(),
+        "start".to_owned(),
+        project.to_string_lossy().into_owned(),
+        "--output".to_owned(),
+        output_path.to_string_lossy().into_owned(),
+        "--frame".to_owned(),
+        "0".to_owned(),
+        "--backend".to_owned(),
+        "cpu".to_owned(),
+    ]);
+    let frame = ninocut_render::Frame::load_png(&output_path).unwrap();
+    let left = frame.pixel(4, 4).unwrap();
+    assert!(left[0] >= 250, "left red should stay bright: {left:?}");
+    assert!((45..=60).contains(&left[1]), "unexpected left green: {left:?}");
+    assert!((45..=60).contains(&left[2]), "unexpected left blue: {left:?}");
+    assert_eq!(left[3], 255);
+    let right = frame.pixel(12, 4).unwrap();
+    assert_eq!(right, [0, 255, 0, 255], "right node must be unchanged");
+}
+
+#[test]
+fn node_plugin_effect_padding_and_disabled_effects_render_correctly() {
+    let harness = Harness::new("node-padding");
+    harness.install_wat("fill", plugin_manifest("com.example.fill"), FILL_WAT);
+    let project = harness.project("Padding");
+    harness.ok(&with_project(
+        &["project", "update", "--width", "8", "--height", "8", "--background", "#000000"],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &[
+            "node", "create", "--kind", "rect", "--id", "box", "--size", "2,2",
+            "--fill", "#ff0000", "--position", "2,2",
+        ],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &[
+            "node", "plugin-effect", "add", "box", "--plugin", "com.example.fill",
+            "--padding", "2",
+        ],
+        &project,
+    ));
+    let output_path = harness.root.join("padding.png");
+    harness.ok(&[
+        "render".to_owned(),
+        "start".to_owned(),
+        project.to_string_lossy().into_owned(),
+        "--output".to_owned(),
+        output_path.to_string_lossy().into_owned(),
+        "--frame".to_owned(),
+        "0".to_owned(),
+        "--backend".to_owned(),
+        "cpu".to_owned(),
+    ]);
+    let frame = ninocut_render::Frame::load_png(&output_path).unwrap();
+    assert_eq!(frame.pixel(0, 0), Some([255, 0, 255, 255]));
+    assert_eq!(frame.pixel(3, 3), Some([255, 0, 255, 255]));
+    assert_eq!(frame.pixel(4, 4), Some([0, 0, 0, 255]));
+
+    // A disabled effect referencing a missing plugin is skipped and does not
+    // need a host on render or dry-run.
+    let disabled_project = create_rect_project(&harness, "Disabled", 4.0, 4.0, "#000000");
+    harness.ok(&with_project(
+        &[
+            "node", "plugin-effect", "add", "box", "--plugin", "com.example.missing",
+            "--enabled", "false",
+        ],
+        &disabled_project,
+    ));
+    let disabled_output = harness.root.join("disabled.png");
+    harness.ok(&[
+        "render".to_owned(),
+        "start".to_owned(),
+        disabled_project.to_string_lossy().into_owned(),
+        "--output".to_owned(),
+        disabled_output.to_string_lossy().into_owned(),
+        "--frame".to_owned(),
+        "0".to_owned(),
+        "--backend".to_owned(),
+        "cpu".to_owned(),
+    ]);
+    let frame = ninocut_render::Frame::load_png(&disabled_output).unwrap();
+    assert_eq!(frame.pixel(2, 2), Some([255, 0, 0, 255]));
+    harness.ok(&[
+        "render".to_owned(),
+        "start".to_owned(),
+        disabled_project.to_string_lossy().into_owned(),
+        "--output".to_owned(),
+        harness.root.join("disabled-dry.png").to_string_lossy().into_owned(),
+        "--frame".to_owned(),
+        "0".to_owned(),
+        "--backend".to_owned(),
+        "cpu".to_owned(),
+        "--dry-run".to_owned(),
+    ]);
+}
+
+#[test]
+fn dry_run_validates_node_plugins_and_params_with_typed_errors() {
+    let harness = Harness::new("node-dry-run");
+    let project = create_rect_project(&harness, "DryRun", 8.0, 8.0, "#000000");
+    let dry_run_args = |extra: &[&str]| -> Vec<String> {
+        let mut args = vec![
+            "render".to_owned(),
+            "start".to_owned(),
+            project.to_string_lossy().into_owned(),
+            "--output".to_owned(),
+            harness.root.join("dry.png").to_string_lossy().into_owned(),
+            "--frame".to_owned(),
+            "0".to_owned(),
+            "--backend".to_owned(),
+            "cpu".to_owned(),
+            "--dry-run".to_owned(),
+        ];
+        let _ = extra;
+        args
+    };
+
+    harness.ok(&with_project(
+        &["node", "plugin-effect", "add", "box", "--plugin", "com.example.missing"],
+        &project,
+    ));
+    let missing = harness.err(&dry_run_args(&[]), "not_found");
+    assert!(missing["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("com.example.missing"));
+
+    harness.install_wat("tint", plugin_manifest("com.example.tint"), TINT_WAT);
+    harness.ok(&with_project(
+        &["node", "plugin-effect", "update", "box", "--index", "0", "--plugin", "com.example.tint"],
+        &project,
+    ));
+    let valid = harness.ok(&dry_run_args(&[]));
+    assert_eq!(valid["dry_run"], true);
+
+    // Invalid params typed error from manifest compilation.
+    harness.ok(&with_project(
+        &[
+            "node", "plugin-effect", "update", "box", "--index", "0",
+            "--params", r#"{"unknown":1}"#,
+        ],
+        &project,
+    ));
+    let invalid_params = harness.err(&dry_run_args(&[]), "invalid_argument");
+    assert!(invalid_params["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("unknown effect parameter"));
+    harness.ok(&with_project(
+        &["node", "plugin-effect", "update", "box", "--index", "0", "--params", r#"{"mask":255}"#],
+        &project,
+    ));
+
+    // Disabled registry plugin.
+    harness.install_wat("disabled", plugin_manifest("com.example.disabled"), TINT_WAT);
+    PluginRegistry::new(harness.plugins.clone())
+        .unwrap()
+        .set_enabled("com.example.disabled", false)
+        .unwrap();
+    harness.ok(&with_project(
+        &["node", "plugin-effect", "update", "box", "--index", "0", "--plugin", "com.example.disabled"],
+        &project,
+    ));
+    let disabled = harness.err(&dry_run_args(&[]), "invalid_state");
+    assert!(disabled["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("disabled"));
+
+    // Audio plugin media is rejected as invalid_argument.
+    let audio_manifest = json!({
+        "schema": "ninocut.plugin/v3",
+        "id": "com.example.audio",
+        "name": "Audio",
+        "type": "effect",
+        "effect": { "name": "Audio", "media": "audio", "params": [] }
+    });
+    harness.install("audio", audio_manifest, b"\0asm\x01\0\0\0");
+    harness.ok(&with_project(
+        &["node", "plugin-effect", "update", "box", "--index", "0", "--plugin", "com.example.audio"],
+        &project,
+    ));
+    let audio = harness.err(&dry_run_args(&[]), "invalid_argument");
+    assert!(audio["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("audio effect"));
+}
+
+#[test]
+fn stateful_v3_plugin_preserves_guest_state_across_sequential_capture_frames() {
+    let harness = Harness::new("node-stateful");
+    let manifest = json!({
+        "schema": "ninocut.plugin/v3",
+        "id": "com.example.counter",
+        "name": "Counter",
+        "type": "effect",
+        "effect": {
+            "name": "Counter",
+            "media": "image",
+            "params": [
+                { "name": "step", "type": "float", "default": 1.0, "min": 0.0, "max": 10.0 }
+            ],
+            "output": { "formats": ["rgba8"], "dimensions": "same" }
+        }
+    });
+    harness.install_wat("counter", manifest, COUNTER_WAT);
+    let project = create_rect_project(&harness, "Stateful", 4.0, 4.0, "#000000");
+    harness.ok(&with_project(
+        &["node", "plugin-effect", "add", "box", "--plugin", "com.example.counter"],
+        &project,
+    ));
+    let capture_dir = harness.root.join("stateful-capture");
+    let summary = harness.ok(&[
+        "capture".to_owned(),
+        "--project".to_owned(),
+        project.to_string_lossy().into_owned(),
+        "--range".to_owned(),
+        "0:3".to_owned(),
+        "--output".to_owned(),
+        capture_dir.to_string_lossy().into_owned(),
+        "--fps".to_owned(),
+        "30".to_owned(),
+        "--backend".to_owned(),
+        "cpu".to_owned(),
+    ]);
+    assert_eq!(summary["count"], 3);
+    let mut values = Vec::new();
+    for frame_index in 0..3 {
+        let path = capture_dir.join(format!("frame-{frame_index:06}.png"));
+        let frame = ninocut_render::Frame::load_png(&path).unwrap();
+        let pixel = frame.pixel(2, 2).unwrap();
+        values.push(pixel[0]);
+        assert_eq!(pixel[1], 0);
+        assert_eq!(pixel[2], 0);
+        assert_eq!(pixel[3], 255);
+    }
+    assert!((39..=41).contains(&values[0]), "frame 0 red: {values:?}");
+    assert!((79..=81).contains(&values[1]), "frame 1 red: {values:?}");
+    assert!((119..=121).contains(&values[2]), "frame 2 red: {values:?}");
+}
+
+#[test]
+fn html_export_marks_plugin_effect_raster_fallback_and_errors_without_plugin() {
+    let harness = Harness::new("node-html-export");
+    let project = create_rect_project(&harness, "Export", 4.0, 4.0, "#000000");
+    harness.ok(&with_project(
+        &["node", "plugin-effect", "add", "box", "--plugin", "com.example.missing"],
+        &project,
+    ));
+    let missing_html = harness.root.join("missing.html");
+    harness.err(
+        &[
+            "project".to_owned(),
+            "export-html".to_owned(),
+            "--project".to_owned(),
+            project.to_string_lossy().into_owned(),
+            "--output".to_owned(),
+            missing_html.to_string_lossy().into_owned(),
+            "--frame".to_owned(),
+            "0".to_owned(),
+            "--backend".to_owned(),
+            "cpu".to_owned(),
+        ],
+        "not_found",
+    );
+
+    harness.install_wat("tint", plugin_manifest("com.example.tint"), TINT_WAT);
+    harness.ok(&with_project(
+        &["node", "plugin-effect", "update", "box", "--index", "0", "--plugin", "com.example.tint"],
+        &project,
+    ));
+    let html_path = harness.root.join("export.html");
+    let export = harness.ok(&[
+        "project".to_owned(),
+        "export-html".to_owned(),
+        "--project".to_owned(),
+        project.to_string_lossy().into_owned(),
+        "--output".to_owned(),
+        html_path.to_string_lossy().into_owned(),
+        "--frame".to_owned(),
+        "0".to_owned(),
+        "--backend".to_owned(),
+        "cpu".to_owned(),
+    ]);
+    assert!(export["parity"]["raster_fallback"].as_u64().unwrap() >= 1);
+    let html = std::fs::read_to_string(&html_path).unwrap();
+    assert!(html.contains("effect.plugin"), "HTML metadata missing effect.plugin");
+    assert!(html.contains("data-raster-source=\"ninocut\""));
+
+    // Inspect and CPU render use the same host-aware path.
+    let inspect = harness.ok(&[
+        "inspect".to_owned(),
+        "--project".to_owned(),
+        project.to_string_lossy().into_owned(),
+        "--frame".to_owned(),
+        "0".to_owned(),
+        "--backend".to_owned(),
+        "cpu".to_owned(),
+    ]);
+    assert_eq!(inspect["width"], 4);
+}
+
+#[test]
+fn split_render_workers_load_their_own_plugin_host() {
+    let harness = Harness::new("node-split");
+    harness.install_wat("tint", plugin_manifest("com.example.tint"), TINT_WAT);
+    let project = create_rect_project(&harness, "Split", 4.0, 4.0, "#000000");
+    harness.ok(&with_project(
+        &[
+            "node", "plugin-effect", "add", "box", "--plugin", "com.example.tint",
+            "--params", r#"{"mask":255}"#,
+        ],
+        &project,
+    ));
+    let gif_path = harness.root.join("split.gif");
+    let summary = harness.ok(&[
+        "render".to_owned(),
+        "start".to_owned(),
+        project.to_string_lossy().into_owned(),
+        "--output".to_owned(),
+        gif_path.to_string_lossy().into_owned(),
+        "--frames".to_owned(),
+        "0:4".to_owned(),
+        "--backend".to_owned(),
+        "cpu".to_owned(),
+        "--split".to_owned(),
+        "2".to_owned(),
+    ]);
+    assert_eq!(summary["split_jobs"], 2);
+    let bytes = std::fs::read(&gif_path).unwrap();
+    let frames = ninocut_codec::decode_gif(&bytes).unwrap();
+    assert_eq!(frames.len(), 4);
+    for frame in &frames {
+        let rgba = frame.rgba();
+        assert!(rgba[0] < 16, "red should be XORed away: {rgba:?}");
+        assert!(rgba[1] > 240 && rgba[2] > 240, "expected cyan: {rgba:?}");
+        assert_eq!(rgba[3], 255);
+    }
+}

@@ -652,10 +652,25 @@ impl RenderTarget {
     }
 }
 
+/// One per-layer WASM effect plugin invocation.
+///
+/// Plugin effects always see the CPU reference's sRGB premultiplied RGBA8
+/// scratch frame for the layer's bounded content-plus-reach region. `padding`
+/// expands that region in target pixels (clamped to the render target).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerPluginEffect {
+    pub plugin: String,
+    pub params: serde_json::Value,
+    pub padding: f32,
+}
+
 #[derive(Debug, Clone)]
 pub struct DisplayList {
     pub target: RenderTarget,
     pub layers: Vec<Layer>,
+    /// Zero-based frame index passed to plugin hosts as part of
+    /// `PluginEffectContext`; defaults to 0 for standalone display lists.
+    pub frame_index: u64,
 }
 
 impl DisplayList {
@@ -664,7 +679,21 @@ impl DisplayList {
         Self {
             target: RenderTarget::new(width, height),
             layers: Vec::new(),
+            frame_index: 0,
         }
+    }
+
+    #[must_use]
+    pub fn with_frame_index(mut self, frame_index: u64) -> Self {
+        self.frame_index = frame_index;
+        self
+    }
+
+    /// True when this display list or any nested group contains a plugin
+    /// effect.
+    #[must_use]
+    pub fn has_plugin_effects(&self) -> bool {
+        self.layers.iter().any(Layer::has_plugin_effects)
     }
 
     #[must_use]
@@ -699,6 +728,8 @@ pub struct Layer {
     pub clip: Option<Rect>,
     /// Post-processing applied to this layer's composed content.
     pub effects: Vec<LayerEffect>,
+    /// WASM plugin post-processing applied after native `effects` in order.
+    pub plugin_effects: Vec<LayerPluginEffect>,
     /// Optional masks in target space (applied before effects).
     pub masks: Vec<LayerMask>,
     pub content: LayerContent,
@@ -758,6 +789,7 @@ impl Layer {
             blend: BlendMode::Normal,
             clip: None,
             effects: Vec::new(),
+            plugin_effects: Vec::new(),
             masks: Vec::new(),
             content: LayerContent::Solid(color),
         }
@@ -775,6 +807,7 @@ impl Layer {
             blend: BlendMode::Normal,
             clip: None,
             effects: Vec::new(),
+            plugin_effects: Vec::new(),
             masks: Vec::new(),
             content: LayerContent::RoundedRect {
                 fill: color,
@@ -795,6 +828,7 @@ impl Layer {
             blend: BlendMode::Normal,
             clip: None,
             effects: Vec::new(),
+            plugin_effects: Vec::new(),
             masks: Vec::new(),
             content: LayerContent::Image(image),
         }
@@ -812,6 +846,7 @@ impl Layer {
             blend: BlendMode::Normal,
             clip: None,
             effects: Vec::new(),
+            plugin_effects: Vec::new(),
             masks: Vec::new(),
             content: LayerContent::Ellipse { fill },
         }
@@ -836,6 +871,7 @@ impl Layer {
             blend: BlendMode::Normal,
             clip: None,
             effects: Vec::new(),
+            plugin_effects: Vec::new(),
             masks: Vec::new(),
             content: LayerContent::Stroke {
                 color,
@@ -858,6 +894,7 @@ impl Layer {
             blend: BlendMode::Normal,
             clip: None,
             effects: Vec::new(),
+            plugin_effects: Vec::new(),
             masks: Vec::new(),
             content: LayerContent::Gradient(gradient),
         }
@@ -882,6 +919,7 @@ impl Layer {
             blend: BlendMode::Normal,
             clip: None,
             effects: Vec::new(),
+            plugin_effects: Vec::new(),
             masks: Vec::new(),
             content: LayerContent::GradientStroke {
                 gradient,
@@ -904,6 +942,7 @@ impl Layer {
             blend: BlendMode::Normal,
             clip: None,
             effects: Vec::new(),
+            plugin_effects: Vec::new(),
             masks: Vec::new(),
             content: LayerContent::PathFill { shape, paint },
         }
@@ -928,6 +967,7 @@ impl Layer {
             blend: BlendMode::Normal,
             clip: None,
             effects: Vec::new(),
+            plugin_effects: Vec::new(),
             masks: Vec::new(),
             content: LayerContent::PathStroke {
                 shape,
@@ -950,6 +990,7 @@ impl Layer {
             blend: BlendMode::Normal,
             clip: None,
             effects: Vec::new(),
+            plugin_effects: Vec::new(),
             masks: Vec::new(),
             content: LayerContent::Group(layers),
         }
@@ -995,6 +1036,25 @@ impl Layer {
     pub fn with_effect(mut self, effect: LayerEffect) -> Self {
         self.effects.push(effect);
         self
+    }
+
+    #[must_use]
+    pub fn with_plugin_effects(mut self, plugin_effects: Vec<LayerPluginEffect>) -> Self {
+        self.plugin_effects = plugin_effects;
+        self
+    }
+
+    #[must_use]
+    pub fn with_plugin_effect(mut self, effect: LayerPluginEffect) -> Self {
+        self.plugin_effects.push(effect);
+        self
+    }
+
+    /// True when this layer or any nested group contains a plugin effect.
+    #[must_use]
+    pub fn has_plugin_effects(&self) -> bool {
+        !self.plugin_effects.is_empty()
+            || matches!(&self.content, LayerContent::Group(children) if children.iter().any(Layer::has_plugin_effects))
     }
 
     #[must_use]

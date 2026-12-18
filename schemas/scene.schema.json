@@ -424,6 +424,29 @@
         }
       ]
     },
+    "plugin_effect": {
+      "description": "Per-node WASM effect plugin attachment with static typed params and padding reach in target pixels.",
+      "type": "object",
+      "required": ["plugin", "params", "enabled", "padding"],
+      "properties": {
+        "plugin": {
+          "$ref": "#/$defs/node_id"
+        },
+        "params": {
+          "type": "object",
+          "description": "Static plugin parameter object; JSON null deserializes as an empty object."
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "padding": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1024
+        }
+      },
+      "additionalProperties": false
+    },
     "node": {
       "description": "A node is a closed object: base fields plus exactly one kind's fields. Serde flattens NodeKind into the node object with a 'kind' tag.",
       "oneOf": [
@@ -487,6 +510,12 @@
               "maxItems": 64,
               "items": {
                 "$ref": "#/$defs/mask"
+              }
+            },
+            "plugin_effects": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/plugin_effect"
               }
             },
             "anchor_mode": {
@@ -560,6 +589,12 @@
               "maxItems": 64,
               "items": {
                 "$ref": "#/$defs/mask"
+              }
+            },
+            "plugin_effects": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/plugin_effect"
               }
             },
             "anchor_mode": {
@@ -640,6 +675,12 @@
                 "$ref": "#/$defs/mask"
               }
             },
+            "plugin_effects": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/plugin_effect"
+              }
+            },
             "anchor_mode": {
               "$ref": "#/$defs/anchor_mode"
             },
@@ -715,6 +756,12 @@
               "maxItems": 64,
               "items": {
                 "$ref": "#/$defs/mask"
+              }
+            },
+            "plugin_effects": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/plugin_effect"
               }
             },
             "anchor_mode": {
@@ -797,6 +844,12 @@
               "maxItems": 64,
               "items": {
                 "$ref": "#/$defs/mask"
+              }
+            },
+            "plugin_effects": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/plugin_effect"
               }
             },
             "anchor_mode": {
@@ -896,6 +949,12 @@
                 "$ref": "#/$defs/mask"
               }
             },
+            "plugin_effects": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/plugin_effect"
+              }
+            },
             "anchor_mode": {
               "$ref": "#/$defs/anchor_mode"
             },
@@ -992,6 +1051,12 @@
                 "$ref": "#/$defs/mask"
               }
             },
+            "plugin_effects": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/plugin_effect"
+              }
+            },
             "anchor_mode": {
               "$ref": "#/$defs/anchor_mode"
             },
@@ -1070,6 +1135,12 @@
                 "$ref": "#/$defs/mask"
               }
             },
+            "plugin_effects": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/plugin_effect"
+              }
+            },
             "anchor_mode": {
               "$ref": "#/$defs/anchor_mode"
             },
@@ -1112,6 +1183,10 @@
               "type": "array",
               "maxItems": 64,
               "items": { "$ref": "#/$defs/mask" }
+            },
+            "plugin_effects": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/plugin_effect" }
             },
             "anchor_mode": {
               "$ref": "#/$defs/anchor_mode"

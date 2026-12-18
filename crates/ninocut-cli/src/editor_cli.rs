@@ -490,6 +490,11 @@ pub enum NodeCommand {
         #[command(subcommand)]
         command: NodeEffectCommand,
     },
+    /// Add, update, remove, or list per-node WASM plugin effects.
+    PluginEffect {
+        #[command(subcommand)]
+        command: NodePluginEffectCommand,
+    },
     /// Add, update, remove, or list node masks.
     Mask {
         #[command(subcommand)]
@@ -513,6 +518,7 @@ impl NodeCommand {
             Self::Import { .. } => "node.import",
             Self::Query { .. } => "node.query",
             Self::Effect { command } => command.path(),
+            Self::PluginEffect { command } => command.path(),
             Self::Mask { command } => command.path(),
         }
     }
@@ -788,6 +794,80 @@ impl NodeEffectCommand {
             Self::Update { .. } => "node.effect.update",
             Self::Remove { .. } => "node.effect.remove",
             Self::List { .. } => "node.effect.list",
+        }
+    }
+}
+
+/// Node plugin effect subcommands.
+#[derive(Debug, Subcommand)]
+pub enum NodePluginEffectCommand {
+    /// Append a WASM plugin effect attachment to a node.
+    Add {
+        /// Target node id.
+        node: String,
+        /// Installed plugin id (NodeId grammar).
+        #[arg(long, value_name = "ID")]
+        plugin: String,
+        /// Static parameter object as JSON (default {}).
+        #[arg(long, value_name = "JSON")]
+        params: Option<String>,
+        /// Whether the effect is enabled (true or false; default true).
+        #[arg(long, value_name = "BOOL")]
+        enabled: Option<bool>,
+        /// Target-pixel padding reach for the effect region (0..=1024; default 0).
+        #[arg(long, value_name = "PX", allow_hyphen_values = true)]
+        padding: Option<f32>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Update one plugin effect attachment by zero-based index.
+    Update {
+        /// Target node id.
+        node: String,
+        /// Plugin effect index.
+        #[arg(long, value_name = "INDEX")]
+        index: usize,
+        /// Replacement installed plugin id.
+        #[arg(long, value_name = "ID")]
+        plugin: Option<String>,
+        /// Replacement static parameter object as JSON.
+        #[arg(long, value_name = "JSON")]
+        params: Option<String>,
+        /// Enabled flag (true or false).
+        #[arg(long, value_name = "BOOL")]
+        enabled: Option<bool>,
+        /// Target-pixel padding reach (0..=1024).
+        #[arg(long, value_name = "PX", allow_hyphen_values = true)]
+        padding: Option<f32>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Remove one plugin effect attachment by zero-based index.
+    Remove {
+        /// Target node id.
+        node: String,
+        /// Plugin effect index.
+        #[arg(long, value_name = "INDEX")]
+        index: usize,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// List plugin effect attachments on a node.
+    List {
+        /// Target node id.
+        node: String,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+}
+
+impl NodePluginEffectCommand {
+    pub fn path(&self) -> &'static str {
+        match self {
+            Self::Add { .. } => "node.plugin-effect.add",
+            Self::Update { .. } => "node.plugin-effect.update",
+            Self::Remove { .. } => "node.plugin-effect.remove",
+            Self::List { .. } => "node.plugin-effect.list",
         }
     }
 }

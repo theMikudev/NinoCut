@@ -42,11 +42,12 @@ use wgpu::util::DeviceExt;
 
 use crate::display::{
     Affine, DisplayList, FillRule, Gradient, GradientGeometry, GradientShape, Layer, LayerContent,
-    LayerEffect, LayerMask, MaskCombine, MaskShape, Paint, PathShape, RadialShape, StrokeShape,
+    LayerEffect, LayerMask, LayerPluginEffect, MaskCombine, MaskShape, Paint, PathShape,
+    RadialShape, StrokeShape,
 };
 use crate::{
-    blur_reach_pixels, quantize_shadow_offset, Frame, PixelRect, RenderError, RenderResult,
-    MAX_BLUR_RADIUS,
+    blur_reach_pixels, plugin_effect_padding_pixels, quantize_shadow_offset, Frame, PixelRect,
+    RenderError, RenderResult, MAX_BLUR_RADIUS,
 };
 
 const INTERMEDIATE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -484,6 +485,9 @@ impl GpuRenderer {
         display: &DisplayList,
         region: PixelRect,
     ) -> RenderResult<Frame> {
+        if display.has_plugin_effects() {
+            return Err(RenderError::gpu("plugin effects require CPU"));
+        }
         let width = display.target.width;
         let height = display.target.height;
         let max_texture = self.device.limits().max_texture_dimension_2d;
@@ -1907,10 +1911,11 @@ fn layer_pre_clip_bounds(
         _ => raw_content_bounds(layer, target_w, target_h),
     };
     if let LayerBounds::Bounded(rect) = bounds {
-        if !layer.effects.is_empty() {
-            bounds = LayerBounds::Bounded(effect_region_bounds(
-                rect,
-                &layer.effects,
+        if !layer.effects.is_empty() || !layer.plugin_effects.is_empty() {
+            let expanded = effect_region_bounds(rect, &layer.effects, target_w, target_h);
+            bounds = LayerBounds::Bounded(plugin_effect_region_bounds(
+                expanded,
+                &layer.plugin_effects,
                 target_w,
                 target_h,
             ));
@@ -1942,6 +1947,7 @@ fn layer_bounds(layer: &Layer, depth: usize, target_w: u32, target_h: u32) -> La
 
 fn subtree_has_effects(layer: &Layer) -> bool {
     !layer.effects.is_empty()
+        || !layer.plugin_effects.is_empty()
         || matches!(&layer.content, LayerContent::Group(children) if children.iter().any(subtree_has_effects))
 }
 
@@ -2153,6 +2159,23 @@ fn effect_region_bounds(
     bounds
 }
 
+fn plugin_effect_region_bounds(
+    mut bounds: PixelRect,
+    plugin_effects: &[LayerPluginEffect],
+    target_w: u32,
+    target_h: u32,
+) -> PixelRect {
+    for effect in plugin_effects {
+        bounds = expand_pixel_rect(
+            bounds,
+            plugin_effect_padding_pixels(effect.padding),
+            target_w,
+            target_h,
+        );
+    }
+    bounds
+}
+
 fn align_to(value: u32, alignment: u32) -> u32 {
     value.div_ceil(alignment) * alignment
 }
@@ -2162,8 +2185,11 @@ mod tests {
     use ninocut_core::{BlendMode, Color, NodeId, Rect};
 
     use super::{box_radius_gpu, ShaderUniform};
-    use crate::display::{DisplayList, Layer, LayerEffect};
-    use crate::{GpuRenderer, MAX_BLUR_RADIUS};
+    use crate::display::{DisplayList, Layer, LayerEffect, LayerPluginEffect};
+    use crate::{
+        Backend, CpuRenderer, Frame, GpuRenderer, PluginEffectContext, PluginEffectHost,
+        RenderResult, MAX_BLUR_RADIUS,
+    };
 
     fn gpu_renderer_for_test() -> Option<GpuRenderer> {
         match GpuRenderer::new() {
@@ -3039,5 +3065,58 @@ mod tests {
             let cpu_region = CpuRenderer::render_region(&list, pixels).unwrap();
             assert_close(&outcome.frame, &cpu_region, 8);
         }
+    }
+
+    struct PluginTintHost;
+
+    impl PluginEffectHost for PluginTintHost {
+        fn apply(
+            &self,
+            _effect: &LayerPluginEffect,
+            _context: &PluginEffectContext,
+            frame: &Frame,
+        ) -> RenderResult<Frame> {
+            let mut output = frame.clone();
+            for pixel in output.pixels_mut().chunks_exact_mut(4) {
+                if pixel[3] > 0 {
+                    pixel[0] = 0;
+                }
+            }
+            Ok(output)
+        }
+    }
+
+    #[test]
+    fn gpu_plugin_effects_fall_back_to_cpu_with_warning_and_host() {
+        let Some(renderer) = gpu_facade_for_test() else {
+            return;
+        };
+        let list = DisplayList::new(8, 8).with_layer(
+            Layer::solid(
+                NodeId::new("box").unwrap(),
+                Rect::new(0.0, 0.0, 8.0, 8.0),
+                Color::from_srgba8(255, 0, 0, 255),
+            )
+            .with_plugin_effect(LayerPluginEffect {
+                plugin: "com.example.tint".to_owned(),
+                params: serde_json::json!({}),
+                padding: 0.0,
+            }),
+        );
+        let outcome = renderer
+            .render_outcome_with_plugins(&list, Some(&PluginTintHost))
+            .unwrap();
+        assert_eq!(outcome.backend, Backend::Cpu);
+        assert!(outcome
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "gpu_cpu_fallback"
+                && warning.message.contains("plugin effects require CPU")));
+        let expected = CpuRenderer::render_with_plugins(&list, Some(&PluginTintHost)).unwrap();
+        assert_eq!(outcome.frame.pixels(), expected.pixels());
+        assert_eq!(outcome.frame.pixel(4, 4), Some([0, 0, 0, 255]));
+
+        let error = renderer.render_outcome(&list).unwrap_err();
+        assert!(matches!(error, crate::RenderError::Invalid(_)), "{error:?}");
     }
 }
