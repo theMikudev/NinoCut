@@ -6,7 +6,9 @@ are clean for every job and do not require a real local Windows installation.
 ## Continuous integration (`.github/workflows/ci.yml`)
 
 Runs on pull requests (`opened`, `synchronize`, `reopened`), pushes to `main`,
-manual dispatch, and the weekly schedule.
+and manual dispatch. Automatic post-release soak runs in the release workflow
+after a GitHub release is published; failures on non-PR runs automatically
+open or update a GitHub issue.
 
 1. **Linux check and tests** (`ubuntu-latest`, timeout 60 min)
    - installs Mesa lavapipe software Vulkan (`mesa-vulkan-drivers`,
@@ -44,11 +46,17 @@ manual dispatch, and the weekly schedule.
    - 5-minute soak on PR/push
    - uploads `docs/install-matrix-report.json`, `docs/soak-report-ci.json`, and
      `target/release/ninocut.exe` as `ninocut-windows-evidence`
-4. **Two-hour soak** (`windows-latest`, timeout 180 min; runs on every push to
-   `main`, the weekly schedule, and manual `workflow_dispatch`; manual input
-   `soak_seconds` defaults to 7200 with a 60-second floor)
+4. **Two-hour soak (manual only)** (`windows-latest`, timeout 180 min; runs
+   only on explicit `workflow_dispatch`; manual input `soak_seconds` defaults
+   to 7200 with a 60-second floor). Automatic 2-hour soaks now run in the
+   release workflow after publishing a release.
    - runs `cargo run -p ninocut-conformance --example soak -- --seconds 7200`
    - uploads `ninocut-soak-evidence`
+5. **Auto-issue on failure** (`ubuntu-latest`, non-PR runs) - when any CI job
+   fails, searches for an open issue with the same title (workflow, ref, commit)
+   and comments the new run URL, or creates a new issue with event/ref/commit/run
+   details and job results. Requires `issues: write` for the job via
+   `github.token`; pull request runs are excluded.
 
 ## Release workflow (`.github/workflows/release.yml`)
 
@@ -101,6 +109,15 @@ Jobs:
    `NinoCut-<version>-linux-x86_64.tar.gz`, `ninocut_<version>_amd64.deb`,
    `NinoCut-<version>-skills.zip`, and `NinoCut-<version>-plugin-sdk.zip`.
    Checksum and provenance files stay internal.
+4. **Post-release two-hour soak** — depends on `publish` and runs
+   `cargo run -p ninocut-conformance --example soak -- --seconds 7200` on a
+   clean `windows-latest` runner after the release is published, uploading
+   `ninocut-post-release-soak-evidence`. Two-hour soaks are no longer run on
+   every push to `main`; they run after releases (and on explicit manual CI
+   dispatch).
+5. **Auto-issue on release failure** — when any release/publish/soak job fails,
+   opens or updates a GitHub issue with event/ref/commit/run details and job
+   results (`issues: write` via `github.token`).
 
 `ninocut install --github OWNER/REPO` consumes the Windows release
 automatically; `ninocut update` fetches the latest GitHub release and stages

@@ -90,6 +90,7 @@
 
 - Run all project builds, tests, lint checks, and release-build jobs through GitHub Actions. Do not run project build, test, or lint commands locally.
 - Use GitHub Actions as the authoritative source for build and test results. Do not report a check as passing unless its corresponding workflow completed successfully.
+- Two-hour soaks run after releases (post-publish job in the release workflow) and on explicit manual dispatch, not on every push to `main`. CI/release failures on non-PR runs automatically open or update a GitHub issue.
 - Ensure relevant workflows run for changes that affect the product. Add or update workflow coverage when introducing a new crate, target, or test requirement.
 - Keep automated tests independent of network access and real Windows installations. Use temporary directories and dependency injection instead.
 - Include the appropriate unit, integration, determinism, schema, installer/update/uninstall, and fuzz tests for the behavior being changed.

@@ -1027,8 +1027,10 @@ complete the documented gaps:
   `codec.theora`, `codec.heaac`, `codec.hardware`, `audio.compose`,
   `audio.instruments`, `audio.master`), `docs/codecs.md` full matrix/limits,
   `docs/editor-cli.md`, `docs/github-actions.md`, README, CHANGELOG,
-  SECURITY/security docs; two-hour soak runs on every main push as well as
-  schedule/manual dispatch; official plugin suite docs/ADR 0028 kept.
+  SECURITY/security docs; two-hour soak runs post-release in the release
+  workflow and on manual dispatch (not on every main push); CI/release
+  failures auto-open or update a GitHub issue; official plugin suite docs/ADR
+  0028 kept.
 
 Acceptance evidence: M26 backend tests (`m26_video_codecs.rs`,
 `m26_audio_codecs.rs`, `m26_image_codecs.rs`, `m26_gif_animation.rs`,
@@ -1311,8 +1313,9 @@ with CPU parity; unbounded nested 2D GPU effect groups keep full-target scratch.
 Acceptance evidence: keyframes branch run 50362192764, GPU plugin branch run
 50360482865, M29 docs run 50369733292, M29 integration run 50373520795, Windows
 MF hardware backend run 50378467411 (all Linux + Windows green); merged v1.7.0
-tree verified by main CI including the 2-hour soak and release workflow after
-merge. No local build/test commands are run per AGENTS.md.
+tree verified by main CI and release workflow; automatic 2-hour soak runs in
+the release workflow after publishing and failures auto-open GitHub issues
+(user decision 2026-12-18). No local build/test commands are run per AGENTS.md.
 
 ## 11. Status and change policy
 
