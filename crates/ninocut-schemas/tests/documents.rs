@@ -10,7 +10,7 @@ use ninocut_anim::{
 };
 use ninocut_core::{
     AssetId, BlendMode, Color, ErrorCode, ErrorInfo, FrameRate, NodeId, Time, Transform, Vec2,
-    Vec3, CLI_SCHEMA, VERSION,
+    Vec3, Vec4, CLI_SCHEMA, VERSION,
 };
 use ninocut_engine::{InteractionState, Project};
 use ninocut_plugins::{
@@ -411,6 +411,17 @@ fn fixture_scene() -> Scene {
         .expect("generic vec3 channel"),
     )
     .expect("generic vec3");
+    clip.add_channel(
+        AnimationChannel::new(
+            PropertyPath::GenericVec4("plugin_effect.0.quad".to_string()),
+            vec![
+                Keyframe::new(time(0, 1), AnimValue::vec4(Vec4::new(0.0, 0.0, 0.0, 0.0))),
+                Keyframe::new(time(1, 1), AnimValue::vec4(Vec4::new(0.2, 0.4, 0.6, 0.8))),
+            ],
+        )
+        .expect("generic vec4 channel"),
+    )
+    .expect("generic vec4");
     clip.add_channel(
         AnimationChannel::new(
             PropertyPath::StyleColor,
@@ -822,6 +833,27 @@ fn m23_invalid_scene_and_animation_fields_are_rejected() {
     missing_name_v3["animations"]["rect"][0]["channels"][0]["path"] =
         json!({"channel": "generic_vec3"});
     assert!(validate_document("scene", &missing_name_v3).is_err());
+
+    let mut missing_name_v4 = document.clone();
+    missing_name_v4["animations"]["rect"][0]["channels"][0]["path"] =
+        json!({"channel": "generic_vec4"});
+    assert!(validate_document("scene", &missing_name_v4).is_err());
+
+    let mut bad_vec4_value = document.clone();
+    {
+        let channels = bad_vec4_value["animations"]["rect"][0]["channels"]
+            .as_array_mut()
+            .expect("channels");
+        let vec4_channel = channels
+            .iter_mut()
+            .find(|channel| channel["path"]["channel"] == json!("generic_vec4"))
+            .expect("generic vec4 channel");
+        vec4_channel["keyframes"][0]["value"]["value"]
+            .as_object_mut()
+            .expect("vec4 value object")
+            .remove("w");
+    }
+    assert!(validate_document("scene", &bad_vec4_value).is_err());
 
     let mut extra_name_field = document.clone();
     extra_name_field["animations"]["rect"][0]["channels"][0]["path"] =
