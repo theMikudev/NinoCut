@@ -2492,7 +2492,7 @@ fn parse_track(
         }
         let mut annex_b = Vec::new();
         for (_, nal) in &parsed.nals {
-            if annex_b.len() as u64
+            if (annex_b.len() as u64)
                 .saturating_add(4)
                 .saturating_add(nal.len() as u64)
                 > MAX_MP4_DECODED_BYTES
