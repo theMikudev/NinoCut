@@ -53,8 +53,11 @@
 > not exercised on hosted CI; honest `available:false`/`supported:false` without
 > a hardware MFT); complex/vec4/enum-name node plugin params remain static;
 > Ogg Vorbis encode >2 channels, HE-AAC v2/PS, and M4A/MP4 HE-AAC muxing are
-> not implemented; 3D GPU `fragments_written`/`triangles_culled` remain 0;
-> unbounded nested 2D effect groups still use full-target GPU scratch.
+> not implemented; 3D GPU `fragments_written` remains 0 (DX12/WARP lacks
+> pipeline statistics; occlusion queries are boolean only) while GPU
+> `triangles_culled` is deterministic with CPU parity (shared clip/projection
+> classifier + occlusion queries); unbounded nested 2D effect groups still use
+> full-target GPU scratch.
 > and M29 node plugin effect parameter keyframes (generic vec2/vec3 channels)
 > plus the GPU plugin-effect readback/upload path without full CPU fallback
 > (ADRs 0036-0037).
@@ -1244,7 +1247,9 @@ Remaining honest limits:
 - Ogg Vorbis encode >2 channels, HE-AAC v2/PS, and M4A/MP4 HE-AAC muxing are
   not implemented with the current pure-Rust crates; new render containers
   (`.mov`/`.ogv`/`.ivf`/`.hevc`) are silent.
-- 3D GPU `fragments_written`/`triangles_culled` remain 0 (unavailable);
+- 3D GPU `fragments_written` remains 0 (unavailable; DX12/WARP lacks
+  pipeline statistics and occlusion queries are boolean only), while
+  `triangles_culled` is deterministic with CPU parity (M31);
   2D GPU region nesting with unbounded effect groups keeps full-target scratch.
 
 Acceptance evidence: branch CI runs codec 50280004219, render 50280779812 +
@@ -1296,8 +1301,9 @@ only H.264 hardware MFTs (HEVC/AV1/VP9/audio hardware not wired), and hosted CI
 has no hardware MFT so real hardware execution is unverified; node plugin params
 beyond scalar/bool/color/vec2/vec3 remain static; Ogg Vorbis >2ch encode,
 HE-AAC v2/PS and M4A/MP4 HE-AAC remain unimplemented; 3D GPU
-`fragments_written`/`triangles_culled` remain 0; unbounded nested 2D GPU effect
-groups keep full-target scratch.
+`fragments_written` remains 0 (DX12/WARP lacks pipeline statistics;
+occlusion queries are boolean only) while `triangles_culled` is deterministic
+with CPU parity; unbounded nested 2D GPU effect groups keep full-target scratch.
 
 Acceptance evidence: keyframes branch run 50362192764, GPU plugin branch run
 50360482865, M29 docs run 50369733292, M29 integration run 50373520795, Windows
