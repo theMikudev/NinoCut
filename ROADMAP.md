@@ -1319,6 +1319,38 @@ tree verified by main CI and release workflow; automatic 2-hour soak runs in
 the release workflow after publishing and failures auto-open GitHub issues
 (user decision 2026-12-18). No local build/test commands are run per AGENTS.md.
 
+### M32 - Plugin SDK v3 gap closure from GitHub issue #11 (verified, started after v1.7.0 release)
+
+Verification against the v1.7.0 tree of the issue #11 report (written against
+v1.5.1): already resolved by M28/M29/M31 are the audio effect ABI
+(`ninocut.audio-effect/v1`, `process_audio`, PCM f32 audio plugins),
+persistent per-instance state (`effect.state_bytes` + DSL `state`),
+animatable scalar/int/bool/enum/color/vec2/vec3/vec4 parameters and node plugin
+keyframes, extra image/matte/map/background/data inputs (max 16) with
+previous/next frame roles, custom output dimensions/bounds
+(`output.dimensions = "custom"`, `out_width`/`out_height`/`origin_*`), and
+RGBA32F pass/output formats. Still verified missing and tracked here:
+
+- **Fuel scaling:** `EffectLimits::fuel` defaults to a fixed 200,000,000 per
+  `process_v2` call; scale a bounded deterministic budget with pixel/sample
+  count (or explicit manifest opt-in) so normal resolution-dependent kernels
+  fit without weakening sandboxing/fuel exhaustion diagnostics.
+- **Input queries:** expose optional-input presence and input dimensions in the
+  v3 DSL (ABI descriptors already carry availability flags and width/height).
+- **Temporal access:** bounded arbitrary frame-offset/history fetch, parameter
+  history windows, and host subframe/motion-blur sampling beyond ±1 frame.
+- **Stateful/3D/stack data:** particle/geometry and depth buffers, host 3D
+  camera/light transforms, and a "source before earlier effects" input role.
+- **Host data:** mask/path/brush geometry binding, expression controller
+  values, tracking/optical-flow data, font/text layout API, host-mediated
+  external data (LUT/ICC/OCIO) inputs, and region/contour primitives.
+- **Reductions/HDR:** frame-wide reduction/shared-buffer primitives
+  (histogram/min/max/sum) and RGBA16F/RGBA32F/auxiliary-channel (depth/ID/
+  normal) inputs.
+- **Bounds/params:** layer-bounds growth semantics for custom effect output and
+  larger/animatable complex params (curve >16 points), plus host layer-quality
+  and working color-space queries.
+
 ## 11. Status and change policy
 
 - Milestones are numbered, not dated. Dates appear only when a release date is
