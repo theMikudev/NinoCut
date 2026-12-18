@@ -92,7 +92,7 @@ endpoint file.
   Linux build has only the unavailable placeholder; Windows adds a
   target-specific `windows` 0.52 Media Foundation backend
   (`hardware_windows.rs`, all `unsafe` FFI/COM isolated with SAFETY comments,
-  balanced COM/MF init, cached hardware-only H.264 MFT probe using
+  balanced COM/MF init, cached hardware-only H.264/HEVC MFT probe using
   `MFT_ENUM_FLAG_HARDWARE`, software MFTs excluded, bounded inputs/outputs and
   safe byte-identical software fallback on any failure). `codec hardware`/
   `codec capabilities` honestly report `available:false`/`supported:false` when

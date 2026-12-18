@@ -40,8 +40,8 @@ to drive.
   magic-byte probing with media `info`/Ogg `stream_count`, deterministic
   software codecs, and an optional maintainable hardware codec backend layer
   whose deterministic probe reports `available:false` on hosted CI without
-  hardware MFTs (Windows Media Foundation hardware-only H.264 decode/encode with
-  safe byte-identical software fallback; Linux placeholder; compile-time
+  hardware MFTs (Windows Media Foundation hardware-only H.264/HEVC decode/encode
+  with safe byte-identical software fallback; Linux placeholder; compile-time
   `HardwareBackend` extension point; no system runtime or fake acceleration).
   Conversion
   commands are `codec vp8|av1|hevc|prores|theora|heaac|jpeg|ogg|convert|gif|webp|mp3|flac`
@@ -182,15 +182,15 @@ current release version.
   vp8|av1|hevc|prores|theora|heaac|jpeg|ogg|mp3|flac|webp|gif` commands,
   all-container/all-animated-frame `codec frames`, and JSON `codec
   capabilities` + `codec hardware` (optional Windows Media Foundation
-  hardware-only H.264 decode/encode backend with deterministic probe and safe
-  byte-identical software fallback; Linux placeholder; HEVC dispatch seam and
-  software fallback; reports available:false on hosted CI; no hardware
+  hardware-only H.264/HEVC decode/encode backend with deterministic probe and
+  safe byte-identical software fallback; Linux placeholder; software dispatch
+  fallback for unwired codecs; reports available:false on hosted CI; no hardware
   acceleration faked; software codecs deterministic). Multi-frame GIF/WebP
   assets animate deterministically on image nodes and timeline image clips;
   MP3/FLAC/Ogg Opus/Vorbis audio is supported by timeline mixing, `audio
   analyze`, and `audio effect` (plus extended FLAC and HE-AAC ADTS files).
   Remaining limits: Linux has no hardware codec backend and Windows only
-  wires H.264 Media Foundation hardware MFTs (HEVC/AV1/VP9/audio hardware not
+  wires H.264/HEVC Media Foundation hardware MFTs (AV1/VP9/audio hardware not
   wired; real hardware execution not exercised on hosted CI; honest probe),
   alpha in VP8/AV1/HEVC/Theora/ProRes 422, HEVC Main 8 4:2:0 only, Vorbis
   encode mono/stereo only (>2ch not implemented), HE-AAC v1 ADTS only

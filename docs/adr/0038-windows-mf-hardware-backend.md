@@ -66,3 +66,18 @@ fallback is used unchanged; failure must not corrupt output.
 
 Docs/skills/ROADMAP/CHANGELOG/version updated in integration phase; this agent
 edits codec crate + target dependency/lockfile + temp workflow only.
+
+## Amendment (M31)
+
+The same backend now also supports hardware-only HEVC decode/encode using
+MFVideoFormat_HEVC hardware decoder/encoder MFT enumeration
+(MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER, software MFTs
+excluded), shared Annex-B/access-unit handling, HEVC visible dimensions from
+SPS/dimension SEI, NV12/RGB32 decode, quality-to-bitrate encode, Annex-B
+output normalization with VPS/SPS/PPS sequence headers and dimension SEI for
+odd edges, bounded budgets and safe byte-identical software fallback on any
+failure. Probe enumerates H.264 and HEVC separately, reports all four wired
+codec operations and remains honestly unavailable on hosted CI without
+hardware MFTs. AV1/VP9/audio hardware codecs remain unwired; real hardware
+execution is not exercised on hosted CI and D3D11-manager-requiring MFTs fall
+back safely.

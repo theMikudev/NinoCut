@@ -243,8 +243,8 @@ deliverables.
   All codecs have bounded limits (see `codec capabilities`); outputs are
   atomic and never partial. The hardware codec probe reports available:false
   in CI (deterministic, no fake support; optional Windows Media Foundation
-  hardware-only H.264 decode/encode backend with safe byte-identical software
-  fallback; Linux placeholder; HEVC/AV1/VP9/audio hardware not wired).
+  hardware-only H.264/HEVC decode/encode backend with safe byte-identical software
+  fallback; Linux placeholder; AV1/VP9/audio hardware not wired).
 - **Session paths**: source files, markup/commands JSON, asset imports, codec
   and render outputs must stay inside the session folder; pass `--session-id`
   on every session-scoped command and stop the session to flush.
@@ -1311,10 +1311,10 @@ pure-Rust `ninocut-codec::hardware` probe. `codec hardware` reports the probe:
 in CI `available:false`, `supported:false`, a reason, `backends` array
 (`id/name/platform/codecs/available/probe_detail`), `software_codecs`, and the
 compile-time `HardwareBackend` extension point; Windows registers the
-optional hardware-only Media Foundation H.264 decode/encode backend (software
+optional hardware-only Media Foundation H.264/HEVC decode/encode backend (software
 MFTs excluded, safe software fallback on any failure; real hardware execution
 not exercised on hosted CI), while Linux keeps the unavailable placeholder;
-HEVC/AV1/VP9/audio hardware operations are not wired. No fake support. All
+AV1/VP9/audio hardware operations are not wired. No fake support. All
 other codec commands require `--session-id
 <ID>`, keep paths inside the session folder, and write outputs atomically;
 `codec probe` is read-only. Full matrix and limits live in `docs/codecs.md`:
@@ -1431,9 +1431,9 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   side/1 GiB; Ogg <=256 MiB/2M pages/1M packets/64M PCM samples/3600 s; MP3
   <=256 MiB/64M PCM; FLAC <=256 MiB/32M PCM; HE-AAC <=256 MiB/64M PCM/1M
   frames. Hardware codec probe reports available:false on hosted CI
-  (deterministic; optional Windows Media Foundation hardware-only H.264
+  (deterministic; optional Windows Media Foundation hardware-only H.264/HEVC
   decode/encode with safe byte-identical software fallback; Linux placeholder;
-  HEVC/AV1/VP9/audio hardware not wired). Vorbis encode is mono/stereo (no
+  AV1/VP9/audio hardware not wired). Vorbis encode is mono/stereo (no
   >2ch encode); Ogg Vorbis decode 1-8 ch; Opus encode requires 48 kHz 1-8 ch;
   HE-AAC is v1 ADTS mono/stereo (no HE-AAC v2/PS, no M4A/MP4 HE-AAC muxing);
   video alpha unsupported except ProRes 4444/4444XQ and image codecs.

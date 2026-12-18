@@ -87,9 +87,9 @@ verified by SHA-256 before execution.
   `HardwareBackend` registry; Linux registers only an unavailable placeholder,
   while Windows uses a target-specific `windows` 0.52 Media Foundation backend
   (`hardware_windows.rs`, `unsafe` isolated with SAFETY comments, balanced
-  COM/MF init, hardware-only H.264 MFT enumeration excluding software MFTs,
+  COM/MF init, hardware-only H.264/HEVC MFT enumeration excluding software MFTs,
   bounded Annex-B/NV12 processing, typed hardware-failure metadata and safe
-  byte-identical software fallback). HEVC/AV1/VP9/audio hardware operations are
+  byte-identical software fallback). AV1/VP9/audio hardware operations are
   not wired; availability is never faked (`available:false` on hosted CI).
 - The daemon and per-session watcher bind loopback only and require a random
   per-process token.

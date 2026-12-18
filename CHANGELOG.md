@@ -61,15 +61,15 @@ may contain breaking changes.
 - **Optional Windows Media Foundation hardware backend (ADR 0038):**
   target-specific `windows` 0.52 dependency on Windows; new
   `hardware_windows.rs` (unsafe FFI/COM isolated with SAFETY comments) registers
-  `windows-media-foundation` with hardware-only H.264 decoder/encoder MFT
-  enumeration (software MFTs excluded), cached deterministic probe, balanced
-  COM/MF init, H.264 Annex-B/NV12/RGB32 decode with BT.709 conversion, H.264
-  hardware encode with AVCC-to-Annex-B normalization, bounded limits, and safe
+  `windows-media-foundation` with hardware-only H.264 and HEVC decoder/encoder
+  MFT enumeration (software MFTs excluded), cached deterministic probe, balanced
+  COM/MF init, H.264/HEVC Annex-B/NV12/RGB32 decode with BT.709 conversion,
+  H.264/HEVC hardware encode with AVCC-to-Annex-B normalization and HEVC
+  VPS/SPS/PPS sequence headers + dimension SEI, bounded limits, and safe
   byte-identical software fallback on any failure; Linux keeps the unavailable
   placeholder; `codec hardware`/`codec capabilities` report real availability
   and backends honestly. Real hardware MFT execution is not exercised on hosted
-  CI (and is unverified there); HEVC/AV1/VP9/audio hardware codecs remain
-  software.
+  CI (and is unverified there); AV1/VP9/audio hardware codecs remain software.
 
 
 ## [1.6.0] - 2026-12-18

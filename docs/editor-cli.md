@@ -1697,16 +1697,16 @@ extended FLAC including 32-bit), encode/decode availability, limits,
 `ogv`, `ivf`, `hevc`), and a `hardware_acceleration` status block from the
 deterministic pure-Rust `ninocut-codec::hardware` probe. `codec hardware`
 reports the probe result: in current hosted CI (Linux; Windows runners without
-a real hardware H.264 MFT) `available: false`, `supported: false`, a reason
+a real hardware H.264/HEVC MFT) `available: false`, `supported: false`, a reason
 (no usable hardware backend or hardware MFT enumerated; software codecs remain
 deterministic), a `backends` array with each backend's `id`/`name`/`platform`/
 `codecs`/`available`/`probe_detail`, `software_codecs`, and the compile-time
 `HardwareBackend` extension point. On Windows the optional
-`windows-media-foundation` backend enumerates hardware H.264 decoder/encoder
-MFTs only (`MFT_ENUM_FLAG_HARDWARE`, software MFTs excluded), implements
-H.264 hardware decode/encode through bounded FFI/COM with safe software
-fallback, and never fakes availability; Linux uses only the unavailable
-placeholder, and HEVC/AV1/VP9/audio hardware operations remain software.
+`windows-media-foundation` backend enumerates hardware H.264 and HEVC
+decoder/encoder MFTs only (`MFT_ENUM_FLAG_HARDWARE`, software MFTs excluded),
+implements H.264/HEVC hardware decode/encode through bounded FFI/COM with safe
+software fallback, and never fakes availability; Linux uses only the
+unavailable placeholder, and AV1/VP9/audio hardware operations remain software.
 Real hardware execution is not exercised on hosted CI. Optional H.264/HEVC
 dispatch seams return `None` without an available backend (software fallback
 byte-identical) and hardware failures fall back safely with observable
