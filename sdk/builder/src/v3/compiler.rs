@@ -171,6 +171,7 @@ fn wat_data_escape(bytes: &[u8]) -> String {
     out
 }
 
+#[derive(Clone, Copy)]
 enum ProgramRef<'a> {
     Image(&'a TypedProgram),
     Audio(&'a TypedAudioProgram),
