@@ -1065,10 +1065,10 @@ fn keyframed_node_plugin_effect_params_change_frames_vectors_evaluate_and_html_m
         values["generic.vec3:plugin_effect.0.bias"]["type"],
         "vec3"
     );
-    assert_eq!(
-        values["generic.vec3:plugin_effect.0.bias"]["value"]["z"],
-        0.3
-    );
+    let bias_z = values["generic.vec3:plugin_effect.0.bias"]["value"]["z"]
+        .as_f64()
+        .expect("bias z");
+    assert!((bias_z - 0.3).abs() < 1.0e-5, "bias z was {bias_z}");
 
     let capture_dir = harness.root.join("keyframe-capture");
     let summary = harness.ok(&[
