@@ -43,17 +43,9 @@
 
 ## How it fits together
 
-```mermaid
-flowchart LR
-    A["AI agent / automation"] -->|JSON CLI| B["Session + resource governor"]
-    B --> C["Scene graph · animation · timeline"]
-    C --> D["CPU reference / wgpu GPU renderer"]
-    C --> E["Audio mix · mastering · music"]
-    C -.-> F["Sandboxed WASM plugins"]
-    D --> G["Native codecs"]
-    E --> G
-    G --> H["Files & verified renders"]
-```
+<p align="center">
+  <img src="assets/architecture.svg" alt="NinoCut architecture: AI agent to JSON CLI to session governor to scene graph, audio, and sandboxed plugins through renderers and native codecs to verified files" width="100%">
+</p>
 
 ## Why NinoCut?
 

@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1300 570" width="1300" height="570" role="img" aria-label="NinoCut architecture: AI agent → JSON CLI → session/resource governor → scene graph, audio, and sandboxed plugins → renderers and native codecs → verified files">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#94a3b8"/>
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#60a5fa"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#2dd4bf"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#fbbf24"/>
+    </marker>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#000000" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+
+  <rect x="1" y="1" width="1298" height="568" rx="20" fill="#0b1220" stroke="#1e293b" stroke-width="2"/>
+  <text x="36" y="38" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600" letter-spacing="1.2">NINOCUT · DETERMINISTIC ENGINE PIPELINE</text>
+
+  <!-- Agent -->
+  <g filter="url(#shadow)">
+    <rect x="34" y="238" width="176" height="96" rx="14" fill="#1e3a8a" stroke="#60a5fa" stroke-width="1.5"/>
+  </g>
+  <text x="122" y="275" text-anchor="middle" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="700">AI agent /</text>
+  <text x="122" y="297" text-anchor="middle" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="700">automation</text>
+  <text x="122" y="319" text-anchor="middle" fill="#bfdbfe" font-family="Segoe UI, Arial, sans-serif" font-size="11">no clicks needed</text>
+
+  <!-- JSON CLI -->
+  <line x1="210" y1="286" x2="260" y2="286" stroke="#94a3b8" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <g filter="url(#shadow)">
+    <rect x="266" y="254" width="136" height="64" rx="12" fill="#0f172a" stroke="#38bdf8" stroke-width="1.8"/>
+  </g>
+  <text x="334" y="281" text-anchor="middle" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">JSON CLI</text>
+  <text x="334" y="300" text-anchor="middle" fill="#7dd3fc" font-family="Segoe UI, Arial, sans-serif" font-size="11">stable envelope</text>
+
+  <!-- Session -->
+  <line x1="402" y1="286" x2="452" y2="286" stroke="#94a3b8" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <g filter="url(#shadow)">
+    <rect x="458" y="226" width="214" height="120" rx="14" fill="#3b0764" stroke="#a78bfa" stroke-width="1.5"/>
+  </g>
+  <text x="565" y="266" text-anchor="middle" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="700">Session +</text>
+  <text x="565" y="288" text-anchor="middle" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="700">resource governor</text>
+  <text x="565" y="312" text-anchor="middle" fill="#ddd6fe" font-family="Segoe UI, Arial, sans-serif" font-size="11">strict folder IDs · limits · watcher</text>
+
+  <!-- Capability boxes -->
+  <g filter="url(#shadow)">
+    <rect x="744" y="68" width="252" height="92" rx="14" fill="#172554" stroke="#60a5fa" stroke-width="1.5"/>
+  </g>
+  <text x="870" y="104" text-anchor="middle" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">Scene graph · animation</text>
+  <text x="870" y="124" text-anchor="middle" fill="#bfdbfe" font-family="Segoe UI, Arial, sans-serif" font-size="12">timeline · keyframes · HTML/CSS · fonts</text>
+
+  <g filter="url(#shadow)">
+    <rect x="744" y="238" width="252" height="92" rx="14" fill="#042f2e" stroke="#2dd4bf" stroke-width="1.5"/>
+  </g>
+  <text x="870" y="274" text-anchor="middle" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">Audio mix · mastering</text>
+  <text x="870" y="294" text-anchor="middle" fill="#99f6e4" font-family="Segoe UI, Arial, sans-serif" font-size="12">music sequencer · LUFS · true peak</text>
+
+  <g filter="url(#shadow)">
+    <rect x="744" y="414" width="252" height="92" rx="14" fill="#3b1d0f" stroke="#fbbf24" stroke-width="1.8" stroke-dasharray="6 4"/>
+  </g>
+  <text x="870" y="450" text-anchor="middle" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">Sandboxed WASM plugins</text>
+  <text x="870" y="470" text-anchor="middle" fill="#fde68a" font-family="Segoe UI, Arial, sans-serif" font-size="12">effect-only · image + audio · no grants</text>
+
+  <!-- Session to capability arrows -->
+  <path d="M672 262 C 700 262, 704 130, 744 118" fill="none" stroke="#60a5fa" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+  <line x1="672" y1="286" x2="740" y2="284" stroke="#2dd4bf" stroke-width="2.2" marker-end="url(#arrow-teal)"/>
+  <path d="M672 312 C 704 340, 704 452, 744 458" fill="none" stroke="#fbbf24" stroke-width="2.2" stroke-dasharray="6 4" marker-end="url(#arrow-amber)"/>
+
+  <!-- Renderer / codecs / outputs -->
+  <g filter="url(#shadow)">
+    <rect x="1064" y="52" width="202" height="108" rx="14" fill="#172554" stroke="#60a5fa" stroke-width="1.5"/>
+  </g>
+  <text x="1165" y="88" text-anchor="middle" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">CPU + wgpu GPU</text>
+  <text x="1165" y="108" text-anchor="middle" fill="#bfdbfe" font-family="Segoe UI, Arial, sans-serif" font-size="12">2D + 3D renderer</text>
+  <text x="1165" y="128" text-anchor="middle" fill="#93c5fd" font-family="Segoe UI, Arial, sans-serif" font-size="11">deterministic parity</text>
+
+  <g filter="url(#shadow)">
+    <rect x="1064" y="231" width="202" height="92" rx="14" fill="#312e81" stroke="#818cf8" stroke-width="1.5"/>
+  </g>
+  <text x="1165" y="267" text-anchor="middle" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">Native codecs</text>
+  <text x="1165" y="287" text-anchor="middle" fill="#c7d2fe" font-family="Segoe UI, Arial, sans-serif" font-size="12">pure Rust · bounded</text>
+  <text x="1165" y="304" text-anchor="middle" fill="#a5b4fc" font-family="Segoe UI, Arial, sans-serif" font-size="11">24 formats · HE-AAC M4A/MP4</text>
+
+  <g filter="url(#shadow)">
+    <rect x="1064" y="406" width="202" height="100" rx="14" fill="#052e16" stroke="#4ade80" stroke-width="1.5"/>
+  </g>
+  <text x="1165" y="442" text-anchor="middle" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">Verified files</text>
+  <text x="1165" y="462" text-anchor="middle" fill="#bbf7d0" font-family="Segoe UI, Arial, sans-serif" font-size="12">PNG · MP4 · WebM · MOV</text>
+  <text x="1165" y="478" text-anchor="middle" fill="#86efac" font-family="Segoe UI, Arial, sans-serif" font-size="11">HEVC · GIF · WebP · audio</text>
+
+  <!-- Capability to right column -->
+  <line x1="996" y1="110" x2="1060" y2="106" stroke="#60a5fa" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+  <line x1="996" y1="276" x2="1060" y2="276" stroke="#2dd4bf" stroke-width="2.2" marker-end="url(#arrow-teal)"/>
+  <line x1="1165" y1="160" x2="1165" y2="227" stroke="#94a3b8" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <line x1="1165" y1="323" x2="1165" y2="402" stroke="#94a3b8" stroke-width="2.2" marker-end="url(#arrow)"/>
+
+  <!-- Plugin effects dotted into renderer -->
+  <path d="M996 442 C 1024 442, 1024 132, 1062 122" fill="none" stroke="#fbbf24" stroke-width="2" stroke-dasharray="5 5" marker-end="url(#arrow-amber)"/>
+  <text x="1015" y="360" text-anchor="middle" fill="#fbbf24" font-family="Segoe UI, Arial, sans-serif" font-size="10" transform="rotate(-90 1015 360)">plugin effects</text>
+
+  <!-- Legend -->
+  <line x1="36" y1="536" x2="78" y2="536" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="88" y="540" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="11">deterministic data flow</text>
+  <line x1="242" y1="536" x2="284" y2="536" stroke="#fbbf24" stroke-width="2" stroke-dasharray="5 5" marker-end="url(#arrow-amber)"/>
+  <text x="294" y="540" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="11">sandboxed plugin path</text>
+  <text x="1264" y="540" text-anchor="end" fill="#64748b" font-family="Segoe UI, Arial, sans-serif" font-size="11">offline-first · explicit network commands only</text>
+</svg>
