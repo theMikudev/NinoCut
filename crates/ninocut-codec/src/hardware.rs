@@ -179,15 +179,14 @@ static PLATFORM_BACKEND: PlatformHardwareBackend = PlatformHardwareBackend;
 /// registers only the unavailable platform placeholder. Unit tests compile a
 /// mock backend behind `cfg(test)` to verify the dispatch path without
 /// claiming real hardware support.
+#[cfg(test)]
+static REGISTERED_BACKENDS: [&'static dyn HardwareBackend; 2] =
+    [&PLATFORM_BACKEND, &test_support::MOCK_BACKEND];
+#[cfg(not(test))]
+static REGISTERED_BACKENDS: [&'static dyn HardwareBackend; 1] = [&PLATFORM_BACKEND];
+
 fn registered_backends() -> &'static [&'static dyn HardwareBackend] {
-    #[cfg(test)]
-    {
-        &[&PLATFORM_BACKEND, &test_support::MOCK_BACKEND]
-    }
-    #[cfg(not(test))]
-    {
-        &[&PLATFORM_BACKEND]
-    }
+    &REGISTERED_BACKENDS
 }
 
 /// Stable list of deterministic software codecs available without hardware.
