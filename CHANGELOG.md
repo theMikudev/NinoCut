@@ -7,6 +7,78 @@ may contain breaking changes.
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-18
+
+### Added
+
+- Rich plugin SDK v3 and effect ABI v2 (ADR 0029), closing the MainFX SDK
+  gap report while keeping legacy `ninocut.plugin/v2` + `ninocut.effect/v1`
+  plugins fully compatible:
+  - Manifest schema `ninocut.plugin/v3`: typed parameters (float, int, bool,
+    enum with options, color, vec2/vec3/vec4, curve, gradient, lut, matrix,
+    path; max 256), typed defaults and bounds, label/group/unit/ui/animatable
+    metadata, fixed little-endian param blob layout (1 MiB cap), typed JSON
+    overrides, keyframed parameters (`linear`/`step`/`ease` interpolation,
+    per-frame encoding), named presets, declared extra inputs (image/matte/
+    map/background/previous_frame/next_frame/data), output formats
+    (`rgba8`/`rgba32f`) and `same`/`custom` dimensions. Suite schema
+    `ninocut.plugin-suite/v1` accepts nested v2/v3 manifests and optional safe
+    relative plugin `path`; new JSON Schema `schemas/plugin-manifest-v3.schema.json`
+    embedded as `plugin-manifest-v3`.
+  - ABI `ninocut.effect/v2` with `process_v2(ctx_ptr)`: 96-byte context
+    (width/height, frame index, rational fps/time/duration, params and named
+    inputs), 32-byte input descriptors (source + extra RGBA8/raw data inputs,
+    previous/next frame roles, availability flags), 40-byte result descriptor
+    (formats, dimensions, bounds, color space), deterministic allocation/free
+    order, finite-float validation, linear premultiplied RGBA32F to sRGB
+    premultiplied RGBA8 conversion, `linear_rgba` output, and updated limits
+    (256 MiB memory/output, 64 MiB input, 256 MiB total inputs, 16 inputs,
+    1 MiB params).
+  - Self-contained SDK builder v3 DSL compiler (`sdk/builder/src/v3/`):
+    top-level `output rgba8|rgba32f`, zeroed f32 `buffer` arrays, expression
+    `fn` helpers (acyclic), multiple named `pass` blocks with optional
+    `rgba8`/`rgba32f` storage and earlier-pass sampling, `shader`; let/
+    assignment (+=,-=,*=,/=), if/else, for, while, block scoping, buffer
+    indexing; all typed parameter accessors (curve/gradient/lut/matrix/path);
+    context `frame`/`time`/`fps`/`duration`; nearest/bilinear/Catmull-Rom
+    sampling with clamp/repeat/mirror wrap for source, named inputs, temporal
+    prev/next and passes; data input byte/f32 access; full math built-ins
+    (trig/inverse trig/hyperbolic/pow/exp/log2/log10/step/smoothstep/mod/etc.)
+    as import-free WAT helpers with finite domain fallbacks; deterministic
+    hash/value-noise/fbm/Worley primitives; v3 metadata/skill validation
+    (`SKILL.md` files: <=256 KiB each, <=1 MiB total, non-empty UTF-8).
+  - CLI integration: `render start` adds `--effect-preset NAME` and
+    repeatable `--effect-input NAME=PATH`, typed/keyframed `--effect-params`
+    (legacy hex unchanged), frame context and auto previous/next neighbor
+    inputs, sequential effect application over raw frames for GIF/WebM/MP4
+    including `--split`; dry-run validates plugin/preset/inputs.
+  - Plugin-shipped agent skills: optional top-level manifest `skills` array
+    (`SKILL.md` or `skills/<slug>/SKILL.md`); builder validates files, local
+    and marketplace/suite installs copy them atomically and record `skills`
+    in `installed.json`; `ninocut --get-skills --dir PATH` also extracts
+    enabled plugins' skills as `skills/plugin-<safe-id>/SKILL.md` /
+    `skills/plugin-<safe-id>-<slug>/SKILL.md` and reports them in JSON.
+  - One-command official suite installation: `plugin install-official`
+    (alias `official-install`, capability `plugin.install-official`) with
+    `--version`, `--cache`, `--dry-run`; refreshes the marketplace index
+    when needed, fetches the canonical `theMikudev/NinoCut-MainFX` suite
+    manifest/releases once, installs or updates every available plugin
+    atomically/idempotently using existing SHA-256/BLAKE3/WASM/manifest
+    verification (fetching declared skill files from release tags), and reports
+    official/available/missing/local/matching/total/downloaded counts and
+    per-plugin statuses. Interactive `install` (including `NinoCut-Setup.exe`)
+    shows local/official counts and download size and prompts once to install
+    the suite; `--official-plugins` installs without prompting and
+    `--no-official-plugins` skips; JSON/non-interactive installs emit
+    `official_plugins_command` and never block/prompt.
+  - Docs, schemas, security notes, README and all eight skills updated
+    (including `skills/plugin-usage/SKILL.md` and `skills/editor-cli/SKILL.md`)
+    to teach typed/animated params, inputs/temporal sampling, multi-pass/HDR
+    DSL, plugin SKILL.md delivery, `plugin install-official` with dry-run
+    counts/size, and the explicit notice that official effect plugins (e.g.
+    glow/deep glow/drop shadow and the ~1100 MainFX effects) are NOT bundled
+    with NinoCut and must be installed with the command or installer prompt.
+
 ## [1.4.0] - 2026-12-17
 
 ### Added

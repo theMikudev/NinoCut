@@ -27,7 +27,7 @@ Run these before experimenting; they are global unless noted:
 
 ```pwsh
 ninocut --help                                      # agent notice + documented env vars
-ninocut --get-skills --dir .\skills --json          # extract skills, then read .\skills\editor-cli\SKILL.md
+ninocut --get-skills --dir .\skills --json          # extract bundled + enabled plugin skills, then read .\skills\editor-cli\SKILL.md
 ninocut capabilities --json                         # every command path + implemented metadata
 ninocut capabilities --json render.start            # exact flags/defaults/aliases/possible values
 ninocut status --json                               # engine status + fonts block
@@ -254,8 +254,10 @@ deliverables.
   `capabilities`, `font list|import|remove`, `text measure`,
   `codec capabilities`, `codec hardware`, `audio instruments`,
   `session start|list|show|update|stop`, `install`,
-  `uninstall`, `update`, `start`, `stop`, `logs`, `resources`, `--get-skills`,
-  plugin registry/marketplace commands, and AI model/config commands. `font
+  `uninstall`, `update`, `start`, `stop`, `logs`, `resources`, `--get-skills`
+  (bundled plus enabled installed plugin skills), plugin registry/marketplace
+  commands including explicit-network `plugin install-official`, and AI
+  model/config commands. `font
   list`, `text measure`, `codec capabilities`, `codec hardware`, and `audio
   instruments` are non-mutating; `font import` and `font remove`
   are global mutating commands (`font.import`, `font.remove`) that write the
@@ -305,7 +307,7 @@ ninocut text measure --content "Hi" --font-family "Noto Sans" --json  # global: 
 ninocut codec capabilities --json          # global: formats/limits/render_outputs/hardware status
 ninocut codec hardware --json              # global: available:false, software_codecs, reason
 ninocut audio instruments --json           # global: 13 built-in instruments + defaults
-ninocut --get-skills --dir .\skills --json # extract bundled skills (global)
+ninocut --get-skills --dir .\skills --json # extract bundled + enabled installed plugin skills (global)
 ```
 
 `capabilities --json [COMMAND]` is authoritative (generated from clap; pass
@@ -850,7 +852,21 @@ rational (defaults project fps); `--width`/`--height` override output size.
 | `--audio WAV` | External PCM16 WAV soundtrack for MP4 or WebM; replaces automatic timeline audio mix when supplied (rejected for `.gif`, `.png`, `.jpg`/`.jpeg`, `.webp`) |
 | `--split N` (alias `--split-jobs`) | N parallel worker processes (2-32) for all render formats; parent merges frames in order and performs target encode; requires >=N frames; incompatible with `--clip`/`--effect-plugin` |
 | `--clip ID` | Render one timeline clip (range relative to the clip); not with `--split` |
-| `--effect-plugin ID [--effect-params JSON]` | Apply an installed WASM effect plugin to every frame; not with `--split` |
+| `--effect-plugin ID [--effect-params JSON|HEX] [--effect-preset NAME] [--effect-input NAME=PATH]` | Apply an installed effect plugin to every frame (v3 typed/animated params, presets, extra inputs, prev/next frame auto-supply; legacy v2 floats/hex); not with `--split`. Official effect plugins (glow, deep glow, drop shadow, ~1,100-effect MainFX suite) are **not bundled**; install with `plugin install-official --json` (dry-run shows counts/size) |
+
+**Effect plugins:** official effect plugins (including glow, deep glow, drop
+shadow, and the roughly 1,100-effect MainFX suite) are **not bundled**; install
+with `ninocut plugin install-official --json` (dry-run shows counts/size);
+installer non-JSON TTY prompt asks once (or `install --official-plugins` /
+`install --no-official-plugins`; JSON/non-interactive never prompt and report
+`official_plugins_command`). v3 plugins support typed/animated params via
+`--effect-params` keyframes (`{"p":{"keyframes":[{"frame":0,"value":0},{"frame":30,"value":1}],"interpolation":"linear|step|ease"}}`),
+`--effect-preset NAME`, and repeatable `--effect-input NAME=PATH` (image first
+frame RGBA8; data raw bytes <=16 MiB; declared `previous_frame`/`next_frame`
+auto-supplied from the render sequence for temporal renders). Legacy v2 uses
+float JSON/hex `--effect-params`. Enabled v3 plugin skills are delivered by
+`--get-skills --dir PATH --json` at `skills/plugin-<safe-id>[-<slug>]/SKILL.md`
+(`plugin.install-official` is the batch official suite command).
 
 `--quality` maps in the native renderer:
 
@@ -1357,6 +1373,16 @@ failure and removes incomplete output.
   outside the session folder are `invalid_state` (30).
 - **Path outside session folder** → keep projects, assets, markup/commands
   files, and outputs inside the session folder.
+- **Official effect plugins missing (glow, deep glow, drop shadow, ...)** →
+  they are not bundled with NinoCut. Run
+  `ninocut plugin install-official --dry-run --json` to inspect counts/download
+  size, then `ninocut plugin install-official --json` (or the installer prompt /
+  `install --official-plugins`), or install one plugin with
+  `plugin marketplace-install NinoCut-MainFX --plugin ID`. v3 plugin skills
+  appear via `--get-skills --dir PATH --json` only for enabled plugins with
+  copied `SKILL.md` files (output unchanged at `written:9`, `skills:8` when
+  none). Use `--effect-preset`, typed/animated `--effect-params`, and
+  `--effect-input NAME=PATH` for v3 effects; legacy v2 stays float-only.
 - **Anchored box is offset** → you are in legacy double-anchor mode; use
   `--anchor-mode pivot` and set `--position` to the pivot location.
 - **Text clipped / wrong bounds** → omitted `box_size` and `auto` measure text;
@@ -1657,5 +1683,7 @@ spaces (for example `project.validate` is `ninocut project validate`).
 - Plugins: `plugin.list`, `plugin.search`, `plugin.install`, `plugin.remove`,
   `plugin.enable`, `plugin.disable`, `plugin.marketplace-refresh`,
   `plugin.marketplace-info`, `plugin.marketplace-versions`,
-  `plugin.marketplace-install`, `plugin.marketplace-update` (see the
-  `plugin-usage` skill).
+  `plugin.marketplace-install`, `plugin.marketplace-update`,
+  `plugin.install-official` (alias `official-install`; explicit network batch
+  official suite install/update with `--version`, `--cache`, `--dry-run`), and
+  `get-skills` plugin-skill delivery (see the `plugin-usage` skill).

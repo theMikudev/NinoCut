@@ -8,7 +8,7 @@
 > rasterization, resources, schemas, and the local daemon are implemented.
 > Clean Windows validation runs on GitHub-hosted `windows-latest`, context-free
 > audits passed after fixes, and code signing is waived by user decision
-> (2026-12-15). Post-1.0 milestones M12-M26 are implemented: concurrent
+> (2026-12-15). Post-1.0 milestones M12-M27 are implemented: concurrent
 > sessions, the HTML/CSS-only bridge, native codecs, the bundled offline
 > TTS/STT runtime; M16 release-artifact scope and M17 repository presentation
 > and GitHub automation; M18 current-frame HTML export with per-node raster
@@ -34,11 +34,14 @@
 > deterministic music arranger (`audio compose`/`audio instruments`) and
 > `audio master`, persistent user font import/remove, the official MainFX
 > plugin suite (ADR 0028), and portable Linux GLIBC 2.35 release builds with
-> Debian 13 smoke tests.
+> Debian 13 smoke tests; and M27 the rich effect plugin SDK v3 / ABI v2
+> (typed and keyframed parameters, named inputs, temporal/multi-pass/HDR DSL,
+> plugin-shipped SKILL.md delivery) plus one-command official MainFX suite
+> installation with installer prompt (ADR 0029).
 > GPU 3D, partial region re-render, split rendering, and the 2-hour soak are
 > implemented.
 >
-> Last updated: 2026-12-17.
+> Last updated: 2026-12-18.
 
 NinoCut is a headless, AI-native video editor written in Rust. It compiles
 HTML/CSS, 2D motion graphics, video, audio, and glTF 3D content into one
@@ -946,8 +949,8 @@ complete the documented gaps:
   `.webm`, `.gif`, `.png`, `.jpg`/`.jpeg`, `.webp`): workers render frame
   ranges, parent merges order and encodes target, aggregates strict warnings,
   and publishes atomically with no partial output; single-frame formats with
-  N>=2 fail typed frame-count error; `--clip`/`--effect-plugin` remain
-  incompatible with split. Render `--mastering` (MP4/WebM with audio; requires
+  N>=2 fail typed frame-count error; `--clip` remains incompatible with split
+  (M27 later adds split `--effect-plugin` support). Render `--mastering` (MP4/WebM with audio; requires
   audio; rejected for PNG/JPEG/WebP/GIF) enables dynamic mastering
   (multiband compressor + 4x true-peak look-ahead limiter + target LUFS default
   -14 via `--target-lufs`; `--target-lufs` requires `--normalize-audio` or
@@ -1056,6 +1059,73 @@ flows and capabilities metadata, and existing single-effect tests. No local
 build/test commands were run per `AGENTS.md`; verification uses the
 branch-only GitHub Actions workflow on Linux and Windows.
 
+### M27 - Rich plugin SDK v3, ABI v2, plugin skills, one-command official suite install (implemented)
+
+Implements ADR 0029 and keeps `ninocut.plugin/v2` + `ninocut.effect/v1`
+plugins working unchanged.
+- **Manifest v3:** `ninocut.plugin/v3` adds typed parameters (float, int, bool,
+  enum, color, vec2/vec3/vec4, curve, gradient, lut, matrix, path; max 256)
+  with typed defaults/bounds/options, label/group/unit/ui/animatable metadata,
+  fixed little-endian param blobs (1 MiB limit), typed JSON overrides,
+  keyframed params (`linear`/`step`/`ease`), presets, named extra inputs
+  (image/matte/map/background/previous_frame/next_frame/data), output formats
+  (`rgba8`/`rgba32f`), `same`/`custom` dimensions, and optional
+  `skills` paths (`SKILL.md` or `skills/<slug>/SKILL.md`). Suite schema
+  `ninocut.plugin-suite/v1` accepts v2/v3 nested manifests and optional safe
+  relative `path`. Schemas: `plugin-manifest-v3.schema.json` (embedded) and
+  updated suite schema.
+- **ABI v2:** `process_v2(ctx_ptr)` with 96-byte frame/time/fps/duration/
+  params/inputs context, 32-byte input descriptors (source + extras + previous/
+  next frame/data roles), 40-byte result descriptor (formats/dimensions/bounds/
+  color space), deterministic reverse deallocation, finite float validation,
+  linear premultiplied RGBA32F to sRGB premultiplied RGBA8 conversion with raw
+  `linear_rgba` exposed, and updated limits (256 MiB memory/output, 64 MiB
+  input, 256 MiB total inputs, 16 inputs, 1 MiB params); v1 preserved.
+- **SDK builder v3 DSL:** `output rgba8|rgba32f`, zeroed f32 `buffer`
+  arrays, acyclic expression `fn`, multiple named `pass` blocks with
+  earlier-pass sampling (rgba8/rgba32f storage), if/else/for/while and
+  compound assignment, typed/complex parameter accessors, frame/time/fps/
+  duration context, nearest/bilinear/Catmull-Rom sampling with clamp/repeat/
+  mirror wrap for source/inputs/prev-next/passes, data input access, full math
+  built-ins as import-free WAT helpers with finite domain fallbacks, and
+  deterministic hash/value-noise/fbm/Worley primitives. v3 metadata parsing,
+  skill-file validation, and v3 build/runtime tests added; legacy v2 compiler
+  path unchanged.
+- **CLI:** `render start` adds `--effect-preset` and repeatable
+  `--effect-input NAME=PATH`; v3 `--effect-params` accepts typed/keyframed
+  JSON (legacy hex preserved); frame context and automatic previous/next frame
+  inputs; effects apply across GIF/WebM/MP4 including `--split`; dry-run
+  checks plugin/preset/inputs. `--get-skills` additionally writes enabled
+  plugin skills as `skills/plugin-<safe-id>/SKILL.md` or
+  `skills/plugin-<safe-id>-<slug>/SKILL.md` and reports them. New
+  `plugin install-official` (alias `official-install`, path
+  `plugin.install-official`) with `--version`/`--cache`/`--dry-run`
+  installs/updates the full canonical MainFX suite idempotently with existing
+  digest/BLAKE3/WASM/manifest verification and fetches declared skill files.
+  `install` adds `--official-plugins`/`--no-official-plugins`; interactive
+  TTY installs (including `NinoCut-Setup.exe`) show local/official plugin
+  counts and download size and prompt once; JSON/non-interactive installs never
+  prompt and report `official_plugins_command`.
+- **Docs/skills/security:** README, `docs/plugin-sdk.md`,
+  `docs/plugin-development.md`, `docs/editor-cli.md`, security docs,
+  `docs/adr/0029-rich-plugin-sdk.md`, and skills explicitly teach plugin
+  `SKILL.md` delivery, rich v3 authoring/rendering, and the one-command
+  official suite install, and state that official effect plugins (glow/deep
+  glow/drop shadow/MainFX ~1100 effects) are NOT bundled and must be installed
+  explicitly.
+- **Not implemented / open:** hardware codecs remain honestly reported as
+  unavailable/unsupported by `codec hardware` (software fallback only); DSL
+  output dimensions remain source-sized (custom dimensions are supported at
+  ABI/manifest level for hand-authored modules); no audio plugin ABI was added;
+  the official effect suite content lives in `theMikudev/NinoCut-MainFX`.
+
+Acceptance evidence: docs/schemas branch run 50170678896, core run 50183535558,
+SDK run 50185379473, CLI run 50193370537 (all Linux + Windows green);
+integration branch `feat/plugin-v3` run 50196467435 (Linux + Windows targeted
+workspace checks/tests); the merged v1.5.0 tree is verified by the full main CI
+workflow (Linux check/tests, Windows tests/install matrix, 2-hour soak on main
+push). No local build/test commands are run per AGENTS.md.
+
 ## 11. Status and change policy
 
 - Milestones are numbered, not dated. Dates appear only when a release date is
@@ -1113,6 +1183,12 @@ branch-only GitHub Actions workflow on Linux and Windows.
 | M26 renderer/GPU/audio/fonts/assets | 2D GPU parity + partial dirty-region tests (Windows WARP exercised; Linux skips GPU runtime without adapter; run 50070689800), 3D GPU parity tests (run 50066352897), music arranger + mastering engine tests (run 50064605351), animated GIF/WebP engine/timeline playback (run 50084666277), persistent user font import/remove CLI tests (run 50063038223), GLIBC 2.35 + Debian 13 smoke (run 50059699270), official plugin suite tests/schema (run 50074574790); all green Linux+Windows. | - |
 | M26 CLI surface | `tests/m26.rs`: `codec vp8|av1|hevc|prores|theora|heaac|mp3|flac|webp|ogg|convert` updates, `codec hardware`, `audio compose|instruments|master`, render all-format `--split` + `--mastering`, animated assets, capabilities updates; branch workflow 50121769329 green Linux+Windows including `skills_coverage.rs`. | - |
 | M26 docs/skills | All eight skills + `skills/README.md` (exact 8 folders, literal M26 capability paths, animated assets/all-format split/mastering/GPU/3D/fonts/plugin suite), `docs/codecs.md`, `docs/editor-cli.md`, `docs/github-actions.md`, README (codecs/audio/GPU/fonts/MainFX/GLIBC 2.35), ROADMAP, CHANGELOG, SECURITY/security docs, codec crate README; verified through main CI. | - |
+
+### 2026-12-18
+
+| Area | Evidence | Remaining |
+| --- | --- | --- |
+| M27 plugin SDK v3 / ABI v2 | ADR 0029; docs/schemas run 50170678896, core run 50183535558, SDK run 50185379473, CLI run 50193370537 all Linux+Windows green; integration run 50196467435; plugin manifest v3 typed/keyframed params/presets/inputs/output/skills, ABI v2 context/multi-input/temporal/rgba32f host, SDK v3 loops/functions/buffers/passes/math/noise/sampling, CLI `--effect-preset`/`--effect-input`/split effects/plugin skills/`plugin install-official`/installer prompt, docs+skills no-bundled-official-effects notice; main CI and v1.5.0 release verification in progress. | Hardware codecs unavailable/unsupported; built-in scene/HTML primitives decision pending user confirmation; DSL custom output dimensions not exposed in syntax. |
 
 This log records evidence, not milestone completion. A milestone is complete
 only when its acceptance section says so.

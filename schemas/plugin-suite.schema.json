@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "ninocut.plugin-suite/v1",
   "title": "NinoCut plugin suite manifest",
-  "description": "Multi-effect suite metadata stored as marketplace.json at the suite repository root (the official suite repository is https://github.com/theMikudev/NinoCut-MainFX). Rust validation additionally validates every nested ninocut.plugin/v2 manifest, enforces unique plugin ids and case-insensitive unique asset file names, resolves omitted asset names to '<id>.wasm' when that name is safe, and preserves declaration order.",
+  "description": "Multi-effect suite metadata stored as marketplace.json at the suite repository root (the official suite repository is https://github.com/theMikudev/NinoCut-MainFX). Rust validation additionally validates every nested ninocut.plugin/v2 or ninocut.plugin/v3 manifest, enforces unique plugin ids and case-insensitive unique asset file names, resolves omitted asset names to '<id>.wasm' when that name is safe, validates optional safe relative plugin project paths, and preserves declaration order.",
   "type": "object",
   "required": [
     "schema",
@@ -59,6 +59,25 @@
         },
         "manifest": {
           "$ref": "#/$defs/manifest"
+        },
+        "path": {
+          "type": "string",
+          "maxLength": 256,
+          "anyOf": [
+            {
+              "const": ""
+            },
+            {
+              "const": "."
+            },
+            {
+              "pattern": "^[A-Za-z0-9._-][A-Za-z0-9._/-]*$",
+              "not": {
+                "pattern": "\\.\\."
+              }
+            }
+          ],
+          "description": "Optional safe relative plugin project directory within the suite repository (for example plugins/brightness); default \"\"."
         }
       },
       "additionalProperties": false
@@ -80,45 +99,6 @@
       "minLength": 1,
       "maxLength": 128,
       "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
-    },
-    "manifest": {
-      "type": "object",
-      "required": [
-        "schema",
-        "id",
-        "name",
-        "type",
-        "effect"
-      ],
-      "properties": {
-        "schema": {
-          "const": "ninocut.plugin/v2"
-        },
-        "id": {
-          "$ref": "#/$defs/node_id"
-        },
-        "name": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 200
-        },
-        "type": {
-          "const": "effect"
-        },
-        "description": {
-          "type": "string"
-        },
-        "author": {
-          "type": "string"
-        },
-        "license": {
-          "type": "string"
-        },
-        "effect": {
-          "$ref": "#/$defs/effect"
-        }
-      },
-      "additionalProperties": false
     },
     "effect": {
       "type": "object",
@@ -172,6 +152,605 @@
         }
       },
       "additionalProperties": false
+    },
+    "manifest_v2": {
+      "type": "object",
+      "required": [
+        "schema",
+        "id",
+        "name",
+        "type",
+        "effect"
+      ],
+      "properties": {
+        "schema": {
+          "const": "ninocut.plugin/v2"
+        },
+        "id": {
+          "$ref": "#/$defs/node_id"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "type": {
+          "const": "effect"
+        },
+        "description": {
+          "type": "string"
+        },
+        "author": {
+          "type": "string"
+        },
+        "license": {
+          "type": "string"
+        },
+        "effect": {
+          "$ref": "#/$defs/effect"
+        }
+      },
+      "additionalProperties": false
+    },
+    "v3_identifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$",
+      "not": {
+        "pattern": "\\.\\."
+      }
+    },
+    "v3_node_id": {
+      "$ref": "#/$defs/v3_identifier"
+    },
+    "v3_param_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "v3_skill_path": {
+      "oneOf": [
+        {
+          "const": "SKILL.md"
+        },
+        {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^skills/[a-z0-9][a-z0-9-]*/SKILL\\.md$"
+        }
+      ]
+    },
+    "v3_color_value": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{8}$"
+        },
+        {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 4,
+          "items": {
+            "type": "number"
+          }
+        }
+      ]
+    },
+    "v3_point": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "number"
+      }
+    },
+    "v3_gradient_stop": {
+      "type": "object",
+      "required": [
+        "position",
+        "color"
+      ],
+      "properties": {
+        "position": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "color": {
+          "$ref": "#/$defs/v3_color_value"
+        }
+      },
+      "additionalProperties": false
+    },
+    "v3_lut_value": {
+      "oneOf": [
+        {
+          "const": "identity"
+        },
+        {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/v3_color_value"
+          }
+        }
+      ]
+    },
+    "v3_matrix_value": {
+      "oneOf": [
+        {
+          "type": "array",
+          "minItems": 16,
+          "maxItems": 16,
+          "items": {
+            "type": "number"
+          }
+        },
+        {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "type": "array",
+            "minItems": 4,
+            "maxItems": 4,
+            "items": {
+              "type": "number"
+            }
+          }
+        }
+      ]
+    },
+    "v3_input": {
+      "type": "object",
+      "required": [
+        "name",
+        "role"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/v3_param_name",
+          "not": {
+            "const": "source"
+          }
+        },
+        "role": {
+          "enum": [
+            "image",
+            "matte",
+            "map",
+            "background",
+            "previous_frame",
+            "next_frame",
+            "data"
+          ]
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "v3_output": {
+      "type": "object",
+      "properties": {
+        "formats": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "rgba8",
+              "rgba32f"
+            ]
+          }
+        },
+        "dimensions": {
+          "enum": [
+            "same",
+            "custom"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "v3_preset": {
+      "type": "object",
+      "required": [
+        "name",
+        "params"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "description": {
+          "type": "string"
+        },
+        "params": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/v3_param_name"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "v3_effect": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "description": {
+          "type": "string"
+        },
+        "params": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/v3_effect_param"
+          }
+        },
+        "inputs": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/v3_input"
+          }
+        },
+        "output": {
+          "$ref": "#/$defs/v3_output"
+        },
+        "presets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/v3_preset"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "v3_effect_param": {
+      "type": "object",
+      "required": [
+        "name",
+        "type",
+        "default"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/v3_param_name"
+        },
+        "type": {
+          "enum": [
+            "float",
+            "int",
+            "bool",
+            "enum",
+            "color",
+            "vec2",
+            "vec3",
+            "vec4",
+            "curve",
+            "gradient",
+            "lut",
+            "matrix",
+            "path"
+          ]
+        },
+        "default": {},
+        "description": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "group": {
+          "type": "string"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "ui": {
+          "type": "string"
+        },
+        "animatable": {
+          "type": "boolean"
+        },
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "properties": {
+            "type": {
+              "const": "float"
+            },
+            "default": {
+              "type": "number"
+            },
+            "options": false
+          }
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "int"
+            },
+            "default": {
+              "type": "integer",
+              "minimum": -2147483648,
+              "maximum": 2147483647
+            },
+            "options": false
+          }
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "bool"
+            },
+            "default": {
+              "type": "boolean"
+            },
+            "options": false,
+            "min": false,
+            "max": false
+          }
+        },
+        {
+          "required": [
+            "options"
+          ],
+          "properties": {
+            "type": {
+              "const": "enum"
+            },
+            "default": {
+              "type": "string"
+            },
+            "min": false,
+            "max": false
+          }
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "color"
+            },
+            "default": {
+              "$ref": "#/$defs/v3_color_value"
+            },
+            "options": false,
+            "min": false,
+            "max": false
+          }
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "vec2"
+            },
+            "default": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": {
+                "type": "number"
+              }
+            },
+            "options": false,
+            "min": false,
+            "max": false
+          }
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "vec3"
+            },
+            "default": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "type": "number"
+              }
+            },
+            "options": false,
+            "min": false,
+            "max": false
+          }
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "vec4"
+            },
+            "default": {
+              "type": "array",
+              "minItems": 4,
+              "maxItems": 4,
+              "items": {
+                "type": "number"
+              }
+            },
+            "options": false,
+            "min": false,
+            "max": false
+          }
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "curve"
+            },
+            "default": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 16,
+              "items": {
+                "$ref": "#/$defs/v3_point"
+              }
+            },
+            "options": false,
+            "min": false,
+            "max": false
+          }
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "gradient"
+            },
+            "default": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 8,
+              "items": {
+                "$ref": "#/$defs/v3_gradient_stop"
+              }
+            },
+            "options": false,
+            "min": false,
+            "max": false
+          }
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "lut"
+            },
+            "default": {
+              "$ref": "#/$defs/v3_lut_value"
+            },
+            "options": false,
+            "min": false,
+            "max": false
+          }
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "matrix"
+            },
+            "default": {
+              "$ref": "#/$defs/v3_matrix_value"
+            },
+            "options": false,
+            "min": false,
+            "max": false
+          }
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "path"
+            },
+            "default": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "$ref": "#/$defs/v3_point"
+              }
+            },
+            "options": false,
+            "min": false,
+            "max": false
+          }
+        }
+      ]
+    },
+    "v3_manifest": {
+      "type": "object",
+      "required": [
+        "schema",
+        "id",
+        "name",
+        "type",
+        "effect"
+      ],
+      "properties": {
+        "schema": {
+          "const": "ninocut.plugin/v3"
+        },
+        "id": {
+          "$ref": "#/$defs/v3_node_id"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "type": {
+          "const": "effect"
+        },
+        "description": {
+          "type": "string"
+        },
+        "author": {
+          "type": "string"
+        },
+        "license": {
+          "type": "string"
+        },
+        "skills": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/v3_skill_path"
+          }
+        },
+        "effect": {
+          "$ref": "#/$defs/v3_effect"
+        }
+      },
+      "additionalProperties": false
+    },
+    "manifest": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/manifest_v2"
+        },
+        {
+          "$ref": "#/$defs/v3_manifest"
+        }
+      ]
     }
   }
 }

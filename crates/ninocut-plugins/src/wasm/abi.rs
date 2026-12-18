@@ -50,30 +50,73 @@
 
 use super::error::HostError;
 
-/// Identifier of this guest ABI.
+/// Identifier of the legacy guest ABI.
 pub const EFFECT_ABI_NAME: &str = "ninocut.effect/v1";
-/// Version of this guest ABI.
+/// Version of the legacy guest ABI.
 pub const EFFECT_ABI_VERSION: u32 = 1;
+/// Identifier of the rich guest ABI used by `ninocut.plugin/v3`.
+pub const EFFECT_ABI_NAME_V2: &str = "ninocut.effect/v2";
+/// Version of the rich guest ABI.
+pub const EFFECT_ABI_VERSION_V2: u32 = 2;
 /// Exported linear memory name.
 pub const EXPORT_MEMORY: &str = "memory";
 /// Exported allocator name.
 pub const EXPORT_ALLOC: &str = "alloc";
 /// Exported deallocator name.
 pub const EXPORT_DEALLOC: &str = "dealloc";
-/// Exported effect entrypoint name.
+/// Exported legacy effect entrypoint name.
 pub const EXPORT_PROCESS: &str = "process";
+/// Exported ABI v2 effect entrypoint name.
+pub const EXPORT_PROCESS_V2: &str = "process_v2";
 /// Import module of the optional trace host function.
 pub const HOST_MODULE: &str = "env";
 /// Import name of the optional trace host function.
 pub const HOST_TRACE: &str = "ninocut_trace";
-/// Size of the result descriptor in bytes.
+/// Size of the legacy result descriptor in bytes.
 pub const RESULT_DESCRIPTOR_SIZE: usize = 20;
+/// Size of the ABI v2 result descriptor in bytes.
+pub const RESULT_DESCRIPTOR_SIZE_V2: usize = 40;
+/// Size of the ABI v2 context in bytes.
+pub const CONTEXT_SIZE_V2: usize = 96;
+/// Size of one ABI v2 input descriptor in bytes.
+pub const INPUT_DESCRIPTOR_SIZE: usize = 32;
 /// Status value that means success.
 pub const RESULT_STATUS_OK: u32 = 0;
 /// Bytes per RGBA8 pixel.
 pub const BYTES_PER_PIXEL: usize = 4;
 /// WebAssembly page size.
 pub const WASM_PAGE_BYTES: u64 = 65_536;
+
+/// Input descriptor format: premultiplied RGBA8.
+pub const INPUT_FORMAT_RGBA8: u32 = 0;
+/// Input descriptor format: raw bytes.
+pub const INPUT_FORMAT_RAW: u32 = 0xFFFF_FFFF;
+/// Input descriptor role: source.
+pub const INPUT_ROLE_SOURCE: u32 = 0;
+/// Input descriptor role: image.
+pub const INPUT_ROLE_IMAGE: u32 = 1;
+/// Input descriptor role: matte.
+pub const INPUT_ROLE_MATTE: u32 = 2;
+/// Input descriptor role: map.
+pub const INPUT_ROLE_MAP: u32 = 3;
+/// Input descriptor role: background.
+pub const INPUT_ROLE_BACKGROUND: u32 = 4;
+/// Input descriptor role: previous frame.
+pub const INPUT_ROLE_PREVIOUS_FRAME: u32 = 5;
+/// Input descriptor role: next frame.
+pub const INPUT_ROLE_NEXT_FRAME: u32 = 6;
+/// Input descriptor role: raw data.
+pub const INPUT_ROLE_DATA: u32 = 7;
+/// Input descriptor flag: input is available.
+pub const INPUT_FLAG_AVAILABLE: u32 = 1;
+/// Output format: premultiplied RGBA8 display/sRGB.
+pub const OUTPUT_FORMAT_RGBA8: u32 = 0;
+/// Output format: linear premultiplied RGBA32F.
+pub const OUTPUT_FORMAT_RGBA32F: u32 = 1;
+/// Output color space: display sRGB.
+pub const COLOR_SPACE_DISPLAY_SRGB: u32 = 0;
+/// Output color space: linear sRGB.
+pub const COLOR_SPACE_LINEAR_SRGB: u32 = 1;
 
 /// Deterministic resource budget for one effect plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,10 +127,14 @@ pub struct EffectLimits {
     pub max_module_bytes: usize,
     /// Maximum input buffer size in bytes.
     pub max_input_bytes: usize,
+    /// Maximum combined size of source and extra inputs in bytes.
+    pub max_total_input_bytes: usize,
     /// Maximum output buffer size in bytes.
     pub max_output_bytes: usize,
     /// Maximum parameter blob size in bytes.
     pub max_params_bytes: usize,
+    /// Maximum number of extra inputs per invocation.
+    pub max_inputs: usize,
     /// Maximum width and height in pixels.
     pub max_dimension: u32,
     /// Maximum number of table elements.
@@ -105,11 +152,13 @@ pub struct EffectLimits {
 impl Default for EffectLimits {
     fn default() -> Self {
         Self {
-            max_memory_bytes: 64 * 1024 * 1024,
+            max_memory_bytes: 256 * 1024 * 1024,
             max_module_bytes: 16 * 1024 * 1024,
-            max_input_bytes: 32 * 1024 * 1024,
-            max_output_bytes: 64 * 1024 * 1024,
-            max_params_bytes: 64 * 1024,
+            max_input_bytes: 64 * 1024 * 1024,
+            max_total_input_bytes: 256 * 1024 * 1024,
+            max_output_bytes: 256 * 1024 * 1024,
+            max_params_bytes: 1024 * 1024,
+            max_inputs: 16,
             max_dimension: 16_384,
             max_table_elements: 10_000,
             max_trace_entries: 64,
@@ -133,9 +182,17 @@ impl EffectLimits {
                 "max_module_bytes must allow a WebAssembly header".to_string(),
             ));
         }
-        if self.max_input_bytes == 0 || self.max_output_bytes == 0 {
+        if self.max_input_bytes == 0
+            || self.max_total_input_bytes == 0
+            || self.max_output_bytes == 0
+        {
             return Err(HostError::InvalidInput(
                 "input and output budgets must be greater than zero".to_string(),
+            ));
+        }
+        if self.max_inputs == 0 {
+            return Err(HostError::InvalidInput(
+                "max_inputs must be greater than zero".to_string(),
             ));
         }
         if self.max_params_bytes > 1024 * 1024 {
@@ -223,8 +280,77 @@ impl EffectInput<'_> {
     }
 }
 
+/// Frame timing context for an ABI v2 invocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EffectFrameContext {
+    pub frame_index: u64,
+    pub fps_num: u32,
+    pub fps_den: u32,
+    pub duration_frames: u64,
+}
+
+impl Default for EffectFrameContext {
+    fn default() -> Self {
+        Self {
+            frame_index: 0,
+            fps_num: 30,
+            fps_den: 1,
+            duration_frames: 0,
+        }
+    }
+}
+
+impl EffectFrameContext {
+    /// Computes frame time in seconds using rational frame rate.
+    pub(crate) fn time_seconds(&self) -> Option<f64> {
+        if self.fps_num == 0 || self.fps_den == 0 {
+            return None;
+        }
+        Some((self.frame_index as f64) * f64::from(self.fps_den) / f64::from(self.fps_num))
+    }
+
+    /// Computes sequence duration in seconds using rational frame rate.
+    pub(crate) fn duration_seconds(&self) -> Option<f64> {
+        if self.fps_num == 0 || self.fps_den == 0 {
+            return None;
+        }
+        Some((self.duration_frames as f64) * f64::from(self.fps_den) / f64::from(self.fps_num))
+    }
+}
+
+/// Data for one named ABI v2 input.
+#[derive(Debug, Clone, Copy)]
+pub enum EffectNamedInputData<'a> {
+    Rgba8 {
+        width: u32,
+        height: u32,
+        rgba: &'a [u8],
+    },
+    RawBytes(&'a [u8]),
+}
+
+/// One named ABI v2 input supplied by the host.
+#[derive(Debug, Clone, Copy)]
+pub struct EffectNamedInput<'a> {
+    pub name: &'a str,
+    pub data: EffectNamedInputData<'a>,
+}
+
+/// Input for one ABI v2 effect invocation.
+#[derive(Debug, Clone, Copy)]
+pub struct EffectInputV2<'a> {
+    pub width: u32,
+    pub height: u32,
+    /// Premultiplied RGBA8 source pixels, `width * height * 4` bytes.
+    pub rgba: &'a [u8],
+    /// Typed parameter blob.
+    pub params: &'a [u8],
+    pub context: EffectFrameContext,
+    pub inputs: &'a [EffectNamedInput<'a>],
+}
+
 /// Output of one successful effect invocation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EffectOutput {
     pub width: u32,
     pub height: u32,
@@ -232,6 +358,14 @@ pub struct EffectOutput {
     pub rgba: Vec<u8>,
     /// Fuel consumed by the invocation.
     pub fuel_used: u64,
+    /// Output format code: `0` RGBA8, `1` RGBA32F.
+    pub format: u32,
+    /// Output color space code: `0` display sRGB, `1` linear sRGB.
+    pub color_space: u32,
+    /// Raw linear premultiplied RGBA32F pixels when `format == 1`.
+    pub linear_rgba: Option<Vec<f32>>,
+    /// Optional dirty-rectangle bounds from an ABI v2 result descriptor.
+    pub bounds: Option<(i32, i32)>,
 }
 
 /// Decoded 20-byte guest result descriptor.
@@ -256,11 +390,64 @@ impl ResultDescriptor {
     }
 }
 
+/// Decoded 40-byte ABI v2 guest result descriptor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ResultDescriptorV2 {
+    pub status: u32,
+    pub out_ptr: u32,
+    pub out_len: u32,
+    pub width: u32,
+    pub height: u32,
+    pub format: u32,
+    pub bounds_x: i32,
+    pub bounds_y: i32,
+    pub color_space: u32,
+}
+
+impl ResultDescriptorV2 {
+    pub(crate) fn decode(bytes: &[u8; RESULT_DESCRIPTOR_SIZE_V2]) -> Self {
+        let u32_at = |offset: usize| {
+            u32::from_le_bytes([
+                bytes[offset],
+                bytes[offset + 1],
+                bytes[offset + 2],
+                bytes[offset + 3],
+            ])
+        };
+        let i32_at = |offset: usize| {
+            i32::from_le_bytes([
+                bytes[offset],
+                bytes[offset + 1],
+                bytes[offset + 2],
+                bytes[offset + 3],
+            ])
+        };
+        Self {
+            status: u32_at(0),
+            out_ptr: u32_at(4),
+            out_len: u32_at(8),
+            width: u32_at(12),
+            height: u32_at(16),
+            format: u32_at(20),
+            bounds_x: i32_at(24),
+            bounds_y: i32_at(28),
+            color_space: u32_at(32),
+        }
+    }
+}
+
 /// Computes `width * height * 4` without overflowing.
 pub(crate) fn pixel_bytes(width: u32, height: u32) -> Option<usize> {
     (width as usize)
         .checked_mul(height as usize)?
         .checked_mul(BYTES_PER_PIXEL)
+}
+
+/// Computes `width * height * 16` (RGBA32F) without overflowing.
+pub(crate) fn rgba32f_bytes(width: u32, height: u32) -> Option<usize> {
+    (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(16)
 }
 
 #[cfg(test)]

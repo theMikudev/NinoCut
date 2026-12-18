@@ -1,19 +1,35 @@
 # Plugin runtime and marketplace CLI reference
 
 NinoCut plugins are **effect-only, WebAssembly-only** plugins. Each plugin
-provides exactly one effect, declares metadata `ninocut.plugin/v2` in
-`marketplace.json`, and ships a compiled `plugin.wasm` release asset. Multiple
-effect plugins may also be distributed from one official multi-effect suite
-repository using root schema `ninocut.plugin-suite/v1` (the official suite is
+provides exactly one effect and is validated and executed by NinoCut's
+sandboxed `wasmtime` host. Two manifest/ABI generations are supported:
+
+- **`ninocut.plugin/v2` (legacy, ABI `ninocut.effect/v1`)**: float-only
+  parameters, one RGBA8 input, one RGBA8 output of the same dimensions,
+  straight-line per-pixel shader, `process` export.
+- **`ninocut.plugin/v3` (rich, ABI `ninocut.effect/v2`)**: typed and
+  animatable parameters, presets, extra named inputs, output formats and
+  custom dimensions, plugin-shipped `SKILL.md` skills, and the rich
+  `.ncut` DSL compiled to `process_v2`.
+
+Both generations ship a compiled `plugin.wasm` release asset. Multiple effect
+plugins may also be distributed from one multi-effect suite repository using
+root schema `ninocut.plugin-suite/v1` (the official suite is
 <https://github.com/theMikudev/NinoCut-MainFX>). Native DLLs, web/JS plugins,
 broad plugin capabilities, permission grants, signed file indexes, and Ed25519
 trust keys are not supported.
+
+> **Official effect plugins are not bundled with NinoCut.** Effects such as
+> glow, deep glow, and drop shadow, and the rest of the roughly 1,100-effect
+> official MainFX suite, must be installed explicitly:
+> `ninocut plugin install-official --json` (use `--dry-run` first to see
+> plugin counts and download size).
 
 For creating, compiling, and publishing a plugin with the SDK and `.ncut`
 effect DSL, see [`docs/plugin-development.md`](plugin-development.md) and the
 SDK in [`sdk/`](../sdk/README.md).
 
-## Metadata schema (`ninocut.plugin/v2`)
+## Metadata schema `ninocut.plugin/v2` (legacy)
 
 JSON Schema: [`schemas/plugin-manifest.schema.json`](../schemas/plugin-manifest.schema.json).
 
@@ -29,6 +45,148 @@ names must be unique. Unknown fields and old `ninocut.plugin/v1` shapes
 (`version`, `api_version`, `capabilities`, `permissions`, `entrypoints`,
 `checksum`, `signature`) are rejected.
 
+## Metadata schema `ninocut.plugin/v3` (rich)
+
+JSON Schema:
+[`schemas/plugin-manifest-v3.schema.json`](../schemas/plugin-manifest-v3.schema.json).
+
+Required top-level fields are the same as v2 with `schema` equal to
+`"ninocut.plugin/v3"`: `id`, `name`, `type` (`"effect"`), and `effect`.
+Optional top-level fields: `description`, `author`, `license`, and
+`skills` (array of plugin-shipped skill paths, max 16). Unknown fields are
+rejected.
+
+`effect` is one object with required non-empty `name` and optional
+`description`, `params`, `inputs`, `output`, and `presets`. A v3 manifest
+selects the rich ABI `ninocut.effect/v2` and requires the `process_v2`
+export; v2 manifests keep ABI `ninocut.effect/v1` and `process`.
+
+### Parameters (max 256, declaration order)
+
+Each parameter has:
+
+- `name`: identifier `[A-Za-z_][A-Za-z0-9_]*`, unique within the effect.
+- `type`: one of the 13 types below.
+- `default`: required, type-checked value.
+- Optional metadata: `description`, `label`, `group`, `unit`, `ui`,
+  `animatable` (boolean, default `true`), `options` (enum only: 1..=64
+  unique non-empty strings), `min`/`max` (float/int only: finite f32 with
+  `min <= default <= max`).
+
+`default` values and type rules:
+
+| Type | Default / value shape | Binary size (bytes) |
+| --- | --- | --- |
+| `float` | finite JSON number in f32 range | 4 (f32) |
+| `int` | integer in i32 range | 4 (i32) |
+| `bool` | JSON boolean | 4 (u32 0/1) |
+| `enum` | string present in `options` | 4 (u32 option index) |
+| `color` | `"#rrggbb"` / `"#rrggbbaa"` or 3-4 finite numbers (RGB or RGBA) | 16 (4 x f32) |
+| `vec2` | array of 2 finite numbers | 8 (2 x f32) |
+| `vec3` | array of 3 finite numbers | 12 (3 x f32) |
+| `vec4` | array of 4 finite numbers | 16 (4 x f32) |
+| `curve` | 2..=16 `[x, y]` finite pairs, non-decreasing x | 132 (u32 count + 16 x (f32 x, f32 y)) |
+| `gradient` | 2..=8 `{"position": 0..=1, "color": <color>}` objects, non-decreasing positions | 164 (u32 count + 8 x (f32 pos, r, g, b, a)) |
+| `lut` | `"identity"` or 2..=64 colors (expanded linearly to 64 RGBA entries) | 1024 (64 x (f32 r, g, b, a)) |
+| `matrix` | 16 finite numbers or 4x4 nested arrays (row-major) | 64 (16 x f32) |
+| `path` | 0..=64 `[x, y]` finite pairs | 516 (u32 count + 64 x (f32 x, f32 y)) |
+
+### Binary parameter blob (ABI v2)
+
+Parameters are packed in declaration order, little-endian. Sizes are listed in
+the table above. Unfilled tail entries for `curve`, `gradient`, `lut`, and
+`path` are zero. The parameter blob limit is 1 MiB. The builder embeds
+declared defaults and offsets into `plugin.wasm`; changing defaults or the
+parameter declaration order requires rebuilding the plugin.
+
+### JSON overrides, presets, and animation
+
+The CLI accepts typed JSON values in `--effect-params` and `--effect-preset`
+(name) applies a declared preset first; `--effect-params` overrides then
+apply on top. Accepted JSON forms include:
+
+- enums as option string or option index;
+- colors and vectors as arrays or component objects (`x`/`y`/`z`/`w`);
+- gradients as `{"position", "color"}` objects or `[position, color]` pairs;
+- LUTs as `"identity"` or a color array.
+- `--effect-params` hex bytes remain accepted as a raw packed blob.
+
+Unknown parameter names, unknown options/keys, and invalid types return typed
+errors. Library API:
+
+```rust
+PluginManifest::compile_params(&self, raw_json, preset: Option<&str>) -> PluginResult<EffectParams>
+EffectParams::bytes_at(&self, frame: u64) -> Vec<u8>
+EffectParams::is_animated(&self) -> bool
+```
+
+Static `encode_params_json` remains available (frame 0), and
+`default_params_bytes()` returns the full default blob.
+
+Any animatable parameter accepts an animation object:
+
+```json
+{"keyframes":[{"frame":0,"value":0},{"frame":30,"value":1}],"interpolation":"linear"}
+```
+
+Keyframes apply to `float`, `int`, `bool`, `enum`, `color`, `vec2`,
+`vec3`, and `vec4`; frames are strictly increasing non-negative u64 values.
+Interpolation is `linear` (default), `step`, or `ease` (smoothstep). Int
+values are rounded; bool and enum use step semantics; color/vector components
+interpolate componentwise. Bounds are checked on every keyframe value. Complex
+parameter types (`curve`, `gradient`, `lut`, `matrix`, `path`) reject
+keyframes, and non-animatable parameters reject keyframes.
+
+### Inputs and output
+
+`effect.inputs` is optional (max 16, declaration order). Each input has
+`name` (identifier, unique, must not be `"source"`), `role`, optional
+`required` (default false), and optional `description`. Roles are
+`image`, `matte`, `map`, `background`, `previous_frame`, `next_frame`,
+and `data`; at most one `previous_frame` and one `next_frame` may be
+declared. Implicit input 0 is `source` (role source, RGBA8). Source and image
+roles are premultiplied RGBA8; `data` inputs are raw bytes.
+
+At render time, `render start --effect-input NAME=PATH` (repeatable) supplies
+extra inputs. Image-role inputs decode the first frame as RGBA8; `data`-role
+inputs pass raw file bytes (bounded 16 MiB). `previous_frame`/`next_frame`
+inputs are automatically supplied from the render sequence by the CLI when
+declared and not manually provided.
+
+`effect.output` is optional:
+
+- `formats`: non-empty subset of `rgba8`, `rgba32f` (default
+  `["rgba8"]`).
+- `dimensions`: `"same"` or `"custom"` (default `"same"`).
+
+The host validates the guest result descriptor format and dimensions against
+this declaration. RGBA32F results are linear premultiplied; the host converts
+them to sRGB premultiplied RGBA8 for `EffectOutput.rgba` and exposes raw
+float pixels in `EffectOutput.linear_rgba` with `format`/`color_space`
+fields.
+
+### Skills shipped by plugins
+
+Top-level `skills` is an optional array (max 16) of safe repo/plugin-relative
+paths. Each entry is exactly `SKILL.md` or
+`skills/<slug>/SKILL.md`, where `slug` matches `[a-z0-9][a-z0-9-]*`. Paths
+must be relative without `..`, backslashes, or absolute prefixes. Each file
+must be non-empty UTF-8, at most 256 KiB, with total size at most 1 MiB.
+
+For suite plugins, skill paths are relative to the plugin project directory
+(see suite entry `path` below). The SDK builder validates that every listed
+skill file exists. Local and marketplace installs copy the listed skill files
+into the installed plugin directory and record `skills` in `installed.json`
+(omitted when empty).
+
+`ninocut --get-skills --dir PATH` continues to write the 8 bundled skills plus
+`README.md`, then additionally writes enabled installed plugin skills as
+`skills/plugin-<safe-id>/SKILL.md` (root skill) or
+`skills/plugin-<safe-id>-<slug>/SKILL.md`, reports them in the JSON
+`skills`/`files` arrays, and increments `written`. With no enabled plugin
+skills the output is unchanged (`written: 9`, `skills: 8`). Disabled plugins
+contribute no skills.
+
 ## Suite metadata schema (`ninocut.plugin-suite/v1`)
 
 JSON Schema:
@@ -37,33 +195,46 @@ JSON Schema:
 A suite repository root `marketplace.json` has `schema`
 (`"ninocut.plugin-suite/v1"`), non-empty `name`, optional
 `description`/`author`/`license`, and a non-empty `plugins` array (max
-256) in deterministic order. Each entry has a nested full
-`ninocut.plugin/v2` `manifest` and an optional `asset` release basename
-ending in `.wasm` (safe ASCII `[A-Za-z0-9_-][A-Za-z0-9._-]*\.wasm`, max
-128 bytes, no path separators or `..`). Omitted `asset` defaults to
-`<id>.wasm` when that name is safe; otherwise an explicit safe `asset` is
-required. Nested manifests keep all effect-only rules; plugin ids and resolved
-asset names must be unique (asset uniqueness is case-insensitive). Unknown
-fields and schemas are rejected.
+256) in deterministic order. Each entry has:
+
+- `manifest`: required full `ninocut.plugin/v2` **or**
+  `ninocut.plugin/v3` effect manifest. Nested manifests follow every rule of
+  their schema version; old/non-effect manifests and unknown fields are
+  rejected.
+- `asset`: optional safe release asset basename ending in `.wasm` (safe
+  ASCII `[A-Za-z0-9_-][A-Za-z0-9._-]*\.wasm`, max 128 bytes, no path
+  separators or `..`). Omitted `asset` defaults to `<id>.wasm` when that
+  name is safe; otherwise an explicit safe `asset` is required.
+- `path`: optional safe relative plugin project directory within the suite
+  repository (for example `plugins/glow`), max 256 bytes, default `""`.
+  Relative paths without `..`, backslashes, or absolute prefixes are
+  accepted; it prefixes raw GitHub fetches of the plugin's project files.
+
+Nested manifests keep all effect-only rules; plugin ids and resolved asset
+names must be unique (asset uniqueness is case-insensitive). Unknown fields and
+schemas are rejected.
 
 The official suite repository layout is `marketplace.json` plus
-`plugins/<slug>/{marketplace.json,README.md,effect.ncut}`; releases use tags
-`vX.Y.Z` with one asset per suite plugin named by its `asset` entry. The
-repository needs GitHub topics `NinoCut-marketplace` and `NinoCut-suite`;
-suite metadata is accepted by clients only when the cached index entry has
-`suite: true`.
+`plugins/<slug>/{marketplace.json,README.md,effect.ncut}` (plus any optional
+`SKILL.md` files listed in the plugin manifest); releases use tags `vX.Y.Z`
+with one asset per suite plugin named by its `asset` entry. The repository
+needs GitHub topics `NinoCut-marketplace` and `NinoCut-suite`; suite
+metadata is accepted by clients only when the cached index entry has
+`suite: true`. v3 suite plugins are installed from the suite manifest with
+their own asset, exactly like v2 suite plugins.
 
-## WebAssembly ABI (`ninocut.effect/v1`)
+## WebAssembly ABI `ninocut.effect/v1` (legacy v2 plugins)
 
 Installed plugins store `marketplace.json`, `plugin.wasm`, `installed.json`,
 and an optional `README.md` under `<plugin-root>/plugins/<id>/`. The fixed
 entrypoint is `plugin.wasm`; there is no configurable path and no permission
 grant list. Installed `marketplace.json` always contains the individual effect
-`ninocut.plugin/v2` manifest even when installed from a suite.
+manifest (`ninocut.plugin/v2` or `ninocut.plugin/v3`) even when installed
+from a suite.
 
 The sandboxed `wasmtime` host exposes no WASI, networking, filesystem, process,
 clock, or randomness APIs. Only `env.ninocut_trace(level: i32, value: i32)` may
-be imported. Required exports: `memory`, `alloc(len: u32) -> u32`,
+be imported. Required v1 exports: `memory`, `alloc(len: u32) -> u32`,
 `dealloc(ptr: u32, len: u32)`, and
 `process(in_ptr, in_len, width, height, params_ptr, params_len) -> descriptor_ptr`.
 
@@ -79,6 +250,87 @@ buffer after them. After copying the output into host memory, the host calls
 `dealloc` in reverse allocation order: **output, parameters, input**. A
 deterministic stack/bump allocator can therefore reclaim every buffer between
 frames.
+
+## WebAssembly ABI `ninocut.effect/v2` (rich v3 plugins)
+
+v3 manifests require exports `memory`, `alloc`, `dealloc`, and
+`process_v2(ctx_ptr: u32) -> u32`. A v3 module without `process_v2` (or a v2
+module without `process`) is rejected with `plugin.abi`. No WASI/imports
+are allowed except optional `env.ninocut_trace`.
+
+### Frame context (96 bytes, little-endian)
+
+| Offset | Field |
+| --- | --- |
+| 0 | u32 version = 2 |
+| 4 | u32 flags = 0 |
+| 8 | u32 width |
+| 12 | u32 height |
+| 16 | u64 frame_index |
+| 24 | f64 time_seconds |
+| 32 | f64 duration_seconds |
+| 40 | u32 fps_num |
+| 44 | u32 fps_den |
+| 48 | u32 params_ptr |
+| 52 | u32 params_len |
+| 56 | u32 input_count |
+| 60 | u32 inputs_ptr |
+| 64..96 | reserved, zero |
+
+### Input descriptors (32 bytes each)
+
+Inputs are ordered source first, then manifest inputs in declaration order.
+
+| Offset | Field |
+| --- | --- |
+| 0 | u32 data_ptr |
+| 4 | u32 data_len |
+| 8 | u32 width |
+| 12 | u32 height |
+| 16 | u32 format (0 = RGBA8 premultiplied, 0xFFFFFFFF = raw data) |
+| 20 | u32 role (0 source, 1 image, 2 matte, 3 map, 4 background, 5 previous_frame, 6 next_frame, 7 data) |
+| 24 | u32 flags (bit 0 = available) |
+| 28 | reserved |
+
+Optional missing inputs have `flags = 0` and `ptr = len = 0`.
+
+### Result descriptor (40 bytes, guest offset returned by `process_v2`)
+
+| Offset | Field |
+| --- | --- |
+| 0 | u32 status (0 = ok) |
+| 4 | u32 out_ptr |
+| 8 | u32 out_len |
+| 12 | u32 out_width |
+| 16 | u32 out_height |
+| 20 | u32 out_format (0 = RGBA8 premultiplied display/sRGB, 1 = RGBA32F linear premultiplied) |
+| 24 | i32 bounds_x |
+| 28 | i32 bounds_y |
+| 32 | u32 color_space (format 0 -> 0 = display sRGB, format 1 -> 1 = linear_srgb) |
+| 36 | reserved |
+
+The host validates output length, limits, formats/dimensions against the
+manifest, and finite floats; RGBA32F linear premultiplied output is converted
+to sRGB premultiplied RGBA8 for `EffectOutput.rgba` and raw float pixels are
+exposed in `EffectOutput.linear_rgba` (`format`/`color_space` fields).
+
+### Host API and limits
+
+```rust
+pub struct EffectFrameContext { frame_index: u64, fps_num: u32, fps_den: u32, duration_frames: u64 }
+pub enum EffectNamedInputData<'a> { Rgba8 { width: u32, height: u32, rgba: &'a [u8] }, RawBytes(&'a [u8]) }
+pub struct EffectNamedInput<'a> { name: &'a str, data: EffectNamedInputData<'a> }
+pub struct EffectInputV2<'a> { width, height, rgba, params, context, inputs: &'a [EffectNamedInput<'a>] }
+```
+
+Allocation order for v2: context, params (if any), source, extra inputs in
+manifest order; output is allocated by the guest. The host frees output, then
+extra inputs in reverse order, source, params, context.
+
+Default limits: memory 256 MiB, input 64 MiB, total inputs 256 MiB, output
+256 MiB, params 1 MiB, max inputs 16, max dimension 16384, fuel 200M.
+`EffectLimits` gains `max_total_input_bytes` and `max_inputs`; existing
+fields keep their names and defaults are updated. v1 behavior is unchanged.
 
 ## CLI commands
 
@@ -98,13 +350,16 @@ ninocut plugin remove com.example.effect --json
 
 `plugin install <path>` requires a local directory containing
 `marketplace.json` and `plugin.wasm`; `README.md` (or `readme.md`) is copied
-when present. `--version` defaults to `0.0.0-local`. The registry records
-`id`, `version`, `tag`, `repository`, optional `asset` (release asset file
-name for marketplace/suite installs; omitted for legacy/local records), BLAKE3
-`checksum`, `enabled`, `type: "effect"`, and `effect`. Symlinks, oversized files, non-regular files,
-invalid metadata, invalid WASM headers, and traversal ids are rejected.
-Install/update/remove are staged and atomic; updates preserve the enabled state
-and roll back on failure.
+when present. For v3 manifests, listed skill files are validated (bounded:
+max 256 KiB each, max 1 MiB total, non-empty UTF-8, safe relative paths) and
+copied into the installed plugin directory. `--version` defaults to
+`0.0.0-local`. The registry records `id`, `version`, `tag`, `repository`,
+optional `asset` (release asset file name for marketplace/suite installs;
+omitted for legacy/local records), BLAKE3 `checksum`, `enabled`,
+`type: "effect"`, `effect`, and for v3 optional `skills` (omitted when
+empty). Symlinks, oversized files, non-regular files, invalid metadata,
+invalid WASM headers, and traversal ids are rejected. Install/update/remove are
+staged and atomic; updates preserve the enabled state and roll back on failure.
 
 ### Marketplace
 
@@ -152,12 +407,13 @@ ninocut plugin marketplace-update <plugin-id> [--version TAG|latest] [--cache DI
 - `marketplace-info` fetches and validates the repository's root
   `marketplace.json` via
   `{raw-base}/{owner}/{repo}/HEAD/marketplace.json` as either
-  `ninocut.plugin/v2` or `ninocut.plugin-suite/v1` (other schemas rejected).
-  Output keeps `name`, `repository`, `owner`, `repo` and adds `kind`
-  (`"effect"` or `"suite"`), `official`, and `suite`. Effect entries
+  `ninocut.plugin/v2`/`v3` or `ninocut.plugin-suite/v1` (other schemas
+  rejected). Output keeps `name`, `repository`, `owner`, `repo` and adds
+  `kind` (`"effect"` or `"suite"`), `official`, and `suite`. Effect entries
   include `manifest`; suite entries omit `manifest` and include
   `suite_metadata` (`name`, `description`, `author`, `license`,
-  `plugins` with `id`, `name`, `effect`, `params`, `asset`). A suite
+  `plugins` with `id`, `name`, `effect`, `params`, `asset`, and optional
+  `path`). A suite
   `marketplace.json` is accepted only when the cached index entry has
   `suite: true`; otherwise a typed `plugin.marketplace.suite_not_indexed`
   error names the required GitHub topics `NinoCut-suite` and
@@ -178,7 +434,8 @@ ninocut plugin marketplace-update <plugin-id> [--version TAG|latest] [--cache DI
   when present, computes and stores the BLAKE3 checksum, validates the WASM
   magic/version-1 header, and installs atomically with `version`, `tag`,
   `repository`, and `asset` (`plugin.wasm` for single-effect installs; the
-  suite asset basename for suites).
+  suite asset basename for suites). v3 skill files are copied and recorded as
+  on local installs.
 - `marketplace-update` uses the installed plugin's recorded repository,
   updates to the requested tag or latest release, preserves `enabled`, and
   leaves the previous installation intact on any verification or replacement
@@ -189,23 +446,124 @@ ninocut plugin marketplace-update <plugin-id> [--version TAG|latest] [--cache DI
 - `plugin marketplace-publish` is removed; invoking it returns the typed CLI
   error code `not_implemented`.
 
-## Applying an installed effect
+### One-command official suite install
 
-`--effect-params` accepts either a legacy hex byte blob or a JSON object of
-declared parameter names to numbers:
+`plugin install-official` (alias `official-install`, capability path
+`plugin.install-official`) is an **explicit network command** that installs
+or updates the whole official suite in one step:
 
 ```pwsh
-# JSON parameter object (packed as little-endian f32 in declared order; omitted
-# parameters use their declared defaults)
+ninocut plugin install-official --dry-run --json
+ninocut plugin install-official --json
+ninocut plugin install-official --version v1.2.3 --cache .\cache --json
+```
+
+Flags:
+
+- `--version TAG|latest` (default `latest`): release tag to install.
+- `--cache DIR`: marketplace cache directory override.
+- `--dry-run`: change nothing on disk; every planned plugin reports status
+  `planned`.
+
+The command resolves the canonical official repository
+`theMikudev/NinoCut-MainFX` from the marketplace index (automatically
+refreshing the cache if it is missing or lacks the official suite entry),
+fetches the root suite manifest and release assets once per tag, computes each
+plugin's release/asset/size, and installs or updates every available plugin
+atomically and idempotently. A plugin already installed from the same
+repository, tag, and asset is skipped. Missing assets and individual failures
+are reported; any failure results in a nonzero typed error. Verification reuses
+the normal path (GitHub SHA-256 asset digest when present, BLAKE3, WASM header,
+manifest validation, atomic registry install/update with rollback, enabled
+state preserved).
+
+JSON report fields:
+
+- `target`, `repository`, `official`, `suite`, `release_tag`.
+- Counts/number fields: `official_plugins`, `available_plugins`,
+  `missing_plugins`, `local_plugins`, `local_matching_installed`,
+  `total_bytes`, `downloaded_bytes`, `dry_run`.
+- `counts`: `{installed, updated, skipped, failed, missing, planned}`.
+- `plugins`: entries `{id, name, asset, tag, size, status, error?}`.
+- `failures`: collected failure descriptions.
+
+Library API in `ninocut-plugins` marketplace:
+`OfficialSuitePlan`, `OfficialSuiteReport`,
+`MarketplaceClient::official_suite_plan(version)`, and
+`install_official_suite(&registry, version, dry_run)`.
+
+### Installer prompt and install flags
+
+After a successful non-JSON `install` on a TTY (including
+`NinoCut-Setup.exe` with no arguments), the installer shows the local installed
+plugin count, the official plugin count/available assets/download size for the
+latest release, and asks once:
+
+```text
+Install official NinoCut-MainFX effect suite now? [y/N]
+```
+
+Yes runs the batch official install and prints a summary; No prints the
+one-line command to run later. Network or plan failures never fail the NinoCut
+installation: they print a warning plus the manual command.
+
+- `install --official-plugins` installs the official batch without prompting
+  (still an explicit network action).
+- `install --no-official-plugins` never prompts.
+- JSON and non-interactive installs never prompt and report an
+  `official_plugins_command` hint.
+
+Official effect plugins are **not bundled** with NinoCut. Individual suite
+plugins can still be installed with
+`ninocut plugin marketplace-install NinoCut-MainFX --plugin ID`.
+
+### Plugin skills and `--get-skills`
+
+`ninocut --get-skills --dir PATH [--json]` writes the eight bundled skills
+plus `skills/README.md`. Enabled installed plugins whose manifest declares
+`skills` add their copied `SKILL.md` files as
+`skills/plugin-<safe-id>/SKILL.md` (root `SKILL.md`) or
+`skills/plugin-<safe-id>-<slug>/SKILL.md` (`skills/<slug>/SKILL.md`). The
+JSON payload lists them in `skills` and `files`, and `written` counts them.
+Disabled plugins contribute no skills. When no enabled installed plugin
+declares skills, the output is unchanged (`written: 9`, `skills: 8`). This is
+how editors deliver plugin authoring/usage guidance directly to the AI.
+
+## Applying an installed effect
+
+`render start` accepts `--effect-plugin ID` together with:
+
+- `--effect-preset NAME`: apply a declared v3 preset before other overrides.
+- `--effect-params JSON|HEX`: typed v3 JSON values (including keyframe
+  animation objects) or legacy hex packed blob; overrides apply after the
+  preset.
+- `--effect-input NAME=PATH` (repeatable): extra image/data inputs declared
+  in a v3 manifest. Image roles decode the first frame as RGBA8; data roles
+  pass raw bytes (max 16 MiB). Declared `previous_frame`/`next_frame` inputs
+  are auto-supplied from the render sequence when not provided manually.
+
+Legacy v2 float parameters remain accepted as a JSON object of numbers (packed
+as little-endian f32 in declared order; omitted parameters use declared
+defaults) or a raw hex byte blob:
+
+```pwsh
+# Legacy v2 JSON parameter object
 ninocut render start project.json --output out.mp4 --frames 0:120 `
   --effect-plugin com.example.brightness --effect-params '{"brightness":0.2}' `
   --session-id <ID> --json
+
+# v3 typed parameters, preset, keyframe animation, extra input
+ninocut render start project.json --output out.mp4 --frames 0:120 `
+  --effect-plugin com.example.glow --effect-preset soft `
+  --effect-params '{"intensity":{"keyframes":[{"frame":0,"value":0.0},{"frame":30,"value":1.0}],"interpolation":"ease"}}' `
+  --effect-input matte=./matte.png --session-id <ID> --json
 
 # Legacy hex blob
 ninocut render start project.json --output out.png --frame 0 `
   --effect-plugin com.example.xor --effect-params ff --session-id <ID> --json
 ```
 
-Unknown parameter names and non-numeric values are rejected. The plugin must be
-installed and enabled; disabled plugins, checksum mismatches, invalid metadata,
-unsupported imports, traps, and budget overruns return typed errors.
+Unknown parameter names, options, and invalid value types are rejected. The
+plugin must be installed and enabled; disabled plugins, checksum mismatches,
+invalid metadata, unsupported imports, traps, and budget overruns return typed
+errors.

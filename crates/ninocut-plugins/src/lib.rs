@@ -30,13 +30,17 @@ pub mod suite;
 pub mod wasm;
 
 pub use manifest::{
-    blake3_hex, validate_wasm_header, EffectMetadata, EffectParam, PluginManifest,
-    EFFECT_PARAM_TYPE_FLOAT, MAX_EFFECT_PARAMS, MAX_METADATA_BYTES, PLUGIN_SCHEMA,
+    blake3_hex, validate_skill_bytes, validate_skill_path, validate_wasm_header, EffectMetadata,
+    EffectParam, EffectParams, InputRole, InputSpec, OutputDimensions, OutputFormat, OutputSpec,
+    PluginManifest, PresetSpec, EFFECT_PARAM_TYPE_FLOAT, MAX_EFFECT_INPUTS, MAX_EFFECT_PARAMS,
+    MAX_EFFECT_PARAMS_V3, MAX_METADATA_BYTES, MAX_PARAM_BLOB_BYTES, MAX_SKILLS,
+    MAX_SKILL_FILE_BYTES, MAX_SKILL_TOTAL_BYTES, PLUGIN_SCHEMA, PLUGIN_SCHEMA_V3,
     PLUGIN_TYPE_EFFECT, PLUGIN_WASM_FILE,
 };
 pub use marketplace::{
     normalize_version_request, CacheMeta, MarketplaceClient, MarketplaceConfig, MarketplaceEntry,
-    MarketplaceError, MarketplaceIndex, PluginInfo, PluginRelease, RefreshReport,
+    MarketplaceError, MarketplaceIndex, OfficialSuiteCounts, OfficialSuitePlan,
+    OfficialSuitePluginReport, OfficialSuiteReport, PluginInfo, PluginRelease, RefreshReport,
     ReleaseAssetInfo, RepositoryRef, ResolvedEntry, SuiteMetadata, SuitePluginInfo,
     VersionsReport, CACHE_INDEX_FILE, CACHE_META_FILE, DEFAULT_API_BASE,
     DEFAULT_MARKETPLACE_REF, DEFAULT_MARKETPLACE_REPOSITORY, DEFAULT_RAW_BASE,
@@ -48,13 +52,16 @@ pub use registry::{
     MAX_README_BYTES, METADATA_FILE, PLUGINS_DIR, README_FILE, RECORD_FILE,
 };
 pub use suite::{
-    validate_asset_filename, PluginSuite, SuitePlugin, MAX_SUITE_ASSET_NAME_LEN,
-    MAX_SUITE_PLUGINS, PLUGIN_SUITE_SCHEMA, SUITE_ASSET_EXTENSION,
+    validate_asset_filename, validate_suite_path, PluginSuite, SuitePlugin,
+    MAX_SUITE_ASSET_NAME_LEN, MAX_SUITE_PATH_LEN, MAX_SUITE_PLUGINS, PLUGIN_SUITE_SCHEMA,
+    SUITE_ASSET_EXTENSION,
 };
 #[cfg(feature = "wasm")]
 pub use wasm::{
-    EffectInput, EffectLimits, EffectOutput, HostError, WasmEffect, WasmHost, EFFECT_ABI_NAME,
-    EFFECT_ABI_VERSION,
+    EffectFrameContext, EffectInput, EffectInputV2, EffectLimits, EffectNamedInput,
+    EffectNamedInputData, EffectOutput, HostError, WasmEffect, WasmHost, COLOR_SPACE_DISPLAY_SRGB,
+    COLOR_SPACE_LINEAR_SRGB, EFFECT_ABI_NAME, EFFECT_ABI_NAME_V2, EFFECT_ABI_VERSION,
+    EFFECT_ABI_VERSION_V2, OUTPUT_FORMAT_RGBA32F, OUTPUT_FORMAT_RGBA8,
 };
 
 pub type PluginResult<T> = Result<T, PluginError>;

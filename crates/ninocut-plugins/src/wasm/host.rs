@@ -9,14 +9,21 @@ use wasmtime::{
 };
 
 use crate::manifest::{
-    validate_wasm_header, PLUGIN_TYPE_EFFECT, PLUGIN_WASM_FILE,
+    validate_wasm_header, InputRole, OutputDimensions, OutputFormat, PluginManifest,
+    PLUGIN_TYPE_EFFECT, PLUGIN_WASM_FILE,
 };
 use crate::registry::InstalledPlugin;
 
 use super::abi::{
-    pixel_bytes, EffectInput, EffectLimits, EffectOutput, ResultDescriptor, EFFECT_ABI_VERSION,
-    EXPORT_ALLOC, EXPORT_DEALLOC, EXPORT_MEMORY, EXPORT_PROCESS, HOST_MODULE, HOST_TRACE,
-    RESULT_DESCRIPTOR_SIZE, RESULT_STATUS_OK, WASM_PAGE_BYTES,
+    pixel_bytes, rgba32f_bytes, EffectFrameContext, EffectInput, EffectInputV2, EffectLimits,
+    EffectNamedInputData, EffectOutput, ResultDescriptor, ResultDescriptorV2, COLOR_SPACE_DISPLAY_SRGB,
+    COLOR_SPACE_LINEAR_SRGB, CONTEXT_SIZE_V2, EFFECT_ABI_VERSION, EFFECT_ABI_VERSION_V2,
+    EXPORT_ALLOC, EXPORT_DEALLOC, EXPORT_MEMORY, EXPORT_PROCESS, EXPORT_PROCESS_V2, HOST_MODULE,
+    HOST_TRACE, INPUT_DESCRIPTOR_SIZE, INPUT_FLAG_AVAILABLE, INPUT_FORMAT_RAW, INPUT_FORMAT_RGBA8,
+    INPUT_ROLE_BACKGROUND, INPUT_ROLE_DATA, INPUT_ROLE_IMAGE, INPUT_ROLE_MAP, INPUT_ROLE_MATTE,
+    INPUT_ROLE_NEXT_FRAME, INPUT_ROLE_PREVIOUS_FRAME, INPUT_ROLE_SOURCE, OUTPUT_FORMAT_RGBA32F,
+    OUTPUT_FORMAT_RGBA8, RESULT_DESCRIPTOR_SIZE, RESULT_DESCRIPTOR_SIZE_V2, RESULT_STATUS_OK,
+    WASM_PAGE_BYTES,
 };
 use super::error::HostError;
 
@@ -43,13 +50,20 @@ pub struct WasmHost {
 /// Instances are single-use after a trap: they are marked poisoned and must be
 /// reloaded. A guest can never take down the host; panics and traps are
 /// converted into [`HostError`] values.
+enum ProcessEntrypoint {
+    Legacy(TypedFunc<(u32, u32, u32, u32, u32, u32), u32>),
+    V2(TypedFunc<u32, u32>),
+}
+
 pub struct WasmEffect {
     store: Store<GuestState>,
     memory: Memory,
     alloc: TypedFunc<u32, u32>,
     dealloc: TypedFunc<(u32, u32), ()>,
-    process: TypedFunc<(u32, u32, u32, u32, u32, u32), u32>,
+    process: ProcessEntrypoint,
     plugin: String,
+    manifest: PluginManifest,
+    abi_version: u32,
     limits: EffectLimits,
     poisoned: bool,
 }
@@ -237,12 +251,23 @@ impl WasmHost {
         let alloc = typed_export::<u32, u32>(&instance, &mut store, EXPORT_ALLOC, &id)?;
         let dealloc =
             typed_export::<(u32, u32), ()>(&instance, &mut store, EXPORT_DEALLOC, &id)?;
-        let process = typed_export::<(u32, u32, u32, u32, u32, u32), u32>(
-            &instance,
-            &mut store,
-            EXPORT_PROCESS,
-            &id,
-        )?;
+        let (process, abi_version) = if plugin.manifest.is_abi_v2() {
+            let entrypoint = typed_export::<u32, u32>(
+                &instance,
+                &mut store,
+                EXPORT_PROCESS_V2,
+                &id,
+            )?;
+            (ProcessEntrypoint::V2(entrypoint), EFFECT_ABI_VERSION_V2)
+        } else {
+            let entrypoint = typed_export::<(u32, u32, u32, u32, u32, u32), u32>(
+                &instance,
+                &mut store,
+                EXPORT_PROCESS,
+                &id,
+            )?;
+            (ProcessEntrypoint::Legacy(entrypoint), EFFECT_ABI_VERSION)
+        };
 
         Ok(WasmEffect {
             store,
@@ -251,6 +276,8 @@ impl WasmHost {
             dealloc,
             process,
             plugin: id,
+            manifest: plugin.manifest.clone(),
+            abi_version,
             limits: self.limits.clone(),
             poisoned: false,
         })
@@ -274,17 +301,39 @@ impl WasmEffect {
         &self.store.data().trace
     }
 
+    #[must_use]
+    pub fn abi_version(&self) -> u32 {
+        self.abi_version
+    }
+
     /// Runs the effect once.
     ///
-    /// Panics raised anywhere in this call are caught and reported as
-    /// [`HostError::Panicked`]; traps and fuel exhaustion poison the instance.
-    /// After the output is copied into host memory the host calls `dealloc`
-    /// for output, parameters, and input in reverse allocation order.
+    /// For legacy `ninocut.effect/v1` plugins this runs the `process`
+    /// entrypoint. For `ninocut.effect/v2` plugins it wraps the call as
+    /// [`run_v2`](Self::run_v2) with a default [`EffectFrameContext`] and no
+    /// extra inputs. Panics raised anywhere in this call are caught and
+    /// reported as [`HostError::Panicked`]; traps and fuel exhaustion poison the
+    /// instance. After the output is copied into host memory the host calls
+    /// `dealloc` for output, parameters, and input in reverse allocation order.
     pub fn run(&mut self, input: &EffectInput<'_>) -> Result<EffectOutput, HostError> {
         if self.poisoned {
             return Err(HostError::Poisoned(self.plugin.clone()));
         }
-        match panic::catch_unwind(AssertUnwindSafe(|| self.run_inner(input))) {
+        match panic::catch_unwind(AssertUnwindSafe(|| {
+            if self.abi_version == EFFECT_ABI_VERSION_V2 {
+                let wrapped = EffectInputV2 {
+                    width: input.width,
+                    height: input.height,
+                    rgba: input.rgba,
+                    params: input.params,
+                    context: EffectFrameContext::default(),
+                    inputs: &[],
+                };
+                self.run_v2_inner(&wrapped)
+            } else {
+                self.run_v1_inner(input)
+            }
+        })) {
             Ok(result) => result,
             Err(payload) => {
                 self.poisoned = true;
@@ -296,7 +345,31 @@ impl WasmEffect {
         }
     }
 
-    fn run_inner(&mut self, input: &EffectInput<'_>) -> Result<EffectOutput, HostError> {
+    /// Runs an ABI v2 effect with a frame context and named extra inputs.
+    pub fn run_v2(&mut self, input: &EffectInputV2<'_>) -> Result<EffectOutput, HostError> {
+        if self.poisoned {
+            return Err(HostError::Poisoned(self.plugin.clone()));
+        }
+        if self.abi_version != EFFECT_ABI_VERSION_V2 {
+            return Err(HostError::Abi {
+                plugin: self.plugin.clone(),
+                detail: "manifest uses ninocut.effect/v1; call run() for legacy effect plugins"
+                    .to_string(),
+            });
+        }
+        match panic::catch_unwind(AssertUnwindSafe(|| self.run_v2_inner(input))) {
+            Ok(result) => result,
+            Err(payload) => {
+                self.poisoned = true;
+                Err(HostError::Panicked {
+                    plugin: self.plugin.clone(),
+                    detail: panic_detail(&*payload),
+                })
+            }
+        }
+    }
+
+    fn run_v1_inner(&mut self, input: &EffectInput<'_>) -> Result<EffectOutput, HostError> {
         let input_bytes = input
             .validate(&self.limits)
             .map_err(|error| attribute_input_error(&self.plugin, error))?;
@@ -327,17 +400,27 @@ impl WasmEffect {
             HostError::InvalidInput("input exceeds the 32-bit guest address space".to_string())
         })?;
 
-        let outcome = self.process.call(
-            &mut self.store,
-            (
-                guest_input,
-                input_len,
-                input.width,
-                input.height,
-                params_pointer,
-                params_len,
+        let outcome = match &self.process {
+            ProcessEntrypoint::Legacy(function) => function.call(
+                &mut self.store,
+                (
+                    guest_input,
+                    input_len,
+                    input.width,
+                    input.height,
+                    params_pointer,
+                    params_len,
+                ),
             ),
-        );
+            ProcessEntrypoint::V2(_) => {
+                self.poisoned = true;
+                return Err(HostError::Abi {
+                    plugin: self.plugin.clone(),
+                    detail: "ninocut.effect/v2 module cannot run without a frame context"
+                        .to_string(),
+                });
+            }
+        };
         let descriptor_pointer = match outcome {
             Ok(pointer) => pointer,
             Err(error) => {
@@ -398,6 +481,10 @@ impl WasmEffect {
             height: output.height,
             rgba: output.rgba,
             fuel_used: fuel_before.saturating_sub(fuel_after),
+            format: OUTPUT_FORMAT_RGBA8,
+            color_space: COLOR_SPACE_DISPLAY_SRGB,
+            linear_rgba: None,
+            bounds: None,
         })
     }
 
@@ -450,7 +537,560 @@ impl WasmEffect {
             height: descriptor.height,
             rgba,
             fuel_used: 0,
+            format: OUTPUT_FORMAT_RGBA8,
+            color_space: COLOR_SPACE_DISPLAY_SRGB,
+            linear_rgba: None,
+            bounds: None,
         })
+    }
+
+    fn run_v2_inner(&mut self, input: &EffectInputV2<'_>) -> Result<EffectOutput, HostError> {
+        let Some(time_seconds) = input.context.time_seconds() else {
+            return Err(HostError::InvalidInput(
+                "effect frame context fps_num and fps_den must be greater than zero".to_string(),
+            ));
+        };
+        let Some(duration_seconds) = input.context.duration_seconds() else {
+            return Err(HostError::InvalidInput(
+                "effect frame context fps_num and fps_den must be greater than zero".to_string(),
+            ));
+        };
+        if input.width == 0 || input.height == 0 {
+            return Err(HostError::InvalidInput(
+                "effect input width and height must be greater than zero".to_string(),
+            ));
+        }
+        if input.width > self.limits.max_dimension || input.height > self.limits.max_dimension {
+            return Err(HostError::InvalidInput(format!(
+                "effect input {}x{} exceeds the {} pixel limit",
+                input.width, input.height, self.limits.max_dimension
+            )));
+        }
+        let source_bytes = pixel_bytes(input.width, input.height).ok_or_else(|| {
+            HostError::InvalidInput("effect input dimensions overflow a byte count".to_string())
+        })?;
+        if input.rgba.len() != source_bytes {
+            return Err(HostError::InvalidInput(format!(
+                "effect input has {} bytes, expected {source_bytes} for {}x{} RGBA8",
+                input.rgba.len(),
+                input.width,
+                input.height
+            )));
+        }
+        if source_bytes > self.limits.max_input_bytes {
+            return Err(HostError::ResourceLimit {
+                plugin: self.plugin.clone(),
+                detail: format!(
+                    "source input of {source_bytes} bytes exceeds the {} byte input limit",
+                    self.limits.max_input_bytes
+                ),
+            });
+        }
+        if input.params.len() > self.limits.max_params_bytes {
+            return Err(HostError::ResourceLimit {
+                plugin: self.plugin.clone(),
+                detail: format!(
+                    "parameters of {} bytes exceed the {} byte limit",
+                    input.params.len(),
+                    self.limits.max_params_bytes
+                ),
+            });
+        }
+        let prepared = prepare_v2_inputs(&self.manifest, &self.limits, &self.plugin, input)?;
+        let mut total_input_bytes = source_bytes;
+        for entry in &prepared {
+            if let Some(length) = entry.byte_len() {
+                total_input_bytes = total_input_bytes.checked_add(length).ok_or_else(|| {
+                    HostError::ResourceLimit {
+                        plugin: self.plugin.clone(),
+                        detail: "total input size overflow".to_string(),
+                    }
+                })?;
+            }
+        }
+        if total_input_bytes > self.limits.max_total_input_bytes {
+            return Err(HostError::ResourceLimit {
+                plugin: self.plugin.clone(),
+                detail: format!(
+                    "total inputs of {total_input_bytes} bytes exceed the {} byte limit",
+                    self.limits.max_total_input_bytes
+                ),
+            });
+        }
+
+        self.store
+            .set_fuel(self.limits.fuel)
+            .map_err(|error| HostError::Backend(error.to_string()))?;
+        let fuel_before = self.fuel_now()?;
+
+        let descriptor_count = 1usize
+            .checked_add(prepared.len())
+            .ok_or_else(|| HostError::ResourceLimit {
+                plugin: self.plugin.clone(),
+                detail: "input descriptor count overflow".to_string(),
+            })?;
+        let context_len = descriptor_count
+            .checked_mul(INPUT_DESCRIPTOR_SIZE)
+            .and_then(|size| CONTEXT_SIZE_V2.checked_add(size))
+            .ok_or_else(|| HostError::ResourceLimit {
+                plugin: self.plugin.clone(),
+                detail: "context size overflow".to_string(),
+            })?;
+        let context_len_u32 = u32::try_from(context_len).map_err(|_| HostError::ResourceLimit {
+            plugin: self.plugin.clone(),
+            detail: "context exceeds the 32-bit guest address space".to_string(),
+        })?;
+        let context_ptr = self.alloc_guest(context_len)?;
+        let (params_ptr, params_len) = if input.params.is_empty() {
+            (0u32, 0u32)
+        } else {
+            let pointer = self.alloc_guest(input.params.len())?;
+            self.write_guest(pointer, input.params)?;
+            let length = u32::try_from(input.params.len()).map_err(|_| {
+                HostError::InvalidInput(
+                    "parameters exceed the 32-bit guest address space".to_string(),
+                )
+            })?;
+            (pointer, length)
+        };
+        let source_len = u32::try_from(source_bytes).map_err(|_| {
+            HostError::InvalidInput("source input exceeds the 32-bit guest address space".to_string())
+        })?;
+        let source_ptr = self.alloc_guest(source_bytes)?;
+        self.write_guest(source_ptr, input.rgba)?;
+
+        let mut extra_allocations: Vec<(u32, u32)> = Vec::new();
+        let mut extra_descriptors: Vec<Option<(u32, u32)>> = Vec::with_capacity(prepared.len());
+        for entry in &prepared {
+            match entry.kind {
+                PreparedV2Kind::Missing => {
+                    extra_descriptors.push(None);
+                }
+                PreparedV2Kind::Image { len, .. } => {
+                    let Some(index) = entry.input_index else {
+                        return Err(HostError::InvalidInput(
+                            "prepared image input is missing its source".to_string(),
+                        ));
+                    };
+                    let bytes = match &input.inputs[index].data {
+                        EffectNamedInputData::Rgba8 { rgba, .. } => *rgba,
+                        EffectNamedInputData::RawBytes(_) => {
+                            return Err(HostError::InvalidInput(
+                                "prepared image input is not RGBA8".to_string(),
+                            ));
+                        }
+                    };
+                    let pointer = self.alloc_guest(len)?;
+                    let length = u32::try_from(len).map_err(|_| HostError::ResourceLimit {
+                        plugin: self.plugin.clone(),
+                        detail: "input exceeds the 32-bit guest address space".to_string(),
+                    })?;
+                    self.write_guest(pointer, bytes)?;
+                    extra_allocations.push((pointer, length));
+                    extra_descriptors.push(Some((pointer, length)));
+                }
+                PreparedV2Kind::Raw { len } => {
+                    if len == 0 {
+                        extra_descriptors.push(Some((0, 0)));
+                    } else {
+                        let Some(index) = entry.input_index else {
+                            return Err(HostError::InvalidInput(
+                                "prepared data input is missing its source".to_string(),
+                            ));
+                        };
+                        let bytes = match &input.inputs[index].data {
+                            EffectNamedInputData::RawBytes(bytes) => *bytes,
+                            EffectNamedInputData::Rgba8 { .. } => {
+                                return Err(HostError::InvalidInput(
+                                    "prepared data input is not raw bytes".to_string(),
+                                ));
+                            }
+                        };
+                        let pointer = self.alloc_guest(len)?;
+                        let length =
+                            u32::try_from(len).map_err(|_| HostError::ResourceLimit {
+                                plugin: self.plugin.clone(),
+                                detail: "input exceeds the 32-bit guest address space"
+                                    .to_string(),
+                            })?;
+                        self.write_guest(pointer, bytes)?;
+                        extra_allocations.push((pointer, length));
+                        extra_descriptors.push(Some((pointer, length)));
+                    }
+                }
+            }
+        }
+
+        let mut block = vec![0u8; context_len];
+        write_u32_le(&mut block, 0, EFFECT_ABI_VERSION_V2);
+        write_u32_le(&mut block, 8, input.width);
+        write_u32_le(&mut block, 12, input.height);
+        write_u64_le(&mut block, 16, input.context.frame_index);
+        write_f64_le(&mut block, 24, time_seconds);
+        write_f64_le(&mut block, 32, duration_seconds);
+        write_u32_le(&mut block, 40, input.context.fps_num);
+        write_u32_le(&mut block, 44, input.context.fps_den);
+        write_u32_le(&mut block, 48, params_ptr);
+        write_u32_le(&mut block, 52, params_len);
+        let descriptor_count_u32 =
+            u32::try_from(descriptor_count).map_err(|_| HostError::ResourceLimit {
+                plugin: self.plugin.clone(),
+                detail: "input descriptor count overflow".to_string(),
+            })?;
+        write_u32_le(&mut block, 56, descriptor_count_u32);
+        let context_size_u32 = u32::try_from(CONTEXT_SIZE_V2).map_err(|_| HostError::Abi {
+            plugin: self.plugin.clone(),
+            detail: "context size overflow".to_string(),
+        })?;
+        let inputs_ptr = context_ptr
+            .checked_add(context_size_u32)
+            .ok_or_else(|| HostError::Abi {
+                plugin: self.plugin.clone(),
+                detail: "input descriptor address overflow".to_string(),
+            })?;
+        write_u32_le(&mut block, 60, inputs_ptr);
+        write_descriptor(
+            &mut block,
+            CONTEXT_SIZE_V2,
+            source_ptr,
+            source_len,
+            input.width,
+            input.height,
+            INPUT_FORMAT_RGBA8,
+            INPUT_ROLE_SOURCE,
+            INPUT_FLAG_AVAILABLE,
+        );
+        for (index, entry) in prepared.iter().enumerate() {
+            let base = CONTEXT_SIZE_V2 + INPUT_DESCRIPTOR_SIZE * (index + 1);
+            match extra_descriptors.get(index).copied().flatten() {
+                None => write_descriptor(
+                    &mut block,
+                    base,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    entry.role_code,
+                    0,
+                ),
+                Some((pointer, length)) => match entry.kind {
+                    PreparedV2Kind::Image { width, height, .. } => write_descriptor(
+                        &mut block,
+                        base,
+                        pointer,
+                        length,
+                        width,
+                        height,
+                        INPUT_FORMAT_RGBA8,
+                        entry.role_code,
+                        INPUT_FLAG_AVAILABLE,
+                    ),
+                    _ => write_descriptor(
+                        &mut block,
+                        base,
+                        pointer,
+                        length,
+                        0,
+                        0,
+                        INPUT_FORMAT_RAW,
+                        entry.role_code,
+                        INPUT_FLAG_AVAILABLE,
+                    ),
+                },
+            }
+        }
+        self.write_guest(context_ptr, &block)?;
+
+        let outcome = match &self.process {
+            ProcessEntrypoint::V2(function) => function.call(&mut self.store, context_ptr),
+            ProcessEntrypoint::Legacy(_) => {
+                self.poisoned = true;
+                return Err(HostError::Abi {
+                    plugin: self.plugin.clone(),
+                    detail: "ninocut.effect/v1 module cannot run process_v2".to_string(),
+                });
+            }
+        };
+        let descriptor_pointer = match outcome {
+            Ok(pointer) => pointer,
+            Err(error) => {
+                self.poisoned = true;
+                return Err(classify_call(&self.plugin, self.limits.fuel, error));
+            }
+        };
+
+        let mut raw = [0u8; RESULT_DESCRIPTOR_SIZE_V2];
+        if let Err(error) = self.read_guest(descriptor_pointer, &mut raw) {
+            let _ = self.free_v2_host_buffers(
+                &extra_allocations,
+                source_ptr,
+                source_len,
+                params_ptr,
+                params_len,
+                context_ptr,
+                context_len_u32,
+            );
+            return Err(error);
+        }
+        let descriptor = ResultDescriptorV2::decode(&raw);
+        if descriptor.status != RESULT_STATUS_OK {
+            self.free_v2_host_buffers(
+                &extra_allocations,
+                source_ptr,
+                source_len,
+                params_ptr,
+                params_len,
+                context_ptr,
+                context_len_u32,
+            )?;
+            return Err(HostError::GuestFailure {
+                plugin: self.plugin.clone(),
+                status: descriptor.status,
+            });
+        }
+
+        let output = match self.decode_output_v2(&descriptor, input.width, input.height) {
+            Ok(output) => output,
+            Err(error) => {
+                let cleanup = self.free_v2_host_buffers(
+                    &extra_allocations,
+                    source_ptr,
+                    source_len,
+                    params_ptr,
+                    params_len,
+                    context_ptr,
+                    context_len_u32,
+                );
+                if let Err(free_error) = cleanup {
+                    return Err(free_error);
+                }
+                return Err(error);
+            }
+        };
+
+        // Output has been copied out; free output, extra inputs in reverse
+        // order, source, parameters, and context.
+        self.free_guest(descriptor.out_ptr, descriptor.out_len)?;
+        self.free_v2_host_buffers(
+            &extra_allocations,
+            source_ptr,
+            source_len,
+            params_ptr,
+            params_len,
+            context_ptr,
+            context_len_u32,
+        )?;
+
+        let fuel_after = self.fuel_now()?;
+        Ok(EffectOutput {
+            width: output.width,
+            height: output.height,
+            rgba: output.rgba,
+            fuel_used: fuel_before.saturating_sub(fuel_after),
+            format: output.format,
+            color_space: output.color_space,
+            linear_rgba: output.linear_rgba,
+            bounds: output.bounds,
+        })
+    }
+
+    fn decode_output_v2(
+        &self,
+        descriptor: &ResultDescriptorV2,
+        source_width: u32,
+        source_height: u32,
+    ) -> Result<EffectOutput, HostError> {
+        if descriptor.width == 0 || descriptor.height == 0 {
+            return Err(HostError::Abi {
+                plugin: self.plugin.clone(),
+                detail: "output width and height must be greater than zero".to_string(),
+            });
+        }
+        if descriptor.width > self.limits.max_dimension
+            || descriptor.height > self.limits.max_dimension
+        {
+            return Err(HostError::ResourceLimit {
+                plugin: self.plugin.clone(),
+                detail: format!(
+                    "output {}x{} exceeds the {} pixel limit",
+                    descriptor.width, descriptor.height, self.limits.max_dimension
+                ),
+            });
+        }
+        let default_formats = [OutputFormat::Rgba8];
+        let formats: &[OutputFormat] = match &self.manifest.effect.output {
+            Some(output) => output.formats.as_slice(),
+            None => &default_formats,
+        };
+        let dimensions = self
+            .manifest
+            .effect
+            .output
+            .as_ref()
+            .map(|output| output.dimensions)
+            .unwrap_or(OutputDimensions::Same);
+        if dimensions == OutputDimensions::Same
+            && (descriptor.width != source_width || descriptor.height != source_height)
+        {
+            return Err(HostError::Abi {
+                plugin: self.plugin.clone(),
+                detail: format!(
+                    "output {}x{} must match source dimensions {source_width}x{source_height}",
+                    descriptor.width, descriptor.height
+                ),
+            });
+        }
+        let bounds = Some((descriptor.bounds_x, descriptor.bounds_y));
+        match descriptor.format {
+            OUTPUT_FORMAT_RGBA8 => {
+                if !formats.contains(&OutputFormat::Rgba8) {
+                    return Err(HostError::Abi {
+                        plugin: self.plugin.clone(),
+                        detail: "output format rgba8 is not declared by the manifest".to_string(),
+                    });
+                }
+                if descriptor.color_space != COLOR_SPACE_DISPLAY_SRGB {
+                    return Err(HostError::Abi {
+                        plugin: self.plugin.clone(),
+                        detail: format!(
+                            "rgba8 output must use color space 0 (display sRGB), got {}",
+                            descriptor.color_space
+                        ),
+                    });
+                }
+                let expected = pixel_bytes(descriptor.width, descriptor.height).ok_or_else(|| {
+                    HostError::Abi {
+                        plugin: self.plugin.clone(),
+                        detail: "output dimensions overflow a byte count".to_string(),
+                    }
+                })?;
+                if expected > self.limits.max_output_bytes {
+                    return Err(HostError::ResourceLimit {
+                        plugin: self.plugin.clone(),
+                        detail: format!(
+                            "output of {expected} bytes exceeds the {} byte limit",
+                            self.limits.max_output_bytes
+                        ),
+                    });
+                }
+                if descriptor.out_len as usize != expected {
+                    return Err(HostError::Abi {
+                        plugin: self.plugin.clone(),
+                        detail: format!(
+                            "output length {} does not match {}x{}x4 = {expected}",
+                            descriptor.out_len, descriptor.width, descriptor.height
+                        ),
+                    });
+                }
+                let mut rgba = vec![0u8; expected];
+                self.read_guest(descriptor.out_ptr, &mut rgba)?;
+                Ok(EffectOutput {
+                    width: descriptor.width,
+                    height: descriptor.height,
+                    rgba,
+                    fuel_used: 0,
+                    format: OUTPUT_FORMAT_RGBA8,
+                    color_space: COLOR_SPACE_DISPLAY_SRGB,
+                    linear_rgba: None,
+                    bounds,
+                })
+            }
+            OUTPUT_FORMAT_RGBA32F => {
+                if !formats.contains(&OutputFormat::Rgba32f) {
+                    return Err(HostError::Abi {
+                        plugin: self.plugin.clone(),
+                        detail: "output format rgba32f is not declared by the manifest".to_string(),
+                    });
+                }
+                if descriptor.color_space != COLOR_SPACE_LINEAR_SRGB {
+                    return Err(HostError::Abi {
+                        plugin: self.plugin.clone(),
+                        detail: format!(
+                            "rgba32f output must use color space 1 (linear sRGB), got {}",
+                            descriptor.color_space
+                        ),
+                    });
+                }
+                let expected =
+                    rgba32f_bytes(descriptor.width, descriptor.height).ok_or_else(|| {
+                        HostError::Abi {
+                            plugin: self.plugin.clone(),
+                            detail: "output dimensions overflow a byte count".to_string(),
+                        }
+                    })?;
+                if expected > self.limits.max_output_bytes {
+                    return Err(HostError::ResourceLimit {
+                        plugin: self.plugin.clone(),
+                        detail: format!(
+                            "output of {expected} bytes exceeds the {} byte limit",
+                            self.limits.max_output_bytes
+                        ),
+                    });
+                }
+                if descriptor.out_len as usize != expected {
+                    return Err(HostError::Abi {
+                        plugin: self.plugin.clone(),
+                        detail: format!(
+                            "output length {} does not match {}x{}x16 = {expected}",
+                            descriptor.out_len, descriptor.width, descriptor.height
+                        ),
+                    });
+                }
+                let mut raw = vec![0u8; expected];
+                self.read_guest(descriptor.out_ptr, &mut raw)?;
+                let mut linear = Vec::with_capacity(expected / 4);
+                for chunk in raw.chunks_exact(4) {
+                    let bytes: [u8; 4] = chunk.try_into().map_err(|_| HostError::Abi {
+                        plugin: self.plugin.clone(),
+                        detail: "invalid RGBA32F output byte layout".to_string(),
+                    })?;
+                    let value = f32::from_le_bytes(bytes);
+                    if !value.is_finite() {
+                        return Err(HostError::Abi {
+                            plugin: self.plugin.clone(),
+                            detail: "RGBA32F output contains a non-finite float".to_string(),
+                        });
+                    }
+                    linear.push(value);
+                }
+                let rgba = convert_linear_premult_to_srgb(&linear);
+                Ok(EffectOutput {
+                    width: descriptor.width,
+                    height: descriptor.height,
+                    rgba,
+                    fuel_used: 0,
+                    format: OUTPUT_FORMAT_RGBA32F,
+                    color_space: COLOR_SPACE_LINEAR_SRGB,
+                    linear_rgba: Some(linear),
+                    bounds,
+                })
+            }
+            other => Err(HostError::Abi {
+                plugin: self.plugin.clone(),
+                detail: format!("unsupported output format code {other}"),
+            }),
+        }
+    }
+
+    fn free_v2_host_buffers(
+        &mut self,
+        extra_allocations: &[(u32, u32)],
+        source_ptr: u32,
+        source_len: u32,
+        params_ptr: u32,
+        params_len: u32,
+        context_ptr: u32,
+        context_len: u32,
+    ) -> Result<(), HostError> {
+        for (pointer, length) in extra_allocations.iter().rev() {
+            self.free_guest(*pointer, *length)?;
+        }
+        self.free_guest(source_ptr, source_len)?;
+        if params_len > 0 {
+            self.free_guest(params_ptr, params_len)?;
+        }
+        self.free_guest(context_ptr, context_len)
     }
 
     fn fuel_now(&self) -> Result<u64, HostError> {
@@ -528,6 +1168,265 @@ impl WasmEffect {
                 detail: format!("cannot read guest memory: {error}"),
             })
     }
+}
+
+#[derive(Clone, Copy)]
+enum PreparedV2Kind {
+    Missing,
+    Image {
+        width: u32,
+        height: u32,
+        len: usize,
+    },
+    Raw {
+        len: usize,
+    },
+}
+
+struct PreparedV2Input {
+    role_code: u32,
+    input_index: Option<usize>,
+    kind: PreparedV2Kind,
+}
+
+impl PreparedV2Input {
+    fn byte_len(&self) -> Option<usize> {
+        match self.kind {
+            PreparedV2Kind::Missing => None,
+            PreparedV2Kind::Image { len, .. } | PreparedV2Kind::Raw { len } => Some(len),
+        }
+    }
+}
+
+fn input_role_code(role: InputRole) -> u32 {
+    match role {
+        InputRole::Image => INPUT_ROLE_IMAGE,
+        InputRole::Matte => INPUT_ROLE_MATTE,
+        InputRole::Map => INPUT_ROLE_MAP,
+        InputRole::Background => INPUT_ROLE_BACKGROUND,
+        InputRole::PreviousFrame => INPUT_ROLE_PREVIOUS_FRAME,
+        InputRole::NextFrame => INPUT_ROLE_NEXT_FRAME,
+        InputRole::Data => INPUT_ROLE_DATA,
+    }
+}
+
+fn prepare_v2_inputs(
+    manifest: &PluginManifest,
+    limits: &EffectLimits,
+    plugin: &str,
+    input: &EffectInputV2<'_>,
+) -> Result<Vec<PreparedV2Input>, HostError> {
+    if input.inputs.len() > limits.max_inputs || manifest.effect.inputs.len() > limits.max_inputs {
+        return Err(HostError::ResourceLimit {
+            plugin: plugin.to_string(),
+            detail: format!(
+                "effect invocation supplies {} inputs (manifest declares {}); the maximum is {}",
+                input.inputs.len(),
+                manifest.effect.inputs.len(),
+                limits.max_inputs
+            ),
+        });
+    }
+    for (index, item) in input.inputs.iter().enumerate() {
+        if input.inputs[..index]
+            .iter()
+            .any(|other| other.name == item.name)
+        {
+            return Err(HostError::InvalidInput(format!(
+                "duplicate effect input `{}`",
+                item.name
+            )));
+        }
+        if !manifest
+            .effect
+            .inputs
+            .iter()
+            .any(|spec| spec.name == item.name)
+        {
+            return Err(HostError::InvalidInput(format!(
+                "unknown effect input `{}`",
+                item.name
+            )));
+        }
+    }
+    let mut prepared = Vec::with_capacity(manifest.effect.inputs.len());
+    for spec in &manifest.effect.inputs {
+        let role_code = input_role_code(spec.role);
+        let position = input
+            .inputs
+            .iter()
+            .position(|item| item.name == spec.name);
+        let Some(index) = position else {
+            if spec.required {
+                return Err(HostError::InvalidInput(format!(
+                    "missing required effect input `{}`",
+                    spec.name
+                )));
+            }
+            prepared.push(PreparedV2Input {
+                role_code,
+                input_index: None,
+                kind: PreparedV2Kind::Missing,
+            });
+            continue;
+        };
+        let item = &input.inputs[index];
+        if spec.role.is_data() {
+            let EffectNamedInputData::RawBytes(bytes) = item.data else {
+                return Err(HostError::InvalidInput(format!(
+                    "effect input `{}` has role data and requires raw bytes",
+                    spec.name
+                )));
+            };
+            if bytes.len() > limits.max_input_bytes {
+                return Err(HostError::ResourceLimit {
+                    plugin: plugin.to_string(),
+                    detail: format!(
+                        "effect input `{}` is {} bytes, above the {} byte input limit",
+                        spec.name,
+                        bytes.len(),
+                        limits.max_input_bytes
+                    ),
+                });
+            }
+            prepared.push(PreparedV2Input {
+                role_code,
+                input_index: Some(index),
+                kind: PreparedV2Kind::Raw { len: bytes.len() },
+            });
+        } else {
+            let EffectNamedInputData::Rgba8 {
+                width,
+                height,
+                rgba,
+            } = item.data
+            else {
+                return Err(HostError::InvalidInput(format!(
+                    "effect input `{}` has role {} and requires RGBA8 image data",
+                    spec.name,
+                    spec.role.as_str()
+                )));
+            };
+            if width == 0 || height == 0 {
+                return Err(HostError::InvalidInput(format!(
+                    "effect input `{}` width and height must be greater than zero",
+                    spec.name
+                )));
+            }
+            if width > limits.max_dimension || height > limits.max_dimension {
+                return Err(HostError::InvalidInput(format!(
+                    "effect input `{}` {}x{} exceeds the {} pixel limit",
+                    spec.name, width, height, limits.max_dimension
+                )));
+            }
+            let expected = pixel_bytes(width, height).ok_or_else(|| {
+                HostError::InvalidInput(format!(
+                    "effect input `{}` dimensions overflow a byte count",
+                    spec.name
+                ))
+            })?;
+            if rgba.len() != expected {
+                return Err(HostError::InvalidInput(format!(
+                    "effect input `{}` has {} bytes, expected {expected} for {}x{} RGBA8",
+                    spec.name,
+                    rgba.len(),
+                    width,
+                    height
+                )));
+            }
+            if expected > limits.max_input_bytes {
+                return Err(HostError::ResourceLimit {
+                    plugin: plugin.to_string(),
+                    detail: format!(
+                        "effect input `{}` of {expected} bytes exceeds the {} byte input limit",
+                        spec.name, limits.max_input_bytes
+                    ),
+                });
+            }
+            prepared.push(PreparedV2Input {
+                role_code,
+                input_index: Some(index),
+                kind: PreparedV2Kind::Image {
+                    width,
+                    height,
+                    len: expected,
+                },
+            });
+        }
+    }
+    Ok(prepared)
+}
+
+fn write_u32_le(buffer: &mut [u8], offset: usize, value: u32) {
+    if let Some(slot) = buffer.get_mut(offset..offset.saturating_add(4)) {
+        slot.copy_from_slice(&value.to_le_bytes());
+    }
+}
+
+fn write_u64_le(buffer: &mut [u8], offset: usize, value: u64) {
+    if let Some(slot) = buffer.get_mut(offset..offset.saturating_add(8)) {
+        slot.copy_from_slice(&value.to_le_bytes());
+    }
+}
+
+fn write_f64_le(buffer: &mut [u8], offset: usize, value: f64) {
+    if let Some(slot) = buffer.get_mut(offset..offset.saturating_add(8)) {
+        slot.copy_from_slice(&value.to_le_bytes());
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_descriptor(
+    buffer: &mut [u8],
+    base: usize,
+    data_ptr: u32,
+    data_len: u32,
+    width: u32,
+    height: u32,
+    format: u32,
+    role: u32,
+    flags: u32,
+) {
+    write_u32_le(buffer, base, data_ptr);
+    write_u32_le(buffer, base.saturating_add(4), data_len);
+    write_u32_le(buffer, base.saturating_add(8), width);
+    write_u32_le(buffer, base.saturating_add(12), height);
+    write_u32_le(buffer, base.saturating_add(16), format);
+    write_u32_le(buffer, base.saturating_add(20), role);
+    write_u32_le(buffer, base.saturating_add(24), flags);
+    write_u32_le(buffer, base.saturating_add(28), 0);
+}
+
+fn linear_to_srgb_channel(value: f32) -> f32 {
+    if value <= 0.0 {
+        0.0
+    } else if value >= 1.0 {
+        1.0
+    } else if value <= 0.003_130_8 {
+        12.92 * value
+    } else {
+        1.055 * value.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+fn convert_linear_premult_to_srgb(linear: &[f32]) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity(linear.len());
+    for pixel in linear.chunks_exact(4) {
+        let alpha = pixel[3];
+        if alpha <= 0.0 {
+            rgba.extend_from_slice(&[0, 0, 0, 0]);
+            continue;
+        }
+        let clamped_alpha = alpha.clamp(0.0, 1.0);
+        for component in &pixel[..3] {
+            let unpremultiplied = (*component / alpha).clamp(0.0, 1.0);
+            let encoded = linear_to_srgb_channel(unpremultiplied);
+            let premultiplied = (encoded * clamped_alpha).clamp(0.0, 1.0);
+            rgba.push((premultiplied * 255.0).round() as u8);
+        }
+        rgba.push((clamped_alpha * 255.0).round() as u8);
+    }
+    rgba
 }
 
 fn typed_export<Params, Results>(

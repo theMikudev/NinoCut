@@ -23,6 +23,7 @@ pub struct GitHubInstallRequest {
     pub token: Option<String>,
     pub path: PathBuf,
     pub no_path: bool,
+    pub official_plugins: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -196,6 +197,9 @@ pub fn install(request: &GitHubInstallRequest) -> Result<serde_json::Value, Stri
     if request.no_path {
         command.arg("--no-path");
     }
+    if request.official_plugins {
+        command.arg("--official-plugins");
+    }
     let output = match command.output() {
         Ok(output) => output,
         Err(error) => {
@@ -228,6 +232,7 @@ pub fn install(request: &GitHubInstallRequest) -> Result<serde_json::Value, Stri
         "tag": release.tag_name,
         "asset": asset.name,
         "sha256": hex_digest(&bytes),
+        "official_plugins_command": "ninocut plugin install-official --json",
         "data": data,
     }))
 }

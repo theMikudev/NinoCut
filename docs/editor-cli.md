@@ -35,6 +35,15 @@ is also listed as `get-skills` in `capabilities --json`. Start with
 `rendering`, `html-scenes`, `motion-graphics`, `3d-scenes`,
 `visual-inspection`, and `plugin-usage`.
 
+Enabled installed v3 plugins whose manifest declares `skills` also contribute
+skill files: root `SKILL.md` becomes `skills/plugin-<safe-id>/SKILL.md` and
+`skills/<slug>/SKILL.md` becomes
+`skills/plugin-<safe-id>-<slug>/SKILL.md`. They are listed in the JSON
+`skills`/`files` arrays and counted in `written`; disabled plugins and plugins
+without skills add nothing. With no enabled plugin skills the output is
+unchanged (`written: 9`, `skills: 8`). Plugin skill paths are validated
+relative safe paths, non-empty UTF-8, max 256 KiB per file / 1 MiB per plugin.
+
 ## Sessions and containment
 
 M20/ADR 0016 makes sessions folder-owned and strict: every editor, project,
@@ -50,8 +59,9 @@ ninocut project create "Demo" --session-id <ID> --json
   `font list|import|remove`, `text measure`, `codec capabilities`,
   `codec hardware`, `audio instruments`, `session
   start|list|show|update|stop`, `install`, `uninstall`, `update`, daemon
-  commands (`start`, `stop`, `logs`), `resources`, `--get-skills`, plugin
-  registry/marketplace commands, and AI model/config commands. `font list`,
+  commands (`start`, `stop`, `logs`), `resources`, `--get-skills` (including
+  enabled installed plugin skills), plugin registry/marketplace commands and
+  `plugin install-official`, and AI model/config commands. `font list`,
   `text measure`, `codec capabilities`, `codec hardware`, and `audio
   instruments` are non-mutating; `font import` and `font remove` are global
   mutating commands that write the persistent user font directory.
@@ -1214,7 +1224,29 @@ combinations fail typed (never a silent format change):
 | `--audio WAV` | External PCM16 WAV soundtrack for MP4 or WebM; replaces timeline audio mixing (rejected for `.gif`, `.png`, `.jpg`/`.jpeg`, and `.webp`) |
 | `--split N` (alias `--split-jobs`) | N parallel worker processes (2-32) for every render format; workers render ranges, parent merges in frame order and encodes target; requires >=N frames |
 | `--clip ID` | Render one timeline clip (relative range); not with `--split` |
-| `--effect-plugin ID [--effect-params JSON]` | WASM effect plugin per frame; not with `--split` |
+| `--effect-plugin ID [--effect-params JSON|HEX] [--effect-preset NAME] [--effect-input NAME=PATH]` | Effect plugin per frame; not with `--split`. v3 typed/animated params, presets, extra image/data inputs (image first frame RGBA8, data raw bytes <=16 MiB; declared prev/next frames auto-supplied from the render sequence); legacy v2 float params/hex. Official effect plugins (glow, deep glow, drop shadow, ~1,100-effect MainFX suite) are **not bundled**; install with `plugin install-official --json` |
+
+**Effect plugin renders:** `--effect-plugin ID` applies an installed, enabled
+effect plugin per frame (session-required, not with `--split`). For v3 plugins
+(`ninocut.plugin/v3`, ABI `ninocut.effect/v2`), `--effect-preset NAME` applies
+a declared preset, typed `--effect-params JSON` values (including keyframe
+animation objects such as
+`{"intensity":{"keyframes":[{"frame":0,"value":0},{"frame":30,"value":1}],"interpolation":"ease"}}`)
+override it, and repeatable `--effect-input NAME=PATH` supplies declared extra
+inputs (image roles decode the first frame as RGBA8; `data` roles pass raw
+bytes up to 16 MiB; declared `previous_frame`/`next_frame` inputs are
+auto-supplied from the render sequence when omitted). Legacy v2 plugins keep
+float parameters (`--effect-params '{"brightness":0.2}'`) and raw hex blobs.
+Official effect plugins (including glow, deep glow, drop shadow, and the rest of
+the roughly 1,100-effect MainFX suite) are **not bundled** with NinoCut; install
+them explicitly with `ninocut plugin install-official --json` (use
+`--dry-run --json` to inspect counts and download size) or install one plugin
+with `plugin marketplace-install NinoCut-MainFX --plugin ID`. The interactive
+`install` prompt asks once on a TTY; `install --official-plugins` runs the
+batch without prompting, `install --no-official-plugins` never prompts, and
+JSON/non-interactive installs never prompt (they report an
+`official_plugins_command` hint). Enabled installed v3 plugin skills are
+written by `--get-skills` alongside the bundled skills.
 
 Quality preset mapping:
 
@@ -1631,9 +1663,34 @@ containment":
   `ai models install`, `ai models resolve`; session-required output commands
   `ai tts` and `ai stt`.
 - **Plugins:** plugin registry/marketplace commands are global (see the
-  `plugin-usage` skill and `docs/plugin-sdk.md`/`docs/plugin-development.md`);
-  `render start --effect-plugin` is session-required and incompatible with
-  `--split`.
+  `plugin-usage` skill and `docs/plugin-sdk.md`/`docs/plugin-development.md`).
+  `plugin install-official` (alias `official-install`, capability path
+  `plugin.install-official`) is an explicit network batch command installing or
+  updating the canonical official `NinoCut-MainFX` suite atomically and
+  idempotently; flags are `--version TAG|latest` (default latest), `--cache
+  DIR`, and `--dry-run`. Its JSON report has target/repository/official/suite/
+  release_tag, official_plugins/available_plugins/missing_plugins,
+  local_plugins/local_matching_installed, total_bytes/downloaded_bytes,
+  dry_run, `counts{installed,updated,skipped,failed,missing,planned}`,
+  per-plugin `plugins` entries `{id,name,asset,tag,size,status,error?}`, and
+  `failures`; `--dry-run` changes nothing and statuses are `planned`.
+  Official effect plugins (including glow, deep glow, drop shadow, and the
+  roughly 1,100-effect MainFX suite) are **not bundled** with NinoCut.
+  Installer flags: interactive non-JSON `install` on a TTY (including
+  `NinoCut-Setup.exe` with no args) shows local/official plugin counts and
+  download size and asks once
+  `Install official NinoCut-MainFX effect suite now? [y/N]`;
+  `install --official-plugins` installs the batch without prompting and
+  `install --no-official-plugins` never prompts; JSON/non-interactive installs
+  never prompt and report an `official_plugins_command` hint.
+  v3 manifests (`ninocut.plugin/v3`, ABI v2) add typed/animated parameters,
+  presets, extra inputs, rgba8/rgba32f output, and plugin `SKILL.md` skills
+  delivered by `--get-skills`; legacy v2 stays supported. Suite entries accept
+  nested v2 or v3 manifests plus optional safe relative `path` (max 256 bytes,
+  default `""`, no `..`/backslashes/absolute prefixes). `render start
+  --effect-plugin` is session-required and incompatible with `--split`;
+  `--effect-preset`, typed/animated `--effect-params`, and
+  `--effect-input NAME=PATH` apply v3 effects.
 
 ## History and checkpoints
 
