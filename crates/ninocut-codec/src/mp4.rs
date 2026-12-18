@@ -3011,7 +3011,7 @@ mod tests {
         assert_eq!(info.audio_codec.as_deref(), Some("pcm"));
         assert_eq!(info.audio_sample_rate, Some(8_000));
         assert_eq!(info.audio_channels, Some(1));
-        assert_eq!(info.audio_sample_frames, Some(2));
+        assert_eq!(info.audio_sample_frames, Some(4));
         let config = super::extract_hevc_mp4_config(&bytes).unwrap();
         let (sps_width, sps_height) =
             crate::hevc::validate_hevc_sps_nal(&config.sps[0]).unwrap();

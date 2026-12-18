@@ -731,6 +731,7 @@ pub(crate) fn build_hvcc(encoded: &HevcEncoded) -> Result<Vec<u8>, CodecError> {
             CodecError::Unsupported("HEVC parameter set exceeds 65535 bytes".to_string())
         })?;
         payload.push(0x80 | nal_type);
+        payload.extend_from_slice(&1u16.to_be_bytes());
         payload.extend_from_slice(&length.to_be_bytes());
         payload.extend_from_slice(nal);
     }
