@@ -168,7 +168,8 @@ M19 engine features are integrated as follows:
   `material`), because browser gradients do not interpolate premultiplied
   linear stops like NinoCut.
 - **Effects:** `color_adjust` and `glow` join blur/shadow in per-node tiles;
-  feature names include `effects`, `effect.blur`, `effect.shadow`,
+  these are HTML/CSS parse effects (`html_parse`), not official plugin effects.
+  Feature names include `effects`, `effect.blur`, `effect.shadow`,
   `effect.color_adjust`, and `effect.glow`. Non-normal blends stay
   `raster_fallback` with `blend_mode: approximate` and CSS `mix-blend-mode`.
 - **Generic animation channels:** `GenericBool` (for example

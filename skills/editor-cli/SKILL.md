@@ -427,7 +427,12 @@ Effects (`node effect add NODE --type ...`; `update --index N`; `remove
 --index N`; `list`): `blur --radius PX`; `shadow --color #hex --offset x,y
 --blur PX`; `color_adjust --brightness/--contrast/--saturation` (at least one,
 identity 1.0); `glow --color #hex --radius PX [--intensity FACTOR]`. Blur/shadow
-radius is capped at 128 px with a warning when clamped.
+radius is capped at 128 px with a warning when clamped. These built-in types
+are **HTML/CSS parse effects** (`html_parse`; `Effect::source()` and CLI
+effect payloads include `"source": "html_parse"`), kept as internal renderer
+primitives for HTML/CSS/masks/GPU parity. Official effect plugins (glow, deep
+glow, drop shadow, MainFX) are separate and NOT bundled: install with
+`plugin install-official --json`.
 
 ### Bulk node authoring: `node import` and `node query` (M24)
 

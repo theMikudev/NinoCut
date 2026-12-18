@@ -37,7 +37,8 @@
 > Debian 13 smoke tests; and M27 the rich effect plugin SDK v3 / ABI v2
 > (typed and keyframed parameters, named inputs, temporal/multi-pass/HDR DSL,
 > plugin-shipped SKILL.md delivery) plus one-command official MainFX suite
-> installation with installer prompt (ADR 0029).
+> installation with installer prompt (ADR 0029); built-in node effects remain
+> as HTML/CSS parse effects marked `html_parse`.
 > GPU 3D, partial region re-render, split rendering, and the 2-hour soak are
 > implemented.
 >
@@ -1113,8 +1114,13 @@ plugins working unchanged.
   official suite install, and state that official effect plugins (glow/deep
   glow/drop shadow/MainFX ~1100 effects) are NOT bundled and must be installed
   explicitly.
-- **Not implemented / open:** hardware codecs remain honestly reported as
-  unavailable/unsupported by `codec hardware` (software fallback only); DSL
+- **Decisions / remaining:** built-in node effects `blur`/`shadow`/
+  `color_adjust`/`glow` remain for HTML/CSS parsing, masks, and renderer parity
+  and are explicitly marked HTML/CSS parse effects (`html_parse`): scene API
+  `Effect::source()` / `HTML_PARSE_EFFECT_SOURCE`, CLI effect payloads
+  `source: "html_parse"`, schema/docs/skills labels (user decision 2026-12-18).
+  Hardware codecs remain honestly reported unavailable/unsupported by
+  `codec hardware` with software fallback (confirmed by user 2026-12-18); DSL
   output dimensions remain source-sized (custom dimensions are supported at
   ABI/manifest level for hand-authored modules); no audio plugin ABI was added;
   the official effect suite content lives in `theMikudev/NinoCut-MainFX`.
@@ -1122,9 +1128,12 @@ plugins working unchanged.
 Acceptance evidence: docs/schemas branch run 50170678896, core run 50183535558,
 SDK run 50185379473, CLI run 50193370537 (all Linux + Windows green);
 integration branch `feat/plugin-v3` run 50196467435 (Linux + Windows targeted
-workspace checks/tests); the merged v1.5.0 tree is verified by the full main CI
-workflow (Linux check/tests, Windows tests/install matrix, 2-hour soak on main
-push). No local build/test commands are run per AGENTS.md.
+workspace checks/tests); main CI run 50197564735 on merged v1.5.0 commit
+`e9f224d` green (Linux check/tests, Linux GLIBC 2.35 + Debian 13 portability,
+Windows tests/install matrix, 2-hour soak); release workflow 50214748278
+published v1.5.0 with six verified assets. The v1.5.1 HTML/CSS parse effect
+marker follow-up is verified by the main CI and release workflows after push.
+No local build/test commands are run per AGENTS.md.
 
 ## 11. Status and change policy
 
@@ -1188,7 +1197,7 @@ push). No local build/test commands are run per AGENTS.md.
 
 | Area | Evidence | Remaining |
 | --- | --- | --- |
-| M27 plugin SDK v3 / ABI v2 | ADR 0029; docs/schemas run 50170678896, core run 50183535558, SDK run 50185379473, CLI run 50193370537 all Linux+Windows green; integration run 50196467435; plugin manifest v3 typed/keyframed params/presets/inputs/output/skills, ABI v2 context/multi-input/temporal/rgba32f host, SDK v3 loops/functions/buffers/passes/math/noise/sampling, CLI `--effect-preset`/`--effect-input`/split effects/plugin skills/`plugin install-official`/installer prompt, docs+skills no-bundled-official-effects notice; main CI and v1.5.0 release verification in progress. | Hardware codecs unavailable/unsupported; built-in scene/HTML primitives decision pending user confirmation; DSL custom output dimensions not exposed in syntax. |
+| M27 plugin SDK v3 / ABI v2 | ADR 0029; docs/schemas run 50170678896, core run 50183535558, SDK run 50185379473, CLI run 50193370537 all Linux+Windows green; integration run 50196467435; main CI 50197564735 green incl. 2h soak; release 50214748278 published v1.5.0 with 6 assets and verified skills/SDK ZIPs; plugin manifest v3 typed/keyframed params/presets/inputs/output/skills, ABI v2 context/multi-input/temporal/rgba32f host, SDK v3 loops/functions/buffers/passes/math/noise/sampling, CLI `--effect-preset`/`--effect-input`/split effects/plugin skills/`plugin install-official`/installer prompt, docs+skills no-bundled-official-effects notice; v1.5.1 adds `html_parse` marker on built-in node effects. | Hardware codecs documented unavailable/unsupported (user-confirmed); DSL custom output dimensions not exposed in syntax. |
 
 This log records evidence, not milestone completion. A milestone is complete
 only when its acceptance section says so.

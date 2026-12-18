@@ -86,8 +86,9 @@ current release version.
 ## Features
 
 - **Rendering:** headless GPU (`wgpu`) renderer with full 2D parity for
-  gradients, vector paths, masks, effects (blur/shadow/glow/color adjust,
-  nested groups/masks/effects), non-normal blends, clips, groups and opacity
+  gradients, vector paths, masks, HTML/CSS parse effects (`html_parse`:
+  blur/shadow/glow/color adjust, nested groups/masks/effects), non-normal
+  blends, clips, groups and opacity
   over `RGBA16F` intermediates without `gpu_cpu_fallback` (explicit fallback
   only for adapter/resource limits; fixed adapter/driver deterministic within
   ~6-8 code values of CPU), partial dirty-region rendering with
@@ -211,6 +212,12 @@ current release version.
 > must be installed explicitly after installation with
 > `ninocut plugin install-official --json`. Preview plugin counts and download
 > size first with `ninocut plugin install-official --dry-run --json`.
+>
+> **Built-in node effects are HTML/CSS parse effects.** `node effect` types
+> `blur`, `shadow`, `color_adjust`, and `glow` remain internal renderer
+> primitives parsed from HTML/CSS (`Effect::source() == "html_parse"`; CLI
+> effect payloads include `"source": "html_parse"`). They are separate from
+> official MainFX plugin effects and are not a bundled plugin suite.
 
 ### Windows
 

@@ -368,7 +368,18 @@ impl Material {
     }
 }
 
+/// Stable source marker for NinoCut's built-in HTML/CSS parse effects.
+///
+/// These effects are native renderer primitives produced by the HTML/CSS
+/// parser and renderer parity paths; they are not bundled official effect
+/// plugins (which are installed separately via the plugin marketplace).
+pub const HTML_PARSE_EFFECT_SOURCE: &str = "html_parse";
+
 /// Post-processing effect attached to a node.
+///
+/// The variants are HTML/CSS parse effects (`source = "html_parse"`): native
+/// renderer primitives derived from HTML/CSS filters, shadows, glows, and
+/// color adjustments. They are distinct from official WASM effect plugins.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Effect {
@@ -401,6 +412,19 @@ const fn default_one() -> f32 {
 }
 
 impl Effect {
+    /// Stable source marker: always `html_parse` for built-in node effects.
+    #[must_use]
+    pub const fn source(&self) -> &'static str {
+        HTML_PARSE_EFFECT_SOURCE
+    }
+
+    /// Returns true because every built-in node effect is an HTML/CSS parse
+    /// effect rather than an installed official plugin.
+    #[must_use]
+    pub const fn is_html_parse(&self) -> bool {
+        true
+    }
+
     fn validate(&self, id: &NodeId) -> Result<(), SceneError> {
         match *self {
             Self::Blur { radius } => validate::non_negative(radius, id, "blur radius"),

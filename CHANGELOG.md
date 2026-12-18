@@ -7,6 +7,24 @@ may contain breaking changes.
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-18
+
+### Changed
+
+- Built-in scene node effects (`blur`, `shadow`, `color_adjust`, `glow`) are
+  now explicitly marked as **HTML/CSS parse effects** (`html_parse`): scene API
+  adds `Effect::source() == "html_parse"`, `Effect::is_html_parse() == true`,
+  and `HTML_PARSE_EFFECT_SOURCE`; CLI `node effect add/update/remove/list`
+  payloads include `"source": "html_parse"` on each serialized effect;
+  scene schema description, README, `docs/editor-cli.md`,
+  `docs/plugin-sdk.md`, `docs/plugin-development.md`, and all affected skills
+  label these as HTML/CSS parse primitives distinct from the official MainFX
+  plugin suite. The effects remain available for HTML/CSS parsing, masks, and
+  renderer parity (user decision 2026-12-18).
+- Hardware codecs remain explicitly reported as unavailable/unsupported by
+  `codec hardware` with deterministic software fallback (confirmed as the
+  documented behavior by user decision 2026-12-18).
+
 ## [1.5.0] - 2026-12-18
 
 ### Added

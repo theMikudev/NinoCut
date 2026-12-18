@@ -356,6 +356,7 @@
       "additionalProperties": false
     },
     "effect": {
+      "description": "HTML/CSS parse effect (source html_parse): a native renderer primitive derived from HTML/CSS parsing, distinct from installed official WASM effect plugins.",
       "oneOf": [
         {
           "type": "object",

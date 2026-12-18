@@ -29,8 +29,8 @@ pub use mask::{
     Mask, MaskId, MaskMode, MaskShape, MAX_MASKS_PER_NODE, MAX_MASK_POLYGON_POINTS,
 };
 pub use node::{
-    AnchorMode, CornerRadii, Effect, ImageFit, Material, Node, NodeKind, Stroke, TextAlign,
-    TextStyle, TextBoxSize,
+    AnchorMode, CornerRadii, Effect, HTML_PARSE_EFFECT_SOURCE, ImageFit, Material, Node, NodeKind,
+    Stroke, TextAlign, TextStyle, TextBoxSize,
 };
 pub use path::{
     flatten_path, FlattenedPath, PathCommand, PathContour, PathFillRule, MAX_PATH_COMMANDS,

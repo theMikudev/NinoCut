@@ -7,7 +7,8 @@ description: Build deterministic 2D motion graphics in NinoCut with native nodes
 
 Author native scene nodes for motion graphics: groups, rects, ellipses, vector
 paths, images, and text, with solid or linear/radial gradient fills and strokes,
-node masks, and blur/shadow/glow/color-adjust effects. Keep node IDs, mask IDs,
+node masks, and HTML/CSS parse effects (`html_parse`: blur/shadow/glow/color-adjust,
+not official plugin effects). Keep node IDs, mask IDs,
 clip IDs, and track IDs explicit and stable. For the complete CLI surface read
 the `editor-cli` skill, `docs/editor-cli.md`, and `docs/codecs.md`; discover
 flags with `capabilities --json [COMMAND]` (including `aliases` metadata).
@@ -330,7 +331,7 @@ with deterministic IDs (inspect `animation clip list`). `duplicate` accepts
   without `gpu_cpu_fallback`, falling back only on explicit adapter limits/
   validation errors (fixed adapter/driver deterministic, ~6-8 code values from
   CPU).
-- **Performance**: CPU effects (blur/shadow/glow/color_adjust) process bounded
+- **Performance**: CPU HTML/CSS parse effects (`html_parse`: blur/shadow/glow/color_adjust) process bounded
   regions (content bounds + reach) and are byte-identical to the reference.
   Partial dirty-region rendering supports effects/masks/clips/groups without
   unconditional full-frame fallback: CPU region is byte-identical inside the

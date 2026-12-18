@@ -664,6 +664,7 @@ fn node_kinds_hierarchy_properties_and_effects() {
     ));
     assert_eq!(effect_one["index"], 0);
     assert_eq!(effect_one["effect"]["type"], "blur");
+    assert_eq!(effect_one["effect"]["source"], "html_parse");
     let effect_two = harness.ok(&with_project(
         &[
             "node", "effect", "add", "img", "--type", "shadow", "--color", "#000000",
@@ -677,6 +678,8 @@ fn node_kinds_hierarchy_properties_and_effects() {
         &project,
     ));
     assert_eq!(listed_effects["count"], 2);
+    assert_eq!(listed_effects["effects"][0]["source"], "html_parse");
+    assert_eq!(listed_effects["effects"][1]["source"], "html_parse");
     let updated_effect = harness.ok(&with_project(
         &["node", "effect", "update", "img", "--index", "0", "--radius", "5"],
         &project,

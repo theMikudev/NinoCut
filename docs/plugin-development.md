@@ -23,6 +23,8 @@ Read it completely before publishing a plugin.
 > glow, deep glow, and drop shadow, and the rest of the roughly 1,100-effect
 > official MainFX suite, must be installed explicitly with
 > `ninocut plugin install-official --json` (or via the installer prompt).
+> Built-in `node effect` types `blur`/`shadow`/`color_adjust`/`glow` are
+> separate **HTML/CSS parse effects** (`html_parse`), not plugin effects.
 
 ## 1. Repository requirements
 

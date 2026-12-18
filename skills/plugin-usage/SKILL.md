@@ -27,7 +27,10 @@ file index/trust keys.
 **Official effect plugins are NOT bundled with NinoCut** (including glow, deep
 glow, drop shadow, and the rest of the roughly 1,100-effect MainFX suite).
 Install them explicitly with `ninocut plugin install-official --json`, or via
-the interactive installer prompt.
+the interactive installer prompt. Built-in scene `node effect` types
+`blur`/`shadow`/`color_adjust`/`glow` are HTML/CSS parse effects marked
+`html_parse` (`Effect::source()`, CLI payload `"source": "html_parse"`), not
+official plugin effects.
 
 References: runtime/CLI `docs/plugin-sdk.md`, full creator tutorial
 `docs/plugin-development.md` (also `TUTORIAL.md` in the SDK ZIP), SDK

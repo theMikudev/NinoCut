@@ -20,6 +20,17 @@ use crate::output::Output;
 const MAX_MARKUP_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_IMPORT_JSON_BYTES: u64 = 16 * 1024 * 1024;
 
+/// Serializes a native node effect and marks it with its `html_parse` source.
+fn effect_json(effect: &Effect) -> Result<Value, ErrorInfo> {
+    let mut value = serde_json::to_value(effect).map_err(|error| {
+        ErrorInfo::new(ErrorCode::Internal, format!("serialize effect: {error}"))
+    })?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert("source".to_owned(), json!(effect.source()));
+    }
+    Ok(value)
+}
+
 fn parse_blend_mode(value: &str) -> Result<ninocut_core::BlendMode, ErrorInfo> {
     match value.trim().to_ascii_lowercase().as_str() {
         "normal" => Ok(ninocut_core::BlendMode::Normal),
@@ -2829,16 +2840,14 @@ fn dispatch_effect(
                 })
                 .map_err(scene_error)?;
             save_project(&project_file, &project, session_id)?;
-            let effect_value = project
+            let effect_value = match project
                 .scene
                 .node(&id)
                 .and_then(|node| node.effects.get(index))
-                .map(serde_json::to_value)
-                .transpose()
-                .map_err(|error| {
-                    ErrorInfo::new(ErrorCode::Internal, format!("serialize effect: {error}"))
-                })?
-                .unwrap_or(serde_json::Value::Null);
+            {
+                Some(effect) => effect_json(effect)?,
+                None => serde_json::Value::Null,
+            };
             let mut payload = project_payload(&project_file, session_id);
             payload["node"] = json!(id.to_string());
             payload["index"] = json!(index);
@@ -3002,16 +3011,14 @@ fn dispatch_effect(
                 })
                 .map_err(scene_error)?;
             save_project(&project_file, &project, session_id)?;
-            let effect_value = project
+            let effect_value = match project
                 .scene
                 .node(&id)
                 .and_then(|node| node.effects.get(index))
-                .map(serde_json::to_value)
-                .transpose()
-                .map_err(|error| {
-                    ErrorInfo::new(ErrorCode::Internal, format!("serialize effect: {error}"))
-                })?
-                .unwrap_or(serde_json::Value::Null);
+            {
+                Some(effect) => effect_json(effect)?,
+                None => serde_json::Value::Null,
+            };
             let mut payload = project_payload(&project_file, session_id);
             payload["node"] = json!(id.to_string());
             payload["index"] = json!(index);
@@ -3056,9 +3063,7 @@ fn dispatch_effect(
             let mut payload = project_payload(&project_file, session_id);
             payload["node"] = json!(id.to_string());
             payload["index"] = json!(index);
-            payload["removed"] = serde_json::to_value(removed).map_err(|error| {
-                ErrorInfo::new(ErrorCode::Internal, format!("serialize effect: {error}"))
-            })?;
+            payload["removed"] = effect_json(&removed)?;
             payload["effects"] = json!(project
                 .scene
                 .node(&id)
@@ -3086,11 +3091,8 @@ fn dispatch_effect(
             let effects = node_data
                 .effects
                 .iter()
-                .map(serde_json::to_value)
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|error| {
-                    ErrorInfo::new(ErrorCode::Internal, format!("serialize effects: {error}"))
-                })?;
+                .map(effect_json)
+                .collect::<Result<Vec<_>, _>>()?;
             let mut payload = project_payload(&project_file, session_id);
             payload["node"] = json!(id.to_string());
             payload["effects"] = json!(effects);

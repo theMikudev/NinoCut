@@ -703,6 +703,7 @@ fn effects_color_adjust_glow_and_list_roundtrip() {
         &project,
     ));
     assert_eq!(adjust["effect"]["type"], "color_adjust");
+    assert_eq!(adjust["effect"]["source"], "html_parse");
     assert_close(&adjust["effect"]["brightness"], 1.2);
     assert_eq!(adjust["index"], 0);
     let glow = harness.ok(&with_project(
@@ -730,6 +731,9 @@ fn effects_color_adjust_glow_and_list_roundtrip() {
     assert_eq!(shadow["index"], 3);
     let listed = harness.ok(&with_project(&["node", "effect", "list", "card"], &project));
     assert_eq!(listed["count"], 4);
+    for effect in listed["effects"].as_array().expect("effects array") {
+        assert_eq!(effect["source"], "html_parse");
+    }
     let updated_adjust = harness.ok(&with_project(
         &[
             "node", "effect", "update", "card", "--index", "0", "--contrast", "1.1",

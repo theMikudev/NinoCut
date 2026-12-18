@@ -24,6 +24,11 @@ trust keys are not supported.
 > official MainFX suite, must be installed explicitly:
 > `ninocut plugin install-official --json` (use `--dry-run` first to see
 > plugin counts and download size).
+>
+> Built-in `node effect` types `blur`/`shadow`/`color_adjust`/`glow` are
+> **HTML/CSS parse effects** (`Effect::source() == "html_parse"`, CLI effect
+> payloads include `"source": "html_parse"`). They are internal renderer
+> primitives for HTML/CSS parsing and parity, not official plugin effects.
 
 For creating, compiling, and publishing a plugin with the SDK and `.ncut`
 effect DSL, see [`docs/plugin-development.md`](plugin-development.md) and the

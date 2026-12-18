@@ -545,6 +545,15 @@ the existing effect type and preserves unspecified fields.
 ordered by index and serialized through the native scene model. Blur/shadow
 radius is capped at 128 target pixels with a warning when clamped.
 
+**HTML/CSS parse effects (`html_parse`):** these four built-in effect types are
+native renderer primitives derived from HTML/CSS filters, shadows, glows, and
+color adjustment; they are kept for HTML/CSS and renderer parity and are not
+bundled official plugin effects. `Effect::source()` and `Effect::is_html_parse()`
+return `"html_parse"`/`true`; CLI `node effect add/update/remove/list` payloads
+include `"source": "html_parse"` on every effect object. Official effect
+plugins (including glow, deep glow, drop shadow, and the MainFX suite) are
+installed separately with `plugin install-official --json`.
+
 ### Other node commands
 
 - `node list` — deterministic pre-order with full node objects (masks,

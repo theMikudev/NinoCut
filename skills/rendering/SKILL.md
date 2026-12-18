@@ -107,7 +107,8 @@ unsupported format/flag/audio combinations without trial and error.
   HTML, animation, and timeline audio.
 - `--backend auto` uses wgpu when available; `--backend gpu` requests GPU.
   The 2D GPU path renders the complete display list (gradients, paths, masks,
-  blur/shadow/glow/color adjust effects including nested masks/groups/effects,
+  HTML/CSS parse effects (`html_parse`: blur/shadow/glow/color adjust)
+  including nested masks/groups/effects,
   non-normal blends, clips, groups, opacity, images; text glyphs are rasterized
   CPU-side into an image layer) over linear `RGBA16F` intermediates without
   `gpu_cpu_fallback`. Explicit CPU fallback with `gpu_cpu_fallback` happens
@@ -245,7 +246,7 @@ approx #bcbcbc. Use explicit dark hex colors or lower alpha.
 
 ## Performance: verified behavior and guidance
 
-CPU offscreen effects (blur, shadow, glow, color adjust) operate on
+CPU offscreen HTML/CSS parse effects (`html_parse`: blur, shadow, glow, color adjust) operate on
 **bounded regions** = content bounds + effect reach, rather than full
 target-sized buffers; parity tests verify byte-identical output. The 2D GPU
 path handles gradients, paths, masks, effects, blends, clips, and groups
