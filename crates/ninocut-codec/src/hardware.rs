@@ -1206,9 +1206,11 @@ mod tests {
         for y_pos in 0..16usize {
             for x_pos in 0..16usize {
                 let index = (y_pos * 16 + x_pos) * 4;
-                pixels[index] = (x_pos * 16) as u8;
-                pixels[index + 1] = (y_pos * 16) as u8;
-                pixels[index + 2] = if (x_pos + y_pos) % 2 == 0 { 220 } else { 32 };
+                let block_x = x_pos / 2;
+                let block_y = y_pos / 2;
+                pixels[index] = (block_x * 32) as u8;
+                pixels[index + 1] = (block_y * 32) as u8;
+                pixels[index + 2] = if (block_x + block_y) % 2 == 0 { 224 } else { 32 };
                 pixels[index + 3] = 255;
             }
         }

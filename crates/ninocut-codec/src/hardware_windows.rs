@@ -210,10 +210,12 @@ fn enumerate_hardware_mfts(kind: MftKind) -> Result<Vec<IMFActivate>, WindowsErr
         let raw_slice = unsafe { std::slice::from_raw_parts_mut(activates, count as usize) };
         for item in raw_slice.iter_mut() {
             if result.len() < MAX_ACTIVATES {
-                result.push(item.clone());
+                if let Some(activate) = item.as_ref() {
+                    result.push(activate.clone());
+                }
             }
             // SAFETY: each entry is an initialized Option<IMFActivate>; dropping it in place releases the COM reference before the raw array memory is freed.
-            unsafe { std::ptr::drop_in_place(item as *mut Option<IMFActivate>) };
+            unsafe { std::ptr::drop_in_place(std::ptr::from_mut(item)) };
         }
     }
     if !activates.is_null() {
