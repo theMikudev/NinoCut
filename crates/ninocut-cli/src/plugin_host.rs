@@ -1,10 +1,11 @@
 //! CLI plugin host for per-node WASM effect attachments.
 //!
-//! Loads enabled registry plugins up front, compiles each node effect's static
-//! JSON params through the installed manifest, and caches one `WasmEffect`
-//! instance per `(plugin id, node id, declaration index)` so stateful ABI v2
+//! Loads enabled registry plugins up front, validates each node effect's
+//! initial JSON params through the installed manifest, and caches one
+//! `WasmEffect` instance per `(plugin id, node id, effect index)` so stateful
 //! plugins preserve guest state across sequential frames of one render
-//! invocation.
+//! invocation. Incoming frame params are compiled on each apply, caching only
+//! the last serialized JSON and compiled bytes per entry.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -13,7 +14,7 @@ use std::path::PathBuf;
 use ninocut_core::{ErrorCode, ErrorInfo, FrameRate, NodeId};
 use ninocut_plugins::{
     EffectFrameContext, EffectInput, EffectInputV2, EffectLimits, HostError, PluginError,
-    PluginRegistry, WasmEffect, WasmHost, OUTPUT_FORMAT_RGBA8,
+    PluginManifest, PluginRegistry, WasmEffect, WasmHost, OUTPUT_FORMAT_RGBA8,
 };
 use ninocut_render::{
     Frame, LayerPluginEffect, PluginEffectContext, PluginEffectHost, RenderError, RenderResult,
@@ -25,6 +26,8 @@ type EffectKey = (String, NodeId, usize);
 struct CachedNodeEffect {
     effect: WasmEffect,
     abi_v2: bool,
+    manifest: PluginManifest,
+    last_params_json: Option<String>,
     params: Vec<u8>,
 }
 
@@ -59,22 +62,15 @@ fn load_error(plugin: &str, error: HostError) -> ErrorInfo {
     ErrorInfo::new(code, format!("node plugin `{plugin}`: {error}"))
 }
 
-fn params_json(effect: &ninocut_scene::PluginEffect) -> Result<String, ErrorInfo> {
-    if effect.params.is_null() {
+fn params_json(params: &serde_json::Value) -> Result<String, String> {
+    if params.is_null() {
         return Ok("{}".to_owned());
     }
-    if !effect.params.is_object() {
-        return Err(ErrorInfo::new(
-            ErrorCode::InvalidArgument,
-            "plugin effect params must be a JSON object",
-        ));
+    if !params.is_object() {
+        return Err("plugin effect params must be a JSON object".to_owned());
     }
-    serde_json::to_string(&effect.params).map_err(|error| {
-        ErrorInfo::new(
-            ErrorCode::InvalidArgument,
-            format!("serialize plugin effect params: {error}"),
-        )
-    })
+    serde_json::to_string(params)
+        .map_err(|error| format!("serialize plugin effect params: {error}"))
 }
 
 impl CliPluginHost {
@@ -137,10 +133,13 @@ impl CliPluginHost {
                         ),
                     ));
                 }
-                let raw_params = params_json(effect).map_err(|error| {
+                let raw_params = params_json(&effect.params).map_err(|message| {
                     ErrorInfo::new(
-                        error.code,
-                        format!("node `{}` plugin effect `{}`: {}", node.id, effect.plugin, error.message),
+                        ErrorCode::InvalidArgument,
+                        format!(
+                            "node `{}` plugin effect `{}`: {}",
+                            node.id, effect.plugin, message
+                        ),
                     )
                 })?;
                 let compiled = manifest.compile_params(&raw_params, None).map_err(|error| {
@@ -182,6 +181,8 @@ impl CliPluginHost {
                     CachedNodeEffect {
                         effect: wasm,
                         abi_v2,
+                        manifest,
+                        last_params_json: Some(raw_params),
                         params,
                     },
                 );
@@ -214,10 +215,33 @@ impl PluginEffectHost for CliPluginHost {
                 context.node, effect.plugin, context.effect_index
             )));
         };
+        let raw_params = params_json(&effect.params).map_err(|message| {
+            RenderError::invalid(format!(
+                "node `{}` plugin effect `{}` (index {}): {}",
+                context.node, effect.plugin, context.effect_index, message
+            ))
+        })?;
+        if cached.last_params_json.as_deref() != Some(raw_params.as_str()) {
+            let compiled = cached.manifest.compile_params(&raw_params, None).map_err(|error| {
+                RenderError::invalid(format!(
+                    "node `{}` plugin effect `{}` (index {}) params: {error}",
+                    context.node, effect.plugin, context.effect_index
+                ))
+            })?;
+            if compiled.is_animated() {
+                return Err(RenderError::invalid(format!(
+                    "node `{}` plugin effect `{}` (index {}) uses animated params; keyframe animation of node plugin effect params is not supported",
+                    context.node, effect.plugin, context.effect_index
+                )));
+            }
+            cached.params = compiled.bytes_at(0);
+            cached.last_params_json = Some(raw_params);
+        }
         let CachedNodeEffect {
             effect: wasm,
             abi_v2,
             params,
+            ..
         } = cached;
         let output = if *abi_v2 {
             let plugin_context = EffectFrameContext {
