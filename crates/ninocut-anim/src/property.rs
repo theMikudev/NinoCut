@@ -33,6 +33,8 @@ pub enum PropertyPath {
     GenericColor(String),
     GenericTransform(String),
     GenericBool(String),
+    GenericVec2(String),
+    GenericVec3(String),
 }
 
 impl PropertyPath {
@@ -55,6 +57,8 @@ impl PropertyPath {
             Self::GenericColor(_) => ValueKind::Color,
             Self::GenericTransform(_) => ValueKind::Transform,
             Self::GenericBool(_) => ValueKind::Bool,
+            Self::GenericVec2(_) => ValueKind::Vec2,
+            Self::GenericVec3(_) => ValueKind::Vec3,
         }
     }
 
@@ -63,7 +67,9 @@ impl PropertyPath {
             Self::GenericScalar(name)
             | Self::GenericColor(name)
             | Self::GenericTransform(name)
-            | Self::GenericBool(name) => name,
+            | Self::GenericBool(name)
+            | Self::GenericVec2(name)
+            | Self::GenericVec3(name) => name,
             _ => return Ok(()),
         };
         valid_identifier(name).map_err(|reason| AnimError::InvalidChannelName {
@@ -94,6 +100,8 @@ impl fmt::Display for PropertyPath {
             Self::GenericColor(name) => write!(formatter, "generic.color:{name}"),
             Self::GenericTransform(name) => write!(formatter, "generic.transform:{name}"),
             Self::GenericBool(name) => write!(formatter, "generic.bool:{name}"),
+            Self::GenericVec2(name) => write!(formatter, "generic.vec2:{name}"),
+            Self::GenericVec3(name) => write!(formatter, "generic.vec3:{name}"),
         }
     }
 }
@@ -127,6 +135,14 @@ mod tests {
             PropertyPath::GenericBool("mask.focus.enabled".to_owned()).expected_kind(),
             ValueKind::Bool
         );
+        assert_eq!(
+            PropertyPath::GenericVec2("plugin_effect.0.offset".to_owned()).expected_kind(),
+            ValueKind::Vec2
+        );
+        assert_eq!(
+            PropertyPath::GenericVec3("plugin_effect.0.bias".to_owned()).expected_kind(),
+            ValueKind::Vec3
+        );
     }
 
     #[test]
@@ -141,6 +157,14 @@ mod tests {
         assert!(PropertyPath::GenericBool("mask.focus.enabled".to_owned())
             .validate()
             .is_ok());
+        assert!(PropertyPath::GenericVec2("plugin_effect.0.offset".to_owned())
+            .validate()
+            .is_ok());
+        assert!(PropertyPath::GenericVec3("plugin_effect.0.bias".to_owned())
+            .validate()
+            .is_ok());
+        assert!(PropertyPath::GenericVec2("bad vec".to_owned()).validate().is_err());
+        assert!(PropertyPath::GenericVec3("../escape".to_owned()).validate().is_err());
     }
 
     #[test]
@@ -152,6 +176,38 @@ mod tests {
         assert_eq!(back, path);
         assert_eq!(path.to_string(), "generic.color:stroke");
         assert_eq!(PropertyPath::Position.to_string(), "transform.position");
+
+        for (path, channel, display) in [
+            (
+                PropertyPath::GenericVec2("plugin_effect.0.offset".to_owned()),
+                "generic_vec2",
+                "generic.vec2:plugin_effect.0.offset",
+            ),
+            (
+                PropertyPath::GenericVec3("plugin_effect.0.bias".to_owned()),
+                "generic_vec3",
+                "generic.vec3:plugin_effect.0.bias",
+            ),
+        ] {
+            assert_eq!(path.to_string(), display);
+            let json = serde_json::to_value(&path).unwrap();
+            assert_eq!(
+                json,
+                serde_json::json!({
+                    "channel": channel,
+                    "name": path_name(&path),
+                })
+            );
+            let back: PropertyPath = serde_json::from_value(json).unwrap();
+            assert_eq!(back, path);
+        }
+    }
+
+    fn path_name(path: &PropertyPath) -> &str {
+        match path {
+            PropertyPath::GenericVec2(name) | PropertyPath::GenericVec3(name) => name,
+            _ => unreachable!(),
+        }
     }
 
     #[test]
@@ -198,6 +254,21 @@ mod tests {
                 PropertyPath::StrokeWidth,
                 PropertyPath::StrokeColor,
                 PropertyPath::GenericScalar("z".to_owned()),
+            ]
+        );
+
+        let mut generic_vectors = vec![
+            PropertyPath::GenericVec3("b".to_owned()),
+            PropertyPath::GenericScalar("z".to_owned()),
+            PropertyPath::GenericVec2("a".to_owned()),
+        ];
+        generic_vectors.sort();
+        assert_eq!(
+            generic_vectors,
+            vec![
+                PropertyPath::GenericScalar("z".to_owned()),
+                PropertyPath::GenericVec2("a".to_owned()),
+                PropertyPath::GenericVec3("b".to_owned()),
             ]
         );
     }

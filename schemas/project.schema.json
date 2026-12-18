@@ -1434,6 +1434,24 @@
             "name": { "$ref": "#/$defs/identifier" }
           },
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["channel", "name"],
+          "properties": {
+            "channel": { "const": "generic_vec2" },
+            "name": { "$ref": "#/$defs/identifier" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["channel", "name"],
+          "properties": {
+            "channel": { "const": "generic_vec3" },
+            "name": { "$ref": "#/$defs/identifier" }
+          },
+          "additionalProperties": false
         }
       ]
     },

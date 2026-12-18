@@ -391,6 +391,28 @@ fn fixture_scene() -> Scene {
     .expect("generic");
     clip.add_channel(
         AnimationChannel::new(
+            PropertyPath::GenericVec2("plugin_effect.0.offset".to_string()),
+            vec![
+                Keyframe::new(time(0, 1), AnimValue::vec2(Vec2::new(0.0, 0.0))),
+                Keyframe::new(time(1, 1), AnimValue::vec2(Vec2::new(1.0, 2.0))),
+            ],
+        )
+        .expect("generic vec2 channel"),
+    )
+    .expect("generic vec2");
+    clip.add_channel(
+        AnimationChannel::new(
+            PropertyPath::GenericVec3("plugin_effect.0.bias".to_string()),
+            vec![
+                Keyframe::new(time(0, 1), AnimValue::vec3(Vec3::new(0.0, 0.0, 0.0))),
+                Keyframe::new(time(1, 1), AnimValue::vec3(Vec3::new(0.2, 0.4, 0.6))),
+            ],
+        )
+        .expect("generic vec3 channel"),
+    )
+    .expect("generic vec3");
+    clip.add_channel(
+        AnimationChannel::new(
             PropertyPath::StyleColor,
             vec![Keyframe::new(
                 time(0, 1),
@@ -790,6 +812,21 @@ fn m23_invalid_scene_and_animation_fields_are_rejected() {
     bad_path["animations"]["rect"][0]["channels"][0]["path"] =
         json!({"channel": "style_shadow"});
     assert!(validate_document("scene", &bad_path).is_err());
+
+    let mut missing_name = document.clone();
+    missing_name["animations"]["rect"][0]["channels"][0]["path"] =
+        json!({"channel": "generic_vec2"});
+    assert!(validate_document("scene", &missing_name).is_err());
+
+    let mut missing_name_v3 = document.clone();
+    missing_name_v3["animations"]["rect"][0]["channels"][0]["path"] =
+        json!({"channel": "generic_vec3"});
+    assert!(validate_document("scene", &missing_name_v3).is_err());
+
+    let mut extra_name_field = document.clone();
+    extra_name_field["animations"]["rect"][0]["channels"][0]["path"] =
+        json!({"channel": "generic_vec2", "name": "plugin_effect.0.offset", "extra": 1});
+    assert!(validate_document("scene", &extra_name_field).is_err());
 
     let mut two_modifiers = document.clone();
     two_modifiers["animations"]["rect"][0]["channels"][0]["modifiers"] = json!([
