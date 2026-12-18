@@ -1588,14 +1588,20 @@ pub enum PluginCommand {
         cache: Option<PathBuf>,
     },
 
-    /// Install a local effect plugin directory containing marketplace.json and plugin.wasm.
+    /// Install a local effect plugin directory containing marketplace.json and plugin.wasm, or a native .ncx package.
     Install {
-        /// Local plugin directory.
+        /// Local plugin directory or .ncx package file.
         path: PathBuf,
 
-        /// Local installation version (semver); defaults to 0.0.0-local.
+        /// Local installation version (semver); defaults to 0.0.0-local for directories. Not allowed for .ncx packages, whose manifest declares the version.
         #[arg(long, value_name = "VERSION")]
         version: Option<String>,
+    },
+
+    /// Validate and summarize a native .ncx plugin package without installing it.
+    Inspect {
+        /// Local .ncx package file.
+        path: PathBuf,
     },
 
     /// Remove an installed plugin.
@@ -1890,6 +1896,7 @@ impl PluginCommand {
             Self::List => "plugin.list",
             Self::Search { .. } => "plugin.search",
             Self::Install { .. } => "plugin.install",
+            Self::Inspect { .. } => "plugin.inspect",
             Self::Remove { .. } => "plugin.remove",
             Self::Enable { .. } => "plugin.enable",
             Self::Disable { .. } => "plugin.disable",

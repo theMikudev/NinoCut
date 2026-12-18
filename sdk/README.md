@@ -42,19 +42,31 @@ release workflow.
    rgba8/rgba32f output, and validation of plugin `SKILL.md` files;
    `ninocut.plugin/v2` remains supported as the legacy float-only ABI v1
    compiler. It validates `marketplace.json`, README presence, listed skill
-   files for v3, and `effect.ncut`, then writes `plugin.wasm` atomically (or
-   the path given by `--out`).
-4. Install locally for testing:
+   files for v3, optional project `assets/` files, and `effect.ncut`, then
+   writes `plugin.wasm` atomically (or the path given by `--out`) and a
+   deterministic native `.ncx` package alongside it (`plugin.ncx` by
+   default; use `--package-out PATH`, `--package-version SEMVER`, or
+   `--no-package` to customize). The `.ncx` contains `manifest.json`,
+   `effect.wasm`, `README.md`, declared skills, and `assets/`.
+4. Inspect and install the package locally (offline):
 
    ```powershell
-   ninocut plugin install . --version 1.0.0 --json
+   ninocut plugin inspect .\plugin.ncx --json
+   ninocut plugin install .\plugin.ncx --json
    ninocut plugin enable <plugin-id> --json
    ```
+
+   `plugin inspect` is non-mutating. `plugin install <file.ncx>` records the
+   package version/tag/BLAKE3/SHA-256 provenance and installs atomically;
+   installing an updated `.ncx` for the same plugin id updates it while
+   preserving `enabled`. Legacy directory installs
+   (`ninocut plugin install . --version 1.0.0 --json`) remain supported.
 
    v3 plugins can ship optional skill files (`SKILL.md` and/or
    `skills/<slug>/SKILL.md`) listed in the manifest `skills` array. Installs
    copy and validate them, and `ninocut --get-skills --dir PATH` delivers
-   enabled plugin skills to agents alongside the bundled skills.
+   enabled plugin skills to agents alongside the bundled skills. Optional
+   `assets/...` files are installed only inside the plugin package directory.
 5. Apply the effect while rendering:
 
    ```powershell

@@ -49,8 +49,8 @@ use ninocut_install::{
 use ninocut_update::{plan_from_layout, SystemProcessBoundary, UpdateRequest, Updater};
 use ninocut_plugins::{
     EffectFrameContext, EffectNamedInput, EffectNamedInputData, EffectParams, InputRole,
-    InstalledPlugin, MarketplaceClient, MarketplaceConfig, MarketplaceError, OutputDimensions,
-    PluginError, PluginManifest, PluginRegistry,
+    InstalledPlugin, MarketplaceClient, MarketplaceConfig, MarketplaceError, NcxInspectReport,
+    NcxPackage, OutputDimensions, PluginError, PluginManifest, PluginRegistry,
 };
 use ninocut_render::Backend;
 use ninocut_scene::{NodeKind, Scene, SceneSnapshot};
@@ -661,6 +661,7 @@ fn capability_path_is_mutating(path: &str) -> bool {
                 | "tree"
                 | "query"
                 | "info"
+                | "inspect"
                 | "validate"
                 | "probe"
                 | "capabilities"
@@ -760,6 +761,7 @@ fn capabilities() -> Vec<Capability> {
         "plugin.list",
         "plugin.search",
         "plugin.install",
+        "plugin.inspect",
         "plugin.remove",
         "plugin.enable",
         "plugin.disable",
@@ -6054,9 +6056,19 @@ fn dispatch_resources(
     }
 }
 fn dispatch_plugin(command: PluginCommand, output: Output) -> Result<(), ErrorInfo> {
-    let registry = PluginRegistry::new(plugin_root()).map_err(plugin_error)?;
     match command {
+        PluginCommand::Inspect { path } => {
+            let package = NcxPackage::from_path(&path).map_err(plugin_error)?;
+            let report = package.inspect();
+            if output.is_json() {
+                output.success("plugin.inspect", &report)
+            } else {
+                print_ncx_inspect(&report);
+                Ok(())
+            }
+        }
         PluginCommand::List => {
+            let registry = PluginRegistry::new(plugin_root()).map_err(plugin_error)?;
             let plugins = registry.list().map_err(plugin_error)?;
             if output.is_json() {
                 output.success("plugin.list", &plugins)
@@ -6098,31 +6110,107 @@ fn dispatch_plugin(command: PluginCommand, output: Output) -> Result<(), ErrorIn
             }
         }
         PluginCommand::Install { path, version } => {
-            if !path.is_dir() {
+            let metadata = match std::fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::NotFound,
+                        format!(
+                            "no local plugin directory or .ncx package at `{}`; use `plugin marketplace-install` for marketplace plugins",
+                            path.display()
+                        ),
+                    ));
+                }
+                Err(error) => return Err(ErrorInfo::io("inspect local plugin source", error)),
+            };
+            if metadata.file_type().is_symlink() {
                 return Err(ErrorInfo::new(
-                    ErrorCode::NotFound,
+                    ErrorCode::InvalidArgument,
                     format!(
-                        "no local plugin directory at `{}`; use `plugin marketplace-install` for marketplace plugins",
+                        "local plugin source `{}` must not be a symbolic link",
                         path.display()
                     ),
                 ));
             }
-            let installed = registry
-                .install_local(&path, version.as_deref())
-                .map_err(plugin_error)?;
-            if output.is_json() {
-                output.success("plugin.install", &installed)
+            if metadata.is_dir() {
+                let registry = PluginRegistry::new(plugin_root()).map_err(plugin_error)?;
+                let installed = registry
+                    .install_local(&path, version.as_deref())
+                    .map_err(plugin_error)?;
+                if output.is_json() {
+                    output.success("plugin.install", &installed)
+                } else {
+                    println!(
+                        "installed {} {} from {}",
+                        installed.record.id,
+                        installed.record.version,
+                        path.display()
+                    );
+                    Ok(())
+                }
+            } else if metadata.is_file() {
+                let is_ncx = path
+                    .extension()
+                    .and_then(|value| value.to_str())
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("ncx"));
+                if !is_ncx {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!(
+                            "local plugin file `{}` must use the .ncx extension",
+                            path.display()
+                        ),
+                    ));
+                }
+                if version.is_some() {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        "--version cannot override the package version declared in an .ncx package",
+                    ));
+                }
+                let registry = PluginRegistry::new(plugin_root()).map_err(plugin_error)?;
+                let package = NcxPackage::from_path(&path).map_err(plugin_error)?;
+                let existing = match registry.get(package.id()) {
+                    Ok(_) => true,
+                    Err(PluginError::NotFound(_)) => false,
+                    Err(error) => return Err(plugin_error(error)),
+                };
+                let installed = if existing {
+                    registry.update_ncx(&path).map_err(plugin_error)?
+                } else {
+                    registry.install_ncx(&path).map_err(plugin_error)?
+                };
+                if output.is_json() {
+                    output.success("plugin.install", &installed)
+                } else if existing {
+                    println!(
+                        "updated {} {} from {}",
+                        installed.record.id,
+                        installed.record.version,
+                        path.display()
+                    );
+                    Ok(())
+                } else {
+                    println!(
+                        "installed {} {} from {}",
+                        installed.record.id,
+                        installed.record.version,
+                        path.display()
+                    );
+                    Ok(())
+                }
             } else {
-                println!(
-                    "installed {} {} from {}",
-                    installed.record.id,
-                    installed.record.version,
-                    path.display()
-                );
-                Ok(())
+                Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "local plugin source `{}` is neither a directory nor an .ncx package file",
+                        path.display()
+                    ),
+                ))
             }
         }
         PluginCommand::Remove { plugin } => {
+            let registry = PluginRegistry::new(plugin_root()).map_err(plugin_error)?;
             registry.remove(&plugin).map_err(plugin_error)?;
             let payload = serde_json::json!({ "removed": plugin });
             if output.is_json() {
@@ -6133,6 +6221,7 @@ fn dispatch_plugin(command: PluginCommand, output: Output) -> Result<(), ErrorIn
             }
         }
         PluginCommand::Enable { plugin } => {
+            let registry = PluginRegistry::new(plugin_root()).map_err(plugin_error)?;
             let installed = registry.set_enabled(&plugin, true).map_err(plugin_error)?;
             if output.is_json() {
                 output.success("plugin.enable", &installed)
@@ -6145,6 +6234,7 @@ fn dispatch_plugin(command: PluginCommand, output: Output) -> Result<(), ErrorIn
             }
         }
         PluginCommand::Disable { plugin } => {
+            let registry = PluginRegistry::new(plugin_root()).map_err(plugin_error)?;
             let installed = registry.set_enabled(&plugin, false).map_err(plugin_error)?;
             if output.is_json() {
                 output.success("plugin.disable", &installed)
@@ -6243,6 +6333,7 @@ fn dispatch_plugin(command: PluginCommand, output: Output) -> Result<(), ErrorIn
             plugin,
             cache,
         } => {
+            let registry = PluginRegistry::new(plugin_root()).map_err(plugin_error)?;
             let client = marketplace_client(cache, None)?;
             let installed = client
                 .install_with_plugin(
@@ -6274,6 +6365,7 @@ fn dispatch_plugin(command: PluginCommand, output: Output) -> Result<(), ErrorIn
             version,
             cache,
         } => {
+            let registry = PluginRegistry::new(plugin_root()).map_err(plugin_error)?;
             let client = marketplace_client(cache, None)?;
             let installed = client
                 .update(&registry, &plugin, marketplace_version_request(&version))
@@ -6295,6 +6387,7 @@ fn dispatch_plugin(command: PluginCommand, output: Output) -> Result<(), ErrorIn
             cache,
             dry_run,
         } => {
+            let registry = PluginRegistry::new(plugin_root()).map_err(plugin_error)?;
             let client = marketplace_client(cache, None)?;
             let report = client
                 .install_official_suite(
@@ -12900,11 +12993,40 @@ fn plugin_error(error: PluginError) -> ErrorInfo {
         PluginError::NotFound(_) => ErrorCode::NotFound,
         PluginError::AlreadyInstalled(_) => ErrorCode::InvalidState,
         PluginError::Io(_) => ErrorCode::Io,
-        PluginError::Invalid(_) | PluginError::Checksum(_) | PluginError::UnsafePath(_) => {
-            ErrorCode::InvalidArgument
-        }
+        PluginError::Invalid(_)
+        | PluginError::Checksum(_)
+        | PluginError::UnsafePath(_)
+        | PluginError::UnsafePackage(_)
+        | PluginError::PackageLimit(_)
+        | PluginError::IncompatiblePackage(_) => ErrorCode::InvalidArgument,
     };
     ErrorInfo::new(code, error.to_string())
+}
+
+fn print_ncx_inspect(report: &NcxInspectReport) {
+    println!(
+        "package: {} {} ({})",
+        report.format, report.version, report.tag
+    );
+    println!("id: {}", report.id);
+    println!("name: {} ({})", report.name, report.plugin_schema);
+    println!(
+        "effect: {} (media {})",
+        report.effect.name,
+        report.effect.media.as_str()
+    );
+    println!("package blake3: {}", report.package.blake3);
+    println!("package sha256: {}", report.package.sha256);
+    println!(
+        "effect.wasm: {} bytes, blake3 {}",
+        report.wasm.size, report.wasm.blake3
+    );
+    println!(
+        "skills: {}; assets: {}; files: {}",
+        report.skills.len(),
+        report.assets.len(),
+        report.files.len()
+    );
 }
 
 fn print_plugins(plugins: &[InstalledPlugin]) {

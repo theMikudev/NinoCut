@@ -12,4 +12,5 @@ pub mod compiler;
 pub mod dsl;
 pub mod error;
 pub mod metadata;
+pub mod package;
 pub mod v3;

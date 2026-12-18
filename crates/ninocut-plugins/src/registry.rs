@@ -16,6 +16,10 @@ use crate::manifest::{
     EffectMetadata, PluginManifest, MAX_METADATA_BYTES, MAX_SKILL_FILE_BYTES, MAX_SKILL_TOTAL_BYTES,
     PLUGIN_TYPE_EFFECT, PLUGIN_WASM_FILE,
 };
+use crate::ncx::{
+    validate_ncx_asset_path, NcxPackage, MAX_NCX_ASSET_FILE_BYTES, MAX_NCX_ASSET_TOTAL_BYTES,
+    MAX_NCX_ENTRIES, NCX_PACKAGE_FORMAT,
+};
 use crate::suite::validate_asset_filename;
 use crate::{PluginError, PluginResult};
 
@@ -61,6 +65,31 @@ pub struct InstalledRecord {
     /// when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<String>,
+    /// Provenance for plugins installed from a native `.ncx` package; omitted
+    /// for legacy directory and marketplace WASM installs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<InstalledPackageRecord>,
+}
+
+/// `.ncx` package provenance recorded in `installed.json`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct InstalledPackageRecord {
+    /// Package format identifier (`ninocut.ncx/v1`).
+    pub format: String,
+    /// Package semantic version (matches `InstalledRecord.version`).
+    pub version: String,
+    /// Optional effect semantic version declared by the package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect_version: Option<String>,
+    /// BLAKE3 digest of the complete `.ncx` archive.
+    pub checksum: String,
+    /// SHA-256 digest of the complete `.ncx` archive.
+    pub sha256: String,
+    /// Safe `assets/...` paths extracted into the installed plugin
+    /// directory; omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assets: Vec<String>,
 }
 
 /// An installed plugin with its validated metadata, record, and location.
@@ -101,6 +130,36 @@ impl InstalledPlugin {
             }
         }
         Ok(entries)
+    }
+
+    /// Lists safe `assets/...` paths recorded for a `.ncx` install in
+    /// deterministic order.
+    #[must_use]
+    pub fn assets(&self) -> &[String] {
+        self.record
+            .package
+            .as_ref()
+            .map(|package| package.assets.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// Reads one recorded package asset, bounded to the installed package
+    /// directory and rejecting symlinks/traversal/unrecorded paths.
+    pub fn read_asset(&self, relative: &str) -> PluginResult<Vec<u8>> {
+        validate_ncx_asset_path(relative)?;
+        let package = self.record.package.as_ref().ok_or_else(|| {
+            PluginError::NotFound(format!(
+                "installed plugin `{}` has no native package assets",
+                self.record.id
+            ))
+        })?;
+        if !package.assets.iter().any(|asset| asset == relative) {
+            return Err(PluginError::NotFound(format!(
+                "asset `{relative}` is not recorded in installed plugin `{}`",
+                self.record.id
+            )));
+        }
+        read_asset_file(&self.path, relative)
     }
 }
 
@@ -274,6 +333,58 @@ impl PluginRegistry {
         )
     }
 
+    /// Validates and installs a native `.ncx` package file atomically.
+    ///
+    /// The package wrapper manifest declares the package/effect semantic
+    /// version; the recorded tag is `v<version>`. Package provenance
+    /// (format, version, effect version, BLAKE3/SHA-256 archive checksums,
+    /// assets) is stored in `installed.json`.
+    pub fn install_ncx(&self, source: &Path) -> PluginResult<InstalledPlugin> {
+        let package = NcxPackage::from_path(source)?;
+        self.install_ncx_package(&package)
+    }
+
+    /// Atomically replaces an installed plugin from a native `.ncx` package,
+    /// preserving its enabled state and rolling back on failure.
+    pub fn update_ncx(&self, source: &Path) -> PluginResult<InstalledPlugin> {
+        let package = NcxPackage::from_path(source)?;
+        self.update_ncx_package(&package)
+    }
+
+    fn install_ncx_package(&self, package: &NcxPackage) -> PluginResult<InstalledPlugin> {
+        let package_record = package_record(package);
+        let tag = package.tag();
+        self.install_package_full(
+            &package.manifest.plugin,
+            &package.wasm,
+            package.readme.as_deref(),
+            &package.skills,
+            &package.assets,
+            Some(&package_record),
+            package.version(),
+            Some(tag.as_str()),
+            None,
+            None,
+        )
+    }
+
+    fn update_ncx_package(&self, package: &NcxPackage) -> PluginResult<InstalledPlugin> {
+        let package_record = package_record(package);
+        let tag = package.tag();
+        self.update_package_full(
+            &package.manifest.plugin,
+            &package.wasm,
+            package.readme.as_deref(),
+            &package.skills,
+            &package.assets,
+            Some(&package_record),
+            package.version(),
+            Some(tag.as_str()),
+            None,
+            None,
+        )
+    }
+
     /// Installs prepared plugin bytes as a new installed plugin.
     pub fn install_from_bytes(
         &self,
@@ -336,6 +447,34 @@ impl PluginRegistry {
         repository: Option<&str>,
         asset: Option<&str>,
     ) -> PluginResult<InstalledPlugin> {
+        self.install_package_full(
+            manifest,
+            wasm,
+            readme,
+            skills,
+            &BTreeMap::new(),
+            None,
+            version,
+            tag,
+            repository,
+            asset,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn install_package_full(
+        &self,
+        manifest: &PluginManifest,
+        wasm: &[u8],
+        readme: Option<&[u8]>,
+        skills: &BTreeMap<String, Vec<u8>>,
+        assets: &BTreeMap<String, Vec<u8>>,
+        package: Option<&InstalledPackageRecord>,
+        version: &str,
+        tag: Option<&str>,
+        repository: Option<&str>,
+        asset: Option<&str>,
+    ) -> PluginResult<InstalledPlugin> {
         manifest.validate()?;
         validate_id(&manifest.id)?;
         if manifest.plugin_type != PLUGIN_TYPE_EFFECT {
@@ -347,12 +486,25 @@ impl PluginRegistry {
         }
         validate_wasm_payload(wasm)?;
         validate_skill_payloads(manifest, skills)?;
+        validate_asset_payloads(assets)?;
+        if let Some(package) = package {
+            validate_package_record(package, version, tag, assets)?;
+        } else if !assets.is_empty() {
+            return Err(PluginError::invalid(
+                "package assets require native .ncx package provenance",
+            ));
+        }
         if let Some(readme) = readme {
             if readme.len() as u64 > MAX_README_BYTES {
                 return Err(PluginError::invalid(format!(
                     "README of {} bytes exceeds the {MAX_README_BYTES} byte limit",
                     readme.len()
                 )));
+            }
+            if package.is_some() {
+                std::str::from_utf8(readme).map_err(|error| {
+                    PluginError::invalid(format!("README.md is not valid UTF-8: {error}"))
+                })?;
             }
         }
         let target = self.plugins_dir().join(&manifest.id);
@@ -379,10 +531,11 @@ impl PluginRegistry {
             plugin_type: PLUGIN_TYPE_EFFECT.to_string(),
             effect: manifest.effect.clone(),
             skills: manifest.skills.clone(),
+            package: package.cloned(),
         };
         let stage = self.fresh_stage_path(&manifest.id, "install")?;
         let result = (|| -> PluginResult<InstalledPlugin> {
-            write_package(&stage, manifest, wasm, readme, skills, &record)?;
+            write_package(&stage, manifest, wasm, readme, skills, assets, &record)?;
             fs::rename(&stage, &target).map_err(|error| {
                 PluginError::Io(io::Error::new(
                     error.kind(),
@@ -449,6 +602,34 @@ impl PluginRegistry {
         asset: Option<&str>,
         skills: &BTreeMap<String, Vec<u8>>,
     ) -> PluginResult<InstalledPlugin> {
+        self.update_package_full(
+            manifest,
+            wasm,
+            None,
+            skills,
+            &BTreeMap::new(),
+            None,
+            version,
+            tag,
+            repository,
+            asset,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_package_full(
+        &self,
+        manifest: &PluginManifest,
+        wasm: &[u8],
+        readme: Option<&[u8]>,
+        skills: &BTreeMap<String, Vec<u8>>,
+        assets: &BTreeMap<String, Vec<u8>>,
+        package: Option<&InstalledPackageRecord>,
+        version: &str,
+        tag: Option<&str>,
+        repository: Option<&str>,
+        asset: Option<&str>,
+    ) -> PluginResult<InstalledPlugin> {
         manifest.validate()?;
         validate_id(&manifest.id)?;
         let existing = self.get(&manifest.id)?;
@@ -458,26 +639,60 @@ impl PluginRegistry {
         }
         validate_wasm_payload(wasm)?;
         validate_skill_payloads(manifest, skills)?;
+        validate_asset_payloads(assets)?;
+        if let Some(package) = package {
+            validate_package_record(package, version, tag, assets)?;
+        } else if !assets.is_empty() {
+            return Err(PluginError::invalid(
+                "package assets require native .ncx package provenance",
+            ));
+        }
+        if let Some(readme) = readme {
+            if readme.len() as u64 > MAX_README_BYTES {
+                return Err(PluginError::invalid(format!(
+                    "README of {} bytes exceeds the {MAX_README_BYTES} byte limit",
+                    readme.len()
+                )));
+            }
+            if package.is_some() {
+                std::str::from_utf8(readme).map_err(|error| {
+                    PluginError::invalid(format!("README.md is not valid UTF-8: {error}"))
+                })?;
+            }
+        }
         let checksum = blake3_hex(wasm);
         let record = InstalledRecord {
             id: manifest.id.clone(),
             version: version.to_string(),
-            tag: tag.map(str::to_string).or(existing.record.tag),
-            repository: repository
-                .map(str::to_string)
-                .or(existing.record.repository),
-            asset: asset.map(str::to_string).or(existing.record.asset),
+            tag: if package.is_some() {
+                tag.map(str::to_string)
+            } else {
+                tag.map(str::to_string).or(existing.record.tag)
+            },
+            repository: if package.is_some() {
+                repository.map(str::to_string)
+            } else {
+                repository
+                    .map(str::to_string)
+                    .or(existing.record.repository)
+            },
+            asset: if package.is_some() {
+                asset.map(str::to_string)
+            } else {
+                asset.map(str::to_string).or(existing.record.asset)
+            },
             checksum,
             enabled: existing.record.enabled,
             plugin_type: PLUGIN_TYPE_EFFECT.to_string(),
             effect: manifest.effect.clone(),
             skills: manifest.skills.clone(),
+            package: package.cloned(),
         };
         let target = self.plugins_dir().join(&manifest.id);
         let stage = self.fresh_stage_path(&manifest.id, "update")?;
         let backup = self.fresh_stage_path(&manifest.id, "backup")?;
         let result = (|| -> PluginResult<InstalledPlugin> {
-            write_package(&stage, manifest, wasm, None, skills, &record)?;
+            write_package(&stage, manifest, wasm, readme, skills, assets, &record)?;
             fs::rename(&target, &backup).map_err(|error| {
                 PluginError::Io(io::Error::new(
                     error.kind(),
@@ -729,12 +944,266 @@ fn read_skill_files_from_dir(
     Ok(files)
 }
 
+fn package_record(package: &NcxPackage) -> InstalledPackageRecord {
+    InstalledPackageRecord {
+        format: NCX_PACKAGE_FORMAT.to_string(),
+        version: package.manifest.version.clone(),
+        effect_version: Some(package.effect_version().to_string()),
+        checksum: package.package_blake3.clone(),
+        sha256: package.package_sha256.clone(),
+        assets: package.assets.keys().cloned().collect(),
+    }
+}
+
+fn validate_hex_digest(label: &str, value: &str) -> PluginResult<()> {
+    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(PluginError::invalid(format!(
+            "installed package {label} must be a 64-character hexadecimal digest"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_package_record_metadata(
+    package: &InstalledPackageRecord,
+    version: &str,
+    tag: Option<&str>,
+) -> PluginResult<()> {
+    if package.format != NCX_PACKAGE_FORMAT {
+        return Err(PluginError::IncompatiblePackage(format!(
+            "unsupported installed package format `{}`, expected `{NCX_PACKAGE_FORMAT}`",
+            package.format
+        )));
+    }
+    if package.version != version {
+        return Err(PluginError::invalid(format!(
+            "installed package version `{}` does not match record version `{version}`",
+            package.version
+        )));
+    }
+    validate_version(&package.version)?;
+    if let Some(effect_version) = &package.effect_version {
+        validate_version(effect_version)?;
+    }
+    validate_hex_digest("checksum", &package.checksum)?;
+    validate_hex_digest("sha256", &package.sha256)?;
+    let expected_tag = format!("v{version}");
+    if tag != Some(expected_tag.as_str()) {
+        return Err(PluginError::invalid(format!(
+            "installed package tag must be `{expected_tag}`"
+        )));
+    }
+    let mut previous: Option<&str> = None;
+    for asset in &package.assets {
+        validate_ncx_asset_path(asset)?;
+        if let Some(previous) = previous {
+            if previous >= asset.as_str() {
+                return Err(PluginError::invalid(
+                    "installed package assets must be sorted and unique",
+                ));
+            }
+        }
+        previous = Some(asset.as_str());
+    }
+    Ok(())
+}
+
+fn validate_package_record(
+    package: &InstalledPackageRecord,
+    version: &str,
+    tag: Option<&str>,
+    assets: &BTreeMap<String, Vec<u8>>,
+) -> PluginResult<()> {
+    validate_package_record_metadata(package, version, tag)?;
+    let keys: Vec<String> = assets.keys().cloned().collect();
+    if package.assets != keys {
+        return Err(PluginError::invalid(
+            "installed package asset list does not match extracted assets",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_asset_payloads(assets: &BTreeMap<String, Vec<u8>>) -> PluginResult<()> {
+    if assets.len() > MAX_NCX_ENTRIES {
+        return Err(PluginError::PackageLimit(format!(
+            "package lists {} assets, above the {MAX_NCX_ENTRIES} entry limit",
+            assets.len()
+        )));
+    }
+    let mut total = 0u64;
+    for (path, bytes) in assets {
+        validate_ncx_asset_path(path)?;
+        if bytes.len() as u64 > MAX_NCX_ASSET_FILE_BYTES {
+            return Err(PluginError::PackageLimit(format!(
+                "asset `{path}` is {} bytes, above the {MAX_NCX_ASSET_FILE_BYTES} byte limit",
+                bytes.len()
+            )));
+        }
+        total = total.checked_add(bytes.len() as u64).ok_or_else(|| {
+            PluginError::PackageLimit("package assets exceed the total size limit".to_string())
+        })?;
+    }
+    if total > MAX_NCX_ASSET_TOTAL_BYTES {
+        return Err(PluginError::PackageLimit(format!(
+            "package assets total {total} bytes, above the {MAX_NCX_ASSET_TOTAL_BYTES} byte limit"
+        )));
+    }
+    Ok(())
+}
+
+fn package_join(directory: &Path, relative: &str) -> PathBuf {
+    let mut path = directory.to_path_buf();
+    for component in relative.split('/') {
+        path.push(component);
+    }
+    path
+}
+
+fn read_asset_file(directory: &Path, relative: &str) -> PluginResult<Vec<u8>> {
+    validate_ncx_asset_path(relative)?;
+    let components: Vec<&str> = relative.split('/').collect();
+    let mut current = directory.to_path_buf();
+    for (index, component) in components.iter().enumerate() {
+        current.push(*component);
+        let metadata = match fs::symlink_metadata(&current) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(PluginError::NotFound(format!(
+                    "package asset `{relative}` is missing"
+                )));
+            }
+            Err(error) => return Err(PluginError::Io(error)),
+        };
+        if metadata.file_type().is_symlink() {
+            return Err(PluginError::UnsafePath(format!(
+                "package asset path contains a symlink: {}",
+                current.display()
+            )));
+        }
+        if index + 1 < components.len() {
+            if !metadata.is_dir() {
+                return Err(PluginError::invalid(format!(
+                    "package asset path `{relative}` parent is not a directory"
+                )));
+            }
+        } else if !metadata.is_file() {
+            return Err(PluginError::invalid(format!(
+                "package asset path `{relative}` is not a regular file"
+            )));
+        }
+    }
+    fsutil::read_regular_file_bounded(&current, MAX_NCX_ASSET_FILE_BYTES)
+        .map_err(|error| map_read_error(&current, error))
+}
+
+fn validate_installed_assets(directory: &Path, expected: &[String]) -> PluginResult<()> {
+    let assets_root = directory.join("assets");
+    match fs::symlink_metadata(&assets_root) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() {
+                return Err(PluginError::UnsafePath(format!(
+                    "installed package assets directory is a symlink: {}",
+                    assets_root.display()
+                )));
+            }
+            if !metadata.is_dir() {
+                return Err(PluginError::invalid(format!(
+                    "installed package assets path is not a directory: {}",
+                    assets_root.display()
+                )));
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if expected.is_empty() {
+                return Ok(());
+            }
+            return Err(PluginError::NotFound(format!(
+                "installed package assets directory is missing: {}",
+                assets_root.display()
+            )));
+        }
+        Err(error) => return Err(PluginError::Io(error)),
+    }
+    let mut actual = Vec::new();
+    let mut total = 0u64;
+    collect_installed_assets(&assets_root, "assets", &mut actual, &mut total)?;
+    actual.sort();
+    let mut expected_sorted = expected.to_vec();
+    expected_sorted.sort();
+    if actual != expected_sorted {
+        return Err(PluginError::invalid(
+            "installed package assets do not match installed.json",
+        ));
+    }
+    Ok(())
+}
+
+fn collect_installed_assets(
+    directory: &Path,
+    prefix: &str,
+    files: &mut Vec<String>,
+    total: &mut u64,
+) -> PluginResult<()> {
+    let mut entries: Vec<fs::DirEntry> = fs::read_dir(directory)?.collect::<Result<Vec<_>, _>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let file_name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| PluginError::invalid("installed asset file name is not UTF-8"))?;
+        let relative = format!("{prefix}/{file_name}");
+        validate_ncx_asset_path(&relative)?;
+        let metadata = fs::symlink_metadata(entry.path())?;
+        if metadata.file_type().is_symlink() {
+            return Err(PluginError::UnsafePath(format!(
+                "installed asset path contains a symlink: {}",
+                entry.path().display()
+            )));
+        }
+        if metadata.is_dir() {
+            collect_installed_assets(&entry.path(), &relative, files, total)?;
+        } else if metadata.is_file() {
+            if files.len() >= MAX_NCX_ENTRIES {
+                return Err(PluginError::PackageLimit(format!(
+                    "installed package has more than {MAX_NCX_ENTRIES} assets"
+                )));
+            }
+            if metadata.len() > MAX_NCX_ASSET_FILE_BYTES {
+                return Err(PluginError::PackageLimit(format!(
+                    "installed asset `{relative}` is {} bytes, above the {MAX_NCX_ASSET_FILE_BYTES} byte limit",
+                    metadata.len()
+                )));
+            }
+            *total = total.checked_add(metadata.len()).ok_or_else(|| {
+                PluginError::PackageLimit(
+                    "installed package assets exceed the total size limit".to_string(),
+                )
+            })?;
+            if *total > MAX_NCX_ASSET_TOTAL_BYTES {
+                return Err(PluginError::PackageLimit(format!(
+                    "installed package assets total {} bytes, above the {MAX_NCX_ASSET_TOTAL_BYTES} byte limit",
+                    *total
+                )));
+            }
+            files.push(relative);
+        } else {
+            return Err(PluginError::invalid(format!(
+                "installed asset entry is not a regular file: {}",
+                entry.path().display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn write_package(
     directory: &Path,
     manifest: &PluginManifest,
     wasm: &[u8],
     readme: Option<&[u8]>,
     skills: &BTreeMap<String, Vec<u8>>,
+    assets: &BTreeMap<String, Vec<u8>>,
     record: &InstalledRecord,
 ) -> PluginResult<()> {
     fs::create_dir_all(directory)?;
@@ -750,7 +1219,11 @@ fn write_package(
         let bytes = skills.get(path).ok_or_else(|| {
             PluginError::invalid(format!("missing plugin-shipped skill file `{path}`"))
         })?;
-        fsutil::write_atomic(&directory.join(path.as_str()), bytes)?;
+        fsutil::write_atomic(&package_join(directory, path), bytes)?;
+    }
+    for (path, bytes) in assets {
+        validate_ncx_asset_path(path)?;
+        fsutil::write_atomic(&package_join(directory, path), bytes)?;
     }
     let record_json = serde_json::to_vec_pretty(record).map_err(|error| {
         PluginError::invalid(format!("cannot serialize installed record: {error}"))
@@ -797,6 +1270,10 @@ fn read_installed_plugin(path: &Path, expected_id: &str) -> PluginResult<Install
             "installed record skills do not match marketplace.json",
         ));
     }
+    if let Some(package) = &record.package {
+        validate_package_record_metadata(package, &record.version, record.tag.as_deref())?;
+        validate_installed_assets(path, &package.assets)?;
+    }
     let _ = read_skill_files_from_dir(path, &manifest)?;
     if let Some(asset) = &record.asset {
         validate_asset_filename(asset)?;
@@ -825,6 +1302,7 @@ fn map_read_error(path: &Path, error: io::Error) -> PluginError {
         io::ErrorKind::InvalidInput => {
             PluginError::UnsafePath(format!("{}: {error}", path.display()))
         }
+        io::ErrorKind::InvalidData => PluginError::PackageLimit(format!("{}: {error}", path.display())),
         _ => PluginError::Io(error),
     }
 }

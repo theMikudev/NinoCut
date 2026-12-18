@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::compiler::{compile_shader, CompiledShader};
 use crate::error::BuildError;
 use crate::metadata::{parse_metadata, EffectMetadata};
+use crate::package::{build_package, BuiltPackage, DEFAULT_PACKAGE_VERSION};
 
 pub const MARKETPLACE_FILE: &str = "marketplace.json";
 pub const README_FILE: &str = "README.md";
@@ -34,6 +35,28 @@ pub struct BuildRequest {
     pub check: bool,
 }
 
+/// Native `.ncx` package output options.
+#[derive(Debug, Clone)]
+pub struct PackageOptions {
+    /// Build a `.ncx` package alongside `plugin.wasm` (default true).
+    pub enabled: bool,
+    /// Semantic package version stored in `manifest.json`.
+    pub version: String,
+    /// Explicit `.ncx` output path; defaults to the WASM output path with
+    /// its extension replaced by `.ncx`.
+    pub out: Option<PathBuf>,
+}
+
+impl Default for PackageOptions {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            version: DEFAULT_PACKAGE_VERSION.to_string(),
+            out: None,
+        }
+    }
+}
+
 /// Result of a successful validation or build.
 #[derive(Debug, Clone)]
 pub struct BuildOutcome {
@@ -45,6 +68,12 @@ pub struct BuildOutcome {
     pub wasm: Vec<u8>,
     pub statements: usize,
     pub locals: usize,
+    /// Built `.ncx` package (also built and validated in `--check` mode
+    /// without writing files); `None` when packaging is disabled.
+    pub package: Option<BuiltPackage>,
+    /// Written `.ncx` path; `None` in check mode or when packaging is
+    /// disabled.
+    pub package_output: Option<PathBuf>,
 }
 
 /// Validates `marketplace.json`, README presence, and `effect.ncut`.
@@ -93,15 +122,48 @@ pub fn validate_project(dir: &Path) -> Result<ValidatedProject, BuildError> {
     })
 }
 
-/// Validates the project and, unless `check` is set, writes the WASM output atomically.
+/// Validates the project and, unless `check` is set, writes the WASM and
+/// default `.ncx` package outputs atomically.
 pub fn build(request: &BuildRequest) -> Result<BuildOutcome, BuildError> {
+    build_with_package_options(request, &PackageOptions::default())
+}
+
+/// Validates the project and, unless `check` is set, writes the WASM output
+/// and (when enabled) the deterministic `.ncx` package output atomically.
+pub fn build_with_package_options(
+    request: &BuildRequest,
+    package_options: &PackageOptions,
+) -> Result<BuildOutcome, BuildError> {
     let project = validate_project(&request.dir)?;
     let output_path = request
         .out
         .clone()
         .unwrap_or_else(|| request.dir.join(DEFAULT_OUTPUT_FILE));
+    let package_path = if package_options.enabled {
+        Some(
+            package_options
+                .out
+                .clone()
+                .unwrap_or_else(|| output_path.with_extension("ncx")),
+        )
+    } else {
+        None
+    };
+    let package = if package_options.enabled {
+        Some(build_package(
+            &request.dir,
+            &project.readme_name,
+            &project.compiled.wasm,
+            &package_options.version,
+        )?)
+    } else {
+        None
+    };
     if !request.check {
         write_atomic(&output_path, &project.compiled.wasm)?;
+        if let (Some(path), Some(built)) = (&package_path, &package) {
+            write_atomic(path, &built.bytes)?;
+        }
     }
     Ok(BuildOutcome {
         directory: request.dir.clone(),
@@ -116,6 +178,8 @@ pub fn build(request: &BuildRequest) -> Result<BuildOutcome, BuildError> {
         wasm: project.compiled.wasm,
         statements: project.compiled.statements,
         locals: project.compiled.locals,
+        package,
+        package_output: if request.check { None } else { package_path },
     })
 }
 

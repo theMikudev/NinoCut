@@ -154,19 +154,33 @@ quickstart/template `sdk/README.md` and `sdk/template/`.
 
 ```pwsh
 ninocut plugin list --json
+ninocut plugin inspect .\plugin.ncx --json
+ninocut plugin install .\plugin.ncx --json
 ninocut plugin install .\my-effect --version 1.0.0 --json
 ninocut plugin enable com.example.effect --json
 ninocut plugin disable com.example.effect --json
 ninocut plugin remove com.example.effect --json
 ```
 
-`plugin install <path>` needs a local directory with `marketplace.json` and
-`plugin.wasm` (optional README). `--version` defaults to `0.0.0-local`. The
-registry stores metadata, wasm, and `installed.json` with id/version/tag/
-repository/BLAKE3 checksum/enabled/type/effect, plus `skills` for v3 plugins
-when present (omitted when empty). Installs/updates/removals are atomic;
-updates preserve `enabled` and roll back on failure. Set
-`NINOCUT_PLUGIN_ROOT` to isolate a registry.
+`plugin install <path>` accepts a local plugin directory with
+`marketplace.json` and `plugin.wasm` (optional README; `--version` defaults
+to `0.0.0-local`) or a native `.ncx` ZIP package file (type
+`ninocut.plugin-package/v1`; wrapper `manifest.json` with `version`,
+optional `effect_version`, embedded `plugin` manifest, optional `effect_wasm`
+BLAKE3/SHA-256 checksums, `effect.wasm`, optional `README.md`, declared
+`SKILL.md` files, optional `assets/...`). `plugin inspect <file.ncx>` is
+non-mutating and returns package/effect version, checksums, files, skills, and
+assets summary. `.ncx` install uses the manifest version (no `--version`
+override), records `package` provenance plus version/tag/archive BLAKE3 +
+SHA-256, extracts assets only under the installed package directory, and
+reinstalling an updated `.ncx` for the same id updates atomically preserving
+`enabled`. Malicious/invalid packages (traversal, symlinks, encrypted or
+duplicate entries, bombs/oversize, non-UTF-8, checksum mismatch, unexpected
+files) are rejected typed. The registry stores metadata, wasm, and
+`installed.json` with id/version/tag/repository/BLAKE3 checksum/enabled/type/
+effect, plus `skills` for v3 plugins and `package` for `.ncx` installs.
+Installs/updates/removals are atomic; updates preserve `enabled` and roll
+back on failure. Set `NINOCUT_PLUGIN_ROOT` to isolate a registry.
 
 v3 plugins may list `skills` in the manifest; local and marketplace installs
 validate and copy those files into the installed plugin directory. Deliver them
@@ -499,6 +513,8 @@ Single-effect plugin repository root needs:
 - `effect.ncut` shader source.
 - Optional v3 `SKILL.md` and/or `skills/<slug>/SKILL.md` files listed in
   `skills`.
+- Optional `assets/` presets/resources packaged into `.ncx` and installed
+  bounded inside the package directory.
 - GitHub repository topic `NinoCut-marketplace` and a meaningful repo name
   (the marketplace index uses the GitHub repo name).
 - GitHub Releases tagged `vX.Y.Z` (semver; optional prerelease/build) with the
@@ -620,12 +636,20 @@ Rust toolchain, external compiler, runtime, or network.
 
 ```text
 Build.exe [--dir PATH] [--out PATH] [--check] [--json]
+Build.exe [--dir PATH] [--out PATH] [--package-out PATH] [--package-version SEMVER] [--no-package] [--check] [--json]
 build     [--dir PATH] [--out PATH] [--check] [--json]
 ```
 
 - Defaults: `--dir` is current directory; output is `<dir>/plugin.wasm` (or
-  `--out PATH`); writes are atomic. `--check` validates metadata, README
-  presence, v3 listed skill files, and compiles the DSL without writing output.
+  `--out PATH`); writes are atomic. Builds also write a deterministic native
+  `.ncx` package alongside the WASM (`<out stem>.ncx`, default version
+  `0.1.0`, tag `v<version>`, fixed ZIP order/timestamp/permissions, wrapper
+  `ninocut.plugin-package/v1` with embedded plugin manifest and
+  `effect_wasm` BLAKE3/SHA-256 checksums, README, declared skills, and project
+  `assets/`). Use `--package-out PATH`, `--package-version SEMVER`, or
+  `--no-package` to control it. `--check` validates metadata, README
+  presence, v3 listed skill files, assets, compiles the DSL, and builds the
+  package in memory without writing output.
 - Builder routes by manifest `schema`: `ninocut.plugin/v2` uses the unchanged
   legacy compiler (v2 DSL, ABI v1, `process`); `ninocut.plugin/v3` uses the
   rich compiler (v3 DSL; image ABI v2 `process_v2`, audio ABI
@@ -636,9 +660,14 @@ build     [--dir PATH] [--out PATH] [--check] [--json]
 - Exit codes: 0 success, 1 validation/build failure, 2 CLI usage error.
 - `--json` prints exactly one deterministic machine-readable object; failures
   include `ok:false` and diagnostics with `code`, `message`, `file`, and
-  one-based `line`/`column` for DSL errors. Error codes include `cli_error`,
-  `missing_file`, `invalid_metadata`, `invalid_dsl`, `compile_error`,
-  `io_error`. `--help`/`--version` exit 0.
+  one-based `line`/`column` for DSL errors. Success JSON also reports
+  `package_output`, `package_version`, `package_tag`, `package_bytes`,
+  `package_blake3`, `package_sha256`, `package_skills`, and
+  `package_assets`. Error codes include `cli_error`, `missing_file`,
+  `invalid_metadata`, `invalid_dsl`, `compile_error`,
+  `invalid_package_version`, `invalid_asset`, `invalid_readme`,
+  `unsafe_path`, `package_limit`, `io_error`. `--help`/`--version`
+  exit 0.
 
 ### v3 DSL quick reference (`effect.ncut`)
 

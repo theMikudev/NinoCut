@@ -46,9 +46,12 @@ fn registry_error(plugin: &str, error: PluginError) -> ErrorInfo {
         PluginError::NotFound(_) => ErrorCode::NotFound,
         PluginError::AlreadyInstalled(_) => ErrorCode::InvalidState,
         PluginError::Io(_) => ErrorCode::Io,
-        PluginError::Invalid(_) | PluginError::Checksum(_) | PluginError::UnsafePath(_) => {
-            ErrorCode::InvalidArgument
-        }
+        PluginError::Invalid(_)
+        | PluginError::Checksum(_)
+        | PluginError::UnsafePath(_)
+        | PluginError::UnsafePackage(_)
+        | PluginError::PackageLimit(_)
+        | PluginError::IncompatiblePackage(_) => ErrorCode::InvalidArgument,
     };
     ErrorInfo::new(code, format!("node plugin `{plugin}`: {error}"))
 }

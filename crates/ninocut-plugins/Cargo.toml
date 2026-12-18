@@ -26,6 +26,7 @@ wasmtime = { version = "34", optional = true, default-features = false, features
     "std",
     "wat",
 ] }
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 wat = "1"

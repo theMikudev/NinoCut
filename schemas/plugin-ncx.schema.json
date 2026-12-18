@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ninocut.plugin-package/v1",
+  "title": "NinoCut .ncx plugin package manifest",
+  "description": "Wrapper stored as manifest.json inside a native .ncx ZIP package. A .ncx archive contains manifest.json (required), effect.wasm (required), optional README.md, optional skill files declared in plugin.skills, and optional assets/... files. Paths are safe relative printable-ASCII paths; directory, symlink, encrypted, duplicate, and case-colliding ZIP entries are rejected; entry count and sizes are bounded (256 entries, 32 MiB archive/uncompressed total, 16 MiB WASM, 1 MiB manifest/README, 256 KiB per skill, 4 MiB per asset, 8 MiB total assets). The embedded plugin object is the full existing ninocut.plugin/v2 or ninocut.plugin/v3 effect manifest validated by plugin-manifest.schema.json / plugin-manifest-v3.schema.json and ninocut-plugins (Rust additionally enforces ids, typed params, skills, and WASM header). No native DLLs, Web/JS plugins, runtime, or capability grants are part of the format; effect.wasm remains effect-only sandboxed WebAssembly.",
+  "type": "object",
+  "required": [
+    "schema",
+    "version",
+    "plugin"
+  ],
+  "properties": {
+    "schema": {
+      "const": "ninocut.plugin-package/v1"
+    },
+    "version": {
+      "$ref": "#/$defs/semver"
+    },
+    "effect_version": {
+      "$ref": "#/$defs/semver"
+    },
+    "plugin": {
+      "type": "object",
+      "description": "Full existing effect-only plugin manifest (ninocut.plugin/v2 or ninocut.plugin/v3); validated by PluginManifest and the published plugin manifest schemas.",
+      "required": [
+        "schema",
+        "id",
+        "name",
+        "type",
+        "effect"
+      ],
+      "properties": {
+        "schema": {
+          "enum": [
+            "ninocut.plugin/v2",
+            "ninocut.plugin/v3"
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "type": {
+          "const": "effect"
+        },
+        "skills": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/skill_path"
+          }
+        },
+        "effect": {
+          "type": "object",
+          "required": [
+            "name"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        }
+      }
+    },
+    "effect_wasm": {
+      "type": "object",
+      "required": [
+        "blake3",
+        "sha256"
+      ],
+      "properties": {
+        "size": {
+          "type": "integer",
+          "minimum": 8,
+          "maximum": 16777216
+        },
+        "blake3": {
+          "$ref": "#/$defs/hex64"
+        },
+        "sha256": {
+          "$ref": "#/$defs/hex64"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "skill_path": {
+      "oneOf": [
+        {
+          "const": "SKILL.md"
+        },
+        {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^skills/[a-z0-9][a-z0-9-]*/SKILL[.]md$"
+        }
+      ]
+    },
+    "hex64": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{64}$"
+    },
+    "semver": {
+      "description": "Semantic version (parsed with the semver crate; no leading v prefix).",
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9]+[.][0-9]+[.][0-9]+$"
+        },
+        {
+          "type": "string",
+          "pattern": "^[0-9]+[.][0-9]+[.][0-9]+[-+][0-9A-Za-z.+-]+$"
+        }
+      ]
+    }
+  }
+}
