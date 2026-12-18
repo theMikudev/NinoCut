@@ -464,6 +464,84 @@ impl Effect {
     }
 }
 
+fn default_plugin_effect_params() -> serde_json::Value {
+    serde_json::Value::Object(serde_json::Map::new())
+}
+
+fn deserialize_plugin_effect_params<'de, D>(
+    deserializer: D,
+) -> Result<serde_json::Value, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    if value.is_null() {
+        Ok(default_plugin_effect_params())
+    } else {
+        Ok(value)
+    }
+}
+
+const fn default_plugin_effect_enabled() -> bool {
+    true
+}
+
+/// A per-node WASM effect plugin reference with static parameters.
+///
+/// `plugin` uses the shared scene identifier grammar. `params` must be a JSON
+/// object (JSON `null` deserializes as an empty object). `padding` expands the
+/// node's bounded effect region in target pixels and must be finite within
+/// `0..=1024`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginEffect {
+    pub plugin: String,
+    #[serde(
+        default = "default_plugin_effect_params",
+        deserialize_with = "deserialize_plugin_effect_params"
+    )]
+    pub params: serde_json::Value,
+    #[serde(default = "default_plugin_effect_enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub padding: f32,
+}
+
+impl PluginEffect {
+    /// Create an enabled plugin effect with empty params and zero padding.
+    #[must_use]
+    pub fn new(plugin: impl Into<String>) -> Self {
+        Self {
+            plugin: plugin.into(),
+            params: default_plugin_effect_params(),
+            enabled: true,
+            padding: 0.0,
+        }
+    }
+
+    fn validate(&self, id: &NodeId) -> Result<(), SceneError> {
+        NodeId::new(self.plugin.as_str()).map_err(|error| SceneError::InvalidNode {
+            id: id.clone(),
+            reason: format!("invalid plugin effect plugin id '{}': {error}", self.plugin),
+        })?;
+        if !self.params.is_object() {
+            return Err(SceneError::InvalidNode {
+                id: id.clone(),
+                reason: "plugin effect params must be a JSON object".to_owned(),
+            });
+        }
+        if !self.padding.is_finite() || !(0.0..=1024.0).contains(&self.padding) {
+            return Err(SceneError::InvalidNode {
+                id: id.clone(),
+                reason: format!(
+                    "plugin effect padding must be finite and within 0..=1024, got {}",
+                    self.padding
+                ),
+            });
+        }
+        Ok(())
+    }
+}
+
 /// The concrete content of a scene node.
 ///
 /// Serialized inline into a node as a `kind` tag plus variant fields.
@@ -832,6 +910,9 @@ pub struct Node {
     pub material: Material,
     #[serde(default)]
     pub effects: Vec<Effect>,
+    /// Per-node WASM effect plugin attachments; omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugin_effects: Vec<PluginEffect>,
     /// Optional node masks in node-local coordinates; omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub masks: Vec<Mask>,
@@ -864,6 +945,7 @@ impl Node {
             blend_mode: BlendMode::Normal,
             material: Material::default(),
             effects: Vec::new(),
+            plugin_effects: Vec::new(),
             masks: Vec::new(),
             anchor_mode: AnchorMode::Legacy,
             kind,
@@ -950,6 +1032,9 @@ impl Node {
         }
         self.material.validate(&self.id)?;
         for effect in &self.effects {
+            effect.validate(&self.id)?;
+        }
+        for effect in &self.plugin_effects {
             effect.validate(&self.id)?;
         }
         if self.masks.len() > MAX_MASKS_PER_NODE {
@@ -1370,5 +1455,66 @@ mod tests {
         value["future_field"] = serde_json::json!({"anything": true});
         let back: Node = serde_json::from_value(value).unwrap();
         assert_eq!(back.id.as_str(), "rect");
+    }
+
+    #[test]
+    fn plugin_effect_defaults_skip_empty_and_normalize_null_params() {
+        let node = Node::rect(NodeId::new("rect").unwrap(), Vec2::new(10.0, 10.0));
+        let value = serde_json::to_value(&node).unwrap();
+        assert!(value.get("plugin_effects").is_none());
+
+        let effect: crate::PluginEffect = serde_json::from_value(serde_json::json!({
+            "plugin": "com.example.tint"
+        }))
+        .unwrap();
+        assert_eq!(effect.plugin, "com.example.tint");
+        assert_eq!(effect.params, serde_json::json!({}));
+        assert!(effect.enabled);
+        assert_eq!(effect.padding, 0.0);
+
+        let null_params: crate::PluginEffect = serde_json::from_value(serde_json::json!({
+            "plugin": "com.example.tint",
+            "params": null
+        }))
+        .unwrap();
+        assert_eq!(null_params.params, serde_json::json!({}));
+
+        let mut with_effect = node.clone();
+        with_effect.plugin_effects.push(effect);
+        let value = serde_json::to_value(&with_effect).unwrap();
+        assert_eq!(value["plugin_effects"][0]["plugin"], "com.example.tint");
+        assert_eq!(value["plugin_effects"][0]["params"], serde_json::json!({}));
+        let back: Node = serde_json::from_value(value).unwrap();
+        assert_eq!(back, with_effect);
+    }
+
+    #[test]
+    fn plugin_effect_validation_rejects_bad_ids_params_and_padding() {
+        let mut node = Node::rect(NodeId::new("rect").unwrap(), Vec2::new(10.0, 10.0));
+        let mut effect = crate::PluginEffect::new("com.example.tint");
+        effect.params = serde_json::json!({"amount": 0.5});
+        effect.padding = 12.5;
+        node.plugin_effects.push(effect);
+        node.validate().unwrap();
+
+        let mut bad_id = node.clone();
+        bad_id.plugin_effects[0].plugin = "../bad".to_owned();
+        assert!(matches!(bad_id.validate(), Err(SceneError::InvalidNode { .. })));
+
+        let mut bad_params = node.clone();
+        bad_params.plugin_effects[0].params = serde_json::json!([1, 2]);
+        assert!(matches!(bad_params.validate(), Err(SceneError::InvalidNode { .. })));
+
+        let mut negative_padding = node.clone();
+        negative_padding.plugin_effects[0].padding = -1.0;
+        assert!(matches!(negative_padding.validate(), Err(SceneError::InvalidNode { .. })));
+
+        let mut huge_padding = node.clone();
+        huge_padding.plugin_effects[0].padding = 1024.5;
+        assert!(matches!(huge_padding.validate(), Err(SceneError::InvalidNode { .. })));
+
+        let mut nan_padding = node;
+        nan_padding.plugin_effects[0].padding = f32::NAN;
+        assert!(matches!(nan_padding.validate(), Err(SceneError::InvalidNode { .. })));
     }
 }

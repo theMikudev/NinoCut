@@ -440,6 +440,26 @@ primitives for HTML/CSS/masks/GPU parity. Official effect plugins (glow, deep
 glow, drop shadow, MainFX) are separate and NOT bundled: install with
 `plugin install-official --json`.
 
+Per-node WASM plugin effects (ADR 0035): attach installed image effect plugins
+to a node with static JSON params and optional target-pixel padding reach
+(0..1024; default 0). These are separate from the built-in `node effect`
+HTML/CSS parse effects. They are applied by the CPU plugin host (GPU falls
+back to CPU with a `gpu_cpu_fallback` warning); missing/disabled/audio
+plugins and invalid params fail dry-run and render with typed errors.
+
+- `node plugin-effect add NODE --plugin ID [--params JSON] [--enabled BOOL] [--padding PX]`
+- `node plugin-effect update NODE --index N [--plugin ID] [--params JSON] [--enabled BOOL] [--padding PX]`
+- `node plugin-effect remove NODE --index N`
+- `node plugin-effect list NODE`
+
+Effects are listed by zero-based `--index` and included in the node object
+(`plugin_effects`) returned by `node show`, `node list`, and `node query`;
+`--has-effects true` matches nodes with built-in effects or plugin effects.
+`--params` must be a JSON object (default `{}`; `null` normalizes to `{}`).
+`project export-html` marks plugin effects as the `effect.plugin` raster
+fallback feature and needs the referenced plugins available in
+`NINOCUT_PLUGIN_ROOT`.
+
 ### Bulk node authoring: `node import` and `node query` (M24)
 
 ```pwsh
@@ -1762,7 +1782,9 @@ spaces (for example `project.validate` is `ninocut project validate`).
   `node.reorder`, `node.import`, `node.query`; masks `node.mask.add`,
   `node.mask.update`, `node.mask.remove`, `node.mask.list`; effects
   `node.effect.add`, `node.effect.update`, `node.effect.remove`,
-  `node.effect.list`.
+  `node.effect.list`; plugin effects `node.plugin-effect.add`,
+  `node.plugin-effect.update`, `node.plugin-effect.remove`,
+  `node.plugin-effect.list`.
 - Assets: `asset.list`, `asset.import`, `asset.remove`, `asset.relink`,
   `asset.info`.
 - Animation: `animation.clip.add`, `animation.clip.remove`,

@@ -8,6 +8,7 @@ mod evidence;
 mod github_install;
 mod otio_import;
 mod output;
+mod plugin_host;
 mod process_launch;
 mod resource_runtime;
 mod session;
@@ -55,6 +56,7 @@ use ninocut_render::Backend;
 use ninocut_scene::{NodeKind, Scene, SceneSnapshot};
 use ninocut_verify::{compare, FrameImage, VerifyError};
 use output::Output;
+use plugin_host::CliPluginHost;
 
 fn main() -> ExitCode {
     if let Some(code) = session_watcher::maybe_run() {
@@ -835,6 +837,10 @@ fn capabilities() -> Vec<Capability> {
         "node.effect.update",
         "node.effect.remove",
         "node.effect.list",
+        "node.plugin-effect.add",
+        "node.plugin-effect.update",
+        "node.plugin-effect.remove",
+        "node.plugin-effect.list",
         "node.mask.add",
         "node.mask.update",
         "node.mask.remove",
@@ -5017,14 +5023,16 @@ fn dispatch_project(
                 ),
                 None => None,
             };
+            let plugin_host = load_cli_plugin_host(&input.scene, frame_rate, 1)?;
             let export = renderer
-                .export_html_frame_with_timeline(
+                .export_html_frame_with_timeline_with_plugins(
                     &input.scene,
                     assets,
                     &input.html_states,
                     &overlays,
                     HtmlFrameExportOptions::new(frame, frame_rate),
                     timeline_metadata.as_ref(),
+                    plugin_host_ref(plugin_host.as_ref()),
                 )
                 .map_err(engine_error)?;
             let html = export.html;
@@ -7924,6 +7932,7 @@ fn timeline_has_audio(timeline: Option<&ninocut_anim::Timeline>) -> bool {
 fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
     let renderer = select_renderer(&plan.backend)?;
     let (_, status) = load_fonts_result()?;
+    let _ = load_cli_plugin_host(&plan.input.scene, plan.frame_rate, plan.end - plan.start)?;
     if let Some(plugin) = plan.effect_plugin.as_deref() {
         let _effect = PostEffect::load(
             plugin,
@@ -8238,6 +8247,8 @@ fn render_start(
         .as_deref()
         .map(|plugin| PostEffect::load(plugin, &effect_params, &effect_preset, &effect_inputs))
         .transpose()?;
+    let plugin_host = load_cli_plugin_host(&input.scene, frame_rate, frame_count)?;
+    let plugins = plugin_host_ref(plugin_host.as_ref());
     if let Some(parent) = output_path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
@@ -8258,6 +8269,7 @@ fn render_start(
                 frame_rate,
                 options,
                 &mut warnings,
+                plugins,
             )?;
             if strict_warnings {
                 strict_warnings_error(&warnings)?;
@@ -8280,6 +8292,7 @@ fn render_start(
                 frame_rate,
                 options,
                 &mut warnings,
+                plugins,
             )?;
             if strict_warnings {
                 strict_warnings_error(&warnings)?;
@@ -8305,6 +8318,7 @@ fn render_start(
                 frame_rate,
                 options,
                 &mut warnings,
+                plugins,
             )?;
             if strict_warnings {
                 strict_warnings_error(&warnings)?;
@@ -8353,6 +8367,7 @@ fn render_start(
                         frame_rate,
                         options,
                         &mut warnings,
+                        plugins,
                     )?;
                     frames.push(rendered.frame);
                     if let Some(limiter) = limiter.as_mut() {
@@ -8425,6 +8440,7 @@ fn render_start(
                         frame_rate,
                         options,
                         &mut warnings,
+                        plugins,
                     )?;
                     frames.push(rendered.frame);
                     if let Some(limiter) = limiter.as_mut() {
@@ -8492,6 +8508,7 @@ fn render_start(
                         frame_rate,
                         options,
                         &mut warnings,
+                        plugins,
                     )?;
                     frames.push(rendered.frame);
                     if let Some(limiter) = limiter.as_mut() {
@@ -8621,6 +8638,7 @@ fn render_start(
                         frame_rate,
                         options,
                         &mut warnings,
+                        plugins,
                     )?;
                     frames.push(rendered.frame);
                     if let Some(limiter) = limiter.as_mut() {
@@ -9230,6 +9248,8 @@ fn dispatch_capture(
         height: Some(height),
         backend: renderer.backend(),
     };
+    let plugin_host = load_cli_plugin_host(scene, frame_rate, end - start)?;
+    let plugins = plugin_host_ref(plugin_host.as_ref());
     let mut files = Vec::new();
     let mut warnings = Vec::new();
     let mut media = MediaContext::from_input(&input);
@@ -9244,6 +9264,7 @@ fn dispatch_capture(
             frame_rate,
             options,
             &mut warnings,
+            plugins,
         )?;
         let path = output_directory.join(frame_file_name(frame_index));
         rendered.frame.save_png(&path).map_err(render_error)?;
@@ -9721,6 +9742,7 @@ fn render_timeline_frame(
     frame_rate: FrameRate,
     options: RenderOptions,
     warnings: &mut Vec<RenderWarning>,
+    plugins: Option<&dyn ninocut_render::PluginEffectHost>,
 ) -> Result<ninocut_engine::RenderedFrame, ErrorInfo> {
     let (overlays, extra) = media.overlays(frame_index, frame_rate, &input.assets)?;
     append_warnings(warnings, extra);
@@ -9732,7 +9754,7 @@ fn render_timeline_frame(
         None => &input.assets,
     };
     let rendered = renderer
-        .render_with_overlays_and_states(
+        .render_with_overlays_and_states_with_plugins(
             &input.scene,
             assets,
             &input.html_states,
@@ -9740,6 +9762,7 @@ fn render_timeline_frame(
             frame_index,
             frame_rate,
             options,
+            plugins,
         )
         .map_err(engine_error)?;
     append_warnings(warnings, rendered.warnings.clone());
@@ -11955,6 +11978,15 @@ fn dispatch_inspect(
     };
     let mut warnings = Vec::new();
     let mut media = MediaContext::from_input(&input);
+    let inspect_duration_frames = match timeline.as_deref() {
+        Some(range) => {
+            let (start, end) = parse_frame_range(range)?;
+            end.saturating_sub(start)
+        }
+        None => 1,
+    };
+    let plugin_host = load_cli_plugin_host(&input.scene, frame_rate, inspect_duration_frames)?;
+    let plugins = plugin_host_ref(plugin_host.as_ref());
     let technical = if evidence_dir.is_some() {
         Some(evidence::scene_issues(
             &input.scene,
@@ -12020,6 +12052,7 @@ fn dispatch_inspect(
                 frame_rate,
                 options,
                 &mut warnings,
+                plugins,
             )?;
             let image = FrameImage::from_rgba8(
                 rendered.frame.width(),
@@ -12122,6 +12155,7 @@ fn dispatch_inspect(
             frame_rate,
             options,
             &mut warnings,
+            plugins,
         )?;
         let image = FrameImage::from_rgba8(
             rendered.frame.width(),
@@ -12577,6 +12611,21 @@ fn plugin_root() -> PathBuf {
     std::env::var_os("NINOCUT_PLUGIN_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| default_install_root().join("plugins"))
+}
+
+fn load_cli_plugin_host(
+    scene: &Scene,
+    frame_rate: FrameRate,
+    duration_frames: u64,
+) -> Result<Option<CliPluginHost>, ErrorInfo> {
+    if !ninocut_engine::scene_has_enabled_plugin_effects(scene) {
+        return Ok(None);
+    }
+    CliPluginHost::load(scene, frame_rate, duration_frames, plugin_root()).map(Some)
+}
+
+fn plugin_host_ref(host: Option<&CliPluginHost>) -> Option<&dyn ninocut_render::PluginEffectHost> {
+    host.map(|host| host as &dyn ninocut_render::PluginEffectHost)
 }
 
 fn plugin_error(error: PluginError) -> ErrorInfo {

@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use ninocut_core::{AssetId, Color, ErrorCode, ErrorInfo, NodeId, Transform, Vec2};
 use ninocut_scene::{
     AnchorMode, CornerRadii, Effect, Gradient, GradientStop, ImageFit, Mask, MaskId, MaskMode,
-    MaskShape, Node, NodeKind, PathCommand, PathFillRule, RadialShape, Stroke, StrokeGradient,
-    TextAlign, TextBoxSize,
+    MaskShape, Node, NodeKind, PathCommand, PathFillRule, PluginEffect, RadialShape, Stroke,
+    StrokeGradient, TextAlign, TextBoxSize,
 };
 use serde_json::{json, Value};
 
@@ -14,7 +14,9 @@ use crate::editor::common::{
     engine_error, finish, load_project, optional_time, parse_asset_id, parse_color_arg,
     parse_node_id, project_payload, read_session_text_file, save_project, scene_error,
 };
-use crate::editor_cli::{NodeCommand, NodeEditArgs, NodeEffectCommand, NodeMaskCommand};
+use crate::editor_cli::{
+    NodeCommand, NodeEditArgs, NodeEffectCommand, NodeMaskCommand, NodePluginEffectCommand,
+};
 use crate::output::Output;
 
 const MAX_MARKUP_BYTES: u64 = 4 * 1024 * 1024;
@@ -2601,7 +2603,7 @@ pub fn dispatch(
                     }
                 }
                 if let Some(expected) = has_effects {
-                    if (!node.effects.is_empty()) != expected {
+                    if (!node.effects.is_empty() || !node.plugin_effects.is_empty()) != expected {
                         continue;
                     }
                 }
@@ -2629,7 +2631,8 @@ pub fn dispatch(
                     "opacity": evaluated.node.opacity,
                     "animated": evaluated.animated,
                     "has_masks": !evaluated.node.masks.is_empty(),
-                    "has_effects": !evaluated.node.effects.is_empty(),
+                    "has_effects": !evaluated.node.effects.is_empty()
+                        || !evaluated.node.plugin_effects.is_empty(),
                     "anchor_mode": evaluated.anchor_mode,
                     "local_bounds": &evaluated.local_bounds,
                     "world_bounds": &evaluated.world_bounds,
@@ -2677,6 +2680,9 @@ pub fn dispatch(
             }
         }
         NodeCommand::Effect { command } => dispatch_effect(command, session_id, output),
+        NodeCommand::PluginEffect { command } => {
+            dispatch_plugin_effect(command, session_id, output)
+        }
         NodeCommand::Mask { command } => dispatch_mask(command, session_id, output),
     }
 }
@@ -3107,6 +3113,277 @@ fn dispatch_effect(
                     println!(
                         "{index}: {}",
                         serde_json::to_string(effect).unwrap_or_default()
+                    );
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+fn parse_plugin_effect_params(raw: &str) -> Result<Value, ErrorInfo> {
+    let value: Value = serde_json::from_str(raw.trim()).map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("invalid plugin effect params JSON: {error}"),
+        )
+    })?;
+    if value.is_null() {
+        Ok(json!({}))
+    } else if value.is_object() {
+        Ok(value)
+    } else {
+        Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "plugin effect params must be a JSON object",
+        ))
+    }
+}
+
+fn validate_plugin_effect_fields(plugin: &str, padding: f32) -> Result<(), ErrorInfo> {
+    NodeId::new(plugin).map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("invalid plugin id `{plugin}`: {error}"),
+        )
+    })?;
+    if !padding.is_finite() || !(0.0..=1024.0).contains(&padding) {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("plugin effect padding must be finite and within 0..=1024, got {padding}"),
+        ));
+    }
+    Ok(())
+}
+
+fn plugin_effects_payload(
+    project_file: &std::path::Path,
+    project: &ninocut_engine::Project,
+    session_id: Option<&str>,
+    node: &NodeId,
+) -> Result<(Value, Vec<Value>), ErrorInfo> {
+    let effects = project
+        .scene
+        .node(node)
+        .map(|node| node.plugin_effects.as_slice())
+        .unwrap_or(&[]);
+    let effects = effects
+        .iter()
+        .map(serde_json::to_value)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| {
+            ErrorInfo::new(
+                ErrorCode::Internal,
+                format!("serialize plugin effects: {error}"),
+            )
+        })?;
+    let mut payload = project_payload(project_file, session_id);
+    payload["node"] = json!(node.to_string());
+    payload["plugin_effects"] = json!(effects);
+    payload["count"] = json!(effects.len());
+    Ok((payload, effects))
+}
+
+fn dispatch_plugin_effect(
+    command: NodePluginEffectCommand,
+    session_id: Option<&str>,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    match command {
+        NodePluginEffectCommand::Add {
+            node,
+            plugin,
+            params,
+            enabled,
+            padding,
+            project: project_arg,
+        } => {
+            let (project_file, mut project) = load_project(project_arg.project, session_id)?;
+            let id = parse_node_id(&node)?;
+            if project.scene.node(&id).is_none() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::NotFound,
+                    format!("scene node `{id}` does not exist"),
+                ));
+            }
+            let params = match params.as_deref() {
+                Some(raw) => parse_plugin_effect_params(raw)?,
+                None => json!({}),
+            };
+            let padding = padding.unwrap_or(0.0);
+            validate_plugin_effect_fields(&plugin, padding)?;
+            let effect = PluginEffect {
+                plugin,
+                params,
+                enabled: enabled.unwrap_or(true),
+                padding,
+            };
+            let index = project
+                .scene
+                .node(&id)
+                .map(|node| node.plugin_effects.len())
+                .unwrap_or(0);
+            project
+                .scene
+                .update_node(&id, move |node| {
+                    node.plugin_effects.push(effect);
+                    Ok(())
+                })
+                .map_err(scene_error)?;
+            save_project(&project_file, &project, session_id)?;
+            let (mut payload, effects) =
+                plugin_effects_payload(&project_file, &project, session_id, &id)?;
+            payload["index"] = json!(index);
+            payload["plugin_effect"] = effects.get(index).cloned().unwrap_or(Value::Null);
+            finish(
+                output,
+                "node.plugin-effect.add",
+                payload,
+                format!("added plugin effect at index {index} to node `{id}`"),
+            )
+        }
+        NodePluginEffectCommand::Update {
+            node,
+            index,
+            plugin,
+            params,
+            enabled,
+            padding,
+            project: project_arg,
+        } => {
+            let (project_file, mut project) = load_project(project_arg.project, session_id)?;
+            let id = parse_node_id(&node)?;
+            if plugin.is_none()
+                && params.is_none()
+                && enabled.is_none()
+                && padding.is_none()
+            {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "plugin effect update requires at least one field",
+                ));
+            }
+            let current = project
+                .scene
+                .node(&id)
+                .and_then(|node| node.plugin_effects.get(index).cloned())
+                .ok_or_else(|| {
+                    ErrorInfo::new(
+                        ErrorCode::NotFound,
+                        format!("plugin effect index {index} does not exist on node `{id}`"),
+                    )
+                })?;
+            let mut updated = current;
+            if let Some(plugin) = plugin {
+                updated.plugin = plugin;
+            }
+            if let Some(raw) = params.as_deref() {
+                updated.params = parse_plugin_effect_params(raw)?;
+            }
+            if let Some(enabled) = enabled {
+                updated.enabled = enabled;
+            }
+            if let Some(padding) = padding {
+                updated.padding = padding;
+            }
+            validate_plugin_effect_fields(&updated.plugin, updated.padding)?;
+            project
+                .scene
+                .update_node(&id, move |node| {
+                    if let Some(slot) = node.plugin_effects.get_mut(index) {
+                        *slot = updated;
+                        Ok(())
+                    } else {
+                        let length = node.plugin_effects.len();
+                        Err(ninocut_scene::SceneError::InvalidIndex { index, length })
+                    }
+                })
+                .map_err(scene_error)?;
+            save_project(&project_file, &project, session_id)?;
+            let (mut payload, effects) =
+                plugin_effects_payload(&project_file, &project, session_id, &id)?;
+            payload["index"] = json!(index);
+            payload["plugin_effect"] = effects.get(index).cloned().unwrap_or(Value::Null);
+            finish(
+                output,
+                "node.plugin-effect.update",
+                payload,
+                format!("updated plugin effect at index {index} on node `{id}`"),
+            )
+        }
+        NodePluginEffectCommand::Remove {
+            node,
+            index,
+            project: project_arg,
+        } => {
+            let (project_file, mut project) = load_project(project_arg.project, session_id)?;
+            let id = parse_node_id(&node)?;
+            let removed = project
+                .scene
+                .node(&id)
+                .and_then(|node| node.plugin_effects.get(index).cloned())
+                .ok_or_else(|| {
+                    ErrorInfo::new(
+                        ErrorCode::NotFound,
+                        format!("plugin effect index {index} does not exist on node `{id}`"),
+                    )
+                })?;
+            project
+                .scene
+                .update_node(&id, move |node| {
+                    if index < node.plugin_effects.len() {
+                        node.plugin_effects.remove(index);
+                        Ok(())
+                    } else {
+                        let length = node.plugin_effects.len();
+                        Err(ninocut_scene::SceneError::InvalidIndex { index, length })
+                    }
+                })
+                .map_err(scene_error)?;
+            save_project(&project_file, &project, session_id)?;
+            let (mut payload, _) =
+                plugin_effects_payload(&project_file, &project, session_id, &id)?;
+            payload["index"] = json!(index);
+            payload["plugin_effect"] = serde_json::to_value(&removed).map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::Internal,
+                    format!("serialize plugin effect: {error}"),
+                )
+            })?;
+            finish(
+                output,
+                "node.plugin-effect.remove",
+                payload,
+                format!("removed plugin effect at index {index} from node `{id}`"),
+            )
+        }
+        NodePluginEffectCommand::List {
+            node,
+            project: project_arg,
+        } => {
+            let (project_file, project) = load_project(project_arg.project, session_id)?;
+            let id = parse_node_id(&node)?;
+            if project.scene.node(&id).is_none() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::NotFound,
+                    format!("scene node `{id}` does not exist"),
+                ));
+            }
+            let (payload, effects) =
+                plugin_effects_payload(&project_file, &project, session_id, &id)?;
+            if output.is_json() {
+                output.success("node.plugin-effect.list", &payload)
+            } else if effects.is_empty() {
+                println!("node `{id}` has no plugin effects");
+                Ok(())
+            } else {
+                for (index, effect) in effects.iter().enumerate() {
+                    println!(
+                        "{index}: plugin={} enabled={} padding={} params={}",
+                        effect["plugin"].as_str().unwrap_or("?"),
+                        effect["enabled"],
+                        effect["padding"],
+                        serde_json::to_string(&effect["params"]).unwrap_or_default()
                     );
                 }
                 Ok(())

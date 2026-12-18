@@ -30,7 +30,7 @@ pub use mask::{
 };
 pub use node::{
     AnchorMode, CornerRadii, Effect, HTML_PARSE_EFFECT_SOURCE, ImageFit, Material, Node, NodeKind,
-    Stroke, TextAlign, TextStyle, TextBoxSize,
+    PluginEffect, Stroke, TextAlign, TextStyle, TextBoxSize,
 };
 pub use path::{
     flatten_path, FlattenedPath, PathCommand, PathContour, PathFillRule, MAX_PATH_COMMANDS,
