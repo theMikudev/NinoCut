@@ -339,7 +339,7 @@ ninocut audio effect input.wav output.wav --plugin com.example.audiogain `
 ```
 
 Decodes supported audio/media input (WAV/MP3/FLAC incl. 32-bit/Ogg Opus+Vorbis/
-HE-AAC ADTS/MP4+AVI+WebM+Matroska audio streams) to interleaved f32 at source
+HE-AAC ADTS/M4A/MP4 + AVI/WebM/Matroska audio streams) to interleaved f32 at source
 rate/channels (1-8 ch, 8000-192000 Hz, <=16,000,000 samples), loads the enabled
 v3 audio plugin (`effect.media="audio"`), compiles params/preset at frame 0,
 runs `process_audio`, converts f32 to PCM16 with

@@ -109,8 +109,8 @@ ninocut codec frames .\out.mov .\frames-out --session-id <ID> --json
 
 `codec convert` handles one file at a time: images PNG/JPEG/WebP/GIF (first
 frame) -> PNG/JPEG/WebP; audio WAV/MP3/FLAC (including extended 8/16/24/32-bit)/
-Ogg Opus/Vorbis/HE-AAC ADTS -> WAV/MP3/FLAC/Ogg (Opus or Vorbis via
-`--codec`)/HE-AAC `.aac`. Defaults JPEG 85, Ogg 80, MP3 192, HE-AAC 96;
+Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4 -> WAV/MP3/FLAC/Ogg (Opus or Vorbis via
+`--codec`)/HE-AAC `.aac`/`.m4a`. Defaults JPEG 85, Ogg 80, MP3 192, HE-AAC 96;
 `--quality` only JPEG/Ogg targets, `--bitrate` only MP3/HE-AAC targets,
 `--codec` only Ogg targets; inapplicable flags/pairs fail typed with no
 partial output. Hardware codec framework probe reports `available:false` in CI
@@ -118,7 +118,7 @@ partial output. Hardware codec framework probe reports `available:false` in CI
 falls back byte-identically to software); Ogg Opus/Vorbis encode supported
 (Vorbis mono/stereo; decode 1-8 ch), Ogg WAV decode supports `--stream INDEX`
 or `--serial U32`, MP3 supports CBR/VBR with gapless LAME trim, FLAC supports
-extended 8/16/24/32-bit formats, HE-AAC is v1 ADTS, and `codec frames` decodes all new video
+extended 8/16/24/32-bit formats, HE-AAC is v1 ADTS/M4A/MP4 (no gapless edit-list trim), and `codec frames` decodes all new video
 containers and all animated GIF/WebP frames.
 
 - Use `--anchor-mode pivot` for new layouts: `position` is the pivot location,
@@ -227,7 +227,7 @@ ninocut timeline info --session-id <ID> --json
 - Mastering (M26): `audio master <input> <output> [--config FILE]
   [--target-lufs LUFS] [--ceiling-dbfs DB] [--no-multiband]
   [--output-gain-db DB] --session-id <ID> --json` decodes supported audio
-  (WAV/MP3/FLAC/Ogg/HE-AAC ADTS/containers), applies `MasteringConfig`
+  (WAV/MP3/FLAC/Ogg/HE-AAC ADTS/M4A/MP4/containers), applies `MasteringConfig`
   (3-band multiband compressor -> output gain -> optional target LUFS gain ->
   4x true-peak look-ahead limiter -> safety clamp; default ceiling -1 dBFS,
   lookahead 5 ms, release 80 ms, crossovers 200/2000 Hz, target LUFS optional,

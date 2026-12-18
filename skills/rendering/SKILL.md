@@ -241,7 +241,7 @@ high-bitrate. A 1080p60 10-second final render can be on the order of
   `timeline audio --session-id <ID> --json` (peak/RMS/integrated LUFS/clipping
   and track/clip warnings). Audio assets may be WAV, MP3, FLAC (legacy or
   extended), or Ogg Opus/Vorbis; `audio analyze <FILE>` accepts WAV/MP3/FLAC/
-  Ogg Opus/Vorbis/HE-AAC ADTS and decoded audio from MP4/AVI/WebM/Matroska.
+  Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4 and decoded audio from MP4/AVI/WebM/Matroska.
 - Without `--mastering`, `--normalize-audio --target-lufs -14` is the unchanged
   deterministic **linear scalar gain + peak ceiling** path (ceiling fixed at
   -1 dBFS): computes scalar gain to target, caps it so peak stays <= ceiling,
@@ -460,8 +460,11 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   alpha; single video track no audio). 8-bit 4:2:0 opaque except ProRes 4444;
   bounds <=100000 frames, <=16384 side, 512 MiB (VP8/AV1) or 1 GiB others.
 - `codec heaac <input> <output> [--bitrate KBPS default 96, 8..=192]`: WAV ->
-  HE-AAC v1 ADTS `.aac` (`profile: heaac_v1`) or `.aac` -> WAV; mono/stereo
-  SBR rates 16-96 kHz; probe reports core rate (half SBR output rate).
+  HE-AAC v1 ADTS `.aac` or M4A `.m4a` (`profile: heaac_v1`), or
+  `.aac`/`.m4a`/`.mp4` -> WAV; mono/stereo SBR rates 16-96 kHz subject to
+  `oxideav-aac` band tables; M4A/MP4 use explicit hierarchical SBR ASC and
+  have no gapless edit-list trim; `codec h264 --audio-codec heaac` and render
+  `.mp4 --audio-codec heaac` mux H.264+HE-AAC; probe adds `audio_profile`.
 - `codec ogg <in> <out> [--quality 1..=100 default 80] [--codec opus|vorbis default opus]`:
   WAV -> Ogg Opus (48 kHz 1-8ch; mono/stereo 24-96/32-160 kbps mapping) or
   Ogg Vorbis (mono/stereo 8-192 kHz; `--codec vorbis`); Ogg Opus/Vorbis -> WAV
@@ -488,10 +491,10 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   alpha threshold 128, quantized palette).
 - `codec convert <in> <out> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis]`:
   image inputs PNG/JPEG/WebP/GIF (first frame) -> PNG/JPEG/WebP; audio inputs
-  WAV/MP3/FLAC (including extended)/Ogg Opus/Vorbis/HE-AAC ADTS ->
-  WAV/MP3/FLAC/Ogg (Opus or Vorbis via `--codec`)/HE-AAC `.aac`. Defaults:
-  JPEG 85, Ogg 80, MP3 192, HE-AAC 96. `--quality` only JPEG/Ogg;
-  `--bitrate` only MP3/HE-AAC; `--codec` only Ogg; inapplicable flags fail
+  WAV/MP3/FLAC (including extended)/Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4 ->
+  WAV/MP3/FLAC/Ogg (Opus or Vorbis via `--codec`)/HE-AAC `.aac`/`.m4a`.
+  Defaults: JPEG 85, Ogg 80, MP3 192, HE-AAC 96. `--quality` only JPEG/Ogg;
+  `--bitrate` only MP3/HE-AAC `.aac`/`.m4a`; `--codec` only Ogg; inapplicable flags fail
   typed; payload labels include `aac-he`, `ogg-vorbis`, `ogg-opus`.
 - `codec probe` recognizes PNG/PNG-sequence/GIF/WebP/JPEG/WAV/AVI/MP4/MP3/
   FLAC/AAC-ADTS/Ogg/Ogg Theora/WebM/Matroska/IVF-VP8/IVF-AV1/HEVC/ProRes and
@@ -507,7 +510,7 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   metadata and animate on image nodes at the playhead and timeline image
   clips at source time; finite loops hold the last frame; cache hash includes
   frames/timing. MP3/FLAC/Ogg audio assets work in timeline/`audio analyze`;
-  `audio analyze` also accepts extended FLAC and HE-AAC ADTS files. See
+  `audio analyze` also accepts extended FLAC and HE-AAC ADTS/M4A/MP4 files. See
   `docs/codecs.md`.
 
 ## Output contract and exit codes
