@@ -1,6 +1,6 @@
 ---
 name: ninocut-editor-cli
-description: Authoritative agent manual and zero-trial playbook for NinoCut's AI-agent-first JSON CLI covering sessions, capability discovery and flags metadata, nodes including bulk node import/query and per-node plugin effects, anchor/pivot, text/fonts/user font import and text measurement, animation clips/channels/modifiers/evaluation, full M28 codecs (VP8/AV1/HEVC/ProRes/Theora/HE-AAC/WebP/MP3/FLAC-32/Ogg/music/mastering/hardware-framework), audio effect plugins, persistent plugin state and custom output dimensions, animated image assets, render formats (incl. MOV/OGV/IVF/HEVC)/all-format split/dry-run/mastering/audio-effect, validation, inspection, contact sheets, errors, GPU parity/region/3D counters, performance, cache, and resource limits.
+description: Authoritative agent manual and zero-trial playbook for NinoCut's AI-agent-first JSON CLI covering sessions, capability discovery and flags metadata, nodes including bulk node import/query and per-node plugin effects (keyframed params via generic scalar/bool/color/vec2/vec3 plugin_effect channels), anchor/pivot, text/fonts/user font import and text measurement, animation clips/channels/modifiers/evaluation including generic vec2/vec3 channels, full M28 codecs (VP8/AV1/HEVC/ProRes/Theora/HE-AAC/WebP/MP3/FLAC-32/Ogg/music/mastering/hardware-framework), audio effect plugins, persistent plugin state and custom output dimensions, animated image assets, render formats (incl. MOV/OGV/IVF/HEVC)/all-format split/dry-run/mastering/audio-effect, validation, inspection, contact sheets, errors, GPU parity/region/3D counters including node plugin effects on the GPU path via bounded scratch readback/upload, performance, cache, and resource limits.
 ---
 
 # NinoCut Editor CLI — Authoritative Agent Manual
@@ -103,8 +103,8 @@ Iterate in this order: author -> `project validate --stats` -> `node show/bounds
 | `opacity`, `style.font_size` (>0), `style.letter_spacing`, `corner_radius`, `stroke.width` (>=0), `generic.scalar:*` | scalar | finite number |
 | `visible`, `generic.bool:*` | bool | `true`/`false` (holds earlier value on segments) |
 | `fill_color`, `style.color`, `stroke.color`, `generic.color:*` | color | `#rgb`/`#rgba`/`#rrggbb`/`#rrggbbaa` or JSON `{r,g,b,a}` |
-| `size` | vec2 | `x,y` |
-| `transform.position/rotation/scale` | vec3 | `x,y,z` or `x,y` (z=0) |
+| `size`, `generic.vec2:*` | vec2 | `x,y` or `[x,y]` |
+| `transform.position/rotation/scale`, `generic.vec3:*` | vec3 | `x,y,z`, `[x,y,z]`, or `x,y` (z=0) |
 | `transform` | transform | JSON with optional `position`, `rotation`, `scale`, `anchor` (include all fields you mean) |
 
 ### Decision tree: which codec/command?
@@ -459,11 +459,13 @@ ninocut node plugin-effect list NODE --session-id <ID> --json
 - `--plugin ID`: NodeId grammar (1–128 chars `[A-Za-z0-9._:-]`, no `..`);
   installed/enabled state is checked at dry-run/render/capture/inspect/export,
   not by the edit command.
-- `--params JSON`: static parameter JSON **object** (default `{}`; `null`
-  normalizes to `{}`; non-object fails `invalid_argument`). Compiled with the
-  installed manifest at frame 0; unknown keys/types/bounds fail. Keyframes and
-  animated parameter objects are rejected in node effect v1 (static params
-  only). No extra named inputs or automatic previous/next frames are supplied
+- `--params JSON`: parameter JSON **object** (default `{}`; `null` normalizes
+  to `{}`; non-object fails `invalid_argument`). Initial values compiled with
+  the installed manifest at frame 0; unknown keys/types/bounds fail. Inline
+  keyframe objects (`{"keyframes":[...]}`) are rejected; animate params with
+  scene animation channels `plugin_effect.<index>.<param>` (ADR 0036). Include
+  each animated param key in initial `params`; channels never insert missing
+  keys. No extra named inputs or automatic previous/next frames are supplied
   (required manifest inputs fail typed; optional inputs unavailable; `prev_*`/
   `next_*` sample as 0).
 - `--enabled BOOL`: explicit `true`/`false`, default `true` on add. Disabled
@@ -492,23 +494,66 @@ Scene/rendering: nodes gain additive `plugin_effects: [{plugin, params,
 enabled, padding}]` (scene/project/checkpoint schemas; old scenes unchanged).
 `node show`, `node list`, and `node query` include `plugin_effects` in node
 objects; `node query --has-effects true` matches nodes with built-in or plugin
-effects. On CPU the enabled attachments run after native layer effects in
-declaration order on the layer's per-node scratch region expanded by padding
-(nested groups work; group effects apply to composed children); the plugin
-sees an sRGB premultiplied RGBA8 frame of that region and must return the same
-dimensions. The GPU backend reports `plugin effects require CPU`, so
-`--backend auto`/`gpu` falls back to CPU with an explicit `gpu_cpu_fallback`
-warning (use `--backend cpu` to avoid it; `--strict-warnings` fails on it).
+effects. CPU and GPU both run enabled attachments after native layer effects
+in declaration order on the layer's per-node scratch region expanded by
+padding (nested groups work; group effects apply to composed children); the
+plugin sees an sRGB premultiplied RGBA8 frame of that region and must return
+the same dimensions. On the GPU path (ADR 0037) only the current scratch
+texture region is read back to that shared host frame and the result is
+uploaded back into a same-region GPU texture; renders keep `backend: "gpu"`
+and report no `gpu_cpu_fallback` warning when an adapter is available (WASM
+execution stays CPU-sandboxed inside the host call; `gpu_cpu_fallback` is
+only for genuine GPU errors; missing host/wrong output size/host errors are
+typed render errors, never silently skipped or CPU-retried). Plugin inputs are
+byte-identical across backends and chains match CPU within existing GPU
+tolerance (~6-8 code values); region renders match the full GPU crop exactly.
 One plugin instance is cached per `(plugin, node, enabled slot)`, preserving
 persistent `effect.state_bytes` state across sequential frames within one
-render/capture/inspect/export invocation; enabled node plugin effects disable
-the frame cache. `--split` workers are separate `capture` processes, so each
-chunk starts from fresh zero node-plugin state (state is not shared across
-chunks). `project export-html` loads plugins from the registry
-(`NINOCUT_PLUGIN_ROOT`) and renders them through the CPU plugin host inside
-per-node raster tiles, marking parity `effects` and `effect.plugin` as
+render/capture/inspect/export invocation; animated params compile per frame
+without resetting state. Enabled node plugin effects disable the frame cache.
+`--split` workers are separate `capture` processes, so each chunk starts from
+fresh zero node-plugin state (state is not shared across chunks).
+`project export-html` loads plugins from the registry (`NINOCUT_PLUGIN_ROOT`)
+and renders them through the sandboxed WASM plugin host inside per-node
+raster tiles using sampled animated params (animation metadata comments
+include the channels), marking parity `effects` and `effect.plugin` as
 `raster_fallback`; missing/broken plugins fail typed. Official MainFX/glow
 plugins are not bundled; install explicitly with `plugin install-official`.
+
+**Animating node plugin params (ADR 0036):** keyframe params with scene
+animation channels named `plugin_effect.<index>.<param>` (`<index>` zero-based
+into `node.plugin_effects`; `<param>` manifest identifier
+`[A-Za-z_][A-Za-z0-9_]*` already present as a key in the attachment's
+`params`). Mapping:
+
+| Channel path | Value kind | Manifest param |
+| --- | --- | --- |
+| `generic.scalar:plugin_effect.<i>.<param>` | scalar (number) | `float`, `int` (rounded), or `enum` option index |
+| `generic.bool:plugin_effect.<i>.<param>` | bool | `bool` |
+| `generic.color:plugin_effect.<i>.<param>` | color | `color` (JSON `[r,g,b,a]`, clamped 0..1) |
+| `generic.vec2:plugin_effect.<i>.<param>` | vec2 | `vec2` (JSON `[x,y]`) |
+| `generic.vec3:plugin_effect.<i>.<param>` | vec3 | `vec3` (JSON `[x,y,z]`) |
+
+```pwsh
+ninocut node plugin-effect add box --plugin com.example.glow --params '{"intensity":0.0,"offset":[0,0]}' --session-id <ID> --json
+ninocut animation clip add box --id anim --duration-frames 30 --session-id <ID> --json
+ninocut animation channel add box anim --path generic.scalar:plugin_effect.0.intensity --frame 0 --value 0.0 --session-id <ID> --json
+ninocut animation channel add box anim --path generic.vec2:plugin_effect.0.offset --frame 0 --value "[0,0]" --session-id <ID> --json
+ninocut animation keyframe add box anim --path generic.scalar:plugin_effect.0.intensity --frame 30 --value 1.0 --session-id <ID> --json
+ninocut animation keyframe add box anim --path generic.vec2:plugin_effect.0.offset --frame 30 --value "[12,0]" --session-id <ID> --json
+ninocut render start --session-id <ID> --output frame.png --frame 15 --backend gpu --json
+```
+
+Limits: complex params (`curve`, `gradient`, `lut`, `matrix`, `path`), enum
+option-name keyframes, and `vec4` stay static (animate enum by numeric option
+index). Malformed names, missing/out-of-range indices, absent param keys, and
+non-finite values are ignored deterministically (channels never add keys). The
+host compiles sampled params each apply and validates types/bounds against
+the installed manifest; an invalid animated value fails render with a typed
+`invalid_argument` error naming node id, plugin, and parameter. `--dry-run`
+validates attachments/initial params; frame values are checked at rendered
+frames. `animation evaluate`/`node show --frame` report sampled paths;
+`animation channel set-keyframes` accepts `generic_vec2`/`generic_vec3` paths.
 
 ### Bulk node authoring: `node import` and `node query` (M24)
 
@@ -718,8 +763,8 @@ duration with a hint to extend the clip or move the keyframe.
 | scalar | finite number | e.g. `opacity`, `style.font_size` (>0), `style.letter_spacing`, `corner_radius`, `stroke.width` (>=0), `generic.scalar:*` |
 | bool | `true` or `false` | `visible`, `generic.bool:*`; booleans hold the earlier keyframe until the next keyframe |
 | color | `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, or JSON `{"r":..,"g":..,"b":..,"a":..}` | hex is sRGB converted to linear; JSON color is native linear |
-| vec2 | `x,y` | `size` (W,H); JSON points also accept object/array |
-| vec3 | `x,y,z` or `x,y` (z=0) | `transform.position`, `.rotation`, `.scale` |
+| vec2 | `x,y` or `[x,y]` | `size` (W,H), `generic.vec2:*`; JSON points also accept object/array |
+| vec3 | `x,y,z`, `[x,y,z]`, or `x,y` (z=0) | `transform.position`, `.rotation`, `.scale`, `generic.vec3:*` |
 | transform | JSON object with optional `position`, `rotation`, `scale`, `anchor` | omitted fields take identity defaults (position 0, rotation 0, scale 1, anchor 0) — include all fields you mean |
 
 ### Property paths
@@ -742,8 +787,11 @@ duration with a hint to extend the clip or move the keyframe.
 | `stroke.color` | color | solid stroke color |
 
 Generic paths: `generic.scalar:<name>`, `generic.color:<name>`,
-`generic.transform:<name>`, `generic.bool:<name>` (underscore/hyphen prefix
-aliases such as `generic_bool:NAME` are accepted). Compatibility names that
+`generic.transform:<name>`, `generic.bool:<name>`, `generic.vec2:<name>`,
+`generic.vec3:<name>` (underscore/hyphen prefix aliases such as
+`generic_bool:NAME`, `generic_vec2:NAME`/`generic-vec2:NAME`,
+`generic_vec3:NAME`/`generic-vec3:NAME` are accepted; serde channel tags are
+`generic_vec2`/`generic_vec3`). Compatibility names that
 must keep working: `generic.scalar:stroke.width`,
 `generic.color:stroke.color`, `generic.scalar:mask.<id>.invert` (values >= 0.5
 mean true), and `mask.<id>.enabled` (as `generic.bool:mask.<id>.enabled`).
@@ -756,6 +804,12 @@ Documented generic names from ADR 0013:
 - Effects: `effect.<index>.radius` (blur/glow), `.blur` (shadow),
   `.intensity` (glow), `.color` (glow/shadow), `.offset_x`/`.offset_y`
   (shadow), `.brightness`/`.contrast`/`.saturation` (color_adjust).
+- Node plugin effects (ADR 0036): `generic.scalar:plugin_effect.<i>.<param>`
+  (float/int/enum index), `generic.bool:`, `generic.color:`, `generic.vec2:`,
+  `generic.vec3:` update node attachment params (key must exist in `params`;
+  complex/enum-name/vec4 static; missing indices/params ignored; invalid
+  values typed render error naming node/plugin/param). See the Node plugin
+effects section for examples.
 
 Unknown generic names remain inert in the engine; typed paths are preferred.
 
@@ -948,7 +1002,7 @@ once in the parent after merging raw frames, so custom dimensions work.
 | `--audio-effect-plugin ID [--audio-effect-params JSON] [--audio-effect-preset NAME]` | Apply installed v3 audio plugin once in the parent to prepared render audio after mixing and before normalize/mastering; MP4/WebM with audio only; silent formats/missing audio/wrong-media/disabled/missing plugins fail typed; dry-run validates plugin/params/input; split applies once; summary adds `audio.plugin {plugin_id, frames, channels, sample_rate, fuel_used}`; dry-run `audio_plan` adds `plugin`/`plugin_preset` |
 | `--video-codec auto|vp8|av1` | Render video codec override; default `auto` per extension; `vp8`/`av1` valid only for `.ivf` output |
 | `--target-lufs <LUFS>` | Target loudness for normalization/mastering, default `-14`, valid `-70..=-5`; requires `--normalize-audio` or `--mastering` |
-| `--backend auto|cpu|gpu` | `cpu` is the deterministic reference; `auto` tries GPU then CPU; GPU renders the full 2D feature set without `gpu_cpu_fallback` for native content (explicit fallback only on adapter/resource/validation errors or CPU-only per-node WASM plugin effects) |
+| `--backend auto|cpu|gpu` | `cpu` is the deterministic reference; `auto` tries GPU then CPU; GPU renders the full 2D feature set (including node plugin effects via bounded scratch-region readback/upload) without `gpu_cpu_fallback` for supported content (explicit fallback only on adapter/resource/validation errors) |
 | `--audio WAV` | External PCM16 WAV soundtrack for MP4 or WebM; replaces automatic timeline audio mix when supplied (rejected for `.gif`, `.png`, `.jpg`/`.jpeg`, `.webp`) |
 | `--split N` (alias `--split-jobs`) | N parallel worker processes (2-32) for all render formats; workers render raw source frames, parent merges in order, applies any `--effect-plugin` once in the parent, and performs target encode; requires >=N frames; incompatible with `--clip` |
 | `--clip ID` | Render one timeline clip (range relative to the clip); not with `--split` |
@@ -1075,8 +1129,16 @@ palette; WebP lossless still) are in `docs/codecs.md` and `codec capabilities
 **GPU parity and partial rendering**: GPU uses wgpu with `RGBA16F`
 intermediates and final sRGB; it supports gradients, paths, masks,
 blur/shadow/glow/color adjust (including nested effects/groups/masks),
-non-normal blends, clips, groups, opacity, and images without
-`gpu_cpu_fallback` (text glyphs are rasterized on CPU into an image layer).
+non-normal blends, clips, groups, opacity, images, and node plugin effects
+without `gpu_cpu_fallback` (text glyphs are rasterized on CPU into an image
+layer). Node plugin effects keep the GPU path: only the layer's bounded
+scratch region is read back to the shared sRGB premultiplied RGBA8 host frame
+and the result is uploaded back into a same-region GPU texture (`backend`
+stays `gpu`, no fallback warning; WASM execution stays CPU-sandboxed, host
+errors/`missing host`/wrong output size are typed errors). Plugin inputs are
+byte-identical across backends; chains match CPU within existing GPU
+tolerance (~6-8 code values); GPU region render matches the full GPU crop
+exactly (readback/upload bounded to the scratch region).
 Explicit fallback occurs only for adapter limits/data-texture sizes/>64
 masks/target limits/GPU validation errors. GPU output is fixed-adapter/driver
 deterministic but may differ from CPU by ~6-8 8-bit code values. Partial
@@ -1700,10 +1762,11 @@ ninocut checkpoint create --label before-grade --session-id <ID> --json
 The CPU backend renders offscreen effects (blur, shadow, glow, color adjust)
 on **bounded regions** derived from content bounds plus effect reach, with
 byte-identical output. The 2D GPU backend now supports gradients, paths,
-masks, effects, non-normal blends, clips, groups, and opacity over RGBA16F
-intermediates **without** `gpu_cpu_fallback`; fallback is explicit only for
-genuinely unsupported adapter limits/data textures/>64 masks/target limits or
-GPU validation errors. GPU output is fixed-adapter/driver deterministic but
+masks, effects, non-normal blends, clips, groups, opacity, and node plugin
+effects (bounded scratch-region readback/upload, no fallback warning) over
+RGBA16F intermediates **without** `gpu_cpu_fallback`; fallback is explicit
+only for genuinely unsupported adapter limits/data textures/>64 masks/target
+limits or GPU validation errors. GPU output is fixed-adapter/driver deterministic but
 may differ from CPU by ~6-8 8-bit code values. Partial dirty-region rendering
 supports effects/masks/clips/groups without unconditional full-frame fallback:
 CPU region render is byte-identical inside the dirty rect (which expands by
@@ -1724,7 +1787,8 @@ required GPU smoke tests.
 | Situation | Basis | Guidance |
 | --- | --- | --- |
 | Small layer blur/glow/shadow/color adjust | Verified in code/tests: bounded CPU effect region + byte-identical parity tests | Cost scales with content bounds + reach, not the whole frame; still one pass per effect layer. |
-| GPU with gradients/masks/text/effects/blends | Verified renderer behavior: full 2D native support without `gpu_cpu_fallback`; per-node WASM plugin effects are CPU-only and report `gpu_cpu_fallback` | Fixed adapter/driver deterministic within ~6-8 code values of CPU; use `--backend cpu` for byte-reference claims. |
+| GPU with gradients/masks/text/effects/blends | Verified renderer behavior: full 2D support including node plugin effects via bounded scratch readback/upload without `gpu_cpu_fallback` (`backend` stays `gpu`) | Fixed adapter/driver deterministic within ~6-8 code values of CPU; use `--backend cpu` for byte-reference claims. |
+| Per-node WASM plugin effects | Verified host call on bounded node scratch region with padding on both CPU and GPU; GPU reads back/uploads only the scratch region and region render matches full GPU crop exactly | Shared byte-identical host frame conversion; chains match CPU within ~6-8 code values; state cached per node/effect across sequential frames (`--split` fresh per chunk); keyframed params compile per frame. |
 | Partial dirty-region re-render | Verified CPU region parity; 2D GPU region-sized resources/readback with bounded effect scratch | CPU/GPU byte-identical inside dirty rect when it covers effect reach; GPU avoids full-frame work except nested full-target effect scratch. |
 | Many small glow layers (e.g. 28) | Guidance (no timing benchmark claimed here) | Replace decorative glows with radial-gradient ellipses + `--blend-mode add`; reserve real glow for hero elements; merge layers where possible; parallelize with `--split` only with enough RAM/CPU. |
 | Full-frame large blur/glow | Guidance | Reach is target-sized; lower resolution (`--quality preview/draft`, `--width/--height`), keep radius <= 128 px (larger clamps with warning), split work. |

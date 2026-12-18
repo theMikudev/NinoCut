@@ -1059,6 +1059,11 @@ ninocut render start project.json --output out.mp4 --frames 1:30 `
   --session-id <ID> --json
 ```
 
+This inline `--effect-params` keyframe form applies to global `--effect-plugin`
+renders. Node plugin effects reject inline keyframe objects in their `params`
+and instead animate parameters through scene animation channels (see
+"Node plugin effects" in section 5).
+
 #### HDR output (`rgba32f`)
 
 A manifest with `"output": {"formats": ["rgba32f"], "dimensions": "same"}`
@@ -1326,26 +1331,58 @@ ninocut node plugin-effect remove title --index 0 --session-id <ID> --json
   0, rounded up to whole pixels for the bounded effect region and clamped to
   the target). `update` requires at least one field and preserves the rest;
   indexes are zero-based.
-- **Runtime limits (node effect v1):** static params only — keyframe/animated
-  param objects are rejected; no extra named inputs or automatic
-  previous/next frames are supplied (required manifest inputs fail typed,
-  optional inputs are unavailable); the plugin must be an image plugin and
-  return RGBA8 at the same region dimensions (audio plugins, RGBA32F output,
-  and custom-sized output that changes the region dimensions are rejected).
-  Params are compiled with the installed manifest at frame 0.
-- **Execution and state:** node plugin effects execute on the CPU after native
-  layer effects in declaration order on the layer's offscreen region expanded
-  by padding (nested groups work). The GPU backend explicitly defers to the
-  CPU reference with a `gpu_cpu_fallback` warning. One plugin instance is
-  cached per `(plugin, node, effect slot)`, preserving persistent state across
-  sequential frames within one render/capture/inspect/export invocation;
-  `--split` workers are separate `capture` processes and start fresh state per
-  chunk. Enabled node plugin effects disable the frame cache and are validated
-  by `--dry-run` as well as render/capture/inspect/`project export-html`
-  (missing/disabled plugins, wrong media, bad params/padding, and ABI mismatch
-  fail typed with the node id). HTML export marks them as the
-  `effect.plugin` `raster_fallback` feature rendered inside the per-node PNG
-  tile.
+- **Runtime limits (node effect):** inline keyframe/animated param objects
+  are rejected; no extra named inputs or automatic previous/next frames are
+  supplied (required manifest inputs fail typed, optional inputs are
+  unavailable); the plugin must be an image plugin and return RGBA8 at the
+  same region dimensions (audio plugins, RGBA32F output, and custom-sized
+  output that changes the region dimensions are rejected). Initial params are
+  compiled with the installed manifest at frame 0.
+- **Animated params (ADR 0036):** animate node plugin effect params with scene
+  animation generic channels `plugin_effect.<index>.<param>` — zero-based
+  index into the node's `plugin_effects` array and a manifest param identifier
+  `[A-Za-z_][A-Za-z0-9_]*` whose key already exists in the attachment's
+  `params` object. Supported channels: `generic.scalar:` (JSON number for
+  `float`, `int` rounded on compile, or `enum` option index), `generic.bool:`
+  (`bool`), `generic.color:` (`[r,g,b,a]`, finite components clamped 0..1 for
+  `color`), `generic.vec2:` (`[x,y]` for `vec2`), and `generic.vec3:`
+  (`[x,y,z]` for `vec3`). Complex params (`curve`, `gradient`, `lut`,
+  `matrix`, `path`), enum option-name keyframes, and `vec4` remain static.
+  Missing indices/param keys, malformed names, and non-finite values are
+  ignored deterministically. The CLI plugin host compiles the sampled params
+  JSON on each apply (caching only the last serialized JSON and compiled bytes
+  per `(plugin, node, effect slot)`), so invalid animated values (wrong type
+  or manifest bounds) fail render with a typed error naming the node id,
+  plugin, and parameter. State cache per plugin/node/effect is preserved
+  across sequential frames; animated params never reset it. Example:
+  `ninocut animation channel add box anim --path generic.vec2:plugin_effect.0.offset --frame 0 --value "[0,0]"`
+  and `ninocut animation keyframe add box anim --path generic.scalar:plugin_effect.0.intensity --frame 30 --value 1.0`
+  (see `docs/editor-cli.md`).
+- **Execution and state:** both renderers call the same sandboxed WASM host
+  after native layer effects in declaration order on the layer's bounded
+  scratch region expanded by padding (nested groups work; group effects
+  apply to composed children). The CPU backend converts the scratch frame to
+  sRGB premultiplied RGBA8 and back. The GPU backend executes node plugin
+  effects on the GPU path (ADR 0037): only the current scratch texture region
+  is read back, converted with the shared CPU-identical helper, passed to the
+  host, dimension-checked (typed error on mismatch), converted back, and
+  uploaded into a same-region GPU texture so the rest of the effect chain and
+  compositing stay on GPU. Renders keep `backend: "gpu"` with no
+  `gpu_cpu_fallback` warning when an adapter is available; WASM execution
+  itself remains CPU-sandboxed inside the host call. Region renders only
+  read back/upload the scratch region and match the full GPU crop exactly;
+  plugin inputs are byte-identical across backends and native+plugin chains
+  match CPU within existing GPU tolerance (~6–8 code values). One plugin
+  instance is cached per `(plugin, node, effect slot)`, preserving persistent
+  state across sequential frames within one render/capture/inspect/export
+  invocation; `--split` workers are separate `capture` processes and start
+  fresh state per chunk. Enabled node plugin effects disable the frame cache
+  and are validated by `--dry-run` as well as
+  render/capture/inspect/`project export-html` (missing/disabled plugins,
+  wrong media, bad params/padding, and ABI mismatch fail typed with the node
+  id). HTML export marks them as the `effect.plugin` `raster_fallback` feature
+  rendered inside the per-node PNG tile using the sampled animated params and
+  reports the channels in animation metadata.
 
 ## 6. Local testing with NinoCut
 
@@ -1608,9 +1645,11 @@ available offline.
   state is bounded by manifest `effect.state_bytes` (max 1 MiB), allocated
   and freed in the documented reverse order, and only retained after a
   successful guest result; node plugin effects are validated scene
-  attachments executed only through the CPU plugin host with bounded padding
-  (0..=1024 target pixels), static JSON params, and typed errors instead of
-  silent skips.
+  attachments executed only through the sandboxed WASM plugin host with
+  bounded padding (0..=1024 target pixels), JSON object params (initial and
+  per-frame animated values validated against the manifest via scene generic
+  channels; complex params static), bounded scratch-region readback/upload on
+  the GPU path without CPU fallback, and typed errors instead of silent skips.
 - Installation and updates validate individual `ninocut.plugin/v2`/`v3`
   manifests or `ninocut.plugin-suite/v1` suite manifests (including nested
   effect manifests, unique ids/assets, safe `.wasm` asset basenames, and safe
@@ -1693,5 +1732,5 @@ available offline.
 | `--effect-input` rejected | Name must match a declared v3 `effect.inputs` entry; image roles decode the first frame, data roles are capped at 16 MiB; previous/next frame roles are auto-supplied from the render sequence when omitted. |
 | Plugin fails to load/run | Confirm the builder produced `plugin.wasm` from the current sources, install/enable it locally, inspect the typed CLI error, and check the schema/ABI pairing (`v3` + `process_v2`, `v2` + `process`) and parameter/input/dimension limits. |
 | `invalid_metadata ... state_bytes` / state DSL diagnostic | `effect.state_bytes` is v3-only, 0..=1048576, and must exactly equal `4 * total floats` of all `state NAME[SIZE];` arrays (missing declaration or mismatch in either direction fails). `state` sizes are integer literals 1..=4096, max 32 arrays / 65536 total floats, names unique across buffers/state. |
-| Node plugin effect fails at dry-run/render | The attachment needs an installed, enabled image plugin (v3 ABI v2 or legacy v2 ABI v1), static JSON object params matching the manifest (no keyframes), padding 0..=1024, and RGBA8 output at the region size; required extra inputs/prev-next are not supplied to node effects. GPU renders fall back to CPU with `gpu_cpu_fallback`; use `--backend cpu` to avoid the warning. |
+| Node plugin effect fails at dry-run/render | The attachment needs an installed, enabled image plugin (v3 ABI v2 or legacy v2 ABI v1), JSON object params matching the manifest (no inline `keyframes` objects; animate via scene `plugin_effect.<index>.<param>` generic channels and include the param key in initial `params`), padding 0..=1024, and RGBA8 output at the region size; required extra inputs/prev-next are not supplied to node effects. Invalid animated values fail render typed with node/plugin/param. GPU renders keep the GPU path via bounded scratch readback/upload without `gpu_cpu_fallback`. |
 | Want official effects (glow, drop shadow, ...) | They are not bundled. Run `ninocut plugin install-official --dry-run --json` to inspect counts/size, then `ninocut plugin install-official --json`, or install one plugin with `plugin marketplace-install NinoCut-MainFX --plugin ID`. |

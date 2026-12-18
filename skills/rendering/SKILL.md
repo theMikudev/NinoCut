@@ -1,6 +1,6 @@
 ---
 name: ninocut-rendering
-description: Render NinoCut projects to PNG/JPEG/MP4/WebM/GIF/WebP/MOV/OGV/IVF/HEVC with the correct backend, codec limits, dry-run planning, quality/bitrate/encoding/audio-effect-plugin controls, v3 custom-sized effect plugin output/bounds, strict warnings, linear normalization and dynamic mastering, all-format split workers, animated image assets, full 2D GPU parity with region-sized dirty rendering, 3D GPU visibility counters, Linux lavapipe/Windows WARP CI, font/user-font environment, bounded-effect/partial-region performance guidance, frame cache, and resource limiter behavior.
+description: Render NinoCut projects to PNG/JPEG/MP4/WebM/GIF/WebP/MOV/OGV/IVF/HEVC with the correct backend, codec limits, dry-run planning, quality/bitrate/encoding/audio-effect-plugin controls, v3 custom-sized effect plugin output/bounds, strict warnings, linear normalization and dynamic mastering, all-format split workers, animated image assets, full 2D GPU parity including node plugin effects via bounded scratch readback/upload with region-sized dirty rendering, 3D GPU visibility counters, Linux lavapipe/Windows WARP CI, font/user-font environment, bounded-effect/partial-region performance guidance, frame cache, and resource limiter behavior.
 ---
 
 # NinoCut Rendering
@@ -122,9 +122,21 @@ trial and error.
   The 2D GPU path renders the complete display list (gradients, paths, masks,
   HTML/CSS parse effects (`html_parse`: blur/shadow/glow/color adjust)
   including nested masks/groups/effects,
-  non-normal blends, clips, groups, opacity, images; text glyphs are rasterized
-  CPU-side into an image layer) over linear `RGBA16F` intermediates without
-  `gpu_cpu_fallback`. Explicit CPU fallback with `gpu_cpu_fallback` happens
+  non-normal blends, clips, groups, opacity, images, and per-node WASM plugin
+  effects; text glyphs are rasterized CPU-side into an image layer) over
+  linear `RGBA16F` intermediates without `gpu_cpu_fallback`. Node plugin
+  effects stay on the GPU path (ADR 0037): after native layer effects, only
+  the layer's bounded scratch texture region is read back to the shared sRGB
+  premultiplied RGBA8 host frame, passed to the sandboxed WASM host (WASM
+  execution remains CPU-sandboxed), dimension-checked, converted back, and
+  uploaded into a same-region GPU texture so remaining effects/compositing
+  stay on GPU. Renders report `backend: "gpu"` with no `gpu_cpu_fallback`
+  warning when an adapter is available; missing host, wrong output size, and
+  host errors are typed errors (never silently skipped or CPU-retried). Region
+  renders read back/upload only the scratch region and match the full GPU
+  render crop exactly; plugin inputs are byte-identical across backends and
+  native+plugin chains match CPU within the existing GPU tolerance (tests use
+  up to 8 code values). Explicit CPU fallback with `gpu_cpu_fallback` happens
   only when the GPU backend returns an explicit GPU error for genuinely
   unsupported adapter limits/data-texture sizes (>64 masks on a layer, huge
   gradient-stop/path-segment/mask tables, target exceeding adapter limit) or
@@ -141,8 +153,11 @@ trial and error.
   text, native linear/radial gradients, node masks, static HTML
   backgrounds/text, transforms, opacity, blend modes, blur/shadow/glow/color
   adjust, all animation paths (including typed `style.*`, `size`,
-  `corner_radius`, `stroke.*`), channel modifiers, PNG alpha, and deterministic
-  48 kHz stereo timeline audio mixing (WAV/MP3/FLAC/Ogg Opus/Vorbis assets).
+  `corner_radius`, `stroke.*`, generic `vec2`/`vec3` channels, and keyframed
+  node plugin effect params via `plugin_effect.<index>.<param>` generic
+  scalar/bool/color/vec2/vec3 channels), channel modifiers, PNG alpha, and
+  deterministic 48 kHz stereo timeline audio mixing (WAV/MP3/FLAC/Ogg
+  Opus/Vorbis assets).
 - Not native browser parity: HTML CSS transforms/animations are documented
   subsets; embedded JavaScript was removed; 3D Mesh3D composites as an image
   layer; see `html-scenes` and `3d-scenes` skills for limits and warnings.
@@ -295,11 +310,13 @@ approx #bcbcbc. Use explicit dark hex colors or lower alpha.
 CPU offscreen HTML/CSS parse effects (`html_parse`: blur, shadow, glow, color adjust) operate on
 **bounded regions** = content bounds + effect reach, rather than full
 target-sized buffers; parity tests verify byte-identical output. The 2D GPU
-path handles gradients, paths, masks, effects, blends, clips, and groups
-without `gpu_cpu_fallback` (explicit fallback only on adapter limits, >64
+path handles gradients, paths, masks, effects, blends, clips, groups, and
+node plugin effects without `gpu_cpu_fallback` (GPU plugin effects use bounded
+scratch-region readback/upload around the sandboxed host call; `backend` stays
+`gpu`, no full CPU fallback; explicit fallback only on adapter limits, >64
 masks, huge data textures, target-limit/GPU validation errors; uses RGBA16F
 intermediates, fixed adapter/driver deterministic, ~6-8 code values from
-CPU). Partial dirty-region re-render supports effects/masks/clips/groups: CPU
+CPU; plugin inputs byte-identical across backends). Partial dirty-region re-render supports effects/masks/clips/groups: CPU
 region path is byte-identical inside the dirty rect (expanded by effect
 reach). The 2D GPU region path renders the requested rectangle into
 region-sized canvas/intermediate/final/readback resources with bounded effect
@@ -314,7 +331,8 @@ WARP and Linux Mesa lavapipe (`NINOCUT_REQUIRE_GPU=1` + required smoke tests).
 | Situation | Basis | Guidance |
 | --- | --- | --- |
 | Small layer blur/glow/shadow/color adjust | Verified in code/tests (bounded region, byte-identical parity) | Cost tracks content bounds + reach, not full frame; still a pass per effect layer |
-| GPU with gradients/masks/paths/effects/blends | Verified renderer behavior | Full 2D support without `gpu_cpu_fallback`; use `--backend cpu` for byte-reference claims |
+| GPU with gradients/masks/paths/effects/blends | Verified renderer behavior | Full 2D support including node plugin effects (bounded scratch readback/upload, `backend` stays `gpu`) without `gpu_cpu_fallback`; use `--backend cpu` for byte-reference claims |
+| Per-node WASM plugin effects | Verified host application on bounded node scratch region with padding; CPU/GPU paths share conversion helpers; GPU region render matches full GPU crop exactly | Keyframed params via `plugin_effect.<index>.<param>` generic scalar/bool/color/vec2/vec3 channels; state cached per node/effect across sequential frames (`--split` fresh per chunk) |
 | Partial dirty-region re-render | Verified CPU region parity; 2D GPU region-sized resources/readback with bounded effect scratch | CPU/GPU byte-identical if dirty covers effect reach; GPU avoids full-frame work except nested full-target effect scratch |
 | 28 small glow layers | Guidance (no timing benchmark claimed here) | Replace decorative glows with radial gradient ellipses + `--blend-mode add`; reserve real glow for hero elements; merge layers; use `--split` with sufficient RAM/CPU |
 | Full-frame large blur/glow | Guidance | Reach is target-sized; lower output resolution/`--quality preview|draft`; keep radius <= 128 px (larger clamps with warning) |

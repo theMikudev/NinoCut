@@ -388,7 +388,8 @@ a single-frame or random-frame call starts from fresh zero state. The CLI
 already applies post-render `--effect-plugin` calls sequentially in frame
 order (including `--split`, where the effect runs once in the parent). Node
 plugin effects cache one instance per `(plugin, node, effect)` for sequential
-frames within one render/capture/export invocation, and `--split` workers are
+frames within one render/capture/export invocation (their sampled params are
+compiled per frame without resetting that state), and `--split` workers are
 separate `capture` processes that start fresh state in each chunk.
 
 ### Host API and limits
@@ -804,9 +805,29 @@ entries; `node plugin-effect add/update/remove/list` manages them (full CLI
 flags and payloads are in `docs/editor-cli.md`).
 
 - **Params:** `params` must be a JSON object (JSON `null` normalizes to
-  `{}`) and is compiled with the installed manifest at frame 0 with no
-  preset. Keyframe animation objects are rejected: node effect v1 supports
-  static params only. Unknown keys/types/bounds fail typed.
+  `{}`); initial values are compiled with the installed manifest at frame 0
+  with no preset. Inline keyframe objects (`{"keyframes":[...]}`) are
+  rejected; animate parameters through scene animation generic channels
+  instead (see Animation below). Unknown keys/types/bounds fail typed.
+- **Animation (ADR 0036):** node plugin effect params can be keyframed with
+  scene animation channels named `plugin_effect.<index>.<param>` (zero-based
+  index into the node's `plugin_effects` array; `<param>` is a manifest param
+  identifier `[A-Za-z_][A-Za-z0-9_]*`; the key must already exist in the
+  attachment's `params` object). Supported channel/value mappings:
+  `generic.scalar:` for `float`, `int` (rounded on compile), or `enum`
+  option index (finite number); `generic.bool:` for `bool`; `generic.color:`
+  for `color` (`[r,g,b,a]`, finite components clamped 0..1); `generic.vec2:`
+  for `vec2` (`[x,y]`); `generic.vec3:` for `vec3` (`[x,y,z]`). Complex
+  params (`curve`, `gradient`, `lut`, `matrix`, `path`), enum option-name
+  keyframes, and `vec4` remain static. Sampling replaces the param JSON value
+  on the cloned node before display-list mapping/HTML export; malformed names,
+  missing indices/param keys, and non-finite values are ignored
+  deterministically. The host compiles the sampled params JSON on each effect
+  apply (caching only the last serialized JSON and compiled bytes per
+  `(plugin, node, effect index)`), so invalid animated values (type or
+  manifest bounds) fail render with a typed error naming the node id, plugin,
+  and parameter. Persistent state stays cached per `(plugin, node, effect
+  index)` across sequential frames; animated params do not reset it.
 - **Enabled and padding:** disabled attachments are skipped. `padding` is a
   finite target-pixel reach in `0..=1024` (default 0); it expands the node's
   bounded effect region by the rounded-up pixel reach (clamped to the target)
@@ -822,26 +843,40 @@ flags and payloads are in `docs/editor-cli.md`).
   that changes the region dimensions are rejected with typed errors. The host
   validates params and dimensions; the renderer requires the returned frame
   to match the region.
-- **Execution:** plugin effects are CPU WASM. On the CPU backend they run
-  after native layer effects in declaration order on the layer's offscreen
-  scratch region (content bounds plus padding, bounded by the target; nested
-  groups work, and group effects apply to composed children). The GPU backend
-  reports `RenderError::Gpu("plugin effects require CPU")`, which triggers
-  the normal explicit GPU-to-CPU fallback with a `gpu_cpu_fallback` warning
-  and correct CPU output. Passing no plugin host when a display list has
-  plugin effects is a typed error (never silently skipped). Scenes with
-  enabled node plugin effects disable the frame cache so sequential state is
+- **Execution:** WASM execution remains a CPU sandbox; both renderers call
+  the same `PluginEffectHost` after native layer effects in declaration order
+  on the layer's bounded scratch region (content bounds plus padding, clamped
+  to the target; nested groups work and group effects apply to composed
+  children). The CPU backend converts the scratch region to an sRGB
+  premultiplied RGBA8 frame and back. The GPU backend stays on the GPU path
+  (ADR 0037): it reads back only the current scratch texture region into that
+  same CPU-identical host frame (shared conversion helper in `ninocut-render`),
+  calls the host, requires the returned frame to match the region dimensions
+  (typed `RenderError::Invalid` otherwise), converts it back, and uploads it
+  into a same-region GPU texture so subsequent native/plugin effects and
+  compositing stay on GPU. With an adapter available, renders with node plugin
+  effects report `backend: "gpu"` and no `gpu_cpu_fallback` warning;
+  `gpu_cpu_fallback` remains for genuine GPU errors only, and host errors are
+  never retried on CPU. Passing no plugin host when a display list has plugin
+  effects is a typed error (never silently skipped). Region rendering reads
+  back/uploads only the scratch region and matches the full GPU render crop
+  byte-for-byte on a fixed adapter; plugin inputs are byte-identical across
+  backends, and native+plugin chains match the CPU reference within the
+  existing GPU tolerance (about 6–8 code values). Scenes with enabled node
+  plugin effects disable the frame cache so sequential state is
   deterministic.
 - **Persistent state:** each `(plugin id, node id, effect slot)` gets one
   cached instance per host, so stateful plugins see sequential frames in
-  order within one render/capture/inspect/export invocation. State is reset on
-  a new CLI invocation; `--split` workers run separate `capture` processes
-  and each chunk starts from fresh zero state (state is not shared across
-  chunks).
+  order within one render/capture/inspect/export invocation; animated params
+  are compiled per frame without resetting cached state. State is reset on a
+  new CLI invocation; `--split` workers run separate `capture` processes and
+  each chunk starts from fresh zero state (state is not shared across chunks).
 - **CLI validation and HTML export:** `--dry-run`, render, capture, inspect,
   and `project export-html` load and validate enabled node plugin effects up
-  front (missing/disabled/audio plugins, bad params, padding, ABI mismatch,
-  and load errors fail typed with the node id). HTML export evaluates
-  node plugin effects through the CPU plugin host inside the per-node raster
-  tile and reports `effects` and `effect.plugin` as `raster_fallback`
-  parity features.
+  front (missing/disabled/audio plugins, bad initial params, padding, ABI
+  mismatch, and load errors fail typed with the node id); animated values are
+  validated when the host compiles each rendered frame's params. HTML export
+  evaluates node plugin effects through the sandboxed WASM plugin host inside
+  the per-node raster tile using the sampled node state (animated params apply
+  to tiles and animation metadata) and reports `effects` and `effect.plugin`
+  as `raster_fallback` parity features.

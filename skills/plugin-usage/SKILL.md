@@ -250,16 +250,17 @@ merging raw frames, supporting custom output dimensions) and remains
 incompatible with `--clip`; single-frame PNG/JPEG/WebP fail typed
 frame-count error. Plugins are
 session-scoped (not global). The 2D GPU backend supports the full native display
-list (including native effects and `--effect-plugin`) without
-`gpu_cpu_fallback`; explicit fallback is only for adapter limits/GPU
-validation errors and CPU-only per-node WASM plugin effects (`plugin effects
-require CPU`), and rendered frames with `--effect-plugin` still report
-warnings normally.
+list (including native effects, `--effect-plugin`, and node plugin effects)
+without `gpu_cpu_fallback`; explicit fallback is only for adapter limits/GPU
+validation errors, and rendered frames with `--effect-plugin` still report
+warnings normally. Node plugin effects stay on the GPU path via bounded
+scratch-region readback/upload around the host call (WASM still executes in
+the CPU sandbox; no full CPU fallback warning).
 
-**Node plugin effects (per-node image plugins, ADR 0035):** attach installed
-image plugins (v3 image ABI v2 or legacy v2 image ABI v1) to a scene node with
-`node plugin-effect add/update/remove/list` (session-required; add/update/
-remove are mutating atomic writes, list is non-mutating; the
+**Node plugin effects (per-node image plugins, ADR 0035/0036/0037):** attach
+installed image plugins (v3 image ABI v2 or legacy v2 image ABI v1) to a scene
+node with `node plugin-effect add/update/remove/list` (session-required;
+add/update/remove are mutating atomic writes, list is non-mutating; the
 node object carries additive `plugin_effects: [{plugin, params, enabled,
 padding}]`):
 ```pwsh
@@ -268,28 +269,52 @@ ninocut node plugin-effect update NODE --index 0 [--plugin ID] [--params JSON] [
 ninocut node plugin-effect remove NODE --index 0 --session-id <ID> --json
 ninocut node plugin-effect list NODE --session-id <ID> --json
 ```
-`--plugin` must be NodeId grammar; `--params` is a static JSON object
-(default `{}`; `null` normalizes to `{}`, non-object fails); `--enabled`
-defaults true; `--padding` is finite target pixels 0..=1024 (default 0,
-expands node scratch region, rounded up, clamped to target, included in bounds).
-`update` requires at least one field and preserves others; zero-based
-`--index`; unknown node/index `not_found`. Node effect v1 supports static
-params only (keyframes rejected), supplies no extra inputs or prev/next frames
-(required inputs fail typed; optional unavailable/`prev_*`/`next_*` 0), and
-requires image media + RGBA8 same-size output (audio, ABI mismatch, RGBA32F,
-resized output rejected typed with node id). Attachments run on CPU after
-native layer effects in declaration order over the node's padded scratch region
-(groups/nested groups work); the GPU backend defers with `gpu_cpu_fallback`
-(`plugin effects require CPU`), so use `--backend cpu` to avoid the warning.
-Each `(plugin, node, enabled slot)` caches one `WasmEffect` so persistent
-state carries across sequential frames in one render/capture/inspect/export
-invocation; enabled node plugin effects disable the frame cache; `--split`
-workers are separate `capture` processes and start fresh state per chunk.
-`--dry-run`, render, capture, inspect, and `project export-html` validate
-enabled attachments up front (missing/disabled/audio plugins, bad params,
-padding, ABI fail typed). HTML export loads plugins from `NINOCUT_PLUGIN_ROOT`
-and renders them with the CPU plugin host inside per-node raster tiles,
-reporting parity `effects` and `effect.plugin` as `raster_fallback`.
+`--plugin` must be NodeId grammar; `--params` is a JSON object
+(default `{}`; `null` normalizes to `{}`, non-object fails) holding initial
+values; `--enabled` defaults true; `--padding` is finite target pixels
+0..=1024 (default 0, expands node scratch region, rounded up, clamped to
+target, included in bounds). `update` requires at least one field and
+preserves others; zero-based `--index`; unknown node/index `not_found`.
+Inline keyframe objects in `params` are rejected; animate params with scene
+animation generic channels `plugin_effect.<index>.<param>` (param key must
+already exist in `params`): `generic.scalar:` for float/int/enum option index,
+`generic.bool:` for bool, `generic.color:` for color (`[r,g,b,a]` clamped
+0..1), `generic.vec2:` for vec2 (`[x,y]`), `generic.vec3:` for vec3
+(`[x,y,z]`). Complex params (`curve`, `gradient`, `lut`, `matrix`, `path`),
+enum option-name keyframes, and `vec4` stay static; malformed names, missing
+indices/param keys, and non-finite values are ignored deterministically. The
+host compiles sampled params per frame and validates manifest types/bounds;
+invalid animated values fail render typed naming node/plugin/param. Example:
+```pwsh
+ninocut node plugin-effect add box --plugin com.example.glow --params '{"intensity":0.0,"offset":[0,0]}' --session-id <ID> --json
+ninocut animation clip add box --id anim --duration-frames 30 --session-id <ID> --json
+ninocut animation channel add box anim --path generic.scalar:plugin_effect.0.intensity --frame 0 --value 0.0 --session-id <ID> --json
+ninocut animation keyframe add box anim --path generic.scalar:plugin_effect.0.intensity --frame 30 --value 1.0 --session-id <ID> --json
+ninocut animation channel add box anim --path generic.vec2:plugin_effect.0.offset --frame 0 --value "[0,0]" --session-id <ID> --json
+```
+The effect supplies no extra inputs or prev/next frames (required inputs fail
+typed; optional unavailable/`prev_*`/`next_*` 0) and requires image media +
+RGBA8 same-size output (audio, ABI mismatch, RGBA32F, resized output rejected
+typed with node id). CPU and GPU both run attachments after native layer
+effects in declaration order over the node's padded scratch region
+(groups/nested groups work). On GPU the renderer reads back only the bounded
+scratch region to the shared host frame and uploads the result back into a
+same-region texture, keeping `backend: "gpu"` with no `gpu_cpu_fallback`
+warning (WASM remains CPU-sandboxed; no full CPU fallback); region renders
+match the full GPU crop exactly, plugin inputs are byte-identical across
+backends, and chains match CPU within ~6-8 code values. Each `(plugin, node,
+enabled slot)` caches one `WasmEffect` so persistent state carries across
+sequential frames in one render/capture/inspect/export invocation; animated
+params compile per frame without resetting state; enabled node plugin effects
+disable the frame cache; `--split` workers are separate `capture` processes
+and start fresh state per chunk. `--dry-run`, render, capture, inspect, and
+`project export-html` validate
+enabled attachments up front (missing/disabled/audio plugins, bad initial
+params, padding, ABI fail typed). HTML export loads plugins from
+`NINOCUT_PLUGIN_ROOT` and renders them with the sandboxed WASM plugin host
+inside per-node raster tiles using sampled animated params (metadata includes
+the channels), reporting parity `effects` and `effect.plugin` as
+`raster_fallback`.
 Payloads include `project`, `session`, `node`, `plugin_effects`, `count`,
 and for add/update/remove `index` + `plugin_effect`. `node show/list/query`
 include `plugin_effects`; `node query --has-effects true` matches built-in or

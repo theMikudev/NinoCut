@@ -105,7 +105,9 @@ current release version.
   blends, clips, groups and opacity
   over `RGBA16F` intermediates without `gpu_cpu_fallback` (explicit fallback
   only for adapter/resource limits; fixed adapter/driver deterministic within
-  ~6-8 code values of CPU), region-sized GPU dirty rendering (region-sized
+  ~6-8 code values of CPU), node plugin effects on the GPU path via bounded
+  scratch-region readback/upload around the host call (no full CPU fallback),
+  region-sized GPU dirty rendering (region-sized
   canvas/intermediate/final/readback; bounded effect scratch; nested
   unbounded effect groups still use full-target scratch; CPU region
   byte-identical), CPU reference, alpha, transforms, images (including
@@ -140,7 +142,10 @@ current release version.
 - **Scene graph + animation:** stable IDs, masks, native gradients, vector
   paths, legacy/pivot anchor modes, auto-size text boxes with measured text
   metrics, distinct `missing_font`/`missing_glyph`/`text_truncated` warnings,
-  keyframes, easing aliases, animatable style/size/stroke properties, clip
+  keyframes, easing aliases, animatable style/size/stroke properties, generic
+  `vec2`/`vec3` channels (`generic.vec2:<name>`/`generic.vec3:<name>`), keyframed
+  node plugin effect params (`plugin_effect.<index>.<param>` generic
+  scalar/bool/color/vec2/vec3 channels), clip
   update/duplicate/stagger, channel loop/ping-pong modifiers, clip fades, track
   gain/pan/solo, slide/dip transitions, timeline tracks, deterministic 48 kHz
   stereo audio mixing (WAV/MP3/FLAC/Ogg Opus/Vorbis), `animation evaluate`
@@ -207,10 +212,12 @@ current release version.
   `--audio-effect-plugin/--audio-effect-params/--audio-effect-preset`
   integration) plus legacy `ninocut.plugin/v2`/ABI v1 (image-only); per-node
   image plugin attachments via scene `plugin_effects` and
-  `node plugin-effect add/update/remove/list` (static JSON params, enabled,
-  padding 0..=1024 target pixels, CPU host over bounded node scratch regions
-  with state cached per node/effect, GPU-to-CPU `gpu_cpu_fallback`, HTML
-  export `effect.plugin` raster fallback);
+  `node plugin-effect add/update/remove/list` (JSON object params animated
+  through `plugin_effect.<index>.<param>` generic scalar/bool/color/vec2/vec3
+  scene channels, enabled, padding 0..=1024 target pixels, sandboxed WASM
+  host over bounded node scratch regions with state cached per node/effect,
+  GPU path via bounded scratch readback/upload without full CPU fallback,
+  HTML export `effect.plugin` raster fallback);
   GitHub-topic marketplace index refreshed
   hourly by workflow (with `official`/`suite` flags), hash-based local cache
   refresh, metadata and release discovery, version-pinned install/update, and
