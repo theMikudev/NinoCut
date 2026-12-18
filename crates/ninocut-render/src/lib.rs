@@ -74,7 +74,7 @@ pub fn plugin_effect_padding_pixels(padding: f32) -> u32 {
     }
 }
 
-/// Identity of one node plugin-effect invocation on the CPU reference path.
+/// Identity of one node plugin-effect invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginEffectContext {
     pub node: ninocut_core::NodeId,
@@ -82,13 +82,15 @@ pub struct PluginEffectContext {
     pub frame_index: u64,
 }
 
-/// Host callback that executes per-node WASM effect plugins on the CPU
-/// reference path.
+/// Host callback that executes per-node WASM effect plugins.
 ///
 /// The host receives a sRGB premultiplied RGBA8 frame covering the layer's
 /// bounded scratch region and must return a frame with identical dimensions.
 /// Implementations may keep interior state across sequential calls (for
-/// example stateful guest instances), so apply takes &self.
+/// example stateful guest instances), so apply takes &self. Both renderer
+/// backends invoke the same host; the GPU backend reads back only the bounded
+/// scratch region, calls the host, and uploads the result back into the GPU
+/// effect chain.
 pub trait PluginEffectHost {
     fn apply(
         &self,
@@ -96,6 +98,73 @@ pub trait PluginEffectHost {
         context: &PluginEffectContext,
         frame: &Frame,
     ) -> RenderResult<Frame>;
+}
+
+/// Convert linear straight-alpha working pixels into the sRGB premultiplied
+/// RGBA8 frame handed to plugin hosts.
+///
+/// Both the CPU reference renderer and the GPU readback path use this helper
+/// so plugin inputs are byte-identical across backends.
+pub(crate) fn linear_straight_pixels_to_plugin_frame(
+    pixels: &[[f32; 4]],
+    width: u32,
+    height: u32,
+) -> RenderResult<Frame> {
+    let mut frame = Frame::new(width, height)?;
+    let expected = frame.pixels().len() / 4;
+    if pixels.len() != expected {
+        return Err(RenderError::invalid(format!(
+            "plugin effect input frame expected {expected} pixels, got {}",
+            pixels.len()
+        )));
+    }
+    for (destination, source) in frame.pixels_mut().chunks_exact_mut(4).zip(pixels) {
+        let alpha = if source[3].is_finite() {
+            source[3].clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let red = if source[0].is_finite() {
+            source[0].clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let green = if source[1].is_finite() {
+            source[1].clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let blue = if source[2].is_finite() {
+            source[2].clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let rgba =
+            ninocut_core::Color::new(red * alpha, green * alpha, blue * alpha, alpha).to_srgba8();
+        destination.copy_from_slice(&rgba);
+    }
+    Ok(frame)
+}
+
+/// Convert a host-returned sRGB premultiplied RGBA8 frame back into the
+/// straight-alpha linear working pixels used by both renderers.
+pub(crate) fn plugin_frame_to_linear_straight_pixels(frame: &Frame) -> Vec<[f32; 4]> {
+    let mut pixels = Vec::with_capacity(frame.pixels().len() / 4);
+    for chunk in frame.pixels().chunks_exact(4) {
+        let color = ninocut_core::Color::from_srgba8(chunk[0], chunk[1], chunk[2], chunk[3]);
+        let alpha = color.a.clamp(0.0, 1.0);
+        if alpha <= 1.0e-5 {
+            pixels.push([0.0, 0.0, 0.0, 0.0]);
+        } else {
+            pixels.push([
+                (color.r / alpha).clamp(0.0, 1.0),
+                (color.g / alpha).clamp(0.0, 1.0),
+                (color.b / alpha).clamp(0.0, 1.0),
+                alpha,
+            ]);
+        }
+    }
+    pixels
 }
 
 /// Quantize a shadow offset to whole target pixels.
@@ -115,8 +184,10 @@ pub fn quantize_shadow_offset(value: f32) -> i32 {
 ///
 /// The GPU backend renders the full 2D feature set (solid shapes, gradients,
 /// images, paths, masks, effects, non-normal blends, clips, and paint groups)
-/// without deferring normal display lists. It reports `gpu_cpu_fallback`
-/// through [`Renderer::render_outcome`] only when it returns an explicit
+/// without deferring normal display lists. Plugin effects run through the
+/// host on the bounded scratch region read back from and re-uploaded to the
+/// GPU path. It reports `gpu_cpu_fallback` through
+/// [`Renderer::render_outcome`] only when it returns an explicit
 /// [`RenderError::Gpu`] (for example a GPU texture-size/data-limit exceeded
 /// or a device/driver validation failure), never by silently skipping layers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -196,9 +267,11 @@ impl Renderer {
         self.render_with_plugins(display, None)
     }
 
-    /// Render with an optional CPU plugin host for layers carrying
+    /// Render with an optional plugin host for layers carrying
     /// plugin_effects. Passing None is an error when any layer has plugin
-    /// effects (they are never silently skipped).
+    /// effects (they are never silently skipped). On the GPU backend only the
+    /// bounded scratch region is read back for each plugin call and uploaded
+    /// back into the GPU effect chain.
     pub fn render_with_plugins(
         &self,
         display: &DisplayList,
@@ -231,7 +304,7 @@ impl Renderer {
         self.render_region_with_plugins(display, region, None)
     }
 
-    /// Region-render with an optional CPU plugin host; see
+    /// Region-render with an optional plugin host; see
     /// render_with_plugins.
     pub fn render_region_with_plugins(
         &self,
@@ -253,7 +326,7 @@ impl Renderer {
         self.render_region_outcome_with_plugins(display, region, None)
     }
 
-    /// Region-render with backend/warning reporting and an optional CPU plugin
+    /// Region-render with backend/warning reporting and an optional plugin
     /// host.
     pub fn render_region_outcome_with_plugins(
         &self,
@@ -263,7 +336,9 @@ impl Renderer {
     ) -> RenderResult<RenderOutcome> {
         let pixels = PixelRect::from_rect(region, display.target.width, display.target.height)?;
         match (&self.backend, &self.gpu) {
-            (Backend::Gpu, Some(gpu)) => match gpu.render_region(display, pixels) {
+            (Backend::Gpu, Some(gpu)) => match gpu
+                .render_region_with_plugins(display, pixels, plugins)
+            {
                 Ok(frame) => Ok(RenderOutcome {
                     frame,
                     warnings: Vec::new(),
@@ -299,20 +374,20 @@ impl Renderer {
         self.render_outcome_with_plugins(display, None)
     }
 
-    /// Render with backend/warning reporting and an optional CPU plugin host.
+    /// Render with backend/warning reporting and an optional plugin host.
     ///
-    /// GPU rendering returns RenderError::Gpu("plugin effects require CPU")
-    /// when any layer carries plugin effects, which triggers the normal
-    /// GPU-to-CPU fallback and gpu_cpu_fallback warning; the CPU reference
-    /// then runs the plugin host. Without a host the CPU path returns
-    /// RenderError::Invalid instead of skipping plugin effects.
+    /// Both backends run plugin effects through the host. The GPU path keeps
+    /// `backend: Gpu` without a `gpu_cpu_fallback` warning when an adapter is
+    /// available; only genuine GPU errors fall back to the CPU reference.
+    /// Without a host any layer with plugin effects returns
+    /// RenderError::Invalid instead of silently skipping them.
     pub fn render_outcome_with_plugins(
         &self,
         display: &DisplayList,
         plugins: Option<&dyn PluginEffectHost>,
     ) -> RenderResult<RenderOutcome> {
         match (&self.backend, &self.gpu) {
-            (Backend::Gpu, Some(gpu)) => match gpu.render(display) {
+            (Backend::Gpu, Some(gpu)) => match gpu.render_with_plugins(display, plugins) {
                 Ok(frame) => Ok(RenderOutcome {
                     frame,
                     warnings: Vec::new(),
