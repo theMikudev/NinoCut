@@ -1443,6 +1443,22 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
 - Each phase keeps deterministic encode/decode bounds, typed errors, probe
   metadata, JSON CLI envelopes, docs/schemas/skills, and Windows+Linux CI.
 
+### M36 - Lazy hourly marketplace index refresh with GitHub Actions schedule awareness (user request 2026-12-19, in progress)
+
+When a user performs any marketplace-related operation (search/index resolve,
+info, versions, install, update, official suite install/prompt, explicit
+refresh as applicable), lazily check whether the local cached main index is
+due for a freshness check and compare it with GitHub (existing contents sha
+comparison; download only on change). If public GitHub Actions are readable,
+read the latest Plugin Marketplace Index workflow run to infer the next
+hourly cron index time and allow the next remote check only **30 minutes after
+that next index time** (not every 3 seconds); persist local schedule state so
+repeated operations within the buffer make no GitHub requests. If the Actions
+API is unavailable or there is no network, keep using the local cache; only a
+missing cache preserves the existing typed refresh error. Deterministic tests
+cover changed/unchanged index, buffer suppression, post-buffer refresh, Actions
+API failure, offline fallback, and no-cache errors.
+
 ## 11. Status and change policy
 
 - Milestones are numbered, not dated. Dates appear only when a release date is
