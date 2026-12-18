@@ -553,9 +553,12 @@ fn node_plugin_effect_padding_and_disabled_effects_render_correctly() {
         "cpu".to_owned(),
     ]);
     let frame = ninocut_render::Frame::load_png(&output_path).unwrap();
+    // Bounds (2..4, 2..4) expanded by padding 2 cover pixels 0..6 on both
+    // axes; pixels outside that padded region stay background black.
     assert_eq!(frame.pixel(0, 0), Some([255, 0, 255, 255]));
-    assert_eq!(frame.pixel(3, 3), Some([255, 0, 255, 255]));
-    assert_eq!(frame.pixel(4, 4), Some([0, 0, 0, 255]));
+    assert_eq!(frame.pixel(5, 5), Some([255, 0, 255, 255]));
+    assert_eq!(frame.pixel(6, 5), Some([0, 0, 0, 255]));
+    assert_eq!(frame.pixel(4, 6), Some([0, 0, 0, 255]));
 
     // A disabled effect referencing a missing plugin is skipped and does not
     // need a host on render or dry-run.
