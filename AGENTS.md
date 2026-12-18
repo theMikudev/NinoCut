@@ -120,8 +120,8 @@
 
 - Only do this when the local `gh` CLI active account is `theMikudev` or `TheNinoDev` (compare case-insensitively with `gh api user --jq .login`). If any other account is active or `gh` is not logged in, skip this section without GitHub mutations.
 - Whenever you are waiting (for example on a CI run, build, or soak) or have finished a task, check the repository's open GitHub issues and pull requests once.
-- Check every open issue (no assignment filter).
-- Review only pull requests where the active account was assigned by the pull request review action bot (the bot assigns `TheMikudev` after a `looks_good` decision). Do not review unassigned pull requests or pull requests not assigned by that bot.
+- Check every open issue (no assignment filter). Verify whether a requested feature is valid and useful, or whether a reported bug is actually broken/reproducible. For verified feature requests or bugs, add them to `ROADMAP.md` and start implementing/fixing them after the next release.
+- Review only pull requests where the active account was assigned by the pull request review action bot (the bot assigns `TheMikudev` after a `looks_good` decision). Do not review unassigned pull requests or pull requests not assigned by that bot. For assigned pull requests, read the bot's review, do a quick own review (a long review is not needed because the bot already reviewed it), then merge or decline/close with a response.
 
 ## Pull request review agent
 

@@ -40,8 +40,10 @@
    update a GitHub issue with run details and failed job names.
 7. **Periodic GitHub check:** when local `gh` is active as `theMikudev` or
    `TheNinoDev`, check GitHub issues/PRs once while waiting or after finishing
-   a task; inspect every issue and review only PRs assigned by the pull request
-   review action bot.
+   a task; inspect every issue, verify valid features/real bugs and roadmap
+   them to start after the next release, and handle only PRs assigned by the
+   pull request review action bot (read bot review, quick own review, merge or
+   decline with a response).
 
 ## Verification
 
