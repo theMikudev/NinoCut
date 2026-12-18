@@ -7,7 +7,8 @@ use super::ast::PassFormat;
 use super::parser::parse_program;
 use super::typecheck::{
     typecheck, typecheck_audio, BuiltinFn, InputRef, ParamLoad, TypedAudioProgram, TypedBuffer,
-    TypedExpr, TypedExprKind, TypedFunction, TypedProgram, TypedStmt, TypedTarget, VType, VarRef,
+    TypedExpr, TypedExprKind, TypedFunction, TypedOutputDecl, TypedProgram, TypedStmt, TypedTarget,
+    VType, VarRef,
 };
 use super::wat_helpers::{AUDIO_WAT, CORE_WAT, MATH_WAT, RUNTIME_WAT};
 use crate::compiler::CompiledShader;
@@ -245,6 +246,10 @@ impl<'a> Compiler<'a> {
         self.out.push_str("  (global $ctx (mut i32) (i32.const 0))\n");
         self.out.push_str("  (global $width (mut i32) (i32.const 0))\n");
         self.out.push_str("  (global $height (mut i32) (i32.const 0))\n");
+        self.out.push_str("  (global $out_w (mut i32) (i32.const 0))\n");
+        self.out.push_str("  (global $out_h (mut i32) (i32.const 0))\n");
+        self.out.push_str("  (global $origin_x (mut i32) (i32.const 0))\n");
+        self.out.push_str("  (global $origin_y (mut i32) (i32.const 0))\n");
         self.out.push_str("  (global $src_ptr (mut i32) (i32.const 0))\n");
         self.out.push_str("  (global $src_w (mut i32) (i32.const 0))\n");
         self.out.push_str("  (global $src_h (mut i32) (i32.const 0))\n");
@@ -446,6 +451,18 @@ impl<'a> Compiler<'a> {
                 VarRef::Height => {
                     self.out.push_str("(f32.convert_i32_u (global.get $height))");
                 }
+                VarRef::OutWidth => {
+                    self.out.push_str("(f32.convert_i32_u (global.get $out_w))");
+                }
+                VarRef::OutHeight => {
+                    self.out.push_str("(f32.convert_i32_u (global.get $out_h))");
+                }
+                VarRef::OriginX => {
+                    self.out.push_str("(f32.convert_i32_s (global.get $origin_x))");
+                }
+                VarRef::OriginY => {
+                    self.out.push_str("(f32.convert_i32_s (global.get $origin_y))");
+                }
                 VarRef::Frame => {
                     self.out
                         .push_str("(f32.convert_i64_u (i64.load offset=16 (global.get $ctx)))");
@@ -575,9 +592,9 @@ impl<'a> Compiler<'a> {
             }
             TypedExprKind::SampleLegacy { channel, dx, dy } => {
                 self.out
-                    .push_str("(call $sample_tex (global.get $src_ptr) (global.get $src_w) (global.get $src_h) (i32.const 0) (f32.add (f32.convert_i32_u (global.get $x)) ");
+                    .push_str("(call $sample_tex (global.get $src_ptr) (global.get $src_w) (global.get $src_h) (i32.const 0) (f32.add (f32.sub (f32.convert_i32_u (global.get $x)) (f32.convert_i32_s (global.get $origin_x))) ");
                 self.emit_expr(dx, pass);
-                self.out.push_str(") (f32.add (f32.convert_i32_u (global.get $y)) ");
+                self.out.push_str(") (f32.add (f32.sub (f32.convert_i32_u (global.get $y)) (f32.convert_i32_s (global.get $origin_y))) ");
                 self.emit_expr(dy, pass);
                 let _ = write!(
                     self.out,
@@ -621,9 +638,9 @@ impl<'a> Compiler<'a> {
                 dx,
                 dy,
             } => {
-                let _ = write!(self.out, "(call $sample_desc (i32.const {desc_index}) (f32.add (f32.convert_i32_u (global.get $x)) ");
+                let _ = write!(self.out, "(call $sample_desc (i32.const {desc_index}) (f32.add (f32.sub (f32.convert_i32_u (global.get $x)) (f32.convert_i32_s (global.get $origin_x))) ");
                 self.emit_expr(dx, pass);
-                self.out.push_str(") (f32.add (f32.convert_i32_u (global.get $y)) ");
+                self.out.push_str(") (f32.add (f32.sub (f32.convert_i32_u (global.get $y)) (f32.convert_i32_s (global.get $origin_y))) ");
                 self.emit_expr(dy, pass);
                 let _ = write!(
                     self.out,
@@ -640,7 +657,7 @@ impl<'a> Compiler<'a> {
             } => {
                 let _ = write!(
                     self.out,
-                    "(call $sample_tex (global.get $pass{sampled_pass}_ptr) (global.get $width) (global.get $height) (global.get $pass{sampled_pass}_fmt) (f32.add (f32.convert_i32_u (global.get $x)) "
+                    "(call $sample_tex (global.get $pass{sampled_pass}_ptr) (global.get $out_w) (global.get $out_h) (global.get $pass{sampled_pass}_fmt) (f32.add (f32.convert_i32_u (global.get $x)) "
                 );
                 self.emit_expr(dx, pass);
                 self.out.push_str(") (f32.add (f32.convert_i32_u (global.get $y)) ");
@@ -1014,6 +1031,67 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    fn emit_output_eval(&mut self, output: &TypedOutputDecl) {
+        self.emit_output_value(
+            output.width.as_ref(),
+            "(global.get $width)",
+            "$out_w",
+            false,
+        );
+        self.emit_output_value(
+            output.height.as_ref(),
+            "(global.get $height)",
+            "$out_h",
+            false,
+        );
+        self.emit_output_value(
+            output.offset_x.as_ref(),
+            "(i32.const 0)",
+            "$origin_x",
+            true,
+        );
+        self.emit_output_value(
+            output.offset_y.as_ref(),
+            "(i32.const 0)",
+            "$origin_y",
+            true,
+        );
+    }
+
+    fn emit_output_value(
+        &mut self,
+        expr: Option<&TypedExpr>,
+        default_expr: &str,
+        global: &str,
+        is_offset: bool,
+    ) {
+        let Some(expr) = expr else {
+            let _ = writeln!(self.out, "    (global.set {global} {default_expr})");
+            return;
+        };
+        self.out.push_str("    (local.set $dim_f ");
+        self.emit_expr(expr, None);
+        self.out.push_str(")\n");
+        self.out.push_str(
+            "    (if (i32.eqz (f32.eq (f32.sub (local.get $dim_f) (local.get $dim_f)) (f32.const 0))) (then (call $fail (i32.const 1)) (return (i32.const 0))))\n",
+        );
+        self.out
+            .push_str("    (local.set $dim_f (call $round_out (local.get $dim_f)))\n");
+        if is_offset {
+            self.out.push_str(
+                "    (if (i32.eqz (i32.and (f32.ge (local.get $dim_f) (f32.const -2147483648.0)) (f32.lt (local.get $dim_f) (f32.const 2147483648.0)))) (then (call $fail (i32.const 1)) (return (i32.const 0))))\n",
+            );
+        } else {
+            self.out.push_str(
+                "    (if (i32.eqz (i32.and (f32.ge (local.get $dim_f) (f32.const 1.0)) (f32.lt (local.get $dim_f) (f32.const 2147483648.0)))) (then (call $fail (i32.const 1)) (return (i32.const 0))))\n",
+            );
+        }
+        let _ = writeln!(
+            self.out,
+            "    (global.set {global} (i32.trunc_sat_f32_s (local.get $dim_f)))"
+        );
+    }
+
     fn emit_process_image(&mut self, program: &'a TypedProgram) {
         let last_index = program.passes.len().saturating_sub(1);
         self.out
@@ -1022,6 +1100,9 @@ impl<'a> Compiler<'a> {
         self.out.push_str("    (local $out_len i64)\n");
         self.out.push_str("    (local $pixels i64)\n");
         self.out.push_str("    (local $scratch i32)\n");
+        self.out.push_str("    (local $dim_f f32)\n");
+        self.out.push_str("    (local $sx i32)\n");
+        self.out.push_str("    (local $sy i32)\n");
         for (pass_index, pass) in program.passes.iter().enumerate() {
             for (local_index, ty) in pass.local_types.iter().enumerate() {
                 let _ = writeln!(
@@ -1081,6 +1162,9 @@ impl<'a> Compiler<'a> {
         validation.push_str(fail_1);
         self.out.push_str(&validation);
 
+        // Evaluate output dimensions and bounds once per invocation.
+        self.emit_output_eval(&program.output_decl);
+
         // Zero buffers.
         if self.layout.buffer_bytes_end > RESERVED_BYTES {
             let end = self.layout.buffer_bytes_end;
@@ -1093,16 +1177,22 @@ impl<'a> Compiler<'a> {
         // Pixel count and output allocation.
         let output_format = program.output;
         let output_bpp = format_bytes_per_pixel(output_format);
-        self.out.push_str("    (local.set $pixels (i64.mul (i64.extend_i32_u (global.get $width)) (i64.extend_i32_u (global.get $height))))\n");
+        let output_limit = i64::MAX / (output_bpp as i64);
+        self.out.push_str("    (local.set $pixels (i64.mul (i64.extend_i32_u (global.get $out_w)) (i64.extend_i32_u (global.get $out_h))))\n");
         let _ = writeln!(
             self.out,
-            "    (local.set $out_len (i64.mul (local.get $pixels) (i64.const {output_bpp})))\n    (if (i64.gt_u (local.get $out_len) (i64.const 2147483647)) (then (call $fail (i32.const 2)) (return (i32.const 0))))\n    (local.set $out_ptr (call $alloc (i32.wrap_i64 (local.get $out_len))))\n    (if (i32.eqz (local.get $out_ptr)) (then (call $fail (i32.const 2)) (return (i32.const 0))))"
+            "    (if (i64.gt_u (local.get $pixels) (i64.const {output_limit})) (then (call $fail (i32.const 1)) (return (i32.const 0))))\n    (local.set $out_len (i64.mul (local.get $pixels) (i64.const {output_bpp})))\n    (if (i64.gt_u (local.get $out_len) (i64.const 2147483647)) (then (call $fail (i32.const 2)) (return (i32.const 0))))\n    (local.set $out_ptr (call $alloc (i32.wrap_i64 (local.get $out_len))))\n    (if (i32.eqz (local.get $out_ptr)) (then (call $fail (i32.const 2)) (return (i32.const 0))))"
         );
 
         // Allocate intermediate pass buffers.
         for pass_index in 0..last_index {
             let bpp = format_bytes_per_pixel(program.passes[pass_index].format);
             let cleanup = self.pass_cleanup_code(program, pass_index);
+            let pass_limit = i64::MAX / (bpp as i64);
+            let _ = writeln!(
+                self.out,
+                "    (if (i64.gt_u (local.get $pixels) (i64.const {pass_limit})) (then {cleanup} (call $fail (i32.const 1)) (return (i32.const 0))))"
+            );
             let _ = writeln!(
                 self.out,
                 "    (if (i64.gt_u (i64.mul (local.get $pixels) (i64.const {bpp})) (i64.const 2147483647)) (then {cleanup} (call $fail (i32.const 2)) (return (i32.const 0))))"
@@ -1128,10 +1218,34 @@ impl<'a> Compiler<'a> {
             let is_final = pass.is_final;
             let pass_format = pass.format;
             let shift = if pass_format == PassFormat::Rgba8 { 2 } else { 4 };
-            let _ = writeln!(
-                self.out,
-                "    (global.set $y (i32.const 0))\n    (block $rows_done_{pass_index}\n      (loop $row_{pass_index}\n        (br_if $rows_done_{pass_index} (i32.ge_u (global.get $y) (global.get $height)))\n        (global.set $x (i32.const 0))\n        (block $pixels_done_{pass_index}\n          (loop $pixel_{pass_index}\n            (br_if $pixels_done_{pass_index} (i32.ge_u (global.get $x) (global.get $width)))\n            (local.set $scratch (i32.add (global.get $src_ptr) (i32.shl (i32.add (i32.mul (global.get $y) (global.get $width)) (global.get $x)) (i32.const 2))))\n            (global.set $cur_r (f32.div (f32.convert_i32_u (i32.load8_u offset=0 (local.get $scratch))) (f32.const 255)))\n            (global.set $cur_g (f32.div (f32.convert_i32_u (i32.load8_u offset=1 (local.get $scratch))) (f32.const 255)))\n            (global.set $cur_b (f32.div (f32.convert_i32_u (i32.load8_u offset=2 (local.get $scratch))) (f32.const 255)))\n            (global.set $cur_a (f32.div (f32.convert_i32_u (i32.load8_u offset=3 (local.get $scratch))) (f32.const 255)))"
+            let pixel_loop = format!(
+                r#"    (global.set $y (i32.const 0))
+    (block $rows_done_{pass_index}
+      (loop $row_{pass_index}
+        (br_if $rows_done_{pass_index} (i32.ge_u (global.get $y) (global.get $out_h)))
+        (global.set $x (i32.const 0))
+        (block $pixels_done_{pass_index}
+          (loop $pixel_{pass_index}
+            (br_if $pixels_done_{pass_index} (i32.ge_u (global.get $x) (global.get $out_w)))
+            (local.set $sx (i32.sub (global.get $x) (global.get $origin_x)))
+            (local.set $sy (i32.sub (global.get $y) (global.get $origin_y)))
+            (if (i32.and
+                  (i32.and (i32.ge_s (local.get $sx) (i32.const 0)) (i32.lt_s (local.get $sx) (global.get $width)))
+                  (i32.and (i32.ge_s (local.get $sy) (i32.const 0)) (i32.lt_s (local.get $sy) (global.get $height))))
+              (then
+                (local.set $scratch (i32.add (global.get $src_ptr) (i32.shl (i32.add (i32.mul (local.get $sy) (global.get $width)) (local.get $sx)) (i32.const 2))))
+                (global.set $cur_r (f32.div (f32.convert_i32_u (i32.load8_u offset=0 (local.get $scratch))) (f32.const 255)))
+                (global.set $cur_g (f32.div (f32.convert_i32_u (i32.load8_u offset=1 (local.get $scratch))) (f32.const 255)))
+                (global.set $cur_b (f32.div (f32.convert_i32_u (i32.load8_u offset=2 (local.get $scratch))) (f32.const 255)))
+                (global.set $cur_a (f32.div (f32.convert_i32_u (i32.load8_u offset=3 (local.get $scratch))) (f32.const 255))))
+              (else
+                (global.set $cur_r (f32.const 0))
+                (global.set $cur_g (f32.const 0))
+                (global.set $cur_b (f32.const 0))
+                (global.set $cur_a (f32.const 0))))
+"#
             );
+            let _ = writeln!(self.out, "{pixel_loop}");
             let statements = pass.statements.clone();
             for statement in &statements {
                 self.emit_stmt(statement, pass_index);
@@ -1139,12 +1253,12 @@ impl<'a> Compiler<'a> {
             if is_final {
                 let _ = writeln!(
                     self.out,
-                    "            (local.set $scratch (i32.add (local.get $out_ptr) (i32.shl (i32.add (i32.mul (global.get $y) (global.get $width)) (global.get $x)) (i32.const {shift}))))"
+                    "            (local.set $scratch (i32.add (local.get $out_ptr) (i32.shl (i32.add (i32.mul (global.get $y) (global.get $out_w)) (global.get $x)) (i32.const {shift}))))"
                 );
             } else {
                 let _ = writeln!(
                     self.out,
-                    "            (local.set $scratch (i32.add (global.get $pass{pass_index}_ptr) (i32.shl (i32.add (i32.mul (global.get $y) (global.get $width)) (global.get $x)) (i32.const {shift}))))"
+                    "            (local.set $scratch (i32.add (global.get $pass{pass_index}_ptr) (i32.shl (i32.add (i32.mul (global.get $y) (global.get $out_w)) (global.get $x)) (i32.const {shift}))))"
                 );
             }
             if pass_format == PassFormat::Rgba8 {
@@ -1171,7 +1285,7 @@ impl<'a> Compiler<'a> {
         let color_space = format_code(output_format);
         let _ = writeln!(
             self.out,
-            "    (i32.store offset=0 (i32.const 0) (i32.const 0))\n    (i32.store offset=4 (i32.const 0) (local.get $out_ptr))\n    (i32.store offset=8 (i32.const 0) (i32.wrap_i64 (local.get $out_len)))\n    (i32.store offset=12 (i32.const 0) (global.get $width))\n    (i32.store offset=16 (i32.const 0) (global.get $height))\n    (i32.store offset=20 (i32.const 0) (i32.const {out_format}))\n    (i32.store offset=24 (i32.const 0) (i32.const 0))\n    (i32.store offset=28 (i32.const 0) (i32.const 0))\n    (i32.store offset=32 (i32.const 0) (i32.const {color_space}))\n    (i32.store offset=36 (i32.const 0) (i32.const 0))\n    (i32.const 0))\n"
+            "    (i32.store offset=0 (i32.const 0) (i32.const 0))\n    (i32.store offset=4 (i32.const 0) (local.get $out_ptr))\n    (i32.store offset=8 (i32.const 0) (i32.wrap_i64 (local.get $out_len)))\n    (i32.store offset=12 (i32.const 0) (global.get $out_w))\n    (i32.store offset=16 (i32.const 0) (global.get $out_h))\n    (i32.store offset=20 (i32.const 0) (i32.const {out_format}))\n    (i32.store offset=24 (i32.const 0) (global.get $origin_x))\n    (i32.store offset=28 (i32.const 0) (global.get $origin_y))\n    (i32.store offset=32 (i32.const 0) (i32.const {color_space}))\n    (i32.store offset=36 (i32.const 0) (i32.const 0))\n    (i32.const 0))\n"
         );
     }
 

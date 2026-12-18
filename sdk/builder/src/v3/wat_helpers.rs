@@ -26,6 +26,10 @@ pub const CORE_WAT: &str = r###"
     (i32.store8 (i32.add (local.get $ptr) (i32.const 1)) (call $to_byte (local.get $g)))
     (i32.store8 (i32.add (local.get $ptr) (i32.const 2)) (call $to_byte (local.get $b)))
     (i32.store8 (i32.add (local.get $ptr) (i32.const 3)) (call $to_byte (local.get $a))))
+  (func $round_out (param $x f32) (result f32)
+    (f32.copysign
+      (f32.floor (f32.add (f32.abs (local.get $x)) (f32.const 0.5)))
+      (local.get $x)))
   (func $rem (param $a f32) (param $b f32) (result f32)
     (if (f32.ne (local.get $a) (local.get $a)) (then (return (f32.const 0))))
     (if (f32.ne (local.get $b) (local.get $b)) (then (return (f32.const 0))))

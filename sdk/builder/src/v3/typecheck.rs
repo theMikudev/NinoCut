@@ -7,7 +7,9 @@ use super::ast::{
 };
 use super::ast::PassFormat;
 use crate::dsl::DslError;
-use crate::metadata::{EffectMetadata, EffectMedia, InputRole, ParamKind};
+use crate::metadata::{
+    EffectMetadata, EffectMedia, InputRole, OutputDimensions, OutputFormat, ParamKind,
+};
 
 pub const MAX_LOCALS_PER_PASS: usize = 256;
 pub const MAX_BUFFERS: usize = 32;
@@ -56,11 +58,22 @@ pub struct TypedAudioProgram {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypedProgram {
     pub output: PassFormat,
+    pub output_decl: TypedOutputDecl,
     pub buffers: Vec<TypedBuffer>,
     pub functions: Vec<TypedFunction>,
     pub passes: Vec<TypedPass>,
     pub total_statements: usize,
     pub total_locals: usize,
+}
+
+/// Type-checked top-level output declaration.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypedOutputDecl {
+    pub format: PassFormat,
+    pub width: Option<TypedExpr>,
+    pub height: Option<TypedExpr>,
+    pub offset_x: Option<TypedExpr>,
+    pub offset_y: Option<TypedExpr>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -141,6 +154,10 @@ pub enum VarRef {
     Y,
     Width,
     Height,
+    OutWidth,
+    OutHeight,
+    OriginX,
+    OriginY,
     Frame,
     Time,
     Fps,
@@ -388,6 +405,7 @@ pub enum TypedExprKind {
 struct FunctionSig {
     param_count: usize,
     ret: Option<VType>,
+    output_safe: bool,
 }
 
 /// Type-checks and lowers a parsed v3 program using the manifest metadata.
@@ -537,6 +555,7 @@ pub fn typecheck(program: &Program, metadata: &EffectMetadata) -> Result<TypedPr
         .map(|decl| FunctionSig {
             param_count: decl.params.len(),
             ret: None,
+            output_safe: false,
         })
         .collect();
     let mut typed_functions: Vec<Option<TypedFunction>> = vec![None; program.functions.len()];
@@ -561,6 +580,8 @@ pub fn typecheck(program: &Program, metadata: &EffectMetadata) -> Result<TypedPr
         };
         let (checked, _) = body;
         sigs[index].ret = Some(checked.ty);
+        let output_safe = typed_expr_output_safe(&checked, &sigs);
+        sigs[index].output_safe = output_safe;
         typed_functions[index] = Some(TypedFunction {
             name: decl.name.clone(),
             params,
@@ -587,7 +608,101 @@ pub fn typecheck(program: &Program, metadata: &EffectMetadata) -> Result<TypedPr
         }
     }
 
-    let output_format = program.output.unwrap_or(PassFormat::Rgba8);
+    let output_format = program
+        .output
+        .as_ref()
+        .map(|decl| decl.format)
+        .unwrap_or(PassFormat::Rgba8);
+    if !metadata
+        .output
+        .formats
+        .contains(&to_metadata_output_format(output_format))
+    {
+        let (line, column) = program
+            .output
+            .as_ref()
+            .map(|decl| (decl.line, decl.column))
+            .unwrap_or((1, 1));
+        return Err(DslError::new(
+            format!(
+                "`output` format `{}` is not declared in effect.output.formats in marketplace.json",
+                pass_format_name(output_format)
+            ),
+            line,
+            column,
+        ));
+    }
+    let output_decl = match &program.output {
+        Some(decl) => {
+            let mut checker = Checker::new_output(
+                metadata,
+                &buffers,
+                &function_map,
+                &sigs,
+                &empty_pass_names,
+            );
+            let width = match &decl.width {
+                Some(expr) => Some(checker.check_output_expr(expr, "width")?),
+                None => None,
+            };
+            let height = match &decl.height {
+                Some(expr) => Some(checker.check_output_expr(expr, "height")?),
+                None => None,
+            };
+            let offset_x = match &decl.offset_x {
+                Some(expr) => Some(checker.check_output_expr(expr, "offset_x")?),
+                None => None,
+            };
+            let offset_y = match &decl.offset_y {
+                Some(expr) => Some(checker.check_output_expr(expr, "offset_y")?),
+                None => None,
+            };
+            let mut custom_position: Option<(usize, usize)> = None;
+            if let Some(expr) = &decl.width {
+                if !is_source_width_expr(expr) && custom_position.is_none() {
+                    custom_position = Some((expr.line, expr.column));
+                }
+            }
+            if let Some(expr) = &decl.height {
+                if !is_source_height_expr(expr) && custom_position.is_none() {
+                    custom_position = Some((expr.line, expr.column));
+                }
+            }
+            if let Some(expr) = &decl.offset_x {
+                if !is_zero_literal_expr(expr) && custom_position.is_none() {
+                    custom_position = Some((expr.line, expr.column));
+                }
+            }
+            if let Some(expr) = &decl.offset_y {
+                if !is_zero_literal_expr(expr) && custom_position.is_none() {
+                    custom_position = Some((expr.line, expr.column));
+                }
+            }
+            if let Some((line, column)) = custom_position {
+                if metadata.output.dimensions != OutputDimensions::Custom {
+                    return Err(DslError::new(
+                        "`output` block with custom dimensions or bounds requires `effect.output.dimensions = \"custom\"` in marketplace.json",
+                        line,
+                        column,
+                    ));
+                }
+            }
+            TypedOutputDecl {
+                format: output_format,
+                width,
+                height,
+                offset_x,
+                offset_y,
+            }
+        }
+        None => TypedOutputDecl {
+            format: output_format,
+            width: None,
+            height: None,
+            offset_x: None,
+            offset_y: None,
+        },
+    };
     let mut typed_passes: Vec<TypedPass> = Vec::with_capacity(program.passes.len());
     let last_index = program.passes.len().saturating_sub(1);
     let mut total_statements = 0usize;
@@ -624,6 +739,7 @@ pub fn typecheck(program: &Program, metadata: &EffectMetadata) -> Result<TypedPr
 
     Ok(TypedProgram {
         output: output_format,
+        output_decl,
         buffers,
         functions,
         passes: typed_passes,
@@ -790,6 +906,7 @@ pub fn typecheck_audio(
         .map(|decl| FunctionSig {
             param_count: decl.params.len(),
             ret: None,
+            output_safe: false,
         })
         .collect();
     let mut typed_functions: Vec<Option<TypedFunction>> = vec![None; program.functions.len()];
@@ -976,6 +1093,10 @@ fn builtin_var(name: &str) -> Option<VarRef> {
         "y" => VarRef::Y,
         "width" => VarRef::Width,
         "height" => VarRef::Height,
+        "out_width" => VarRef::OutWidth,
+        "out_height" => VarRef::OutHeight,
+        "origin_x" => VarRef::OriginX,
+        "origin_y" => VarRef::OriginY,
         "frame" => VarRef::Frame,
         "time" => VarRef::Time,
         "fps" => VarRef::Fps,
@@ -1002,7 +1123,19 @@ fn audio_builtin_var(name: &str) -> Option<VarRef> {
 fn is_image_only_var(name: &str) -> bool {
     matches!(
         name,
-        "r" | "g" | "b" | "a" | "x" | "y" | "width" | "height" | "frame" | "fps"
+        "r" | "g"
+            | "b"
+            | "a"
+            | "x"
+            | "y"
+            | "width"
+            | "height"
+            | "out_width"
+            | "out_height"
+            | "origin_x"
+            | "origin_y"
+            | "frame"
+            | "fps"
     )
 }
 
@@ -1085,6 +1218,7 @@ struct Checker<'a> {
     next_local: usize,
     is_function: bool,
     audio: bool,
+    output_mode: bool,
     statement_count: usize,
 }
 
@@ -1107,6 +1241,27 @@ impl<'a> Checker<'a> {
             pass_index,
             is_function,
             false,
+            false,
+        )
+    }
+
+    fn new_output(
+        metadata: &'a EffectMetadata,
+        buffers: &'a [TypedBuffer],
+        function_map: &'a BTreeMap<String, usize>,
+        function_sigs: &'a [FunctionSig],
+        pass_names: &'a BTreeMap<String, usize>,
+    ) -> Self {
+        Self::new_mode(
+            metadata,
+            buffers,
+            function_map,
+            function_sigs,
+            pass_names,
+            None,
+            false,
+            false,
+            true,
         )
     }
 
@@ -1129,6 +1284,7 @@ impl<'a> Checker<'a> {
             pass_index,
             is_function,
             true,
+            false,
         )
     }
 
@@ -1142,6 +1298,7 @@ impl<'a> Checker<'a> {
         pass_index: Option<usize>,
         is_function: bool,
         audio: bool,
+        output_mode: bool,
     ) -> Self {
         Self {
             metadata,
@@ -1155,8 +1312,24 @@ impl<'a> Checker<'a> {
             next_local: 0,
             is_function,
             audio,
+            output_mode,
             statement_count: 0,
         }
+    }
+
+    fn check_output_expr(&mut self, expr: &Expr, field: &str) -> Result<TypedExpr, DslError> {
+        let checked = self.check_expr(expr)?;
+        if checked.ty != VType::Float {
+            return Err(DslError::new(
+                format!(
+                    "`output` {field} expression must be a float, found {}",
+                    checked.ty.name()
+                ),
+                expr.line,
+                expr.column,
+            ));
+        }
+        Ok(checked)
     }
 
     fn begin_function(&mut self, params: &[String]) -> Result<(), DslError> {
@@ -1589,6 +1762,52 @@ impl<'a> Checker<'a> {
                 expr.column,
             )),
             ExprKind::Var(name) => {
+                if self.output_mode {
+                    if matches!(name.as_str(), "x" | "y") {
+                        return Err(DslError::new(
+                            format!("`{name}` cannot be used in `output` expressions"),
+                            expr.line,
+                            expr.column,
+                        ));
+                    }
+                    if is_channel(name).is_some() {
+                        return Err(DslError::new(
+                            format!(
+                                "channel variable `{name}` cannot be used in `output` expressions"
+                            ),
+                            expr.line,
+                            expr.column,
+                        ));
+                    }
+                    if matches!(
+                        name.as_str(),
+                        "out_width" | "out_height" | "origin_x" | "origin_y"
+                    ) {
+                        return Err(DslError::new(
+                            format!("`{name}` cannot be used in `output` expressions"),
+                            expr.line,
+                            expr.column,
+                        ));
+                    }
+                    if let Some(var) = builtin_var(name) {
+                        return Ok(TypedExpr {
+                            kind: TypedExprKind::ReadVar(var),
+                            ty: VType::Float,
+                        });
+                    }
+                    if audio_builtin_var(name).is_some() {
+                        return Err(DslError::new(
+                            format!("`{name}` is only available in audio effects"),
+                            expr.line,
+                            expr.column,
+                        ));
+                    }
+                    return Err(DslError::new(
+                        format!("unknown variable `{name}` in `output` expression"),
+                        expr.line,
+                        expr.column,
+                    ));
+                }
                 if let Some((id, ty)) = self.lookup_local(name) {
                     return Ok(TypedExpr {
                         kind: TypedExprKind::ReadVar(VarRef::Local(id)),
@@ -1633,6 +1852,13 @@ impl<'a> Checker<'a> {
                 ))
             }
             ExprKind::BufferIndex { name, index } => {
+                if self.output_mode {
+                    return Err(DslError::new(
+                        "buffer reads cannot be used in `output` expressions",
+                        expr.line,
+                        expr.column,
+                    ));
+                }
                 let Some(buffer) = self.buffer_index(name) else {
                     return Err(DslError::new(
                         format!("unknown buffer `{name}`"),
@@ -1891,6 +2117,13 @@ impl<'a> Checker<'a> {
         line: usize,
         column: usize,
     ) -> Result<TypedExpr, DslError> {
+        if self.output_mode && is_output_disallowed_call(name) {
+            return Err(DslError::new(
+                format!("`{name}` cannot be used in `output` expressions"),
+                line,
+                column,
+            ));
+        }
         if name == "input_at" {
             if !self.audio {
                 return Err(DslError::new(
@@ -2459,6 +2692,15 @@ impl<'a> Checker<'a> {
                     column,
                 ));
             };
+            if self.output_mode && !sig.output_safe {
+                return Err(DslError::new(
+                    format!(
+                        "function `{name}` cannot be used in `output` expressions because it references pass pixel, sample, or input state"
+                    ),
+                    line,
+                    column,
+                ));
+            }
             return Ok(TypedExpr {
                 kind: TypedExprKind::UserCall {
                     func: function_index,
@@ -2548,5 +2790,101 @@ fn pass_channel(name: &str) -> Option<u8> {
         "pass_b" => Some(2),
         "pass_a" => Some(3),
         _ => None,
+    }
+}
+
+fn to_metadata_output_format(format: PassFormat) -> OutputFormat {
+    match format {
+        PassFormat::Rgba8 => OutputFormat::Rgba8,
+        PassFormat::Rgba32f => OutputFormat::Rgba32f,
+    }
+}
+
+fn pass_format_name(format: PassFormat) -> &'static str {
+    match format {
+        PassFormat::Rgba8 => "rgba8",
+        PassFormat::Rgba32f => "rgba32f",
+    }
+}
+
+fn is_source_width_expr(expr: &Expr) -> bool {
+    matches!(&expr.kind, ExprKind::Var(name) if name == "width")
+}
+
+fn is_source_height_expr(expr: &Expr) -> bool {
+    matches!(&expr.kind, ExprKind::Var(name) if name == "height")
+}
+
+fn is_zero_literal_expr(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Number(value) => *value == 0.0,
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            operand,
+        } => is_zero_literal_expr(operand),
+        _ => false,
+    }
+}
+
+fn is_output_disallowed_call(name: &str) -> bool {
+    sample_channel(name).is_some()
+        || input_channel(name).is_some()
+        || temporal_channel(name).is_some()
+        || pass_channel(name).is_some()
+        || matches!(name, "input_at" | "data_u8" | "data_f32" | "data_len")
+}
+
+fn typed_expr_output_safe(expr: &TypedExpr, sigs: &[FunctionSig]) -> bool {
+    match &expr.kind {
+        TypedExprKind::Number(_) => true,
+        TypedExprKind::ReadVar(var) => matches!(
+            var,
+            VarRef::Width
+                | VarRef::Height
+                | VarRef::Frame
+                | VarRef::Time
+                | VarRef::Fps
+                | VarRef::Duration
+                | VarRef::Local(_)
+        ),
+        TypedExprKind::ParamField { .. }
+        | TypedExprKind::ParamEnumIs { .. }
+        | TypedExprKind::ParamPathCount { .. } => true,
+        TypedExprKind::ParamCurveEval { t, .. }
+        | TypedExprKind::ParamGradient { t, .. }
+        | TypedExprKind::ParamLut { t, .. }
+        | TypedExprKind::ParamPathCoord { index: t, .. } => typed_expr_output_safe(t, sigs),
+        TypedExprKind::ParamMatrix { row, col, .. } => {
+            typed_expr_output_safe(row, sigs) && typed_expr_output_safe(col, sigs)
+        }
+        TypedExprKind::Math { args, .. } => {
+            args.iter().all(|arg| typed_expr_output_safe(arg, sigs))
+        }
+        TypedExprKind::UserCall { func, args } => {
+            sigs.get(*func).is_some_and(|sig| sig.output_safe)
+                && args.iter().all(|arg| typed_expr_output_safe(arg, sigs))
+        }
+        TypedExprKind::Unary { operand, .. } => typed_expr_output_safe(operand, sigs),
+        TypedExprKind::Binary { left, right, .. } => {
+            typed_expr_output_safe(left, sigs) && typed_expr_output_safe(right, sigs)
+        }
+        TypedExprKind::Ternary {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
+            typed_expr_output_safe(condition, sigs)
+                && typed_expr_output_safe(then_expr, sigs)
+                && typed_expr_output_safe(else_expr, sigs)
+        }
+        TypedExprKind::SampleLegacy { .. }
+        | TypedExprKind::SampleInput { .. }
+        | TypedExprKind::SampleTemporal { .. }
+        | TypedExprKind::SamplePass { .. }
+        | TypedExprKind::InputAt { .. }
+        | TypedExprKind::DataU8 { .. }
+        | TypedExprKind::DataF32 { .. }
+        | TypedExprKind::DataLen { .. }
+        | TypedExprKind::BufferRead { .. } => false,
     }
 }

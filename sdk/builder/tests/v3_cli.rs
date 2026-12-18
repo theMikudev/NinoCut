@@ -274,3 +274,74 @@ fn v3_audio_manifest_builds_with_media_in_json() {
     assert_eq!(&wasm[..4], b"\0asm");
     assert!(wasm.windows(13).any(|window| window == b"process_audio"));
 }
+
+#[test]
+fn v3_custom_output_manifest_validation_and_build() {
+    let dir = project("custom-output-same-manifest");
+    dir.write(
+        "effect.ncut",
+        "output { width = width * 2.0; }\nshader { r = r; }\n",
+    );
+    let dir_text = dir.path().to_string_lossy().into_owned();
+    let rejected = run(&["--dir", &dir_text, "--check", "--json"]);
+    assert!(!rejected.status.success());
+    let value = json(&rejected);
+    assert_eq!(value["error"]["code"], "invalid_dsl");
+    let message = value["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("dimensions") && message.contains("custom"),
+        "message: {message}"
+    );
+
+    let custom_manifest = V3_MANIFEST.replace(
+        r#""formats": ["rgba8", "rgba32f"], "dimensions": "same""#,
+        r#""formats": ["rgba8"], "dimensions": "custom""#,
+    );
+    assert_ne!(custom_manifest.as_str(), V3_MANIFEST);
+    dir.write("marketplace.json", &custom_manifest);
+    dir.write(
+        "effect.ncut",
+        r#"output {
+    format = rgba8;
+    width = width * 2.0;
+    height = height;
+    offset_x = 1.0;
+    offset_y = -1.0;
+}
+shader { r = r; }
+"#,
+    );
+    let check = run(&["--dir", &dir_text, "--check", "--json"]);
+    assert!(
+        check.status.success(),
+        "stdout: {}",
+        String::from_utf8_lossy(&check.stdout)
+    );
+    let value = json(&check);
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["mode"], "check");
+    assert!(value["wasm_bytes"].as_u64().unwrap() > 8);
+
+    let build = run(&["--dir", &dir_text, "--json"]);
+    assert!(
+        build.status.success(),
+        "stdout: {}",
+        String::from_utf8_lossy(&build.stdout)
+    );
+    let wasm = fs::read(dir.path().join("plugin.wasm")).unwrap();
+    assert_eq!(&wasm[..4], b"\0asm");
+
+    dir.write(
+        "effect.ncut",
+        "output { format = rgba32f; width = width * 2.0; }\nshader { r = r; }\n",
+    );
+    let rejected_format = run(&["--dir", &dir_text, "--check", "--json"]);
+    assert!(!rejected_format.status.success());
+    let value = json(&rejected_format);
+    assert_eq!(value["error"]["code"], "invalid_dsl");
+    let message = value["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("rgba32f") && message.contains("formats"),
+        "message: {message}"
+    );
+}

@@ -464,6 +464,70 @@ pub const V2_CUSTOM_DIMS_WAT: &str = r#"
     (i32.const 0)))
 "#;
 
+/// ABI v2 module with custom 4x2 RGBA8 output dimensions and non-zero bounds.
+pub const V2_CUSTOM_BOUNDS_WAT: &str = r#"
+(module
+  (memory (export "memory") 2 8)
+  (global $heap (mut i32) (i32.const 4096))
+  (func $alloc_impl (param $len i32) (result i32)
+    (local $pointer i32)
+    (local.set $pointer (global.get $heap))
+    (global.set $heap
+      (i32.and
+        (i32.add
+          (i32.add (local.get $pointer) (local.get $len))
+          (i32.const 3))
+        (i32.const -4)))
+    (local.get $pointer))
+  (func (export "alloc") (param $len i32) (result i32)
+    (call $alloc_impl (local.get $len)))
+  (func (export "dealloc") (param $pointer i32) (param $len i32))
+  (func (export "process_v2") (param $ctx i32) (result i32)
+    (local $out i32)
+    (local $index i32)
+    (local.set $out (call $alloc_impl (i32.const 32)))
+    (local.set $index (i32.const 0))
+    (block $done
+      (loop $loop
+        (br_if $done (i32.ge_u (local.get $index) (i32.const 32)))
+        (i32.store8
+          (i32.add (local.get $out) (local.get $index))
+          (i32.const 17))
+        (local.set $index (i32.add (local.get $index) (i32.const 1)))
+        (br $loop)))
+    (i32.store (i32.const 0) (i32.const 0))
+    (i32.store (i32.const 4) (local.get $out))
+    (i32.store (i32.const 8) (i32.const 32))
+    (i32.store (i32.const 12) (i32.const 4))
+    (i32.store (i32.const 16) (i32.const 2))
+    (i32.store (i32.const 20) (i32.const 0))
+    (i32.store (i32.const 24) (i32.const -3))
+    (i32.store (i32.const 28) (i32.const 5))
+    (i32.store (i32.const 32) (i32.const 0))
+    (i32.store (i32.const 36) (i32.const 0))
+    (i32.const 0)))
+"#;
+
+/// ABI v2 module that reports overflowing u32 output dimensions.
+pub const V2_OVERFLOW_DIMS_WAT: &str = r#"
+(module
+  (memory (export "memory") 1)
+  (func (export "alloc") (param $len i32) (result i32) (i32.const 1024))
+  (func (export "dealloc") (param $pointer i32) (param $len i32))
+  (func (export "process_v2") (param $ctx i32) (result i32)
+    (i32.store (i32.const 0) (i32.const 0))
+    (i32.store (i32.const 4) (i32.const 1024))
+    (i32.store (i32.const 8) (i32.const 0))
+    (i32.store (i32.const 12) (i32.const -1))
+    (i32.store (i32.const 16) (i32.const -1))
+    (i32.store (i32.const 20) (i32.const 0))
+    (i32.store (i32.const 24) (i32.const 0))
+    (i32.store (i32.const 28) (i32.const 0))
+    (i32.store (i32.const 32) (i32.const 0))
+    (i32.store (i32.const 36) (i32.const 0))
+    (i32.const 0)))
+"#;
+
 /// ABI v2 module that emits a non-finite RGBA32F output float.
 pub const V2_BAD_FLOAT_WAT: &str = r#"
 (module

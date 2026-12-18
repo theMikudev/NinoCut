@@ -1287,3 +1287,487 @@ fn v3_allocator_exports_filter_bounds_and_reuse() {
     harness.dealloc.call(&mut harness.store, (after, 16)).unwrap();
     let _ = ParamKind::Float;
 }
+
+fn metadata_with_output(
+    params_json: &str,
+    inputs_json: &str,
+    formats_json: &str,
+    dimensions: &str,
+) -> EffectMetadata {
+    let raw = format!(
+        r#"{{"schema":"ninocut.plugin/v3","id":"com.example.customout","name":"Test","type":"effect","effect":{{"name":"Test","media":"image","params":{params_json},"inputs":{inputs_json},"output":{{"formats":{formats_json},"dimensions":"{dimensions}"}}}}}}"#
+    );
+    parse_metadata(&raw).unwrap()
+}
+
+fn compile_with_output(
+    source: &str,
+    params_json: &str,
+    inputs_json: &str,
+    formats_json: &str,
+    dimensions: &str,
+) -> Vec<u8> {
+    let metadata = metadata_with_output(params_json, inputs_json, formats_json, dimensions);
+    compile_v3(source, &metadata).unwrap().wasm
+}
+
+#[test]
+fn v3_output_custom_dimensions_scaling_and_rgba8() {
+    let params_json = format!(
+        "[{}]",
+        float_param("scale", 2.0)
+    );
+    let source = r#"
+        output {
+          format = rgba8;
+          width = width * param("scale");
+          height = height * 2.0;
+        }
+        shader { r = r; }
+    "#;
+    let wasm = compile_with_output(
+        source,
+        &params_json,
+        "[]",
+        r#"["rgba8"]"#,
+        "custom",
+    );
+    let mut harness = Harness::new(&wasm);
+    let input = [10u8, 20, 30, 40, 200, 150, 100, 50];
+    let out = harness.run(2, 1, &input, &[], &ContextInput::default(), &[]);
+    assert_eq!(out.status, 0);
+    assert_eq!(out.width, 4);
+    assert_eq!(out.height, 2);
+    assert_eq!(out.out_len, 32);
+    assert_eq!(out.format, 0);
+    assert_eq!(out.color_space, 0);
+    assert_eq!((out.bounds_x, out.bounds_y), (0, 0));
+    assert_eq!(
+        out.bytes,
+        vec![
+            10, 20, 30, 40, 200, 150, 100, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0
+        ]
+    );
+
+    let scale3 = blob_f32(&[3.0]);
+    let scaled = harness.run(2, 1, &input, &scale3, &ContextInput::default(), &[]);
+    assert_eq!(scaled.status, 0);
+    assert_eq!(scaled.width, 6);
+    assert_eq!(scaled.height, 2);
+    assert_eq!(scaled.out_len, 48);
+    assert_eq!(
+        &scaled.bytes[..8],
+        &[10u8, 20, 30, 40, 200, 150, 100, 50][..]
+    );
+    assert!(scaled.bytes[8..].iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn v3_output_origin_offsets_and_rgba32f_initialization() {
+    let source = r#"
+        output {
+          format = rgba32f;
+          width = 4.0;
+          height = 3.0;
+          offset_x = -1.0;
+          offset_y = 1.0;
+        }
+        shader { r = r; g = g; b = b; a = a; }
+    "#;
+    let wasm = compile_with_output(source, "[]", "[]", r#"["rgba32f"]"#, "custom");
+    let input = [
+        255u8, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 128, 128, 128, 255, 64, 32, 16, 255,
+        0, 0, 0, 128,
+    ];
+    let mut harness = Harness::new(&wasm);
+    let out = harness.run(3, 2, &input, &[], &ContextInput::default(), &[]);
+    assert_eq!(out.status, 0);
+    assert_eq!(out.width, 4);
+    assert_eq!(out.height, 3);
+    assert_eq!(out.out_len, 192);
+    assert_eq!(out.format, 1);
+    assert_eq!(out.color_space, 1);
+    assert_eq!((out.bounds_x, out.bounds_y), (-1, 1));
+    let pixels = out.floats();
+    assert_eq!(pixels.len(), 12);
+    for pixel in &pixels[..4] {
+        assert_eq!(*pixel, [0.0, 0.0, 0.0, 0.0]);
+    }
+    approx(pixels[4][0], 0.0, 1e-6, "y1 x0 r");
+    approx(pixels[4][1], 1.0, 1e-6, "y1 x0 g");
+    approx(pixels[4][2], 0.0, 1e-6, "y1 x0 b");
+    approx(pixels[4][3], 1.0, 1e-6, "y1 x0 a");
+    approx(pixels[5][0], 0.0, 1e-6, "y1 x1 r");
+    approx(pixels[5][1], 0.0, 1e-6, "y1 x1 g");
+    approx(pixels[5][2], 1.0, 1e-6, "y1 x1 b");
+    approx(pixels[5][3], 1.0, 1e-6, "y1 x1 a");
+    assert_eq!(pixels[6], [0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(pixels[7], [0.0, 0.0, 0.0, 0.0]);
+    approx(pixels[8][0], 64.0 / 255.0, 1e-6, "y2 x0 r");
+    approx(pixels[8][1], 32.0 / 255.0, 1e-6, "y2 x0 g");
+    approx(pixels[8][2], 16.0 / 255.0, 1e-6, "y2 x0 b");
+    approx(pixels[8][3], 1.0, 1e-6, "y2 x0 a");
+    approx(pixels[9][0], 0.0, 1e-6, "y2 x1 r");
+    approx(pixels[9][1], 0.0, 1e-6, "y2 x1 g");
+    approx(pixels[9][2], 0.0, 1e-6, "y2 x1 b");
+    approx(pixels[9][3], 128.0 / 255.0, 1e-6, "y2 x1 a");
+    assert_eq!(pixels[10], [0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(pixels[11], [0.0, 0.0, 0.0, 0.0]);
+
+    let builtins = r#"
+        output {
+          format = rgba32f;
+          width = 2.0;
+          height = 1.0;
+          offset_x = 3.0;
+          offset_y = -4.0;
+        }
+        shader {
+          r = out_width;
+          g = out_height;
+          b = origin_x;
+          a = origin_y;
+        }
+    "#;
+    let wasm_builtins =
+        compile_with_output(builtins, "[]", "[]", r#"["rgba32f"]"#, "custom");
+    let mut builtins_harness = Harness::new(&wasm_builtins);
+    let builtins_out =
+        builtins_harness.run(1, 1, &[1u8, 2, 3, 4], &[], &ContextInput::default(), &[]);
+    assert_eq!(builtins_out.status, 0);
+    assert_eq!((builtins_out.width, builtins_out.height), (2, 1));
+    assert_eq!((builtins_out.bounds_x, builtins_out.bounds_y), (3, -4));
+    for pixel in builtins_out.floats() {
+        assert_eq!(pixel, [2.0, 1.0, 3.0, -4.0]);
+    }
+}
+
+#[test]
+fn v3_output_sample_input_and_pass_coordinate_mapping() {
+    let inputs = r#"[{"name":"img","role":"image","required":true}]"#;
+    let source = r#"
+        output {
+          format = rgba32f;
+          width = 3.0;
+          height = 1.0;
+          offset_x = 1.0;
+          offset_y = 0.0;
+        }
+        pass base : rgba32f {
+          r = r + 0.1;
+          g = g + 0.2;
+          b = b + 0.3;
+          a = a + 0.4;
+        }
+        shader {
+          r = pass_r("base", 0.0, 0.0, 0.0, 0.0);
+          g = sample_r(0.0, 0.0);
+          b = input_r("img", x, 0.0, 0.0, 0.0);
+          a = pass_r("base", 1.0, 0.0, 0.0, 0.0);
+        }
+    "#;
+    let wasm = compile_with_output(source, "[]", inputs, r#"["rgba32f"]"#, "custom");
+    let mut harness = Harness::new(&wasm);
+    let input = [100u8, 0, 0, 255, 200, 0, 0, 255];
+    let img = [20u8, 0, 0, 255, 240, 0, 0, 255];
+    let extra = ExtraInput::image(&img, 2, 1, 1);
+    let out = harness.run(2, 1, &input, &[], &ContextInput::default(), &[extra]);
+    assert_eq!(out.status, 0);
+    assert_eq!((out.width, out.height), (3, 1));
+    assert_eq!((out.bounds_x, out.bounds_y), (1, 0));
+    let pixels = out.floats();
+    assert_eq!(pixels.len(), 3);
+    approx(pixels[0][0], 0.1, 1e-5, "x0 base init oob");
+    approx(pixels[0][1], 100.0 / 255.0, 1e-5, "x0 sample origin clamp");
+    approx(pixels[0][2], 20.0 / 255.0, 1e-5, "x0 named input absolute");
+    approx(
+        pixels[0][3],
+        100.0 / 255.0 + 0.1,
+        1e-5,
+        "x0 pass dx relative output",
+    );
+    approx(pixels[1][0], 100.0 / 255.0 + 0.1, 1e-5, "x1 base");
+    approx(pixels[1][1], 100.0 / 255.0, 1e-5, "x1 sample");
+    approx(pixels[1][2], 240.0 / 255.0, 1e-5, "x1 named input absolute");
+    approx(
+        pixels[1][3],
+        200.0 / 255.0 + 0.1,
+        1e-5,
+        "x1 pass dx relative output",
+    );
+    approx(pixels[2][0], 200.0 / 255.0 + 0.1, 1e-5, "x2 base");
+    approx(pixels[2][1], 200.0 / 255.0, 1e-5, "x2 sample");
+    approx(pixels[2][2], 240.0 / 255.0, 1e-5, "x2 named input clamp");
+    approx(
+        pixels[2][3],
+        200.0 / 255.0 + 0.1,
+        1e-5,
+        "x2 pass dx clamp",
+    );
+}
+
+#[test]
+fn v3_output_temporal_samples_use_origin_offset() {
+    let inputs = r#"[{"name":"prev","role":"previous_frame"},{"name":"next","role":"next_frame"}]"#;
+    let source = r#"
+        output {
+          format = rgba32f;
+          width = 3.0;
+          height = 1.0;
+          offset_x = 1.0;
+          offset_y = 0.0;
+        }
+        shader {
+          r = prev_r(0.0, 0.0);
+          g = next_g(0.0, 0.0);
+          b = prev_r(-1.0, 0.0);
+          a = next_g(1.0, 0.0);
+        }
+    "#;
+    let wasm = compile_with_output(source, "[]", inputs, r#"["rgba32f"]"#, "custom");
+    let mut harness = Harness::new(&wasm);
+    let prev = ExtraInput::image(&[100u8, 0, 0, 255, 200, 0, 0, 255], 2, 1, 5);
+    let next = ExtraInput::image(&[0u8, 90, 0, 255, 0, 180, 0, 255], 2, 1, 6);
+    let out = harness.run(
+        1,
+        1,
+        &[0u8, 0, 0, 255],
+        &[],
+        &ContextInput::default(),
+        &[prev, next],
+    );
+    assert_eq!(out.status, 0);
+    assert_eq!((out.bounds_x, out.bounds_y), (1, 0));
+    let pixels = out.floats();
+    approx(pixels[0][0], 100.0 / 255.0, 1e-5, "temporal x0 prev clamp");
+    approx(pixels[0][1], 90.0 / 255.0, 1e-5, "temporal x0 next clamp");
+    approx(pixels[0][2], 100.0 / 255.0, 1e-5, "temporal x0 dx");
+    approx(pixels[0][3], 90.0 / 255.0, 1e-5, "temporal x0 next dx");
+    approx(pixels[1][0], 100.0 / 255.0, 1e-5, "temporal x1 prev");
+    approx(pixels[1][1], 90.0 / 255.0, 1e-5, "temporal x1 next");
+    approx(pixels[1][2], 100.0 / 255.0, 1e-5, "temporal x1 prev dx");
+    approx(pixels[1][3], 180.0 / 255.0, 1e-5, "temporal x1 next dx");
+    approx(pixels[2][0], 200.0 / 255.0, 1e-5, "temporal x2 prev");
+    approx(pixels[2][1], 180.0 / 255.0, 1e-5, "temporal x2 next");
+    approx(pixels[2][2], 100.0 / 255.0, 1e-5, "temporal x2 prev dx");
+    approx(pixels[2][3], 180.0 / 255.0, 1e-5, "temporal x2 next dx");
+}
+
+#[test]
+fn v3_output_invalid_dimensions_overflow_and_rounding() {
+    let formats = r#"["rgba8"]"#;
+    let source = [0u8, 0, 0, 255];
+    let cases = [
+        ("output { width = 0.0; } shader { r = r; }", 1u32),
+        ("output { width = -3.0; } shader { r = r; }", 1),
+        ("output { width = 1.0 / 0.0; } shader { r = r; }", 1),
+        ("output { height = 0.0 / 0.0; } shader { r = r; }", 1),
+        ("output { offset_x = 0.0 / 0.0; } shader { r = r; }", 1),
+        ("output { width = 3000000000.0; } shader { r = r; }", 1),
+        ("output { offset_x = 3000000000.0; } shader { r = r; }", 1),
+        (
+            "output { width = 2000000000.0; height = 2000000000.0; } shader { r = r; }",
+            1,
+        ),
+        (
+            "output { width = 100000.0; height = 100000.0; } shader { r = r; }",
+            2,
+        ),
+        ("output { width = 0.4; } shader { r = r; }", 1),
+    ];
+    for (program, expected_status) in cases {
+        let wasm = compile_with_output(program, "[]", "[]", formats, "custom");
+        let mut harness = Harness::new(&wasm);
+        let out = harness.run(1, 1, &source, &[], &ContextInput::default(), &[]);
+        assert_eq!(
+            out.status, expected_status,
+            "program {program} expected status {expected_status}"
+        );
+        assert_eq!(
+            (out.out_ptr, out.out_len, out.width, out.height, out.format, out.bounds_x, out.bounds_y, out.color_space, out.reserved),
+            (0, 0, 0, 0, 0, 0, 0, 0, 0),
+            "failure descriptor must be cleared for {program}"
+        );
+    }
+
+    let rounded = r#"
+        output {
+          format = rgba8;
+          width = 3.6;
+          height = 2.4;
+          offset_x = 1.6;
+          offset_y = -1.6;
+        }
+        shader { r = 0.5; g = 0.25; b = 0.75; a = 1.0; }
+    "#;
+    let wasm = compile_with_output(rounded, "[]", "[]", formats, "custom");
+    let mut harness = Harness::new(&wasm);
+    let out = harness.run(1, 1, &source, &[], &ContextInput::default(), &[]);
+    assert_eq!(out.status, 0);
+    assert_eq!((out.width, out.height), (4, 2));
+    assert_eq!(out.out_len, 32);
+    assert_eq!((out.bounds_x, out.bounds_y), (2, -2));
+    assert_eq!(&out.bytes[..4], &[128u8, 64, 191, 255][..]);
+
+    let half = "output { width = 0.5; } shader { r = r; }";
+    let wasm_half = compile_with_output(half, "[]", "[]", formats, "custom");
+    let mut half_harness = Harness::new(&wasm_half);
+    let half_out = half_harness.run(1, 1, &source, &[], &ContextInput::default(), &[]);
+    assert_eq!(half_out.status, 0);
+    assert_eq!((half_out.width, half_out.height), (1, 1));
+}
+
+#[test]
+fn v3_output_manifest_and_expression_validation() {
+    let same = metadata_with_output("[]", "[]", r#"["rgba8","rgba32f"]"#, "same");
+    for program in [
+        "output { width = width * 2.0; } shader { r = r; }",
+        "output { offset_x = 1.0; } shader { r = r; }",
+        "output { offset_y = -2.0; } shader { r = r; }",
+        "output { height = height + 1.0; } shader { r = r; }",
+    ] {
+        let error = compile_v3(program, &same).unwrap_err();
+        assert_eq!(error.code, "invalid_dsl");
+        assert!(
+            error.message.contains("dimensions") && error.message.contains("custom"),
+            "message: {}",
+            error.message
+        );
+    }
+    let default_block = r#"
+        output {
+          format = rgba8;
+          width = width;
+          height = height;
+          offset_x = 0.0;
+          offset_y = -0.0;
+        }
+        shader { r = r; }
+    "#;
+    let wasm = compile_v3(default_block, &same).unwrap().wasm;
+    let mut harness = Harness::new(&wasm);
+    let input = [10u8, 20, 30, 40, 50, 60, 70, 80];
+    let out = harness.run(2, 1, &input, &[], &ContextInput::default(), &[]);
+    assert_eq!(out.status, 0);
+    assert_eq!((out.width, out.height), (2, 1));
+    assert_eq!((out.bounds_x, out.bounds_y), (0, 0));
+    assert_eq!(out.bytes, input.to_vec());
+
+    let custom_rgba8 = metadata_with_output("[]", "[]", r#"["rgba8"]"#, "custom");
+    let error = compile_v3(
+        "output { format = rgba32f; width = width * 2.0; } shader { r = r; }",
+        &custom_rgba8,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "invalid_dsl");
+    assert!(
+        error.message.contains("rgba32f") && error.message.contains("formats"),
+        "message: {}",
+        error.message
+    );
+    let error = compile_v3("output rgba32f; shader { r = r; }", &custom_rgba8).unwrap_err();
+    assert_eq!(error.code, "invalid_dsl");
+    assert!(error.message.contains("rgba32f"), "message: {}", error.message);
+
+    let custom_rgba32f = metadata_with_output("[]", "[]", r#"["rgba32f"]"#, "custom");
+    let error = compile_v3(
+        "output { width = width * 2.0; } shader { r = r; }",
+        &custom_rgba32f,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "invalid_dsl");
+    assert!(error.message.contains("rgba8"), "message: {}", error.message);
+
+    let legacy = compile_v3("output rgba8; shader { r = r; }", &custom_rgba8)
+        .unwrap()
+        .wasm;
+    let mut legacy_harness = Harness::new(&legacy);
+    let legacy_out = legacy_harness.run(2, 1, &input, &[], &ContextInput::default(), &[]);
+    assert_eq!(legacy_out.status, 0);
+    assert_eq!((legacy_out.width, legacy_out.height), (2, 1));
+    assert_eq!((legacy_out.bounds_x, legacy_out.bounds_y), (0, 0));
+    assert_eq!(legacy_out.bytes, input.to_vec());
+
+    for (program, needle) in [
+        (
+            "output { width = x + 1.0; } shader { r = r; }",
+            "`x`",
+        ),
+        (
+            "output { height = r; } shader { r = r; }",
+            "channel variable",
+        ),
+        (
+            "output { width = out_width; } shader { r = r; }",
+            "out_width",
+        ),
+        (
+            "output { width = sample_r(0.0, 0.0); } shader { r = r; }",
+            "sample_r",
+        ),
+        (
+            "output { width = input_r(\"source\", 0.0, 0.0, 0.0, 0.0); } shader { r = r; }",
+            "input_r",
+        ),
+        (
+            "pass a { r = r; } output { width = pass_r(\"a\", 0.0, 0.0, 0.0, 0.0); } shader { r = r; }",
+            "pass_r",
+        ),
+        (
+            "buffer tmp[4]; output { width = tmp[0]; } shader { r = r; }",
+            "buffer",
+        ),
+        (
+            "fn bad(a) = x + a; output { width = bad(width); } shader { r = r; }",
+            "bad",
+        ),
+        (
+            "output { width = width > 1.0; } shader { r = r; }",
+            "must be a float",
+        ),
+        (
+            "output { foo = 1.0; } shader { r = r; }",
+            "unknown",
+        ),
+        (
+            "output { width = 1.0; width = 2.0; } shader { r = r; }",
+            "duplicate",
+        ),
+    ] {
+        let error = compile_v3(program, &custom_rgba8).unwrap_err();
+        assert_eq!(error.code, "invalid_dsl", "program {program}");
+        assert!(
+            error.message.contains(needle) && error.message.contains("output"),
+            "program {program}: message {} missing {needle}",
+            error.message
+        );
+    }
+
+    let params_json = r#"[{"name":"mode","type":"enum","default":"big","options":["small","big"]}]"#;
+    let expression_program = r#"
+        fn double(a) = a * 2.0;
+        output {
+          format = rgba8;
+          width = (frame == 0.0 && param_enum_is("mode", "big")) ? double(width) : width;
+          height = height + (time * 0.0) + (fps * 0.0) + (duration * 0.0);
+        }
+        shader { r = r; }
+    "#;
+    let wasm = compile_with_output(
+        expression_program,
+        params_json,
+        "[]",
+        r#"["rgba8"]"#,
+        "custom",
+    );
+    let mut harness = Harness::new(&wasm);
+    let out_frame0 = harness.run(2, 1, &input, &[], &ContextInput::default(), &[]);
+    assert_eq!(out_frame0.status, 0);
+    assert_eq!((out_frame0.width, out_frame0.height), (4, 1));
+    let mut frame1 = ContextInput::default();
+    frame1.frame_index = 1;
+    let out_frame1 = harness.run(2, 1, &input, &[], &frame1, &[]);
+    assert_eq!(out_frame1.status, 0);
+    assert_eq!((out_frame1.width, out_frame1.height), (2, 1));
+}
