@@ -42,6 +42,21 @@ may contain breaking changes.
   dimension/plugin errors remain typed errors; CPU bytes unchanged; region
   renders match full GPU crops. Multiple plugin effects, padding, groups/
   nested groups, disabled effects and native+plugin chains covered by tests.
+- **HE-AAC v1 M4A/MP4:** `encode_heaac_m4a` (audio-only ISO BMFF `M4A ` +
+  `mp4a`/`esds`) and `encode_h264_heaac_mp4` use explicit hierarchical SBR
+  AudioSpecificConfig (AOT 5, core+extension rate, inner AAC-LC AOT 2) and are
+  verified against `oxideav_aac` and `rusty_aac` ASC parsers; `decode_m4a`
+  demuxes the first `sowt`/`mp4a` audio track and decodes HE-AAC via
+  `oxideav-aac` raw data blocks (AAC-LC path unchanged), bounded to 256 MiB
+  coded / 64M PCM samples / 1M frames. `MediaInfo` adds additive
+  `audio_profile` (`heaac_v1`/`heaac_v2`/`aac_lc`); MP4 probe uses SBR output
+  rate. CLI: `codec heaac` WAV -> `.aac`/`.m4a`, `.aac`/`.m4a`/`.mp4` -> WAV,
+  `codec convert` `.m4a` target and MP4/M4A audio inputs, `codec h264
+  --audio-codec heaac [--audio-bitrate 8..=192]`, render `.mp4 --audio-codec
+  auto|aac|heaac`, `audio analyze` HE-AAC M4A/MP4. No gapless edit-list trim
+  (priming/flush frames retained); HE-AAC v2/PS and Vorbis >2ch encode remain
+  unsupported; SBR rates depend on `oxideav-aac` band tables (88.2/96 kHz may
+  return typed unsupported).
 - **CI soak/auto-issue policy:** the automatic 2-hour soak moved from every
   push to `main` into the release workflow as a post-publish job (manual
   `workflow_dispatch` soak remains available in CI); non-PR CI and release

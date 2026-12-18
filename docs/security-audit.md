@@ -81,7 +81,9 @@ verified by SHA-256 before execution.
   `theMikudev/NinoCut-MainFX` repository.
 - Native codecs remain pure Rust with bounded inputs; the M28 render formats
   (`.mov` ProRes, `.ogv` Theora, `.ivf` VP8/AV1, `.hevc` Annex-B), FLAC 32-bit,
-  Ogg `--stream`/`--serial` selection, and new video asset extensions reuse
+  Ogg `--stream`/`--serial` selection, HE-AAC v1 M4A/MP4 mux/probe/decode
+  (explicit hierarchical SBR ASC, bounded oxideav raw-block decode, additive
+  `audio_profile`), and new video asset extensions reuse
   the existing bounded codec decoders/encoders. The hardware codec framework
   (`ninocut-codec::hardware`) uses a deterministic cached probe and compile-time
   `HardwareBackend` registry; Linux registers only an unavailable placeholder,

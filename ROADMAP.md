@@ -27,7 +27,7 @@
 > self-teaching skills; M25 JPEG/Ogg codecs, codec convert, font list/text
 > measure, animation evaluate, and the zero-trial playbook; and M26 completion
 > of native codecs (VP8/AV1 IVF, HEVC Annex-B, ProRes MOV, Ogg Theora, WebP
-> lossy/animated, HE-AAC v1 ADTS, Ogg Vorbis encode + multichannel Ogg, MP3
+> lossy/animated, HE-AAC v1 ADTS/M4A/MP4, Ogg Vorbis encode + multichannel Ogg, MP3
 > VBR/gapless, extended FLAC, JPEG CMYK/YCCK/L12/L16), full 2D GPU parity and
 > 3D GPU PBR/light/depth parity, partial dirty-region effects, animated
 > GIF/WebP engine assets, all-format split rendering, render mastering, the
@@ -54,7 +54,8 @@
 > not exercised on hosted CI; honest `available:false`/`supported:false` without
 > a hardware MFT); complex/enum-name node plugin params remain static;
 > Ogg Vorbis encode >2 channels, HE-AAC v2/PS, and M4A/MP4 HE-AAC muxing are
-> not implemented; 3D GPU `fragments_written` remains 0 (DX12/WARP lacks
+> not applicable (Ogg Vorbis >2ch encode, HE-AAC v2/PS); M4A/MP4 HE-AAC v1
+> muxing/probe/decode is implemented (M31); 3D GPU `fragments_written` remains 0 (DX12/WARP lacks
 > pipeline statistics; occlusion queries are boolean only) while GPU
 > `triangles_culled` is deterministic with CPU parity (shared clip/projection
 > classifier + occlusion queries); unbounded nested 2D effect groups still use
@@ -1304,8 +1305,9 @@ Implements ADRs 0036 and 0037.
 Remaining honest limits: Linux has no hardware codec backend, Windows wires
 only H.264/HEVC hardware MFTs (AV1/VP9/audio hardware not wired), and hosted CI
 has no hardware MFT so real hardware execution is unverified; node plugin params
-beyond scalar/bool/color/vec2/vec3/vec4 remain static; Ogg Vorbis >2ch encode,
-HE-AAC v2/PS and M4A/MP4 HE-AAC remain unimplemented; 3D GPU
+beyond scalar/bool/color/vec2/vec3/vec4 remain static; Ogg Vorbis >2ch encode
+and HE-AAC v2/PS remain unimplemented (M4A/MP4 HE-AAC v1 implemented, no
+gapless edit-list trim); 3D GPU
 `fragments_written` remains 0 (DX12/WARP lacks pipeline statistics;
 occlusion queries are boolean only) while `triangles_culled` is deterministic
 with CPU parity; unbounded nested 2D GPU effect groups keep full-target scratch.
@@ -1382,7 +1384,7 @@ the release workflow after publishing and failures auto-open GitHub issues
 | M27 plugin SDK v3 / ABI v2 | ADR 0029; docs/schemas run 50170678896, core run 50183535558, SDK run 50185379473, CLI run 50193370537 all Linux+Windows green; integration run 50196467435; main CI 50197564735 green incl. 2h soak; release 50214748278 published v1.5.0 with 6 assets and verified skills/SDK ZIPs; plugin manifest v3 typed/keyframed params/presets/inputs/output/skills, ABI v2 context/multi-input/temporal/rgba32f host, SDK v3 loops/functions/buffers/passes/math/noise/sampling, CLI `--effect-preset`/`--effect-input`/split effects/plugin skills/`plugin install-official`/installer prompt, docs+skills no-bundled-official-effects notice; v1.5.1 adds `html_parse` marker on built-in node effects. | Hardware codecs documented unavailable/unsupported (user-confirmed); DSL custom output dimensions not exposed in syntax. |
 | M28 audio/state/node/output/codec/GPU docs+integration | ADRs 0030-0035; branch CI evidence codec 50280004219, render 50280779812 + ci.yml 50283151965, audio 50283946110, CLI 50299849335, state 50309987836, output-cli 50309163612, SDK 50291332734, node 50335034328, integration CI 50314237152 (Linux+Windows green); docs/schemas/skills/ADR README updated (v3 schema optional `effect.state_bytes`, audio ABI/DSL/CLI, persistent state, custom output dimensions, node plugin effects, codec render formats/assets/Ogg selection/FLAC 32-bit + hardware framework, GPU region/Linux lavapipe/3D counters, watcher Windows blocking-socket fix), workspace version 1.6.0. Final merged v1.6.0 tree verification is performed by the main CI/release workflow after merge. | No real hardware codec backend compiled (framework/probe/dispatch only); node plugin effects static-params/CPU-only with GPU→CPU fallback warning; Vorbis >2ch, HE-AAC v2/PS, M4A/MP4 HE-AAC not implemented; GPU 3D `fragments_written`/`triangles_culled` unavailable 0; unbounded nested 2D effect GPU scratch still full-target. |
 
-| M29/M30/M31 node keyframes, GPU plugin path, 3D counters, Windows MF H.264/HEVC, metadata hotfix | ADR 0036/0037/0038; keyframes run 50362192764, GPU plugin 50360482865, M29 docs 50369733292, M29 integration 50373520795, Windows MF H.264 50378467411, metadata limit 50383959405, 3D counters 50384441632, vec4 keyframes 50385493941, Windows MF HEVC 50389812745 (all Linux+Windows green); generic_vec2/vec3/vec4 channels + plugin_effect.<index>.<param> mapping, GPU bounded readback/upload host call keeping backend Gpu/no fallback, deterministic GPU triangles_culled (fragments_written honestly 0), optional Windows hardware-only H.264/HEVC MF backend with honest probe/fallback, 10 GiB metadata limit; main CI/release after merge. | Linux/AV1/VP9/audio hardware backends, remaining codec/audio profiles (Vorbis >2ch, HE-AAC v2/PS), complex/enum-name plugin param animation. |
+| M29/M30/M31 node keyframes, GPU plugin path, 3D counters, Windows MF H.264/HEVC, HE-AAC M4A/MP4, metadata hotfix | ADR 0036/0037/0038; keyframes run 50362192764, GPU plugin 50360482865, M29 docs 50369733292, M29 integration 50373520795, Windows MF H.264 50378467411, metadata limit 50383959405, 3D counters 50384441632, vec4 keyframes 50385493941, Windows MF HEVC 50389812745, HE-AAC M4A/MP4 50391274073 (all Linux+Windows green); generic_vec2/vec3/vec4 channels + plugin_effect.<index>.<param> mapping, GPU bounded readback/upload host call keeping backend Gpu/no fallback, deterministic GPU triangles_culled (fragments_written honestly 0), optional Windows hardware-only H.264/HEVC MF backend with honest probe/fallback, HE-AAC v1 M4A/MP4 mux/probe/decode + CLI, 10 GiB metadata limit; main CI/release after merge. | Linux/AV1/VP9/audio hardware backends, remaining codec/audio profiles (Vorbis >2ch, HE-AAC v2/PS), complex/enum-name plugin param animation. |
 
 This log records evidence, not milestone completion. A milestone is complete
 only when its acceptance section says so.
