@@ -74,6 +74,39 @@ pub struct PluginManifest {
     pub effect: EffectMetadata,
 }
 
+/// Media kind handled by an effect plugin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum EffectMedia {
+    #[default]
+    Image,
+    Audio,
+}
+
+impl EffectMedia {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Audio => "audio",
+        }
+    }
+
+    #[must_use]
+    pub const fn is_image(self) -> bool {
+        matches!(self, Self::Image)
+    }
+
+    #[must_use]
+    pub const fn is_audio(self) -> bool {
+        matches!(self, Self::Audio)
+    }
+}
+
+fn is_image_media(media: &EffectMedia) -> bool {
+    media.is_image()
+}
+
 /// The single effect provided by a plugin.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -81,6 +114,9 @@ pub struct EffectMetadata {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    /// Media kind for v3 manifests. Omitted/legacy manifests are image effects.
+    #[serde(default, skip_serializing_if = "is_image_media")]
+    pub media: EffectMedia,
     #[serde(default)]
     pub params: Vec<EffectParam>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -273,6 +309,11 @@ impl PluginManifest {
             return Err(PluginError::invalid("effect name must not be empty"));
         }
         if !v3 {
+            if self.effect.media != EffectMedia::Image {
+                return Err(PluginError::invalid(
+                    "plugin metadata schema `ninocut.plugin/v2` does not support audio effects",
+                ));
+            }
             if !self.skills.is_empty() {
                 return Err(PluginError::invalid(
                     "plugin metadata schema `ninocut.plugin/v2` does not support `skills`",
@@ -314,6 +355,16 @@ impl PluginManifest {
             return Err(PluginError::invalid(format!(
                 "effect parameter blob is {blob_bytes} bytes, above the {MAX_PARAM_BLOB_BYTES} byte limit"
             )));
+        }
+        if self.effect.media.is_audio() {
+            if !self.effect.inputs.is_empty() {
+                return Err(PluginError::invalid(
+                    "audio effects do not support `effect.inputs`; inputs must be empty",
+                ));
+            }
+            // `effect.output` is ignored for audio manifests.
+            self.validate_presets(&names)?;
+            return Ok(());
         }
         self.validate_inputs()?;
         self.validate_output()?;
@@ -1809,9 +1860,9 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        validate_skill_path, validate_wasm_header, EffectMetadata, EffectParam, InputRole,
-        InputSpec, OutputDimensions, OutputFormat, OutputSpec, PluginManifest, PresetSpec,
-        PLUGIN_SCHEMA, PLUGIN_SCHEMA_V3,
+        validate_skill_path, validate_wasm_header, EffectMedia, EffectMetadata, EffectParam,
+        InputRole, InputSpec, OutputDimensions, OutputFormat, OutputSpec, PluginManifest,
+        PresetSpec, PLUGIN_SCHEMA, PLUGIN_SCHEMA_V3,
     };
 
     fn float_param(name: &str, default: &str) -> EffectParam {
@@ -1861,6 +1912,7 @@ mod tests {
             effect: EffectMetadata {
                 name: "Brightness".to_string(),
                 description: String::new(),
+                media: EffectMedia::Image,
                 params: vec![float_param("brightness", "0.0")],
                 inputs: Vec::new(),
                 output: None,
@@ -1917,6 +1969,57 @@ mod tests {
         let json = serde_json::to_string(&v3).expect("serialize v3 metadata");
         let parsed = PluginManifest::from_json(&json).expect("parse v3 metadata");
         assert_eq!(v3, parsed);
+    }
+
+    #[test]
+    fn validates_v3_audio_media_and_legacy_defaults() {
+        let default = valid_v3_manifest();
+        assert_eq!(default.effect.media, EffectMedia::Image);
+        let json = serde_json::to_string(&default).expect("serialize image metadata");
+        assert!(!json.contains("\"media\""));
+
+        let mut audio = valid_v3_manifest();
+        audio.effect.media = EffectMedia::Audio;
+        audio.effect.inputs.clear();
+        // Output is ignored for audio manifests, even when invalid for image.
+        audio.effect.output = Some(OutputSpec {
+            formats: Vec::new(),
+            dimensions: OutputDimensions::Same,
+        });
+        audio.validate().expect("valid audio metadata");
+        let json = serde_json::to_string(&audio).expect("serialize audio metadata");
+        assert!(json.contains("\"media\":\"audio\""));
+        let parsed = PluginManifest::from_json(&json).expect("parse audio metadata");
+        assert_eq!(parsed.effect.media, EffectMedia::Audio);
+        assert_eq!(parsed.effect.output, audio.effect.output);
+
+        let mut with_inputs = valid_v3_manifest();
+        with_inputs.effect.media = EffectMedia::Audio;
+        let error = with_inputs.validate().expect_err("audio inputs rejected");
+        assert!(error.to_string().contains("input"));
+
+        let mut legacy_audio = valid_manifest();
+        legacy_audio.effect.media = EffectMedia::Audio;
+        let error = legacy_audio.validate().expect_err("v2 audio rejected");
+        assert!(error.to_string().contains("audio"));
+
+        let raw = serde_json::to_string(&default).expect("metadata json");
+        let mut value: serde_json::Value = serde_json::from_str(&raw).expect("value");
+        value["effect"]["media"] = json!("video");
+        assert!(PluginManifest::from_json(&value.to_string()).is_err());
+        value["effect"]["media"] = json!(3);
+        assert!(PluginManifest::from_json(&value.to_string()).is_err());
+        value["effect"].as_object_mut().expect("effect object").remove("media");
+        let image = PluginManifest::from_json(&value.to_string()).expect("default image media");
+        assert_eq!(image.effect.media, EffectMedia::Image);
+
+        let mut legacy_value: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&valid_manifest()).expect("legacy json"))
+                .expect("legacy value");
+        legacy_value["effect"]["media"] = json!("audio");
+        let error = PluginManifest::from_json(&legacy_value.to_string())
+            .expect_err("v2 audio json rejected");
+        assert!(error.to_string().contains("audio"));
     }
 
     #[test]

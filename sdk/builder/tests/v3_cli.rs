@@ -59,6 +59,7 @@ const V3_MANIFEST: &str = r##"{
   "skills": ["SKILL.md", "skills/guide/SKILL.md"],
   "effect": {
     "name": "V3 Glow",
+    "media": "image",
     "params": [
       {"name": "intensity", "type": "float", "default": 1.0, "min": 0.0, "max": 4.0, "label": "Intensity", "group": "Main", "unit": "x", "ui": "slider"},
       {"name": "mode", "type": "enum", "default": "soft", "options": ["soft", "hard"]}
@@ -115,6 +116,7 @@ fn v3_check_build_json_and_skill_validation() {
     assert_eq!(value["ok"], true);
     assert_eq!(value["mode"], "check");
     assert_eq!(value["schema"], "ninocut.plugin/v3");
+    assert_eq!(value["media"], "image");
     assert_eq!(value["skills"], 2);
     assert_eq!(value["params"], 2);
     assert_eq!(value["plugin_id"], "com.example.v3glow");
@@ -127,6 +129,7 @@ fn v3_check_build_json_and_skill_validation() {
     let build_json = json(&build);
     assert_eq!(build_json["ok"], true);
     assert_eq!(build_json["schema"], "ninocut.plugin/v3");
+    assert_eq!(build_json["media"], "image");
     assert_eq!(build_json["skills"], 2);
     let wasm_path = dir.path().join("plugin.wasm");
     let first = fs::read(&wasm_path).unwrap();
@@ -226,4 +229,48 @@ fn v3_metadata_and_dsl_errors_use_typed_codes() {
     assert_eq!(value["error"]["file"], "effect.ncut");
     assert_eq!(value["error"]["line"], 2);
     assert_eq!(value["error"]["column"], 7);
+}
+
+#[test]
+fn v3_audio_manifest_builds_with_media_in_json() {
+    let dir = TempDir::new("audio-ok");
+    let manifest = r##"{
+      "schema": "ninocut.plugin/v3",
+      "id": "com.example.audiogain",
+      "name": "Audio Gain",
+      "type": "effect",
+      "effect": {
+        "name": "Audio Gain",
+        "media": "audio",
+        "params": [{"name": "gain", "type": "float", "default": 1.0}],
+        "output": {"formats": []}
+      }
+    }"##;
+    dir.write("marketplace.json", manifest);
+    dir.write("README.md", "# Audio Gain\n");
+    dir.write(
+        "effect.ncut",
+        r#"audio {
+    out = out * param("gain");
+}
+"#,
+    );
+    let dir_text = dir.path().to_string_lossy().into_owned();
+    let check = run(&["--dir", &dir_text, "--check", "--json"]);
+    assert!(check.status.success(), "stdout: {}", String::from_utf8_lossy(&check.stdout));
+    let value = json(&check);
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["mode"], "check");
+    assert_eq!(value["media"], "audio");
+    assert_eq!(value["schema"], "ninocut.plugin/v3");
+    assert!(!dir.path().join("plugin.wasm").exists());
+
+    let build = run(&["--dir", &dir_text, "--json"]);
+    assert!(build.status.success(), "stdout: {}", String::from_utf8_lossy(&build.stdout));
+    let value = json(&build);
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["media"], "audio");
+    let wasm = fs::read(dir.path().join("plugin.wasm")).unwrap();
+    assert_eq!(&wasm[..4], b"\0asm");
+    assert!(wasm.windows(13).any(|window| window == b"process_audio"));
 }

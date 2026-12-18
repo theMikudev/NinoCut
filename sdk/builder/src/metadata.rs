@@ -15,6 +15,33 @@ pub const MAX_INPUTS: usize = 16;
 pub const MAX_SKILLS: usize = 16;
 const MAX_ID_BYTES: usize = 128;
 
+/// Media kind compiled by the builder for a v3 effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EffectMedia {
+    Image,
+    Audio,
+}
+
+impl EffectMedia {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Audio => "audio",
+        }
+    }
+
+    #[must_use]
+    pub const fn is_image(self) -> bool {
+        matches!(self, Self::Image)
+    }
+
+    #[must_use]
+    pub const fn is_audio(self) -> bool {
+        matches!(self, Self::Audio)
+    }
+}
+
 /// Validated plugin and effect metadata.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EffectMetadata {
@@ -25,6 +52,7 @@ pub struct EffectMetadata {
     pub license: String,
     pub effect_name: String,
     pub effect_description: String,
+    pub media: EffectMedia,
     pub params: Vec<EffectParam>,
     pub schema: String,
     pub skills: Vec<String>,
@@ -365,6 +393,8 @@ struct RawEffectV2 {
     #[serde(default)]
     description: String,
     #[serde(default)]
+    media: Option<serde_json::Value>,
+    #[serde(default)]
     params: Vec<RawParamV2>,
 }
 
@@ -412,6 +442,8 @@ struct RawEffectV3 {
     name: String,
     #[serde(default)]
     description: String,
+    #[serde(default)]
+    media: Option<serde_json::Value>,
     #[serde(default)]
     params: Vec<RawParamV3>,
     #[serde(default)]
@@ -495,6 +527,30 @@ fn metadata_error(message: impl Into<String>) -> BuildError {
     )
 }
 
+fn parse_media(
+    value: Option<&serde_json::Value>,
+    schema: &str,
+) -> Result<EffectMedia, BuildError> {
+    let Some(value) = value else {
+        return Ok(EffectMedia::Image);
+    };
+    let serde_json::Value::String(text) = value else {
+        return Err(metadata_error(
+            "effect.media must be a string (`image` or `audio`)",
+        ));
+    };
+    match text.as_str() {
+        "image" => Ok(EffectMedia::Image),
+        "audio" if schema == PLUGIN_SCHEMA_V3 => Ok(EffectMedia::Audio),
+        "audio" => Err(metadata_error(
+            "plugin schema `ninocut.plugin/v2` only supports image effects; use `ninocut.plugin/v3` for audio",
+        )),
+        other => Err(metadata_error(format!(
+            "effect.media `{other}` is not supported; expected `image` or `audio`"
+        ))),
+    }
+}
+
 /// Parses and validates `marketplace.json` for schema v2 or v3.
 pub fn parse_metadata(source: &str) -> Result<EffectMetadata, BuildError> {
     let probe: SchemaProbe = serde_json::from_str(source).map_err(json_error)?;
@@ -538,6 +594,7 @@ fn parse_metadata_v2(source: &str) -> Result<EffectMetadata, BuildError> {
     if raw.effect.name.trim().is_empty() {
         return Err(metadata_error("effect `name` must not be empty"));
     }
+    let _media = parse_media(raw.effect.media.as_ref(), PLUGIN_SCHEMA_V2)?;
     if raw.effect.params.len() > MAX_PARAMS {
         return Err(metadata_error(format!(
             "effect declares {} parameters; at most {MAX_PARAMS} are allowed",
@@ -625,6 +682,7 @@ fn parse_metadata_v2(source: &str) -> Result<EffectMetadata, BuildError> {
         license: raw.license,
         effect_name: raw.effect.name,
         effect_description: raw.effect.description,
+        media: EffectMedia::Image,
         params,
         schema: raw.schema,
         skills,
@@ -655,6 +713,7 @@ fn parse_metadata_v3(source: &str) -> Result<EffectMetadata, BuildError> {
     if raw.effect.name.trim().is_empty() {
         return Err(metadata_error("effect `name` must not be empty"));
     }
+    let media = parse_media(raw.effect.media.as_ref(), PLUGIN_SCHEMA_V3)?;
     if raw.effect.params.len() > MAX_PARAMS_V3 {
         return Err(metadata_error(format!(
             "effect declares {} parameters; at most {MAX_PARAMS_V3} are allowed",
@@ -797,8 +856,27 @@ fn parse_metadata_v3(source: &str) -> Result<EffectMetadata, BuildError> {
         });
     }
 
-    let inputs = parse_inputs(raw.effect.inputs)?;
-    let output = parse_output(raw.effect.output)?;
+    let inputs = if media.is_audio() {
+        if raw
+            .effect
+            .inputs
+            .as_ref()
+            .is_some_and(|inputs| !inputs.is_empty())
+        {
+            return Err(metadata_error(
+                "audio effects must not declare effect.inputs; inputs must be empty or omitted",
+            ));
+        }
+        Vec::new()
+    } else {
+        parse_inputs(raw.effect.inputs)?
+    };
+    let output = if media.is_audio() {
+        // `effect.output` is ignored for audio manifests.
+        EffectOutput::default()
+    } else {
+        parse_output(raw.effect.output)?
+    };
     let presets = parse_presets(raw.effect.presets, &params)?;
 
     Ok(EffectMetadata {
@@ -809,6 +887,7 @@ fn parse_metadata_v3(source: &str) -> Result<EffectMetadata, BuildError> {
         license: raw.license,
         effect_name: raw.effect.name,
         effect_description: raw.effect.description,
+        media,
         params,
         schema: raw.schema,
         skills,
@@ -1561,7 +1640,7 @@ fn validate_param_name(value: &str) -> Result<(), &'static str> {
 }
 #[cfg(test)]
 mod tests {
-    use super::{parse_metadata, ParamKind, ParamValue};
+    use super::{parse_metadata, EffectMedia, ParamKind, ParamValue};
 
     const V2: &str = r#"{
         "schema": "ninocut.plugin/v2",
@@ -1594,6 +1673,7 @@ mod tests {
         "skills": ["SKILL.md", "skills/guide/SKILL.md"],
         "effect": {
             "name": "Glow",
+            "media": "image",
             "params": [
                 {"name": "intensity", "type": "float", "default": 1.0, "min": 0.0, "max": 4.0, "label": "Intensity", "group": "Main", "unit": "x", "ui": "slider", "animatable": true},
                 {"name": "steps", "type": "int", "default": 4, "min": 1, "max": 8},
@@ -1669,6 +1749,7 @@ mod tests {
     fn v3_parses_all_typed_params_and_metadata() {
         let metadata = parse_metadata(V3).unwrap();
         assert!(metadata.is_v3());
+        assert_eq!(metadata.media, EffectMedia::Image);
         assert_eq!(metadata.skills, vec!["SKILL.md", "skills/guide/SKILL.md"]);
         assert_eq!(metadata.params.len(), 13);
         assert_eq!(metadata.params[0].label, "Intensity");
@@ -1715,6 +1796,62 @@ mod tests {
             .map(|param| param.kind.encoded_size())
             .sum();
         assert_eq!(blob.len(), expected);
+    }
+
+    #[test]
+    fn v3_audio_media_parses_and_rejects_invalid_manifests() {
+        let audio = r##"{
+            "schema": "ninocut.plugin/v3",
+            "id": "com.example.gain",
+            "name": "Gain",
+            "type": "effect",
+            "effect": {
+                "name": "Gain",
+                "media": "audio",
+                "params": [{"name": "gain", "type": "float", "default": 1.0}],
+                "output": {"formats": []},
+                "presets": [{"name": "loud", "params": {"gain": 2.0}}]
+            }
+        }"##;
+        let metadata = parse_metadata(audio).unwrap();
+        assert_eq!(metadata.media, EffectMedia::Audio);
+        assert!(metadata.is_v3());
+        assert!(metadata.inputs.is_empty());
+        assert_eq!(metadata.output.formats.len(), 1);
+        assert_eq!(metadata.presets[0].params["gain"], ParamValue::Float(2.0));
+
+        let without_media = audio
+            .replace(r#""media": "audio","#, "")
+            .replace(r#""output": {"formats": []},"#, "");
+        assert_eq!(parse_metadata(&without_media).unwrap().media, EffectMedia::Image);
+
+        let wrong_type = audio.replace(r#""media": "audio""#, r#""media": 3"#);
+        let error = parse_metadata(&wrong_type).unwrap_err();
+        assert_eq!(error.code, "invalid_metadata");
+        assert!(error.message.contains("media"));
+
+        let unknown = audio.replace(r#""media": "audio""#, r#""media": "video""#);
+        let error = parse_metadata(&unknown).unwrap_err();
+        assert_eq!(error.code, "invalid_metadata");
+        assert!(error.message.contains("media"));
+
+        let with_inputs = audio.replace(
+            r#""output": {"formats": []},"#,
+            r#""inputs": [{"name": "extra", "role": "data"}],"#,
+        );
+        let error = parse_metadata(&with_inputs).unwrap_err();
+        assert_eq!(error.code, "invalid_metadata");
+        assert!(error.message.contains("input"));
+
+        let legacy = V2.replace(r#""effect": {"#, r#""media": "audio","#);
+        assert!(parse_metadata(&legacy).is_err());
+        let legacy_media = V2.replace(
+            r#""name": "Brightness","#,
+            r#""name": "Brightness", "media": "audio","#,
+        );
+        let error = parse_metadata(&legacy_media).unwrap_err();
+        assert_eq!(error.code, "invalid_metadata");
+        assert!(error.message.contains("audio"));
     }
 
     #[test]

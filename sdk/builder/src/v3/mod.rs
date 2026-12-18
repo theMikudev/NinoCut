@@ -7,4 +7,4 @@ pub mod parser;
 pub mod typecheck;
 pub mod wat_helpers;
 
-pub use compiler::compile_v3;
+pub use compiler::{compile_audio_v3, compile_v3};

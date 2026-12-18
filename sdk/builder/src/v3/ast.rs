@@ -14,6 +14,15 @@ pub struct Program {
     pub buffers: Vec<BufferDecl>,
     pub functions: Vec<FunctionDecl>,
     pub passes: Vec<PassDecl>,
+    pub audio: Option<AudioDecl>,
+}
+
+/// `audio { ... }` per-sample block for audio effect plugins.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AudioDecl {
+    pub statements: Vec<Stmt>,
+    pub line: usize,
+    pub column: usize,
 }
 
 /// `buffer NAME[SIZE];`

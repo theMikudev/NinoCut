@@ -270,6 +270,7 @@ mod tests {
             effect: EffectMetadata {
                 name: "Effect".to_string(),
                 description: String::new(),
+                media: crate::manifest::EffectMedia::Image,
                 params: Vec::new(),
                 inputs: Vec::new(),
                 output: None,

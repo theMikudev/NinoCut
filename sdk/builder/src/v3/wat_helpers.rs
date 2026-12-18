@@ -1119,3 +1119,30 @@ pub const RUNTIME_WAT: &str = r###"
         (br $loop_y)))
     (f32.sqrt (local.get $min_d)))
 "###;
+
+/// Audio-only runtime helpers appended to audio effect modules.
+pub const AUDIO_WAT: &str = r###"
+  (func $input_at (param $ch f32) (param $frame f32) (result f32)
+    (local $c i32)
+    (local $f i32)
+    (if (i32.eqz
+          (i32.and
+            (f32.ge (local.get $ch) (f32.const 0))
+            (f32.lt (local.get $ch) (f32.convert_i32_u (global.get $channels)))))
+      (then (return (f32.const 0))))
+    (if (i32.eqz
+          (i32.and
+            (f32.ge (local.get $frame) (f32.const 0))
+            (f32.lt (local.get $frame) (f32.convert_i32_u (global.get $frames)))))
+      (then (return (f32.const 0))))
+    (local.set $c (i32.trunc_sat_f32_s (local.get $ch)))
+    (local.set $f (i32.trunc_sat_f32_s (local.get $frame)))
+    (f32.load
+      (i32.add
+        (global.get $in_ptr)
+        (i32.shl
+          (i32.add
+            (i32.mul (local.get $f) (global.get $channels))
+            (local.get $c))
+          (i32.const 2)))))
+"###;
