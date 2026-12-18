@@ -25,8 +25,8 @@ use filmcraft_hevc::{Decoder, Picture, Plane};
 
 use crate::{CodecError, ContainerFormat, Frame, MediaInfo};
 
-const MAX_HEVC_DIMENSION: u32 = 16_384;
-const MAX_HEVC_FRAMES: usize = 100_000;
+pub(crate) const MAX_HEVC_DIMENSION: u32 = 16_384;
+pub(crate) const MAX_HEVC_FRAMES: usize = 100_000;
 const MAX_HEVC_NALS: usize = 2_000_000;
 const MAX_HEVC_BYTES: u64 = 1024 * 1024 * 1024;
 const DIMENSION_SEI_MAGIC: [u8; 16] = *b"NINOCUT-HEVCDIM1";
@@ -299,6 +299,32 @@ pub(crate) fn hevc_visible_dimensions(nals: &[&[u8]]) -> Result<(u32, u32), Code
     }
 }
 
+/// Validate an HEVC SPS NAL unit and return its cropped visible dimensions.
+pub(crate) fn validate_hevc_sps_nal(nal: &[u8]) -> Result<(u32, u32), CodecError> {
+    if nal_unit_type(nal) != Some(33) {
+        return Err(CodecError::Decode(
+            "HEVC parameter set is not an SPS".to_string(),
+        ));
+    }
+    let sps = parse_first_sps(&[nal])?;
+    if sps.width == 0 || sps.height == 0 {
+        return Err(CodecError::Decode(
+            "HEVC SPS declares zero dimensions".to_string(),
+        ));
+    }
+    let (_, _, visible_width, visible_height) = sps.crop_rect();
+    if visible_width == 0
+        || visible_height == 0
+        || visible_width > MAX_HEVC_DIMENSION
+        || visible_height > MAX_HEVC_DIMENSION
+    {
+        return Err(CodecError::Unsupported(format!(
+            "HEVC dimensions exceed the {MAX_HEVC_DIMENSION} pixel limit"
+        )));
+    }
+    Ok((visible_width, visible_height))
+}
+
 fn count_pictures(nals: &[&[u8]]) -> Result<u64, CodecError> {
     let mut count = 0u64;
     for nal in nals {
@@ -482,6 +508,281 @@ pub fn encode_hevc_annexb(
         append_length_prefixed_annexb(&mut out, &packet.data, &mut total)?;
     }
     Ok(out)
+}
+
+/// Encoded HEVC access units ready for MP4 muxing.
+pub(crate) struct HevcEncoded {
+    /// 4-byte length-prefixed HEVC samples in decode order.
+    pub samples: Vec<Vec<u8>>,
+    /// 1-based sample indices of random access (IRAP) pictures.
+    pub sync_samples: Vec<u32>,
+    pub vps: Vec<u8>,
+    pub sps: Vec<u8>,
+    pub pps: Vec<u8>,
+}
+
+fn write_hevc_sample_nal(out: &mut Vec<u8>, nal: &[u8]) -> Result<(), CodecError> {
+    let length = u32::try_from(nal.len())
+        .map_err(|_| CodecError::Encode("HEVC NAL exceeds 4 GiB".to_string()))?;
+    out.extend_from_slice(&length.to_be_bytes());
+    out.extend_from_slice(nal);
+    Ok(())
+}
+
+fn flush_hevc_sample(
+    current: &mut Option<(Vec<u8>, bool)>,
+    samples: &mut Vec<Vec<u8>>,
+    sync_samples: &mut Vec<u32>,
+) -> Result<(), CodecError> {
+    let Some((sample, is_irap)) = current.take() else {
+        return Ok(());
+    };
+    if sample.is_empty() {
+        return Err(CodecError::Encode(
+            "HEVC encoder produced an empty sample".to_string(),
+        ));
+    }
+    if is_irap {
+        let index = u32::try_from(samples.len() + 1)
+            .map_err(|_| CodecError::Unsupported("too many HEVC frames".to_string()))?;
+        sync_samples.push(index);
+    }
+    if samples.len() >= MAX_HEVC_FRAMES {
+        return Err(CodecError::Unsupported(
+            "HEVC stream has more than 100000 frames".to_string(),
+        ));
+    }
+    samples.push(sample);
+    Ok(())
+}
+
+/// Split an Annex-B HEVC stream into one length-prefixed sample per access
+/// unit, extracting VPS/SPS/PPS for out-of-band hvcC storage. Non-VCL units
+/// such as SEI prefix the next picture; continuation slices stay in the same
+/// sample.
+fn hevc_encoded_from_annexb(
+    annex_b: &[u8],
+    expected_frames: usize,
+) -> Result<HevcEncoded, CodecError> {
+    let nals = split_annex_b(annex_b)?;
+    let mut samples: Vec<Vec<u8>> = Vec::with_capacity(expected_frames);
+    let mut sync_samples: Vec<u32> = Vec::new();
+    let mut vps: Option<Vec<u8>> = None;
+    let mut sps: Option<Vec<u8>> = None;
+    let mut pps: Option<Vec<u8>> = None;
+    let mut pending: Vec<&[u8]> = Vec::new();
+    let mut current: Option<(Vec<u8>, bool)> = None;
+    for nal in nals {
+        let nal_type = nal_unit_type(nal).ok_or_else(|| {
+            CodecError::Encode("HEVC encoder returned a NAL unit with an invalid header".to_string())
+        })?;
+        match nal_type {
+            32 => match &vps {
+                Some(existing) if existing.as_slice() != nal => {
+                    return Err(CodecError::Encode(
+                        "HEVC encoder changed its VPS mid-stream".to_string(),
+                    ));
+                }
+                Some(_) => {}
+                None => vps = Some(nal.to_vec()),
+            },
+            33 => match &sps {
+                Some(existing) if existing.as_slice() != nal => {
+                    return Err(CodecError::Encode(
+                        "HEVC encoder changed its SPS mid-stream".to_string(),
+                    ));
+                }
+                Some(_) => {}
+                None => sps = Some(nal.to_vec()),
+            },
+            34 => match &pps {
+                Some(existing) if existing.as_slice() != nal => {
+                    return Err(CodecError::Encode(
+                        "HEVC encoder changed its PPS mid-stream".to_string(),
+                    ));
+                }
+                Some(_) => {}
+                None => pps = Some(nal.to_vec()),
+            },
+            _ => {
+                let is_first_slice = is_vcl_nal(nal_type)
+                    && nal.get(2).is_some_and(|byte| byte & 0x80 != 0);
+                if is_first_slice {
+                    flush_hevc_sample(&mut current, &mut samples, &mut sync_samples)?;
+                    let mut sample = Vec::new();
+                    for prefix in pending.drain(..) {
+                        write_hevc_sample_nal(&mut sample, prefix)?;
+                    }
+                    write_hevc_sample_nal(&mut sample, nal)?;
+                    current = Some((sample, matches!(nal_type, 16..=23)));
+                } else if is_vcl_nal(nal_type) {
+                    let Some((sample, _)) = current.as_mut() else {
+                        return Err(CodecError::Encode(
+                            "HEVC encoder emitted a continuation slice before the first slice"
+                                .to_string(),
+                        ));
+                    };
+                    write_hevc_sample_nal(sample, nal)?;
+                } else if matches!(nal_type, 36..=38 | 40) {
+                    if let Some((sample, _)) = current.as_mut() {
+                        write_hevc_sample_nal(sample, nal)?;
+                    } else {
+                        pending.push(nal);
+                    }
+                } else {
+                    pending.push(nal);
+                }
+            }
+        }
+    }
+    flush_hevc_sample(&mut current, &mut samples, &mut sync_samples)?;
+    if !pending.is_empty() {
+        let Some(sample) = samples.last_mut() else {
+            return Err(CodecError::Encode(
+                "HEVC encoder emitted no pictures".to_string(),
+            ));
+        };
+        for prefix in pending {
+            write_hevc_sample_nal(sample, prefix)?;
+        }
+    }
+    if samples.len() != expected_frames {
+        return Err(CodecError::Encode(format!(
+            "HEVC encoder produced {} sample(s) for {expected_frames} frame(s)",
+            samples.len()
+        )));
+    }
+    let vps = vps.ok_or_else(|| CodecError::Encode("HEVC encoder emitted no VPS".to_string()))?;
+    let sps = sps.ok_or_else(|| CodecError::Encode("HEVC encoder emitted no SPS".to_string()))?;
+    let pps = pps.ok_or_else(|| CodecError::Encode("HEVC encoder emitted no PPS".to_string()))?;
+    if sync_samples.is_empty() {
+        return Err(CodecError::Encode(
+            "HEVC encoder emitted no random access frame".to_string(),
+        ));
+    }
+    Ok(HevcEncoded {
+        samples,
+        sync_samples,
+        vps,
+        sps,
+        pps,
+    })
+}
+
+/// Encode frames with the native HEVC path and prepare samples plus
+/// parameter sets for MP4 muxing.
+pub(crate) fn encode_hevc_for_mp4(
+    frames: &[Frame],
+    fps_num: u32,
+    fps_den: u32,
+    quality: u8,
+) -> Result<HevcEncoded, CodecError> {
+    let annex_b = encode_hevc_annexb(frames, fps_num, fps_den, quality)?;
+    hevc_encoded_from_annexb(&annex_b, frames.len())
+}
+
+/// Build the payload of an ISO BMFF `hvcC` configuration box from VPS, SPS,
+/// and PPS NAL units with 4-byte sample NAL lengths.
+pub(crate) fn build_hvcc(encoded: &HevcEncoded) -> Result<Vec<u8>, CodecError> {
+    if nal_unit_type(&encoded.vps) != Some(32) {
+        return Err(CodecError::Encode(
+            "HEVC VPS has an invalid NAL header".to_string(),
+        ));
+    }
+    if nal_unit_type(&encoded.sps) != Some(33) {
+        return Err(CodecError::Encode(
+            "HEVC SPS has an invalid NAL header".to_string(),
+        ));
+    }
+    if nal_unit_type(&encoded.pps) != Some(34) {
+        return Err(CodecError::Encode(
+            "HEVC PPS has an invalid NAL header".to_string(),
+        ));
+    }
+    let sps_rbsp = unescape_ebsp(&encoded.sps[2..]);
+    if sps_rbsp.len() < 13 {
+        return Err(CodecError::Encode(
+            "HEVC SPS is too short for hvcC".to_string(),
+        ));
+    }
+    let parsed = Sps::parse(&sps_rbsp).map_err(|error| {
+        CodecError::Encode(format!("HEVC encoder produced an invalid SPS: {error}"))
+    })?;
+    let mut payload = Vec::new();
+    payload.push(1);
+    payload.push(sps_rbsp[1]);
+    payload.extend_from_slice(&sps_rbsp[2..6]);
+    payload.extend_from_slice(&sps_rbsp[6..12]);
+    payload.push(sps_rbsp[12]);
+    payload.extend_from_slice(&[0xF0, 0x00]);
+    payload.push(0xFC);
+    payload.push(0xFC | ((parsed.chroma_format_idc as u8) & 0x03));
+    payload.push(0xF8);
+    payload.push(0xF8);
+    payload.extend_from_slice(&[0, 0]);
+    payload.push(0x0F);
+    payload.push(3);
+    for (nal_type, nal) in [
+        (32u8, &encoded.vps),
+        (33u8, &encoded.sps),
+        (34u8, &encoded.pps),
+    ] {
+        let length = u16::try_from(nal.len()).map_err(|_| {
+            CodecError::Unsupported("HEVC parameter set exceeds 65535 bytes".to_string())
+        })?;
+        payload.push(0x80 | nal_type);
+        payload.extend_from_slice(&length.to_be_bytes());
+        payload.extend_from_slice(nal);
+    }
+    Ok(payload)
+}
+
+/// Convert one length-prefixed HEVC MP4 sample into Annex-B NAL units.
+pub(crate) fn hvcc_sample_to_annex_b(
+    sample: &[u8],
+    length_size: usize,
+    out: &mut Vec<u8>,
+) -> Result<(), CodecError> {
+    if !matches!(length_size, 1 | 2 | 4) {
+        return Err(CodecError::Decode(format!(
+            "MP4 HEVC uses unsupported {length_size}-byte NAL lengths"
+        )));
+    }
+    let mut offset = 0usize;
+    while offset < sample.len() {
+        let length_end = offset
+            .checked_add(length_size)
+            .ok_or_else(|| CodecError::Decode("MP4 HEVC sample length overflows".to_string()))?;
+        let length_bytes = sample
+            .get(offset..length_end)
+            .ok_or_else(|| CodecError::Decode("truncated MP4 HEVC NAL length".to_string()))?;
+        let mut length = 0u32;
+        for byte in length_bytes {
+            length = (length << 8) | u32::from(*byte);
+        }
+        let length = usize::try_from(length)
+            .map_err(|_| CodecError::Decode("MP4 HEVC NAL length overflows".to_string()))?;
+        if length == 0 {
+            return Err(CodecError::Decode(
+                "MP4 HEVC sample contains an empty NAL".to_string(),
+            ));
+        }
+        let body_end = length_end
+            .checked_add(length)
+            .ok_or_else(|| CodecError::Decode("MP4 HEVC NAL overflows".to_string()))?;
+        let body = sample
+            .get(length_end..body_end)
+            .ok_or_else(|| CodecError::Decode("truncated MP4 HEVC NAL".to_string()))?;
+        if nal_unit_type(body).is_none() {
+            return Err(CodecError::Decode(
+                "MP4 HEVC sample contains an invalid NAL unit header".to_string(),
+            ));
+        }
+        out.extend_from_slice(&[0, 0, 0, 1]);
+        out.extend_from_slice(body);
+        offset = body_end;
+    }
+    Ok(())
 }
 
 fn picture_to_rgba(
