@@ -2,7 +2,7 @@
 
 use super::ast::{
     AssignOp, AssignTarget, AudioDecl, BinaryOp, Block, BufferDecl, Expr, ExprKind, FunctionDecl,
-    PassDecl, PassFormat, Program, Stmt, UnaryOp,
+    OutputDecl, PassDecl, PassFormat, Program, Stmt, UnaryOp,
 };
 use super::lexer::{tokenize, Token, TokenKind};
 use crate::dsl::DslError;
@@ -111,8 +111,21 @@ impl Parser {
                 TokenKind::Output => {
                     let (line, column) = self.current_position();
                     self.bump();
-                    let format = self.parse_format("output format")?;
-                    self.expect(TokenKind::Semicolon, "`;` after `output` declaration")?;
+                    let declaration = if matches!(self.current_kind(), TokenKind::LBrace) {
+                        self.parse_output_block(line, column)?
+                    } else {
+                        let format = self.parse_format("output format")?;
+                        self.expect(TokenKind::Semicolon, "`;` after `output` declaration")?;
+                        OutputDecl {
+                            format,
+                            width: None,
+                            height: None,
+                            offset_x: None,
+                            offset_y: None,
+                            line,
+                            column,
+                        }
+                    };
                     if output.is_some() {
                         return Err(DslError::new(
                             "only one `output` declaration is allowed",
@@ -120,7 +133,7 @@ impl Parser {
                             column,
                         ));
                     }
-                    output = Some(format);
+                    output = Some(declaration);
                 }
                 TokenKind::Buffer => {
                     let (line, column) = self.current_position();
@@ -267,6 +280,122 @@ impl Parser {
             functions,
             passes,
             audio,
+        })
+    }
+
+    fn parse_output_block(
+        &mut self,
+        line: usize,
+        column: usize,
+    ) -> Result<OutputDecl, DslError> {
+        self.expect(TokenKind::LBrace, "`{` to start `output` block")?;
+        let mut format: Option<PassFormat> = None;
+        let mut width: Option<Expr> = None;
+        let mut height: Option<Expr> = None;
+        let mut offset_x: Option<Expr> = None;
+        let mut offset_y: Option<Expr> = None;
+        loop {
+            match self.current_kind() {
+                TokenKind::RBrace => {
+                    self.bump();
+                    break;
+                }
+                TokenKind::Eof => {
+                    let (eof_line, eof_column) = self.current_position();
+                    return Err(DslError::new(
+                        "unexpected end of file; expected `}` to close `output` block",
+                        eof_line,
+                        eof_column,
+                    ));
+                }
+                TokenKind::Ident(name) => {
+                    let (field_line, field_column) = self.current_position();
+                    self.bump();
+                    self.expect(TokenKind::Equal, "`=` after output field name")?;
+                    match name.as_str() {
+                        "format" => {
+                            if format.is_some() {
+                                return Err(DslError::new(
+                                    "duplicate `format` field in `output` block",
+                                    field_line,
+                                    field_column,
+                                ));
+                            }
+                            format = Some(self.parse_format("output format")?);
+                        }
+                        "width" => {
+                            if width.is_some() {
+                                return Err(DslError::new(
+                                    "duplicate `width` field in `output` block",
+                                    field_line,
+                                    field_column,
+                                ));
+                            }
+                            width = Some(self.parse_expr()?);
+                        }
+                        "height" => {
+                            if height.is_some() {
+                                return Err(DslError::new(
+                                    "duplicate `height` field in `output` block",
+                                    field_line,
+                                    field_column,
+                                ));
+                            }
+                            height = Some(self.parse_expr()?);
+                        }
+                        "offset_x" => {
+                            if offset_x.is_some() {
+                                return Err(DslError::new(
+                                    "duplicate `offset_x` field in `output` block",
+                                    field_line,
+                                    field_column,
+                                ));
+                            }
+                            offset_x = Some(self.parse_expr()?);
+                        }
+                        "offset_y" => {
+                            if offset_y.is_some() {
+                                return Err(DslError::new(
+                                    "duplicate `offset_y` field in `output` block",
+                                    field_line,
+                                    field_column,
+                                ));
+                            }
+                            offset_y = Some(self.parse_expr()?);
+                        }
+                        other => {
+                            return Err(DslError::new(
+                                format!(
+                                    "unknown `output` block field `{other}`; expected `format`, `width`, `height`, `offset_x`, or `offset_y`"
+                                ),
+                                field_line,
+                                field_column,
+                            ));
+                        }
+                    }
+                    self.expect(TokenKind::Semicolon, "`;` after output field")?;
+                }
+                other => {
+                    let (field_line, field_column) = self.current_position();
+                    return Err(DslError::new(
+                        format!(
+                            "expected output field (`format`, `width`, `height`, `offset_x`, `offset_y`) or `}}`, found {}",
+                            other.describe()
+                        ),
+                        field_line,
+                        field_column,
+                    ));
+                }
+            }
+        }
+        Ok(OutputDecl {
+            format: format.unwrap_or(PassFormat::Rgba8),
+            width,
+            height,
+            offset_x,
+            offset_y,
+            line,
+            column,
         })
     }
 

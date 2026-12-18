@@ -887,3 +887,106 @@ fn validates_v2_custom_dimensions_and_abi_exports() {
     assert_eq!(error.code(), "plugin.abi");
 }
 
+#[test]
+fn validates_v2_custom_dimensions_bounds_and_limits() {
+    use ninocut_plugins::manifest::{OutputDimensions, OutputFormat, OutputSpec};
+    use ninocut_plugins::wasm::{EffectFrameContext, EffectInputV2};
+
+    let mut manifest = common::v3_manifest("com.example.v2-custom-bounds", Vec::new());
+    manifest.effect.output = Some(OutputSpec {
+        formats: vec![OutputFormat::Rgba8],
+        dimensions: OutputDimensions::Custom,
+    });
+    let fixture = common::fixture_with_manifest(
+        "v2-custom-bounds",
+        manifest.clone(),
+        common::V2_CUSTOM_BOUNDS_WAT,
+    );
+    let source = pixels();
+    let input = EffectInputV2 {
+        width: 2,
+        height: 2,
+        rgba: &source,
+        params: &[],
+        context: EffectFrameContext::default(),
+        inputs: &[],
+    };
+    let mut effect = host().load(&fixture.plugin).expect("load custom bounds");
+    let output = effect.run_v2(&input).expect("run custom bounds");
+    assert_eq!(output.width, 4);
+    assert_eq!(output.height, 2);
+    assert_eq!(output.rgba, vec![17u8; 32]);
+    assert_eq!(output.format, 0);
+    assert_eq!(output.color_space, 0);
+    assert_eq!(output.bounds, Some((-3, 5)));
+    assert_eq!(output.linear_rgba, None);
+
+    let mut same = manifest.clone();
+    same.id = "com.example.v2-custom-bounds-same".to_string();
+    same.effect.output = Some(OutputSpec {
+        formats: vec![OutputFormat::Rgba8],
+        dimensions: OutputDimensions::Same,
+    });
+    let same_fixture = common::fixture_with_manifest(
+        "v2-custom-bounds-same",
+        same,
+        common::V2_CUSTOM_BOUNDS_WAT,
+    );
+    let mut same_effect = host()
+        .load(&same_fixture.plugin)
+        .expect("load same manifest");
+    let error = same_effect
+        .run_v2(&input)
+        .expect_err("same dimensions manifest rejects custom output");
+    assert_eq!(error.code(), "plugin.abi");
+    assert!(error.to_string().contains("must match source dimensions"));
+
+    let limited = WasmHost::new(EffectLimits {
+        fuel: 5_000_000,
+        max_output_bytes: 16,
+        ..EffectLimits::default()
+    })
+    .expect("create output-limited host");
+    let mut limited_effect = limited
+        .load(&fixture.plugin)
+        .expect("load output-limited effect");
+    let error = limited_effect
+        .run_v2(&input)
+        .expect_err("oversized custom output must fail");
+    assert_eq!(error.code(), "plugin.resource_limit");
+
+    let dimension_limited = WasmHost::new(EffectLimits {
+        fuel: 5_000_000,
+        max_dimension: 3,
+        ..EffectLimits::default()
+    })
+    .expect("create dimension-limited host");
+    let mut dimension_effect = dimension_limited
+        .load(&fixture.plugin)
+        .expect("load dimension-limited effect");
+    let error = dimension_effect
+        .run_v2(&input)
+        .expect_err("oversized custom dimension must fail");
+    assert_eq!(error.code(), "plugin.resource_limit");
+
+    let overflow_fixture = common::fixture_with_manifest(
+        "v2-overflow-dims",
+        manifest,
+        common::V2_OVERFLOW_DIMS_WAT,
+    );
+    let overflow_host = WasmHost::new(EffectLimits {
+        fuel: 5_000_000,
+        max_dimension: u32::MAX,
+        ..EffectLimits::default()
+    })
+    .expect("create overflow host");
+    let mut overflow_effect = overflow_host
+        .load(&overflow_fixture.plugin)
+        .expect("load overflow effect");
+    let error = overflow_effect
+        .run_v2(&input)
+        .expect_err("overflowing output dimensions must fail");
+    assert_eq!(error.code(), "plugin.abi");
+    assert!(error.to_string().contains("overflow"), "{error}");
+}
+

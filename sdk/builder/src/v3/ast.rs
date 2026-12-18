@@ -10,11 +10,23 @@ pub enum PassFormat {
 /// Parsed top-level program.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Program {
-    pub output: Option<PassFormat>,
+    pub output: Option<OutputDecl>,
     pub buffers: Vec<BufferDecl>,
     pub functions: Vec<FunctionDecl>,
     pub passes: Vec<PassDecl>,
     pub audio: Option<AudioDecl>,
+}
+
+/// Top-level `output format;` or `output { ... }` declaration.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutputDecl {
+    pub format: PassFormat,
+    pub width: Option<Expr>,
+    pub height: Option<Expr>,
+    pub offset_x: Option<Expr>,
+    pub offset_y: Option<Expr>,
+    pub line: usize,
+    pub column: usize,
 }
 
 /// `audio { ... }` per-sample block for audio effect plugins.
