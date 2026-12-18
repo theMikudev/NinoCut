@@ -313,6 +313,14 @@ pub enum Command {
         /// Skip user PATH registration and registry changes.
         #[arg(long)]
         no_path: bool,
+
+        /// Install all official NinoCut-MainFX effect plugins after installing, without prompting.
+        #[arg(long, conflicts_with = "no_official_plugins")]
+        official_plugins: bool,
+
+        /// Skip the interactive official effect plugin prompt and do not install them.
+        #[arg(long)]
+        no_official_plugins: bool,
     },
 
     /// Remove the installation, PATH entries, and registrations.
@@ -1375,9 +1383,18 @@ pub enum RenderCommand {
         #[arg(long, value_name = "PLUGIN")]
         effect_plugin: Option<String>,
 
-        /// Effect parameters as a JSON object ({\"name\": number}) or legacy hex bytes.
+        /// Effect parameters as a JSON object of typed values (with optional keyframes), or legacy hex bytes.
         #[arg(long, default_value = "", value_name = "JSON_OR_HEX")]
         effect_params: String,
+
+        /// Named effect parameter preset declared by the plugin; applied before --effect-params overrides.
+        #[arg(long, default_value = "", value_name = "NAME")]
+        effect_preset: String,
+
+        /// Extra effect input as NAME=PATH (repeatable). Image roles decode the first frame; data roles pass raw bytes.
+        #[arg(long = "effect-input", value_name = "NAME=PATH", action = clap::ArgAction::Append)]
+        effect_inputs: Vec<String>,
+
         /// Render quality preset: final, preview, or draft.
         #[arg(long, value_name = "PRESET")]
         quality: Option<String>,
@@ -1601,6 +1618,22 @@ pub enum PluginCommand {
         cache: Option<PathBuf>,
     },
 
+    /// Install or update every plugin in the official NinoCut-MainFX suite.
+    #[command(visible_alias = "official-install")]
+    InstallOfficial {
+        /// Release tag (vX.Y.Z) or latest.
+        #[arg(long, default_value = "latest", value_name = "TAG")]
+        version: String,
+
+        /// Marketplace cache directory.
+        #[arg(long, value_name = "DIR")]
+        cache: Option<PathBuf>,
+
+        /// Report planned counts and size without downloading or installing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+
     /// Update an installed marketplace plugin using its recorded repository.
     MarketplaceUpdate {
         /// Installed plugin identifier.
@@ -1795,6 +1828,7 @@ impl PluginCommand {
             Self::MarketplaceInfo { .. } => "plugin.marketplace-info",
             Self::MarketplaceVersions { .. } => "plugin.marketplace-versions",
             Self::MarketplaceInstall { .. } => "plugin.marketplace-install",
+            Self::InstallOfficial { .. } => "plugin.install-official",
             Self::MarketplaceUpdate { .. } => "plugin.marketplace-update",
             Self::MarketplacePublish { .. } => "plugin.marketplace-publish",
         }

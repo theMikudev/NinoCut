@@ -40,6 +40,7 @@ struct RemoteState {
     manifests: BTreeMap<String, String>,
     releases: BTreeMap<String, Vec<ReleaseSpec>>,
     assets: BTreeMap<String, Vec<u8>>,
+    raw_files: BTreeMap<String, Vec<u8>>,
     downloads: usize,
 }
 
@@ -264,6 +265,9 @@ fn start_remote(state: RemoteState) -> (MockServer, Arc<Mutex<RemoteState>>) {
                 if let Some(manifest) = state.manifests.get(repo) {
                     return (200, manifest.clone().into_bytes(), "application/json");
                 }
+            }
+            if let Some(bytes) = state.raw_files.get(rest) {
+                return (200, bytes.clone(), "text/plain; charset=utf-8");
             }
             return (404, b"not found".to_vec(), "text/plain");
         }
@@ -1169,4 +1173,236 @@ fn capabilities_expose_suite_plugin_flag_and_classification() {
     let search = find("plugin.search");
     assert_eq!(search["requires_session"], false);
     assert_eq!(search["mutating"], false);
+}
+
+
+fn v3_manifest_json(id: &str, name: &str, skills: &[&str]) -> String {
+    serde_json::json!({
+        "schema": "ninocut.plugin/v3",
+        "id": id,
+        "name": name,
+        "type": "effect",
+        "author": "theMikudev",
+        "license": "MIT",
+        "skills": skills,
+        "effect": {
+            "name": name,
+            "description": "Official suite fixture effect",
+            "params": [
+                {
+                    "name": "intensity",
+                    "type": "float",
+                    "default": 1.0,
+                    "min": 0.0,
+                    "max": 4.0,
+                    "animatable": true
+                }
+            ]
+        }
+    })
+    .to_string()
+}
+
+fn official_suite_state(glow_wasm: &[u8], brightness_wasm: &[u8]) -> RemoteState {
+    let glow = v3_manifest_json("com.example.glow", "Glow", &["SKILL.md"]);
+    let brightness = v3_manifest_json(
+        "com.example.brightness",
+        "Brightness",
+        &["skills/ui/SKILL.md"],
+    );
+    let suite = serde_json::json!({
+        "schema": "ninocut.plugin-suite/v1",
+        "name": "NinoCut MainFX",
+        "description": "Official effect suite",
+        "author": "theMikudev",
+        "license": "MIT",
+        "plugins": [
+            {
+                "asset": "glow.wasm",
+                "path": "plugins/glow",
+                "manifest": serde_json::from_str::<Value>(&glow).unwrap()
+            },
+            {
+                "asset": "brightness.wasm",
+                "path": "plugins/brightness",
+                "manifest": serde_json::from_str::<Value>(&brightness).unwrap()
+            }
+        ]
+    })
+    .to_string();
+    let digest_glow = sha256_digest(glow_wasm);
+    let digest_brightness = sha256_digest(brightness_wasm);
+    RemoteState {
+        sha: "cc".repeat(20),
+        index_json: index_json_flagged(&[(
+            "NinoCut-MainFX",
+            "https://github.com/theMikudev/NinoCut-MainFX",
+            true,
+            true,
+        )]),
+        manifests: BTreeMap::from([("theMikudev/NinoCut-MainFX".to_string(), suite)]),
+        releases: BTreeMap::from([(
+            "theMikudev/NinoCut-MainFX".to_string(),
+            vec![ReleaseSpec {
+                tag: "v1.0.0".to_string(),
+                draft: false,
+                prerelease: false,
+                assets: vec![
+                    named_asset("glow.wasm", "glow-1.wasm", Some(digest_glow)),
+                    named_asset(
+                        "brightness.wasm",
+                        "brightness-1.wasm",
+                        Some(digest_brightness),
+                    ),
+                ],
+            }],
+        )]),
+        assets: BTreeMap::from([
+            ("glow-1.wasm".to_string(), glow_wasm.to_vec()),
+            ("brightness-1.wasm".to_string(), brightness_wasm.to_vec()),
+        ]),
+        raw_files: BTreeMap::from([
+            (
+                "theMikudev/NinoCut-MainFX/v1.0.0/plugins/glow/SKILL.md".to_string(),
+                b"# Glow skill\n".to_vec(),
+            ),
+            (
+                "theMikudev/NinoCut-MainFX/v1.0.0/plugins/brightness/skills/ui/SKILL.md"
+                    .to_string(),
+                b"# Brightness skill\n".to_vec(),
+            ),
+        ]),
+        ..RemoteState::default()
+    }
+}
+
+#[test]
+fn plugin_install_official_dry_run_installs_with_skills_and_is_idempotent() {
+    let root = unique_root("cli-official-suite");
+    let cache = root.join("cache");
+    let plugin_root = root.join("plugins");
+    let glow_wasm = b"\0asm\x01\0\0\0glow".to_vec();
+    let brightness_wasm = b"\0asm\x01\0\0\0brightness".to_vec();
+    let expected_total = (glow_wasm.len() + brightness_wasm.len()) as u64;
+    let state = official_suite_state(&glow_wasm, &brightness_wasm);
+    let (server, _state) = start_remote(state);
+    let envs = [
+        (
+            "NINOCUT_GITHUB_API_BASE",
+            format!("{}/api", server.base_url()),
+        ),
+        (
+            "NINOCUT_GITHUB_RAW_BASE",
+            format!("{}/raw", server.base_url()),
+        ),
+        ("NINOCUT_PLUGIN_ROOT", plugin_root.display().to_string()),
+        ("NINOCUT_PLUGIN_CACHE", cache.display().to_string()),
+    ];
+
+    let dry_run = run_command(&["plugin", "install-official", "--dry-run", "--json"], &envs);
+    assert!(
+        dry_run.status.success(),
+        "install-official dry-run failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&dry_run.stdout),
+        String::from_utf8_lossy(&dry_run.stderr)
+    );
+    let value = common::json(&dry_run);
+    assert_eq!(value["command"], "plugin.install-official");
+    let data = common::ok(&value);
+    assert_eq!(data["dry_run"], true);
+    assert_eq!(data["target"], "NinoCut-MainFX");
+    assert_eq!(data["repository"], "https://github.com/theMikudev/NinoCut-MainFX");
+    assert_eq!(data["official"], true);
+    assert_eq!(data["suite"], true);
+    assert_eq!(data["release_tag"], "v1.0.0");
+    assert_eq!(data["official_plugins"], 2);
+    assert_eq!(data["available_plugins"], 2);
+    assert_eq!(data["missing_plugins"], 0);
+    assert_eq!(data["local_plugins"], 0);
+    assert_eq!(data["local_matching_installed"], 0);
+    assert_eq!(data["total_bytes"], expected_total);
+    assert_eq!(data["downloaded_bytes"], 0);
+    assert_eq!(data["counts"]["planned"], 2);
+    assert_eq!(data["counts"]["installed"], 0);
+    assert_eq!(data["counts"]["failed"], 0);
+    assert_eq!(data["plugins"][0]["status"], "planned");
+    assert_eq!(data["plugins"][1]["status"], "planned");
+    assert!(!plugin_root.join("plugins").join("com.example.glow").exists());
+
+    let install = run_command(&["plugin", "install-official", "--json"], &envs);
+    assert!(
+        install.status.success(),
+        "install-official failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&install.stdout),
+        String::from_utf8_lossy(&install.stderr)
+    );
+    let value = common::json(&install);
+    assert_eq!(value["command"], "plugin.install-official");
+    let data = common::ok(&value);
+    assert_eq!(data["dry_run"], false);
+    assert_eq!(data["counts"]["installed"], 2);
+    assert_eq!(data["counts"]["updated"], 0);
+    assert_eq!(data["counts"]["skipped"], 0);
+    assert_eq!(data["counts"]["failed"], 0);
+    assert_eq!(data["downloaded_bytes"], expected_total);
+    assert_eq!(data["local_plugins"], 2);
+    assert_eq!(data["local_matching_installed"], 2);
+    let glow_dir = plugin_root.join("plugins").join("com.example.glow");
+    let brightness_dir = plugin_root
+        .join("plugins")
+        .join("com.example.brightness");
+    assert!(glow_dir.join("plugin.wasm").is_file());
+    assert!(brightness_dir.join("plugin.wasm").is_file());
+    assert_eq!(
+        std::fs::read_to_string(glow_dir.join("SKILL.md")).unwrap(),
+        "# Glow skill\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(brightness_dir.join("skills").join("ui").join("SKILL.md"))
+            .unwrap(),
+        "# Brightness skill\n"
+    );
+    let list = run_command(&["plugin", "list", "--json"], &envs);
+    assert!(list.status.success());
+    let value = common::json(&list);
+    let plugins = value["data"].as_array().expect("plugin list");
+    assert_eq!(plugins.len(), 2);
+    let glow = plugins
+        .iter()
+        .find(|plugin| plugin["id"] == "com.example.glow")
+        .expect("glow installed");
+    assert_eq!(glow["skills"], serde_json::json!(["SKILL.md"]));
+    let brightness = plugins
+        .iter()
+        .find(|plugin| plugin["id"] == "com.example.brightness")
+        .expect("brightness installed");
+    assert_eq!(
+        brightness["skills"],
+        serde_json::json!(["skills/ui/SKILL.md"])
+    );
+
+    let repeat = run_command(&["plugin", "install-official", "--json"], &envs);
+    assert!(repeat.status.success());
+    let value = common::json(&repeat);
+    let data = common::ok(&value);
+    assert_eq!(data["counts"]["installed"], 0);
+    assert_eq!(data["counts"]["updated"], 0);
+    assert_eq!(data["counts"]["skipped"], 2);
+    assert_eq!(data["counts"]["failed"], 0);
+    assert_eq!(data["downloaded_bytes"], 0);
+    assert_eq!(data["plugins"][0]["status"], "skipped");
+    assert_eq!(data["plugins"][1]["status"], "skipped");
+
+    let alias = run_command(&["plugin", "official-install", "--dry-run", "--json"], &envs);
+    assert!(
+        alias.status.success(),
+        "official-install alias failed: {}",
+        String::from_utf8_lossy(&alias.stdout)
+    );
+    let value = common::json(&alias);
+    assert_eq!(value["command"], "plugin.install-official");
+    assert_eq!(value["data"]["dry_run"], true);
+    assert_eq!(value["data"]["counts"]["planned"], 2);
+
+    let _ = std::fs::remove_dir_all(root);
 }
