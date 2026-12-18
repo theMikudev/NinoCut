@@ -933,7 +933,7 @@ fn keyframed_node_plugin_effect_params_change_frames_vectors_evaluate_and_html_m
         &[
             "node", "plugin-effect", "add", "box", "--plugin", "com.example.m29animate",
             "--params",
-            r#"{"intensity":0.0,"tint":"#000000","offset":[0,0],"bias":[0,0,0],"enabled":false,"curve":[[0.0,0.0],[0.5,1.0],[1.0,0.0]]}"#,
+            r##"{"intensity":0.0,"tint":"#000000","offset":[0,0],"bias":[0,0,0],"enabled":false,"curve":[[0.0,0.0],[0.5,1.0],[1.0,0.0]]}"##,
         ],
         &project,
     ));
