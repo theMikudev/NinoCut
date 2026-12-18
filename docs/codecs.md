@@ -1,7 +1,7 @@
 # NinoCut Native Codecs
 
 NinoCut owns its media pipeline in pure Rust (`ninocut-codec`, ADR 0010,
-ADR 0024, ADR 0025, and ADR 0026). There is no FFmpeg, C codec library, system
+ADR 0024, ADR 0025, ADR 0026, and ADR 0031). There is no FFmpeg, C codec library, system
 codec installation, network call, or external runtime. The only `unsafe` code
 is isolated in the `rav1d` AV1 decoder adapter (a pure-Rust port with a
 dav1d-compatible API) behind SAFETY-justified FFI-boundary blocks. Unsupported
@@ -18,20 +18,20 @@ or succeeding with empty output.
 | GIF | Animated GIF (deterministic palette, 1-bit alpha, loop or play-once) | Animated GIF composited to full RGBA8 frames with timing and loop metadata (Background/Previous/Keep disposal, partial frames, transparency) | `codec gif`, `codec convert` (first-frame input), `codec frames` (all frames), `codec probe` | `.gif` (animated, loop infinite) | `gif` (animated frames/timing when multi-frame; still image otherwise) |
 | WebP | Lossless VP8L still, lossy still (quality 1..=100, alpha lossless), lossless/lossy animated WebP | Still or every animated frame with millisecond delays and loop count; opaque RGB expands to alpha 255 | `codec webp` (still lossy/lossless, animation, still decode), `codec convert`, `codec frames` (all frames), `codec probe` | `.webp` (single-frame lossless still) | `webp` (animated frames/timing when multi-frame; still image otherwise) |
 | JPEG | Baseline still JPEG encode (quality 1..=100, CLI default 85), alpha dropped | Still JPEG to RGBA8: grayscale L8, RGB24, CMYK/YCCK (Adobe APP14), 12/16-bit lossless grayscale (L12/L16 scaled to 8-bit) | `codec jpeg`, `codec convert`, `codec frames` (one PNG frame), `codec probe` | `.jpg` / `.jpeg` (single frame) | `jpg`, `jpeg` (still image) |
-| WAV | Canonical PCM16 RIFF/WAVE, 1-8 channels; `codec flac` also writes PCM WAV 8/16/24-bit | Canonical/chunked RIFF/WAVE PCM16, 1-8 channels; `codec flac` also reads PCM WAV 8/16/24-bit | `audio synth`, `audio analyze`, `audio compose`, `audio master`, `codec mp3/flac/ogg/heaac/convert` input/output, render `--audio` input | - | `wav` (audio) |
+| WAV | Canonical PCM16 RIFF/WAVE, 1-8 channels; `codec flac` also writes PCM WAV 8/16/24/32-bit | Canonical/chunked RIFF/WAVE PCM16, 1-8 channels; `codec flac` also reads PCM WAV 8/16/24/32-bit | `audio synth`, `audio analyze`, `audio compose`, `audio master`, `audio effect`, `codec mp3/flac/ogg/heaac/convert` input/output, render `--audio` input | - | `wav` (audio) |
 | MP3 (MPEG Layer III) | CBR PCM16 mono/stereo (32-320 kbps requested) and VBR (LAME quality 0..=9) with LAME/Info or Xing tag frame | MP3 including ID3v2-prefixed streams to PCM16; gapless delay/padding trimming when a valid LAME/Info/Xing tag is present | `codec mp3`, `codec convert`, `codec probe`, `audio analyze`, `audio master` | - | `mp3` (audio) |
-| FLAC | Legacy PCM16 mono/stereo 8-96 kHz; extended 8/16/24-bit, 1-8 channels, 8-192 kHz | Legacy PCM16 mono/stereo 8-96 kHz; extended 8/16/24-bit, 1-8 channels, 8-192 kHz | `codec flac`, `codec convert`, `codec probe`, `audio analyze`, `audio master` | - | `flac` (audio) |
+| FLAC | Legacy PCM16 mono/stereo 8-96 kHz; extended 8/16/24/32-bit, 1-8 channels, 8-192 kHz | Legacy PCM16 mono/stereo 8-96 kHz; extended 8/16/24/32-bit, 1-8 channels, 8-192 kHz | `codec flac`, `codec convert`, `codec probe`, `audio analyze`, `audio master`, `audio effect` | - | `flac` (audio) |
 | Ogg Opus | Deterministic pure-Rust Ogg page muxer + Opus encode at 48 kHz, 1-8 channels (mapping family 0 mono/stereo, family 1 multichannel), library quality 0..=100 (CLI 1..=100 default 80) | Pure-Rust Ogg Opus decode (pre-skip, mapping family 0/1 1-8 channels, nonstandard family-1 layouts via multistream decoder, bounded samples) | `codec ogg`, `codec convert`, `codec probe`, `audio analyze`, `audio master` | - | `ogg`, `opus` (audio) |
 | Ogg Vorbis | Pure-Rust Vorbis encode (mono/stereo, 8-192 kHz, quality 0..=100, CLI 1..=100 default 80) | Pure-Rust Symphonia decode to PCM16, 1-8 channels at source rate, gapless trim, bounded | `codec ogg` (`--codec vorbis` encode or Ogg -> WAV decode), `codec convert`, `codec probe`, `audio analyze`, `audio master` | - | `ogg` (audio) |
 | HE-AAC v1 ADTS | HE-AAC v1 (AAC-LC core + implicit SBR) ADTS, mono/stereo, 8-192 kbps (CLI default 96), SBR rates 16-96 kHz | HE-AAC v1 ADTS to PCM16 at SBR output rate/channels, all decoded frames (no gapless trim) | `codec heaac`, `codec convert` (`.aac`), `codec probe`, `audio analyze`, `audio master` | - | - (not an engine asset extension) |
 | AVI | MJPEG video with optional PCM16 audio | MJPEG frames and optional PCM16 audio | `codec avi`, `codec frames` (`--audio WAV`), `codec probe` | - | `avi` (video) |
 | MP4 | Native MJPEG/PCM16 MP4 and H.264 (Constrained Baseline) with PCM16 or AAC-LC audio | MJPEG/H.264 frames and PCM16/AAC-LC audio | `codec mp4`, `codec h264`, `codec frames`, `codec probe` | `.mp4` | `mp4` (video) |
 | WebM / Matroska subset | Deterministic in-repo EBML WebM with VP9 video and optional Opus audio (silent VP9 supported) | VP9 frames and Opus/PCM16 audio from the same subset; Matroska DocType accepted | `codec webm`, `codec frames`, `codec probe` | `.webm` | `webm` (video) |
-| VP8 IVF | Raw VP8 packets in standard IVF (BT.709 limited 4:2:0, opaque) | VP8 IVF to RGBA8 at IVF visible dimensions | `codec vp8`, `codec frames`, `codec probe` | - | - |
-| AV1 IVF | `rav1e` pure-Rust AV1 8-bit 4:2:0 IVF (opaque, single-threaded low-latency) | `rav1d` pure-Rust AV1 decode via isolated FFI adapter (8-bit 4:2:0) | `codec av1`, `codec frames`, `codec probe` | - | - |
-| HEVC Annex-B | Pure-Rust HEVC Main-profile 8-bit 4:2:0 Annex-B elementary stream | Pure-Rust HEVC Annex-B decode | `codec hevc`, `codec frames`, `codec probe` | - | - |
-| ProRes MOV | QuickTime MOV with one ProRes video track (Proxy/LT/422/422HQ/4444/4444XQ; 4444 profiles preserve alpha) | ProRes MOV video track to RGBA8 | `codec prores`, `codec frames`, `codec probe` | - | - |
-| Ogg Theora | Ogg Theora `.ogv`, 8-bit 4:2:0 (opaque) | Ogg Theora 4:2:0 to RGBA8; other pixel formats typed unsupported | `codec theora`, `codec frames`, `codec probe` | - | - |
+| VP8 IVF | Raw VP8 packets in standard IVF (BT.709 limited 4:2:0, opaque) | VP8 IVF to RGBA8 at IVF visible dimensions | `codec vp8`, `codec frames`, `codec probe`, engine video asset decode | `.ivf` (silent VP8; `--video-codec vp8`) | `ivf` (video; VP8/AV1 detected) |
+| AV1 IVF | `rav1e` pure-Rust AV1 8-bit 4:2:0 IVF (opaque, single-threaded low-latency) | `rav1d` pure-Rust AV1 decode via isolated FFI adapter (8-bit 4:2:0) | `codec av1`, `codec frames`, `codec probe`, engine video asset decode | `.ivf` with `--video-codec av1` (silent AV1) | `ivf` (video; VP8/AV1 detected) |
+| HEVC Annex-B | Pure-Rust HEVC Main-profile 8-bit 4:2:0 Annex-B elementary stream | Pure-Rust HEVC Annex-B decode | `codec hevc`, `codec frames`, `codec probe`, engine video asset decode | `.hevc` (silent HEVC Annex-B) | `hevc`, `h265` (video) |
+| ProRes MOV | QuickTime MOV with one ProRes video track (Proxy/LT/422/422HQ/4444/4444XQ; 4444 profiles preserve alpha) | ProRes MOV video track to RGBA8 | `codec prores`, `codec frames`, `codec probe`, engine video asset decode | `.mov` (silent ProRes 422 HQ) | `mov` (video) |
+| Ogg Theora | Ogg Theora `.ogv`, 8-bit 4:2:0 (opaque) | Ogg Theora 4:2:0 to RGBA8; other pixel formats typed unsupported | `codec theora`, `codec frames`, `codec probe`, engine video asset decode | `.ogv` (silent Ogg Theora) | `ogv` (video) |
 
 Other containers are reported by `codec probe` as `unknown` and rejected by
 decoders and `codec convert` with typed errors (never a silent format change).
@@ -39,26 +39,33 @@ Unknown Ogg codecs return typed `unsupported`.
 
 ### Remaining unsupported items
 
-- **Hardware codecs.** No cross-platform pure-Rust hardware codec backend is
-  bundled. `codec hardware` and the `hardware_acceleration` section of `codec
-  capabilities` report `available: false`, `supported: false`, a reason, and
-  the deterministic software codec list; no hardware acceleration is faked.
+- **Hardware codecs.** No platform hardware backend is compiled into the
+  pure-Rust build. `codec hardware` / `codec capabilities.hardware_acceleration`
+  report the deterministic probe result (`available: false`, `supported:
+  false` in CI, reason, `backends` array with `id/name/platform/codecs/
+  available/probe_detail`, `software_codecs` list, and the compile-time
+  `HardwareBackend` extension point). No hardware acceleration is faked; see
+  "Codec capabilities and hardware report".
 - **Alpha:** VP8, AV1, HEVC, Ogg Theora, and ProRes 422 profiles ignore alpha
   (opaque output). ProRes 4444 and 4444 XQ preserve alpha. PNG/APNG, GIF,
   WebP, and JPEG (no alpha in JPEG) follow their own alpha rules.
 - **Video profiles:** HEVC is Main-profile 8-bit 4:2:0 only (no 10-bit/HDR,
   4:2:2, 4:4:4, or alpha); AV1 encode/decode is 8-bit 4:2:0 in IVF only; VP8
   is 8-bit 4:2:0 in IVF only; Theora decode supports 4:2:0 only; ProRes MOV
-  has one video track and no audio; VP8/AV1/HEVC/ProRes/Theora are not render
-  output formats.
-- **Audio profiles:** Ogg Vorbis encode supports mono/stereo only (1-8 channel
-  Vorbis decode is supported; Vorbis encode >2 channels is unsupported); HE-AAC
-  is v1 ADTS (mono/stereo) only, not HE-AAC v2/PS or M4A/MP4 HE-AAC muxing;
-  MP3 encode supports mono/stereo only; FLAC supports 8/16/24-bit, 1-8
-  channels, 8-192 kHz only; Ogg Opus encode requires 48 kHz and 1-8 channels.
-- **Multi-logical-stream Ogg CLI:** the library API can enumerate and select
-  streams; CLI audio decode takes the first logical stream in BOS order (see
-  below).
+  has one video track and no audio. Render output supports silent `.mov`
+  (ProRes 422 HQ), `.ogv` (Theora), `.ivf` (VP8 default or AV1 with
+  `--video-codec av1`), and `.hevc` (HEVC Annex-B); MP4/WebM are the only
+  audio-bearing render formats.
+- **Audio profiles (remaining limits):** Ogg Vorbis encode supports mono/stereo
+  only (1-8 channel Vorbis decode is supported; Vorbis encode >2 channels is
+  not implemented); HE-AAC is v1 ADTS (mono/stereo) only — HE-AAC v2/PS and
+  M4A/MP4 HE-AAC muxing are not implemented; MP3 encode supports mono/stereo
+  only; FLAC supports 8/16/24/32-bit, 1-8 channels, 8-192 kHz; Ogg Opus encode
+  requires 48 kHz and 1-8 channels.
+- **Multi-logical-stream Ogg CLI:** `codec ogg` decodes WAV output with
+  `--stream INDEX` (0-based BOS order) or `--serial U32` (mutually exclusive,
+  default first stream); probe/info includes additive `stream_count`. Library
+  APIs expose all streams and by-serial decode (see below).
 
 ## Ogg container, Opus, and Vorbis
 
@@ -96,12 +103,17 @@ bounded pages/bytes):
   logical stream in BOS order, and `decode_ogg_stream(bytes, serial)` decodes
   one stream by serial from single-stream, multiplexed, or chained files.
   `decode_ogg`, `decode_ogg_opus`, and `decode_ogg_vorbis` accept exactly
-  one logical stream and reject multiple streams with `Unsupported`. CLI audio
-  decode selects the first logical stream (standard single-stream behavior is
-  unchanged); use the library API to decode a different serial.
-- `codec probe` reports `ogg` with audio metadata (sample rate/channels;
-  Opus is 48 kHz, Vorbis uses its identification-header rate); Ogg Theora is
-  reported separately as `ogg-theora`.
+  one logical stream and reject multiple streams with `Unsupported`. CLI
+  `codec ogg <in> <out> [--stream INDEX] [--serial U32]` decodes to WAV:
+  `--stream INDEX` selects the N-th logical stream in BOS order (0-based),
+  `--serial U32` selects by serial; the flags are mutually exclusive, default
+  to the first stream, reject encode paths with typed `invalid_argument`, and
+  out-of-range selections fail typed `not_found`. Payload reports
+  `stream_count`; encode paths reject both flags.
+- `codec probe` reports `ogg` with audio metadata (sample rate/channels and
+  additive `stream_count`; Opus is 48 kHz, Vorbis uses its
+  identification-header rate); Ogg Theora is reported separately as
+  `ogg-theora`.
 
 ## Video codec details
 
@@ -241,16 +253,18 @@ Theora probe width, height, reduced rational `frame_rate`, `frame_count`,
   unsupported rates/channels/bitrates are `unsupported`. Probe skips leading
   ID3v2 for sample frames.
 - **FLAC** (`encode_flac`/`decode_flac` legacy, `encode_flac_extended`/
-  `decode_flac_extended` extended, pure-Rust `flacenc`/`claxon`): the legacy
-  `AudioBuffer` wrapper is PCM16 mono/stereo 8-96 kHz with exact sample
-  round-trip and deterministic single-threaded encoding. The extended
-  `FlacAudio` API covers 8/16/24-bit PCM, 1-8 channels, and 8000..=192000 Hz
+  `decode_flac_extended` extended, pure-Rust `flacenc`/`claxon`/`rusty_flac`):
+  the legacy `AudioBuffer` wrapper is PCM16 mono/stereo 8-96 kHz with exact
+  sample round-trip and deterministic single-threaded encoding. The extended
+  `FlacAudio` API covers 8/16/24/32-bit PCM, 1-8 channels, and 8000..=192000 Hz
   with exact lossless round-trips (validating sample ranges per bit depth);
-  bits other than 8/16/24, >8 channels, or rates outside 8-192 kHz are
-  `unsupported`; empty/misaligned/out-of-range samples are `invalid_frame`;
-  malformed/truncated streams are `decode`. Limits: coded bytes <=256 MiB,
-  PCM samples <=32,000,000. Extended streams outside the legacy profile are
-  rejected by the legacy wrapper and decoded by `decode_flac_extended`.
+  8-24-bit at <=96 kHz uses `flacenc`, while 32-bit and >96 kHz use pure-Rust
+  `rusty_flac`; bits other than 8/16/24/32, >8 channels, or rates outside
+  8-192 kHz are `unsupported`; empty/misaligned/out-of-range samples are
+  `invalid_frame`; malformed/truncated streams are `decode`. Limits: coded
+  bytes <=256 MiB, PCM samples <=32,000,000. Extended streams outside the
+  legacy profile are rejected by the legacy wrapper and decoded by
+  `decode_flac_extended`.
 - **AAC-LC MP4** and **Opus WebM** remain as before: AAC bitrate 16..=192 kbps
   for MP4 AAC-LC; WebM Opus is 48 kHz mono/stereo CELT-only with pre-skip and
   DiscardPadding handling.
@@ -270,7 +284,7 @@ Theora probe width, height, reduced rational `frame_rate`, `frame_count`,
 | Ogg Opus / Vorbis | Ogg input/output <=256 MiB; pages <=2,000,000; packets <=1,000,000; packet <=64 MiB; PCM <=64,000,000 samples; duration <=3600 s | Version 0, CRC-32 0x04C11DB7 init 0 no xorout, lacing, continued packets, BOS/EOS, granule positions; Opus encode 48 kHz 1-8 ch, quality 0..=100 (CLI 1..=100), pre-skip 120, mapping family 0/1, fixed serial, deterministic; Opus decode family 0/1 1-8 ch incl. nonstandard family-1 multistream, pre-skip/EOS trim; Vorbis encode mono/stereo 8-192 kHz quality 0..=100 (CLI 1..=100), fixed serial, gapless; Vorbis decode 1-8 ch, f32 `round(x*32768)` clamp, Symphonia gapless + EOS; `decode_ogg*` single-stream only, multi-stream API by serial; unknown codecs `unsupported`; bad CRC/truncation/missing EOS `decode` |
 | HE-AAC v1 ADTS | Coded <=256 MiB; PCM <=64,000,000 samples; <=1,000,000 frames; encode mono/stereo; SBR rates 16-96 kHz; bitrate 8..=192 kbps | Implicit SBR in ADTS fill element; deterministic; decode returns all SBR frames without gapless trim; malformed/truncated/trailing garbage `decode`; unsupported rate/channels `unsupported`; out-of-range bitrate `encode`; probe reports core ADTS rate (half SBR output rate) and codec `aac` |
 | MP3 | Coded <=256 MiB; PCM <=64,000,000 samples; CBR 32..=320 kbps; VBR quality 0..=9; mono/stereo; MPEG Layer III rates 8-48 kHz | CBR snaps legal bitrate (MPEG-2/2.5 cap 160 kbps); LAME/Info or Xing tag with delay/padding; deterministic; decode skips ID3v2, trims valid LAME tags by encoder delay + 529 decoder delay + padding for exact NinoCut round-trip, untrimmed otherwise; empty `invalid_frame`; unsupported `unsupported` |
-| FLAC | Coded <=256 MiB; PCM <=32,000,000 samples; 8/16/24-bit; 1-8 channels; 8-192 kHz (legacy wrapper PCM16 mono/stereo 8-96 kHz) | Exact lossless deterministic single-threaded; empty `invalid_frame`; unsupported bits/channels/rates/caps `unsupported`; malformed/truncated `decode` |
+| FLAC | Coded <=256 MiB; PCM <=32,000,000 samples; 8/16/24/32-bit; 1-8 channels; 8-192 kHz (legacy wrapper PCM16 mono/stereo 8-96 kHz) | Exact lossless deterministic single-threaded; empty `invalid_frame`; unsupported bits/channels/rates/caps `unsupported`; malformed/truncated `decode` |
 | Other native codecs | PNG/AVI decoded <=1 GiB; H.264/VP9 <=100,000 frames; VP9/Opus/WebM streams <=512 MiB; WebM <=512 MiB, dimensions <=16,384, elements <=4,000,000; CLI codec helper inputs <=256 MiB where the codec input cap applies; CLI media files <=2 GiB | All demuxers/muxers validate bounds, table/sample counts, typed errors; AAC-LC bitrate 16..=192 kbps; WebM Opus 48 kHz mono/stereo CELT-only with pre-skip/DiscardPadding |
 
 ## Codec capabilities and hardware report
@@ -278,14 +292,42 @@ Theora probe width, height, reduced rational `frame_rate`, `frame_count`,
 `codec capabilities --json` (global, no session, non-mutating) is the
 authoritative machine-readable description: supported formats (including
 JPEG, Ogg Opus, Ogg Vorbis encode/decode, VP8/AV1 IVF, HEVC, ProRes, Ogg
-Theora, HE-AAC ADTS, WebP lossy/animated, MP3 CBR/VBR, extended FLAC),
-encode/decode availability, limits, `render_outputs` (still `png`, `jpg`,
-`jpeg`, `mp4`, `webm`, `gif`, `webp`), and a `hardware_acceleration`
-status block. `codec hardware --json` (global, no session, non-mutating)
-returns `available: false`, `supported: false`, a `reason` explaining that no
-cross-platform pure-Rust hardware codec backend is bundled and software codecs
-are deterministic, and the `software_codecs` list. Hardware acceleration is
-never faked; software codecs remain deterministic across machines.
+Theora, HE-AAC ADTS, WebP lossy/animated, MP3 CBR/VBR, extended FLAC
+8/16/24/32-bit), encode/decode availability, limits, `render_outputs` (`png`,
+`mp4`, `webm`, `gif`, `webp`, `jpg`, `jpeg`, `mov`, `ogv`, `ivf`, `hevc`), and
+a `hardware_acceleration` status block.
+
+The pure-Rust `ninocut-codec::hardware` framework provides a deterministic,
+side-effect-free `probe_hardware()` with:
+
+- `HardwareCodec` variants for H.264/HEVC/AV1/VP9/AAC/Opus decode and encode,
+  plus `HardwareBackendInfo { id, name, platform, codecs, available,
+  probe_detail }`, `HardwareCapabilities { available, supported, reason,
+  backends, software_codecs }`, and optional dispatch seams
+  `try_hardware_decode` / `try_hardware_encode`.
+- A compile-time backend registry (`HardwareBackend` trait; static entries
+  registered in `crates/ninocut-codec/src/hardware.rs`). The default build
+  registers only an unavailable platform placeholder; unit tests compile a
+  mock backend under `cfg(test)` to verify probe/dispatch/fallback without
+  claiming real hardware. Adding a real backend means implementing
+  `HardwareBackend`, registering it at compile time, reporting accurate
+  availability, and returning `None` for unsupported codecs; `Some(Err(..))`
+  carries `HardwareDispatchError { backend_id, codec, message }` so callers
+  fall back safely without corrupting output.
+- Optional H.264/HEVC decode/encode dispatch seams: when no backend is
+  available they return `None` and the existing pure-Rust software path
+  produces byte-identical output; hardware failures fall back safely and the
+  fallback metadata stays observable.
+- No system codec library, runtime loader, device enumeration side effect, or
+  network access is required.
+
+`codec hardware --json` returns the probe payload. In current CI (Linux and
+Windows without a compiled hardware backend) `available: false`,
+`supported: false`, a `reason` explaining no usable hardware backend is
+available and software codecs are deterministic, a non-empty `backends` array
+with each backend's `available: false` and `probe_detail`, `software_codecs`,
+and the `extension_point` description. Hardware acceleration is never faked;
+software codecs remain deterministic across machines.
 
 ## Render output formats
 
@@ -298,12 +340,16 @@ warnings are aggregated and failures leave no partial output.
 
 | Extension | Frames | Video / audio | Constraints |
 | --- | --- | --- | --- |
-| `.mp4` | range or single frame | H.264 with AAC-LC audio (or PCM) | `--split N` (2-32), `--audio WAV`, `--normalize-audio`, `--mastering`, `--target-lufs`, `--video-quality`, `--audio-bitrate` (16..=192 kbps for AAC), `--encoding-preset` |
-| `.png` | exactly one frame | PNG RGBA8, silent | Rejects ranges and audio flags (`--audio`, `--normalize-audio`, `--mastering`, `--audio-bitrate`, `--target-lufs`); `--split N` is validated but fails typed frame-count error because one frame < N |
+| `.mp4` | range or single frame | H.264 with AAC-LC audio (or PCM) | `--split N` (2-32), `--audio WAV`, `--audio-effect-plugin ID [--audio-effect-params JSON] [--audio-effect-preset NAME]`, `--normalize-audio`, `--mastering`, `--target-lufs`, `--video-quality`, `--audio-bitrate` (16..=192 kbps for AAC), `--encoding-preset` |
+| `.png` | exactly one frame | PNG RGBA8, silent | Rejects ranges and audio flags (`--audio`, `--audio-effect-plugin`, `--normalize-audio`, `--mastering`, `--audio-bitrate`, `--target-lufs`); `--split N` is validated but fails typed frame-count error because one frame < N |
 | `.jpg` / `.jpeg` | exactly one frame | JPEG still, silent | Same silent/audio rejections; `--split N` fails typed frame-count error; `--video-quality 1..=100` controls JPEG quality when given, otherwise resolved encoding default/preset applies (default 85; reported in `encoding.video_quality`) |
-| `.webm` | range or single frame | VP9 video with Opus audio, or silent VP9 | `--split N` (2-32), `--audio WAV`, `--normalize-audio`, `--mastering`, `--target-lufs`, `--video-quality`, `--audio-bitrate`, `--encoding-preset`; resolved audio/codec mapping reported in `encoding` |
-| `.gif` | range or single frame | Animated GIF, loop infinite, silent | Rejects explicit `--audio`, `--normalize-audio`, `--mastering`, `--audio-bitrate`, `--target-lufs`; `--split N` (2-32) allowed; alpha threshold 128, deterministic quantized palette, <=4096 frames, <=16M pixels/frame |
-| `.webp` | exactly one frame | Lossless WebP still, silent | Single frame only; rejects audio/normalize/mastering/target-lufs/audio-bitrate; `--split N` fails typed frame-count error |
+| `.webm` | range or single frame | VP9 video with Opus audio, or silent VP9 | `--split N` (2-32), `--audio WAV`, `--audio-effect-plugin` flags, `--normalize-audio`, `--mastering`, `--target-lufs`, `--video-quality`, `--audio-bitrate`, `--encoding-preset`; resolved audio/codec mapping reported in `encoding` |
+| `.gif` | range or single frame | Animated GIF, loop infinite, silent | Rejects explicit `--audio`, `--audio-effect-plugin`, `--normalize-audio`, `--mastering`, `--audio-bitrate`, `--target-lufs`; `--split N` (2-32) allowed; alpha threshold 128, deterministic quantized palette, <=4096 frames, <=16M pixels/frame |
+| `.webp` | exactly one frame | Lossless WebP still, silent | Single frame only; rejects audio/audio-effect/normalize/mastering/target-lufs/audio-bitrate; `--split N` fails typed frame-count error |
+| `.mov` | range or single frame | QuickTime ProRes 422 HQ, silent | Rejects audio/audio-effect/normalize/mastering/target-lufs/audio-bitrate; `--split N` (2-32) allowed; quality maps where supported; no audio track |
+| `.ogv` | range or single frame | Ogg Theora, silent | Rejects audio/audio-effect/normalize/mastering/target-lufs/audio-bitrate; `--split N` (2-32) allowed; 8-bit 4:2:0 opaque |
+| `.ivf` | range or single frame | VP8 IVF by default or AV1 IVF with `--video-codec av1`, silent | `--video-codec auto|vp8|av1` (vp8/av1 valid only for `.ivf`; other combinations typed `invalid_argument`); rejects audio/audio-effect/normalize/mastering flags; `--split N` allowed |
+| `.hevc` | range or single frame | HEVC Main 8-bit 4:2:0 Annex-B elementary stream, silent | Rejects audio/audio-effect/normalize/mastering flags; `--split N` allowed |
 
 `--mastering` works only for formats with audio (`.mp4`, `.webm`) and
 requires audio to be present (timeline mix or `--audio WAV`). It enables
@@ -313,17 +359,25 @@ look-ahead limiter (ceiling -1 dBFS). Without `--mastering`, the existing
 `--normalize-audio` path remains deterministic linear scalar gain + peak
 ceiling and is unchanged. `--target-lufs` requires `--normalize-audio` or
 `--mastering`; `--normalize-audio`/mastering flags are rejected for silent
-formats. The render summary includes an `audio.mastering` report with
+formats. `--audio-effect-plugin ID` (with `--audio-effect-params JSON` /
+`--audio-effect-preset NAME`) applies an installed v3 audio plugin once in
+the parent to prepared render audio after file/timeline mixing and before
+normalization/mastering; it requires audio, is rejected for silent formats,
+and split renders apply it once in the parent. The summary adds optional
+`audio.plugin` = `{plugin_id, frames, channels, sample_rate, fuel_used}`, and
+dry-run `audio_plan` adds `plugin`/`plugin_preset`. The render summary includes
+an `audio.mastering` report with
 `lufs_before`, `lufs_after`, `peak_dbfs_before`, `peak_dbfs_after`,
 `max_gain_reduction_db`, `average_gain_reduction_db`,
 `limiter_max_reduction_db`, `target_reached`, `clipped_samples`, and the
 effective `config`.
 
 `render start --dry-run` validates the session, project, range, format,
-audio plan, mastering/normalization flags, encoding options, and fonts; on
-success it returns the planned resolution, frame rate, frame count, output
-extension/codecs, audio plan, font source, and `warnings` (empty for a valid
-plan; invalid combinations return typed errors) with `dry_run: true`. It
+audio plan (including audio-effect plugin load, params/preset, and explicit
+audio input limits), mastering/normalization flags, encoding options, and
+fonts; on success it returns the planned resolution, frame rate, frame count,
+output extension/codecs, audio plan, font source, and `warnings` (empty for a
+valid plan; invalid combinations return typed errors) with `dry_run: true`. It
 writes no media and creates no output directories. `RenderSummary` includes
 `format`, `video_codec`, and `audio_codec` alongside the existing
 output/frame/encoding/audio/warning fields. Use the `encoding` block in the
@@ -335,7 +389,7 @@ mapping.
 `asset import`, `asset relink`, and `project validate` accept these extensions:
 
 ```text
-png  gif  webp  jpg  jpeg  glb  gltf  mp4  webm  avi  wav  mp3  flac  ogg  opus
+png  gif  webp  jpg  jpeg  glb  gltf  mp4  webm  avi  mov  ogv  ivf  hevc  h265  wav  mp3  flac  ogg  opus
 ```
 
 - `png`, `gif`, `webp`, `jpg`, `jpeg`: image assets. PNG/JPEG and
@@ -356,12 +410,16 @@ png  gif  webp  jpg  jpeg  glb  gltf  mp4  webm  avi  wav  mp3  flac  ogg  opus
   size. HTML frame export selects the same timed frame. HTML markup URL images
   remain unsupported.
 - `glb`, `gltf`: 3D mesh assets.
-- `mp4`, `webm`, `avi`: video assets for `video` nodes and timeline video
-  clips (native decode limits apply).
+- `mp4`, `webm`, `avi`, `mov` (ProRes), `ogv` (Theora), `ivf` (VP8/AV1),
+  `hevc`/`h265` (HEVC Annex-B): video assets for `video` nodes and timeline
+  video clips (native decode limits apply). CLI input extensions, probing
+  (`prores`, `ogg-theora`, `ivf-vp8`, `ivf-av1`, `hevc`), and decoding cover
+  these formats deterministically.
 - `wav`, `mp3`, `flac`, `ogg`, `opus`: audio assets for timeline audio
   mixing, `timeline audio`, and `audio analyze`. Ogg assets may contain Opus
-  or Vorbis. `audio analyze` also accepts decoded audio streams from MP4, AVI,
-  WebM, and Matroska containers (and HE-AAC ADTS as an audio file).
+  or Vorbis. `audio analyze` and `audio effect` also accept decoded audio
+  streams from MP4, AVI, WebM, and Matroska containers (and HE-AAC ADTS as an
+  audio file).
 
 Other extensions are rejected by `asset import`/`asset relink`
 (`invalid_argument`) and reported by `project validate` as
@@ -396,18 +454,20 @@ ninocut codec theora .\frames .\out.ogv --fps 30 --quality 80 --session-id <ID> 
 ninocut codec heaac .\sound.wav .\sound.aac --bitrate 96 --session-id <ID> --json
 ninocut codec heaac .\sound.aac .\sound.wav --session-id <ID> --json
 
-# Ogg Opus or Vorbis encode; Ogg Opus/Vorbis decode (first stream in multiplexed files)
+# Ogg Opus or Vorbis encode; Ogg Opus/Vorbis decode (default first stream; --stream/--serial select another)
 ninocut codec ogg .\sound.wav .\sound.ogg --quality 80 --session-id <ID> --json
 ninocut codec ogg .\sound.wav .\sound-vorbis.ogg --codec vorbis --quality 80 --session-id <ID> --json
 ninocut codec ogg .\sound.wav .\sound.opus --session-id <ID> --json
 ninocut codec ogg .\sound.ogg .\sound-decoded.wav --session-id <ID> --json
+ninocut codec ogg .\multi.ogg .\stream0.wav --stream 0 --session-id <ID> --json
+ninocut codec ogg .\multi.ogg .\serial.wav --serial 1234 --session-id <ID> --json
 
 # MP3 CBR/VBR; decode trims LAME delay/padding for CBR and VBR
 ninocut codec mp3 .\sound.wav .\sound.mp3 --mode cbr --bitrate 192 --session-id <ID> --json
 ninocut codec mp3 .\sound.wav .\sound-vbr.mp3 --mode vbr --quality 4 --session-id <ID> --json
 ninocut codec mp3 .\sound.mp3 .\sound-decoded.wav --session-id <ID> --json
 
-# FLAC: PCM WAV 8/16/24-bit, 1-8 channels, 8-192 kHz via extended FLAC APIs
+# FLAC: PCM WAV 8/16/24/32-bit, 1-8 channels, 8-192 kHz via extended FLAC APIs
 ninocut codec flac .\sound.wav .\sound.flac --session-id <ID> --json
 ninocut codec flac .\sound.flac .\sound.wav --session-id <ID> --json
 
@@ -449,10 +509,10 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
 - `codec probe` keeps `format` and adds an additive `info` object from
   `MediaInfo`: `container`, optional `width`/`height`, frame rate/frame count,
   `duration_ms`, `has_video`, `has_audio`, audio `sample_rate`/`channels`/
-  `sample_frames`/`duration_ms`, and optional `video_codec`/`audio_codec`
-  labels (`video_codec`: png/gif/webp/jpeg/mjpeg/h264/vp9/vp8/av1/hevc/prores/
-  theora; `audio_codec`: pcm/mp3/flac/aac/opus/vorbis). Fields are absent or
-  null when they cannot be derived.
+  `sample_frames`/`duration_ms`, additive `stream_count` for Ogg, and optional
+  `video_codec`/`audio_codec` labels (`video_codec`: png/gif/webp/jpeg/mjpeg/
+  h264/vp9/vp8/av1/hevc/prores/theora; `audio_codec`: pcm/mp3/flac/aac/opus/
+  vorbis). Fields are absent or null when they cannot be derived.
 - `codec vp8`, `codec av1`, `codec hevc`, `codec prores`, `codec theora`:
   encode a PNG sequence directory to `.ivf` (VP8/AV1), `.hevc` (HEVC
   Annex-B), `.mov` (ProRes), or `.ogv` (Ogg Theora). `--fps RATE` defaults
@@ -465,11 +525,14 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   HE-AAC v1 ADTS `.aac` or `.aac` -> WAV decode; payload reports
   `profile: "heaac_v1"`, codec/profile, sample rate/channels/frames, bitrate
   when encoding, and bytes.
-- `codec ogg <input> <output> [--quality 1..=100 default 80] [--codec opus|vorbis default opus]`:
+- `codec ogg <input> <output> [--quality 1..=100 default 80] [--codec opus|vorbis default opus] [--stream INDEX] [--serial U32]`:
   WAV -> Ogg Opus (`.ogg`/`.opus`) or Ogg Vorbis (`--codec vorbis`), or
   Ogg Opus/Vorbis -> WAV. Opus encode requires 48 kHz input; Vorbis encode
-  supports mono/stereo 8-192 kHz. Decode supports Opus/Vorbis single-stream and
-  selects the first logical stream from multiplexed/chained Ogg; unknown Ogg
+  supports mono/stereo 8-192 kHz. Decode supports Opus/Vorbis multi-stream
+  files and selects the first logical stream in BOS order by default, or a
+  stream by 0-based `--stream INDEX` / `--serial U32` (mutually exclusive,
+  WAV-decode only; encode paths and out-of-range selections fail typed
+  `invalid_argument`/`not_found`); payload reports `stream_count`. Unknown Ogg
   codecs fail typed `unsupported`.
 - `codec mp3 <input> <output> [--mode cbr|vbr default cbr] [--bitrate KBPS 32..=320 default 192 (CBR)] [--quality 0..=9 default 4 (VBR, 0 best / 9 smallest)]`:
   WAV -> MP3 or MP3 -> WAV. Explicit `--bitrate` with `--mode vbr` and
@@ -477,9 +540,9 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   `invalid_argument`; out-of-range values also fail typed. Decode applies
   gapless trimming for CBR and VBR LAME tags.
 - `codec flac <input.wav> <output.flac>` / `.flac -> .wav`: supports PCM WAV
-  8/16/24-bit, 1-8 channels, sample rates 8-192 kHz via the extended FLAC APIs,
-  preserving bit depth, channel count, and sample rate; the legacy PCM16 path
-  remains for mono/stereo 16-bit 8-96 kHz inputs.
+  8/16/24/32-bit, 1-8 channels, sample rates 8-192 kHz via the extended FLAC
+  APIs, preserving bit depth, channel count, and sample rate; the legacy PCM16
+  path remains for mono/stereo 16-bit 8-96 kHz inputs.
 - `codec webp <input> <output> [--fps RATE default 30] [--quality 1..=100 default 80] [--lossy] [--once]`:
   single PNG -> lossless WebP by default or lossy with `--lossy`; PNG sequence
   directory -> animated WebP with `--fps`, optional `--lossy`, and default
@@ -490,7 +553,7 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
 - `codec convert <input> <output> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis]`:
   single-file conversion with target selected by extension. Image inputs are
   PNG/JPEG/WebP/GIF (first frame) and targets are PNG/JPEG/WebP. Audio inputs
-  are WAV/MP3/FLAC (including extended 8/16/24-bit FLAC)/Ogg Opus/Ogg
+  are WAV/MP3/FLAC (including extended 8/16/24/32-bit FLAC)/Ogg Opus/Ogg
   Vorbis/HE-AAC ADTS and targets are WAV/MP3/FLAC/Ogg (`--codec opus|vorbis`
   selects the Ogg codec, default `opus`)/HE-AAC `.aac`. Defaults: JPEG quality
   85, Ogg quality 80, MP3 bitrate 192 (range 32..=320), HE-AAC bitrate 96
@@ -554,6 +617,19 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   `max_gain_reduction_db`, `average_gain_reduction_db`,
   `limiter_max_reduction_db`, `target_reached`, `clipped_samples`, and the
   effective `config` alongside output metadata.
+- `audio effect <input> <output> --plugin ID [--effect-params JSON] [--effect-preset NAME] --session-id <ID> --json`:
+  session-required mutating command decoding any supported audio/media input to
+  interleaved f32 at its source rate/channels (1-8 channels, 8000-192000 Hz,
+  <= `max_audio_samples`, default 16,000,000), loading an installed enabled
+  `ninocut.plugin/v3` audio plugin (`effect.media = "audio"`, ABI
+  `ninocut.audio-effect/v1` / `process_audio`), compiling manifest
+  params/preset at frame 0, running `run_audio`, converting f32 to PCM16 with
+  `round(clamp(x,-1,1)*32767)`, analyzing the output, and writing PCM16 WAV
+  atomically inside the session. Payload includes `input`, `output`,
+  `plugin_id`, `media: "audio"`, `format`, `sample_rate`, `channels`, `frames`,
+  `duration_seconds`, `fuel_used`, and `analysis`. Image/v2 plugins and
+  silent/no-audio inputs fail typed `invalid_argument`; missing plugins are
+  `not_found`; disabled/broken plugins fail typed.
 - Mastering processing order: sanitize non-finite samples to 0 -> 3-band
   Butterworth-tree multiband compressor (when enabled) -> output gain ->
   optional target-LUFS gain (difference clamped +-60 dB) -> 4x Catmull-Rom

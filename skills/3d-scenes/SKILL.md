@@ -77,11 +77,14 @@ let scene = ninocut_3d::import("model.glb")?;
   clipping, and animation playback, with the same warning/report set as CPU.
   Parity tests allow 2 8-bit code values for opaque output and 3 for
   alpha-blended output; GPU output is deterministic on a fixed adapter/driver.
-  Windows WARP GPU tests run in CI; Linux skips GPU runtime without an adapter.
-  GPU visibility queries are unsupported, so `fragments_written`,
-  `triangles_rasterized`, and `triangles_clipped` remain 0 while submitted
-  primitives/instances/triangles, light counts, degenerate triangles, and
-  warnings are reported. Unsupported GPU resources return a typed
+  Windows WARP and Linux Mesa lavapipe GPU tests run in CI with
+  `NINOCUT_REQUIRE_GPU=1` and required 2D/3D adapter smoke tests; local runs
+  without an adapter skip when the variable is unset. GPU 3D reports real
+  occlusion-query-derived `triangles_rasterized` and CPU-classified
+  `triangles_clipped`; `fragments_written` and `triangles_culled` remain 0 as
+  explicitly unavailable counters.
+  Submitted primitives/instances/triangles, light counts, degenerate
+  triangles, and warnings are reported. Unsupported GPU resources return a typed
   `GpuRender` error so the engine's fallback warning stays accurate.
 - A glTF camera is used when present; otherwise a deterministic perspective
   fallback camera is used. If no usable camera can be constructed the renderer
@@ -110,10 +113,12 @@ let scene = ninocut_3d::import("model.glb")?;
   `audio.mastering` when enabled; GPU 2D full feature parity applies to
   composited 2D nodes (explicit `gpu_cpu_fallback` only adapter limits/
   validation).
-  Codec commands: `codec capabilities` and `codec hardware` (global; hardware
-  available:false), `codec vp8|av1|hevc|prores|theora`, `codec heaac`,
-  `codec jpeg`, `codec ogg` (Opus/Vorbis encode+decode), `codec mp3`
-  (CBR/VBR+gapless), `codec flac` (extended 8/16/24-bit), `codec webp`
+  Codec commands: `codec capabilities` and `codec hardware` (global;
+  deterministic pure-Rust hardware framework probe available:false in CI with
+  backends/extension point, optional dispatch software fallback, no fake
+  support), `codec vp8|av1|hevc|prores|theora`, `codec heaac`,
+  `codec jpeg`, `codec ogg` (Opus/Vorbis encode+decode; WAV decode `--stream INDEX` or `--serial U32`, payload `stream_count`), `codec mp3`
+  (CBR/VBR+gapless), `codec flac` (extended 8/16/24/32-bit), `codec webp`
   (lossy/animated), `codec convert` (audio targets WAV/MP3/FLAC/Ogg Opus+
   Vorbis/HE-AAC `.aac`), `codec gif`, `codec probe` (format + `info` labels),
   `codec frames` (all new containers + all animated GIF/WebP frames; audio

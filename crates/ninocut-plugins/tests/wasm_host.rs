@@ -448,6 +448,9 @@ fn runs_abi_v2_with_context_params_and_named_inputs() {
             (23, 0x22),
             (24, 0),
             (25, 0xab),
+            (26, 0),
+            (27, 0),
+            (28, 0),
         ]
     );
 }
@@ -885,5 +888,265 @@ fn validates_v2_custom_dimensions_and_abi_exports() {
         })
         .expect_err("v1 module rejects run_v2");
     assert_eq!(error.code(), "plugin.abi");
+}
+
+#[test]
+fn validates_v2_custom_dimensions_bounds_and_limits() {
+    use ninocut_plugins::manifest::{OutputDimensions, OutputFormat, OutputSpec};
+    use ninocut_plugins::wasm::{EffectFrameContext, EffectInputV2};
+
+    let mut manifest = common::v3_manifest("com.example.v2-custom-bounds", Vec::new());
+    manifest.effect.output = Some(OutputSpec {
+        formats: vec![OutputFormat::Rgba8],
+        dimensions: OutputDimensions::Custom,
+    });
+    let fixture = common::fixture_with_manifest(
+        "v2-custom-bounds",
+        manifest.clone(),
+        common::V2_CUSTOM_BOUNDS_WAT,
+    );
+    let source = pixels();
+    let input = EffectInputV2 {
+        width: 2,
+        height: 2,
+        rgba: &source,
+        params: &[],
+        context: EffectFrameContext::default(),
+        inputs: &[],
+    };
+    let mut effect = host().load(&fixture.plugin).expect("load custom bounds");
+    let output = effect.run_v2(&input).expect("run custom bounds");
+    assert_eq!(output.width, 4);
+    assert_eq!(output.height, 2);
+    assert_eq!(output.rgba, vec![17u8; 32]);
+    assert_eq!(output.format, 0);
+    assert_eq!(output.color_space, 0);
+    assert_eq!(output.bounds, Some((-3, 5)));
+    assert_eq!(output.linear_rgba, None);
+
+    let mut same = manifest.clone();
+    same.id = "com.example.v2-custom-bounds-same".to_string();
+    same.effect.output = Some(OutputSpec {
+        formats: vec![OutputFormat::Rgba8],
+        dimensions: OutputDimensions::Same,
+    });
+    let same_fixture = common::fixture_with_manifest(
+        "v2-custom-bounds-same",
+        same,
+        common::V2_CUSTOM_BOUNDS_WAT,
+    );
+    let mut same_effect = host()
+        .load(&same_fixture.plugin)
+        .expect("load same manifest");
+    let error = same_effect
+        .run_v2(&input)
+        .expect_err("same dimensions manifest rejects custom output");
+    assert_eq!(error.code(), "plugin.abi");
+    assert!(error.to_string().contains("must match source dimensions"));
+
+    let limited = WasmHost::new(EffectLimits {
+        fuel: 5_000_000,
+        max_output_bytes: 16,
+        ..EffectLimits::default()
+    })
+    .expect("create output-limited host");
+    let mut limited_effect = limited
+        .load(&fixture.plugin)
+        .expect("load output-limited effect");
+    let error = limited_effect
+        .run_v2(&input)
+        .expect_err("oversized custom output must fail");
+    assert_eq!(error.code(), "plugin.resource_limit");
+
+    let dimension_limited = WasmHost::new(EffectLimits {
+        fuel: 5_000_000,
+        max_dimension: 3,
+        ..EffectLimits::default()
+    })
+    .expect("create dimension-limited host");
+    let mut dimension_effect = dimension_limited
+        .load(&fixture.plugin)
+        .expect("load dimension-limited effect");
+    let error = dimension_effect
+        .run_v2(&input)
+        .expect_err("oversized custom dimension must fail");
+    assert_eq!(error.code(), "plugin.resource_limit");
+
+    let overflow_fixture = common::fixture_with_manifest(
+        "v2-overflow-dims",
+        manifest,
+        common::V2_OVERFLOW_DIMS_WAT,
+    );
+    let overflow_host = WasmHost::new(EffectLimits {
+        fuel: 5_000_000,
+        max_dimension: u32::MAX,
+        ..EffectLimits::default()
+    })
+    .expect("create overflow host");
+    let mut overflow_effect = overflow_host
+        .load(&overflow_fixture.plugin)
+        .expect("load overflow effect");
+    let error = overflow_effect
+        .run_v2(&input)
+        .expect_err("overflowing output dimensions must fail");
+    assert_eq!(error.code(), "plugin.abi");
+    assert!(error.to_string().contains("overflow"), "{error}");
+}
+
+#[test]
+fn rejects_state_bytes_above_manifest_limit() {
+    use ninocut_plugins::manifest::MAX_STATE_BYTES;
+
+    let mut manifest = common::v3_manifest("com.example.state-limit", Vec::new());
+    manifest.effect.state_bytes = MAX_STATE_BYTES + 1;
+    let error = manifest
+        .validate()
+        .expect_err("state_bytes above limit must fail validation");
+    assert!(error.to_string().contains("state_bytes"));
+
+    let mut fixture = common::fixture_with_manifest(
+        "v2-state-limit",
+        common::v3_manifest("com.example.state-limit", Vec::new()),
+        common::V2_STATE_WAT,
+    );
+    fixture.plugin.manifest.effect.state_bytes = MAX_STATE_BYTES + 1;
+    fixture.plugin.record.effect.state_bytes = MAX_STATE_BYTES + 1;
+    let error = host()
+        .load(&fixture.plugin)
+        .expect_err("host must reject manifest with oversized state");
+    assert_eq!(error.code(), "plugin.manifest");
+}
+
+#[test]
+fn image_state_persists_fresh_flags_and_resets() {
+    use ninocut_plugins::wasm::{EffectFrameContext, EffectInputV2};
+
+    let mut manifest = common::v3_manifest("com.example.state", Vec::new());
+    manifest.effect.state_bytes = 4;
+    let fixture = common::fixture_with_manifest("v2-state", manifest, common::V2_STATE_WAT);
+    let mut effect = host().load(&fixture.plugin).expect("load state effect");
+    assert_eq!(effect.state_len(), 4);
+    let source = [10u8, 20, 30, 255];
+    let run = |effect: &mut ninocut_plugins::WasmEffect, params: &[u8]| {
+        effect.run_v2(&EffectInputV2 {
+            width: 1,
+            height: 1,
+            rgba: &source,
+            params,
+            context: EffectFrameContext::default(),
+            inputs: &[],
+        })
+    };
+
+    let first = run(&mut effect, &[]).expect("first run");
+    assert_eq!(first.rgba, [1, 20, 30, 255]);
+    assert_eq!(effect.trace()[0], (1, 1));
+    assert_eq!(effect.trace()[1], (3, 4));
+    assert_ne!(effect.trace()[2].1, 0);
+    assert_eq!(effect.trace()[3], (5, 0));
+
+    let mark = effect.trace().len();
+    let second = run(&mut effect, &[]).expect("second run");
+    assert_eq!(second.rgba, [2, 20, 30, 255]);
+    let trace = &effect.trace()[mark..];
+    assert_eq!(trace[0], (1, 0));
+    assert_eq!(trace[1], (3, 4));
+    assert_eq!(trace[3], (5, 1));
+
+    effect.reset_state();
+    assert_eq!(effect.state_len(), 4);
+    let mark = effect.trace().len();
+    let after_reset = run(&mut effect, &[]).expect("run after reset");
+    assert_eq!(after_reset.rgba, [1, 20, 30, 255]);
+    let trace = &effect.trace()[mark..];
+    assert_eq!(trace[0], (1, 1));
+    assert_eq!(trace[3], (5, 0));
+}
+
+#[test]
+fn image_state_failure_keeps_prior_state_and_trap_poisons() {
+    use ninocut_plugins::wasm::{EffectFrameContext, EffectInputV2};
+
+    let mut manifest = common::v3_manifest("com.example.state-fail", Vec::new());
+    manifest.effect.state_bytes = 4;
+    let fixture = common::fixture_with_manifest(
+        "v2-state-fail",
+        manifest,
+        common::V2_STATE_WAT,
+    );
+    let mut effect = host().load(&fixture.plugin).expect("load state effect");
+    let source = [0u8, 0, 0, 255];
+    let run = |effect: &mut ninocut_plugins::WasmEffect, params: &[u8]| {
+        effect.run_v2(&EffectInputV2 {
+            width: 1,
+            height: 1,
+            rgba: &source,
+            params,
+            context: EffectFrameContext::default(),
+            inputs: &[],
+        })
+    };
+    assert_eq!(run(&mut effect, &[]).expect("run one").rgba[0], 1);
+    assert_eq!(run(&mut effect, &[]).expect("run two").rgba[0], 2);
+
+    let error = run(&mut effect, &[1]).expect_err("guest failure");
+    assert_eq!(error.code(), "plugin.guest_failure");
+    match error {
+        HostError::GuestFailure { status, .. } => assert_eq!(status, 7),
+        other => panic!("unexpected error: {other:?}"),
+    }
+    assert!(!effect.is_poisoned());
+    assert_eq!(run(&mut effect, &[]).expect("run after failure").rgba[0], 3);
+
+    let error = run(&mut effect, &[2]).expect_err("guest trap");
+    assert_eq!(error.code(), "plugin.trap");
+    assert!(effect.is_poisoned());
+    let error = run(&mut effect, &[]).expect_err("poisoned");
+    assert_eq!(error.code(), "plugin.poisoned");
+}
+
+#[test]
+fn image_state_allocates_after_extras_and_frees_in_reverse_order() {
+    use ninocut_plugins::wasm::{EffectFrameContext, EffectInputV2};
+
+    let mut manifest = common::v3_manifest("com.example.state-order", Vec::new());
+    manifest.effect.state_bytes = 4;
+    let fixture = common::fixture_with_manifest(
+        "v2-state-order",
+        manifest,
+        common::V2_STATE_WAT,
+    );
+    let mut effect = host().load(&fixture.plugin).expect("load state effect");
+    let source = [10u8, 20, 30, 255];
+    let params = [0u8];
+    let output = effect
+        .run_v2(&EffectInputV2 {
+            width: 1,
+            height: 1,
+            rgba: &source,
+            params: &params,
+            context: EffectFrameContext::default(),
+            inputs: &[],
+        })
+        .expect("run state effect");
+    assert_eq!(output.rgba[0], 1);
+    // Image context is 96 bytes plus one 32-byte source descriptor = 128 bytes
+    // at 4096; params at 4224 (1 byte, aligned to 4228), source at 4228 (4),
+    // state at 4232 (4), guest output at 4236 (4). Reverse free order is
+    // output, state, source, params, context.
+    assert_eq!(
+        effect.trace(),
+        &[
+            (1, 1),
+            (3, 4),
+            (4, 4232),
+            (5, 0),
+            (2, 4236),
+            (2, 4232),
+            (2, 4228),
+            (2, 4224),
+            (2, 4096),
+        ]
+    );
 }
 

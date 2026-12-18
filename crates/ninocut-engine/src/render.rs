@@ -7,19 +7,19 @@ use ninocut_anim::{AnimValue, AnimationSample, PropertyPath};
 use ninocut_core::{BlendMode, Color, FrameIndex, FrameRate, NodeId, Rect, Time, Transform, Vec2};
 use ninocut_render::display::{
     Affine, DisplayList, FillRule as RenderFillRule, Gradient as RenderGradient,
-    GradientGeometry, GradientShape, GradientStop as RenderGradientStop, Layer, LayerMask,
-    LayerEffect, MaskCombine, MaskShape as RenderMaskShape, Paint as RenderPaint,
+    GradientGeometry, GradientShape, GradientStop as RenderGradientStop, Layer, LayerEffect,
+    LayerMask, LayerPluginEffect, MaskCombine, MaskShape as RenderMaskShape, Paint as RenderPaint,
     PathContour as RenderPathContour, PathShape as RenderPathShape,
     RadialShape as RenderRadialShape, StrokeShape,
 };
 use ninocut_render::{
-    blur_reach_pixels, quantize_shadow_offset, Backend, Frame, PixelRect, RenderError, Renderer,
-    MAX_BLUR_RADIUS,
+    blur_reach_pixels, quantize_shadow_offset, Backend, Frame, PixelRect, PluginEffectHost,
+    RenderError, Renderer, MAX_BLUR_RADIUS,
 };
 use ninocut_scene::{
     flatten_path, AnchorMode, CornerRadii, Effect, Gradient as SceneGradient,
     GradientKind as SceneGradientKind, ImageFit, Mask, MaskMode, Node, NodeKind, PathFillRule,
-    RadialShape as SceneRadialShape, Scene, TextBoxSize,
+    PluginEffect, RadialShape as SceneRadialShape, Scene, TextBoxSize,
 };
 use ninocut_text::{
     FontBook, FontStyle, FontWeight, PreparedText, TextAlign as TextCrateAlign, TextError,
@@ -237,6 +237,31 @@ impl SceneRenderer {
         )
     }
 
+    /// Render a scene with an optional per-node plugin effect host.
+    ///
+    /// Existing render methods pass `None`; scenes with enabled plugin effects
+    /// then fail with a typed error instead of skipping the effects.
+    pub fn render_with_plugins(
+        &self,
+        scene: &Scene,
+        assets: &AssetMap,
+        frame_index: FrameIndex,
+        frame_rate: FrameRate,
+        options: RenderOptions,
+        plugins: Option<&dyn PluginEffectHost>,
+    ) -> EngineResult<RenderedFrame> {
+        self.render_with_overlays_and_states_with_plugins(
+            scene,
+            assets,
+            &HtmlStates::new(),
+            &[],
+            frame_index,
+            frame_rate,
+            options,
+            plugins,
+        )
+    }
+
     /// Render a scene while forcing CSS interaction states for HTML nodes.
     ///
     /// [`HtmlStates`] maps an HTML node id to the `:hover`, `:focus`, and
@@ -261,6 +286,30 @@ impl SceneRenderer {
             frame_index,
             frame_rate,
             options,
+        )
+    }
+
+    /// Render with forced HTML interaction states and an optional plugin host.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_with_states_with_plugins(
+        &self,
+        scene: &Scene,
+        assets: &AssetMap,
+        states: &HtmlStates,
+        frame_index: FrameIndex,
+        frame_rate: FrameRate,
+        options: RenderOptions,
+        plugins: Option<&dyn PluginEffectHost>,
+    ) -> EngineResult<RenderedFrame> {
+        self.render_with_overlays_and_states_with_plugins(
+            scene,
+            assets,
+            states,
+            &[],
+            frame_index,
+            frame_rate,
+            options,
+            plugins,
         )
     }
 
@@ -298,6 +347,32 @@ impl SceneRenderer {
         frame_rate: FrameRate,
         options: RenderOptions,
     ) -> EngineResult<RenderedFrame> {
+        self.render_with_overlays_and_states_with_plugins(
+            scene,
+            assets,
+            html_states,
+            overlays,
+            frame_index,
+            frame_rate,
+            options,
+            None,
+        )
+    }
+
+    /// Render with timeline overlays, forced HTML states, and an optional
+    /// per-node plugin effect host.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_with_overlays_and_states_with_plugins(
+        &self,
+        scene: &Scene,
+        assets: &AssetMap,
+        html_states: &HtmlStates,
+        overlays: &[crate::timeline::TimelineOverlay],
+        frame_index: FrameIndex,
+        frame_rate: FrameRate,
+        options: RenderOptions,
+        plugins: Option<&dyn PluginEffectHost>,
+    ) -> EngineResult<RenderedFrame> {
         let setup = self.render_setup(
             scene,
             assets,
@@ -307,8 +382,11 @@ impl SceneRenderer {
             frame_rate,
             options,
         )?;
-        if let Some(cached) = lock_cache(&self.cache).get(&setup.cache_key) {
-            return Ok((*cached).clone());
+        let cache_enabled = !scene_has_enabled_plugin_effects(scene);
+        if cache_enabled {
+            if let Some(cached) = lock_cache(&self.cache).get(&setup.cache_key) {
+                return Ok((*cached).clone());
+            }
         }
         let (display, warnings) = self.build_display(
             scene,
@@ -320,7 +398,7 @@ impl SceneRenderer {
             setup.width,
             setup.height,
         )?;
-        self.finish_full_render(display, setup.cache_key, warnings)
+        self.finish_full_render(display, setup.cache_key, warnings, plugins, cache_enabled)
     }
 
     /// Export the complete frame at `options.frame` as an inert, standalone
@@ -340,6 +418,21 @@ impl SceneRenderer {
         overlays: &[crate::timeline::TimelineOverlay],
         options: crate::html_frame_export::HtmlFrameExportOptions,
     ) -> EngineResult<crate::html_frame_export::HtmlFrameExport> {
+        self.export_html_frame_with_plugins(scene, assets, html_states, overlays, options, None)
+    }
+
+    /// Export HTML with an optional per-node plugin effect host. Scenes with
+    /// enabled plugin effects fail with a typed error when no host is given.
+    #[allow(clippy::too_many_arguments)]
+    pub fn export_html_frame_with_plugins(
+        &self,
+        scene: &Scene,
+        assets: &AssetMap,
+        html_states: &HtmlStates,
+        overlays: &[crate::timeline::TimelineOverlay],
+        options: crate::html_frame_export::HtmlFrameExportOptions,
+        plugins: Option<&dyn PluginEffectHost>,
+    ) -> EngineResult<crate::html_frame_export::HtmlFrameExport> {
         crate::html_frame_export::export_html_frame_with_timeline(
             self,
             scene,
@@ -348,6 +441,7 @@ impl SceneRenderer {
             overlays,
             options,
             None,
+            plugins,
         )
     }
 
@@ -364,6 +458,23 @@ impl SceneRenderer {
         options: crate::html_frame_export::HtmlFrameExportOptions,
         timeline: Option<&crate::html_frame_timeline::HtmlTimelineMetadata>,
     ) -> EngineResult<crate::html_frame_export::HtmlFrameExport> {
+        self.export_html_frame_with_timeline_with_plugins(
+            scene, assets, html_states, overlays, options, timeline, None,
+        )
+    }
+
+    /// Timeline-metadata HTML export with an optional per-node plugin host.
+    #[allow(clippy::too_many_arguments)]
+    pub fn export_html_frame_with_timeline_with_plugins(
+        &self,
+        scene: &Scene,
+        assets: &AssetMap,
+        html_states: &HtmlStates,
+        overlays: &[crate::timeline::TimelineOverlay],
+        options: crate::html_frame_export::HtmlFrameExportOptions,
+        timeline: Option<&crate::html_frame_timeline::HtmlTimelineMetadata>,
+        plugins: Option<&dyn PluginEffectHost>,
+    ) -> EngineResult<crate::html_frame_export::HtmlFrameExport> {
         crate::html_frame_export::export_html_frame_with_timeline(
             self,
             scene,
@@ -372,6 +483,7 @@ impl SceneRenderer {
             overlays,
             options,
             timeline,
+            plugins,
         )
     }
 
@@ -502,6 +614,29 @@ impl SceneRenderer {
         previous: &Frame,
         dirty: Rect,
     ) -> EngineResult<RenderedFrame> {
+        self.render_dirty_with_plugins(
+            scene, assets, states, frame_index, frame_rate, options, previous, dirty, None,
+        )
+    }
+
+    /// Dirty-region render with an optional per-node plugin effect host.
+    ///
+    /// Existing render_dirty passes None and fails with a typed error for
+    /// scenes with enabled plugin effects. Node plugin effect padding is
+    /// included in dirty_rect_for_nodes bounds.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_dirty_with_plugins(
+        &self,
+        scene: &Scene,
+        assets: &AssetMap,
+        states: &HtmlStates,
+        frame_index: FrameIndex,
+        frame_rate: FrameRate,
+        options: RenderOptions,
+        previous: &Frame,
+        dirty: Rect,
+        plugins: Option<&dyn PluginEffectHost>,
+    ) -> EngineResult<RenderedFrame> {
         let setup = self.render_setup(
             scene,
             assets,
@@ -512,14 +647,16 @@ impl SceneRenderer {
             options,
         )?;
 
+        let cache_enabled = !scene_has_enabled_plugin_effects(scene);
         if previous.width() != setup.width || previous.height() != setup.height {
-            let mut rendered = self.render_with_states(
+            let mut rendered = self.render_with_states_with_plugins(
                 scene,
                 assets,
                 states,
                 frame_index,
                 frame_rate,
                 options,
+                plugins,
             )?;
             rendered.warnings.push(partial_render_fallback(format!(
                 "previous frame is {}x{} but the render target is {}x{}",
@@ -558,21 +695,42 @@ impl SceneRenderer {
             warnings.push(partial_render_fallback(
                 "dirty rectangle coordinates are not finite",
             ));
-            return self.finish_full_render(display, setup.cache_key, warnings);
+            return self.finish_full_render(
+                display,
+                setup.cache_key,
+                warnings,
+                plugins,
+                cache_enabled,
+            );
         }
 
         let region = match PixelRect::from_rect(dirty, setup.width, setup.height) {
             Ok(region) => region,
             Err(error) => {
                 warnings.push(partial_render_fallback(error.to_string()));
-                return self.finish_full_render(display, setup.cache_key, warnings);
+                return self.finish_full_render(
+                    display,
+                    setup.cache_key,
+                    warnings,
+                    plugins,
+                    cache_enabled,
+                );
             }
         };
         if region.is_full(setup.width, setup.height) {
-            return self.finish_full_render(display, setup.cache_key, warnings);
+            return self.finish_full_render(
+                display,
+                setup.cache_key,
+                warnings,
+                plugins,
+                cache_enabled,
+            );
         }
 
-        match self.renderer.render_region_outcome(&display, dirty) {
+        match self
+            .renderer
+            .render_region_outcome_with_plugins(&display, dirty, plugins)
+        {
             Ok(outcome) => {
                 push_backend_warnings(&mut warnings, outcome.warnings);
                 let mut frame = previous.clone();
@@ -585,7 +743,13 @@ impl SceneRenderer {
             }
             Err(RenderError::RegionUnsupported(reason)) => {
                 warnings.push(partial_render_fallback(reason));
-                self.finish_full_render(display, setup.cache_key, warnings)
+                self.finish_full_render(
+                    display,
+                    setup.cache_key,
+                    warnings,
+                    plugins,
+                    cache_enabled,
+                )
             }
             Err(error) => Err(error.into()),
         }
@@ -648,7 +812,9 @@ impl SceneRenderer {
     ) -> EngineResult<(DisplayList, Vec<RenderWarning>)> {
         let time = Time::from_frames(frame_index, frame_rate);
         let samples = scene.evaluate_scene_animations(time)?;
-        let mut display = DisplayList::new(width, height).with_background(scene.background());
+        let mut display = DisplayList::new(width, height)
+            .with_background(scene.background())
+            .with_frame_index(frame_index);
         let root_affine = Affine {
             m11: width as f32 / scene.width(),
             m22: height as f32 / scene.height(),
@@ -738,8 +904,12 @@ impl SceneRenderer {
         display: DisplayList,
         cache_key: String,
         mut warnings: Vec<RenderWarning>,
+        plugins: Option<&dyn PluginEffectHost>,
+        cache_enabled: bool,
     ) -> EngineResult<RenderedFrame> {
-        let outcome = self.renderer.render_outcome(&display)?;
+        let outcome = self
+            .renderer
+            .render_outcome_with_plugins(&display, plugins)?;
         // Backend warnings (for example a GPU-to-CPU fallback) are reported
         // through the same machine-readable channel as scene warnings.
         push_backend_warnings(&mut warnings, outcome.warnings);
@@ -748,7 +918,9 @@ impl SceneRenderer {
             warnings,
             backend: outcome.backend,
         };
-        lock_cache(&self.cache).insert(cache_key, rendered.clone());
+        if cache_enabled {
+            lock_cache(&self.cache).insert(cache_key, rendered.clone());
+        }
         Ok(rendered)
     }
 
@@ -795,6 +967,18 @@ struct RenderSetup {
     cache_key: String,
 }
 
+/// True when any node has at least one enabled plugin effect.
+///
+/// Scenes with editable plugin effects bypass the engine frame cache so
+/// stateful plugin hosts are invoked once per sequential frame and their
+/// deterministic state progression is never skipped by a cache hit.
+#[must_use]
+pub fn scene_has_enabled_plugin_effects(scene: &Scene) -> bool {
+    scene
+        .nodes()
+        .any(|node| node.plugin_effects.iter().any(|effect| effect.enabled))
+}
+
 /// World-space axis-aligned bounds of one node's painted content, in target
 /// pixels, using the scene's static node transforms.
 ///
@@ -803,7 +987,8 @@ struct RenderSetup {
 /// union the bounds at the relevant times. [`None`] means the node does not
 /// exist, is invisible, or has no visible subtree. Node effects expand the
 /// content bounds by their exact target-pixel kernel reach (blur/glow/color
-/// adjust and the quantized shadow offset union); masks and clips only remove
+/// adjust and the quantized shadow offset union); enabled plugin effects
+/// expand the bounds by their padding reach; masks and clips only remove
 /// painted pixels and never expand bounds. HTML nodes without materialized
 /// children and unsized 3D meshes return the whole target rectangle because
 /// their painted extent is not known without rasterizing.
@@ -947,7 +1132,17 @@ fn node_bounds(
         NodeKind::Mesh3D { size: None, .. } => full,
         _ => world.transform_rect(local_bounds),
     };
-    Some(expand_bounds_for_effects(base, &found.effects))
+    let base = expand_bounds_for_effects(base, &found.effects);
+    Some(expand_bounds_for_plugin_effects(base, &found.plugin_effects))
+}
+
+fn expand_bounds_for_plugin_effects(mut bounds: Rect, effects: &[PluginEffect]) -> Rect {
+    for effect in effects {
+        if effect.enabled && effect.padding.is_finite() && effect.padding > 0.0 {
+            bounds = expand_bounds(bounds, effect.padding.min(1024.0));
+        }
+    }
+    bounds
 }
 
 fn expand_bounds_for_effects(mut bounds: Rect, effects: &[Effect]) -> Rect {
@@ -1138,6 +1333,7 @@ fn visit(
     let material = node.material.clone();
     let masks = node.masks.clone();
     let animated_effects = node.effects.clone();
+    let plugin_effects = layer_plugin_effects(&node);
 
     let effective_visible = parent_visible && node.visible;
     let effective_opacity =
@@ -1176,7 +1372,14 @@ fn visit(
     let has_children = scene
         .children(id)
         .is_some_and(|children| !children.is_empty());
-    let wrap_subtree = !layer_masks.is_empty() && has_children;
+    let wrapper_plugin_effects = if has_children
+        && matches!(&node.kind, NodeKind::Group | NodeKind::Html { .. })
+    {
+        plugin_effects.clone()
+    } else {
+        Vec::new()
+    };
+    let wrap_subtree = (!layer_masks.is_empty() || !wrapper_plugin_effects.is_empty()) && has_children;
     let node_masks: &[LayerMask] = if wrap_subtree { &[] } else { &layer_masks };
     let mask_start = wrap_subtree.then(|| display.layers.len());
 
@@ -1198,6 +1401,7 @@ fn visit(
                 &material,
                 StrokeShape::RoundedRect { radius },
                 effects,
+                plugin_effects.clone(),
                 node_masks,
                 warnings,
             );
@@ -1214,6 +1418,7 @@ fn visit(
                 &material,
                 StrokeShape::Ellipse,
                 effects,
+                plugin_effects.clone(),
                 node_masks,
                 warnings,
             );
@@ -1301,6 +1506,7 @@ fn visit(
                     effective_opacity,
                     node.blend_mode,
                     effects,
+                    plugin_effects.clone(),
                     node_masks,
                     layers,
                 );
@@ -1330,6 +1536,7 @@ fn visit(
                     effective_opacity,
                     node.blend_mode,
                     effects,
+                    plugin_effects.clone(),
                     node_masks,
                     vec![layer],
                 );
@@ -1376,6 +1583,7 @@ fn visit(
                                 effective_opacity,
                                 node.blend_mode,
                                 effects,
+                                plugin_effects.clone(),
                                 node_masks,
                                 vec![layer],
                             );
@@ -1420,6 +1628,7 @@ fn visit(
                         effective_opacity,
                         node.blend_mode,
                         effects,
+                        plugin_effects.clone(),
                         node_masks,
                         vec![layer],
                     );
@@ -1437,7 +1646,9 @@ fn visit(
             if !has_children {
                 let effects = layer_effects(&animated_effects, id, warnings);
                 let start = display.layers.len();
-                let needs_group = !effects.is_empty() || !node_masks.is_empty();
+                let needs_group = !effects.is_empty()
+                    || !plugin_effects.is_empty()
+                    || !node_masks.is_empty();
                 // With effects or masks the layers are rendered into a group
                 // and the group's opacity is applied once at composite time.
                 let opacity = if needs_group {
@@ -1464,6 +1675,7 @@ fn visit(
                             .with_opacity(effective_opacity)
                             .with_blend(node.blend_mode)
                             .with_effects(effects)
+                            .with_plugin_effects(plugin_effects.clone())
                             .with_masks(node_masks.to_vec()),
                     );
                 }
@@ -1586,6 +1798,7 @@ fn visit(
                                     effective_opacity,
                                     node.blend_mode,
                                     effects,
+                                    plugin_effects.clone(),
                                     node_masks,
                                     vec![layer],
                                 );
@@ -1641,6 +1854,7 @@ fn visit(
             display.push(
                 Layer::group(id.clone(), inner)
                     .with_opacity(1.0)
+                    .with_plugin_effects(wrapper_plugin_effects)
                     .with_masks(layer_masks),
             );
         }
@@ -2194,10 +2408,25 @@ fn warn_container_effects(
     }
 }
 
+/// Map enabled node plugin effects to renderer layer plugin effects in
+/// declaration order. Disabled effects are skipped.
+fn layer_plugin_effects(node: &Node) -> Vec<LayerPluginEffect> {
+    node.plugin_effects
+        .iter()
+        .filter(|effect| effect.enabled)
+        .map(|effect| LayerPluginEffect {
+            plugin: effect.plugin.clone(),
+            params: effect.params.clone(),
+            padding: effect.padding,
+        })
+        .collect()
+}
+
 /// Push a node's paint layers. A single paint layer without effects is emitted
 /// directly. Multiple paint layers (fill plus stroke) and nodes with effects
 /// are wrapped in a paint group so that opacity, blend mode, and effects see
 /// the combined content instead of each layer separately.
+#[allow(clippy::too_many_arguments)]
 fn push_layers(
     display: &mut DisplayList,
     id: &NodeId,
@@ -2205,13 +2434,14 @@ fn push_layers(
     opacity: f32,
     blend: BlendMode,
     effects: Vec<LayerEffect>,
+    plugin_effects: Vec<LayerPluginEffect>,
     masks: &[LayerMask],
     layers: Vec<Layer>,
 ) {
     if layers.is_empty() {
         return;
     }
-    if effects.is_empty() && layers.len() == 1 {
+    if effects.is_empty() && plugin_effects.is_empty() && layers.len() == 1 {
         if let Some(layer) = layers.into_iter().next() {
             display.push(
                 layer
@@ -2235,6 +2465,7 @@ fn push_layers(
             .with_opacity(opacity)
             .with_blend(blend)
             .with_effects(effects)
+            .with_plugin_effects(plugin_effects)
             .with_masks(masks.to_vec()),
     );
 }
@@ -2250,6 +2481,7 @@ fn push_shape(
     material: &ninocut_scene::Material,
     shape: StrokeShape,
     effects: Vec<LayerEffect>,
+    plugin_effects: Vec<LayerPluginEffect>,
     masks: &[LayerMask],
     warnings: &mut Vec<RenderWarning>,
 ) {
@@ -2311,7 +2543,15 @@ fn push_shape(
         return;
     }
     push_layers(
-        display, id, world, opacity, blend, effects, masks, layers,
+        display,
+        id,
+        world,
+        opacity,
+        blend,
+        effects,
+        plugin_effects,
+        masks,
+        layers,
     );
 }
 
@@ -2773,18 +3013,23 @@ fn warning(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use ninocut_anim::{
         AnimValue, AnimationChannel, AnimationClip, ClipId, Keyframe, PropertyPath,
     };
     use ninocut_core::{
         AssetId, Color, FrameRate, NodeId, Time, Vec2, Vec3,
     };
-    use ninocut_render::{Backend, Frame};
-    use ninocut_scene::{Node, NodeKind, Scene};
+    use ninocut_render::{
+        Backend, Frame, LayerPluginEffect, PluginEffectContext, PluginEffectHost, RenderError,
+        RenderResult,
+    };
+    use ninocut_scene::{Node, NodeKind, PluginEffect, Scene};
 
     use super::{
-        dirty_rect_for_nodes, node_world_bounds, parse_frame_cache_budget, RenderOptions,
-        SceneRenderer, DEFAULT_FRAME_CACHE_BYTES,
+        dirty_rect_for_nodes, node_world_bounds, parse_frame_cache_budget,
+        scene_has_enabled_plugin_effects, RenderOptions, SceneRenderer, DEFAULT_FRAME_CACHE_BYTES,
     };
     use crate::assets::{AnimatedImage, AssetMap};
 
@@ -3520,6 +3765,9 @@ mod tests {
     #[test]
     fn gpu_backend_routes_mesh3d_through_the_gpu_renderer() {
         if !ninocut_3d::gpu_available() {
+            if std::env::var("NINOCUT_REQUIRE_GPU").as_deref() == Ok("1") {
+                panic!("NINOCUT_REQUIRE_GPU=1 requires a 3D GPU adapter");
+            }
             eprintln!("GPU unavailable, skipping 3D GPU engine test");
             return;
         }
@@ -4339,6 +4587,9 @@ mod tests {
         let renderer = match SceneRenderer::new(Backend::Gpu) {
             Ok(renderer) => renderer,
             Err(error) => {
+                if std::env::var("NINOCUT_REQUIRE_GPU").as_deref() == Ok("1") {
+                    panic!("NINOCUT_REQUIRE_GPU=1 requires a 2D GPU adapter: {error}");
+                }
                 eprintln!("GPU unavailable, skipping GPU test: {error}");
                 return;
             }
@@ -4367,6 +4618,9 @@ mod tests {
         let renderer = match SceneRenderer::new(Backend::Gpu) {
             Ok(renderer) => renderer,
             Err(error) => {
+                if std::env::var("NINOCUT_REQUIRE_GPU").as_deref() == Ok("1") {
+                    panic!("NINOCUT_REQUIRE_GPU=1 requires a 2D GPU adapter: {error}");
+                }
                 eprintln!("GPU unavailable, skipping GPU test: {error}");
                 return;
             }
@@ -4392,6 +4646,9 @@ mod tests {
         let renderer = match SceneRenderer::new(Backend::Gpu) {
             Ok(renderer) => renderer,
             Err(error) => {
+                if std::env::var("NINOCUT_REQUIRE_GPU").as_deref() == Ok("1") {
+                    panic!("NINOCUT_REQUIRE_GPU=1 requires a 2D GPU adapter: {error}");
+                }
                 eprintln!("GPU unavailable, skipping GPU test: {error}");
                 return;
             }
@@ -5504,5 +5761,114 @@ mod tests {
         assert!(warnings[1].message.contains('2'));
         assert!(warnings[1].message.contains("clipped"));
         assert_eq!(warnings[0].node.as_ref(), Some(&id));
+    }
+
+    struct NodeEffectHost {
+        calls: RefCell<Vec<(NodeId, usize, u64)>>,
+    }
+
+    impl PluginEffectHost for NodeEffectHost {
+        fn apply(
+            &self,
+            _effect: &LayerPluginEffect,
+            context: &PluginEffectContext,
+            frame: &Frame,
+        ) -> RenderResult<Frame> {
+            self.calls.borrow_mut().push((
+                context.node.clone(),
+                context.effect_index,
+                context.frame_index,
+            ));
+            let mut output = frame.clone();
+            for pixel in output.pixels_mut().chunks_exact_mut(4) {
+                if pixel[3] > 0 {
+                    pixel[0] = 0;
+                }
+            }
+            Ok(output)
+        }
+    }
+
+    fn scene_with_plugin_effect(enabled: bool) -> (Scene, NodeId) {
+        let mut scene = Scene::new(8.0, 8.0, black()).unwrap();
+        let id = NodeId::new("box").unwrap();
+        let mut node = Node::rect(id.clone(), Vec2::new(8.0, 8.0));
+        node.material.fill = Some(red());
+        node.plugin_effects.push(PluginEffect {
+            plugin: "com.example.tint".to_owned(),
+            params: serde_json::json!({"mask": 255}),
+            enabled,
+            padding: 0.0,
+        });
+        scene.add_node(node).unwrap();
+        (scene, id)
+    }
+
+    #[test]
+    fn node_plugin_effects_require_host_in_existing_render_methods() {
+        let (scene, _) = scene_with_plugin_effect(true);
+        assert!(scene_has_enabled_plugin_effects(&scene));
+        let error = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap_err();
+        match error {
+            crate::EngineError::Render(RenderError::Invalid(message)) => {
+                assert!(message.contains("plugin host"), "{message}");
+            }
+            other => panic!("expected render invalid error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn node_plugin_effects_render_with_host_and_skip_disabled_effects() {
+        let (scene, id) = scene_with_plugin_effect(true);
+        let host = NodeEffectHost {
+            calls: RefCell::new(Vec::new()),
+        };
+        let rendered = renderer()
+            .render_with_plugins(
+                &scene,
+                &AssetMap::new(),
+                5,
+                rate(),
+                RenderOptions::default(),
+                Some(&host),
+            )
+            .unwrap();
+        assert_eq!(rendered.frame.pixel(4, 4), Some([0, 0, 0, 255]));
+        assert_eq!(host.calls.borrow().as_slice(), &[(id.clone(), 0, 5)]);
+
+        let (disabled_scene, _) = scene_with_plugin_effect(false);
+        assert!(!scene_has_enabled_plugin_effects(&disabled_scene));
+        let unchanged = renderer()
+            .render(
+                &disabled_scene,
+                &AssetMap::new(),
+                0,
+                rate(),
+                RenderOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(unchanged.frame.pixel(4, 4), Some([255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn dirty_rect_for_nodes_includes_enabled_plugin_padding_reach() {
+        let mut scene = Scene::new(20.0, 20.0, black()).unwrap();
+        let id = NodeId::new("box").unwrap();
+        let mut node = Node::rect(id.clone(), Vec2::new(4.0, 4.0));
+        node.transform.position = Vec3::new(5.0, 5.0, 0.0);
+        node.material.fill = Some(red());
+        node.plugin_effects.push(PluginEffect {
+            plugin: "com.example.tint".to_owned(),
+            params: serde_json::json!({}),
+            enabled: true,
+            padding: 3.0,
+        });
+        scene.add_node(node).unwrap();
+        let bounds = dirty_rect_for_nodes(&scene, &[id], 20, 20)
+            .unwrap()
+            .expect("dirty bounds");
+        assert_eq!(bounds, ninocut_core::Rect::new(2.0, 2.0, 10.0, 10.0));
     }
 }

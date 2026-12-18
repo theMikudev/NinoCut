@@ -21,7 +21,7 @@ use ninocut_core::{
 };
 use ninocut_render::display::Affine;
 use ninocut_render::{
-    resolve_gradient_stops, Backend, Frame, GradientStop as RenderGradientStop,
+    resolve_gradient_stops, Backend, Frame, GradientStop as RenderGradientStop, PluginEffectHost,
 };
 use ninocut_scene::{
     flatten_path, AnchorMode, Effect, Gradient, GradientKind, ImageFit, Mask, Material, Node,
@@ -219,6 +219,7 @@ struct FrameExporter<'a> {
     node_parity: Vec<HtmlNodeParity>,
     counts: HtmlParityCounts,
     timeline: Option<&'a HtmlTimelineMetadata>,
+    plugins: Option<&'a dyn PluginEffectHost>,
 }
 
 pub(crate) fn export_html_frame_with_timeline(
@@ -229,6 +230,7 @@ pub(crate) fn export_html_frame_with_timeline(
     overlays: &[TimelineOverlay],
     options: HtmlFrameExportOptions,
     timeline: Option<&HtmlTimelineMetadata>,
+    plugins: Option<&dyn PluginEffectHost>,
 ) -> EngineResult<HtmlFrameExport> {
     if options.frame_rate.numerator == 0 || options.frame_rate.denominator == 0 {
         return Err(EngineError::invalid("frame rate must be positive"));
@@ -247,7 +249,7 @@ pub(crate) fn export_html_frame_with_timeline(
         return Err(EngineError::invalid("scene size must be positive"));
     }
 
-    let reference = renderer.render_with_overlays_and_states(
+    let reference = renderer.render_with_overlays_and_states_with_plugins(
         scene,
         assets,
         html_states,
@@ -259,6 +261,7 @@ pub(crate) fn export_html_frame_with_timeline(
             height: Some(height),
             backend: renderer.backend(),
         },
+        plugins,
     )?;
     let actual_backend = reference.backend;
     let time = Time::from_frames(options.frame, options.frame_rate);
@@ -288,6 +291,7 @@ pub(crate) fn export_html_frame_with_timeline(
         node_parity: Vec::new(),
         counts: HtmlParityCounts::default(),
         timeline,
+        plugins,
     };
 
     let mut ancestors = Vec::new();
@@ -444,6 +448,7 @@ impl FrameExporter<'_> {
         let mut inner = String::new();
         let representation: &str;
         let mut extra = Map::new();
+        let mut skip_children = false;
 
         if !eval.rendered {
             representation = "hidden";
@@ -456,14 +461,34 @@ impl FrameExporter<'_> {
         } else {
             match &eval.node.kind {
                 NodeKind::Group => {
-                    representation = "group";
-                    add_feature(
-                        &mut parity,
-                        "hierarchy",
-                        HtmlParity::Exact,
-                        "group has no own paint; children are emitted in scene paint order",
-                    );
-                    add_mask_features(&mut parity, &eval, ancestors);
+                    if eval
+                        .node
+                        .plugin_effects
+                        .iter()
+                        .any(|effect| effect.enabled)
+                    {
+                        representation = "raster_fallback";
+                        add_effect_features(&mut parity, &eval.node, &eval);
+                        add_mask_features(&mut parity, &eval, ancestors);
+                        add_feature(
+                            &mut parity,
+                            "hierarchy",
+                            HtmlParity::RasterFallback,
+                            "group plugin effects are evaluated by NinoCut over the composed subtree inside a per-group PNG tile; descendant elements are baked into the tile",
+                        );
+                        if self.fallback_body(&eval.node, &eval, ancestors, &mut inner)? {
+                            skip_children = true;
+                        }
+                    } else {
+                        representation = "group";
+                        add_feature(
+                            &mut parity,
+                            "hierarchy",
+                            HtmlParity::Exact,
+                            "group has no own paint; children are emitted in scene paint order",
+                        );
+                        add_mask_features(&mut parity, &eval, ancestors);
+                    }
                 }
                 NodeKind::Rect { corner_radii, .. } => {
                     if base_fallback_required(&eval, &eval.node, ancestors)
@@ -765,15 +790,37 @@ impl FrameExporter<'_> {
                             "note".to_owned(),
                             json!("NinoCut renders the node's scene children and ignores this node's own markup"),
                         );
-                        extra.insert("html".to_owned(), Value::Object(meta));
-                        representation = "html_container";
-                        add_feature(
-                            &mut parity,
-                            "html",
-                            HtmlParity::Exact,
-                            "scene children render; the HTML node's own markup is ignored by the renderer",
-                        );
-                        add_mask_features(&mut parity, &eval, ancestors);
+                        extra.insert("html".to_owned(), Value::Object(meta.clone()));
+                        if eval
+                            .node
+                            .plugin_effects
+                            .iter()
+                            .any(|effect| effect.enabled)
+                        {
+                            meta.insert("mode".to_owned(), json!("raster_fallback"));
+                            extra.insert("html".to_owned(), Value::Object(meta));
+                            representation = "raster_fallback";
+                            add_feature(
+                                &mut parity,
+                                "html",
+                                HtmlParity::RasterFallback,
+                                "HTML container plugin effects are evaluated over the scene children inside a per-node PNG tile",
+                            );
+                            add_effect_features(&mut parity, &eval.node, &eval);
+                            add_mask_features(&mut parity, &eval, ancestors);
+                            if self.fallback_body(&eval.node, &eval, ancestors, &mut inner)? {
+                                skip_children = true;
+                            }
+                        } else {
+                            representation = "html_container";
+                            add_feature(
+                                &mut parity,
+                                "html",
+                                HtmlParity::Exact,
+                                "scene children render; the HTML node's own markup is ignored by the renderer",
+                            );
+                            add_mask_features(&mut parity, &eval, ancestors);
+                        }
                     } else if base_fallback_required(&eval, &eval.node, ancestors) {
                         meta.insert("mode".to_owned(), json!("raster_fallback"));
                         extra.insert("html".to_owned(), Value::Object(meta));
@@ -1156,25 +1203,27 @@ impl FrameExporter<'_> {
         // The wrapper is a zero-size, untransformed anchor, so descendants use
         // target-space matrices without inheriting transforms or opacity.
         let _ = write!(self.body, "{wrapper}>{inner}");
-        let ancestor = Ancestor {
-            id: node.id.clone(),
-            transform: eval.node.transform,
-            anchor_mode: eval.node.anchor_mode,
-            opacity: eval.node.opacity,
-            visible: eval.node.visible,
-            local_bounds: eval.local_bounds,
-            masks: eval.node.masks.clone(),
-        };
-        ancestors.push(ancestor);
-        self.write_children(
-            &node.children,
-            eval.world,
-            eval.effective_opacity,
-            eval.effective_visible,
-            ancestors,
-            path,
-        )?;
-        ancestors.pop();
+        if !skip_children {
+            let ancestor = Ancestor {
+                id: node.id.clone(),
+                transform: eval.node.transform,
+                anchor_mode: eval.node.anchor_mode,
+                opacity: eval.node.opacity,
+                visible: eval.node.visible,
+                local_bounds: eval.local_bounds,
+                masks: eval.node.masks.clone(),
+            };
+            ancestors.push(ancestor);
+            self.write_children(
+                &node.children,
+                eval.world,
+                eval.effective_opacity,
+                eval.effective_visible,
+                ancestors,
+                path,
+            )?;
+            ancestors.pop();
+        }
         let _ = writeln!(self.body, "</div>");
         path.pop();
         Ok(())
@@ -1417,10 +1466,21 @@ impl FrameExporter<'_> {
             parent = Some(ancestor.id.clone());
         }
         let mut leaf = eval.node.clone();
-        leaf.children.clear();
+        let subtree_children = if matches!(&eval.node.kind, NodeKind::Group | NodeKind::Html { .. })
+            && !eval.node.children.is_empty()
+        {
+            std::mem::take(&mut leaf.children)
+        } else {
+            leaf.children.clear();
+            Vec::new()
+        };
+        let root_id = leaf.id.clone();
         leaf.parent = parent;
         temp.add_node(leaf)?;
-        let rendered = self.renderer.render(
+        if !subtree_children.is_empty() {
+            self.copy_children_from_scene(&mut temp, &subtree_children, &root_id)?;
+        }
+        let rendered = self.renderer.render_with_plugins(
             &temp,
             self.assets,
             self.frame,
@@ -1430,9 +1490,31 @@ impl FrameExporter<'_> {
                 height: Some(self.height),
                 backend: self.renderer.backend(),
             },
+            self.plugins,
         )?;
         self.merge_warnings(rendered.warnings);
         encode_tile(&rendered.frame)
+    }
+
+    fn copy_children_from_scene(
+        &self,
+        temp: &mut Scene,
+        children: &[NodeId],
+        parent: &NodeId,
+    ) -> EngineResult<()> {
+        for child_id in children {
+            let Some(mut child) = self.scene.node(child_id).cloned() else {
+                continue;
+            };
+            if let Some(sample) = self.samples.get(child_id) {
+                apply_animation_sample(&mut child, sample);
+            }
+            let grandchildren = std::mem::take(&mut child.children);
+            child.parent = Some(parent.clone());
+            temp.add_node(child)?;
+            self.copy_children_from_scene(temp, &grandchildren, child_id)?;
+        }
+        Ok(())
     }
 
     fn render_overlay_tile(
@@ -1535,6 +1617,11 @@ fn base_fallback_required(eval: &Evaluated, node: &Node, ancestors: &[Ancestor])
     ancestor_masks_active(ancestors)
         || has_enabled_masks(&eval.node.masks)
         || !eval.node.effects.is_empty()
+        || eval
+            .node
+            .plugin_effects
+            .iter()
+            .any(|effect| effect.enabled)
         || node.blend_mode != BlendMode::Normal
 }
 
@@ -1655,6 +1742,30 @@ fn emit_shape(
 }
 
 fn add_effect_features(parity: &mut Vec<HtmlFeatureParity>, node: &Node, eval: &Evaluated) {
+    let enabled_plugins: Vec<&str> = eval
+        .node
+        .plugin_effects
+        .iter()
+        .filter(|effect| effect.enabled)
+        .map(|effect| effect.plugin.as_str())
+        .collect();
+    if !enabled_plugins.is_empty() {
+        let detail = format!(
+            "node plugin effects ({}) are evaluated by the NinoCut CPU plugin host at target resolution inside a per-node PNG tile",
+            enabled_plugins.join(", ")
+        );
+        add_feature(parity, "effects", HtmlParity::RasterFallback, &detail);
+        for plugin in &enabled_plugins {
+            add_feature(
+                parity,
+                "effect.plugin",
+                HtmlParity::RasterFallback,
+                &format!(
+                    "plugin effect `{plugin}` is evaluated by the NinoCut CPU plugin host inside the per-node tile"
+                ),
+            );
+        }
+    }
     if !eval.node.effects.is_empty() {
         let names: Vec<&str> = eval
             .node

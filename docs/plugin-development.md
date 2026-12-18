@@ -10,8 +10,10 @@ toolchain requirement on the creator's side.
 Two manifest/ABI generations exist:
 
 - `ninocut.plugin/v3` + `ninocut.effect/v2` (recommended): typed and
-  animatable parameters, presets, extra inputs, output formats, plugin-shipped
-  `SKILL.md` skills, and the rich v3 DSL.
+  animatable parameters, presets, extra inputs, output formats, custom output
+  dimensions and bounds, optional persistent per-instance state
+  (`effect.state_bytes`), plugin-shipped `SKILL.md` skills, and the rich v3
+  DSL.
 - `ninocut.plugin/v2` + `ninocut.effect/v1` (legacy, still supported):
   float-only parameters, one RGBA8 input/output, and the straight-line v2
   shader DSL.
@@ -76,9 +78,21 @@ Optional top-level fields: `description`, `author`, `license`, and
 - `effect` is exactly one object:
   - `name` is required and non-empty (max 200 bytes).
   - `description` is optional.
+  - `media` is optional: `"image"` (default when omitted) or `"audio"`
+    (ABI `ninocut.audio-effect/v1`; `inputs` must be empty/omitted and
+    `output` is ignored). Unknown media values are rejected and legacy v2
+    stays image-only.
+  - `state_bytes` is optional: unsigned integer default `0`, maximum
+    `1048576` (1 MiB), allowed for v3 image and audio manifests. It declares
+    the persistent per-instance state buffer in bytes and must exactly equal
+    `4 * total state floats` declared in the DSL `state` arrays (0 when no
+    `state` arrays exist). Legacy v2 rejects non-zero `state_bytes`.
   - `params` is optional: at most 256 parameters in declaration order.
   - `inputs` is optional: at most 16 extra inputs in declaration order.
-  - `output` is optional: declared output formats/dimensions.
+  - `output` is optional: declared output formats and dimensions policy
+    (`formats`, `dimensions: "same"|"custom"`); custom DSL output dimensions
+    or bounds require `"dimensions": "custom"` and the chosen format listed in
+    `formats`.
   - `presets` is optional: named parameter sets for `--effect-preset`.
 - Unknown fields are rejected.
 
@@ -207,8 +221,17 @@ are RGBA8 premultiplied and `data` inputs are raw bytes.
 
 `effect.output` is optional: `formats` is a non-empty subset of
 `rgba8`/`rgba32f` (default `["rgba8"]`), and `dimensions` is `"same"` or
-`"custom"` (default `"same"`). The host validates the guest result descriptor
-format and dimensions against this declaration.
+`"custom"` (default `"same"`). A `"custom"` manifest must list the format
+chosen by the DSL `output { format = ...; }` block and is required whenever
+the DSL uses width/height expressions not statically equal to the source
+dimensions or non-zero `offset_x`/`offset_y`. The SDK builder rejects custom
+output expressions under a `"same"` manifest with `invalid_dsl` diagnostics
+mentioning dimensions/custom; legacy `output rgba8;`/`output rgba32f;`
+works with both modes. At runtime the host validates the guest result
+descriptor format, dimensions, bounds, and limits (max dimension 16384, 256 MiB
+output, width*height overflow) against the manifest and exposes descriptor
+`width`/`height` and `bounds: Some((bounds_x, bounds_y))` on
+`EffectOutput`; a `"same"` manifest rejects changed dimensions.
 
 #### Presets
 
@@ -234,6 +257,43 @@ interpolate componentwise; bounds are checked on every keyframe value.
 non-animatable parameters reject keyframes. At each rendered frame the host
 packs the sampled parameter blob for that frame (`bytes_at(frame)`); static
 values use frame 0.
+
+#### Audio effects (`effect.media = "audio"`)
+
+Audio plugins declare `"media": "audio"` and use the audio DSL. `inputs`
+must be empty or omitted, `output` is ignored, and typed params/presets/skills
+work as for image plugins. Example manifest:
+
+```json
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.example.audiogain",
+  "name": "Audio Gain",
+  "type": "effect",
+  "description": "Multiplies interleaved audio samples by a gain parameter.",
+  "author": "Example",
+  "license": "MIT",
+  "effect": {
+    "name": "Audio Gain",
+    "media": "audio",
+    "params": [
+      { "name": "gain", "type": "float", "default": 1.0, "min": 0.0, "max": 4.0 }
+    ],
+    "presets": [
+      { "name": "loud", "params": { "gain": 2.0 } }
+    ]
+  }
+}
+```
+
+```text
+audio {
+  out = out * param("gain");
+}
+```
+
+The builder emits ABI `ninocut.audio-effect/v1` with `process_audio` instead of
+`process_v2`. Manifest JSON reports `"media": "audio"`.
 
 ### Legacy manifest `ninocut.plugin/v2`
 
@@ -544,10 +604,17 @@ The builder routes by the manifest `schema` field:
   using the v2 DSL, and emits an ABI `ninocut.effect/v1` module exporting
   `process`.
 - `ninocut.plugin/v3`: rich compiler. Validates all v3 fields (typed param
-  defaults/bounds/options, inputs, output, presets, animation metadata, safe
-  skill paths), validates that listed skill files exist and fit the limits,
-  compiles the v3 DSL (outputs, buffers, functions, passes/shader), and emits
-  an ABI `ninocut.effect/v2` module exporting `process_v2`.
+  defaults/bounds/options, media, `effect.state_bytes`, inputs, output,
+  presets, animation metadata, safe skill paths), validates that listed skill
+  files exist and fit the limits, and compiles the v3 DSL. Image manifests
+  (`effect.media` omitted or `"image"`) compile image
+  outputs/buffers/functions/passes/shader (and optional `state` arrays) to ABI
+  `ninocut.effect/v2` exporting `process_v2`; audio manifests
+  (`"media": "audio"`) require a top-level `audio { ... }` block (and accept
+  `state` arrays) and emit ABI `ninocut.audio-effect/v1` exporting
+  `process_audio`. Builder JSON adds `schema`, `media`
+  (`"image"|"audio"`), `state_bytes`, and `skills` (skill count). The DSL
+  state declaration total is validated to exactly match `effect.state_bytes`.
 
 Both modes validate `marketplace.json`, `README.md` presence, and
 `effect.ncut`; `--check` writes nothing. Metadata and DSL failures are
@@ -611,6 +678,10 @@ Success (check or build):
   "statements": 5,
   "locals": 2,
   "params": 2,
+  "schema": "ninocut.plugin/v3",
+  "media": "image",
+  "state_bytes": 0,
+  "skills": 0,
   "wasm_bytes": 1234,
   "diagnostics": []
 }
@@ -658,12 +729,46 @@ section 4.1.
 
 ### Top-level declarations
 
-- `output rgba8;` or `output rgba32f;` — default is `rgba8`. RGBA8 stores
-  clamped quantized values; RGBA32F keeps unclamped linear floats.
+- Legacy `output rgba8;` or `output rgba32f;` — source-sized output,
+  bounds 0,0; default is `rgba8`. RGBA8 stores clamped quantized values;
+  RGBA32F keeps unclamped linear floats. v3 also accepts an output block:
+
+  ```text
+  output {
+    format = rgba8;          // optional: rgba8 (default) | rgba32f
+    width = width * 2.0;     // optional expression, default source width
+    height = height;         // optional expression, default source height
+    offset_x = 0.0;          // optional expression, default 0 (bounds origin)
+    offset_y = 0.0;          // optional expression, default 0 (bounds origin)
+  }
+  ```
+
+  Output expressions are evaluated once per `process_v2` call (deterministic
+  for frame/params). They may use params (all typed accessors), context
+  `frame`, `time`, `fps`, `duration`, source `width`/`height`, literals,
+  math/noise/functions, and ternary/boolean operators; they cannot reference
+  `x`/`y`/channel variables, state arrays, or sample/pass/input builtins. Result
+  width/height must be finite and >= 1 (rounded to the nearest positive
+  integer); offsets must be finite integer pixels after `f32.round()`, stored
+  in descriptor `bounds_x`/`bounds_y`. Guest overflow checks return status
+  1/2. Custom width/height/offset expressions require manifest
+  `"output": {"formats": [...], "dimensions": "custom"}` including the chosen
+  format; `"same"` manifests reject them during build.
 - `buffer NAME[SIZE];` — an f32 array. `SIZE` is an integer literal
   1..=4096; at most 32 buffers and at most 65536 total floats. Buffers are
   zeroed at each `process_v2` call. Out-of-range reads return 0 and
   out-of-range writes are ignored.
+- `state NAME[SIZE];` — a persistent f32 array (v3 image and audio DSL).
+  `SIZE` is an integer literal 1..=4096; at most 32 state arrays and at most
+  65536 total state floats; names must be unique across buffers and state
+  arrays. State arrays are not zeroed by guest code; the host zero-initializes
+  the instance state on load/reset and retains it across calls. Indexed reads
+  and writes use `NAME[index]` with the same rules as buffers (out-of-range
+  read 0, write ignored). `state` declarations require plugin schema
+  `ninocut.plugin/v3`, and the total state bytes (`4 * total state floats`)
+  must exactly equal manifest `effect.state_bytes` (mismatch in either
+  direction is a builder validation diagnostic). State reads cannot be used in
+  `output` dimension/bounds expressions.
 - `fn NAME(a, b) = expr;` — expression function with f32 arguments and
   Float/Bool result; no recursion; at most 32 functions.
 - `pass NAME [ : rgba8 | : rgba32f ] { statements }` — a render pass (at most
@@ -691,6 +796,25 @@ Channels `r`, `g`, `b`, `a` start as the normalized premultiplied RGBA
 input for RGBA8 passes/output; for `rgba32f` passes/output they are unclamped
 linear floats.
 
+### Output pixel semantics and bounds
+
+Pixel loops (all passes and the final shader) run over the output dimensions
+`out_width` x `out_height`. `x`/`y` are output pixel coordinates starting
+at 0. `width`/`height` remain source dimensions; output-grid built-ins are
+`out_width`, `out_height`, `origin_x`, and `origin_y` (offsets as f32).
+Default channel initialization (`r/g/b/a`) reads the source at
+`(x - origin_x, y - origin_y)` when in source bounds, else 0. `sample_*` and
+`prev_*`/`next_*` sample at `(x - origin_x + dx, y - origin_y + dy)`
+(identical to legacy when origin is 0 and dimensions match). `input_*` keeps
+absolute coordinates; named pass buffers use output dimensions and
+`pass_*(dx, dy)` offsets are relative to the current output pixel. The final
+result descriptor reports `out_width`/`out_height`, format/color space, and
+`bounds_x = origin_x`, `bounds_y = origin_y`; named pass allocations use the
+output dimensions. Same-dimension legacy programs produce identical output.
+Output files rendered by the CLI contain the full output frame; bounds origin
+is exposed programmatically as `EffectOutput.bounds` and is not embedded in
+image/video files.
+
 ### Expressions and built-ins
 
 Expressions use numbers, variables, string literals (only where a builtin
@@ -698,9 +822,11 @@ expects them), unary `-` and `!`, binary
 `+ - * / % < <= > >= == != && ||`, ternary `cond ? a : b` (both branches
 must have the same type), function calls, and `buffer[idx]`.
 
-Built-in variables (all f32): `x`, `y` (source pixel coordinates),
-`width`, `height` (source dimensions), `frame` (frame index), `time`
-(seconds), `fps`, and `duration` (seconds, `duration_frames / fps`).
+Built-in variables (all f32): `x`, `y` (output pixel coordinates
+starting at 0), `width`, `height` (source dimensions), `out_width`,
+`out_height`, `origin_x`, `origin_y` (output grid and bounds origin),
+`frame` (frame index), `time` (seconds), `fps`, and `duration`
+(seconds, `duration_frames / fps`).
 
 Parameter access:
 
@@ -720,17 +846,21 @@ Parameter access:
 
 ### Sampling
 
-- `sample_r/g/b/a(dx, dy)`: source nearest sample clamped at `x + dx, y + dy`.
+- `sample_r/g/b/a(dx, dy)`: source nearest sample at
+  `(x - origin_x + dx, y - origin_y + dy)` clamped to source bounds.
 - `input_r/g/b/a("name", x, y, filter, wrap)`: samples `"source"` or a
   declared image input at absolute continuous pixel coordinates (pixel centers
   at integer coordinates). `filter`: 0 nearest, 1 bilinear, 2 Catmull-Rom
   bicubic. `wrap`: 0 clamp, 1 repeat, 2 mirror.
 - `prev_r/g/b/a(dx, dy)` and `next_r/g/b/a(dx, dy)`: nearest clamp samples
-  from declared `previous_frame`/`next_frame` inputs (0 when unavailable).
-  During sequence renders the CLI supplies previous/next frames automatically
-  when declared and not manually provided via `--effect-input`.
+  from declared `previous_frame`/`next_frame` inputs at
+  `(x - origin_x + dx, y - origin_y + dy)` (0 when unavailable). During
+  sequence renders the CLI supplies previous/next frames automatically when
+  declared and not manually provided via `--effect-input`; those frames stay
+  raw source-sized inputs while effect output frames may use custom dimensions.
 - `pass_r/g/b/a("passname", dx, dy, filter, wrap)`: samples an earlier named
-  pass at `x + dx, y + dy`.
+  pass buffer (allocated at output dimensions) at `x + dx, y + dy` relative to
+  the current output pixel.
 - `data_u8("name", i)`: byte as f32 0..255; `data_f32("name", i)`: LE f32 at
   byte offset `i * 4`; `data_len("name")`: byte length as f32. Only valid
   for `data`-role inputs.
@@ -759,10 +889,17 @@ returns F1 distance. There is no ambient clock or randomness.
 ### Limits
 
 Parameter blob max 1 MiB; v3 params max 256; inputs max 16; passes max 8;
-buffers max 32 with 4096 elements each and 65536 total floats; functions max
-32; locals max 256 per pass; expression nesting is bounded by the builder.
+buffers max 32 with 4096 elements each and 65536 total floats; state arrays max
+32 with 4096 elements each and 65536 total state floats; manifest
+`effect.state_bytes` max 1 MiB (1,048,576 bytes) and must equal the declared
+state bytes; functions max 32; locals max 256 per pass; expression nesting is
+bounded by the builder.
 Host ABI v2 defaults: memory 256 MiB, input 64 MiB, total inputs 256 MiB,
-output 256 MiB, params 1 MiB, max dimension 16384, fuel 200M.
+output 256 MiB, params 1 MiB, max dimension 16384, fuel 200M. Custom output
+width/height must be finite and >= 1 after rounding, within max dimension
+16384, and fit max_output_bytes (256 MiB); offsets are finite rounded i32
+pixels stored as descriptor bounds_x/bounds_y; invalid dimensions or overflow
+return guest status 1/2.
 
 ### Examples
 
@@ -944,6 +1081,141 @@ The host validates finite floats and converts the linear premultiplied RGBA32F
 result to sRGB premultiplied RGBA8 in `EffectOutput.rgba`, while exposing the
 raw linear floats in `EffectOutput.linear_rgba`.
 
+#### Custom-sized output and bounds
+
+A manifest declaring `"output": {"formats": ["rgba8"], "dimensions": "custom"}`
+allows the output block to resize and offset the output grid:
+
+```text
+output {
+  format = rgba8;
+  width = width * 2.0;
+  height = height;
+  offset_x = width;
+  offset_y = 0.0;
+}
+shader {
+  r = r; g = g; b = b; a = a;
+}
+```
+
+This doubles the canvas width and shifts the source right by the source width
+(the left half initializes to transparent zero), reporting bounds origin
+`(width, 0)` in `EffectOutput.bounds`. The CLI encodes single-frame
+`.png`/`.jpg`/`.jpeg`/`.webp` outputs at the output frame dimensions.
+Multi-frame `.gif`/`.webm`/`.mp4` (and `.mov`/`.ogv`/`.ivf`/`.hevc`)
+apply the effect sequentially over raw source-sized frames, require every
+final frame to share identical dimensions (varying frame sizes fail typed
+`invalid_state`), and encode with the final output dimensions. `--split N`
+applies the effect once in the parent after merging raw frames, so custom
+dimensions work with split renders; `previous_frame`/`next_frame` inputs stay
+raw source-sized frames. Render summaries report `width`/`height` as the
+final output dimensions when they change; `--dry-run` validates
+plugin/params/preset/inputs and reports planned/source dimensions. A
+`"same"` manifest rejects changed dimensions in the host and custom output
+blocks in the builder.
+
+### Persistent state (`effect.state_bytes` + `state` arrays)
+
+Temporal or simulation effects can declare persistent per-instance state in
+v3 image and audio plugins. The manifest must declare the exact state size in
+bytes (default 0, maximum 1,048,576) and the DSL `state NAME[SIZE];`
+declarations must add up to that byte count (`4 * total floats`). Example
+image counter (manifest `effect.state_bytes` = `4`):
+
+```text
+state counter[1];
+
+shader {
+  let value = counter[0];
+  counter[0] = value + 1.0;
+  let basis = value / 60.0;
+  r = sample_r(0.0, 0.0) * (0.5 + 0.5 * basis);
+  g = sample_g(0.0, 0.0) * (0.5 + 0.5 * basis);
+  b = sample_b(0.0, 0.0) * (0.5 + 0.5 * basis);
+  a = sample_a(0.0, 0.0);
+}
+```
+
+Audio example (`effect.state_bytes` = `4`):
+
+```text
+state accum[1];
+
+audio {
+  let previous = accum[0];
+  accum[0] = previous + sample * 0.5;
+  out = sample + previous * 0.25;
+}
+```
+
+State is one buffer per `WasmEffect` instance, zero-initialized on load or
+`WasmEffect::reset_state()`, and retained across calls whose guest result is
+status 0. Context offsets 64/68/72 carry `state_ptr`, `state_len`, and
+`state_flags` (bit 0 `fresh_zero` = 1 on the first call after load/reset);
+all state context fields are zero when `state_bytes == 0`. A non-zero guest
+status, host state/descriptor read failure, or trap keeps the previous state
+bytes (a trap still poisons the instance). Callers needing sequential state render
+frames with one instance in frame order; the CLI does this for post-render
+effects, and node plugin effects cache one instance per plugin/node/effect for
+sequential frames within one invocation (`--split` workers start fresh state
+per chunk). Allocation and reverse-free order including state are documented
+in `docs/plugin-sdk.md`.
+
+### Audio DSL (`effect.media = "audio"` + `ninocut.audio-effect/v1`)
+
+An audio v3 source has one top-level `audio { statements }` block and optional
+`state NAME[SIZE];`, `buffer NAME[SIZE];`, and `fn NAME(...) = expr;`
+declarations. It cannot be combined with `output`, `pass`, or `shader`
+(those are image DSL). Channels
+`r/g/b/a`, `x/y`, pixel sampling, `frame/fps`, passes, and data inputs are
+image-only and rejected in audio sources.
+
+Audio built-ins (all f32 unless noted):
+
+- `sample`: current input sample (default `out = sample`, so `out` starts as
+  the input sample for each channel/frame).
+- `out`: writable output sample.
+- `channel`: zero-based channel index; `channels`: channel count.
+- `index`: zero-based frame index; `frames`: total frames.
+- `sample_rate`: Hz; `time = index / sample_rate`; `duration = frames /
+  sample_rate`.
+- `input_at(ch, frame)`: interleaved input sample at channel `ch`, frame
+  `frame` with bounds checks (returns 0 outside); useful for stereo swaps or
+  cross-channel processing.
+
+Statements, locals, `if`/`while`/`for`, functions, buffers (zeroed once per
+`process_audio` call), typed params/presets, math, and deterministic hash/
+noise work as in the image v3 DSL. The compiler loops frames then channels:
+loads `sample`, defaults `out = sample`, runs statements, stores `out` as f32.
+It emits the 32-byte result descriptor at guest offset 0..32, returns status 1
+for bad context and 2 for allocation failure, and frees all allocations in
+reverse order. Host limits add `max_audio_samples` (default 16,000,000
+interleaved samples, valid 1..=64,000,000); audio rate is 8000..=192000 Hz and
+channels 1..=8.
+
+Example stereo swap:
+
+```text
+audio {
+  let other = 1.0 - channel;
+  out = input_at(other, index);
+}
+```
+
+Example gain with typed parameter/preset:
+
+```text
+audio {
+  out = out * param("gain");
+}
+```
+
+Apply with `ninocut audio effect input.wav output.wav --plugin
+com.example.audiogain --effect-params '{"gain":0.5}' --session-id <ID> --json`
+or during a render with `render start ... --audio-effect-plugin
+com.example.audiogain --audio-effect-preset loud` (MP4/WebM with audio).
+
 ### 4.1 Legacy DSL v2 (for `ninocut.plugin/v2`)
 
 Legacy sources contain comments (`//`, `/* ... */`) and exactly one
@@ -989,6 +1261,92 @@ ninocut render start project.json --output out.mp4 --frames 0:120 `
 Legacy v2 hex blob example: `cdcc4c3e0000803f` is `0.2f32` followed by
 `1.0f32` in declaration order; missing trailing bytes fall back to defaults.
 
+Custom output dimensions at render time: `render start --effect-plugin`
+accepts v3 image plugins whose manifest declares
+`"output": {"formats": [...], "dimensions": "custom"}` and whose DSL
+`output { format; width; height; offset_x; offset_y; }` changes dimensions.
+The host validates the descriptor against manifest formats/dimensions and
+limits (max dimension 16384, 256 MiB output, overflow); CLI output files
+contain the full output frame (bounds origin is exposed in
+`EffectOutput.bounds`). Single-frame PNG/JPEG/WebP encode at the effect output
+dimensions. Multi-frame GIF/WebM/MP4 (and MOV/OGV/IVF/HEVC) apply the effect
+sequentially over raw source-sized frames with prev/next neighbors kept at
+source dimensions; all final frames must share identical dimensions, otherwise
+the render fails typed `invalid_state`. Encoding uses the final output
+dimensions. `--split N` applies the effect once in the parent after merging
+raw frames, so custom dimensions work with split renders. Render summary
+`width`/`height` reflect final output dimensions when the effect changes them;
+`--dry-run` validates plugin/params/preset/inputs and reports planned/source
+dimensions. Same-dimension manifests and legacy v2 plugins still reject
+changed dimensions.
+
+Audio plugins use the same typed `--effect-params` JSON and `--effect-preset`
+semantics (frame 0, no hex blob) with two CLI entry points:
+
+```pwsh
+# one-shot audio file/stream processing -> PCM16 WAV
+ninocut audio effect input.wav output.wav --plugin com.example.audiogain `
+  --effect-preset soft --effect-params '{"gain":0.75}' --session-id <ID> --json
+
+# render audio plugin for MP4/WebM with audio (after mix, before normalize/mastering)
+ninocut render start project.json --output out.mp4 --frames 0:120 `
+  --audio-effect-plugin com.example.audiogain --audio-effect-params '{"gain":0.75}' `
+  --session-id <ID> --json
+```
+
+`audio effect` decodes supported audio/media input to interleaved f32 (1-8
+channels, 8000-192000 Hz, <= `max_audio_samples`), compiles plugin params at
+frame 0, runs `run_audio`, converts `round(clamp(x,-1,1)*32767)` to PCM16,
+writes `.wav` atomically inside the session, and returns plugin id/media,
+sample rate/channels/frames/duration, `fuel_used`, analysis, and output path.
+Image plugins and silent/no-audio inputs fail typed `invalid_argument`.
+`render start --audio-effect-plugin` rejects silent formats/no audio, validates
+the plugin/params/input in `--dry-run`, applies once in the parent (including
+`--split`), and reports optional `audio.plugin` =
+`{plugin_id, frames, channels, sample_rate, fuel_used}`.
+
+### Node plugin effects (per-node image plugins)
+
+Image v3 plugins (ABI `ninocut.effect/v2`) and legacy v2 image plugins (ABI
+`ninocut.effect/v1`) can be attached per scene node with
+`node plugin-effect add/update/remove/list`. Attachments are separate from the
+built-in `node effect` HTML/CSS parse effects. Example:
+
+```pwsh
+ninocut node plugin-effect add title --plugin com.example.glow `
+  --params '{"intensity":1.2}' --padding 24 --session-id <ID> --json
+ninocut node plugin-effect update title --index 0 --enabled false --session-id <ID> --json
+ninocut node plugin-effect list title --session-id <ID> --json
+ninocut node plugin-effect remove title --index 0 --session-id <ID> --json
+```
+
+- `--plugin` must have NodeId grammar; `--params` must be a JSON object
+  (default `{}`; JSON `null` normalizes to `{}`); `--enabled` defaults to
+  true on add; `--padding` is finite target-pixel reach `0..=1024` (default
+  0, rounded up to whole pixels for the bounded effect region and clamped to
+  the target). `update` requires at least one field and preserves the rest;
+  indexes are zero-based.
+- **Runtime limits (node effect v1):** static params only — keyframe/animated
+  param objects are rejected; no extra named inputs or automatic
+  previous/next frames are supplied (required manifest inputs fail typed,
+  optional inputs are unavailable); the plugin must be an image plugin and
+  return RGBA8 at the same region dimensions (audio plugins, RGBA32F output,
+  and custom-sized output that changes the region dimensions are rejected).
+  Params are compiled with the installed manifest at frame 0.
+- **Execution and state:** node plugin effects execute on the CPU after native
+  layer effects in declaration order on the layer's offscreen region expanded
+  by padding (nested groups work). The GPU backend explicitly defers to the
+  CPU reference with a `gpu_cpu_fallback` warning. One plugin instance is
+  cached per `(plugin, node, effect slot)`, preserving persistent state across
+  sequential frames within one render/capture/inspect/export invocation;
+  `--split` workers are separate `capture` processes and start fresh state per
+  chunk. Enabled node plugin effects disable the frame cache and are validated
+  by `--dry-run` as well as render/capture/inspect/`project export-html`
+  (missing/disabled plugins, wrong media, bad params/padding, and ABI mismatch
+  fail typed with the node id). HTML export marks them as the
+  `effect.plugin` `raster_fallback` feature rendered inside the per-node PNG
+  tile.
+
 ## 6. Local testing with NinoCut
 
 Install and enable the plugin from its local project directory (the directory
@@ -1017,6 +1375,18 @@ ninocut render start project.json --output out.mp4 --frames 0:120 `
   --effect-params '{"intensity":1.2}' `
   --session-id <ID> --json
 ```
+
+For a v3 custom-output plugin (`"output": {"formats": ["rgba8"],
+"dimensions": "custom"}` with an `output { width = width * 2.0; ... }`
+block), the same command writes frames/encoded media at the plugin output
+dimensions: single-frame PNG/JPEG/WebP encode at output size; multi-frame
+GIF/WebM/MP4 require identical final-frame dimensions and fail typed
+`invalid_state` if the plugin varies frame sizes; `--split` applies the
+plugin once in the parent after merging raw source-sized frames; render
+summary `width`/`height` report final dimensions when changed; and
+`--dry-run` validates plugin/params/preset and reports planned/source
+dimensions. See `docs/plugin-sdk.md` for CLI details and
+`docs/editor-cli.md` for render summary fields.
 
 Verify that plugin skills are delivered with the bundled skills:
 
@@ -1215,19 +1585,32 @@ available offline.
 - The compiled module is self-contained: it has **no imports** (no WASI, no
   network, no filesystem, no process spawning, no clock, no randomness, no
   host calls other than the ABI permits; the builder emits no imports at all).
-  ABI v1 exports `memory`, `alloc`, `dealloc`, `process`; ABI v2 exports
-  `memory`, `alloc`, `dealloc`, `process_v2` (v3 manifests require
-  `process_v2`, v2 manifests require `process`, mismatch is `plugin.abi`).
+  ABI v1 exports `memory`, `alloc`, `dealloc`, `process`; image ABI v2 exports
+  `memory`, `alloc`, `dealloc`, `process_v2`; audio ABI
+  `ninocut.audio-effect/v1` exports `memory`, `alloc`, `dealloc`,
+  `process_audio`. v3 manifests require `process_v2` (image) or
+  `process_audio` (audio), v2 requires `process`; mismatch is `plugin.abi`.
 - The host enforces budgets on module size, linear memory, table elements,
-  input/output/parameter sizes, total input bytes, input count, dimensions, and
-  per-call fuel. v3 defaults: memory 256 MiB, input 64 MiB, total inputs
-  256 MiB, output 256 MiB, params 1 MiB, max inputs 16, max dimension 16384,
-  fuel 200M. Memory growth is limited by the host. A trap or guest failure is
-  reported as a typed host error; a poisoned instance is not reused.
-- Effects are deterministic per pixel and frame and operate only on the
-  supplied inputs (RGBA8 image inputs, optional previous/next frames, bounded
-  raw data input <=16 MiB), frame context, and parameter blob. They cannot read
-  arbitrary user files, spawn processes, or make network requests.
+  input/output/parameter sizes, total input bytes, input count, dimensions,
+  audio samples, and per-call fuel. v3 defaults: memory 256 MiB, input 64 MiB,
+  total inputs 256 MiB, output 256 MiB, params 1 MiB, max inputs 16, max
+  dimension 16384, max audio samples 16,000,000, fuel 200M. Memory growth is
+  limited by the host. A trap or guest failure is reported as a typed host
+  error; a poisoned instance is not reused.
+- Effects are deterministic per pixel/frame (image) or per sample buffer
+  (audio) and operate only on the supplied inputs (RGBA8 image inputs,
+  optional previous/next frames, bounded raw data input <=16 MiB, or
+  interleaved f32 audio + typed params) and context metadata. Audio plugins
+  grant no filesystem, network, clock, randomness, or capability access; they
+  cannot read arbitrary user files, spawn processes, or make network requests.
+  `process_audio` descriptors are validated for matching channels/frames,
+  byte length, format, limits, and finite f32 samples. Optional persistent
+  state is bounded by manifest `effect.state_bytes` (max 1 MiB), allocated
+  and freed in the documented reverse order, and only retained after a
+  successful guest result; node plugin effects are validated scene
+  attachments executed only through the CPU plugin host with bounded padding
+  (0..=1024 target pixels), static JSON params, and typed errors instead of
+  silent skips.
 - Installation and updates validate individual `ninocut.plugin/v2`/`v3`
   manifests or `ninocut.plugin-suite/v1` suite manifests (including nested
   effect manifests, unique ids/assets, safe `.wasm` asset basenames, and safe
@@ -1309,4 +1692,6 @@ available offline.
 | `--effect-params` JSON rejected | Use declared parameter names with valid typed values (or keyframes for animatable scalar/color/vec params), a declared `--effect-preset`, or a legacy hex blob. Unknown names/options/keys and invalid types fail typed. |
 | `--effect-input` rejected | Name must match a declared v3 `effect.inputs` entry; image roles decode the first frame, data roles are capped at 16 MiB; previous/next frame roles are auto-supplied from the render sequence when omitted. |
 | Plugin fails to load/run | Confirm the builder produced `plugin.wasm` from the current sources, install/enable it locally, inspect the typed CLI error, and check the schema/ABI pairing (`v3` + `process_v2`, `v2` + `process`) and parameter/input/dimension limits. |
+| `invalid_metadata ... state_bytes` / state DSL diagnostic | `effect.state_bytes` is v3-only, 0..=1048576, and must exactly equal `4 * total floats` of all `state NAME[SIZE];` arrays (missing declaration or mismatch in either direction fails). `state` sizes are integer literals 1..=4096, max 32 arrays / 65536 total floats, names unique across buffers/state. |
+| Node plugin effect fails at dry-run/render | The attachment needs an installed, enabled image plugin (v3 ABI v2 or legacy v2 ABI v1), static JSON object params matching the manifest (no keyframes), padding 0..=1024, and RGBA8 output at the region size; required extra inputs/prev-next are not supplied to node effects. GPU renders fall back to CPU with `gpu_cpu_fallback`; use `--backend cpu` to avoid the warning. |
 | Want official effects (glow, drop shadow, ...) | They are not bundled. Run `ninocut plugin install-official --dry-run --json` to inspect counts/size, then `ninocut plugin install-official --json`, or install one plugin with `plugin marketplace-install NinoCut-MainFX --plugin ID`. |

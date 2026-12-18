@@ -1,8 +1,8 @@
 //! Recursive-descent parser for the v3 effect DSL.
 
 use super::ast::{
-    AssignOp, AssignTarget, BinaryOp, Block, BufferDecl, Expr, ExprKind, FunctionDecl, PassDecl,
-    PassFormat, Program, Stmt, UnaryOp,
+    AssignOp, AssignTarget, AudioDecl, BinaryOp, Block, BufferDecl, Expr, ExprKind, FunctionDecl,
+    OutputDecl, PassDecl, PassFormat, Program, StateDecl, Stmt, UnaryOp,
 };
 use super::lexer::{tokenize, Token, TokenKind};
 use crate::dsl::DslError;
@@ -100,9 +100,11 @@ impl Parser {
 
     fn parse_program(&mut self) -> Result<Program, DslError> {
         let mut output = None;
+        let mut states = Vec::new();
         let mut buffers = Vec::new();
         let mut functions = Vec::new();
         let mut passes = Vec::new();
+        let mut audio = None;
 
         loop {
             match self.current_kind() {
@@ -110,8 +112,21 @@ impl Parser {
                 TokenKind::Output => {
                     let (line, column) = self.current_position();
                     self.bump();
-                    let format = self.parse_format("output format")?;
-                    self.expect(TokenKind::Semicolon, "`;` after `output` declaration")?;
+                    let declaration = if matches!(self.current_kind(), TokenKind::LBrace) {
+                        self.parse_output_block(line, column)?
+                    } else {
+                        let format = self.parse_format("output format")?;
+                        self.expect(TokenKind::Semicolon, "`;` after `output` declaration")?;
+                        OutputDecl {
+                            format,
+                            width: None,
+                            height: None,
+                            offset_x: None,
+                            offset_y: None,
+                            line,
+                            column,
+                        }
+                    };
                     if output.is_some() {
                         return Err(DslError::new(
                             "only one `output` declaration is allowed",
@@ -119,7 +134,52 @@ impl Parser {
                             column,
                         ));
                     }
-                    output = Some(format);
+                    output = Some(declaration);
+                }
+                TokenKind::State => {
+                    let (line, column) = self.current_position();
+                    self.bump();
+                    let (name, name_line, name_column) =
+                        self.expect_identifier("state name after `state`")?;
+                    self.expect(TokenKind::LBracket, "`[` after state name")?;
+                    let number_token = self.bump();
+                    let (size_line, size_column) = (number_token.line, number_token.column);
+                    let size = match number_token.kind {
+                        TokenKind::Number(value)
+                            if value.is_finite()
+                                && value.fract() == 0.0
+                                && value >= 1.0
+                                && value <= 4096.0 =>
+                        {
+                            value as usize
+                        }
+                        TokenKind::Number(_) => {
+                            return Err(DslError::new(
+                                "state size must be an integer literal in 1..=4096",
+                                size_line,
+                                size_column,
+                            ));
+                        }
+                        other => {
+                            return Err(DslError::new(
+                                format!(
+                                    "state size must be an integer literal in 1..=4096, found {}",
+                                    other.describe()
+                                ),
+                                size_line,
+                                size_column,
+                            ));
+                        }
+                    };
+                    self.expect(TokenKind::RBracket, "`]` after state size")?;
+                    self.expect(TokenKind::Semicolon, "`;` after `state` declaration")?;
+                    let _ = (name_line, name_column);
+                    states.push(StateDecl {
+                        name,
+                        size,
+                        line,
+                        column,
+                    });
                 }
                 TokenKind::Buffer => {
                     let (line, column) = self.current_position();
@@ -229,11 +289,28 @@ impl Parser {
                         column,
                     });
                 }
+                TokenKind::Audio => {
+                    let (line, column) = self.current_position();
+                    self.bump();
+                    if audio.is_some() {
+                        return Err(DslError::new(
+                            "only one `audio` block is allowed",
+                            line,
+                            column,
+                        ));
+                    }
+                    let block = self.parse_block()?;
+                    audio = Some(AudioDecl {
+                        statements: block.statements,
+                        line,
+                        column,
+                    });
+                }
                 other => {
                     let (line, column) = self.current_position();
                     return Err(DslError::new(
                         format!(
-                            "expected top-level declaration (`output`, `buffer`, `fn`, `pass`, `shader`), found {}",
+                            "expected top-level declaration (`output`, `state`, `buffer`, `fn`, `pass`, `shader`, `audio`), found {}",
                             other.describe()
                         ),
                         line,
@@ -245,9 +322,127 @@ impl Parser {
 
         Ok(Program {
             output,
+            states,
             buffers,
             functions,
             passes,
+            audio,
+        })
+    }
+
+    fn parse_output_block(
+        &mut self,
+        line: usize,
+        column: usize,
+    ) -> Result<OutputDecl, DslError> {
+        self.expect(TokenKind::LBrace, "`{` to start `output` block")?;
+        let mut format: Option<PassFormat> = None;
+        let mut width: Option<Expr> = None;
+        let mut height: Option<Expr> = None;
+        let mut offset_x: Option<Expr> = None;
+        let mut offset_y: Option<Expr> = None;
+        loop {
+            match self.current_kind() {
+                TokenKind::RBrace => {
+                    self.bump();
+                    break;
+                }
+                TokenKind::Eof => {
+                    let (eof_line, eof_column) = self.current_position();
+                    return Err(DslError::new(
+                        "unexpected end of file; expected `}` to close `output` block",
+                        eof_line,
+                        eof_column,
+                    ));
+                }
+                TokenKind::Ident(name) => {
+                    let (field_line, field_column) = self.current_position();
+                    self.bump();
+                    self.expect(TokenKind::Equal, "`=` after output field name")?;
+                    match name.as_str() {
+                        "format" => {
+                            if format.is_some() {
+                                return Err(DslError::new(
+                                    "duplicate `format` field in `output` block",
+                                    field_line,
+                                    field_column,
+                                ));
+                            }
+                            format = Some(self.parse_format("output format")?);
+                        }
+                        "width" => {
+                            if width.is_some() {
+                                return Err(DslError::new(
+                                    "duplicate `width` field in `output` block",
+                                    field_line,
+                                    field_column,
+                                ));
+                            }
+                            width = Some(self.parse_expr()?);
+                        }
+                        "height" => {
+                            if height.is_some() {
+                                return Err(DslError::new(
+                                    "duplicate `height` field in `output` block",
+                                    field_line,
+                                    field_column,
+                                ));
+                            }
+                            height = Some(self.parse_expr()?);
+                        }
+                        "offset_x" => {
+                            if offset_x.is_some() {
+                                return Err(DslError::new(
+                                    "duplicate `offset_x` field in `output` block",
+                                    field_line,
+                                    field_column,
+                                ));
+                            }
+                            offset_x = Some(self.parse_expr()?);
+                        }
+                        "offset_y" => {
+                            if offset_y.is_some() {
+                                return Err(DslError::new(
+                                    "duplicate `offset_y` field in `output` block",
+                                    field_line,
+                                    field_column,
+                                ));
+                            }
+                            offset_y = Some(self.parse_expr()?);
+                        }
+                        other => {
+                            return Err(DslError::new(
+                                format!(
+                                    "unknown `output` block field `{other}`; expected `format`, `width`, `height`, `offset_x`, or `offset_y`"
+                                ),
+                                field_line,
+                                field_column,
+                            ));
+                        }
+                    }
+                    self.expect(TokenKind::Semicolon, "`;` after output field")?;
+                }
+                other => {
+                    let (field_line, field_column) = self.current_position();
+                    return Err(DslError::new(
+                        format!(
+                            "expected output field (`format`, `width`, `height`, `offset_x`, `offset_y`) or `}}`, found {}",
+                            other.describe()
+                        ),
+                        field_line,
+                        field_column,
+                    ));
+                }
+            }
+        }
+        Ok(OutputDecl {
+            format: format.unwrap_or(PassFormat::Rgba8),
+            width,
+            height,
+            offset_x,
+            offset_y,
+            line,
+            column,
         })
     }
 

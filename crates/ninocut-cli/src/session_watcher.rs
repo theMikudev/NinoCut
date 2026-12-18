@@ -191,6 +191,14 @@ fn handle_connection(
     dirty: &mut bool,
     last_save: &mut Instant,
 ) -> bool {
+    // On Windows an accepted socket can inherit the listener's non-blocking
+    // mode; force blocking I/O with the bounded timeouts below so request
+    // reads do not spuriously fail with WSAEWOULDBLOCK under load.
+    if let Err(error) = stream.set_nonblocking(false) {
+        let response = error_response(format!("configure watcher stream: {error}"));
+        let _ = write_response(&mut stream, &response);
+        return false;
+    }
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
     let mut line = String::new();

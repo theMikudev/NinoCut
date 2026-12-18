@@ -26,6 +26,10 @@ pub const CORE_WAT: &str = r###"
     (i32.store8 (i32.add (local.get $ptr) (i32.const 1)) (call $to_byte (local.get $g)))
     (i32.store8 (i32.add (local.get $ptr) (i32.const 2)) (call $to_byte (local.get $b)))
     (i32.store8 (i32.add (local.get $ptr) (i32.const 3)) (call $to_byte (local.get $a))))
+  (func $round_out (param $x f32) (result f32)
+    (f32.copysign
+      (f32.floor (f32.add (f32.abs (local.get $x)) (f32.const 0.5)))
+      (local.get $x)))
   (func $rem (param $a f32) (param $b f32) (result f32)
     (if (f32.ne (local.get $a) (local.get $a)) (then (return (f32.const 0))))
     (if (f32.ne (local.get $b) (local.get $b)) (then (return (f32.const 0))))
@@ -1118,4 +1122,31 @@ pub const RUNTIME_WAT: &str = r###"
         (local.set $dy (i32.add (local.get $dy) (i32.const 1)))
         (br $loop_y)))
     (f32.sqrt (local.get $min_d)))
+"###;
+
+/// Audio-only runtime helpers appended to audio effect modules.
+pub const AUDIO_WAT: &str = r###"
+  (func $input_at (param $ch f32) (param $frame f32) (result f32)
+    (local $c i32)
+    (local $f i32)
+    (if (i32.eqz
+          (i32.and
+            (f32.ge (local.get $ch) (f32.const 0))
+            (f32.lt (local.get $ch) (f32.convert_i32_u (global.get $channels)))))
+      (then (return (f32.const 0))))
+    (if (i32.eqz
+          (i32.and
+            (f32.ge (local.get $frame) (f32.const 0))
+            (f32.lt (local.get $frame) (f32.convert_i32_u (global.get $frames)))))
+      (then (return (f32.const 0))))
+    (local.set $c (i32.trunc_sat_f32_s (local.get $ch)))
+    (local.set $f (i32.trunc_sat_f32_s (local.get $frame)))
+    (f32.load
+      (i32.add
+        (global.get $in_ptr)
+        (i32.shl
+          (i32.add
+            (i32.mul (local.get $f) (global.get $channels))
+            (local.get $c))
+          (i32.const 2)))))
 "###;

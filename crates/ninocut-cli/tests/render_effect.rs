@@ -147,6 +147,8 @@ fn render_applies_a_sandboxed_wasm_effect_plugin_with_hex_and_json_params() {
         effect: EffectMetadata {
             name: "XOR".to_string(),
             description: "XOR RGB with a mask".to_string(),
+            media: ninocut_plugins::manifest::EffectMedia::Image,
+            state_bytes: 0,
             params: vec![EffectParam {
                 name: "mask".to_string(),
                 param_type: "float".to_string(),

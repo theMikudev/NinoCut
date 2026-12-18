@@ -1420,4 +1420,47 @@ mod tests {
         assert!(suffix.is_match("1.2.3-alpha.1"));
         assert!(!suffix.is_match("1.2.3"));
     }
+
+    #[test]
+    fn plugin_v3_audio_media_is_allowed_and_v2_stays_image_only() {
+        let v3_audio = serde_json::json!({
+            "schema": "ninocut.plugin/v3",
+            "id": "com.example.audiogain",
+            "name": "Audio Gain",
+            "type": "effect",
+            "effect": {
+                "name": "Audio Gain",
+                "media": "audio",
+                "params": [
+                    { "name": "gain", "type": "float", "default": 1.0 }
+                ],
+                "presets": [
+                    { "name": "loud", "params": { "gain": 2.0 } }
+                ]
+            }
+        });
+        assert!(validate_document("plugin-manifest-v3", &v3_audio).is_ok());
+        let mut v3_invalid = v3_audio.clone();
+        v3_invalid["effect"]["media"] = serde_json::json!("video");
+        assert!(validate_document("plugin-manifest-v3", &v3_invalid).is_err());
+        let suite = serde_json::json!({
+            "schema": "ninocut.plugin-suite/v1",
+            "name": "Suite",
+            "plugins": [
+                { "manifest": v3_audio }
+            ]
+        });
+        assert!(validate_document("plugin-suite", &suite).is_ok());
+        let v2_with_media = serde_json::json!({
+            "schema": "ninocut.plugin/v2",
+            "id": "com.example.legacy",
+            "name": "Legacy",
+            "type": "effect",
+            "effect": {
+                "name": "Legacy",
+                "media": "audio"
+            }
+        });
+        assert!(validate_document("plugin-manifest", &v2_with_media).is_err());
+    }
 }

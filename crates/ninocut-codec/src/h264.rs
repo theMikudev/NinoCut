@@ -216,6 +216,18 @@ pub(crate) fn decode_stream_to_frames(
             "MP4 H.264 bitstream exceeds the native size budget".to_string(),
         ));
     }
+    if let Some(result) = crate::hardware::try_hardware_decode(
+        crate::hardware::HardwareCodec::H264Decode,
+        annex_b,
+        Some(width),
+        Some(height),
+    ) {
+        if let Ok(frames) = result {
+            if !frames.is_empty() {
+                return Ok(frames);
+            }
+        }
+    }
     let mut decoder = Decoder::new();
     let yuv_frames = decoder
         .decode_stream_threaded(annex_b, 1)
@@ -320,6 +332,26 @@ pub(crate) fn encode_h264(
                 frame.width(),
                 frame.height()
             )));
+        }
+    }
+    if let Some(result) = crate::hardware::try_hardware_encode(
+        crate::hardware::HardwareCodec::H264Encode,
+        frames,
+        fps_numerator,
+        fps_denominator,
+        quality,
+    ) {
+        if let Ok(bytes) = result {
+            if !bytes.is_empty() {
+                if let Ok(encoded) = h264_encoded_from_annexb(
+                    &bytes,
+                    frames.len(),
+                    padded_width,
+                    padded_height,
+                ) {
+                    return Ok(encoded);
+                }
+            }
         }
     }
     let qp = (51 - (u32::from(quality) * 50 / 100)) as u8;
@@ -429,6 +461,100 @@ pub(crate) fn encode_h264(
     })
 }
 
+/// Convert an Annex-B H.264 access-unit stream from a hardware backend into
+/// AVCC samples plus stream configuration. Non-VCL units prefix the next
+/// slice so each input frame stays one AVCC sample.
+fn h264_encoded_from_annexb(
+    annex_b: &[u8],
+    expected_frames: usize,
+    padded_width: usize,
+    padded_height: usize,
+) -> Result<H264Encoded, CodecError> {
+    let mut samples: Vec<Vec<u8>> = Vec::with_capacity(expected_frames);
+    let mut sync_samples = Vec::new();
+    let mut sps: Option<Vec<u8>> = None;
+    let mut pps: Option<Vec<u8>> = None;
+    let mut pending: Vec<&[u8]> = Vec::new();
+    let mut current: Option<(Vec<u8>, bool)> = None;
+    fn flush_sample(
+        current: &mut Option<(Vec<u8>, bool)>,
+        samples: &mut Vec<Vec<u8>>,
+        sync_samples: &mut Vec<u32>,
+    ) -> Result<(), CodecError> {
+        if let Some((sample, is_idr)) = current.take() {
+            if sample.is_empty() {
+                return Err(CodecError::Decode(
+                    "hardware H.264 sample is empty".to_string(),
+                ));
+            }
+            if is_idr {
+                let index = u32::try_from(samples.len() + 1)
+                    .map_err(|_| CodecError::Unsupported("too many H.264 frames".to_string()))?;
+                sync_samples.push(index);
+            }
+            if samples.len() >= MAX_H264_FRAMES {
+                return Err(CodecError::Unsupported(
+                    "H.264 video has more than 100000 frames".to_string(),
+                ));
+            }
+            samples.push(sample);
+        }
+        Ok(())
+    }
+    for nal in split_annex_b(annex_b) {
+        match nal_type(nal) {
+            7 => {
+                if sps.is_none() {
+                    sps = Some(nal.to_vec());
+                }
+            }
+            8 => {
+                if pps.is_none() {
+                    pps = Some(nal.to_vec());
+                }
+            }
+            5 | 1 => {
+                flush_sample(&mut current, &mut samples, &mut sync_samples)?;
+                let mut sample = Vec::new();
+                for prefix in pending.drain(..) {
+                    write_avcc_nal(&mut sample, prefix)?;
+                }
+                write_avcc_nal(&mut sample, nal)?;
+                current = Some((sample, nal_type(nal) == 5));
+            }
+            _ => pending.push(nal),
+        }
+    }
+    flush_sample(&mut current, &mut samples, &mut sync_samples)?;
+    if samples.len() != expected_frames {
+        return Err(CodecError::Decode(format!(
+            "hardware H.264 encoder produced {} sample(s) for {expected_frames} frame(s)",
+            samples.len()
+        )));
+    }
+    let sps = sps.ok_or_else(|| CodecError::Decode("hardware H.264 stream has no SPS".to_string()))?;
+    let pps = pps.ok_or_else(|| CodecError::Decode("hardware H.264 stream has no PPS".to_string()))?;
+    if sps.len() < 4 {
+        return Err(CodecError::Decode("hardware H.264 SPS is too short".to_string()));
+    }
+    if sync_samples.is_empty() {
+        return Err(CodecError::Decode(
+            "hardware H.264 stream has no IDR frame".to_string(),
+        ));
+    }
+    Ok(H264Encoded {
+        samples,
+        sync_samples,
+        profile: sps[1],
+        compatibility: sps[2],
+        level: sps[3],
+        sps,
+        pps,
+        padded_width,
+        padded_height,
+    })
+}
+
 fn write_avcc_nal(out: &mut Vec<u8>, nal: &[u8]) -> Result<(), CodecError> {
     let length = u32::try_from(nal.len())
         .map_err(|_| CodecError::Encode("H.264 NAL exceeds 4 GiB".to_string()))?;
@@ -518,5 +644,52 @@ mod tests {
     fn h264_rejects_malformed_avcc() {
         assert!(parse_avc_config(&[]).is_err());
         assert!(parse_avc_config(&[1, 0x42, 0, 30, 0xFF, 0xE0]).is_err());
+    }
+
+    #[test]
+    fn h264_hardware_dispatch_uses_mock_and_falls_back_cleanly() {
+        use crate::hardware::test_support::{
+            reset_mock, set_mock_encode_bytes, set_mock_frames, set_mock_mode, MockMode,
+        };
+        reset_mock();
+        let frame = Frame::new(16, 16, vec![40u8; 16 * 16 * 4]).unwrap();
+        let frames = vec![frame.clone(), frame];
+        let software = encode_h264(&frames, 30, 1, 85).unwrap();
+        let mut annex_b = Vec::new();
+        for nal in [&software.sps, &software.pps] {
+            annex_b.extend_from_slice(&[0, 0, 0, 1]);
+            annex_b.extend_from_slice(nal);
+        }
+        for sample in &software.samples {
+            super::avcc_sample_to_annex_b(sample, 4, &mut annex_b).unwrap();
+        }
+        let software_decoded = decode_stream_to_frames(&annex_b, 16, 16).unwrap();
+
+        set_mock_mode(MockMode::Failure);
+        let fallback_encoded = encode_h264(&frames, 30, 1, 85).unwrap();
+        assert_eq!(fallback_encoded.samples, software.samples);
+        assert_eq!(fallback_encoded.sps, software.sps);
+        assert_eq!(fallback_encoded.pps, software.pps);
+        assert_eq!(
+            decode_stream_to_frames(&annex_b, 16, 16).unwrap(),
+            software_decoded,
+            "hardware failure must fall back to byte-identical software output"
+        );
+
+        let mock_frame = Frame::new(2, 2, vec![9u8; 16]).unwrap();
+        set_mock_mode(MockMode::Success);
+        set_mock_frames(Some(vec![mock_frame.clone()]));
+        assert_eq!(
+            decode_stream_to_frames(&annex_b, 16, 16).unwrap(),
+            vec![mock_frame],
+            "mock hardware decode must take the dispatch path"
+        );
+        set_mock_encode_bytes(Some(annex_b.clone()));
+        let hardware_encoded = encode_h264(&frames, 30, 1, 85).unwrap();
+        assert_eq!(hardware_encoded.samples, software.samples);
+        assert_eq!(hardware_encoded.sps, software.sps);
+        assert_eq!(hardware_encoded.pps, software.pps);
+        assert_eq!(hardware_encoded.sync_samples, software.sync_samples);
+        reset_mock();
     }
 }

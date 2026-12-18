@@ -58,6 +58,14 @@ pub const EFFECT_ABI_VERSION: u32 = 1;
 pub const EFFECT_ABI_NAME_V2: &str = "ninocut.effect/v2";
 /// Version of the rich guest ABI.
 pub const EFFECT_ABI_VERSION_V2: u32 = 2;
+/// Identifier of the audio effect guest ABI used by v3 audio manifests.
+pub const AUDIO_EFFECT_ABI_NAME: &str = "ninocut.audio-effect/v1";
+/// Version of the audio effect guest ABI.
+pub const AUDIO_EFFECT_ABI_VERSION: u32 = 1;
+/// Alias for the audio effect ABI identifier.
+pub const EFFECT_ABI_NAME_AUDIO: &str = AUDIO_EFFECT_ABI_NAME;
+/// Alias for the audio effect ABI version.
+pub const EFFECT_ABI_VERSION_AUDIO: u32 = AUDIO_EFFECT_ABI_VERSION;
 /// Exported linear memory name.
 pub const EXPORT_MEMORY: &str = "memory";
 /// Exported allocator name.
@@ -68,6 +76,8 @@ pub const EXPORT_DEALLOC: &str = "dealloc";
 pub const EXPORT_PROCESS: &str = "process";
 /// Exported ABI v2 effect entrypoint name.
 pub const EXPORT_PROCESS_V2: &str = "process_v2";
+/// Exported audio effect entrypoint name.
+pub const EXPORT_PROCESS_AUDIO: &str = "process_audio";
 /// Import module of the optional trace host function.
 pub const HOST_MODULE: &str = "env";
 /// Import name of the optional trace host function.
@@ -78,6 +88,24 @@ pub const RESULT_DESCRIPTOR_SIZE: usize = 20;
 pub const RESULT_DESCRIPTOR_SIZE_V2: usize = 40;
 /// Size of the ABI v2 context in bytes.
 pub const CONTEXT_SIZE_V2: usize = 96;
+/// Size of the audio effect context in bytes.
+pub const AUDIO_CONTEXT_SIZE: usize = 96;
+/// Alias for the audio effect context size.
+pub const CONTEXT_SIZE_AUDIO: usize = AUDIO_CONTEXT_SIZE;
+/// Size of the audio effect result descriptor in bytes.
+pub const AUDIO_RESULT_DESCRIPTOR_SIZE: usize = 32;
+/// ABI v2 context offset of the host-allocated state pointer (`u32`).
+pub const STATE_PTR_OFFSET: usize = 64;
+/// ABI v2 context offset of the state buffer length in bytes (`u32`).
+pub const STATE_LEN_OFFSET: usize = 68;
+/// ABI v2 context offset of the state flags word (`u32`).
+pub const STATE_FLAGS_OFFSET: usize = 72;
+/// State flag bit: the instance has not yet run since load or reset.
+pub const STATE_FLAG_FRESH_ZERO: u32 = 1;
+/// Alias for the audio effect result descriptor size.
+pub const RESULT_DESCRIPTOR_SIZE_AUDIO: usize = AUDIO_RESULT_DESCRIPTOR_SIZE;
+/// Audio output format code: interleaved f32 PCM.
+pub const AUDIO_FORMAT_INTERLEAVED_F32: u32 = 0;
 /// Size of one ABI v2 input descriptor in bytes.
 pub const INPUT_DESCRIPTOR_SIZE: usize = 32;
 /// Status value that means success.
@@ -131,6 +159,8 @@ pub struct EffectLimits {
     pub max_total_input_bytes: usize,
     /// Maximum output buffer size in bytes.
     pub max_output_bytes: usize,
+    /// Maximum interleaved audio samples (frames * channels) per invocation.
+    pub max_audio_samples: usize,
     /// Maximum parameter blob size in bytes.
     pub max_params_bytes: usize,
     /// Maximum number of extra inputs per invocation.
@@ -157,6 +187,7 @@ impl Default for EffectLimits {
             max_input_bytes: 64 * 1024 * 1024,
             max_total_input_bytes: 256 * 1024 * 1024,
             max_output_bytes: 256 * 1024 * 1024,
+            max_audio_samples: 16_000_000,
             max_params_bytes: 1024 * 1024,
             max_inputs: 16,
             max_dimension: 16_384,
@@ -188,6 +219,11 @@ impl EffectLimits {
         {
             return Err(HostError::InvalidInput(
                 "input and output budgets must be greater than zero".to_string(),
+            ));
+        }
+        if self.max_audio_samples == 0 || self.max_audio_samples > 64_000_000 {
+            return Err(HostError::InvalidInput(
+                "max_audio_samples must be in 1..=64000000".to_string(),
             ));
         }
         if self.max_inputs == 0 {
@@ -334,6 +370,138 @@ pub enum EffectNamedInputData<'a> {
 pub struct EffectNamedInput<'a> {
     pub name: &'a str,
     pub data: EffectNamedInputData<'a>,
+}
+
+/// Input for one audio effect invocation.
+#[derive(Debug, Clone, Copy)]
+pub struct AudioEffectInput<'a> {
+    /// Sample rate in Hz (8000..=192000).
+    pub sample_rate: u32,
+    /// Channel count (1..=8).
+    pub channels: u32,
+    /// Interleaved f32 PCM samples, `frames * channels` values.
+    pub interleaved: &'a [f32],
+    /// Typed parameter blob.
+    pub params: &'a [u8],
+}
+
+impl AudioEffectInput<'_> {
+    /// Validates the audio buffer against limits and returns the frame count.
+    pub fn validate(&self, limits: &EffectLimits) -> Result<usize, HostError> {
+        if self.sample_rate < 8_000 || self.sample_rate > 192_000 {
+            return Err(HostError::InvalidInput(
+                "audio sample_rate must be in 8000..=192000".to_string(),
+            ));
+        }
+        if self.channels == 0 || self.channels > 8 {
+            return Err(HostError::InvalidInput(
+                "audio channels must be in 1..=8".to_string(),
+            ));
+        }
+        let channels = self.channels as usize;
+        if self.interleaved.len() % channels != 0 {
+            return Err(HostError::InvalidInput(format!(
+                "audio input has {} samples, which is not a multiple of {} channels",
+                self.interleaved.len(),
+                self.channels
+            )));
+        }
+        let frames = self.interleaved.len() / channels;
+        if frames == 0 {
+            return Err(HostError::InvalidInput(
+                "audio input must contain at least one frame".to_string(),
+            ));
+        }
+        let frames = u32::try_from(frames).map_err(|_| {
+            HostError::InvalidInput("audio frame count exceeds the 32-bit range".to_string())
+        })?;
+        if self.interleaved.len() > limits.max_audio_samples {
+            return Err(HostError::ResourceLimit {
+                plugin: "<input>".to_string(),
+                detail: format!(
+                    "audio input has {} samples, above the {} sample limit",
+                    self.interleaved.len(),
+                    limits.max_audio_samples
+                ),
+            });
+        }
+        let bytes = self.interleaved.len().checked_mul(4).ok_or_else(|| {
+            HostError::InvalidInput("audio input byte size overflow".to_string())
+        })?;
+        if bytes > limits.max_input_bytes {
+            return Err(HostError::ResourceLimit {
+                plugin: "<input>".to_string(),
+                detail: format!(
+                    "audio input of {bytes} bytes exceeds the {} byte limit",
+                    limits.max_input_bytes
+                ),
+            });
+        }
+        if bytes > limits.max_output_bytes {
+            return Err(HostError::ResourceLimit {
+                plugin: "<input>".to_string(),
+                detail: format!(
+                    "audio output of {bytes} bytes exceeds the {} byte limit",
+                    limits.max_output_bytes
+                ),
+            });
+        }
+        if self.params.len() > limits.max_params_bytes {
+            return Err(HostError::ResourceLimit {
+                plugin: "<input>".to_string(),
+                detail: format!(
+                    "parameters of {} bytes exceed the {} byte limit",
+                    self.params.len(),
+                    limits.max_params_bytes
+                ),
+            });
+        }
+        Ok(frames as usize)
+    }
+}
+
+/// Output of one successful audio effect invocation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AudioEffectOutput {
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub frames: u32,
+    /// Interleaved f32 PCM samples, `frames * channels` values.
+    pub interleaved: Vec<f32>,
+    /// Fuel consumed by the invocation.
+    pub fuel_used: u64,
+}
+
+/// Decoded 32-byte audio guest result descriptor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AudioResultDescriptor {
+    pub status: u32,
+    pub out_ptr: u32,
+    pub out_len: u32,
+    pub out_channels: u32,
+    pub out_frames: u32,
+    pub format: u32,
+}
+
+impl AudioResultDescriptor {
+    pub(crate) fn decode(bytes: &[u8; AUDIO_RESULT_DESCRIPTOR_SIZE]) -> Self {
+        let u32_at = |offset: usize| {
+            u32::from_le_bytes([
+                bytes[offset],
+                bytes[offset + 1],
+                bytes[offset + 2],
+                bytes[offset + 3],
+            ])
+        };
+        Self {
+            status: u32_at(0),
+            out_ptr: u32_at(4),
+            out_len: u32_at(8),
+            out_channels: u32_at(12),
+            out_frames: u32_at(16),
+            format: u32_at(20),
+        }
+    }
 }
 
 /// Input for one ABI v2 effect invocation.

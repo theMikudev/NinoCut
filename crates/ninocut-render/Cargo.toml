@@ -12,7 +12,7 @@ ninocut-core.workspace = true
 png = "0.17"
 pollster = "0.3"
 serde.workspace = true
+serde_json.workspace = true
 wgpu = "0.20"
 
 [dev-dependencies]
-serde_json.workspace = true

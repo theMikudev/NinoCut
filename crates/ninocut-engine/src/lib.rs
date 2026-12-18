@@ -56,8 +56,9 @@ pub use timeline::{
 pub use ninocut_html::{ForcedStates, InteractionState, StateSet};
 pub use project::{Project, ProjectAssetWarning, PROJECT_SCHEMA};
 pub use render::{
-    apply_animation_sample, dirty_rect_for_nodes, node_world_bounds, EvaluatedNode,
-    RenderOptions, RenderWarning, RenderedFrame, SceneRenderer, TextNodeMetrics,
+    apply_animation_sample, dirty_rect_for_nodes, node_world_bounds,
+    scene_has_enabled_plugin_effects, EvaluatedNode, RenderOptions, RenderWarning,
+    RenderedFrame, SceneRenderer, TextNodeMetrics,
 };
 
 pub type EngineResult<T> = Result<T, EngineError>;

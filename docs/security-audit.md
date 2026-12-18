@@ -1,6 +1,7 @@
 # Internal security audit
 
-Date: 2026-12-15 (revised 2026-12-17 for M22 plugin marketplace/SDK)
+Date: 2026-12-15 (revised 2026-12-17 for M22 plugin marketplace/SDK; revised
+2026-12-18 for M28 audio/state/node plugin effects, codecs, and hardware framework)
 Scope: repository source, CLI surface, plugins, install/update, daemon, native
 media codecs, bundled offline AI inference, and font payloads. This is an
 internal review, not an independent audit.
@@ -18,13 +19,39 @@ verified by SHA-256 before execution.
 - The embedded JavaScript runtime was removed in M13 (ADR 0009); the
   `project run-script` command is a typed `not_implemented` stub.
 - Plugins are effect-only, sandboxed WASM modules validated against
-  `ninocut.plugin/v2` (ABI v1: float-only params) or `ninocut.plugin/v3`
-  (ABI v2: typed/animatable params, inputs, output, presets, bounded
-  `SKILL.md` skills), each with `type: "effect"` and exactly one effect, and
-  run in wasmtime with an empty-allowlist linker; only
-  `env.ninocut_trace(i32,i32)` is linked; memory/table/module/input/total-input/
-  output/params/stack/fuel limits apply. Native DLL plugins, web plugins, and
-  plugin capability/permission grants were removed in M22.
+  `ninocut.plugin/v2` (ABI v1: float-only params, image-only) or
+  `ninocut.plugin/v3` (optional `effect.media` `image`/`audio` default image;
+  image ABI v2 with typed/animatable params, inputs, output, presets; audio ABI
+  `ninocut.audio-effect/v1` with `process_audio`, interleaved f32 1-8 channels
+  8000-192000 Hz, 96-byte context (including state fields at offsets 64/68/72)/
+  32-byte result descriptor validation, finite samples, `max_audio_samples`
+  default 16,000,000 valid 1..=64,000,000; audio manifests reject
+  `effect.inputs` and ignore `effect.output`; bounded `SKILL.md` skills),
+  each with `type: "effect"` and exactly one effect, and run in wasmtime with
+  an empty-allowlist linker; only `env.ninocut_trace(i32,i32)` is linked;
+  memory/table/module/input/total-input/output/params/state/stack/fuel limits
+  apply. Optional persistent v3 state `effect.state_bytes` (max 1,048,576
+  bytes) is per `WasmEffect` instance, zero-initialized on load, retained
+  after image/audio calls returning guest status 0, cleared by `reset_state`, copied
+  through guest `alloc` at context offsets 64/68/72 with a `fresh_zero` flag,
+  allocated after inputs/params and freed before them in reverse order, and
+  kept unchanged on non-zero guest status, host state/descriptor read failure,
+  or trap (traps poison the instance); legacy v2 rejects state/media. Per-node plugin effects
+  (ADR 0035) store additive scene `plugin_effects` (NodeId plugin id, static
+  JSON object params, enabled, padding finite 0..=1024 target pixels) managed
+  by `node plugin-effect add/update/remove/list`; enabled attachments are
+  validated/loaded through the CPU plugin host (image effects only, RGBA8
+  same-size output, no keyframes/extra inputs/prev-next, typed errors with
+  node id), applied on bounded node scratch regions, cache one instance per
+  plugin/node/effect across sequential frames, force CPU rendering with
+  `gpu_cpu_fallback` on GPU, and render as `effect.plugin` `raster_fallback`
+  tiles in HTML export. Audio plugins add no ambient filesystem, network,
+  process, clock, randomness, or capability grants; the CLI audio-effect
+  conversion (`round(clamp(x,-1,1)*32767)` to PCM16 WAV) and render
+  `--audio-effect-plugin` path (MP4/WebM with audio, applied once in the
+  parent before normalize/mastering) keep session containment, atomic output,
+  and typed errors. Native DLL plugins, web plugins, and plugin
+  capability/permission grants were removed in M22.
 - The plugin marketplace uses explicit GitHub HTTPS CLI commands. Refresh
   compares the main index Git blob `sha` against the local cache before
   downloading; single-plugin releases accept only `v<semver>` tags with a fixed
@@ -41,6 +68,16 @@ verified by SHA-256 before execution.
   requests/minute pacing and a 1000-result cap, adds `suite` from topic
   `NinoCut-suite`, and marks `official` only for the allowlisted canonical
   `theMikudev/NinoCut-MainFX` repository.
+- Native codecs remain pure Rust with bounded inputs; the M28 render formats
+  (`.mov` ProRes, `.ogv` Theora, `.ivf` VP8/AV1, `.hevc` Annex-B), FLAC 32-bit,
+  Ogg `--stream`/`--serial` selection, and new video asset extensions reuse
+  the existing bounded codec decoders/encoders. The hardware codec framework
+  (`ninocut-codec::hardware`) has no system codec library/runtime loader/device
+  side effects, a deterministic side-effect-free probe, a compile-time
+  `HardwareBackend` registry with only an unavailable platform placeholder in
+  normal builds, optional H.264/HEVC dispatch returning `None` for
+  byte-identical software fallback, typed hardware-failure metadata with safe
+  fallback, and never claims hardware support (`available:false` in CI).
 - The daemon and per-session watcher bind loopback only and require a random
   per-process token.
 - Uninstall deletes only manifest-listed paths.

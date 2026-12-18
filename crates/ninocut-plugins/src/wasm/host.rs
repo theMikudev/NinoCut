@@ -9,21 +9,24 @@ use wasmtime::{
 };
 
 use crate::manifest::{
-    validate_wasm_header, InputRole, OutputDimensions, OutputFormat, PluginManifest,
+    validate_wasm_header, EffectMedia, InputRole, OutputDimensions, OutputFormat, PluginManifest,
     PLUGIN_TYPE_EFFECT, PLUGIN_WASM_FILE,
 };
 use crate::registry::InstalledPlugin;
 
 use super::abi::{
-    pixel_bytes, rgba32f_bytes, EffectFrameContext, EffectInput, EffectInputV2, EffectLimits,
-    EffectNamedInputData, EffectOutput, ResultDescriptor, ResultDescriptorV2, COLOR_SPACE_DISPLAY_SRGB,
-    COLOR_SPACE_LINEAR_SRGB, CONTEXT_SIZE_V2, EFFECT_ABI_VERSION, EFFECT_ABI_VERSION_V2,
-    EXPORT_ALLOC, EXPORT_DEALLOC, EXPORT_MEMORY, EXPORT_PROCESS, EXPORT_PROCESS_V2, HOST_MODULE,
-    HOST_TRACE, INPUT_DESCRIPTOR_SIZE, INPUT_FLAG_AVAILABLE, INPUT_FORMAT_RAW, INPUT_FORMAT_RGBA8,
-    INPUT_ROLE_BACKGROUND, INPUT_ROLE_DATA, INPUT_ROLE_IMAGE, INPUT_ROLE_MAP, INPUT_ROLE_MATTE,
-    INPUT_ROLE_NEXT_FRAME, INPUT_ROLE_PREVIOUS_FRAME, INPUT_ROLE_SOURCE, OUTPUT_FORMAT_RGBA32F,
-    OUTPUT_FORMAT_RGBA8, RESULT_DESCRIPTOR_SIZE, RESULT_DESCRIPTOR_SIZE_V2, RESULT_STATUS_OK,
-    WASM_PAGE_BYTES,
+    pixel_bytes, rgba32f_bytes, AudioEffectInput, AudioEffectOutput, AudioResultDescriptor,
+    EffectFrameContext, EffectInput, EffectInputV2, EffectLimits, EffectNamedInputData,
+    EffectOutput, ResultDescriptor, ResultDescriptorV2, AUDIO_CONTEXT_SIZE,
+    AUDIO_EFFECT_ABI_VERSION, AUDIO_FORMAT_INTERLEAVED_F32, AUDIO_RESULT_DESCRIPTOR_SIZE,
+    COLOR_SPACE_DISPLAY_SRGB, COLOR_SPACE_LINEAR_SRGB, CONTEXT_SIZE_V2, EFFECT_ABI_VERSION,
+    EFFECT_ABI_VERSION_V2, EXPORT_ALLOC, EXPORT_DEALLOC, EXPORT_MEMORY, EXPORT_PROCESS,
+    EXPORT_PROCESS_AUDIO, EXPORT_PROCESS_V2, HOST_MODULE, HOST_TRACE, INPUT_DESCRIPTOR_SIZE,
+    INPUT_FLAG_AVAILABLE, INPUT_FORMAT_RAW, INPUT_FORMAT_RGBA8, INPUT_ROLE_BACKGROUND,
+    INPUT_ROLE_DATA, INPUT_ROLE_IMAGE, INPUT_ROLE_MAP, INPUT_ROLE_MATTE, INPUT_ROLE_NEXT_FRAME,
+    INPUT_ROLE_PREVIOUS_FRAME, INPUT_ROLE_SOURCE, OUTPUT_FORMAT_RGBA32F, OUTPUT_FORMAT_RGBA8,
+    RESULT_DESCRIPTOR_SIZE, RESULT_DESCRIPTOR_SIZE_V2, RESULT_STATUS_OK, STATE_FLAGS_OFFSET,
+    STATE_FLAG_FRESH_ZERO, STATE_LEN_OFFSET, STATE_PTR_OFFSET, WASM_PAGE_BYTES,
 };
 use super::error::HostError;
 
@@ -53,6 +56,7 @@ pub struct WasmHost {
 enum ProcessEntrypoint {
     Legacy(TypedFunc<(u32, u32, u32, u32, u32, u32), u32>),
     V2(TypedFunc<u32, u32>),
+    Audio(TypedFunc<u32, u32>),
 }
 
 pub struct WasmEffect {
@@ -63,9 +67,12 @@ pub struct WasmEffect {
     process: ProcessEntrypoint,
     plugin: String,
     manifest: PluginManifest,
+    media: EffectMedia,
     abi_version: u32,
     limits: EffectLimits,
     poisoned: bool,
+    state: Vec<u8>,
+    state_fresh: bool,
 }
 
 impl WasmHost {
@@ -251,15 +258,12 @@ impl WasmHost {
         let alloc = typed_export::<u32, u32>(&instance, &mut store, EXPORT_ALLOC, &id)?;
         let dealloc =
             typed_export::<(u32, u32), ()>(&instance, &mut store, EXPORT_DEALLOC, &id)?;
-        let (process, abi_version) = if plugin.manifest.is_abi_v2() {
-            let entrypoint = typed_export::<u32, u32>(
-                &instance,
-                &mut store,
-                EXPORT_PROCESS_V2,
-                &id,
-            )?;
-            (ProcessEntrypoint::V2(entrypoint), EFFECT_ABI_VERSION_V2)
+        let media = if plugin.manifest.is_abi_v2() {
+            plugin.manifest.effect.media
         } else {
+            EffectMedia::Image
+        };
+        let (process, abi_version) = if !plugin.manifest.is_abi_v2() {
             let entrypoint = typed_export::<(u32, u32, u32, u32, u32, u32), u32>(
                 &instance,
                 &mut store,
@@ -267,8 +271,25 @@ impl WasmHost {
                 &id,
             )?;
             (ProcessEntrypoint::Legacy(entrypoint), EFFECT_ABI_VERSION)
+        } else if media.is_audio() {
+            let entrypoint =
+                typed_export::<u32, u32>(&instance, &mut store, EXPORT_PROCESS_AUDIO, &id)?;
+            (ProcessEntrypoint::Audio(entrypoint), AUDIO_EFFECT_ABI_VERSION)
+        } else {
+            let entrypoint = typed_export::<u32, u32>(
+                &instance,
+                &mut store,
+                EXPORT_PROCESS_V2,
+                &id,
+            )?;
+            (ProcessEntrypoint::V2(entrypoint), EFFECT_ABI_VERSION_V2)
         };
 
+        let state_bytes = usize::try_from(plugin.manifest.effect.state_bytes).map_err(|_| {
+            HostError::Manifest(format!(
+                "{id}: effect.state_bytes exceeds the host address space"
+            ))
+        })?;
         Ok(WasmEffect {
             store,
             memory,
@@ -277,9 +298,12 @@ impl WasmHost {
             process,
             plugin: id,
             manifest: plugin.manifest.clone(),
+            media,
             abi_version,
             limits: self.limits.clone(),
             poisoned: false,
+            state: vec![0u8; state_bytes],
+            state_fresh: true,
         })
     }
 }
@@ -288,6 +312,12 @@ impl WasmEffect {
     #[must_use]
     pub fn plugin_id(&self) -> &str {
         &self.plugin
+    }
+
+    /// Media kind declared by the loaded plugin manifest.
+    #[must_use]
+    pub fn media(&self) -> EffectMedia {
+        self.media
     }
 
     #[must_use]
@@ -306,6 +336,18 @@ impl WasmEffect {
         self.abi_version
     }
 
+    /// Size of this instance's persistent state buffer in bytes.
+    #[must_use]
+    pub fn state_len(&self) -> usize {
+        self.state.len()
+    }
+
+    /// Zeroes the persistent state buffer and marks the next run as fresh.
+    pub fn reset_state(&mut self) {
+        self.state.fill(0);
+        self.state_fresh = true;
+    }
+
     /// Runs the effect once.
     ///
     /// For legacy `ninocut.effect/v1` plugins this runs the `process`
@@ -318,6 +360,12 @@ impl WasmEffect {
     pub fn run(&mut self, input: &EffectInput<'_>) -> Result<EffectOutput, HostError> {
         if self.poisoned {
             return Err(HostError::Poisoned(self.plugin.clone()));
+        }
+        if self.media != EffectMedia::Image {
+            return Err(HostError::WrongMedia {
+                plugin: self.plugin.clone(),
+                detail: "run() requires an image effect plugin".to_string(),
+            });
         }
         match panic::catch_unwind(AssertUnwindSafe(|| {
             if self.abi_version == EFFECT_ABI_VERSION_V2 {
@@ -350,6 +398,12 @@ impl WasmEffect {
         if self.poisoned {
             return Err(HostError::Poisoned(self.plugin.clone()));
         }
+        if self.media != EffectMedia::Image {
+            return Err(HostError::WrongMedia {
+                plugin: self.plugin.clone(),
+                detail: "run_v2() requires an image effect plugin".to_string(),
+            });
+        }
         if self.abi_version != EFFECT_ABI_VERSION_V2 {
             return Err(HostError::Abi {
                 plugin: self.plugin.clone(),
@@ -367,6 +421,359 @@ impl WasmEffect {
                 })
             }
         }
+    }
+
+    /// Runs an ABI audio effect on interleaved f32 PCM.
+    ///
+    /// Audio plugins must be loaded from a v3 manifest with
+    /// `effect.media = "audio"`; calling this on an image plugin returns
+    /// [`HostError::WrongMedia`]. The host allocates the context, parameters,
+    /// input, and optional persistent state through guest `alloc`, calls
+    /// `process_audio(ctx_ptr)`, validates the 32-byte result descriptor and
+    /// finite output samples, copies the interleaved output, then frees output,
+    /// state, input, parameters, and context in reverse allocation order.
+    pub fn run_audio(
+        &mut self,
+        input: &AudioEffectInput<'_>,
+    ) -> Result<AudioEffectOutput, HostError> {
+        if self.poisoned {
+            return Err(HostError::Poisoned(self.plugin.clone()));
+        }
+        if self.media != EffectMedia::Audio || !matches!(&self.process, ProcessEntrypoint::Audio(_))
+        {
+            return Err(HostError::WrongMedia {
+                plugin: self.plugin.clone(),
+                detail: "run_audio() requires a v3 audio effect plugin".to_string(),
+            });
+        }
+        match panic::catch_unwind(AssertUnwindSafe(|| self.run_audio_inner(input))) {
+            Ok(result) => result,
+            Err(payload) => {
+                self.poisoned = true;
+                Err(HostError::Panicked {
+                    plugin: self.plugin.clone(),
+                    detail: panic_detail(&*payload),
+                })
+            }
+        }
+    }
+
+    fn run_audio_inner(
+        &mut self,
+        input: &AudioEffectInput<'_>,
+    ) -> Result<AudioEffectOutput, HostError> {
+        let frames = input
+            .validate(&self.limits)
+            .map_err(|error| attribute_input_error(&self.plugin, error))?;
+        let frames_u32 = u32::try_from(frames).map_err(|_| {
+            HostError::InvalidInput("audio frame count exceeds the 32-bit range".to_string())
+        })?;
+        let mut input_bytes = Vec::with_capacity(input.interleaved.len() * 4);
+        for sample in input.interleaved {
+            input_bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        let input_len = u32::try_from(input_bytes.len()).map_err(|_| {
+            HostError::InvalidInput("audio input exceeds the 32-bit guest address space".to_string())
+        })?;
+
+        self.store
+            .set_fuel(self.limits.fuel)
+            .map_err(|error| HostError::Backend(error.to_string()))?;
+        let fuel_before = self.fuel_now()?;
+
+        let state_bytes = self.state.len();
+        let state_bytes_u32 = u32::try_from(state_bytes).map_err(|_| HostError::Abi {
+            plugin: self.plugin.clone(),
+            detail: "state buffer exceeds the 32-bit guest address space".to_string(),
+        })?;
+
+        // Allocation order: context, parameters, input, state; the guest
+        // allocates its output after these buffers. Deallocation unwinds in
+        // strict reverse: output, state, input, parameters, context.
+        let context_ptr = self.alloc_guest(AUDIO_CONTEXT_SIZE)?;
+        let (params_ptr, params_len) = if input.params.is_empty() {
+            (0u32, 0u32)
+        } else {
+            let pointer = self.alloc_guest(input.params.len())?;
+            self.write_guest(pointer, input.params)?;
+            let length = u32::try_from(input.params.len()).map_err(|_| {
+                HostError::InvalidInput(
+                    "parameters exceed the 32-bit guest address space".to_string(),
+                )
+            })?;
+            (pointer, length)
+        };
+        let input_ptr = self.alloc_guest(input_bytes.len())?;
+        self.write_guest(input_ptr, &input_bytes)?;
+        let state_ptr = if state_bytes > 0 {
+            let pointer = self.alloc_guest(state_bytes)?;
+            self.write_state_guest(pointer)?;
+            pointer
+        } else {
+            0u32
+        };
+
+        let mut block = vec![0u8; AUDIO_CONTEXT_SIZE];
+        write_u32_le(&mut block, 0, AUDIO_EFFECT_ABI_VERSION);
+        write_u32_le(&mut block, 8, input.sample_rate);
+        write_u32_le(&mut block, 12, input.channels);
+        write_u32_le(&mut block, 16, frames_u32);
+        write_u32_le(&mut block, 20, params_ptr);
+        write_u32_le(&mut block, 24, params_len);
+        write_u32_le(&mut block, 28, input_ptr);
+        write_u32_le(&mut block, 32, input_len);
+        if state_bytes > 0 {
+            write_u32_le(&mut block, STATE_PTR_OFFSET, state_ptr);
+            write_u32_le(&mut block, STATE_LEN_OFFSET, state_bytes_u32);
+            let flags = if self.state_fresh {
+                STATE_FLAG_FRESH_ZERO
+            } else {
+                0
+            };
+            write_u32_le(&mut block, STATE_FLAGS_OFFSET, flags);
+        }
+        if let Err(error) = self.write_guest(context_ptr, &block) {
+            let _ = self.free_audio_host_buffers(
+                context_ptr,
+                input_ptr,
+                input_len,
+                params_ptr,
+                params_len,
+                state_ptr,
+                state_bytes_u32,
+            );
+            return Err(error);
+        }
+
+        let outcome = match &self.process {
+            ProcessEntrypoint::Audio(function) => {
+                function.call(&mut self.store, context_ptr)
+            }
+            _ => {
+                return Err(HostError::WrongMedia {
+                    plugin: self.plugin.clone(),
+                    detail: "audio effect plugin has no process_audio entrypoint".to_string(),
+                });
+            }
+        };
+        let descriptor_pointer = match outcome {
+            Ok(pointer) => {
+                if state_bytes > 0 {
+                    self.state_fresh = false;
+                }
+                pointer
+            }
+            Err(error) => {
+                self.poisoned = true;
+                return Err(classify_call(&self.plugin, self.limits.fuel, error));
+            }
+        };
+
+        let mut raw = [0u8; AUDIO_RESULT_DESCRIPTOR_SIZE];
+        if let Err(error) = self.read_guest(descriptor_pointer, &mut raw) {
+            let _ = self.free_audio_host_buffers(
+                context_ptr,
+                input_ptr,
+                input_len,
+                params_ptr,
+                params_len,
+                state_ptr,
+                state_bytes_u32,
+            );
+            return Err(error);
+        }
+        let descriptor = AudioResultDescriptor::decode(&raw);
+        if descriptor.status != RESULT_STATUS_OK {
+            self.free_audio_host_buffers(
+                context_ptr,
+                input_ptr,
+                input_len,
+                params_ptr,
+                params_len,
+                state_ptr,
+                state_bytes_u32,
+            )?;
+            return Err(HostError::GuestFailure {
+                plugin: self.plugin.clone(),
+                status: descriptor.status,
+            });
+        }
+        if state_bytes > 0 {
+            let mut updated = vec![0u8; state_bytes];
+            if let Err(error) = self.read_guest(state_ptr, &mut updated) {
+                let _ = self.free_audio_host_buffers(
+                    context_ptr,
+                    input_ptr,
+                    input_len,
+                    params_ptr,
+                    params_len,
+                    state_ptr,
+                    state_bytes_u32,
+                );
+                return Err(error);
+            }
+            self.state = updated;
+        }
+
+        let interleaved = match self.decode_audio_output(
+            &descriptor,
+            input.channels,
+            frames_u32,
+        ) {
+            Ok(output) => output,
+            Err(error) => {
+                let cleanup = self.free_audio_host_buffers(
+                    context_ptr,
+                    input_ptr,
+                    input_len,
+                    params_ptr,
+                    params_len,
+                    state_ptr,
+                    state_bytes_u32,
+                );
+                if let Err(free_error) = cleanup {
+                    return Err(free_error);
+                }
+                return Err(error);
+            }
+        };
+
+        // The output has been copied; release output, state, input, parameters,
+        // and context in strict reverse allocation order.
+        self.free_guest(descriptor.out_ptr, descriptor.out_len)?;
+        self.free_audio_host_buffers(
+            context_ptr,
+            input_ptr,
+            input_len,
+            params_ptr,
+            params_len,
+            state_ptr,
+            state_bytes_u32,
+        )?;
+
+        let fuel_after = self.fuel_now()?;
+        Ok(AudioEffectOutput {
+            sample_rate: input.sample_rate,
+            channels: input.channels,
+            frames: frames_u32,
+            interleaved,
+            fuel_used: fuel_before.saturating_sub(fuel_after),
+        })
+    }
+
+    fn decode_audio_output(
+        &self,
+        descriptor: &AudioResultDescriptor,
+        expected_channels: u32,
+        expected_frames: u32,
+    ) -> Result<Vec<f32>, HostError> {
+        if descriptor.format != AUDIO_FORMAT_INTERLEAVED_F32 {
+            return Err(HostError::Abi {
+                plugin: self.plugin.clone(),
+                detail: format!(
+                    "unsupported audio output format code {}; expected {AUDIO_FORMAT_INTERLEAVED_F32}",
+                    descriptor.format
+                ),
+            });
+        }
+        if descriptor.out_channels != expected_channels {
+            return Err(HostError::Abi {
+                plugin: self.plugin.clone(),
+                detail: format!(
+                    "audio output channels {} does not match input channels {expected_channels}",
+                    descriptor.out_channels
+                ),
+            });
+        }
+        if descriptor.out_frames != expected_frames {
+            return Err(HostError::Abi {
+                plugin: self.plugin.clone(),
+                detail: format!(
+                    "audio output frames {} does not match input frames {expected_frames}",
+                    descriptor.out_frames
+                ),
+            });
+        }
+        let samples = (expected_channels as usize)
+            .checked_mul(expected_frames as usize)
+            .ok_or_else(|| HostError::Abi {
+                plugin: self.plugin.clone(),
+                detail: "audio output sample count overflow".to_string(),
+            })?;
+        if samples > self.limits.max_audio_samples {
+            return Err(HostError::ResourceLimit {
+                plugin: self.plugin.clone(),
+                detail: format!(
+                    "audio output has {samples} samples, above the {} sample limit",
+                    self.limits.max_audio_samples
+                ),
+            });
+        }
+        let expected_bytes = samples.checked_mul(4).ok_or_else(|| HostError::Abi {
+            plugin: self.plugin.clone(),
+            detail: "audio output byte count overflow".to_string(),
+        })?;
+        if expected_bytes > self.limits.max_output_bytes {
+            return Err(HostError::ResourceLimit {
+                plugin: self.plugin.clone(),
+                detail: format!(
+                    "audio output of {expected_bytes} bytes exceeds the {} byte limit",
+                    self.limits.max_output_bytes
+                ),
+            });
+        }
+        if descriptor.out_len as usize != expected_bytes {
+            return Err(HostError::Abi {
+                plugin: self.plugin.clone(),
+                detail: format!(
+                    "audio output length {} does not match {expected_frames}x{expected_channels}x4 = {expected_bytes}",
+                    descriptor.out_len
+                ),
+            });
+        }
+        let mut raw = vec![0u8; expected_bytes];
+        self.read_guest(descriptor.out_ptr, &mut raw)?;
+        let mut output = Vec::with_capacity(samples);
+        for chunk in raw.chunks_exact(4) {
+            let bytes: [u8; 4] = chunk.try_into().map_err(|_| HostError::Abi {
+                plugin: self.plugin.clone(),
+                detail: "invalid audio output byte layout".to_string(),
+            })?;
+            let value = f32::from_le_bytes(bytes);
+            if !value.is_finite() {
+                return Err(HostError::Abi {
+                    plugin: self.plugin.clone(),
+                    detail: "audio output contains a non-finite float".to_string(),
+                });
+            }
+            output.push(value);
+        }
+        Ok(output)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn free_audio_host_buffers(
+        &mut self,
+        context_ptr: u32,
+        input_ptr: u32,
+        input_len: u32,
+        params_ptr: u32,
+        params_len: u32,
+        state_ptr: u32,
+        state_len: u32,
+    ) -> Result<(), HostError> {
+        if state_len > 0 {
+            self.free_guest(state_ptr, state_len)?;
+        }
+        self.free_guest(input_ptr, input_len)?;
+        if params_len > 0 {
+            self.free_guest(params_ptr, params_len)?;
+        }
+        let context_len = u32::try_from(AUDIO_CONTEXT_SIZE).map_err(|_| HostError::Abi {
+            plugin: self.plugin.clone(),
+            detail: "audio context size overflow".to_string(),
+        })?;
+        self.free_guest(context_ptr, context_len)
     }
 
     fn run_v1_inner(&mut self, input: &EffectInput<'_>) -> Result<EffectOutput, HostError> {
@@ -418,6 +825,12 @@ impl WasmEffect {
                     plugin: self.plugin.clone(),
                     detail: "ninocut.effect/v2 module cannot run without a frame context"
                         .to_string(),
+                });
+            }
+            ProcessEntrypoint::Audio(_) => {
+                return Err(HostError::WrongMedia {
+                    plugin: self.plugin.clone(),
+                    detail: "audio effect plugin cannot run process".to_string(),
                 });
             }
         };
@@ -721,6 +1134,19 @@ impl WasmEffect {
             }
         }
 
+        let state_bytes = self.state.len();
+        let state_len_u32 = u32::try_from(state_bytes).map_err(|_| HostError::Abi {
+            plugin: self.plugin.clone(),
+            detail: "state buffer exceeds the 32-bit guest address space".to_string(),
+        })?;
+        let state_ptr = if state_bytes > 0 {
+            let pointer = self.alloc_guest(state_bytes)?;
+            self.write_state_guest(pointer)?;
+            pointer
+        } else {
+            0u32
+        };
+
         let mut block = vec![0u8; context_len];
         write_u32_le(&mut block, 0, EFFECT_ABI_VERSION_V2);
         write_u32_le(&mut block, 8, input.width);
@@ -749,6 +1175,16 @@ impl WasmEffect {
                 detail: "input descriptor address overflow".to_string(),
             })?;
         write_u32_le(&mut block, 60, inputs_ptr);
+        if state_bytes > 0 {
+            write_u32_le(&mut block, STATE_PTR_OFFSET, state_ptr);
+            write_u32_le(&mut block, STATE_LEN_OFFSET, state_len_u32);
+            let flags = if self.state_fresh {
+                STATE_FLAG_FRESH_ZERO
+            } else {
+                0
+            };
+            write_u32_le(&mut block, STATE_FLAGS_OFFSET, flags);
+        }
         write_descriptor(
             &mut block,
             CONTEXT_SIZE_V2,
@@ -800,7 +1236,20 @@ impl WasmEffect {
                 },
             }
         }
-        self.write_guest(context_ptr, &block)?;
+        if let Err(error) = self.write_guest(context_ptr, &block) {
+            let _ = self.free_v2_host_buffers(
+                &extra_allocations,
+                state_ptr,
+                state_len_u32,
+                source_ptr,
+                source_len,
+                params_ptr,
+                params_len,
+                context_ptr,
+                context_len_u32,
+            );
+            return Err(error);
+        }
 
         let outcome = match &self.process {
             ProcessEntrypoint::V2(function) => function.call(&mut self.store, context_ptr),
@@ -811,9 +1260,20 @@ impl WasmEffect {
                     detail: "ninocut.effect/v1 module cannot run process_v2".to_string(),
                 });
             }
+            ProcessEntrypoint::Audio(_) => {
+                return Err(HostError::WrongMedia {
+                    plugin: self.plugin.clone(),
+                    detail: "audio effect plugin cannot run process_v2".to_string(),
+                });
+            }
         };
         let descriptor_pointer = match outcome {
-            Ok(pointer) => pointer,
+            Ok(pointer) => {
+                if state_bytes > 0 {
+                    self.state_fresh = false;
+                }
+                pointer
+            }
             Err(error) => {
                 self.poisoned = true;
                 return Err(classify_call(&self.plugin, self.limits.fuel, error));
@@ -824,6 +1284,8 @@ impl WasmEffect {
         if let Err(error) = self.read_guest(descriptor_pointer, &mut raw) {
             let _ = self.free_v2_host_buffers(
                 &extra_allocations,
+                state_ptr,
+                state_len_u32,
                 source_ptr,
                 source_len,
                 params_ptr,
@@ -837,6 +1299,8 @@ impl WasmEffect {
         if descriptor.status != RESULT_STATUS_OK {
             self.free_v2_host_buffers(
                 &extra_allocations,
+                state_ptr,
+                state_len_u32,
                 source_ptr,
                 source_len,
                 params_ptr,
@@ -849,12 +1313,32 @@ impl WasmEffect {
                 status: descriptor.status,
             });
         }
+        if state_bytes > 0 {
+            let mut updated = vec![0u8; state_bytes];
+            if let Err(error) = self.read_guest(state_ptr, &mut updated) {
+                let _ = self.free_v2_host_buffers(
+                    &extra_allocations,
+                    state_ptr,
+                    state_len_u32,
+                    source_ptr,
+                    source_len,
+                    params_ptr,
+                    params_len,
+                    context_ptr,
+                    context_len_u32,
+                );
+                return Err(error);
+            }
+            self.state = updated;
+        }
 
         let output = match self.decode_output_v2(&descriptor, input.width, input.height) {
             Ok(output) => output,
             Err(error) => {
                 let cleanup = self.free_v2_host_buffers(
                     &extra_allocations,
+                    state_ptr,
+                    state_len_u32,
                     source_ptr,
                     source_len,
                     params_ptr,
@@ -869,11 +1353,13 @@ impl WasmEffect {
             }
         };
 
-        // Output has been copied out; free output, extra inputs in reverse
-        // order, source, parameters, and context.
+        // Output has been copied out; free output, state, extra inputs in
+        // reverse order, source, parameters, and context.
         self.free_guest(descriptor.out_ptr, descriptor.out_len)?;
         self.free_v2_host_buffers(
             &extra_allocations,
+            state_ptr,
+            state_len_u32,
             source_ptr,
             source_len,
             params_ptr,
@@ -1073,9 +1559,12 @@ impl WasmEffect {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn free_v2_host_buffers(
         &mut self,
         extra_allocations: &[(u32, u32)],
+        state_ptr: u32,
+        state_len: u32,
         source_ptr: u32,
         source_len: u32,
         params_ptr: u32,
@@ -1083,6 +1572,9 @@ impl WasmEffect {
         context_ptr: u32,
         context_len: u32,
     ) -> Result<(), HostError> {
+        if state_len > 0 {
+            self.free_guest(state_ptr, state_len)?;
+        }
         for (pointer, length) in extra_allocations.iter().rev() {
             self.free_guest(*pointer, *length)?;
         }
@@ -1144,6 +1636,28 @@ impl WasmEffect {
                 plugin: self.plugin.clone(),
                 detail: format!("cannot write guest memory: {error}"),
             })
+    }
+
+    fn write_state_guest(&mut self, pointer: u32) -> Result<(), HostError> {
+        let start = pointer as usize;
+        let end = start.checked_add(self.state.len()).ok_or_else(|| HostError::Abi {
+            plugin: self.plugin.clone(),
+            detail: "state buffer address overflow".to_string(),
+        })?;
+        let size = self.memory.data_size(&self.store);
+        if end > size {
+            return Err(HostError::Abi {
+                plugin: self.plugin.clone(),
+                detail: format!(
+                    "allocated state buffer {start}..{end} is outside linear memory of {size} bytes"
+                ),
+            });
+        }
+        let result = self.memory.write(&mut self.store, start, &self.state);
+        result.map_err(|error| HostError::Abi {
+            plugin: self.plugin.clone(),
+            detail: format!("cannot write guest memory: {error}"),
+        })
     }
 
     fn read_guest(&self, pointer: u32, buffer: &mut [u8]) -> Result<(), HostError> {

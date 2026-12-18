@@ -7,6 +7,121 @@ may contain breaking changes.
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-18
+
+### Added
+
+- **Audio effect plugins (ADR 0030):** `ninocut.plugin/v3` gains optional
+  `effect.media` (`"image"` default or `"audio"`; audio manifests require
+  empty/omitted `inputs` and ignore `output`; legacy v2 stays image-only)
+  and ABI `ninocut.audio-effect/v1` `process_audio` (96-byte context,
+  32-byte result descriptor, interleaved f32 1-8 channels 8000-192000 Hz,
+  `max_audio_samples` default 16,000,000 valid 1..=64,000,000, descriptor/
+  finite-float validation). SDK v3 adds the top-level `audio { ... }` DSL
+  (with `input_at`, `channel`/`channels`, `index`/`frames`,
+  `sample`/`out`, typed params/presets/buffers/functions/math/noise).
+  CLI adds session-scoped `audio effect <in> <out> --plugin ID
+  [--effect-params JSON] [--effect-preset NAME]` (decodes supported audio/
+  media to interleaved f32, converts output to PCM16 WAV atomically, capability
+  `audio.effect`) and render `--audio-effect-plugin` /
+  `--audio-effect-params` / `--audio-effect-preset` for MP4/WebM with
+  audio (applied once in the parent after mixing and before normalize/
+  mastering, validated by `--dry-run`, `audio.plugin` summary, split-safe).
+- **Persistent plugin state (ADR 0034):** optional manifest
+  `effect.state_bytes` (unsigned integer 0..=1,048,576, default 0, v3 image
+  and audio only; legacy v2 rejects it), one deterministic zero-initialized
+  state buffer per `WasmEffect` instance retained after guest status 0
+  calls, `WasmEffect::state_len()` /
+  `reset_state()`, ABI context offsets 64/68/72 (`state_ptr`,
+  `state_len`, `state_flags` fresh-zero bit) with zeroed reserved tail,
+  reverse-order state allocation/free (image: after extras; audio: after input),
+  and previous-state preservation on non-zero guest status, host state/descriptor
+  read failure, or trap (traps still poison). SDK v3 adds top-level `state NAME[SIZE];`
+  persistent f32 arrays (SIZE 1..=4096, max 32 arrays and 65536 total floats,
+  names unique across buffers/state, out-of-range read 0/write ignored, not
+  cleared by guest code, image+audio) whose total bytes must exactly equal
+  manifest `effect.state_bytes`; builder JSON adds `schema`, `media`,
+  `state_bytes`, and `skills`. Schemas updated for optional `state_bytes`.
+- **Custom-sized plugin output (ADR 0033):** SDK v3 `output { format;
+  width; height; offset_x; offset_y; }` expressions evaluated once per call
+  (params/context/source dims/math, no pixel/state reads), manifest
+  `"output": {"dimensions": "custom"}` validation with format requirement,
+  host validation of descriptor formats/dimensions/bounds/limits, and CLI
+  `render start --effect-plugin` support for custom output dimensions on
+  single-frame PNG/JPEG/WebP, sequential multi-frame formats with identical
+  final-frame size enforcement (`invalid_state` on variation), split renders
+  (applied once in parent), summary width/height, and dry-run validation.
+- **Node plugin effects (ADR 0035):** additive scene node `plugin_effects`
+  array `{plugin, params, enabled, padding}` in scene/project/checkpoint
+  schemas (plugin NodeId grammar, JSON object params with `null` -> `{}`,
+  enabled default true, padding finite 0..=1024); CLI `node plugin-effect
+  add/update/remove/list` session-scoped atomically with typed errors and
+  payloads; `node show/list/query` include `plugin_effects` and
+  `--has-effects true` matches built-in or plugin effects; CPU renderer
+  applies enabled image attachments (v3 ABI v2 or legacy v2 ABI v1) after
+  native layer effects in declaration order on per-node scratch regions
+  expanded by padding (nested groups work) with static params only, no extra
+  inputs/prev-next, RGBA8 same-size output required, and safe CPU fallback for
+  GPU (`gpu_cpu_fallback` "plugin effects require CPU"); host caches one
+  instance per plugin/node/effect for sequential frames, disables frame cache
+  for enabled node plugin effects, split workers start fresh per chunk, and
+  dry-run/capture/inspect/`project export-html` validate attachments. HTML
+  export marks `effects` and `effect.plugin` as `raster_fallback` in
+  per-node tiles.
+- **Codec profile completion and hardware framework (ADR 0031):** render
+  outputs `.mov` (silent ProRes 422 HQ), `.ogv` (silent Ogg Theora),
+  `.ivf` (silent VP8 default or AV1 with `--video-codec av1`; `auto|vp8|
+  av1` validated), and `.hevc` (silent HEVC Annex-B) with typed audio
+  rejection, `--split`, dry-run, capabilities, and summaries; engine/CLI
+  video assets for `.mov`/`.ogv`/`.ivf`/`.hevc` (`.h265`); `codec ogg
+  --stream INDEX|--serial U32` multiplexed decode selection and additive probe
+  `stream_count`; extended FLAC 32-bit PCM support; pure-Rust
+  `ninocut-codec::hardware` framework with deterministic side-effect-free
+  `probe_hardware()`, `HardwareCodec`/`HardwareBackendInfo`/
+  `HardwareCapabilities`/`HardwareBackend` compile-time registry, optional
+  H.264/HEVC dispatch seams with safe byte-identical software fallback, and
+  honest `available:false`/`supported:false` `backends`/reason/
+  `software_codecs`/`extension_point` reports in default/CI builds.
+- **Renderer/GPU M28 (ADR 0032):** 2D GPU dirty-region path renders
+  region-sized canvas/intermediate/final/readback resources with bounded
+  effect scratch (nested/unbounded effect groups still allocate full-target
+  scratch, the remaining caveat); Linux CI installs Mesa lavapipe software
+  Vulkan, verifies the adapter with `vulkaninfo --summary`, sets
+  `NINOCUT_REQUIRE_GPU=1` so missing adapter/device fails loudly, and runs
+  required 2D/3D adapter smoke tests; 3D GPU reports real occlusion-query-
+  derived `triangles_rasterized` and deterministic CPU-classified
+  `triangles_clipped`, while `fragments_written` and `triangles_culled`
+  remain explicitly unavailable (0).
+- Docs, schemas, ADR README entries 0030-0035, README, roadmap, security
+  notes/audit, and all eight skills updated for M28 (audio plugin ABI/DSL and
+  CLI, persistent state, custom output, node plugin effects, codec formats,
+  hardware framework, GPU/CI facts, and explicit official-plugin non-bundling
+  notices). Workspace version bumped to 1.6.0.
+
+### Changed
+
+- Built-in node effects remain HTML/CSS parse effects (`html_parse`) separate
+  from plugin effects; official MainFX effects are not bundled.
+- Session watcher forces blocking mode on accepted Windows sockets.
+
+### Remaining limits
+
+- Hardware codecs: no real platform backend is compiled; the framework,
+  deterministic probe, compile-time extension point, and dispatch/fallback
+  seams are implemented only (honest `available:false`/`supported:false`
+  in default/CI builds).
+- Codec profiles: Ogg Vorbis encode is mono/stereo only (>2 channels not
+  implemented); HE-AAC is v1 ADTS (mono/stereo) only (HE-AAC v2/PS and
+  M4A/MP4 HE-AAC muxing not implemented); MP3 encode mono/stereo; Ogg Opus
+  encode 48 kHz; ProRes MOV single video track no audio; Theora 4:2:0 decode
+  only; new render containers are silent.
+- Node plugin effects v1 are CPU-only (GPU fallback warning), use static
+  params only (no keyframes/extra inputs/prev-next), require image RGBA8
+  same-size output, and `--split` workers start fresh state per chunk.
+- 3D GPU `fragments_written` and `triangles_culled` remain unavailable (0);
+  2D GPU region path still uses full-target scratch for unbounded nested effect
+  groups.
+
 ## [1.5.1] - 2026-12-18
 
 ### Changed

@@ -9,8 +9,12 @@ sandboxed `wasmtime` host. Two manifest/ABI generations are supported:
   straight-line per-pixel shader, `process` export.
 - **`ninocut.plugin/v3` (rich, ABI `ninocut.effect/v2`)**: typed and
   animatable parameters, presets, extra named inputs, output formats and
-  custom dimensions, plugin-shipped `SKILL.md` skills, and the rich
-  `.ncut` DSL compiled to `process_v2`.
+  custom dimensions, optional persistent per-instance state
+  (`effect.state_bytes`), plugin-shipped `SKILL.md` skills, and the rich
+  `.ncut` DSL compiled to `process_v2`. v3 manifests may instead select
+  `effect.media = "audio"`, which uses ABI `ninocut.audio-effect/v1` and
+  the `process_audio` export (see below); `effect.media` defaults to
+  `"image"` when omitted and v2 manifests remain image-only and state-free.
 
 Both generations ship a compiled `plugin.wasm` release asset. Multiple effect
 plugins may also be distributed from one multi-effect suite repository using
@@ -62,9 +66,20 @@ Optional top-level fields: `description`, `author`, `license`, and
 rejected.
 
 `effect` is one object with required non-empty `name` and optional
-`description`, `params`, `inputs`, `output`, and `presets`. A v3 manifest
-selects the rich ABI `ninocut.effect/v2` and requires the `process_v2`
-export; v2 manifests keep ABI `ninocut.effect/v1` and `process`.
+`description`, `media`, `state_bytes`, `params`, `inputs`, `output`,
+and `presets`.
+`effect.media` is optional and defaults to `"image"`; allowed values are
+`"image"` and `"audio"` (unknown values are rejected; legacy v2 is always
+image and rejects audio). An image v3 manifest selects the rich ABI
+`ninocut.effect/v2` and requires the `process_v2` export; an audio v3
+manifest selects ABI `ninocut.audio-effect/v1`, requires `process_audio`,
+must omit or leave empty `effect.inputs`, and ignores `effect.output`.
+v2 manifests keep ABI `ninocut.effect/v1` and `process`.
+`effect.state_bytes` is optional (default `0`, maximum `1048576` / 1 MiB)
+and is allowed for v3 image and audio manifests; it declares the persistent
+per-instance state buffer size in bytes. Legacy v2 manifests reject non-zero
+`effect.state_bytes` (and unknown fields). See "Persistent plugin state"
+below and `docs/plugin-development.md` for the DSL `state` declaration.
 
 ### Parameters (max 256, declaration order)
 
@@ -161,11 +176,25 @@ declared and not manually provided.
 `effect.output` is optional:
 
 - `formats`: non-empty subset of `rgba8`, `rgba32f` (default
-  `["rgba8"]`).
-- `dimensions`: `"same"` or `"custom"` (default `"same"`).
+  `["rgba8"]`); it must include every output format selected by the DSL
+  declaration.
+- `dimensions`: `"same"` (default) or `"custom"`. A v3 image plugin
+  that uses an `output { format; width; height; offset_x; offset_y; }`
+  block with non-default width/height/offset expressions must declare
+  `"dimensions": "custom"` (including the chosen format in `formats`).
+  The SDK builder rejects custom expressions under a `"same"` manifest with
+  `invalid_dsl` diagnostics mentioning dimensions/custom; legacy
+  `output rgba8;` / `output rgba32f;` declarations work with either mode.
+  See `docs/plugin-development.md` for output dimension/bounds DSL
+  semantics.
 
-The host validates the guest result descriptor format and dimensions against
-this declaration. RGBA32F results are linear premultiplied; the host converts
+The host validates the guest result descriptor format, dimensions, and bounds
+against this declaration and the host limits (`max_dimension`,
+`max_output_bytes`, width*height overflow). A `"same"` manifest rejects
+any output dimensions other than the source dimensions; a `"custom"`
+manifest accepts the descriptor width/height and exposes the signed pixel
+origin as `EffectOutput.bounds: Option<(i32, i32)>` (`bounds_x`,
+`bounds_y`). RGBA32F results are linear premultiplied; the host converts
 them to sRGB premultiplied RGBA8 for `EffectOutput.rgba` and exposes raw
 float pixels in `EffectOutput.linear_rgba` with `format`/`color_space`
 fields.
@@ -280,7 +309,12 @@ are allowed except optional `env.ninocut_trace`.
 | 52 | u32 params_len |
 | 56 | u32 input_count |
 | 60 | u32 inputs_ptr |
-| 64..96 | reserved, zero |
+| 64 | u32 state_ptr (0 when `effect.state_bytes == 0`) |
+| 68 | u32 state_len in bytes (= `state_bytes`; 0 when state-free) |
+| 72 | u32 state_flags (bit 0 `fresh_zero` = 1 on the first run after load/reset, 0 otherwise; 0 when state-free) |
+| 76..96 | reserved, zero |
+
+When `effect.state_bytes == 0` all fields at offsets 64..96 are zero.
 
 ### Input descriptors (32 bytes each)
 
@@ -315,9 +349,47 @@ Optional missing inputs have `flags = 0` and `ptr = len = 0`.
 | 36 | reserved |
 
 The host validates output length, limits, formats/dimensions against the
-manifest, and finite floats; RGBA32F linear premultiplied output is converted
-to sRGB premultiplied RGBA8 for `EffectOutput.rgba` and raw float pixels are
-exposed in `EffectOutput.linear_rgba` (`format`/`color_space` fields).
+manifest, overflow checks, and finite floats; RGBA32F linear premultiplied
+output is converted to sRGB premultiplied RGBA8 for `EffectOutput.rgba` and
+raw float pixels are exposed in `EffectOutput.linear_rgba`
+(`format`/`color_space` fields). Custom-dimension output descriptors expose
+their width/height and signed bounds origin (`bounds_x`, `bounds_y`) in
+`EffectOutput.width`, `height`, and `bounds: Some((bounds_x, bounds_y))`.
+
+### Persistent state (v3 image and audio)
+
+A v3 manifest with `effect.state_bytes > 0` gets one mutable state buffer
+of exactly that size (max 1 MiB) per `WasmEffect` instance. The host
+zero-initializes it on load, writes it into a guest `alloc` buffer before the
+call, and reads it back after the call. The buffer is deterministic and
+retained after `run_v2`/`run_audio` calls whose guest result is status 0; it
+is not shared between instances. The host API exposes `WasmEffect::state_len()` and
+`WasmEffect::reset_state(&mut self)`, which zeroes the buffer and marks the
+next call fresh. The guest may mutate the state bytes in place for the whole
+call. Context fields at offsets 64/68/72 are `state_ptr`, `state_len`, and
+`state_flags` (bit 0 `fresh_zero` = 1 on the first run after load or reset,
+0 otherwise); all three are zero when `state_bytes == 0`.
+
+Allocation order for v2 image calls with state: context, params (if any),
+source, extra inputs in manifest order, state (if `state_bytes > 0`); the
+guest allocates its output after these buffers. The host frees output, state,
+extra inputs in reverse manifest order, source, params, context. For audio
+calls the order is context, params (if any), input bytes, state (if
+`state_bytes > 0`), guest output; the host frees output, state, input,
+params, context.
+
+State bytes are read back and retained after a guest call returns
+`status == 0` (before host output validation). A non-zero guest status,
+descriptor/state read failure, or trap leaves the previous state bytes
+unchanged; a trap or panic still poisons the instance. A call that returns
+from the guest entrypoint with a non-zero status still clears the fresh flag.
+Callers that need temporal state render frames sequentially with one instance;
+a single-frame or random-frame call starts from fresh zero state. The CLI
+already applies post-render `--effect-plugin` calls sequentially in frame
+order (including `--split`, where the effect runs once in the parent). Node
+plugin effects cache one instance per `(plugin, node, effect)` for sequential
+frames within one render/capture/export invocation, and `--split` workers are
+separate `capture` processes that start fresh state in each chunk.
 
 ### Host API and limits
 
@@ -326,16 +398,99 @@ pub struct EffectFrameContext { frame_index: u64, fps_num: u32, fps_den: u32, du
 pub enum EffectNamedInputData<'a> { Rgba8 { width: u32, height: u32, rgba: &'a [u8] }, RawBytes(&'a [u8]) }
 pub struct EffectNamedInput<'a> { name: &'a str, data: EffectNamedInputData<'a> }
 pub struct EffectInputV2<'a> { width, height, rgba, params, context, inputs: &'a [EffectNamedInput<'a>] }
+pub fn WasmEffect::state_len(&self) -> usize
+pub fn WasmEffect::reset_state(&mut self)
 ```
 
+`EffectOutput` exposes `width`, `height`, `rgba`, `fuel_used`,
+`format`, `color_space`, `linear_rgba`, and
+`bounds: Option<(i32, i32)>`.
+
 Allocation order for v2: context, params (if any), source, extra inputs in
-manifest order; output is allocated by the guest. The host frees output, then
-extra inputs in reverse order, source, params, context.
+manifest order, state (if `state_bytes > 0`); output is allocated by the
+guest. The host frees output, state, extra inputs in reverse order, source,
+params, context.
 
 Default limits: memory 256 MiB, input 64 MiB, total inputs 256 MiB, output
-256 MiB, params 1 MiB, max inputs 16, max dimension 16384, fuel 200M.
-`EffectLimits` gains `max_total_input_bytes` and `max_inputs`; existing
-fields keep their names and defaults are updated. v1 behavior is unchanged.
+256 MiB, params 1 MiB, max inputs 16, max dimension 16384, state manifest
+max 1 MiB, fuel 200M. `EffectLimits` gains `max_total_input_bytes`
+and `max_inputs`; existing fields keep their names and defaults are updated.
+v1 behavior is unchanged.
+
+## WebAssembly ABI `ninocut.audio-effect/v1` (v3 audio plugins)
+
+Audio plugins are v3 manifests with `effect.media = "audio"` and require
+`memory`, `alloc`, `dealloc`, and
+`process_audio(ctx_ptr: u32) -> u32` exports. No WASI/imports are allowed
+except optional `env.ninocut_trace`; an audio v3 manifest without
+`process_audio` is rejected with `plugin.abi`. Audio inputs are interleaved
+f32 PCM `[frame * channels + channel]`; one call processes the whole buffer.
+
+### Audio context (96 bytes, little-endian)
+
+| Offset | Field |
+| --- | --- |
+| 0 | u32 version = 1 |
+| 4 | u32 flags = 0 |
+| 8 | u32 sample_rate (8000..=192000) |
+| 12 | u32 channels (1..=8) |
+| 16 | u32 frames |
+| 20 | u32 params_ptr |
+| 24 | u32 params_len |
+| 28 | u32 in_ptr |
+| 32 | u32 in_len_bytes (= frames * channels * 4) |
+| 36..64 | reserved, zero |
+| 64 | u32 state_ptr (0 when `effect.state_bytes == 0`) |
+| 68 | u32 state_len in bytes (= `state_bytes`; 0 when state-free) |
+| 72 | u32 state_flags (bit 0 `fresh_zero` = 1 on the first run after load/reset, 0 otherwise; 0 when state-free) |
+| 76..96 | reserved, zero |
+
+When `effect.state_bytes == 0` all fields at offsets 64..96 are zero.
+
+`params_ptr`/`params_len` are zero when there are no parameters; otherwise
+they point to the typed v3 parameter blob (same encoding as image ABI v2, max
+1 MiB). The CLI compiles presets plus `--effect-params` JSON and uses frame 0
+for one-shot audio invocation.
+
+### Audio result descriptor (32 bytes, guest offset returned by `process_audio`)
+
+| Offset | Field |
+| --- | --- |
+| 0 | u32 status (0 = ok) |
+| 4 | u32 out_ptr |
+| 8 | u32 out_len |
+| 12 | u32 out_channels |
+| 16 | u32 out_frames |
+| 20 | u32 format (0 = interleaved f32) |
+| 24 | reserved, zero |
+| 28 | reserved, zero |
+
+The host validates `out_channels == channels`, `out_frames == frames`,
+`out_len == frames * channels * 4`, `format == 0`, output limits, and finite
+f32 samples (non-finite output is `plugin.abi`). Allocation order is context,
+params (if any), input bytes, state (if `effect.state_bytes > 0`), then the
+guest output; after copying output the host frees output, state, input,
+params, and context in reverse order. Audio plugins may declare persistent
+state exactly like image plugins (see "Persistent state" above).
+
+### Host API and limits
+
+```rust
+pub enum EffectMedia { Image, Audio }
+pub struct AudioEffectInput<'a> { sample_rate: u32, channels: u32, interleaved: &'a [f32], params: &'a [u8] }
+pub struct AudioEffectOutput { sample_rate: u32, channels: u32, frames: u32, interleaved: Vec<f32>, fuel_used: u64 }
+pub fn WasmEffect::media(&self) -> EffectMedia
+pub fn WasmEffect::run_audio(&mut self, input: &AudioEffectInput<'_>) -> Result<AudioEffectOutput, HostError>
+pub fn WasmEffect::state_len(&self) -> usize
+pub fn WasmEffect::reset_state(&mut self)
+```
+
+`EffectLimits` adds `max_audio_samples` (interleaved samples, default
+16,000,000, valid 1..=64,000,000); the default byte limits remain input 64 MiB,
+output 256 MiB, params 1 MiB, plus memory/table/stack/fuel budgets. Wrong
+media or entrypoint returns typed `HostError::WrongMedia` (`plugin.wrong_media`)
+or `Abi` (`plugin.abi`). Calling `run`/`run_v2` on an audio plugin or
+`run_audio` on an image plugin is rejected without running the guest.
 
 ## CLI commands
 
@@ -572,3 +727,121 @@ Unknown parameter names, options, and invalid value types are rejected. The
 plugin must be installed and enabled; disabled plugins, checksum mismatches,
 invalid metadata, unsupported imports, traps, and budget overruns return typed
 errors.
+
+**Custom-sized output:** a v3 image plugin with manifest
+`"output": {"formats": [...], "dimensions": "custom"}` may return frames
+with its own output width/height and bounds origin. The host validates the
+manifest format/dimensions and limits (`max_dimension` 16384,
+`max_output_bytes` 256 MiB, width*height overflow); the CLI accepts the
+resulting dimensions. Single-frame `.png`, `.jpg`/`.jpeg`, and `.webp`
+outputs are encoded with the effect output frame dimensions. Multi-frame
+`.gif`, `.webm`, `.mp4` (and `.mov`/`.ogv`/`.ivf`/`.hevc`) apply
+`PostEffect` sequentially over raw source-sized frames: declared
+`previous_frame`/`next_frame` inputs remain raw source-sized frames while
+output frames may be custom-sized, and all final frames must share identical
+dimensions (varying plugin output sizes fail typed `invalid_state`). The
+target is encoded with the final output dimensions. `--split N` renders raw
+source frames in workers and applies the effect once in the parent after
+merging them, so custom dimensions work with split renders. Render summaries
+report `width`/`height` as the final output dimensions when the effect
+changes them; `--dry-run` validates the plugin/params/preset/inputs and
+reports the planned/source dimensions without running the effect. Legacy v2
+and `"same"` manifests keep rejecting changed dimensions.
+
+### Applying an audio effect plugin
+
+`audio effect` is session-scoped and requires `--session-id <ID>`
+(capability path `audio.effect`, mutation output inside the session folder):
+
+```pwsh
+ninocut audio effect input.wav output.wav --plugin com.example.audiogain `
+  --effect-params '{"gain":0.5}' --session-id <ID> --json
+ninocut audio effect input.wav output.wav --plugin com.example.audiogain `
+  --effect-preset loud --session-id <ID> --json
+```
+
+- Input is any supported audio/media input decoded by the CLI audio loader
+  (WAV, MP3, FLAC incl. extended 32-bit, Ogg Opus/Vorbis, HE-AAC ADTS, and
+  audio streams from MP4/AVI/WebM/Matroska) to interleaved f32 at the source
+  sample rate/channels. Inputs with no audio stream (for example PNG or
+  Ogg Theora) are typed `invalid_argument`.
+- Channels must be 1..=8, sample rate 8000..=192000, and interleaved samples
+  <= `max_audio_samples`; larger inputs fail typed `invalid_argument`.
+- The plugin must be installed and enabled, have v3 manifest
+  `effect.media = "audio"`, and pass `process_audio`. Image/v2 plugins are
+  typed `invalid_argument`; missing plugins are `not_found`; disabled or
+  broken plugins are `invalid_state`/`invalid_argument` as appropriate.
+- Parameters/preset compile from the manifest at frame 0; unknown presets,
+  keys, or wrong types are typed `invalid_argument`.
+- Output f32 samples are converted to PCM16 with
+  `round(clamp(x, -1, 1) * 32767)` and written atomically as a .wav file
+  (output extension must be `.wav`). The JSON payload includes `input`,
+  `output`, `plugin_id`, `media: "audio"`, `format`, `sample_rate`,
+  `channels`, `frames`, `duration_seconds`, `fuel_used`, and `analysis`
+  (existing AudioAnalysis helper, including multichannel fold-down stats);
+  non-JSON output prints a short summary.
+
+`render start` also accepts `--audio-effect-plugin ID` with
+`--audio-effect-params JSON` and `--audio-effect-preset NAME` for
+`.mp4`/`.webm` renders with audio (an `--audio` WAV or audible timeline
+clips). The plugin is applied once in the parent to prepared render audio after
+file/timeline mixing and before `--normalize-audio`/`--mastering`; silent
+formats, silent/missing audio, and wrong-media/disabled/missing plugins fail
+typed (dry-run validates plugin, params, and audio input limits). Split
+renders apply the plugin once in the parent. Render summaries add optional
+`audio.plugin` = `{plugin_id, frames, channels, sample_rate, fuel_used}`;
+dry-run `audio_plan` adds `plugin` and optional `plugin_preset`.
+
+### Node plugin effects (per-node image attachments)
+
+Installed, enabled image plugins — v3 image plugins (ABI
+`ninocut.effect/v2`/`process_v2`) and legacy v2 image plugins (ABI
+`ninocut.effect/v1`/`process`) — can be attached to individual scene nodes
+instead of applying globally. The scene node carries an additive
+`plugin_effects` array of `{ "plugin": "<NodeId-valid plugin id>",
+"params": <JSON object, default {}>, "enabled": true, "padding": 0.0 }`
+entries; `node plugin-effect add/update/remove/list` manages them (full CLI
+flags and payloads are in `docs/editor-cli.md`).
+
+- **Params:** `params` must be a JSON object (JSON `null` normalizes to
+  `{}`) and is compiled with the installed manifest at frame 0 with no
+  preset. Keyframe animation objects are rejected: node effect v1 supports
+  static params only. Unknown keys/types/bounds fail typed.
+- **Enabled and padding:** disabled attachments are skipped. `padding` is a
+  finite target-pixel reach in `0..=1024` (default 0); it expands the node's
+  bounded effect region by the rounded-up pixel reach (clamped to the target)
+  for kernels that grow beyond content bounds, and is included in node/effect
+  bounds for dirty regions.
+- **No extra inputs/temporal neighbors:** node effect v1 does not supply
+  extra named inputs or automatic previous/next frames; a manifest with
+  required extra inputs fails typed, optional inputs are unavailable, and
+  `prev_*`/`next_*` sampling returns 0.
+- **Output restrictions:** the plugin must be an image media plugin and
+  return RGBA8 output at the same width/height as the per-node region frame.
+  Audio plugins, v2/v3 ABI mismatches, RGBA32F output, and custom-sized output
+  that changes the region dimensions are rejected with typed errors. The host
+  validates params and dimensions; the renderer requires the returned frame
+  to match the region.
+- **Execution:** plugin effects are CPU WASM. On the CPU backend they run
+  after native layer effects in declaration order on the layer's offscreen
+  scratch region (content bounds plus padding, bounded by the target; nested
+  groups work, and group effects apply to composed children). The GPU backend
+  reports `RenderError::Gpu("plugin effects require CPU")`, which triggers
+  the normal explicit GPU-to-CPU fallback with a `gpu_cpu_fallback` warning
+  and correct CPU output. Passing no plugin host when a display list has
+  plugin effects is a typed error (never silently skipped). Scenes with
+  enabled node plugin effects disable the frame cache so sequential state is
+  deterministic.
+- **Persistent state:** each `(plugin id, node id, effect slot)` gets one
+  cached instance per host, so stateful plugins see sequential frames in
+  order within one render/capture/inspect/export invocation. State is reset on
+  a new CLI invocation; `--split` workers run separate `capture` processes
+  and each chunk starts from fresh zero state (state is not shared across
+  chunks).
+- **CLI validation and HTML export:** `--dry-run`, render, capture, inspect,
+  and `project export-html` load and validate enabled node plugin effects up
+  front (missing/disabled/audio plugins, bad params, padding, ABI mismatch,
+  and load errors fail typed with the node id). HTML export evaluates
+  node plugin effects through the CPU plugin host inside the per-node raster
+  tile and reports `effects` and `effect.plugin` as `raster_fallback`
+  parity features.

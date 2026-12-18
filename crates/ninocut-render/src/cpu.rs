@@ -43,9 +43,13 @@ use ninocut_core::{BlendMode, Color, Rect, Transform, Vec2};
 
 use crate::display::{
     Affine, DisplayList, FillRule, Gradient, GradientShape, GradientStop, Layer, LayerContent,
-    LayerEffect, LayerMask, MaskCombine, MaskShape, Paint, PathShape, StrokeShape,
+    LayerEffect, LayerMask, LayerPluginEffect, MaskCombine, MaskShape, Paint, PathShape,
+    StrokeShape,
 };
-use crate::{Frame, PixelRect, RenderError, RenderResult};
+use crate::{
+    plugin_effect_padding_pixels, Frame, PixelRect, PluginEffectContext, PluginEffectHost,
+    RenderError, RenderResult,
+};
 
 /// Maximum integer box radius used by the three-pass blur approximation.
 const MAX_BOX_RADIUS: usize = 64;
@@ -59,8 +63,16 @@ pub struct CpuRenderer;
 impl CpuRenderer {
     /// Render the complete target.
     pub fn render(display: &DisplayList) -> RenderResult<Frame> {
+        Self::render_with_plugins(display, None)
+    }
+
+    /// Render the complete target with an optional plugin effect host.
+    pub fn render_with_plugins(
+        display: &DisplayList,
+        plugins: Option<&dyn PluginEffectHost>,
+    ) -> RenderResult<Frame> {
         let region = PixelRect::full(display.target.width, display.target.height);
-        render_pixels(display, region, true, true)
+        render_pixels(display, region, true, true, plugins)
     }
 
     /// Render only the pixels inside `region`.
@@ -75,6 +87,15 @@ impl CpuRenderer {
     /// contributes exactly as it does to the full render while the final
     /// compositing canvas only touches region pixels.
     pub fn render_region(display: &DisplayList, region: PixelRect) -> RenderResult<Frame> {
+        Self::render_region_with_plugins(display, region, None)
+    }
+
+    /// Render only the pixels inside region with an optional plugin host.
+    pub fn render_region_with_plugins(
+        display: &DisplayList,
+        region: PixelRect,
+        plugins: Option<&dyn PluginEffectHost>,
+    ) -> RenderResult<Frame> {
         if region.is_empty() {
             return Err(RenderError::invalid("render region must not be empty"));
         }
@@ -89,7 +110,7 @@ impl CpuRenderer {
                 display.target.height
             )));
         }
-        render_pixels(display, region, true, true)
+        render_pixels(display, region, true, true, plugins)
     }
 }
 
@@ -144,11 +165,17 @@ fn render_pixels(
     region: PixelRect,
     allow_effects: bool,
     bounded_effects: bool,
+    plugins: Option<&dyn PluginEffectHost>,
 ) -> RenderResult<Frame> {
     let width = display.target.width;
     let height = display.target.height;
     if width == 0 || height == 0 {
         return Err(RenderError::invalid("render target must not be empty"));
+    }
+    if display.has_plugin_effects() && plugins.is_none() {
+        return Err(RenderError::invalid(
+            "display list contains plugin effects but no plugin host was provided",
+        ));
     }
     if region.is_empty()
         || region.right() > width
@@ -169,7 +196,15 @@ fn render_pixels(
         [background.r, background.g, background.b, background.a],
     )?;
     for layer in &display.layers {
-        paint_layer(layer, &mut canvas, 0, allow_effects, bounded_effects);
+        paint_layer(
+            layer,
+            &mut canvas,
+            0,
+            allow_effects,
+            bounded_effects,
+            display.frame_index,
+            plugins,
+        )?;
     }
 
     let mut frame = Frame::new(region.width, region.height)?;
@@ -231,10 +266,11 @@ fn layer_pre_clip_bounds(
         _ => raw_content_bounds(layer, target_w, target_h),
     };
     if let LayerBounds::Bounded(rect) = bounds {
-        if !layer.effects.is_empty() {
-            bounds = LayerBounds::Bounded(effect_region_bounds(
-                rect,
-                &layer.effects,
+        if !layer.effects.is_empty() || !layer.plugin_effects.is_empty() {
+            let expanded = effect_region_bounds(rect, &layer.effects, target_w, target_h);
+            bounds = LayerBounds::Bounded(plugin_effect_region_bounds(
+                expanded,
+                &layer.plugin_effects,
                 target_w,
                 target_h,
             ));
@@ -266,6 +302,7 @@ fn layer_bounds(layer: &Layer, depth: usize, target_w: u32, target_h: u32) -> La
 
 fn subtree_has_effects(layer: &Layer) -> bool {
     !layer.effects.is_empty()
+        || !layer.plugin_effects.is_empty()
         || matches!(&layer.content, LayerContent::Group(children) if children.iter().any(subtree_has_effects))
 }
 
@@ -478,6 +515,25 @@ fn effect_region_bounds(
     bounds
 }
 
+/// Expand a bounded pixel region by each plugin effect's target-pixel
+/// padding in declaration order, clamped to the render target.
+fn plugin_effect_region_bounds(
+    mut bounds: PixelRect,
+    plugin_effects: &[LayerPluginEffect],
+    target_w: u32,
+    target_h: u32,
+) -> PixelRect {
+    for effect in plugin_effects {
+        bounds = expand_pixel_rect(
+            bounds,
+            plugin_effect_padding_pixels(effect.padding),
+            target_w,
+            target_h,
+        );
+    }
+    bounds
+}
+
 #[cfg(test)]
 std::thread_local! {
     static EFFECT_REGIONS: std::cell::RefCell<Vec<PixelRect>> =
@@ -494,20 +550,26 @@ fn take_effect_regions_for_test() -> Vec<PixelRect> {
     EFFECT_REGIONS.with(|regions| regions.borrow_mut().drain(..).collect())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_layer(
     layer: &Layer,
     canvas: &mut Canvas,
     depth: usize,
     allow_effects: bool,
     bounded_effects: bool,
-) {
+    frame_index: u64,
+    plugins: Option<&dyn PluginEffectHost>,
+) -> RenderResult<()> {
     if !layer.visible || depth > MAX_GROUP_DEPTH {
-        return;
+        return Ok(());
     }
     if !layer.opacity.is_finite() || layer.opacity <= 0.0 {
-        return;
+        return Ok(());
     }
     let opacity = layer.opacity.clamp(0.0, 1.0);
+    let has_native_effects = !layer.effects.is_empty();
+    let has_plugin_effects = !layer.plugin_effects.is_empty();
+    let has_effects = has_native_effects || has_plugin_effects;
 
     // A paint group with default opacity/blend and no clip or effects is
     // equivalent to painting its children directly (compositing is
@@ -515,34 +577,42 @@ fn paint_layer(
     let is_group = matches!(layer.content, LayerContent::Group(_));
     let flatten = is_group
         && layer.effects.is_empty()
+        && layer.plugin_effects.is_empty()
         && layer.masks.is_empty()
         && layer.clip.is_none()
         && layer.blend == BlendMode::Normal
         && (layer.opacity - 1.0).abs() <= 1.0e-4;
-    let offscreen =
-        !layer.effects.is_empty() || !layer.masks.is_empty() || (is_group && !flatten);
+    let offscreen = has_effects || !layer.masks.is_empty() || (is_group && !flatten);
     if !offscreen {
         match &layer.content {
             LayerContent::Group(children) => {
                 for child in children {
-                    paint_layer(child, canvas, depth + 1, allow_effects, bounded_effects);
+                    paint_layer(
+                        child,
+                        canvas,
+                        depth + 1,
+                        allow_effects,
+                        bounded_effects,
+                        frame_index,
+                        plugins,
+                    )?;
                 }
             }
             _ => paint_content(layer, canvas, opacity),
         }
-        return;
+        return Ok(());
     }
     // Region renders now allow effects; this guard remains for callers that
     // explicitly disable effect evaluation (used by full-target reference
     // checks in tests).
-    if !allow_effects && !layer.effects.is_empty() {
-        return;
+    if !allow_effects && has_effects {
+        return Ok(());
     }
 
     let bounded_support =
-        if bounded_effects && allow_effects && !layer.effects.is_empty() {
+        if bounded_effects && allow_effects && has_effects {
             match layer_pre_clip_bounds(layer, depth, canvas.target_width, canvas.target_height) {
-                LayerBounds::Empty => return,
+                LayerBounds::Empty => return Ok(()),
                 LayerBounds::Bounded(region) => Some(region),
                 LayerBounds::FullTarget => None,
             }
@@ -550,17 +620,23 @@ fn paint_layer(
             None
         };
     let scratch_region = match bounded_support {
-        Some(region) => extend_effect_scratch_region(
-            region,
-            canvas.target_width,
-            canvas.target_height,
-        ),
+        Some(region) => {
+            if has_native_effects {
+                extend_effect_scratch_region(
+                    region,
+                    canvas.target_width,
+                    canvas.target_height,
+                )
+            } else {
+                region
+            }
+        }
         None => {
             // Full-target bounded effect evaluation needs the whole target
             // even when the final compositing canvas is a requested sub-region
             // (nested effect groups can propagate box-blur tails to the
             // target's right/bottom edges).
-            if bounded_effects && allow_effects && !layer.effects.is_empty() {
+            if bounded_effects && allow_effects && has_effects {
                 PixelRect::full(canvas.target_width, canvas.target_height)
             } else {
                 canvas.region
@@ -568,14 +644,19 @@ fn paint_layer(
         }
     };
     let mut scratch =
-        match Canvas::blank(scratch_region, canvas.target_width, canvas.target_height) {
-            Ok(scratch) => scratch,
-            Err(_) => return,
-        };
+        Canvas::blank(scratch_region, canvas.target_width, canvas.target_height)?;
     match &layer.content {
         LayerContent::Group(children) => {
             for child in children {
-                paint_layer(child, &mut scratch, depth + 1, allow_effects, bounded_effects);
+                paint_layer(
+                    child,
+                    &mut scratch,
+                    depth + 1,
+                    allow_effects,
+                    bounded_effects,
+                    frame_index,
+                    plugins,
+                )?;
             }
         }
         _ => paint_content(layer, &mut scratch, 1.0),
@@ -583,11 +664,13 @@ fn paint_layer(
     if !layer.masks.is_empty() {
         apply_masks(&mut scratch, &layer.masks);
     }
-    if !layer.effects.is_empty() {
+    if has_effects {
         #[cfg(test)]
         if bounded_effects {
             record_effect_region(scratch.region);
         }
+    }
+    if has_native_effects {
         scratch.pixels = apply_effects(
             scratch.pixels,
             &layer.effects,
@@ -596,12 +679,112 @@ fn paint_layer(
             canvas.target_height,
         );
     }
+    if has_plugin_effects {
+        apply_plugin_effects(
+            &mut scratch,
+            &layer.plugin_effects,
+            &layer.id,
+            frame_index,
+            plugins,
+        )?;
+    }
     match bounded_support {
         Some(support) => {
             composite_offscreen_bounded(canvas, &scratch, layer, opacity, support);
         }
         None => composite_offscreen(canvas, &scratch, layer, opacity),
     }
+    Ok(())
+}
+
+/// Convert the straight-alpha linear scratch region to the sRGB premultiplied
+/// RGBA8 frame handed to plugin hosts.
+fn scratch_to_plugin_frame(scratch: &Canvas) -> RenderResult<Frame> {
+    let mut frame = Frame::new(scratch.region.width, scratch.region.height)?;
+    for (destination, source) in frame.pixels_mut().chunks_exact_mut(4).zip(&scratch.pixels) {
+        let alpha = if source[3].is_finite() {
+            source[3].clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let red = if source[0].is_finite() {
+            source[0].clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let green = if source[1].is_finite() {
+            source[1].clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let blue = if source[2].is_finite() {
+            source[2].clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let rgba = Color::new(red * alpha, green * alpha, blue * alpha, alpha).to_srgba8();
+        destination.copy_from_slice(&rgba);
+    }
+    Ok(frame)
+}
+
+/// Convert a host-returned sRGB premultiplied RGBA8 frame back into the
+/// straight-alpha linear scratch representation used by compositing.
+fn plugin_frame_to_scratch(frame: &Frame) -> Vec<[f32; 4]> {
+    let mut pixels = Vec::with_capacity(frame.pixels().len() / 4);
+    for chunk in frame.pixels().chunks_exact(4) {
+        let color = Color::from_srgba8(chunk[0], chunk[1], chunk[2], chunk[3]);
+        let alpha = color.a.clamp(0.0, 1.0);
+        if alpha <= 1.0e-5 {
+            pixels.push([0.0, 0.0, 0.0, 0.0]);
+        } else {
+            pixels.push([
+                (color.r / alpha).clamp(0.0, 1.0),
+                (color.g / alpha).clamp(0.0, 1.0),
+                (color.b / alpha).clamp(0.0, 1.0),
+                alpha,
+            ]);
+        }
+    }
+    pixels
+}
+
+fn apply_plugin_effects(
+    scratch: &mut Canvas,
+    effects: &[LayerPluginEffect],
+    node: &ninocut_core::NodeId,
+    frame_index: u64,
+    plugins: Option<&dyn PluginEffectHost>,
+) -> RenderResult<()> {
+    if effects.is_empty() {
+        return Ok(());
+    }
+    let Some(host) = plugins else {
+        return Err(RenderError::invalid(format!(
+            "node `{node}` has plugin effects but no plugin host was provided"
+        )));
+    };
+    for (effect_index, effect) in effects.iter().enumerate() {
+        let frame = scratch_to_plugin_frame(scratch)?;
+        let context = PluginEffectContext {
+            node: node.clone(),
+            effect_index,
+            frame_index,
+        };
+        let output = host.apply(effect, &context, &frame)?;
+        if output.width() != frame.width() || output.height() != frame.height() {
+            return Err(RenderError::invalid(format!(
+                "plugin effect `{}` on node `{node}` (index {effect_index}) returned {}x{}, expected {}x{}",
+                effect.plugin,
+                output.width(),
+                output.height(),
+                frame.width(),
+                frame.height()
+            )));
+        }
+        scratch.pixels = plugin_frame_to_scratch(&output);
+    }
+    Ok(())
 }
 
 /// Paint one non-group layer (no effects) into `canvas`.
@@ -1132,8 +1315,22 @@ fn composite_offscreen_bounded(
     }
     let mut left = support.x.max(target.region.x);
     let mut top = support.y.max(target.region.y);
-    let mut right = target.region.right();
-    let mut bottom = target.region.bottom();
+    // Native blur/shadow tails extend one column/row past the bounded support
+    // and clamp into the remaining right/bottom target. Plugin-only scratch
+    // regions are exactly the support rectangle and must not replicate their
+    // edge pixels across the rest of the target.
+    let source_tail_x = source.region.right() > support.right();
+    let source_tail_y = source.region.bottom() > support.bottom();
+    let mut right = if source_tail_x {
+        target.region.right()
+    } else {
+        target.region.right().min(support.right())
+    };
+    let mut bottom = if source_tail_y {
+        target.region.bottom()
+    } else {
+        target.region.bottom().min(support.bottom())
+    };
     if let Some(clip) = layer.clip {
         match pixel_bounds_in_target(clip, target.target_width, target.target_height) {
             Some(clip_bounds) => {
@@ -1766,13 +1963,16 @@ fn sample_image(image: &LinearImage, bounds: Rect, local_x: f32, local_y: f32) -
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::sync::Arc;
 
     use ninocut_core::{BlendMode, Color, NodeId, Rect, Transform};
 
     use super::CpuRenderer;
-    use crate::display::{DisplayList, Layer, LayerEffect};
-    use crate::Frame;
+    use crate::display::{DisplayList, Layer, LayerEffect, LayerPluginEffect};
+    use crate::{
+        Backend, Frame, PluginEffectContext, PluginEffectHost, RenderError, RenderResult, Renderer,
+    };
 
     fn id(value: &str) -> NodeId {
         NodeId::new(value).unwrap()
@@ -2905,7 +3105,7 @@ mod tests {
 
     fn full_target_reference(display: &DisplayList) -> Frame {
         let region = crate::PixelRect::full(display.target.width, display.target.height);
-        super::render_pixels(display, region, true, false).unwrap()
+        super::render_pixels(display, region, true, false, None).unwrap()
     }
 
     fn assert_bounded_matches_reference(display: &DisplayList, label: &str) {
@@ -3303,5 +3503,218 @@ mod tests {
         assert_bounded_matches_reference(&list, "huge_nan_radii");
         let regions = super::take_effect_regions_for_test();
         assert_eq!(regions, vec![crate::PixelRect::new(0, 0, 64, 64)]);
+    }
+
+    struct RecordingHost {
+        calls: RefCell<Vec<(NodeId, usize, u64, u32, u32)>>,
+    }
+
+    impl RecordingHost {
+        fn new() -> Self {
+            Self {
+                calls: RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl PluginEffectHost for RecordingHost {
+        fn apply(
+            &self,
+            _effect: &LayerPluginEffect,
+            context: &PluginEffectContext,
+            frame: &Frame,
+        ) -> RenderResult<Frame> {
+            self.calls.borrow_mut().push((
+                context.node.clone(),
+                context.effect_index,
+                context.frame_index,
+                frame.width(),
+                frame.height(),
+            ));
+            let mut output = frame.clone();
+            for pixel in output.pixels_mut().chunks_exact_mut(4) {
+                if pixel[3] > 0 {
+                    pixel[0] = 0;
+                }
+            }
+            Ok(output)
+        }
+    }
+
+    struct FillHost {
+        calls: RefCell<Vec<(u32, u32)>>,
+    }
+
+    impl FillHost {
+        fn new() -> Self {
+            Self {
+                calls: RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl PluginEffectHost for FillHost {
+        fn apply(
+            &self,
+            _effect: &LayerPluginEffect,
+            _context: &PluginEffectContext,
+            frame: &Frame,
+        ) -> RenderResult<Frame> {
+            self.calls.borrow_mut().push((frame.width(), frame.height()));
+            let mut output = frame.clone();
+            for pixel in output.pixels_mut().chunks_exact_mut(4) {
+                pixel.copy_from_slice(&[255, 0, 255, 255]);
+            }
+            Ok(output)
+        }
+    }
+
+    struct WrongSizeHost;
+
+    impl PluginEffectHost for WrongSizeHost {
+        fn apply(
+            &self,
+            _effect: &LayerPluginEffect,
+            _context: &PluginEffectContext,
+            _frame: &Frame,
+        ) -> RenderResult<Frame> {
+            Frame::new(1, 1)
+        }
+    }
+
+    fn plugin_effect(plugin: &str, padding: f32) -> LayerPluginEffect {
+        LayerPluginEffect {
+            plugin: plugin.to_owned(),
+            params: serde_json::json!({}),
+            padding,
+        }
+    }
+
+    #[test]
+    fn plugin_effect_only_affects_its_own_layer_and_reports_context() {
+        let host = RecordingHost::new();
+        let layer = Layer::solid(
+            id("left"),
+            Rect::new(0.0, 0.0, 2.0, 2.0),
+            opaque(255, 0, 0),
+        )
+        .with_plugin_effect(plugin_effect("com.example.tint", 0.0));
+        let list = DisplayList::new(4, 4)
+            .with_frame_index(7)
+            .with_layer(layer)
+            .with_layer(Layer::solid(
+                id("right"),
+                Rect::new(2.0, 0.0, 2.0, 2.0),
+                opaque(0, 255, 0),
+            ));
+        let frame = Renderer::new(Backend::Cpu)
+            .unwrap()
+            .render_with_plugins(&list, Some(&host))
+            .unwrap();
+        assert_eq!(frame.pixel(0, 0), Some([0, 0, 0, 255]));
+        assert_eq!(frame.pixel(1, 1), Some([0, 0, 0, 255]));
+        assert_eq!(frame.pixel(2, 0), Some([0, 255, 0, 255]));
+        assert_eq!(frame.pixel(3, 3), Some([0, 0, 0, 0]));
+        let calls = host.calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0], (id("left"), 0, 7, 2, 2));
+    }
+
+    #[test]
+    fn plugin_effect_padding_expands_the_bounded_region_without_repainting_outside() {
+        let host = FillHost::new();
+        let list = DisplayList::new(6, 6).with_layer(
+            Layer::solid(id("box"), Rect::new(1.0, 1.0, 2.0, 2.0), opaque(255, 0, 0))
+                .with_plugin_effect(plugin_effect("com.example.fill", 1.0)),
+        );
+        let frame = Renderer::new(Backend::Cpu)
+            .unwrap()
+            .render_with_plugins(&list, Some(&host))
+            .unwrap();
+        assert_eq!(frame.pixel(0, 0), Some([255, 0, 255, 255]));
+        assert_eq!(frame.pixel(3, 3), Some([255, 0, 255, 255]));
+        assert_eq!(frame.pixel(4, 4), Some([0, 0, 0, 0]));
+        assert_eq!(frame.pixel(1, 1), Some([255, 0, 255, 255]));
+        assert_eq!(host.calls.borrow().as_slice(), &[(4, 4)]);
+    }
+
+    #[test]
+    fn plugin_effects_on_groups_and_nested_groups_apply_to_composed_content() {
+        let host = RecordingHost::new();
+        let red = Layer::solid(id("red"), Rect::new(0.0, 0.0, 2.0, 2.0), opaque(255, 0, 0));
+        let green = Layer::solid(id("green"), Rect::new(2.0, 0.0, 2.0, 2.0), opaque(0, 255, 0));
+        let inner = Layer::group(id("inner"), vec![red, green])
+            .with_plugin_effect(plugin_effect("com.example.inner", 0.0));
+        let outer = Layer::group(id("outer"), vec![inner])
+            .with_plugin_effect(plugin_effect("com.example.outer", 0.0));
+        let list = DisplayList::new(4, 4).with_layer(outer);
+        let frame = CpuRenderer::render_with_plugins(&list, Some(&host)).unwrap();
+        assert_eq!(frame.pixel(0, 0), Some([0, 0, 0, 255]));
+        assert_eq!(frame.pixel(2, 0), Some([0, 255, 0, 255]));
+        let calls = host.calls.borrow();
+        assert_eq!(calls.len(), 2);
+        // Inner group effect runs on the composed children bounds (4x2); the
+        // outer group effect runs on the full target scratch (4x4).
+        assert_eq!(calls[0], (id("inner"), 0, 0, 4, 2));
+        assert_eq!(calls[1], (id("outer"), 0, 0, 4, 4));
+    }
+
+    #[test]
+    fn plugin_effects_require_a_host_and_reject_wrong_dimensions() {
+        let list = DisplayList::new(4, 4).with_layer(
+            Layer::solid(id("box"), Rect::new(0.0, 0.0, 2.0, 2.0), Color::WHITE)
+                .with_plugin_effect(plugin_effect("com.example.tint", 0.0)),
+        );
+        for error in [
+            CpuRenderer::render(&list).unwrap_err(),
+            Renderer::new(Backend::Cpu)
+                .unwrap()
+                .render(&list)
+                .unwrap_err(),
+        ] {
+            match error {
+                RenderError::Invalid(message) => assert!(message.contains("no plugin host"), "{message}"),
+                other => panic!("expected RenderError::Invalid, got {other:?}"),
+            }
+        }
+        let error = CpuRenderer::render_with_plugins(&list, Some(&WrongSizeHost)).unwrap_err();
+        match error {
+            RenderError::Invalid(message) => {
+                assert!(message.contains("expected 2x2"), "{message}");
+                assert!(message.contains("returned"), "{message}");
+            }
+            other => panic!("expected RenderError::Invalid, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn plugin_effect_region_render_is_byte_identical_to_full_crop() {
+        let list = DisplayList::new(14, 12)
+            .with_background(Color::BLACK)
+            .with_layer(
+                Layer::solid(id("box"), Rect::new(2.0, 2.0, 4.0, 4.0), opaque(255, 0, 0))
+                    .with_plugin_effect(plugin_effect("com.example.fill", 2.0)),
+            );
+        let renderer = Renderer::new(Backend::Cpu).unwrap();
+        let full = renderer
+            .render_with_plugins(&list, Some(&FillHost::new()))
+            .unwrap();
+        assert_eq!(full.pixel(8, 8), Some([0, 0, 0, 255]));
+        let region = renderer
+            .render_region_with_plugins(&list, Rect::new(0.0, 0.0, 12.0, 10.0), Some(&FillHost::new()))
+            .unwrap();
+        assert_eq!(region.width(), 12);
+        assert_eq!(region.height(), 10);
+        for y in 0..10 {
+            for x in 0..12 {
+                assert_eq!(
+                    region.pixel(x, y),
+                    full.pixel(x, y),
+                    "region mismatch at {x},{y}"
+                );
+            }
+        }
+        assert_eq!(region.pixel(0, 0), Some([255, 0, 255, 255]));
+        assert_eq!(region.pixel(8, 0), Some([0, 0, 0, 255]));
     }
 }

@@ -9,8 +9,19 @@ Runs on pull requests (`opened`, `synchronize`, `reopened`), pushes to `main`,
 manual dispatch, and the weekly schedule.
 
 1. **Linux check and tests** (`ubuntu-latest`, timeout 60 min)
+   - installs Mesa lavapipe software Vulkan (`mesa-vulkan-drivers`,
+     `libvulkan1`, `vulkan-tools`), lists `/usr/share/vulkan/icd.d`, and
+     verifies the Vulkan ICD/adapter with `vulkaninfo --summary`
+   - sets `NINOCUT_REQUIRE_GPU=1` so GPU tests fail loudly when adapter/device
+     creation fails instead of skipping
    - `cargo check --workspace --all-targets`
-   - `cargo test --workspace` (GPU runtime tests skip when no adapter exists)
+   - `cargo test --workspace` (GPU runtime tests skip locally without an
+     adapter; on CI they run on lavapipe)
+   - dedicated required-adapter smoke tests:
+     `cargo test -p ninocut-render gpu_required_adapter_smoke -- --nocapture`
+     and `cargo test -p ninocut-3d gpu_required_adapter_smoke -- --nocapture`
+     (print the chosen adapter; exercises the 2D region/GPU and 3D GPU
+     renderers, including real 3D visibility counters)
 2. **Linux portability** (`ubuntu-22.04`, timeout 45 min)
    - release build of `ninocut` on Ubuntu 22.04 to pin the GLIBC 2.35
      baseline

@@ -129,7 +129,7 @@ ninocut audio analyze .\whoosh.wav --session-id <ID> --json
   clamps ±1, speed ≠ 1 is skipped with `timeline_audio_speed`. Audio assets may
   be WAV/MP3/FLAC/Ogg Opus/Vorbis.
 - `audio analyze <FILE>` accepts WAV, MP3, FLAC (including extended
-  8/16/24-bit 1-8 ch), Ogg Opus/Vorbis, and HE-AAC ADTS plus decoded audio
+  8/16/24/32-bit 1-8 ch), Ogg Opus/Vorbis, and HE-AAC ADTS plus decoded audio
   streams from MP4, AVI, WebM, and Matroska containers. It reports sample
   rate/channels/duration, peak/RMS dBFS, integrated LUFS (BS.1770-style gated;
   null if <400 ms or silent), clipped sample count, and clipping flag.

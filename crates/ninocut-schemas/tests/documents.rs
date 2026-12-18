@@ -137,6 +137,12 @@ fn fixture_scene() -> Scene {
         width: 3.0,
     });
     rect.effects.push(Effect::Blur { radius: 2.0 });
+    rect.plugin_effects.push(ninocut_scene::PluginEffect {
+        plugin: "com.example.tint".to_string(),
+        params: json!({"amount": 0.5}),
+        enabled: true,
+        padding: 4.0,
+    });
     scene.add_node(rect).expect("rect");
 
     let mut ellipse = Node::new(
@@ -598,6 +604,8 @@ fn fixture_manifest() -> PluginManifest {
         effect: EffectMetadata {
             name: "Blur".to_string(),
             description: "Gaussian blur".to_string(),
+            media: ninocut_plugins::manifest::EffectMedia::Image,
+            state_bytes: 0,
             params: vec![EffectParam {
                 name: "radius".to_string(),
                 param_type: "float".to_string(),
@@ -961,6 +969,75 @@ fn plugin_suite_documents_validate() {
         parsed.plugins[1].resolved_asset().expect("default asset"),
         "com.example.contrast.wasm"
     );
+}
+
+#[test]
+fn plugin_v3_state_bytes_schema_validation() {
+    let v3_manifest = |state: Option<Value>| {
+        let mut effect = json!({
+            "name": "Stateful Effect",
+            "media": "image"
+        });
+        if let Some(state) = state {
+            effect["state_bytes"] = state;
+        }
+        json!({
+            "schema": "ninocut.plugin/v3",
+            "id": "com.example.stateful",
+            "name": "Stateful Effect",
+            "type": "effect",
+            "effect": effect
+        })
+    };
+    validate("plugin-manifest-v3", &v3_manifest(None));
+    validate("plugin-manifest-v3", &v3_manifest(Some(json!(0))));
+    validate("plugin-manifest-v3", &v3_manifest(Some(json!(64))));
+    validate("plugin-manifest-v3", &v3_manifest(Some(json!(1_048_576))));
+    assert!(
+        validate_document("plugin-manifest-v3", &v3_manifest(Some(json!(-1)))).is_err()
+    );
+    assert!(validate_document(
+        "plugin-manifest-v3",
+        &v3_manifest(Some(json!(1_048_577)))
+    )
+    .is_err());
+    assert!(
+        validate_document("plugin-manifest-v3", &v3_manifest(Some(json!("4")))).is_err()
+    );
+    let audio_state = json!({
+        "schema": "ninocut.plugin/v3",
+        "id": "com.example.audiostate",
+        "name": "Audio State",
+        "type": "effect",
+        "effect": {
+            "name": "Audio State",
+            "media": "audio",
+            "state_bytes": 16
+        }
+    });
+    validate("plugin-manifest-v3", &audio_state);
+    let suite = json!({
+        "schema": "ninocut.plugin-suite/v1",
+        "name": "State Suite",
+        "plugins": [
+            { "manifest": v3_manifest(Some(json!(16))) }
+        ]
+    });
+    validate("plugin-suite", &suite);
+    let mut suite_bad = suite.clone();
+    suite_bad["plugins"][0]["manifest"]["effect"]["state_bytes"] = json!(1_048_577);
+    assert!(validate_document("plugin-suite", &suite_bad).is_err());
+    let v2_with_state = json!({
+        "schema": "ninocut.plugin/v2",
+        "id": "com.example.legacy",
+        "name": "Legacy",
+        "type": "effect",
+        "effect": {
+            "name": "Legacy",
+            "state_bytes": 4
+        }
+    });
+    assert!(validate_document("plugin-manifest", &v2_with_state).is_err());
 }
 
 #[test]

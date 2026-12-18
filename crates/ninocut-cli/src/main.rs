@@ -8,6 +8,7 @@ mod evidence;
 mod github_install;
 mod otio_import;
 mod output;
+mod plugin_host;
 mod process_launch;
 mod resource_runtime;
 mod session;
@@ -48,13 +49,14 @@ use ninocut_install::{
 use ninocut_update::{plan_from_layout, SystemProcessBoundary, UpdateRequest, Updater};
 use ninocut_plugins::{
     EffectFrameContext, EffectNamedInput, EffectNamedInputData, EffectParams, InputRole,
-    InstalledPlugin, MarketplaceClient, MarketplaceConfig, MarketplaceError, PluginError,
-    PluginManifest, PluginRegistry,
+    InstalledPlugin, MarketplaceClient, MarketplaceConfig, MarketplaceError, OutputDimensions,
+    PluginError, PluginManifest, PluginRegistry,
 };
 use ninocut_render::Backend;
 use ninocut_scene::{NodeKind, Scene, SceneSnapshot};
 use ninocut_verify::{compare, FrameImage, VerifyError};
 use output::Output;
+use plugin_host::CliPluginHost;
 
 fn main() -> ExitCode {
     if let Some(code) = session_watcher::maybe_run() {
@@ -835,6 +837,10 @@ fn capabilities() -> Vec<Capability> {
         "node.effect.update",
         "node.effect.remove",
         "node.effect.list",
+        "node.plugin-effect.add",
+        "node.plugin-effect.update",
+        "node.plugin-effect.remove",
+        "node.plugin-effect.list",
         "node.mask.add",
         "node.mask.update",
         "node.mask.remove",
@@ -905,6 +911,7 @@ fn capabilities() -> Vec<Capability> {
         "audio.compose",
         "audio.instruments",
         "audio.master",
+        "audio.effect",
     ];
 
     fn walk(
@@ -1118,9 +1125,14 @@ pub(crate) fn extended_audio_to_buffer(
             .iter()
             .map(|sample| (*sample >> 8) as i16)
             .collect(),
+        32 => audio
+            .samples_interleaved_i32
+            .iter()
+            .map(|sample| (*sample >> 16) as i16)
+            .collect(),
         other => {
             return Err(ninocut_codec::CodecError::Unsupported(format!(
-                "audio bit depth {other} is not 8, 16, or 24"
+                "audio bit depth {other} is not 8, 16, 24, or 32"
             )));
         }
     };
@@ -1134,9 +1146,10 @@ pub(crate) fn extended_audio_to_f32(
         8 => 128.0f32,
         16 => 32768.0f32,
         24 => 8_388_608.0f32,
+        32 => 2_147_483_648.0f32,
         other => {
             return Err(ninocut_codec::CodecError::Unsupported(format!(
-                "audio bit depth {other} is not 8, 16, or 24"
+                "audio bit depth {other} is not 8, 16, 24, or 32"
             )));
         }
     };
@@ -2130,19 +2143,29 @@ fn audio_sample_frames(audio: &ninocut_codec::AudioBuffer) -> u64 {
     (audio.samples().len() / channels) as u64
 }
 
-fn codec_software_codecs() -> Vec<&'static str> {
-    vec![
-        "png", "apng", "gif", "webp", "jpeg", "vp8", "vp9", "av1", "h264", "hevc", "prores",
-        "theora", "pcm", "mp3", "flac", "aac", "he-aac", "opus", "vorbis",
-    ]
-}
-
 fn codec_hardware_payload() -> serde_json::Value {
+    let probe = ninocut_codec::probe_hardware();
+    let backends: Vec<serde_json::Value> = probe
+        .backends
+        .iter()
+        .map(|backend| {
+            serde_json::json!({
+                "id": backend.id,
+                "name": backend.name,
+                "platform": backend.platform,
+                "codecs": backend.codecs.iter().map(|codec| codec.as_str()).collect::<Vec<_>>(),
+                "available": backend.available,
+                "probe_detail": backend.probe_detail,
+            })
+        })
+        .collect();
     serde_json::json!({
-        "available": false,
-        "supported": false,
-        "reason": "no cross-platform pure-Rust hardware codec backend is bundled; software codecs are deterministic and remain available",
-        "software_codecs": codec_software_codecs(),
+        "available": probe.available,
+        "supported": probe.supported,
+        "reason": probe.reason,
+        "backends": backends,
+        "extension_point": "Implement ninocut_codec::hardware::HardwareBackend and register it in the compile-time backend registry in crates/ninocut-codec/src/hardware.rs; hardware probes are deterministic and side-effect-free, and software codecs provide the fallback.",
+        "software_codecs": probe.software_codecs,
     })
 }
 
@@ -2267,8 +2290,8 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "extensions": ["wav"],
                 "encode": true,
                 "decode": true,
-                "notes": "Canonical PCM16 RIFF/WAVE audio for codec conversion, audio analyze/synth/compose/master, and render --audio; codec flac also reads/writes extended PCM WAV at 8/16/24-bit, 1-8 channels, 8-192 kHz.",
-                "limits": {"bit_depth": 16, "mode": "PCM", "extended_bit_depth": "8/16/24 via codec flac", "channels": "1..=8"}
+                "notes": "Canonical PCM16 RIFF/WAVE audio for codec conversion, audio analyze/synth/compose/master, and render --audio; codec flac also reads/writes extended PCM WAV at 8/16/24/32-bit, 1-8 channels, 8-192 kHz.",
+                "limits": {"bit_depth": 16, "mode": "PCM", "extended_bit_depth": "8/16/24/32 via codec flac", "channels": "1..=8"}
             },
             {
                 "name": "mp3",
@@ -2287,8 +2310,8 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "extensions": ["flac"],
                 "encode": true,
                 "decode": true,
-                "notes": "Lossless deterministic FLAC preserving samples exactly; legacy PCM16 mono/stereo 8-96 kHz plus extended 8/16/24-bit, 1-8 channels, 8-192 kHz via extended APIs.",
-                "limits": {"bit_depth": "8/16/24", "sample_rate": "8000..=192000", "channels": "1..=8", "legacy_bit_depth": 16, "legacy_sample_rate": "8000..=96000", "legacy_channels": "mono/stereo", "max_bytes": 268435456, "max_pcm_samples": 32000000}
+                "notes": "Lossless deterministic FLAC preserving samples exactly; legacy PCM16 mono/stereo 8-96 kHz plus extended 8/16/24/32-bit, 1-8 channels, 8-192 kHz via extended APIs (8-24-bit at <=96 kHz uses flacenc, 32-bit and >96 kHz use pure-Rust rusty_flac).",
+                "limits": {"bit_depth": "8/16/24/32", "sample_rate": "8000..=192000", "channels": "1..=8", "legacy_bit_depth": 16, "legacy_sample_rate": "8000..=96000", "legacy_channels": "mono/stereo", "max_bytes": 268435456, "max_pcm_samples": 32000000}
             },
             {
                 "name": "ogg-opus",
@@ -2307,7 +2330,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "extensions": ["ogg"],
                 "encode": true,
                 "decode": true,
-                "notes": "Pure-Rust Vorbis encode (mono/stereo, 8-192 kHz, quality 0..=100, CLI 1..=100 default 80) and Symphonia decode (1-8 channels at source rate, gapless, bounded); Ogg multi-logical-stream API exposes per-stream decode and CLI selects the first logical stream.",
+                "notes": "Pure-Rust Vorbis encode (mono/stereo, 8-192 kHz, quality 0..=100, CLI 1..=100 default 80; >2-channel encode is not exposed by the encoder crate) and Symphonia decode (1-8 channels at source rate, gapless, bounded); Ogg multi-logical-stream API exposes per-stream decode and CLI codec ogg selects streams with --stream INDEX or --serial U32 (default first stream).",
                 "limits": {"max_bytes": 268435456, "max_pages": 2000000, "max_packets": 1000000, "max_packet_bytes": 67108864, "max_pcm_samples": 64000000, "max_duration_seconds": 3600, "channels": "mono/stereo encode; 1..=8 decode", "quality": "0..=100 (CLI 1..=100)"}
             },
             {
@@ -2317,7 +2340,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "extensions": ["ivf"],
                 "encode": true,
                 "decode": true,
-                "notes": "Pure-Rust VP8 IVF encode/decode (vp8-encoder/vp8-decoder), BT.709 limited 8-bit 4:2:0 opaque, exact rational fps, visible crop; deterministic. Not a render output or engine asset extension.",
+                "notes": "Pure-Rust VP8 IVF encode/decode (vp8-encoder/vp8-decoder), BT.709 limited 8-bit 4:2:0 opaque, exact rational fps, visible crop; deterministic. Supported as render .ivf default output (--video-codec vp8) and as scene Video/timeline .ivf assets.",
                 "limits": {"max_frames": 100000, "max_side": 16384, "max_pixels_per_frame": 67108864, "max_encoded_bytes": 536870912, "max_decoded_bytes": 1073741824, "quality": "1..=100"}
             },
             {
@@ -2327,7 +2350,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "extensions": ["ivf"],
                 "encode": true,
                 "decode": true,
-                "notes": "Pure-Rust rav1e AV1 IVF encode (single-threaded low-latency constant quantizer, 8-bit 4:2:0) and rav1d pure-Rust decode via isolated FFI adapter; opaque, exact rational fps; deterministic. Not a render output or engine asset extension.",
+                "notes": "Pure-Rust rav1e AV1 IVF encode (single-threaded low-latency constant quantizer, 8-bit 4:2:0) and rav1d pure-Rust decode via isolated FFI adapter; opaque, exact rational fps; deterministic. Supported as render .ivf output with --video-codec av1 and as scene Video/timeline .ivf assets.",
                 "limits": {"max_frames": 100000, "max_side": 16384, "max_pixels_per_frame": 67108864, "max_encoded_bytes": 536870912, "max_decoded_bytes": 1073741824, "quality": "1..=100"}
             },
             {
@@ -2337,7 +2360,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "extensions": ["hevc", "h265"],
                 "encode": true,
                 "decode": true,
-                "notes": "Pure-Rust HEVC Main-profile 8-bit 4:2:0 Annex-B encode/decode; odd dimensions carried in SEI NINOCUT-HEVCDIM1; keyint 60; deterministic. Not a render output or engine asset extension.",
+                "notes": "Pure-Rust HEVC Main-profile 8-bit 4:2:0 Annex-B encode/decode; odd dimensions carried in SEI NINOCUT-HEVCDIM1; keyint 60; deterministic. Supported as silent render .hevc output and as scene Video/timeline .hevc assets.",
                 "limits": {"max_frames": 100000, "max_side": 16384, "max_nals": 2000000, "max_bytes": 1073741824, "quality": "1..=100"}
             },
             {
@@ -2347,7 +2370,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "extensions": ["mov"],
                 "encode": true,
                 "decode": true,
-                "notes": "Pure-Rust ProRes in a bounded single-video-track QuickTime MOV; profiles proxy/lt/standard/422/422hq/4444/4444xq; 4:2:2 10-bit opaque for 422 profiles, 4:4:4 10-bit with alpha for 4444/4444XQ; deterministic. Not a render output or engine asset extension.",
+                "notes": "Pure-Rust ProRes in a bounded single-video-track QuickTime MOV; profiles proxy/lt/standard/422/422hq/4444/4444xq; 4:2:2 10-bit opaque for 422 profiles, 4:4:4 10-bit with alpha for 4444/4444XQ; deterministic. Supported as silent render .mov output using the 422hq profile and as scene Video/timeline .mov assets.",
                 "limits": {"max_frames": 100000, "max_side": 16384, "max_bytes": 1073741824, "max_boxes": 100000, "max_entries": 1000000, "profiles": ["proxy", "lt", "standard", "422", "422hq", "4444", "4444xq"]}
             },
             {
@@ -2357,7 +2380,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "extensions": ["ogv"],
                 "encode": true,
                 "decode": true,
-                "notes": "Pure-Rust Ogg Theora .ogv encode/decode with bounded Ogg muxer/demuxer, fixed serial, 8-bit 4:2:0 opaque encode and 4:2:0 decode only; keyint 30; deterministic. Not a render output or engine asset extension.",
+                "notes": "Pure-Rust Ogg Theora .ogv encode/decode with bounded Ogg muxer/demuxer, fixed serial, 8-bit 4:2:0 opaque encode and 4:2:0 decode only; keyint 30; deterministic. Supported as silent render .ogv output and as scene Video/timeline .ogv assets.",
                 "limits": {"max_frames": 100000, "max_side": 16384, "max_bytes": 1073741824, "max_pages": 2000000, "max_packets": 100064, "quality": "1..=100"}
             },
             {
@@ -2371,7 +2394,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "limits": {"max_coded_bytes": 268435456, "max_pcm_samples": 64000000, "max_frames": 1000000, "channels": "mono/stereo", "sample_rates": "SBR 16000..=96000", "bitrate_kbps": "8..=192"}
             }
         ],
-        "render_outputs": ["png", "mp4", "webm", "gif", "webp", "jpg", "jpeg"],
+        "render_outputs": ["png", "mp4", "webm", "gif", "webp", "jpg", "jpeg", "mov", "ogv", "ivf", "hevc"],
         "limits": {
             "cli_media_bytes": 2_147_483_648u64,
             "codec_input_bytes": 268435456,
@@ -2386,9 +2409,9 @@ fn codec_capabilities_payload() -> serde_json::Value {
         "hardware_acceleration": hardware,
         "notes": [
             "All codec primitives are pure Rust (rav1d AV1 decode isolated FFI adapter only), deterministic, offline-first, and bounded; malformed input returns typed errors.",
-            "Render output format is selected by extension: .png (one frame), .jpg/.jpeg (JPEG still, one frame), .mp4 (H.264/AAC or PCM), .webm (VP9/Opus), .gif (animated, silent, loop forever), .webp (lossless still, one frame).",
+            "Render output format is selected by extension: .png (one frame), .jpg/.jpeg (JPEG still, one frame), .mp4 (H.264/AAC or PCM), .webm (VP9/Opus), .mov (silent ProRes 422 HQ), .ogv (silent Ogg Theora), .ivf (silent VP8 by default or AV1 with --video-codec av1), .hevc (silent HEVC Annex-B), .gif (animated, silent, loop forever), .webp (lossless still, one frame).",
             "Multi-frame GIF/WebP image assets store all frames/timing and animate deterministically in image nodes and timeline image clips; Ogg Opus/Vorbis audio is accepted in timeline mixing, audio analyze, and asset imports; audio analyze also accepts extended FLAC and HE-AAC ADTS files.",
-            "Codec filesystem inputs and outputs are contained in the active session folder; outputs are written atomically. No hardware codec backend is bundled; software codecs remain deterministic."
+            "Codec filesystem inputs and outputs are contained in the active session folder; outputs are written atomically. No hardware codec backend is bundled; probe_hardware reports backends honestly and software codecs remain deterministic fallbacks."
         ]
     })
 }
@@ -2449,9 +2472,30 @@ fn dispatch_codec_hardware(output: Output) -> Result<(), ErrorInfo> {
         output.success("codec.hardware", &payload)
     } else {
         println!(
-            "hardware codec acceleration: unavailable (supported=false)"
+            "hardware codec acceleration: {} (supported={})",
+            if payload["available"].as_bool() == Some(true) { "available" } else { "unavailable" },
+            if payload["supported"].as_bool() == Some(true) { "true" } else { "false" }
         );
         println!("reason: {}", payload["reason"].as_str().unwrap_or(""));
+        if let Some(backends) = payload["backends"].as_array() {
+            for backend in backends {
+                println!(
+                    "backend {}: platform={} available={} codecs={} ({})",
+                    backend["id"].as_str().unwrap_or("?"),
+                    backend["platform"].as_str().unwrap_or("?"),
+                    backend["available"].as_bool() == Some(true),
+                    backend["codecs"]
+                        .as_array()
+                        .map(|items| items
+                            .iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(","))
+                        .unwrap_or_default(),
+                    backend["probe_detail"].as_str().unwrap_or("")
+                );
+            }
+        }
         println!(
             "software codecs: {}",
             payload["software_codecs"]
@@ -3462,11 +3506,15 @@ fn dispatch_codec(
             output: output_path,
             quality,
             codec,
+            stream,
+            serial,
         } => dispatch_codec_ogg(
             input,
             output_path,
             quality,
             &codec,
+            stream,
+            serial,
             &record,
             session_id_value,
             output,
@@ -3938,6 +3986,7 @@ fn media_info_json(info: &ninocut_codec::MediaInfo) -> serde_json::Value {
         "audio_duration_ms": info.audio_duration_ms,
         "video_codec": info.video_codec.as_deref(),
         "audio_codec": info.audio_codec.as_deref(),
+        "stream_count": info.stream_count,
     })
 }
 
@@ -4106,15 +4155,66 @@ fn dispatch_codec_jpeg(
     }
 }
 
+fn detect_ogg_stream_codec(bytes: &[u8], serial: u32) -> Option<&'static str> {
+    let mut offset = 0usize;
+    while offset + 27 <= bytes.len() {
+        if &bytes[offset..offset + 4] != b"OggS" {
+            return None;
+        }
+        let header_type = bytes[offset + 5];
+        let page_serial = u32::from_le_bytes([
+            bytes[offset + 14],
+            bytes[offset + 15],
+            bytes[offset + 16],
+            bytes[offset + 17],
+        ]);
+        let segments = usize::from(bytes[offset + 26]);
+        let table_end = offset
+            .checked_add(27)
+            .and_then(|value| value.checked_add(segments))?;
+        if table_end > bytes.len() {
+            return None;
+        }
+        let mut payload_len = 0usize;
+        for segment in 0..segments {
+            payload_len = payload_len.checked_add(usize::from(bytes[offset + 27 + segment]))?;
+        }
+        let page_end = table_end.checked_add(payload_len)?;
+        if page_end > bytes.len() {
+            return None;
+        }
+        if page_serial == serial && header_type & 0x02 != 0 {
+            let payload = &bytes[table_end..page_end];
+            if payload.starts_with(b"OpusHead") {
+                return Some("opus");
+            }
+            if payload.len() >= 7 && payload[0] == 1 && &payload[1..7] == b"vorbis" {
+                return Some("vorbis");
+            }
+            return None;
+        }
+        offset = page_end;
+    }
+    None
+}
+
 fn dispatch_codec_ogg(
     input: PathBuf,
     output_path: PathBuf,
     quality: u8,
     codec: &str,
+    stream: Option<u32>,
+    serial: Option<u32>,
     record: &session::SessionRecord,
     session_id: &str,
     output: Output,
 ) -> Result<(), ErrorInfo> {
+    if stream.is_some() && serial.is_some() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "--stream and --serial are mutually exclusive",
+        ));
+    }
     let input = session::ensure_within(&record.folder, &input)?;
     let destination = session::ensure_within(&record.folder, &output_path)?;
     let input_extension = path_extension_lower(&input);
@@ -4122,6 +4222,12 @@ fn dispatch_codec_ogg(
     let requested_codec = codec.to_ascii_lowercase();
     match (input_extension.as_str(), output_extension.as_str()) {
         ("wav", "ogg" | "opus") => {
+            if stream.is_some() || serial.is_some() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "codec ogg --stream/--serial are only supported when decoding Ogg to WAV",
+                ));
+            }
             if requested_codec == "vorbis" && output_extension != "ogg" {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
@@ -4181,8 +4287,58 @@ fn dispatch_codec_ogg(
         }
         ("ogg" | "opus", "wav") => {
             let raw = read_codec_input(&input, "Ogg input")?;
-            let codec_label = detect_ogg_codec(&raw).unwrap_or("unknown");
-            let audio = decode_ogg_first_stream(&raw).map_err(codec_error)?;
+            let serials = ninocut_codec::ogg_stream_serials(&raw).map_err(codec_error)?;
+            let (selected_index, selected_serial) = match (stream, serial) {
+                (Some(index), None) => {
+                    let position = usize::try_from(index).map_err(|_| {
+                        ErrorInfo::new(
+                            ErrorCode::NotFound,
+                            format!("Ogg stream index {index} is out of range"),
+                        )
+                    })?;
+                    let selected = serials.get(position).copied().ok_or_else(|| {
+                        ErrorInfo::new(
+                            ErrorCode::NotFound,
+                            format!(
+                                "Ogg stream index {index} is out of range; file has {} logical stream(s)",
+                                serials.len()
+                            ),
+                        )
+                    })?;
+                    (position, selected)
+                }
+                (None, Some(wanted)) => {
+                    let position = serials.iter().position(|value| *value == wanted).ok_or_else(|| {
+                        ErrorInfo::new(
+                            ErrorCode::NotFound,
+                            format!(
+                                "Ogg stream serial {wanted} was not found; available serials: {}",
+                                serials
+                                    .iter()
+                                    .map(ToString::to_string)
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            ),
+                        )
+                    })?;
+                    (position, wanted)
+                }
+                (None, None) => {
+                    let selected = serials.first().copied().ok_or_else(|| {
+                        ErrorInfo::new(
+                            ErrorCode::NotFound,
+                            "Ogg file contains no logical streams",
+                        )
+                    })?;
+                    (0, selected)
+                }
+                (Some(_), Some(_)) => unreachable!("mutual exclusion checked above"),
+            };
+            let codec_label = detect_ogg_stream_codec(&raw, selected_serial)
+                .or_else(|| detect_ogg_codec(&raw))
+                .unwrap_or("unknown");
+            let audio =
+                ninocut_codec::decode_ogg_stream(&raw, selected_serial).map_err(codec_error)?;
             let frames = audio_sample_frames(&audio);
             let encoded = ninocut_codec::encode_wav_pcm16(&audio).map_err(codec_error)?;
             write_output_atomically(&destination, &encoded, "wav")?;
@@ -4191,6 +4347,9 @@ fn dispatch_codec_ogg(
                 "output": destination.display().to_string(),
                 "direction": "decode",
                 "codec": codec_label,
+                "serial": selected_serial,
+                "stream_index": selected_index,
+                "stream_count": serials.len(),
                 "sample_rate": audio.sample_rate(),
                 "channels": audio.channels(),
                 "frames": frames,
@@ -4201,10 +4360,12 @@ fn dispatch_codec_ogg(
                 output.success("codec.ogg", &payload)
             } else {
                 println!(
-                    "decode Ogg {} audio {} -> {} ({} Hz, {} ch, {} frames, {} bytes)",
+                    "decode Ogg {} audio {} -> {} (stream {} serial {}, {} Hz, {} ch, {} frames, {} bytes)",
                     codec_label,
                     input.display(),
                     destination.display(),
+                    selected_index,
+                    selected_serial,
                     audio.sample_rate(),
                     audio.channels(),
                     frames,
@@ -4862,14 +5023,16 @@ fn dispatch_project(
                 ),
                 None => None,
             };
+            let plugin_host = load_cli_plugin_host(&input.scene, frame_rate, 1)?;
             let export = renderer
-                .export_html_frame_with_timeline(
+                .export_html_frame_with_timeline_with_plugins(
                     &input.scene,
                     assets,
                     &input.html_states,
                     &overlays,
                     HtmlFrameExportOptions::new(frame, frame_rate),
                     timeline_metadata.as_ref(),
+                    plugin_host_ref(plugin_host.as_ref()),
                 )
                 .map_err(engine_error)?;
             let html = export.html;
@@ -6341,11 +6504,20 @@ fn load_effect_extra_inputs(
 fn effect_output_frame(
     source: &ninocut_render::Frame,
     output: ninocut_plugins::EffectOutput,
+    allow_custom_dimensions: bool,
 ) -> Result<ninocut_render::Frame, ErrorInfo> {
-    if output.width != source.width() || output.height != source.height() {
+    if !allow_custom_dimensions
+        && (output.width != source.width() || output.height != source.height())
+    {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidState,
-            "effect changed the frame dimensions",
+            format!(
+                "effect changed the frame dimensions from {}x{} to {}x{}; custom output requires a v3 manifest with effect.output.dimensions = \"custom\"",
+                source.width(),
+                source.height(),
+                output.width,
+                output.height
+            ),
         ));
     }
     if output.format != ninocut_plugins::OUTPUT_FORMAT_RGBA8
@@ -6360,11 +6532,147 @@ fn effect_output_frame(
         .map_err(render_error)
 }
 
+fn audio_effect_host_error(context: &str, error: ninocut_plugins::HostError) -> ErrorInfo {
+    let code = match &error {
+        ninocut_plugins::HostError::WrongMedia { .. }
+        | ninocut_plugins::HostError::InvalidInput(_) => ErrorCode::InvalidArgument,
+        _ => ErrorCode::InvalidState,
+    };
+    ErrorInfo::new(code, format!("{context}: {error}"))
+}
+
+pub(crate) struct AudioEffect {
+    effect: ninocut_plugins::WasmEffect,
+    params: Vec<u8>,
+    limits: ninocut_plugins::EffectLimits,
+}
+
+impl AudioEffect {
+    pub(crate) fn load(
+        plugin: &str,
+        params_arg: &str,
+        preset: &str,
+    ) -> Result<Self, ErrorInfo> {
+        let registry = PluginRegistry::new(plugin_root()).map_err(plugin_error)?;
+        let installed = registry.get(plugin).map_err(plugin_error)?;
+        let manifest = installed.manifest.clone();
+        if manifest.effect.media != ninocut_plugins::EffectMedia::Audio {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "plugin `{plugin}` is a {} effect, not an audio effect; audio effects require ninocut.plugin/v3 with effect.media = \"audio\"",
+                    manifest.effect.media.as_str()
+                ),
+            ));
+        }
+        let preset = if preset.is_empty() { None } else { Some(preset) };
+        let params = manifest
+            .compile_params(params_arg.trim(), preset)
+            .map_err(|error| ErrorInfo::new(ErrorCode::InvalidArgument, error.to_string()))?;
+        let params_bytes = params.bytes_at(0);
+        let host = ninocut_plugins::WasmHost::new(ninocut_plugins::EffectLimits::default())
+            .map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::InvalidState,
+                    format!("audio effect host: {error}"),
+                )
+            })?;
+        let limits = host.limits().clone();
+        let effect = host
+            .load(&installed)
+            .map_err(|error| audio_effect_host_error("load audio effect", error))?;
+        if effect.media() != ninocut_plugins::EffectMedia::Audio {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("plugin `{plugin}` did not load as an audio effect"),
+            ));
+        }
+        Ok(Self {
+            effect,
+            params: params_bytes,
+            limits,
+        })
+    }
+
+    pub(crate) fn plugin_id(&self) -> &str {
+        self.effect.plugin_id()
+    }
+
+    pub(crate) fn apply(
+        &mut self,
+        sample_rate: u32,
+        channels: u32,
+        interleaved: &[f32],
+    ) -> Result<ninocut_plugins::AudioEffectOutput, ErrorInfo> {
+        if !(8_000..=192_000).contains(&sample_rate) {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("audio effect sample rate must be 8000..=192000 Hz, got {sample_rate}"),
+            ));
+        }
+        if channels == 0 || channels > 8 {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("audio effect supports 1..=8 channels, got {channels}"),
+            ));
+        }
+        if interleaved.is_empty() {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                "audio effect input must contain at least one frame",
+            ));
+        }
+        let channels_usize = channels as usize;
+        if interleaved.len() % channels_usize != 0 {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "audio effect input has {} samples, which is not a multiple of {channels} channels",
+                    interleaved.len()
+                ),
+            ));
+        }
+        if interleaved.len() > self.limits.max_audio_samples {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "audio input has {} samples, above the {} sample limit",
+                    interleaved.len(),
+                    self.limits.max_audio_samples
+                ),
+            ));
+        }
+        let bytes = interleaved.len().checked_mul(4).ok_or_else(|| {
+            ErrorInfo::new(ErrorCode::InvalidArgument, "audio input byte size overflow")
+        })?;
+        if bytes > self.limits.max_input_bytes || bytes > self.limits.max_output_bytes {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "audio input of {bytes} bytes exceeds the audio effect buffer limit (input {}, output {})",
+                    self.limits.max_input_bytes, self.limits.max_output_bytes
+                ),
+            ));
+        }
+        let Self { effect, params, .. } = self;
+        let input = ninocut_plugins::AudioEffectInput {
+            sample_rate,
+            channels,
+            interleaved,
+            params: params.as_slice(),
+        };
+        effect
+            .run_audio(&input)
+            .map_err(|error| audio_effect_host_error("audio effect failed", error))
+    }
+}
+
 struct PostEffect {
     manifest: PluginManifest,
     effect: ninocut_plugins::WasmEffect,
     params: PostEffectParams,
     extra_inputs: Vec<LoadedEffectInput>,
+    allow_custom_dimensions: bool,
 }
 
 impl PostEffect {
@@ -6379,6 +6687,12 @@ impl PostEffect {
         let manifest = installed.manifest.clone();
         let params = compile_effect_params(&manifest, params_arg, preset)?;
         let loaded_inputs = load_effect_extra_inputs(&manifest, extra_inputs)?;
+        let allow_custom_dimensions = manifest.is_abi_v2()
+            && manifest
+                .effect
+                .output
+                .as_ref()
+                .is_some_and(|output| output.dimensions == OutputDimensions::Custom);
         let host = ninocut_plugins::WasmHost::new(ninocut_plugins::EffectLimits::default())
             .map_err(|error| {
                 ErrorInfo::new(ErrorCode::InvalidState, format!("effect host: {error}"))
@@ -6391,6 +6705,7 @@ impl PostEffect {
             effect,
             params,
             extra_inputs: loaded_inputs,
+            allow_custom_dimensions,
         })
     }
 
@@ -6404,6 +6719,7 @@ impl PostEffect {
         next: Option<&ninocut_render::Frame>,
     ) -> Result<ninocut_render::Frame, ErrorInfo> {
         let params_bytes = self.params.bytes_at(frame_index);
+        let allow_custom_dimensions = self.allow_custom_dimensions;
         let abi_v2 = self.manifest.is_abi_v2();
         if abi_v2
             != (self.effect.abi_version() == ninocut_plugins::EFFECT_ABI_VERSION_V2)
@@ -6476,7 +6792,7 @@ impl PostEffect {
             let output = self.effect.run_v2(&input).map_err(|error| {
                 ErrorInfo::new(ErrorCode::InvalidState, format!("effect failed: {error}"))
             })?;
-            effect_output_frame(frame, output)
+            effect_output_frame(frame, output, allow_custom_dimensions)
         } else {
             let input = ninocut_plugins::EffectInput {
                 width: frame.width(),
@@ -6487,11 +6803,15 @@ impl PostEffect {
             let output = self.effect.run(&input).map_err(|error| {
                 ErrorInfo::new(ErrorCode::InvalidState, format!("effect failed: {error}"))
             })?;
-            effect_output_frame(frame, output)
+            effect_output_frame(frame, output, allow_custom_dimensions)
         }
     }
 }
 
+/// Applies an effect sequentially over raw source-sized frames. Temporal
+/// neighbor inputs always come from the raw `frames` slice (source
+/// dimensions); only returned output frames may use custom dimensions. All
+/// output frames must share identical dimensions.
 fn apply_post_effect_frames(
     effect: Option<&mut PostEffect>,
     frames: Vec<ninocut_render::Frame>,
@@ -6503,6 +6823,7 @@ fn apply_post_effect_frames(
         return Ok(frames);
     };
     let mut output = Vec::with_capacity(frames.len());
+    let mut output_dimensions: Option<(u32, u32)> = None;
     for index in 0..frames.len() {
         let previous = if index > 0 {
             Some(&frames[index - 1])
@@ -6515,14 +6836,29 @@ fn apply_post_effect_frames(
             None
         };
         let frame_index = start.saturating_add(index as u64);
-        output.push(effect.apply(
+        let applied = effect.apply(
             &frames[index],
             frame_index,
             frame_rate,
             duration_frames,
             previous,
             next,
-        )?);
+        )?;
+        if let Some((width, height)) = output_dimensions {
+            if applied.width() != width || applied.height() != height {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidState,
+                    format!(
+                        "effect produced varying output dimensions at frame {frame_index}: {}x{}, expected {width}x{height}; all final frames must share identical dimensions",
+                        applied.width(),
+                        applied.height()
+                    ),
+                ));
+            }
+        } else {
+            output_dimensions = Some((applied.width(), applied.height()));
+        }
+        output.push(applied);
     }
     Ok(output)
 }
@@ -6572,12 +6908,23 @@ struct EncodingSummary {
     audio_bitrate_mapping: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct RenderAudioPluginSummary {
+    plugin_id: String,
+    frames: u32,
+    channels: u32,
+    sample_rate: u32,
+    fuel_used: u64,
+}
+
 #[derive(Debug, Serialize)]
 struct RenderAudioSummary {
     source: String,
     analysis: AudioAnalysis,
     #[serde(skip_serializing_if = "Option::is_none")]
     analysis_before: Option<AudioAnalysis>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plugin: Option<RenderAudioPluginSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     normalization: Option<NormalizeReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -6596,6 +6943,10 @@ enum RenderOutputFormat {
     Gif,
     Webm,
     Webp,
+    Mov,
+    Ogv,
+    Ivf,
+    Hevc,
 }
 
 impl RenderOutputFormat {
@@ -6607,6 +6958,10 @@ impl RenderOutputFormat {
             "gif" => Some(Self::Gif),
             "webm" => Some(Self::Webm),
             "webp" => Some(Self::Webp),
+            "mov" => Some(Self::Mov),
+            "ogv" => Some(Self::Ogv),
+            "ivf" => Some(Self::Ivf),
+            "hevc" => Some(Self::Hevc),
             _ => None,
         }
     }
@@ -6619,10 +6974,14 @@ impl RenderOutputFormat {
             Self::Gif => "gif",
             Self::Webm => "webm",
             Self::Webp => "webp",
+            Self::Mov => "mov",
+            Self::Ogv => "ogv",
+            Self::Ivf => "ivf",
+            Self::Hevc => "hevc",
         }
     }
 
-    const fn video_codec(self) -> &'static str {
+    const fn default_video_codec(self) -> &'static str {
         match self {
             Self::Png => "png",
             Self::Jpeg => "jpeg",
@@ -6630,6 +6989,10 @@ impl RenderOutputFormat {
             Self::Gif => "gif",
             Self::Webm => "vp9",
             Self::Webp => "webp",
+            Self::Mov => "prores",
+            Self::Ogv => "theora",
+            Self::Ivf => "vp8",
+            Self::Hevc => "hevc",
         }
     }
 
@@ -6641,7 +7004,14 @@ impl RenderOutputFormat {
         match self {
             Self::Mp4 => Some("aac"),
             Self::Webm => Some("opus"),
-            Self::Png | Self::Jpeg | Self::Gif | Self::Webp => None,
+            Self::Png
+            | Self::Jpeg
+            | Self::Gif
+            | Self::Webp
+            | Self::Mov
+            | Self::Ogv
+            | Self::Ivf
+            | Self::Hevc => None,
         }
     }
 }
@@ -6661,6 +7031,10 @@ struct RenderAudioPlan {
     codec: Option<String>,
     normalize_audio: bool,
     mastering: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plugin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plugin_preset: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     target_lufs: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -6712,6 +7086,10 @@ struct RenderDryRunSummary {
     effect_preset: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     effect_inputs: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio_effect_plugin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio_effect_preset: Option<String>,
 }
 
 struct RenderPlan {
@@ -6721,6 +7099,7 @@ struct RenderPlan {
     frame_rate: FrameRate,
     output_path: PathBuf,
     format: RenderOutputFormat,
+    video_codec: &'static str,
     quality: String,
     width: u32,
     height: u32,
@@ -6743,6 +7122,9 @@ struct RenderPlan {
     effect_params: String,
     effect_preset: String,
     effect_inputs: Vec<String>,
+    audio_effect_plugin: Option<String>,
+    audio_effect_params: String,
+    audio_effect_preset: String,
 }
 
 fn dispatch_render(
@@ -6770,10 +7152,14 @@ fn dispatch_render(
             split,
             strict_warnings,
             video_quality,
+            video_codec,
             audio_bitrate,
             encoding_preset,
             normalize_audio,
             mastering,
+            audio_effect_plugin,
+            audio_effect_params,
+            audio_effect_preset,
             target_lufs,
             dry_run,
         } => render_start(
@@ -6795,10 +7181,14 @@ fn dispatch_render(
             split,
             strict_warnings,
             video_quality,
+            &video_codec,
             audio_bitrate,
             encoding_preset,
             normalize_audio,
             mastering,
+            audio_effect_plugin,
+            audio_effect_params,
+            audio_effect_preset,
             target_lufs,
             dry_run,
             session_id,
@@ -6858,6 +7248,7 @@ fn resolve_render_plan(
     split: Option<u32>,
     strict_warnings: bool,
     video_quality: Option<u8>,
+    video_codec: &str,
     audio_bitrate: Option<u16>,
     encoding_preset: Option<String>,
     normalize_audio: bool,
@@ -6867,6 +7258,9 @@ fn resolve_render_plan(
     effect_params: String,
     effect_preset: String,
     effect_inputs: Vec<String>,
+    audio_effect_plugin: Option<&str>,
+    audio_effect_params: String,
+    audio_effect_preset: String,
     session_id: Option<&str>,
 ) -> Result<RenderPlan, ErrorInfo> {
     if let Some(value) = video_quality {
@@ -6904,6 +7298,14 @@ fn resolve_render_plan(
         return Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             "--target-lufs requires --normalize-audio or --mastering",
+        ));
+    }
+    if audio_effect_plugin.is_none()
+        && (!audio_effect_params.trim().is_empty() || !audio_effect_preset.is_empty())
+    {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "--audio-effect-params/--audio-effect-preset require --audio-effect-plugin",
         ));
     }
     let target_lufs_value = target_lufs.unwrap_or(-14.0);
@@ -6974,10 +7376,35 @@ fn resolve_render_plan(
         ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!(
-                "unsupported output extension `{extension}`; use .png, .jpg, .jpeg, .mp4, .gif, .webm, or .webp"
+                "unsupported output extension `{extension}`; use .png, .jpg, .jpeg, .mp4, .gif, .webm, .webp, .mov, .ogv, .ivf, or .hevc"
             ),
         )
     })?;
+    let requested_video_codec = video_codec.trim().to_ascii_lowercase();
+    let resolved_video_codec = match requested_video_codec.as_str() {
+        "" | "auto" => format.default_video_codec(),
+        "vp8" | "av1" => {
+            if format != RenderOutputFormat::Ivf {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "--video-codec `{requested_video_codec}` is only supported for .ivf output; .{} uses {}",
+                        format.format_name(),
+                        format.default_video_codec()
+                    ),
+                ));
+            }
+            if requested_video_codec == "av1" { "av1" } else { "vp8" }
+        }
+        other => {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "unknown --video-codec `{other}`; use auto, vp8, or av1 (vp8/av1 are valid only for .ivf output)"
+                ),
+            ));
+        }
+    };
 
     let (start, end) = if let Some(clip_id) = clip.as_deref() {
         let Some(timeline) = input.timeline.as_ref() else {
@@ -7066,6 +7493,12 @@ fn resolve_render_plan(
                     "--mastering is not supported for PNG output; PNG is a silent still image",
                 ));
             }
+            if audio_effect_plugin.is_some() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "--audio-effect-plugin is not supported for PNG output; PNG is a silent still image",
+                ));
+            }
             if audio_bitrate.is_some() {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
@@ -7102,6 +7535,12 @@ fn resolve_render_plan(
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
                     "--mastering is not supported for JPEG output; JPEG is a silent still image",
+                ));
+            }
+            if audio_effect_plugin.is_some() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "--audio-effect-plugin is not supported for JPEG output; JPEG is a silent still image",
                 ));
             }
             if audio_bitrate.is_some() {
@@ -7142,6 +7581,12 @@ fn resolve_render_plan(
                     "--mastering is not supported for WebP output",
                 ));
             }
+            if audio_effect_plugin.is_some() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "--audio-effect-plugin is not supported for WebP output",
+                ));
+            }
             if audio_bitrate.is_some() {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
@@ -7155,39 +7600,67 @@ fn resolve_render_plan(
                 ));
             }
         }
-        RenderOutputFormat::Gif => {
+        RenderOutputFormat::Gif
+        | RenderOutputFormat::Mov
+        | RenderOutputFormat::Ogv
+        | RenderOutputFormat::Ivf
+        | RenderOutputFormat::Hevc => {
+            let (label, silent) = match format {
+                RenderOutputFormat::Gif => ("GIF", "GIF is silent"),
+                RenderOutputFormat::Mov => ("MOV", "MOV ProRes is silent"),
+                RenderOutputFormat::Ogv => ("OGV", "Ogg Theora is silent"),
+                RenderOutputFormat::Ivf => ("IVF", "IVF is silent"),
+                RenderOutputFormat::Hevc => ("HEVC", "HEVC is silent"),
+                _ => unreachable!("silent format match"),
+            };
             if audio.is_some() {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
-                    "--audio is not supported for GIF output; GIF is silent",
+                    format!("--audio is not supported for {label} output; {silent}"),
                 ));
             }
             if normalize_audio {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
-                    "--normalize-audio is not supported for GIF output; GIF is silent",
+                    format!("--normalize-audio is not supported for {label} output; {silent}"),
                 ));
             }
             if mastering {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
-                    "--mastering is not supported for GIF output; GIF is silent",
+                    format!("--mastering is not supported for {label} output; {silent}"),
+                ));
+            }
+            if audio_effect_plugin.is_some() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("--audio-effect-plugin is not supported for {label} output; {silent}"),
                 ));
             }
             if audio_bitrate.is_some() {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
-                    "--audio-bitrate is not supported for GIF output; GIF is silent",
+                    format!("--audio-bitrate is not supported for {label} output; {silent}"),
                 ));
             }
             if target_lufs.is_some() {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
-                    "--target-lufs is not supported for GIF output; GIF is silent",
+                    format!("--target-lufs is not supported for {label} output; {silent}"),
                 ));
             }
         }
         RenderOutputFormat::Mp4 | RenderOutputFormat::Webm => {
+            if let Some(plugin) = audio_effect_plugin {
+                if audio.is_none() && !timeline_has_audio(input.timeline.as_ref()) {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!(
+                            "--audio-effect-plugin `{plugin}` requires audio to be present (an --audio WAV or audible timeline audio clips)"
+                        ),
+                    ));
+                }
+            }
             if mastering && audio.is_none() && !timeline_has_audio(input.timeline.as_ref()) {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
@@ -7231,6 +7704,7 @@ fn resolve_render_plan(
         frame_rate,
         output_path,
         format,
+        video_codec: resolved_video_codec,
         quality,
         width,
         height,
@@ -7253,6 +7727,9 @@ fn resolve_render_plan(
         effect_params,
         effect_preset,
         effect_inputs,
+        audio_effect_plugin: audio_effect_plugin.map(str::to_string),
+        audio_effect_params,
+        audio_effect_preset,
     })
 }
 
@@ -7407,7 +7884,7 @@ fn opus_mapping_note(
 fn validate_explicit_audio_for_dry_run(
     path: &Path,
     format: RenderOutputFormat,
-) -> Result<(u16, u32), ErrorInfo> {
+) -> Result<(u16, u32, usize), ErrorInfo> {
     let bytes = std::fs::read(path)
         .map_err(|error| ErrorInfo::io("read external audio soundtrack", error))?;
     let audio = ninocut_codec::decode_wav_pcm16(&bytes).map_err(|error| {
@@ -7435,7 +7912,8 @@ fn validate_explicit_audio_for_dry_run(
             ),
         ));
     }
-    Ok((channels, audio.sample_rate()))
+    let frames = audio.samples().len() / usize::from(channels);
+    Ok((channels, audio.sample_rate(), frames))
 }
 
 fn timeline_has_audio(timeline: Option<&ninocut_anim::Timeline>) -> bool {
@@ -7454,6 +7932,7 @@ fn timeline_has_audio(timeline: Option<&ninocut_anim::Timeline>) -> bool {
 fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
     let renderer = select_renderer(&plan.backend)?;
     let (_, status) = load_fonts_result()?;
+    let _ = load_cli_plugin_host(&plan.input.scene, plan.frame_rate, plan.end - plan.start)?;
     if let Some(plugin) = plan.effect_plugin.as_deref() {
         let _effect = PostEffect::load(
             plugin,
@@ -7462,10 +7941,46 @@ fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
             &plan.effect_inputs,
         )?;
     }
+    if let Some(plugin) = plan.audio_effect_plugin.as_deref() {
+        let _effect = AudioEffect::load(
+            plugin,
+            &plan.audio_effect_params,
+            &plan.audio_effect_preset,
+        )?;
+    }
     let explicit_audio_info = match plan.audio.as_ref() {
         Some(path) => Some(validate_explicit_audio_for_dry_run(path, plan.format)?),
         None => None,
     };
+    if plan.audio_effect_plugin.is_some() {
+        if let Some((channels, sample_rate, frames)) = explicit_audio_info {
+            if !(8_000..=192_000).contains(&sample_rate) {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "audio effect input requires a sample rate in 8000..=192000 Hz, got {sample_rate} Hz"
+                    ),
+                ));
+            }
+            let limits = ninocut_plugins::EffectLimits::default();
+            let samples = frames.saturating_mul(usize::from(channels));
+            if samples == 0 {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "audio effect input must contain at least one frame",
+                ));
+            }
+            if samples > limits.max_audio_samples {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "audio input has {samples} samples, above the {} sample limit",
+                        limits.max_audio_samples
+                    ),
+                ));
+            }
+        }
+    }
     let timeline_audio = timeline_has_audio(plan.input.timeline.as_ref());
     let supports_audio = plan.format.supports_audio();
     let audio_source = if !supports_audio {
@@ -7484,7 +7999,7 @@ fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
     };
     let mut encoding = plan.encoding_summary.clone();
     if plan.format == RenderOutputFormat::Webm {
-        if let Some((channels, _sample_rate)) = explicit_audio_info {
+        if let Some((channels, _sample_rate, _frames)) = explicit_audio_info {
             let audio_quality = match plan.effective_audio_bitrate_kbps {
                 Some(kbps) => map_audio_bitrate_to_opus_quality(kbps, channels),
                 None => 80,
@@ -7507,6 +8022,9 @@ fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
         codec: audio_codec.clone(),
         normalize_audio: plan.normalize_audio,
         mastering: plan.mastering,
+        plugin: plan.audio_effect_plugin.clone(),
+        plugin_preset: (!plan.audio_effect_preset.is_empty())
+            .then(|| plan.audio_effect_preset.clone()),
         target_lufs: (plan.normalize_audio || plan.mastering).then_some(plan.target_lufs),
         bitrate_kbps: if audio_source == "none" {
             None
@@ -7536,7 +8054,7 @@ fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
         output: plan.output_path.display().to_string(),
         clip: plan.clip.clone(),
         format: plan.format.format_name().to_string(),
-        video_codec: plan.format.video_codec().to_string(),
+        video_codec: plan.video_codec.to_string(),
         audio_codec,
         width: plan.width,
         height: plan.height,
@@ -7562,6 +8080,9 @@ fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
         effect_plugin: plan.effect_plugin.clone(),
         effect_preset: (!plan.effect_preset.is_empty()).then(|| plan.effect_preset.clone()),
         effect_inputs: (!plan.effect_inputs.is_empty()).then(|| plan.effect_inputs.clone()),
+        audio_effect_plugin: plan.audio_effect_plugin.clone(),
+        audio_effect_preset: (!plan.audio_effect_preset.is_empty())
+            .then(|| plan.audio_effect_preset.clone()),
     };
     if output.is_json() {
         output.success("render.start", &summary)
@@ -7581,13 +8102,14 @@ fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
             summary.width, summary.height, summary.fps, summary.quality, summary.backend
         );
         println!(
-            "audio: source={} timeline_audio={} explicit={} normalize={} target_lufs={:?} bitrate_kbps={:?}",
+            "audio: source={} timeline_audio={} explicit={} normalize={} target_lufs={:?} bitrate_kbps={:?} plugin={}",
             summary.audio_plan.source,
             summary.audio_plan.timeline_audio,
             summary.audio_plan.explicit_audio.as_deref().unwrap_or("none"),
             summary.audio_plan.normalize_audio,
             summary.audio_plan.target_lufs,
-            summary.audio_plan.bitrate_kbps
+            summary.audio_plan.bitrate_kbps,
+            summary.audio_plan.plugin.as_deref().unwrap_or("none")
         );
         println!(
             "fonts: {} ({} face(s), {} family(ies))",
@@ -7628,10 +8150,14 @@ fn render_start(
     split: Option<u32>,
     strict_warnings: bool,
     video_quality: Option<u8>,
+    video_codec: &str,
     audio_bitrate: Option<u16>,
     encoding_preset: Option<String>,
     normalize_audio: bool,
     mastering: bool,
+    audio_effect_plugin: Option<String>,
+    audio_effect_params: String,
+    audio_effect_preset: String,
     target_lufs: Option<f32>,
     dry_run: bool,
     session_id: Option<&str>,
@@ -7652,6 +8178,7 @@ fn render_start(
         split,
         strict_warnings,
         video_quality,
+        video_codec,
         audio_bitrate,
         encoding_preset,
         normalize_audio,
@@ -7661,6 +8188,9 @@ fn render_start(
         effect_params,
         effect_preset,
         effect_inputs,
+        audio_effect_plugin.as_deref(),
+        audio_effect_params,
+        audio_effect_preset,
         session_id,
     )?;
     if dry_run {
@@ -7673,6 +8203,7 @@ fn render_start(
         frame_rate,
         output_path,
         format,
+        video_codec,
         width,
         height,
         start,
@@ -7694,6 +8225,9 @@ fn render_start(
         effect_params,
         effect_preset,
         effect_inputs,
+        audio_effect_plugin,
+        audio_effect_params,
+        audio_effect_preset,
         ..
     } = plan;
     let renderer = select_renderer(&backend)?;
@@ -7713,6 +8247,8 @@ fn render_start(
         .as_deref()
         .map(|plugin| PostEffect::load(plugin, &effect_params, &effect_preset, &effect_inputs))
         .transpose()?;
+    let plugin_host = load_cli_plugin_host(&input.scene, frame_rate, frame_count)?;
+    let plugins = plugin_host_ref(plugin_host.as_ref());
     if let Some(parent) = output_path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
@@ -7721,6 +8257,7 @@ fn render_start(
     }
     let mut split_report: Option<SplitReport> = None;
     let mut audio_summary: Option<RenderAudioSummary> = None;
+    let mut output_dimensions = (width, height);
 
     match format {
         RenderOutputFormat::Png => {
@@ -7732,6 +8269,7 @@ fn render_start(
                 frame_rate,
                 options,
                 &mut warnings,
+                plugins,
             )?;
             if strict_warnings {
                 strict_warnings_error(&warnings)?;
@@ -7742,6 +8280,7 @@ fn render_start(
                 }
                 None => rendered.frame,
             };
+            output_dimensions = (frame.width(), frame.height());
             frame.save_png(&output_path).map_err(render_error)?;
         }
         RenderOutputFormat::Jpeg => {
@@ -7753,6 +8292,7 @@ fn render_start(
                 frame_rate,
                 options,
                 &mut warnings,
+                plugins,
             )?;
             if strict_warnings {
                 strict_warnings_error(&warnings)?;
@@ -7763,6 +8303,7 @@ fn render_start(
                 }
                 None => rendered.frame,
             };
+            output_dimensions = (frame.width(), frame.height());
             let codec_frame = render_frame_to_codec(&frame, 0, "native JPEG export")?;
             let bytes = ninocut_codec::encode_jpeg(&codec_frame, effective_video_quality)
                 .map_err(|error| render_codec_error("native JPEG export", error))?;
@@ -7777,6 +8318,7 @@ fn render_start(
                 frame_rate,
                 options,
                 &mut warnings,
+                plugins,
             )?;
             if strict_warnings {
                 strict_warnings_error(&warnings)?;
@@ -7787,6 +8329,7 @@ fn render_start(
                 }
                 None => rendered.frame,
             };
+            output_dimensions = (frame.width(), frame.height());
             let codec_frame = render_frame_to_codec(&frame, 0, "native WebP export")?;
             let bytes = ninocut_codec::encode_webp(&codec_frame)
                 .map_err(|error| render_codec_error("native WebP export", error))?;
@@ -7824,6 +8367,7 @@ fn render_start(
                         frame_rate,
                         options,
                         &mut warnings,
+                        plugins,
                     )?;
                     frames.push(rendered.frame);
                     if let Some(limiter) = limiter.as_mut() {
@@ -7842,6 +8386,9 @@ fn render_start(
                 frame_rate,
                 frame_count,
             )?;
+            if let Some(frame) = frames.first() {
+                output_dimensions = (frame.width(), frame.height());
+            }
             let bytes = encode_render_gif_frames(&frames, frame_rate)?;
             write_output_atomically(&output_path, &bytes, "gif")?;
         }
@@ -7856,6 +8403,9 @@ fn render_start(
                 normalize_audio,
                 mastering,
                 target_lufs,
+                audio_effect_plugin.as_deref(),
+                &audio_effect_params,
+                &audio_effect_preset,
                 &mut warnings,
             )?;
             let mux_audio = prepared_audio.mux_path.clone();
@@ -7890,6 +8440,7 @@ fn render_start(
                         frame_rate,
                         options,
                         &mut warnings,
+                        plugins,
                     )?;
                     frames.push(rendered.frame);
                     if let Some(limiter) = limiter.as_mut() {
@@ -7908,6 +8459,9 @@ fn render_start(
                 frame_rate,
                 frame_count,
             )?;
+            if let Some(frame) = frames.first() {
+                output_dimensions = (frame.width(), frame.height());
+            }
             let bytes = encode_render_webm(
                 &frames,
                 frame_rate,
@@ -7918,6 +8472,114 @@ fn render_start(
             )?;
             write_output_atomically(&output_path, &bytes, "webm")?;
             audio_summary = prepared_audio.summary.take();
+        }
+        RenderOutputFormat::Mov
+        | RenderOutputFormat::Ogv
+        | RenderOutputFormat::Ivf
+        | RenderOutputFormat::Hevc => {
+            let frames = if let Some(jobs) = split {
+                let (report, frames) = render_split_frames(
+                    SplitRenderRequest {
+                        jobs,
+                        session_id: session_required(session_id)?,
+                        project: &project_file,
+                        start,
+                        end,
+                        backend: &backend,
+                        work_root: &session_record.folder,
+                        width,
+                        height,
+                        strict_warnings,
+                    },
+                    frame_rate,
+                    &mut warnings,
+                )?;
+                split_report = Some(report);
+                frames
+            } else {
+                let mut frames = Vec::new();
+                for frame_index in start..end {
+                    let frame_started = std::time::Instant::now();
+                    let rendered = render_timeline_frame(
+                        &renderer,
+                        &input,
+                        &mut media,
+                        frame_index,
+                        frame_rate,
+                        options,
+                        &mut warnings,
+                        plugins,
+                    )?;
+                    frames.push(rendered.frame);
+                    if let Some(limiter) = limiter.as_mut() {
+                        limiter.throttle_after_frame(&renderer, frame_started.elapsed())?;
+                    }
+                }
+                if strict_warnings {
+                    strict_warnings_error(&warnings)?;
+                }
+                frames
+            };
+            let frames = apply_post_effect_frames(
+                post_effect.as_mut(),
+                frames,
+                start,
+                frame_rate,
+                frame_count,
+            )?;
+            if let Some(frame) = frames.first() {
+                output_dimensions = (frame.width(), frame.height());
+            }
+            let context = match format {
+                RenderOutputFormat::Mov => "native MOV export",
+                RenderOutputFormat::Ogv => "native Ogg Theora export",
+                RenderOutputFormat::Ivf => "native IVF export",
+                RenderOutputFormat::Hevc => "native HEVC export",
+                _ => unreachable!("video export format mismatch"),
+            };
+            let codec_frames = render_frames_to_codec(&frames, context)?;
+            let bytes = match format {
+                RenderOutputFormat::Mov => ninocut_codec::encode_prores_mov(
+                    &codec_frames,
+                    frame_rate.numerator,
+                    frame_rate.denominator,
+                    ninocut_codec::ProResProfile::Hq,
+                ),
+                RenderOutputFormat::Ogv => ninocut_codec::encode_theora_ogv(
+                    &codec_frames,
+                    frame_rate.numerator,
+                    frame_rate.denominator,
+                    effective_video_quality,
+                ),
+                RenderOutputFormat::Ivf if video_codec == "av1" => ninocut_codec::encode_av1_ivf(
+                    &codec_frames,
+                    frame_rate.numerator,
+                    frame_rate.denominator,
+                    effective_video_quality,
+                ),
+                RenderOutputFormat::Ivf => ninocut_codec::encode_vp8_ivf(
+                    &codec_frames,
+                    frame_rate.numerator,
+                    frame_rate.denominator,
+                    effective_video_quality,
+                ),
+                RenderOutputFormat::Hevc => ninocut_codec::encode_hevc_annexb(
+                    &codec_frames,
+                    frame_rate.numerator,
+                    frame_rate.denominator,
+                    effective_video_quality,
+                ),
+                _ => unreachable!("video encoder format mismatch"),
+            }
+            .map_err(|error| render_codec_error(context, error))?;
+            let kind = match format {
+                RenderOutputFormat::Mov => "mov",
+                RenderOutputFormat::Ogv => "ogv",
+                RenderOutputFormat::Ivf => "ivf",
+                RenderOutputFormat::Hevc => "hevc",
+                _ => unreachable!("video output kind mismatch"),
+            };
+            write_output_atomically(&output_path, &bytes, kind)?;
         }
         RenderOutputFormat::Mp4 => {
             let mut prepared_audio = prepare_render_audio(
@@ -7930,6 +8592,9 @@ fn render_start(
                 normalize_audio,
                 mastering,
                 target_lufs,
+                audio_effect_plugin.as_deref(),
+                &audio_effect_params,
+                &audio_effect_preset,
                 &mut warnings,
             )?;
             let mux_audio = prepared_audio.mux_path.clone();
@@ -7973,6 +8638,7 @@ fn render_start(
                         frame_rate,
                         options,
                         &mut warnings,
+                        plugins,
                     )?;
                     frames.push(rendered.frame);
                     if let Some(limiter) = limiter.as_mut() {
@@ -7991,6 +8657,9 @@ fn render_start(
                 frame_rate,
                 frame_count,
             )?;
+            if let Some(frame) = frames.first() {
+                output_dimensions = (frame.width(), frame.height());
+            }
             encode_native_mp4_with_options(
                 &frames,
                 frame_rate,
@@ -8012,15 +8681,15 @@ fn render_start(
         output: output_path.display().to_string(),
         clip,
         frames: frame_count,
-        width,
-        height,
+        width: output_dimensions.0,
+        height: output_dimensions.1,
         fps: format!(
             "{}/{}",
             frame_rate.numerator, frame_rate.denominator
         ),
         backend: format!("{:?}", renderer.backend()).to_ascii_lowercase(),
         format: format.format_name().to_string(),
-        video_codec: format.video_codec().to_string(),
+        video_codec: video_codec.to_string(),
         audio_codec,
         dry_run: false,
         warnings,
@@ -8579,6 +9248,8 @@ fn dispatch_capture(
         height: Some(height),
         backend: renderer.backend(),
     };
+    let plugin_host = load_cli_plugin_host(scene, frame_rate, end - start)?;
+    let plugins = plugin_host_ref(plugin_host.as_ref());
     let mut files = Vec::new();
     let mut warnings = Vec::new();
     let mut media = MediaContext::from_input(&input);
@@ -8593,6 +9264,7 @@ fn dispatch_capture(
             frame_rate,
             options,
             &mut warnings,
+            plugins,
         )?;
         let path = output_directory.join(frame_file_name(frame_index));
         rendered.frame.save_png(&path).map_err(render_error)?;
@@ -8676,6 +9348,44 @@ fn write_temp_audio_wav(audio: &ninocut_codec::AudioBuffer) -> Result<TemporaryA
     Ok(TemporaryAudio::new(Some(path)))
 }
 
+fn apply_render_audio_effect(
+    effect: Option<&mut AudioEffect>,
+    samples: Vec<f32>,
+    sample_rate: u32,
+    channels: u16,
+) -> Result<(Vec<f32>, Option<RenderAudioPluginSummary>), ErrorInfo> {
+    let Some(effect) = effect else {
+        return Ok((samples, None));
+    };
+    let output = effect.apply(sample_rate, u32::from(channels), &samples)?;
+    let expected_frames = samples.len() / usize::from(channels).max(1);
+    if output.sample_rate != sample_rate
+        || output.channels != u32::from(channels)
+        || output.frames as usize != expected_frames
+        || output.interleaved.len() != samples.len()
+    {
+        return Err(ErrorInfo::new(
+            ErrorCode::Internal,
+            "audio effect plugin returned an inconsistent output shape",
+        ));
+    }
+    let summary = RenderAudioPluginSummary {
+        plugin_id: effect.plugin_id().to_string(),
+        frames: output.frames,
+        channels: output.channels,
+        sample_rate: output.sample_rate,
+        fuel_used: output.fuel_used,
+    };
+    Ok((output.interleaved, Some(summary)))
+}
+
+fn render_audio_plugin_missing() -> ErrorInfo {
+    ErrorInfo::new(
+        ErrorCode::InvalidArgument,
+        "--audio-effect-plugin requires audible render audio (an --audio WAV or timeline audio clips)",
+    )
+}
+
 fn prepare_render_audio(
     input: &LoadedInput,
     media: &mut MediaContext,
@@ -8686,8 +9396,20 @@ fn prepare_render_audio(
     normalize_audio: bool,
     mastering: bool,
     target_lufs: f32,
+    audio_effect_plugin: Option<&str>,
+    audio_effect_params: &str,
+    audio_effect_preset: &str,
     warnings: &mut Vec<RenderWarning>,
 ) -> Result<PreparedRenderAudio, ErrorInfo> {
+    let mut audio_effect = match audio_effect_plugin {
+        Some(plugin) => Some(AudioEffect::load(
+            plugin,
+            audio_effect_params,
+            audio_effect_preset,
+        )?),
+        None => None,
+    };
+    let audio_effect_required = audio_effect.is_some();
     if let Some(path) = external_audio {
         let bytes = std::fs::read(path)
             .map_err(|error| ErrorInfo::io("read external audio soundtrack", error))?;
@@ -8710,7 +9432,13 @@ fn prepare_render_audio(
             ));
         }
         let sample_rate = audio.sample_rate();
-        let original_f32 = pcm16_to_f32(audio.samples());
+        let decoded_f32 = pcm16_to_f32(audio.samples());
+        let (original_f32, plugin_summary) = apply_render_audio_effect(
+            audio_effect.as_mut(),
+            decoded_f32,
+            sample_rate,
+            channels,
+        )?;
         let mut analysis_before = None;
         let mut normalization = None;
         let mut mastering_report = None;
@@ -8763,6 +9491,22 @@ fn prepare_render_audio(
             normalization = Some(report);
             mux_path = temp.as_path().map(Path::to_path_buf);
             temporary = Some(temp);
+        } else if plugin_summary.is_some() {
+            let processed_pcm = f32_to_pcm16(&original_f32);
+            let processed_audio =
+                ninocut_codec::AudioBuffer::new(sample_rate, channels, processed_pcm).map_err(
+                    |error| {
+                        ErrorInfo::new(
+                            ErrorCode::Internal,
+                            format!("audio effect buffer: {error}"),
+                        )
+                    },
+                )?;
+            let temp = write_temp_audio_wav(&processed_audio)?;
+            let final_f32 = pcm16_to_f32(processed_audio.samples());
+            analysis = analyze_audio(&final_f32, sample_rate, channels).map_err(engine_error)?;
+            mux_path = temp.as_path().map(Path::to_path_buf);
+            temporary = Some(temp);
         } else {
             analysis = analyze_audio(&original_f32, sample_rate, channels).map_err(engine_error)?;
             mux_path = Some(path.to_path_buf());
@@ -8782,6 +9526,7 @@ fn prepare_render_audio(
             source: "file".to_string(),
             analysis,
             analysis_before,
+            plugin: plugin_summary,
             normalization,
             mastering: mastering_report,
             pre_clamp_peak: None,
@@ -8795,6 +9540,9 @@ fn prepare_render_audio(
     }
 
     let Some(timeline) = input.timeline.as_ref() else {
+        if audio_effect_required {
+            return Err(render_audio_plugin_missing());
+        }
         return Ok(PreparedRenderAudio {
             mux_path: None,
             temporary: None,
@@ -8804,6 +9552,9 @@ fn prepare_render_audio(
     let start_time = ninocut_core::Time::from_frames(start, frame_rate);
     let end_time = ninocut_core::Time::from_frames(end, frame_rate);
     if end_time.as_seconds() <= start_time.as_seconds() {
+        if audio_effect_required {
+            return Err(render_audio_plugin_missing());
+        }
         return Ok(PreparedRenderAudio {
             mux_path: None,
             temporary: None,
@@ -8865,6 +9616,9 @@ fn prepare_render_audio(
     };
     append_warnings(warnings, source_warnings);
     let Some(mix) = mix else {
+        if audio_effect_required {
+            return Err(render_audio_plugin_missing());
+        }
         return Ok(PreparedRenderAudio {
             mux_path: None,
             temporary: None,
@@ -8880,18 +9634,27 @@ fn prepare_render_audio(
     let pre_f32 = pcm16_to_f32(&pre_pcm);
     append_warnings(warnings, mix.warnings);
     if mixed_clips == 0 {
+        if audio_effect_required {
+            return Err(render_audio_plugin_missing());
+        }
         return Ok(PreparedRenderAudio {
             mux_path: None,
             temporary: None,
             summary: None,
         });
     }
+    let (source_f32, plugin_summary) = apply_render_audio_effect(
+        audio_effect.as_mut(),
+        pre_f32,
+        sample_rate,
+        channels,
+    )?;
     let mut analysis_before = None;
     let mut normalization = None;
     let mut mastering_report = None;
     let final_pcm = if mastering {
-        let before = analyze_audio(&pre_f32, sample_rate, channels).map_err(engine_error)?;
-        let mut working = pre_f32.clone();
+        let before = analyze_audio(&source_f32, sample_rate, channels).map_err(engine_error)?;
+        let mut working = source_f32.clone();
         let mut config = MasteringConfig::default();
         config.target_lufs = Some(target_lufs);
         let report = master_audio(&mut working, sample_rate, channels, &config)
@@ -8900,13 +9663,15 @@ fn prepare_render_audio(
         mastering_report = Some(report);
         f32_to_pcm16(&working)
     } else if normalize_audio {
-        let before = analyze_audio(&pre_f32, sample_rate, channels).map_err(engine_error)?;
-        let mut working = pre_f32.clone();
+        let before = analyze_audio(&source_f32, sample_rate, channels).map_err(engine_error)?;
+        let mut working = source_f32.clone();
         let report = normalize_to_lufs(&mut working, sample_rate, channels, target_lufs, -1.0)
             .map_err(engine_error)?;
         analysis_before = Some(before);
         normalization = Some(report);
         f32_to_pcm16(&working)
+    } else if plugin_summary.is_some() {
+        f32_to_pcm16(&source_f32)
     } else {
         pre_pcm
     };
@@ -8934,6 +9699,7 @@ fn prepare_render_audio(
         source: "timeline".to_string(),
         analysis,
         analysis_before,
+        plugin: plugin_summary,
         normalization,
         mastering: mastering_report,
         pre_clamp_peak: Some(pre_clamp_peak),
@@ -8976,6 +9742,7 @@ fn render_timeline_frame(
     frame_rate: FrameRate,
     options: RenderOptions,
     warnings: &mut Vec<RenderWarning>,
+    plugins: Option<&dyn ninocut_render::PluginEffectHost>,
 ) -> Result<ninocut_engine::RenderedFrame, ErrorInfo> {
     let (overlays, extra) = media.overlays(frame_index, frame_rate, &input.assets)?;
     append_warnings(warnings, extra);
@@ -8987,7 +9754,7 @@ fn render_timeline_frame(
         None => &input.assets,
     };
     let rendered = renderer
-        .render_with_overlays_and_states(
+        .render_with_overlays_and_states_with_plugins(
             &input.scene,
             assets,
             &input.html_states,
@@ -8995,6 +9762,7 @@ fn render_timeline_frame(
             frame_index,
             frame_rate,
             options,
+            plugins,
         )
         .map_err(engine_error)?;
     append_warnings(warnings, rendered.warnings.clone());
@@ -11210,6 +11978,15 @@ fn dispatch_inspect(
     };
     let mut warnings = Vec::new();
     let mut media = MediaContext::from_input(&input);
+    let inspect_duration_frames = match timeline.as_deref() {
+        Some(range) => {
+            let (start, end) = parse_frame_range(range)?;
+            end.saturating_sub(start)
+        }
+        None => 1,
+    };
+    let plugin_host = load_cli_plugin_host(&input.scene, frame_rate, inspect_duration_frames)?;
+    let plugins = plugin_host_ref(plugin_host.as_ref());
     let technical = if evidence_dir.is_some() {
         Some(evidence::scene_issues(
             &input.scene,
@@ -11275,6 +12052,7 @@ fn dispatch_inspect(
                 frame_rate,
                 options,
                 &mut warnings,
+                plugins,
             )?;
             let image = FrameImage::from_rgba8(
                 rendered.frame.width(),
@@ -11377,6 +12155,7 @@ fn dispatch_inspect(
             frame_rate,
             options,
             &mut warnings,
+            plugins,
         )?;
         let image = FrameImage::from_rgba8(
             rendered.frame.width(),
@@ -11517,7 +12296,10 @@ fn load_reference(
     if extension == "png" {
         return FrameImage::load_png(path).map_err(verify_error);
     }
-    if matches!(extension.as_str(), "mp4" | "mov" | "mkv" | "webm" | "avi") {
+    if matches!(
+        extension.as_str(),
+        "mp4" | "mov" | "mkv" | "webm" | "avi" | "ogv" | "ivf" | "hevc" | "h265"
+    ) {
         let bytes = std::fs::read(path).map_err(|error| ErrorInfo::io("read reference video", error))?;
         let info = ninocut_codec::probe_media(&bytes)
             .map_err(|error| reference_video_error(path, error))?;
@@ -11532,11 +12314,21 @@ fn load_reference(
                     .map_err(|error| reference_video_error(path, error))?
                     .0
             }
+            ninocut_codec::ContainerFormat::ProRes => ninocut_codec::decode_prores_mov(&bytes)
+                .map_err(|error| reference_video_error(path, error))?,
+            ninocut_codec::ContainerFormat::OggTheora => ninocut_codec::decode_theora_ogv(&bytes)
+                .map_err(|error| reference_video_error(path, error))?,
+            ninocut_codec::ContainerFormat::IvfVp8 => ninocut_codec::decode_vp8_ivf(&bytes)
+                .map_err(|error| reference_video_error(path, error))?,
+            ninocut_codec::ContainerFormat::IvfAv1 => ninocut_codec::decode_av1_ivf(&bytes)
+                .map_err(|error| reference_video_error(path, error))?,
+            ninocut_codec::ContainerFormat::Hevc => ninocut_codec::decode_hevc_annexb(&bytes)
+                .map_err(|error| reference_video_error(path, error))?,
             other => {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
                     format!(
-                        "reference video {} uses unsupported container `{other:?}`; native references support MP4, MJPEG AVI, and VP9/Opus WebM",
+                        "reference video {} uses unsupported container `{other:?}`; native references support MP4, MJPEG AVI, VP9/Opus WebM/Matroska, ProRes MOV, Ogg Theora, VP8/AV1 IVF, and HEVC Annex-B",
                         path.display()
                     ),
                 ));
@@ -11819,6 +12611,21 @@ fn plugin_root() -> PathBuf {
     std::env::var_os("NINOCUT_PLUGIN_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| default_install_root().join("plugins"))
+}
+
+fn load_cli_plugin_host(
+    scene: &Scene,
+    frame_rate: FrameRate,
+    duration_frames: u64,
+) -> Result<Option<CliPluginHost>, ErrorInfo> {
+    if !ninocut_engine::scene_has_enabled_plugin_effects(scene) {
+        return Ok(None);
+    }
+    CliPluginHost::load(scene, frame_rate, duration_frames, plugin_root()).map(Some)
+}
+
+fn plugin_host_ref(host: Option<&CliPluginHost>) -> Option<&dyn ninocut_render::PluginEffectHost> {
+    host.map(|host| host as &dyn ninocut_render::PluginEffectHost)
 }
 
 fn plugin_error(error: PluginError) -> ErrorInfo {

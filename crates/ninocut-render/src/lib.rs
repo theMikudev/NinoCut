@@ -16,7 +16,8 @@ pub use cpu::CpuRenderer;
 pub use display::{
     resolve_gradient_stops, sample_gradient_stops, DisplayList, FillRule, Gradient,
     GradientGeometry, GradientShape, GradientStop, Layer, LayerContent, LayerEffect, LayerMask,
-    MaskCombine, MaskShape, Paint, PathContour, PathShape, RadialShape, RenderTarget, StrokeShape,
+    LayerPluginEffect, MaskCombine, MaskShape, Paint, PathContour, PathShape, RadialShape,
+    RenderTarget, StrokeShape,
 };
 pub use frame::{Frame, PixelRect};
 pub use gpu::GpuRenderer;
@@ -53,6 +54,48 @@ pub fn blur_reach_pixels(radius: f32) -> u32 {
         (quantized as u32).min(64)
     };
     box_radius.saturating_mul(3)
+}
+
+/// Largest per-effect padding reach, in target pixels, honored by the
+/// renderer's bounded plugin effect regions.
+pub const MAX_PLUGIN_EFFECT_PADDING: f32 = 1024.0;
+
+/// Integer target-pixel reach for a plugin effect padding value.
+///
+/// Non-finite and non-positive values contribute no reach; larger values are
+/// clamped to MAX_PLUGIN_EFFECT_PADDING and rounded up to whole pixels so
+/// fractional reach is never truncated.
+#[must_use]
+pub fn plugin_effect_padding_pixels(padding: f32) -> u32 {
+    if !padding.is_finite() || padding <= 0.0 {
+        0
+    } else {
+        padding.min(MAX_PLUGIN_EFFECT_PADDING).ceil() as u32
+    }
+}
+
+/// Identity of one node plugin-effect invocation on the CPU reference path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginEffectContext {
+    pub node: ninocut_core::NodeId,
+    pub effect_index: usize,
+    pub frame_index: u64,
+}
+
+/// Host callback that executes per-node WASM effect plugins on the CPU
+/// reference path.
+///
+/// The host receives a sRGB premultiplied RGBA8 frame covering the layer's
+/// bounded scratch region and must return a frame with identical dimensions.
+/// Implementations may keep interior state across sequential calls (for
+/// example stateful guest instances), so apply takes &self.
+pub trait PluginEffectHost {
+    fn apply(
+        &self,
+        effect: &LayerPluginEffect,
+        context: &PluginEffectContext,
+        frame: &Frame,
+    ) -> RenderResult<Frame>;
 }
 
 /// Quantize a shadow offset to whole target pixels.
@@ -150,7 +193,19 @@ impl Renderer {
     }
 
     pub fn render(&self, display: &DisplayList) -> RenderResult<Frame> {
-        self.render_outcome(display).map(|outcome| outcome.frame)
+        self.render_with_plugins(display, None)
+    }
+
+    /// Render with an optional CPU plugin host for layers carrying
+    /// plugin_effects. Passing None is an error when any layer has plugin
+    /// effects (they are never silently skipped).
+    pub fn render_with_plugins(
+        &self,
+        display: &DisplayList,
+        plugins: Option<&dyn PluginEffectHost>,
+    ) -> RenderResult<Frame> {
+        self.render_outcome_with_plugins(display, plugins)
+            .map(|outcome| outcome.frame)
     }
 
     /// Render only the pixels inside `region`.
@@ -160,59 +215,62 @@ impl Renderer {
     /// The CPU backend rasterizes only the requested pixels (including masks,
     /// clips, groups, and effects whose bounded scratch regions are derived
     /// from full display-list bounds), so the result is byte-identical to
-    /// cropping a full [`Self::render`]. The GPU backend has no region path:
-    /// it renders the full target through the normal GPU path and crops, which
-    /// is exact but not faster than a full render.
+    /// cropping a full [`Self::render`]. The GPU backend renders into
+    /// region-sized canvas/final textures and reads back only the region, so
+    /// normal dirty-region renders avoid full-frame work while matching a full
+    /// GPU render crop exactly on a fixed adapter/driver. Bounded effects keep
+    /// their content-plus-reach scratch regions; nested effect groups whose
+    /// scratch cannot be bounded still use a full-target intermediate and then
+    /// composite the requested region. All 2D display-list features are
+    /// supported on both region paths without a fallback warning.
     pub fn render_region(
         &self,
         display: &DisplayList,
         region: ninocut_core::Rect,
     ) -> RenderResult<Frame> {
-        self.render_region_outcome(display, region)
+        self.render_region_with_plugins(display, region, None)
+    }
+
+    /// Region-render with an optional CPU plugin host; see
+    /// render_with_plugins.
+    pub fn render_region_with_plugins(
+        &self,
+        display: &DisplayList,
+        region: ninocut_core::Rect,
+        plugins: Option<&dyn PluginEffectHost>,
+    ) -> RenderResult<Frame> {
+        self.render_region_outcome_with_plugins(display, region, plugins)
             .map(|outcome| outcome.frame)
     }
 
     /// Region-render with backend and warning reporting; see
-    /// [`Self::render_region`].
+    /// render_region.
     pub fn render_region_outcome(
         &self,
         display: &DisplayList,
         region: ninocut_core::Rect,
     ) -> RenderResult<RenderOutcome> {
-        let pixels = PixelRect::from_rect(region, display.target.width, display.target.height)?;
-        match (&self.backend, &self.gpu) {
-            (Backend::Gpu, Some(_)) => {
-                // Exactness first: the GPU has no scissor path here, so render
-                // the complete target and crop the readback.
-                let outcome = self.render_outcome(display)?;
-                let frame = outcome.frame.crop(pixels)?;
-                Ok(RenderOutcome {
-                    frame,
-                    warnings: outcome.warnings,
-                    backend: outcome.backend,
-                })
-            }
-            _ => Ok(RenderOutcome {
-                frame: CpuRenderer::render_region(display, pixels)?,
-                warnings: Vec::new(),
-                backend: Backend::Cpu,
-            }),
-        }
+        self.render_region_outcome_with_plugins(display, region, None)
     }
 
-    /// Render and report the backend that produced the frame plus any
-    /// machine-readable warnings (currently GPU-to-CPU fallbacks when the GPU
-    /// backend returns an explicit [`RenderError::Gpu`]).
-    pub fn render_outcome(&self, display: &DisplayList) -> RenderResult<RenderOutcome> {
+    /// Region-render with backend/warning reporting and an optional CPU plugin
+    /// host.
+    pub fn render_region_outcome_with_plugins(
+        &self,
+        display: &DisplayList,
+        region: ninocut_core::Rect,
+        plugins: Option<&dyn PluginEffectHost>,
+    ) -> RenderResult<RenderOutcome> {
+        let pixels = PixelRect::from_rect(region, display.target.width, display.target.height)?;
         match (&self.backend, &self.gpu) {
-            (Backend::Gpu, Some(gpu)) => match gpu.render(display) {
+            (Backend::Gpu, Some(gpu)) => match gpu.render_region(display, pixels) {
                 Ok(frame) => Ok(RenderOutcome {
                     frame,
                     warnings: Vec::new(),
                     backend: Backend::Gpu,
                 }),
                 Err(RenderError::Gpu(reason)) => {
-                    let frame = CpuRenderer::render(display)?;
+                    let frame = CpuRenderer::render_region_with_plugins(display, pixels, plugins)?;
                     Ok(RenderOutcome {
                         frame,
                         warnings: vec![RenderWarning::new(
@@ -227,7 +285,56 @@ impl Renderer {
                 Err(error) => Err(error),
             },
             _ => Ok(RenderOutcome {
-                frame: CpuRenderer::render(display)?,
+                frame: CpuRenderer::render_region_with_plugins(display, pixels, plugins)?,
+                warnings: Vec::new(),
+                backend: Backend::Cpu,
+            }),
+        }
+    }
+
+    /// Render and report the backend that produced the frame plus any
+    /// machine-readable warnings (currently GPU-to-CPU fallbacks when the GPU
+    /// backend returns an explicit RenderError::Gpu).
+    pub fn render_outcome(&self, display: &DisplayList) -> RenderResult<RenderOutcome> {
+        self.render_outcome_with_plugins(display, None)
+    }
+
+    /// Render with backend/warning reporting and an optional CPU plugin host.
+    ///
+    /// GPU rendering returns RenderError::Gpu("plugin effects require CPU")
+    /// when any layer carries plugin effects, which triggers the normal
+    /// GPU-to-CPU fallback and gpu_cpu_fallback warning; the CPU reference
+    /// then runs the plugin host. Without a host the CPU path returns
+    /// RenderError::Invalid instead of skipping plugin effects.
+    pub fn render_outcome_with_plugins(
+        &self,
+        display: &DisplayList,
+        plugins: Option<&dyn PluginEffectHost>,
+    ) -> RenderResult<RenderOutcome> {
+        match (&self.backend, &self.gpu) {
+            (Backend::Gpu, Some(gpu)) => match gpu.render(display) {
+                Ok(frame) => Ok(RenderOutcome {
+                    frame,
+                    warnings: Vec::new(),
+                    backend: Backend::Gpu,
+                }),
+                Err(RenderError::Gpu(reason)) => {
+                    let frame = CpuRenderer::render_with_plugins(display, plugins)?;
+                    Ok(RenderOutcome {
+                        frame,
+                        warnings: vec![RenderWarning::new(
+                            "gpu_cpu_fallback",
+                            format!(
+                                "GPU backend deferred this display list to the CPU reference: {reason}"
+                            ),
+                        )],
+                        backend: Backend::Cpu,
+                    })
+                }
+                Err(error) => Err(error),
+            },
+            _ => Ok(RenderOutcome {
+                frame: CpuRenderer::render_with_plugins(display, plugins)?,
                 warnings: Vec::new(),
                 backend: Backend::Cpu,
             }),

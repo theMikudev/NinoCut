@@ -1,0 +1,266 @@
+//! CLI plugin host for per-node WASM effect attachments.
+//!
+//! Loads enabled registry plugins up front, compiles each node effect's static
+//! JSON params through the installed manifest, and caches one `WasmEffect`
+//! instance per `(plugin id, node id, declaration index)` so stateful ABI v2
+//! plugins preserve guest state across sequential frames of one render
+//! invocation.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use ninocut_core::{ErrorCode, ErrorInfo, FrameRate, NodeId};
+use ninocut_plugins::{
+    EffectFrameContext, EffectInput, EffectInputV2, EffectLimits, HostError, PluginError,
+    PluginRegistry, WasmEffect, WasmHost, OUTPUT_FORMAT_RGBA8,
+};
+use ninocut_render::{
+    Frame, LayerPluginEffect, PluginEffectContext, PluginEffectHost, RenderError, RenderResult,
+};
+use ninocut_scene::Scene;
+
+type EffectKey = (String, NodeId, usize);
+
+struct CachedNodeEffect {
+    effect: WasmEffect,
+    abi_v2: bool,
+    params: Vec<u8>,
+}
+
+pub struct CliPluginHost {
+    frame_rate: FrameRate,
+    duration_frames: u64,
+    effects: RefCell<BTreeMap<EffectKey, CachedNodeEffect>>,
+}
+
+fn registry_error(plugin: &str, error: PluginError) -> ErrorInfo {
+    let code = match &error {
+        PluginError::NotFound(_) => ErrorCode::NotFound,
+        PluginError::AlreadyInstalled(_) => ErrorCode::InvalidState,
+        PluginError::Io(_) => ErrorCode::Io,
+        PluginError::Invalid(_) | PluginError::Checksum(_) | PluginError::UnsafePath(_) => {
+            ErrorCode::InvalidArgument
+        }
+    };
+    ErrorInfo::new(code, format!("node plugin `{plugin}`: {error}"))
+}
+
+fn load_error(plugin: &str, error: HostError) -> ErrorInfo {
+    let code = match &error {
+        HostError::Disabled(_) | HostError::NotEffect(_) => ErrorCode::InvalidState,
+        HostError::UnsignedPlugin(_)
+        | HostError::Checksum(_)
+        | HostError::UnsafeEntrypoint(_)
+        | HostError::Manifest(_) => ErrorCode::InvalidArgument,
+        HostError::Io(_) => ErrorCode::Io,
+        _ => ErrorCode::InvalidState,
+    };
+    ErrorInfo::new(code, format!("node plugin `{plugin}`: {error}"))
+}
+
+fn params_json(effect: &ninocut_scene::PluginEffect) -> Result<String, ErrorInfo> {
+    if effect.params.is_null() {
+        return Ok("{}".to_owned());
+    }
+    if !effect.params.is_object() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "plugin effect params must be a JSON object",
+        ));
+    }
+    serde_json::to_string(&effect.params).map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("serialize plugin effect params: {error}"),
+        )
+    })
+}
+
+impl CliPluginHost {
+    /// Validate and load every enabled node plugin effect in `scene`.
+    ///
+    /// This instantiates all needed WASM effects up front so dry-run and
+    /// render validation report missing/disabled/audio/invalid-parameter
+    /// errors before any frame is rendered.
+    pub fn load(
+        scene: &Scene,
+        frame_rate: FrameRate,
+        duration_frames: u64,
+        plugin_root: PathBuf,
+    ) -> Result<Self, ErrorInfo> {
+        let wasm_host = WasmHost::new(EffectLimits::default()).map_err(|error| {
+            ErrorInfo::new(
+                ErrorCode::InvalidState,
+                format!("node plugin host: {error}"),
+            )
+        })?;
+        let registry = PluginRegistry::new(plugin_root)
+            .map_err(|error| registry_error("<registry>", error))?;
+        let mut effects = BTreeMap::new();
+        for node in scene.nodes() {
+            let mut enabled_index = 0usize;
+            for effect in &node.plugin_effects {
+                if !effect.enabled {
+                    continue;
+                }
+                let key = (effect.plugin.clone(), node.id.clone(), enabled_index);
+                enabled_index += 1;
+                NodeId::new(effect.plugin.as_str()).map_err(|error| {
+                    ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!(
+                            "node `{}` plugin effect has invalid plugin id `{}`: {error}",
+                            node.id, effect.plugin
+                        ),
+                    )
+                })?;
+                if !effect.padding.is_finite() || !(0.0..=1024.0).contains(&effect.padding) {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!(
+                            "node `{}` plugin effect `{}` padding must be finite and within 0..=1024, got {}",
+                            node.id, effect.plugin, effect.padding
+                        ),
+                    ));
+                }
+                let installed = registry
+                    .get(&effect.plugin)
+                    .map_err(|error| registry_error(&effect.plugin, error))?;
+                let manifest = installed.manifest.clone();
+                if manifest.effect.media.is_audio() {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!(
+                            "node `{}` plugin effect `{}` is an audio effect; node plugin effects require an image effect plugin",
+                            node.id, effect.plugin
+                        ),
+                    ));
+                }
+                let raw_params = params_json(effect).map_err(|error| {
+                    ErrorInfo::new(
+                        error.code,
+                        format!("node `{}` plugin effect `{}`: {}", node.id, effect.plugin, error.message),
+                    )
+                })?;
+                let compiled = manifest.compile_params(&raw_params, None).map_err(|error| {
+                    ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!(
+                            "node `{}` plugin effect `{}` params: {error}",
+                            node.id, effect.plugin
+                        ),
+                    )
+                })?;
+                if compiled.is_animated() {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!(
+                            "node `{}` plugin effect `{}` uses animated params; keyframe animation of node plugin effect params is not supported",
+                            node.id, effect.plugin
+                        ),
+                    ));
+                }
+                let params = compiled.bytes_at(0);
+                let wasm = wasm_host
+                    .load(&installed)
+                    .map_err(|error| load_error(&effect.plugin, error))?;
+                let abi_v2 = manifest.is_abi_v2();
+                if abi_v2
+                    && wasm.abi_version() != ninocut_plugins::EFFECT_ABI_VERSION_V2
+                {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidState,
+                        format!(
+                            "node `{}` plugin effect `{}` manifest schema does not match the loaded ABI version",
+                            node.id, effect.plugin
+                        ),
+                    ));
+                }
+                effects.insert(
+                    key,
+                    CachedNodeEffect {
+                        effect: wasm,
+                        abi_v2,
+                        params,
+                    },
+                );
+            }
+        }
+        Ok(Self {
+            frame_rate,
+            duration_frames,
+            effects: RefCell::new(effects),
+        })
+    }
+}
+
+impl PluginEffectHost for CliPluginHost {
+    fn apply(
+        &self,
+        effect: &LayerPluginEffect,
+        context: &PluginEffectContext,
+        frame: &Frame,
+    ) -> RenderResult<Frame> {
+        let key = (
+            effect.plugin.clone(),
+            context.node.clone(),
+            context.effect_index,
+        );
+        let mut effects = self.effects.borrow_mut();
+        let Some(cached) = effects.get_mut(&key) else {
+            return Err(RenderError::invalid(format!(
+                "node `{}` plugin effect `{}` (index {}) was not loaded by the CLI plugin host",
+                context.node, effect.plugin, context.effect_index
+            )));
+        };
+        let CachedNodeEffect {
+            effect: wasm,
+            abi_v2,
+            params,
+        } = cached;
+        let output = if *abi_v2 {
+            let plugin_context = EffectFrameContext {
+                frame_index: context.frame_index,
+                fps_num: self.frame_rate.numerator,
+                fps_den: self.frame_rate.denominator,
+                duration_frames: self.duration_frames,
+            };
+            let input = EffectInputV2 {
+                width: frame.width(),
+                height: frame.height(),
+                rgba: frame.pixels(),
+                params: params.as_slice(),
+                context: plugin_context,
+                inputs: &[],
+            };
+            wasm.run_v2(&input)
+        } else {
+            let input = EffectInput {
+                width: frame.width(),
+                height: frame.height(),
+                rgba: frame.pixels(),
+                params: params.as_slice(),
+            };
+            wasm.run(&input)
+        };
+        let output = output.map_err(|error| {
+            RenderError::invalid(format!(
+                "node `{}` plugin effect `{}` (index {}) failed: {error}",
+                context.node, effect.plugin, context.effect_index
+            ))
+        })?;
+        if output.format != OUTPUT_FORMAT_RGBA8 {
+            return Err(RenderError::invalid(format!(
+                "node `{}` plugin effect `{}` (index {}) produced unsupported output format {}; node plugin effects require RGBA8",
+                context.node, effect.plugin, context.effect_index, output.format
+            )));
+        }
+        Frame::from_rgba8(output.width, output.height, output.rgba).map_err(|error| {
+            RenderError::invalid(format!(
+                "node `{}` plugin effect `{}` (index {}) returned an invalid frame: {error}",
+                context.node, effect.plugin, context.effect_index
+            ))
+        })
+    }
+}
