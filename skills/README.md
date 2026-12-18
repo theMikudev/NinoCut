@@ -108,6 +108,13 @@ ninocut session stop --id <ID> --json
   limits/errors), partial dirty-region effects support, 3D GPU parity
   (textures/lights/depth/skinning), `font import`/`font remove` user fonts,
   and portable Linux GLIBC 2.35 builds.
+- M29 adds node plugin effect parameter keyframes through scene generic
+  channels (`plugin_effect.<index>.<param>` under generic
+  scalar/bool/color/vec2/vec3), generic `vec2`/`vec3` animation channels
+  (`generic.vec2:<name>`/`generic.vec3:<name>`), and the GPU node plugin
+  effect path via bounded scratch-region readback/upload around the host call
+  (remains `backend: "gpu"` with no `gpu_cpu_fallback`; WASM execution
+  remains CPU-sandboxed).
 - `codec capabilities --json` plus `docs/codecs.md` are authoritative for
   formats, encode/decode availability, limits, render outputs, and remaining
   unsupported items (hardware acceleration; alpha in VP8/AV1/HEVC/Theora/ProRes

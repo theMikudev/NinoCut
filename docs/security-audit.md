@@ -1,7 +1,8 @@
 # Internal security audit
 
 Date: 2026-12-15 (revised 2026-12-17 for M22 plugin marketplace/SDK; revised
-2026-12-18 for M28 audio/state/node plugin effects, codecs, and hardware framework)
+2026-12-18 for M28 audio/state/node plugin effects, M29 node plugin effect
+keyframes and GPU plugin effect path, codecs, and hardware framework)
 Scope: repository source, CLI surface, plugins, install/update, daemon, native
 media codecs, bundled offline AI inference, and font payloads. This is an
 internal review, not an independent audit.
@@ -37,15 +38,25 @@ verified by SHA-256 before execution.
   allocated after inputs/params and freed before them in reverse order, and
   kept unchanged on non-zero guest status, host state/descriptor read failure,
   or trap (traps poison the instance); legacy v2 rejects state/media. Per-node plugin effects
-  (ADR 0035) store additive scene `plugin_effects` (NodeId plugin id, static
-  JSON object params, enabled, padding finite 0..=1024 target pixels) managed
-  by `node plugin-effect add/update/remove/list`; enabled attachments are
-  validated/loaded through the CPU plugin host (image effects only, RGBA8
-  same-size output, no keyframes/extra inputs/prev-next, typed errors with
-  node id), applied on bounded node scratch regions, cache one instance per
-  plugin/node/effect across sequential frames, force CPU rendering with
-  `gpu_cpu_fallback` on GPU, and render as `effect.plugin` `raster_fallback`
-  tiles in HTML export. Audio plugins add no ambient filesystem, network,
+  (ADR 0035/0036/0037) store additive scene `plugin_effects` (NodeId plugin
+  id, JSON object params, enabled, padding finite 0..=1024 target pixels)
+  managed by `node plugin-effect add/update/remove/list`; params can be
+  keyframed through scene generic channels `plugin_effect.<index>.<param>`
+  (generic scalar/bool/color/vec2/vec3; complex params, enum option names,
+  and vec4 stay static; malformed/missing indices or params are ignored
+  deterministically), and the plugin host compiles sampled params per frame
+  (last JSON/bytes cached per plugin/node/effect) with invalid animated values
+  failing render as typed errors naming node/plugin/param. Enabled attachments
+  are validated/loaded through the sandboxed WASM plugin host (image effects
+  only, RGBA8 same-size output, no inline keyframe objects/extra
+  inputs/prev-next, typed errors with node id), applied on bounded node
+  scratch regions, and cache one instance per plugin/node/effect across
+  sequential frames without animated params resetting state. The GPU path
+  reads back and uploads only the bounded scratch region around the host call
+  and keeps `backend: "gpu"` with no `gpu_cpu_fallback` (WASM execution
+  remains CPU-sandboxed; no full CPU fallback), and HTML export renders them
+  as `effect.plugin` `raster_fallback` tiles with sampled animated params.
+  Audio plugins add no ambient filesystem, network,
   process, clock, randomness, or capability grants; the CLI audio-effect
   conversion (`round(clamp(x,-1,1)*32767)` to PCM16 WAV) and render
   `--audio-effect-plugin` path (MP4/WebM with audio, applied once in the

@@ -163,8 +163,8 @@ bounds/effective state/text_metrics.
 | scalar | number | `opacity`, `style.font_size` (>0), `style.letter_spacing`, `corner_radius`, `stroke.width` (>=0), `generic.scalar:*` |
 | bool | `true`/`false` | `visible`, `generic.bool:*` (holds earlier value on segments) |
 | color | `#rgb`/`#rgba`/`#rrggbb`/`#rrggbbaa` or JSON `{r,g,b,a}` | `fill_color`, `style.color`, `stroke.color`, `generic.color:*` (hex is sRGB→linear; JSON is linear) |
-| vec2 | `x,y` | `size` (rect/image/video/html size; ellipse radii = size/2) |
-| vec3 | `x,y,z` or `x,y` (z=0) | `transform.position`, `.rotation` (degrees), `.scale` |
+| vec2 | `x,y` or `[x,y]` | `size` (rect/image/video/html size; ellipse radii = size/2), `generic.vec2:*` |
+| vec3 | `x,y,z`, `[x,y,z]`, or `x,y` (z=0) | `transform.position`, `.rotation` (degrees), `.scale`, `generic.vec3:*` |
 | transform | JSON object with optional `position`, `rotation`, `scale`, `anchor` | `transform`, `generic.transform:*`; omitted fields take identity defaults (position 0, rotation 0, scale 1, anchor 0) — include every field you mean |
 
 Aliases: `position`, `rotation`, `scale`, `fill`/`fill-color` are accepted for
@@ -174,6 +174,21 @@ Compatibility generic names remain honored: `generic.scalar:stroke.width`,
 true), and `mask.<id>.enabled` (via `generic.bool:mask.<id>.enabled`).
 Existing ADR 0013 generic names cover `mask.<id>.*`, `gradient.*`,
 `stroke.gradient.*`, and `effect.<index>.*` (see editor-cli skill).
+Generic `vec2`/`vec3` paths (`generic.vec2:<name>`, `generic.vec3:<name>`;
+aliases `generic_vec2:`/`generic-vec2:`, `generic_vec3:`/`generic-vec3:`) use
+comma or bracketed values. Node plugin effect params are keyframed through
+`plugin_effect.<index>.<param>` under `generic.scalar:` (float/int/enum
+index), `generic.bool:`, `generic.color:`, `generic.vec2:`, and
+`generic.vec3:` (ADR 0036); the param key must already exist in the
+attachment's `params`, complex params/enum option names/vec4 stay static,
+missing indices/params are ignored deterministically, and invalid animated
+values fail render typed:
+```pwsh
+ninocut animation channel add box anim --path generic.vec2:plugin_effect.0.offset --frame 0 --value "[0,0]" --session-id <ID> --json
+ninocut animation keyframe add box anim --path generic.vec2:plugin_effect.0.offset --frame 30 --value "[12,0]" --session-id <ID> --json
+ninocut animation channel add box anim --path generic.scalar:plugin_effect.0.intensity --frame 0 --value 0.0 --session-id <ID> --json
+ninocut animation keyframe add box anim --path generic.scalar:plugin_effect.0.intensity --frame 30 --value 1.0 --session-id <ID> --json
+```
 
 ### Easing (stored on the STARTING keyframe)
 
