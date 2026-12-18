@@ -204,7 +204,11 @@ fn mean_abs(samples: &[i16]) -> f64 {
     if samples.is_empty() {
         return 0.0;
     }
-    samples.iter().map(|sample| f64::from(sample.abs())).sum::<f64>() / samples.len() as f64
+    samples
+        .iter()
+        .map(|sample| f64::from(i32::from(*sample).abs()))
+        .sum::<f64>()
+        / samples.len() as f64
 }
 
 fn assert_scaled(actual: &[i16], expected: &[i16]) {
@@ -337,19 +341,21 @@ fn audio_effect_capabilities_and_gain_params_presets_and_multichannel() {
     assert_eq!(decoded.channels(), 3);
     assert_scaled(decoded.samples(), &vec![1000i16; 360]);
 
-    let human = run_with_plugin_root(
-        &session,
-        &plugin_root,
-        &[
+    let human = session
+        .command()
+        .env("NINOCUT_PLUGIN_ROOT", &plugin_root)
+        .args([
             "audio",
             "effect",
             &path_str(&input),
             &path_str(&root.join("audio-human.wav")),
             "--plugin",
             "com.example.audiogain",
-        ],
-        true,
-    );
+        ])
+        .arg("--session-id")
+        .arg(&session.id)
+        .output()
+        .expect("run human audio effect");
     assert!(human.status.success());
     let stdout = String::from_utf8_lossy(&human.stdout);
     assert!(stdout.contains("applied audio plugin com.example.audiogain"), "{stdout}");
@@ -720,6 +726,8 @@ fn render_audio_effect_mp4_webm_split_dry_run_and_errors() {
     assert_eq!(plan["dry_run"], true);
     assert_eq!(plan["audio_plan"]["plugin"], "com.example.audiogain");
     assert_eq!(plan["audio_plan"]["plugin_preset"], "loud");
+    assert_eq!(plan["audio_effect_plugin"], "com.example.audiogain");
+    assert_eq!(plan["audio_effect_preset"], "loud");
     assert_eq!(plan["audio_plan"]["source"], "file");
     assert!(!plan_path.exists());
 
