@@ -110,8 +110,8 @@ ninocut session stop --id <ID> --json
   and portable Linux GLIBC 2.35 builds.
 - M29 adds node plugin effect parameter keyframes through scene generic
   channels (`plugin_effect.<index>.<param>` under generic
-  scalar/bool/color/vec2/vec3), generic `vec2`/`vec3` animation channels
-  (`generic.vec2:<name>`/`generic.vec3:<name>`), and the GPU node plugin
+  scalar/bool/color/vec2/vec3/vec4), generic `vec2`/`vec3`/`vec4` animation channels
+  (`generic.vec2:<name>`/`generic.vec3:<name>`/`generic.vec4:<name>`), and the GPU node plugin
   effect path via bounded scratch-region readback/upload around the host call
   (remains `backend: "gpu"` with no `gpu_cpu_fallback`; WASM execution
   remains CPU-sandboxed).

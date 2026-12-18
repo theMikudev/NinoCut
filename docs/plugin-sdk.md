@@ -821,9 +821,10 @@ flags and payloads are in `docs/editor-cli.md`).
   `generic.scalar:` for `float`, `int` (rounded on compile), or `enum`
   option index (finite number); `generic.bool:` for `bool`; `generic.color:`
   for `color` (`[r,g,b,a]`, finite components clamped 0..1); `generic.vec2:`
-  for `vec2` (`[x,y]`); `generic.vec3:` for `vec3` (`[x,y,z]`). Complex
-  params (`curve`, `gradient`, `lut`, `matrix`, `path`), enum option-name
-  keyframes, and `vec4` remain static. Sampling replaces the param JSON value
+  for `vec2` (`[x,y]`); `generic.vec3:` for `vec3` (`[x,y,z]`); `generic.vec4:`
+  for `vec4` (`[x,y,z,w]`). Complex
+  params (`curve`, `gradient`, `lut`, `matrix`, `path`) and enum option-name
+  keyframes remain static. Sampling replaces the param JSON value
   on the cloned node before display-list mapping/HTML export; malformed names,
   missing indices/param keys, and non-finite values are ignored
   deterministically. The host compiles the sampled params JSON on each effect

@@ -17,12 +17,19 @@ may contain breaking changes.
   CLI aliases and bracketed/comma values), schemas scene/project/checkpoint
   updated; `apply_animation_sample` applies generic channels named
   `plugin_effect.<index>.<param>` to node plugin effect params for finite
-  scalars (float/int/enum index), bool, sanitized color [r,g,b,a], vec2 and
-  vec3, ignoring missing indices/params/incompatible or non-finite values.
-  `CliPluginHost` compiles animated `LayerPluginEffect.params` per frame (with
+  scalars (float/int/enum index), bool, sanitized color [r,g,b,a], vec2,
+  vec3 and vec4, ignoring missing indices/params/incompatible or non-finite
+  values. M31 extends the model with `PropertyPath::GenericVec4`/
+  `ValueKind::Vec4`/`AnimValue::Vec4` plus `ninocut_core::Vec4` (`generic_vec4`
+  serde tag, `generic.vec4:<name>` display, CLI aliases and `[x,y,z,w]`/
+  comma values, interpolation, finite validation, scene/project/checkpoint
+  schema branches), and `apply_animation_sample` maps
+  `plugin_effect.<index>.<param>` vec4 channels to JSON `[x,y,z,w]` arrays;
+  CLI/WASM tests verify each component drives distinct output. `CliPluginHost`
+  compiles animated `LayerPluginEffect.params` per frame (with
   last-compiled cache), preserves per-node/effect WASM state, validates initial
   params in dry-run, and reports invalid animated values as typed errors with
-  node/plugin detail. Complex params (curve/gradient/lut/matrix/path), vec4 and
+  node/plugin detail. Complex params (curve/gradient/lut/matrix/path) and
   enum option-name keyframes remain static.
 - **GPU node plugin-effect path (ADR 0037):** the 2D GPU renderer now applies
   enabled node plugin effects in order after native effects by reading back

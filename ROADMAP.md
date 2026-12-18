@@ -45,20 +45,20 @@
 > effects, and the Windows session watcher accepted-socket blocking fix (ADRs
 > 0030-0035). Built-in node effects remain as HTML/CSS parse effects marked
 > `html_parse`. M29 (ADRs 0036-0037) adds node plugin effect keyframes via
-> generic vec2/vec3/plugin_effect channels and the GPU plugin-effect path
+> generic vec2/vec3/vec4/plugin_effect channels and the GPU plugin-effect path
 > without full CPU fallback; ADR 0038 adds an optional Windows Media Foundation
 > hardware-only H.264 decode/encode backend with honest probe/fallback. Remaining
 > honest limits: Linux has no hardware backend and Windows wires only H.264
 > hardware MFTs (HEVC/AV1/VP9/audio hardware not wired; real hardware execution
 > not exercised on hosted CI; honest `available:false`/`supported:false` without
-> a hardware MFT); complex/vec4/enum-name node plugin params remain static;
+> a hardware MFT); complex/enum-name node plugin params remain static;
 > Ogg Vorbis encode >2 channels, HE-AAC v2/PS, and M4A/MP4 HE-AAC muxing are
 > not implemented; 3D GPU `fragments_written` remains 0 (DX12/WARP lacks
 > pipeline statistics; occlusion queries are boolean only) while GPU
 > `triangles_culled` is deterministic with CPU parity (shared clip/projection
 > classifier + occlusion queries); unbounded nested 2D effect groups still use
 > full-target GPU scratch.
-> and M29 node plugin effect parameter keyframes (generic vec2/vec3 channels)
+> and M29/M31 node plugin effect parameter keyframes (generic vec2/vec3/vec4 channels)
 > plus the GPU plugin-effect readback/upload path without full CPU fallback
 > (ADRs 0036-0037).
 > GPU 3D, partial region re-render, split rendering, and the 2-hour soak are
@@ -1262,16 +1262,17 @@ build/test commands are run per AGENTS.md.
 ### M29 - Node plugin effect keyframes and GPU plugin-effect path (implemented)
 
 Implements ADRs 0036 and 0037.
-- **Keyframes (ADR 0036):** `PropertyPath::GenericVec2`/`GenericVec3` in
-  `ninocut-anim` (ValueKind Vec2/Vec3, serde/display/CLI aliases, schema
-  branches in scene/project/checkpoint); `apply_animation_sample` maps
-  `plugin_effect.<index>.<param>` generic scalar/bool/color/vec2/vec3 channels
-  into node plugin effect `params` (finite sanitization, missing/incompatible
-  ignored); CLI animation channel/keyframe/evaluate commands support the new
-  vector paths; `CliPluginHost` recompiles per-frame params from incoming
+- **Keyframes (ADR 0036 + M31 vec4):** `PropertyPath::GenericVec2`/
+  `GenericVec3`/`GenericVec4` (and `ninocut_core::Vec4`, ValueKind Vec2/Vec3/
+  Vec4, serde/display/CLI aliases, schema branches in scene/project/checkpoint);
+  `apply_animation_sample` maps `plugin_effect.<index>.<param>` generic
+  scalar/bool/color/vec2/vec3/vec4 channels into node plugin effect `params`
+  (finite sanitization, missing/incompatible ignored); CLI animation
+  channel/keyframe/evaluate commands support the new vector paths;
+  `CliPluginHost` recompiles per-frame params from incoming
   `LayerPluginEffect.params` with a last-compiled cache, preserves state, and
   returns typed errors for invalid animated values. Complex params
-  (curve/gradient/lut/matrix/path), vec4 and enum option names remain static.
+  (curve/gradient/lut/matrix/path) and enum option names remain static.
 - **GPU plugin-effect path (ADR 0037):** `GpuRenderer` render/region paths
   accept the optional `PluginEffectHost`; after native effects each enabled
   node plugin effect reads back only its bounded scratch region, uses shared
@@ -1299,7 +1300,7 @@ Implements ADRs 0036 and 0037.
 Remaining honest limits: Linux has no hardware codec backend, Windows wires
 only H.264 hardware MFTs (HEVC/AV1/VP9/audio hardware not wired), and hosted CI
 has no hardware MFT so real hardware execution is unverified; node plugin params
-beyond scalar/bool/color/vec2/vec3 remain static; Ogg Vorbis >2ch encode,
+beyond scalar/bool/color/vec2/vec3/vec4 remain static; Ogg Vorbis >2ch encode,
 HE-AAC v2/PS and M4A/MP4 HE-AAC remain unimplemented; 3D GPU
 `fragments_written` remains 0 (DX12/WARP lacks pipeline statistics;
 occlusion queries are boolean only) while `triangles_culled` is deterministic

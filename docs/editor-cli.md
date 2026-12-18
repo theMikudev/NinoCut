@@ -22,8 +22,8 @@ per-node plugin effects (`node plugin-effect`), `.mov`/`.ogv`/`.ivf`/
 decode selection, the maintainable hardware codec framework/probe, true
 region-sized 2D GPU rendering, Linux lavapipe GPU CI, and real 3D GPU
 clipping/occlusion counters; M29 keyframed node plugin effect parameters via
-`plugin_effect.<index>.<param>` generic channels (`generic.vec2`/`generic.vec3`
-channel types) and the GPU node plugin effect path using bounded
+`plugin_effect.<index>.<param>` generic channels (`generic.vec2`/`generic.vec3`/
+`generic.vec4` channel types) and the GPU node plugin effect path using bounded
 scratch-region readback/upload without full CPU fallback). New fields are
 additive within the v1 CLI
 envelope. For codec formats, limits, encode/decode behavior, and render format
@@ -683,11 +683,14 @@ channel kind:
 | `generic.color:plugin_effect.<index>.<param>` | color | JSON array `[r,g,b,a]` with finite components clamped/sanitized to 0..1: `color` |
 | `generic.vec2:plugin_effect.<index>.<param>` | vec2 | JSON array `[x,y]` with finite components: `vec2` |
 | `generic.vec3:plugin_effect.<index>.<param>` | vec3 | JSON array `[x,y,z]` with finite components: `vec3` |
+| `generic.vec4:plugin_effect.<index>.<param>` | vec4 | JSON array `[x,y,z,w]` with finite components: `vec4` |
 
-`generic_vec2:`/`generic-vec2:` and `generic_vec3:`/`generic-vec3:` aliases are
+`generic_vec2:`/`generic-vec2:`, `generic_vec3:`/`generic-vec3:`, and
+`generic_vec4:`/`generic-vec4:` aliases are
 accepted like the other generic prefixes. CLI animation values accept bracketed
 or comma-separated vectors (`[x,y]`/`x,y`, `[x,y,z]`/`x,y,z`, or `x,y` with
-z=0 for vec3) and the existing color formats (hex is sRGB→linear; JSON
+z=0 for vec3, `[x,y,z,w]`/`x,y,z,w` for vec4) and the existing color formats
+(hex is sRGB→linear; JSON
 `{r,g,b,a}` is linear).
 
 ```pwsh
@@ -707,15 +710,15 @@ ninocut render start --session-id <ID> --output frame.png --frame 15 --backend g
 ```
 
 `animation channel set-keyframes` accepts the same paths in bulk with tagged
-`generic_vec2`/`generic_vec3` paths (`{"channel":"generic_vec2","name":"plugin_effect.0.offset"}`).
+`generic_vec2`/`generic_vec3`/`generic_vec4` paths (`{"channel":"generic_vec2","name":"plugin_effect.0.offset"}`).
 `animation evaluate` and `node show --frame` report the sampled paths.
 
 Limits and behavior:
 
-- Complex parameters (`curve`, `gradient`, `lut`, `matrix`, `path`), enum
-  option-name keyframes, and `vec4` remain static (animate `enum` parameters by
-  numeric option index through `generic.scalar`). Complex values stay as given
-  in `params`.
+- Complex parameters (`curve`, `gradient`, `lut`, `matrix`, `path`) and enum
+  option-name keyframes remain static (animate `enum` parameters by
+  numeric option index through `generic.scalar`; animate `vec4` through
+  `generic.vec4`). Complex values stay as given in `params`.
 - Channels with malformed names, non-numeric or out-of-range indices, absent
   param keys, or non-finite values are ignored deterministically (no key is
   added or removed). Unknown generic names remain inert as elsewhere.
@@ -937,10 +940,11 @@ duration and hints to extend the clip or move the keyframe.
 | `generic.bool:<name>` | bool | Generic bool channel |
 | `generic.vec2:<name>` | vec2 | Generic vec2 channel (serde tag `generic_vec2`) |
 | `generic.vec3:<name>` | vec3 | Generic vec3 channel (serde tag `generic_vec3`) |
+| `generic.vec4:<name>` | vec4 | Generic vec4 channel (serde tag `generic_vec4`) |
 
 Generic path prefixes also accept underscore/hyphen aliases (for example
 `generic_bool:NAME`, `generic_vec2:NAME`/`generic-vec2:NAME`,
-`generic_vec3:NAME`/`generic-vec3:NAME`). Generic names use the existing
+`generic_vec3:NAME`/`generic-vec3:NAME`, `generic_vec4:NAME`/`generic-vec4:NAME`). Generic names use the existing
 generic identifier grammar. Compatibility generic names remain honored:
 `generic.scalar:stroke.width`, `generic.color:stroke.color`,
 `generic.scalar:mask.<id>.invert` (values >= 0.5 mean true), and
@@ -962,8 +966,8 @@ Documented generic channel names (ADR 0013):
   `effect.<index>.brightness`/`.contrast`/`.saturation` (color_adjust).
 - Node plugin effects (ADR 0036): `plugin_effect.<index>.<param>` under
   `generic.scalar:` (float/int/enum index), `generic.bool:`,
-  `generic.color:`, `generic.vec2:`, and `generic.vec3:` for node attachment
-  params. See "Animating node plugin effect parameters" under Node plugin
+  `generic.color:`, `generic.vec2:`, `generic.vec3:`, and `generic.vec4:` for
+  node attachment params. See "Animating node plugin effect parameters" under Node plugin
   effects for value mapping, examples, and limits.
 
 Unknown generic names remain inert in the engine; scalar/bool values are
@@ -982,6 +986,7 @@ deterministically during sampling; invalid manifest values fail render typed.
   (including `size` and `generic.vec2:*` channels).
 - vec3: `x,y,z`, bracketed `[x,y,z]`, or `x,y` (z=0); also for
   `generic.vec3:*` channels.
+- vec4: `x,y,z,w` or bracketed `[x,y,z,w]`; also for `generic.vec4:*` channels.
 - transform: JSON object with optional `position`, `rotation`, `scale`,
   `anchor`. Omitted fields take identity defaults (position 0, rotation 0,
   scale 1, anchor 0).
@@ -1148,9 +1153,10 @@ serialized curves (the `ease-out` values are `0, 0, 0.58, 1`). `path`
 serialization uses the property tag `{"channel":"opacity"}` (or
 `{"channel":"generic_scalar","name":"..."}`,
 `{"channel":"generic_vec2","name":"plugin_effect.0.offset"}`,
-`{"channel":"generic_vec3","name":"plugin_effect.0.bias"}`, etc.); CLI
+`{"channel":"generic_vec3","name":"plugin_effect.0.bias"}`,
+`{"channel":"generic_vec4","name":"plugin_effect.0.rect"}`, etc.); CLI
 `--path` takes the familiar dotted form (`opacity`, `transform.position`,
-`generic.vec2:<name>`, `generic.vec3:<name>`).
+`generic.vec2:<name>`, `generic.vec3:<name>`, `generic.vec4:<name>`).
 
 ```pwsh
 ninocut animation clip import title --file .\intro-clip.json --session-id <ID> --json
@@ -2057,8 +2063,8 @@ containment":
   (`process_audio`) with `audio effect` and render
   `--audio-effect-plugin`; per-node image attachments use
   `node plugin-effect add/update/remove/list` (params keyframed through
-  `plugin_effect.<index>.<param>` generic scalar/bool/color/vec2/vec3 channels,
-  padding 0..=1024, bounded scratch-region host on CPU and GPU without full
+  `plugin_effect.<index>.<param>` generic scalar/bool/color/vec2/vec3/vec4
+  channels, padding 0..=1024, bounded scratch-region host on CPU and GPU without full
   fallback, state cached per node/effect, HTML export `effect.plugin` raster
   fallback); legacy v2 stays
   supported. Suite entries accept

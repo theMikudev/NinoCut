@@ -155,7 +155,7 @@ trial and error.
   adjust, all animation paths (including typed `style.*`, `size`,
   `corner_radius`, `stroke.*`, generic `vec2`/`vec3` channels, and keyframed
   node plugin effect params via `plugin_effect.<index>.<param>` generic
-  scalar/bool/color/vec2/vec3 channels), channel modifiers, PNG alpha, and
+  scalar/bool/color/vec2/vec3/vec4 channels), channel modifiers, PNG alpha, and
   deterministic 48 kHz stereo timeline audio mixing (WAV/MP3/FLAC/Ogg
   Opus/Vorbis assets).
 - Not native browser parity: HTML CSS transforms/animations are documented
@@ -333,7 +333,7 @@ WARP and Linux Mesa lavapipe (`NINOCUT_REQUIRE_GPU=1` + required smoke tests).
 | --- | --- | --- |
 | Small layer blur/glow/shadow/color adjust | Verified in code/tests (bounded region, byte-identical parity) | Cost tracks content bounds + reach, not full frame; still a pass per effect layer |
 | GPU with gradients/masks/paths/effects/blends | Verified renderer behavior | Full 2D support including node plugin effects (bounded scratch readback/upload, `backend` stays `gpu`) without `gpu_cpu_fallback`; use `--backend cpu` for byte-reference claims |
-| Per-node WASM plugin effects | Verified host application on bounded node scratch region with padding; CPU/GPU paths share conversion helpers; GPU region render matches full GPU crop exactly | Keyframed params via `plugin_effect.<index>.<param>` generic scalar/bool/color/vec2/vec3 channels; state cached per node/effect across sequential frames (`--split` fresh per chunk) |
+| Per-node WASM plugin effects | Verified host application on bounded node scratch region with padding; CPU/GPU paths share conversion helpers; GPU region render matches full GPU crop exactly | Keyframed params via `plugin_effect.<index>.<param>` generic scalar/bool/color/vec2/vec3/vec4 channels; state cached per node/effect across sequential frames (`--split` fresh per chunk) |
 | Partial dirty-region re-render | Verified CPU region parity; 2D GPU region-sized resources/readback with bounded effect scratch | CPU/GPU byte-identical if dirty covers effect reach; GPU avoids full-frame work except nested full-target effect scratch |
 | 28 small glow layers | Guidance (no timing benchmark claimed here) | Replace decorative glows with radial gradient ellipses + `--blend-mode add`; reserve real glow for hero elements; merge layers; use `--split` with sufficient RAM/CPU |
 | Full-frame large blur/glow | Guidance | Reach is target-sized; lower output resolution/`--quality preview|draft`; keep radius <= 128 px (larger clamps with warning) |

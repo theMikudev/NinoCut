@@ -145,9 +145,10 @@ current release version.
   paths, legacy/pivot anchor modes, auto-size text boxes with measured text
   metrics, distinct `missing_font`/`missing_glyph`/`text_truncated` warnings,
   keyframes, easing aliases, animatable style/size/stroke properties, generic
-  `vec2`/`vec3` channels (`generic.vec2:<name>`/`generic.vec3:<name>`), keyframed
+  `vec2`/`vec3`/`vec4` channels (`generic.vec2:<name>`/`generic.vec3:<name>`/
+  `generic.vec4:<name>`), keyframed
   node plugin effect params (`plugin_effect.<index>.<param>` generic
-  scalar/bool/color/vec2/vec3 channels), clip
+  scalar/bool/color/vec2/vec3/vec4 channels), clip
   update/duplicate/stagger, channel loop/ping-pong modifiers, clip fades, track
   gain/pan/solo, slide/dip transitions, timeline tracks, deterministic 48 kHz
   stereo audio mixing (WAV/MP3/FLAC/Ogg Opus/Vorbis), `animation evaluate`
@@ -221,8 +222,8 @@ current release version.
   integration) plus legacy `ninocut.plugin/v2`/ABI v1 (image-only); per-node
   image plugin attachments via scene `plugin_effects` and
   `node plugin-effect add/update/remove/list` (JSON object params animated
-  through `plugin_effect.<index>.<param>` generic scalar/bool/color/vec2/vec3
-  scene channels, enabled, padding 0..=1024 target pixels, sandboxed WASM
+  through `plugin_effect.<index>.<param>` generic scalar/bool/color/vec2/vec3/
+  vec4 scene channels, enabled, padding 0..=1024 target pixels, sandboxed WASM
   host over bounded node scratch regions with state cached per node/effect,
   GPU path via bounded scratch readback/upload without full CPU fallback,
   HTML export `effect.plugin` raster fallback);

@@ -32,7 +32,17 @@ Node plugin effect parameter channels use names
 for missing indices/params or incompatible value kinds are ignored
 deterministically like existing generic channels. Complex params (curve,
 gradient, lut, matrix, path), enum option-name keyframes and vec4 remain
-static in this include (scalar can animate int/enum indices).
+static in this initial include (scalar can animate int/enum indices).
+
+## Amendment (M31)
+
+`vec4` plugin effect params are now animatable through
+`PropertyPath::GenericVec4` (`generic_vec4` serde tag, `generic.vec4:<name>`
+display, `[x,y,z,w]`/comma CLI values, `ninocut_core::Vec4`,
+`ValueKind::Vec4`/`AnimValue::Vec4`, additive scene/project/checkpoint schema
+branches) mapping `plugin_effect.<index>.<param>` to JSON arrays of four
+finite numbers with componentwise linear interpolation. Complex params
+(curve/gradient/lut/matrix/path) and enum option-name keyframes remain static.
 
 ## Host/render
 

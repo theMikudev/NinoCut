@@ -1345,9 +1345,10 @@ ninocut node plugin-effect remove title --index 0 --session-id <ID> --json
   `params` object. Supported channels: `generic.scalar:` (JSON number for
   `float`, `int` rounded on compile, or `enum` option index), `generic.bool:`
   (`bool`), `generic.color:` (`[r,g,b,a]`, finite components clamped 0..1 for
-  `color`), `generic.vec2:` (`[x,y]` for `vec2`), and `generic.vec3:`
-  (`[x,y,z]` for `vec3`). Complex params (`curve`, `gradient`, `lut`,
-  `matrix`, `path`), enum option-name keyframes, and `vec4` remain static.
+  `color`), `generic.vec2:` (`[x,y]` for `vec2`), `generic.vec3:`
+  (`[x,y,z]` for `vec3`), and `generic.vec4:` (`[x,y,z,w]` for `vec4`).
+  Complex params (`curve`, `gradient`, `lut`, `matrix`, `path`) and enum
+  option-name keyframes remain static.
   Missing indices/param keys, malformed names, and non-finite values are
   ignored deterministically. The CLI plugin host compiles the sampled params
   JSON on each apply (caching only the last serialized JSON and compiled bytes

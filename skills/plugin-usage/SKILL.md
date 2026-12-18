@@ -280,8 +280,9 @@ animation generic channels `plugin_effect.<index>.<param>` (param key must
 already exist in `params`): `generic.scalar:` for float/int/enum option index,
 `generic.bool:` for bool, `generic.color:` for color (`[r,g,b,a]` clamped
 0..1), `generic.vec2:` for vec2 (`[x,y]`), `generic.vec3:` for vec3
-(`[x,y,z]`). Complex params (`curve`, `gradient`, `lut`, `matrix`, `path`),
-enum option-name keyframes, and `vec4` stay static; malformed names, missing
+(`[x,y,z]`), `generic.vec4:` for vec4 (`[x,y,z,w]`). Complex params (`curve`,
+`gradient`, `lut`, `matrix`, `path`) and enum option-name keyframes stay
+static; malformed names, missing
 indices/param keys, and non-finite values are ignored deterministically. The
 host compiles sampled params per frame and validates manifest types/bounds;
 invalid animated values fail render typed naming node/plugin/param. Example:

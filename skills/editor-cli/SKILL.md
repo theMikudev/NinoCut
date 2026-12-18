@@ -1,6 +1,6 @@
 ---
 name: ninocut-editor-cli
-description: Authoritative agent manual and zero-trial playbook for NinoCut's AI-agent-first JSON CLI covering sessions, capability discovery and flags metadata, nodes including bulk node import/query and per-node plugin effects (keyframed params via generic scalar/bool/color/vec2/vec3 plugin_effect channels), anchor/pivot, text/fonts/user font import and text measurement, animation clips/channels/modifiers/evaluation including generic vec2/vec3 channels, full M28 codecs (VP8/AV1/HEVC/ProRes/Theora/HE-AAC/WebP/MP3/FLAC-32/Ogg/music/mastering/hardware-framework), audio effect plugins, persistent plugin state and custom output dimensions, animated image assets, render formats (incl. MOV/OGV/IVF/HEVC)/all-format split/dry-run/mastering/audio-effect, validation, inspection, contact sheets, errors, GPU parity/region/3D counters including node plugin effects on the GPU path via bounded scratch readback/upload, performance, cache, and resource limits.
+description: Authoritative agent manual and zero-trial playbook for NinoCut's AI-agent-first JSON CLI covering sessions, capability discovery and flags metadata, nodes including bulk node import/query and per-node plugin effects (keyframed params via generic scalar/bool/color/vec2/vec3/vec4 plugin_effect channels), anchor/pivot, text/fonts/user font import and text measurement, animation clips/channels/modifiers/evaluation including generic vec2/vec3 channels, full M28 codecs (VP8/AV1/HEVC/ProRes/Theora/HE-AAC/WebP/MP3/FLAC-32/Ogg/music/mastering/hardware-framework), audio effect plugins, persistent plugin state and custom output dimensions, animated image assets, render formats (incl. MOV/OGV/IVF/HEVC)/all-format split/dry-run/mastering/audio-effect, validation, inspection, contact sheets, errors, GPU parity/region/3D counters including node plugin effects on the GPU path via bounded scratch readback/upload, performance, cache, and resource limits.
 ---
 
 # NinoCut Editor CLI — Authoritative Agent Manual
@@ -105,6 +105,7 @@ Iterate in this order: author -> `project validate --stats` -> `node show/bounds
 | `fill_color`, `style.color`, `stroke.color`, `generic.color:*` | color | `#rgb`/`#rgba`/`#rrggbb`/`#rrggbbaa` or JSON `{r,g,b,a}` |
 | `size`, `generic.vec2:*` | vec2 | `x,y` or `[x,y]` |
 | `transform.position/rotation/scale`, `generic.vec3:*` | vec3 | `x,y,z`, `[x,y,z]`, or `x,y` (z=0) |
+| `generic.vec4:*` | vec4 | `x,y,z,w` or `[x,y,z,w]` |
 | `transform` | transform | JSON with optional `position`, `rotation`, `scale`, `anchor` (include all fields you mean) |
 
 ### Decision tree: which codec/command?
@@ -534,6 +535,7 @@ into `node.plugin_effects`; `<param>` manifest identifier
 | `generic.color:plugin_effect.<i>.<param>` | color | `color` (JSON `[r,g,b,a]`, clamped 0..1) |
 | `generic.vec2:plugin_effect.<i>.<param>` | vec2 | `vec2` (JSON `[x,y]`) |
 | `generic.vec3:plugin_effect.<i>.<param>` | vec3 | `vec3` (JSON `[x,y,z]`) |
+| `generic.vec4:plugin_effect.<i>.<param>` | vec4 | `vec4` (JSON `[x,y,z,w]`) |
 
 ```pwsh
 ninocut node plugin-effect add box --plugin com.example.glow --params '{"intensity":0.0,"offset":[0,0]}' --session-id <ID> --json
@@ -545,16 +547,17 @@ ninocut animation keyframe add box anim --path generic.vec2:plugin_effect.0.offs
 ninocut render start --session-id <ID> --output frame.png --frame 15 --backend gpu --json
 ```
 
-Limits: complex params (`curve`, `gradient`, `lut`, `matrix`, `path`), enum
-option-name keyframes, and `vec4` stay static (animate enum by numeric option
-index). Malformed names, missing/out-of-range indices, absent param keys, and
+Limits: complex params (`curve`, `gradient`, `lut`, `matrix`, `path`) and enum
+option-name keyframes stay static (animate enum by numeric option index;
+animate vec4 via `generic.vec4`). Malformed names, missing/out-of-range indices, absent param keys, and
 non-finite values are ignored deterministically (channels never add keys). The
 host compiles sampled params each apply and validates types/bounds against
 the installed manifest; an invalid animated value fails render with a typed
 `invalid_argument` error naming node id, plugin, and parameter. `--dry-run`
 validates attachments/initial params; frame values are checked at rendered
 frames. `animation evaluate`/`node show --frame` report sampled paths;
-`animation channel set-keyframes` accepts `generic_vec2`/`generic_vec3` paths.
+`animation channel set-keyframes` accepts `generic_vec2`/`generic_vec3`/
+`generic_vec4` paths.
 
 ### Bulk node authoring: `node import` and `node query` (M24)
 
@@ -789,10 +792,10 @@ duration with a hint to extend the clip or move the keyframe.
 
 Generic paths: `generic.scalar:<name>`, `generic.color:<name>`,
 `generic.transform:<name>`, `generic.bool:<name>`, `generic.vec2:<name>`,
-`generic.vec3:<name>` (underscore/hyphen prefix aliases such as
+`generic.vec3:<name>`, `generic.vec4:<name>` (underscore/hyphen prefix aliases such as
 `generic_bool:NAME`, `generic_vec2:NAME`/`generic-vec2:NAME`,
-`generic_vec3:NAME`/`generic-vec3:NAME` are accepted; serde channel tags are
-`generic_vec2`/`generic_vec3`). Compatibility names that
+`generic_vec3:NAME`/`generic-vec3:NAME`, `generic_vec4:NAME`/`generic-vec4:NAME` are accepted; serde channel tags are
+`generic_vec2`/`generic_vec3`/`generic_vec4`). Compatibility names that
 must keep working: `generic.scalar:stroke.width`,
 `generic.color:stroke.color`, `generic.scalar:mask.<id>.invert` (values >= 0.5
 mean true), and `mask.<id>.enabled` (as `generic.bool:mask.<id>.enabled`).
@@ -807,8 +810,8 @@ Documented generic names from ADR 0013:
   (shadow), `.brightness`/`.contrast`/`.saturation` (color_adjust).
 - Node plugin effects (ADR 0036): `generic.scalar:plugin_effect.<i>.<param>`
   (float/int/enum index), `generic.bool:`, `generic.color:`, `generic.vec2:`,
-  `generic.vec3:` update node attachment params (key must exist in `params`;
-  complex/enum-name/vec4 static; missing indices/params ignored; invalid
+  `generic.vec3:`, `generic.vec4:` update node attachment params (key must exist in `params`;
+  complex/enum-name static; missing indices/params ignored; invalid
   values typed render error naming node/plugin/param). See the Node plugin
 effects section for examples.
 

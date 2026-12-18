@@ -42,8 +42,8 @@ verified by SHA-256 before execution.
   id, JSON object params, enabled, padding finite 0..=1024 target pixels)
   managed by `node plugin-effect add/update/remove/list`; params can be
   keyframed through scene generic channels `plugin_effect.<index>.<param>`
-  (generic scalar/bool/color/vec2/vec3; complex params, enum option names,
-  and vec4 stay static; malformed/missing indices or params are ignored
+  (generic scalar/bool/color/vec2/vec3/vec4; complex params and enum option
+  names stay static; malformed/missing indices or params are ignored
   deterministically), and the plugin host compiles sampled params per frame
   (last JSON/bytes cached per plugin/node/effect) with invalid animated values
   failing render as typed errors naming node/plugin/param. Enabled attachments
