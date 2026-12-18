@@ -52,26 +52,24 @@ fn source_label(source: SynthSource) -> &'static str {
     }
 }
 
-fn analyze_extended_audio(
-    audio: &ninocut_codec::FlacAudio,
-) -> Result<(Vec<f32>, AudioAnalysis), ErrorInfo> {
-    let channels = audio.channels;
+fn analyze_pcm_f32(
+    samples: &[f32],
+    sample_rate: u32,
+    channels: u16,
+) -> Result<AudioAnalysis, ErrorInfo> {
     if channels == 0 {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             "audio analyze received zero channels",
         ));
     }
-    let samples = crate::extended_audio_to_f32(audio).map_err(crate::codec_error)?;
     if channels <= 2 {
-        let analysis =
-            analyze_audio(&samples, audio.sample_rate, channels).map_err(engine_error)?;
-        return Ok((samples, analysis));
+        return analyze_audio(samples, sample_rate, channels).map_err(engine_error);
     }
     // Engine loudness analysis is defined for mono/stereo. For multichannel
-    // files accepted by extended FLAC/Ogg decode, compute exact sample-level
-    // metrics across all channels and approximate gated loudness from a
-    // deterministic alternating-channel stereo fold-down.
+    // audio accepted by extended decode and audio plugins, compute exact
+    // sample-level metrics across all channels and approximate gated loudness
+    // from a deterministic alternating-channel stereo fold-down.
     let channel_count = usize::from(channels);
     let frames = samples.len() / channel_count;
     let mut folded = Vec::with_capacity(frames * 2);
@@ -90,7 +88,7 @@ fn analyze_extended_audio(
         folded.push(left / pairs);
         folded.push(right / pairs);
     }
-    let mut analysis = analyze_audio(&folded, audio.sample_rate, 2).map_err(engine_error)?;
+    let mut analysis = analyze_audio(&folded, sample_rate, 2).map_err(engine_error)?;
     let finite: Vec<f32> = samples
         .iter()
         .map(|sample| if sample.is_finite() { *sample } else { 0.0 })
@@ -120,18 +118,32 @@ fn analyze_extended_audio(
         .iter()
         .filter(|sample| sample.abs() >= 1.0)
         .count();
-    analysis.sample_rate = audio.sample_rate;
+    analysis.sample_rate = sample_rate;
     analysis.channels = channels;
     analysis.frames = frames;
-    analysis.duration_seconds = if audio.sample_rate == 0 {
+    analysis.duration_seconds = if sample_rate == 0 {
         0.0
     } else {
-        frames as f64 / f64::from(audio.sample_rate)
+        frames as f64 / f64::from(sample_rate)
     };
     analysis.peak_dbfs = peak_dbfs;
     analysis.rms_dbfs = rms_dbfs;
     analysis.clipped_samples = clipped_samples;
     analysis.clipping = clipped_samples > 0;
+    Ok(analysis)
+}
+
+fn analyze_extended_audio(
+    audio: &ninocut_codec::FlacAudio,
+) -> Result<(Vec<f32>, AudioAnalysis), ErrorInfo> {
+    if audio.channels == 0 {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "audio analyze received zero channels",
+        ));
+    }
+    let samples = crate::extended_audio_to_f32(audio).map_err(crate::codec_error)?;
+    let analysis = analyze_pcm_f32(&samples, audio.sample_rate, audio.channels)?;
     Ok((samples, analysis))
 }
 
@@ -497,6 +509,123 @@ pub fn dispatch(
                     audio.channels,
                     frames,
                     report.peak_dbfs_after
+                );
+                Ok(())
+            }
+        }
+        AudioCommand::Effect {
+            input,
+            output: destination,
+            plugin,
+            effect_params,
+            effect_preset,
+        } => {
+            let record = crate::active_session(session_id)?;
+            let source = crate::session::ensure_within(&record.folder, &input)?;
+            let destination = crate::session::ensure_within(&record.folder, &destination)?;
+            if crate::path_extension_lower(&destination) != "wav" {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "audio effect output {} must use the .wav extension",
+                        destination.display()
+                    ),
+                ));
+            }
+            let metadata = std::fs::metadata(&source)
+                .map_err(|error| ErrorInfo::io("inspect audio input", error))?;
+            if !metadata.is_file() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("audio input is not a regular file: {}", source.display()),
+                ));
+            }
+            if metadata.len() > crate::MAX_NATIVE_MEDIA_BYTES {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "audio input exceeds the 2 GiB native decode limit",
+                ));
+            }
+            let bytes = std::fs::read(&source)
+                .map_err(|error| ErrorInfo::io("read audio input", error))?;
+            let format = ninocut_codec::probe_path(&source).map_err(crate::codec_error)?;
+            let (audio, format_label) = crate::decode_audio_supported(format, &bytes)?;
+            if audio.channels == 0 || audio.channels > 8 {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "audio effect supports 1..=8 channels, got {} channels",
+                        audio.channels
+                    ),
+                ));
+            }
+            let samples = crate::extended_audio_to_f32(&audio).map_err(crate::codec_error)?;
+            let limits = ninocut_plugins::EffectLimits::default();
+            if samples.len() > limits.max_audio_samples {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "audio input has {} samples, above the {} sample limit",
+                        samples.len(),
+                        limits.max_audio_samples
+                    ),
+                ));
+            }
+            let mut effect = crate::AudioEffect::load(&plugin, &effect_params, &effect_preset)?;
+            let plugin_id = effect.plugin_id().to_string();
+            let rendered = effect.apply(audio.sample_rate, u32::from(audio.channels), &samples)?;
+            let pcm = crate::f32_to_pcm16(&rendered.interleaved);
+            let buffer = AudioBuffer::new(audio.sample_rate, audio.channels, pcm).map_err(
+                |error| {
+                    ErrorInfo::new(
+                        ErrorCode::Internal,
+                        format!("audio effect buffer: {error}"),
+                    )
+                },
+            )?;
+            let analysis = analyze_pcm_f32(
+                &crate::pcm16_to_f32(buffer.samples()),
+                audio.sample_rate,
+                audio.channels,
+            )?;
+            let wav = ninocut_codec::encode_wav_pcm16(&buffer).map_err(|error| {
+                ErrorInfo::new(ErrorCode::Internal, format!("encode audio effect WAV: {error}"))
+            })?;
+            crate::write_output_atomically(&destination, &wav, "wav")?;
+            let frames = rendered.frames;
+            let duration_seconds = if audio.sample_rate == 0 {
+                0.0
+            } else {
+                f64::from(frames) / f64::from(audio.sample_rate)
+            };
+            let mut payload = json!({
+                "input": source.display().to_string(),
+                "output": destination.display().to_string(),
+                "plugin": plugin_id,
+                "plugin_id": plugin_id,
+                "media": "audio",
+                "format": format_label,
+                "sample_rate": audio.sample_rate,
+                "channels": audio.channels,
+                "frames": frames,
+                "duration_seconds": duration_seconds,
+                "fuel_used": rendered.fuel_used,
+                "analysis": analysis,
+            });
+            crate::attach_session(&mut payload, session_id);
+            if output.is_json() {
+                output.success("audio.effect", &payload)
+            } else {
+                println!(
+                    "applied audio plugin {} to {} -> {} ({} Hz, {} ch, {} frames, {:.3} s, fuel {})",
+                    plugin_id,
+                    source.display(),
+                    destination.display(),
+                    audio.sample_rate,
+                    audio.channels,
+                    frames,
+                    duration_seconds,
+                    rendered.fuel_used
                 );
                 Ok(())
             }

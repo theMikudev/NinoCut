@@ -1,6 +1,6 @@
 ---
 name: ninocut-video-creation
-description: End-to-end NinoCut workflow to create, author, bulk import, measure text/fonts, import user fonts, animate/evaluate, compose music/master audio, render (MP4/WebM/PNG/JPEG/GIF/WebP) with all-format split and dynamic mastering, inspect, and iterate a video project with the headless JSON CLI, including full M26 codecs (VP8/AV1/HEVC/ProRes/Theora/HE-AAC/WebP/MP3/FLAC/Ogg), dry-run plans, validation, contact sheets, and strict rendering.
+description: End-to-end NinoCut workflow to create, author, bulk import, measure text/fonts, import user fonts, animate/evaluate, compose music/master audio, apply audio effect plugins, render (MP4/WebM/PNG/JPEG/GIF/WebP/MOV/OGV/IVF/HEVC) with all-format split and dynamic mastering, inspect, and iterate a video project with the headless JSON CLI, including full M28 codecs (VP8/AV1/HEVC/ProRes/Theora/HE-AAC/WebP/MP3/FLAC-32/Ogg/hardware framework), dry-run plans, validation, contact sheets, and strict rendering.
 ---
 
 # NinoCut Video Creation
@@ -108,15 +108,17 @@ ninocut codec frames .\out.mov .\frames-out --session-id <ID> --json
 ```
 
 `codec convert` handles one file at a time: images PNG/JPEG/WebP/GIF (first
-frame) -> PNG/JPEG/WebP; audio WAV/MP3/FLAC (including extended 8/16/24-bit)/
+frame) -> PNG/JPEG/WebP; audio WAV/MP3/FLAC (including extended 8/16/24/32-bit)/
 Ogg Opus/Vorbis/HE-AAC ADTS -> WAV/MP3/FLAC/Ogg (Opus or Vorbis via
 `--codec`)/HE-AAC `.aac`. Defaults JPEG 85, Ogg 80, MP3 192, HE-AAC 96;
 `--quality` only JPEG/Ogg targets, `--bitrate` only MP3/HE-AAC targets,
 `--codec` only Ogg targets; inapplicable flags/pairs fail typed with no
-partial output. Hardware codecs are unsupported (`codec hardware` reports
-`available:false`); Ogg Opus/Vorbis encode supported (Vorbis mono/stereo;
-decode 1-8 ch), MP3 supports CBR/VBR with gapless LAME trim, FLAC supports
-extended formats, HE-AAC is v1 ADTS, and `codec frames` decodes all new video
+partial output. Hardware codec framework probe reports `available:false` in CI
+(deterministic, no system deps, no fake support; optional H.264/HEVC dispatch
+falls back byte-identically to software); Ogg Opus/Vorbis encode supported
+(Vorbis mono/stereo; decode 1-8 ch), Ogg WAV decode supports `--stream INDEX`
+or `--serial U32`, MP3 supports CBR/VBR with gapless LAME trim, FLAC supports
+extended 8/16/24/32-bit formats, HE-AAC is v1 ADTS, and `codec frames` decodes all new video
 containers and all animated GIF/WebP frames.
 
 - Use `--anchor-mode pivot` for new layouts: `position` is the pivot location,
@@ -233,6 +235,20 @@ ninocut timeline info --session-id <ID> --json
   before/after, max/average compressor gain reduction, limiter max reduction,
   target_reached, clipped_samples, config. Single pass may report
   target_reached=false on limiter-heavy material.
+- Audio effect plugins (M28): `audio effect <input> <output> --plugin ID
+  [--effect-params JSON] [--effect-preset NAME] --session-id <ID> --json`
+  (capability `audio.effect`) loads an enabled v3 audio plugin
+  (`effect.media="audio"`, ABI `ninocut.audio-effect/v1`, `process_audio`),
+  processes interleaved f32 audio (1-8 ch, 8000-192000 Hz, <=16,000,000
+  samples), converts with `round(clamp(x,-1,1)*32767)` to PCM16 WAV
+  atomically, and reports plugin id/media/rate/channels/frames/duration,
+  `fuel_used`, `analysis`, and output. Image/v2 plugins and silent/no-audio
+  inputs fail typed `invalid_argument`; missing plugin `not_found`; disabled/
+  broken plugin typed `invalid_state`. Render with `--audio-effect-plugin ID
+  [--audio-effect-params JSON] [--audio-effect-preset NAME]` for MP4/WebM
+  with audio (after mixing, before normalize/mastering; split applies once;
+  dry-run validates plugin/params/input and reports `audio_plan.plugin`;
+  summary adds `audio.plugin`).
 - For full music, either compose with `audio compose` or bring your own PCM16
   WAV: place it inside the session folder, `asset import`, add an audio
   track/clip with `--gain`/`--pan`/`--fade-in`/`--fade-out`, verify with
@@ -285,6 +301,15 @@ ninocut render start --session-id <ID> --output out.gif --frames 0:90 --fps 15 -
 ninocut render start --session-id <ID> --output frame.webp --frame 30 --backend cpu --json
 ninocut render start --session-id <ID> --output frame.jpg --frame 30 --video-quality 85 --backend cpu --json
 
+# M28 silent render formats: ProRes MOV, Ogg Theora, VP8/AV1 IVF, HEVC Annex-B
+ninocut render start --session-id <ID> --output out.mov --frames 0:300 --fps 30 --backend cpu --json
+ninocut render start --session-id <ID> --output out.ogv --frames 0:300 --fps 30 --backend cpu --json
+ninocut render start --session-id <ID> --output out.ivf --frames 0:300 --fps 30 --video-codec av1 --backend cpu --json
+ninocut render start --session-id <ID> --output out.hevc --frames 0:300 --fps 30 --backend cpu --json
+
+# audio effect plugin on render audio (MP4/WebM with --audio or timeline audio; applied before normalize/mastering)
+ninocut render start --session-id <ID> --output fx.mp4 --frames 0:300 --fps 30 --audio track.wav --audio-effect-plugin com.example.audiogain --audio-effect-params '{"gain":0.5}' --backend cpu --json
+
 # final, strict, linear normalized audio (legacy gain + ceiling path)
 ninocut render start --session-id <ID> --output out.mp4 --frames 0:300 --fps 30 --quality final --encoding-preset web --video-quality 70 --audio-bitrate 160 --normalize-audio --target-lufs -14 --strict-warnings --backend cpu --json
 
@@ -307,14 +332,25 @@ ninocut capture --session-id <ID> --frame 30 --output .\captures --backend cpu -
   `--video-quality` controls JPEG quality when given, otherwise resolved
   encoding default/preset, default 85), `.webm` (VP9/Opus or silent VP9),
   `.gif` (animated GIF loop infinite, silent), `.webp` (single-frame
-  lossless, silent). `--split N` (2-32) works for all formats; single-frame
-  PNG/JPEG/WebP fail typed frame-count error with N>=2. PNG/JPEG/WebP/GIF
-  reject `--audio`, `--normalize-audio`, `--mastering`, `--audio-bitrate`,
-  `--target-lufs`. `START:END` is end-exclusive; project fps is used unless
-  `--fps` overrides. `--backend cpu` is deterministic reference; `auto`/`gpu`
-  supports the full 2D feature set without `gpu_cpu_fallback` (explicit
-  fallback only on GPU adapter/resource/validation errors, ~6-8 code values
-  from CPU on a fixed adapter).
+  lossless, silent), `.mov` (silent ProRes 422 HQ), `.ogv` (silent Ogg
+  Theora), `.ivf` (silent VP8 default or AV1 with `--video-codec av1`), and
+  `.hevc` (silent HEVC Annex-B). `--split N` (2-32) works for all formats;
+  single-frame PNG/JPEG/WebP fail typed frame-count error with N>=2. Silent
+  formats reject `--audio`, `--audio-effect-plugin`, `--normalize-audio`,
+  `--mastering`, `--audio-bitrate`, `--target-lufs`; `--video-codec`
+  `vp8`/`av1` is valid only for `.ivf`. `START:END` is end-exclusive; project
+  fps is used unless `--fps` overrides. `--audio-effect-plugin ID
+  [--audio-effect-params JSON] [--audio-effect-preset NAME]` applies an
+  installed v3 audio plugin once in the parent after mixing and before
+  normalize/mastering (MP4/WebM with audio only; silent formats/missing audio/
+  wrong-media/disabled/missing plugins fail typed; dry-run validates and
+  reports `audio_plan.plugin`; summary adds `audio.plugin`; split applies once).
+  `--backend cpu` is deterministic reference; `auto`/`gpu` supports the full 2D
+  feature set without `gpu_cpu_fallback` (explicit fallback only on GPU
+  adapter/resource/validation errors, ~6-8 code values from CPU on a fixed
+  adapter); 2D GPU dirty regions render region-sized resources with bounded
+  effect scratch (nested unbounded effect groups stay full-target scratch),
+  and Linux lavapipe + Windows WARP GPU CI runs with `NINOCUT_REQUIRE_GPU=1`.
 - `render start --dry-run` validates session/project/range/format/audio
   plan/encoding/fonts and returns a plan (`dry_run: true`) with resolution, fps,
   frame count, output extension/codecs, audio/encoding plan, font source, and

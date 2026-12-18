@@ -905,6 +905,7 @@ fn capabilities() -> Vec<Capability> {
         "audio.compose",
         "audio.instruments",
         "audio.master",
+        "audio.effect",
     ];
 
     fn walk(
@@ -6514,6 +6515,141 @@ fn effect_output_frame(
         .map_err(render_error)
 }
 
+fn audio_effect_host_error(context: &str, error: ninocut_plugins::HostError) -> ErrorInfo {
+    let code = match &error {
+        ninocut_plugins::HostError::WrongMedia { .. }
+        | ninocut_plugins::HostError::InvalidInput(_) => ErrorCode::InvalidArgument,
+        _ => ErrorCode::InvalidState,
+    };
+    ErrorInfo::new(code, format!("{context}: {error}"))
+}
+
+pub(crate) struct AudioEffect {
+    effect: ninocut_plugins::WasmEffect,
+    params: Vec<u8>,
+    limits: ninocut_plugins::EffectLimits,
+}
+
+impl AudioEffect {
+    pub(crate) fn load(
+        plugin: &str,
+        params_arg: &str,
+        preset: &str,
+    ) -> Result<Self, ErrorInfo> {
+        let registry = PluginRegistry::new(plugin_root()).map_err(plugin_error)?;
+        let installed = registry.get(plugin).map_err(plugin_error)?;
+        let manifest = installed.manifest.clone();
+        if manifest.effect.media != ninocut_plugins::EffectMedia::Audio {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "plugin `{plugin}` is a {} effect, not an audio effect; audio effects require ninocut.plugin/v3 with effect.media = \"audio\"",
+                    manifest.effect.media.as_str()
+                ),
+            ));
+        }
+        let preset = if preset.is_empty() { None } else { Some(preset) };
+        let params = manifest
+            .compile_params(params_arg.trim(), preset)
+            .map_err(|error| ErrorInfo::new(ErrorCode::InvalidArgument, error.to_string()))?;
+        let params_bytes = params.bytes_at(0);
+        let host = ninocut_plugins::WasmHost::new(ninocut_plugins::EffectLimits::default())
+            .map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::InvalidState,
+                    format!("audio effect host: {error}"),
+                )
+            })?;
+        let limits = host.limits().clone();
+        let effect = host
+            .load(&installed)
+            .map_err(|error| audio_effect_host_error("load audio effect", error))?;
+        if effect.media() != ninocut_plugins::EffectMedia::Audio {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("plugin `{plugin}` did not load as an audio effect"),
+            ));
+        }
+        Ok(Self {
+            effect,
+            params: params_bytes,
+            limits,
+        })
+    }
+
+    pub(crate) fn plugin_id(&self) -> &str {
+        self.effect.plugin_id()
+    }
+
+    pub(crate) fn apply(
+        &mut self,
+        sample_rate: u32,
+        channels: u32,
+        interleaved: &[f32],
+    ) -> Result<ninocut_plugins::AudioEffectOutput, ErrorInfo> {
+        if !(8_000..=192_000).contains(&sample_rate) {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("audio effect sample rate must be 8000..=192000 Hz, got {sample_rate}"),
+            ));
+        }
+        if channels == 0 || channels > 8 {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("audio effect supports 1..=8 channels, got {channels}"),
+            ));
+        }
+        if interleaved.is_empty() {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                "audio effect input must contain at least one frame",
+            ));
+        }
+        let channels_usize = channels as usize;
+        if interleaved.len() % channels_usize != 0 {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "audio effect input has {} samples, which is not a multiple of {channels} channels",
+                    interleaved.len()
+                ),
+            ));
+        }
+        if interleaved.len() > self.limits.max_audio_samples {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "audio input has {} samples, above the {} sample limit",
+                    interleaved.len(),
+                    self.limits.max_audio_samples
+                ),
+            ));
+        }
+        let bytes = interleaved.len().checked_mul(4).ok_or_else(|| {
+            ErrorInfo::new(ErrorCode::InvalidArgument, "audio input byte size overflow")
+        })?;
+        if bytes > self.limits.max_input_bytes || bytes > self.limits.max_output_bytes {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "audio input of {bytes} bytes exceeds the audio effect buffer limit (input {}, output {})",
+                    self.limits.max_input_bytes, self.limits.max_output_bytes
+                ),
+            ));
+        }
+        let Self { effect, params, .. } = self;
+        let input = ninocut_plugins::AudioEffectInput {
+            sample_rate,
+            channels,
+            interleaved,
+            params: params.as_slice(),
+        };
+        effect
+            .run_audio(&input)
+            .map_err(|error| audio_effect_host_error("audio effect failed", error))
+    }
+}
+
 struct PostEffect {
     manifest: PluginManifest,
     effect: ninocut_plugins::WasmEffect,
@@ -6726,12 +6862,23 @@ struct EncodingSummary {
     audio_bitrate_mapping: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct RenderAudioPluginSummary {
+    plugin_id: String,
+    frames: u32,
+    channels: u32,
+    sample_rate: u32,
+    fuel_used: u64,
+}
+
 #[derive(Debug, Serialize)]
 struct RenderAudioSummary {
     source: String,
     analysis: AudioAnalysis,
     #[serde(skip_serializing_if = "Option::is_none")]
     analysis_before: Option<AudioAnalysis>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plugin: Option<RenderAudioPluginSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     normalization: Option<NormalizeReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -6839,6 +6986,10 @@ struct RenderAudioPlan {
     normalize_audio: bool,
     mastering: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    plugin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plugin_preset: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     target_lufs: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     bitrate_kbps: Option<u16>,
@@ -6889,6 +7040,10 @@ struct RenderDryRunSummary {
     effect_preset: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     effect_inputs: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio_effect_plugin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio_effect_preset: Option<String>,
 }
 
 struct RenderPlan {
@@ -6921,6 +7076,9 @@ struct RenderPlan {
     effect_params: String,
     effect_preset: String,
     effect_inputs: Vec<String>,
+    audio_effect_plugin: Option<String>,
+    audio_effect_params: String,
+    audio_effect_preset: String,
 }
 
 fn dispatch_render(
@@ -6953,6 +7111,9 @@ fn dispatch_render(
             encoding_preset,
             normalize_audio,
             mastering,
+            audio_effect_plugin,
+            audio_effect_params,
+            audio_effect_preset,
             target_lufs,
             dry_run,
         } => render_start(
@@ -6979,6 +7140,9 @@ fn dispatch_render(
             encoding_preset,
             normalize_audio,
             mastering,
+            audio_effect_plugin,
+            audio_effect_params,
+            audio_effect_preset,
             target_lufs,
             dry_run,
             session_id,
@@ -7048,6 +7212,9 @@ fn resolve_render_plan(
     effect_params: String,
     effect_preset: String,
     effect_inputs: Vec<String>,
+    audio_effect_plugin: Option<&str>,
+    audio_effect_params: String,
+    audio_effect_preset: String,
     session_id: Option<&str>,
 ) -> Result<RenderPlan, ErrorInfo> {
     if let Some(value) = video_quality {
@@ -7085,6 +7252,14 @@ fn resolve_render_plan(
         return Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             "--target-lufs requires --normalize-audio or --mastering",
+        ));
+    }
+    if audio_effect_plugin.is_none()
+        && (!audio_effect_params.trim().is_empty() || !audio_effect_preset.is_empty())
+    {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "--audio-effect-params/--audio-effect-preset require --audio-effect-plugin",
         ));
     }
     let target_lufs_value = target_lufs.unwrap_or(-14.0);
@@ -7272,6 +7447,12 @@ fn resolve_render_plan(
                     "--mastering is not supported for PNG output; PNG is a silent still image",
                 ));
             }
+            if audio_effect_plugin.is_some() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "--audio-effect-plugin is not supported for PNG output; PNG is a silent still image",
+                ));
+            }
             if audio_bitrate.is_some() {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
@@ -7310,6 +7491,12 @@ fn resolve_render_plan(
                     "--mastering is not supported for JPEG output; JPEG is a silent still image",
                 ));
             }
+            if audio_effect_plugin.is_some() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "--audio-effect-plugin is not supported for JPEG output; JPEG is a silent still image",
+                ));
+            }
             if audio_bitrate.is_some() {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
@@ -7346,6 +7533,12 @@ fn resolve_render_plan(
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
                     "--mastering is not supported for WebP output",
+                ));
+            }
+            if audio_effect_plugin.is_some() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "--audio-effect-plugin is not supported for WebP output",
                 ));
             }
             if audio_bitrate.is_some() {
@@ -7392,6 +7585,12 @@ fn resolve_render_plan(
                     format!("--mastering is not supported for {label} output; {silent}"),
                 ));
             }
+            if audio_effect_plugin.is_some() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("--audio-effect-plugin is not supported for {label} output; {silent}"),
+                ));
+            }
             if audio_bitrate.is_some() {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
@@ -7406,6 +7605,16 @@ fn resolve_render_plan(
             }
         }
         RenderOutputFormat::Mp4 | RenderOutputFormat::Webm => {
+            if let Some(plugin) = audio_effect_plugin {
+                if audio.is_none() && !timeline_has_audio(input.timeline.as_ref()) {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!(
+                            "--audio-effect-plugin `{plugin}` requires audio to be present (an --audio WAV or audible timeline audio clips)"
+                        ),
+                    ));
+                }
+            }
             if mastering && audio.is_none() && !timeline_has_audio(input.timeline.as_ref()) {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
@@ -7472,6 +7681,9 @@ fn resolve_render_plan(
         effect_params,
         effect_preset,
         effect_inputs,
+        audio_effect_plugin: audio_effect_plugin.map(str::to_string),
+        audio_effect_params,
+        audio_effect_preset,
     })
 }
 
@@ -7626,7 +7838,7 @@ fn opus_mapping_note(
 fn validate_explicit_audio_for_dry_run(
     path: &Path,
     format: RenderOutputFormat,
-) -> Result<(u16, u32), ErrorInfo> {
+) -> Result<(u16, u32, usize), ErrorInfo> {
     let bytes = std::fs::read(path)
         .map_err(|error| ErrorInfo::io("read external audio soundtrack", error))?;
     let audio = ninocut_codec::decode_wav_pcm16(&bytes).map_err(|error| {
@@ -7654,7 +7866,8 @@ fn validate_explicit_audio_for_dry_run(
             ),
         ));
     }
-    Ok((channels, audio.sample_rate()))
+    let frames = audio.samples().len() / usize::from(channels);
+    Ok((channels, audio.sample_rate(), frames))
 }
 
 fn timeline_has_audio(timeline: Option<&ninocut_anim::Timeline>) -> bool {
@@ -7681,10 +7894,46 @@ fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
             &plan.effect_inputs,
         )?;
     }
+    if let Some(plugin) = plan.audio_effect_plugin.as_deref() {
+        let _effect = AudioEffect::load(
+            plugin,
+            &plan.audio_effect_params,
+            &plan.audio_effect_preset,
+        )?;
+    }
     let explicit_audio_info = match plan.audio.as_ref() {
         Some(path) => Some(validate_explicit_audio_for_dry_run(path, plan.format)?),
         None => None,
     };
+    if plan.audio_effect_plugin.is_some() {
+        if let Some((channels, sample_rate, frames)) = explicit_audio_info {
+            if !(8_000..=192_000).contains(&sample_rate) {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "audio effect input requires a sample rate in 8000..=192000 Hz, got {sample_rate} Hz"
+                    ),
+                ));
+            }
+            let limits = ninocut_plugins::EffectLimits::default();
+            let samples = frames.saturating_mul(usize::from(channels));
+            if samples == 0 {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "audio effect input must contain at least one frame",
+                ));
+            }
+            if samples > limits.max_audio_samples {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "audio input has {samples} samples, above the {} sample limit",
+                        limits.max_audio_samples
+                    ),
+                ));
+            }
+        }
+    }
     let timeline_audio = timeline_has_audio(plan.input.timeline.as_ref());
     let supports_audio = plan.format.supports_audio();
     let audio_source = if !supports_audio {
@@ -7703,7 +7952,7 @@ fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
     };
     let mut encoding = plan.encoding_summary.clone();
     if plan.format == RenderOutputFormat::Webm {
-        if let Some((channels, _sample_rate)) = explicit_audio_info {
+        if let Some((channels, _sample_rate, _frames)) = explicit_audio_info {
             let audio_quality = match plan.effective_audio_bitrate_kbps {
                 Some(kbps) => map_audio_bitrate_to_opus_quality(kbps, channels),
                 None => 80,
@@ -7726,6 +7975,9 @@ fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
         codec: audio_codec.clone(),
         normalize_audio: plan.normalize_audio,
         mastering: plan.mastering,
+        plugin: plan.audio_effect_plugin.clone(),
+        plugin_preset: (!plan.audio_effect_preset.is_empty())
+            .then(|| plan.audio_effect_preset.clone()),
         target_lufs: (plan.normalize_audio || plan.mastering).then_some(plan.target_lufs),
         bitrate_kbps: if audio_source == "none" {
             None
@@ -7781,6 +8033,9 @@ fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
         effect_plugin: plan.effect_plugin.clone(),
         effect_preset: (!plan.effect_preset.is_empty()).then(|| plan.effect_preset.clone()),
         effect_inputs: (!plan.effect_inputs.is_empty()).then(|| plan.effect_inputs.clone()),
+        audio_effect_plugin: plan.audio_effect_plugin.clone(),
+        audio_effect_preset: (!plan.audio_effect_preset.is_empty())
+            .then(|| plan.audio_effect_preset.clone()),
     };
     if output.is_json() {
         output.success("render.start", &summary)
@@ -7800,13 +8055,14 @@ fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
             summary.width, summary.height, summary.fps, summary.quality, summary.backend
         );
         println!(
-            "audio: source={} timeline_audio={} explicit={} normalize={} target_lufs={:?} bitrate_kbps={:?}",
+            "audio: source={} timeline_audio={} explicit={} normalize={} target_lufs={:?} bitrate_kbps={:?} plugin={}",
             summary.audio_plan.source,
             summary.audio_plan.timeline_audio,
             summary.audio_plan.explicit_audio.as_deref().unwrap_or("none"),
             summary.audio_plan.normalize_audio,
             summary.audio_plan.target_lufs,
-            summary.audio_plan.bitrate_kbps
+            summary.audio_plan.bitrate_kbps,
+            summary.audio_plan.plugin.as_deref().unwrap_or("none")
         );
         println!(
             "fonts: {} ({} face(s), {} family(ies))",
@@ -7852,6 +8108,9 @@ fn render_start(
     encoding_preset: Option<String>,
     normalize_audio: bool,
     mastering: bool,
+    audio_effect_plugin: Option<String>,
+    audio_effect_params: String,
+    audio_effect_preset: String,
     target_lufs: Option<f32>,
     dry_run: bool,
     session_id: Option<&str>,
@@ -7882,6 +8141,9 @@ fn render_start(
         effect_params,
         effect_preset,
         effect_inputs,
+        audio_effect_plugin.as_deref(),
+        audio_effect_params,
+        audio_effect_preset,
         session_id,
     )?;
     if dry_run {
@@ -7916,6 +8178,9 @@ fn render_start(
         effect_params,
         effect_preset,
         effect_inputs,
+        audio_effect_plugin,
+        audio_effect_params,
+        audio_effect_preset,
         ..
     } = plan;
     let renderer = select_renderer(&backend)?;
@@ -8078,6 +8343,9 @@ fn render_start(
                 normalize_audio,
                 mastering,
                 target_lufs,
+                audio_effect_plugin.as_deref(),
+                &audio_effect_params,
+                &audio_effect_preset,
                 &mut warnings,
             )?;
             let mux_audio = prepared_audio.mux_path.clone();
@@ -8256,6 +8524,9 @@ fn render_start(
                 normalize_audio,
                 mastering,
                 target_lufs,
+                audio_effect_plugin.as_deref(),
+                &audio_effect_params,
+                &audio_effect_preset,
                 &mut warnings,
             )?;
             let mux_audio = prepared_audio.mux_path.clone();
@@ -9002,6 +9273,44 @@ fn write_temp_audio_wav(audio: &ninocut_codec::AudioBuffer) -> Result<TemporaryA
     Ok(TemporaryAudio::new(Some(path)))
 }
 
+fn apply_render_audio_effect(
+    effect: Option<&mut AudioEffect>,
+    samples: Vec<f32>,
+    sample_rate: u32,
+    channels: u16,
+) -> Result<(Vec<f32>, Option<RenderAudioPluginSummary>), ErrorInfo> {
+    let Some(effect) = effect else {
+        return Ok((samples, None));
+    };
+    let output = effect.apply(sample_rate, u32::from(channels), &samples)?;
+    let expected_frames = samples.len() / usize::from(channels).max(1);
+    if output.sample_rate != sample_rate
+        || output.channels != u32::from(channels)
+        || output.frames as usize != expected_frames
+        || output.interleaved.len() != samples.len()
+    {
+        return Err(ErrorInfo::new(
+            ErrorCode::Internal,
+            "audio effect plugin returned an inconsistent output shape",
+        ));
+    }
+    let summary = RenderAudioPluginSummary {
+        plugin_id: effect.plugin_id().to_string(),
+        frames: output.frames,
+        channels: output.channels,
+        sample_rate: output.sample_rate,
+        fuel_used: output.fuel_used,
+    };
+    Ok((output.interleaved, Some(summary)))
+}
+
+fn render_audio_plugin_missing() -> ErrorInfo {
+    ErrorInfo::new(
+        ErrorCode::InvalidArgument,
+        "--audio-effect-plugin requires audible render audio (an --audio WAV or timeline audio clips)",
+    )
+}
+
 fn prepare_render_audio(
     input: &LoadedInput,
     media: &mut MediaContext,
@@ -9012,8 +9321,20 @@ fn prepare_render_audio(
     normalize_audio: bool,
     mastering: bool,
     target_lufs: f32,
+    audio_effect_plugin: Option<&str>,
+    audio_effect_params: &str,
+    audio_effect_preset: &str,
     warnings: &mut Vec<RenderWarning>,
 ) -> Result<PreparedRenderAudio, ErrorInfo> {
+    let mut audio_effect = match audio_effect_plugin {
+        Some(plugin) => Some(AudioEffect::load(
+            plugin,
+            audio_effect_params,
+            audio_effect_preset,
+        )?),
+        None => None,
+    };
+    let audio_effect_required = audio_effect.is_some();
     if let Some(path) = external_audio {
         let bytes = std::fs::read(path)
             .map_err(|error| ErrorInfo::io("read external audio soundtrack", error))?;
@@ -9036,7 +9357,13 @@ fn prepare_render_audio(
             ));
         }
         let sample_rate = audio.sample_rate();
-        let original_f32 = pcm16_to_f32(audio.samples());
+        let decoded_f32 = pcm16_to_f32(audio.samples());
+        let (original_f32, plugin_summary) = apply_render_audio_effect(
+            audio_effect.as_mut(),
+            decoded_f32,
+            sample_rate,
+            channels,
+        )?;
         let mut analysis_before = None;
         let mut normalization = None;
         let mut mastering_report = None;
@@ -9089,6 +9416,22 @@ fn prepare_render_audio(
             normalization = Some(report);
             mux_path = temp.as_path().map(Path::to_path_buf);
             temporary = Some(temp);
+        } else if plugin_summary.is_some() {
+            let processed_pcm = f32_to_pcm16(&original_f32);
+            let processed_audio =
+                ninocut_codec::AudioBuffer::new(sample_rate, channels, processed_pcm).map_err(
+                    |error| {
+                        ErrorInfo::new(
+                            ErrorCode::Internal,
+                            format!("audio effect buffer: {error}"),
+                        )
+                    },
+                )?;
+            let temp = write_temp_audio_wav(&processed_audio)?;
+            let final_f32 = pcm16_to_f32(processed_audio.samples());
+            analysis = analyze_audio(&final_f32, sample_rate, channels).map_err(engine_error)?;
+            mux_path = temp.as_path().map(Path::to_path_buf);
+            temporary = Some(temp);
         } else {
             analysis = analyze_audio(&original_f32, sample_rate, channels).map_err(engine_error)?;
             mux_path = Some(path.to_path_buf());
@@ -9108,6 +9451,7 @@ fn prepare_render_audio(
             source: "file".to_string(),
             analysis,
             analysis_before,
+            plugin: plugin_summary,
             normalization,
             mastering: mastering_report,
             pre_clamp_peak: None,
@@ -9121,6 +9465,9 @@ fn prepare_render_audio(
     }
 
     let Some(timeline) = input.timeline.as_ref() else {
+        if audio_effect_required {
+            return Err(render_audio_plugin_missing());
+        }
         return Ok(PreparedRenderAudio {
             mux_path: None,
             temporary: None,
@@ -9130,6 +9477,9 @@ fn prepare_render_audio(
     let start_time = ninocut_core::Time::from_frames(start, frame_rate);
     let end_time = ninocut_core::Time::from_frames(end, frame_rate);
     if end_time.as_seconds() <= start_time.as_seconds() {
+        if audio_effect_required {
+            return Err(render_audio_plugin_missing());
+        }
         return Ok(PreparedRenderAudio {
             mux_path: None,
             temporary: None,
@@ -9191,6 +9541,9 @@ fn prepare_render_audio(
     };
     append_warnings(warnings, source_warnings);
     let Some(mix) = mix else {
+        if audio_effect_required {
+            return Err(render_audio_plugin_missing());
+        }
         return Ok(PreparedRenderAudio {
             mux_path: None,
             temporary: None,
@@ -9206,18 +9559,27 @@ fn prepare_render_audio(
     let pre_f32 = pcm16_to_f32(&pre_pcm);
     append_warnings(warnings, mix.warnings);
     if mixed_clips == 0 {
+        if audio_effect_required {
+            return Err(render_audio_plugin_missing());
+        }
         return Ok(PreparedRenderAudio {
             mux_path: None,
             temporary: None,
             summary: None,
         });
     }
+    let (source_f32, plugin_summary) = apply_render_audio_effect(
+        audio_effect.as_mut(),
+        pre_f32,
+        sample_rate,
+        channels,
+    )?;
     let mut analysis_before = None;
     let mut normalization = None;
     let mut mastering_report = None;
     let final_pcm = if mastering {
-        let before = analyze_audio(&pre_f32, sample_rate, channels).map_err(engine_error)?;
-        let mut working = pre_f32.clone();
+        let before = analyze_audio(&source_f32, sample_rate, channels).map_err(engine_error)?;
+        let mut working = source_f32.clone();
         let mut config = MasteringConfig::default();
         config.target_lufs = Some(target_lufs);
         let report = master_audio(&mut working, sample_rate, channels, &config)
@@ -9226,13 +9588,15 @@ fn prepare_render_audio(
         mastering_report = Some(report);
         f32_to_pcm16(&working)
     } else if normalize_audio {
-        let before = analyze_audio(&pre_f32, sample_rate, channels).map_err(engine_error)?;
-        let mut working = pre_f32.clone();
+        let before = analyze_audio(&source_f32, sample_rate, channels).map_err(engine_error)?;
+        let mut working = source_f32.clone();
         let report = normalize_to_lufs(&mut working, sample_rate, channels, target_lufs, -1.0)
             .map_err(engine_error)?;
         analysis_before = Some(before);
         normalization = Some(report);
         f32_to_pcm16(&working)
+    } else if plugin_summary.is_some() {
+        f32_to_pcm16(&source_f32)
     } else {
         pre_pcm
     };
@@ -9260,6 +9624,7 @@ fn prepare_render_audio(
         source: "timeline".to_string(),
         analysis,
         analysis_before,
+        plugin: plugin_summary,
         normalization,
         mastering: mastering_report,
         pre_clamp_peak: Some(pre_clamp_peak),

@@ -271,7 +271,7 @@ with deterministic IDs (inspect `animation clip list`). `duplicate` accepts
   and decode via `codec frames`; Ogg Opus encode 48 kHz 1-8ch, Vorbis encode
   mono/stereo 8-192 kHz, Vorbis decode 1-8ch (multiplexed CLI decode selects
   first logical stream); HE-AAC v1 ADTS (`codec heaac`, `--bitrate` 8..=192
-  default 96); MP3 CBR/VBR with gapless LAME trim; FLAC extended 8/16/24-bit
+  default 96); MP3 CBR/VBR with gapless LAME trim; FLAC extended 8/16/24/32-bit
   1-8ch 8-192 kHz. Codec CLI: `codec capabilities` and `codec hardware`
   (global; hardware reports available:false, no fake acceleration),
   `codec jpeg`, `codec ogg`, `codec convert`, `codec gif`, `codec webp`,
@@ -335,8 +335,10 @@ with deterministic IDs (inspect `animation clip list`). `duplicate` accepts
   regions (content bounds + reach) and are byte-identical to the reference.
   Partial dirty-region rendering supports effects/masks/clips/groups without
   unconditional full-frame fallback: CPU region is byte-identical inside the
-  dirty rect (expanded by effect reach), GPU region renders full target + crop
-  (exact, not faster); fallbacks report `partial_render_fallback`.
+  dirty rect (expanded by effect reach). The 2D GPU region path renders
+  region-sized canvas/intermediate/final/readback resources with bounded effect
+  scratch (nested unbounded effect groups keep full-target scratch and composite
+  only the requested region); failures/fallbacks report `partial_render_fallback`.
   For many decorative glows (e.g. 28 small glow layers), guidance is to replace
   them with radial-gradient ellipses plus `--blend-mode add` and reserve real
   glow for hero elements; use `--split` only with enough RAM/CPU. No timing
