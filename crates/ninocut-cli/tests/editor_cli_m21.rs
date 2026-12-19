@@ -1067,7 +1067,7 @@ fn animation_typed_effect_paths_map_to_generic_channels() {
     let import_path = import_file.to_string_lossy().into_owned();
     let imported = harness.ok(&with_project(
         &[
-            "animation", "clip", "import", "box", import_path.as_str(),
+            "animation", "clip", "import", "box", "--file", import_path.as_str(),
         ],
         &project,
     ));
