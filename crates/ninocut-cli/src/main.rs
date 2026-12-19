@@ -1213,6 +1213,10 @@ pub(crate) fn decode_audio_supported(
             let audio = ninocut_codec::decode_aiff_pcm_extended(bytes).map_err(codec_error)?;
             Ok((audio, "aifc"))
         }
+        ContainerFormat::Caf => {
+            let audio = ninocut_codec::decode_caf_pcm_extended(bytes).map_err(codec_error)?;
+            Ok((audio, "caf"))
+        }
         ContainerFormat::Mp3 => {
             let audio = ninocut_codec::decode_mp3(bytes).map_err(codec_error)?;
             Ok(pcm(audio, "mp3"))
@@ -1264,7 +1268,7 @@ pub(crate) fn decode_audio_supported(
         other => Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!(
-                "unsupported audio container {:?}; supported audio inputs are WAV, AIFF/AIFC, MP3, FLAC, Ogg Opus/Vorbis, HE-AAC ADTS, MP4, AVI, WebM, and Matroska audio streams",
+                "unsupported audio container {:?}; supported audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis, HE-AAC ADTS, MP4, AVI, WebM, and Matroska audio streams",
                 other
             ),
         )),
@@ -1286,6 +1290,13 @@ fn decode_native_audio(
         }
         ninocut_codec::ContainerFormat::Aiff | ninocut_codec::ContainerFormat::Aifc => {
             let audio = ninocut_codec::decode_aiff_pcm_extended(&bytes)
+                .map_err(|error| error.to_string())?;
+            extended_audio_to_buffer(&audio)
+                .map(Some)
+                .map_err(|error| error.to_string())
+        }
+        ninocut_codec::ContainerFormat::Caf => {
+            let audio = ninocut_codec::decode_caf_pcm_extended(&bytes)
                 .map_err(|error| error.to_string())?;
             extended_audio_to_buffer(&audio)
                 .map(Some)
@@ -1319,7 +1330,7 @@ fn decode_native_audio(
             .map(Some)
             .map_err(|error| error.to_string()),
         _ => Err(
-            "unsupported audio container; native decoding supports WAV, AIFF/AIFC, MP3, FLAC, Ogg, HE-AAC ADTS, MP4, AVI, WebM, and Matroska"
+            "unsupported audio container; native decoding supports WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg, HE-AAC ADTS, MP4, AVI, WebM, and Matroska"
                 .to_string(),
         ),
     }
@@ -2391,8 +2402,8 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "extensions": ["wav"],
                 "encode": true,
                 "decode": true,
-                "notes": "Canonical PCM16 RIFF/WAVE audio for codec conversion, audio analyze/synth/compose/master, and render --audio; codec flac also reads/writes extended PCM WAV at 8/16/24/32-bit, 1-8 channels, 8-192 kHz.",
-                "limits": {"bit_depth": 16, "mode": "PCM", "extended_bit_depth": "8/16/24/32 via codec flac", "channels": "1..=8"}
+                "notes": "Canonical PCM16 RIFF/WAVE audio for codec convert .wav output, audio analyze/synth/compose/master, and render --audio; decode supports RIFF/WAVE PCM 8/16/24/32-bit, IEEE float32/64 (tag 3), WAVE_FORMAT_EXTENSIBLE (PCM/float subformat GUID, validated channel mask), and RF64/ds64 with a leading ds64 chunk. Float decode into extended PCM rejects non-finite samples, clamps to [-1,1], scales by 2^31, rounds half away from zero, and returns 32-bit PCM. Library encode_wav_float/float32/float64 writes canonical tag-3 float WAV; CLI codec convert .wav output stays canonical PCM16.",
+                "limits": {"bit_depth": "PCM 8/16/24/32; IEEE float 32/64 decode; float32/64 encode via API", "mode": "PCM/IEEE float", "extended_bit_depth": "8/16/24/32 via codec flac and codec convert .wav decode", "channels": "1..=8", "max_pcm_samples": 64000000, "max_input_bytes": 268435456, "max_output_bytes": 268435456}
             },
             {
                 "name": "aiff",
@@ -2413,6 +2424,16 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "decode": true,
                 "notes": "Native AIFC version 1 PCM with FVER and compression types NONE (big-endian) and sowt (little-endian) at 8/16/24/32-bit, 1-8 channels, 8-192 kHz; other AIFC compression types including fl32/fl64 return typed unsupported errors. Decode reads NONE/sowt; library encode_aifc_pcm_extended writes NONE or sowt; CLI codec convert .aifc output writes NONE preserving the decoded PCM bit depth (lossy inputs decode to 16-bit).",
                 "limits": {"bit_depth": "8/16/24/32", "channels": "1..=8", "sample_rate": "8000..=192000", "max_pcm_samples": 64000000, "max_input_bytes": 268435456, "max_output_bytes": 268435456}
+            },
+            {
+                "name": "caf",
+                "container_format": "caf",
+                "kind": "audio",
+                "extensions": ["caf"],
+                "encode": true,
+                "decode": true,
+                "notes": "Native CAF version 1 lpcm: decode reads signed integer 8/16/24/32-bit and IEEE float32/64 big/little endian with a 32-byte desc chunk, 1-8 channels, and a data chunk (edit count ignored); bytesPerPacket/framesPerPacket and sample rate validated; other format IDs, unknown lpcm flags, malformed chunk sizes, and truncation return typed errors. Encode writes canonical little-endian CAF integer lpcm 8/16/24/32-bit preserving samples (API also float32/float64 via encode_caf_float); CLI codec convert .caf writes integer lpcm preserving decoded bit depth (float sources become 32-bit PCM). Supported for probe, codec convert source/target, audio analyze/master/effect input decoding, and timeline/asset imports.",
+                "limits": {"bit_depth": "integer 8/16/24/32; float 32/64 decode; float 32/64 encode via API", "channels": "1..=8", "sample_rate": "1..=4294967295 integral Hz", "max_pcm_samples": 64000000, "max_input_bytes": 268435456, "max_output_bytes": 268435456}
             },
             {
                 "name": "mp3",
@@ -2553,6 +2574,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
             "Render output format is selected by extension: .png (one frame), .jpg/.jpeg (JPEG still, one frame), .mp4 (H.264 by default or HEVC with --video-codec hevc; AAC-LC, HE-AAC v1 with --audio-codec heaac, or no audio), .webm (VP9/Opus), .mov (silent ProRes 422 HQ), .ogv (silent Ogg Theora), .ivf (silent VP8 by default or AV1 with --video-codec av1), .hevc (silent HEVC Annex-B), .gif (animated, silent, loop forever), .webp (lossless still, one frame).",
             "Multi-frame GIF/WebP image assets store all frames/timing and animate deterministically in image nodes and timeline image clips; Ogg Opus/Vorbis audio is accepted in timeline mixing, audio analyze, and asset imports; audio analyze also accepts extended FLAC and HE-AAC ADTS/M4A/MP4 files.",
             "HE-AAC v1 M4A/MP4 uses an explicit hierarchical SBR AudioSpecificConfig (AOT 5) in mp4a/esds and carries decoded encoder priming/flush frames without an edit-list trim; HE-AAC v2/PS and Vorbis >2-channel encoding remain unsupported.",
+            "CAF (.caf) provides lpcm integer/float audio; WAV decode accepts IEEE float tag 3, WAVE_FORMAT_EXTENSIBLE (PCM/float GUID, validated channel mask), and RF64/ds64 bounded to 256 MiB; CLI codec convert .wav remains PCM16 and .caf preserves decoded integer PCM bit depth.",
             "Raw H.264 Annex-B (.h264) is written by codec h264 when the output extension is .h264 with audio flags rejected, decoded by codec frames, labeled h264 by codec probe, and accepted as scene/timeline video assets; its SPS VUI timing reports rational fps when present and odd dimensions use SEI NINOCUT-H264DIM1.",
             "TGA (.tga) is decoded from uncompressed/RLE true-color, grayscale, and color-mapped streams with all four origins; encoding writes deterministic uncompressed top-left 24-bit BGR for opaque frames or 32-bit BGRA preserving alpha for non-opaque frames. ICO (.ico) selects one embedded PNG or uncompressed BMP DIB entry deterministically (largest area, highest bit depth, lowest index) and encodes a single PNG-compressed RGBA8 entry with sides 1..=256.",
             "Codec filesystem inputs and outputs are contained in the active session folder; outputs are written atomically. Hardware acceleration is optional: Windows registers Media Foundation hardware-only H.264/HEVC decode/encode with safe byte-identical software fallback on any failure, Linux uses the unavailable placeholder, and AV1/VP9/audio hardware codecs remain software; probe_hardware reports backends honestly and software codecs remain deterministic fallbacks."
@@ -4522,6 +4544,7 @@ fn container_label(format: ninocut_codec::ContainerFormat) -> &'static str {
         ninocut_codec::ContainerFormat::Wav => "wav",
         ninocut_codec::ContainerFormat::Aiff => "aiff",
         ninocut_codec::ContainerFormat::Aifc => "aifc",
+        ninocut_codec::ContainerFormat::Caf => "caf",
         ninocut_codec::ContainerFormat::Bmp => "bmp",
         ninocut_codec::ContainerFormat::Tga => "tga",
         ninocut_codec::ContainerFormat::Ico => "ico",
@@ -4979,6 +5002,7 @@ enum ConvertTarget {
     AudioWav,
     AudioAiff,
     AudioAifc,
+    AudioCaf,
     AudioMp3,
     AudioFlac,
     AudioOgg,
@@ -5000,6 +5024,7 @@ impl ConvertTarget {
             Self::AudioWav
             | Self::AudioAiff
             | Self::AudioAifc
+            | Self::AudioCaf
             | Self::AudioMp3
             | Self::AudioFlac
             | Self::AudioOgg
@@ -5021,6 +5046,7 @@ impl ConvertTarget {
             Self::AudioWav => "wav",
             Self::AudioAiff => "aiff",
             Self::AudioAifc => "aifc",
+            Self::AudioCaf => "caf",
             Self::AudioMp3 => "mp3",
             Self::AudioFlac => "flac",
             Self::AudioOgg => {
@@ -5048,6 +5074,7 @@ impl ConvertTarget {
             Self::AudioWav => "wav",
             Self::AudioAiff => "aiff",
             Self::AudioAifc => "aifc",
+            Self::AudioCaf => "caf",
             Self::AudioMp3 => "mp3",
             Self::AudioFlac => "flac",
             Self::AudioOgg => "ogg",
@@ -5122,6 +5149,7 @@ fn dispatch_codec_convert(
         "wav" => ConvertTarget::AudioWav,
         "aiff" | "aif" => ConvertTarget::AudioAiff,
         "aifc" => ConvertTarget::AudioAifc,
+        "caf" => ConvertTarget::AudioCaf,
         "mp3" => ConvertTarget::AudioMp3,
         "flac" => ConvertTarget::AudioFlac,
         "ogg" | "opus" => ConvertTarget::AudioOgg,
@@ -5140,7 +5168,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.tga/.ico/.tif/.tiff/.exr and audio targets are .wav/.aiff/.aif/.aifc/.mp3/.flac/.ogg/.opus/.aac/.m4a"
+                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.tga/.ico/.tif/.tiff/.exr and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.opus/.aac/.m4a",
                     destination.display()
                 ),
             ));
@@ -5251,6 +5279,7 @@ fn dispatch_codec_convert(
         ninocut_codec::ContainerFormat::Wav => ("audio", "wav"),
         ninocut_codec::ContainerFormat::Aiff => ("audio", "aiff"),
         ninocut_codec::ContainerFormat::Aifc => ("audio", "aifc"),
+        ninocut_codec::ContainerFormat::Caf => ("audio", "caf"),
         ninocut_codec::ContainerFormat::Mp3 => ("audio", "mp3"),
         ninocut_codec::ContainerFormat::Flac => ("audio", "flac"),
         ninocut_codec::ContainerFormat::AacAdts => ("audio", "aac-he"),
@@ -5279,7 +5308,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, WebP, GIF (first frame) and audio inputs are WAV, AIFF/AIFC, MP3, FLAC, Ogg Opus/Vorbis, HE-AAC ADTS, and M4A/MP4 audio tracks"
+                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis, HE-AAC ADTS, and M4A/MP4 audio tracks",
                     input.display()
                 ),
             ));
@@ -5377,6 +5406,15 @@ fn dispatch_codec_convert(
                 ninocut_codec::AiffCompression::None,
             )
             .map_err(codec_error)?
+        }
+        ConvertTarget::AudioCaf => {
+            let (audio, _) = decode_audio_supported(container, &input_bytes)?;
+            let frames = audio.samples_interleaved_i32.len() / usize::from(audio.channels).max(1);
+            payload["sample_rate"] = serde_json::json!(audio.sample_rate);
+            payload["channels"] = serde_json::json!(audio.channels);
+            payload["frames"] = serde_json::json!(frames);
+            payload["bits_per_sample"] = serde_json::json!(audio.bits_per_sample);
+            ninocut_codec::encode_caf_pcm_extended(&audio).map_err(codec_error)?
         }
         ConvertTarget::AudioWav => {
             let (audio, _) = decode_audio_supported(container, &input_bytes)?;

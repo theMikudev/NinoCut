@@ -871,8 +871,8 @@ linear `{r,g,b,a}`):
 ## Asset commands
 
 Supported asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `tga`,
-`ico`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `mov`, `ogv`, `ivf`, `hevc`,
-`h265`, `wav`, `mp3`, `flac`, `ogg`, `opus`.
+`ico`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `mov`, `ogv`, `ivf`, `h264`, `hevc`,
+`h265`, `wav`, `aiff`, `aif`, `aifc`, `caf`, `mp3`, `flac`, `ogg`, `opus`.
 PNG/JPEG/BMP/TGA/ICO and single-frame GIF/WebP are still images. Multi-frame GIF and WebP
 assets are decoded into all composited RGBA frames with per-frame millisecond
 delays and loop metadata; `image` nodes select the frame at the render
@@ -883,9 +883,10 @@ time is floor-converted to milliseconds; zero-delay frames contribute no time;
 and then hold the last frame for later times. Animation frames/delays are part
 of the asset content hash, so cache entries invalidate when any frame or
 timing changes. Limits: <=4096 frames, <=16,777,216 pixels/frame, identical
-frame dimensions, <=256 MiB RGBA frames/file. MP3, FLAC (including extended
-8/16/24/32-bit), and Ogg Opus/Vorbis (`.ogg`/`.opus`) are audio assets for
-timeline mixing, `timeline audio`, and `audio analyze`. Other extensions fail
+frame dimensions, <=256 MiB RGBA frames/file. WAV (including IEEE float,
+WAVE_FORMAT_EXTENSIBLE, and RF64/ds64 decode), AIFF/AIFC, CAF lpcm, MP3, FLAC
+(including extended 8/16/24/32-bit), and Ogg Opus/Vorbis (`.ogg`/`.opus`) are
+audio assets for timeline mixing, `timeline audio`, and `audio analyze`. Other extensions fail
 `invalid_argument` on import/relink and report `unsupported_asset_extension`
 in `project validate`.
 
@@ -1233,8 +1234,9 @@ deterministic 48 kHz stereo mixer (unless `--audio WAV` overrides it):
   report includes pre-clamp peak and clipped sample counts. Speed changes other
   than 1.0 are skipped with a `timeline_audio_speed` warning.
 - `timeline audio` exposes these reports without writing media. `audio
-  analyze <FILE>` accepts WAV, MP3, FLAC (including extended 8/16/24/32-bit
-  1-8 channels), Ogg Opus/Vorbis, and HE-AAC ADTS/M4A/MP4 files plus decoded
+  analyze <FILE>` accepts WAV/RF64 (PCM, IEEE float, WAVE_FORMAT_EXTENSIBLE),
+  AIFF/AIFC, CAF lpcm, MP3, FLAC (including extended 8/16/24/32-bit 1-8
+  channels), Ogg Opus/Vorbis, and HE-AAC ADTS/M4A/MP4 files plus decoded
   audio streams from MP4, AVI, WebM, and Matroska containers. It reports sample
   rate/channels/duration, peak/RMS dBFS with -120 floor, integrated LUFS,
   clipped samples with abs >= 1.0, and a clipping flag.
@@ -1369,8 +1371,8 @@ The score schema is `ninocut.music/v1`:
 `audio master <input> <output> [--config FILE] [--target-lufs LUFS]
 [--ceiling-dbfs DB] [--no-multiband] [--output-gain-db DB] --session-id <ID>
 --json` is session-required and mutating. It decodes a supported audio input
-(WAV, MP3, FLAC including extended, Ogg Opus/Vorbis, HE-AAC ADTS/M4A/MP4, and
-supported container audio streams), applies `MasteringConfig`, and writes PCM16 WAV
+(WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC including extended, Ogg Opus/Vorbis,
+HE-AAC ADTS/M4A/MP4, and supported container audio streams), applies `MasteringConfig`, and writes PCM16 WAV
 atomically. `--config FILE` is a session-contained JSON
 `MasteringConfig`:
 
@@ -1417,9 +1419,9 @@ atomically. `--config FILE` is a session-contained JSON
 
 `audio effect <input> <output> --plugin ID [--effect-params JSON]
 [--effect-preset NAME] --session-id <ID> --json` is session-required and
-mutating. It decodes any supported audio/media input (WAV/MP3/FLAC including
-extended 32-bit/Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4 and MP4/AVI/WebM/Matroska
-audio streams) to interleaved f32 at the source sample rate/channels (1-8 channels,
+mutating. It decodes any supported audio/media input (WAV/RF64, AIFF/AIFC,
+CAF, MP3, FLAC including extended 32-bit, Ogg Opus/Vorbis, HE-AAC ADTS/M4A/MP4
+and MP4/AVI/WebM/Matroska audio streams) to interleaved f32 at the source sample rate/channels (1-8 channels,
 8000..=192000 Hz, at most `max_audio_samples` = 16,000,000 samples), loads an
 installed enabled v3 audio plugin (`effect.media = "audio"`, ABI
 `ninocut.audio-effect/v1` / `process_audio`), compiles typed params/preset at
@@ -1763,10 +1765,10 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
 ```
 
 - `codec probe` reports `format`: `png`, `png-sequence`, `gif`, `webp`,
-  `jpeg`, `bmp`, `tga`, `ico`, `wav`, `avi`, `mp4`, `mp3`, `flac`,
-  `aac-adts`, `ogg`, `ogg-theora`, `webm`, `matroska`, `ivf-vp8`,
-  `ivf-av1`, `hevc`,
-  `prores`, or `unknown`, and adds an additive `info` object from
+  `jpeg`, `bmp`, `tga`, `ico`, `wav`, `aiff`, `aifc`, `caf`, `avi`, `mp4`,
+  `mp3`, `flac`, `aac-adts`, `ogg`, `ogg-theora`, `webm`, `matroska`,
+  `ivf-vp8`, `ivf-av1`, `hevc`, `prores`, or `unknown`, and adds an additive
+  `info` object from
   `MediaInfo` (container; width/height; frame rate/count; `duration_ms`;
   `has_video`/`has_audio`; audio sample rate/channels/sample frames/duration;
   additive Ogg `stream_count`; optional `video_codec`/`audio_codec` labels;
@@ -1815,7 +1817,8 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
 - `codec flac <input.wav> <output.flac>` / `.flac -> .wav`: supports PCM WAV
   8/16/24/32-bit, 1-8 channels, 8000..=192000 Hz via the extended FLAC APIs
   and preserves bit depth, channels, and sample rate; the legacy PCM16
-  mono/stereo 8-96 kHz path remains.
+  mono/stereo 8-96 kHz path remains. WAV input also accepts IEEE float32/64
+  (converted to 32-bit PCM), WAVE_FORMAT_EXTENSIBLE, and RF64/ds64.
 - `codec webp <input> <output> [--fps RATE default 30] [--quality 1..=100 default 80] [--lossy] [--once]`:
   single PNG -> lossless WebP by default or lossy with `--lossy`; PNG
   sequence directory -> animated WebP with `--fps`, optional `--lossy`, and
@@ -1827,20 +1830,24 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   performs one session-scoped atomic conversion with target format chosen by
   output extension. Images: inputs PNG/JPEG/WebP/GIF (first frame)/BMP/TGA/ICO/TIFF/
   OpenEXR, targets PNG/JPEG/WebP/BMP/TGA/ICO/TIFF (`.tif`/`.tiff`)/OpenEXR (`.exr`).
-  Audio: inputs WAV/MP3/FLAC (including extended
-  8/16/24/32-bit)/AIFF/AIFC/Ogg Opus/Ogg Vorbis/HE-AAC ADTS/M4A/MP4 audio,
-  targets WAV/MP3/FLAC/AIFF (`.aiff`/`.aif`)/AIFC (`.aifc`)/Ogg (Opus or Vorbis
-  via `--codec`; default opus)/HE-AAC `.aac`/`.m4a`. Defaults:
+  Audio: inputs WAV/RF64 (PCM, WAVE_FORMAT_EXTENSIBLE, IEEE float)/MP3/FLAC (including extended
+  8/16/24/32-bit)/AIFF/AIFC/CAF/Ogg Opus/Ogg Vorbis/HE-AAC ADTS/M4A/MP4 audio,
+  targets WAV/MP3/FLAC/AIFF (`.aiff`/`.aif`)/AIFC (`.aifc`)/CAF (`.caf`)/Ogg (Opus or Vorbis
+  via `--codec`; default opus)/HE-AAC `.aac`/`.m4a`. `.wav` targets remain canonical PCM16; `.caf` targets
+  write little-endian integer lpcm preserving decoded bit depth (float sources
+  become 32-bit PCM). Defaults:
   JPEG quality 85, Ogg quality 80, MP3 bitrate 192 (32..=320), HE-AAC bitrate
   96 (8..=192). `--quality` applies only to JPEG and Ogg targets; `--bitrate`
   applies only to MP3 and HE-AAC `.aac`/`.m4a` targets; `--codec` applies only to Ogg targets;
   inapplicable flags and unsupported input/target combinations fail typed
   `invalid_argument` with no partial output. Payload reports `kind`,
   `input_format`/`output_format` labels (`png`, `jpeg`, `gif`, `webp`, `wav`,
-  `mp3`, `flac`, `aiff`, `aifc`, `bmp`, `tga`, `ico`, `tiff`, `exr`, `ogg-opus`,
+  `mp3`, `flac`, `aiff`, `aifc`, `caf`, `bmp`, `tga`, `ico`, `tiff`, `exr`, `ogg-opus`,
   `ogg-vorbis`, `aac-he`), format details, quality/bitrate/codec when used,
   and output bytes. AIFF/AIFC supports PCM 8/16/24/32-bit 1-8ch 8-192 kHz
-  (`NONE`/`sowt`); BMP supports uncompressed 8-bit palette/16-bit/24-bit/32-bit
+  (`NONE`/`sowt`); CAF supports lpcm integer 8/16/24/32-bit and IEEE float
+  32/64 decode (big/little endian, 1-8ch, 256 MiB/64M-sample bounds) and
+  little-endian integer encode; BMP supports uncompressed 8-bit palette/16-bit/24-bit/32-bit
   decode and deterministic 32-bit BGRA encode; TGA decodes uncompressed/RLE
   true-color (24/32-bit), 8-bit grayscale, and 8-bit color-mapped images with
   all four origins and encodes deterministic top-left 24-bit (opaque) or 32-bit
@@ -1885,8 +1892,8 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
 - All codec primitives are pure Rust (the `rav1d` AV1 decoder uses isolated
   SAFETY-justified FFI-boundary blocks), deterministic, and bounded. New
   audio commands/formats also accept Ogg/FLAC/HE-AAC where documented;
-  `audio analyze` accepts WAV/MP3/FLAC (including extended)/AIFF/AIFC/Ogg
-  Opus/Vorbis/HE-AAC ADTS/M4A/MP4 and container audio streams.
+  `audio analyze` accepts WAV/RF64/MP3/FLAC (including extended)/AIFF/AIFC/CAF/
+  Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4 and container audio streams.
 - Codec errors map to the standard envelope: codec `unsupported` -> exit 10
   `not_implemented`, codec `io` -> exit 40 `io`, other codec errors -> exit 2
   `invalid_argument`. Render codec failures map `unsupported` to
@@ -1894,11 +1901,11 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
 - Asset support: `asset import`/`asset relink`/`project validate` accept
   `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `tga`, `ico`, `tif`, `tiff`, `exr`, `glb`, `gltf`, `mp4`,
   `webm`, `avi`, `mov`, `ogv`, `ivf`, `hevc`, `h265`, `wav`, `mp3`, `flac`,
-  `aiff`, `aif`, `aifc`, `ogg`, `opus`. Multi-frame GIF/WebP image assets store
+  `aiff`, `aif`, `aifc`, `caf`, `ogg`, `opus`. Multi-frame GIF/WebP image assets store
   all frames/timing and animate deterministically in image nodes and timeline
   image clips; JPEG/BMP/TGA/ICO/TIFF/OpenEXR are still images; `.mov`/`.ogv`/`.ivf`/`.hevc` video assets
   and HEVC/H.264/MJPEG MP4 decode in scene Video nodes and timeline video
-  clips; MP3/FLAC/AIFF/AIFC/Ogg Opus/Vorbis audio is supported by timeline
+  clips; CAF lpcm and WAV (including float/extensible/RF64), MP3/FLAC/AIFF/AIFC/Ogg Opus/Vorbis audio is supported by timeline
   mixing, `timeline audio`, `audio analyze`, and `audio effect`.
 - `codec.capabilities`, `codec.hardware`, and `audio.instruments` are global
   non-mutating; `codec.probe` is session-scoped non-mutating; all other codec
@@ -2043,7 +2050,7 @@ containment":
   `codec jpeg` (PNG <-> JPEG, CMYK/YCCK/L12/L16 decode), `codec webp`
   (lossless/lossy still, animated WebP with `--fps`/`--lossy`/`--once`,
   still/first-frame decode), `codec gif`, `codec convert` (image + audio to
-  WAV/MP3/FLAC/Ogg Opus or Vorbis/HE-AAC `.aac`/`.m4a`; strict flag rules),
+  WAV/MP3/FLAC/AIFF/AIFC/CAF/Ogg Opus or Vorbis/HE-AAC `.aac`/`.m4a`; strict flag rules),
   `codec probe` (all new container labels + `MediaInfo` labels + Ogg `stream_count`), `codec
   frames` (all new video containers + all animated GIF/WebP frames; optional
   `--audio WAV` only for containers with audio), `codec h264` (MP4 or raw

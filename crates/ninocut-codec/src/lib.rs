@@ -11,7 +11,9 @@
 //! encode/decode, Ogg Vorbis mono/stereo encode and 1-8 channel decode, Ogg
 //! multi-logical-stream decode, HE-AAC v1 ADTS/M4A/MP4 encode/decode, MP3
 //! CBR/VBR encode with gapless LAME-tag trimming, 8/16/24/32-bit 1-8 channel
-//! FLAC, 8/16/24/32-bit AIFF/AIFC PCM (big-endian and AIFC `sowt`),
+//! FLAC, 8/16/24/32-bit AIFF/AIFC PCM (big-endian and AIFC `sowt`), CAF lpcm
+//! (integer 8/16/24/32-bit and IEEE float32/float64, big/little endian),
+//! WAV float32/64, WAVE_FORMAT_EXTENSIBLE, and RF64/ds64 decode,
 //! uncompressed BMP (8-bit palette, 16-bit 555/565, 24-bit BGR, 32-bit BGRA),
 //! TGA (uncompressed/RLE true-color, grayscale, and color-mapped), ICO
 //! (embedded PNG or BMP DIB entries), baseline TIFF stills (8-bit
@@ -32,6 +34,7 @@ mod av1;
 mod av1_ffi;
 mod avi;
 mod bmp;
+mod caf;
 mod flac;
 mod frame;
 mod gif_codec;
@@ -68,6 +71,11 @@ pub use aiff::{
     MAX_AIFF_SAMPLE_RATE, MAX_AIFF_SAMPLES, MIN_AIFF_SAMPLE_RATE, decode_aiff_pcm16,
     decode_aiff_pcm_extended, encode_aifc_pcm_extended, encode_aiff_pcm16,
     encode_aiff_pcm_extended,
+};
+pub use caf::{
+    MAX_CAF_CHANNELS, MAX_CAF_INPUT_BYTES, MAX_CAF_OUTPUT_BYTES, MAX_CAF_SAMPLES,
+    decode_caf_float, decode_caf_pcm16, decode_caf_pcm_extended, encode_caf_float,
+    encode_caf_float32, encode_caf_float64, encode_caf_pcm16, encode_caf_pcm_extended,
 };
 pub use apng::encode_apng;
 pub use av1::{decode_av1_ivf, encode_av1_ivf};
@@ -128,8 +136,9 @@ pub use tiff::{
 };
 pub use vp8::{decode_vp8_ivf, encode_vp8_ivf};
 pub use wav::{
-    decode_wav_pcm16, decode_wav_pcm_extended, encode_wav_pcm16, encode_wav_pcm_extended,
-    AudioBuffer,
+    decode_wav_float, decode_wav_pcm16, decode_wav_pcm_extended, encode_wav_float,
+    encode_wav_float32, encode_wav_float64, encode_wav_pcm16, encode_wav_pcm_extended,
+    AudioBuffer, FloatAudio, MAX_WAV_INPUT_BYTES, MAX_WAV_OUTPUT_BYTES, MAX_WAV_SAMPLES,
 };
 pub use webm::{decode_native_webm, encode_vp9_opus_webm, encode_vp9_webm};
 pub use webp::{

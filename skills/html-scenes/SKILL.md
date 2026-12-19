@@ -214,7 +214,7 @@ M19 engine features are integrated as follows:
   available:false), `codec vp8|av1|hevc|prores|theora`, `codec heaac`,
   `codec jpeg`, `codec ogg` (Opus/Vorbis encode+decode), `codec mp3`
   (CBR/VBR+gapless), `codec flac` (extended 8/16/24/32-bit), `codec webp`
-  (lossy/animated), `codec convert` (WAV/MP3/FLAC/Ogg Opus+Vorbis/HE-AAC),
+  (lossy/animated), `codec convert` (WAV/RF64/AIFF/AIFC/CAF/MP3/FLAC/Ogg Opus+Vorbis/HE-AAC),
   `codec gif`, `codec probe` (format + `info` labels including ivf-vp8,
   ivf-av1, hevc, prores, ogg-theora, aac-adts), `codec frames` (all new
   containers + all animated GIF/WebP frames; `--audio WAV` only containers

@@ -14,6 +14,7 @@ pub enum ContainerFormat {
     Wav,
     Aiff,
     Aifc,
+    Caf,
     Bmp,
     Tga,
     Ico,
@@ -44,7 +45,10 @@ const PROBE_PREFIX_BYTES: usize = 4096;
 pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
     if prefix.starts_with(&PNG_MAGIC) {
         ContainerFormat::Png
-    } else if prefix.len() >= 12 && &prefix[0..4] == b"RIFF" && &prefix[8..12] == b"WAVE" {
+    } else if prefix.len() >= 12
+        && (&prefix[0..4] == b"RIFF" || &prefix[0..4] == b"RF64")
+        && &prefix[8..12] == b"WAVE"
+    {
         ContainerFormat::Wav
     } else if prefix.len() >= 12 && &prefix[0..4] == b"RIFF" && &prefix[8..12] == b"AVI " {
         ContainerFormat::Avi
@@ -56,6 +60,8 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
         ContainerFormat::Aiff
     } else if prefix.len() >= 12 && &prefix[0..4] == b"FORM" && &prefix[8..12] == b"AIFC" {
         ContainerFormat::Aifc
+    } else if prefix.starts_with(b"caff") {
+        ContainerFormat::Caf
     } else if prefix.starts_with(b"OggS") {
         if crate::theora::looks_like_ogg_theora(prefix) {
             ContainerFormat::OggTheora
