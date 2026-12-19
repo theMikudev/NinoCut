@@ -31,6 +31,7 @@ or succeeding with empty output.
 | WebM / Matroska subset | Deterministic in-repo EBML WebM with VP9 video and optional Opus audio (silent VP9 supported) | VP9 frames and Opus/PCM16 audio from the same subset; Matroska DocType accepted | `codec webm`, `codec frames`, `codec probe` | `.webm` | `webm` (video) |
 | VP8 IVF | Raw VP8 packets in standard IVF (BT.709 limited 4:2:0, opaque) | VP8 IVF to RGBA8 at IVF visible dimensions | `codec vp8`, `codec frames`, `codec probe`, engine video asset decode | `.ivf` (silent VP8; `--video-codec vp8`) | `ivf` (video; VP8/AV1 detected) |
 | AV1 IVF | `rav1e` pure-Rust AV1 8-bit 4:2:0 IVF (opaque, single-threaded low-latency) | `rav1d` pure-Rust AV1 decode via isolated FFI adapter (8-bit 4:2:0) | `codec av1`, `codec frames`, `codec probe`, engine video asset decode | `.ivf` with `--video-codec av1` (silent AV1) | `ivf` (video; VP8/AV1 detected) |
+| H.264 Annex-B | Pure-Rust H.264 Constrained Baseline 8-bit 4:2:0 Annex-B elementary stream (SPS/PPS prepended, VUI timing, odd-dimension SEI) | Pure-Rust H.264 Annex-B decode | `codec h264` (.h264 output), `codec frames`, `codec probe`, engine video asset decode | - (raw write via `codec h264` .h264 output) | `h264` (video) |
 | HEVC Annex-B / MP4 | Pure-Rust HEVC Main-profile 8-bit 4:2:0 Annex-B elementary stream or `hvc1`/`hev1` MP4 with out-of-band `hvcC` (VPS/SPS/PPS) and optional PCM16/AAC-LC/HE-AAC v1 audio | Pure-Rust HEVC Annex-B or MP4 decode (reconstructs Annex-B from `hvcC` + length-prefixed samples) | `codec hevc`, `codec frames`, `codec probe`, engine video asset decode | `.hevc` (silent HEVC Annex-B), `.mp4` with `--video-codec hevc` | `hevc`, `h265`, `mp4` (video) |
 | ProRes MOV | QuickTime MOV with one ProRes video track (Proxy/LT/422/422HQ/4444/4444XQ; 4444 profiles preserve alpha) | ProRes MOV video track to RGBA8 | `codec prores`, `codec frames`, `codec probe`, engine video asset decode | `.mov` (silent ProRes 422 HQ) | `mov` (video) |
 | Ogg Theora | Ogg Theora `.ogv`, 8-bit 4:2:0 (opaque) | Ogg Theora 4:2:0 to RGBA8; other pixel formats typed unsupported | `codec theora`, `codec frames`, `codec probe`, engine video asset decode | `.ogv` (silent Ogg Theora) | `ogv` (video) |
@@ -56,7 +57,7 @@ Unknown Ogg codecs return typed `unsupported`.
   `software_codecs` list, and the compile-time `HardwareBackend` extension
   point). No hardware acceleration is faked; see "Codec capabilities and
   hardware report".
-- **Alpha:** VP8, AV1, HEVC, Ogg Theora, and ProRes 422 profiles ignore alpha
+- **Alpha:** VP8, AV1, H.264, HEVC, Ogg Theora, and ProRes 422 profiles ignore alpha
   (opaque output). ProRes 4444 and 4444 XQ preserve alpha. PNG/APNG, GIF,
   WebP, and JPEG (no alpha in JPEG) follow their own alpha rules.
 - **Video profiles:** HEVC is Main-profile 8-bit 4:2:0 only (no 10-bit/HDR,
@@ -148,6 +149,19 @@ bounded pages/bytes):
   no film grain, 8-bit 4:2:0 output, bounded frame-size limit and pixel budget.
   Same IVF bounds as VP8 (100000 frames, 16384 side, 64 Mi pixels/frame,
   512 MiB encoded, 1 GiB decoded). Deterministic.
+- **H.264 Annex-B** (`encode_h264_annexb`/`decode_h264_annexb`): reuses the
+  pure-Rust `rusty_h264` Constrained Baseline adapter (no new dependencies).
+  8-bit BT.709 limited 4:2:0 YUV; alpha ignored; quality 1..=100; gop_size 250
+  / min_keyint 25; 4-byte start codes with SPS/PPS prepended, IDR/non-IDR
+  access units, and VUI timing injected into the SPS for the exact rational
+  fps. Odd visible dimensions are padded to even for 4:2:0 encoding with edge
+  replication and the original dimensions are carried in a prefix SEI
+  user_data_unregistered message (`NINOCUT-H264DIM1`); the decoder and probe
+  crop back to those dimensions. Hardware H.264 encode/decode dispatch is
+  used with safe byte-identical software fallback. Bounds: 100000 frames,
+  16384 px per side, 2000000 NAL units, 1 GiB input/output/decoded; strict
+  start-code/NAL/SPS validation with typed `decode`/`unsupported` errors.
+  Deterministic.
 - **HEVC Annex-B / MP4** (`encode_hevc_annexb`/`decode_hevc_annexb`,
   `encode_hevc_mp4`/`encode_hevc_aac_mp4`/`encode_hevc_heaac_mp4`,
   `extract_hevc_mp4_config`, `decode_native_mp4`): pure-Rust
@@ -307,6 +321,7 @@ Theora probe width, height, reduced rational `frame_rate`, `frame_count`,
 | JPEG | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; RGBA output <=256 MiB; quality 1..=100 | Baseline encode drops alpha; decode L8/RGB24/CMYK/YCCK/L12/L16 to opaque RGBA8; invalid quality `encode`; malformed `decode`; limits `unsupported`; probe dimensions/codec `jpeg` |
 | VP8 IVF | <=100,000 frames; side <=16,384; <=64 Mi pixels/frame; encoded <=512 MiB; decoded RGBA <=1 GiB | BT.709 limited 8-bit 4:2:0; alpha ignored; even/16-padded with visible crop; quality 1..=100 bpp mapping; every frame one packet; exact rational fps; deterministic |
 | AV1 IVF | Same IVF bounds as VP8 | `rav1e` single-threaded low-latency CQ (quantizer = 255 - quality*251/100); `rav1d` 8-bit 4:2:0 decode via isolated FFI adapter; alpha ignored; even/16-padded with visible crop; deterministic |
+| H.264 Annex-B | <=100,000 frames; side <=16,384; <=2,000,000 NALs; <=1 GiB | Constrained Baseline 8-bit 4:2:0 BT.709; alpha ignored; quality 1..=100; gop_size 250/min_keyint 25; SPS/PPS prepended; VUI timing fps; odd sizes encoded even with SEI `NINOCUT-H264DIM1` original dimensions; deterministic |
 | HEVC Annex-B / MP4 | <=100,000 frames; side <=16,384; <=2,000,000 NALs; <=1 GiB | Main-profile 8-bit 4:2:0 BT.709; alpha ignored; quality 1..=100; keyint 60; odd sizes encoded even with SEI `NINOCUT-HEVCDIM1` original dimensions; deterministic. MP4 uses `hvc1`/`hvcC` (single VPS/SPS/PPS per list), 4-byte lengths, `stts/stss/stsz/stsc/stco`; `hev1` decode/probe accepted from sample entry; no `hvc2`/multilayer; audio variants share existing AAC-LC/HE-AAC/PCM limits and have no gapless edit list |
 | ProRes MOV | <=100,000 frames; side <=16,384; <=1 GiB; <=100,000 boxes; <=1,000,000 entries | Single QuickTime video track no audio; 6 profiles/fourccs; 10-bit 4:2:2 (422 profiles, opaque) or 4:4:4 (4444/4444XQ with alpha); BT.709 limited; deterministic |
 | Ogg Theora | <=100,000 frames; side <=16,384; <=1 GiB; <=2,000,000 pages; <=100,064 packets | Ogg `.ogv` fixed serial; 8-bit 4:2:0 BT.709; alpha ignored; quality 1..=100; keyint 30; 4:2:0 decode only; odd picture sizes in 16-aligned coded frames; deterministic |
@@ -320,7 +335,7 @@ Theora probe width, height, reduced rational `frame_rate`, `frame_count`,
 
 `codec capabilities --json` (global, no session, non-mutating) is the
 authoritative machine-readable description: supported formats (including
-JPEG, Ogg Opus, Ogg Vorbis encode/decode, VP8/AV1 IVF, HEVC, ProRes, Ogg
+JPEG, Ogg Opus, Ogg Vorbis encode/decode, VP8/AV1 IVF, raw H.264 Annex-B, HEVC, ProRes, Ogg
 Theora, HE-AAC ADTS, WebP lossy/animated, MP3 CBR/VBR, extended FLAC
 8/16/24/32-bit), encode/decode availability, limits, `render_outputs` (`png`,
 `mp4`, `webm`, `gif`, `webp`, `jpg`, `jpeg`, `mov`, `ogv`, `ivf`, `hevc`), and
@@ -450,10 +465,10 @@ png  gif  webp  jpg  jpeg  bmp  glb  gltf  mp4  webm  avi  mov  ogv  ivf  hevc  
   remain unsupported.
 - `glb`, `gltf`: 3D mesh assets.
 - `mp4`, `webm`, `avi`, `mov` (ProRes), `ogv` (Theora), `ivf` (VP8/AV1),
-  `hevc`/`h265` (HEVC Annex-B): video assets for `video` nodes and timeline
-  video clips (native decode limits apply). CLI input extensions, probing
-  (`prores`, `ogg-theora`, `ivf-vp8`, `ivf-av1`, `hevc`), and decoding cover
-  these formats deterministically.
+  `h264` (H.264 Annex-B), `hevc`/`h265` (HEVC Annex-B): video assets for
+  `video` nodes and timeline video clips (native decode limits apply). CLI
+  input extensions, probing (`prores`, `ogg-theora`, `ivf-vp8`, `ivf-av1`,
+  `h264`, `hevc`), and decoding cover these formats deterministically.
 - `wav`, `mp3`, `flac`, `aiff`, `aif`, `aifc`, `ogg`, `opus`: audio assets
   for timeline audio mixing, `timeline audio`, and `audio analyze`. Ogg assets
   may contain Opus or Vorbis; AIFF/AIFC provide PCM audio (8/16/24/32-bit) and
@@ -478,7 +493,7 @@ ninocut codec hardware --json
 
 # probe magic bytes/container; labels include png, png-sequence, gif, webp, jpeg,
 # wav, avi, mp4, mp3, flac, aac-adts, ogg, ogg-theora, webm, matroska, ivf-vp8,
-# ivf-av1, hevc, prores, unknown
+# ivf-av1, h264, hevc, prores, unknown
 ninocut codec probe .\media.ogv --session-id <ID> --json
 
 # PNG sequence -> native video elementary/container formats (fps rational, default 30;
@@ -496,6 +511,7 @@ ninocut codec heaac .\sound.wav .\sound.aac --bitrate 96 --session-id <ID> --jso
 ninocut codec heaac .\sound.wav .\sound.m4a --bitrate 96 --session-id <ID> --json
 ninocut codec heaac .\sound.m4a .\sound.wav --session-id <ID> --json
 ninocut codec h264 .\frames .\out.mp4 --audio .\sound.wav --audio-codec heaac --session-id <ID> --json
+ninocut codec h264 .\frames .\out.h264 --fps 30 --quality 80 --session-id <ID> --json
 
 # Ogg Opus or Vorbis encode; Ogg Opus/Vorbis decode (default first stream; --stream/--serial select another)
 ninocut codec ogg .\sound.wav .\sound.ogg --quality 80 --session-id <ID> --json
@@ -542,6 +558,7 @@ ninocut codec convert .\sound.wav .\sound.mp3 --bitrate 192 --session-id <ID> --
 ninocut codec frames .\anim.gif .\frames-out --session-id <ID> --json
 ninocut codec frames .\anim.webp .\frames-out --session-id <ID> --json
 ninocut codec frames .\out.ivf .\frames-out --session-id <ID> --json
+ninocut codec frames .\out.h264 .\frames-out --session-id <ID> --json
 ninocut codec frames .\out.hevc .\frames-out --session-id <ID> --json
 ninocut codec frames .\out.mov .\frames-out --session-id <ID> --json
 ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
@@ -618,7 +635,7 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   `ogg-vorbis`, `aac-he`), format details, quality/bitrate/codec when used,
   and output bytes.
 - `codec frames <input> <output-dir> [--audio WAV]`: decodes IVF VP8/AV1,
-  HEVC Annex-B (`.hevc`/`.h265`), ProRes MOV, Ogg Theora (`.ogv`), animated
+  H.264 Annex-B (`.h264`), HEVC Annex-B (`.hevc`/`.h265`), ProRes MOV, Ogg Theora (`.ogv`), animated
   GIF/WebP (all frames), JPEG/PNG (one frame), AVI/MP4/WebM (Matroska subset)
   to a numbered PNG sequence. `--audio WAV` extracts audio only from
   containers with audio (MP4/AVI/WebM/Matroska); audio-only Ogg and new silent
@@ -627,8 +644,10 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   now covers CMYK/YCCK and L12/L16 grayscale as well as L8/RGB24.
 - `codec gif` unchanged: PNG sequence -> animated GIF, `--fps RATE` default
   30, `--once` play-once.
-- Existing helpers remain: `codec h264` (PNG sequence -> H.264 MP4, `--audio`
-  WAV, `--audio-codec aac|pcm`), `codec webm` (PNG sequence -> VP9/Opus
+- Existing helpers remain: `codec h264` (PNG sequence -> H.264 MP4 with
+  `--audio` WAV and `--audio-codec aac|heaac|pcm`, or raw H.264 Annex-B when
+  the output extension is `.h264` with `.h264` audio flags rejected),
+  `codec webm` (PNG sequence -> VP9/Opus
   WebM), `codec mp4` (PNG sequence -> MJPEG MP4), `codec avi` (PNG sequence
   -> MJPEG AVI), `codec apng` (PNG sequence -> APNG).
 - Codec errors map to the standard envelope: codec `unsupported` ->
