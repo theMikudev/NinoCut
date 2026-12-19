@@ -1440,6 +1440,7 @@ fn visit(
             html_states,
             gpu3d,
             use_gpu_3d,
+            0,
             &mut matte_display,
             &mut matte_warnings,
         );
