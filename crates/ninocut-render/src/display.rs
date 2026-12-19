@@ -14,7 +14,9 @@
 //!   documented approximation for high eccentricities.
 //! * Coverage is evaluated in local space, so scaling a layer scales the
 //!   antialiased edge width with it (the same rule rounded rectangles already
-//!   used).
+//!   used). Coverage is positive within 0.5 local units outside geometry
+//!   bounds; CPU/GPU pixel loops and bounded effect supports include that
+//!   fringe (and bounded-effect tail columns never sample it).
 //! * Strokes are **inside** strokes, matching the CSS border model: the painted
 //!   band lies between the shape outline and the outline inset by `width`, so
 //!   a stroke never extends beyond `bounds`. Coverage is

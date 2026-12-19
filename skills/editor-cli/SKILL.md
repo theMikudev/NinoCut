@@ -224,6 +224,7 @@ deliverables.
   `position`, or set pivot `position = min + anchor*size` to keep a shared
   coordinate space. Cubic bounds are tight curve bounds (control points do not
   expand them).
+
 - **Fixed box clipping**: omitted/`auto` `box_size` measures text; fixed
   `--box-size W,H` clips and emits `text_truncated`. Check `font list` and
   `text measure` before authoring.
@@ -436,7 +437,7 @@ ones.
 | `video` | `--asset ID`, `--size W,H`, `--source-in/--source-in-frame`, `--source-out/--source-out-frame` / `--clear-source-out`, `--speed`, `--volume`, `--looped BOOL` |
 | `html` | `--markup HTML` or `--markup-file FILE`, `--size W,H` |
 | `mesh3d` | `--asset ID`, optional `--size W,H` / `--clear-size` |
-| `path` | `--commands JSON` or `--commands-file FILE`, `--closed BOOL`, `--fill-rule RULE` |
+| `path` | `--commands JSON` or `--commands-file FILE`, `--closed BOOL`, `--fill-rule RULE`; geometry normalized to its own raw bbox (see Vector paths) |
 
 `--size`/`--clear-size` apply only to `rect`, `ellipse`, `image`, `video`,
 `html`, and `mesh3d` nodes; `path` bounds come from `--commands` coordinates
@@ -470,6 +471,12 @@ Material:
   gradients size to the farthest content-box corner (`circle` uses the
   distance from center to that corner; `ellipse` preserves the box aspect
   ratio through it). Stop positions remain normalized `0..1`.
+
+- Linear gradients accept `--fill-gradient-angle`/`--stroke-gradient-angle`
+  (CSS convention) and reject shape/center flags. Radial gradients accept
+  shape/center and **reject the angle flag** with `invalid_argument`: omit
+  `--fill-gradient-angle`/`--stroke-gradient-angle` for radial gradients.
+
 - Setting a gradient fill/stroke **automatically clears** the conflicting solid
   paint on that slot when the solid was not explicitly passed in the same
   command. Explicitly passing both a solid and its gradient (e.g. `--fill` plus
@@ -907,7 +914,7 @@ ninocut text measure --content "Long paragraph..." --font-size 32 --box-size 400
   renderer warnings map the last two to code `text_truncated`. It never
   rasterizes or writes files.
 
-### Vector paths: normalized box, fill-rule aliases, gradients
+### Vector paths: bbox normalization, fill-rule aliases, gradients
 
 ```pwsh
 ninocut node create --kind path --id diamond --anchor 0.5,0.5 --anchor-mode pivot --position 540,500 `
@@ -943,13 +950,15 @@ ninocut node create --kind path --id diamond --anchor 0.5,0.5 --anchor-mode pivo
   `--anchor 0.5,0.5 --anchor-mode pivot`; for example a star alternates outer
   and inner points in the 0..200 box. There is no explicit path `box`/
   `origin`/preserve-coordinates flag.
+
 - **Fill rule**: scene JSON accepts `non_zero`, `nonzero`, `non-zero` for
   NonZero and `even_odd`, `evenodd`, `even-odd` for EvenOdd; serialized output
   is canonical `non_zero`/`even_odd`. CLI `--fill-rule nonzero|even_odd` also
   accepts the aliases.
 - **Gradient note**: path fills/strokes support the same native gradient flags as
   shapes (`--fill-gradient*`, `--stroke-gradient*`); gradients are computed in
-  the path's local bounds, so author normalized coordinates consistently.
+  the path's local bounds. Radial gradients reject the angle flag (see
+  Material above).
 
 ## 4. Animation: values, easing, property paths, clips, modifiers
 
@@ -1925,6 +1934,7 @@ failure and removes incomplete output.
   coordinates; pivot maps raw p to p - min - anchor*size + position, so set
   position = min + anchor*size to preserve shared coordinates). Cubic bounds
   are tight curve bounds; control points do not expand them.
+
 - **Keyframe out of range** → keyframes are clip-relative and must be `<= clip
   duration`; run `animation clip update NODE CLIP --duration-frames N` to extend
   the clip or move the keyframe with `animation keyframe update`.

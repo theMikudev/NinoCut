@@ -22,6 +22,11 @@ pub use display::{
 pub use frame::{Frame, PixelRect};
 pub use gpu::GpuRenderer;
 
+/// Distance in local units that analytic coverage extends outside geometry
+/// bounds (`clamp(0.5 - distance, 0, 1)` is positive while `distance < 0.5`).
+/// Rasterizers and dirty-region bounds include this antialiasing fringe.
+pub const ANALYTIC_COVERAGE_AA_REACH: f32 = 0.5;
+
 /// Largest blur/shadow radius, in target pixels, that the renderers apply.
 ///
 /// Both backends quantize the radius to an integer box radius; larger values

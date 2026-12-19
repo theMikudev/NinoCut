@@ -66,7 +66,7 @@ ninocut node create --kind rect --id card --size 320,180 --position 540,960 --an
   coordinate space across multiple open paths either use legacy anchor 0,0 at
   position 0,0 or set each pivot node's position to its anchor point in raw
   coordinates (`min + anchor*size`; bbox center for 0.5,0.5, bbox top-left
-  for 0,0). No explicit path box/origin flag exists.
+  for 0,0). No explicit path box/origin flag exists. Radial gradient fills reject the linear-only angle flag.
 - **Masks**: shape coordinates (`--center`/`--radii`, rect x/y/w/h, polygon
   points) and `--feather` are in node-local pixels (`local_bounds` box). With
   `--anchor 0,0` that box is `0..W x 0..H`; with `--anchor 0.5,0.5` it is
@@ -87,6 +87,7 @@ ninocut node create --kind rect --id card --size 320,180 --position 540,960 --an
   `generic.scalar:effect.<index>.radius`. MainFX `directional_blur` is an
   FX plugin option with its own fuel limits and issues tracked in the
   `NinoCut-MainFX` repository, not native blur.
+
 - **Text**: `--box-size auto` (also omitted or `--clear-box`) measures laid-out
   text honoring `--max-width` and renders into the measured box; `node bounds`
   reports real measured bounds. Fixed `--box-size W,H` clips and can emit

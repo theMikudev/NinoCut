@@ -477,6 +477,13 @@ pivot:
   Radial gradients size to the farthest content-box corner (`circle`: center to
   farthest corner; `ellipse`: box aspect ratio through that corner). Stop
   positions remain normalized `0..1`.
+
+- Linear gradients accept `--fill-gradient-angle` / `--stroke-gradient-angle`
+  (CSS convention) and reject shape/center flags. Radial gradients accept
+  shape/center and **reject the angle flag** with `invalid_argument`
+  (`--fill-gradient-angle` / `--stroke-gradient-angle` apply only to linear
+  gradients); omit the angle flag for radial gradients.
+
 - Fill JSON form: `{"kind":"linear","angle":90,"stops":[{"color":"#ff0000","position":0},{"color":"#0000ff","position":1}]}`
   or `{"kind":"radial","shape":"ellipse","center":[10,20],"stops":[...]}`
   (native linear `{r,g,b,a}` colors and `angle_deg` are also accepted).
@@ -516,6 +523,11 @@ pivot:
   names `path nodes`); inapplicable `--size` flags on other kinds name that
   kind in the error.
 
+  Path points are normalized to the path's own raw flattened bbox (see Vector
+  path fill rule and normalization). Local/world bounds follow the
+  deterministically flattened path.
+
+
 #### Vector path fill rule and normalization
 
 Scene JSON accepts `non_zero`, `nonzero`, and `non-zero` for NonZero and
@@ -523,8 +535,30 @@ Scene JSON accepts `non_zero`, `nonzero`, and `non-zero` for NonZero and
 canonical `non_zero` / `even_odd`. CLI `--fill-rule` accepts those forms
 too.
 
-Normalize path points into a `0..W/H` box so bounds and anchor/pivot
-behavior are predictable. Example star in a 200×200 box:
+Path points are normalized to the path's **own raw flattened bounding box**
+(max x/y minus min x/y), not to an inferred shared `0..W/H` design box: the raw
+bbox size becomes the node's intrinsic `width,height`, and the raw minimum
+offset is **not** preserved as a placement offset in pivot mode.
+
+With `--anchor-mode pivot`, local bounds are `[-anchor.x*W, -anchor.y*H, W,
+H]` (`node bounds` starts at the anchor offset, `0,0` for `--anchor 0,0`),
+geometry is shifted to match, and the flattened bbox is anchored/centered on
+`--position`: `--anchor 0.5,0.5 --position X,Y` puts the bbox center at `X,Y`.
+In legacy mode (default) local bounds keep the raw bbox origin shifted by
+`-anchor*size` and the legacy double-anchor placement applies; `--anchor
+0,0 --position 0,0` keeps raw coordinates.
+
+To position a path authored in a shared design box, set
+`position = design_origin + bbox_min + anchor*(W,H)` (`design_origin` is
+usually `0,0`). Example: a polygon spanning x 300..1920, y 60..1080 (bbox
+1620×1020) uses `--anchor-mode pivot --anchor 0.5,0.5 --position 1110,570`
+(300+810, 60+510) to render at its original coordinates, or `--anchor 0,0
+--position 300,60`. Multiple paths sharing one coordinate system are
+normalized independently, so their relative placement is lost unless each
+node's `--position` is computed manually from its own bbox (or each path is
+authored around its own bbox and positioned explicitly).
+
+Example star in a 200×200 box (bbox min 0,0, so positions are direct):
 
 ```pwsh
 ninocut node create --kind path --id star --position 540,540 --anchor 0.5,0.5 --anchor-mode pivot `
@@ -534,7 +568,8 @@ ninocut node create --kind path --id star --position 540,540 --anchor 0.5,0.5 --
 
 Path fills and strokes use the same native gradient flags as shapes; gradient
 geometry is computed in the path's local bounds, so normalized coordinates
-keep gradient placement consistent. `--fill-rule even_odd` handles shapes whose
+keep gradient placement consistent. Radial gradients reject the angle flag
+(see Material and gradients). `--fill-rule even_odd` handles shapes whose
 winding would otherwise fill holes.
 
 **Geometry and exact bounds:** cubic segments are flattened deterministically at

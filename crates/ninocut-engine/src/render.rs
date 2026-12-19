@@ -16,7 +16,7 @@ use ninocut_render::display::{
 };
 use ninocut_render::{
     blur_reach_pixels, quantize_shadow_offset, Backend, Frame, PixelRect, PluginEffectHost,
-    RenderError, Renderer, MAX_BLUR_RADIUS,
+    RenderError, Renderer, ANALYTIC_COVERAGE_AA_REACH, MAX_BLUR_RADIUS,
 };
 use ninocut_scene::{
     flatten_path, precomp_local_time, scope_node_id, AnchorMode, CornerRadii, Effect,
@@ -1058,6 +1058,16 @@ pub fn node_world_bounds(
     width: u32,
     height: u32,
 ) -> EngineResult<Option<Rect>> {
+    node_world_bounds_impl(scene, node, width, height, false)
+}
+
+fn node_world_bounds_impl(
+    scene: &Scene,
+    node: &NodeId,
+    width: u32,
+    height: u32,
+    include_coverage_fringe: bool,
+) -> EngineResult<Option<Rect>> {
     if width == 0 || height == 0 {
         return Err(EngineError::invalid("render size must be positive"));
     }
@@ -1078,16 +1088,28 @@ pub fn node_world_bounds(
     let Some(parent_affine) = ancestor_affine(scene, node, root_affine) else {
         return Ok(None);
     };
-    let mut bounds = node_bounds(scene, node, parent_affine, width, height);
+    let mut bounds = node_bounds(
+        scene,
+        node,
+        parent_affine,
+        width,
+        height,
+        include_coverage_fringe,
+    );
     if let Some(track_matte) = scene
         .node(node)
         .and_then(|found| found.track_matte.as_ref())
     {
         let matte_affine = ancestor_affine(scene, &track_matte.layer, root_affine)
             .unwrap_or(parent_affine);
-        if let Some(matte_bounds) =
-            node_bounds(scene, &track_matte.layer, matte_affine, width, height)
-        {
+        if let Some(matte_bounds) = node_bounds(
+            scene,
+            &track_matte.layer,
+            matte_affine,
+            width,
+            height,
+            include_coverage_fringe,
+        ) {
             bounds = Some(match bounds {
                 Some(current) => current.union(matte_bounds),
                 None => matte_bounds,
@@ -1097,9 +1119,9 @@ pub fn node_world_bounds(
     Ok(bounds)
 }
 
-/// Union of [`node_world_bounds`] for several nodes, clamped to integer
-/// target pixels with the same floor/ceil rule as
-/// [`PixelRect::from_rect`].
+/// Union of [`node_world_bounds`] for several nodes, clamped to the integer
+/// target-pixel range whose centers can be painted, including the analytic
+/// coverage antialiasing fringe.
 ///
 /// Callers compute the changed area by unioning the result for the scene
 /// before and after a mutation. Nodes missing from the scene are skipped.
@@ -1138,7 +1160,7 @@ pub fn dirty_rect_for_nodes(
     }
     let mut union: Option<Rect> = None;
     for node in &affected {
-        if let Some(bounds) = node_world_bounds(scene, node, width, height)? {
+        if let Some(bounds) = node_world_bounds_impl(scene, node, width, height, true)? {
             union = Some(match union {
                 Some(current) => current.union(bounds),
                 None => bounds,
@@ -1158,10 +1180,10 @@ fn clamp_bounds_to_pixels(bounds: Rect, width: u32, height: u32) -> Option<Rect>
     }
     let max_x = width as f32;
     let max_y = height as f32;
-    let left = bounds.left().floor().clamp(0.0, max_x);
-    let top = bounds.top().floor().clamp(0.0, max_y);
-    let right = bounds.right().ceil().clamp(0.0, max_x);
-    let bottom = bounds.bottom().ceil().clamp(0.0, max_y);
+    let left = ((bounds.left() - 0.5).floor() + 1.0).clamp(0.0, max_x);
+    let top = ((bounds.top() - 0.5).floor() + 1.0).clamp(0.0, max_y);
+    let right = (bounds.right() - 0.5).ceil().clamp(0.0, max_x);
+    let bottom = (bounds.bottom() - 0.5).ceil().clamp(0.0, max_y);
     if left >= right || top >= bottom {
         None
     } else {
@@ -1205,6 +1227,7 @@ fn node_bounds(
     parent_affine: Affine,
     width: u32,
     height: u32,
+    include_coverage_fringe: bool,
 ) -> Option<Rect> {
     let found = scene.node(node)?;
     if !found.visible || !found.opacity.is_finite() || found.opacity <= 0.0 {
@@ -1220,10 +1243,20 @@ fn node_bounds(
         full
     } else {
         match &found.kind {
-            NodeKind::Group => child_bounds(scene, node, world, width, height)?,
+            NodeKind::Group => {
+                child_bounds(scene, node, world, width, height, include_coverage_fringe)?
+            }
             NodeKind::Precomp { .. } => {
-                let own = world.transform_rect(local_bounds);
-                match child_bounds(scene, node, world, width, height) {
+                let own_bounds = if include_coverage_fringe
+                    && local_bounds.width > 0.0
+                    && local_bounds.height > 0.0
+                {
+                    expand_bounds(local_bounds, ANALYTIC_COVERAGE_AA_REACH)
+                } else {
+                    local_bounds
+                };
+                let own = world.transform_rect(own_bounds);
+                match child_bounds(scene, node, world, width, height, include_coverage_fringe) {
                     Some(children) => own.union(children),
                     None => own,
                 }
@@ -1232,11 +1265,21 @@ fn node_bounds(
                 if scene.children(node).map_or(true, |children| children.is_empty()) {
                     full
                 } else {
-                    child_bounds(scene, node, world, width, height)?
+                    child_bounds(scene, node, world, width, height, include_coverage_fringe)?
                 }
             }
             NodeKind::Mesh3D { size: None, .. } => full,
-            _ => world.transform_rect(local_bounds),
+            _ => {
+                let painted_bounds = if include_coverage_fringe
+                    && local_bounds.width > 0.0
+                    && local_bounds.height > 0.0
+                {
+                    expand_bounds(local_bounds, ANALYTIC_COVERAGE_AA_REACH)
+                } else {
+                    local_bounds
+                };
+                world.transform_rect(painted_bounds)
+            }
         }
     };
     let base = expand_bounds_for_effects(base, &found.effects);
@@ -1333,10 +1376,18 @@ fn child_bounds(
     parent_affine: Affine,
     width: u32,
     height: u32,
+    include_coverage_fringe: bool,
 ) -> Option<Rect> {
     let mut union: Option<Rect> = None;
     for child in scene.children(node).unwrap_or(&[]) {
-        if let Some(bounds) = node_bounds(scene, child, parent_affine, width, height) {
+        if let Some(bounds) = node_bounds(
+            scene,
+            child,
+            parent_affine,
+            width,
+            height,
+            include_coverage_fringe,
+        ) {
             union = Some(match union {
                 Some(current) => current.union(bounds),
                 None => bounds,
