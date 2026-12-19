@@ -509,7 +509,7 @@ fn caf_malformed_headers_chunks_and_limits_are_typed() {
         CodecError::Decode(_)
     ));
     assert!(matches!(
-        decode_caf_pcm_extended(b"caff\0\1\0").unwrap_err(),
+        decode_caf_pcm_extended(b"caff\0\x01\0").unwrap_err(),
         CodecError::Decode(_)
     ));
     let mut bad_version = valid.clone();
