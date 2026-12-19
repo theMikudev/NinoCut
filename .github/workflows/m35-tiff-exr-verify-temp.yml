@@ -1,0 +1,69 @@
+name: M35 TIFF EXR verify (temp)
+
+on:
+  push:
+    branches: [feat/m35-tiff-exr]
+  workflow_dispatch:
+
+concurrency:
+  group: m35-tiff-exr-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+  RUST_TEST_THREADS: "1"
+
+jobs:
+  linux-verify:
+    name: Linux check and codec/CLI/engine tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - name: Check workspace
+        run: cargo check --workspace --all-targets
+      - name: Test codec, CLI, and engine
+        run: cargo test -p ninocut-codec -p ninocut-cli -p ninocut-engine
+      - name: Upload generated Cargo.lock
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m35-tiff-exr-cargo-lock-linux
+          if-no-files-found: error
+          path: Cargo.lock
+          retention-days: 1
+
+  windows-verify:
+    name: Windows check and codec/CLI/engine tests
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - name: Check workspace
+        run: cargo check --workspace --all-targets
+      - name: Test codec, CLI, and engine
+        run: cargo test -p ninocut-codec -p ninocut-cli -p ninocut-engine
+      - name: Upload generated Cargo.lock
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m35-tiff-exr-cargo-lock-windows
+          if-no-files-found: error
+          path: Cargo.lock
+          retention-days: 1

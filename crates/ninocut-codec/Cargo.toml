@@ -3,7 +3,7 @@ name = "ninocut-codec"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Native codec primitives for NinoCut (PNG/APNG, JPEG, GIF, WebP, BMP, MJPEG/H.264/AAC MP4, VP9/Opus WebM, AVI, PCM WAV/AIFF/AIFC, Ogg Opus/Vorbis, MP3, and FLAC)."
+description = "Native codec primitives for NinoCut (PNG/APNG, JPEG, GIF, WebP, BMP, TIFF, OpenEXR, MJPEG/H.264/AAC MP4, VP9/Opus WebM, AVI, PCM WAV/AIFF/AIFC, Ogg Opus/Vorbis, MP3, and FLAC)."
 publish = false
 
 [dependencies]
@@ -25,6 +25,8 @@ oxideav-core = "=0.1.44"
 oxideav-theora = "=0.0.14"
 gif = "=0.14.2"
 image-webp = "=0.2.5"
+tiff = { version = "=0.11.3", default-features = false, features = ["deflate", "lzw"] }
+exr = { version = "=1.74.3", default-features = false }
 webp-rust = "=0.5.0"
 zune-jpeg = { version = "=0.5.17", default-features = false, features = ["std"] }
 rusty_mp3 = "=1.3.0"

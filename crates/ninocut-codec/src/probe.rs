@@ -15,6 +15,8 @@ pub enum ContainerFormat {
     Aiff,
     Aifc,
     Bmp,
+    Tiff,
+    Exr,
     Avi,
     Mp4,
     Mp3,
@@ -92,6 +94,15 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
         }
     } else if prefix.len() >= 2 && &prefix[0..2] == b"BM" {
         ContainerFormat::Bmp
+    } else if prefix.len() >= 4
+        && (prefix.starts_with(&[0x49, 0x49, 0x2A, 0x00])
+            || prefix.starts_with(&[0x4D, 0x4D, 0x00, 0x2A])
+            || prefix.starts_with(&[0x49, 0x49, 0x2B, 0x00])
+            || prefix.starts_with(&[0x4D, 0x4D, 0x00, 0x2B]))
+    {
+        ContainerFormat::Tiff
+    } else if prefix.starts_with(&[0x76, 0x2F, 0x31, 0x01]) {
+        ContainerFormat::Exr
     } else {
         ContainerFormat::Unknown
     }

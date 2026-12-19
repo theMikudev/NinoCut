@@ -19,6 +19,8 @@ or succeeding with empty output.
 | WebP | Lossless VP8L still, lossy still (quality 1..=100, alpha lossless), lossless/lossy animated WebP | Still or every animated frame with millisecond delays and loop count; opaque RGB expands to alpha 255 | `codec webp` (still lossy/lossless, animation, still decode), `codec convert`, `codec frames` (all frames), `codec probe` | `.webp` (single-frame lossless still) | `webp` (animated frames/timing when multi-frame; still image otherwise) |
 | JPEG | Baseline still JPEG encode (quality 1..=100, CLI default 85), alpha dropped | Still JPEG to RGBA8: grayscale L8, RGB24, CMYK/YCCK (Adobe APP14), 12/16-bit lossless grayscale (L12/L16 scaled to 8-bit) | `codec jpeg`, `codec convert`, `codec frames` (one PNG frame), `codec probe` | `.jpg` / `.jpeg` (single frame) | `jpg`, `jpeg` (still image) |
 | BMP | Deterministic uncompressed 32-bit BGRA `BITMAPV4HEADER` with RGBA masks preserving alpha | Uncompressed 8-bit palette, 16-bit 555/565, 24-bit BGR, 32-bit BGRA/BGRX; bottom-up/top-down; BI_RGB/BI_BITFIELDS/V4/V5 alpha masks | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset | - (not a render output) | `bmp` (still image) |
+| TIFF | Deterministic single-page little-endian uncompressed baseline RGBA8 strip preserving alpha | First page of 8-bit grayscale (BlackIsZero/WhiteIsZero -> opaque gray RGBA), RGB (opaque alpha 255), RGBA (straight alpha preserved); chunky; uncompressed, Deflate (8/0x80B2), LZW | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset | - (not a render output) | `tif`, `tiff` (still image) |
+| OpenEXR (HDR) | Deterministic single-part uncompressed scanline 32-bit float RGBA preserving linear HDR values; `encode_exr_rgba8` linearizes sRGB RGB8 and stores alpha as `a/255` | Single-part scanline and single-resolution tiled; half/float R/G/B + optional A or single Y -> linear f32 RGBA; uncompressed, RLE, ZIP1, ZIP16, PIZ; RGBA8 conversion clamps linear RGB [0,1], applies sRGB OETF, clamps alpha linearly (no premultiply) | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset | - (not a render output) | `exr` (still image, RGBA8 conversion) |
 | WAV | Canonical PCM16 RIFF/WAVE, 1-8 channels; `codec flac` also writes PCM WAV 8/16/24/32-bit | Canonical/chunked RIFF/WAVE PCM16, 1-8 channels; `codec flac` also reads PCM WAV 8/16/24/32-bit | `audio synth`, `audio analyze`, `audio compose`, `audio master`, `audio effect`, `codec mp3/flac/ogg/heaac/convert` input/output, render `--audio` input | - | `wav` (audio) |
 | AIFF / AIFC | AIFF big-endian PCM and AIFC `NONE`/`sowt`, 8/16/24/32-bit, 1-8 channels, 8-192 kHz, exact 80-bit extended sample rate | AIFF/AIFC `NONE`/`sowt` PCM to extended audio; malformed FORM/COMM/SSND rejected typed | `codec convert` (`.aiff`/`.aif`/`.aifc`), `codec probe`, `audio analyze`, `audio master`, `audio effect`, timeline audio | - | `aiff`, `aif`, `aifc` (audio) |
 | MP3 (MPEG Layer III) | CBR PCM16 mono/stereo (32-320 kbps requested) and VBR (LAME quality 0..=9) with LAME/Info or Xing tag frame | MP3 including ID3v2-prefixed streams to PCM16; gapless delay/padding trimming when a valid LAME/Info/Xing tag is present | `codec mp3`, `codec convert`, `codec probe`, `audio analyze`, `audio master` | - | `mp3` (audio) |
@@ -57,6 +59,20 @@ Unknown Ogg codecs return typed `unsupported`.
   `software_codecs` list, and the compile-time `HardwareBackend` extension
   point). No hardware acceleration is faked; see "Codec capabilities and
   hardware report".
+- **TIFF/OpenEXR (remaining limits):** TIFF decodes only the first page,
+  chunky 8-bit grayscale/RGB/RGBA, and uncompressed/Deflate/LZW (PackBits,
+  JPEG, Fax, ZSTD, WebP, planar storage, 16/32/64-bit or float samples and
+  palette/CMYK/YCbCr return typed `unsupported`); TIFF encode is uncompressed
+  RGBA8 baseline. OpenEXR decodes only single-part, single-resolution
+  scanline or tiled images with half/float RGB(+A) or single Y channels and
+  uncompressed/RLE/ZIP1/ZIP16/PIZ (B44/B44A/DWA/PXR24/HTJ2K, U32 channels,
+  subsampling, mip/rip maps, multipart/multi-layer, deep data, and extra or
+  mixed channels return typed `unsupported`); RGBA8 conversion clips HDR
+  highlights above linear 1.0 to white (no compressive tone curve). Both are
+  bounded to 16384 px per side, 64 Mi pixels, 256 MiB input, and 256 MiB
+  output/decoded buffers; the EXR linear RGBA f32 working buffer is 16 bytes
+  per pixel, so its 256 MiB output bound caps HDR decode/encode at 16,777,216
+  pixels.
 - **Alpha:** VP8, AV1, H.264, HEVC, Ogg Theora, and ProRes 422 profiles ignore alpha
   (opaque output). ProRes 4444 and 4444 XQ preserve alpha. PNG/APNG, GIF,
   WebP, and JPEG (no alpha in JPEG) follow their own alpha rules.
@@ -78,6 +94,28 @@ Unknown Ogg codecs return typed `unsupported`.
   `--stream INDEX` (0-based BOS order) or `--serial U32` (mutually exclusive,
   default first stream); probe/info includes additive `stream_count`. Library
   APIs expose all streams and by-serial decode (see below).
+
+## TIFF and OpenEXR details
+
+- **TIFF** (`decode_tiff`/`encode_tiff`, pure-Rust `tiff` 0.11.3, MIT,
+  `default-features = false` with only `deflate` and `lzw`): BigTIFF is
+  accepted by the decoder; multi-page files deterministically decode the first
+  page only. Encode writes a deterministic single-page little-endian baseline
+  TIFF with one uncompressed RGBA8 strip. Malformed/truncated input returns
+  `decode`; unsupported compression/color/sample layouts and limits return
+  `unsupported`.
+- **OpenEXR** (`decode_exr`/`HdrFrame`/`hdr_to_frame`/`decode_exr_rgba8`,
+  `encode_exr`/`encode_exr_rgba8`, pure-Rust `exr` 1.74.3, BSD-3-Clause,
+  `default-features = false`, single-threaded/non-parallel decode):
+  `decode_exr` returns linear f32 straight-alpha RGBA pixels. When A is absent
+  alpha is 1.0; Y expands to R=G=B. `hdr_to_frame`/`decode_exr_rgba8` map NaN
+  and negative linear channels to 0, values >= 1 (including +infinity) to
+  255, otherwise apply the standard sRGB OETF and round to nearest 8-bit;
+  alpha is clamped to [0,1] linearly and rounded to nearest (no sRGB transfer,
+  no premultiplication). `encode_exr` writes deterministic uncompressed
+  scanline float32 RGBA; `encode_exr_rgba8` linearizes RGB with the sRGB EOTF
+  and stores alpha as `a/255`. Third-party notice texts are in
+  [docs/third-party/](third-party/README.md).
 
 ## Ogg container, Opus, and Vorbis
 
@@ -443,10 +481,10 @@ mapping.
 `asset import`, `asset relink`, and `project validate` accept these extensions:
 
 ```text
-png  gif  webp  jpg  jpeg  bmp  glb  gltf  mp4  webm  avi  mov  ogv  ivf  hevc  h265  wav  mp3  flac  aiff  aif  aifc  ogg  opus
+png  gif  webp  jpg  jpeg  bmp  tif  tiff  exr  glb  gltf  mp4  webm  avi  mov  ogv  ivf  hevc  h265  wav  mp3  flac  aiff  aif  aifc  ogg  opus
 ```
 
-- `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`: image assets (`bmp` is a still image decoded to RGBA8). PNG/JPEG and
+- `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `tif`, `tiff`, `exr`: image assets (`bmp`, TIFF, and OpenEXR are still images decoded to RGBA8; EXR uses the documented clamp + sRGB OETF conversion and encode linearizes sRGB). PNG/JPEG and
   single-frame GIF/WebP are still images. Multi-frame GIF and WebP are stored
   in the engine `AssetMap` as animated images with all composited RGBA frames,
   per-frame millisecond delays, and loop metadata; `image()` still returns the
@@ -492,8 +530,8 @@ ninocut codec capabilities --json
 ninocut codec hardware --json
 
 # probe magic bytes/container; labels include png, png-sequence, gif, webp, jpeg,
-# wav, avi, mp4, mp3, flac, aac-adts, ogg, ogg-theora, webm, matroska, ivf-vp8,
-# ivf-av1, h264, hevc, prores, unknown
+# bmp, tiff, exr, wav, avi, mp4, mp3, flac, aac-adts, ogg, ogg-theora, webm,
+# matroska, ivf-vp8, ivf-av1, h264, hevc, prores, unknown
 ninocut codec probe .\media.ogv --session-id <ID> --json
 
 # PNG sequence -> native video elementary/container formats (fps rational, default 30;
@@ -571,9 +609,10 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   `duration_ms`, `has_video`, `has_audio`, audio `sample_rate`/`channels`/
   `sample_frames`/`duration_ms`, additive `stream_count` for Ogg, and optional
   `video_codec`/`audio_codec` labels (`video_codec`: png/gif/webp/jpeg/bmp/
-  mjpeg/h264/vp9/vp8/av1/hevc/prores/theora; `audio_codec`: pcm/mp3/flac/aac/
-  opus/vorbis). Fields are absent or null when they cannot be derived; AIFF/AIFC
-  labels are `aiff`/`aifc` and BMP is `bmp`.
+  tiff/exr/mjpeg/h264/vp9/vp8/av1/hevc/prores/theora; `audio_codec`:
+  pcm/mp3/flac/aac/opus/vorbis). Fields are absent or null when they cannot be
+  derived; AIFF/AIFC labels are `aiff`/`aifc`, BMP is `bmp`, TIFF is `tiff`,
+  and OpenEXR is `exr`.
 - `codec vp8`, `codec av1`, `codec hevc`, `codec prores`, `codec theora`:
   encode a PNG sequence directory to `.ivf` (VP8/AV1), `.hevc` (HEVC Annex-B)
   or `.mp4` (`codec hevc` HEVC-in-MP4 with optional `--audio FILE
@@ -619,25 +658,26 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   exact.
 - `codec convert <input> <output> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis]`:
   single-file conversion with target selected by extension. Image inputs are
-  PNG/JPEG/WebP/GIF (first frame) and targets are PNG/JPEG/WebP. Audio inputs
+  PNG/JPEG/WebP/GIF (first frame)/BMP/TIFF/OpenEXR and targets are
+  PNG/JPEG/WebP/BMP/TIFF (`.tif`/`.tiff`)/OpenEXR (`.exr`, linearized from the
+  RGBA8 conversion). Audio inputs
   are WAV/MP3/FLAC (including extended 8/16/24/32-bit FLAC)/AIFF/AIFC/Ogg
   Opus/Ogg Vorbis/HE-AAC ADTS/M4A/MP4 audio and targets are WAV/MP3/FLAC/AIFF/
   AIFC/Ogg (`--codec opus|vorbis` selects the Ogg codec, default `opus`)/
-  HE-AAC `.aac`/`.m4a`; image inputs also include BMP and targets include BMP.
-  Defaults: JPEG quality
+  HE-AAC `.aac`/`.m4a`. Defaults: JPEG quality
   85, Ogg quality 80, MP3 bitrate 192 (range 32..=320), HE-AAC bitrate 96
   (range 8..=192). `--quality` applies only to JPEG and Ogg targets;
   `--bitrate` applies only to MP3 and HE-AAC `.aac`/`.m4a` targets; `--codec` applies
   only to Ogg targets; inapplicable flags and unsupported input/target
   combinations fail typed `invalid_argument` with no partial output. The JSON
   payload reports `kind`, `input_format`/`output_format` labels (image
-  `png`/`jpeg`/`gif`/`webp`; `wav`, `mp3`, `flac`, `ogg-opus`,
-  `ogg-vorbis`, `aac-he`), format details, quality/bitrate/codec when used,
-  and output bytes.
+  `png`/`jpeg`/`gif`/`webp`/`bmp`/`tiff`/`exr`; `wav`, `mp3`, `flac`,
+  `ogg-opus`, `ogg-vorbis`, `aac-he`), format details, quality/bitrate/codec
+  when used, and output bytes.
 - `codec frames <input> <output-dir> [--audio WAV]`: decodes IVF VP8/AV1,
   H.264 Annex-B (`.h264`), HEVC Annex-B (`.hevc`/`.h265`), ProRes MOV, Ogg Theora (`.ogv`), animated
-  GIF/WebP (all frames), JPEG/PNG (one frame), AVI/MP4/WebM (Matroska subset)
-  to a numbered PNG sequence. `--audio WAV` extracts audio only from
+  GIF/WebP (all frames), JPEG/PNG/BMP/TIFF/OpenEXR (one frame),
+  AVI/MP4/WebM (Matroska subset) to a numbered PNG sequence. `--audio WAV` extracts audio only from
   containers with audio (MP4/AVI/WebM/Matroska); audio-only Ogg and new silent
   video/image inputs reject `--audio` with a typed error.
 - `codec jpeg` unchanged: PNG <-> JPEG, quality 1..=100 default 85; decode

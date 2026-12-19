@@ -347,12 +347,30 @@ impl AssetMap {
             && &prefix[8..12] == b"WEBP";
         let jpeg_magic = prefix.starts_with(&[0xff, 0xd8, 0xff]);
         let bmp_magic = prefix.starts_with(b"BM");
+        let tiff_magic = prefix.len() >= 4
+            && (prefix.starts_with(&[0x49, 0x49, 0x2A, 0x00])
+                || prefix.starts_with(&[0x4D, 0x4D, 0x00, 0x2A])
+                || prefix.starts_with(&[0x49, 0x49, 0x2B, 0x00])
+                || prefix.starts_with(&[0x4D, 0x4D, 0x00, 0x2B]));
+        let exr_magic = prefix.starts_with(&[0x76, 0x2F, 0x31, 0x01]);
         let frame = if png_magic
-            || (!gif_magic && !webp_magic && !jpeg_magic && !bmp_magic && extension == "png")
+            || (!gif_magic
+                && !webp_magic
+                && !jpeg_magic
+                && !bmp_magic
+                && !tiff_magic
+                && !exr_magic
+                && extension == "png")
         {
             Frame::load_png(path)?
         } else if gif_magic
-            || (!png_magic && !webp_magic && !jpeg_magic && !bmp_magic && extension == "gif")
+            || (!png_magic
+                && !webp_magic
+                && !jpeg_magic
+                && !bmp_magic
+                && !tiff_magic
+                && !exr_magic
+                && extension == "gif")
         {
             let bytes = read_image_bytes_bounded(path)?;
             let animation = ninocut_codec::decode_gif_animation(&bytes).map_err(|error| {
@@ -373,7 +391,13 @@ impl AssetMap {
                 loop_count,
             );
         } else if webp_magic
-            || (!png_magic && !gif_magic && !jpeg_magic && !bmp_magic && extension == "webp")
+            || (!png_magic
+                && !gif_magic
+                && !jpeg_magic
+                && !bmp_magic
+                && !tiff_magic
+                && !exr_magic
+                && extension == "webp")
         {
             let bytes = read_image_bytes_bounded(path)?;
             let animation = ninocut_codec::decode_webp_animation_with_timing(&bytes)
@@ -402,6 +426,8 @@ impl AssetMap {
                 && !gif_magic
                 && !webp_magic
                 && !bmp_magic
+                && !tiff_magic
+                && !exr_magic
                 && matches!(extension.as_str(), "jpg" | "jpeg"))
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -414,6 +440,8 @@ impl AssetMap {
                 && !gif_magic
                 && !webp_magic
                 && !jpeg_magic
+                && !tiff_magic
+                && !exr_magic
                 && extension == "bmp")
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -421,9 +449,37 @@ impl AssetMap {
                 EngineError::invalid(format!("decode BMP image {}: {error}", path.display()))
             })?;
             codec_frame_to_render(decoded, "BMP", path)?
+        } else if tiff_magic
+            || (!png_magic
+                && !gif_magic
+                && !webp_magic
+                && !jpeg_magic
+                && !bmp_magic
+                && !exr_magic
+                && matches!(extension.as_str(), "tif" | "tiff"))
+        {
+            let bytes = read_image_bytes_bounded(path)?;
+            let decoded = ninocut_codec::decode_tiff(&bytes).map_err(|error| {
+                EngineError::invalid(format!("decode TIFF image {}: {error}", path.display()))
+            })?;
+            codec_frame_to_render(decoded, "TIFF", path)?
+        } else if exr_magic
+            || (!png_magic
+                && !gif_magic
+                && !webp_magic
+                && !jpeg_magic
+                && !bmp_magic
+                && !tiff_magic
+                && extension == "exr")
+        {
+            let bytes = read_image_bytes_bounded(path)?;
+            let decoded = ninocut_codec::decode_exr_rgba8(&bytes).map_err(|error| {
+                EngineError::invalid(format!("decode OpenEXR image {}: {error}", path.display()))
+            })?;
+            codec_frame_to_render(decoded, "OpenEXR", path)?
         } else {
             return Err(EngineError::invalid(format!(
-                "unsupported image asset format {}; expected PNG, GIF, WebP, JPEG, or BMP",
+                "unsupported image asset format {}; expected PNG, GIF, WebP, JPEG, BMP, TIFF, or OpenEXR",
                 path.display()
             )));
         };

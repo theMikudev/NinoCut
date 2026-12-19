@@ -493,26 +493,33 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   PNG sequence -> animated GIF (default infinite loop; `--once` plays once;
   alpha threshold 128, quantized palette).
 - `codec convert <in> <out> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis]`:
-  image inputs PNG/JPEG/WebP/GIF (first frame)/BMP -> PNG/JPEG/WebP/BMP;
-  audio inputs WAV/MP3/FLAC (including extended)/AIFF/AIFC/Ogg Opus/Vorbis/
-  HE-AAC ADTS/M4A/MP4 -> WAV/MP3/FLAC/AIFF/AIFC/Ogg (Opus or Vorbis via
-  `--codec`)/HE-AAC `.aac`/`.m4a`. AIFF/AIFC PCM supports 8/16/24/32-bit
-  1-8ch 8-192 kHz (`NONE`/`sowt`); BMP decodes uncompressed 8/16/24/32-bit
-  and encodes deterministic 32-bit BGRA. Defaults: JPEG 85, Ogg 80, MP3 192,
-  HE-AAC 96. `--quality` only JPEG/Ogg; `--bitrate` only MP3/HE-AAC `.aac`/`.m4a`;
-  `--codec` only Ogg; inapplicable flags fail typed; payload labels include
-  `aac-he`, `aiff`, `aifc`, `bmp`, `ogg-vorbis`, `ogg-opus`.
-- `codec probe` recognizes PNG/PNG-sequence/GIF/WebP/JPEG/WAV/AVI/MP4/MP3/
-  FLAC/AAC-ADTS/Ogg/Ogg Theora/WebM/Matroska/IVF-VP8/IVF-AV1/HEVC/ProRes and
-  adds `info` (container, dimensions, frame rate/count, duration,
-  has_video/has_audio, audio sample rate/channels/sample frames/duration,
-  optional codec labels). `codec frames` decodes all new video containers,
-  animated GIF/WebP (all frames), JPEG/PNG, AVI/MP4/WebM to numbered PNGs;
+  image inputs PNG/JPEG/WebP/GIF (first frame)/BMP/TIFF/OpenEXR -> PNG/JPEG/
+  WebP/BMP/TIFF/OpenEXR; audio inputs WAV/MP3/FLAC (including extended)/AIFF/
+  AIFC/Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4 -> WAV/MP3/FLAC/AIFF/AIFC/Ogg (Opus
+  or Vorbis via `--codec`)/HE-AAC `.aac`/`.m4a`. AIFF/AIFC PCM supports
+  8/16/24/32-bit 1-8ch 8-192 kHz (`NONE`/`sowt`); BMP decodes uncompressed
+  8/16/24/32-bit and encodes deterministic 32-bit BGRA; TIFF decodes first-page
+  8-bit grayscale/RGB/RGBA (uncompressed/Deflate/LZW) and encodes deterministic
+  uncompressed RGBA8; OpenEXR decodes single-part scanline/single-level tiled
+  half/float RGB(A) or Y (uncompressed/RLE/ZIP1/ZIP16/PIZ) to linear HDR RGBA
+  and encodes deterministic uncompressed float32 RGBA (RGBA8 conversion clamps
+  RGB, applies sRGB OETF, linearly clamps alpha; encode linearizes sRGB).
+  Defaults: JPEG 85, Ogg 80, MP3 192, HE-AAC 96. `--quality` only JPEG/Ogg;
+  `--bitrate` only MP3/HE-AAC `.aac`/`.m4a`; `--codec` only Ogg; inapplicable
+  flags fail typed; payload labels include `aac-he`, `aiff`, `aifc`, `bmp`,
+  `tiff`, `exr`, `ogg-vorbis`, `ogg-opus`.
+- `codec probe` recognizes PNG/PNG-sequence/GIF/WebP/JPEG/BMP/TIFF/OpenEXR/
+  WAV/AVI/MP4/MP3/FLAC/AAC-ADTS/Ogg/Ogg Theora/WebM/Matroska/IVF-VP8/IVF-AV1/
+  HEVC/ProRes and adds `info` (container, dimensions, frame rate/count,
+  duration, has_video/has_audio, audio sample rate/channels/sample frames/
+  duration, optional codec labels). `codec frames` decodes all new video
+  containers, animated GIF/WebP (all frames), JPEG/PNG/BMP/TIFF/OpenEXR,
+  AVI/MP4/WebM to numbered PNGs;
   `--audio WAV` only for containers with audio (MP4/AVI/WebM/Matroska);
   silent/new video and audio-only Ogg reject `--audio` typed.
 - Asset extensions accepted by import/relink/validate: `png`, `gif`, `webp`,
-  `jpg`, `jpeg`, `bmp`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`, `mp3`,
-  `flac`, `aiff`, `aif`, `aifc`, `ogg`, `opus`. Multi-frame GIF/WebP assets store all frames/delays/loop
+  `jpg`, `jpeg`, `bmp`, `tif`, `tiff`, `exr`, `glb`, `gltf`, `mp4`, `webm`,
+  `avi`, `wav`, `mp3`, `flac`, `aiff`, `aif`, `aifc`, `ogg`, `opus`. Multi-frame GIF/WebP assets store all frames/delays/loop
   metadata and animate on image nodes at the playhead and timeline image
   clips at source time; finite loops hold the last frame; cache hash includes
   frames/timing. MP3/FLAC/Ogg audio assets work in timeline/`audio analyze`;

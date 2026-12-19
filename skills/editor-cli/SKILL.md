@@ -115,8 +115,9 @@ Iterate in this order: author -> `project validate --stats` -> `node show/bounds
   `codec capabilities`; hardware status? `codec hardware` (global; honestly
   reports optional Windows MF H.264/HEVC availability with software fallback;
   available:false on hosted CI).
-- Single image conversion? `codec convert <in> <out>` for PNG/JPEG/WebP/BMP
-  targets from PNG/JPEG/WebP/GIF (first frame)/BMP; use `codec jpeg` for PNG <->
+- Single image conversion? `codec convert <in> <out>` for PNG/JPEG/WebP/BMP/
+  TIFF/OpenEXR targets from PNG/JPEG/WebP/GIF (first frame)/BMP/TIFF/OpenEXR;
+  use `codec jpeg` for PNG <->
   JPEG (CMYK/YCCK/L12/L16 decode), `codec webp` for lossless/lossy still or
   PNG sequence -> animated WebP (`--lossy`, `--fps`, `--once`), `codec gif`
   for PNG sequence -> animated GIF. GIF output is not a `codec convert` target.
@@ -1418,22 +1419,28 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   palette deterministically quantized, alpha threshold 128.
 - `codec convert <input> <output> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis]`:
   session-scoped atomic single-file conversion, output format from extension.
-  Images: PNG/JPEG/WebP/GIF (first frame)/BMP -> PNG/JPEG/WebP/BMP. Audio:
+  Images: PNG/JPEG/WebP/GIF (first frame)/BMP/TIFF/OpenEXR -> PNG/JPEG/WebP/
+  BMP/TIFF (`.tif`/`.tiff`)/OpenEXR (`.exr`). Audio:
   WAV/MP3/FLAC (including extended 8/16/24/32-bit)/AIFF/AIFC/Ogg Opus/Ogg
   Vorbis/HE-AAC ADTS/M4A/MP4 -> WAV/MP3/FLAC/AIFF/AIFC/Ogg (Opus or Vorbis via
   `--codec`)/HE-AAC `.aac`/`.m4a`. AIFF/AIFC PCM is 8/16/24/32-bit 1-8ch
   8-192 kHz (`NONE`/`sowt`); BMP decodes uncompressed 8/16/24/32-bit and
-  encodes deterministic 32-bit BGRA. Defaults: JPEG 85, Ogg 80, MP3 192
-  (32..=320), HE-AAC 96 (8..=192).
+  encodes deterministic 32-bit BGRA; TIFF decodes first-page 8-bit grayscale/
+  RGB/RGBA (uncompressed/Deflate/LZW) and encodes deterministic uncompressed
+  RGBA8; OpenEXR decodes single-part scanline/single-level tiled half/float
+  RGB(A) or Y (uncompressed/RLE/ZIP1/ZIP16/PIZ) to linear HDR RGBA and encodes
+  deterministic uncompressed float32 RGBA (RGBA8 paths clamp linear RGB [0,1],
+  apply sRGB OETF, linear-clamp alpha, and linearize sRGB on encode). Defaults:
+  JPEG 85, Ogg 80, MP3 192 (32..=320), HE-AAC 96 (8..=192).
   `--quality` only JPEG/Ogg targets; `--bitrate` only MP3/HE-AAC `.aac`/`.m4a`;
   `--codec` only Ogg targets; inapplicable flags/unsupported pairs fail typed
   `invalid_argument` with no partial output. Payload labels include `png`,
-  `jpeg`, `gif`, `webp`, `bmp`, `wav`, `mp3`, `flac`, `aiff`, `aifc`,
-  `ogg-opus`, `ogg-vorbis`, `aac-he`.
+  `jpeg`, `gif`, `webp`, `bmp`, `tiff`, `exr`, `wav`, `mp3`, `flac`, `aiff`,
+  `aifc`, `ogg-opus`, `ogg-vorbis`, `aac-he`.
 - `codec frames <input> <output-dir> [--audio WAV]`: decodes IVF VP8/AV1,
   HEVC Annex-B (`.hevc`/`.h265`) or H.264/HEVC/MJPEG MP4, ProRes MOV, Ogg
-  Theora `.ogv`, animated GIF/WebP (all frames), JPEG/PNG/BMP (one frame),
-  AVI/MP4/WebM (Matroska subset)
+  Theora `.ogv`, animated GIF/WebP (all frames), JPEG/PNG/BMP/TIFF/OpenEXR
+  (one frame), AVI/MP4/WebM (Matroska subset)
   to a PNG sequence; `--audio WAV` extracts audio only from containers with
   audio (MP4/AVI/WebM/Matroska); audio-only Ogg and silent/new video inputs
   reject `--audio` typed. Existing `codec h264|webm|mp4|avi|apng` stay
@@ -1444,7 +1451,8 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   side/512 MiB encoded/1 GiB decoded; HEVC/ProRes/Theora <=100000 frames/16384
   side/1 GiB; Ogg <=256 MiB/2M pages/1M packets/64M PCM samples/3600 s; MP3
   <=256 MiB/64M PCM; FLAC <=256 MiB/32M PCM; HE-AAC <=256 MiB/64M PCM/1M
-  frames. Hardware codec probe reports available:false on hosted CI
+  frames; TIFF/OpenEXR <=16384 side/64M px/256 MiB input and output buffers
+  (EXR linear RGBA f32 working buffer caps decode/encode at 16,777,216 px). Hardware codec probe reports available:false on hosted CI
   (deterministic; optional Windows Media Foundation hardware-only H.264/HEVC
   decode/encode with safe byte-identical software fallback; Linux placeholder;
   AV1/VP9/audio hardware not wired). Vorbis encode is mono/stereo (no

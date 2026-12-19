@@ -13,7 +13,10 @@
 //! CBR/VBR encode with gapless LAME-tag trimming, 8/16/24/32-bit 1-8 channel
 //! FLAC, 8/16/24/32-bit AIFF/AIFC PCM (big-endian and AIFC `sowt`),
 //! uncompressed BMP (8-bit palette, 16-bit 555/565, 24-bit BGR, 32-bit BGRA),
-//! and an optional deterministic hardware codec dispatch framework with
+//! baseline TIFF stills (8-bit grayscale/RGB/RGBA, uncompressed/Deflate/LZW),
+//! OpenEXR HDR stills (half/float RGB/RGBA/grayscale to linear f32 RGBA and
+//! RGBA8, deterministic uncompressed f32 RGBA encode), and an optional
+//! deterministic hardware codec dispatch framework with
 //! honest software fallback. Containers and codecs outside that native subset
 //! expose typed unsupported errors and are never accepted silently.
 
@@ -42,11 +45,13 @@ mod media;
 mod mp3;
 mod mp4;
 mod ogg;
+mod openexr;
 mod opus;
 mod png_codec;
 mod probe;
 mod prores;
 mod theora;
+mod tiff;
 mod vp8;
 mod vp9;
 mod wav;
@@ -95,12 +100,20 @@ pub use ogg::{
     decode_ogg, decode_ogg_opus, decode_ogg_stream, decode_ogg_streams, decode_ogg_vorbis,
     encode_ogg_opus, encode_ogg_vorbis, ogg_stream_serials,
 };
+pub use openexr::{
+    HdrFrame, MAX_EXR_DIMENSION, MAX_EXR_INPUT_BYTES, MAX_EXR_OUTPUT_BYTES, MAX_EXR_PIXELS,
+    decode_exr, decode_exr_rgba8, encode_exr, encode_exr_rgba8, hdr_to_frame,
+};
 pub use png_codec::{
     decode_apng, decode_png, encode_png, read_png_sequence, write_png_sequence,
 };
 pub use probe::{probe_path, ContainerFormat};
 pub use prores::{decode_prores_mov, encode_prores_mov, ProResProfile};
 pub use theora::{decode_theora_ogv, encode_theora_ogv};
+pub use tiff::{
+    MAX_TIFF_DIMENSION, MAX_TIFF_INPUT_BYTES, MAX_TIFF_OUTPUT_BYTES, MAX_TIFF_PIXELS, decode_tiff,
+    encode_tiff,
+};
 pub use vp8::{decode_vp8_ivf, encode_vp8_ivf};
 pub use wav::{
     decode_wav_pcm16, decode_wav_pcm_extended, encode_wav_pcm16, encode_wav_pcm_extended,
