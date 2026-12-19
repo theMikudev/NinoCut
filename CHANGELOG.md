@@ -45,6 +45,23 @@ may contain breaking changes.
   failures/API 404/403 fall back to local cache/backoff while a missing cache
   keeps the typed refresh error; explicit `marketplace-refresh` stays
   honest. Deterministic schedule/mock-server/CLI tests added.
+- **M35 TIFF and OpenEXR HDR images:** pure-Rust `tiff` 0.11.3 (MIT,
+  deflate+lzw) first-page 8-bit grayscale/RGB/RGBA decode + deterministic
+  uncompressed RGBA8 encode; pure-Rust `exr` 1.74.3 (BSD-3-Clause, no rayon)
+  single-part scanline/tiled half/float RGB(A)/Y decode (uncompressed/RLE/
+  ZIP1/ZIP16/PIZ) to linear f32 `HdrFrame` and RGBA8 clamp+sRGB conversion,
+  deterministic uncompressed f32 RGBA encode (`encode_exr_rgba8` linearizes
+  sRGB); probe/CLI `codec convert`/`codec frames`/capabilities/engine still
+  assets (`tif`/`tiff`/`exr`); licensed notices in `docs/third-party/`.
+  Temp CI `50444548691` Linux+Windows green.
+- **M35 CAF PCM and extended WAV:** pure-Rust CAF `lpcm` decode/encode
+  (signed integer 8/16/24/32-bit big/little endian and IEEE float32/64,
+  1-8ch 8-192 kHz, bounded 256 MiB/64M samples), probe label `caf`, CLI
+  `codec convert`/audio analyze/master/effect/asset support; WAV adds
+  IEEE float32/64 tag 3 decode/encode APIs, `WAVE_FORMAT_EXTENSIBLE` and
+  RF64/ds64 decode with strict mask/GUID/alignment validation; existing
+  PCM16/8/16/24/32 outputs preserved. Temp CI `50445818264` Linux+Windows
+  green.
 - **M35 TGA and ICO images:** pure-Rust TGA decode (color-mapped types 1/9,
   true-color types 2/10 24/32-bit, grayscale types 3/11, all origins, RLE,
   palette alpha rules) and deterministic encode (uncompressed/RLE,

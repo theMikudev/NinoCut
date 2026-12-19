@@ -1452,15 +1452,21 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   fragmented MP4, and HEVC/AV1/VP9 profile depths beyond 8-bit 4:2:0 where
   feasible.
 - Audio containers/codecs: **AIFF/AIFC PCM implemented** (M35; 8/16/24/32-bit,
-  1-8ch 8-192 kHz, NONE/sowt; no fl32/fl64); CAF PCM, ALAC in M4A, AC-3/E-AC-3,
+  1-8ch 8-192 kHz, NONE/sowt; no fl32/fl64); **CAF lpcm implemented**
+  (integer 8/16/24/32 LE/BE + IEEE float32/64, branch CI 50445818264);
+  **WAV IEEE float32/64, WAVE_FORMAT_EXTENSIBLE and RF64/ds64 implemented**;
+  ALAC in M4A, AC-3/E-AC-3,
   DTS, WavPack, Ogg FLAC/FLAC-in-MP4, Speex, Opus/FLAC in additional
   containers, Vorbis >2-channel encode, HE-AAC v2/PS.
-- Image/HDR codecs for compositing: OpenEXR (HDR/float EXR sequences),
-  TIFF (uncompressed/LZW/Deflate), **BMP implemented** (uncompressed 8/16/24/32-bit
-  decode, 32-bit BGRA encode, still asset), **TGA and ICO implemented**
-  (TGA color-mapped/true-color/grayscale + RLE raw decode, uncompressed/RLE
-  encode; ICO multi-entry PNG/DIB decode, PNG ICO encode; still assets),
-  ICNS, AVIF/HEIF
+- Image/HDR codecs for compositing: **OpenEXR and TIFF implemented**
+  (pure-Rust `tiff` 0.11.3 MIT first-page 8-bit/RGB/RGBA + uncompressed
+  encode; `exr` 1.74.3 BSD-3 single-part scanline/tiled half/float to linear
+  f32 `HdrFrame`/RGBA8 + uncompressed f32 encode; notices in
+  `docs/third-party/`; branch CI 50444548691), **BMP implemented**
+  (uncompressed 8/16/24/32-bit decode, 32-bit BGRA encode, still asset),
+  **TGA and ICO implemented** (TGA color-mapped/true-color/grayscale + RLE raw
+  decode, uncompressed/RLE encode; ICO multi-entry PNG/DIB decode, PNG ICO
+  encode; still assets), ICNS, AVIF/HEIF
   still+animation, Radiance HDR, PNG/JPEG HDR or 16-bit variants, KTX2/DDS.
 - Existing documented codec limits remain (HEVC Main 8-bit, AV1/VP8 8-bit
   4:2:0, alpha rules, hardware-only Windows MF H.264/HEVC; AV1/VP9/audio
@@ -1470,11 +1476,13 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
 1. **Implemented (M35 phase 1 + part of phase 2):** HEVC-in-MP4/MOV
    (`hvc1`/`hvcC`, branch CI 50413941541), AIFF/AIFC PCM + BMP still images
    (branch CI 50420980687), raw H.264 Annex-B I/O + `.h264` assets (branch CI
-   50424935184), TGA + ICO images (branch CI 50434285362); probe/CLI/asset/
-   render support and tests included.
-2. OpenEXR/TIFF/AVIF/HEIF/TGA/ICO HDR and animation image support (chosen
-   pure-Rust maintained crates, license check, Cargo.lock via CI) for M34
-   compositing; ALAC/Caf/AC-3/Ogg FLAC containers.
+   50424935184), TGA + ICO images (branch CI 50434285362), TIFF + OpenEXR HDR
+   images (branch CI 50444548691), CAF PCM + extended WAV float/RF64/
+   extensible (branch CI 50445818264); probe/CLI/asset/render support and
+   tests included.
+2. AVIF/HEIF HDR and animation image support, ICNS, Radiance HDR, PNG/JPEG
+   HDR/16-bit, KTX2/DDS; ALAC/AC-3/Ogg FLAC containers (remaining audio/codec
+   crates with license checks and CI-generated lockfiles).
 3. MPEG-2/MPEG-TS, MPEG-4 Part 2, full MKV (H.264/HEVC/AV1/VP9/AAC/FLAC),
    MXF/DNx; AV1/VP9 container coverage; remaining audio profiles and hardware
    expansions.
