@@ -131,6 +131,78 @@ fn package_bytes(
     zip_bytes(entries.into_iter().collect())
 }
 
+fn read_u16(bytes: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
+}
+
+fn read_u32(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+    ])
+}
+
+/// Inserts a byte-identical duplicate of one ZIP entry (local record + central
+/// directory entry) without relying on ZipWriter, which rejects duplicate names.
+fn duplicate_entry_zip(bytes: Vec<u8>, target: &str) -> Vec<u8> {
+    let eocd = (0..bytes.len().saturating_sub(21))
+        .rev()
+        .find(|&index| &bytes[index..index + 4] == b"PK\x05\x06")
+        .expect("EOCD");
+    let entry_count = read_u16(&bytes, eocd + 10) as usize;
+    let cd_size = read_u32(&bytes, eocd + 12) as usize;
+    let cd_offset = read_u32(&bytes, eocd + 16) as usize;
+    let mut pos = cd_offset;
+    let mut target_central = None;
+    for _ in 0..entry_count {
+        assert_eq!(&bytes[pos..pos + 4], b"PK\x01\x02");
+        let name_len = read_u16(&bytes, pos + 28) as usize;
+        let extra_len = read_u16(&bytes, pos + 30) as usize;
+        let comment_len = read_u16(&bytes, pos + 32) as usize;
+        let name = std::str::from_utf8(&bytes[pos + 46..pos + 46 + name_len]).unwrap();
+        if name == target {
+            target_central = Some(pos);
+            break;
+        }
+        pos += 46 + name_len + extra_len + comment_len;
+    }
+    let central_pos = target_central.expect("target central entry");
+    let name_len = read_u16(&bytes, central_pos + 28) as usize;
+    let extra_len = read_u16(&bytes, central_pos + 30) as usize;
+    let comment_len = read_u16(&bytes, central_pos + 32) as usize;
+    let central_header_len = 46 + name_len + extra_len + comment_len;
+    let compressed_size = read_u32(&bytes, central_pos + 20) as usize;
+    let local_offset = read_u32(&bytes, central_pos + 42) as usize;
+    let local_name_len = read_u16(&bytes, local_offset + 26) as usize;
+    let local_extra_len = read_u16(&bytes, local_offset + 28) as usize;
+    let local_record_len = 30 + local_name_len + local_extra_len + compressed_size;
+    let local_record = bytes[local_offset..local_offset + local_record_len].to_vec();
+    let central_record = bytes[central_pos..central_pos + central_header_len].to_vec();
+
+    let new_local_offset = cd_offset;
+    let new_central_offset = cd_offset + local_record_len + cd_size;
+    let mut out = Vec::with_capacity(bytes.len() + local_record_len + central_header_len);
+    out.extend_from_slice(&bytes[..cd_offset]);
+    out.extend_from_slice(&local_record);
+    out.extend_from_slice(&bytes[cd_offset..eocd]);
+    let central_start = out.len();
+    out.extend_from_slice(&central_record);
+    out[central_start + 42..central_start + 46]
+        .copy_from_slice(&(new_local_offset as u32).to_le_bytes());
+    out.extend_from_slice(&bytes[eocd..]);
+    let new_eocd = eocd + local_record_len + central_header_len;
+    let new_count = (entry_count as u16 + 1).to_le_bytes();
+    out[new_eocd + 8..new_eocd + 10].copy_from_slice(&new_count);
+    out[new_eocd + 10..new_eocd + 12].copy_from_slice(&new_count);
+    out[new_eocd + 12..new_eocd + 16]
+        .copy_from_slice(&((cd_size + central_header_len) as u32).to_le_bytes());
+    out[new_eocd + 16..new_eocd + 20]
+        .copy_from_slice(&(new_central_offset as u32).to_le_bytes());
+    out
+}
+
 fn write_package(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
     let path = dir.join(name);
     std::fs::write(&path, bytes).unwrap();
@@ -432,10 +504,8 @@ fn rejects_unsafe_malicious_and_oversized_packages() {
     assert_eq!(error.code(), "plugin.invalid");
 
     // Duplicate names are rejected.
-    let all = valid_entries(&manifest, "1.0.0", WASM, true);
-    let mut list: Vec<(String, Vec<u8>)> = all.into_iter().collect();
-    list.push(("README.md".to_string(), b"duplicate".to_vec()));
-    let error = NcxPackage::from_bytes(&zip_bytes(list)).unwrap_err();
+    let duplicate = duplicate_entry_zip(package_bytes(&manifest, "1.0.0", WASM, true), "README.md");
+    let error = NcxPackage::from_bytes(&duplicate).unwrap_err();
     assert_eq!(error.code(), "plugin.package_unsafe");
 
     // Case-insensitive collisions are rejected too (Windows extraction safety).
