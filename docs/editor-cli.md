@@ -420,6 +420,7 @@ Structural changes use `reparent`, `reorder`, and `duplicate`.
 | `--visible BOOL` | Visibility |
 | `--opacity 0..1` | Node opacity |
 | `--blend-mode normal|multiply|screen|add|overlay` | Blend mode |
+| `--adjustment [BOOL]` | Group adjustment layer (bare flag means `true`; `false` clears); see Adjustment layers |
 
 ### Anchor and pivot semantics
 
@@ -475,7 +476,8 @@ pivot:
 
 ### Kind properties
 
-- **group**: none.
+- **group**: no own paint; `--adjustment [BOOL]` marks a childless group
+  as an adjustment layer (see Adjustment layers).
 - **rect**: `--size W,H`, `--corner-radius PX` (uniform), or individual
   `--corner-top-left`, `--corner-top-right`, `--corner-bottom-right`,
   `--corner-bottom-left`.
@@ -545,6 +547,58 @@ winding would otherwise fill holes.
   return `invalid_argument`.
 - `node show` exposes top-level `masks` plus the full `node.masks`, and
   `node bounds` reports `mask_count`.
+
+### Adjustment layers (M34)
+
+```pwsh
+ninocut node create --kind group --id grade --adjustment --session-id <ID> --json
+ninocut node effect add grade --type color_adjust --brightness 0.5 --session-id <ID> --json
+ninocut node update grade --adjustment false --session-id <ID> --json
+```
+
+- **Model and validation:** `Node.adjustment: bool` is additive, defaults to
+  `false`, and is omitted from serialized JSON when false (old documents are
+  unchanged). Only childless `kind: "group"` nodes may set it; non-group nodes
+  and groups with children are rejected with typed `invalid_argument`
+  validation errors (including reparenting/creating children under an
+  adjustment layer). Scene/project/checkpoint schemas accept the optional
+  group boolean and reject the field on non-group node kinds.
+- **Compositing semantics:** paint order in each sibling list (root list or a
+  parent's children) is bottom-to-top. When an adjustment layer is encountered,
+  all layers accumulated below it in the same sibling scope (including wrappers
+  from earlier adjustments) are wrapped into an offscreen `Layer::group` with
+  the adjustment node's stable id. The adjustment's native `effects`, enabled
+  `plugin_effects`, `masks` (transformed by the adjustment's world affine),
+  own `opacity`, and `blend_mode` apply to that combined lower backdrop;
+  later siblings composite on top. Nested groups isolate scope: an adjustment
+  inside a group only affects lower siblings in that group, not root siblings
+  or upper siblings. Multiple adjustments chain bottom-to-top. An adjustment
+  with an empty lower backdrop is a no-op; invisible or zero-opacity
+  adjustments are no-ops and leave lower layers untouched. Parent group opacity
+  is already applied to lower siblings, so the adjustment wrapper applies its
+  own opacity once. Masks follow existing group-mask semantics: the wrapped
+  adjusted content is clipped to the mask (outside the mask the group is
+  transparent over the scene background).
+- **CPU/GPU, bounds, cache:** both renderers use the shared display-list group
+  path, so CPU and GPU match within existing tolerance. `node_world_bounds` and
+  `dirty_rect_for_nodes` return the full target rectangle for a visible
+  adjustment layer (expanded conservatively by effect/plugin padding and
+  clamped for dirty rects). The scene content hash includes `adjustment`;
+  toggling it invalidates frame-cache keys. Enabled plugin effects on an
+  adjustment run through the sandboxed host and disable the frame cache as for
+  any node.
+- **CLI/JSON:** `node create/update --adjustment [BOOL]` accepts a bare flag or
+  explicit `true|false`; non-group flags fail `invalid_argument`. `node show`,
+  `node query`, `node bounds`, `node show --frame`, `node tree`, and
+  `animation evaluate` report `adjustment: true` only when true; the full node
+  JSON includes it only when true.
+- **HTML limitation:** `scene_to_html` emits an empty marker with
+  `data-adjustment="true"` and a diagnostic comment but cannot apply
+  cross-layer adjustments. `project export-html` includes the adjustment
+  metadata comment, marks the node's parity `unsupported` with feature
+  `adjustment`, and emits warning `adjustment_html_export_unsupported`;
+  browsers show the lower siblings without the adjustment. Use raster render
+  for pixel-accurate adjusted output.
 
 ### Node effects
 
@@ -750,16 +804,18 @@ Limits and behavior:
   animated channels/clips, masks, or effects (built-in `effects` or
   `plugin_effects`). With `--frame`/`--fps` results
   report sampled bounds/effective state at that frame; text nodes include
-  measured `text_metrics`. Use this to plan edits instead of filtering
-  `node list` manually.
+  measured `text_metrics`. Adjustment-layer results include
+  `adjustment: true` (omitted otherwise). Use this to plan edits instead of
+  filtering `node list` manually.
 - `node import <FILE> [--parent ID] [--replace]` — import a JSON array or
   `{"nodes":[...]}` document of complete Node JSON in one atomic
   all-or-nothing save. `--parent ID` attaches the imported roots under an
   existing node. Existing node IDs are rejected unless `--replace` is given;
   the whole document is validated before anything is saved. Use the exact
   full node objects from `node show`/`node list`/scene JSON.
-- `node show ID [--frame N] [--fps RATE]` — full node (including
-  `masks`, `effects`, and `plugin_effects`), top-level `masks`, bounds,
+- `node show ID [--frame N] [--fps RATE]` - full node (including
+  `masks`, `effects`, and `plugin_effects`), top-level `masks` (and
+  `adjustment: true` when the node is an adjustment layer), bounds,
   effective values, and when a frame is given, sampled animation values at
   that frame.
 - `node bounds ID [--frame N] [--fps RATE]` — measured/animated
@@ -866,7 +922,11 @@ linear `{r,g,b,a}`):
   host inside per-node raster tiles (sampled animated params apply to tiles
   and animation metadata); parity metadata reports `effects` and
   `effect.plugin` as `raster_fallback`, and missing/broken plugins fail typed.
-  Full metadata details are in the `html-scenes` skill.
+  Adjustment layers are marked `unsupported` with feature `adjustment`,
+  warning `adjustment_html_export_unsupported`, and node metadata
+  `adjustment: true`; per-node HTML cannot reproduce cross-layer adjustment
+  effects (use raster render for those pixels). Full metadata details are in
+  the `html-scenes` skill.
 
 ## Asset commands
 

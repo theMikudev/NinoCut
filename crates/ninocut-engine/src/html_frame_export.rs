@@ -461,7 +461,20 @@ impl FrameExporter<'_> {
         } else {
             match &eval.node.kind {
                 NodeKind::Group => {
-                    if eval
+                    if eval.node.adjustment {
+                        representation = "unsupported";
+                        add_feature(
+                            &mut parity,
+                            "adjustment",
+                            HtmlParity::Unsupported,
+                            "adjustment layers modify lower siblings in the same composition scope; this per-node HTML export does not reproduce cross-layer adjustment, so the browser document omits this adjustment",
+                        );
+                        self.warnings.push(RenderWarning {
+                            node: Some(node.id.clone()),
+                            code: "adjustment_html_export_unsupported".to_owned(),
+                            message: "adjustment layers are applied to lower siblings by NinoCut rendering but are not represented in the per-node HTML frame export".to_owned(),
+                        });
+                    } else if eval
                         .node
                         .plugin_effects
                         .iter()
@@ -1131,6 +1144,9 @@ impl FrameExporter<'_> {
                 }
             }),
         );
+        if eval.node.adjustment {
+            meta.insert("adjustment".to_owned(), json!(true));
+        }
         meta.insert("masks".to_owned(), to_json(&eval.node.masks)?);
         let enabled_masks = eval.node.masks.iter().filter(|mask| mask.enabled).count();
         meta.insert("enabled_masks".to_owned(), json!(enabled_masks));

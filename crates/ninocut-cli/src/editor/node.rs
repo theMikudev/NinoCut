@@ -1388,6 +1388,10 @@ fn apply_node_edits(
         edit.commands.is_some() && edit.commands_file.is_some(),
         "--commands conflicts with --commands-file",
     )?;
+    reject_flag(
+        edit.adjustment.is_some() && kind != "group",
+        "--adjustment only applies to group nodes",
+    )?;
 
     reject_flag(
         edit.fill.is_some() && edit.clear_fill,
@@ -1449,6 +1453,13 @@ fn apply_node_edits(
     }
     if let Some(visible) = edit.visible {
         node.visible = visible;
+    }
+    if let Some(adjustment) = edit.adjustment {
+        reject_flag(
+            adjustment && !node.children.is_empty(),
+            "group nodes with children cannot become adjustment layers; reparent or delete children first",
+        )?;
+        node.adjustment = adjustment;
     }
     if let Some(opacity) = edit.opacity {
         node.opacity = opacity;
@@ -1826,7 +1837,7 @@ fn static_bounds_payload(project: &ninocut_engine::Project, id: &NodeId) -> Resu
         .scene
         .is_effectively_visible(id)
         .map_err(scene_error)?;
-    Ok(json!({
+    let mut payload = json!({
         "id": id.to_string(),
         "kind": node.kind.kind_name(),
         "anchor_mode": node.anchor_mode,
@@ -1837,7 +1848,11 @@ fn static_bounds_payload(project: &ninocut_engine::Project, id: &NodeId) -> Resu
         "effective_opacity": effective_opacity(&project.scene, id),
         "ancestors": ancestors(&project.scene, id),
         "mask_count": node.masks.len(),
-    }))
+    });
+    if node.adjustment {
+        payload["adjustment"] = json!(true);
+    }
+    Ok(payload)
 }
 
 fn resolve_node_frame(
@@ -1888,6 +1903,9 @@ fn evaluated_bounds_payload(
         "mask_count": node.masks.len(),
         "text_metrics": &evaluated.text_metrics,
     });
+    if evaluated.node.adjustment {
+        payload["adjustment"] = json!(true);
+    }
     if let Some((frame_index, rate)) = frame {
         payload["frame"] = json!(frame_index);
         payload["fps"] = json!(format!("{}/{}", rate.numerator, rate.denominator));
@@ -1899,7 +1917,7 @@ fn node_summary(project: &ninocut_engine::Project, id: &NodeId) -> serde_json::V
     let Some(node) = project.scene.node(id) else {
         return json!({ "id": id.to_string() });
     };
-    json!({
+    let mut value = json!({
         "id": node.id.to_string(),
         "name": &node.name,
         "kind": node.kind.kind_name(),
@@ -1907,7 +1925,11 @@ fn node_summary(project: &ninocut_engine::Project, id: &NodeId) -> serde_json::V
         "children": node.children.iter().map(ToString::to_string).collect::<Vec<_>>(),
         "visible": node.visible,
         "opacity": node.opacity,
-    })
+    });
+    if node.adjustment {
+        value["adjustment"] = json!(true);
+    }
+    value
 }
 
 fn tree_node(project: &ninocut_engine::Project, id: &NodeId, count: &mut usize) -> serde_json::Value {
@@ -2075,6 +2097,9 @@ pub fn dispatch(
             payload["effective_opacity"] = bounds["effective_opacity"].clone();
             payload["ancestors"] = bounds["ancestors"].clone();
             payload["anchor_mode"] = bounds["anchor_mode"].clone();
+            if node_data.adjustment {
+                payload["adjustment"] = json!(true);
+            }
             if let (Some(frame_info), Some(evaluated)) = (frame_info, evaluated.as_ref()) {
                 let (frame_index, rate) = frame_info;
                 payload["effective"] = serde_json::to_value(evaluated).map_err(|error| {
@@ -2621,7 +2646,7 @@ pub fn dispatch(
                         continue;
                     }
                 }
-                results.push(json!({
+                let mut entry = json!({
                     "id": id.to_string(),
                     "name": evaluated.node.name,
                     "kind": evaluated.node.kind.kind_name(),
@@ -2639,7 +2664,11 @@ pub fn dispatch(
                     "effective_visible": evaluated.effective_visible,
                     "effective_opacity": evaluated.effective_opacity,
                     "text_metrics": &evaluated.text_metrics,
-                }));
+                });
+                if evaluated.node.adjustment {
+                    entry["adjustment"] = json!(true);
+                }
+                results.push(entry);
             }
             let count = results.len();
             let mut payload = project_payload(&project_file, session_id);

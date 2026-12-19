@@ -44,6 +44,12 @@ pub struct NodeEditArgs {
     #[arg(long, value_name = "BOOL")]
     pub visible: Option<bool>,
 
+    /// Group adjustment layer flag (true or false; bare --adjustment means true).
+    /// An adjustment layer applies its effects, plugin effects, masks, opacity,
+    /// and blend mode to lower siblings in the same composition scope.
+    #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "true")]
+    pub adjustment: Option<bool>,
+
     /// Node opacity within 0..=1.
     #[arg(long, value_name = "OPACITY", allow_hyphen_values = true)]
     pub opacity: Option<f32>,
@@ -267,6 +273,7 @@ impl NodeEditArgs {
             || self.anchor.is_some()
             || self.anchor_mode.is_some()
             || self.visible.is_some()
+            || self.adjustment.is_some()
             || self.opacity.is_some()
             || self.blend_mode.is_some()
             || self.fill.is_some()

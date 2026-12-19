@@ -392,7 +392,7 @@ ones.
 
 | Kind | Key properties |
 | --- | --- |
-| `group` | transform only; children inherit transform/opacity/visibility |
+| `group` | transform only; children inherit transform/opacity/visibility; `--adjustment [BOOL]` makes a childless group an adjustment layer |
 | `rect` | `--size W,H`, `--corner-radius PX` (uniform) or per-corner flags |
 | `ellipse` | `--size W,H` bounding box (stored as radii W/2,H/2) |
 | `image` | `--asset ID`, `--size W,H`, `--fit contain|cover|fill|none` |
@@ -435,6 +435,27 @@ Masks: `node mask add NODE --id MASK_ID (--shape rect|ellipse|polygon |
 polygon: `--points "x,y;x,y;x,y"` or JSON array (3–4096 points). Also `node mask
 update NODE --id MASK_ID ...`, `node mask remove NODE --id MASK_ID`, `node mask
 list NODE`.
+
+Adjustment layers (M34): `node create --kind group --id grade --adjustment`
+or `node update grade --adjustment true|false`. Only childless groups may set
+`adjustment`; non-group nodes, child groups, and children under an adjustment
+layer fail `invalid_argument`. Scene JSON adds optional `adjustment: true`
+(omitted when false); scene/project/checkpoint schemas accept it only on group
+nodes. In each sibling list, an adjustment wraps all layers accumulated below
+it in that same scope (including earlier adjustment wrappers) into an offscreen
+group carrying its native effects, enabled plugin effects, masks (world affine
+from the adjustment transform), own opacity, and blend mode; later siblings
+composite above, nested group scope is isolated, adjustments chain
+bottom-to-top, empty backdrop/invisible/zero-opacity is a no-op, and masks
+clip the adjusted group like group masks. CPU/GPU share the group path;
+adjustment dirty bounds are conservatively the full target (expanded by effect
+padding); scene hash includes `adjustment`. `node show`, `node query`,
+`node bounds`, `node show --frame`, `node tree`, and `animation evaluate`
+report `adjustment: true` when true. Static `scene_to_html` emits
+`data-adjustment="true"` plus a diagnostic; `project export-html` marks the
+node parity `unsupported` (feature `adjustment`, warning
+`adjustment_html_export_unsupported`) and does not reproduce cross-layer
+adjustment in browsers.
 
 Effects (`node effect add NODE --type ...`; `update --index N`; `remove
 --index N`; `list`): `blur --radius PX`; `shadow --color #hex --offset x,y
@@ -1559,7 +1580,8 @@ WebP outputs are silent.
 - HTML frame export: `project export-html --output frame.html [--frame N]
   [--fps RATE] [--backend auto|cpu|gpu] --session-id <ID> --json` exports the
   complete evaluated frame as standalone inert HTML with per-node parity
-  metadata; details are in the `html-scenes` skill.
+  metadata (adjustment layers are `unsupported` with warning
+  `adjustment_html_export_unsupported`); details are in the `html-scenes` skill.
 
 ## 6. Validation, inspection, and contact sheets
 

@@ -107,6 +107,9 @@ pub struct EvaluatedNode {
     pub animated: bool,
     /// Effective anchor semantics of the node.
     pub anchor_mode: AnchorMode,
+    /// True when the node is an adjustment layer; omitted from JSON when false.
+    #[serde(skip_serializing_if = "is_false")]
+    pub adjustment: bool,
     /// Effective node after sampling animation.
     pub node: Node,
     /// Node-local bounds with measured text dimensions and anchor applied.
@@ -568,6 +571,7 @@ impl SceneRenderer {
             id: id.clone(),
             animated,
             anchor_mode,
+            adjustment: tree.single.node.adjustment,
             node: tree.single.node,
             local_bounds: tree.single.local_bounds,
             world_bounds: tree.world_bounds,
@@ -823,6 +827,7 @@ impl SceneRenderer {
             ..Affine::IDENTITY
         };
         let mut warnings = Vec::new();
+        let root_scope_start = display.layers.len();
         for root in scene.roots() {
             visit(
                 scene,
@@ -838,6 +843,7 @@ impl SceneRenderer {
                 html_states,
                 &self.gpu3d,
                 self.renderer.backend() == Backend::Gpu,
+                root_scope_start,
                 &mut display,
                 &mut warnings,
             );
@@ -969,6 +975,10 @@ struct RenderSetup {
     cache_key: String,
 }
 
+const fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// True when any node has at least one enabled plugin effect.
 ///
 /// Scenes with editable plugin effects bypass the engine frame cache so
@@ -997,7 +1007,9 @@ pub fn scene_has_enabled_plugin_effects(scene: &Scene) -> bool {
 ///
 /// This is a conservative helper for [`SceneRenderer::render_dirty`]: the
 /// dirty rectangle should be the union of the bounds before and after a
-/// mutation.
+/// mutation. Adjustment layers return the whole target rectangle because
+/// they can alter any lower sibling in their composition scope even though
+/// they have no content bounds of their own.
 pub fn node_world_bounds(
     scene: &Scene,
     node: &NodeId,
@@ -1122,17 +1134,23 @@ fn node_bounds(
     let local_bounds = conservative_text_local_bounds(found).unwrap_or_else(|| found.local_bounds());
     let world = parent_affine.compose(local_affine_for_node(found, local_bounds));
     let full = Rect::new(0.0, 0.0, width as f32, height as f32);
-    let base = match &found.kind {
-        NodeKind::Group => child_bounds(scene, node, world, width, height)?,
-        NodeKind::Html { .. } => {
-            if scene.children(node).map_or(true, |children| children.is_empty()) {
-                full
-            } else {
-                child_bounds(scene, node, world, width, height)?
+    let base = if found.adjustment {
+        // An adjustment layer can alter any lower sibling layer in scope, so
+        // conservative effect bounds are the whole target rectangle.
+        full
+    } else {
+        match &found.kind {
+            NodeKind::Group => child_bounds(scene, node, world, width, height)?,
+            NodeKind::Html { .. } => {
+                if scene.children(node).map_or(true, |children| children.is_empty()) {
+                    full
+                } else {
+                    child_bounds(scene, node, world, width, height)?
+                }
             }
+            NodeKind::Mesh3D { size: None, .. } => full,
+            _ => world.transform_rect(local_bounds),
         }
-        NodeKind::Mesh3D { size: None, .. } => full,
-        _ => world.transform_rect(local_bounds),
     };
     let base = expand_bounds_for_effects(base, &found.effects);
     Some(expand_bounds_for_plugin_effects(base, &found.plugin_effects))
@@ -1322,6 +1340,7 @@ fn visit(
     html_states: &HtmlStates,
     gpu3d: &Mutex<Option<ninocut_3d::GpuSceneRenderer>>,
     use_gpu_3d: bool,
+    scope_start: usize,
     display: &mut DisplayList,
     warnings: &mut Vec<RenderWarning>,
 ) {
@@ -1341,6 +1360,16 @@ fn visit(
     let effective_opacity =
         (parent_opacity * node.opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
     if !effective_visible || effective_opacity <= 0.0 {
+        return;
+    }
+    // Adjustment layers apply their own opacity to the adjusted lower
+    // backdrop; parent opacity is already baked into the lower sibling layers.
+    let own_opacity = if node.opacity.is_finite() {
+        node.opacity.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if own_opacity <= 0.0 {
         return;
     }
 
@@ -1371,6 +1400,28 @@ fn visit(
     let local_affine = local_affine_for_node(&node, local_bounds);
     let world = parent_affine.compose(local_affine);
     let layer_masks = build_layer_masks(&masks, &world);
+    if node.adjustment {
+        // Validation restricts adjustment layers to childless group nodes.
+        // Wrap every layer accumulated below this sibling in the same
+        // composition scope; an empty backdrop is a no-op. Later siblings
+        // paint on top of the adjusted group, and later adjustments wrap it
+        // again in paint order.
+        if display.layers.len() <= scope_start {
+            return;
+        }
+        warn_unsupported_stroke(&material, id, warnings);
+        let effects = layer_effects(&animated_effects, id, warnings);
+        let inner = display.layers.split_off(scope_start);
+        display.push(
+            Layer::group(id.clone(), inner)
+                .with_opacity(own_opacity)
+                .with_blend(node.blend_mode)
+                .with_effects(effects)
+                .with_plugin_effects(plugin_effects)
+                .with_masks(layer_masks),
+        );
+        return;
+    }
     let has_children = scene
         .children(id)
         .is_some_and(|children| !children.is_empty());
@@ -1830,6 +1881,7 @@ fn visit(
         },
     }
 
+    let child_scope_start = display.layers.len();
     for child in scene.children(id).unwrap_or(&[]) {
         visit(
             scene,
@@ -1845,6 +1897,7 @@ fn visit(
             html_states,
             gpu3d,
             use_gpu_3d,
+            child_scope_start,
             display,
             warnings,
         );
