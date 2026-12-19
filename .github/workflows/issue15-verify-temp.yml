@@ -34,7 +34,7 @@ jobs:
       - name: Check workspace
         run: cargo check --workspace --all-targets --locked
       - name: Test codec, render, engine, cli
-        run: cargo test --locked -p ninocut-codec -p ninocut-render -p ninocut-engine -p ninocut-cli
+        run: cargo test --locked -p ninocut-codec -p ninocut-render -p ninocut-engine -p ninocut-cli -p ninocut-html -p ninocut-scene
 
   windows:
     name: Windows check and targeted tests
@@ -49,4 +49,4 @@ jobs:
       - name: Check workspace
         run: cargo check --workspace --all-targets --locked
       - name: Test codec, render, engine, cli
-        run: cargo test --locked -p ninocut-codec -p ninocut-render -p ninocut-engine -p ninocut-cli
+        run: cargo test --locked -p ninocut-codec -p ninocut-render -p ninocut-engine -p ninocut-cli -p ninocut-html -p ninocut-scene

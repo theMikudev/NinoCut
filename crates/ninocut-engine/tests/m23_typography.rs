@@ -261,10 +261,16 @@ fn text_stroke_is_skipped_with_explicit_cpu_and_gpu_warning() {
                 width: 3.0,
                 gradient: Gradient::linear(
                     0.0,
-                    vec![GradientStop {
-                        color: red(),
-                        position: Some(0.0),
-                    }],
+                    vec![
+                        GradientStop {
+                            color: red(),
+                            position: Some(0.0),
+                        },
+                        GradientStop {
+                            color: Color::from_srgba8(0, 0, 255, 255),
+                            position: Some(1.0),
+                        },
+                    ],
                 ),
             });
         } else {
