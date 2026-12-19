@@ -772,10 +772,13 @@ fn render_warnings_are_nonempty_objects_with_html_diagnostics() {
         .iter()
         .find(|warning| warning["code"] == "html_malformed_html")
         .unwrap_or_else(|| panic!("expected html_malformed_html warning: {warnings:?}"));
-    assert!(malformed["message"]
-        .as_str()
-        .unwrap()
-        .contains("Unexpected token"));
+    assert!(
+        malformed["message"].as_str().is_some_and(|message| {
+            message.starts_with("HTML tree-construction error:")
+                && message.len() > "HTML tree-construction error:".len()
+        }),
+        "expected parser detail in malformed HTML warnings: {warnings:?}"
+    );
 }
 
 #[test]
