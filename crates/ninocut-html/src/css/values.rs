@@ -741,13 +741,9 @@ fn parse_rgb_function(inner: &[Component]) -> Option<Color> {
             value / 255.0
         }
     };
-    let alpha = values.get(3).map_or(1.0, |(value, percent)| {
-        if *percent {
-            *value
-        } else {
-            *value / 255.0
-        }
-    });
+    // RGB channels are 0..=255 numbers or percentages, while alpha is a
+    // 0..=1 number or a percentage (both already stored as fractions here).
+    let alpha = values.get(3).map_or(1.0, |(value, _)| *value);
     let base = Color::from_srgba8(
         clamp_channel(component(0)),
         clamp_channel(component(1)),
@@ -2247,42 +2243,86 @@ fn parse_background_shorthand(
     context: ResolveContext,
     property: &str,
 ) -> Result<Vec<(PropertyId, PropertyValue)>, ValueError> {
-    let mut color = Color::TRANSPARENT;
-    let mut image = BackgroundImage::None;
-    let groups = split_whitespace(components);
-    if groups.is_empty() {
+    let layers = split_commas(components);
+    if layers.iter().all(|layer| trim(layer).is_empty()) {
         return Err(ValueError::invalid(property, "empty background value"));
     }
-    for group in groups {
-        let component = single(&group)
-            .ok_or_else(|| ValueError::invalid(property, "unexpected background component"))?;
-        if let Some(parsed) = color_from_components(&group, context) {
+    let mut color = Color::TRANSPARENT;
+    let mut gradient: Option<BackgroundImage> = None;
+    let last = layers.len().saturating_sub(1);
+    for (index, layer) in layers.iter().enumerate() {
+        if trim(layer).is_empty() {
+            return Err(ValueError::invalid(property, "empty background layer"));
+        }
+        let groups = split_whitespace(layer);
+        let mut layer_color = None;
+        let mut layer_image: Option<BackgroundImage> = None;
+        for group in groups {
+            let component = single(&group)
+                .ok_or_else(|| ValueError::invalid(property, "unexpected background component"))?;
+            if let Some(parsed) = color_from_components(&group, context) {
+                if index != last {
+                    return Err(ValueError::invalid(
+                        property,
+                        "background color is only allowed in the final layer",
+                    ));
+                }
+                if layer_color.replace(parsed).is_some() {
+                    return Err(ValueError::invalid(property, "duplicate background color"));
+                }
+                continue;
+            }
+            if is_ident(component, "none") {
+                if layer_image.is_some() {
+                    return Err(ValueError::invalid(property, "duplicate background image"));
+                }
+                layer_image = Some(BackgroundImage::None);
+                continue;
+            }
+            if let Some((name, inner)) = function_components(component) {
+                let parsed = if name.eq_ignore_ascii_case("linear-gradient") {
+                    parse_linear_gradient(inner, context)
+                        .map(BackgroundImage::LinearGradient)
+                        .ok_or_else(|| ValueError::unsupported(property, "unsupported gradient"))?
+                } else if name.eq_ignore_ascii_case("radial-gradient") {
+                    parse_radial_gradient(inner, context)
+                        .map(BackgroundImage::RadialGradient)
+                        .ok_or_else(|| ValueError::unsupported(property, "unsupported gradient"))?
+                } else {
+                    return Err(ValueError::unsupported(
+                        property,
+                        "background positions, repeats, and images are not supported",
+                    ));
+                };
+                if layer_image.is_some() {
+                    return Err(ValueError::invalid(property, "duplicate background image"));
+                }
+                layer_image = Some(parsed);
+                continue;
+            }
+            return Err(ValueError::unsupported(
+                property,
+                "background positions, repeats, and images are not supported",
+            ));
+        }
+        match layer_image {
+            // An explicit `none` layer contributes no gradient.
+            Some(BackgroundImage::None) | None => {}
+            Some(parsed) => {
+                if gradient.is_some() {
+                    return Err(ValueError::unsupported(
+                        property,
+                        "multiple background image layers are not supported",
+                    ));
+                }
+                gradient = Some(parsed);
+            }
+        }
+        if let Some(parsed) = layer_color {
             color = parsed;
-            continue;
         }
-        if is_ident(component, "none") {
-            image = BackgroundImage::None;
-            continue;
-        }
-        if let Some((name, inner)) = function_components(component) {
-            if name.eq_ignore_ascii_case("linear-gradient") {
-                image = parse_linear_gradient(inner, context)
-                    .map(BackgroundImage::LinearGradient)
-                    .ok_or_else(|| ValueError::unsupported(property, "unsupported gradient"))?;
-                continue;
-            }
-            if name.eq_ignore_ascii_case("radial-gradient") {
-                image = parse_radial_gradient(inner, context)
-                    .map(BackgroundImage::RadialGradient)
-                    .ok_or_else(|| ValueError::unsupported(property, "unsupported gradient"))?;
-                continue;
-            }
-        }
-        return Err(ValueError::unsupported(
-            property,
-            "background positions, repeats, and images are not supported",
-        ));
     }
+    let image = gradient.unwrap_or(BackgroundImage::None);
     Ok(vec![
         (PropertyId::BackgroundColor, PropertyValue::Color(color)),
         (PropertyId::BackgroundImage, PropertyValue::BackgroundImage(image)),

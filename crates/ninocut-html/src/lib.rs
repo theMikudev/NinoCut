@@ -47,7 +47,9 @@
 //!
 //! * \`@media\`, \`@import\`, \`@supports\`, \`@font-face\` and other at-rules are
 //!   reported as \`unsupported_at_rule\` and skipped.
-//! * \`url()\` images, multiple background layers, \`calc()\`, tables, floats,
+//! * \`url()\` images, multiple background image layers (the \`background\`
+//!   shorthand supports one linear/radial gradient layer plus a final
+//!   background-color fallback layer), \`calc()\`, tables, floats,
 //!   \`position: sticky\`, pseudo-elements, \`:not\`/\`:is\`/\`:has\`, and
 //!   \`currentColor\` beyond the inherited color are unsupported and diagnosed.
 //! * Margin collapsing is not implemented. Percentage padding and margins

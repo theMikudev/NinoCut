@@ -5,8 +5,9 @@
 //! handled by a conforming parser. Parsing itself is infallible for in-memory
 //! UTF-8; tree-construction errors are surfaced as diagnostics.
 
-use html5ever::parse_document;
 use html5ever::tendril::TendrilSink;
+use html5ever::tree_builder::TreeBuilderOpts;
+use html5ever::{parse_document, ParseOpts};
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
 
 use crate::diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
@@ -123,7 +124,18 @@ pub(crate) fn parse_html(
     max_elements: usize,
     diagnostics: &mut Diagnostics,
 ) -> Result<Dom, CompileError> {
-    let rc: RcDom = parse_document(RcDom::default(), Default::default()).one(source);
+    // Node markup is authored as document fragments, not standalone files.
+    // `iframe_srcdoc` parsing keeps no-quirks defaults and suppresses the
+    // HTML5 parser's missing-doctype error for otherwise valid fragments such
+    // as `<div style="..."></div>` while still reporting real tree errors.
+    let options = ParseOpts {
+        tree_builder: TreeBuilderOpts {
+            iframe_srcdoc: true,
+            ..TreeBuilderOpts::default()
+        },
+        ..ParseOpts::default()
+    };
+    let rc: RcDom = parse_document(RcDom::default(), options).one(source);
 
     for error in rc.errors.borrow().iter() {
         diagnostics.push(Diagnostic::new(
@@ -313,10 +325,28 @@ mod tests {
     }
 
     #[test]
+    fn fragments_without_doctype_do_not_emit_parser_errors() {
+        for source in [
+            r#"<div style="width:100px;height:100px;border:10px solid #ffffff;border-radius:50%"></div>"#,
+            r#"<div style="width:400px;height:200px;background:radial-gradient(circle at 0% 42%, rgba(185,200,235,0.55) 0%, rgba(0,0,0,0) 62%), #050608"></div>"#,
+        ] {
+            let mut diagnostics = Diagnostics::default();
+            let dom = parse_html(source, 1000, &mut diagnostics).expect("parse");
+            assert!(dom
+                .elements()
+                .any(|id| dom.node(id).and_then(|n| n.local_name()) == Some("div")));
+            assert!(
+                diagnostics.is_empty(),
+                "fragment should parse without diagnostics: {diagnostics:?}"
+            );
+        }
+    }
+
+    #[test]
     fn recovers_from_malformed_markup() {
         let mut diagnostics = Diagnostics::default();
         let dom = parse_html(
-            "<div><p>one<div>two</div>",
+            "<div><p>one<div>two</div></div></div>",
             1000,
             &mut diagnostics,
         )

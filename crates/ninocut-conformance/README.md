@@ -50,10 +50,11 @@ change; always report the changed cases in the change description.
   renderer, bundled `assets/fonts/NotoSans-Regular.ttf`, and the host's
   floating-point behavior. They are not expected to match across unrelated
   implementations or font builds.
-- The current HTML parser emits a recoverable `html_malformed_html`
-  tree-construction diagnostic for ordinary fragments. The golden renderer
-  treats it as allowed because it does not affect pixels; every other render
-  warning is fatal for a golden case.
+- The HTML parser parses fragments without requiring a doctype, so ordinary
+  fragments do not emit `html_malformed_html`; genuinely malformed markup still
+  emits recoverable tree-construction diagnostics. The golden renderer treats
+  `html_malformed_html` as allowed because it does not affect pixels; every
+  other render warning is fatal for a golden case.
 - The text scene is skipped when the bundled font is absent. The corpus may
   retain its text entry in that situation; other scenes still verify.
 - `timeline-overlay` uses an in-memory generated frame, not a decoded video

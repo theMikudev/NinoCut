@@ -1445,6 +1445,27 @@ fn node_import_replace_hierarchy_and_errors() {
     assert_eq!(parent_after["node"]["name"], "Parent");
     assert_eq!(parent_after["node"]["children"], json!(["kid"]));
 
+    let null_child_file = root.join("null-child.json");
+    std::fs::write(
+        &null_child_file,
+        serde_json::to_string(&json!({
+            "nodes": [{"id": "parent", "kind": "group", "children": [null]}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let null_child = err(
+        &session,
+        &["node", "import", &path_str(&null_child_file)],
+        "invalid_argument",
+    );
+    let null_message = null_child["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        null_message.contains("node `parent`")
+            && null_message.contains("children[0]")
+            && null_message.contains("null"),
+        "unexpected node import diagnostic: {null_message}"
+    );
     let duplicate_file = root.join("duplicate.json");
     std::fs::write(
         &duplicate_file,

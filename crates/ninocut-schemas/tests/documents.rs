@@ -44,6 +44,34 @@ fn time(numerator: i64, denominator: i64) -> Time {
     Time::new(numerator, denominator).expect("valid time")
 }
 
+#[test]
+fn schemas_document_radial_gradient_center_units() {
+    for (name, schema) in [
+        ("scene.schema.json", ninocut_schemas::SCENE_SCHEMA),
+        ("project.schema.json", ninocut_schemas::PROJECT_SCHEMA),
+        ("checkpoint.schema.json", ninocut_schemas::CHECKPOINT_SCHEMA),
+    ] {
+        let value: Value = serde_json::from_str(schema).expect("schema JSON");
+        let radial = &value["$defs"]["gradient"]["oneOf"][1];
+        let description = radial["description"].as_str().expect("radial description");
+        assert!(
+            description.contains("node-local pixels") && description.contains("not normalized"),
+            "{name}: {description}"
+        );
+        let center = radial["properties"]["center"]["description"]
+            .as_str()
+            .expect("radial center description");
+        assert!(
+            center.contains("node-local pixels") && center.contains("not normalized"),
+            "{name}: {center}"
+        );
+        let shape = value["$defs"]["radial_shape"]["description"]
+            .as_str()
+            .expect("radial shape description");
+        assert!(shape.contains("farthest"), "{name}: {shape}");
+    }
+}
+
 fn validate(schema: &str, document: &Value) {
     if let Err(error) = validate_document(schema, document) {
         panic!("{schema} rejected a real document: {error}");

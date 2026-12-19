@@ -4337,6 +4337,66 @@ mod tests {
         assert!(center[0] < 16, "border leaked into the center: {center:?}");
     }
     #[test]
+    fn renders_html_radial_gradient_shorthand_with_color_fallback() {
+        let mut scene = Scene::new(420.0, 220.0, black()).unwrap();
+        let id = NodeId::new("html-radial-fallback").unwrap();
+        let markup = r#"<div style="width:400px;height:200px;background:radial-gradient(circle at 0% 42%, rgba(185,200,235,0.55) 0%, rgba(110,130,180,0.26) 20%, rgba(30,40,70,0.08) 42%, rgba(0,0,0,0) 62%), #050608"></div>"#;
+        let node = Node::new(id, NodeKind::html(markup, Vec2::new(420.0, 220.0)));
+        scene.add_node(node).unwrap();
+
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert!(
+            rendered.warnings.is_empty(),
+            "unexpected render warnings: {:?}",
+            rendered.warnings
+        );
+        let near_center = rendered.frame.pixel(12, 92).unwrap();
+        assert!(
+            near_center[0] > 100 && near_center[2] > near_center[0],
+            "radial gradient center was {near_center:?}"
+        );
+        let fallback = rendered.frame.pixel(380, 190).unwrap();
+        assert!(
+            fallback[0].abs_diff(5) <= 2
+                && fallback[1].abs_diff(6) <= 2
+                && fallback[2].abs_diff(8) <= 2,
+            "final color fallback was {fallback:?}"
+        );
+    }
+
+    #[test]
+    fn renders_html_border_radius_ring_without_malformed_html() {
+        let mut scene = Scene::new(100.0, 100.0, black()).unwrap();
+        let id = NodeId::new("html-ring").unwrap();
+        let markup = r#"<div style="width:100px;height:100px;border:10px solid #ffffff;border-radius:50%"></div>"#;
+        let node = Node::new(id, NodeKind::html(markup, Vec2::new(100.0, 100.0)));
+        scene.add_node(node).unwrap();
+
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert!(
+            rendered.warnings.is_empty(),
+            "unexpected render warnings: {:?}",
+            rendered.warnings
+        );
+        // Body margin is 8px, so the 120x120 border box starts at (8, 8)
+        // with its circle center at (68, 68); the top of the 10px ring spans
+        // y=8..18 and the clipped viewport still shows the top/left arc.
+        let ring = rendered.frame.pixel(68, 13).unwrap();
+        assert!(
+            ring[0] > 200 && ring[1] > 200 && ring[2] > 200,
+            "ring border pixel was {ring:?}"
+        );
+        let center = rendered.frame.pixel(68, 68).unwrap();
+        assert!(center[0] < 16, "ring center was not transparent: {center:?}");
+        let corner = rendered.frame.pixel(5, 5).unwrap();
+        assert!(corner[0] < 16, "ring leaked into the corner: {corner:?}");
+    }
+
+    #[test]
     fn renders_html_radial_gradient_backgrounds() {
         let mut scene = Scene::new(80.0, 80.0, black()).unwrap();
         let id = NodeId::new("html-radial-gradient").unwrap();

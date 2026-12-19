@@ -1307,15 +1307,26 @@ fn allocate_id(created_unix: u64) -> Result<String, ErrorInfo> {
     ))
 }
 
-/// All live sessions, sorted by id and creation time.
-pub fn list() -> Result<Vec<SessionRecord>, ErrorInfo> {
+/// A discovery index entry that could not be loaded and was skipped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UnavailableSession {
+    /// Session id from the index file name.
+    pub id: String,
+    /// Why the entry could not be loaded.
+    pub message: String,
+}
+
+/// All live sessions, sorted by id and creation time, plus unavailable entries
+/// that were skipped. Never writes to stderr.
+pub fn list_with_unavailable() -> Result<(Vec<SessionRecord>, Vec<UnavailableSession>), ErrorInfo> {
     let directory = sessions_dir();
     let entries = match std::fs::read_dir(&directory) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), Vec::new())),
         Err(error) => return Err(ErrorInfo::io("read session index directory", error)),
     };
     let mut records = Vec::new();
+    let mut unavailable = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|error| ErrorInfo::io("read session index directory", error))?;
         let path = entry.path();
@@ -1330,13 +1341,10 @@ pub fn list() -> Result<Vec<SessionRecord>, ErrorInfo> {
         }
         match load(stem) {
             Ok(record) => records.push(record),
-            Err(error) => {
-                eprintln!(
-                    "warning: skipping unavailable session {}: {}",
-                    stem,
-                    error.message
-                );
-            }
+            Err(error) => unavailable.push(UnavailableSession {
+                id: stem.to_string(),
+                message: error.message,
+            }),
         }
     }
     records.sort_by(|left, right| {
@@ -1344,7 +1352,14 @@ pub fn list() -> Result<Vec<SessionRecord>, ErrorInfo> {
             .cmp(&right.id)
             .then(left.created_unix.cmp(&right.created_unix))
     });
-    Ok(records)
+    unavailable.sort_by(|left, right| left.id.cmp(&right.id));
+    Ok((records, unavailable))
+}
+
+/// All live sessions, sorted by id and creation time. Unavailable discovery
+/// entries are skipped silently; use [`list_with_unavailable`] to report them.
+pub fn list() -> Result<Vec<SessionRecord>, ErrorInfo> {
+    Ok(list_with_unavailable()?.0)
 }
 
 /// Load one active session by id.

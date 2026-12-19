@@ -772,6 +772,93 @@ fn background_shorthand_sets_color_and_clears_image() {
 }
 
 #[test]
+fn background_shorthand_parses_radial_gradient_and_final_color_fallback() {
+    let html = r#"<div id="glow" style="width:400px;height:200px;background:radial-gradient(circle at 0% 42%, rgba(185,200,235,0.55) 0%, rgba(110,130,180,0.26) 20%, rgba(30,40,70,0.08) 42%, rgba(0,0,0,0) 62%), #050608"></div>"#;
+    let compilation = compile(html, &[], &options()).expect("compile");
+    assert!(
+        compilation.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        compilation.diagnostics
+    );
+    let style = compilation
+        .style(element(&compilation, "glow"))
+        .expect("style");
+    assert_eq!(style.background_color.to_srgba8(), [5, 6, 8, 255]);
+    match &style.background_image {
+        ninocut_html::BackgroundImage::RadialGradient(radial) => {
+            assert_eq!(radial.shape, ninocut_html::RadialShape::Circle);
+            approx(radial.center_x.resolve_or_zero(400.0), 0.0);
+            approx(radial.center_y.resolve_or_zero(200.0), 84.0);
+            assert_eq!(radial.stops.len(), 4);
+            let positions: Vec<f32> = radial
+                .stops
+                .iter()
+                .map(|stop| stop.position.expect("explicit position"))
+                .collect();
+            for (actual, expected) in positions.iter().zip([0.0, 0.2, 0.42, 0.62]) {
+                approx(*actual, expected);
+            }
+            let first = radial.stops[0].color.to_srgba8();
+            assert!(
+                first[0].abs_diff(185) <= 1
+                    && first[1].abs_diff(200) <= 1
+                    && first[2].abs_diff(235) <= 1
+                    && first[3].abs_diff(140) <= 1,
+                "unexpected first stop {first:?}"
+            );
+            let second = radial.stops[1].color.to_srgba8();
+            assert!(second[3].abs_diff(66) <= 1, "unexpected second alpha {second:?}");
+            let third = radial.stops[2].color.to_srgba8();
+            assert!(third[3].abs_diff(20) <= 1, "unexpected third alpha {third:?}");
+            let last = radial.stops[3].color.to_srgba8();
+            assert_eq!(last[3], 0);
+        }
+        other => panic!("unexpected background image: {other:?}"),
+    }
+}
+
+#[test]
+fn background_shorthand_rejects_multiple_images_and_nonfinal_color() {
+    let multiple = compile(
+        "<div id=\"x\"></div>",
+        &["#x { background: linear-gradient(#ff0000, #0000ff), radial-gradient(#ff0000, #0000ff); }"],
+        &options(),
+    )
+    .expect("compile");
+    assert!(multiple
+        .diagnostics
+        .with_code(DiagnosticCode::UnsupportedValue)
+        .any(|diagnostic| diagnostic
+            .message
+            .contains("multiple background image layers")));
+
+    let early_color = compile(
+        "<div id=\"x\"></div>",
+        &["#x { background: #112233, radial-gradient(#ff0000, #0000ff); }"],
+        &options(),
+    )
+    .expect("compile");
+    assert!(early_color
+        .diagnostics
+        .with_code(DiagnosticCode::InvalidValue)
+        .any(|diagnostic| diagnostic.message.contains("final layer")));
+}
+
+#[test]
+fn rgba_alpha_accepts_unit_numbers_and_percentages() {
+    let compilation = compile(
+        "<div id=\"a\"></div>",
+        &["#a { color: rgba(255, 0, 0, 0.5); background-color: rgba(0, 128, 255, 25%); }"],
+        &options(),
+    )
+    .expect("compile");
+    assert!(compilation.diagnostics.is_empty(), "{:?}", compilation.diagnostics);
+    let style = compilation.style(element(&compilation, "a")).expect("style");
+    assert_eq!(style.color.to_srgba8()[3], 128);
+    assert_eq!(style.background_color.to_srgba8()[3], 64);
+}
+
+#[test]
 fn inline_important_beats_important_author_rules() {
     let compilation = compile(
         "<p id=\"i\" style=\"color: green !important\">x</p>",
