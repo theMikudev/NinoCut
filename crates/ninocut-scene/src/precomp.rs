@@ -661,12 +661,13 @@ mod tests {
             Err(SceneError::PrecompInUse { .. })
         ));
         scene.remove_subtree(&id("hero")).expect("remove instance");
+        // Outer still references inner, so inner stays in use until outer is removed.
         assert!(matches!(
-            scene.remove_precomp(&pid("outer")),
+            scene.remove_precomp(&pid("inner")),
             Err(SceneError::PrecompInUse { .. })
         ));
-        scene.remove_precomp(&pid("inner")).expect("remove inner");
         scene.remove_precomp(&pid("outer")).expect("remove outer");
+        scene.remove_precomp(&pid("inner")).expect("remove inner");
         assert_eq!(scene.precomp_count(), 0);
     }
 

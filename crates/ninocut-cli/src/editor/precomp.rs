@@ -135,7 +135,7 @@ pub(crate) fn precomp_instance_info(
     let local_time = at_time.and_then(|time| {
         ninocut_scene::precomp_local_time(time, *time_offset, *time_scale, time_remap.as_ref())
     });
-    Some(json!({
+    let mut info = json!({
         "id": precomp.to_string(),
         "name": &definition.name,
         "width": definition.width,
@@ -145,9 +145,12 @@ pub(crate) fn precomp_instance_info(
         "root_count": definition.roots().len(),
         "time_offset": time_offset,
         "time_scale": time_scale,
-        "time_remap": time_remap,
         "local_time": local_time,
-    }))
+    });
+    if let Some(remap) = time_remap {
+        info["time_remap"] = json!(remap);
+    }
+    Some(info)
 }
 
 /// Reject a precomp instance whose definition id is not present in the scene.
