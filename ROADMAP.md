@@ -1320,7 +1320,7 @@ tree verified by main CI and release workflow; automatic 2-hour soak runs in
 the release workflow after publishing and failures auto-open GitHub issues
 (user decision 2026-12-18). No local build/test commands are run per project policy.
 
-### M32 - Plugin SDK v3 gap closure from GitHub issue #11 (verified, started after v1.7.0 release)
+### M32 - Plugin SDK v3 gap closure from GitHub issue #11 (fuel scaling + input queries implemented; remaining gaps planned)
 
 Verification against the v1.7.0 tree of the issue #11 report (written against
 v1.5.1): already resolved by M28/M29/M31 are the audio effect ABI
@@ -1332,12 +1332,17 @@ previous/next frame roles, custom output dimensions/bounds
 (`output.dimensions = "custom"`, `out_width`/`out_height`/`origin_*`), and
 RGBA32F pass/output formats. Still verified missing and tracked here:
 
-- **Fuel scaling:** `EffectLimits::fuel` defaults to a fixed 200,000,000 per
-  `process_v2` call; scale a bounded deterministic budget with pixel/sample
-  count (or explicit manifest opt-in) so normal resolution-dependent kernels
-  fit without weakening sandboxing/fuel exhaustion diagnostics.
-- **Input queries:** expose optional-input presence and input dimensions in the
-  v3 DSL (ABI descriptors already carry availability flags and width/height).
+- **Fuel scaling (implemented, branch CI 50410494915):** `EffectLimits`
+  defaults to base `fuel=200,000,000`, `fuel_per_pixel=1024`,
+  `fuel_per_audio_sample=512`, `max_fuel=2,000,000,000`; image budget
+  `min(max_fuel, fuel + source_pixels * fuel_per_pixel)`, audio
+  `min(max_fuel, fuel + interleaved_samples * fuel_per_audio_sample)`;
+  configurable/0 disables scaling; effective budget reported in
+  `fuel_used`/`FuelExhausted`.
+- **Input queries (implemented, branch CI 50410494915):** v3 DSL
+  `input_available("name")` (Bool), `input_width("name")`,
+  `input_height("name")`; source always available, missing/unavailable/data
+  inputs return false/0/0 deterministically; unknown names typed DSL errors.
 - **Temporal access:** bounded arbitrary frame-offset/history fetch, parameter
   history windows, and host subframe/motion-blur sampling beyond ±1 frame.
 - **Stateful/3D/stack data:** particle/geometry and depth buffers, host 3D
@@ -1413,8 +1418,11 @@ Verified missing native media coverage (pure-Rust, offline-first, bounded, no
 FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
 
 **Containers / video container-codec combinations**
-- HEVC inside MP4/MOV (`hvc1`/`hev1` + `hvcC`, read/write/probe/CLI/render) —
-  currently HEVC is Annex-B only; start with this.
+- HEVC inside MP4/MOV (`hvc1`/`hev1` + `hvcC`, read/write/probe/CLI/render) -
+  **implemented** (branch CI 50413941541; `encode_hevc_mp4` family,
+  `extract_hevc_mp4_config`, `codec hevc ... .mp4 [--audio ...]`, `codec
+  frames`, `render .mp4 --video-codec hevc`; `hev1` decode/probe accepted,
+  no `hvc2`/multilayer).
 - AV1 in WebM/MP4/Matroska (currently IVF only), VP9/AV1/H.264/HEVC in full
   Matroska/MKV beyond the WebM subset, MPEG-TS, FLV, MXF, raw H.264 Annex-B
   I/O, MPEG-2 / MPEG-4 Part 2 (DivX/Xvid) / VC-1, DNxHD/DNxHR, multi-track/
@@ -1443,7 +1451,7 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
 - Each phase keeps deterministic encode/decode bounds, typed errors, probe
   metadata, JSON CLI envelopes, docs/schemas/skills, and Windows+Linux CI.
 
-### M36 - Lazy hourly marketplace index refresh with GitHub Actions schedule awareness (user request 2026-12-19, in progress)
+### M36 - Lazy hourly marketplace index refresh with GitHub Actions schedule awareness (implemented)
 
 When a user performs any marketplace-related operation (search/index resolve,
 info, versions, install, update, official suite install/prompt, explicit
@@ -1458,6 +1466,12 @@ API is unavailable or there is no network, keep using the local cache; only a
 missing cache preserves the existing typed refresh error. Deterministic tests
 cover changed/unchanged index, buffer suppression, post-buffer refresh, Actions
 API failure, offline fallback, and no-cache errors.
+
+Acceptance evidence: branch CI 50413667051 Linux+Windows green;
+`crates/ninocut-plugins/src/marketplace/schedule.rs`,
+`crates/ninocut-plugins/tests/marketplace_schedule.rs`, CLI marketplace tests;
+schedule file `<cache>/schedule.json` (`ninocut.marketplace-schedule/v1`);
+Actions endpoint `GET {api}/repos/{owner}/{repo}/actions/workflows/plugin-marketplace.yml/runs?per_page=1`.
 
 ## 11. Status and change policy
 

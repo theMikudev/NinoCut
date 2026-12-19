@@ -7,6 +7,34 @@ may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **M32 plugin SDK fuel scaling and input queries (issue #11):**
+  `EffectLimits` adds saturating `fuel_per_pixel` (default 1024),
+  `fuel_per_audio_sample` (default 512), and `max_fuel` (default
+  2,000,000,000) with image budget `min(max_fuel, fuel + source_pixels *
+  fuel_per_pixel)` and audio budget `min(max_fuel, fuel + interleaved_samples *
+  fuel_per_audio_sample)`; `fuel_used`/`FuelExhausted` report effective
+  budgets deterministically. V3 DSL adds image-only `input_available(name)`
+  (Bool), `input_width(name)`, and `input_height(name)`; `source` is always
+  available, missing/unavailable/data inputs return false/0/0. Tests cover
+  resolution scaling, caps, optional/different-size inputs and unknown names.
+- **M36 lazy marketplace index refresh:** marketplace operations lazily check
+  local cache freshness using `schedule.json`; when due and public GitHub
+  Actions are readable, the latest `plugin-marketplace.yml` run timestamp
+  determines the next hourly cron index time and remote checks are allowed
+  only 30 minutes after it; unchanged contents `sha` keeps local cache,
+  failures/API 404/403 fall back to local cache/backoff while a missing cache
+  keeps the typed refresh error; explicit `marketplace-refresh` stays
+  honest. Deterministic schedule/mock-server/CLI tests added.
+- **M35 HEVC-in-MP4/MOV:** `encode_hevc_mp4`, `encode_hevc_aac_mp4`,
+  `encode_hevc_aac_mp4_with_bitrate`, `encode_hevc_heaac_mp4`, and
+  `extract_hevc_mp4_config` mux/decode `hvc1`/`hev1` with out-of-band `hvcC`
+  (VPS/SPS/PPS, 4-byte lengths), deterministic sample tables and bounded
+  validation; probe reports `video_codec: hevc`; `codec hevc <frames>
+  <out.mp4> [--audio ...]`, `codec frames`, and `render .mp4 --video-codec
+  hevc` work; existing H.264/MJPEG/audio MP4 paths unchanged.
+
 ## [1.7.0] - 2026-12-18
 
 ### Added
