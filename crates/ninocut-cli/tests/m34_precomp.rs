@@ -379,6 +379,12 @@ fn precomp_cli_rejects_malformed_definitions_and_time_remaps() {
         "invalid_argument",
     );
     // Missing definition-file fails cleanly.
+    let missing_file = harness
+        .session
+        .root
+        .join("does-not-exist.json")
+        .to_string_lossy()
+        .into_owned();
     harness.err(
         &[
             "precomp",
@@ -386,7 +392,7 @@ fn precomp_cli_rejects_malformed_definitions_and_time_remaps() {
             "--id",
             "missing-file",
             "--definition-file",
-            "does-not-exist.json",
+            &missing_file,
         ],
         "not_found",
     );

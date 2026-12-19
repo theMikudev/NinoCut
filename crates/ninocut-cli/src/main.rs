@@ -31,7 +31,7 @@ use sha2::{Digest, Sha256};
 
 use cli::{
     AiCommand, CheckpointCommand, Cli, CodecCommand, Command, FontCommand, PluginCommand,
-    PrecompCommand, ProjectCommand, RenderCommand, SessionCommand, TextCommand,
+    ProjectCommand, RenderCommand, SessionCommand, TextCommand,
 };
 use ninocut_core::{
     default_install_root, BuildInfo, ErrorCode, ErrorInfo, FrameRate, NodeId, PRODUCT_NAME,

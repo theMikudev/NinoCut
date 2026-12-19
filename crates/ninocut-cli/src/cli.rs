@@ -380,6 +380,7 @@ impl Command {
             Self::Text { command } => command.path(),
             Self::Project { command } => command.path(),
             Self::Node { command } => command.path(),
+            Self::Precomp { command } => command.path(),
             Self::Asset { command } => command.path(),
             Self::Animation { command } => command.path(),
             Self::Timeline { command } => command.path(),
