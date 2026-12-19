@@ -52,6 +52,7 @@ use crate::display::{
 };
 use crate::{
     blur_reach_pixels, plugin_effect_padding_pixels, quantize_shadow_offset, Frame, PixelRect,
+    ANALYTIC_COVERAGE_AA_REACH as COVERAGE_AA_REACH,
     PluginEffectContext, PluginEffectHost, RenderError, RenderResult, MAX_BLUR_RADIUS,
 };
 
@@ -59,12 +60,6 @@ const INTERMEDIATE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Floa
 const DATA_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const FINAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const MAX_GPU_GROUP_DEPTH: usize = 8;
-
-/// Analytic coverage extends half a local unit outside shape bounds
-/// (clamp(0.5 - distance, 0, 1) is positive while distance < 0.5), so bounded
-/// effect and plugin supports include that antialiasing fringe in local space
-/// before mapping it through the layer affine.
-const COVERAGE_AA_REACH: f32 = 0.5;
 const MAX_BOX_RADIUS: u32 = 64;
 const MAX_DATA_WIDTH: u32 = 1024;
 

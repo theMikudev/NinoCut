@@ -4,7 +4,7 @@
 use ninocut_core::{Color, FrameRate, NodeId, Vec2, Vec3};
 use ninocut_engine::{AssetMap, RenderOptions, SceneRenderer};
 use ninocut_render::{Backend, Frame};
-use ninocut_scene::{AnchorMode, CornerRadii, Node, NodeKind, Scene};
+use ninocut_scene::{AnchorMode, CornerRadii, Effect, Node, NodeKind, Scene};
 
 const WIDTH: u32 = 320;
 const HEIGHT: u32 = 240;
@@ -29,7 +29,7 @@ fn rate() -> FrameRate {
     FrameRate::new(60, 1).unwrap()
 }
 
-fn scene_with_scale(scale: f32) -> Scene {
+fn scene_with_scale(scale: f32, with_color_adjust: bool) -> Scene {
     let mut scene = Scene::new(WIDTH as f32, HEIGHT as f32, black()).unwrap();
     let group_id = id("zoom");
     let mut group = Node::group(group_id.clone());
@@ -49,6 +49,15 @@ fn scene_with_scale(scale: f32) -> Scene {
         bar.transform.anchor = Vec2::new(0.5, 0.5);
         bar.anchor_mode = AnchorMode::Pivot;
         bar.material.fill = Some(white());
+        if with_color_adjust {
+            // Zero-reach native effects use a bounded scratch region with a
+            // one-column tail; the tail must not sample the scaled AA fringe.
+            bar.effects.push(Effect::ColorAdjust {
+                brightness: 1.0,
+                contrast: 1.0,
+                saturation: 1.0,
+            });
+        }
         scene.add_node(bar).unwrap();
         scene.reparent(&bar_id, Some(&group_id), None).unwrap();
     }
@@ -180,24 +189,27 @@ fn scaled_group_pause_bars_have_no_ghost_on_cpu_and_gpu() {
     };
     let cpu_renderer = SceneRenderer::new(Backend::Cpu).unwrap();
     for scale in [2.28f32, 2.94] {
-        let scene = scene_with_scale(scale);
-        let label = format!("scale {scale}");
-        let rendered = cpu_renderer
-            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
-            .unwrap();
-        assert_no_ghost(&rendered.frame, scale, &format!("CPU {label}"));
-        if let Some(gpu) = &gpu {
-            let gpu_rendered = gpu
+        for with_color_adjust in [false, true] {
+            let effect = if with_color_adjust { " with color_adjust" } else { "" };
+            let label = format!("scale {scale}{effect}");
+            let scene = scene_with_scale(scale, with_color_adjust);
+            let rendered = cpu_renderer
                 .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
                 .unwrap();
-            assert_eq!(gpu_rendered.backend, Backend::Gpu);
-            assert!(
-                gpu_rendered.warnings.is_empty(),
-                "GPU scene rendered with warnings: {:?}",
-                gpu_rendered.warnings
-            );
-            assert_no_ghost(&gpu_rendered.frame, scale, &format!("GPU {label}"));
-            assert_close(&gpu_rendered.frame, &rendered.frame, 8, &label);
+            assert_no_ghost(&rendered.frame, scale, &format!("CPU {label}"));
+            if let Some(gpu) = &gpu {
+                let gpu_rendered = gpu
+                    .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+                    .unwrap();
+                assert_eq!(gpu_rendered.backend, Backend::Gpu);
+                assert!(
+                    gpu_rendered.warnings.is_empty(),
+                    "GPU scene rendered with warnings: {:?}",
+                    gpu_rendered.warnings
+                );
+                assert_no_ghost(&gpu_rendered.frame, scale, &format!("GPU {label}"));
+                assert_close(&gpu_rendered.frame, &rendered.frame, 8, &label);
+            }
         }
     }
 }

@@ -48,7 +48,7 @@ use crate::display::{
 };
 use crate::{
     plugin_effect_padding_pixels, Frame, PixelRect, PluginEffectContext, PluginEffectHost,
-    RenderError, RenderResult,
+    RenderError, RenderResult, ANALYTIC_COVERAGE_AA_REACH as COVERAGE_AA_REACH,
 };
 
 /// Maximum integer box radius used by the three-pass blur approximation.
@@ -56,12 +56,6 @@ const MAX_BOX_RADIUS: usize = 64;
 
 /// Maximum nested paint-group depth the CPU rasterizer recurses into.
 const MAX_GROUP_DEPTH: usize = 8;
-
-/// Analytic coverage extends half a local unit outside shape bounds
-/// (clamp(0.5 - distance, 0, 1) is positive while distance < 0.5), so
-/// pixel loops and bounded effect supports must include that antialiasing
-/// fringe in local space before mapping it through the layer affine.
-const COVERAGE_AA_REACH: f32 = 0.5;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CpuRenderer;

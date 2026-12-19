@@ -6,7 +6,7 @@ use std::f32::consts::PI;
 use ninocut_core::{Color, NodeId, Rect, Transform, Vec2, Vec3};
 use ninocut_render::display::Affine;
 use ninocut_render::{
-    Backend, CpuRenderer, DisplayList, Frame, Layer, Renderer,
+    Backend, CpuRenderer, DisplayList, Frame, Layer, LayerEffect, Renderer,
 };
 
 const WIDTH: u32 = 320;
@@ -28,7 +28,7 @@ fn white() -> Color {
     Color::from_srgba8(255, 255, 255, 255)
 }
 
-fn scaled_display(scale: f32) -> DisplayList {
+fn scaled_display(scale: f32, with_color_adjust: bool) -> DisplayList {
     let group_bounds = Rect::new(0.0, 0.0, 0.0, 0.0);
     let group_affine = Affine::from_transform(
         group_bounds,
@@ -60,9 +60,17 @@ fn scaled_display(scale: f32) -> DisplayList {
         child_affine.tx -= bounds.x;
         child_affine.ty -= bounds.y;
         let world = group_affine.compose(child_affine);
-        list = list.with_layer(
-            Layer::rounded(id(name), bounds, white(), CORNER_RADIUS).with_affine(world),
-        );
+        let mut layer = Layer::rounded(id(name), bounds, white(), CORNER_RADIUS).with_affine(world);
+        if with_color_adjust {
+            // Zero-reach native effects use a bounded scratch region with a
+            // one-column tail; the tail must not sample the scaled AA fringe.
+            layer = layer.with_effect(LayerEffect::ColorAdjust {
+                brightness: 1.0,
+                contrast: 1.0,
+                saturation: 1.0,
+            });
+        }
+        list = list.with_layer(layer);
     }
     list
 }
@@ -202,20 +210,23 @@ fn scaled_rounded_rects_do_not_ghost_on_cpu_and_gpu() {
         }
     };
     for scale in [2.28f32, 2.94] {
-        let label = format!("scale {scale}");
-        let display = scaled_display(scale);
-        let cpu = CpuRenderer::render(&display).unwrap();
-        assert_no_ghost(&cpu, scale, &format!("CPU {label}"));
-        if let Some(gpu) = &gpu {
-            let outcome = gpu.render_outcome(&display).unwrap();
-            assert_eq!(outcome.backend, Backend::Gpu, "{:?}", outcome.warnings);
-            assert!(
-                outcome.warnings.is_empty(),
-                "GPU rounded rect rendered with warnings: {:?}",
-                outcome.warnings
-            );
-            assert_no_ghost(&outcome.frame, scale, &format!("GPU {label}"));
-            assert_gpu_within_tolerance(&outcome.frame, &cpu, 8, &label);
+        for with_color_adjust in [false, true] {
+            let effect = if with_color_adjust { " with color_adjust" } else { "" };
+            let label = format!("scale {scale}{effect}");
+            let display = scaled_display(scale, with_color_adjust);
+            let cpu = CpuRenderer::render(&display).unwrap();
+            assert_no_ghost(&cpu, scale, &format!("CPU {label}"));
+            if let Some(gpu) = &gpu {
+                let outcome = gpu.render_outcome(&display).unwrap();
+                assert_eq!(outcome.backend, Backend::Gpu, "{:?}", outcome.warnings);
+                assert!(
+                    outcome.warnings.is_empty(),
+                    "GPU rounded rect rendered with warnings: {:?}",
+                    outcome.warnings
+                );
+                assert_no_ghost(&outcome.frame, scale, &format!("GPU {label}"));
+                assert_gpu_within_tolerance(&outcome.frame, &cpu, 8, &label);
+            }
         }
     }
 }
