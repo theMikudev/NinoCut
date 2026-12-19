@@ -78,6 +78,12 @@ fn assert_gpu_close(cpu: &Frame, gpu: Option<&Frame>, label: &str) {
             let expected = cpu.pixel(x, y).unwrap();
             let actual = gpu.pixel(x, y).unwrap();
             for channel in 0..4 {
+                // Straight RGB in fully transparent pixels is not observable;
+                // the GPU full-canvas shader may retain a faint AA fringe
+                // color where the CPU 8-bit alpha rounds to zero.
+                if channel < 3 && actual[3] == 0 && expected[3] == 0 {
+                    continue;
+                }
                 assert!(
                     actual[channel].abs_diff(expected[channel]) <= 6,
                     "{label} GPU/CPU mismatch at ({x},{y}) channel {channel}: {actual:?} vs {expected:?}"

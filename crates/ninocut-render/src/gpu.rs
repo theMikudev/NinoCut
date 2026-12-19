@@ -3148,7 +3148,22 @@ mod tests {
         assert_eq!(outcome.backend, Backend::Gpu, "{:?}", outcome.warnings);
         assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
         let cpu = CpuRenderer::render(&list).unwrap();
-        assert_close(&outcome.frame, &cpu, 6);
+        for y in 0..cpu.height() {
+            for x in 0..cpu.width() {
+                let expected = cpu.pixel(x, y).unwrap();
+                let actual = outcome.frame.pixel(x, y).unwrap();
+                for channel in 0..4 {
+                    // Straight RGB in fully transparent pixels is not observable.
+                    if channel < 3 && actual[3] == 0 && expected[3] == 0 {
+                        continue;
+                    }
+                    assert!(
+                        actual[channel].abs_diff(expected[channel]) <= 6,
+                        "GPU/CPU gradient mismatch at ({x},{y}) channel {channel}: {actual:?} vs {expected:?}"
+                    );
+                }
+            }
+        }
 
         let frame = &outcome.frame;
         let left = frame.pixel(4, 18).unwrap();
