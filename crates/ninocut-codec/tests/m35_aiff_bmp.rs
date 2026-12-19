@@ -342,7 +342,8 @@ fn aiff_malformed_chunks_padding_and_truncation_are_rejected() {
     // Truncated chunk header inside FORM.
     let mut trailing = valid.clone();
     trailing.extend_from_slice(&[0, 0, 0]);
-    trailing[4..8].copy_from_slice(&((trailing.len() - 8) as u32).to_be_bytes());
+    let trailing_size = (trailing.len() - 8) as u32;
+    trailing[4..8].copy_from_slice(&trailing_size.to_be_bytes());
     assert!(matches!(
         decode_aiff_pcm_extended(&trailing).unwrap_err(),
         CodecError::Decode(_)
@@ -351,7 +352,8 @@ fn aiff_malformed_chunks_padding_and_truncation_are_rejected() {
     let mut short_body = valid.clone();
     let last = short_body.len() - 1;
     short_body.truncate(last);
-    short_body[4..8].copy_from_slice(&((short_body.len() - 8) as u32).to_be_bytes());
+    let short_body_size = (short_body.len() - 8) as u32;
+    short_body[4..8].copy_from_slice(&short_body_size.to_be_bytes());
     assert!(matches!(
         decode_aiff_pcm_extended(&short_body).unwrap_err(),
         CodecError::Decode(_)
@@ -412,7 +414,8 @@ fn aiff_malformed_chunks_padding_and_truncation_are_rejected() {
     let odd_bytes = encode_aiff_pcm_extended(&odd_audio).unwrap();
     let mut missing_pad = odd_bytes.clone();
     missing_pad.pop();
-    missing_pad[4..8].copy_from_slice(&((missing_pad.len() - 8) as u32).to_be_bytes());
+    let missing_pad_size = (missing_pad.len() - 8) as u32;
+    missing_pad[4..8].copy_from_slice(&missing_pad_size.to_be_bytes());
     assert!(matches!(
         decode_aiff_pcm_extended(&missing_pad).unwrap_err(),
         CodecError::Decode(_)
