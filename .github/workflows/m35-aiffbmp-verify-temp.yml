@@ -1,0 +1,52 @@
+name: M35 AIFF BMP verify (temp)
+
+on:
+  push:
+    branches: [feat/m35-aiff-bmp]
+  workflow_dispatch:
+
+concurrency:
+  group: m35-aiffbmp-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  linux-verify:
+    name: Linux check and codec/CLI tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - name: Check workspace
+        run: cargo check --workspace --all-targets
+      - name: Test codec and CLI
+        run: cargo test -p ninocut-codec -p ninocut-cli
+
+  windows-verify:
+    name: Windows check and codec/CLI tests
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - name: Check workspace
+        run: cargo check --workspace --all-targets
+      - name: Test codec and CLI
+        run: cargo test -p ninocut-codec -p ninocut-cli

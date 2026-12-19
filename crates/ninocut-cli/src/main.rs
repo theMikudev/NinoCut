@@ -1054,6 +1054,9 @@ fn decode_native_frames(path: &Path) -> Result<Vec<ninocut_render::Frame>, Strin
         ninocut_codec::ContainerFormat::Png => {
             vec![ninocut_codec::decode_png(&bytes).map_err(|error| error.to_string())?]
         }
+        ninocut_codec::ContainerFormat::Bmp => {
+            vec![ninocut_codec::decode_bmp(&bytes).map_err(|error| error.to_string())?]
+        }
         ninocut_codec::ContainerFormat::Gif => {
             ninocut_codec::decode_gif(&bytes).map_err(|error| error.to_string())?
         }
@@ -1077,7 +1080,7 @@ fn decode_native_frames(path: &Path) -> Result<Vec<ninocut_render::Frame>, Strin
         }
         _ => {
             return Err(
-                "unsupported video container; native decoding supports MP4, AVI, WebM/Matroska, IVF VP8/AV1, HEVC, ProRes MOV, Ogg Theora, PNG, GIF, and WebP"
+                "unsupported video container; native decoding supports MP4, AVI, WebM/Matroska, IVF VP8/AV1, HEVC, ProRes MOV, Ogg Theora, PNG, JPEG, BMP, GIF, and WebP"
                     .to_string(),
             );
         }
@@ -1186,6 +1189,14 @@ pub(crate) fn decode_audio_supported(
             let audio = ninocut_codec::decode_wav_pcm_extended(bytes).map_err(codec_error)?;
             Ok((audio, "wav"))
         }
+        ContainerFormat::Aiff => {
+            let audio = ninocut_codec::decode_aiff_pcm_extended(bytes).map_err(codec_error)?;
+            Ok((audio, "aiff"))
+        }
+        ContainerFormat::Aifc => {
+            let audio = ninocut_codec::decode_aiff_pcm_extended(bytes).map_err(codec_error)?;
+            Ok((audio, "aifc"))
+        }
         ContainerFormat::Mp3 => {
             let audio = ninocut_codec::decode_mp3(bytes).map_err(codec_error)?;
             Ok(pcm(audio, "mp3"))
@@ -1237,7 +1248,7 @@ pub(crate) fn decode_audio_supported(
         other => Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!(
-                "unsupported audio container {:?}; supported audio inputs are WAV, MP3, FLAC, Ogg Opus/Vorbis, HE-AAC ADTS, MP4, AVI, WebM, and Matroska audio streams",
+                "unsupported audio container {:?}; supported audio inputs are WAV, AIFF/AIFC, MP3, FLAC, Ogg Opus/Vorbis, HE-AAC ADTS, MP4, AVI, WebM, and Matroska audio streams",
                 other
             ),
         )),
@@ -1252,6 +1263,13 @@ fn decode_native_audio(
     match format {
         ninocut_codec::ContainerFormat::Wav => {
             let audio = ninocut_codec::decode_wav_pcm_extended(&bytes)
+                .map_err(|error| error.to_string())?;
+            extended_audio_to_buffer(&audio)
+                .map(Some)
+                .map_err(|error| error.to_string())
+        }
+        ninocut_codec::ContainerFormat::Aiff | ninocut_codec::ContainerFormat::Aifc => {
+            let audio = ninocut_codec::decode_aiff_pcm_extended(&bytes)
                 .map_err(|error| error.to_string())?;
             extended_audio_to_buffer(&audio)
                 .map(Some)
@@ -1285,7 +1303,7 @@ fn decode_native_audio(
             .map(Some)
             .map_err(|error| error.to_string()),
         _ => Err(
-            "unsupported audio container; native decoding supports WAV, MP3, FLAC, Ogg, HE-AAC ADTS, MP4, AVI, WebM, and Matroska"
+            "unsupported audio container; native decoding supports WAV, AIFF/AIFC, MP3, FLAC, Ogg, HE-AAC ADTS, MP4, AVI, WebM, and Matroska"
                 .to_string(),
         ),
     }
@@ -2221,6 +2239,16 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "limits": {"max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456}
             },
             {
+                "name": "bmp",
+                "container_format": "bmp",
+                "kind": "image",
+                "extensions": ["bmp"],
+                "encode": true,
+                "decode": true,
+                "notes": "Uncompressed BMP decode: 8-bit palette (BITMAPCOREHEADER RGB palette or BITMAPINFOHEADER BGRA palette entries, always opaque), 16-bit 555/565, 24-bit BGR, and 32-bit BGRA/BGRX with bottom-up or top-down rows and 4-byte row padding; BI_BITFIELDS/V4/V5 masks are honored including an optional alpha mask (zero/absent alpha mask means opaque; BI_RGB 32-bit ignores the fourth byte). Encode writes a deterministic uncompressed 32-bit BGRA BITMAPV4HEADER BI_BITFIELDS BMP preserving RGBA alpha exactly. Supported by codec probe/convert/frames, engine still-image assets, and effect image inputs; not a render output extension or animated format.",
+                "limits": {"max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456}
+            },
+            {
                 "name": "mjpeg-avi",
                 "container_format": "avi",
                 "kind": "video",
@@ -2299,6 +2327,26 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "decode": true,
                 "notes": "Canonical PCM16 RIFF/WAVE audio for codec conversion, audio analyze/synth/compose/master, and render --audio; codec flac also reads/writes extended PCM WAV at 8/16/24/32-bit, 1-8 channels, 8-192 kHz.",
                 "limits": {"bit_depth": 16, "mode": "PCM", "extended_bit_depth": "8/16/24/32 via codec flac", "channels": "1..=8"}
+            },
+            {
+                "name": "aiff",
+                "container_format": "aiff",
+                "kind": "audio",
+                "extensions": ["aiff", "aif"],
+                "encode": true,
+                "decode": true,
+                "notes": "Native big-endian signed PCM AIFF at 8/16/24/32-bit, 1-8 channels, 8-192 kHz with exact 80-bit IEEE extended sample-rate encoding/decoding; decode reads AIFF and AIFC (NONE/sowt) PCM, encode writes AIFF. Supported for probe, codec convert source/target, audio analyze/master/effect input decoding, and audio timeline/asset imports; codec flac/he-aac/ogg/mp3 commands still accept WAV input only.",
+                "limits": {"bit_depth": "8/16/24/32", "channels": "1..=8", "sample_rate": "8000..=192000", "max_pcm_samples": 64000000, "max_input_bytes": 268435456, "max_output_bytes": 268435456}
+            },
+            {
+                "name": "aifc",
+                "container_format": "aifc",
+                "kind": "audio",
+                "extensions": ["aifc"],
+                "encode": true,
+                "decode": true,
+                "notes": "Native AIFC version 1 PCM with FVER and compression types NONE (big-endian) and sowt (little-endian) at 8/16/24/32-bit, 1-8 channels, 8-192 kHz; other AIFC compression types including fl32/fl64 return typed unsupported errors. Decode reads NONE/sowt; library encode_aifc_pcm_extended writes NONE or sowt; CLI codec convert .aifc output writes NONE preserving the decoded PCM bit depth (lossy inputs decode to 16-bit).",
+                "limits": {"bit_depth": "8/16/24/32", "channels": "1..=8", "sample_rate": "8000..=192000", "max_pcm_samples": 64000000, "max_input_bytes": 268435456, "max_output_bytes": 268435456}
             },
             {
                 "name": "mp3",
@@ -3048,6 +3096,16 @@ fn dispatch_codec(
                     let frame = ninocut_codec::decode_png(&bytes).map_err(codec_error)?;
                     (vec![frame], None)
                 }
+                ninocut_codec::ContainerFormat::Bmp => {
+                    if audio_output.is_some() {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            "codec frames: BMP image has no audio stream; omit --audio",
+                        ));
+                    }
+                    let frame = ninocut_codec::decode_bmp(&bytes).map_err(codec_error)?;
+                    (vec![frame], None)
+                }
                 ninocut_codec::ContainerFormat::IvfVp8 => {
                     if audio_output.is_some() {
                         return Err(ErrorInfo::new(
@@ -3107,7 +3165,7 @@ fn dispatch_codec(
                 _ => {
                     return Err(ErrorInfo::new(
                         ErrorCode::InvalidArgument,
-                        "codec frames accepts AVI, MP4, WebM/Matroska, IVF VP8/AV1, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, or JPEG",
+                        "codec frames accepts AVI, MP4, WebM/Matroska, IVF VP8/AV1, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, JPEG, or BMP",
                     ));
                 }
             };
@@ -4092,6 +4150,9 @@ fn container_label(format: ninocut_codec::ContainerFormat) -> &'static str {
         ninocut_codec::ContainerFormat::Webp => "webp",
         ninocut_codec::ContainerFormat::Jpeg => "jpeg",
         ninocut_codec::ContainerFormat::Wav => "wav",
+        ninocut_codec::ContainerFormat::Aiff => "aiff",
+        ninocut_codec::ContainerFormat::Aifc => "aifc",
+        ninocut_codec::ContainerFormat::Bmp => "bmp",
         ninocut_codec::ContainerFormat::Avi => "avi",
         ninocut_codec::ContainerFormat::Mp4 => "mp4",
         ninocut_codec::ContainerFormat::Mp3 => "mp3",
@@ -4535,7 +4596,10 @@ enum ConvertTarget {
     ImagePng,
     ImageJpeg,
     ImageWebp,
+    ImageBmp,
     AudioWav,
+    AudioAiff,
+    AudioAifc,
     AudioMp3,
     AudioFlac,
     AudioOgg,
@@ -4546,8 +4610,10 @@ enum ConvertTarget {
 impl ConvertTarget {
     const fn kind(self) -> &'static str {
         match self {
-            Self::ImagePng | Self::ImageJpeg | Self::ImageWebp => "image",
+            Self::ImagePng | Self::ImageJpeg | Self::ImageWebp | Self::ImageBmp => "image",
             Self::AudioWav
+            | Self::AudioAiff
+            | Self::AudioAifc
             | Self::AudioMp3
             | Self::AudioFlac
             | Self::AudioOgg
@@ -4561,7 +4627,10 @@ impl ConvertTarget {
             Self::ImagePng => "png",
             Self::ImageJpeg => "jpeg",
             Self::ImageWebp => "webp",
+            Self::ImageBmp => "bmp",
             Self::AudioWav => "wav",
+            Self::AudioAiff => "aiff",
+            Self::AudioAifc => "aifc",
             Self::AudioMp3 => "mp3",
             Self::AudioFlac => "flac",
             Self::AudioOgg => {
@@ -4581,7 +4650,10 @@ impl ConvertTarget {
             Self::ImagePng => "png",
             Self::ImageJpeg => "jpeg",
             Self::ImageWebp => "webp",
+            Self::ImageBmp => "bmp",
             Self::AudioWav => "wav",
+            Self::AudioAiff => "aiff",
+            Self::AudioAifc => "aifc",
             Self::AudioMp3 => "mp3",
             Self::AudioFlac => "flac",
             Self::AudioOgg => "ogg",
@@ -4597,6 +4669,7 @@ fn decode_convert_image(
 ) -> Result<ninocut_codec::Frame, ErrorInfo> {
     match container {
         ninocut_codec::ContainerFormat::Png => ninocut_codec::decode_png(bytes).map_err(codec_error),
+        ninocut_codec::ContainerFormat::Bmp => ninocut_codec::decode_bmp(bytes).map_err(codec_error),
         ninocut_codec::ContainerFormat::Jpeg => {
             ninocut_codec::decode_jpeg(bytes).map_err(codec_error)
         }
@@ -4641,7 +4714,10 @@ fn dispatch_codec_convert(
         "png" => ConvertTarget::ImagePng,
         "jpg" | "jpeg" => ConvertTarget::ImageJpeg,
         "webp" => ConvertTarget::ImageWebp,
+        "bmp" => ConvertTarget::ImageBmp,
         "wav" => ConvertTarget::AudioWav,
+        "aiff" | "aif" => ConvertTarget::AudioAiff,
+        "aifc" => ConvertTarget::AudioAifc,
         "mp3" => ConvertTarget::AudioMp3,
         "flac" => ConvertTarget::AudioFlac,
         "ogg" | "opus" => ConvertTarget::AudioOgg,
@@ -4660,7 +4736,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp and audio targets are .wav/.mp3/.flac/.ogg/.opus/.aac/.m4a",
+                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp and audio targets are .wav/.aiff/.aif/.aifc/.mp3/.flac/.ogg/.opus/.aac/.m4a",
                     destination.display()
                 ),
             ));
@@ -4763,7 +4839,10 @@ fn dispatch_codec_convert(
         ninocut_codec::ContainerFormat::Jpeg => ("image", "jpeg"),
         ninocut_codec::ContainerFormat::Gif => ("image", "gif"),
         ninocut_codec::ContainerFormat::Webp => ("image", "webp"),
+        ninocut_codec::ContainerFormat::Bmp => ("image", "bmp"),
         ninocut_codec::ContainerFormat::Wav => ("audio", "wav"),
+        ninocut_codec::ContainerFormat::Aiff => ("audio", "aiff"),
+        ninocut_codec::ContainerFormat::Aifc => ("audio", "aifc"),
         ninocut_codec::ContainerFormat::Mp3 => ("audio", "mp3"),
         ninocut_codec::ContainerFormat::Flac => ("audio", "flac"),
         ninocut_codec::ContainerFormat::AacAdts => ("audio", "aac-he"),
@@ -4792,7 +4871,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, WebP, GIF (first frame) and audio inputs are WAV, MP3, FLAC, Ogg Opus/Vorbis, HE-AAC ADTS, and M4A/MP4 audio tracks",
+                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, WebP, GIF (first frame) and audio inputs are WAV, AIFF/AIFC, MP3, FLAC, Ogg Opus/Vorbis, HE-AAC ADTS, and M4A/MP4 audio tracks",
                     input.display()
                 ),
             ));
@@ -4837,6 +4916,35 @@ fn dispatch_codec_convert(
             payload["width"] = serde_json::json!(frame.width());
             payload["height"] = serde_json::json!(frame.height());
             ninocut_codec::encode_webp(&frame).map_err(codec_error)?
+        }
+        ConvertTarget::ImageBmp => {
+            let frame = decode_convert_image(container, &input_bytes)?;
+            payload["width"] = serde_json::json!(frame.width());
+            payload["height"] = serde_json::json!(frame.height());
+            ninocut_codec::encode_bmp(&frame).map_err(codec_error)?
+        }
+        ConvertTarget::AudioAiff => {
+            let (audio, _) = decode_audio_supported(container, &input_bytes)?;
+            let frames = audio.samples_interleaved_i32.len() / usize::from(audio.channels).max(1);
+            payload["sample_rate"] = serde_json::json!(audio.sample_rate);
+            payload["channels"] = serde_json::json!(audio.channels);
+            payload["frames"] = serde_json::json!(frames);
+            payload["bits_per_sample"] = serde_json::json!(audio.bits_per_sample);
+            ninocut_codec::encode_aiff_pcm_extended(&audio).map_err(codec_error)?
+        }
+        ConvertTarget::AudioAifc => {
+            let (audio, _) = decode_audio_supported(container, &input_bytes)?;
+            let frames = audio.samples_interleaved_i32.len() / usize::from(audio.channels).max(1);
+            payload["sample_rate"] = serde_json::json!(audio.sample_rate);
+            payload["channels"] = serde_json::json!(audio.channels);
+            payload["frames"] = serde_json::json!(frames);
+            payload["bits_per_sample"] = serde_json::json!(audio.bits_per_sample);
+            payload["compression"] = serde_json::json!("NONE");
+            ninocut_codec::encode_aifc_pcm_extended(
+                &audio,
+                ninocut_codec::AiffCompression::None,
+            )
+            .map_err(codec_error)?
         }
         ConvertTarget::AudioWav => {
             let (audio, _) = decode_audio_supported(container, &input_bytes)?;
@@ -6548,6 +6656,8 @@ fn read_effect_image_input(
     let frame = match format {
         ninocut_codec::ContainerFormat::Png => ninocut_codec::decode_png(&bytes)
             .map_err(|error| effect_image_decode_error(name, error))?,
+        ninocut_codec::ContainerFormat::Bmp => ninocut_codec::decode_bmp(&bytes)
+            .map_err(|error| effect_image_decode_error(name, error))?,
         ninocut_codec::ContainerFormat::Jpeg => ninocut_codec::decode_jpeg(&bytes)
             .map_err(|error| effect_image_decode_error(name, error))?,
         ninocut_codec::ContainerFormat::Gif => {
@@ -6571,7 +6681,7 @@ fn read_effect_image_input(
         _ => {
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
-                format!("effect input '{name}' must be a PNG, JPEG, GIF, or WebP image"),
+                format!("effect input '{name}' must be a PNG, JPEG, BMP, GIF, or WebP image"),
             ));
         }
     };

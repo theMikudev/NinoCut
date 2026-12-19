@@ -12,6 +12,9 @@ pub enum ContainerFormat {
     Webp,
     Jpeg,
     Wav,
+    Aiff,
+    Aifc,
+    Bmp,
     Avi,
     Mp4,
     Mp3,
@@ -44,6 +47,10 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
         ContainerFormat::Webp
     } else if prefix.starts_with(&JPEG_MAGIC) {
         ContainerFormat::Jpeg
+    } else if prefix.len() >= 12 && &prefix[0..4] == b"FORM" && &prefix[8..12] == b"AIFF" {
+        ContainerFormat::Aiff
+    } else if prefix.len() >= 12 && &prefix[0..4] == b"FORM" && &prefix[8..12] == b"AIFC" {
+        ContainerFormat::Aifc
     } else if prefix.starts_with(b"OggS") {
         if crate::theora::looks_like_ogg_theora(prefix) {
             ContainerFormat::OggTheora
@@ -80,6 +87,8 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
             crate::webm::DocTypeProbe::Matroska => ContainerFormat::Matroska,
             crate::webm::DocTypeProbe::Other => ContainerFormat::Unknown,
         }
+    } else if prefix.len() >= 2 && &prefix[0..2] == b"BM" {
+        ContainerFormat::Bmp
     } else {
         ContainerFormat::Unknown
     }

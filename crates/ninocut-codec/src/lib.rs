@@ -10,18 +10,22 @@
 //! encode/decode, Ogg Vorbis mono/stereo encode and 1-8 channel decode, Ogg
 //! multi-logical-stream decode, HE-AAC v1 ADTS/M4A/MP4 encode/decode, MP3
 //! CBR/VBR encode with gapless LAME-tag trimming, 8/16/24/32-bit 1-8 channel
-//! FLAC, and an optional deterministic hardware codec dispatch framework with
+//! FLAC, 8/16/24/32-bit AIFF/AIFC PCM (big-endian and AIFC \`sowt\`),
+//! uncompressed BMP (8-bit palette, 16-bit 555/565, 24-bit BGR, 32-bit BGRA),
+//! and an optional deterministic hardware codec dispatch framework with
 //! honest software fallback. Containers and codecs outside that native subset
 //! expose typed unsupported errors and are never accepted silently.
 
 #![deny(unsafe_code)]
 
 mod aac;
+mod aiff;
 mod apng;
 mod av1;
 #[allow(unsafe_code)]
 mod av1_ffi;
 mod avi;
+mod bmp;
 mod flac;
 mod frame;
 mod gif_codec;
@@ -49,8 +53,18 @@ mod webm;
 mod webp;
 mod yuv;
 
+pub use aiff::{
+    AiffCompression, MAX_AIFF_CHANNELS, MAX_AIFF_INPUT_BYTES, MAX_AIFF_OUTPUT_BYTES,
+    MAX_AIFF_SAMPLE_RATE, MAX_AIFF_SAMPLES, MIN_AIFF_SAMPLE_RATE, decode_aiff_pcm16,
+    decode_aiff_pcm_extended, encode_aifc_pcm_extended, encode_aiff_pcm16,
+    encode_aiff_pcm_extended,
+};
 pub use apng::encode_apng;
 pub use av1::{decode_av1_ivf, encode_av1_ivf};
+pub use bmp::{
+    MAX_BMP_DIMENSION, MAX_BMP_INPUT_BYTES, MAX_BMP_OUTPUT_BYTES, MAX_BMP_PIXELS, decode_bmp,
+    encode_bmp,
+};
 pub use avi::{
     decode_mjpeg_avi, decode_mjpeg_avi_audio, encode_mjpeg_avi, encode_mjpeg_avi_with_audio,
 };
