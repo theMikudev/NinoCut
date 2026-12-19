@@ -42,7 +42,14 @@
       "type": "string",
       "minLength": 5,
       "maxLength": 128,
-      "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*\\.(wasm|ncx)$",
+      "anyOf": [
+        {
+          "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*\\.wasm$"
+        },
+        {
+          "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*\\.ncx$"
+        }
+      ],
       "not": {
         "pattern": "\\.\\."
       },
