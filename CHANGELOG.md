@@ -31,7 +31,12 @@ may contain breaking changes.
   `plugin list` metadata, bounded installed assets API and embedded
   `--get-skills` delivery. SDK builder emits deterministic `plugin.ncx`
   (`--package-out/--package-version/--no-package`, `--check`) plus existing
-  `plugin.wasm`; marketplace `.ncx` asset resolution/signatures remain future.
+  `plugin.wasm`. Marketplace releases now also ship `.ncx` assets
+  (single-plugin precedence `plugin.ncx` → `<id>.ncx` → `plugin.wasm`; suites
+  accept safe `.ncx`/`.wasm`; 32 MiB bounded download, GitHub `sha256:` +
+  BLAKE3, package ID/version validation against release tag, recorded
+  provenance for install/update preserving enabled state and rolling back on
+  failure); signatures/trust keys remain future.
 - **M36 lazy marketplace index refresh:** marketplace operations lazily check
   local cache freshness using `schedule.json`; when due and public GitHub
   Actions are readable, the latest `plugin-marketplace.yml` run timestamp

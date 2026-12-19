@@ -1318,7 +1318,9 @@ Acceptance evidence: keyframes branch run 50362192764, GPU plugin branch run
 MF hardware backend run 50378467411 (all Linux + Windows green); merged v1.7.0
 tree verified by main CI and release workflow; automatic 2-hour soak runs in
 the release workflow after publishing and failures auto-open GitHub issues
-(user decision 2026-12-18). No local build/test commands are run per project policy.
+(user decision 2026-12-18). Release v1.7.0 published 2026-12-19 with 6 verified
+assets; release workflow 50413807241 completed successfully including the
+post-release two-hour soak. No local build/test commands are run per project policy.
 
 ### M32 - Plugin SDK v3 gap closure from GitHub issue #11 (fuel scaling + input queries implemented; remaining gaps planned)
 
@@ -1395,9 +1397,13 @@ safe relative ASCII paths; limits 256 entries, 32 MiB archive/uncompressed,
 package metadata; bounded assets API; `--get-skills` delivers embedded skills;
 `plugin list` compact metadata). SDK builder writes deterministic `plugin.ncx`
 by default (`--package-out/--package-version/--no-package`, `--check` in
-memory). Remaining limits: marketplace `.ncx` release-asset resolution, URL
-install/update provenance, signatures/trust keys, suite `.ncx` declarations,
-assets CLI command, ZIP64/multi-disk, v2 skills.
+memory). Follow-up: marketplace `.ncx` release assets implemented (branch CI
+50432685983; single releases prefer `plugin.ncx` then `<id>.ncx` then
+`plugin.wasm`, suites accept `.ncx`/`.wasm`, bounded 32 MiB download with
+GitHub `sha256:` + BLAKE3, package ID/version validation, recorded
+provenance and atomic update/rollback). Remaining limits: direct URL `.ncx`
+install, signatures/trust keys, assets CLI command, ZIP64/multi-disk, v2
+skills.
 
 ### M34 - After Effects-style compositing for layers and effects (planned direction)
 
