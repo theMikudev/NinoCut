@@ -6603,7 +6603,11 @@ mod tests {
         let second = renderer
             .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
             .unwrap();
-        assert_eq!(second.frame.pixel(4, 8).unwrap()[3], 0);
+        let inverted_left_alpha = second.frame.pixel(4, 8).unwrap()[3];
+        assert!(
+            (60..=66).contains(&inverted_left_alpha),
+            "semi-transparent inverted matte alpha {inverted_left_alpha}"
+        );
         let right_alpha = second.frame.pixel(12, 8).unwrap()[3];
         assert!(
             (124..=130).contains(&right_alpha),
