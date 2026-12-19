@@ -45,6 +45,17 @@ may contain breaking changes.
   failures/API 404/403 fall back to local cache/backoff while a missing cache
   keeps the typed refresh error; explicit `marketplace-refresh` stays
   honest. Deterministic schedule/mock-server/CLI tests added.
+- **M35 MPEG-TS container:** pure-Rust deterministic 188-byte MPEG-TS
+  mux/demux (`encode_mpegts`, `encode_h264_mpegts`, `encode_hevc_mpegts`,
+  `demux_mpegts`, `decode_mpegts`, `decode_mpegts_audio`) with PAT/PMT/PCR/
+  PES PTS, CRC32, continuity counters, H.264/HEVC Annex-B video and optional
+  AAC-LC/HE-AAC v1 ADTS audio; strict sync/continuity/CRC/PES validation and
+  bounded limits (256 MiB input, 1 GiB output, 6M packets, 64 MiB PES, 256 MiB
+  payload, 1M audio frames). Probe label `mpegts`; CLI `codec h264|hevc ...
+  .ts [--audio ... --audio-codec aac|heaac]`, `codec frames`/`probe`/`convert`
+  audio extraction, `.ts` video assets (`video_mpegts`), capabilities entry;
+  BDAV 192-byte `.m2ts` and PCM-in-TS remain unsupported. Temp CI
+  `50487473299` Linux+Windows green.
 - **M35 Radiance HDR and ICNS images:** pure-Rust Radiance `.hdr`/`.pic`
   RGBE/XYZE decode (new-style RLE + old/raw fallback, all axis orientations,
   `decode_hdr` linear f32 `HdrFrame` + `decode_hdr_rgba8` clamp/sRGB, EXPOSURE/

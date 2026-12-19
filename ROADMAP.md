@@ -1482,11 +1482,14 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
    images (branch CI 50444548691), CAF PCM + extended WAV float/RF64/
    extensible (branch CI 50445818264), Radiance HDR + ICNS images (branch CI
    50460441939); probe/CLI/asset/render support and tests included.
-2. AVIF/HEIF HDR and animation image support, ICNS, Radiance HDR, PNG/JPEG
-   HDR/16-bit, KTX2/DDS; ALAC/AC-3/Ogg FLAC containers (remaining audio/codec
-   crates with license checks and CI-generated lockfiles).
-3. MPEG-2/MPEG-TS, MPEG-4 Part 2, full MKV (H.264/HEVC/AV1/VP9/AAC/FLAC),
-   MXF/DNx; AV1/VP9 container coverage; remaining audio profiles and hardware
+2. AVIF/HEIF HDR and animation image support, PNG/JPEG HDR/16-bit, KTX2/DDS;
+   ALAC/AC-3/Ogg FLAC containers (remaining audio/codec crates with license
+   checks and CI-generated lockfiles).
+3. **MPEG-TS implemented** (branch CI 50487473299; H.264/HEVC + AAC-LC/
+   HE-AAC ADTS 188-byte TS mux/demux, probe label `mpegts`, CLI/`.ts` assets;
+   `.m2ts` and PCM-in-TS remain unsupported); remaining: MPEG-2 video, MPEG-4
+   Part 2, full MKV (H.264/HEVC/AV1/VP9/AAC/FLAC), MXF/DNx; AV1/VP9 container
+   coverage; remaining audio profiles and hardware
    expansions.
 - Each phase keeps deterministic encode/decode bounds, typed errors, probe
   metadata, JSON CLI envelopes, docs/schemas/skills, and Windows+Linux CI.
