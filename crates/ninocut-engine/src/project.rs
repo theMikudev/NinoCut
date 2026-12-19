@@ -283,7 +283,7 @@ impl Project {
                 warnings.push(ProjectAssetWarning {
                     asset: asset.to_string(),
                     message: format!(
-                        "unsupported asset type `{extension}`; expected PNG, JPEG, GIF, WebP, BMP, GLB, GLTF, MP4, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, AIFF, AIFC, MP3, FLAC, OGG, or OPUS"
+                        "unsupported asset type `{extension}`; expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, or OPUS (BMP images and AIFF/AIFC audio are also supported)"
                     ),
                 });
             }
