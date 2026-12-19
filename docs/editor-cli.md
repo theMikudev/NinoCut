@@ -1842,13 +1842,14 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   L8/RGB24, CMYK/YCCK (Adobe APP14), and 12/16-bit lossless grayscale
   (L12/L16 scaled to 8-bit), normalized to opaque RGBA8.
 - `codec frames <input> <output-dir> [--audio WAV]` decodes IVF VP8/AV1,
-  HEVC Annex-B (`.hevc`/`.h265`), ProRes MOV, Ogg Theora (`.ogv`), animated
+  H.264 Annex-B (`.h264`), HEVC Annex-B (`.hevc`/`.h265`), ProRes MOV, Ogg Theora (`.ogv`), animated
   GIF/WebP (all frames), JPEG/PNG (one frame), AVI/MP4/WebM (Matroska subset)
   to a numbered PNG sequence. `--audio WAV` extracts audio only from
   containers with audio (MP4/AVI/WebM/Matroska); audio-only Ogg and new silent
   video/image inputs reject `--audio` with a typed error.
 - Existing helpers remain: `codec h264` (PNG sequence -> H.264 MP4, optional
-  `--audio` WAV and `--audio-codec aac|pcm`), `codec webm` (PNG sequence ->
+  `--audio` WAV and `--audio-codec aac|heaac|pcm`; output extension `.h264`
+  writes raw H.264 Annex-B and rejects audio flags), `codec webm` (PNG sequence ->
   VP9/Opus WebM), `codec mp4` (PNG sequence -> MJPEG MP4), `codec avi`
   (PNG sequence -> MJPEG AVI), `codec apng` (PNG sequence -> APNG).
 - Render formats added in M28: `.mov` (silent ProRes 422 HQ), `.ogv` (silent
@@ -2023,7 +2024,8 @@ containment":
   WAV/MP3/FLAC/Ogg Opus or Vorbis/HE-AAC `.aac`/`.m4a`; strict flag rules),
   `codec probe` (all new container labels + `MediaInfo` labels + Ogg `stream_count`), `codec
   frames` (all new video containers + all animated GIF/WebP frames; optional
-  `--audio WAV` only for containers with audio), `codec h264`, `codec
+  `--audio WAV` only for containers with audio), `codec h264` (MP4 or raw
+  H.264 Annex-B for `.h264` output; `.h264` assets are `video_h264`), `codec
   webm`, `codec mp4`, `codec avi`, and `codec apng`. See
   [`docs/codecs.md`](codecs.md) for the full matrix, limits, and render/asset
   support.
