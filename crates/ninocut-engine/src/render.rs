@@ -1,6 +1,6 @@
 //! Scene-to-display-list conversion and rendering.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard};
 
 use ninocut_anim::{AnimValue, AnimationSample, PropertyPath};
