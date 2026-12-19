@@ -1357,7 +1357,7 @@ RGBA32F pass/output formats. Still verified missing and tracked here:
   larger/animatable complex params (curve >16 points), plus host layer-quality
   and working color-space queries.
 
-### M33 - Native .ncx plugin package format from GitHub issue #12 (verified, started after v1.7.0 release)
+### M33 - Native .ncx plugin package format from GitHub issue #12 (implemented)
 
 Verified valid feature request: a self-contained NinoCutFX package format
 around the existing sandboxed WASM effect model, starting after the v1.7.0
@@ -1382,6 +1382,22 @@ release.
   manifest, optional `SKILL.md`, and assets into a ready-to-release `.ncx`
   automatically while preserving existing v2/v3 build modes and offline,
   self-contained SDK behavior.
+
+**Implemented (branch CI 50421650669 Linux+Windows green, `--locked`):**
+ZIP `.ncx` with `manifest.json` wrapper schema `ninocut.plugin-package/v1`
+(`schemas/plugin-ncx.schema.json`), `effect.wasm` with BLAKE3/SHA-256,
+optional README/skills/assets; raw EOCD/central-directory preflight rejects
+duplicates/case collisions/encrypted/ZIP64/multi-disk/malformed archives;
+safe relative ASCII paths; limits 256 entries, 32 MiB archive/uncompressed,
+16 MiB WASM; typed `plugin.package_unsafe/limit/incompatible`, `checksum`,
+`invalid`. CLI `plugin inspect <file.ncx>` (global non-mutating) and
+`plugin install <file.ncx>` (atomic install/update preserving enabled; record
+package metadata; bounded assets API; `--get-skills` delivers embedded skills;
+`plugin list` compact metadata). SDK builder writes deterministic `plugin.ncx`
+by default (`--package-out/--package-version/--no-package`, `--check` in
+memory). Remaining limits: marketplace `.ncx` release-asset resolution, URL
+install/update provenance, signatures/trust keys, suite `.ncx` declarations,
+assets CLI command, ZIP64/multi-disk, v2 skills.
 
 ### M34 - After Effects-style compositing for layers and effects (planned direction)
 

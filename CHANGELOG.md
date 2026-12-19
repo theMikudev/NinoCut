@@ -19,6 +19,19 @@ may contain breaking changes.
   (Bool), `input_width(name)`, and `input_height(name)`; `source` is always
   available, missing/unavailable/data inputs return false/0/0. Tests cover
   resolution scaling, caps, optional/different-size inputs and unknown names.
+- **M33 native .ncx plugin packages (issue #12):** ZIP-based
+  `ninocut.plugin-package/v1` wrapper (`schemas/plugin-ncx.schema.json`) with
+  `manifest.json` (existing v2/v3 manifest + semver package/effect version),
+  `effect.wasm` verified by size/BLAKE3/SHA-256, optional README/skills/assets;
+  strict raw-ZIP preflight rejects duplicates/case collisions/encrypted/ZIP64/
+  multi-disk/malformed archives, unsafe paths and oversized entries with typed
+  `plugin.package_*`/`checksum`/`invalid` errors; bounded 32 MiB package/
+  256 entries/16 MiB WASM. CLI `plugin inspect <file.ncx>` and `plugin install
+  <file.ncx>` install/update atomically through the registry with compact
+  `plugin list` metadata, bounded installed assets API and embedded
+  `--get-skills` delivery. SDK builder emits deterministic `plugin.ncx`
+  (`--package-out/--package-version/--no-package`, `--check`) plus existing
+  `plugin.wasm`; marketplace `.ncx` asset resolution/signatures remain future.
 - **M36 lazy marketplace index refresh:** marketplace operations lazily check
   local cache freshness using `schedule.json`; when due and public GitHub
   Actions are readable, the latest `plugin-marketplace.yml` run timestamp
