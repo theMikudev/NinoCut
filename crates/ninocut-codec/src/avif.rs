@@ -1784,7 +1784,7 @@ fn mux_avif(
         .map_err(|_| CodecError::Unsupported("AVIF mdat offset exceeds 32 bits".to_string()))?;
     let primary_length = u32::try_from(primary.data.len())
         .map_err(|_| CodecError::Unsupported("AVIF primary item exceeds 4 GiB".to_string()))?;
-    let alpha_offset_u32 = if let Some(alpha_packet) = alpha {
+    let alpha_offset_u32 = if alpha.is_some() {
         let offset = primary_offset
             .checked_add(primary.data.len())
             .ok_or_else(|| CodecError::Unsupported("AVIF alpha offset overflows".to_string()))?;

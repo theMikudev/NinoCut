@@ -677,7 +677,7 @@ pub(crate) fn encode_av1_still_color(
         transfer_characteristics: TransferCharacteristics::BT709,
         matrix_coefficients: MatrixCoefficients::BT709,
     });
-    let mut encoder = new_still_encoder(
+    let encoder = new_still_encoder(
         width,
         height,
         quality,
@@ -752,7 +752,7 @@ pub(crate) fn encode_av1_still_monochrome(
             samples.len()
         )));
     }
-    let mut encoder = new_still_encoder(
+    let encoder = new_still_encoder(
         width,
         height,
         quality,
