@@ -524,11 +524,12 @@ fn dispatch_clip(
             )
         }
         AnimationClipCommand::List {
+            node_positional,
             node,
             project: project_arg,
         } => {
             let (project_file, project) = load_project(project_arg.project, session_id)?;
-            let node_filter = match node {
+            let node_filter = match node.or(node_positional) {
                 Some(node) => {
                     let id = parse_node_id(&node)?;
                     if project.scene.node(&id).is_none() {

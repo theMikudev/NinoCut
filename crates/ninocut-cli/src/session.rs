@@ -1307,15 +1307,19 @@ fn allocate_id(created_unix: u64) -> Result<String, ErrorInfo> {
     ))
 }
 
-/// All live sessions, sorted by id and creation time.
-pub fn list() -> Result<Vec<SessionRecord>, ErrorInfo> {
+/// All live sessions, sorted by id and creation time, plus the ids/messages
+/// of unavailable index entries that were skipped.
+pub fn list_with_diagnostics() -> Result<(Vec<SessionRecord>, Vec<(String, String)>), ErrorInfo> {
     let directory = sessions_dir();
     let entries = match std::fs::read_dir(&directory) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((Vec::new(), Vec::new()))
+        }
         Err(error) => return Err(ErrorInfo::io("read session index directory", error)),
     };
     let mut records = Vec::new();
+    let mut unavailable = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|error| ErrorInfo::io("read session index directory", error))?;
         let path = entry.path();
@@ -1330,13 +1334,7 @@ pub fn list() -> Result<Vec<SessionRecord>, ErrorInfo> {
         }
         match load(stem) {
             Ok(record) => records.push(record),
-            Err(error) => {
-                eprintln!(
-                    "warning: skipping unavailable session {}: {}",
-                    stem,
-                    error.message
-                );
-            }
+            Err(error) => unavailable.push((stem.to_owned(), error.message)),
         }
     }
     records.sort_by(|left, right| {
@@ -1344,7 +1342,28 @@ pub fn list() -> Result<Vec<SessionRecord>, ErrorInfo> {
             .cmp(&right.id)
             .then(left.created_unix.cmp(&right.created_unix))
     });
+    unavailable.sort_by(|left, right| left.0.cmp(&right.0));
+    Ok((records, unavailable))
+}
+
+/// Print human-mode stderr warnings for unavailable session index entries.
+pub fn report_unavailable(unavailable: &[(String, String)]) {
+    for (id, message) in unavailable {
+        eprintln!("warning: skipping unavailable session {id}: {message}");
+    }
+}
+
+/// All live sessions, sorted by id and creation time, warning on stderr about
+/// unavailable index entries (human-readable mode).
+pub fn list() -> Result<Vec<SessionRecord>, ErrorInfo> {
+    let (records, unavailable) = list_with_diagnostics()?;
+    report_unavailable(&unavailable);
     Ok(records)
+}
+
+/// All live sessions without stderr diagnostics (JSON mode).
+pub fn list_quiet() -> Result<Vec<SessionRecord>, ErrorInfo> {
+    list_with_diagnostics().map(|(records, _)| records)
 }
 
 /// Load one active session by id.

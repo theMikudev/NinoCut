@@ -217,8 +217,13 @@ deliverables.
   out-of-range errors name the channel/time/duration. Extend the clip with
   `animation clip update --duration-frames N` instead of recreating it.
 - **Path normalization**: author path points inside the `0..W/H` box; fill
-  rules canonicalize to `non_zero`/`even_odd` (aliases accepted). Use
-  `--anchor-mode pivot --anchor 0.5,0.5` for centered path pivots.
+  rules canonicalize to `non_zero`/`even_odd` (aliases accepted). Each path
+  auto-fits its own raw bbox: legacy `--anchor 0,0 --position 0,0` preserves
+  raw coordinates, while pivot maps raw `p` to `p - min - anchor*size +
+  position`; use `--anchor-mode pivot --anchor 0.5,0.5` to center on
+  `position`, or set pivot `position = min + anchor*size` to keep a shared
+  coordinate space. Cubic bounds are tight curve bounds (control points do not
+  expand them).
 - **Fixed box clipping**: omitted/`auto` `box_size` measures text; fixed
   `--box-size W,H` clips and emits `text_truncated`. Check `font list` and
   `text measure` before authoring.
@@ -293,6 +298,12 @@ deliverables.
   save is flushed and the watcher exits.
 - Project writes are atomic (temp sibling + fsync + rename) and notify the
   watcher. Checkpoints are the only history mechanism.
+- Unreadable/stale session-index entries are skipped when scanning sessions.
+  Human `session list` prints `warning: skipping unavailable session ...` on
+  stderr; `--json` mode (`session list --json`, `render start --json`,
+  `capture --json`) suppresses those stderr warnings so stdout stays the only
+  machine-readable stream. Real scan errors (for example an unreadable sessions
+  directory) still fail with a typed error envelope.
 
 ```pwsh
 ninocut session start --folder .\work --label edit-1 --json
@@ -436,6 +447,33 @@ polygon: `--points "x,y;x,y;x,y"` or JSON array (3–4096 points). Also `node ma
 update NODE --id MASK_ID ...`, `node mask remove NODE --id MASK_ID`, `node mask
 list NODE`.
 
+- **Mask coordinate space**: shape coordinates (`--center`/`--radii`,
+  rect `--x/--y/--width/--height`, polygon points) and `--feather` are in
+  **node-local pixels**, the same box reported as `local_bounds` by
+  `node show`/`node bounds`: `[local_bounds.x, +width] x [local_bounds.y,
+  +height]`. The local box shifts with the node anchor: for
+  rect/image/text/video/html, `--anchor 0,0` gives `0..W x 0..H`, while
+  `--anchor 0.5,0.5` gives `-W/2..W/2 x -H/2..H/2` (both anchor modes);
+  paths follow their own local bounds. Example: a 66x66 image node with
+  `--anchor 0.5,0.5 --anchor-mode pivot --position 48,48` has local bounds
+  `{-33,-33,66,66}`; the centered circular mask is `--shape ellipse --center
+  0,0 --radii 31,31 --feather 1.5`. Using intrinsic `--center 32,32` on that
+  pivot node places the circle over local `1..63` and only its positive
+  quadrant overlaps the image, which looks like a rectangular clipped fragment.
+  For 0..66 top-left coordinates use `--anchor 0,0` (e.g. `--center 33,33
+  --radii 31,31`).
+- **Mask transform and feather**: mask transform flags set `mask.transform`
+  (default identity) and are applied to the mask shape through the
+  shape-bounds anchor rule (anchor normalized against the mask shape bounding
+  box; rotation.z and scale.x/y apply; position translates), then composed
+  with the node/animation world transform, so masks follow node and parent
+  transforms. `feather` is a non-negative signed-distance band width in
+  mask-local pixels (scaled with the node transform): coverage
+  `clamp(0.5 - d/feather, 0, 1)` for feather > 0 and `clamp(0.5 - d, 0, 1)`
+  at feather 0, with d < 0 inside. `invert` flips coverage, `opacity`
+  multiplies it, enabled masks combine in declaration order with
+  add/subtract/intersect, and masks apply before node effects.
+
 Adjustment layers (M34): `node create --kind group --id grade --adjustment`
 or `node update grade --adjustment true|false`. Only childless groups may set
 `adjustment`; non-group nodes, child groups, and children under an adjustment
@@ -483,6 +521,26 @@ effect payloads include `"source": "html_parse"`), kept as internal renderer
 primitives for HTML/CSS/masks/GPU parity. Official effect plugins (glow, deep
 glow, drop shadow, MainFX) are separate and NOT bundled: install with
 `plugin install-official --json`.
+
+- **Leaf-only rendering**: built-in effects paint on leaf content nodes
+  (rect, ellipse, path, image, text, video, mesh3d, leaf HTML). An effect on a
+  `group` (or HTML with children) is not rendered and the renderer reports
+  `unsupported_effect_on_group`; apply the effect to each leaf child instead.
+  Animation channels targeting an inert group effect evaluate to numbers but
+  do not change pixels.
+- **Blur is isotropic only**: native `blur` has a single scalar `--radius`
+  (target pixels, capped at 128 with a warning) applied as a symmetric
+  three-pass box blur (approximating Gaussian) on both axes. There is no
+  direction/angle/X-Y/`radius_x`/`radius_y`/`length` control, so it cannot
+  produce directional/horizontal smear motion blur. Animate blur on a leaf
+  node with `generic.scalar:effect.<index>.radius` keyframes (for example
+  `--path generic.scalar:effect.0.radius`). MainFX `directional_blur` is an
+  official FX plugin option with its own plugin/fuel limits, not native blur;
+  FX plugin issues belong in the dedicated `NinoCut-MainFX` repository.
+- **Effect update errors**: `node effect update NODE --index N` validates
+  flags against the effect actually stored at `N` and reports the index,
+  actual type, and accepted flags (plus valid index range when `N` is out of
+  bounds); use `node effect list NODE` to map indices to types.
 
 Per-node WASM plugin effects (ADR 0035; capability paths
 `node.plugin-effect.add`, `node.plugin-effect.update`,
@@ -782,11 +840,30 @@ ninocut node create --kind path --id diamond --anchor 0.5,0.5 --anchor-mode pivo
   to}`, `close`. The path must start with `move_to` and contain at least one
   line or cubic command. Polygons/stars are `move_to` + `line_to` sequences +
   `close`. `--commands-file` must be UTF-8 inside the session folder.
-- **Normalize path points into a 0..W/H box** (for example a 200×200 path uses
-  coordinates in `[0,200]`). That makes bounds/pivot predictable: with
-  `--anchor 0.5,0.5 --anchor-mode pivot`, `position` is the box center. A star
-  is the same move/line/close sequence alternating outer and inner points in the
-  0..200 box. Local/world bounds follow the deterministically flattened path.
+- **Geometry and bounds**: cubic segments flatten deterministically at 16
+  equal parameter steps plus any interior x/y extrema, so fills, strokes, and
+  `local_bounds` cover the tight bounds of the curve itself. Control points
+  are not on-curve points and do not expand bounds. Example open arch
+  `move_to(10,180)` + `cubic_to(10,20)-(270,20)->(290,180)` renders as one
+  smooth arch with bounds `{x:10, y:60, width:280, height:120}` (peak y=60 at
+  t=0.5; the control y=20 is outside the curve). `cubic_to` continues the
+  current subpath; only `move_to`/`close` begin or end one.
+- **Auto-fit and pivot centering**: the path's intrinsic box is the
+  `[min_x,max_x] x [min_y,max_y]` of its own raw flattened commands, not a
+  shared design box. With legacy `--anchor 0,0 --position 0,0`, raw command
+  coordinates render as authored (raw origin preserved; `local_bounds`
+  starts at `(min_x,min_y)`). With `--anchor-mode pivot`, the intrinsic
+  origin is normalized into the pivot-local box: raw point `p` maps to
+  `p - min - anchor*size + position`, so raw offsets are discarded unless
+  you compensate. To keep several open paths in one shared coordinate space
+  (for example 0..96 logo arcs), either use legacy `--anchor 0,0 --position
+  0,0`, or with pivot set each node's position to the raw coordinate of its
+  anchor point: `position = min + anchor*size` (with anchor `0.5,0.5` that is
+  the raw bbox center; with anchor `0,0` the raw bbox top-left). A path
+  authored in its own 0..W/H box is centered on `position` by
+  `--anchor 0.5,0.5 --anchor-mode pivot`; for example a star alternates outer
+  and inner points in the 0..200 box. There is no explicit path `box`/
+  `origin`/preserve-coordinates flag.
 - **Fill rule**: scene JSON accepts `non_zero`, `nonzero`, `non-zero` for
   NonZero and `even_odd`, `evenodd`, `even-odd` for EvenOdd; serialized output
   is canonical `non_zero`/`even_odd`. CLI `--fill-rule nonzero|even_odd` also
@@ -889,7 +966,7 @@ colors, and transforms interpolate with the eased fraction.
 ```pwsh
 # clips
 ninocut animation clip add card --id pulse --duration-frames 30 --session-id <ID> --json
-ninocut animation clip list [--node card] --session-id <ID> --json
+ninocut animation clip list [card] [--node card] --session-id <ID> --json  # NODE positional or --node; both is invalid_argument
 ninocut animation clip show card pulse --session-id <ID> --json
 ninocut animation clip update card pulse --duration-frames 60 --name "Pulse longer" --session-id <ID> --json
 ninocut animation clip duplicate card pulse --new-id pulse2 --offset-frames 10 --session-id <ID> --json
@@ -1737,7 +1814,11 @@ failure and removes incomplete output.
   when swapping deliberately.
 - **Path fill rule alias rejected** → use `non_zero`/`even_odd` in JSON (aliases
   `nonzero`/`non-zero` and `evenodd`/`even-odd` accepted); output canonicalizes.
-  Normalize path points to 0..W/H for predictable bounds/pivot.
+  Author path points in 0..W/H for predictable bounds/pivot; each path
+  auto-fits its own raw bbox (legacy anchor 0,0 position 0,0 keeps raw
+  coordinates; pivot maps raw p to p - min - anchor*size + position, so set
+  position = min + anchor*size to preserve shared coordinates). Cubic bounds
+  are tight curve bounds; control points do not expand them.
 - **Keyframe out of range** → keyframes are clip-relative and must be `<= clip
   duration`; run `animation clip update NODE CLIP --duration-frames N` to extend
   the clip or move the keyframe with `animation keyframe update`.

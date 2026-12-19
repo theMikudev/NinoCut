@@ -131,6 +131,32 @@ impl FlattenedPath {
     }
 }
 
+/// Interior parameter values where one cubic axis derivative vanishes.
+fn cubic_axis_extrema(p0: f32, p1: f32, p2: f32, p3: f32) -> Vec<f32> {
+    let a = p3 - 3.0 * p2 + 3.0 * p1 - p0;
+    let b = 2.0 * (p0 - 2.0 * p1 + p2);
+    let c = p1 - p0;
+    let mut roots = Vec::with_capacity(2);
+    let mut push_root = |t: f32| {
+        if t.is_finite() && t > 1.0e-4 && t < 1.0 - 1.0e-4 {
+            roots.push(t);
+        }
+    };
+    if a.abs() <= 1.0e-9 {
+        if b.abs() > 1.0e-9 {
+            push_root(-c / b);
+        }
+    } else {
+        let discriminant = b * b - 4.0 * a * c;
+        if discriminant >= 0.0 {
+            let root = discriminant.sqrt();
+            push_root((-b + root) / (2.0 * a));
+            push_root((-b - root) / (2.0 * a));
+        }
+    }
+    roots
+}
+
 fn flush_contour(
     points: &mut Vec<Vec2>,
     contour_closed: &mut bool,
@@ -151,10 +177,11 @@ fn flush_contour(
 /// Flatten path commands into polylines in node-local coordinates.
 ///
 /// Each cubic segment is sampled at `PATH_CUBIC_SEGMENTS` equal parameter
-/// steps. An explicit `close` closes its own subpath; `closed` also closes
-/// every open subpath for stroking. Degenerate single-point subpaths are
-/// dropped. Non-finite input is ignored defensively (validation rejects it
-/// before rendering).
+/// steps plus any interior x/y extrema so the flattened geometry and its
+/// bounds include the exact cubic turning points. An explicit `close` closes
+/// its own subpath; `closed` also closes every open subpath for stroking.
+/// Degenerate single-point subpaths are dropped. Non-finite input is ignored
+/// defensively (validation rejects it before rendering).
 #[must_use]
 pub fn flatten_path(commands: &[PathCommand], closed: bool) -> FlattenedPath {
     let mut contours = Vec::new();
@@ -201,8 +228,31 @@ pub fn flatten_path(commands: &[PathCommand], closed: bool) -> FlattenedPath {
                             && to.x.is_finite()
                             && to.y.is_finite()
                         {
-                            for step in 1..=PATH_CUBIC_SEGMENTS {
-                                let t = step as f32 / PATH_CUBIC_SEGMENTS as f32;
+                            let mut steps: Vec<f32> = (1..=PATH_CUBIC_SEGMENTS)
+                                .map(|step| step as f32 / PATH_CUBIC_SEGMENTS as f32)
+                                .collect();
+                            steps.extend(cubic_axis_extrema(
+                                start.x,
+                                control1.x,
+                                control2.x,
+                                to.x,
+                            ));
+                            steps.extend(cubic_axis_extrema(
+                                start.y,
+                                control1.y,
+                                control2.y,
+                                to.y,
+                            ));
+                            steps.sort_by(|left, right| {
+                                left.partial_cmp(right)
+                                    .unwrap_or(std::cmp::Ordering::Equal)
+                            });
+                            let mut previous = 0.0f32;
+                            for t in steps {
+                                if t - previous <= 1.0e-4 {
+                                    continue;
+                                }
+                                previous = t;
                                 let mt = 1.0 - t;
                                 let a = mt * mt * mt;
                                 let b = 3.0 * mt * mt * t;
@@ -367,6 +417,86 @@ mod tests {
         assert_eq!(flat.contours[0].points.len(), 1 + PATH_CUBIC_SEGMENTS);
         let bounds = flat.bounds().unwrap();
         assert!((bounds.height - 7.5).abs() < 0.01, "height {}", bounds.height);
+    }
+
+    #[test]
+    fn open_cubic_repro_is_a_single_smooth_arch_with_tight_curve_bounds() {
+        let commands = vec![
+            PathCommand::MoveTo {
+                to: Vec2::new(10.0, 180.0),
+            },
+            PathCommand::CubicTo {
+                control1: Vec2::new(10.0, 20.0),
+                control2: Vec2::new(270.0, 20.0),
+                to: Vec2::new(290.0, 180.0),
+            },
+        ];
+        validate_path(&commands, &id()).unwrap();
+        let flat = flatten_path(&commands, false);
+        assert_eq!(flat.contours.len(), 1);
+        assert!(!flat.contours[0].closed);
+        let points = &flat.contours[0].points;
+        assert_eq!(points.len(), 1 + PATH_CUBIC_SEGMENTS);
+        assert_eq!(points[0], Vec2::new(10.0, 180.0));
+        assert!((points[points.len() - 1].x - 290.0).abs() < 1.0e-3);
+        assert!((points[points.len() - 1].y - 180.0).abs() < 1.0e-3);
+        for pair in points.windows(2) {
+            assert!(
+                pair[1].x > pair[0].x,
+                "flattened cubic must progress monotonically in x: {pair:?}"
+            );
+        }
+        // Control points at y=20 are not on the cubic; the true tight curve
+        // bounds peak at y=60 (t=0.5, sampled exactly) and span y=60..180.
+        let min_y = points
+            .iter()
+            .map(|point| point.y)
+            .fold(f32::INFINITY, f32::min);
+        assert!((min_y - 60.0).abs() < 1.0e-3, "min y was {min_y}");
+        assert!(points.iter().all(|point| point.y >= 59.99));
+        let bounds = flat.bounds().unwrap();
+        assert!((bounds.x - 10.0).abs() < 1.0e-3);
+        assert!((bounds.y - 60.0).abs() < 1.0e-3);
+        assert!((bounds.width - 280.0).abs() < 1.0e-3);
+        assert!((bounds.height - 120.0).abs() < 1.0e-3);
+    }
+
+    #[test]
+    fn cubic_flattening_includes_exact_interior_extrema_for_bounds() {
+        let commands = vec![
+            PathCommand::MoveTo {
+                to: Vec2::new(0.0, 0.0),
+            },
+            PathCommand::CubicTo {
+                control1: Vec2::new(0.0, 30.0),
+                control2: Vec2::new(100.0, 10.0),
+                to: Vec2::new(100.0, 0.0),
+            },
+        ];
+        let flat = flatten_path(&commands, false);
+        let points = &flat.contours[0].points;
+        // The y extremum is at t=(5-sqrt(7))/6 ~= 0.3924, between the fixed
+        // 1/16 parameter samples.
+        let t = (5.0 - 7.0f64.sqrt()) / 6.0;
+        let expected_height = (90.0 * t - 150.0 * t * t + 60.0 * t * t * t) as f32;
+        let bounds = flat.bounds().unwrap();
+        assert!((bounds.x - 0.0).abs() < 1.0e-3);
+        assert!((bounds.y - 0.0).abs() < 1.0e-3);
+        assert!((bounds.width - 100.0).abs() < 1.0e-3);
+        assert!(
+            (bounds.height - expected_height).abs() < 1.0e-3,
+            "bounds height {} != exact extremum {expected_height}",
+            bounds.height
+        );
+        let point_max_y = points
+            .iter()
+            .map(|point| point.y)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            (point_max_y - expected_height).abs() < 1.0e-3,
+            "extremum point was not included in flattened geometry: {point_max_y}"
+        );
+        assert_eq!(points.len(), 1 + PATH_CUBIC_SEGMENTS + 1);
     }
 
     #[test]

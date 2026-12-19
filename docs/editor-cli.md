@@ -102,6 +102,12 @@ ninocut project create "Demo" --session-id <ID> --json
   seconds and on explicit flush/shutdown. `session show/list` report
   `status: "watcher_dead"` if the watcher was killed. Run `session stop --id
   <ID>` (or `--session-id <ID>`) to flush and end the session.
+- Stale/unreadable session-index entries are skipped during scans. Human
+  `session list` prints `warning: skipping unavailable session ...` to stderr
+  for each one; `--json` mode (`session list --json`, `render start --json`,
+  `capture --json`) suppresses these stderr warnings so stderr stays quiet for
+  JSON pipelines while stdout remains the single JSON envelope. Genuine scan
+  errors still return a typed error envelope.
 
 ## Discovery and status
 
@@ -520,6 +526,30 @@ geometry is computed in the path's local bounds, so normalized coordinates
 keep gradient placement consistent. `--fill-rule even_odd` handles shapes whose
 winding would otherwise fill holes.
 
+**Geometry and exact bounds:** cubic segments are flattened deterministically at
+16 equal parameter steps plus any interior x/y extrema, so fills, strokes, and
+`local_bounds` cover the tight bounds of the curve itself. Control points are
+not on-curve points and do not expand bounds. The open arch
+`move_to(10,180)` + `cubic_to(10,20)-(270,20)->(290,180)` renders as one smooth
+arch with bounds `{x:10, y:60, width:280, height:120}` (peak at t=0.5, y=60;
+control y=20 lies outside the curve). `cubic_to` continues the current
+subpath; only `move_to`/`close` begin or end a subpath.
+
+**Auto-fit and pivot centering:** a path's intrinsic box is the
+`[min_x,max_x] x [min_y,max_y]` of its own raw flattened commands, not a
+shared design box. With legacy `--anchor 0,0 --position 0,0`, raw command
+coordinates render as authored and `local_bounds` starts at `(min_x,min_y)`.
+With `--anchor-mode pivot`, the intrinsic origin is normalized into the
+pivot-local box: raw point `p` maps to `p - min - anchor*size + position`, so
+raw offsets are discarded unless compensated. To keep several open paths in
+one shared coordinate space (for example 0..96 logo arcs), either use legacy
+`--anchor 0,0 --position 0,0`, or with pivot set each node's position to the
+raw coordinate of its anchor point: `position = min + anchor*size` (anchor
+`0.5,0.5` = raw bbox center; anchor `0,0` = raw bbox top-left). A path
+authored in its own 0..W/H box is centered on `position` by
+`--anchor 0.5,0.5 --anchor-mode pivot`. There is no explicit path `box`/
+`origin`/preserve-coordinates flag.
+
 ### Node masks
 
 `node mask add NODE --id MASK_ID (--shape rect|ellipse|polygon | --shape-json JSON)
@@ -547,6 +577,30 @@ winding would otherwise fill holes.
   return `invalid_argument`.
 - `node show` exposes top-level `masks` plus the full `node.masks`, and
   `node bounds` reports `mask_count`.
+- **Coordinate space:** shape coordinates (`--center`/`--radii`, rect
+  `--x/--y/--width/--height`, polygon points) and `--feather` are in
+  **node-local pixels**, the same box `node show`/`node bounds` report as
+  `local_bounds` (`[local_bounds.x, +width] x [local_bounds.y, +height]`).
+  For rect/image/text/video/html nodes `--anchor 0,0` gives `0..W x 0..H`
+  and `--anchor 0.5,0.5` gives `-W/2..W/2 x -H/2..H/2` (both anchor modes);
+  paths follow their own local bounds. Example: a 66x66 image node with
+  `--anchor 0.5,0.5 --anchor-mode pivot --position 48,48` has local bounds
+  `{-33,-33,66,66}`, so the centered circular mask is `--shape ellipse
+  --center 0,0 --radii 31,31 --feather 1.5`; using intrinsic `--center 32,32`
+  on that pivot node overlaps only the positive local quadrant and appears as
+  a rectangular clipped fragment. For 0..66 top-left coordinates use
+  `--anchor 0,0` (for example `--center 33,33 --radii 31,31`).
+- **Transform and feather semantics:** mask transform flags set
+  `mask.transform` (default identity) and are applied to the mask shape
+  through the shape-bounds anchor rule (anchor normalized against the mask
+  shape bounding box; rotation.z and scale.x/y apply; position translates),
+  then composed with the node/animation world transform, so masks follow node
+  and parent transforms. `feather` is a non-negative signed-distance band
+  width in mask-local pixels (scaled with the node transform): coverage is
+  `clamp(0.5 - d/feather, 0, 1)` for feather > 0 and `clamp(0.5 - d, 0, 1)`
+  at feather 0 (d < 0 inside). `invert` flips coverage, `opacity` multiplies
+  it, enabled masks combine in declaration order with add/subtract/intersect,
+  and masks apply before node effects.
 
 ### Adjustment layers (M34)
 
@@ -665,6 +719,25 @@ the existing effect type and preserves unspecified fields.
 `node effect remove NODE --index N`, `node effect list NODE`. Effects are
 ordered by index and serialized through the native scene model. Blur/shadow
 radius is capped at 128 target pixels with a warning when clamped.
+
+- **Leaf-only rendering:** built-in effects render on leaf content nodes
+  (rect, ellipse, path, image, text, video, mesh3d, leaf HTML). Effects on
+  group nodes (or HTML with children) are not rendered and the renderer emits
+  `unsupported_effect_on_group`; put effects on the leaf content nodes.
+  Animation channels targeting an inert group effect evaluate numerically but
+  do not change pixels.
+- **Blur is isotropic only:** native `blur` has one scalar `--radius`
+  (target pixels) applied as a symmetric three-pass box blur approximating a
+  Gaussian on both axes. It has no direction/angle/X-Y/`radius_x`/`radius_y`/
+  `length` control and cannot produce directional/horizontal motion blur.
+  Animate leaf blur with `generic.scalar:effect.<index>.radius` keyframes.
+  MainFX `directional_blur` is an official FX plugin option with its own
+  plugin/fuel limits, not native blur; FX plugin issues belong in the
+  dedicated `NinoCut-MainFX` repository.
+- **Update errors:** `node effect update` validates flags against the effect
+  actually stored at `--index` and names the index, actual type, accepted
+  flags, and valid index range on mismatch; use `node effect list` to map
+  indices to types.
 
 **HTML/CSS parse effects (`html_parse`):** these four built-in effect types are
 native renderer primitives derived from HTML/CSS filters, shadows, glows, and
@@ -1159,7 +1232,9 @@ Back curves may overshoot endpoint values.
   frames) and deterministic generated ids; inspect `animation clip list` for
   resulting ids.
 - `animation clip remove NODE CLIP`
-- `animation clip list [--node NODE]` — entries `{node, clip}`.
+- `animation clip list [NODE] [--node NODE]` — entries `{node, clip}`;
+  the optional NODE positional and `--node` are equivalent filters (passing
+  both is `invalid_argument`).
 - `animation clip show NODE CLIP`
 - `animation channel add NODE CLIP --path PROPERTY
   (--time TIME|--frame N) --value VALUE [--easing E]`

@@ -148,6 +148,55 @@ fn process_alive(pid: u32) -> bool {
 }
 
 #[test]
+fn session_list_quiets_unavailable_entries_in_json_mode_only() {
+    let store = Store::new("stale-index");
+    let live_folder = store.root.join("live");
+    std::fs::create_dir_all(&live_folder).unwrap();
+    ok(&start(&store, &live_folder, &["--id", "live-1"])).clone();
+    std::fs::write(store.sessions.join("stale-bad.json"), b"{broken").unwrap();
+    let missing = store.root.join("missing-folder");
+    let entry = serde_json::json!({
+        "schema": "ninocut.session/v3",
+        "id": "stale-missing",
+        "folder": missing,
+    });
+    std::fs::write(
+        store.sessions.join("stale-missing.json"),
+        serde_json::to_vec(&entry).unwrap(),
+    )
+    .unwrap();
+
+    let json_output = store.run_output(&["session", "list", "--json"]);
+    assert!(json_output.status.success());
+    let value = parse(&json_output);
+    assert_eq!(ok(&value)["count"], 1);
+    assert_eq!(ok(&value)["sessions"][0]["id"], "live-1");
+    let stderr = String::from_utf8_lossy(&json_output.stderr);
+    assert!(
+        !stderr.contains("skipping unavailable session"),
+        "JSON session list must stay quiet on stderr: {stderr}"
+    );
+    assert!(
+        stderr.trim().is_empty(),
+        "JSON session list wrote unexpected stderr: {stderr}"
+    );
+
+    let human = store.run_output(&["session", "list"]);
+    assert!(human.status.success());
+    let stdout = String::from_utf8_lossy(&human.stdout);
+    assert!(stdout.contains("live-1"), "human list missing session: {stdout}");
+    let stderr = String::from_utf8_lossy(&human.stderr);
+    assert!(
+        stderr.contains("warning: skipping unavailable session stale-bad"),
+        "human session list should keep stale warning: {stderr}"
+    );
+    assert!(
+        stderr.contains("warning: skipping unavailable session stale-missing"),
+        "human session list should keep stale warning: {stderr}"
+    );
+}
+
+#[test]
 fn session_start_requires_an_existing_project_folder() {
     let store = Store::new("folder-validation");
     let missing = store.root.join("does-not-exist");

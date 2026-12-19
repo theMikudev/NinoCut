@@ -1157,6 +1157,25 @@ fn animation_clip_channel_keyframe_flow() {
     ));
     assert_eq!(clip_list["count"], 1);
     assert_eq!(clip_list["clips"][0]["node"], "box");
+    assert_eq!(clip_list["node"], "box");
+    let positional_list = harness.ok(&with_project(
+        &["animation", "clip", "list", "box"],
+        &project,
+    ));
+    assert_eq!(positional_list["count"], 1);
+    assert_eq!(positional_list["node"], "box");
+    assert_eq!(positional_list["clips"][0]["clip"]["id"], "intro");
+    harness.err(
+        &with_project(&["animation", "clip", "list", "missing"], &project),
+        "not_found",
+    );
+    harness.err(
+        &with_project(
+            &["animation", "clip", "list", "box", "--node", "box"],
+            &project,
+        ),
+        "invalid_argument",
+    );
     let clip_show = harness.ok(&with_project(
         &["animation", "clip", "show", "box", "intro"],
         &project,
@@ -1837,4 +1856,48 @@ fn every_editor_command_requires_an_active_session() {
         );
     }
     let _ = project_arg;
+}
+
+#[test]
+fn render_start_json_suppresses_stale_session_warnings() {
+    let harness = Harness::new("stale-render");
+    std::fs::create_dir_all(&harness.session.sessions).expect("sessions dir");
+    std::fs::write(harness.session.sessions.join("stale-bad.json"), b"{broken")
+        .expect("write stale index");
+    let project = harness.project("QuietRender");
+    harness.ok(&with_project(
+        &[
+            "node", "create", "--kind", "rect", "--id", "box", "--size", "8,8", "--fill",
+            "#ffffff",
+        ],
+        &project,
+    ));
+    let output_path = harness.root.join("quiet.png");
+    let output = harness.raw(&with_project(
+        &[
+            "render",
+            "start",
+            "--output",
+            output_path.to_str().unwrap(),
+            "--frame",
+            "0",
+            "--backend",
+            "cpu",
+        ],
+        &project,
+    ));
+    assert!(
+        output.status.success(),
+        "render start failed\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: Value = serde_json::from_slice(&output.stdout).expect("render JSON stdout");
+    assert_eq!(value["ok"], true, "{value}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("skipping unavailable session"),
+        "JSON render start must not emit stale-session warnings to stderr: {stderr}"
+    );
+    assert!(output_path.is_file(), "render output missing");
 }

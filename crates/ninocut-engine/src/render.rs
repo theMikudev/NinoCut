@@ -5872,6 +5872,250 @@ mod tests {
         );
     }
 
+    fn gpu_render_or_skip(
+        scene: &Scene,
+        assets: &AssetMap,
+    ) -> Option<super::RenderedFrame> {
+        let renderer = match SceneRenderer::new(Backend::Gpu) {
+            Ok(renderer) => renderer,
+            Err(error) => {
+                if std::env::var("NINOCUT_REQUIRE_GPU").as_deref() == Ok("1") {
+                    panic!("NINOCUT_REQUIRE_GPU=1 requires a 2D GPU adapter: {error}");
+                }
+                eprintln!("GPU unavailable, skipping GPU parity check: {error}");
+                return None;
+            }
+        };
+        let rendered = renderer
+            .render(scene, assets, 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(rendered.backend, Backend::Gpu, "{:?}", rendered.warnings);
+        assert!(
+            !rendered
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "gpu_cpu_fallback"),
+            "2D GPU render must not fall back to CPU: {:?}",
+            rendered.warnings
+        );
+        Some(rendered)
+    }
+
+    fn assert_frames_match(left: &Frame, right: &Frame, tolerance: i16, label: &str) {
+        assert_eq!((left.width(), left.height()), (right.width(), right.height()));
+        for y in 0..left.height() {
+            for x in 0..left.width() {
+                let a = left.pixel(x, y).unwrap();
+                let b = right.pixel(x, y).unwrap();
+                for channel in 0..4 {
+                    let diff = (i16::from(a[channel]) - i16::from(b[channel])).abs();
+                    assert!(
+                        diff <= tolerance,
+                        "{label} pixel ({x},{y}) channel {channel}: cpu={a:?} gpu={b:?} diff={diff}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn open_cubic_path_renders_single_smooth_arch_on_cpu_and_gpu() {
+        use ninocut_scene::{flatten_path, PathCommand, PathFillRule};
+
+        let commands = vec![
+            PathCommand::MoveTo {
+                to: Vec2::new(10.0, 180.0),
+            },
+            PathCommand::CubicTo {
+                control1: Vec2::new(10.0, 20.0),
+                control2: Vec2::new(270.0, 20.0),
+                to: Vec2::new(290.0, 180.0),
+            },
+        ];
+        let mut scene = Scene::new(300.0, 240.0, black()).unwrap();
+        let id = NodeId::new("cubic").unwrap();
+        let mut path = Node::new(
+            id.clone(),
+            NodeKind::Path {
+                commands: commands.clone(),
+                closed: false,
+                fill_rule: PathFillRule::NonZero,
+            },
+        );
+        path.transform.position = Vec3::new(0.0, 0.0, 0.0);
+        path.transform.anchor = Vec2::new(0.0, 0.0);
+        path.material.stroke = Some(ninocut_scene::Stroke {
+            color: Color::WHITE,
+            width: 6.0,
+        });
+        scene.add_node(path).unwrap();
+        let bounds = scene.node(&id).unwrap().local_bounds();
+        assert!((bounds.x - 10.0).abs() < 1.0e-3, "bounds {bounds:?}");
+        assert!((bounds.y - 60.0).abs() < 1.0e-3, "bounds {bounds:?}");
+        assert!((bounds.width - 280.0).abs() < 1.0e-3, "bounds {bounds:?}");
+        assert!((bounds.height - 120.0).abs() < 1.0e-3, "bounds {bounds:?}");
+
+        let flattened = flatten_path(&commands, false);
+        let points = &flattened.contours[0].points;
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert!(rendered.warnings.is_empty(), "{:?}", rendered.warnings);
+        assert_eq!(rendered.backend, Backend::Cpu);
+        let frame = &rendered.frame;
+        // Every painted pixel must lie within the stroke half-width plus
+        // antialiasing of the single open cubic contour; a branching or
+        // doubled stroke would paint pixels far from this curve.
+        let mut painted = 0usize;
+        for y in 0..frame.height() {
+            for x in 0..frame.width() {
+                let pixel = frame.pixel(x, y).unwrap();
+                if pixel[0] > 0 {
+                    painted += 1;
+                    let px = x as f32 + 0.5;
+                    let py = y as f32 + 0.5;
+                    let mut nearest = f32::INFINITY;
+                    for pair in points.windows(2) {
+                        let a = pair[0];
+                        let b = pair[1];
+                        let dx = b.x - a.x;
+                        let dy = b.y - a.y;
+                        let length_squared = dx * dx + dy * dy;
+                        let t = if length_squared > 1.0e-12 {
+                            (((px - a.x) * dx + (py - a.y) * dy) / length_squared)
+                                .clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        let distance = ((px - (a.x + dx * t)).powi(2)
+                            + (py - (a.y + dy * t)).powi(2))
+                        .sqrt();
+                        nearest = nearest.min(distance);
+                    }
+                    assert!(
+                        nearest <= 4.0,
+                        "stray stroke pixel ({x},{y}) {pixel:?} at distance {nearest} from the curve"
+                    );
+                }
+            }
+        }
+        assert!(painted > 100, "arch stroke painted too few pixels: {painted}");
+        // Core samples along the arch (start, t=0.25, peak, t=0.75, end).
+        for (x, y) in [
+            (10u32, 179u32),
+            (51, 90),
+            (142, 60),
+            (237, 90),
+            (289, 179),
+        ] {
+            let pixel = frame.pixel(x, y).unwrap();
+            assert!(pixel[0] > 200, "arch sample ({x},{y}) was {pixel:?}");
+        }
+        // Interior below the arch and the control-point hull area stay empty.
+        for (x, y) in [
+            (150u32, 120u32),
+            (100, 100),
+            (150, 20),
+            (10, 40),
+            (290, 40),
+            (150, 200),
+        ] {
+            assert_eq!(
+                frame.pixel(x, y),
+                Some([0, 0, 0, 255]),
+                "unexpected paint at ({x},{y})"
+            );
+        }
+
+        if let Some(gpu) = gpu_render_or_skip(&scene, &AssetMap::new()) {
+            assert_frames_match(&rendered.frame, &gpu.frame, 8, "open cubic path");
+        }
+    }
+
+    #[test]
+    fn ellipse_mask_on_pivot_image_node_uses_node_local_pixels() {
+        use ninocut_scene::{
+            AnchorMode, ImageFit, Mask, MaskId, MaskShape,
+        };
+
+        let asset = AssetId::new("avatar").unwrap();
+        let build_scene = |center: Vec2, asset: AssetId| {
+            let mut scene = Scene::new(96.0, 96.0, black()).unwrap();
+            let id = NodeId::new("avimg").unwrap();
+            let mut node = Node::new(
+                id.clone(),
+                NodeKind::Image {
+                    asset,
+                    size: Vec2::new(66.0, 66.0),
+                    fit: ImageFit::Fill,
+                },
+            );
+            node.transform.position = Vec3::new(48.0, 48.0, 0.0);
+            node.transform.anchor = Vec2::new(0.5, 0.5);
+            node.anchor_mode = AnchorMode::Pivot;
+            let mut mask = Mask::new(
+                MaskId::new("circ").unwrap(),
+                MaskShape::Ellipse {
+                    center,
+                    radii: Vec2::new(31.0, 31.0),
+                },
+            );
+            mask.feather = 1.5;
+            node.masks.push(mask);
+            scene.add_node(node).unwrap();
+            (scene, id)
+        };
+        let (scene, id) = build_scene(Vec2::new(0.0, 0.0), asset.clone());
+        let (offset_scene, _) = build_scene(Vec2::new(32.0, 32.0), asset.clone());
+        let mut assets = AssetMap::new();
+        let _ = assets.insert_image(
+            asset,
+            Frame::filled(66, 66, Color::WHITE).unwrap(),
+        );
+        let bounds = scene.node(&id).unwrap().local_bounds();
+        assert_eq!(bounds, Rect::new(-33.0, -33.0, 66.0, 66.0));
+        let rendered = renderer()
+            .render(&scene, &assets, 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert!(rendered.warnings.is_empty(), "{:?}", rendered.warnings);
+        let frame = &rendered.frame;
+        assert!(
+            frame.pixel(48, 48).unwrap()[0] > 250,
+            "center must be visible: {:?}",
+            frame.pixel(48, 48)
+        );
+        assert!(
+            frame.pixel(48, 19).unwrap()[0] > 200,
+            "inside near the top must be visible: {:?}",
+            frame.pixel(48, 19)
+        );
+        for (x, y) in [(16u32, 16u32), (16, 79), (79, 16), (79, 79)] {
+            assert_eq!(
+                frame.pixel(x, y),
+                Some([0, 0, 0, 255]),
+                "corner ({x},{y}) must be clipped by the ellipse mask"
+            );
+        }
+        if let Some(gpu) = gpu_render_or_skip(&scene, &assets) {
+            assert_frames_match(&rendered.frame, &gpu.frame, 8, "ellipse mask image node");
+        }
+
+        // Node-local coordinates are pivot-local: center 32,32 only overlaps
+        // the positive quadrant of the [-33,33] local box, reproducing the
+        // rectangular fragment seen when intrinsic 0..66 coordinates are used
+        // on a pivot node.
+        let offset = renderer()
+            .render(&offset_scene, &assets, 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(offset.frame.pixel(48, 48), Some([0, 0, 0, 255]));
+        assert_eq!(offset.frame.pixel(30, 30), Some([0, 0, 0, 255]));
+        assert!(
+            offset.frame.pixel(70, 70).unwrap()[0] > 250,
+            "positive local quadrant remains visible: {:?}",
+            offset.frame.pixel(70, 70)
+        );
+    }
+
     #[test]
     fn glow_and_color_adjust_effects_render() {
         use ninocut_scene::Effect;
