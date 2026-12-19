@@ -84,6 +84,77 @@ fn bundled_skills_cover_every_implemented_capability() {
 }
 
 #[test]
+fn bundled_skills_and_docs_document_fuel_and_2d_motion_limits() {
+    let normalize = |text: String| {
+        text.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase()
+    };
+    let skills = normalize(bundled_skill_text());
+    for token in [
+        "200,000,000",
+        "2,000,000,000",
+        "1024",
+        "per source pixel",
+        "plugin.fuel_exhausted",
+        "no dry-run fuel estimate",
+        "304,857,600",
+        "invalid_argument",
+        "themikudev/ninocut-mainfx",
+        "motion blur",
+        "shutter",
+        "gradient.stop.<i>.color",
+        "shape/text warp",
+        "color_adjust",
+        "glow",
+    ] {
+        assert!(
+            skills.contains(token),
+            "bundled skills are missing required limitation/fuel token {token:?}"
+        );
+    }
+
+    let docs_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+    let editor_doc = normalize(
+        fs::read_to_string(docs_dir.join("editor-cli.md")).expect("read docs/editor-cli.md"),
+    );
+    for token in [
+        "plugin.fuel_exhausted",
+        "no dry-run fuel estimate",
+        "motion blur/shutter",
+        "shape/text warp",
+        "gradient.stop.<i>.color",
+        "color_adjust",
+        "glow",
+        "themikudev/ninocut-mainfx",
+    ] {
+        assert!(
+            editor_doc.contains(token),
+            "docs/editor-cli.md is missing required limitation/fuel token {token:?}"
+        );
+    }
+
+    for doc in ["plugin-development.md", "plugin-sdk.md"] {
+        let text = normalize(
+            fs::read_to_string(docs_dir.join(doc))
+                .unwrap_or_else(|error| panic!("read docs/{doc}: {error}")),
+        );
+        for token in [
+            "200,000,000",
+            "2,000,000,000",
+            "plugin.fuel_exhausted",
+            "padded scratch region",
+        ] {
+            assert!(
+                text.contains(token),
+                "docs/{doc} is missing required fuel token {token:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn help_and_capabilities_teach_discovery_and_environment() {
     let help = ninocut(&["--help"]);
     assert!(help.status.success(), "--help must succeed");

@@ -439,7 +439,12 @@ bound, so huge inputs cannot demand unbounded fuel. `EffectLimits` also has
 and defaults. `fuel_used` reports deterministic consumed fuel and
 `HostError::FuelExhausted { plugin, fuel }` reports the effective per-call
 budget. v1 uses the same bounded fuel formula; other v1 behavior is
-unchanged.
+unchanged. For node plugin-effect attachments the source dimensions are the
+node's padded scratch region at that frame (animated content bounds +
+`--padding`, clipped to the render target), so animated scale changes the
+per-pixel scaling; CLI dry-run validates attachments without executing or
+estimating fuel, and exhaustion surfaces as a render-time `invalid_argument`
+(exit 2) error reporting host code `plugin.fuel_exhausted`.
 
 ## WebAssembly ABI `ninocut.audio-effect/v1` (v3 audio plugins)
 

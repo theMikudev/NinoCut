@@ -116,15 +116,20 @@ quickstart/template `sdk/README.md` and `sdk/template/`.
   `bounds: Option<(i32, i32)>`.
 - Host limits: ABI v2 defaults memory 256 MiB, input 64 MiB, total inputs
   256 MiB, output 256 MiB, params 1 MiB, state max 1 MiB (manifest max), max
-  inputs 16, max dimension 16384,
-  fuel base 200M plus 1024 per source pixel (image) or 512 per interleaved
-  audio sample, capped at `max_fuel` 2B (configurable `fuel_per_pixel`/
-  `fuel_per_audio_sample`; 0 disables scaling); custom output dimensions are validated against max dimension
-  16384, max_output_bytes 256 MiB, width*height overflow, and manifest
-  formats/dimensions; audio adds `max_audio_samples` default 16,000,000 (valid
-  1..=64,000,000 interleaved samples), channels 1..=8, sample rate
-  8000..=192000 Hz; v1 module size 16 MiB plus memory/table/stack/trace/fuel
-  budgets.
+  inputs 16, max dimension 16384. Fuel is a deterministic per-invocation
+  wasmtime instruction budget: base `200,000,000` plus `1024` per source
+  pixel for image calls (`process`/`process_v2`) or `512` per interleaved
+  audio sample for audio calls, clamped to `max_fuel` `2,000,000,000`
+  (`EffectLimits` fields `fuel_per_pixel`/`fuel_per_audio_sample`; `0`
+  disables scaling). Formula for image calls:
+  `min(2_000_000_000, 200_000_000 + width * height * 1024)`. The CLI uses
+  `EffectLimits::default()` and exposes no flag to inspect or raise a
+  per-effect fuel budget. Custom output dimensions are validated against max
+  dimension 16384, max_output_bytes 256 MiB, width*height overflow, and
+  manifest formats/dimensions; audio adds `max_audio_samples` default
+  16,000,000 (valid 1..=64,000,000 interleaved samples), channels 1..=8,
+  sample rate 8000..=192000 Hz; v1 module size 16 MiB plus
+  memory/table/stack/trace/fuel budgets.
 - After copying output the host calls `dealloc` in reverse allocation order:
   v1 frees output, parameters, input; v2 image allocates context, params (if
   any), source, extra inputs in manifest order, state (if `state_bytes > 0`),
@@ -336,6 +341,55 @@ Payloads include `project`, `session`, `node`, `plugin_effects`, `count`,
 and for add/update/remove `index` + `plugin_effect`. `node show/list/query`
 include `plugin_effects`; `node query --has-effects true` matches built-in or
 plugin effects. Official MainFX/glow plugins are not bundled.
+
+**Host WASM fuel budget (how node bounds, `--padding`, and animated scale
+affect it):**
+
+- **Defaults (verified in `crates/ninocut-plugins/src/wasm/abi.rs`):** each
+  image invocation gets a deterministic fuel budget
+  `min(2_000_000_000, 200_000_000 + width * height * 1024)` where
+  `width * height` is the source pixel count passed to the plugin; audio
+  calls use `min(2_000_000_000, 200_000_000 + interleaved_samples * 512)`.
+  Fuel is wasmtime instruction accounting, not wall-clock time. The CLI uses
+  `EffectLimits::default()`; there is no CLI/manifest option to inspect or
+  raise the budget.
+- **Node plugin effects:** the plugin receives the node's bounded scratch
+  region in target pixels for the current frame: content bounds after the
+  node's animated transform (so animated `scale`/`position`/`size` change
+  the region dimensions) expanded by `--padding` (`0..=1024`, rounded up to
+  whole pixels, clipped to the render target). Padding and a larger animated
+  scale therefore increase the allowed fuel (1024 per region pixel, up to the
+  2B cap) but also increase plugin work; a blur kernel can grow faster than
+  that allowance. Example: a 240x240 node at 1.0x scale with `--padding 40`
+  has a roughly 320x320 = 102,400 px region -> effective budget
+  `200,000,000 + 102,400 * 1024 = 304,857,600`; a full 1920x1080 frame
+  reaches the `2,000,000,000` cap.
+- **No dry-run fuel estimate:** `--dry-run`, render, capture, inspect, and
+  HTML export load and validate enabled attachments (installed/enabled image
+  plugin, ABI, media, initial params at frame 0, padding range) but do not
+  execute the plugin per frame and do not estimate or reserve fuel; there is
+  no preflight warning for fuel exhaustion. The global `--effect-plugin`
+  post-effect behaves the same way at render time.
+- **Failure class:** exhaustion is detected only when a frame executes (often
+  the frame where an animated node reaches its largest scale, or where
+  padding makes the region large). The host returns
+  `HostError::FuelExhausted` (host error code `plugin.fuel_exhausted`) with
+  message `plugin <id> exhausted its fuel budget of <effective budget>`;
+  the CLI surfaces it as a render error with `invalid_argument` (exit code
+  2) naming the node, plugin, and attachment index, e.g.
+  `render error: node <node> plugin effect <id> (index 0) failed:
+  plugin <id> exhausted its fuel budget of <N>`.
+- **Mitigation and ownership:** keep `--padding` at the kernel's real reach,
+  reduce blur radius/kernel work, keep the animated node region smaller
+  (avoid large scale-ups of blurred nodes or split content), and use the
+  built-in `node effect add --type blur` when its look is acceptable
+  (`--radius PX`, bounded CPU blur). Test representative frames at the
+  largest animated scale/size with `capture --frame N` before rendering a
+  range; `--split` does not reduce per-frame per-node fuel. Fuel exhaustion
+  in official MainFX plugins (for example `gaussian_blur`) is an FX plugin
+  implementation/efficiency issue outside the NinoCut repository: report it
+  in the dedicated `theMikudev/NinoCut-MainFX` repository; NinoCut enforces
+  the sandbox budget deterministically and does not raise it.
 
 **Render audio effect plugins:** `render start` also accepts
 `--audio-effect-plugin ID` plus `--audio-effect-params JSON` and
@@ -929,6 +983,7 @@ Multi-effect suite (for example official `theMikudev/NinoCut-MainFX`):
 | suite release missing asset | Chosen tag lacks the suite entry's `.wasm`/`.ncx` asset; attach it, pick a containing tag, or use `latest` on update to pick the newest release containing it. |
 | want official effects (glow, drop shadow, ...) | Not bundled. Run `ninocut plugin install-official --dry-run --json` for counts/size, then `ninocut plugin install-official --json`, or install one via `plugin marketplace-install NinoCut-MainFX --plugin ID`. |
 | params JSON rejected | Use declared typed names/values, keyframes for animatable params, a declared preset, or legacy hex blob. |
+| `plugin.fuel_exhausted` during render | There is no dry-run fuel estimate; see "Host WASM fuel budget" above. Reduce node region/padding/scale/blur or use built-in `node effect add --type blur`; FX plugin efficiency issues go to the dedicated `theMikudev/NinoCut-MainFX` repository. |
 
 ## Hard rules
 
