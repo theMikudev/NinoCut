@@ -40,6 +40,14 @@ may contain breaking changes.
   failures/API 404/403 fall back to local cache/backoff while a missing cache
   keeps the typed refresh error; explicit `marketplace-refresh` stays
   honest. Deterministic schedule/mock-server/CLI tests added.
+- **M35 raw H.264 Annex-B:** `encode_h264_annexb`/`decode_h264_annexb`
+  reuse the pure-Rust H.264 Constrained Baseline adapter with SPS/PPS and VUI
+  timing, odd-dimension SEI (`NINOCUT-H264DIM1`), hardware dispatch/fallback,
+  100k frames/16,384 side/2M NALs/1 GiB bounds; probe label `h264` with
+  dimensions/fps/frame-count; `codec h264 <frames> <out.h264>` (rejects audio
+  flags), `codec frames` raw H.264 input, `codec probe`, capabilities entry,
+  and `.h264` engine video asset support. Branch CI `50424935184` Linux+Windows
+  green.
 - **M35 AIFF/AIFC PCM and BMP images:** pure-Rust AIFF/AIFC decode/encode
   for PCM 8/16/24/32-bit, 1-8 channels, 8-192 kHz with exact 80-bit extended
   sample-rate encoding and `NONE`/`sowt` AIFC compression; probe labels

@@ -1458,9 +1458,10 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   hardware not wired).
 
 **Suggested phases**
-1. HEVC-in-MP4/MOV (`hvc1`/`hvcC`) using existing pure-Rust HEVC codec;
-   AIFF/AIFC PCM; BMP still images; raw H.264 Annex-B I/O; add probe/CLI/
-   asset/render support and tests.
+1. **Implemented (M35 phase 1):** HEVC-in-MP4/MOV (`hvc1`/`hvcC`, branch CI
+   50413941541), AIFF/AIFC PCM + BMP still images (branch CI 50420980687), raw
+   H.264 Annex-B I/O + `.h264` assets (branch CI 50424935184); probe/CLI/
+   asset/render support and tests included.
 2. OpenEXR/TIFF/AVIF/HEIF/TGA/ICO HDR and animation image support (chosen
    pure-Rust maintained crates, license check, Cargo.lock via CI) for M34
    compositing; ALAC/Caf/AC-3/Ogg FLAC containers.
