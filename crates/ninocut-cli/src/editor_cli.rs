@@ -221,7 +221,7 @@ pub struct NodeEditArgs {
     /// Structured fill gradient kind: linear or radial.
     #[arg(long, value_name = "KIND")]
     pub fill_gradient_kind: Option<String>,
-    /// Structured linear fill gradient angle in degrees (CSS convention).
+    /// Structured linear fill gradient angle in degrees (CSS convention); applies only to linear gradients (radial gradients reject it).
     #[arg(long, value_name = "DEGREES", allow_hyphen_values = true)]
     pub fill_gradient_angle: Option<f32>,
     /// Structured radial fill gradient shape: circle or ellipse.
@@ -243,7 +243,7 @@ pub struct NodeEditArgs {
     /// Structured stroke gradient kind: linear or radial.
     #[arg(long, value_name = "KIND")]
     pub stroke_gradient_kind: Option<String>,
-    /// Structured linear stroke gradient angle in degrees.
+    /// Structured linear stroke gradient angle in degrees; applies only to linear gradients (radial gradients reject it).
     #[arg(long, value_name = "DEGREES", allow_hyphen_values = true)]
     pub stroke_gradient_angle: Option<f32>,
     /// Structured radial stroke gradient shape: circle or ellipse.
@@ -259,7 +259,7 @@ pub struct NodeEditArgs {
     #[arg(long = "stroke-gradient-stop", value_name = "COLOR[@POSITION]")]
     pub stroke_gradient_stops: Vec<String>,
 
-    /// Path commands as a JSON array (move_to/line_to/cubic_to/close).
+    /// Path commands as a JSON array (move_to/line_to/cubic_to/close); points are normalized to the path's own raw bounding box (minimum offset discarded in pivot mode, bbox centered on anchor).
     #[arg(long, value_name = "JSON")]
     pub commands: Option<String>,
     /// Read path commands JSON from a UTF-8 file (size-limited; contained in the active session folder).
@@ -351,7 +351,7 @@ impl NodeEditArgs {
 pub enum NodeCommand {
     /// Create a scene node of any existing kind.
     Create {
-        /// Node kind: group, rect, ellipse, image, text, video, html, or mesh3d.
+        /// Node kind: group, rect, ellipse, image, text, video, html, mesh3d, or path.
         #[arg(long, value_name = "KIND")]
         kind: String,
         /// Stable node id.
@@ -723,11 +723,11 @@ impl NodeMaskCommand {
 /// Node effect subcommands.
 #[derive(Debug, Subcommand)]
 pub enum NodeEffectCommand {
-    /// Append a Blur or Shadow effect to a node.
+    /// Append a blur, shadow, color_adjust, or glow effect to a node.
     Add {
         /// Target node id.
         node: String,
-        /// Effect type: blur or shadow.
+        /// Effect type: blur, shadow, color_adjust, or glow.
         #[arg(long = "type", value_name = "TYPE")]
         effect_type: String,
         /// Blur radius (blur effect).

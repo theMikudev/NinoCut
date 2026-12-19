@@ -802,7 +802,9 @@ fn gradient_from_fields(
             if angle.is_some() {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
-                    format!("{label} radial gradients do not accept an angle"),
+                    format!(
+                        "{label} radial gradients do not accept an angle; --{label}-angle applies only to linear gradients"
+                    ),
                 ));
             }
             let radial_shape = match shape.map(str::trim).unwrap_or("circle").to_ascii_lowercase().as_str() {

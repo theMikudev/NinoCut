@@ -49,12 +49,16 @@ px=200, ax=0.5 gives legacy x=[100,200] but pivot x=[150,250]. So:
 ninocut node create --kind rect --id card --size 320,180 --position 540,960 --anchor 0.5,0.5 --anchor-mode pivot --fill "#1d3557" --corner-radius 18 --session-id <ID> --json
 ```
 
-- **Paths**: normalize points to the 0..W/H box (e.g. 0..200 for a 200×200
-  path). Commands are `move_to`, `line_to`, `cubic_to`
-  (`control1`,`control2`,`to`), `close`; polygons/stars are move/line
-  sequences. Fill rule JSON accepts `non_zero`/`nonzero`/`non-zero` and
-  `even_odd`/`evenodd`/`even-odd` (canonical output `non_zero`/`even_odd`).
-  Paths support native gradients, filled or stroked.
+- **Paths**: geometry is normalized to the path's own raw flattened bbox
+  (in `--anchor-mode pivot` the raw min offset is discarded and the bbox is
+  centered/anchored on `--position`; for shared design coordinates set
+  `--position` manually from each path's bbox). Commands are `move_to`,
+  `line_to`, `cubic_to` (`control1`,`control2`,`to`), `close`; polygons/stars
+  are move/line sequences. Fill rule JSON accepts `non_zero`/`nonzero`/`non-zero`
+  and `even_odd`/`evenodd`/`even-odd` (canonical output `non_zero`/`even_odd`).
+  Paths support native gradients, filled or stroked; radial gradients reject
+  `--fill-gradient-angle`/`--stroke-gradient-angle` (linear only). See the
+  `editor-cli` skill for positioning formulas.
 - **Text**: `--box-size auto` (also omitted or `--clear-box`) measures laid-out
   text honoring `--max-width` and renders into the measured box; `node bounds`
   reports real measured bounds. Fixed `--box-size W,H` clips and can emit

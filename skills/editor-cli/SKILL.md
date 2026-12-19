@@ -216,9 +216,13 @@ deliverables.
 - **Keyframes are clip-relative**: strictly increasing, `<= clip duration`;
   out-of-range errors name the channel/time/duration. Extend the clip with
   `animation clip update --duration-frames N` instead of recreating it.
-- **Path normalization**: author path points inside the `0..W/H` box; fill
-  rules canonicalize to `non_zero`/`even_odd` (aliases accepted). Use
-  `--anchor-mode pivot --anchor 0.5,0.5` for centered path pivots.
+- **Path normalization**: path points are normalized to the path's own raw
+  flattened bbox, not a shared 0..W/H design box; pivot mode discards the raw
+  minimum offset and centers the bbox on `--position` per `--anchor` (use
+  `--anchor-mode pivot --anchor 0.5,0.5` for centered path pivots). Positioning
+  paths from a shared design box requires setting `--position` manually per
+  path (see Vector paths). Fill rules canonicalize to `non_zero`/`even_odd`
+  (aliases accepted).
 - **Fixed box clipping**: omitted/`auto` `box_size` measures text; fixed
   `--box-size W,H` clips and emits `text_truncated`. Check `font list` and
   `text measure` before authoring.
@@ -400,7 +404,7 @@ ones.
 | `video` | `--asset ID`, `--size W,H`, `--source-in/--source-in-frame`, `--source-out/--source-out-frame` / `--clear-source-out`, `--speed`, `--volume`, `--looped BOOL` |
 | `html` | `--markup HTML` or `--markup-file FILE`, `--size W,H` |
 | `mesh3d` | `--asset ID`, optional `--size W,H` / `--clear-size` |
-| `path` | `--commands JSON` or `--commands-file FILE`, `--closed BOOL`, `--fill-rule RULE` |
+| `path` | `--commands JSON` or `--commands-file FILE`, `--closed BOOL`, `--fill-rule RULE`; geometry normalized to its own raw bbox (see Vector paths) |
 
 Common fields: `--name`, `--position x,y[,z]`, `--rotation x,y[,z]`
 (degrees), `--scale x,y[,z]`, `--anchor x,y`, `--anchor-mode legacy|pivot`,
@@ -421,6 +425,10 @@ Material:
   repeatable `--fill-gradient-stop #color[@position]`; `--clear-fill-gradient`.
 - Gradient stroke similarly with `--stroke-gradient*` and
   `--stroke-gradient-width PX`; `--clear-stroke-gradient`.
+- Linear gradients accept `--fill-gradient-angle`/`--stroke-gradient-angle`
+  (CSS convention) and reject shape/center flags. Radial gradients accept
+  shape/center and **reject the angle flag** with `invalid_argument`: omit
+  `--fill-gradient-angle`/`--stroke-gradient-angle` for radial gradients.
 - Setting a gradient fill/stroke **automatically clears** the conflicting solid
   paint on that slot when the solid was not explicitly passed in the same
   command. Explicitly passing both a solid and its gradient (e.g. `--fill` plus
@@ -770,7 +778,7 @@ ninocut text measure --content "Long paragraph..." --font-size 32 --box-size 400
   renderer warnings map the last two to code `text_truncated`. It never
   rasterizes or writes files.
 
-### Vector paths: normalized box, fill-rule aliases, gradients
+### Vector paths: bbox normalization, fill-rule aliases, gradients
 
 ```pwsh
 ninocut node create --kind path --id diamond --anchor 0.5,0.5 --anchor-mode pivot --position 540,500 `
@@ -782,18 +790,38 @@ ninocut node create --kind path --id diamond --anchor 0.5,0.5 --anchor-mode pivo
   to}`, `close`. The path must start with `move_to` and contain at least one
   line or cubic command. Polygons/stars are `move_to` + `line_to` sequences +
   `close`. `--commands-file` must be UTF-8 inside the session folder.
-- **Normalize path points into a 0..W/H box** (for example a 200×200 path uses
-  coordinates in `[0,200]`). That makes bounds/pivot predictable: with
-  `--anchor 0.5,0.5 --anchor-mode pivot`, `position` is the box center. A star
-  is the same move/line/close sequence alternating outer and inner points in the
-  0..200 box. Local/world bounds follow the deterministically flattened path.
+- **Path normalization**: points are normalized to the path's **own raw
+  flattened bounding box** (max x/y minus min x/y), not to an inferred shared
+  `0..W/H` design box. That raw bbox size becomes the node's intrinsic
+  `width,height`; the raw minimum offset is **not** preserved as a placement
+  offset in pivot mode. With `--anchor-mode pivot`, local bounds are
+  `[-anchor.x*W, -anchor.y*H, W, H]` (so `node bounds` starts at the anchor
+  offset, `0,0` for `--anchor 0,0`), geometry is shifted to match, and the bbox
+  is anchored/centered on `--position`: `--anchor 0.5,0.5 --position X,Y` puts
+  the flattened bbox center at `X,Y`. A star authored in `[0,200]` is still
+  predictable (its bbox is 0..200), but a polygon spanning x 300..1920,
+  y 60..1080 has bbox 1620×1020 and shifts its min to the pivot origin.
+- **Positioning paths from a shared design box**: to keep raw design
+  coordinates, set `position = design_origin + bbox_min + anchor*(W,H)`
+  (`design_origin` is usually `0,0`). Example: the polygon spanning x 300..1920,
+  y 60..1080 with `--anchor 0.5,0.5 --anchor-mode pivot --position 1110,570`
+  (300+810, 60+510) renders at its original coordinates; with `--anchor 0,0`
+  use `--position 300,60`. In legacy mode (default) local bounds keep the raw
+  bbox origin shifted by `-anchor*size` and the legacy double-anchor placement
+  applies; `--anchor 0,0 --position 0,0` keeps raw coordinates (no pivot
+  centering). Multiple paths sharing one coordinate system are normalized
+  independently, so their relative offsets are lost unless each node's
+  `--position` is computed manually from its own bbox (or each path is authored
+  around its own bbox and positioned explicitly). Local/world bounds follow the
+  deterministically flattened path.
 - **Fill rule**: scene JSON accepts `non_zero`, `nonzero`, `non-zero` for
   NonZero and `even_odd`, `evenodd`, `even-odd` for EvenOdd; serialized output
   is canonical `non_zero`/`even_odd`. CLI `--fill-rule nonzero|even_odd` also
   accepts the aliases.
 - **Gradient note**: path fills/strokes support the same native gradient flags as
   shapes (`--fill-gradient*`, `--stroke-gradient*`); gradients are computed in
-  the path's local bounds, so author normalized coordinates consistently.
+  the path's local bounds. Radial gradients reject the angle flag (see
+  Material above).
 
 ## 4. Animation: values, easing, property paths, clips, modifiers
 
@@ -1737,7 +1765,10 @@ failure and removes incomplete output.
   when swapping deliberately.
 - **Path fill rule alias rejected** → use `non_zero`/`even_odd` in JSON (aliases
   `nonzero`/`non-zero` and `evenodd`/`even-odd` accepted); output canonicalizes.
-  Normalize path points to 0..W/H for predictable bounds/pivot.
+  Path points are normalized to their own raw bbox; in pivot mode the min
+  offset is discarded and the bbox is anchored at `--position`. For shared
+  design coordinates, compute each path's `--position` from its bbox
+  (`bbox_min + anchor*size`).
 - **Keyframe out of range** → keyframes are clip-relative and must be `<= clip
   duration`; run `animation clip update NODE CLIP --duration-frames N` to extend
   the clip or move the keyframe with `animation keyframe update`.

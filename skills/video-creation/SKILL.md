@@ -134,10 +134,14 @@ containers and all animated GIF/WebP frames.
   `NINOCUT_FONTS=<dir>` excludes user fonts (loads that directory + embedded
   fallback). Read `missing_font` / `missing_glyph` warnings; pin fonts for
   deterministic renders; check `status --json` fonts.
-- Paths: normalize points to the 0..W/H box; fill-rule JSON accepts
-  `non_zero`/`nonzero`/`non-zero` and `even_odd`/`evenodd`/`even-odd`
-  (canonical output `non_zero`/`even_odd`). Gradients auto-clear conflicting
-  solid paint unless both are explicitly passed (then error).
+- Paths: geometry is normalized to each path's own raw bbox (pivot mode
+  discards the min offset and anchors the bbox at `--position`; shared design
+  coordinates need manual `--position` per path—see `editor-cli` skill).
+  Fill-rule JSON accepts `non_zero`/`nonzero`/`non-zero` and
+  `even_odd`/`evenodd`/`even-odd` (canonical output `non_zero`/`even_odd`).
+  Radial gradients reject gradient angle flags (linear only). Gradients
+  auto-clear conflicting solid paint unless both are explicitly passed (then
+  error).
 - Remember linear light: white at opacity 0.2 over black looks ≈ #7c7c7c (~50%
   sRGB), not 20%; use explicit dark hex fills for dark grays.
 
