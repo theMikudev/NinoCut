@@ -573,15 +573,140 @@ fn entry_size_limit(name: &str) -> u64 {
     }
 }
 
+fn read_le_u16(bytes: &[u8], offset: usize) -> Option<u16> {
+    let slice = bytes.get(offset..offset.checked_add(2)?)?;
+    Some(u16::from_le_bytes([slice[0], slice[1]]))
+}
+
+fn read_le_u32(bytes: &[u8], offset: usize) -> Option<u32> {
+    let slice = bytes.get(offset..offset.checked_add(4)?)?;
+    Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+/// Preflights the raw ZIP central directory before the zip crate deduplicates
+/// entries by name. This enforces the entry cap, strict UTF-8 safe names,
+/// duplicate/case-collision rejection, and encrypted-entry rejection on the
+/// authoritative central directory records.
+fn preflight_zip_directory(bytes: &[u8]) -> PluginResult<usize> {
+    if bytes.len() < 22 {
+        return Err(PluginError::invalid(
+            "invalid .ncx ZIP archive: missing end of central directory",
+        ));
+    }
+    let search_start = bytes.len().saturating_sub(22 + 0xffff);
+    let mut eocd = None;
+    for index in (search_start..=bytes.len() - 22).rev() {
+        if &bytes[index..index + 4] == b"PK\x05\x06" {
+            let comment_len =
+                read_le_u16(bytes, index + 20).unwrap_or(0) as usize;
+            if index + 22 + comment_len == bytes.len() {
+                eocd = Some(index);
+                break;
+            }
+        }
+    }
+    let eocd = eocd.ok_or_else(|| {
+        PluginError::invalid("invalid .ncx ZIP archive: missing end of central directory")
+    })?;
+    let disk_number = read_le_u16(bytes, eocd + 4).unwrap_or(0);
+    let cd_disk = read_le_u16(bytes, eocd + 6).unwrap_or(0);
+    let entries_disk = read_le_u16(bytes, eocd + 8).unwrap_or(0);
+    let entries_total = read_le_u16(bytes, eocd + 10).unwrap_or(0);
+    let cd_size = read_le_u32(bytes, eocd + 12).unwrap_or(0) as usize;
+    let cd_offset = read_le_u32(bytes, eocd + 16).unwrap_or(0) as usize;
+    if disk_number != 0 || cd_disk != 0 || entries_disk != entries_total {
+        return Err(PluginError::UnsafePackage(
+            "multi-disk .ncx ZIP archives are not supported".to_string(),
+        ));
+    }
+    if entries_total == 0xffff || cd_offset == 0xffff_ffff || cd_size == 0xffff_ffff {
+        return Err(PluginError::PackageLimit(
+            "ZIP64 .ncx archives are not supported".to_string(),
+        ));
+    }
+    let entry_count = entries_total as usize;
+    if entry_count > MAX_NCX_ENTRIES {
+        return Err(PluginError::PackageLimit(format!(
+            ".ncx archive has {entry_count} entries, above the {MAX_NCX_ENTRIES} entry limit"
+        )));
+    }
+    let cd_end = cd_offset.checked_add(cd_size).ok_or_else(|| {
+        PluginError::invalid("invalid .ncx ZIP archive: central directory size overflow")
+    })?;
+    if cd_end != eocd {
+        return Err(PluginError::invalid(
+            "invalid .ncx ZIP archive: central directory bounds do not match EOCD",
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    let mut pos = cd_offset;
+    for _ in 0..entry_count {
+        let header_end = pos.checked_add(46).ok_or_else(|| {
+            PluginError::invalid("invalid .ncx ZIP archive: central directory overflow")
+        })?;
+        if header_end > cd_end || &bytes[pos..pos + 4] != b"PK\x01\x02" {
+            return Err(PluginError::invalid(
+                "invalid .ncx ZIP archive: malformed central directory entry",
+            ));
+        }
+        let flags = read_le_u16(bytes, pos + 8).unwrap_or(0);
+        if flags & 0x0001 != 0 {
+            return Err(PluginError::UnsafePackage(
+                ".ncx ZIP entry is encrypted".to_string(),
+            ));
+        }
+        let name_len = read_le_u16(bytes, pos + 28).unwrap_or(0) as usize;
+        let extra_len = read_le_u16(bytes, pos + 30).unwrap_or(0) as usize;
+        let comment_len = read_le_u16(bytes, pos + 32).unwrap_or(0) as usize;
+        let name_start = header_end;
+        let name_end = name_start.checked_add(name_len).ok_or_else(|| {
+            PluginError::invalid("invalid .ncx ZIP archive: entry name overflow")
+        })?;
+        let record_len = 46usize
+            .checked_add(name_len)
+            .and_then(|value| value.checked_add(extra_len))
+            .and_then(|value| value.checked_add(comment_len))
+            .ok_or_else(|| {
+                PluginError::invalid("invalid .ncx ZIP archive: central directory overflow")
+            })?;
+        let next_pos = pos.checked_add(record_len).ok_or_else(|| {
+            PluginError::invalid("invalid .ncx ZIP archive: central directory overflow")
+        })?;
+        if name_end > cd_end || next_pos > cd_end {
+            return Err(PluginError::invalid(
+                "invalid .ncx ZIP archive: central directory entry out of bounds",
+            ));
+        }
+        let name = std::str::from_utf8(&bytes[name_start..name_end]).map_err(|error| {
+            PluginError::UnsafePackage(format!(
+                ".ncx entry name is not valid UTF-8: {error}"
+            ))
+        })?;
+        validate_ncx_path(name)?;
+        if !seen.insert(name.to_ascii_lowercase()) {
+            return Err(PluginError::UnsafePackage(format!(
+                ".ncx archive contains duplicate entry `{name}`"
+            )));
+        }
+        pos = next_pos;
+    }
+    if pos != cd_end {
+        return Err(PluginError::invalid(
+            "invalid .ncx ZIP archive: trailing central directory data",
+        ));
+    }
+    Ok(entry_count)
+}
+
 fn read_zip_entries(bytes: &[u8]) -> PluginResult<BTreeMap<String, Vec<u8>>> {
+    let expected_entries = preflight_zip_directory(bytes)?;
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|error| {
         PluginError::invalid(format!("invalid .ncx ZIP archive: {error}"))
     })?;
-    if archive.len() > MAX_NCX_ENTRIES {
-        return Err(PluginError::PackageLimit(format!(
-            ".ncx archive has {} entries, above the {MAX_NCX_ENTRIES} entry limit",
-            archive.len()
-        )));
+    if archive.len() > MAX_NCX_ENTRIES || archive.len() != expected_entries {
+        return Err(PluginError::UnsafePackage(
+            ".ncx archive contains duplicate or unsupported entries".to_string(),
+        ));
     }
     let mut entries: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut seen_casefold = BTreeSet::new();

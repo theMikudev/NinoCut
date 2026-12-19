@@ -210,6 +210,30 @@ fn duplicate_entry_zip(bytes: Vec<u8>, target: &str) -> Vec<u8> {
     out
 }
 
+fn mark_entry_symlink(mut bytes: Vec<u8>, target: &str) -> Vec<u8> {
+    let eocd = (0..bytes.len().saturating_sub(21))
+        .rev()
+        .find(|&index| &bytes[index..index + 4] == b"PK\x05\x06")
+        .expect("EOCD");
+    let entry_count = read_u16(&bytes, eocd + 10) as usize;
+    let cd_offset = read_u32(&bytes, eocd + 16) as usize;
+    let mut pos = cd_offset;
+    for _ in 0..entry_count {
+        let name_len = read_u16(&bytes, pos + 28) as usize;
+        let extra_len = read_u16(&bytes, pos + 30) as usize;
+        let comment_len = read_u16(&bytes, pos + 32) as usize;
+        let name = std::str::from_utf8(&bytes[pos + 46..pos + 46 + name_len]).unwrap();
+        if name == target {
+            bytes[pos + 4..pos + 6].copy_from_slice(&0x0314u16.to_le_bytes());
+            bytes[pos + 38..pos + 42]
+                .copy_from_slice(&((0o120777u32) << 16).to_le_bytes());
+            return bytes;
+        }
+        pos += 46 + name_len + extra_len + comment_len;
+    }
+    panic!("target entry not found: {target}");
+}
+
 fn write_package(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
     let path = dir.join(name);
     std::fs::write(&path, bytes).unwrap();
@@ -538,17 +562,12 @@ fn rejects_unsafe_malicious_and_oversized_packages() {
         "plugin.package_unsafe"
     );
 
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let symlink_options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Stored)
-        .unix_permissions(0o120777);
-    for (name, data) in valid_entries(&manifest, "1.0.0", WASM, true) {
-        writer.start_file(name, dir_option_copy()).unwrap();
-        writer.write_all(&data).unwrap();
-    }
-    writer.start_file("assets/link", symlink_options).unwrap();
-    writer.write_all(b"target").unwrap();
-    let bytes = writer.finish().unwrap().into_inner();
+    let mut entries = valid_entries(&manifest, "1.0.0", WASM, true);
+    entries.insert("assets/link".to_string(), b"target".to_vec());
+    let bytes = mark_entry_symlink(
+        zip_bytes(entries.into_iter().collect()),
+        "assets/link",
+    );
     let error = NcxPackage::from_bytes(&bytes).unwrap_err();
     assert_eq!(error.code(), "plugin.package_unsafe");
 
@@ -668,10 +687,6 @@ fn rejects_unsafe_malicious_and_oversized_packages() {
     assert!(registry.list().unwrap().is_empty());
 
     let _ = std::fs::remove_dir_all(root);
-}
-
-fn dir_option_copy() -> zip::write::SimpleFileOptions {
-    zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)
 }
 
 #[test]
