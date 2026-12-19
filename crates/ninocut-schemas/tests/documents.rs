@@ -996,8 +996,8 @@ fn plugin_ncx_package_documents_validate() {
         "plugin": plugin,
         "effect_wasm": {
             "size": 8,
-            "blake3": "ab".repeat(64),
-            "sha256": "cd".repeat(64)
+            "blake3": "a".repeat(64),
+            "sha256": "b".repeat(64)
         }
     });
     validate("plugin-ncx", &document);
