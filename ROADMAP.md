@@ -1405,7 +1405,7 @@ provenance and atomic update/rollback). Remaining limits: direct URL `.ncx`
 install, signatures/trust keys, assets CLI command, ZIP64/multi-disk, v2
 skills.
 
-### M34 - After Effects-style compositing for layers and effects (planned direction)
+### M34 - After Effects-style compositing for layers and effects (mandatory next-release scope; in progress)
 
 User direction (2026-12-19): NinoCut remains a video editor, but its core
 editing model should move from a Premiere-style timeline editor toward an
@@ -1468,11 +1468,22 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   decode, uncompressed/RLE encode; ICO multi-entry PNG/DIB decode, PNG ICO
   encode; still assets), **Radiance HDR (`.hdr`/`.pic` RGBE/XYZE + RLE) and
   ICNS implemented** (PNG/legacy entries, deterministic selection, PNG ICNS
-  encode 16..1024; branch CI 50460441939), AVIF/HEIF still+animation,
+  encode 16..1024; branch CI 50460441939), **AVIF still images implemented**
+  (branch CI 50500625038; 8-bit 4:2:0 + I400 alpha, BT.709/601, rav1e still
+  encode, no new deps; `avis`/HEIF/HEIC/10-bit remain), HEIF/HEIC,
   PNG/JPEG HDR or 16-bit variants, KTX2/DDS.
 - Existing documented codec limits remain (HEVC Main 8-bit, AV1/VP8 8-bit
   4:2:0, alpha rules, hardware-only Windows MF H.264/HEVC; AV1/VP9/audio
   hardware not wired).
+
+**M34 implementation status (must be included in next release, user decision 2026-12-19):**
+- Adjustment layers implemented (branch CI 50498014662; `Node.adjustment`
+  childless group scope wrapping, CLI/schemas/ADR 0040).
+- Track mattes implemented (branch CI 50499197687; alpha/luma/inverted,
+  CPU+GPU WGSL matte pipeline, CLI/schemas/ADR 0042).
+- Precompositions in progress; expressions/controllers, motion blur/shutter,
+  time remapping and layer styles remain M34 follow-up increments for the
+  release cycle.
 
 **Suggested phases**
 1. **Implemented (M35 phase 1 + part of phase 2):** HEVC-in-MP4/MOV
@@ -1481,7 +1492,8 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
    50424935184), TGA + ICO images (branch CI 50434285362), TIFF + OpenEXR HDR
    images (branch CI 50444548691), CAF PCM + extended WAV float/RF64/
    extensible (branch CI 50445818264), Radiance HDR + ICNS images (branch CI
-   50460441939); probe/CLI/asset/render support and tests included.
+   50460441939), AVIF still images (branch CI 50500625038); probe/CLI/asset/
+   render support and tests included.
 2. AVIF/HEIF HDR and animation image support, PNG/JPEG HDR/16-bit, KTX2/DDS;
    ALAC/AC-3/Ogg FLAC containers (remaining audio/codec crates with license
    checks and CI-generated lockfiles).

@@ -45,6 +45,26 @@ may contain breaking changes.
   failures/API 404/403 fall back to local cache/backoff while a missing cache
   keeps the typed refresh error; explicit `marketplace-refresh` stays
   honest. Deterministic schedule/mock-server/CLI tests added.
+- **M35 AVIF still images:** pure-Rust AVIF ISO BMFF decode/encode using
+  existing rav1d/rav1e with no new dependencies/lockfile changes: single
+  primary `av01` item 8-bit 4:2:0 (BT.709/BT.601 limited/full per colr nclx)
+  plus optional alpha auxiliary I400 item; bounded `meta`/`iloc`/`iinf`/
+  `iprp`/`ipco`/`ipma`/`av1C`/`auxC` validation; deterministic rav1e still
+  encode with optional alpha and quality 1..=100; probe label `avif`,
+  `codec convert` source/target `.avif` with `--quality`, `codec frames`,
+  capabilities entry, still-image asset `image_avif`. Animated `avis`,
+  HEIF/HEIC, 10-bit/HDR, grid/iovl, ICC profiles remain unsupported. Temp CI
+  `50500625038` Linux+Windows green.
+- **M34 adjustment layers and track mattes (compositing):** `Node.adjustment`
+  on childless groups wraps accumulated lower siblings in each scope into an
+  offscreen group carrying native/plugin effects, masks, opacity and blend
+  (CPU/GPU parity, CLI `node create/update --adjustment`, schemas, ADR 0040);
+  `Node.track_matte` supports sibling alpha/luma/alpha-inverted/luma-inverted
+  mattes with cycle/sibling validation, real CPU and GPU WGSL matte
+  pipelines (`fs_matte`), target masks -> matte -> target effects order,
+  dirty-bounds/cache closure, CLI `--track-matte/--clear-track-matte` and
+  schemas (ADR 0042). HTML exports report unsupported matte/adjustment
+  semantics; use raster rendering for parity.
 - **M35 MPEG-TS container:** pure-Rust deterministic 188-byte MPEG-TS
   mux/demux (`encode_mpegts`, `encode_h264_mpegts`, `encode_hevc_mpegts`,
   `demux_mpegts`, `decode_mpegts`, `decode_mpegts_audio`) with PAT/PMT/PCR/
