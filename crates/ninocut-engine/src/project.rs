@@ -267,6 +267,7 @@ impl Project {
                     | "mov"
                     | "ogv"
                     | "ivf"
+                    | "h264"
                     | "hevc"
                     | "h265"
                     | "wav"
@@ -280,7 +281,7 @@ impl Project {
                 warnings.push(ProjectAssetWarning {
                     asset: asset.to_string(),
                     message: format!(
-                        "unsupported asset type `{extension}`; expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, or OPUS"
+                        "unsupported asset type `{extension}`; expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, WebM, AVI, MOV, OGV, IVF, H264, HEVC, WAV, MP3, FLAC, OGG, or OPUS"
                     ),
                 });
             }

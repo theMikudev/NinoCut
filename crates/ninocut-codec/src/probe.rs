@@ -22,6 +22,7 @@ pub enum ContainerFormat {
     Ogg,
     IvfVp8,
     IvfAv1,
+    H264,
     Hevc,
     ProRes,
     OggTheora,
@@ -72,6 +73,8 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
         }
     } else if crate::hevc::looks_like_hevc_annexb(prefix) {
         ContainerFormat::Hevc
+    } else if crate::h264::looks_like_h264_annexb(prefix) {
+        ContainerFormat::H264
     } else if prefix.starts_with(&EBML_MAGIC) {
         match crate::webm::probe_ebml_doctype(prefix) {
             crate::webm::DocTypeProbe::Webm | crate::webm::DocTypeProbe::Incomplete => {

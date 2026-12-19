@@ -5,7 +5,7 @@
 //! (including CMYK/YCCK and 12/16-bit lossless grayscale), animated GIF,
 //! lossless/lossy WebP stills and animated WebP, MJPEG AVI/MP4, H.264 MP4 with
 //! AAC-LC, HE-AAC v1, or PCM16 audio, audio-only HE-AAC v1 M4A, native
-//! VP9/Opus WebM, native VP8 and AV1 IVF, HEVC Annex-B, ProRes MOV, Ogg Theora,
+//! VP9/Opus WebM, native VP8 and AV1 IVF, raw H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora,
 //! PCM WAV, Ogg Opus mono/stereo and mapping-family-1 multichannel
 //! encode/decode, Ogg Vorbis mono/stereo encode and 1-8 channel decode, Ogg
 //! multi-logical-stream decode, HE-AAC v1 ADTS/M4A/MP4 encode/decode, MP3
@@ -65,6 +65,7 @@ pub use hardware::{
     HardwareBackendInfo, HardwareCapabilities, HardwareCodec, HardwareDecodeRequest,
     HardwareDispatchError, HardwareEncodeRequest,
 };
+pub use h264::{decode_h264_annexb, encode_h264_annexb};
 pub use hevc::{decode_hevc_annexb, encode_hevc_annexb};
 pub use jpeg::{decode_jpeg, encode_jpeg};
 pub use media::{MediaInfo, probe_media, probe_media_path};

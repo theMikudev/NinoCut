@@ -658,12 +658,12 @@ pub enum CodecCommand {
         bitrate: u32,
     },
 
-    /// Encode a PNG sequence as a native H.264 MP4 with AAC-LC, HE-AAC v1, or PCM audio.
+    /// Encode a PNG sequence as a native H.264 MP4 (with optional AAC-LC, HE-AAC v1, or PCM audio) or a raw H.264 Annex-B elementary stream (.h264, silent).
     H264 {
         /// Directory containing frame-000000.png, ...
         input: PathBuf,
 
-        /// Destination MP4 file.
+        /// Destination MP4 file, or raw H.264 Annex-B file when the extension is .h264.
         output: PathBuf,
 
         /// Frame rate as an integer or fraction.
@@ -674,20 +674,19 @@ pub enum CodecCommand {
         #[arg(long, default_value_t = 80, value_name = "QUALITY")]
         quality: u8,
 
-        /// Optional PCM16 WAV soundtrack to mux into the MP4.
+        /// Optional PCM16 WAV soundtrack to mux into the MP4 (rejected for .h264 output).
         #[arg(long, value_name = "FILE")]
         audio: Option<PathBuf>,
 
-        /// Audio codec for --audio: aac (native AAC-LC), heaac (HE-AAC v1), or pcm (sowt PCM16).
+        /// Audio codec for --audio: aac (native AAC-LC), heaac (HE-AAC v1), or pcm (sowt PCM16); defaults to aac for MP4, rejected for .h264 output.
         #[arg(
             long,
-            default_value = "aac",
             value_name = "CODEC",
             value_parser = clap::builder::PossibleValuesParser::new(["aac", "heaac", "pcm"])
         )]
-        audio_codec: String,
+        audio_codec: Option<String>,
 
-        /// Audio bitrate in kbps for --audio: AAC-LC 16..=192, HE-AAC 8..=192 (defaults: quality-mapped AAC-LC, 96 HE-AAC).
+        /// Audio bitrate in kbps for --audio: AAC-LC 16..=192, HE-AAC 8..=192 (defaults: quality-mapped AAC-LC, 96 HE-AAC); rejected for .h264 output.
         #[arg(long, value_name = "KBPS")]
         audio_bitrate: Option<u32>,
     },
@@ -761,7 +760,7 @@ pub enum CodecCommand {
 
     /// Decode a native video/image container into a numbered PNG sequence.
     Frames {
-        /// Source AVI, MP4, WebM, Matroska, IVF, HEVC, ProRes MOV, Ogg Theora, GIF, WebP, PNG, or JPEG file.
+        /// Source AVI, MP4, WebM, Matroska, IVF, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, GIF, WebP, PNG, or JPEG file.
         input: PathBuf,
 
         /// Destination frame directory.

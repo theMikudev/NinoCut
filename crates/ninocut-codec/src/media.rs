@@ -74,6 +74,7 @@ pub fn probe_media(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
         ContainerFormat::Jpeg => crate::jpeg::probe_jpeg(bytes),
         ContainerFormat::Ogg => crate::ogg::probe_ogg(bytes),
         ContainerFormat::OggTheora => crate::theora::probe_theora_ogv(bytes),
+        ContainerFormat::H264 => crate::h264::probe_h264(bytes),
         ContainerFormat::Hevc => crate::hevc::probe_hevc(bytes),
         ContainerFormat::ProRes => crate::prores::probe_prores_mov(bytes),
         ContainerFormat::Wav => crate::wav::probe_wav(bytes),

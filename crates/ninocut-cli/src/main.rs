@@ -1066,6 +1066,9 @@ fn decode_native_frames(path: &Path) -> Result<Vec<ninocut_render::Frame>, Strin
         ninocut_codec::ContainerFormat::IvfAv1 => {
             ninocut_codec::decode_av1_ivf(&bytes).map_err(|error| error.to_string())?
         }
+        ninocut_codec::ContainerFormat::H264 => {
+            ninocut_codec::decode_h264_annexb(&bytes).map_err(|error| error.to_string())?
+        }
         ninocut_codec::ContainerFormat::Hevc => {
             ninocut_codec::decode_hevc_annexb(&bytes).map_err(|error| error.to_string())?
         }
@@ -1077,7 +1080,7 @@ fn decode_native_frames(path: &Path) -> Result<Vec<ninocut_render::Frame>, Strin
         }
         _ => {
             return Err(
-                "unsupported video container; native decoding supports MP4, AVI, WebM/Matroska, IVF VP8/AV1, HEVC, ProRes MOV, Ogg Theora, PNG, GIF, and WebP"
+                "unsupported video container; native decoding supports MP4, AVI, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, PNG, GIF, and WebP"
                     .to_string(),
             );
         }
@@ -2271,6 +2274,16 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "limits": {"video_quality": "1..=100", "audio_bitrate_kbps": "8..=192", "channels": "mono/stereo", "sample_rates": "SBR 16000..=96000"}
             },
             {
+                "name": "h264-annexb",
+                "container_format": "h264",
+                "kind": "video",
+                "extensions": ["h264"],
+                "encode": true,
+                "decode": true,
+                "notes": "Pure-Rust H.264 Constrained Baseline 8-bit 4:2:0 Annex-B encode/decode with SPS/PPS prepended, VUI timing for rational fps, and odd dimensions carried in SEI NINOCUT-H264DIM1; deterministic. Supported via codec h264 with .h264 output, codec frames, codec probe, and silent scene Video/timeline .h264 assets; .h264 outputs reject audio flags.",
+                "limits": {"max_frames": 100000, "max_side": 16384, "max_nals": 2000000, "max_bytes": 1073741824, "quality": "1..=100", "pixel_format": "RGBA8"}
+            },
+            {
                 "name": "vp9-webm",
                 "container_format": "webm",
                 "kind": "video",
@@ -2429,6 +2442,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
             "Render output format is selected by extension: .png (one frame), .jpg/.jpeg (JPEG still, one frame), .mp4 (H.264 with AAC-LC, HE-AAC v1 with --audio-codec heaac, or no audio), .webm (VP9/Opus), .mov (silent ProRes 422 HQ), .ogv (silent Ogg Theora), .ivf (silent VP8 by default or AV1 with --video-codec av1), .hevc (silent HEVC Annex-B), .gif (animated, silent, loop forever), .webp (lossless still, one frame).",
             "Multi-frame GIF/WebP image assets store all frames/timing and animate deterministically in image nodes and timeline image clips; Ogg Opus/Vorbis audio is accepted in timeline mixing, audio analyze, and asset imports; audio analyze also accepts extended FLAC and HE-AAC ADTS/M4A/MP4 files.",
             "HE-AAC v1 M4A/MP4 uses an explicit hierarchical SBR AudioSpecificConfig (AOT 5) in mp4a/esds and carries decoded encoder priming/flush frames without an edit-list trim; HE-AAC v2/PS and Vorbis >2-channel encoding remain unsupported.",
+            "Raw H.264 Annex-B (.h264) is written by codec h264 when the output extension is .h264 with audio flags rejected, decoded by codec frames, labeled h264 by codec probe, and accepted as scene/timeline video assets; its SPS VUI timing reports rational fps when present and odd dimensions use SEI NINOCUT-H264DIM1.",
             "Codec filesystem inputs and outputs are contained in the active session folder; outputs are written atomically. Hardware acceleration is optional: Windows registers Media Foundation hardware-only H.264/HEVC decode/encode with safe byte-identical software fallback on any failure, Linux uses the unavailable placeholder, and AV1/VP9/audio hardware codecs remain software; probe_hardware reports backends honestly and software codecs remain deterministic fallbacks."
         ]
     })
@@ -3068,6 +3082,16 @@ fn dispatch_codec(
                     let frames = ninocut_codec::decode_av1_ivf(&bytes).map_err(codec_error)?;
                     (frames, None)
                 }
+                ninocut_codec::ContainerFormat::H264 => {
+                    if audio_output.is_some() {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            "codec frames: H.264 Annex-B has no audio stream; omit --audio",
+                        ));
+                    }
+                    let frames = ninocut_codec::decode_h264_annexb(&bytes).map_err(codec_error)?;
+                    (frames, None)
+                }
                 ninocut_codec::ContainerFormat::Hevc => {
                     if audio_output.is_some() {
                         return Err(ErrorInfo::new(
@@ -3107,7 +3131,7 @@ fn dispatch_codec(
                 _ => {
                     return Err(ErrorInfo::new(
                         ErrorCode::InvalidArgument,
-                        "codec frames accepts AVI, MP4, WebM/Matroska, IVF VP8/AV1, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, or JPEG",
+                        "codec frames accepts AVI, MP4, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, or JPEG",
                     ));
                 }
             };
@@ -3158,8 +3182,52 @@ fn dispatch_codec(
             audio_bitrate,
         } => {
             let input = session::ensure_within(&record.folder, &input)?;
+            let destination = session::ensure_within(&record.folder, &output_path)?;
             let rate = parse_frame_rate(&fps)?;
             let frames = ninocut_codec::read_png_sequence(&input).map_err(codec_error)?;
+            if path_extension_lower(&destination) == "h264" {
+                if audio.is_some() || audio_codec.is_some() || audio_bitrate.is_some() {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        "codec h264 .h264 raw Annex-B output has no audio; omit --audio, --audio-codec, and --audio-bitrate".to_string(),
+                    ));
+                }
+                let bytes = ninocut_codec::encode_h264_annexb(
+                    &frames,
+                    rate.numerator,
+                    rate.denominator,
+                    quality,
+                )
+                .map_err(codec_error)?;
+                write_output_atomically(&destination, &bytes, "h264")?;
+                let width = frames.first().map(ninocut_codec::Frame::width).unwrap_or(0);
+                let height = frames.first().map(ninocut_codec::Frame::height).unwrap_or(0);
+                let mut payload = serde_json::json!({
+                    "input": input.display().to_string(),
+                    "output": destination.display().to_string(),
+                    "frames": frames.len(),
+                    "width": width,
+                    "height": height,
+                    "fps": format!("{}/{}", rate.numerator, rate.denominator),
+                    "quality": quality,
+                    "audio": false,
+                    "audio_codec": serde_json::Value::Null,
+                    "codec": "h264",
+                    "container": "h264",
+                    "bytes": bytes.len(),
+                });
+                attach_session(&mut payload, Some(session_id_value));
+                if output.is_json() {
+                    return output.success("codec.h264", &payload);
+                }
+                println!(
+                    "wrote {} H.264 Annex-B frame(s) to {} ({} bytes)",
+                    frames.len(),
+                    destination.display(),
+                    bytes.len()
+                );
+                return Ok(());
+            }
             let audio = audio
                 .map(|path| session::ensure_within(&record.folder, &path))
                 .transpose()?;
@@ -3171,7 +3239,9 @@ fn dispatch_codec(
                     ninocut_codec::decode_wav_pcm16(&raw).map_err(codec_error)
                 })
                 .transpose()?;
-            let audio_codec = audio_codec.to_ascii_lowercase();
+            let audio_codec = audio_codec
+                .unwrap_or_else(|| "aac".to_string())
+                .to_ascii_lowercase();
             if audio.is_none() && audio_bitrate.is_some() {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
@@ -3275,7 +3345,6 @@ fn dispatch_codec(
                     ));
                 }
             };
-            let destination = session::ensure_within(&record.folder, &output_path)?;
             if let Some(parent) = destination.parent() {
                 std::fs::create_dir_all(parent)
                     .map_err(|error| ErrorInfo::io("create H.264 MP4 output directory", error))?;
@@ -4102,6 +4171,7 @@ fn container_label(format: ninocut_codec::ContainerFormat) -> &'static str {
         ninocut_codec::ContainerFormat::Ogg => "ogg",
         ninocut_codec::ContainerFormat::IvfVp8 => "ivf-vp8",
         ninocut_codec::ContainerFormat::IvfAv1 => "ivf-av1",
+        ninocut_codec::ContainerFormat::H264 => "h264",
         ninocut_codec::ContainerFormat::Hevc => "hevc",
         ninocut_codec::ContainerFormat::ProRes => "prores",
         ninocut_codec::ContainerFormat::OggTheora => "ogg-theora",
@@ -12521,7 +12591,7 @@ fn load_reference(
     }
     if matches!(
         extension.as_str(),
-        "mp4" | "mov" | "mkv" | "webm" | "avi" | "ogv" | "ivf" | "hevc" | "h265"
+        "mp4" | "mov" | "mkv" | "webm" | "avi" | "ogv" | "ivf" | "h264" | "hevc" | "h265"
     ) {
         let bytes = std::fs::read(path).map_err(|error| ErrorInfo::io("read reference video", error))?;
         let info = ninocut_codec::probe_media(&bytes)
@@ -12544,6 +12614,8 @@ fn load_reference(
             ninocut_codec::ContainerFormat::IvfVp8 => ninocut_codec::decode_vp8_ivf(&bytes)
                 .map_err(|error| reference_video_error(path, error))?,
             ninocut_codec::ContainerFormat::IvfAv1 => ninocut_codec::decode_av1_ivf(&bytes)
+                .map_err(|error| reference_video_error(path, error))?,
+            ninocut_codec::ContainerFormat::H264 => ninocut_codec::decode_h264_annexb(&bytes)
                 .map_err(|error| reference_video_error(path, error))?,
             ninocut_codec::ContainerFormat::Hevc => ninocut_codec::decode_hevc_annexb(&bytes)
                 .map_err(|error| reference_video_error(path, error))?,
