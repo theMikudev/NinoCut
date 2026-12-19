@@ -384,15 +384,19 @@ are documented in `docs/codecs.md`. Global non-mutating commands include
 `font list`, `text measure`, `codec capabilities`, `codec hardware`, and
 `audio instruments`; `font import`/`font remove` are global mutating.
 
-## Marketplace workflow (explicit network only)
+## Marketplace workflow (network only during commands)
 
 The main index is `marketplace.json` in `theMikudev/NinoCut` (`main`), built
 hourly by GitHub Actions from topic `NinoCut-marketplace`. Index entries
 optionally carry `official` and `suite` booleans (omitted when false).
 `suite` is true when the repository carries topic `NinoCut-suite`;
 `official` is true only for the canonical allowlisted official suite
-`https://github.com/theMikudev/NinoCut-MainFX`. Only the commands below use
-network; `plugin search` is offline over the local cache.
+`https://github.com/theMikudev/NinoCut-MainFX`. Marketplace commands lazily
+refresh the cached index when due (about hourly, at least 30 minutes after the
+next inferred hourly index run; local fallback is the next UTC top-of-hour plus
+30 minutes) and otherwise use the local cache without an index request. With
+no cache, run `marketplace-refresh` first. There is no background network
+access.
 
 ```pwsh
 ninocut plugin marketplace-refresh --json
@@ -412,9 +416,11 @@ ninocut plugin marketplace-update com.example.brightness --version latest --json
 - Selectors for info/versions/install accept repository name, `OWNER/REPO`, or
   `https://github.com/OWNER/REPO`; duplicate names error with candidates.
   `marketplace-update` takes the installed plugin id.
-- `marketplace-refresh` compares the GitHub contents API blob `sha` with
-  cached `meta.json` and skips download when unchanged. Cache is `--cache DIR`,
-  `NINOCUT_PLUGIN_CACHE`, or `<install-root>/cache/marketplace`.
+- `marketplace-refresh` is the explicit immediate check (bypasses the lazy
+  schedule), compares the GitHub contents API blob `sha` with cached
+  `meta.json`, skips download when unchanged, and updates `schedule.json`.
+  Cache is `--cache DIR`, `NINOCUT_PLUGIN_CACHE`, or
+  `<install-root>/cache/marketplace`.
 - `plugin search` output exposes `name`, `repository`, `official`, and
   `suite`. `marketplace-info` adds `kind` (`"effect"` or `"suite"`),
   `official`, and `suite`; effect metadata is under `manifest`, while suites

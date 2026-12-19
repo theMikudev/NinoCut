@@ -1578,7 +1578,7 @@ pub enum PluginCommand {
     /// List installed effect plugins.
     List,
 
-    /// Search the cached GitHub marketplace index without network access.
+    /// Search the cached GitHub marketplace index, lazily checking freshness when due.
     Search {
         /// Case-insensitive substring matched against plugin names and repositories.
         query: String,
@@ -1616,7 +1616,7 @@ pub enum PluginCommand {
         plugin: String,
     },
 
-    /// Refresh the GitHub-hosted main marketplace index into the local cache.
+    /// Explicitly refresh the GitHub-hosted main marketplace index into the local cache.
     MarketplaceRefresh {
         /// Marketplace cache directory.
         #[arg(long, value_name = "DIR")]

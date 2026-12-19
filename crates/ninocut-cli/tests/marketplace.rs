@@ -683,6 +683,117 @@ fn marketplace_cli_refresh_search_info_versions_install_update_and_legacy_publis
     let _ = std::fs::remove_dir_all(root);
 }
 
+fn force_marketplace_schedule_due(cache: &std::path::Path) {
+    let schedule_path = cache.join("schedule.json");
+    let raw = std::fs::read_to_string(&schedule_path).expect("read schedule");
+    let mut schedule: Value = serde_json::from_str(&raw).expect("schedule json");
+    schedule["last_checked_unix"] = serde_json::json!(0);
+    schedule["next_check_unix"] = serde_json::json!(0);
+    std::fs::write(
+        &schedule_path,
+        serde_json::to_vec_pretty(&schedule).expect("encode schedule"),
+    )
+    .expect("write schedule");
+}
+
+#[test]
+fn marketplace_cli_lazily_refreshes_when_due_and_falls_back_offline() {
+    let root = unique_root("cli-marketplace-schedule");
+    let cache = root.join("cache");
+    let plugin_root = root.join("plugins");
+    let wasm_v1 = b"\0asm\x01\0\0\0v1".to_vec();
+    let wasm_v2 = b"\0asm\x01\0\0\0v2".to_vec();
+    let state = setup_state(&wasm_v1, &wasm_v2);
+    let (server, state) = start_remote(state);
+    let envs = [
+        (
+            "NINOCUT_GITHUB_API_BASE",
+            format!("{}/api", server.base_url()),
+        ),
+        (
+            "NINOCUT_GITHUB_RAW_BASE",
+            format!("{}/raw", server.base_url()),
+        ),
+        ("NINOCUT_PLUGIN_ROOT", plugin_root.display().to_string()),
+        ("NINOCUT_PLUGIN_CACHE", cache.display().to_string()),
+    ];
+
+    let refresh = run_command(&["plugin", "marketplace-refresh", "--json"], &envs);
+    assert!(refresh.status.success());
+    assert_eq!(state.lock().unwrap().downloads, 1);
+    assert!(cache.join("schedule.json").is_file());
+    let schedule: Value = serde_json::from_slice(
+        &std::fs::read(cache.join("schedule.json")).expect("read schedule"),
+    )
+    .expect("schedule json");
+    assert_eq!(schedule["schema"], "ninocut.marketplace-schedule/v1");
+    assert_eq!(schedule["source"], "local-fallback");
+    assert!(schedule["next_check_unix"].as_i64().unwrap() > schedule["last_checked_unix"].as_i64().unwrap());
+
+    // Within the schedule buffer, search uses the cache without any request.
+    state.lock().unwrap().sha = "bb".repeat(20);
+    state.lock().unwrap().index_json = index_json(&[
+        ("brightness", "https://github.com/acme/ninocut-brightness"),
+        ("contrast", "https://github.com/acme/ninocut-contrast"),
+    ]);
+    let requests_before = server.requests().len();
+    let cached_search = run_command(&["plugin", "search", "contrast", "--json"], &envs);
+    assert!(cached_search.status.success());
+    let value = common::json(&cached_search);
+    assert_eq!(value["data"]["plugins"].as_array().unwrap().len(), 0);
+    assert_eq!(server.requests().len(), requests_before);
+    assert_eq!(state.lock().unwrap().downloads, 1);
+
+    // Once the schedule is due, a plain search lazily refreshes the index.
+    force_marketplace_schedule_due(&cache);
+    let lazy_search = run_command(&["plugin", "search", "contrast", "--json"], &envs);
+    assert!(
+        lazy_search.status.success(),
+        "lazy search failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&lazy_search.stdout),
+        String::from_utf8_lossy(&lazy_search.stderr)
+    );
+    let value = common::json(&lazy_search);
+    let plugins = value["data"]["plugins"].as_array().unwrap();
+    assert_eq!(plugins.len(), 1);
+    assert_eq!(plugins[0]["name"], "contrast");
+    assert_eq!(state.lock().unwrap().downloads, 2);
+
+    // Explicit refresh failures stay honest while cached operations fall back
+    // to the local index when the network is unreachable.
+    force_marketplace_schedule_due(&cache);
+    let offline_envs = [
+        ("NINOCUT_GITHUB_API_BASE", "http://127.0.0.1:9".to_string()),
+        ("NINOCUT_GITHUB_RAW_BASE", "http://127.0.0.1:9".to_string()),
+        ("NINOCUT_PLUGIN_ROOT", plugin_root.display().to_string()),
+        ("NINOCUT_PLUGIN_CACHE", cache.display().to_string()),
+    ];
+    let offline_refresh = run_command(
+        &["plugin", "marketplace-refresh", "--json"],
+        &offline_envs,
+    );
+    assert!(!offline_refresh.status.success());
+    let value = common::json(&offline_refresh);
+    assert_eq!(value["error"]["code"], "io");
+
+    let offline_search = run_command(&["plugin", "search", "contrast", "--json"], &offline_envs);
+    assert!(
+        offline_search.status.success(),
+        "offline search failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&offline_search.stdout),
+        String::from_utf8_lossy(&offline_search.stderr)
+    );
+    let value = common::json(&offline_search);
+    assert_eq!(value["data"]["plugins"].as_array().unwrap().len(), 1);
+    let schedule: Value = serde_json::from_slice(
+        &std::fs::read(cache.join("schedule.json")).expect("read schedule"),
+    )
+    .expect("schedule json");
+    assert_eq!(schedule["source"], "offline-fallback");
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
 
 fn suite_manifest_json() -> String {
     let brightness: Value =

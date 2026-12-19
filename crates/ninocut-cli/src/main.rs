@@ -6408,7 +6408,11 @@ fn marketplace_client(
     if let Some(repository) = repository {
         config = config.with_repository(repository).map_err(marketplace_error)?;
     }
-    Ok(MarketplaceClient::new(config))
+    // Inject the current UTC time once at the CLI boundary so lazy marketplace
+    // schedule checks are deterministic and never read wall-clock time deep in
+    // marketplace client logic.
+    let now_unix = i64::try_from(unix_secs()).unwrap_or(i64::MAX);
+    Ok(MarketplaceClient::new(config).with_now_unix(now_unix))
 }
 
 fn marketplace_version_request(version: &str) -> Option<&str> {
