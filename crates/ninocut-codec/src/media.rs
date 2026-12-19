@@ -82,6 +82,8 @@ pub fn probe_media(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
         ContainerFormat::Bmp => crate::bmp::probe_bmp(bytes),
         ContainerFormat::Tga => crate::tga::probe_tga(bytes),
         ContainerFormat::Ico => crate::ico::probe_ico(bytes),
+        ContainerFormat::Tiff => crate::tiff::probe_tiff(bytes),
+        ContainerFormat::Exr => crate::openexr::probe_exr(bytes),
         ContainerFormat::Avi => crate::avi::probe_avi(bytes),
         ContainerFormat::Mp4 => crate::mp4::probe_mp4(bytes),
         ContainerFormat::Mp3 => crate::mp3::probe_mp3(bytes),

@@ -1064,6 +1064,11 @@ fn decode_native_frames(path: &Path) -> Result<Vec<ninocut_render::Frame>, Strin
         }
         ninocut_codec::ContainerFormat::Ico => {
             vec![ninocut_codec::decode_ico(&bytes).map_err(|error| error.to_string())?]
+        ninocut_codec::ContainerFormat::Tiff => {
+            vec![ninocut_codec::decode_tiff(&bytes).map_err(|error| error.to_string())?]
+        }
+        ninocut_codec::ContainerFormat::Exr => {
+            vec![ninocut_codec::decode_exr_rgba8(&bytes).map_err(|error| error.to_string())?]
         }
         ninocut_codec::ContainerFormat::Gif => {
             ninocut_codec::decode_gif(&bytes).map_err(|error| error.to_string())?
@@ -1091,7 +1096,7 @@ fn decode_native_frames(path: &Path) -> Result<Vec<ninocut_render::Frame>, Strin
         }
         _ => {
             return Err(
-                "unsupported video container; native decoding supports MP4, AVI, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, PNG, JPEG, BMP, TGA, ICO, GIF, and WebP"
+                "unsupported video container; native decoding supports MP4, AVI, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, PNG, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, GIF, and WebP"
                     .to_string(),
             );
         }
@@ -2280,6 +2285,26 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "limits": {"max_side": 256, "max_entries": 256, "max_input_bytes": 268435456, "max_output_bytes": 268435456}
             },
             {
+                "name": "tiff",
+                "container_format": "tiff",
+                "kind": "image",
+                "extensions": ["tif", "tiff"],
+                "encode": true,
+                "decode": true,
+                "notes": "Pure-Rust TIFF/BigTIFF first-page decode: 8-bit grayscale (BlackIsZero/WhiteIsZero expanded to opaque gray RGBA), RGB (opaque alpha 255), and RGBA (straight alpha preserved), chunky samples, uncompressed/Deflate (8 and 0x80B2)/LZW. Missing-page second IFDs are ignored deterministically (first page only). Encode writes a deterministic single-page little-endian uncompressed baseline RGBA8 strip preserving alpha exactly. Malformed/truncated input returns typed decode errors; unsupported compression (for example PackBits, JPEG, Fax, ZSTD, WebP), planar storage, non-8-bit/unsupported color types, or resource limits return typed unsupported errors. Supported by codec probe/convert/frames, engine still-image assets (tif/tiff), and capabilities; not a render output extension or animated format.",
+                "limits": {"max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456}
+            },
+            {
+                "name": "exr",
+                "container_format": "exr",
+                "kind": "image",
+                "extensions": ["exr"],
+                "encode": true,
+                "decode": true,
+                "notes": "Pure-Rust OpenEXR single-part decode for scanline and single-resolution tiled images with half (F16) or float (F32) R/G/B channels plus optional A, or a single luminance Y channel, decoded to linear HDR RGBA f32 (grayscale expands to R=G=B, missing alpha is 1.0). Supported compressions: uncompressed, RLE, ZIP1, ZIP16, PIZ. RGBA8 conversion (decode_exr_rgba8/hdr_to_frame and CLI/asset paths) clamps linear RGB to [0,1] (NaN/negative to 0, >=1/+inf to 255), applies the standard sRGB OETF, rounds to nearest 8-bit, and clamps alpha linearly to [0,1] without sRGB transfer or premultiplication; highlights above linear 1.0 clip. Encode writes a deterministic single-part uncompressed scanline EXR with 32-bit float RGBA channels; encode_exr_rgba8 linearizes sRGB RGBA8 with the sRGB EOTF and stores alpha as a/255. Unsupported compression (B44/B44A/DWA/PXR24/HTJ2K), U32 channels, subsampling, mip/rip multi-resolution tiled images, multipart/multi-layer, deep data, and unsupported channel layouts return typed unsupported errors; malformed/truncated input returns typed decode errors. Supported by codec probe/convert/frames, engine still-image assets (exr), and capabilities; not a render output extension or animated format.",
+                "limits": {"max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456, "max_hdr_decode_pixels": 16777216}
+            },
+            {
                 "name": "mjpeg-avi",
                 "container_format": "avi",
                 "kind": "video",
@@ -3376,6 +3401,26 @@ fn dispatch_codec(
                     let frame = ninocut_codec::decode_ico(&bytes).map_err(codec_error)?;
                     (vec![frame], None)
                 }
+                ninocut_codec::ContainerFormat::Tiff => {
+                    if audio_output.is_some() {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            "codec frames: TIFF image has no audio stream; omit --audio",
+                        ));
+                    }
+                    let frame = ninocut_codec::decode_tiff(&bytes).map_err(codec_error)?;
+                    (vec![frame], None)
+                }
+                ninocut_codec::ContainerFormat::Exr => {
+                    if audio_output.is_some() {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            "codec frames: OpenEXR image has no audio stream; omit --audio",
+                        ));
+                    }
+                    let frame = ninocut_codec::decode_exr_rgba8(&bytes).map_err(codec_error)?;
+                    (vec![frame], None)
+                }
                 ninocut_codec::ContainerFormat::IvfVp8 => {
                     if audio_output.is_some() {
                         return Err(ErrorInfo::new(
@@ -3445,7 +3490,7 @@ fn dispatch_codec(
                 _ => {
                     return Err(ErrorInfo::new(
                         ErrorCode::InvalidArgument,
-                        "codec frames accepts AVI, MP4, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, JPEG, BMP, TGA, or ICO",
+                        "codec frames accepts AVI, MP4, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, JPEG, BMP, TGA, ICO, TIFF, or OpenEXR"
                     ));
                 }
             };
@@ -4480,6 +4525,8 @@ fn container_label(format: ninocut_codec::ContainerFormat) -> &'static str {
         ninocut_codec::ContainerFormat::Bmp => "bmp",
         ninocut_codec::ContainerFormat::Tga => "tga",
         ninocut_codec::ContainerFormat::Ico => "ico",
+        ninocut_codec::ContainerFormat::Tiff => "tiff",
+        ninocut_codec::ContainerFormat::Exr => "exr",
         ninocut_codec::ContainerFormat::Avi => "avi",
         ninocut_codec::ContainerFormat::Mp4 => "mp4",
         ninocut_codec::ContainerFormat::Mp3 => "mp3",
@@ -4927,6 +4974,8 @@ enum ConvertTarget {
     ImageBmp,
     ImageTga,
     ImageIco,
+    ImageTiff,
+    ImageExr,
     AudioWav,
     AudioAiff,
     AudioAifc,
@@ -4946,6 +4995,8 @@ impl ConvertTarget {
             | Self::ImageBmp
             | Self::ImageTga
             | Self::ImageIco => "image",
+            | Self::ImageTiff
+            | Self::ImageExr => "image",
             Self::AudioWav
             | Self::AudioAiff
             | Self::AudioAifc
@@ -4965,6 +5016,8 @@ impl ConvertTarget {
             Self::ImageBmp => "bmp",
             Self::ImageTga => "tga",
             Self::ImageIco => "ico",
+            Self::ImageTiff => "tiff",
+            Self::ImageExr => "exr",
             Self::AudioWav => "wav",
             Self::AudioAiff => "aiff",
             Self::AudioAifc => "aifc",
@@ -4990,6 +5043,8 @@ impl ConvertTarget {
             Self::ImageBmp => "bmp",
             Self::ImageTga => "tga",
             Self::ImageIco => "ico",
+            Self::ImageTiff => "tiff",
+            Self::ImageExr => "exr",
             Self::AudioWav => "wav",
             Self::AudioAiff => "aiff",
             Self::AudioAifc => "aifc",
@@ -5011,6 +5066,10 @@ fn decode_convert_image(
         ninocut_codec::ContainerFormat::Bmp => ninocut_codec::decode_bmp(bytes).map_err(codec_error),
         ninocut_codec::ContainerFormat::Tga => ninocut_codec::decode_tga(bytes).map_err(codec_error),
         ninocut_codec::ContainerFormat::Ico => ninocut_codec::decode_ico(bytes).map_err(codec_error),
+        ninocut_codec::ContainerFormat::Tiff => ninocut_codec::decode_tiff(bytes).map_err(codec_error),
+        ninocut_codec::ContainerFormat::Exr => {
+            ninocut_codec::decode_exr_rgba8(bytes).map_err(codec_error)
+        }
         ninocut_codec::ContainerFormat::Jpeg => {
             ninocut_codec::decode_jpeg(bytes).map_err(codec_error)
         }
@@ -5058,6 +5117,8 @@ fn dispatch_codec_convert(
         "bmp" => ConvertTarget::ImageBmp,
         "tga" => ConvertTarget::ImageTga,
         "ico" => ConvertTarget::ImageIco,
+        "tif" | "tiff" => ConvertTarget::ImageTiff,
+        "exr" => ConvertTarget::ImageExr,
         "wav" => ConvertTarget::AudioWav,
         "aiff" | "aif" => ConvertTarget::AudioAiff,
         "aifc" => ConvertTarget::AudioAifc,
@@ -5079,7 +5140,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.tga/.ico and audio targets are .wav/.aiff/.aif/.aifc/.mp3/.flac/.ogg/.opus/.aac/.m4a",
+                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.tga/.ico/.tif/.tiff/.exr and audio targets are .wav/.aiff/.aif/.aifc/.mp3/.flac/.ogg/.opus/.aac/.m4a"
                     destination.display()
                 ),
             ));
@@ -5185,6 +5246,8 @@ fn dispatch_codec_convert(
         ninocut_codec::ContainerFormat::Bmp => ("image", "bmp"),
         ninocut_codec::ContainerFormat::Tga => ("image", "tga"),
         ninocut_codec::ContainerFormat::Ico => ("image", "ico"),
+        ninocut_codec::ContainerFormat::Tiff => ("image", "tiff"),
+        ninocut_codec::ContainerFormat::Exr => ("image", "exr"),
         ninocut_codec::ContainerFormat::Wav => ("audio", "wav"),
         ninocut_codec::ContainerFormat::Aiff => ("audio", "aiff"),
         ninocut_codec::ContainerFormat::Aifc => ("audio", "aifc"),
@@ -5216,7 +5279,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, TGA, ICO, WebP, GIF (first frame) and audio inputs are WAV, AIFF/AIFC, MP3, FLAC, Ogg Opus/Vorbis, HE-AAC ADTS, and M4A/MP4 audio tracks",
+                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, WebP, GIF (first frame) and audio inputs are WAV, AIFF/AIFC, MP3, FLAC, Ogg Opus/Vorbis, HE-AAC ADTS, and M4A/MP4 audio tracks"
                     input.display()
                 ),
             ));
@@ -5279,6 +5342,18 @@ fn dispatch_codec_convert(
             payload["width"] = serde_json::json!(frame.width());
             payload["height"] = serde_json::json!(frame.height());
             ninocut_codec::encode_ico(&frame).map_err(codec_error)?
+        }
+        ConvertTarget::ImageTiff => {
+            let frame = decode_convert_image(container, &input_bytes)?;
+            payload["width"] = serde_json::json!(frame.width());
+            payload["height"] = serde_json::json!(frame.height());
+            ninocut_codec::encode_tiff(&frame).map_err(codec_error)?
+        }
+        ConvertTarget::ImageExr => {
+            let frame = decode_convert_image(container, &input_bytes)?;
+            payload["width"] = serde_json::json!(frame.width());
+            payload["height"] = serde_json::json!(frame.height());
+            ninocut_codec::encode_exr_rgba8(&frame).map_err(codec_error)?
         }
         ConvertTarget::AudioAiff => {
             let (audio, _) = decode_audio_supported(container, &input_bytes)?;

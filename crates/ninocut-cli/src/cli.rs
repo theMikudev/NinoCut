@@ -863,10 +863,10 @@ pub enum CodecCommand {
 
     /// Convert a still image or audio file; output extension selects the target format.
     Convert {
-        /// Source media file (image: PNG/JPEG/BMP/TGA/ICO/WebP/GIF first frame; audio: WAV/AIFF/AIFC/MP3/FLAC/Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4 audio track).
+        /// Source media file (image: PNG/JPEG/BMP/TGA/ICO/TIFF/OpenEXR/WebP/GIF first frame; audio: WAV/AIFF/AIFC/MP3/FLAC/Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4 audio track).
         input: PathBuf,
 
-        /// Destination media file (image: .png/.jpg/.jpeg/.webp/.bmp/.tga/.ico; audio: .wav/.aiff/.aif/.aifc/.mp3/.flac/.ogg/.opus/.aac/.m4a).
+        /// Destination media file (image: .png/.jpg/.jpeg/.webp/.bmp/.tga/.ico/.tif/.tiff/.exr; audio: .wav/.aiff/.aif/.aifc/.mp3/.flac/.ogg/.opus/.aac/.m4a).
         output: PathBuf,
 
         /// Quality 1..=100 for JPEG (default 85) or Ogg (default 80) targets only.

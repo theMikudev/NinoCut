@@ -17,6 +17,8 @@ pub enum ContainerFormat {
     Bmp,
     Tga,
     Ico,
+    Tiff,
+    Exr,
     Avi,
     Mp4,
     Mp3,
@@ -106,6 +108,15 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
         ContainerFormat::Ico
     } else if crate::tga::looks_like_tga(prefix) {
         ContainerFormat::Tga
+    } else if prefix.len() >= 4
+        && (prefix.starts_with(&[0x49, 0x49, 0x2A, 0x00])
+            || prefix.starts_with(&[0x4D, 0x4D, 0x00, 0x2A])
+            || prefix.starts_with(&[0x49, 0x49, 0x2B, 0x00])
+            || prefix.starts_with(&[0x4D, 0x4D, 0x00, 0x2B]))
+    {
+        ContainerFormat::Tiff
+    } else if prefix.starts_with(&[0x76, 0x2F, 0x31, 0x01]) {
+        ContainerFormat::Exr
     } else {
         ContainerFormat::Unknown
     }

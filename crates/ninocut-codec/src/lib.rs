@@ -14,7 +14,10 @@
 //! FLAC, 8/16/24/32-bit AIFF/AIFC PCM (big-endian and AIFC `sowt`),
 //! uncompressed BMP (8-bit palette, 16-bit 555/565, 24-bit BGR, 32-bit BGRA),
 //! TGA (uncompressed/RLE true-color, grayscale, and color-mapped), ICO
-//! (embedded PNG or BMP DIB entries), and an optional deterministic hardware
+//! (embedded PNG or BMP DIB entries), baseline TIFF stills (8-bit
+//! grayscale/RGB/RGBA, uncompressed/Deflate/LZW), OpenEXR HDR stills
+//! (half/float RGB/RGBA/grayscale to linear f32 RGBA and RGBA8, deterministic
+//! uncompressed f32 RGBA encode), and an optional deterministic hardware
 //! codec dispatch framework with
 //! honest software fallback. Containers and codecs outside that native subset
 //! expose typed unsupported errors and are never accepted silently.
@@ -45,12 +48,14 @@ mod media;
 mod mp3;
 mod mp4;
 mod ogg;
+mod openexr;
 mod opus;
 mod png_codec;
 mod probe;
 mod prores;
 mod tga;
 mod theora;
+mod tiff;
 mod vp8;
 mod vp9;
 mod wav;
@@ -103,6 +108,10 @@ pub use ogg::{
     decode_ogg, decode_ogg_opus, decode_ogg_stream, decode_ogg_streams, decode_ogg_vorbis,
     encode_ogg_opus, encode_ogg_vorbis, ogg_stream_serials,
 };
+pub use openexr::{
+    HdrFrame, MAX_EXR_DIMENSION, MAX_EXR_INPUT_BYTES, MAX_EXR_OUTPUT_BYTES, MAX_EXR_PIXELS,
+    decode_exr, decode_exr_rgba8, encode_exr, encode_exr_rgba8, hdr_to_frame,
+};
 pub use png_codec::{
     decode_apng, decode_png, encode_png, read_png_sequence, write_png_sequence,
 };
@@ -113,6 +122,10 @@ pub use tga::{
     encode_tga, encode_tga_rle,
 };
 pub use theora::{decode_theora_ogv, encode_theora_ogv};
+pub use tiff::{
+    MAX_TIFF_DIMENSION, MAX_TIFF_INPUT_BYTES, MAX_TIFF_OUTPUT_BYTES, MAX_TIFF_PIXELS, decode_tiff,
+    encode_tiff,
+};
 pub use vp8::{decode_vp8_ivf, encode_vp8_ivf};
 pub use wav::{
     decode_wav_pcm16, decode_wav_pcm_extended, encode_wav_pcm16, encode_wav_pcm_extended,

@@ -37,6 +37,20 @@ documented in `docs/codecs.md`.
   with deterministic largest-area/highest-depth/lowest-index selection;
   deterministic single-entry PNG-compressed RGBA8 encode for 1..=256 sides;
   CUR and unsupported DIB entries typed unsupported).
+- TIFF stills via pure-Rust `tiff` (`default-features = false`, deflate+lzw):
+  first-page 8-bit grayscale (WhiteIsZero/BlackIsZero), RGB, and RGBA chunky
+  decode with uncompressed/Deflate/LZW; deterministic uncompressed
+  little-endian RGBA8 encode; 16384 side/64 Mi px/256 MiB input+output bounds
+  and typed malformed/unsupported errors.
+- OpenEXR HDR stills via pure-Rust `exr` (`default-features = false`, no
+  rayon): single-part scanline and single-level tiled decode of half/float
+  RGB(+A) or Y channels with uncompressed/RLE/ZIP1/ZIP16/PIZ into linear
+  `HdrFrame` RGBA f32 (or RGBA8 via clamp + sRGB OETF + linear alpha), and
+  deterministic uncompressed float32 RGBA encode (`encode_exr`,
+  `encode_exr_rgba8`); 16384 side/64 Mi px/256 MiB bounds (HDR f32 working
+  buffer caps at 16,777,216 px); typed malformed/unsupported errors for
+  compression, U32/subsampled/extra channels, mip/rip maps, multipart, and
+  deep data.
 - Motion-JPEG AVI/MP4 and H.264/PCM16 MP4 encode/decode with AAC-LC MP4
   support (`rusty_h264`/`rusty_aac`, checked AVCC/Annex-B parsing, edit-list
   priming trim).
@@ -83,8 +97,8 @@ documented in `docs/codecs.md`.
 - Native media probing (`MediaInfo`, `probe_media`, `probe_media_path`) for
   dimensions, rational frame rate, frame count, duration, audio metadata, and
   video/audio codec labels; container formats include PNG/PNG sequence,
-  GIF, WebP, JPEG, BMP, TGA, ICO, WAV, AVI, MP4, MP3, AAC-ADTS, FLAC, Ogg,
-  Ogg Theora, WebM, Matroska, IVF VP8/AV1, HEVC, ProRes.
+  GIF, WebP, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, WAV, AVI, MP4, MP3, AAC-ADTS,
+  FLAC, Ogg, Ogg Theora, WebM, Matroska, IVF VP8/AV1, HEVC, ProRes.
 - Canonical PCM16 WAV encode/decode (1-8 interleaved channels) and WAV
   probing; numbered PNG sequence write/read with sorted order and atomic frame
   files; typed `CodecError` codes (`invalid_frame`, `decode`, `encode`,
@@ -107,4 +121,5 @@ fake success. Dependencies are bundleable pure-Rust crates (plus the pure-Rust
 `flacenc`, `claxon`, `zvidlib-vorbis-encoder`, Symphonia Ogg/Vorbis,
 `rusty_h264`, `rusty_aac`, `oxideav-aac`, `rusty_vp9`, `rusty-opus`,
 `vp8-encoder`, `vp8-decoder`, `rav1e`, `rav1d`, `effectcraft-hevcenc`,
-`filmcraft-hevc`, `filmcraft-prores`, `oxideav-theora`.
+`filmcraft-hevc`, `filmcraft-prores`, `oxideav-theora`, `tiff` (MIT),
+`exr` (BSD-3-Clause; notices in `docs/third-party/`).
