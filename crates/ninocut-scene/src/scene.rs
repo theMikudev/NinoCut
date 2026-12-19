@@ -1549,8 +1549,9 @@ mod tests {
         let mut bad_scene = base_scene();
         bad_scene.nodes.insert(id("bad"), bad_rect.clone());
         bad_scene.roots.push(id("bad"));
+        let bad_json = serde_json::to_string(&bad_scene).unwrap();
         assert!(matches!(
-            Scene::from_json(&bad_scene.to_json().unwrap()),
+            Scene::from_json(&bad_json),
             Err(SceneError::InvalidNode { .. })
         ));
     }
