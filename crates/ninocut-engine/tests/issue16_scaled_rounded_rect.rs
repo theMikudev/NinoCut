@@ -136,18 +136,34 @@ fn assert_no_ghost(frame: &Frame, scale: f32, label: &str) {
     assert_eq!(runs, 2, "{label}: expected two painted runs on center row (scale {scale})");
 }
 
-fn assert_close(gpu: &Frame, cpu: &Frame, tolerance: u8) {
+fn assert_close(gpu: &Frame, cpu: &Frame, tolerance: u8, label: &str) {
     let mut worst = 0u8;
+    let mut worst_at = None;
+    let mut over = 0usize;
     for y in 0..HEIGHT {
         for x in 0..WIDTH {
             let actual = gpu.pixel(x, y).unwrap();
             let expected = cpu.pixel(x, y).unwrap();
+            let mut pixel_over = false;
             for channel in 0..4 {
-                worst = worst.max(actual[channel].abs_diff(expected[channel]));
+                let diff = actual[channel].abs_diff(expected[channel]);
+                if diff > worst {
+                    worst = diff;
+                    worst_at = Some((x, y, actual, expected, channel));
+                }
+                if diff > tolerance {
+                    pixel_over = true;
+                }
+            }
+            if pixel_over {
+                over += 1;
             }
         }
     }
-    assert!(worst <= tolerance, "GPU/CPU worst channel difference {worst} exceeds {tolerance}");
+    assert!(
+        worst <= tolerance,
+        "{label}: GPU/CPU worst channel difference {worst} exceeds {tolerance} at {worst_at:?}; {over} pixels over tolerance"
+    );
 }
 
 #[test]
@@ -181,7 +197,7 @@ fn scaled_group_pause_bars_have_no_ghost_on_cpu_and_gpu() {
                 gpu_rendered.warnings
             );
             assert_no_ghost(&gpu_rendered.frame, scale, &format!("GPU {label}"));
-            assert_close(&gpu_rendered.frame, &rendered.frame, 8);
+            assert_close(&gpu_rendered.frame, &rendered.frame, 8, &label);
         }
     }
 }

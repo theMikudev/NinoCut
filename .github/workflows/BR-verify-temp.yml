@@ -34,6 +34,10 @@ jobs:
           vulkaninfo --summary
       - name: Check workspace
         run: cargo check --workspace --all-targets --locked
+      - name: Issue 16 targeted tests
+        run: |
+          cargo test --locked -p ninocut-render --test issue16_scaled_rounded_rect -- --nocapture
+          cargo test --locked -p ninocut-engine --test issue16_scaled_rounded_rect -- --nocapture
       - name: Test relevant crates
         run: cargo test --locked -p ninocut-scene -p ninocut-render -p ninocut-engine -p ninocut-cli
 
@@ -49,5 +53,9 @@ jobs:
           workspaces: ". -> target"
       - name: Check workspace
         run: cargo check --workspace --all-targets --locked
+      - name: Issue 16 targeted tests
+        run: |
+          cargo test --locked -p ninocut-render --test issue16_scaled_rounded_rect -- --nocapture
+          cargo test --locked -p ninocut-engine --test issue16_scaled_rounded_rect -- --nocapture
       - name: Test relevant crates
         run: cargo test --locked -p ninocut-scene -p ninocut-render -p ninocut-engine -p ninocut-cli

@@ -159,25 +159,33 @@ fn assert_no_ghost(frame: &Frame, scale: f32, label: &str) {
     assert_eq!(runs, 2, "{label}: expected exactly two painted runs on center row (scale {scale})");
 }
 
-fn assert_gpu_within_tolerance(gpu: &Frame, cpu: &Frame, tolerance: u8) {
+fn assert_gpu_within_tolerance(gpu: &Frame, cpu: &Frame, tolerance: u8, label: &str) {
     let mut worst = 0u8;
     let mut first = None;
+    let mut over = 0usize;
     for y in 0..HEIGHT {
         for x in 0..WIDTH {
             let actual = gpu.pixel(x, y).unwrap();
             let expected = cpu.pixel(x, y).unwrap();
+            let mut pixel_over = false;
             for channel in 0..4 {
                 let diff = actual[channel].abs_diff(expected[channel]);
                 worst = worst.max(diff);
-                if diff > tolerance && first.is_none() {
-                    first = Some((x, y, actual, expected, diff));
+                if diff > tolerance {
+                    pixel_over = true;
+                    if first.is_none() {
+                        first = Some((x, y, actual, expected, diff));
+                    }
                 }
+            }
+            if pixel_over {
+                over += 1;
             }
         }
     }
     assert!(
         first.is_none(),
-        "GPU/CPU difference {worst} exceeds tolerance {tolerance}: first {first:?}"
+        "{label}: GPU/CPU difference {worst} exceeds tolerance {tolerance}: first {first:?}; {over} pixels over tolerance"
     );
 }
 
@@ -207,7 +215,7 @@ fn scaled_rounded_rects_do_not_ghost_on_cpu_and_gpu() {
                 outcome.warnings
             );
             assert_no_ghost(&outcome.frame, scale, &format!("GPU {label}"));
-            assert_gpu_within_tolerance(&outcome.frame, &cpu, 8);
+            assert_gpu_within_tolerance(&outcome.frame, &cpu, 8, &label);
         }
     }
 }
