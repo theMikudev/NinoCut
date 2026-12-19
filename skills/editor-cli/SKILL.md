@@ -250,6 +250,25 @@ deliverables.
   in CI (deterministic, no fake support; optional Windows Media Foundation
   hardware-only H.264/HEVC decode/encode backend with safe byte-identical software
   fallback; Linux placeholder; AV1/VP9/audio hardware not wired).
+- **Gradient stops/colors not animating**: there is no typed gradient path;
+  create a native gradient (`--fill-gradient-*`/`--stroke-gradient-*`) and
+  animate `generic.color:gradient.stop.<i>.color`,
+  `generic.scalar:gradient.stop.<i>.position`, or `generic.scalar:gradient.angle`
+  (and `stroke.gradient.*`). Stop count/kind/radial center/shape are static;
+  for palette swaps stack two gradient layers and keyframe `opacity`.
+- **Fast motion smear or shape/text warp looks impossible**: native 2D motion
+  blur/shutter/subframe accumulation is not implemented, and there is no
+  2D shape/text warp or path-command morphing. Approximate smear with
+  duplicate ghost layers at bracketing transforms with decreasing opacity or
+  pre-blurred trail shapes; approximate morphs with stepped shape/path swaps
+  and crossfades (or an installed distortion plugin, with FX issues going to
+  `theMikudev/NinoCut-MainFX`).
+- **Plugin effect exhausts fuel** (`plugin.fuel_exhausted`): the per-call
+  budget is `min(2B, 200M + width * height * 1024)`, with node attachments
+  using the padded scratch region at that frame (content bounds + `--padding`,
+  affected by animated scale). There is no dry-run fuel estimate or CLI budget
+  override; reduce padding/size/scale/kernel cost, use built-in blur, and
+  report MainFX plugin efficiency issues to `theMikudev/NinoCut-MainFX`.
 - **Session paths**: source files, markup/commands JSON, asset imports, codec
   and render outputs must stay inside the session folder; pass `--session-id`
   on every session-scoped command and stop the session to flush.
@@ -474,14 +493,21 @@ expose `track_matte`, `node query` adds `--has-track-matte BOOL` and returns
 transitively. HTML exports do not evaluate track matte semantics.
 
 Effects (`node effect add NODE --type ...`; `update --index N`; `remove
---index N`; `list`): `blur --radius PX`; `shadow --color #hex --offset x,y
---blur PX`; `color_adjust --brightness/--contrast/--saturation` (at least one,
-identity 1.0); `glow --color #hex --radius PX [--intensity FACTOR]`. Blur/shadow
-radius is capped at 128 px with a warning when clamped. These built-in types
-are **HTML/CSS parse effects** (`html_parse`; `Effect::source()` and CLI
-effect payloads include `"source": "html_parse"`), kept as internal renderer
-primitives for HTML/CSS/masks/GPU parity. Official effect plugins (glow, deep
-glow, drop shadow, MainFX) are separate and NOT bundled: install with
+--index N`; `list`): all four supported types are `blur --radius PX`
+(required); `shadow --color #hex --offset x,y --blur PX` (all required);
+`color_adjust --brightness/--contrast/--saturation` (at least one required;
+omitted factors default to 1.0); `glow --color #hex --radius PX
+[--intensity FACTOR]` (`--intensity` defaults to 1.0). Numeric fields must be
+finite; radii, blur, brightness, contrast, saturation, and intensity must be
+non-negative (shadow offset may be negative). `blur` radius, `shadow --blur`,
+and `glow --radius` above 128 target pixels are clamped to 128 with an
+`effect_radius_clamped` warning. `update` accepts only fields valid for the
+existing effect type and preserves unspecified fields; effects apply in index
+order (§4 generic `effect.<index>.*` paths). All four are **HTML/CSS parse
+effects** (`html_parse`; `Effect::source()` and CLI effect payloads include
+`"source": "html_parse"`), kept as internal renderer primitives for
+HTML/CSS/masks/GPU parity. Official effect plugins (glow, deep glow, drop
+shadow, MainFX) are separate and NOT bundled: install with
 `plugin install-official --json`.
 
 Per-node WASM plugin effects (ADR 0035; capability paths
@@ -526,6 +552,31 @@ ninocut node plugin-effect list NODE --session-id <ID> --json
   output fail typed with the node id). Missing/disabled plugins and bad
   params/padding fail typed `--dry-run` and render/export (never silently
   skipped).
+- Host WASM fuel (M32 scaled per-invocation budget): `EffectLimits`
+  defaults are `fuel = 200_000_000`, `fuel_per_pixel = 1024`,
+  `max_fuel = 2_000_000_000`, so each image invocation gets
+  `min(2,000,000,000, 200,000,000 + width * height * 1024)` fuel
+  (deterministic wasmtime instruction budget). This is not a fixed 200M cap:
+  960x540 (518,400 px) gives `200,000,000 + 518,400 * 1024 = 730,841,600`;
+  1920x1080 (2,073,600 px) is capped at `2,000,000,000`. Older v1.7.0
+  builds used a fixed `200,000,000` base without scaling; current builds
+  report the effective scaled budget. For node attachments the plugin's
+  `width * height` is the node's padded scratch region in target pixels at
+  that frame: content bounds after the animated transform (animated
+  scale/size changes the region) expanded by `--padding` (rounded up,
+  clipped to target). Larger region/padding raises the allowance by 1024 per
+  pixel (capped at 2B) but also raises plugin work. There is **no dry-run
+  fuel estimate/preflight** and no manifest fuel field or CLI fuel override:
+  `--dry-run` validates attachments but does not execute frames, so
+  exhaustion appears only during render/capture/inspect/export as a typed
+  render error (`invalid_argument`, exit 2) naming node/plugin/index; the
+  host error is `HostError::FuelExhausted` (code `plugin.fuel_exhausted`)
+  with message `plugin <id> exhausted its fuel budget of <effective budget>`.
+  Mitigate by reducing `--padding`, node size/animated scale, or kernel
+  cost, or use built-in `node effect add --type blur`; official MainFX
+  plugin fuel/efficiency failures belong in the dedicated
+  `theMikudev/NinoCut-MainFX` repository (see `plugin-usage` skill for
+  details and examples).
 
 Payloads: all commands return `project`, `session`, `node` (id),
 `plugin_effects` (declaration order), `count`; `add`/`update`/`remove` also
@@ -850,6 +901,12 @@ Documented generic names from ADR 0013:
   `mask.<id>.enabled` (bool); `mask.<id>.transform` (transform).
 - Gradients: `gradient.angle` (linear fill), `gradient.stop.<i>.color`,
   `gradient.stop.<i>.position`, and the same prefixed with `stroke.gradient.`.
+  These generic paths are the only way to animate native gradient stops/colors
+  (there is no dedicated typed gradient property path); stop count, kind,
+  radial shape/center, and adding/removing stops stay static; animated stop
+  positions clamp to 0..1; `fill_color` is ignored while a fill gradient
+  exists. Stack gradient layers and animate `opacity` for palette crossfades
+  beyond fixed stops (for example white→blue to blue→white).
 - Effects: `effect.<index>.radius` (blur/glow), `.blur` (shadow),
   `.intensity` (glow), `.color` (glow/shadow), `.offset_x`/`.offset_y`
   (shadow), `.brightness`/`.contrast`/`.saturation` (color_adjust).
@@ -1735,6 +1792,27 @@ failure and removes incomplete output.
   solid paint; explicitly passing both solid and gradient flags is an error.
   Use `--clear-fill`/`--clear-fill-gradient` or `--clear-stroke`/`--clear-stroke-gradient`
   when swapping deliberately.
+- **Gradient stop/color animation unsupported?** → native gradient stops and
+  colors do animate, but only through generic ADR 0013 channels
+  (`generic.color:gradient.stop.<i>.color`,
+  `generic.scalar:gradient.stop.<i>.position`, `generic.scalar:gradient.angle`,
+  plus `stroke.gradient.*`), not typed paths. Stop count/kind/radial
+  center/shape stay static; positions clamp 0..1. For palette crossfades stack
+  gradient layers and animate `opacity`.
+- **Motion blur/shutter, shape warp, or path morphing requested** → not
+  implemented natively for 2D layers: no per-layer shutter/subframe sampling,
+  no shape/text warp, no path-command morphing. Use manual ghost/trail layers,
+  stepped path swaps with opacity/scale transitions, or installed distortion
+  plugins (`node plugin-effect add`; FX issues belong to the dedicated
+  `theMikudev/NinoCut-MainFX` repository).
+- **Plugin effect fails with fuel exhausted** → the default host budget is
+  `min(2,000,000,000, 200,000,000 + region_width * region_height * 1024)`;
+  node attachments use the padded scratch region (content bounds + `--padding`
+  at that frame, so animated scale matters). There is no dry-run fuel estimate;
+  failure is a render-time `invalid_argument` (exit 2) naming node/plugin/index
+  with host code `plugin.fuel_exhausted`. Reduce padding/scale/kernel cost or
+  use built-in `node effect add --type blur`; MainFX plugin fuel/efficiency
+  issues go to `theMikudev/NinoCut-MainFX`.
 - **Path fill rule alias rejected** → use `non_zero`/`even_odd` in JSON (aliases
   `nonzero`/`non-zero` and `evenodd`/`even-odd` accepted); output canonicalizes.
   Normalize path points to 0..W/H for predictable bounds/pivot.
@@ -1893,7 +1971,7 @@ required GPU smoke tests.
 | --- | --- | --- |
 | Small layer blur/glow/shadow/color adjust | Verified in code/tests: bounded CPU effect region + byte-identical parity tests | Cost scales with content bounds + reach, not the whole frame; still one pass per effect layer. |
 | GPU with gradients/masks/text/effects/blends | Verified renderer behavior: full 2D support including node plugin effects via bounded scratch readback/upload without `gpu_cpu_fallback` (`backend` stays `gpu`) | Fixed adapter/driver deterministic within ~6-8 code values of CPU; use `--backend cpu` for byte-reference claims. |
-| Per-node WASM plugin effects | Verified host call on bounded node scratch region with padding on both CPU and GPU; GPU reads back/uploads only the scratch region and region render matches full GPU crop exactly | Shared byte-identical host frame conversion; chains match CPU within ~6-8 code values; state cached per node/effect across sequential frames (`--split` fresh per chunk); keyframed params compile per frame. |
+| Per-node WASM plugin effects | Verified host call on bounded node scratch region with padding on both CPU and GPU; GPU reads back/uploads only the scratch region and region render matches full GPU crop exactly | Shared byte-identical host frame conversion; chains match CPU within ~6-8 code values; state cached per node/effect across sequential frames (`--split` fresh per chunk); keyframed params compile per frame. Fuel is `min(2,000,000,000, 200,000,000 + region_width * region_height * 1024)` per invocation (region = content bounds + padding at that frame); there is no dry-run fuel estimate, and exhaustion fails render as `invalid_argument` (exit 2, host `plugin.fuel_exhausted`). Reduce padding/scale/kernel cost or use built-in blur; MainFX fuel/efficiency issues go to `theMikudev/NinoCut-MainFX`. |
 | Partial dirty-region re-render | Verified CPU region parity; 2D GPU region-sized resources/readback with bounded effect scratch | CPU/GPU byte-identical inside dirty rect when it covers effect reach; GPU avoids full-frame work except nested full-target effect scratch. |
 | Many small glow layers (e.g. 28) | Guidance (no timing benchmark claimed here) | Replace decorative glows with radial-gradient ellipses + `--blend-mode add`; reserve real glow for hero elements; merge layers where possible; parallelize with `--split` only with enough RAM/CPU. |
 | Full-frame large blur/glow | Guidance | Reach is target-sized; lower resolution (`--quality preview/draft`, `--width/--height`), keep radius <= 128 px (larger clamps with warning), split work. |

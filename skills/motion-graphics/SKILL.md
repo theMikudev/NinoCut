@@ -325,6 +325,47 @@ with deterministic IDs (inspect `animation clip list`). `duplicate` accepts
   `generic.color:gradient.stop.0.color`,
   `generic.scalar:gradient.stop.0.position`,
   `generic.scalar:effect.0.intensity`. Unknown generic names stay inert.
+  Gradient stop colors/positions, linear angle, and the matching
+  `stroke.gradient.*` paths are the supported animation mechanism for native
+  gradient materials — there are no dedicated typed gradient paths. The stop
+  count, gradient kind, radial shape/center, and add/remove of stops stay
+  static; animated positions clamp to 0..1; `fill_color` is ignored while a
+  fill gradient exists. Create the gradient first, e.g.:
+  `ninocut node create --kind rect --id bg --size 1920,1080 --fill-gradient-kind linear --fill-gradient-angle 90 --fill-gradient-stop "#ffffff@0" --fill-gradient-stop "#2563eb@1" --session-id <ID> --json`
+  then add channels with `--path generic.color:gradient.stop.0.color` or
+  `--path generic.scalar:gradient.stop.0.position`. For palette swaps or
+  looks beyond fixed native stops, stack two full-frame gradient layers and
+  animate only `opacity` (crossfade), which is deterministic and cheap.
+
+## Native 2D limitations and workarounds
+
+- **No native 2D motion blur or shutter:** animated 2D layers are sampled at
+  discrete integer frames and offer only affine transforms, opacity, and the
+  documented typed/generic properties. There is no per-layer motion-blur or
+  shutter setting and no subframe accumulation. Fast motion smear must be
+  approximated manually: duplicate the layer at a few bracketing positions or
+  scales with decreasing opacity ("ghost" copies), reuse the existing channel
+  modifiers/keyframes to drive them, add pre-blurred ellipse/rect layers as
+  smear trails, and use gradient/opacity flashes for accents. Otherwise accept
+  hard snaps. Native motion blur on fast 2D animation is not supported yet.
+- **Gradient stop/color animation:** supported via the generic ADR 0013 paths
+  above (`gradient.stop.<i>.color`/`.position`, `gradient.angle`, and
+  `stroke.gradient.*`), never via typed paths; stop count and radial
+  center/shape are fixed at creation. Stacked gradient layers with animated
+  `opacity` are the workaround when you need more than a fixed-stop color
+  fade.
+- **No 2D shape/text warp, deformation, or path-command morphing:** path
+  `commands` and shapes are static geometry; text supports typed style/size
+  and affine `transform.*` only. There is no morph between path command sets
+  and no native bezier/bend/wave warp for rects, ellipses, paths, or text.
+  Approximate with stepped shape/path swaps and opacity/scale transitions or
+  stacked blurred ellipses for a fluid trail look. If you need distortion,
+  install an image-effect plugin that provides warp/distortion (for example a
+  MainFX distortion effect if installed) and attach it with
+  `node plugin-effect add` or apply it with `render start --effect-plugin`;
+  node plugin effects require same-region RGBA8 output and have a host fuel
+  budget. FX plugin limitations, bugs, and fuel/efficiency issues belong to
+  the dedicated `theMikudev/NinoCut-MainFX` repository, not NinoCut.
 
 ## Preview, verify, and quality rules
 
@@ -362,9 +403,12 @@ with deterministic IDs (inspect `animation clip list`). `duplicate` accepts
   glow for hero elements; use `--split` only with enough RAM/CPU. No timing
   numbers are invented here; measure on your machine.
 - Keep blur/shadow/glow radius <= 128 px (larger clamps with a warning).
-- Do not promise motion the schema cannot express: no morphing between path
-  command sets, no JS runtime (`project run-script` is a typed
-  `not_implemented` stub), no HTML CSS transition/keyframe sampling.
+- Do not promise motion the schema cannot express: no native 2D motion
+  blur/shutter or subframe accumulation, no shape/text warp or morphing
+  between path command sets, no JS runtime (`project run-script` is a typed
+  `not_implemented` stub), no HTML CSS transition/keyframe sampling. Gradient
+  stop/color animation exists only through the generic ADR 0013 channels
+  described above.
 - Checkpoint before risky edits (`checkpoint create --label NAME`, `list`,
   `restore ID`, `compare A B` with `--session-id`). Stop sessions with
   `session stop --id <ID>`.

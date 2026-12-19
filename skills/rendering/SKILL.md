@@ -109,9 +109,11 @@ plan (additive `plugin`/`plugin_preset`), font source, and `warnings` (empty
 for a valid plan; invalid format/flag/audio combinations fail typed) with
 `dry_run: true`. Custom v3 effect output dimensions are applied at render
 time, so dry-run `width`/`height` are planned/source dimensions. It writes no
-media and creates no output directories. Use it before expensive renders and
-in CI/agent loops to catch unsupported format/flag/audio combinations without
-trial and error.
+media and creates no output directories. Plugin dry-run loads and validates
+effects (plugin/ABI/media/initial params/padding) but does not execute them or
+estimate WASM fuel; fuel exhaustion is only detected at render/capture/
+inspect/export time. Use it before expensive renders and in CI/agent loops to
+catch unsupported format/flag/audio combinations without trial and error.
 
 ## Backends and what is rendered
 
@@ -164,6 +166,19 @@ trial and error.
 - Not native browser parity: HTML CSS transforms/animations are documented
   subsets; embedded JavaScript was removed; 3D Mesh3D composites as an image
   layer; see `html-scenes` and `3d-scenes` skills for limits and warnings.
+- **2D motion blur/shutter is not implemented:** there is no per-layer
+  shutter, temporal supersampling, or subframe accumulation; animated 2D nodes
+  are sampled at discrete frames. Fast motion smear must be approximated
+  manually (duplicate ghost layers at bracketing offsets/scales with
+  decreasing opacity, pre-blurred trail layers, or gradient/opacity flashes).
+  There is likewise no 2D shape/text warp or path-command morphing; use
+  stepped shape swaps/crossfades or an installed distortion plugin if
+  available (FX plugin issues belong to the dedicated
+  `theMikudev/NinoCut-MainFX` repository). Gradient stop/color/angle
+  animation is supported only through generic ADR 0013 channels on native
+  gradient materials (no typed gradient path; fixed stop count/kind/radial
+  center/shape; positions clamp 0..1), or stack gradient layers and animate
+  `opacity`.
 
 ## Quality, bitrate, encoding, warnings, and audio
 
@@ -336,7 +351,7 @@ WARP and Linux Mesa lavapipe (`NINOCUT_REQUIRE_GPU=1` + required smoke tests).
 | --- | --- | --- |
 | Small layer blur/glow/shadow/color adjust | Verified in code/tests (bounded region, byte-identical parity) | Cost tracks content bounds + reach, not full frame; still a pass per effect layer |
 | GPU with gradients/masks/track mattes/paths/effects/blends | Verified renderer behavior | Full 2D support including native track matte coverage (`fs_matte`), node plugin effects (bounded scratch readback/upload, `backend` stays `gpu`) without `gpu_cpu_fallback`; use `--backend cpu` for byte-reference claims |
-| Per-node WASM plugin effects | Verified host application on bounded node scratch region with padding; CPU/GPU paths share conversion helpers; GPU region render matches full GPU crop exactly | Keyframed params via `plugin_effect.<index>.<param>` generic scalar/bool/color/vec2/vec3/vec4 channels; state cached per node/effect across sequential frames (`--split` fresh per chunk) |
+| Per-node WASM plugin effects | Verified host application on bounded node scratch region with padding; CPU/GPU paths share conversion helpers; GPU region render matches full GPU crop exactly | Keyframed params via `plugin_effect.<index>.<param>` generic scalar/bool/color/vec2/vec3/vec4 channels; state cached per node/effect across sequential frames (`--split` fresh per chunk). Fuel per invocation is `min(2,000,000,000, 200,000,000 + region_width * region_height * 1024)`; the region is content bounds + `--padding` at that frame, so animated scale and padding change it. Dry-run does not estimate fuel; exhaustion fails render as `invalid_argument` (exit 2, host `plugin.fuel_exhausted`). Reduce padding/scale/kernel cost or use built-in blur; MainFX plugin fuel/efficiency issues go to `theMikudev/NinoCut-MainFX` |
 | Partial dirty-region re-render | Verified CPU region parity; 2D GPU region-sized resources/readback with bounded effect scratch | CPU/GPU byte-identical if dirty covers effect reach; GPU avoids full-frame work except nested full-target effect scratch |
 | 28 small glow layers | Guidance (no timing benchmark claimed here) | Replace decorative glows with radial gradient ellipses + `--blend-mode add`; reserve real glow for hero elements; merge layers; use `--split` with sufficient RAM/CPU |
 | Full-frame large blur/glow | Guidance | Reach is target-sized; lower output resolution/`--quality preview|draft`; keep radius <= 128 px (larger clamps with warning) |
@@ -557,6 +572,10 @@ unknown/inactive session ID), `30` invalid_state (missing `--session-id`,
 out-of-folder path, conflicting state), `40` I/O, `50` internal (including
 render encode failures). Strict-warning failures return a non-zero typed error
 envelope with the warnings and no incomplete output.
+
+WASM plugin fuel exhaustion during render/export is reported as
+`invalid_argument` (exit 2) with the effective budget in the message (host
+code `plugin.fuel_exhausted`); dry-run does not estimate fuel.
 
 Use `inspect` for verification: frame/timeline metadata, `--reference` for
 SSIM/PSNR/pHash, `--values` for sampled animation values, `--sheet DIR` for a

@@ -653,18 +653,23 @@ JSON when absent):
 
 `node effect add NODE --type <blur|shadow|color_adjust|glow> [fields]`
 
-- `blur`: `--radius PX`.
-- `shadow`: `--color #hex --offset x,y --blur PX`.
-- `color_adjust`: at least one of `--brightness`, `--contrast`,
-  `--saturation` (defaults 1.0; non-negative).
-- `glow`: `--color #hex --radius PX [--intensity FACTOR]` (intensity defaults
-  1.0; non-negative).
+These are the four supported built-in effect types:
 
+- `blur`: `--radius PX` (required).
+- `shadow`: `--color #hex --offset x,y --blur PX` (all required).
+- `color_adjust`: at least one of `--brightness`, `--contrast`,
+  `--saturation` (required; omitted factors default to 1.0; non-negative).
+- `glow`: `--color #hex --radius PX [--intensity FACTOR]` (color and radius
+  required; intensity defaults to 1.0; non-negative).
+
+All numeric fields must be finite; radii, blur, brightness/contrast/saturation,
+and glow intensity must be non-negative (shadow offset may be negative).
 `node effect update NODE --index N [fields]` updates only fields valid for
 the existing effect type and preserves unspecified fields.
 `node effect remove NODE --index N`, `node effect list NODE`. Effects are
-ordered by index and serialized through the native scene model. Blur/shadow
-radius is capped at 128 target pixels with a warning when clamped.
+ordered by index and serialized through the native scene model. Blur radius,
+shadow blur, and glow radius above 128 target pixels are clamped to 128 with an
+`effect_radius_clamped` warning.
 
 **HTML/CSS parse effects (`html_parse`):** these four built-in effect types are
 native renderer primitives derived from HTML/CSS filters, shadows, glows, and
@@ -766,6 +771,41 @@ Scene model and rendering:
   include the channels. Parity metadata reports `effects` and `effect.plugin`
   as `raster_fallback`. Missing or broken plugins fail typed instead of
   rendering without the effect.
+- **Host WASM fuel budget (M32 scaled per invocation):** `EffectLimits`
+  defaults are `fuel = 200_000_000`, `fuel_per_pixel = 1024`,
+  `fuel_per_audio_sample = 512`, `max_fuel = 2_000_000_000`; each plugin
+  image invocation gets
+  `min(2,000,000,000, 200,000,000 + width * height * 1024)` fuel (a
+  deterministic wasmtime instruction budget; see `docs/plugin-development.md`
+  and `docs/plugin-sdk.md`). The budget is scaled per invocation, not a fixed
+  200M cap: 960x540 (518,400 px) gets `200,000,000 + 518,400 * 1024 =
+  730,841,600`; 1920x1080 (2,073,600 px) is capped at `2,000,000,000`.
+  Older v1.7.0 builds used a fixed `200,000,000` base budget without
+  per-pixel scaling; current builds report the effective scaled budget. For
+  node plugin effects, `width * height` is the node's padded scratch region
+  in target pixels for the current frame: content bounds after the animated
+  transform (animated scale/position/size change the region dimensions)
+  expanded by `--padding` (rounded up to whole pixels, 0..=1024, clipped to
+  the render target). Larger regions/padding raise the allowance by 1024 per
+  pixel (up to the 2B cap) but also increase plugin work; a blur kernel can
+  grow faster than the allowance. Example: a 240x240 node at 1.0x with
+  `--padding 40` has a roughly 320x320 = 102,400 px region, so the effective
+  budget is `200,000,000 + 102,400 * 1024 = 304,857,600`. There is **no
+  dry-run fuel estimate/preflight** and no manifest fuel field or CLI fuel
+  override: `--dry-run` loads and validates enabled attachments
+  (plugin/ABI/media/initial params/padding) but does not execute frames. Fuel
+  exhaustion is detected at render/capture/inspect/export time and surfaces as
+  a typed render error with `invalid_argument` (exit code 2) naming the node,
+  plugin, and attachment index; the underlying host error is
+  `HostError::FuelExhausted` (code `plugin.fuel_exhausted`) with message
+  `plugin <id> exhausted its fuel budget of <effective budget>`. Mitigate by
+  keeping `--padding` at the kernel's real reach, reducing blur/kernel cost
+  or node region/animated scale, or using built-in `node effect add --type
+  blur` when acceptable (test frames at maximum animated scale with
+  `capture --frame N`; `--split` does not reduce per-frame node fuel).
+  Fuel/efficiency failures in official MainFX plugins (for example
+  `gaussian_blur`) are FX plugin issues outside this repository: report them
+  in the dedicated `theMikudev/NinoCut-MainFX` repository.
 
 #### Animating node plugin effect parameters (ADR 0036)
 
@@ -1073,7 +1113,13 @@ Documented generic channel names (ADR 0013):
 - Gradients: `gradient.angle` (scalar, linear fill),
   `gradient.stop.<i>.color` (color), `gradient.stop.<i>.position`
   (scalar), and the same names prefixed with `stroke.gradient.` for stroke
-  gradients.
+  gradients. These generic channels are the only animation path for native
+  gradient stops/colors/linear angle; there is no dedicated typed gradient
+  property path. Stop count, gradient kind, radial shape/center, and
+  adding/removing stops remain static; animated stop positions clamp to 0..1;
+  `fill_color` is ignored while a fill gradient is present. For palette
+  crossfades beyond fixed stops (for example white→blue to blue→white), stack
+  two gradient layers and animate `opacity`.
 - Effects: `effect.<index>.radius` (blur/glow),
   `effect.<index>.blur` (shadow), `effect.<index>.intensity` (glow),
   `effect.<index>.color` (glow/shadow),
@@ -1089,6 +1135,19 @@ Unknown generic names remain inert in the engine; scalar/bool values are
 validated by type and clamping rules at evaluation time. Channels for missing
 node plugin effect indices/params or incompatible kinds are ignored
 deterministically during sampling; invalid manifest values fail render typed.
+
+**2D motion and geometry limitations:** native 2D layers are sampled at
+discrete integer frames with affine transforms, opacity, and the typed/generic
+properties above. Per-layer 2D motion blur/shutter and subframe accumulation
+are not implemented; approximate fast smear manually with duplicate ghost
+layers at bracketing transforms and decreasing opacity or pre-blurred trail
+shapes. There is no 2D shape/text warp, deformation, or path-command morphing
+(path `commands` and primitive geometry stay static); approximate with stepped
+shape/path swaps and opacity/scale transitions, or attach an installed
+image-effect distortion plugin via `node plugin-effect add` (FX plugin
+limitations/bugs belong to the dedicated `theMikudev/NinoCut-MainFX`
+repository). Gradient stop/color animation is available only through the
+generic ADR 0013 channels above.
 
 ### Animation value formats
 
@@ -1588,7 +1647,7 @@ audio-effect plugins, and enabled per-node plugin effects.
 | `--video-quality 1..=100` | Override H.264 quality (native QP = 51 - floor(q*50/100); higher is better/larger; 85→QP 9, 60→21, 40→31, 100→1) and JPEG quality for `.jpg`/`.jpeg` output (used directly as JPEG quality; otherwise the resolved encoding default/preset applies, default 85) |
 | `--audio-bitrate <KBPS>` | Override AAC bitrate; range 16..=192 kbps for AAC (`invalid_argument` outside range) |
 | `--encoding-preset web|balanced|high` | Exact preset mapping: `web` = video quality 55 + AAC 96 kbps; `balanced` = 70 + 128 kbps; `high` = 85 + 168 kbps. Explicit `--video-quality`/`--audio-bitrate` override the corresponding preset value. |
-| `--dry-run` | Validate session/project/range/format/effect plugin/params/preset/inputs, enabled node plugin effects, audio-effect plugin, audio-mastering plan/encoding/fonts and return the render plan with `dry_run: true`; reports planned/source `width`/`height` (custom effect dimensions are applied at render time); writes no media and creates no output directories |
+| `--dry-run` | Validate session/project/range/format/effect plugin/params/preset/inputs, enabled node plugin effects, audio-effect plugin, audio-mastering plan/encoding/fonts and return the render plan with `dry_run: true`; reports planned/source `width`/`height` (custom effect dimensions are applied at render time); writes no media and creates no output directories; does not execute plugins or estimate WASM fuel |
 | `--strict-warnings` (alias `--fail-on-warning`) | Any warning fails typed with warnings; incomplete output is removed/never published |
 | `--normalize-audio` | Deterministic linear LUFS-targeted scalar gain + peak ceiling before audio encode (MP4 AAC or WebM Opus; rejected for silent formats). Without `--mastering` this legacy path is unchanged. |
 | `--mastering` | Enable dynamic mastering for MP4/WebM with audio: multiband compressor + optional target-LUFS gain + 4x true-peak look-ahead limiter; requires audio and is rejected for silent formats |
@@ -1599,7 +1658,7 @@ audio-effect plugins, and enabled per-node plugin effects.
 | `--audio WAV` | External PCM16 WAV soundtrack for MP4 or WebM; replaces timeline audio mixing (rejected for silent formats) |
 | `--split N` (alias `--split-jobs`) | N parallel worker processes (2-32) for every render format; workers render raw source frames, parent merges in frame order, applies any `--effect-plugin` once in the parent, and encodes target; requires >=N frames; incompatible with `--clip` |
 | `--clip ID` | Render one timeline clip (relative range); not with `--split` |
-| `--effect-plugin ID [--effect-params JSON|HEX] [--effect-preset NAME] [--effect-input NAME=PATH]` | Effect plugin per frame; works with `--split` (applied once in parent after merging raw frames, custom output dimensions supported). v3 typed/animated params, presets, extra image/data inputs (image first frame RGBA8, data raw bytes <=16 MiB; declared prev/next frames auto-supplied from the render sequence at raw source dimensions); legacy v2 float params/hex. v3 manifests with `effect.output.dimensions = "custom"` may return custom output dimensions/bounds (host validates manifest/format/limits; single-frame PNG/JPEG/WebP encode at output dims; multi-frame GIF/WebM/MP4 require identical final frame dims, varying sizes fail typed `invalid_state`; real summary `width`/`height` reflect final dims, dry-run reports planned/source dims). Official effect plugins (glow, deep glow, drop shadow, ~1,100-effect MainFX suite) are **not bundled**; install with `plugin install-official --json` |
+| `--effect-plugin ID [--effect-params JSON|HEX] [--effect-preset NAME] [--effect-input NAME=PATH]` | Effect plugin per frame; works with `--split` (applied once in parent after merging raw frames, custom output dimensions supported). v3 typed/animated params, presets, extra image/data inputs (image first frame RGBA8, data raw bytes <=16 MiB; declared prev/next frames auto-supplied from the render sequence at raw source dimensions); legacy v2 float params/hex. v3 manifests with `effect.output.dimensions = "custom"` may return custom output dimensions/bounds (host validates manifest/format/limits; single-frame PNG/JPEG/WebP encode at output dims; multi-frame GIF/WebM/MP4 require identical final frame dims, varying sizes fail typed `invalid_state`; real summary `width`/`height` reflect final dims, dry-run reports planned/source dims). Dry-run validates plugins but does not execute them or estimate WASM fuel. Official effect plugins (glow, deep glow, drop shadow, ~1,100-effect MainFX suite) are **not bundled**; install with `plugin install-official --json` |
 
 **Effect plugin renders:** `--effect-plugin ID` applies an installed, enabled
 effect plugin per frame (session-required; `--split N` works and applies the
@@ -2104,7 +2163,7 @@ backend `RegionUnsupported` fall back to a full render with a
 | Small layer blur/glow/shadow/color adjust | Verified in code/tests (bounded region, byte-identical parity) | Cost scales with content bounds + reach, not full frame; still one pass per effect layer |
 | GPU with gradients/masks/paths/effects/blends | Verified renderer behavior | Supported without `gpu_cpu_fallback` for native effects and node plugin effects (bounded scratch-region readback/upload; `backend` stays `gpu`); fixed adapter/driver deterministic within ~6-8 code values of CPU; use `--backend cpu` for reference claims |
 | Partial dirty-region re-render | Verified CPU region parity; 2D GPU renders region-sized resources/readback with bounded effect scratch | CPU and GPU regions are byte-identical inside the dirty rect if it covers effect reach; GPU avoids full-frame work except nested effect groups whose scratch stays full-target |
-| Per-node WASM plugin effects | Verified host application on bounded node scratch region with padding; CPU and GPU paths both run the host (GPU reads back/uploads only the scratch region, no `gpu_cpu_fallback`); region GPU output is byte-identical to the full GPU crop | Plugin input/output conversions are shared and byte-identical across backends; state carries across sequential frames in one invocation, `--split` workers start fresh state per chunk |
+| Per-node WASM plugin effects | Verified host application on bounded node scratch region with padding; CPU and GPU paths both run the host (GPU reads back/uploads only the scratch region, no `gpu_cpu_fallback`); region GPU output is byte-identical to the full GPU crop | Plugin input/output conversions are shared and byte-identical across backends; state carries across sequential frames in one invocation, `--split` workers start fresh state per chunk. Fuel is `min(2,000,000,000, 200,000,000 + region_width * region_height * 1024)` per invocation with region = content bounds + padding at that frame; no dry-run fuel estimate exists and exhaustion fails render as `invalid_argument` (exit 2, host `plugin.fuel_exhausted`). Reduce padding/scale/kernel cost or use built-in blur; MainFX fuel/efficiency issues go to `theMikudev/NinoCut-MainFX` |
 | Many small glow layers (e.g. 28) | Guidance (no timing benchmark claimed) | Replace decorative glows with radial gradient ellipses + `--blend-mode add`; reserve real glow for hero elements; merge where possible; use `--split` only with enough RAM/CPU |
 | Full-frame blur/glow | Guidance | Reach is target-sized; lower resolution/output size; keep radius <= 128 px (clamp warning) |
 | Long multi-core render | Guidance | `--split N` over frame ranges works for all render formats; size to CPU/RAM; each worker has its own cache |

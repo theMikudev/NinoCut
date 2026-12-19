@@ -1054,9 +1054,20 @@ Image calls (`process`/`process_v2`) get
 `fuel_per_pixel` default 1024 (source pixel count; 0 disables scaling); audio
 calls get `min(max_fuel, fuel + interleaved_samples * fuel_per_audio_sample)`
 with `fuel_per_audio_sample` default 512 (0 disables scaling). Arithmetic
-saturates and `max_fuel` is the hard upper bound. `fuel_used` reports
+saturates and `max_fuel` is the hard upper bound. The effective budget is
+scaled per invocation, not a fixed 200M cap: 960x540 (518,400 px) gives
+`200,000,000 + 518,400 * 1024 = 730,841,600` and 1920x1080 (2,073,600 px)
+is capped at `2,000,000,000`; older v1.7.0 builds enforced a fixed
+`200,000,000` base budget without per-pixel scaling. `fuel_used` reports
 consumed fuel and `plugin.fuel_exhausted` reports the effective per-call
-budget in `fuel`. Custom output width/height must be finite and >= 1 after
+budget in `fuel`. There is no manifest fuel override field, CLI fuel flag, or
+dry-run preflight/fuel estimate. For `node plugin-effect` attachments, the
+host passes the node's padded scratch region as the source image:
+`width`/`height` are that frame's region dimensions (content bounds after
+the animated transform expanded by `--padding`, rounded up and clipped to
+the render target), so animated scale/padding change the per-pixel scaling;
+CLI `--dry-run` validates attachments without executing frames or estimating
+fuel. Custom output width/height must be finite and >= 1 after
 rounding, within max dimension 16384, and fit max_output_bytes (256 MiB);
 offsets are finite rounded i32 pixels stored as descriptor bounds_x/bounds_y;
 invalid dimensions or overflow return guest status 1/2.
@@ -1546,6 +1557,23 @@ ninocut node plugin-effect remove title --index 0 --session-id <ID> --json
   id). HTML export marks them as the `effect.plugin` `raster_fallback` feature
   rendered inside the per-node PNG tile using the sampled animated params and
   reports the channels in animation metadata.
+- **Fuel budget (node effect):** each invocation receives the M32-scaled
+  budget `min(2,000,000,000, 200,000,000 + region_width * region_height *
+  1024)` fuel (not a fixed 200M cap) where the region is the node's padded
+  scratch region at that frame (content bounds after animation + `--padding`,
+  rounded up and clipped to target). For example a 240x240 node plus
+  `--padding 40` (~102,400 px) gets `304,857,600`; a 960x540 region gets
+  `730,841,600`; 1920x1080 hits the `2,000,000,000` cap. Older v1.7.0 builds
+  used a fixed `200,000,000` base without scaling. Larger padding or animated
+  scale increases both the region fuel allowance and plugin work; a plugin
+  kernel can consume more than the allowance. There is no manifest/CLI fuel
+  override field and no dry-run fuel preflight/estimate; exhaustion appears
+  during render/capture/inspect/export as a CLI render error with
+  `invalid_argument` (exit 2) naming node/plugin/index and the host
+  `HostError::FuelExhausted` effective budget. Reduce padding, node
+  region/animated scale, or kernel cost, or use built-in
+  `node effect add --type blur`; plugin efficiency/fuel failures in MainFX
+  effects belong to the dedicated `theMikudev/NinoCut-MainFX` repository.
 
 ## 6. Local testing with NinoCut
 
