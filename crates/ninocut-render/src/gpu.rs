@@ -59,6 +59,12 @@ const INTERMEDIATE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Floa
 const DATA_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const FINAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const MAX_GPU_GROUP_DEPTH: usize = 8;
+
+/// Analytic coverage extends half a local unit outside shape bounds
+/// (clamp(0.5 - distance, 0, 1) is positive while distance < 0.5), so bounded
+/// effect and plugin supports include that antialiasing fringe in local space
+/// before mapping it through the layer affine.
+const COVERAGE_AA_REACH: f32 = 0.5;
 const MAX_BOX_RADIUS: u32 = 64;
 const MAX_DATA_WIDTH: u32 = 1024;
 
@@ -2299,8 +2305,8 @@ fn raw_content_bounds(layer: &Layer, target_w: u32, target_h: u32) -> LayerBound
         | LayerContent::PathStroke { .. }
         | LayerContent::Group(_) => return LayerBounds::FullTarget,
     }
-    let target_aabb = placement.aabb(bounds);
-    match pixel_bounds_in_target(target_aabb, target_w, target_h) {
+    let target_aabb = placement.aabb(expand_local_bounds(bounds, COVERAGE_AA_REACH));
+    match coverage_pixel_bounds_in_target(target_aabb, target_w, target_h) {
         Some(rect) => LayerBounds::Bounded(rect),
         None => LayerBounds::Empty,
     }
@@ -2327,18 +2333,9 @@ fn path_content_bounds(
     let Some(placement) = Placement::new(bounds, layer.transform, layer.affine) else {
         return LayerBounds::Empty;
     };
-    let local_aabb = if stroke_half > 0.0 {
-        Rect::new(
-            bounds.x - stroke_half,
-            bounds.y - stroke_half,
-            bounds.width + stroke_half * 2.0,
-            bounds.height + stroke_half * 2.0,
-        )
-    } else {
-        bounds
-    };
+    let local_aabb = expand_local_bounds(bounds, stroke_half + COVERAGE_AA_REACH);
     let target_aabb = placement.aabb(local_aabb);
-    match pixel_bounds(target_aabb, target) {
+    match coverage_pixel_bounds(target_aabb, target) {
         Some((start_x, start_y, end_x, end_y)) => LayerBounds::Bounded(PixelRect::new(
             start_x,
             start_y,
@@ -2347,6 +2344,49 @@ fn path_content_bounds(
         )),
         None => LayerBounds::Empty,
     }
+}
+
+fn expand_local_bounds(bounds: Rect, reach: f32) -> Rect {
+    Rect::new(
+        bounds.x - reach,
+        bounds.y - reach,
+        bounds.width + reach * 2.0,
+        bounds.height + reach * 2.0,
+    )
+}
+
+/// Pixel range whose centers can fall strictly inside the analytic coverage
+/// support. Unlike pixel_bounds, boundary pixels with centers exactly on the
+/// support edge are excluded (their coverage is zero), so integer-aligned
+/// shapes do not grow an artificial transparent border for bounded effects or
+/// plugin frames.
+fn coverage_pixel_bounds(bounds: Rect, region: PixelRect) -> Option<(u32, u32, u32, u32)> {
+    if !rect_is_finite(bounds) {
+        return None;
+    }
+    let region_left = region.x as f32;
+    let region_top = region.y as f32;
+    let region_right = region.right() as f32;
+    let region_bottom = region.bottom() as f32;
+    let start_x = ((bounds.left() - 0.5).floor() + 1.0).clamp(region_left, region_right) as u32;
+    let start_y = ((bounds.top() - 0.5).floor() + 1.0).clamp(region_top, region_bottom) as u32;
+    let end_x = (bounds.right() - 0.5).ceil().clamp(region_left, region_right) as u32;
+    let end_y = (bounds.bottom() - 0.5).ceil().clamp(region_top, region_bottom) as u32;
+    if start_x >= end_x || start_y >= end_y {
+        return None;
+    }
+    Some((start_x, start_y, end_x, end_y))
+}
+
+fn coverage_pixel_bounds_in_target(
+    rect: Rect,
+    target_w: u32,
+    target_h: u32,
+) -> Option<PixelRect> {
+    let target = PixelRect::full(target_w, target_h);
+    coverage_pixel_bounds(rect, target).map(|(start_x, start_y, end_x, end_y)| {
+        PixelRect::new(start_x, start_y, end_x - start_x, end_y - start_y)
+    })
 }
 
 fn pixel_bounds(bounds: Rect, region: PixelRect) -> Option<(u32, u32, u32, u32)> {
