@@ -42,11 +42,11 @@ fn orientation_raster(
     resolution: &str,
 ) -> Vec<u8> {
     let tokens: Vec<&str> = resolution.split_ascii_whitespace().collect();
-    assert_eq!(tokens.len(), 2);
+    assert_eq!(tokens.len(), 4);
     let first_axis = tokens[0].as_bytes()[1] as char;
     let first_negative = tokens[0].as_bytes()[0] == b'-';
-    let second_axis = tokens[1].as_bytes()[1] as char;
-    let second_negative = tokens[1].as_bytes()[0] == b'-';
+    let second_axis = tokens[2].as_bytes()[1] as char;
+    let second_negative = tokens[2].as_bytes()[0] == b'-';
     assert_ne!(first_axis, second_axis);
     let (scan_length, pixel_length) = if first_axis == 'Y' {
         (height, width)

@@ -155,11 +155,11 @@ fn read_line<'a>(bytes: &'a [u8], offset: &mut usize) -> Option<&'a [u8]> {
     Some(line)
 }
 
-fn parse_axis_token(token: &str) -> Result<AxisToken, CodecError> {
-    let bytes = token.as_bytes();
-    if bytes.len() < 3 {
+fn parse_axis_token(marker: &str, value: &str) -> Result<AxisToken, CodecError> {
+    let bytes = marker.as_bytes();
+    if bytes.len() != 2 {
         return Err(CodecError::Decode(format!(
-            "malformed HDR resolution token `{token}`"
+            "malformed HDR resolution axis token `{marker}`"
         )));
     }
     let negative = match bytes[0] {
@@ -167,7 +167,7 @@ fn parse_axis_token(token: &str) -> Result<AxisToken, CodecError> {
         b'-' => true,
         _ => {
             return Err(CodecError::Decode(format!(
-                "malformed HDR resolution token `{token}`"
+                "malformed HDR resolution axis token `{marker}`"
             )));
         }
     };
@@ -176,14 +176,14 @@ fn parse_axis_token(token: &str) -> Result<AxisToken, CodecError> {
         b'Y' => Axis::Y,
         _ => {
             return Err(CodecError::Decode(format!(
-                "malformed HDR resolution token `{token}`"
+                "malformed HDR resolution axis token `{marker}`"
             )));
         }
     };
-    let digits = &token[2..];
-    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+    let digits = value;
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(CodecError::Decode(format!(
-            "malformed HDR resolution token `{token}`"
+            "malformed HDR resolution dimension `{value}`"
         )));
     }
     let value = match digits.parse::<u64>() {
@@ -260,13 +260,13 @@ fn parse_header(bytes: &[u8]) -> Result<HdrHeader, CodecError> {
     let resolution = std::str::from_utf8(resolution)
         .map_err(|_| CodecError::Decode("HDR resolution line is not valid ASCII".to_string()))?;
     let tokens: Vec<&str> = resolution.split_ascii_whitespace().collect();
-    if tokens.len() != 2 {
+    if tokens.len() != 4 {
         return Err(CodecError::Decode(
-            "HDR resolution line must contain exactly two axis tokens".to_string(),
+            "HDR resolution line must contain two signed-axis/size pairs".to_string(),
         ));
     }
-    let first = parse_axis_token(tokens[0])?;
-    let second = parse_axis_token(tokens[1])?;
+    let first = parse_axis_token(tokens[0], tokens[1])?;
+    let second = parse_axis_token(tokens[2], tokens[3])?;
     if first.axis == second.axis {
         return Err(CodecError::Decode(
             "HDR resolution axes must be perpendicular (one X and one Y)".to_string(),
