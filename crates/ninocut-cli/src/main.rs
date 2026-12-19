@@ -1249,8 +1249,21 @@ pub(crate) fn decode_audio_supported(
             Ok((audio, "flac"))
         }
         ContainerFormat::Ogg => {
-            let audio = decode_ogg_first_stream(bytes).map_err(codec_error)?;
-            Ok(pcm(audio, "ogg"))
+            if detect_ogg_codec(bytes) == Some("flac") {
+                let serials = ninocut_codec::ogg_stream_serials(bytes).map_err(codec_error)?;
+                let serial = serials.first().copied().ok_or_else(|| {
+                    ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        "Ogg stream contains no logical streams",
+                    )
+                })?;
+                let audio =
+                    ninocut_codec::decode_ogg_flac_stream_extended(bytes, serial).map_err(codec_error)?;
+                Ok((audio, "ogg-flac"))
+            } else {
+                let audio = decode_ogg_first_stream(bytes).map_err(codec_error)?;
+                Ok(pcm(audio, "ogg"))
+            }
         }
         ContainerFormat::AacAdts => {
             let audio = ninocut_codec::decode_heaac_adts(bytes).map_err(codec_error)?;
@@ -1301,7 +1314,7 @@ pub(crate) fn decode_audio_supported(
         other => Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!(
-                "unsupported audio container {:?}; supported audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis, HE-AAC ADTS, MP4, MPEG-TS, AVI, WebM, and Matroska audio streams",
+                "unsupported audio container {:?}; supported audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, MP4, MPEG-TS, AVI, WebM, and Matroska audio streams",
                 other
             ),
         )),
@@ -1358,14 +1371,29 @@ fn decode_native_audio(
                 .map(Some)
                 .map_err(|error| error.to_string())
         }
-        ninocut_codec::ContainerFormat::Ogg => decode_ogg_first_stream(&bytes)
-            .map(Some)
-            .map_err(|error| error.to_string()),
+        ninocut_codec::ContainerFormat::Ogg => {
+            if detect_ogg_codec(&bytes) == Some("flac") {
+                let serials = ninocut_codec::ogg_stream_serials(&bytes)
+                    .map_err(|error| error.to_string())?;
+                let serial = serials.first().copied().ok_or_else(|| {
+                    "Ogg stream contains no logical streams".to_string()
+                })?;
+                let audio = ninocut_codec::decode_ogg_flac_stream_extended(&bytes, serial)
+                    .map_err(|error| error.to_string())?;
+                extended_audio_to_buffer(&audio)
+                    .map(Some)
+                    .map_err(|error| error.to_string())
+            } else {
+                decode_ogg_first_stream(&bytes)
+                    .map(Some)
+                    .map_err(|error| error.to_string())
+            }
+        }
         ninocut_codec::ContainerFormat::AacAdts => ninocut_codec::decode_heaac_adts(&bytes)
             .map(Some)
             .map_err(|error| error.to_string()),
         _ => Err(
-            "unsupported audio container; native decoding supports WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg, HE-AAC ADTS, MP4, MPEG-TS, AVI, WebM, and Matroska"
+            "unsupported audio container; native decoding supports WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, MP4, MPEG-TS, AVI, WebM, and Matroska"
                 .to_string(),
         ),
     }
@@ -2541,6 +2569,16 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "limits": {"max_bytes": 268435456, "max_pages": 2000000, "max_packets": 1000000, "max_packet_bytes": 67108864, "max_pcm_samples": 64000000, "max_duration_seconds": 3600, "channels": "mono/stereo encode; 1..=8 decode", "quality": "0..=100 (CLI 1..=100)"}
             },
             {
+                "name": "ogg-flac",
+                "container_format": "ogg",
+                "kind": "audio",
+                "extensions": ["ogg", "oga"],
+                "encode": true,
+                "decode": true,
+                "notes": "Deterministic pure-Rust Ogg FLAC mapping version 1.0: 51-byte identification header (0x7F FLAC major=1 minor=0 header-packet count fLaC STREAMINFO) alone on the 79-byte BOS page, VORBIS_COMMENT metadata packet with vendor NinoCut, one native FLAC frame per Ogg packet, cumulative sample granule positions, EOS on the last page, deterministic serial. Reuses existing FLAC profiles: 8/16/24/32-bit PCM, 1-8 channels, 8-192 kHz via extended APIs (encode_ogg_flac/decode_ogg_flac are the legacy PCM16 mono/stereo 8-96 kHz wrapper). Decode validates mapping header/version, metadata block types/lengths (first metadata packet must be VORBIS_COMMENT; PADDING/APPLICATION and bounded unknown metadata are skipped), STREAMINFO consistency/totals, one complete frame per packet with CRC-8/CRC-16, granule/EOS consistency, page sequence/CRC via the Ogg parser, and all Ogg/FLAC byte/page/packet/sample/duration limits; no cover-art/application semantics beyond validation/skipping; bounded in-memory API only. CLI codec ogg --codec flac accepts WAV input and writes .ogg/.oga; codec ogg decode auto-detects FLAC and writes WAV preserving PCM bit depth.",
+                "limits": {"bit_depth": "8/16/24/32", "sample_rate": "8000..=192000", "channels": "1..=8", "legacy_bit_depth": 16, "legacy_sample_rate": "8000..=96000", "legacy_channels": "mono/stereo", "max_bytes": 268435456, "max_pages": 2000000, "max_packets": 1000000, "max_packet_bytes": 67108864, "max_pcm_samples": 32000000, "max_ogg_pcm_samples": 64000000, "max_duration_seconds": 3600}
+            },
+            {
                 "name": "vp8-ivf",
                 "container_format": "ivf-vp8",
                 "kind": "video",
@@ -2648,7 +2686,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
         "notes": [
             "All codec primitives are pure Rust (rav1d AV1 decode isolated FFI adapter only), deterministic, offline-first, and bounded; malformed input returns typed errors.",
             "Render output format is selected by extension: .png (one frame), .jpg/.jpeg (JPEG still, one frame), .mp4 (H.264 by default or HEVC with --video-codec hevc; AAC-LC, HE-AAC v1 with --audio-codec heaac, or no audio), .webm (VP9/Opus), .mov (silent ProRes 422 HQ), .ogv (silent Ogg Theora), .ivf (silent VP8 by default or AV1 with --video-codec av1), .hevc (silent HEVC Annex-B), .gif (animated, silent, loop forever), .webp (lossless still, one frame).",
-            "Multi-frame GIF/WebP image assets store all frames/timing and animate deterministically in image nodes and timeline image clips; Ogg Opus/Vorbis audio is accepted in timeline mixing, audio analyze, and asset imports; audio analyze also accepts extended FLAC and HE-AAC ADTS/M4A/MP4 files.",
+            "Multi-frame GIF/WebP image assets store all frames/timing and animate deterministically in image nodes and timeline image clips; Ogg Opus/Vorbis/FLAC audio is accepted in timeline mixing, audio analyze, and asset imports; audio analyze also accepts extended FLAC and HE-AAC ADTS/M4A/MP4 files.",
             "HE-AAC v1 M4A/MP4 uses an explicit hierarchical SBR AudioSpecificConfig (AOT 5) in mp4a/esds and carries decoded encoder priming/flush frames without an edit-list trim; HE-AAC v2/PS and Vorbis >2-channel encoding remain unsupported.",
             "CAF (.caf) provides lpcm integer/float audio; WAV decode accepts IEEE float tag 3, WAVE_FORMAT_EXTENSIBLE (PCM/float GUID, validated channel mask), and RF64/ds64 bounded to 256 MiB; CLI codec convert .wav remains PCM16 and .caf preserves decoded integer PCM bit depth.",
             "Raw H.264 Annex-B (.h264) is written by codec h264 when the output extension is .h264 with audio flags rejected, decoded by codec frames, labeled h264 by codec probe, and accepted as scene/timeline video assets; its SPS VUI timing reports rational fps when present and odd dimensions use SEI NINOCUT-H264DIM1.",
@@ -4919,6 +4957,7 @@ fn detect_ogg_codec(bytes: &[u8]) -> Option<&'static str> {
         match info.audio_codec.as_deref() {
             Some("opus") => return Some("opus"),
             Some("vorbis") => return Some("vorbis"),
+            Some("flac") => return Some("flac"),
             _ => {}
         }
     }
@@ -4935,6 +4974,8 @@ fn detect_ogg_codec(bytes: &[u8]) -> Option<&'static str> {
         Some("opus")
     } else if payload.len() >= 7 && payload[0] == 1 && &payload[1..7] == b"vorbis" {
         Some("vorbis")
+    } else if payload.len() >= 5 && payload[0] == 0x7f && &payload[1..5] == b"FLAC" {
+        Some("flac")
     } else {
         None
     }
@@ -5073,6 +5114,9 @@ fn detect_ogg_stream_codec(bytes: &[u8], serial: u32) -> Option<&'static str> {
             if payload.len() >= 7 && payload[0] == 1 && &payload[1..7] == b"vorbis" {
                 return Some("vorbis");
             }
+            if payload.len() >= 5 && payload[0] == 0x7f && &payload[1..5] == b"FLAC" {
+                return Some("flac");
+            }
             return None;
         }
         offset = page_end;
@@ -5103,7 +5147,7 @@ fn dispatch_codec_ogg(
     let output_extension = path_extension_lower(&destination);
     let requested_codec = codec.to_ascii_lowercase();
     match (input_extension.as_str(), output_extension.as_str()) {
-        ("wav", "ogg" | "opus") => {
+        ("wav", "ogg" | "opus" | "oga") => {
             if stream.is_some() || serial.is_some() {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
@@ -5116,9 +5160,61 @@ fn dispatch_codec_ogg(
                     "codec ogg --codec vorbis output must use the .ogg extension",
                 ));
             }
+            if requested_codec == "flac" && output_extension == "opus" {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "codec ogg --codec flac output must use the .ogg or .oga extension",
+                ));
+            }
+            if requested_codec == "opus" && output_extension == "oga" {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "codec ogg --codec opus output must use the .ogg or .opus extension",
+                ));
+            }
             validate_quality_flag(quality, "--quality")?;
             let raw = read_codec_input(&input, "WAV input")?;
             let extended = ninocut_codec::decode_wav_pcm_extended(&raw).map_err(codec_error)?;
+            if requested_codec == "flac" {
+                let encoded = ninocut_codec::encode_ogg_flac_extended(&extended)
+                    .map_err(codec_error)?;
+                let channels_usize = usize::from(extended.channels).max(1);
+                let frames = extended.samples_interleaved_i32.len() / channels_usize;
+                write_output_atomically(&destination, &encoded, "ogg")?;
+                let mut payload = serde_json::json!({
+                    "input": input.display().to_string(),
+                    "output": destination.display().to_string(),
+                    "direction": "encode",
+                    "codec": "flac",
+                    "sample_rate": extended.sample_rate,
+                    "channels": extended.channels,
+                    "bits_per_sample": extended.bits_per_sample,
+                    "frames": frames,
+                    "quality": quality,
+                    "bytes": encoded.len(),
+                });
+                attach_session(&mut payload, Some(session_id));
+                if output.is_json() {
+                    return output.success("codec.ogg", &payload);
+                }
+                println!(
+                    "encode Ogg FLAC audio {} -> {} ({} Hz, {} ch, {}-bit, {} frames, {} bytes)",
+                    input.display(),
+                    destination.display(),
+                    extended.sample_rate,
+                    extended.channels,
+                    extended.bits_per_sample,
+                    frames,
+                    encoded.len()
+                );
+                return Ok(());
+            }
+            if requested_codec != "vorbis" && requested_codec != "opus" {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("--codec must be opus, vorbis, or flac, got '{codec}'"),
+                ));
+            }
             let audio = extended_audio_to_buffer(&extended).map_err(codec_error)?;
             let frames = audio_sample_frames(&audio);
             let (encoded, codec_label) = if requested_codec == "vorbis" {
@@ -5126,16 +5222,11 @@ fn dispatch_codec_ogg(
                     ninocut_codec::encode_ogg_vorbis(&audio, quality).map_err(codec_error)?,
                     "vorbis",
                 )
-            } else if requested_codec == "opus" {
+            } else {
                 (
                     ninocut_codec::encode_ogg_opus(&audio, quality).map_err(codec_error)?,
                     "opus",
                 )
-            } else {
-                return Err(ErrorInfo::new(
-                    ErrorCode::InvalidArgument,
-                    format!("--codec must be opus or vorbis, got '{codec}'"),
-                ));
             };
             write_output_atomically(&destination, &encoded, "ogg")?;
             let mut payload = serde_json::json!({
@@ -5167,7 +5258,7 @@ fn dispatch_codec_ogg(
                 Ok(())
             }
         }
-        ("ogg" | "opus", "wav") => {
+        ("ogg" | "opus" | "oga", "wav") => {
             let raw = read_codec_input(&input, "Ogg input")?;
             let serials = ninocut_codec::ogg_stream_serials(&raw).map_err(codec_error)?;
             let (selected_index, selected_serial) = match (stream, serial) {
@@ -5219,6 +5310,46 @@ fn dispatch_codec_ogg(
             let codec_label = detect_ogg_stream_codec(&raw, selected_serial)
                 .or_else(|| detect_ogg_codec(&raw))
                 .unwrap_or("unknown");
+            if codec_label == "flac" {
+                let audio = ninocut_codec::decode_ogg_flac_stream_extended(&raw, selected_serial)
+                    .map_err(codec_error)?;
+                let channels_usize = usize::from(audio.channels).max(1);
+                let frames = audio.samples_interleaved_i32.len() / channels_usize;
+                let encoded = ninocut_codec::encode_wav_pcm_extended(&audio)
+                    .map_err(codec_error)?;
+                write_output_atomically(&destination, &encoded, "wav")?;
+                let mut payload = serde_json::json!({
+                    "input": input.display().to_string(),
+                    "output": destination.display().to_string(),
+                    "direction": "decode",
+                    "codec": "flac",
+                    "serial": selected_serial,
+                    "stream_index": selected_index,
+                    "stream_count": serials.len(),
+                    "sample_rate": audio.sample_rate,
+                    "channels": audio.channels,
+                    "bits_per_sample": audio.bits_per_sample,
+                    "frames": frames,
+                    "bytes": encoded.len(),
+                });
+                attach_session(&mut payload, Some(session_id));
+                if output.is_json() {
+                    return output.success("codec.ogg", &payload);
+                }
+                println!(
+                    "decode Ogg FLAC audio {} -> {} (stream {} serial {}, {} Hz, {} ch, {}-bit, {} frames, {} bytes)",
+                    input.display(),
+                    destination.display(),
+                    selected_index,
+                    selected_serial,
+                    audio.sample_rate,
+                    audio.channels,
+                    audio.bits_per_sample,
+                    frames,
+                    encoded.len()
+                );
+                return Ok(());
+            }
             let audio =
                 ninocut_codec::decode_ogg_stream(&raw, selected_serial).map_err(codec_error)?;
             let frames = audio_sample_frames(&audio);
@@ -5259,7 +5390,7 @@ fn dispatch_codec_ogg(
         _ => Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!(
-                "codec ogg supports WAV input -> .ogg/.opus output or Ogg (.ogg/.opus) input -> .wav output, got {} -> {}",
+                "codec ogg supports WAV input -> .ogg/.opus/.oga output or Ogg (.ogg/.opus/.oga) input -> .wav output, got {} -> {}",
                 input.display(),
                 destination.display()
             ),
@@ -5339,6 +5470,8 @@ impl ConvertTarget {
             Self::AudioOgg => {
                 if ogg_codec == "vorbis" {
                     "ogg-vorbis"
+                } else if ogg_codec == "flac" {
+                    "ogg-flac"
                 } else {
                     "ogg-opus"
                 }
@@ -5454,7 +5587,7 @@ fn dispatch_codec_convert(
         "caf" => ConvertTarget::AudioCaf,
         "mp3" => ConvertTarget::AudioMp3,
         "flac" => ConvertTarget::AudioFlac,
-        "ogg" | "opus" => ConvertTarget::AudioOgg,
+        "ogg" | "oga" | "opus" => ConvertTarget::AudioOgg,
         "aac" => ConvertTarget::AudioHeAac,
         "m4a" => ConvertTarget::AudioHeAacM4a,
         "gif" => {
@@ -5470,7 +5603,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.tga/.ico/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.opus/.aac/.m4a",
+                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.tga/.ico/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a",
                     destination.display()
                 ),
             ));
@@ -5516,19 +5649,32 @@ fn dispatch_codec_convert(
     } else {
         "opus".to_string()
     };
-    if target == ConvertTarget::AudioOgg && ogg_codec != "opus" && ogg_codec != "vorbis" {
-        return Err(ErrorInfo::new(
-            ErrorCode::InvalidArgument,
-            format!("--codec must be opus or vorbis, got '{ogg_codec}'"),
-        ));
-    }
     if target == ConvertTarget::AudioOgg
-        && ogg_codec == "vorbis"
-        && output_extension == "opus"
+        && ogg_codec != "opus"
+        && ogg_codec != "vorbis"
+        && ogg_codec != "flac"
     {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
+            format!("--codec must be opus, vorbis, or flac, got '{ogg_codec}'"),
+        ));
+    }
+    if target == ConvertTarget::AudioOgg && ogg_codec == "vorbis" && output_extension != "ogg" {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
             "codec convert --codec vorbis output must use the .ogg extension",
+        ));
+    }
+    if target == ConvertTarget::AudioOgg && ogg_codec == "flac" && output_extension == "opus" {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "codec convert --codec flac output must use the .ogg or .oga extension",
+        ));
+    }
+    if target == ConvertTarget::AudioOgg && ogg_codec == "opus" && output_extension == "oga" {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "codec convert --codec opus output must use the .ogg or .opus extension",
         ));
     }
     let target_format = target.output_format(&ogg_codec);
@@ -5626,6 +5772,7 @@ fn dispatch_codec_convert(
             let format = match detect_ogg_codec(&input_bytes) {
                 Some("opus") => "ogg-opus",
                 Some("vorbis") => "ogg-vorbis",
+                Some("flac") => "ogg-flac",
                 _ => "ogg",
             };
             ("audio", format)
@@ -5634,7 +5781,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis, HE-AAC ADTS, M4A/MP4 audio tracks, and MPEG-TS audio tracks",
+                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, M4A/MP4 audio tracks, and MPEG-TS audio tracks",
                     input.display()
                 ),
             ));
@@ -5815,11 +5962,17 @@ fn dispatch_codec_convert(
             payload["frames"] = serde_json::json!(frames);
             payload["quality"] = serde_json::json!(quality);
             payload["codec"] = serde_json::json!(ogg_codec);
-            let buffer = extended_audio_to_buffer(&audio).map_err(codec_error)?;
-            if ogg_codec == "vorbis" {
-                ninocut_codec::encode_ogg_vorbis(&buffer, quality).map_err(codec_error)?
+            if ogg_codec == "flac" {
+                payload["bits_per_sample"] = serde_json::json!(audio.bits_per_sample);
+                ninocut_codec::encode_ogg_flac_extended(&audio).map_err(codec_error)?
             } else {
-                ninocut_codec::encode_ogg_opus(&buffer, quality).map_err(codec_error)?
+                payload["bits_per_sample"] = serde_json::json!(16);
+                let buffer = extended_audio_to_buffer(&audio).map_err(codec_error)?;
+                if ogg_codec == "vorbis" {
+                    ninocut_codec::encode_ogg_vorbis(&buffer, quality).map_err(codec_error)?
+                } else {
+                    ninocut_codec::encode_ogg_opus(&buffer, quality).map_err(codec_error)?
+                }
             }
         }
         ConvertTarget::AudioHeAac | ConvertTarget::AudioHeAacM4a => {

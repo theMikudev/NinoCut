@@ -10,7 +10,9 @@
 //! AAC-LC or HE-AAC v1 ADTS audio, ProRes MOV, Ogg Theora,
 //! PCM WAV, Ogg Opus mono/stereo and mapping-family-1 multichannel
 //! encode/decode, Ogg Vorbis mono/stereo encode and 1-8 channel decode, Ogg
-//! multi-logical-stream decode, HE-AAC v1 ADTS/M4A/MP4 encode/decode, MP3
+//! multi-logical-stream decode, Ogg FLAC mapping version 1.0 mux/demux
+//! (8/16/24/32-bit, 1-8 channel, 8-192 kHz via extended APIs), HE-AAC v1
+//! ADTS/M4A/MP4 encode/decode, MP3
 //! CBR/VBR encode with gapless LAME-tag trimming, 8/16/24/32-bit 1-8 channel
 //! FLAC, 8/16/24/32-bit AIFF/AIFC PCM (big-endian and AIFC `sowt`), CAF lpcm
 //! (integer 8/16/24/32-bit and IEEE float32/float64, big/little endian),
@@ -69,6 +71,7 @@ mod mp3;
 mod mp4;
 mod mpegts;
 mod ogg;
+mod ogg_flac;
 mod openexr;
 mod opus;
 mod png_codec;
@@ -152,6 +155,10 @@ pub use mpegts::{
 pub use ogg::{
     decode_ogg, decode_ogg_opus, decode_ogg_stream, decode_ogg_streams, decode_ogg_vorbis,
     encode_ogg_opus, encode_ogg_vorbis, ogg_stream_serials,
+};
+pub use ogg_flac::{
+    decode_ogg_flac, decode_ogg_flac_extended, decode_ogg_flac_stream_extended,
+    encode_ogg_flac, encode_ogg_flac_extended, probe_ogg_flac,
 };
 pub use openexr::{
     HdrFrame, MAX_EXR_DIMENSION, MAX_EXR_INPUT_BYTES, MAX_EXR_OUTPUT_BYTES, MAX_EXR_PIXELS,

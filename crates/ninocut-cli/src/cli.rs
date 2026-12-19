@@ -839,24 +839,24 @@ pub enum CodecCommand {
         quality: u8,
     },
 
-    /// Encode PCM16 WAV to Ogg Opus or Vorbis, or decode Ogg Opus/Vorbis to PCM16 WAV (optionally selecting one logical stream with --stream or --serial).
+    /// Encode WAV to Ogg Opus, Vorbis, or FLAC, or decode Ogg Opus/Vorbis/FLAC to WAV (optionally selecting one logical stream with --stream or --serial).
     Ogg {
-        /// Source WAV or Ogg (.ogg/.opus) file.
+        /// Source WAV or Ogg (.ogg/.opus/.oga) file.
         input: PathBuf,
 
-        /// Destination Ogg (.ogg/.opus) or WAV file (must pair with the source format).
+        /// Destination Ogg (.ogg/.opus/.oga) or WAV file (must pair with the source format).
         output: PathBuf,
 
-        /// Ogg audio quality 1..=100 (encode only; default 80).
+        /// Ogg audio quality 1..=100 for Opus/Vorbis encoding (default 80; ignored for lossless FLAC).
         #[arg(long, default_value_t = 80, value_name = "QUALITY")]
         quality: u8,
 
-        /// Ogg codec for encoding: opus or vorbis.
+        /// Ogg codec for encoding: opus, vorbis, or flac.
         #[arg(
             long,
             default_value = "opus",
             value_name = "CODEC",
-            value_parser = clap::builder::PossibleValuesParser::new(["opus", "vorbis"])
+            value_parser = clap::builder::PossibleValuesParser::new(["opus", "vorbis", "flac"])
         )]
         codec: String,
 
@@ -871,10 +871,10 @@ pub enum CodecCommand {
 
     /// Convert a still image or audio file; output extension selects the target format.
     Convert {
-        /// Source media file (image: PNG/JPEG/BMP/TGA/ICO/TIFF/OpenEXR/Radiance HDR/ICNS/AVIF/WebP/GIF first frame; audio: WAV/RF64/AIFF/AIFC/CAF/MP3/FLAC/Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4/MPEG-TS audio track).
+        /// Source media file (image: PNG/JPEG/BMP/TGA/ICO/TIFF/OpenEXR/Radiance HDR/ICNS/AVIF/WebP/GIF first frame; audio: WAV/RF64/AIFF/AIFC/CAF/MP3/FLAC/Ogg Opus/Vorbis/FLAC/HE-AAC ADTS/M4A/MP4/MPEG-TS audio track).
         input: PathBuf,
 
-        /// Destination media file (image: .png/.jpg/.jpeg/.webp/.bmp/.tga/.ico/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif; audio: .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.opus/.aac/.m4a).
+        /// Destination media file (image: .png/.jpg/.jpeg/.webp/.bmp/.tga/.ico/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif; audio: .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a).
         output: PathBuf,
 
         /// Quality 1..=100 for JPEG (default 85), AVIF (default 80), or Ogg (default 80) targets only.
@@ -885,11 +885,11 @@ pub enum CodecCommand {
         #[arg(long, value_name = "KBPS")]
         bitrate: Option<u32>,
 
-        /// Ogg codec for Ogg targets: opus (default) or vorbis.
+        /// Ogg codec for Ogg targets: opus (default), vorbis, or flac.
         #[arg(
             long,
             value_name = "CODEC",
-            value_parser = clap::builder::PossibleValuesParser::new(["opus", "vorbis"])
+            value_parser = clap::builder::PossibleValuesParser::new(["opus", "vorbis", "flac"])
         )]
         codec: Option<String>,
     },
