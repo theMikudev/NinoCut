@@ -112,16 +112,17 @@ Iterate in this order: author -> `project validate --stats` -> `node show/bounds
 
 - Codec format/metadata? `codec probe <file>` returns `format` (including
   ivf-vp8, ivf-av1, hevc, prores, ogg-theora, aac-adts) + `info`. Capabilities?
-  `codec capabilities`; hardware status? `codec hardware` (global, always
-  reports available:false; software codecs deterministic).
-- Single image conversion? `codec convert <in> <out>` for PNG/JPEG/WebP
-  targets from PNG/JPEG/WebP/GIF (first frame); use `codec jpeg` for PNG <->
+  `codec capabilities`; hardware status? `codec hardware` (global; honestly
+  reports optional Windows MF H.264/HEVC availability with software fallback;
+  available:false on hosted CI).
+- Single image conversion? `codec convert <in> <out>` for PNG/JPEG/WebP/BMP
+  targets from PNG/JPEG/WebP/GIF (first frame)/BMP; use `codec jpeg` for PNG <->
   JPEG (CMYK/YCCK/L12/L16 decode), `codec webp` for lossless/lossy still or
   PNG sequence -> animated WebP (`--lossy`, `--fps`, `--once`), `codec gif`
   for PNG sequence -> animated GIF. GIF output is not a `codec convert` target.
-- Single audio conversion? `codec convert <in> <out>` for WAV/MP3/FLAC/Ogg
-  (Opus or Vorbis via `--codec`)/HE-AAC `.aac`/`.m4a` targets from
-  WAV/MP3/FLAC (extended 8/16/24/32-bit)/Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4; use `codec
+- Single audio conversion? `codec convert <in> <out>` for WAV/MP3/FLAC/AIFF/
+  AIFC/Ogg (Opus or Vorbis via `--codec`)/HE-AAC `.aac`/`.m4a` targets from
+  WAV/MP3/FLAC (extended 8/16/24/32-bit)/AIFF/AIFC/Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4; use `codec
   ogg` (Opus or `--codec vorbis`, 1-8 ch decode, first stream), `codec mp3`
   (CBR/VBR + gapless trim), `codec flac` (PCM WAV 8/16/24/32-bit 1-8ch 8-192k),
   `codec heaac` (HE-AAC v1 ADTS `.aac`/M4A `.m4a`, `--bitrate` 8..=192 default 96; decode `.aac`/`.m4a`/`.mp4` -> `.wav`).
@@ -130,7 +131,8 @@ Iterate in this order: author -> `project validate --stats` -> `node show/bounds
 - Video sequence encode? `codec vp8|av1|hevc|prores|theora <png-dir> <out>`
   (`--fps` default 30; `--quality` 1..=100 default 80; ProRes `--profile`
   proxy|lt|standard|422|422hq|4444|4444xq default 422hq; 4444 preserves
-  alpha). Decode frames/containers with `codec frames` (all new containers,
+  alpha); `codec hevc` also targets `.mp4` (`hvc1`/`hvcC`, optional `--audio WAV
+  --audio-codec aac|heaac|pcm --audio-bitrate`). Decode frames/containers with `codec frames` (all new containers,
   all animated GIF/WebP frames); `--audio WAV` only works for containers
   with audio (MP4/AVI/WebM/Matroska), silent/new video rejects typed.
 - Music audio? `audio instruments` (global list), `audio compose --score
@@ -1211,7 +1213,7 @@ ninocut audio analyze .\kick.wav --session-id <ID> --json
   amplitude 0–1, sustain 0–1, attack/decay/release 0–30 s, pan -1..1, sample rate
   8000–192000. Noise/presets are deterministic from `--seed`.
 - `audio analyze <FILE>` accepts WAV, MP3, FLAC (including extended
-  8/16/24/32-bit 1-8 channels), Ogg Opus/Vorbis, HE-AAC ADTS/M4A/MP4, plus
+  8/16/24/32-bit 1-8 channels), AIFF/AIFC, Ogg Opus/Vorbis, HE-AAC ADTS/M4A/MP4, plus
   decoded audio streams from MP4, AVI, WebM, and Matroska containers. It
   reports sample rate/channels/duration, peak/RMS dBFS (floor -120), integrated
   LUFS (ITU-R BS.1770-style K-weighted, 400 ms blocks, 75% overlap, -70 LUFS
@@ -1373,9 +1375,10 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   additive Ogg `stream_count`, optional `video_codec`/`audio_codec` labels
   (fields absent/null when not derivable).
 - `codec vp8|av1|hevc|prores|theora <png-dir> <out>`: PNG sequence -> native
-  VP8/AV1 IVF, HEVC Annex-B (`.hevc`), ProRes MOV (`.mov`), or Ogg Theora
-  (`.ogv`). `--fps RATE` default 30; `--quality 1..=100` default 80 for
-  VP8/AV1/HEVC/Theora; ProRes `--profile
+  VP8/AV1 IVF, HEVC Annex-B (`.hevc`) or HEVC-in-MP4 (`.mp4`, optional `--audio
+  WAV --audio-codec aac|heaac|pcm --audio-bitrate`), ProRes MOV (`.mov`), or
+  Ogg Theora (`.ogv`). `--fps RATE` default 30; `--quality 1..=100` default 80
+  for VP8/AV1/HEVC/Theora; ProRes `--profile
   proxy|lt|standard|422|422hq|4444|4444xq` (default 422hq; 4444 preserves
   alpha). 8-bit 4:2:0 opaque except 4444; deterministic; bounded (<=100000
   frames, <=16384 side; ProRes no audio track).
@@ -1415,18 +1418,22 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   palette deterministically quantized, alpha threshold 128.
 - `codec convert <input> <output> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis]`:
   session-scoped atomic single-file conversion, output format from extension.
-  Images: PNG/JPEG/WebP/GIF (first frame) -> PNG/JPEG/WebP. Audio:
-  WAV/MP3/FLAC (including extended 8/16/24/32-bit)/Ogg Opus/Ogg Vorbis/HE-AAC
-  ADTS/M4A/MP4 -> WAV/MP3/FLAC/Ogg (Opus or Vorbis via `--codec`)/HE-AAC `.aac`/`.m4a`.
-  Defaults: JPEG 85, Ogg 80, MP3 192 (32..=320), HE-AAC 96 (8..=192).
+  Images: PNG/JPEG/WebP/GIF (first frame)/BMP -> PNG/JPEG/WebP/BMP. Audio:
+  WAV/MP3/FLAC (including extended 8/16/24/32-bit)/AIFF/AIFC/Ogg Opus/Ogg
+  Vorbis/HE-AAC ADTS/M4A/MP4 -> WAV/MP3/FLAC/AIFF/AIFC/Ogg (Opus or Vorbis via
+  `--codec`)/HE-AAC `.aac`/`.m4a`. AIFF/AIFC PCM is 8/16/24/32-bit 1-8ch
+  8-192 kHz (`NONE`/`sowt`); BMP decodes uncompressed 8/16/24/32-bit and
+  encodes deterministic 32-bit BGRA. Defaults: JPEG 85, Ogg 80, MP3 192
+  (32..=320), HE-AAC 96 (8..=192).
   `--quality` only JPEG/Ogg targets; `--bitrate` only MP3/HE-AAC `.aac`/`.m4a`;
   `--codec` only Ogg targets; inapplicable flags/unsupported pairs fail typed
   `invalid_argument` with no partial output. Payload labels include `png`,
-  `jpeg`, `gif`, `webp`, `wav`, `mp3`, `flac`, `ogg-opus`, `ogg-vorbis`,
-  `aac-he`.
+  `jpeg`, `gif`, `webp`, `bmp`, `wav`, `mp3`, `flac`, `aiff`, `aifc`,
+  `ogg-opus`, `ogg-vorbis`, `aac-he`.
 - `codec frames <input> <output-dir> [--audio WAV]`: decodes IVF VP8/AV1,
-  HEVC Annex-B (`.hevc`/`.h265`), ProRes MOV, Ogg Theora `.ogv`, animated
-  GIF/WebP (all frames), JPEG/PNG (one frame), AVI/MP4/WebM (Matroska subset)
+  HEVC Annex-B (`.hevc`/`.h265`) or H.264/HEVC/MJPEG MP4, ProRes MOV, Ogg
+  Theora `.ogv`, animated GIF/WebP (all frames), JPEG/PNG/BMP (one frame),
+  AVI/MP4/WebM (Matroska subset)
   to a PNG sequence; `--audio WAV` extracts audio only from containers with
   audio (MP4/AVI/WebM/Matroska); audio-only Ogg and silent/new video inputs
   reject `--audio` typed. Existing `codec h264|webm|mp4|avi|apng` stay
@@ -1459,9 +1466,9 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
 
 ### Timeline audio formats and timeline commands
 
-Timeline audio mixing accepts WAV, MP3, FLAC (legacy/extended), and Ogg
-Opus/Vorbis audio assets; `audio analyze` also accepts HE-AAC ADTS/M4A/MP4 and
-decoded container audio. Ogg Opus/Vorbis `.ogg`/`.opus` assets are imported
+Timeline audio mixing accepts WAV, MP3, FLAC (legacy/extended), AIFF/AIFC,
+and Ogg Opus/Vorbis audio assets; `audio analyze` also accepts HE-AAC
+ADTS/M4A/MP4 and decoded container audio. Ogg Opus/Vorbis `.ogg`/`.opus` assets are imported
 with `asset import` and placed on audio tracks like WAV. The mixer behavior
 is documented above.
 
