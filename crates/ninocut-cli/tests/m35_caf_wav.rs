@@ -633,10 +633,10 @@ fn codec_wav_float_extensible_rf64_assets_timeline_and_capabilities() {
         &session,
         &["timeline", "track", "add", "--id", "audio", "--kind", "audio"],
     );
-    for (clip_id, asset, duration) in [
-        ("cafclip", "tone_caf", "0.1"),
-        ("rf64clip", "tone_rf64", "0.05"),
-        ("floatclip", "tone_float", "0.05"),
+    for (clip_id, asset, start, duration) in [
+        ("cafclip", "tone_caf", "0", "0.05"),
+        ("rf64clip", "tone_rf64", "0.05", "0.05"),
+        ("floatclip", "tone_float", "0.1", "0.05"),
     ] {
         ok(
             &session,
@@ -652,7 +652,7 @@ fn codec_wav_float_extensible_rf64_assets_timeline_and_capabilities() {
                 "--asset",
                 asset,
                 "--start",
-                "0",
+                start,
                 "--duration",
                 duration,
             ],
