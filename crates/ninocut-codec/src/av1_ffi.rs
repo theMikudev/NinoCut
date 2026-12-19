@@ -23,7 +23,7 @@ use rav1d::src::lib::{
     dav1d_open, dav1d_picture_unref, dav1d_send_data,
 };
 use crate::ivf::{MAX_DIMENSION, MAX_PIXELS};
-use crate::yuv::yuv420_to_rgba;
+use crate::yuv::{YuvMatrix, yuv420_to_rgba_with_color};
 use crate::{CodecError, Frame};
 
 /// dav1d error code for "try again" (negative errno for EAGAIN; 11 on the
@@ -224,6 +224,47 @@ impl Av1Picture {
         }
     }
 
+    fn armed_picture(&self) -> Result<&Dav1dPicture, CodecError> {
+        if !self.armed {
+            return Err(CodecError::Decode(
+                "AV1 picture was not initialized by the decoder".to_string(),
+            ));
+        }
+        // SAFETY: armed is set only after dav1d_get_picture wrote a fully
+        // initialized Dav1dPicture into self.picture.
+        Ok(unsafe { self.picture.assume_init_ref() })
+    }
+
+    fn checked_dimensions(picture: &Dav1dPicture) -> Result<(u32, u32), CodecError> {
+        if picture.p.bpc != 8 {
+            return Err(CodecError::Unsupported(format!(
+                "AV1 bit depth {} is not supported (only 8-bit)",
+                picture.p.bpc
+            )));
+        }
+        let coded_width = u32::try_from(picture.p.w)
+            .map_err(|_| CodecError::Decode("AV1 decoded width is negative".to_string()))?;
+        let coded_height = u32::try_from(picture.p.h)
+            .map_err(|_| CodecError::Decode("AV1 decoded height is negative".to_string()))?;
+        check_picture_dimensions(coded_width, coded_height)?;
+        Ok((coded_width, coded_height))
+    }
+
+    fn checked_visible_dimensions(
+        coded_width: u32,
+        coded_height: u32,
+        visible_width: u32,
+        visible_height: u32,
+    ) -> Result<(), CodecError> {
+        check_picture_dimensions(visible_width, visible_height)?;
+        if coded_width < visible_width || coded_height < visible_height {
+            return Err(CodecError::Decode(format!(
+                "AV1 frame is {coded_width}x{coded_height}, smaller than declared {visible_width}x{visible_height}"
+            )));
+        }
+        Ok(())
+    }
+
     /// Validate the decoded picture and convert it to a visible RGBA frame.
     ///
     /// Returns the frame together with the coded picture dimensions.
@@ -232,14 +273,26 @@ impl Av1Picture {
         visible_width: u32,
         visible_height: u32,
     ) -> Result<(Frame, u32, u32), CodecError> {
-        if !self.armed {
-            return Err(CodecError::Decode(
-                "AV1 picture was not initialized by the decoder".to_string(),
-            ));
-        }
-        // SAFETY: armed is set only after dav1d_get_picture wrote a fully
-        // initialized Dav1dPicture into self.picture.
-        let picture = unsafe { self.picture.assume_init_ref() };
+        self.decode_picture_with_color(
+            visible_width,
+            visible_height,
+            YuvMatrix::Bt709,
+            false,
+            "AV1",
+        )
+    }
+
+    /// Validate an I420 8-bit decoded picture and convert it with the selected
+    /// YUV matrix and range.
+    pub(crate) fn decode_picture_with_color(
+        &self,
+        visible_width: u32,
+        visible_height: u32,
+        matrix: YuvMatrix,
+        full_range: bool,
+        codec: &str,
+    ) -> Result<(Frame, u32, u32), CodecError> {
+        let picture = self.armed_picture()?;
         if picture.p.bpc != 8 {
             return Err(CodecError::Unsupported(format!(
                 "AV1 bit depth {} is not supported (only 8-bit)",
@@ -252,16 +305,13 @@ impl Av1Picture {
                 picture.p.layout
             )));
         }
-        let coded_width = u32::try_from(picture.p.w)
-            .map_err(|_| CodecError::Decode("AV1 decoded width is negative".to_string()))?;
-        let coded_height = u32::try_from(picture.p.h)
-            .map_err(|_| CodecError::Decode("AV1 decoded height is negative".to_string()))?;
-        check_picture_dimensions(coded_width, coded_height)?;
-        if coded_width < visible_width || coded_height < visible_height {
-            return Err(CodecError::Decode(format!(
-                "AV1 frame is {coded_width}x{coded_height}, smaller than declared {visible_width}x{visible_height}"
-            )));
-        }
+        let (coded_width, coded_height) = Self::checked_dimensions(picture)?;
+        Self::checked_visible_dimensions(
+            coded_width,
+            coded_height,
+            visible_width,
+            visible_height,
+        )?;
         let width = coded_width as usize;
         let height = coded_height as usize;
         let chroma_width = width.div_ceil(2);
@@ -311,16 +361,96 @@ impl Av1Picture {
                 std::slice::from_raw_parts(v_ptr.as_ptr().cast::<u8>(), uv_len),
             )
         };
-        let frame = yuv420_to_rgba(
+        let frame = yuv420_to_rgba_with_color(
             [luma, cb, cr],
             [stride_y, stride_uv, stride_uv],
             width,
             height,
             visible_width,
             visible_height,
-            "AV1",
+            matrix,
+            full_range,
+            codec,
         )?;
         Ok((frame, coded_width, coded_height))
+    }
+
+    /// Decode a monochrome 8-bit picture (AVIF alpha auxiliary item) into its
+    /// packed visible luma samples. Returns the coded dimensions and whether
+    /// the AV1 sequence header declares full-range samples.
+    pub(crate) fn decode_luma_plane(
+        &self,
+        visible_width: u32,
+        visible_height: u32,
+    ) -> Result<(Vec<u8>, u32, u32, bool), CodecError> {
+        let picture = self.armed_picture()?;
+        if picture.p.bpc != 8 {
+            return Err(CodecError::Unsupported(format!(
+                "AV1 bit depth {} is not supported (only 8-bit)",
+                picture.p.bpc
+            )));
+        }
+        if picture.p.layout != DAV1D_PIXEL_LAYOUT_I400 {
+            return Err(CodecError::Unsupported(format!(
+                "AV1 chroma layout {} is not supported for monochrome decode (only I400)",
+                picture.p.layout
+            )));
+        }
+        let (coded_width, coded_height) = Self::checked_dimensions(picture)?;
+        Self::checked_visible_dimensions(
+            coded_width,
+            coded_height,
+            visible_width,
+            visible_height,
+        )?;
+        let width = coded_width as usize;
+        let height = coded_height as usize;
+        let Some(y_ptr) = picture.data[0] else {
+            return Err(CodecError::Decode(
+                "AV1 decoder returned a monochrome picture without luma data".to_string(),
+            ));
+        };
+        let stride_y = usize::try_from(picture.stride[0])
+            .map_err(|_| CodecError::Unsupported("AV1 negative luma stride is not supported".to_string()))?;
+        if stride_y < width {
+            return Err(CodecError::Decode(
+                "AV1 decoder returned an invalid plane stride".to_string(),
+            ));
+        }
+        let y_len = stride_y
+            .checked_mul(height - 1)
+            .and_then(|value| value.checked_add(width))
+            .ok_or_else(|| CodecError::Decode("AV1 luma plane size overflows".to_string()))?;
+        // SAFETY: dav1d guarantees picture.data[0] points to a valid,
+        // initialized luma plane buffer with the corresponding stride and at
+        // least the coded frame height rows. We validated positive stride,
+        // stride >= width, and dimensions within the bounded pixel budget.
+        let luma = unsafe { std::slice::from_raw_parts(y_ptr.as_ptr().cast::<u8>(), y_len) };
+        let visible_width_usize = visible_width as usize;
+        let visible_height_usize = visible_height as usize;
+        let total = visible_width_usize
+            .checked_mul(visible_height_usize)
+            .ok_or_else(|| CodecError::Unsupported("AV1 frame dimensions overflow".to_string()))?;
+        let mut output = Vec::with_capacity(total);
+        for row in 0..visible_height_usize {
+            let start = row
+                .checked_mul(stride_y)
+                .ok_or_else(|| CodecError::Decode("AV1 luma plane offset overflows".to_string()))?;
+            let end = start
+                .checked_add(visible_width_usize)
+                .ok_or_else(|| CodecError::Decode("AV1 luma plane offset overflows".to_string()))?;
+            output.extend_from_slice(&luma[start..end]);
+        }
+        let full_range = match picture.seq_hdr {
+            Some(sequence) => {
+                // SAFETY: seq_hdr is a non-null pointer to a
+                // Dav1dSequenceHeader owned by this armed picture and valid
+                // for its lifetime; only the color_range field is read.
+                unsafe { sequence.as_ref().color_range != 0 }
+            }
+            None => true,
+        };
+        Ok((output, coded_width, coded_height, full_range))
     }
 }
 

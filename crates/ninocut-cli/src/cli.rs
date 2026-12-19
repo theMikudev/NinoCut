@@ -541,7 +541,7 @@ impl AiCommand {
 /// Native codec commands.
 #[derive(Debug, Subcommand)]
 pub enum CodecCommand {
-    /// Identify a PNG, GIF, WebP, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg, or media container or PNG sequence directory.
+    /// Identify a PNG, GIF, WebP, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg, or media container or PNG sequence directory.
     Probe {
         /// File or directory to inspect.
         path: PathBuf,
@@ -777,7 +777,7 @@ pub enum CodecCommand {
 
     /// Decode a native video/image container into a numbered PNG sequence.
     Frames {
-        /// Source AVI, MP4, MPEG-TS, WebM, Matroska, IVF, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, GIF, WebP, PNG, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, Radiance HDR, or ICNS file.
+        /// Source AVI, MP4, MPEG-TS, WebM, Matroska, IVF, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, GIF, WebP, PNG, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, or AVIF file.
         input: PathBuf,
 
         /// Destination frame directory.
@@ -863,13 +863,13 @@ pub enum CodecCommand {
 
     /// Convert a still image or audio file; output extension selects the target format.
     Convert {
-        /// Source media file (image: PNG/JPEG/BMP/TGA/ICO/TIFF/OpenEXR/Radiance HDR/ICNS/WebP/GIF first frame; audio: WAV/RF64/AIFF/AIFC/CAF/MP3/FLAC/Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4/MPEG-TS audio track).
+        /// Source media file (image: PNG/JPEG/BMP/TGA/ICO/TIFF/OpenEXR/Radiance HDR/ICNS/AVIF/WebP/GIF first frame; audio: WAV/RF64/AIFF/AIFC/CAF/MP3/FLAC/Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4/MPEG-TS audio track).
         input: PathBuf,
 
-        /// Destination media file (image: .png/.jpg/.jpeg/.webp/.bmp/.tga/.ico/.tif/.tiff/.exr/.hdr/.pic/.icns; audio: .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.opus/.aac/.m4a).
+        /// Destination media file (image: .png/.jpg/.jpeg/.webp/.bmp/.tga/.ico/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif; audio: .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.opus/.aac/.m4a).
         output: PathBuf,
 
-        /// Quality 1..=100 for JPEG (default 85) or Ogg (default 80) targets only.
+        /// Quality 1..=100 for JPEG (default 85), AVIF (default 80), or Ogg (default 80) targets only.
         #[arg(long, value_name = "QUALITY")]
         quality: Option<u8>,
 

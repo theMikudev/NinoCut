@@ -120,7 +120,7 @@ ninocut audio analyze .\whoosh.wav --session-id <ID> --json
   (clips/channels/keyframes/modifiers), asset counts (missing/unused),
   inactive/effective visibility, and per-frame active node counts for timelines.
   Asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `tga`, `ico`,
-  `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `ogv`, `ivf`, `h264`, `hevc`, `h265`,
+  `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `ogv`, `ivf`, `h264`, `hevc`, `h265`,
   `wav`, `aiff`, `aif`, `aifc`, `caf`, `mp3`, `flac`, `ogg`, `opus`. Multi-frame
   GIF/WebP assets carry all frames/delays/loop metadata and select frames at
   playhead/source time (finite loops hold last frame).
@@ -165,7 +165,7 @@ ninocut project export-html --session-id <ID> --frame 45 --fps 30 --backend cpu 
 ```
 
 Codec/asset inspection: `codec probe` recognizes png, png-sequence, gif,
-webp, jpeg, wav, avi, mp4, mp3, flac, aac-adts, ogg, ogg-theora, webm,
+webp, jpeg, avif, wav, avi, mp4, mp3, flac, aac-adts, ogg, ogg-theora, webm,
 matroska, ivf-vp8, ivf-av1, hevc, prores, and unknown (unknown files are
 reported as `unknown` by probe), and adds an additive `info` object with
 container, width/height, frame rate/count, duration, has_video/has_audio,
@@ -180,7 +180,7 @@ reports `available:false`, `supported:false`, reason, and `software_codecs`.
 ProRes MOV, Ogg Theora, AVI/MP4/WebM/Matroska) and animated GIF/WebP (all
 frames) plus JPEG/PNG to PNG sequences for inspection (JPEG -> one frame;
 audio-only Ogg typed error; `--audio WAV` only containers with audio).
-Asset extensions include png, gif, webp, jpg, jpeg, glb, gltf, mp4, webm,
+Asset extensions include png, gif, webp, jpg, jpeg, avif, glb, gltf, mp4, webm,
 avi, mov, ogv, ivf, h264, hevc, ts, aiff, aif, aifc, caf, wav, mp3, flac, ogg, opus; multi-frame GIF/WebP store all frames/timing
 and animate on image nodes/timeline clips; CAF lpcm, WAV (including float/extensible/RF64), AIFF/AIFC, MP3/FLAC/Ogg Opus/Vorbis as
 timeline/analysis audio; `audio analyze` also accepts extended FLAC and

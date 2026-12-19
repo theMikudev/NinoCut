@@ -1,0 +1,386 @@
+//! M35 CLI integration coverage: AVIF still images, codec convert/probe/frames,
+//! capabilities, typed errors, and engine still-image assets/render.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::process::Output;
+
+use common::TestSession;
+use serde_json::{json, Value};
+
+fn session_output(session: &TestSession, args: &[&str]) -> Output {
+    session
+        .command()
+        .args(args)
+        .arg("--session-id")
+        .arg(&session.id)
+        .arg("--json")
+        .output()
+        .expect("run ninocut session command")
+}
+
+fn parse(output: &Output) -> Value {
+    common::json(output)
+}
+
+fn ok(session: &TestSession, args: &[&str]) -> Value {
+    let output = session_output(session, args);
+    let value = parse(&output);
+    assert!(
+        output.status.success(),
+        "command failed: {args:?}\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(value["ok"], true, "unexpected error envelope: {value}");
+    value["data"].clone()
+}
+
+fn err(session: &TestSession, args: &[&str], code: &str) -> Value {
+    let output = session_output(session, args);
+    let value = parse(&output);
+    assert!(
+        !output.status.success(),
+        "command unexpectedly succeeded: {args:?}\n{value}"
+    );
+    assert_eq!(value["ok"], false, "expected failure envelope: {value}");
+    assert_eq!(value["error"]["code"], code, "wrong error code: {value}");
+    value
+}
+
+fn path_str(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn create_project(session: &TestSession) -> PathBuf {
+    let created = ok(session, &["project", "create", "M35"]);
+    let project = PathBuf::from(created["project"].as_str().unwrap());
+    ok(
+        session,
+        &[
+            "project",
+            "update",
+            "--width",
+            "8",
+            "--height",
+            "8",
+            "--fps",
+            "30",
+        ],
+    );
+    project
+}
+
+fn assert_capability(session: &TestSession, name: &str, extensions: Value) {
+    let caps = session
+        .command()
+        .args(["codec", "capabilities", "--json"])
+        .output()
+        .expect("run codec capabilities");
+    let caps = parse(&caps);
+    assert_eq!(caps["ok"], true);
+    let formats = caps["data"]["formats"].as_array().unwrap();
+    let entry = formats
+        .iter()
+        .find(|entry| entry["name"] == name)
+        .unwrap_or_else(|| panic!("missing capability format {name}"));
+    assert_eq!(entry["container_format"], name);
+    assert_eq!(entry["kind"], "image");
+    assert_eq!(entry["extensions"], extensions);
+    assert_eq!(entry["encode"], true);
+    assert_eq!(entry["decode"], true);
+    assert!(entry["limits"].is_object());
+    assert!(entry["notes"].is_string());
+}
+
+fn gradient_alpha_frame(width: u32, height: u32) -> ninocut_codec::Frame {
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let alpha = 60u8 + ((x + y) * 140 / (width + height).max(2)) as u8;
+            rgba.extend_from_slice(&[30, 140, 210, alpha.min(230)]);
+        }
+    }
+    ninocut_codec::Frame::new(width, height, rgba).unwrap()
+}
+
+fn uniform_frame(width: u32, height: u32, color: [u8; 4]) -> ninocut_codec::Frame {
+    ninocut_codec::Frame::new(width, height, color.repeat((width * height) as usize)).unwrap()
+}
+
+fn assert_render_center(rendered_png: &Path, expected: [u8; 3], tolerance: u8) {
+    let image = ninocut_codec::decode_png(&std::fs::read(rendered_png).unwrap()).unwrap();
+    assert_eq!((image.width(), image.height()), (8, 8));
+    let center = (((4 * image.width()) + 4) * 4) as usize;
+    let pixel = &image.rgba()[center..center + 4];
+    for channel in 0..3 {
+        assert!(
+            pixel[channel].abs_diff(expected[channel]) <= tolerance,
+            "center pixel {pixel:?}, expected {expected:?}"
+        );
+    }
+    assert_eq!(pixel[3], 255);
+}
+
+#[test]
+fn codec_avif_convert_probe_frames_errors_assets_and_capabilities() {
+    let session = TestSession::new("m35-avif");
+    let root = session.root.clone();
+    let _project = create_project(&session);
+
+    let width = 16u32;
+    let height = 12u32;
+    let frame = gradient_alpha_frame(width, height);
+    let png = root.join("source.png");
+    std::fs::write(&png, ninocut_codec::encode_png(&frame).unwrap()).unwrap();
+
+    let avif = root.join("frame.avif");
+    let converted = ok(
+        &session,
+        &["codec", "convert", &path_str(&png), &path_str(&avif)],
+    );
+    assert_eq!(converted["kind"], "image");
+    assert_eq!(converted["input_format"], "png");
+    assert_eq!(converted["output_format"], "avif");
+    assert_eq!(converted["width"], width);
+    assert_eq!(converted["height"], height);
+    assert_eq!(converted["quality"], 80);
+    assert!(converted["bytes"].as_u64().unwrap() > 0);
+    let avif_bytes = std::fs::read(&avif).unwrap();
+    assert_eq!(&avif_bytes[4..8], b"ftyp");
+    assert_eq!(&avif_bytes[8..12], b"avif");
+    assert!(avif_bytes
+        .windows(b"urn:mpeg:mpegB:cicp:systems:auxiliary:alpha".len())
+        .any(|window| window == b"urn:mpeg:mpegB:cicp:systems:auxiliary:alpha"));
+
+    let probed = ok(&session, &["codec", "probe", &path_str(&avif)]);
+    assert_eq!(probed["format"], "avif");
+    assert_eq!(probed["info"]["container"], "avif");
+    assert_eq!(probed["info"]["width"], width);
+    assert_eq!(probed["info"]["height"], height);
+    assert_eq!(probed["info"]["frame_count"], 1);
+    assert_eq!(probed["info"]["has_video"], true);
+    assert_eq!(probed["info"]["has_audio"], false);
+    assert_eq!(probed["info"]["video_codec"], "avif");
+
+    let roundtrip_png = root.join("roundtrip.png");
+    let converted = ok(
+        &session,
+        &["codec", "convert", &path_str(&avif), &path_str(&roundtrip_png)],
+    );
+    assert_eq!(converted["input_format"], "avif");
+    assert_eq!(converted["output_format"], "png");
+    assert_eq!(converted["width"], width);
+    assert_eq!(converted["height"], height);
+    let decoded_png =
+        ninocut_codec::decode_png(&std::fs::read(&roundtrip_png).unwrap()).unwrap();
+    assert_eq!((decoded_png.width(), decoded_png.height()), (width, height));
+    for (index, (&actual, &expected)) in decoded_png.rgba().iter().zip(frame.rgba()).enumerate() {
+        assert!(
+            actual.abs_diff(expected) <= 32,
+            "roundtrip byte {index}: got {actual}, expected {expected}"
+        );
+    }
+    assert!(decoded_png.rgba().chunks_exact(4).any(|pixel| pixel[3] != 255));
+
+    // Opaque conversion omits the alpha auxiliary item and is deterministic.
+    let opaque = uniform_frame(width, height, [30, 140, 210, 255]);
+    let opaque_png = root.join("opaque.png");
+    std::fs::write(&opaque_png, ninocut_codec::encode_png(&opaque).unwrap()).unwrap();
+    let opaque_avif = root.join("opaque.avif");
+    ok(
+        &session,
+        &[
+            "codec",
+            "convert",
+            &path_str(&opaque_png),
+            &path_str(&opaque_avif),
+            "--quality",
+            "90",
+        ],
+    );
+    let opaque_bytes = std::fs::read(&opaque_avif).unwrap();
+    assert!(!opaque_bytes
+        .windows(b"auxiliary:alpha".len())
+        .any(|window| window == b"auxiliary:alpha"));
+    let opaque_again = root.join("opaque-again.avif");
+    ok(
+        &session,
+        &[
+            "codec",
+            "convert",
+            &path_str(&opaque_png),
+            &path_str(&opaque_again),
+            "--quality",
+            "90",
+        ],
+    );
+    assert_eq!(opaque_bytes, std::fs::read(&opaque_again).unwrap());
+
+    // codec frames AVIF one-frame input.
+    let frames_out = root.join("frames-out");
+    let extracted = ok(
+        &session,
+        &["codec", "frames", &path_str(&avif), &path_str(&frames_out)],
+    );
+    assert_eq!(extracted["format"], "avif");
+    assert_eq!(extracted["frames"], 1);
+    assert_eq!(extracted["width"], width);
+    assert_eq!(extracted["height"], height);
+    assert!(extracted["audio"].is_null());
+    let frame_png = frames_out.join("frame-000000.png");
+    assert!(frame_png.is_file());
+    let extracted_frame =
+        ninocut_codec::decode_png(&std::fs::read(&frame_png).unwrap()).unwrap();
+    assert_eq!((extracted_frame.width(), extracted_frame.height()), (width, height));
+    let output = session_output(
+        &session,
+        &[
+            "codec",
+            "frames",
+            &path_str(&avif),
+            &path_str(&root.join("frames-audio-out")),
+            "--audio",
+            &path_str(&root.join("unused.wav")),
+        ],
+    );
+    let value = parse(&output);
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["error"]["code"], "invalid_argument");
+    assert!(
+        value["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no audio stream"),
+        "{value}"
+    );
+
+    // Invalid quality and malformed/truncated/unsupported inputs fail typed without output.
+    let bad_quality = root.join("bad-quality.avif");
+    let failure = err(
+        &session,
+        &[
+            "codec",
+            "convert",
+            &path_str(&png),
+            &path_str(&bad_quality),
+            "--quality",
+            "0",
+        ],
+        "invalid_argument",
+    );
+    assert!(failure["error"]["message"]
+        .as_str()
+        .unwrap()
+        .to_lowercase()
+        .contains("quality"));
+    assert!(!bad_quality.exists());
+
+    let truncated = root.join("truncated.avif");
+    std::fs::write(&truncated, &avif_bytes[..avif_bytes.len() - 1]).unwrap();
+    let bad_out = root.join("truncated.png");
+    let failure = err(
+        &session,
+        &["codec", "convert", &path_str(&truncated), &path_str(&bad_out)],
+        "invalid_argument",
+    );
+    let message = failure["error"]["message"].as_str().unwrap().to_lowercase();
+    assert!(
+        message.contains("decode") || message.contains("truncated"),
+        "{failure}"
+    );
+    assert!(!bad_out.exists());
+
+    let avis = root.join("avis.avif");
+    let mut avis_bytes = avif_bytes.clone();
+    avis_bytes[8..12].copy_from_slice(b"avis");
+    std::fs::write(&avis, avis_bytes).unwrap();
+    let failure = err(
+        &session,
+        &["codec", "convert", &path_str(&avis), &path_str(&root.join("avis.png"))],
+        "not_implemented",
+    );
+    let message = failure["error"]["message"].as_str().unwrap().to_lowercase();
+    assert!(
+        message.contains("unsupported") || message.contains("not supported"),
+        "{failure}"
+    );
+    assert!(!root.join("avis.png").exists());
+
+    // Asset import + engine image rendering from AVIF.
+    let asset_frame = uniform_frame(32, 32, [200, 100, 50, 255]);
+    let asset_avif = root.join("asset.avif");
+    std::fs::write(&asset_avif, ninocut_codec::encode_avif(&asset_frame, 90).unwrap()).unwrap();
+    let imported = ok(
+        &session,
+        &[
+            "asset",
+            "import",
+            &path_str(&asset_avif),
+            "--id",
+            "pic_avif",
+            "--filename",
+            "pic.avif",
+        ],
+    );
+    assert_eq!(imported["kind"], "image_avif");
+    assert_eq!(imported["path"], "assets/pic.avif");
+    ok(
+        &session,
+        &[
+            "node",
+            "create",
+            "--kind",
+            "image",
+            "--id",
+            "photo_avif",
+            "--asset",
+            "pic_avif",
+            "--size",
+            "8,8",
+            "--fit",
+            "fill",
+        ],
+    );
+    let rendered_png = root.join("asset-render-avif.png");
+    let rendered = ok(
+        &session,
+        &[
+            "render",
+            "start",
+            "--output",
+            &path_str(&rendered_png),
+            "--frame",
+            "0",
+            "--backend",
+            "cpu",
+        ],
+    );
+    let warnings = rendered["warnings"].as_array().unwrap();
+    assert!(
+        !warnings.iter().any(|warning| {
+            warning["code"]
+                .as_str()
+                .is_some_and(|code| code.contains("missing") || code.contains("invalid") || code.contains("decode"))
+        }),
+        "AVIF image asset render must load cleanly: {warnings:?}"
+    );
+    assert_render_center(&rendered_png, [200, 100, 50], 8);
+    let validated = ok(&session, &["project", "validate", "--stats"]);
+    assert_eq!(validated["valid"], true, "{validated}");
+    let diagnostics = validated["diagnostics"].as_array().unwrap();
+    assert!(
+        !diagnostics
+            .iter()
+            .any(|entry| entry["code"] == "unsupported_asset_extension"),
+        "AVIF asset extension must be supported: {diagnostics:?}"
+    );
+    assert!(
+        !diagnostics
+            .iter()
+            .any(|entry| entry["code"] == "invalid_asset_content"),
+        "AVIF asset must validate cleanly: {diagnostics:?}"
+    );
+    assert_capability(&session, "avif", json!(["avif"]));
+}

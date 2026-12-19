@@ -258,7 +258,7 @@ with deterministic IDs (inspect `animation clip list`). `duplicate` accepts
 
 ## Media and codec facts (M24-M26)
 
-- Asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`, `glb`, `gltf`,
+- Asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`, `avif`, `glb`, `gltf`,
   `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`, `ogg`, `opus`. PNG/JPEG and
   single-frame GIF/WebP are still; multi-frame GIF/WebP store all
   frames/delays/loop metadata, select frames deterministically at playhead
