@@ -488,7 +488,7 @@ fn validate_rgba8_output_dimensions(hdr: &HdrFrame) -> Result<(usize, usize), Co
 /// transfer and rounded to nearest. No additional tone mapping is applied, so
 /// HDR highlights above linear 1.0 clip to white.
 pub fn hdr_to_frame(hdr: &HdrFrame) -> Result<Frame, CodecError> {
-    let (width, height) = validate_rgba8_output_dimensions(hdr)?;
+    validate_rgba8_output_dimensions(hdr)?;
     let mut rgba = vec![0u8; hdr.pixels().len()];
     for (source, destination) in hdr.pixels().chunks_exact(4).zip(rgba.chunks_exact_mut(4)) {
         destination[0] = linear_to_srgb8(source[0]);

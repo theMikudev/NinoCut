@@ -689,7 +689,7 @@ fn asset_import_gif_webp_mp3_flac_images_and_timeline_audio() {
         "MP3/FLAC timeline audio must decode: {audio_warnings:?}"
     );
 
-    let bad_file = root.join("bad.tiff");
+    let bad_file = root.join("bad.psd");
     std::fs::write(&bad_file, b"BM").unwrap();
     let unsupported = err(
         &session,
@@ -700,7 +700,7 @@ fn asset_import_gif_webp_mp3_flac_images_and_timeline_audio() {
             "--id",
             "bad",
             "--filename",
-            "bad.tiff",
+            "bad.psd",
         ],
         "invalid_argument",
     );

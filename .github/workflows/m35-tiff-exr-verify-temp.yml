@@ -31,17 +31,9 @@ jobs:
         with:
           workspaces: ". -> target"
       - name: Check workspace
-        run: cargo check --workspace --all-targets
+        run: cargo check --workspace --all-targets --locked
       - name: Test codec, CLI, and engine
-        run: cargo test -p ninocut-codec -p ninocut-cli -p ninocut-engine
-      - name: Upload generated Cargo.lock
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: m35-tiff-exr-cargo-lock-linux
-          if-no-files-found: error
-          path: Cargo.lock
-          retention-days: 1
+        run: cargo test --locked -p ninocut-codec -p ninocut-cli -p ninocut-engine
 
   windows-verify:
     name: Windows check and codec/CLI/engine tests
@@ -56,14 +48,6 @@ jobs:
         with:
           workspaces: ". -> target"
       - name: Check workspace
-        run: cargo check --workspace --all-targets
+        run: cargo check --workspace --all-targets --locked
       - name: Test codec, CLI, and engine
-        run: cargo test -p ninocut-codec -p ninocut-cli -p ninocut-engine
-      - name: Upload generated Cargo.lock
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: m35-tiff-exr-cargo-lock-windows
-          if-no-files-found: error
-          path: Cargo.lock
-          retention-days: 1
+        run: cargo test --locked -p ninocut-codec -p ninocut-cli -p ninocut-engine
