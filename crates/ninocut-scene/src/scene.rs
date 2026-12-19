@@ -1520,7 +1520,12 @@ mod tests {
         let adjusted_hash = scene.content_hash().unwrap();
         assert_ne!(plain_hash, adjusted_hash);
         let json = scene.to_json().unwrap();
-        assert!(json.contains("\"adjustment\": true"));
+        let document: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            document["nodes"]["grade"]["adjustment"],
+            serde_json::json!(true)
+        );
+        assert!(document["nodes"]["rect"].get("adjustment").is_none());
         let back = Scene::from_json(&json).unwrap();
         assert_eq!(back, scene);
         assert!(back.node(&grade_id).unwrap().adjustment);
