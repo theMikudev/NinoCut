@@ -75,14 +75,30 @@ backgrounds, typography, radius, opacity, overflow; linear/radial
 backgrounds, box/text shadows, and CSS transforms painted around the element
 center. Text is shaped and rasterized natively.
 
+HTML fragments are parsed without requiring `<!doctype html>`; valid markup
+fragments emit no `html_malformed_html` diagnostic (genuinely malformed markup
+still reports it).
+
+Backgrounds: the `background` shorthand accepts colors, one
+`linear-gradient()`/`radial-gradient()` image, and a comma-separated final
+background-color fallback layer (for example
+`background: radial-gradient(circle at 0% 42%, rgba(185,200,235,0.55) 0%, rgba(0,0,0,0) 62%), #050608`).
+CSS paints the fallback color below the gradient. `rgba()` alpha accepts unit
+numbers `0..1` or percentages. Radial gradient `at x y` percentages resolve
+against the element border box and sizing is farthest-corner.
+
 Unsupported/unpainted: `@media`, `@import`, `@font-face`, `calc()`, tables,
-floats, pseudo-elements, URL images, inset box shadows, dashed/dotted borders,
-and borders whose four sides differ, full bidi and line-breaking rules. Uniform
-solid borders are painted; nested descendant transforms and inherited text
-shadows are approximations. Extracted CSS transitions and keyframes are not
-sampled by the renderer; HTML nodes paint their static compiled state. `html`
-nodes are static compiled layers (not full browsers); forced interaction states
-are the supported way to change compiled state.
+floats, pseudo-elements, URL images, multiple background image layers (more
+than one gradient; the shorthand supports one gradient plus the final color
+layer only), background positions/repeats, inset box shadows, dashed/dotted
+borders, and borders whose four sides differ, full bidi and line-breaking
+rules. A background color outside the final shorthand layer is invalid CSS and
+is diagnosed. Uniform solid borders are painted (including rounded borders);
+nested descendant transforms and inherited text shadows are approximations.
+Extracted CSS transitions and keyframes are not sampled by the renderer; HTML
+nodes paint their static compiled state. `html` nodes are static compiled
+layers (not full browsers); forced interaction states are the supported way to
+change compiled state.
 
 ## Materialize and force interaction states
 

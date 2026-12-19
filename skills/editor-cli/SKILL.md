@@ -310,6 +310,12 @@ deliverables.
   `session show/list` report `status: "watcher_dead"` if it was killed. Always
   run `session stop --id <ID>` (or `--session-id`) when finished so the final
   save is flushed and the watcher exits.
+- `session list --json` silently skips stale/unavailable discovery entries and
+  returns `sessions`, `count`, `skipped` (number of skipped entries), and
+  `unavailable` (`[{"id", "message"}]`), with no stale-session warnings on
+  stderr. Human mode still prints one warning per skipped entry to stderr;
+  other commands that scan session discovery are also silent about stale
+  entries.
 - Project writes are atomic (temp sibling + fsync + rename) and notify the
   watcher. Checkpoints are the only history mechanism.
 
@@ -421,6 +427,11 @@ ones.
 | `mesh3d` | `--asset ID`, optional `--size W,H` / `--clear-size` |
 | `path` | `--commands JSON` or `--commands-file FILE`, `--closed BOOL`, `--fill-rule RULE` |
 
+`--size`/`--clear-size` apply only to `rect`, `ellipse`, `image`, `video`,
+`html`, and `mesh3d` nodes; `path` bounds come from `--commands` coordinates
+(so `--size`/`--clear-size` fail `invalid_argument` naming `path nodes`), and
+other inapplicable kinds name their own kind in the error.
+
 Common fields: `--name`, `--position x,y[,z]`, `--rotation x,y[,z]`
 (degrees), `--scale x,y[,z]`, `--anchor x,y`, `--anchor-mode legacy|pivot`,
 `--visible BOOL`, `--opacity 0..1`, `--blend-mode
@@ -440,6 +451,14 @@ Material:
   repeatable `--fill-gradient-stop #color[@position]`; `--clear-fill-gradient`.
 - Gradient stroke similarly with `--stroke-gradient*` and
   `--stroke-gradient-width PX`; `--clear-stroke-gradient`.
+- **Radial center units:** `--fill-gradient-center x,y`,
+  `--stroke-gradient-center x,y`, and gradient JSON `center` are **node-local
+  pixels relative to the content box top-left**, not normalized `0..1`; the
+  default is `0,0`. For a 400x200 rect, the geometric center is `200,100` (a
+  normalized-looking `0,0.42` is pixel (0, 0.42) on the left edge). Radial
+  gradients size to the farthest content-box corner (`circle` uses the
+  distance from center to that corner; `ellipse` preserves the box aspect
+  ratio through it). Stop positions remain normalized `0..1`.
 - Setting a gradient fill/stroke **automatically clears** the conflicting solid
   paint on that slot when the solid was not explicitly passed in the same
   command. Explicitly passing both a solid and its gradient (e.g. `--fill` plus
@@ -670,7 +689,10 @@ ninocut node query --parent root --name-contains card --has-masks true --has-eff
   attaches imported roots under an existing node. Existing IDs are rejected
   unless `--replace` is passed. Use complete Node JSON (same shape as scene
   `nodes` entries / `node show`), including `id`, `kind`, transform/material
-  fields, and kind fields.
+  fields, and kind fields. Malformed entries fail `invalid_argument` naming the
+  node id (or `nodes[index]`) and offending field path, for example
+  ``node `root` field `children[0]` must be a node id string, got null``
+  instead of only a raw serde line/column.
 - `node query [--kind KIND] [--parent ID|--root] [--name-contains TEXT]
   [--visible BOOL] [--animated BOOL] [--has-masks BOOL]
   [--has-track-matte BOOL] [--has-effects BOOL] [--frame N --fps RATE]`
@@ -726,6 +748,12 @@ Flags: `--content TEXT` (alias `--text`), `--font-family`, `--font-size`,
   `node bounds` reports the real measured text bounds and painted glyphs agree.
   Fixed `--box-size W,H` clips to the fixed box; clipped lines emit
   `text_truncated`.
+- **Per-node styling limitation:** each text node has one style and renders a
+  single glyph run; there is no per-character/per-glyph styling API, exposed
+  glyph metrics, or built-in typewriter/reveal preset. For wordmark reveals,
+  layer separate text nodes (for example grey ghost text plus white prefix
+  overlays) and keyframe opacity/visibility per layer; native text reveal is
+  a feature request, not a supported flag.
 - **Fonts**: the portable CLI loads, in deterministic order: system fonts,
   bundled directories (executable `fonts/`, parent `app/<version>/fonts/`,
   cwd `assets/fonts/`, manifest `assets/fonts/`), the embedded Noto fallback,

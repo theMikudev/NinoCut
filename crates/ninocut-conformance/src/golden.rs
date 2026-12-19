@@ -226,8 +226,8 @@ pub fn render_case(
         with_options(spec.width, spec.height),
     )?;
     // `html_malformed_html` is a recoverable HTML5 tree-construction diagnostic
-    // that the current parser emits for otherwise valid fragments. It does not
-    // change the painted pixels, so it is allowed here. The text golden scene's
+    // for genuinely malformed markup. It does not change the painted pixels, so
+    // it is allowed here. The text golden scene's
     // fixed 112x46 box intentionally clips its third wrapped line, so its
     // fixed-box clipping warning (`text_truncated`) is expected and does not
     // change the painted pixels. Every other warning (missing asset, failed

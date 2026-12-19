@@ -102,6 +102,10 @@ ninocut project create "Demo" --session-id <ID> --json
   seconds and on explicit flush/shutdown. `session show/list` report
   `status: "watcher_dead"` if the watcher was killed. Run `session stop --id
   <ID>` (or `--session-id <ID>`) to flush and end the session.
+- `session list --json` skips stale/unavailable discovery entries without
+  stderr warnings and returns `sessions`, `count`, `skipped`, and
+  `unavailable` (`[{id, message}]`); human mode still warns per skipped entry
+  on stderr. Other session-discovery commands are silent about stale entries.
 
 ## Discovery and status
 
@@ -463,6 +467,13 @@ pivot:
   `--stroke-gradient-shape`, `--stroke-gradient-center`,
   `--stroke-gradient-width PX`, and repeatable
   `--stroke-gradient-stop #color[@position]`; `--clear-stroke-gradient`.
+- **Radial center units:** `--fill-gradient-center x,y`,
+  `--stroke-gradient-center x,y`, and gradient JSON `center` are node-local
+  pixels relative to the content box top-left, not normalized `0..1` (default
+  `0,0`). A 400x200 rect's center is `200,100`; `0,0.42` is on the left edge.
+  Radial gradients size to the farthest content-box corner (`circle`: center to
+  farthest corner; `ellipse`: box aspect ratio through that corner). Stop
+  positions remain normalized `0..1`.
 - Fill JSON form: `{"kind":"linear","angle":90,"stops":[{"color":"#ff0000","position":0},{"color":"#0000ff","position":1}]}`
   or `{"kind":"radial","shape":"ellipse","center":[10,20],"stops":[...]}`
   (native linear `{r,g,b,a}` colors and `angle_deg` are also accepted).
@@ -497,7 +508,10 @@ pivot:
   `{"cmd":"close"}`; the path must start with `move_to` and contain at least
   one line or cubic command. Polygons and stars are authored as move/line
   sequences. `--commands-file` is size-limited UTF-8 inside the session folder.
-  Local/world bounds follow the deterministically flattened path.
+  Local/world bounds follow the deterministically flattened path. Path nodes do
+  not accept `--size`/`--clear-size` (bounds come from commands; the error
+  names `path nodes`); inapplicable `--size` flags on other kinds name that
+  kind in the error.
 
 #### Vector path fill rule and normalization
 
@@ -902,7 +916,10 @@ Limits and behavior:
   all-or-nothing save. `--parent ID` attaches the imported roots under an
   existing node. Existing node IDs are rejected unless `--replace` is given;
   the whole document is validated before anything is saved. Use the exact
-  full node objects from `node show`/`node list`/scene JSON.
+  full node objects from `node show`/`node list`/scene JSON. Malformed
+  entries fail `invalid_argument` naming the node id (or `nodes[index]`) and
+  field path (for example ``node `root` field `children[0]` ``) instead of
+  only a raw serde line/column.
 - `node show ID [--frame N] [--fps RATE]` - full node (including
   `masks`, `track_matte`, `effects`, and `plugin_effects`), top-level
   `masks`, `track_matte` (and `adjustment: true` when the node is an adjustment

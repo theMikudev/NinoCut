@@ -769,6 +769,42 @@ fn symlinked_folders_cannot_escape_the_session_folder() {
 }
 
 #[test]
+fn session_list_json_skips_stale_entries_quietly() {
+    let store = Store::new("stale-list");
+    let missing_folder = store.root.join("missing-folder");
+    std::fs::create_dir_all(&store.sessions).unwrap();
+    std::fs::write(
+        store.sessions.join("stale-1.json"),
+        serde_json::to_string(&serde_json::json!({
+            "schema": "ninocut.session/v3",
+            "id": "stale-1",
+            "folder": missing_folder.to_str().unwrap()
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let output = store.run_output(&["session", "list", "--json"]);
+    assert!(
+        output.status.success(),
+        "session list failed: stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.trim().is_empty(),
+        "session list --json must not warn about stale sessions on stderr: {stderr}"
+    );
+    let value = parse(&output);
+    let data = ok(&value);
+    assert_eq!(data["count"], 0);
+    assert_eq!(data["skipped"], 1);
+    assert_eq!(data["unavailable"][0]["id"], "stale-1");
+    assert!(data["unavailable"][0]["message"]
+        .as_str()
+        .is_some_and(|message| !message.is_empty()));
+}
+
+#[test]
 fn session_commands_are_advertised_as_implemented() {
     let store = Store::new("capabilities");
     let commands = ok(&store.run(&["capabilities", "--json"])).clone();

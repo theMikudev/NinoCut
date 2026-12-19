@@ -215,6 +215,25 @@ fn help_and_capabilities_teach_discovery_and_environment() {
     assert_eq!(anchor["required"], false);
     assert!(anchor["help"].as_str().is_some_and(|help| !help.is_empty()));
 
+    let create = ninocut(&["capabilities", "--json", "node.create"]);
+    assert!(create.status.success(), "node.create capabilities failed");
+    let create_value: serde_json::Value =
+        serde_json::from_slice(&create.stdout).expect("node.create capabilities JSON");
+    let create_entries = create_value["data"].as_array().expect("node.create data");
+    assert_eq!(create_entries.len(), 1);
+    let create_flags = create_entries[0]["flags"].as_array().expect("node.create flags");
+    for name in ["fill-gradient-center", "stroke-gradient-center"] {
+        let flag = create_flags
+            .iter()
+            .find(|flag| flag["long"] == name)
+            .unwrap_or_else(|| panic!("missing node.create --{name} metadata"));
+        let help = flag["help"].as_str().expect("gradient center help");
+        assert!(
+            help.contains("node-local pixels") && help.contains("not normalized"),
+            "--{name} help must document node-local pixel units: {help}"
+        );
+    }
+
     let global = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/editor-cli/SKILL.md");
     let editor = fs::read_to_string(global).expect("read editor-cli skill");
     for required in [

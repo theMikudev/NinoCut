@@ -609,6 +609,34 @@ fn path_nodes_create_update_bounds_and_commands_file() {
         ),
         "invalid_argument",
     );
+    let wrong_size = harness.err(
+        &with_project(
+            &[
+                "node", "create", "--kind", "path", "--id", "sized", "--size", "200,200",
+                "--commands", triangle,
+            ],
+            &project,
+        ),
+        "invalid_argument",
+    );
+    let wrong_size_message = wrong_size["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        wrong_size_message.contains("path nodes"),
+        "path --size error must name path nodes: {wrong_size_message}"
+    );
+    assert!(
+        !wrong_size_message.contains("group nodes"),
+        "path --size error must not mention group nodes: {wrong_size_message}"
+    );
+    let wrong_clear_size = harness.err(
+        &with_project(&["node", "update", "tri", "--clear-size"], &project),
+        "invalid_argument",
+    );
+    let wrong_clear_message = wrong_clear_size["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        wrong_clear_message.contains("path nodes"),
+        "path --clear-size error must name path nodes: {wrong_clear_message}"
+    );
     harness.err(
         &with_project(
             &[

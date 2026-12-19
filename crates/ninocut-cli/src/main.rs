@@ -6382,31 +6382,42 @@ fn dispatch_session(
             }
         }
         SessionCommand::List => {
-            let sessions: Vec<session::SessionSummary> = session::list()?
+            let (records, unavailable) = session::list_with_unavailable()?;
+            let sessions: Vec<session::SessionSummary> = records
                 .iter()
                 .map(session::SessionRecord::summary)
                 .collect();
             let count = sessions.len();
+            let skipped = unavailable.len();
             let payload = serde_json::json!({
                 "sessions": sessions,
                 "count": count,
+                "skipped": skipped,
+                "unavailable": unavailable,
             });
             if output.is_json() {
                 output.success("session.list", &payload)
-            } else if sessions.is_empty() {
-                println!("no live sessions");
-                Ok(())
             } else {
-                for item in &sessions {
-                    println!(
-                        "{}  label={}  status={}  watcher={}  project={}  folder={}",
-                        item.id,
-                        item.label.as_deref().unwrap_or("none"),
-                        item.status,
-                        item.watcher_pid.map_or_else(|| "none".to_string(), |pid| pid.to_string()),
-                        item.project.as_deref().unwrap_or("no project"),
-                        item.folder
+                for item in &unavailable {
+                    eprintln!(
+                        "warning: skipping unavailable session {}: {}",
+                        item.id, item.message
                     );
+                }
+                if sessions.is_empty() {
+                    println!("no live sessions");
+                } else {
+                    for item in &sessions {
+                        println!(
+                            "{}  label={}  status={}  watcher={}  project={}  folder={}",
+                            item.id,
+                            item.label.as_deref().unwrap_or("none"),
+                            item.status,
+                            item.watcher_pid.map_or_else(|| "none".to_string(), |pid| pid.to_string()),
+                            item.project.as_deref().unwrap_or("no project"),
+                            item.folder
+                        );
+                    }
                 }
                 Ok(())
             }

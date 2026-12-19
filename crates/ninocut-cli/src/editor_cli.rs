@@ -212,7 +212,8 @@ pub struct NodeEditArgs {
     #[arg(long, value_name = "FILE")]
     pub markup_file: Option<PathBuf>,
 
-    /// Native gradient fill as JSON (linear/radial kind, stops, angle or radial center/shape).
+    /// Native gradient fill as JSON (linear/radial kind, stops, angle or radial shape/center).
+    /// Radial center values are node-local pixels relative to the content box top-left, not normalized.
     #[arg(long, value_name = "JSON")]
     pub fill_gradient: Option<String>,
     /// Remove the native gradient fill.
@@ -224,17 +225,17 @@ pub struct NodeEditArgs {
     /// Structured linear fill gradient angle in degrees (CSS convention).
     #[arg(long, value_name = "DEGREES", allow_hyphen_values = true)]
     pub fill_gradient_angle: Option<f32>,
-    /// Structured radial fill gradient shape: circle or ellipse.
+    /// Structured radial fill gradient shape: circle or ellipse (farthest-corner sizing).
     #[arg(long, value_name = "SHAPE")]
     pub fill_gradient_shape: Option<String>,
-    /// Structured radial fill gradient center as x,y.
+    /// Structured radial fill gradient center in node-local pixels (x,y relative to the content box top-left; not normalized).
     #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
     pub fill_gradient_center: Option<String>,
     /// Structured gradient stop as #color or #color@position; repeat for each stop.
     #[arg(long = "fill-gradient-stop", value_name = "COLOR[@POSITION]")]
     pub fill_gradient_stops: Vec<String>,
 
-    /// Native gradient stroke as JSON (width plus gradient, or structured width flag).
+    /// Native gradient stroke as JSON (width plus gradient, or structured width flag); radial center is node-local pixels.
     #[arg(long, value_name = "JSON")]
     pub stroke_gradient: Option<String>,
     /// Remove the native gradient stroke.
@@ -246,10 +247,10 @@ pub struct NodeEditArgs {
     /// Structured linear stroke gradient angle in degrees.
     #[arg(long, value_name = "DEGREES", allow_hyphen_values = true)]
     pub stroke_gradient_angle: Option<f32>,
-    /// Structured radial stroke gradient shape: circle or ellipse.
+    /// Structured radial stroke gradient shape: circle or ellipse (farthest-corner sizing).
     #[arg(long, value_name = "SHAPE")]
     pub stroke_gradient_shape: Option<String>,
-    /// Structured radial stroke gradient center as x,y.
+    /// Structured radial stroke gradient center in node-local pixels (x,y relative to the content box top-left; not normalized).
     #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
     pub stroke_gradient_center: Option<String>,
     /// Structured stroke gradient width in pixels.

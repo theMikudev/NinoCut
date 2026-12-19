@@ -351,6 +351,37 @@ fn node_gradient_autoclear_conflict_box_and_vec3() {
 }
 
 #[test]
+fn html_fragments_radial_fallback_and_border_ring_render_without_warnings() {
+    let session = TestSession::new("m23-html-fragments");
+    create_project(&session, "HtmlFragments");
+    ok(
+        &session,
+        &["project", "update", "--width", "540", "--height", "220", "--fps", "30"],
+    );
+    let radial = r#"<div style="width:400px;height:200px;background:radial-gradient(circle at 0% 42%, rgba(185,200,235,0.55) 0%, rgba(110,130,180,0.26) 20%, rgba(30,40,70,0.08) 42%, rgba(0,0,0,0) 62%), #050608"></div>"#;
+    ok(
+        &session,
+        &["node", "create", "--kind", "html", "--id", "radial", "--size", "420,220",
+          "--position", "0,0", "--markup", radial],
+    );
+    let ring = r#"<div style="width:100px;height:100px;border:10px solid #ffffff;border-radius:50%"></div>"#;
+    ok(
+        &session,
+        &["node", "create", "--kind", "html", "--id", "ring", "--size", "100,100",
+          "--position", "420,0", "--markup", ring],
+    );
+    let output = session.root.join("html-fragments.png");
+    let rendered = ok(
+        &session,
+        &["render", "start", "--output", &path_str(&output), "--frame", "0",
+          "--backend", "cpu", "--fail-on-warning"],
+    );
+    let warnings = rendered["warnings"].as_array().expect("warnings");
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert!(output.is_file());
+}
+
+#[test]
 fn animation_paths_modifiers_clips_shift_and_errors() {
     let session = TestSession::new("m23-anim");
     create_project(&session, "Anim");

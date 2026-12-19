@@ -176,37 +176,120 @@ fn parse_kind(kind: &str) -> Result<&'static str, ErrorInfo> {
     }
 }
 
-fn parse_node_import_document(raw: &str) -> Result<Vec<Node>, ErrorInfo> {
-    #[derive(serde::Deserialize)]
-    struct NodeImportDocument {
-        nodes: Vec<Node>,
+fn json_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
     }
+}
 
+fn import_node_label(value: &Value, index: usize) -> String {
+    value
+        .get("id")
+        .and_then(Value::as_str)
+        .map_or_else(|| format!("nodes[{index}]"), |id| format!("node `{id}`"))
+}
+
+fn validate_import_node_fields(value: &Value, index: usize) -> Result<(), ErrorInfo> {
+    let Some(object) = value.as_object() else {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "invalid node import JSON: nodes[{index}] must be a node object, got {}",
+                json_type_name(value)
+            ),
+        ));
+    };
+    let label = import_node_label(value, index);
+    if let Some(children) = object.get("children") {
+        let Some(children) = children.as_array() else {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "invalid node import JSON: {label} field `children` must be an array of node id strings, got {}",
+                    json_type_name(children)
+                ),
+            ));
+        };
+        for (child_index, child) in children.iter().enumerate() {
+            if !child.is_string() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "invalid node import JSON: {label} field `children[{child_index}]` must be a node id string, got {}",
+                        json_type_name(child)
+                    ),
+                ));
+            }
+        }
+    }
+    if let Some(parent) = object.get("parent") {
+        if !parent.is_null() && !parent.is_string() {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "invalid node import JSON: {label} field `parent` must be a node id string or null, got {}",
+                    json_type_name(parent)
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn parse_node_import_document(raw: &str) -> Result<Vec<Node>, ErrorInfo> {
     let trimmed = raw.trim_start();
-    let parsed = if trimmed.starts_with('[') {
-        serde_json::from_str::<Vec<Node>>(raw)
-    } else if trimmed.starts_with('{') {
-        serde_json::from_str::<NodeImportDocument>(raw).map(|document| document.nodes)
-    } else {
+    if !(trimmed.starts_with('[') || trimmed.starts_with('{')) {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             "node import JSON must be an array of nodes or an object with a nodes array",
         ));
-    };
-    let nodes = parsed.map_err(|error| {
+    }
+    let document: Value = serde_json::from_str(raw).map_err(|error| {
         ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!("invalid node import JSON: {error}"),
         )
     })?;
-    if nodes.is_empty() {
+    let entries = match &document {
+        Value::Array(entries) => entries,
+        Value::Object(object) => object
+            .get("nodes")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "invalid node import JSON: object form requires a `nodes` array",
+                )
+            })?,
+        _ => {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                "node import JSON must be an array of nodes or an object with a nodes array",
+            ));
+        }
+    };
+    if entries.is_empty() {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             "node import JSON must contain at least one node",
         ));
     }
+    let mut nodes = Vec::with_capacity(entries.len());
     let mut seen = BTreeSet::new();
-    for node in &nodes {
+    for (index, entry) in entries.iter().enumerate() {
+        validate_import_node_fields(entry, index)?;
+        let label = import_node_label(entry, index);
+        let node: Node = serde_json::from_value(entry.clone()).map_err(|error| {
+            ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("invalid node import JSON: {label}: {error}"),
+            )
+        })?;
         node.validate().map_err(scene_error)?;
         if !seen.insert(node.id.clone()) {
             return Err(ErrorInfo::new(
@@ -214,6 +297,7 @@ fn parse_node_import_document(raw: &str) -> Result<Vec<Node>, ErrorInfo> {
                 format!("duplicate node id `{}` in import", node.id),
             ));
         }
+        nodes.push(node);
     }
     Ok(nodes)
 }
@@ -1364,11 +1448,14 @@ fn apply_node_edits(
     let kind = node.kind.kind_name();
 
     let geometry_flag = edit.size.is_some() || edit.clear_size;
-    reject_flag(
-        geometry_flag
-            && !matches!(kind, "rect" | "ellipse" | "image" | "video" | "html" | "mesh3d"),
-        "--size/--clear-size does not apply to group nodes",
-    )?;
+    if geometry_flag && !matches!(kind, "rect" | "ellipse" | "image" | "video" | "html" | "mesh3d") {
+        let message = if kind == "path" {
+            "--size/--clear-size does not apply to path nodes; path bounds come from --commands".to_owned()
+        } else {
+            format!("--size/--clear-size does not apply to {kind} nodes")
+        };
+        return Err(ErrorInfo::new(ErrorCode::InvalidArgument, message));
+    }
     reject_flag(
         edit.clear_size && kind != "mesh3d",
         "--clear-size only applies to mesh3d nodes",

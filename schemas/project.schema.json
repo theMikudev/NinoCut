@@ -1807,6 +1807,7 @@
       "additionalProperties": false
     },
     "radial_shape": {
+      "description": "Circle uses the distance from the center to the farthest content-box corner as its radius; ellipse preserves the content-box aspect ratio through that corner.",
       "enum": ["circle", "ellipse"]
     },
     "gradient": {
@@ -1828,11 +1829,15 @@
         },
         {
           "type": "object",
+          "description": "Radial gradient sized to the farthest content-box corner. `center` is in node-local pixels relative to the content box top-left, not normalized 0..1.",
           "required": ["kind", "shape", "center", "stops"],
           "properties": {
             "kind": { "const": "radial" },
             "shape": { "$ref": "#/$defs/radial_shape" },
-            "center": { "$ref": "#/$defs/vec2" },
+            "center": {
+              "$ref": "#/$defs/vec2",
+              "description": "Radial gradient center in node-local pixels (x,y) relative to the content box top-left; not normalized 0..1."
+            },
             "stops": {
               "type": "array",
               "minItems": 2,
