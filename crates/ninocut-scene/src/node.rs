@@ -919,12 +919,22 @@ pub struct Node {
     /// Anchor semantics for this node; omitted in JSON when legacy.
     #[serde(default, skip_serializing_if = "AnchorMode::is_legacy")]
     pub anchor_mode: AnchorMode,
+    /// When true, this childless group is an adjustment layer: it applies its
+    /// effects, plugin effects, masks, opacity, and blend mode to the layers
+    /// painted below it in its sibling composition scope instead of painting
+    /// content of its own. Omitted from JSON when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub adjustment: bool,
     #[serde(flatten)]
     pub kind: NodeKind,
 }
 
 const fn default_visible() -> bool {
     true
+}
+
+const fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 const fn default_opacity() -> f32 {
@@ -948,6 +958,7 @@ impl Node {
             plugin_effects: Vec::new(),
             masks: Vec::new(),
             anchor_mode: AnchorMode::Legacy,
+            adjustment: false,
             kind,
         }
     }
@@ -955,6 +966,16 @@ impl Node {
     #[must_use]
     pub fn group(id: NodeId) -> Self {
         Self::new(id, NodeKind::Group)
+    }
+
+    /// Create a childless adjustment-layer group. Its effects, plugin
+    /// effects, masks, opacity, and blend mode adjust the layers painted below
+    /// it in the same sibling composition scope.
+    #[must_use]
+    pub fn adjustment_group(id: NodeId) -> Self {
+        let mut node = Self::group(id);
+        node.adjustment = true;
+        node
     }
 
     #[must_use]
@@ -1000,6 +1021,20 @@ impl Node {
                 id: self.id.clone(),
                 reason: format!("invalid parent id '{parent}': {error}"),
             })?;
+        }
+        if self.adjustment {
+            if !matches!(self.kind, NodeKind::Group) {
+                return Err(SceneError::InvalidNode {
+                    id: self.id.clone(),
+                    reason: "adjustment layers must be group nodes".to_owned(),
+                });
+            }
+            if !self.children.is_empty() {
+                return Err(SceneError::InvalidNode {
+                    id: self.id.clone(),
+                    reason: "adjustment layers may not have children".to_owned(),
+                });
+            }
         }
 
         let transform = self.transform;
@@ -1516,5 +1551,45 @@ mod tests {
         let mut nan_padding = node;
         nan_padding.plugin_effects[0].padding = f32::NAN;
         assert!(matches!(nan_padding.validate(), Err(SceneError::InvalidNode { .. })));
+    }
+
+    #[test]
+    fn adjustment_field_defaults_omits_and_round_trips() {
+        let plain = Node::group(NodeId::new("plain").unwrap());
+        assert!(!plain.adjustment);
+        let plain_value = serde_json::to_value(&plain).unwrap();
+        assert!(plain_value.get("adjustment").is_none());
+        let back: Node = serde_json::from_value(plain_value).unwrap();
+        assert_eq!(back, plain);
+
+        let adjustment = Node::adjustment_group(NodeId::new("grade").unwrap());
+        assert!(adjustment.adjustment);
+        let value = serde_json::to_value(&adjustment).unwrap();
+        assert_eq!(value["adjustment"], serde_json::json!(true));
+        let back: Node = serde_json::from_value(value).unwrap();
+        assert_eq!(back, adjustment);
+        adjustment.validate().unwrap();
+
+        let mut explicit_false = adjustment.clone();
+        explicit_false.adjustment = false;
+        assert!(serde_json::to_value(&explicit_false)
+            .unwrap()
+            .get("adjustment")
+            .is_none());
+    }
+
+    #[test]
+    fn adjustment_validation_requires_childless_group() {
+        let mut rect = Node::rect(NodeId::new("rect").unwrap(), Vec2::new(10.0, 10.0));
+        rect.adjustment = true;
+        assert!(matches!(rect.validate(), Err(SceneError::InvalidNode { .. })));
+
+        let mut with_child = Node::adjustment_group(NodeId::new("grade").unwrap());
+        let child = NodeId::new("child").unwrap();
+        with_child.children.push(child);
+        assert!(matches!(
+            with_child.validate(),
+            Err(SceneError::InvalidNode { .. })
+        ));
     }
 }

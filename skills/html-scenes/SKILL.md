@@ -172,6 +172,12 @@ M19 engine features are integrated as follows:
   Feature names include `effects`, `effect.blur`, `effect.shadow`,
   `effect.color_adjust`, and `effect.glow`. Non-normal blends stay
   `raster_fallback` with `blend_mode: approximate` and CSS `mix-blend-mode`.
+- **Adjustment layers (M34):** per-node HTML cannot apply an adjustment to
+  lower siblings. The adjustment node keeps its `<!-- ninocut:node -->`
+  metadata (`adjustment: true`), parity feature `adjustment: unsupported`,
+  warning `adjustment_html_export_unsupported`, and an empty wrapper;
+  browsers show lower siblings unadjusted. Render raster PNG for adjusted
+  pixels.
 - **Generic animation channels:** `GenericBool` (for example
   `mask.<id>.enabled` / `.invert`) and generic scalar/color/transform channels
   (mask/effect/gradient parameters) appear in animation comments with
@@ -243,8 +249,8 @@ Read the JSON payload's `parity` counts and the per-node
   effects/blend/masks) is rendered by NinoCut into a **per-node** PNG tile
   cropped to that node's pixels. The object wrapper, metadata, and comments
   remain; the whole frame is never one image.
-- **unsupported:** missing media/3D assets or HTML compile errors painted
-  nothing; read `warnings`.
+- **unsupported:** missing media/3D assets, HTML compile errors, or
+  cross-layer adjustment layers (M34) are not reproduced; read `warnings`.
 
 Limits: browser byte-for-byte parity is not verified by offline tests. Native
 effects, blend modes, and semi-transparent fallback tiles still depend on

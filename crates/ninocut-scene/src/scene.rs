@@ -265,10 +265,16 @@ impl Scene {
         }
         let parent = node.parent.clone();
         if let Some(parent) = &parent {
-            if !self.nodes.contains_key(parent) {
+            let Some(parent_node) = self.nodes.get(parent) else {
                 return Err(SceneError::MissingParent {
                     id: id.clone(),
                     parent: parent.clone(),
+                });
+            };
+            if parent_node.adjustment {
+                return Err(SceneError::InvalidNode {
+                    id: parent.clone(),
+                    reason: "adjustment layers may not have children".to_owned(),
                 });
             }
         }
@@ -1496,6 +1502,58 @@ mod tests {
         assert!((child_bounds.y - 200.0).abs() < 1.0e-4, "y {}", child_bounds.y);
         assert!((child_bounds.width - 10.0).abs() < 1.0e-4);
         assert!((child_bounds.height - 40.0).abs() < 1.0e-4);
+    }
+
+    #[test]
+    fn adjustment_layers_round_trip_change_hash_and_reject_children() {
+        let mut scene = base_scene();
+        let rect_id = id("rect");
+        scene
+            .add_node(Node::rect(rect_id.clone(), Vec2::new(10.0, 10.0)))
+            .unwrap();
+        let plain_hash = scene.content_hash().unwrap();
+
+        let grade_id = id("grade");
+        scene
+            .add_node(Node::adjustment_group(grade_id.clone()))
+            .unwrap();
+        let adjusted_hash = scene.content_hash().unwrap();
+        assert_ne!(plain_hash, adjusted_hash);
+        let json = scene.to_json().unwrap();
+        let document: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            document["nodes"]["grade"]["adjustment"],
+            serde_json::json!(true)
+        );
+        assert!(document["nodes"]["rect"].get("adjustment").is_none());
+        let back = Scene::from_json(&json).unwrap();
+        assert_eq!(back, scene);
+        assert!(back.node(&grade_id).unwrap().adjustment);
+        assert_eq!(back.content_hash().unwrap(), adjusted_hash);
+
+        let mut child = Node::rect(id("child"), Vec2::new(4.0, 4.0));
+        child.parent = Some(grade_id.clone());
+        let error = scene.add_node(child).unwrap_err();
+        assert!(matches!(error, SceneError::InvalidNode { .. }));
+        assert!(scene.node(&id("child")).is_none());
+
+        let error = scene
+            .reparent(&rect_id, Some(&grade_id), None)
+            .unwrap_err();
+        assert!(matches!(error, SceneError::InvalidNode { .. }));
+        assert!(scene.roots().contains(&rect_id));
+        assert!(scene.children(&grade_id).unwrap().is_empty());
+
+        let mut bad_rect = Node::rect(id("bad"), Vec2::new(4.0, 4.0));
+        bad_rect.adjustment = true;
+        let mut bad_scene = base_scene();
+        bad_scene.nodes.insert(id("bad"), bad_rect.clone());
+        bad_scene.roots.push(id("bad"));
+        let bad_json = serde_json::to_string(&bad_scene).unwrap();
+        assert!(matches!(
+            Scene::from_json(&bad_json),
+            Err(SceneError::InvalidNode { .. })
+        ));
     }
 
     #[test]

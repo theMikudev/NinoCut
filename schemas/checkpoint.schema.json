@@ -597,6 +597,10 @@
             "anchor_mode": {
               "$ref": "#/$defs/anchor_mode"
             },
+            "adjustment": {
+              "type": "boolean",
+              "description": "When true on a childless group node, applies the node's effects, plugin effects, masks, opacity, and blend mode to lower siblings in the same composition scope."
+            },
             "kind": {
               "const": "group"
             }

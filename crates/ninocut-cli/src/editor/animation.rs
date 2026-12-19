@@ -236,6 +236,13 @@ fn dispatch_evaluate(
     payload["node"] = json!(node_id.to_string());
     payload["animated"] = json!(animated);
     payload["path"] = json!(path_text.as_deref());
+    if project
+        .scene
+        .node(&node_id)
+        .is_some_and(|node| node.adjustment)
+    {
+        payload["adjustment"] = json!(true);
+    }
 
     let human;
     if let Some(clip_ref) = clip.as_deref() {

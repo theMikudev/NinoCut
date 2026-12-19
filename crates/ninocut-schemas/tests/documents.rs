@@ -792,6 +792,73 @@ fn m23_additive_scene_fields_and_aliases_validate_and_round_trip() {
 }
 
 #[test]
+fn m34_adjustment_layer_documents_validate_and_round_trip() {
+    let mut scene = Scene::new(32.0, 16.0, Color::BLACK).expect("scene");
+    let mut lower = Node::rect(node_id("lower"), Vec2::new(32.0, 16.0));
+    lower.material.fill = Some(Color::new(1.0, 0.0, 0.0, 1.0));
+    scene.add_node(lower).expect("lower");
+    let mut grade = Node::adjustment_group(node_id("grade"));
+    grade.effects.push(Effect::ColorAdjust {
+        brightness: 0.5,
+        contrast: 1.0,
+        saturation: 1.0,
+    });
+    grade.masks.push(Mask::new(
+        MaskId::new("focus").expect("mask id"),
+        MaskShape::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 16.0,
+            height: 16.0,
+            corner_radius: 0.0,
+        },
+    ));
+    scene.add_node(grade).expect("grade");
+    let mut upper = Node::rect(node_id("upper"), Vec2::new(8.0, 8.0));
+    upper.material.fill = Some(Color::new(0.0, 1.0, 0.0, 1.0));
+    scene.add_node(upper).expect("upper");
+
+    let json = scene.to_json().expect("scene JSON");
+    let document: Value = serde_json::from_str(&json).expect("scene value");
+    assert_eq!(document["nodes"]["grade"]["adjustment"], json!(true));
+    assert!(document["nodes"]["lower"].get("adjustment").is_none());
+    validate("scene", &document);
+    assert_eq!(Scene::from_json(&json).expect("round trip"), scene);
+
+    let mut project = Project::new("Adjustment", 32.0, 16.0).expect("project");
+    project.scene = scene.clone();
+    let project_document = serde_json::to_value(&project).expect("project value");
+    assert_eq!(
+        project_document["scene"]["nodes"]["grade"]["adjustment"],
+        json!(true)
+    );
+    validate("project", &project_document);
+
+    let snapshot = scene.snapshot().expect("snapshot");
+    let schema_id = schema_for("checkpoint").expect("checkpoint schema").id;
+    let checkpoint = json!({
+        "schema": schema_id,
+        "id": "checkpoint-adjustment",
+        "label": "adjustment",
+        "created": 1_766_000_000u64,
+        "snapshot": serde_json::to_value(&snapshot).expect("snapshot value"),
+    });
+    validate("checkpoint", &checkpoint);
+
+    let mut explicit_false = document.clone();
+    explicit_false["nodes"]["grade"]["adjustment"] = json!(false);
+    validate("scene", &explicit_false);
+
+    let mut bad_type = document.clone();
+    bad_type["nodes"]["grade"]["adjustment"] = json!("yes");
+    assert!(validate_document("scene", &bad_type).is_err());
+
+    let mut non_group = document.clone();
+    non_group["nodes"]["upper"]["adjustment"] = json!(true);
+    assert!(validate_document("scene", &non_group).is_err());
+}
+
+#[test]
 fn m23_invalid_scene_and_animation_fields_are_rejected() {
     let document: Value = serde_json::from_str(
         &fixture_scene().to_json().expect("scene JSON"),

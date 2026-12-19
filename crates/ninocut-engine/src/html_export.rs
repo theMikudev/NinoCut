@@ -27,8 +27,9 @@
 //! - HTML node markup is never inlined, so scene-authored `<script>` can never
 //!   reach the export.
 //! - Strokes, native gradients, masks, blur/shadow/glow/color-adjust effects,
-//!   non-normal blend modes, and X/Y rotation have no faithful CSS mapping and
-//!   are not painted; diagnostics report each skipped feature.
+//!   adjustment layers, non-normal blend modes, and X/Y rotation have no
+//!   faithful CSS mapping and are not painted; diagnostics report each skipped
+//!   feature.
 //! - Vector path nodes and video/HTML/3D markers keep only an inert geometry
 //!   marker element.
 
@@ -210,6 +211,9 @@ fn write_node(
     style.push("opacity", &number(node.opacity));
 
     let mut attributes = format!(" data-node-id=\"{}\"", escape_html(id));
+    if node.adjustment {
+        attributes.push_str(" data-adjustment=\"true\"");
+    }
     let mut inner = String::new();
 
     match &node.kind {
@@ -292,6 +296,11 @@ fn write_node(
     if node.material.fill_gradient.is_some() {
         diagnostics.push(format!(
             "node {id} has a gradient fill; the HTML/CSS export paints only solid fills"
+        ));
+    }
+    if node.adjustment {
+        diagnostics.push(format!(
+            "node {id} is an adjustment layer; the HTML/CSS export does not apply adjustment layers to lower siblings and emits only an empty marker"
         ));
     }
     if !node.effects.is_empty() {
