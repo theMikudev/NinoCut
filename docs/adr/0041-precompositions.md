@@ -1,4 +1,4 @@
-# ADR 0040: Reusable precompositions (precomps)
+# ADR 0041: Reusable precompositions (precomps)
 
 - Status: accepted (2026-12-19)
 - Source: M34 After Effects-style compositing (reusable precompositions).
