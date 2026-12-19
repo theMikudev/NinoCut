@@ -814,7 +814,7 @@ fn effects_color_adjust_glow_and_list_roundtrip() {
     );
     let wrong_glow_on_blur = harness.err(
         &with_project(
-            &["node", "effect", "update", "card", "--index", "2", "--intensity", "1"],
+            &["node", "effect", "update", "card", "--index", "1", "--intensity", "1"],
             &project,
         ),
         "invalid_argument",
@@ -823,7 +823,7 @@ fn effects_color_adjust_glow_and_list_roundtrip() {
         .as_str()
         .expect("error message");
     assert!(
-        message.contains("effect 2 on node `card` is blur")
+        message.contains("effect 1 on node `card` is blur")
             && message.contains("blur effects only accept --radius")
             && message.contains("node effect list card"),
         "misleading wrong-index update must name actual index/type and guidance: {message}"
@@ -840,19 +840,19 @@ fn effects_color_adjust_glow_and_list_roundtrip() {
         .expect("error message");
     assert!(
         message.contains("effect index 9 does not exist on node `card`")
-            && message.contains("4 effect(s)")
-            && message.contains("0..=3"),
+            && message.contains("3 effect(s)")
+            && message.contains("0..=2"),
         "missing-index error must include count and valid range: {message}"
     );
     let no_fields = harness.err(
-        &with_project(&["node", "effect", "update", "card", "--index", "2"], &project),
+        &with_project(&["node", "effect", "update", "card", "--index", "1"], &project),
         "invalid_argument",
     );
     let message = no_fields["error"]["message"]
         .as_str()
         .expect("error message");
     assert!(
-        message.contains("effect 2 on node `card` is blur")
+        message.contains("effect 1 on node `card` is blur")
             && message.contains("update requires at least one of --radius"),
         "no-field update error must name index, type, and accepted flags: {message}"
     );
