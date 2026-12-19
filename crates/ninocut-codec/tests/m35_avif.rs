@@ -8,15 +8,13 @@ use ninocut_codec::{
 
 fn smooth_frame(width: u32, height: u32, alpha: bool) -> Frame {
     let mut rgba = Vec::with_capacity((width * height * 4) as usize);
-    let wd = u32::from(width > 1).max(1) * (width.saturating_sub(1).max(1));
-    let hd = u32::from(height > 1).max(1) * (height.saturating_sub(1).max(1));
     for y in 0..height {
         for x in 0..width {
-            let r = ((x * 255) / wd.max(1)).min(255) as u8;
-            let g = ((y * 255) / hd.max(1)).min(255) as u8;
-            let b = (((x + y) * 255) / (width + height).max(2)).min(255) as u8;
+            let r = (80 + (x * 60) / width.max(1)).min(255) as u8;
+            let g = (70 + (y * 60) / height.max(1)).min(255) as u8;
+            let b = (110 + ((x + y) * 50) / (width + height).max(2)).min(255) as u8;
             let a = if alpha {
-                (40 + ((x + y) * 180) / (width + height).max(2)).min(255) as u8
+                (70 + ((x + y) * 70) / (width + height).max(2)).min(200) as u8
             } else {
                 255
             };
