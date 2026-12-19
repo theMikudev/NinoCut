@@ -581,8 +581,8 @@ existing effect type and preserves unspecified fields; effects apply in index
 order (§4 generic `effect.<index>.*` paths). All four are **HTML/CSS parse
 effects** (`html_parse`; `Effect::source()` and CLI effect payloads include
 `"source": "html_parse"`), kept as internal renderer primitives for
-HTML/CSS/masks/GPU parity. `add`/`update` reject non-adjustment `group` nodes and materialized `html`
-nodes (HTML with child scene nodes) with typed `invalid_argument` because
+HTML/CSS/masks/GPU parity. `add`/`update` reject non-adjustment `group`
+nodes and materialized `html` nodes (HTML with child scene nodes) with typed `invalid_argument` because
 those containers do not render node effects; childless adjustment-layer
 groups (`--adjustment`) are allowed, and legacy loaded docs still warn
 `unsupported_effect_on_group`. Official effect plugins (glow, deep glow, drop
