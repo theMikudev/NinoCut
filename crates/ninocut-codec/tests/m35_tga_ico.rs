@@ -751,13 +751,21 @@ fn ico_malformed_truncated_and_limit_errors_are_typed() {
         decode_ico(&out_of_bounds).unwrap_err(),
         CodecError::Decode(_)
     ));
-    let mut truncated_payload = valid.clone();
-    truncated_payload.pop();
-    let last = truncated_payload.len();
-    // Keep the directory size consistent with the shortened payload.
-    let size = (last - 22) as u32;
-    truncated_payload[6 + 8..6 + 12].copy_from_slice(&size.to_le_bytes());
-    assert!(decode_ico(&truncated_payload).is_err());
+    // A directory size that extends past the input is rejected while parsing.
+    let mut file_truncated = valid.clone();
+    file_truncated.pop();
+    assert!(matches!(
+        decode_ico(&file_truncated).unwrap_err(),
+        CodecError::Decode(_)
+    ));
+    // An embedded PNG that is itself truncated fails typed decode.
+    let mut truncated_png = valid[22..].to_vec();
+    truncated_png.truncate(40);
+    let ico_truncated_png = assemble_ico(1, &[(2, 2, 1, 32, truncated_png)]);
+    assert!(matches!(
+        decode_ico(&ico_truncated_png).unwrap_err(),
+        CodecError::Decode(_)
+    ));
 
     // CUR (type 2) and unknown types are typed unsupported.
     let cur = assemble_ico(2, &[(2, 2, 1, 32, valid[22..].to_vec())]);
