@@ -121,7 +121,7 @@ let scene = ninocut_3d::import("model.glb")?;
   support), `codec vp8|av1|hevc|prores|theora`, `codec heaac`,
   `codec jpeg`, `codec ogg` (Opus/Vorbis encode+decode; WAV decode `--stream INDEX` or `--serial U32`, payload `stream_count`), `codec mp3`
   (CBR/VBR+gapless), `codec flac` (extended 8/16/24/32-bit), `codec webp`
-  (lossy/animated), `codec convert` (audio targets WAV/MP3/FLAC/Ogg Opus+
+  (lossy/animated), `codec convert` (audio targets WAV/MP3/FLAC/AIFF/AIFC/CAF/Ogg Opus+
   Vorbis/HE-AAC `.aac`), `codec gif`, `codec probe` (format + `info` labels),
   `codec frames` (all new containers + all animated GIF/WebP frames; audio
   only for containers with audio). `font list`, `text measure`, and `audio

@@ -119,17 +119,19 @@ ninocut audio analyze .\whoosh.wav --session-id <ID> --json
   assets as warnings; `--stats` adds nodes/roots/depth, animation counts
   (clips/channels/keyframes/modifiers), asset counts (missing/unused),
   inactive/effective visibility, and per-frame active node counts for timelines.
-  Asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`, `glb`, `gltf`,
-  `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`, `ogg`, `opus`. Multi-frame
+  Asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `tga`, `ico`,
+  `glb`, `gltf`, `mp4`, `webm`, `avi`, `ogv`, `ivf`, `h264`, `hevc`, `h265`,
+  `wav`, `aiff`, `aif`, `aifc`, `caf`, `mp3`, `flac`, `ogg`, `opus`. Multi-frame
   GIF/WebP assets carry all frames/delays/loop metadata and select frames at
   playhead/source time (finite loops hold last frame).
 - `timeline audio` reports audio tracks/clips (asset availability, gain, pan,
   solo, mute, fades, unsupported speed warnings), mix peak/RMS/integrated
   LUFS/clipping, and warnings. Pan is linear balance, fades are linear, mix
   clamps ±1, speed ≠ 1 is skipped with `timeline_audio_speed`. Audio assets may
-  be WAV/MP3/FLAC/Ogg Opus/Vorbis.
-- `audio analyze <FILE>` accepts WAV, MP3, FLAC (including extended
-  8/16/24/32-bit 1-8 ch), Ogg Opus/Vorbis, and HE-AAC ADTS/M4A/MP4 plus decoded audio
+  be WAV/RF64, AIFF/AIFC, CAF lpcm, MP3/FLAC/Ogg Opus/Vorbis.
+- `audio analyze <FILE>` accepts WAV/RF64 (PCM, IEEE float, extensible),
+  AIFF/AIFC, CAF lpcm, MP3, FLAC (including extended 8/16/24/32-bit 1-8 ch),
+  Ogg Opus/Vorbis, and HE-AAC ADTS/M4A/MP4 plus decoded audio
   streams from MP4, AVI, WebM, and Matroska containers. It reports sample
   rate/channels/duration, peak/RMS dBFS, integrated LUFS (BS.1770-style gated;
   null if <400 ms or silent), clipped sample count, and clipping flag.
@@ -179,8 +181,8 @@ ProRes MOV, Ogg Theora, AVI/MP4/WebM/Matroska) and animated GIF/WebP (all
 frames) plus JPEG/PNG to PNG sequences for inspection (JPEG -> one frame;
 audio-only Ogg typed error; `--audio WAV` only containers with audio).
 Asset extensions include png, gif, webp, jpg, jpeg, glb, gltf, mp4, webm,
-avi, wav, mp3, flac, ogg, opus; multi-frame GIF/WebP store all frames/timing
-and animate on image nodes/timeline clips; MP3/FLAC/Ogg Opus/Vorbis as
+avi, aiff, aif, aifc, caf, wav, mp3, flac, ogg, opus; multi-frame GIF/WebP store all frames/timing
+and animate on image nodes/timeline clips; CAF lpcm, WAV (including float/extensible/RF64), AIFF/AIFC, MP3/FLAC/Ogg Opus/Vorbis as
 timeline/analysis audio; `audio analyze` also accepts extended FLAC and
 HE-AAC ADTS/M4A/MP4. Render outputs can be `.mp4` (H.264/AAC-LC/HE-AAC v1/PCM), `.png` (one
 frame), `.jpg`/`.jpeg` (one JPEG still frame), `.webm` (VP9/Opus or silent

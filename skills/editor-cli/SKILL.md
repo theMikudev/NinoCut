@@ -121,8 +121,9 @@ Iterate in this order: author -> `project validate --stats` -> `node show/bounds
   PNG sequence -> animated WebP (`--lossy`, `--fps`, `--once`), `codec gif`
   for PNG sequence -> animated GIF. GIF output is not a `codec convert` target.
 - Single audio conversion? `codec convert <in> <out>` for WAV/MP3/FLAC/AIFF/
-  AIFC/Ogg (Opus or Vorbis via `--codec`)/HE-AAC `.aac`/`.m4a` targets from
-  WAV/MP3/FLAC (extended 8/16/24/32-bit)/AIFF/AIFC/Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4; use `codec
+  AIFC/CAF/Ogg (Opus or Vorbis via `--codec`)/HE-AAC `.aac`/`.m4a` targets from
+  WAV/RF64 (PCM, IEEE float, extensible)/MP3/FLAC (extended 8/16/24/32-bit)/
+  AIFF/AIFC/CAF/Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4; use `codec
   ogg` (Opus or `--codec vorbis`, 1-8 ch decode, first stream), `codec mp3`
   (CBR/VBR + gapless trim), `codec flac` (PCM WAV 8/16/24/32-bit 1-8ch 8-192k),
   `codec heaac` (HE-AAC v1 ADTS `.aac`/M4A `.m4a`, `--bitrate` 8..=192 default 96; decode `.aac`/`.m4a`/`.mp4` -> `.wav`).
@@ -1212,9 +1213,10 @@ ninocut audio analyze .\kick.wav --session-id <ID> --json
   Engine validation: duration 0.01–30 s, frequency/end-frequency 1–20000 Hz,
   amplitude 0–1, sustain 0–1, attack/decay/release 0–30 s, pan -1..1, sample rate
   8000–192000. Noise/presets are deterministic from `--seed`.
-- `audio analyze <FILE>` accepts WAV, MP3, FLAC (including extended
-  8/16/24/32-bit 1-8 channels), AIFF/AIFC, Ogg Opus/Vorbis, HE-AAC ADTS/M4A/MP4, plus
-  decoded audio streams from MP4, AVI, WebM, and Matroska containers. It
+- `audio analyze <FILE>` accepts WAV/RF64 (PCM, IEEE float, extensible),
+  AIFF/AIFC, CAF lpcm, MP3, FLAC (including extended 8/16/24/32-bit 1-8
+  channels), Ogg Opus/Vorbis, HE-AAC ADTS/M4A/MP4, plus decoded audio streams
+  from MP4, AVI, WebM, and Matroska containers. It
   reports sample rate/channels/duration, peak/RMS dBFS (floor -120), integrated
   LUFS (ITU-R BS.1770-style K-weighted, 400 ms blocks, 75% overlap, -70 LUFS
   absolute gate, -10 LU relative gate; null if <400 ms or silent), clipped
@@ -1273,7 +1275,7 @@ ninocut audio analyze .\kick.wav --session-id <ID> --json
 - `audio master <input> <output> [--config FILE] [--target-lufs LUFS]
   [--ceiling-dbfs DB] [--no-multiband] [--output-gain-db DB] --session-id <ID>
   --json` is session-required/mutating, decodes supported audio inputs
-  (WAV/MP3/FLAC/Ogg/HE-AAC ADTS/M4A/MP4/container audio), applies `MasteringConfig`,
+  (WAV/RF64/AIFF/AIFC/CAF/MP3/FLAC/Ogg/HE-AAC ADTS/M4A/MP4/container audio), applies `MasteringConfig`,
   and writes PCM16 WAV atomically. Flags override `--config FILE` (JSON with
   `true_peak_limiter`, `multiband_compressor` [`enabled`,
   `low_crossover_hz`, `high_crossover_hz`, `bands` x3 with `threshold_db`,
@@ -1420,10 +1422,12 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   session-scoped atomic single-file conversion, output format from extension.
   Images: PNG/JPEG/WebP/GIF (first frame)/BMP/TGA/ICO -> PNG/JPEG/WebP/BMP/
   TGA/ICO. Audio:
-  WAV/MP3/FLAC (including extended 8/16/24/32-bit)/AIFF/AIFC/Ogg Opus/Ogg
-  Vorbis/HE-AAC ADTS/M4A/MP4 -> WAV/MP3/FLAC/AIFF/AIFC/Ogg (Opus or Vorbis via
-  `--codec`)/HE-AAC `.aac`/`.m4a`. AIFF/AIFC PCM is 8/16/24/32-bit 1-8ch
-  8-192 kHz (`NONE`/`sowt`); BMP decodes uncompressed 8/16/24/32-bit and
+  WAV/RF64/MP3/FLAC (including extended 8/16/24/32-bit)/AIFF/AIFC/CAF/Ogg
+  Opus/Ogg Vorbis/HE-AAC ADTS/M4A/MP4 -> WAV/MP3/FLAC/AIFF/AIFC/CAF/Ogg (Opus
+  or Vorbis via `--codec`)/HE-AAC `.aac`/`.m4a`. AIFF/AIFC PCM is 8/16/24/32-bit
+  1-8ch 8-192 kHz (`NONE`/`sowt`); CAF lpcm is integer 8/16/24/32-bit and IEEE
+  float 32/64 (big/little endian, 1-8ch, 256 MiB/64M samples); `.wav` targets
+  stay PCM16 and `.caf` targets write integer lpcm; BMP decodes uncompressed 8/16/24/32-bit and
   encodes deterministic 32-bit BGRA; TGA decodes uncompressed/RLE true-color
   24/32-bit, 8-bit grayscale and 8-bit color-mapped with all origins and encodes
   deterministic 24-bit (opaque) or 32-bit BGRA (alpha) TGA; ICO decodes type-1
@@ -1435,7 +1439,7 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   `--codec` only Ogg targets; inapplicable flags/unsupported pairs fail typed
   `invalid_argument` with no partial output. Payload labels include `png`,
   `jpeg`, `gif`, `webp`, `bmp`, `tga`, `ico`, `wav`, `mp3`, `flac`, `aiff`, `aifc`,
-  `ogg-opus`, `ogg-vorbis`, `aac-he`.
+  `caf`, `ogg-opus`, `ogg-vorbis`, `aac-he`.
 - `codec frames <input> <output-dir> [--audio WAV]`: decodes IVF VP8/AV1,
   HEVC Annex-B (`.hevc`/`.h265`) or H.264/HEVC/MJPEG MP4, ProRes MOV, Ogg
   Theora `.ogv`, animated GIF/WebP (all frames), JPEG/PNG/BMP/TGA/ICO (one frame),
@@ -1465,16 +1469,18 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   `ivf/vp8|av1`, `hevc/hevc`.
 - Assets: PNG/JPEG/BMP/TGA/ICO and single-frame GIF/WebP are still; multi-frame GIF/WebP
   store all frames/timing in the asset map, animate deterministically at
-  playhead/source time, and hold the last frame after finite loops. MP3/FLAC/
-  Ogg Opus/Vorbis audio is supported in timeline mixing, `timeline audio`,
+  playhead/source time, and hold the last frame after finite loops. CAF lpcm,
+  WAV (including IEEE float/extensible/RF64), AIFF/AIFC, MP3/FLAC/Ogg
+  Opus/Vorbis audio is supported in timeline mixing, `timeline audio`,
   `audio analyze`, and `audio effect` (also extended FLAC 32-bit and HE-AAC
   ADTS/M4A/MP4 files). Video assets also accept `mov`/`ogv`/`ivf`/`hevc`/`h265`.
 
 ### Timeline audio formats and timeline commands
 
-Timeline audio mixing accepts WAV, MP3, FLAC (legacy/extended), AIFF/AIFC,
-and Ogg Opus/Vorbis audio assets; `audio analyze` also accepts HE-AAC
-ADTS/M4A/MP4 and decoded container audio. Ogg Opus/Vorbis `.ogg`/`.opus` assets are imported
+Timeline audio mixing accepts WAV (including IEEE float/extensible/RF64),
+AIFF/AIFC, CAF lpcm, MP3, FLAC (legacy/extended), and Ogg Opus/Vorbis audio
+assets; `audio analyze` also accepts HE-AAC ADTS/M4A/MP4 and decoded
+container audio. Ogg Opus/Vorbis `.ogg`/`.opus` assets are imported
 with `asset import` and placed on audio tracks like WAV. The mixer behavior
 is documented above.
 

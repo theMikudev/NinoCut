@@ -30,7 +30,7 @@ pub struct MediaInfo {
     /// `png`, `gif`, `webp`, `jpeg`, `mjpeg`, `h264`, or `vp9`).
     pub video_codec: Option<String>,
     /// Native audio codec label when an audio track is present (for example
-    /// `pcm`, `mp3`, `flac`, `aac`, `opus`, or `vorbis`).
+    /// `pcm`, `float`, `mp3`, `flac`, `aac`, `opus`, or `vorbis`).
     pub audio_codec: Option<String>,
     /// Native audio codec profile label when reported (for example `aac_lc`,
     /// `heaac_v1`, or `heaac_v2` for AAC-family MP4 audio).
@@ -79,6 +79,7 @@ pub fn probe_media(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
         ContainerFormat::ProRes => crate::prores::probe_prores_mov(bytes),
         ContainerFormat::Wav => crate::wav::probe_wav(bytes),
         ContainerFormat::Aiff | ContainerFormat::Aifc => crate::aiff::probe_aiff(bytes),
+        ContainerFormat::Caf => crate::caf::probe_caf(bytes),
         ContainerFormat::Bmp => crate::bmp::probe_bmp(bytes),
         ContainerFormat::Tga => crate::tga::probe_tga(bytes),
         ContainerFormat::Ico => crate::ico::probe_ico(bytes),

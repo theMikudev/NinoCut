@@ -4,7 +4,7 @@ Native, pure-Rust codec primitives for NinoCut (ADR 0010, extended by ADR
 0024, ADR 0025, and ADR 0026): the engine owns PNG/APNG, animated GIF,
 lossless/lossy/animated WebP, JPEG stills (including CMYK/YCCK/L12/L16
 decode), MJPEG AVI/MP4, H.264/AAC-LC/PCM MP4, VP9/Opus WebM, VP8/AV1 IVF,
-HEVC Annex-B, ProRes MOV, Ogg Theora, PCM WAV, MP3 CBR/VBR with gapless LAME
+HEVC Annex-B, ProRes MOV, Ogg Theora, PCM/float WAV, AIFF/AIFC, CAF lpcm, MP3 CBR/VBR with gapless LAME
 trimming, FLAC 8/16/24-bit 1-8 channels 8-192 kHz, TGA/ICO stills, HE-AAC v1 ADTS, and Ogg
 (Opus 1-8ch encode/decode, Vorbis mono/stereo encode + 1-8ch decode,
 multi-logical-stream API) plus native media probing without FFmpeg. Full
@@ -83,12 +83,17 @@ documented in `docs/codecs.md`.
 - Native media probing (`MediaInfo`, `probe_media`, `probe_media_path`) for
   dimensions, rational frame rate, frame count, duration, audio metadata, and
   video/audio codec labels; container formats include PNG/PNG sequence,
-  GIF, WebP, JPEG, BMP, TGA, ICO, WAV, AVI, MP4, MP3, AAC-ADTS, FLAC, Ogg,
-  Ogg Theora, WebM, Matroska, IVF VP8/AV1, HEVC, ProRes.
+  GIF, WebP, JPEG, BMP, TGA, ICO, WAV/RF64, AIFF/AIFC, CAF, AVI, MP4, MP3,
+  AAC-ADTS, FLAC, Ogg, Ogg Theora, WebM, Matroska, IVF VP8/AV1, HEVC, ProRes.
 - Canonical PCM16 WAV encode/decode (1-8 interleaved channels) and WAV
-  probing; numbered PNG sequence write/read with sorted order and atomic frame
-  files; typed `CodecError` codes (`invalid_frame`, `decode`, `encode`,
-  `unsupported`, `io`).
+  probing; extended WAV decode supports PCM 8/16/24/32-bit, IEEE float32/64
+  (tag 3), WAVE_FORMAT_EXTENSIBLE (PCM/float GUID, validated channel mask),
+  and RF64/ds64, while `encode_wav_float`/`float32`/`float64` write tag-3
+  float WAV; CAF version 1 lpcm decode/encode supports signed integer
+  8/16/24/32-bit and IEEE float32/64 (big/little endian decode, little-endian
+  encode) with 256 MiB/64M-sample bounds; numbered PNG sequence write/read
+  with sorted order and atomic frame files; typed `CodecError` codes
+  (`invalid_frame`, `decode`, `encode`, `unsupported`, `io`).
 
 ## Not implemented natively (remaining limits)
 

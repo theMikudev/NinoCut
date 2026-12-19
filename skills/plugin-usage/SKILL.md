@@ -354,8 +354,9 @@ ninocut audio effect input.wav output.wav --plugin com.example.audiogain `
   --effect-preset soft --effect-params '{"gain":0.75}' --session-id <ID> --json
 ```
 
-Decodes supported audio/media input (WAV/MP3/FLAC incl. 32-bit/Ogg Opus+Vorbis/
-HE-AAC ADTS/M4A/MP4 + AVI/WebM/Matroska audio streams) to interleaved f32 at source
+Decodes supported audio/media input (WAV/RF64 incl. float/extensible, AIFF/AIFC,
+CAF lpcm, MP3/FLAC incl. 32-bit/Ogg Opus+Vorbis/HE-AAC ADTS/M4A/MP4 +
+AVI/WebM/Matroska audio streams) to interleaved f32 at source
 rate/channels (1-8 ch, 8000-192000 Hz, <=16,000,000 samples), loads the enabled
 v3 audio plugin (`effect.media="audio"`), compiles params/preset at frame 0,
 runs `process_audio`, converts f32 to PCM16 with
@@ -391,9 +392,9 @@ payload `stream_count`), `codec mp3` (CBR/VBR+gapless), `codec flac` (extended
 8/16/24/32-bit), `codec webp` (lossy/animated), `codec convert`, `codec probe`
 (format + `info` labels + Ogg `stream_count`), and `codec frames` (all new
 containers + animated GIF/WebP frames). Codec formats, limits, and asset
-support (`png`, `gif`, `webp`, `jpg`, `jpeg`, `glb`, `gltf`, `mp4`, `webm`,
-`avi`, `mov`, `ogv`, `ivf`, `hevc`, `h265`, `wav`, `mp3`, `flac`, `ogg`,
-`opus`; multi-frame GIF/WebP animate deterministically in image nodes/clips)
+support (`png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `tga`, `ico`, `glb`, `gltf`,
+`mp4`, `webm`, `avi`, `mov`, `ogv`, `ivf`, `h264`, `hevc`, `h265`, `wav`,
+`aiff`, `aif`, `aifc`, `caf`, `mp3`, `flac`, `ogg`, `opus`; multi-frame GIF/WebP animate deterministically in image nodes/clips)
 are documented in `docs/codecs.md`. Global non-mutating commands include
 `font list`, `text measure`, `codec capabilities`, `codec hardware`, and
 `audio instruments`; `font import`/`font remove` are global mutating.
