@@ -1367,7 +1367,17 @@ pub fn list() -> Result<Vec<SessionRecord>, ErrorInfo> {
 
 /// All live sessions without stderr diagnostics (JSON mode).
 pub fn list_quiet() -> Result<Vec<SessionRecord>, ErrorInfo> {
-    list_with_diagnostics().map(|(records, _)| records)
+    Ok(list_with_unavailable()?.0)
+}
+
+/// Print human-mode stderr warnings for unavailable session index entries.
+pub fn report_unavailable(unavailable: &[UnavailableSession]) {
+    for item in unavailable {
+        eprintln!(
+            "warning: skipping unavailable session {}: {}",
+            item.id, item.message
+        );
+    }
 }
 
 /// Load one active session by id.

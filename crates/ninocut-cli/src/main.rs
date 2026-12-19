@@ -6944,7 +6944,7 @@ fn dispatch_resources(
     };
     let adaptive = if probe || adaptive_config.is_some() {
         let effective = adaptive_config.clone().unwrap_or_default();
-        let session_scan = session::list_with_diagnostics();
+        let session_scan = session::list_with_unavailable();
         if !output.is_json() {
             if let Ok((_, unavailable)) = &session_scan {
                 session::report_unavailable(unavailable);
