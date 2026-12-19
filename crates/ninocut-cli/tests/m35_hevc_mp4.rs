@@ -517,3 +517,105 @@ fn m35_hevc_mp4_audio_render_and_capabilities() {
         .unwrap()
         .contains(&json!("hevc")));
 }
+fn patch_heaac_asc_aot(bytes: &mut [u8], aot: u8) {
+    fn descriptor(bytes: &[u8], pos: &mut usize) -> (u8, usize, usize) {
+        let tag = bytes[*pos];
+        *pos += 1;
+        let mut length = 0usize;
+        loop {
+            let byte = bytes[*pos];
+            *pos += 1;
+            length = (length << 7) | usize::from(byte & 0x7f);
+            if byte & 0x80 == 0 {
+                break;
+            }
+        }
+        let start = *pos;
+        let end = start + length;
+        *pos = end;
+        (tag, start, end)
+    }
+
+    let esds = bytes
+        .windows(4)
+        .position(|window| window == b"esds")
+        .expect("esds box");
+    let mut pos = esds + 4 + 4;
+    let (tag, es_start, es_end) = descriptor(bytes, &mut pos);
+    assert_eq!(tag, 0x03, "esds must start with an ES descriptor");
+    let flags = bytes[es_start + 2];
+    let mut inner = es_start + 3;
+    if flags & 0x80 != 0 {
+        inner += 2;
+    }
+    if flags & 0x40 != 0 {
+        let url_length = usize::from(bytes[inner]);
+        inner += 1 + url_length;
+    }
+    if flags & 0x20 != 0 {
+        inner += 2;
+    }
+    let mut asc = None;
+    while inner < es_end {
+        let (tag, start, end) = descriptor(bytes, &mut inner);
+        if tag == 0x04 {
+            let mut nested = start + 13;
+            while nested < end {
+                let (nested_tag, nested_start, nested_end) = descriptor(bytes, &mut nested);
+                if nested_tag == 0x05 {
+                    asc = Some((nested_start, nested_end - nested_start));
+                }
+            }
+        }
+    }
+    let (start, length) = asc.expect("AudioSpecificConfig descriptor");
+    assert!(length >= 1);
+    assert_eq!(bytes[start] >> 3, 5, "expected HE-AAC v1 AOT 5 ASC");
+    bytes[start] = (aot << 3) | (bytes[start] & 0x07);
+}
+
+#[test]
+fn m35_hevc_hvc1_heaac_v2_probe_reports_media_info() {
+    let session = TestSession::new("m35-hevc-heaac-v2-probe");
+    let root = session.root.clone();
+    let frames_dir = root.join("frames");
+    write_frames(&frames_dir, &two_frames(16, 16));
+    let tone = root.join("tone-44k-stereo.wav");
+    write_tone_wav(&tone, 44_100, 2, 4_800);
+    let v1 = root.join("v1.mp4");
+    let encoded = ok(
+        &session,
+        &[
+            "codec", "hevc", &path_str(&frames_dir), &path_str(&v1),
+            "--fps", "30", "--audio", &path_str(&tone), "--audio-codec", "heaac",
+            "--audio-bitrate", "32",
+        ],
+    );
+    assert_eq!(encoded["audio_profile"], "heaac_v1");
+    let mut bytes = std::fs::read(&v1).unwrap();
+    assert!(bytes.windows(4).any(|window| window == b"hvc1"));
+    assert!(bytes.windows(4).any(|window| window == b"mp4a"));
+    assert!(bytes.windows(4).any(|window| window == b"esds"));
+    patch_heaac_asc_aot(&mut bytes, 29);
+    let v2 = root.join("heaac-v2.mp4");
+    std::fs::write(&v2, &bytes).unwrap();
+    let probed = ok(&session, &["codec", "probe", &path_str(&v2)]);
+    assert_eq!(probed["format"], "mp4");
+    let info = &probed["info"];
+    assert!(
+        info.is_object(),
+        "HEVC hvc1 + HE-AAC v2 probe info must not be null: {probed}"
+    );
+    assert_eq!(info["container"], "mp4");
+    assert_eq!(info["video_codec"], "hevc");
+    assert_eq!(info["audio_codec"], "aac");
+    assert_eq!(info["audio_profile"], "heaac_v2");
+    assert_eq!(info["width"], 16);
+    assert_eq!(info["height"], 16);
+    assert_eq!(info["frame_rate"], json!([30, 1]));
+    assert_eq!(info["frame_count"], 2);
+    assert_eq!(info["has_video"], true);
+    assert_eq!(info["has_audio"], true);
+    assert_eq!(info["audio_sample_rate"], 44_100);
+    assert_eq!(info["audio_channels"], 2);
+}

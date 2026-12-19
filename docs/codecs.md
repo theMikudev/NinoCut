@@ -465,7 +465,10 @@ Theora probe width, height, reduced rational `frame_rate`, `frame_count`,
   SBR rate index, inner AAC-LC AOT 2) and decode through `oxideav-aac`
   `StreamDecoder::decode_raw_data_block`; `mp4a` input also accepts AAC-LC
   via the existing `rusty_aac` path. `codec probe` adds additive
-  `audio_profile` (`heaac_v1`/`heaac_v2`/`aac_lc`). M4A/MP4 audio tracks have
+  `audio_profile` (`heaac_v1`/`heaac_v2`/`aac_lc`); `heaac_v2` is ASC
+  classification from an AOT 29/PS config only — HE-AAC v2/PS encoding and
+  decoding are unsupported (HE-AAC v1 scope is AAC-LC core + SBR,
+  mono/stereo, in ADTS/M4A/MP4). M4A/MP4 audio tracks have
   no gapless edit list, so decoded PCM includes encoder priming/flush frames
   (2048 output samples per packet, matching the ADTS API). Bounds mirror ADTS
   (coded <=256 MiB, PCM <=64,000,000 samples, <=1,000,000 frames).

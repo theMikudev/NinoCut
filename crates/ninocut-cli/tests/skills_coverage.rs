@@ -252,3 +252,193 @@ fn help_and_capabilities_teach_discovery_and_environment() {
         );
     }
 }
+
+#[test]
+fn bundled_skills_and_docs_document_render_warning_codes_and_issue21_limits() {
+    let normalize = |text: &str| {
+        text.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase()
+    };
+    let directory = skills_dir();
+    let docs_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+    let editor_skill =
+        fs::read_to_string(directory.join("editor-cli/SKILL.md")).expect("read editor-cli skill");
+    let rendering_skill =
+        fs::read_to_string(directory.join("rendering/SKILL.md")).expect("read rendering skill");
+    let inspection_skill = fs::read_to_string(directory.join("visual-inspection/SKILL.md"))
+        .expect("read visual-inspection skill");
+    let motion_skill =
+        fs::read_to_string(directory.join("motion-graphics/SKILL.md")).expect("read motion skill");
+    let editor_doc =
+        fs::read_to_string(docs_dir.join("editor-cli.md")).expect("read docs/editor-cli.md");
+    let codecs_doc =
+        fs::read_to_string(docs_dir.join("codecs.md")).expect("read docs/codecs.md");
+
+    let warning_docs = [
+        ("skills/editor-cli/SKILL.md", editor_skill.as_str()),
+        ("skills/rendering/SKILL.md", rendering_skill.as_str()),
+        ("skills/visual-inspection/SKILL.md", inspection_skill.as_str()),
+        ("docs/editor-cli.md", editor_doc.as_str()),
+    ];
+    let warning_codes = [
+        "clip_approximated",
+        "approximated_corner_radii",
+        "unsupported_stroke_on_text",
+        "audio_clipping",
+        "missing_font",
+        "missing_glyph",
+        "text_truncated",
+        "text_error",
+        "missing_asset",
+        "missing_video_asset",
+        "missing_precomp",
+        "missing_3d_asset",
+        "effect_radius_clamped",
+        "unsupported_stroke",
+        "unsupported_effect_on_group",
+        "degenerate_shape",
+        "invalid_stroke",
+        "no_fill",
+        "gpu_cpu_fallback",
+        "partial_render_fallback",
+        "gpu_3d_unavailable",
+        "gpu_3d_fallback",
+        "3d_render_error",
+        "3d_camera_error",
+        "invalid_index",
+        "degenerate_triangle",
+        "missing_uv_set",
+        "missing_normal_uv_set",
+        "missing_skin_attributes",
+        "incomplete_primitive_data",
+        "unsupported_primitive_mode",
+        "texture_unavailable",
+        "texture_decode_failed",
+        "invalid_material_value",
+        "unsupported_texture_uv_set",
+        "invalid_light",
+        "light_budget_exceeded",
+        "html_compile_error",
+        "html_empty_box",
+        "html_clip_approximated",
+        "html_overflow",
+        "html_blur_clamped",
+        "html_text_shadow_error",
+        "html_text_error",
+        "html_border",
+        "html_box_shadow_inset",
+        "html_unsupported_property",
+        "html_unsupported_value",
+        "html_unsupported_at_rule",
+        "html_unsupported_element",
+        "html_invalid_selector",
+        "html_invalid_declaration",
+        "html_invalid_value",
+        "html_undefined_custom_property",
+        "html_malformed_css",
+        "html_malformed_html",
+        "html_duplicate_id",
+        "html_sanitized_id",
+        "html_grid_placement_fallback",
+        "html_layout_fallback",
+        "html_materialized_text_shadow_unsupported",
+        "html_materialized_background_image_unsupported",
+        "html_materialized_box_shadow_unsupported",
+        "adjustment_html_export_unsupported",
+        "timeline_clip_without_asset",
+        "timeline_missing_asset",
+        "timeline_video_decode",
+        "timeline_invalid_clip_id",
+        "scene_video_probe",
+        "scene_video_source_time",
+        "scene_video_asset_conflict",
+        "scene_video_decode",
+        "timeline_audio_decode",
+        "timeline_audio_stream",
+        "timeline_audio_speed",
+        "timeline_audio_missing_asset",
+        "timeline_audio_format",
+        "timeline_audio_range",
+    ];
+    for (label, text) in warning_docs {
+        for code in warning_codes {
+            assert!(
+                text.contains(&format!("`{code}`")),
+                "{label} is missing documented render warning code `{code}`"
+            );
+        }
+        let normalized = normalize(text);
+        for token in [
+            "axis-aligned",
+            "non-uniform",
+            "0.0001",
+            "minimum radius",
+            "abs >= 1.0",
+            "-32768",
+            "source soundtrack",
+            "analysis_before",
+            "pre_clamp_peak",
+            "he-aac v2/ps",
+            "aac-lc core + sbr",
+            "italic",
+            "font import",
+            "corner_radius",
+            "group masks",
+            "stale",
+            "skipped",
+            "unavailable",
+        ] {
+            assert!(
+                normalized.contains(token),
+                "{label} is missing issue #21 limitation/warning token {token:?}"
+            );
+        }
+    }
+
+    for (label, text) in [
+        ("docs/editor-cli.md", editor_doc.as_str()),
+        ("docs/codecs.md", codecs_doc.as_str()),
+        ("skills/editor-cli/SKILL.md", editor_skill.as_str()),
+        ("skills/rendering/SKILL.md", rendering_skill.as_str()),
+        ("skills/visual-inspection/SKILL.md", inspection_skill.as_str()),
+    ] {
+        let normalized = normalize(text);
+        for token in ["he-aac v2/ps", "aac-lc core + sbr"] {
+            assert!(
+                normalized.contains(token),
+                "{label} is missing HE-AAC v2/PS or v1 scope token {token:?}"
+            );
+        }
+    }
+    for (label, text) in [
+        ("docs/editor-cli.md", editor_doc.as_str()),
+        ("skills/editor-cli/SKILL.md", editor_skill.as_str()),
+        ("skills/rendering/SKILL.md", rendering_skill.as_str()),
+        ("skills/visual-inspection/SKILL.md", inspection_skill.as_str()),
+        ("skills/motion-graphics/SKILL.md", motion_skill.as_str()),
+    ] {
+        let normalized = normalize(text);
+        for token in ["italic", "font import", "corner_radius", "clip_approximated"] {
+            assert!(
+                normalized.contains(token),
+                "{label} is missing text/image limitation token {token:?}"
+            );
+        }
+    }
+
+    for (label, text) in [
+        ("docs/editor-cli.md", editor_doc.as_str()),
+        ("skills/editor-cli/SKILL.md", editor_skill.as_str()),
+        ("skills/motion-graphics/SKILL.md", motion_skill.as_str()),
+    ] {
+        let normalized = normalize(text);
+        for token in ["project.json", "property_path", "generic_scalar", "generic_color"] {
+            assert!(
+                normalized.contains(token),
+                "{label} must distinguish CLI effect paths from project.json property_path ({token})"
+            );
+        }
+    }
+}
