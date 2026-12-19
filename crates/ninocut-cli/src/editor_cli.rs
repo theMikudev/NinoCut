@@ -1192,7 +1192,7 @@ pub enum AnimationChannelCommand {
         #[arg(long, value_name = "FRAME")]
         frame: Option<u64>,
         /// Typed keyframe value.
-        #[arg(long, value_name = "VALUE")]
+        #[arg(long, value_name = "VALUE", allow_hyphen_values = true)]
         value: String,
         /// Easing: linear, step, hold, ease, ease-in, ease-out, ease-in-out, back-in, back-out, back-in-out, or cubic-bezier(x1,y1,x2,y2).
         #[arg(long, value_name = "EASING")]
@@ -1289,7 +1289,7 @@ pub enum AnimationKeyframeCommand {
         #[arg(long, value_name = "FRAME")]
         frame: Option<u64>,
         /// Typed keyframe value.
-        #[arg(long, value_name = "VALUE")]
+        #[arg(long, value_name = "VALUE", allow_hyphen_values = true)]
         value: String,
         /// Easing: linear, step, hold, ease, ease-in, ease-out, ease-in-out, back-in, back-out, back-in-out, or cubic-bezier(x1,y1,x2,y2).
         #[arg(long, value_name = "EASING")]
@@ -1319,7 +1319,7 @@ pub enum AnimationKeyframeCommand {
         #[arg(long = "new-frame", value_name = "FRAME")]
         new_frame: Option<u64>,
         /// New typed value.
-        #[arg(long, value_name = "VALUE")]
+        #[arg(long, value_name = "VALUE", allow_hyphen_values = true)]
         value: Option<String>,
         /// New easing: linear, step, hold, ease, ease-in, ease-out, ease-in-out, back-in, back-out, back-in-out, or cubic-bezier(x1,y1,x2,y2).
         #[arg(long, value_name = "EASING")]

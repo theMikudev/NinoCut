@@ -1299,14 +1299,14 @@ fn node_reparent_index_equal_to_target_length_appends() {
     let error = harness.err(
         &with_project(
             &[
-                "node", "reparent", "mover", "--parent", "target", "--index", "4",
+                "node", "reparent", "mover", "--parent", "target", "--index", "3",
             ],
             &project,
         ),
         "invalid_argument",
     );
     let message = error["error"]["message"].as_str().unwrap();
-    assert!(message.contains("0..=3"), "{message}");
+    assert!(message.contains("0..=2"), "{message}");
     assert!(message.contains("appends"), "{message}");
 }
 
