@@ -181,7 +181,7 @@ ProRes MOV, Ogg Theora, AVI/MP4/WebM/Matroska) and animated GIF/WebP (all
 frames) plus JPEG/PNG to PNG sequences for inspection (JPEG -> one frame;
 audio-only Ogg typed error; `--audio WAV` only containers with audio).
 Asset extensions include png, gif, webp, jpg, jpeg, glb, gltf, mp4, webm,
-avi, aiff, aif, aifc, caf, wav, mp3, flac, ogg, opus; multi-frame GIF/WebP store all frames/timing
+avi, mov, ogv, ivf, h264, hevc, ts, aiff, aif, aifc, caf, wav, mp3, flac, ogg, opus; multi-frame GIF/WebP store all frames/timing
 and animate on image nodes/timeline clips; CAF lpcm, WAV (including float/extensible/RF64), AIFF/AIFC, MP3/FLAC/Ogg Opus/Vorbis as
 timeline/analysis audio; `audio analyze` also accepts extended FLAC and
 HE-AAC ADTS/M4A/MP4. Render outputs can be `.mp4` (H.264/AAC-LC/HE-AAC v1/PCM), `.png` (one

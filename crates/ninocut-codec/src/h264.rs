@@ -1539,6 +1539,41 @@ pub fn encode_h264_annexb(
     fps_den: u32,
     quality: u8,
 ) -> Result<Vec<u8>, CodecError> {
+    let access_units = encode_h264_access_units(frames, fps_num, fps_den, quality)?;
+    let mut out = access_units.parameter_sets;
+    let mut total = out.len() as u64;
+    for access_unit in &access_units.access_units {
+        let added = access_unit.len() as u64;
+        total = total
+            .checked_add(added)
+            .ok_or_else(|| CodecError::Unsupported("H.264 output size overflows".to_string()))?;
+        if total > MAX_H264_BYTES {
+            return Err(CodecError::Unsupported(
+                "H.264 stream exceeds the native size budget".to_string(),
+            ));
+        }
+        out.extend_from_slice(access_unit);
+    }
+    Ok(out)
+}
+
+/// Encoded Annex-B parameter sets and one Annex-B access unit per frame,
+/// used by container muxers such as MPEG-TS.
+pub(crate) struct H264AccessUnits {
+    /// Annex-B SPS, PPS, and optional odd-dimension SEI.
+    pub parameter_sets: Vec<u8>,
+    /// Annex-B access units in decode/display order (no parameter sets).
+    pub access_units: Vec<Vec<u8>>,
+    /// 1-based indices of IDR access units.
+    pub sync_samples: Vec<u32>,
+}
+
+pub(crate) fn encode_h264_access_units(
+    frames: &[Frame],
+    fps_num: u32,
+    fps_den: u32,
+    quality: u8,
+) -> Result<H264AccessUnits, CodecError> {
     if frames.len() > MAX_H264_FRAMES {
         return Err(CodecError::Unsupported(
             "H.264 stream has more than 100000 frames".to_string(),
@@ -1554,18 +1589,25 @@ pub fn encode_h264_annexb(
     let height = frames[0].height();
     let sps = inject_vui_timing(&encoded.sps, fps_num, fps_den)
         .unwrap_or_else(|_| encoded.sps.clone());
-    let mut out = Vec::new();
+    let mut parameter_sets = Vec::new();
     let mut total = 0u64;
-    append_start_code_nal(&mut out, &sps, &mut total)?;
-    append_start_code_nal(&mut out, &encoded.pps, &mut total)?;
+    append_start_code_nal(&mut parameter_sets, &sps, &mut total)?;
+    append_start_code_nal(&mut parameter_sets, &encoded.pps, &mut total)?;
     if width != encoded.padded_width as u32 || height != encoded.padded_height as u32 {
         let sei = build_dimension_sei(width, height);
-        append_start_code_nal(&mut out, &sei, &mut total)?;
+        append_start_code_nal(&mut parameter_sets, &sei, &mut total)?;
     }
+    let mut access_units = Vec::with_capacity(encoded.samples.len());
     for sample in &encoded.samples {
-        append_avcc_sample_annexb(&mut out, sample, AVCC_LENGTH_SIZE, &mut total)?;
+        let mut access_unit = Vec::new();
+        append_avcc_sample_annexb(&mut access_unit, sample, AVCC_LENGTH_SIZE, &mut total)?;
+        access_units.push(access_unit);
     }
-    Ok(out)
+    Ok(H264AccessUnits {
+        parameter_sets,
+        access_units,
+        sync_samples: encoded.sync_samples,
+    })
 }
 
 /// Decode an H.264 Annex-B elementary stream to RGBA frames.

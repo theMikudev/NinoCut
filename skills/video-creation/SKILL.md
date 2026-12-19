@@ -96,6 +96,7 @@ ninocut codec gif .\frames .\anim.gif --fps 30 --session-id <ID> --json
 ninocut codec vp8 .\frames .\out.ivf --fps 30 --quality 80 --session-id <ID> --json
 ninocut codec av1 .\frames .\out.av1.ivf --fps 30 --session-id <ID> --json
 ninocut codec hevc .\frames .\out.hevc --fps 30 --session-id <ID> --json
+ninocut codec hevc .\frames .\out.ts --fps 30 --audio .\sound.wav --audio-codec heaac --session-id <ID> --json
 ninocut codec prores .\frames .\out.mov --profile 422hq --session-id <ID> --json
 ninocut codec theora .\frames .\out.ogv --fps 30 --session-id <ID> --json
 ninocut codec convert .\frame.png .\frame.webp --session-id <ID> --json

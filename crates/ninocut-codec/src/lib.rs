@@ -5,8 +5,9 @@
 //! (including CMYK/YCCK and 12/16-bit lossless grayscale), animated GIF,
 //! lossless/lossy WebP stills and animated WebP, MJPEG AVI/MP4, H.264 MP4 with
 //! AAC-LC, HE-AAC v1, or PCM16 audio, audio-only HE-AAC v1 M4A, native
-//! VP9/Opus WebM, native VP8 and AV1 IVF, raw H.264 Annex-B, HEVC Annex-B and
-//! HEVC-in-MP4 ('hvc1'/'hev1' + 'hvcC'), ProRes MOV, Ogg Theora,
+//! VP9/Opus WebM, native VP8 and AV1 IVF, raw H.264 Annex-B, HEVC Annex-B,
+//! HEVC-in-MP4 ('hvc1'/'hev1' + 'hvcC'), H.264/HEVC MPEG-TS with optional
+//! AAC-LC or HE-AAC v1 ADTS audio, ProRes MOV, Ogg Theora,
 //! PCM WAV, Ogg Opus mono/stereo and mapping-family-1 multichannel
 //! encode/decode, Ogg Vorbis mono/stereo encode and 1-8 channel decode, Ogg
 //! multi-logical-stream decode, HE-AAC v1 ADTS/M4A/MP4 encode/decode, MP3
@@ -55,6 +56,7 @@ mod jpeg;
 mod media;
 mod mp3;
 mod mp4;
+mod mpegts;
 mod ogg;
 mod openexr;
 mod opus;
@@ -124,6 +126,13 @@ pub use mp4::{
     encode_h264_aac_mp4_with_bitrate, encode_h264_heaac_mp4, encode_h264_mp4,
     encode_heaac_m4a, encode_hevc_aac_mp4, encode_hevc_aac_mp4_with_bitrate,
     encode_hevc_heaac_mp4, encode_hevc_mp4, encode_mjpeg_mp4, extract_hevc_mp4_config,
+};
+pub use mpegts::{
+    MAX_MPEGTS_AUDIO_FRAMES, MAX_MPEGTS_INPUT_BYTES, MAX_MPEGTS_OUTPUT_BYTES,
+    MAX_MPEGTS_PACKETS, MAX_MPEGTS_PAYLOAD_BYTES, MAX_MPEGTS_PES_BYTES, MpegTsAudio,
+    MpegTsAudioCodec, MpegTsAudioTrack, MpegTsDemux, MpegTsLimits, MpegTsVideoCodec,
+    MpegTsVideoTrack, decode_mpegts, decode_mpegts_audio, demux_mpegts,
+    demux_mpegts_with_limits, encode_h264_mpegts, encode_hevc_mpegts, encode_mpegts,
 };
 pub use ogg::{
     decode_ogg, decode_ogg_opus, decode_ogg_stream, decode_ogg_streams, decode_ogg_vorbis,

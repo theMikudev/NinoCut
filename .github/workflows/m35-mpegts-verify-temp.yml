@@ -1,0 +1,43 @@
+name: M35 MPEG-TS verify (temp)
+
+on:
+  push:
+    branches: [feat/m35-mpegts]
+  workflow_dispatch:
+
+concurrency:
+  group: m35-mpegts-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  verify:
+    name: ${{ matrix.os }} check and tests
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Check workspace
+        run: cargo check --workspace --all-targets --locked
+
+      - name: Test codec CLI engine
+        run: cargo test --locked -p ninocut-codec -p ninocut-cli -p ninocut-engine
