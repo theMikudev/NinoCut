@@ -23,6 +23,8 @@ or succeeding with empty output.
 | ICO | Deterministic single-entry PNG-compressed 32-bit RGBA8 ICO (sides 1..=256, alpha preserved) | ICO (type 1) multi-entry: embedded PNG or uncompressed BITMAPINFOHEADER DIB (1/4/8-bit palette, 24-bit BGR, 32-bit BGRA with AND mask); deterministic selection: largest area, highest depth (PNG = 32), lowest index; CUR (type 2) typed unsupported | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset | - (not a render output) | `ico` (still image) |
 | TIFF | Deterministic single-page little-endian uncompressed baseline RGBA8 strip preserving alpha | First page of 8-bit grayscale (BlackIsZero/WhiteIsZero -> opaque gray RGBA), RGB (opaque alpha 255), RGBA (straight alpha preserved); chunky; uncompressed, Deflate (8/0x80B2), LZW | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset | - (not a render output) | `tif`, `tiff` (still image) |
 | OpenEXR (HDR) | Deterministic single-part uncompressed scanline 32-bit float RGBA preserving linear HDR values; `encode_exr_rgba8` linearizes sRGB RGB8 and stores alpha as `a/255` | Single-part scanline and single-resolution tiled; half/float R/G/B + optional A or single Y -> linear f32 RGBA; uncompressed, RLE, ZIP1, ZIP16, PIZ; RGBA8 conversion clamps linear RGB [0,1], applies sRGB OETF, clamps alpha linearly (no premultiply) | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset | - (not a render output) | `exr` (still image, RGBA8 conversion) |
+| Radiance HDR | Deterministic `#?RADIANCE` `FORMAT=32-bit_rle_rgbe` `-Y H +X W`; new-style RLE widths 8..=32767, raw RGBE narrower; `encode_hdr_rgba8` linearizes sRGB RGB8; alpha discarded | `#?RADIANCE`/`#?RGBE`, `FORMAT=32-bit_rle_rgbe` or `32-bit_rle_xyze`, signed X/Y resolution tokens in either order; new-style RLE and old-style/raw fallback; RGBE/XYZE -> linear f32 RGBA (alpha 1.0); RGBA8 clamps RGB + sRGB OETF; EXPOSURE/COLORCORR ignored | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset | - (not a render output) | `hdr`, `pic` (still image, RGBA8 conversion) |
+| ICNS | Deterministic single-entry PNG-bearing `.icns` for square RGBA8 sides 16/32/64/128/256/512/1024 -> `icp4`/`icp5`/`icp6`/`ic07`/`ic08`/`ic09`/`ic10`, alpha preserved via PNG | Big-endian `icns` container; PNG entries `icp4`..`ic14`; legacy PNG/ARGB (`ic04`/`ic05` ARGB marker + 4 RLE channels), PNG/RGB RLE (`is32`/`il32`/`ih32`/`it32`; `icp4`/`icp5` legacy RGB), raw masks `s8mk`/`l8mk`/`h8mk`/`t8mk`; selection largest area, highest bit depth (PNG/ARGB=32, RGB=24), lowest index; JPEG 2000 and metadata types typed unsupported | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset | - (not a render output) | `icns` (still image, RGBA8 conversion) |
 | WAV / RF64 | Canonical PCM16 RIFF/WAVE, 1-8 channels; `codec flac` also writes PCM WAV 8/16/24/32-bit; library `encode_wav_float`/`encode_wav_float32`/`encode_wav_float64` writes tag-3 IEEE float32/64 | Canonical/chunked RIFF/WAVE PCM 8/16/24/32-bit (8-bit unsigned), IEEE float32/64 (tag 3), WAVE_FORMAT_EXTENSIBLE (tag 0xFFFE with PCM/float GUID, validated channel mask, container-width valid bits), and RF64/ds64; bounded 256 MiB/64M samples; float decode to extended PCM clamps [-1,1], scales by 2^31, rounds half away from zero | `audio synth`, `audio analyze`, `audio compose`, `audio master`, `audio effect`, `codec mp3/flac/ogg/heaac/convert` input/output, render `--audio` input | - | `wav` (audio) |
 | AIFF / AIFC | AIFF big-endian PCM and AIFC `NONE`/`sowt`, 8/16/24/32-bit, 1-8 channels, 8-192 kHz, exact 80-bit extended sample rate | AIFF/AIFC `NONE`/`sowt` PCM to extended audio; malformed FORM/COMM/SSND rejected typed | `codec convert` (`.aiff`/`.aif`/`.aifc`), `codec probe`, `audio analyze`, `audio master`, `audio effect`, timeline audio | - | `aiff`, `aif`, `aifc` (audio) |
 | CAF | Canonical little-endian CAF version 1 lpcm: signed integer 8/16/24/32-bit preserving samples; library `encode_caf_float`/`encode_caf_float32`/`encode_caf_float64` writes normalized IEEE float32/64 | CAF version 1 lpcm: signed integer 8/16/24/32-bit (8-bit signed) and IEEE float32/64, big or little endian, 1-8 channels, 32-byte desc, data edit count ignored; unknown chunks ignored; bytes/frames-per-packet, sample rate, chunk sizes/truncation validated; bounded 256 MiB/64M samples | `codec convert` (source/target `.caf`), `codec probe`, `audio analyze`, `audio master`, `audio effect`, timeline audio, asset import | - | `caf` (audio) |
@@ -76,11 +78,23 @@ Unknown Ogg codecs return typed `unsupported`.
   output/decoded buffers; the EXR linear RGBA f32 working buffer is 16 bytes
   per pixel, so its 256 MiB output bound caps HDR decode/encode at 16,777,216
   pixels.
+- **Radiance HDR/ICNS (remaining limits):** Radiance HDR decodes only
+  `32-bit_rle_rgbe`/`32-bit_rle_xyze` (other `FORMAT=` values are typed
+  `unsupported`); metadata such as `EXPOSURE`/`COLORCORR` is ignored, RGBE
+  encode is 8-bit-mantissa quantized and stores no alpha, and XYZE is decoded
+  only (encode writes RGBE). ICNS rejects JPEG 2000 payloads and unsupported
+  entry types (including metadata `TOC `/`icnV`/`name`) with typed
+  `unsupported`; encode supports only the seven PNG-bearing square sides
+  listed above. Both are bounded to 16,384 px per side, 64 Mi pixels, 256 MiB
+  input/output and RGBA8 buffers; HDR's linear RGBA f32 working buffer caps
+  HDR decode/encode at 16,777,216 pixels.
 - **Alpha:** VP8, AV1, H.264, HEVC, Ogg Theora, and ProRes 422 profiles ignore alpha
   (opaque output). ProRes 4444 and 4444 XQ preserve alpha. PNG/APNG, GIF,
   WebP, JPEG (no alpha in JPEG), BMP, TGA (32-bit when descriptor alpha bits
-  are non-zero or 32-bit palette entries), and ICO (32-bit DIB alpha/AND mask
-  and PNG entries) follow their own alpha rules.
+  are non-zero or 32-bit palette entries), ICO (32-bit DIB alpha/AND mask and
+  PNG entries), Radiance HDR (always opaque alpha 1.0), TIFF, OpenEXR, and
+  ICNS (PNG entries, legacy ARGB, and legacy RGB with matching mask; unmasked
+  legacy RGB is opaque) follow their own alpha rules.
 - **Video profiles:** HEVC is Main-profile 8-bit 4:2:0 only (no 10-bit/HDR,
   4:2:2, 4:4:4, or alpha); AV1 encode/decode is 8-bit 4:2:0 in IVF only; VP8
   is 8-bit 4:2:0 in IVF only; Theora decode supports 4:2:0 only; ProRes MOV
@@ -100,7 +114,7 @@ Unknown Ogg codecs return typed `unsupported`.
   default first stream); probe/info includes additive `stream_count`. Library
   APIs expose all streams and by-serial decode (see below).
 
-## TIFF and OpenEXR details
+## TIFF, OpenEXR, Radiance HDR, and ICNS details
 
 - **TIFF** (`decode_tiff`/`encode_tiff`, pure-Rust `tiff` 0.11.3, MIT,
   `default-features = false` with only `deflate` and `lzw`): BigTIFF is
@@ -121,6 +135,44 @@ Unknown Ogg codecs return typed `unsupported`.
   scanline float32 RGBA; `encode_exr_rgba8` linearizes RGB with the sRGB EOTF
   and stores alpha as `a/255`. Third-party notice texts are in
   [docs/third-party/](third-party/README.md).
+- **Radiance HDR** (`decode_hdr`/`decode_hdr_rgba8`/`encode_hdr`/`encode_hdr_rgba8`,
+  pure Rust, no external dependency): accepts `#?RADIANCE` or `#?RGBE`,
+  `FORMAT=32-bit_rle_rgbe` or `32-bit_rle_xyze`, and signed X/Y resolution
+  tokens in either axis order (standard `-Y H +X W` plus the other sign/order
+  combinations normalized to top-left row-major). New-style RLE requires the
+  `2 2 hi lo` marker and width 8..=32767; otherwise old-style/raw scanlines
+  decode (`[1,1,1,count]` repeats the previous pixel `count` times). RGBE
+  converts with `component * 2^(e-136)`; XYZE converts the same way to CIE
+  XYZ then applies the D65 linear-sRGB matrix (`R=3.2404542X-1.5371385Y-0.4985314Z`,
+  `G=-0.9692660X+1.8760108Y+0.0415560Z`, `B=0.0556434X-0.2040259Y+1.0572252Z`).
+  `decode_hdr` returns linear f32 RGBA with alpha 1.0;
+  `decode_hdr_rgba8`/`hdr_to_frame` clamp RGB [0,1], apply the sRGB OETF, and
+  set alpha 255. `encode_hdr` writes deterministic `32-bit_rle_rgbe` with
+  new-style RLE for widths 8..=32767 and raw RGBE otherwise; NaN/negative
+  channels become 0, +infinity clamps to the largest RGBE value, alpha is
+  discarded. `encode_hdr_rgba8` linearizes sRGB RGB8 and discards alpha.
+  Malformed/truncated headers, scanlines, RLE streams, and trailing data
+  return typed `decode`; unsupported `FORMAT=` values and limits return
+  `unsupported`.
+- **ICNS** (`decode_icns`/`encode_icns`, pure Rust, no external dependency):
+  strict `icns` magic and big-endian total length (trailing bytes rejected),
+  <=256 entries, each bounded by its 8-byte header/declared length. PNG-bearing
+  entries `icp4` (16), `icp5` (32), `icp6` (64), `ic07` (128), `ic08`
+  (256), `ic09` (512), `ic10` (1024), `ic11` (32), `ic12` (64), `ic13`
+  (256), `ic14` (512) decode through the PNG codec and must match their
+  nominal dimensions. Legacy `ic04`/`ic05` accept PNG or `ARGB` + four
+  PackBits-like RLE channels (alpha, red, green, blue); `is32`/`il32`/
+  `ih32`/`it32` accept PNG or three RGB RLE channels (with `it32` skipping
+  its ignored 4-byte header); `icp4`/`icp5` also accept legacy RGB RLE;
+  `s8mk`/`l8mk`/`h8mk`/`t8mk` are raw 8-bit masks applied to matching
+  legacy RGB entries. RLE control `0..=127` is `control+1` literals;
+  `128..=255` repeats the next byte `control-128+3` times. Selection:
+  largest area, highest bit depth (PNG/legacy ARGB = 32, legacy RGB = 24),
+  lowest index; masks are not selectable. JPEG 2000 payloads and unsupported
+  entry types (including metadata `TOC `/`icnV`/`name`) are typed
+  `unsupported`. Encode writes deterministic single-entry PNG-bearing ICNS for
+  square RGBA8 frames with sides 16, 32, 64, 128, 256, 512, or 1024 mapped to
+  `icp4`/`icp5`/`icp6`/`ic07`/`ic08`/`ic09`/`ic10`, preserving alpha.
 
 ## Ogg container, Opus, and Vorbis
 
@@ -400,6 +452,8 @@ Theora probe width, height, reduced rational `frame_rate`, `frame_count`,
 | JPEG | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; RGBA output <=256 MiB; quality 1..=100 | Baseline encode drops alpha; decode L8/RGB24/CMYK/YCCK/L12/L16 to opaque RGBA8; invalid quality `encode`; malformed `decode`; limits `unsupported`; probe dimensions/codec `jpeg` |
 | TGA | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; RGBA output <=256 MiB | Uncompressed/RLE 24/32-bit BGR/BGRA, 8-bit grayscale, 8-bit color map (24/32-bit entries); all four origins; 32-bit alpha only with non-zero descriptor alpha bits; encode deterministic uncompressed (`encode_tga`) or RLE (`encode_tga_rle`), 32-bit BGRA when any alpha !=255 else 24-bit BGR; malformed/truncated `decode`, unsupported depths/limits `unsupported`; probe dimensions/codec `tga` |
 | ICO | Input/output <=256 MiB; <=256 entries; side <=256 px | Type 1 ICO only (CUR type 2 `unsupported`); embedded PNG or uncompressed 40-byte BITMAPINFOHEADER DIB (1/4/8/24/32-bit, optional AND mask); deterministic selection largest area, highest depth (PNG=32), lowest index; encode single PNG-compressed 32-bit RGBA8 entry; malformed/truncated `decode`, unsupported entries/limits `unsupported`; probe selected dimensions/codec `ico` |
+| Radiance HDR | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; linear RGBA f32 working buffer <=256 MiB (<=16,777,216 px); RGBA8 output <=256 MiB | RGBE/XYZE headers, signed X/Y order normalization, new-style RLE and old-style/raw; RGBE/XYZE -> linear f32 RGBA (alpha 1.0); RGBA8 clamp + sRGB OETF + alpha=1; deterministic RGBE encode (RLE widths 8..=32767 else raw), alpha discarded; malformed/truncated/trailing `decode`, unsupported FORMAT/limits `unsupported`; probe dimensions/codec `hdr` |
+| ICNS | Input/output <=256 MiB; <=256 entries; side <=16,384 px; pixels <=64 Mi; RGBA8 output <=256 MiB | PNG entries `icp4`..`ic14`; legacy ARGB (`ic04`/`ic05`), RGB RLE (`is32`/`il32`/`ih32`/`it32`, legacy `icp4`/`icp5`), masks (`s8mk`/`l8mk`/`h8mk`/`t8mk`); selection largest area, highest depth (PNG/ARGB=32, RGB=24), lowest index; encode single PNG entry for square sides 16..=1024; malformed/truncated/trailing `decode`, JPEG 2000/unsupported entries/limits `unsupported`; probe selected dimensions/codec `icns` |
 | VP8 IVF | <=100,000 frames; side <=16,384; <=64 Mi pixels/frame; encoded <=512 MiB; decoded RGBA <=1 GiB | BT.709 limited 8-bit 4:2:0; alpha ignored; even/16-padded with visible crop; quality 1..=100 bpp mapping; every frame one packet; exact rational fps; deterministic |
 | AV1 IVF | Same IVF bounds as VP8 | `rav1e` single-threaded low-latency CQ (quantizer = 255 - quality*251/100); `rav1d` 8-bit 4:2:0 decode via isolated FFI adapter; alpha ignored; even/16-padded with visible crop; deterministic |
 | H.264 Annex-B | <=100,000 frames; side <=16,384; <=2,000,000 NALs; <=1 GiB | Constrained Baseline 8-bit 4:2:0 BT.709; alpha ignored; quality 1..=100; gop_size 250/min_keyint 25; SPS/PPS prepended; VUI timing fps; odd sizes encoded even with SEI `NINOCUT-H264DIM1` original dimensions; deterministic |
@@ -416,7 +470,7 @@ Theora probe width, height, reduced rational `frame_rate`, `frame_count`,
 
 `codec capabilities --json` (global, no session, non-mutating) is the
 authoritative machine-readable description: supported formats (including
-JPEG, BMP, TGA, ICO, Ogg Opus, Ogg Vorbis encode/decode, VP8/AV1 IVF, raw
+JPEG, BMP, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, Ogg Opus, Ogg Vorbis encode/decode, VP8/AV1 IVF, raw
 H.264 Annex-B, HEVC, ProRes, Ogg Theora, HE-AAC ADTS, WebP lossy/animated,
 MP3 CBR/VBR, extended FLAC 8/16/24/32-bit), encode/decode availability,
 limits, `render_outputs` (`png`,
@@ -525,10 +579,10 @@ mapping.
 `asset import`, `asset relink`, and `project validate` accept these extensions:
 
 ```text
-png  gif  webp  jpg  jpeg  bmp  tga  ico  tif  tiff  exr  glb  gltf  mp4  webm  avi  mov  ogv  ivf  h264  hevc  h265  wav  mp3  flac  aiff  aif  aifc  caf  ogg  opus
+png  gif  webp  jpg  jpeg  bmp  tga  ico  tif  tiff  exr  hdr  pic  icns  glb  gltf  mp4  webm  avi  mov  ogv  ivf  h264  hevc  h265  wav  mp3  flac  aiff  aif  aifc  caf  ogg  opus
 ```
 
-- `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `tif`, `tiff`, `exr`: image assets (`bmp`, TIFF, and OpenEXR are still images decoded to RGBA8; EXR uses the documented clamp + sRGB OETF conversion and encode linearizes sRGB). PNG/JPEG and
+- `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`: image assets. BMP, TGA, ICO, TIFF, OpenEXR, Radiance HDR, and ICNS are still images decoded to RGBA8; EXR and HDR use the documented clamp + sRGB OETF conversion and encode/linearization rules, and ICNS selects one entry deterministically. PNG/JPEG and
   single-frame GIF/WebP are still images. Multi-frame GIF and WebP are stored
   in the engine `AssetMap` as animated images with all composited RGBA frames,
   per-frame millisecond delays, and loop metadata; `image()` still returns the
@@ -576,7 +630,7 @@ ninocut codec capabilities --json
 ninocut codec hardware --json
 
 # probe magic bytes/container; labels include png, png-sequence, gif, webp, jpeg,
-# bmp, tga, ico, tiff, exr, wav, aiff, aifc, caf, avi, mp4, mp3, flac, aac-adts, ogg, ogg-theora,
+# bmp, tga, ico, tiff, exr, hdr, icns, wav, aiff, aifc, caf, avi, mp4, mp3, flac, aac-adts, ogg, ogg-theora,
 # webm, matroska, ivf-vp8, ivf-av1, h264, hevc, prores, unknown
 ninocut codec probe .\media.ogv --session-id <ID> --json
 
@@ -655,10 +709,11 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   `duration_ms`, `has_video`, `has_audio`, audio `sample_rate`/`channels`/
   `sample_frames`/`duration_ms`, additive `stream_count` for Ogg, and optional
   `video_codec`/`audio_codec` labels (`video_codec`: png/gif/webp/jpeg/bmp/
-  tga/ico/tiff/exr/mjpeg/h264/vp9/vp8/av1/hevc/prores/theora; `audio_codec`:
+  tga/ico/tiff/exr/hdr/icns/mjpeg/h264/vp9/vp8/av1/hevc/prores/theora; `audio_codec`:
   pcm/float/mp3/flac/aac/opus/vorbis). Fields are absent or null when they cannot be derived;
   AIFF/AIFC labels are `aiff`/`aifc`, CAF is `caf`, RF64 reports container `wav`,
-  BMP is `bmp`, TGA/ICO are `tga`/`ico`, TIFF is `tiff`, and OpenEXR is `exr`.
+  BMP is `bmp`, TGA/ICO are `tga`/`ico`, TIFF is `tiff`, OpenEXR is `exr`,
+  Radiance HDR/PIC is `hdr`, and ICNS is `icns`.
 - `codec vp8`, `codec av1`, `codec hevc`, `codec prores`, `codec theora`:
   encode a PNG sequence directory to `.ivf` (VP8/AV1), `.hevc` (HEVC Annex-B)
   or `.mp4` (`codec hevc` HEVC-in-MP4 with optional `--audio FILE
@@ -706,9 +761,10 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   exact.
 - `codec convert <input> <output> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis]`:
   single-file conversion with target selected by extension. Image inputs are
-  PNG/JPEG/WebP/GIF (first frame)/BMP/TGA/ICO/TIFF/OpenEXR and targets are
+  PNG/JPEG/WebP/GIF (first frame)/BMP/TGA/ICO/TIFF/OpenEXR/Radiance HDR/ICNS and targets are
   PNG/JPEG/WebP/BMP/TGA/ICO/TIFF (`.tif`/`.tiff`)/OpenEXR (`.exr`, linearized from the
-  RGBA8 conversion). Audio inputs
+  RGBA8 conversion)/Radiance HDR (`.hdr`/`.pic`, linearized from RGBA8)/ICNS
+  (`.icns`, square sides 16/32/64/128/256/512/1024). Audio inputs
   are WAV/RF64 (PCM, WAVE_FORMAT_EXTENSIBLE, IEEE float)/MP3/FLAC (including extended 8/16/24/32-bit FLAC)/AIFF/AIFC/CAF/Ogg
   Opus/Ogg Vorbis/HE-AAC ADTS/M4A/MP4 audio and targets are WAV/MP3/FLAC/AIFF/
   AIFC/CAF/Ogg (`--codec opus|vorbis` selects the Ogg codec, default `opus`)/
@@ -721,13 +777,13 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   only to Ogg targets; inapplicable flags and unsupported input/target
   combinations fail typed `invalid_argument` with no partial output. The JSON
   payload reports `kind`, `input_format`/`output_format` labels (image
-  `png`/`jpeg`/`gif`/`webp`/`bmp`/`tga`/`ico`/`tiff`/`exr`; `wav`, `mp3`, `flac`,
+  `png`/`jpeg`/`gif`/`webp`/`bmp`/`tga`/`ico`/`tiff`/`exr`/`hdr`/`icns`; `wav`, `mp3`, `flac`,
   `aiff`, `aifc`, `caf`,
   `ogg-opus`, `ogg-vorbis`, `aac-he`), format details, quality/bitrate/codec
   when used, and output bytes.
 - `codec frames <input> <output-dir> [--audio WAV]`: decodes IVF VP8/AV1,
   H.264 Annex-B (`.h264`), HEVC Annex-B (`.hevc`/`.h265`), ProRes MOV, Ogg Theora (`.ogv`), animated
-  GIF/WebP (all frames), JPEG/PNG/BMP/TIFF/OpenEXR (one frame),
+  GIF/WebP (all frames), JPEG/PNG/BMP/TGA/ICO/TIFF/OpenEXR/HDR/ICNS (one frame),
   AVI/MP4/WebM (Matroska subset) to a numbered PNG sequence. `--audio WAV` extracts audio only from
   containers with audio (MP4/AVI/WebM/Matroska); audio-only Ogg and new silent
   video/image inputs reject `--audio` with a typed error.

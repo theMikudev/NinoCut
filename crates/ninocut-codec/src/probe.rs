@@ -20,6 +20,8 @@ pub enum ContainerFormat {
     Ico,
     Tiff,
     Exr,
+    Hdr,
+    Icns,
     Avi,
     Mp4,
     Mp3,
@@ -123,6 +125,10 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
         ContainerFormat::Tiff
     } else if prefix.starts_with(&[0x76, 0x2F, 0x31, 0x01]) {
         ContainerFormat::Exr
+    } else if prefix.starts_with(b"#?RADIANCE") || prefix.starts_with(b"#?RGBE") {
+        ContainerFormat::Hdr
+    } else if prefix.starts_with(b"icns") {
+        ContainerFormat::Icns
     } else {
         ContainerFormat::Unknown
     }
