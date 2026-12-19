@@ -15,8 +15,10 @@ pub const PLUGIN_SUITE_SCHEMA: &str = "ninocut.plugin-suite/v1";
 pub const MAX_SUITE_PLUGINS: usize = 256;
 /// Maximum length of a suite release asset file name.
 pub const MAX_SUITE_ASSET_NAME_LEN: usize = 128;
-/// Required file extension for suite release assets.
+/// Legacy WebAssembly file extension for suite release assets.
 pub const SUITE_ASSET_EXTENSION: &str = ".wasm";
+/// Native `.ncx` package file extension for suite release assets.
+pub const SUITE_NCX_ASSET_EXTENSION: &str = ".ncx";
 /// Maximum length of a suite plugin project path.
 pub const MAX_SUITE_PATH_LEN: usize = 256;
 
@@ -164,6 +166,9 @@ impl SuitePlugin {
     }
 
     /// Resolves the release asset name, defaulting to `<id>.wasm` when safe.
+    ///
+    /// Declared assets may be safe `.wasm` or native `.ncx` basenames; the
+    /// default stays `<id>.wasm` to preserve existing suite releases.
     pub fn resolved_asset(&self) -> PluginResult<String> {
         if let Some(asset) = &self.asset {
             validate_asset_filename(asset)?;
@@ -182,12 +187,12 @@ impl SuitePlugin {
 
 /// Validates a suite release asset basename.
 ///
-/// Allowed names are ASCII `[A-Za-z0-9_-][A-Za-z0-9._-]*` ending in `.wasm`,
-/// at most 128 bytes, with no path separators or `..`.
+/// Allowed names are ASCII `[A-Za-z0-9_-][A-Za-z0-9._-]*` ending in `.wasm`
+/// or `.ncx`, at most 128 bytes, with no path separators or `..`.
 pub fn validate_asset_filename(asset: &str) -> PluginResult<()> {
     let safe_error = || {
         PluginError::invalid(format!(
-            "suite release asset `{asset}` must be a safe basename ending in `{SUITE_ASSET_EXTENSION}` ([A-Za-z0-9_-] then [A-Za-z0-9._-], no path separators or `..`, at most {MAX_SUITE_ASSET_NAME_LEN} bytes)"
+            "suite release asset `{asset}` must be a safe basename ending in `{SUITE_ASSET_EXTENSION}` or `{SUITE_NCX_ASSET_EXTENSION}` ([A-Za-z0-9_-] then [A-Za-z0-9._-], no path separators or `..`, at most {MAX_SUITE_ASSET_NAME_LEN} bytes)"
         ))
     };
     if asset.is_empty() || asset.len() > MAX_SUITE_ASSET_NAME_LEN {
@@ -196,7 +201,14 @@ pub fn validate_asset_filename(asset: &str) -> PluginResult<()> {
     if asset.contains("..") || asset.contains('/') || asset.contains('\\') {
         return Err(safe_error());
     }
-    if !asset.ends_with(SUITE_ASSET_EXTENSION) || asset.len() <= SUITE_ASSET_EXTENSION.len() {
+    let stem_len = if let Some(stem) = asset.strip_suffix(SUITE_ASSET_EXTENSION) {
+        stem.len()
+    } else if let Some(stem) = asset.strip_suffix(SUITE_NCX_ASSET_EXTENSION) {
+        stem.len()
+    } else {
+        return Err(safe_error());
+    };
+    if stem_len == 0 {
         return Err(safe_error());
     }
     let mut characters = asset.chars();
@@ -315,6 +327,16 @@ mod tests {
         assert!(parsed.validate().is_err());
         parsed.plugins[0].asset = Some("brightness.wasm".to_string());
         assert!(parsed.validate().is_ok());
+
+        parsed.plugins[0].asset = Some("brightness.ncx".to_string());
+        parsed.validate().expect("safe .ncx suite asset");
+        assert_eq!(
+            parsed.asset_names().unwrap(),
+            vec!["brightness.ncx".to_string()]
+        );
+        assert!(validate_asset_filename("a.ncx").is_ok());
+        assert!(validate_asset_filename("plugin.ncx").is_ok());
+        assert!(validate_asset_filename("com.example.brightness.ncx").is_ok());
     }
 
     #[test]
@@ -337,12 +359,22 @@ mod tests {
 
         for asset in [
             "../escape.wasm",
+            "../escape.ncx",
             "dir/effect.wasm",
+            "dir/effect.ncx",
             "dir\\effect.wasm",
+            "dir\\effect.ncx",
             "effect.txt",
+            "effect.wasm.txt",
+            "effect.ncx.d",
             ".hidden.wasm",
+            ".hidden.ncx",
             "ef..fect.wasm",
+            "ef..fect.ncx",
             ".wasm",
+            ".ncx",
+            "a.NCX",
+            "a.Ncx",
         ] {
             assert!(
                 validate_asset_filename(asset).is_err(),

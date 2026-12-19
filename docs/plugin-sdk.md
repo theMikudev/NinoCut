@@ -235,10 +235,11 @@ A suite repository root `marketplace.json` has `schema`
   `ninocut.plugin/v3` effect manifest. Nested manifests follow every rule of
   their schema version; old/non-effect manifests and unknown fields are
   rejected.
-- `asset`: optional safe release asset basename ending in `.wasm` (safe
-  ASCII `[A-Za-z0-9_-][A-Za-z0-9._-]*\.wasm`, max 128 bytes, no path
-  separators or `..`). Omitted `asset` defaults to `<id>.wasm` when that
-  name is safe; otherwise an explicit safe `asset` is required.
+- `asset`: optional safe release asset basename ending in `.wasm` or
+  native `.ncx` (safe ASCII `[A-Za-z0-9_-][A-Za-z0-9._-]*` ending in
+  `.wasm` or `.ncx`, max 128 bytes, no path separators or `..`). Omitted
+  `asset` defaults to `<id>.wasm` when that name is safe; otherwise an
+  explicit safe `asset` is required.
 - `path`: optional safe relative plugin project directory within the suite
   repository (for example `plugins/glow`), max 256 bytes, default `""`.
   Relative paths without `..`, backslashes, or absolute prefixes are
@@ -593,18 +594,18 @@ JSON/text, and checksum mismatches are rejected with typed codes
 `plugin.package_unsafe`, `plugin.package_limit`,
 `plugin.package_incompatible`, `plugin.checksum`, or `plugin.invalid`.
 
-Marketplace repository discovery and release installation still resolve the
-existing `plugin.wasm` (single-effect) and suite `.wasm` release assets;
-marketplace `.ncx` release-asset resolution is not implemented in this
-increment. `.ncx` packages are installed offline with `plugin install
-<file.ncx>` and produced by the SDK builder (`docs/plugin-development.md`).
+Marketplace releases may ship native `.ncx` packages instead of
+`plugin.wasm`. Single-effect repositories select a release asset
+deterministically in this order: `plugin.ncx`, then `<id>.ncx` when the
+manifest id is a safe asset basename, then legacy `plugin.wasm`. Suite
+entries may declare any safe `.wasm` or `.ncx` basename. Marketplace
+downloads of `.ncx` assets are bounded to 32 MiB, verified against the
+GitHub asset `sha256:` digest when present and BLAKE3, validated with
+`NcxPackage`, and installed atomically with `repository` and `asset`
+provenance plus package metadata/skills/README/assets. Installed `.ncx`
+records keep `package` provenance and support `marketplace-update`.
 
 ### Marketplace
-
-Marketplace release installs currently resolve `plugin.wasm` for
-single-effect repositories and per-plugin `.wasm` assets for suites; `.ncx`
-release asset resolution is a remaining limit (use offline `plugin install
-<file.ncx>`).
 
 The marketplace index lives at `marketplace.json` in `theMikudev/NinoCut`
 (`main`) using schema `ninocut.marketplace-index/v1`
@@ -697,28 +698,41 @@ ninocut plugin marketplace-update <plugin-id> [--version TAG|latest] [--cache DI
 - `marketplace-versions` reads GitHub Releases, ignores drafts and tags not
   matching `^v<semver>$`, sorts by semantic version descending, and marks the
   highest stable release as `latest` (or the highest prerelease when no stable
-  release exists). Single-effect repositories require a `plugin.wasm` asset;
-  suite repositories list releases containing at least one resolved suite asset
-  and include the full sorted release `assets` array. Output also includes
-  `kind`, `official`, and `suite`. A release's top-level `size` is the
-  matching asset size when exactly one expected asset matched, otherwise null.
+  release exists). Single-effect repositories list releases containing at least
+  one of `plugin.ncx`, safe `<id>.ncx`, or legacy `plugin.wasm`; suite
+  repositories list releases containing at least one resolved suite asset
+  (`.wasm` or `.ncx`) and include the full sorted release `assets` array.
+  Output also includes `kind`, `official`, and `suite`. A release's
+  top-level `size` is the matching asset size when exactly one expected asset
+  matched, otherwise null.
 - `marketplace-install` requires `--plugin ID` for suite repositories (missing
   or unknown ids error listing available plugin ids) and rejects `--plugin`
   for single-effect repositories. The selected release must contain the
   plugin's suite asset (clear `not_found` error otherwise). It downloads the
   asset within size/time limits, verifies the GitHub asset `sha256:` digest
-  when present, computes and stores the BLAKE3 checksum, validates the WASM
-  magic/version-1 header, and installs atomically with `version`, `tag`,
-  `repository`, and `asset` (`plugin.wasm` for single-effect installs; the
-  suite asset basename for suites). v3 skill files are copied and recorded as
-  on local installs.
+  when present, computes and stores the BLAKE3 checksum, and installs
+  atomically with `version`, `tag`, `repository`, and `asset`
+  (`plugin.ncx`, `<id>.ncx`, or `plugin.wasm` for single-effect installs;
+  the suite asset basename for suites). For `.wasm` assets it validates the
+  WASM magic/version-1 header and copies v3 skill files from the repository as
+  on local installs. For `.ncx` assets (32 MiB archive limit) it validates the
+  package, requires the embedded plugin id to match the repository/suite
+  plugin and the package version/tag to match the release, and installs the
+  package metadata, README, embedded skills, and assets atomically with
+  package provenance. Malformed, unsafe, oversized, checksum-mismatched, or
+  incompatible packages fail with typed codes
+  `plugin.marketplace.invalid_package`, `plugin.marketplace.unsafe_path`,
+  `plugin.marketplace.resource_limit`, `plugin.marketplace.checksum`, and
+  `plugin.marketplace.incompatible_package`; missing assets fail with
+  `plugin.marketplace.not_found`.
 - `marketplace-update` uses the installed plugin's recorded repository,
-  updates to the requested tag or latest release, preserves `enabled`, and
-  leaves the previous installation intact on any verification or replacement
-  failure. For a suite-installed plugin it refetches the suite manifest, finds
-  the plugin entry/asset, requires the requested tag to contain that asset, and
-  for `latest` chooses the highest stable release containing that asset
-  (falling back to the highest prerelease containing it).
+  updates to the requested tag or latest release (supporting `.ncx` and
+  `.wasm` releases, including `.ncx` installed packages), preserves `enabled`,
+  and leaves the previous installation intact on any verification or
+  replacement failure. For a suite-installed plugin it refetches the suite
+  manifest, finds the plugin entry/asset, requires the requested tag to contain
+  that asset, and for `latest` chooses the highest stable release containing
+  that asset (falling back to the highest prerelease containing it).
 - `plugin marketplace-publish` is removed; invoking it returns the typed CLI
   error code `not_implemented`.
 
@@ -749,9 +763,9 @@ plugin's release/asset/size, and installs or updates every available plugin
 atomically and idempotently. A plugin already installed from the same
 repository, tag, and asset is skipped. Missing assets and individual failures
 are reported; any failure results in a nonzero typed error. Verification reuses
-the normal path (GitHub SHA-256 asset digest when present, BLAKE3, WASM header,
-manifest validation, atomic registry install/update with rollback, enabled
-state preserved).
+the normal path (GitHub SHA-256 asset digest when present, BLAKE3, WASM header
+or `.ncx` package validation, manifest validation, atomic registry
+install/update with rollback, enabled state preserved).
 
 JSON report fields:
 

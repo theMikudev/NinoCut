@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "ninocut.plugin-suite/v1",
   "title": "NinoCut plugin suite manifest",
-  "description": "Multi-effect suite metadata stored as marketplace.json at the suite repository root (the official suite repository is https://github.com/theMikudev/NinoCut-MainFX). Rust validation additionally validates every nested ninocut.plugin/v2 or ninocut.plugin/v3 manifest, enforces unique plugin ids and case-insensitive unique asset file names, resolves omitted asset names to '<id>.wasm' when that name is safe, validates optional safe relative plugin project paths, and preserves declaration order.",
+  "description": "Multi-effect suite metadata stored as marketplace.json at the suite repository root (the official suite repository is https://github.com/theMikudev/NinoCut-MainFX). Rust validation additionally validates every nested ninocut.plugin/v2 or ninocut.plugin/v3 manifest, enforces unique plugin ids and case-insensitive unique asset file names, accepts safe .wasm or native .ncx release asset basenames, resolves omitted asset names to '<id>.wasm' when that name is safe, validates optional safe relative plugin project paths, and preserves declaration order.",
   "type": "object",
   "required": [
     "schema",
@@ -40,13 +40,13 @@
   "$defs": {
     "safe_asset": {
       "type": "string",
-      "minLength": 6,
+      "minLength": 5,
       "maxLength": 128,
-      "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*\\.wasm$",
+      "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*\\.(wasm|ncx)$",
       "not": {
         "pattern": "\\.\\."
       },
-      "description": "Safe release asset basename ending in .wasm; no path separators or '..'."
+      "description": "Safe release asset basename ending in .wasm or .ncx; no path separators or '..'."
     },
     "suite_plugin": {
       "type": "object",
