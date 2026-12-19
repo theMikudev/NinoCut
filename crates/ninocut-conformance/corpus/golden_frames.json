@@ -33,7 +33,7 @@
       "width": 128,
       "height": 128,
       "frame": 0,
-      "blake3": "411162bbf81d00e42892b564be46dd0f4e96989dbc614f762b26127be22b229a"
+      "blake3": "57cda45c4d1d390706aed68fd125624b7fab34dfd01a0bf073199cead937516d"
     },
     {
       "id": "shape-mosaic@128x128:f15",
@@ -41,7 +41,7 @@
       "width": 128,
       "height": 128,
       "frame": 15,
-      "blake3": "afdb4413089f3bea58b2566e684d9f0feec32ad710fedce23c86641ff662713a"
+      "blake3": "8a29b2041243f044c93e724b39614cacfbc1b90868b75e64ef11d89d0116fddf"
     },
     {
       "id": "shape-mosaic@128x128:f30",
@@ -49,7 +49,7 @@
       "width": 128,
       "height": 128,
       "frame": 30,
-      "blake3": "eee23903c76e3774ee1ad1a4477c190744fe2dd961bf2539c8f3cbd2e055aec3"
+      "blake3": "1baec275da8a6ab3dc251ba26a6ecb9cdd9876941f40e6e9bc9dd4f1543a4a3e"
     },
     {
       "id": "shape-mosaic@64x64:f0",
