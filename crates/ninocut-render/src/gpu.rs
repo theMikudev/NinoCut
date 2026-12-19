@@ -3074,6 +3074,154 @@ mod tests {
     }
 
     #[test]
+    fn gpu_matches_cpu_for_native_gradient_alpha_and_continuity() {
+        use crate::display::{
+            Gradient, GradientGeometry, GradientShape, GradientStop, RadialShape,
+        };
+        let blue = Color::from_srgba8(0x2e, 0x6b, 0xff, 255);
+        let clear_blue = Color::from_srgba8(0x2e, 0x6b, 0xff, 0);
+        let black = Color::from_srgba8(0, 0, 0, 255);
+        let fade = vec![
+            GradientStop {
+                color: blue,
+                position: Some(0.0),
+            },
+            GradientStop {
+                color: clear_blue,
+                position: Some(1.0),
+            },
+        ];
+        let opaque = vec![
+            GradientStop {
+                color: blue,
+                position: Some(0.0),
+            },
+            GradientStop {
+                color: black,
+                position: Some(1.0),
+            },
+        ];
+        let list = DisplayList::new(112, 72)
+            .with_layer(Layer::gradient(
+                NodeId::new("linear-fade").unwrap(),
+                Rect::new(4.0, 4.0, 48.0, 28.0),
+                Gradient::new(
+                    GradientGeometry::Linear { angle_deg: 90.0 },
+                    fade.clone(),
+                ),
+            ))
+            .with_layer(Layer::gradient(
+                NodeId::new("radial-fade").unwrap(),
+                Rect::new(60.0, 4.0, 40.0, 40.0),
+                Gradient::new(
+                    GradientGeometry::Radial {
+                        shape: RadialShape::Ellipse,
+                        center: ninocut_core::Vec2::new(20.0, 20.0),
+                    },
+                    fade,
+                )
+                .with_shape(GradientShape::Ellipse),
+            ))
+            .with_layer(Layer::gradient(
+                NodeId::new("linear-opaque").unwrap(),
+                Rect::new(4.0, 40.0, 48.0, 28.0),
+                Gradient::new(
+                    GradientGeometry::Linear { angle_deg: 45.0 },
+                    opaque.clone(),
+                ),
+            ))
+            .with_layer(Layer::gradient(
+                NodeId::new("radial-opaque").unwrap(),
+                Rect::new(60.0, 40.0, 40.0, 28.0),
+                Gradient::new(
+                    GradientGeometry::Radial {
+                        shape: RadialShape::Circle,
+                        center: ninocut_core::Vec2::new(20.0, 14.0),
+                    },
+                    opaque,
+                )
+                .with_shape(GradientShape::Ellipse),
+            ));
+        let Some(outcome) = gpu_outcome(&list) else {
+            return;
+        };
+        assert_eq!(outcome.backend, Backend::Gpu, "{:?}", outcome.warnings);
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+        let cpu = CpuRenderer::render(&list).unwrap();
+        assert_close(&outcome.frame, &cpu, 6);
+
+        let frame = &outcome.frame;
+        let left = frame.pixel(4, 18).unwrap();
+        let middle = frame.pixel(28, 18).unwrap();
+        let right = frame.pixel(51, 18).unwrap();
+        assert!(left[3] >= 240, "GPU linear fade inner alpha {left:?}");
+        assert!(
+            (110..=140).contains(&middle[3]),
+            "GPU linear fade mid alpha {}",
+            middle[3]
+        );
+        assert!(right[3] <= 15, "GPU linear fade outer alpha {right:?}");
+        for x in 4..51 {
+            let a = frame.pixel(x, 18).unwrap();
+            let b = frame.pixel(x + 1, 18).unwrap();
+            assert!(
+                a[3].abs_diff(b[3]) <= 8,
+                "GPU linear fade alpha seam at {x}: {a:?} {b:?}"
+            );
+        }
+        for x in [8u32, 20, 32] {
+            let top = frame.pixel(x, 8).unwrap();
+            let bottom = frame.pixel(x, 28).unwrap();
+            assert!(
+                top[3].abs_diff(bottom[3]) <= 2,
+                "GPU linear fade changed vertically: {top:?} {bottom:?}"
+            );
+        }
+
+        // Radial fade: center opaque, visible ellipse edge partially faded,
+        // outside transparent.
+        let radial_center = frame.pixel(80, 24).unwrap();
+        let radial_edge = frame.pixel(60, 24).unwrap();
+        let radial_outside = frame.pixel(58, 24).unwrap();
+        assert!(
+            radial_center[3] >= 240,
+            "GPU radial fade center alpha {radial_center:?}"
+        );
+        assert!(
+            (45..=95).contains(&radial_edge[3]),
+            "GPU radial fade edge alpha {}",
+            radial_edge[3]
+        );
+        assert_eq!(radial_outside[3], 0);
+
+        // Opaque radial gradient stays symmetric across the center row.
+        let left_center = frame.pixel(79, 54).unwrap();
+        let right_center = frame.pixel(80, 54).unwrap();
+        assert!(
+            left_center[2].abs_diff(right_center[2]) <= 4
+                && left_center[3].abs_diff(right_center[3]) <= 4,
+            "GPU radial center seam: {left_center:?} {right_center:?}"
+        );
+        assert!(
+            left_center[2] >= 235 && right_center[2] >= 235,
+            "GPU radial center not bright: {left_center:?} {right_center:?}"
+        );
+        let outer = frame.pixel(61, 54).unwrap();
+        assert!(
+            outer[2] < left_center[2],
+            "GPU radial gradient flat: center {left_center:?} outer {outer:?}"
+        );
+        for x in 61..99 {
+            let a = frame.pixel(x, 54).unwrap();
+            let b = frame.pixel(x + 1, 54).unwrap();
+            assert!(
+                a[2].abs_diff(b[2]) <= 14,
+                "GPU radial seam jump at {x}: {a:?} {b:?}"
+            );
+        }
+    }
+
+    #[test]
     fn gpu_matches_cpu_for_effects_masks_and_nested_groups() {
         use crate::display::{
             Affine, LayerMask, MaskCombine, MaskShape,

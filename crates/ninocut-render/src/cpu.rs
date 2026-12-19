@@ -2587,6 +2587,318 @@ mod tests {
     }
 
     #[test]
+    fn native_gradient_stop_alpha_fades_to_transparent() {
+        use crate::display::{Gradient, GradientGeometry, GradientShape, RadialShape};
+
+        let blue = Color::from_srgba8(0x2e, 0x6b, 0xff, 255);
+        let clear_blue = Color::from_srgba8(0x2e, 0x6b, 0xff, 0);
+        let fade_stops = gradient_stops(&[
+            (blue, Some(0.0)),
+            (clear_blue, Some(1.0)),
+        ]);
+
+        // Linear 90deg fade left to right.
+        let linear = DisplayList::new(64, 64).with_layer(gradient_layer(
+            "linear-fade",
+            Rect::new(0.0, 0.0, 64.0, 64.0),
+            GradientGeometry::Linear { angle_deg: 90.0 },
+            fade_stops.clone(),
+        ));
+        let frame = CpuRenderer::render(&linear).unwrap();
+        let left = frame.pixel(0, 32).unwrap();
+        let middle = frame.pixel(32, 32).unwrap();
+        let right = frame.pixel(63, 32).unwrap();
+        assert!(left[3] >= 245, "linear fade inner alpha {left:?}");
+        assert!(
+            (120..=135).contains(&middle[3]),
+            "linear fade mid alpha {}",
+            middle[3]
+        );
+        assert!(right[3] <= 10, "linear fade outer alpha {right:?}");
+        let mut previous_alpha = 255i32;
+        for x in 0..64 {
+            let pixel = frame.pixel(x, 32).unwrap();
+            assert!(
+                i32::from(pixel[3]) <= previous_alpha + 1,
+                "linear fade alpha increased at {x}: {pixel:?}"
+            );
+            previous_alpha = i32::from(pixel[3]);
+            for (channel, expected) in [46u8, 107, 255].into_iter().enumerate() {
+                assert!(
+                    pixel[channel].abs_diff(expected) <= 2,
+                    "linear fade changed straight RGB at {x}: {pixel:?}"
+                );
+            }
+        }
+
+        // Radial circle farthest-corner: the bounding-box corners reach the
+        // outer stop while the center stays opaque.
+        let radial_rect = DisplayList::new(64, 64).with_layer(gradient_layer(
+            "radial-rect",
+            Rect::new(0.0, 0.0, 64.0, 64.0),
+            GradientGeometry::Radial {
+                shape: RadialShape::Circle,
+                center: ninocut_core::Vec2::new(32.0, 32.0),
+            },
+            fade_stops.clone(),
+        ));
+        let frame = CpuRenderer::render(&radial_rect).unwrap();
+        let center = frame.pixel(32, 32).unwrap();
+        assert!(center[3] >= 245, "radial fade center alpha {center:?}");
+        let mut corner_alpha = 0u8;
+        for (x, y) in [(0, 0), (63, 0), (0, 63), (63, 63)] {
+            let corner = frame.pixel(x, y).unwrap();
+            corner_alpha = corner_alpha.max(corner[3]);
+            assert!(corner[3] <= 10, "radial fade corner alpha {corner:?}");
+        }
+        assert!(corner_alpha <= 10);
+        let half = frame.pixel(16, 32).unwrap();
+        assert!(
+            (65..=90).contains(&half[3]),
+            "radial fade midpoint alpha {}",
+            half[3]
+        );
+
+        // Radial ellipse clipped to an ellipse: center opaque, visible edge
+        // follows the farthest-corner ellipse at t ~= 0.707, outside alpha 0.
+        let radial_ellipse = DisplayList::new(64, 64).with_layer(
+            Layer::gradient(
+                id("radial-ellipse"),
+                Rect::new(0.0, 0.0, 64.0, 64.0),
+                Gradient::new(
+                    GradientGeometry::Radial {
+                        shape: RadialShape::Ellipse,
+                        center: ninocut_core::Vec2::new(32.0, 32.0),
+                    },
+                    fade_stops,
+                )
+                .with_shape(GradientShape::Ellipse),
+            ),
+        );
+        let frame = CpuRenderer::render(&radial_ellipse).unwrap();
+        let center = frame.pixel(32, 32).unwrap();
+        assert!(center[3] >= 245, "radial ellipse center alpha {center:?}");
+        let edge = frame.pixel(0, 32).unwrap();
+        assert!(
+            (65..=90).contains(&edge[3]),
+            "radial ellipse edge alpha {}",
+            edge[3]
+        );
+        assert_eq!(frame.pixel(0, 0).unwrap()[3], 0);
+        assert_eq!(frame.pixel(63, 63).unwrap()[3], 0);
+        let mut previous_alpha = 0i32;
+        for x in 0..32 {
+            let pixel = frame.pixel(x, 32).unwrap();
+            assert!(
+                i32::from(pixel[3]) + 1 >= previous_alpha,
+                "radial ellipse fade decreased inward at {x}: {pixel:?}"
+            );
+            previous_alpha = i32::from(pixel[3]);
+        }
+    }
+
+    #[test]
+    fn opaque_gradients_have_no_center_seam() {
+        use crate::display::{Gradient, GradientGeometry, GradientShape, RadialShape};
+
+        let blue = Color::from_srgba8(0x2e, 0x6b, 0xff, 255);
+        let black = Color::from_srgba8(0, 0, 0, 255);
+        let stops = gradient_stops(&[(blue, Some(0.0)), (black, Some(1.0))]);
+
+        for angle in [0.0f32, 90.0, 45.0] {
+            let frame = CpuRenderer::render(
+                &DisplayList::new(64, 64).with_layer(gradient_layer(
+                    "linear-opaque",
+                    Rect::new(0.0, 0.0, 64.0, 64.0),
+                    GradientGeometry::Linear { angle_deg: angle },
+                    stops.clone(),
+                )),
+            )
+            .unwrap();
+            let row: Vec<[u8; 4]> = (0..64).map(|x| frame.pixel(x, 32).unwrap()).collect();
+            let col: Vec<[u8; 4]> = (0..64).map(|y| frame.pixel(32, y).unwrap()).collect();
+            for line in [&row, &col] {
+                for pair in line[20..43].windows(2) {
+                    assert!(
+                        pair[0][2].abs_diff(pair[1][2]) <= 5,
+                        "linear angle {angle} center seam jump: {pair:?}"
+                    );
+                }
+            }
+            if angle == 90.0 {
+                for x in 0..63 {
+                    assert!(
+                        row[x][2] >= row[x + 1][2],
+                        "linear 90 not monotone at {x}: {:?} {:?}",
+                        row[x],
+                        row[x + 1]
+                    );
+                }
+                assert!(
+                    row[31][2].abs_diff(row[32][2]) <= 4,
+                    "linear 90 center jump: {:?} {:?}",
+                    row[31],
+                    row[32]
+                );
+                assert!(row[0][2] > 240 && row[63][2] < 80);
+                assert!((175..=200).contains(&row[32][2]), "linear 90 mid {row:?}");
+                assert!(i32::from(row[2][2]) - i32::from(row[31][2]) > 40);
+                assert!(i32::from(row[32][2]) - i32::from(row[61][2]) > 40);
+                for (x, y) in [(8, 8), (32, 8), (55, 8)] {
+                    let top = frame.pixel(x, y).unwrap();
+                    let bottom = frame.pixel(x, 56).unwrap();
+                    assert!(
+                        top[2].abs_diff(bottom[2]) <= 1,
+                        "linear 90 changed vertically at ({x},{y}): {top:?} {bottom:?}"
+                    );
+                }
+            } else if angle == 0.0 {
+                for y in 0..63 {
+                    assert!(
+                        col[y][2] <= col[y + 1][2],
+                        "linear 0 not monotone at {y}: {:?} {:?}",
+                        col[y],
+                        col[y + 1]
+                    );
+                }
+                assert!(
+                    col[31][2].abs_diff(col[32][2]) <= 4,
+                    "linear 0 center jump: {:?} {:?}",
+                    col[31],
+                    col[32]
+                );
+                assert!(col[0][2] < 80 && col[63][2] > 240);
+                assert!((175..=200).contains(&col[32][2]), "linear 0 mid {col:?}");
+                assert!(i32::from(col[61][2]) - i32::from(col[32][2]) > 40);
+                assert!(i32::from(col[31][2]) - i32::from(col[2][2]) > 40);
+                for (x, y) in [(8, 8), (8, 32), (8, 55)] {
+                    let left = frame.pixel(x, y).unwrap();
+                    let right = frame.pixel(56, y).unwrap();
+                    assert!(
+                        left[2].abs_diff(right[2]) <= 1,
+                        "linear 0 changed horizontally at ({x},{y}): {left:?} {right:?}"
+                    );
+                }
+            } else {
+                for x in 0..63 {
+                    assert!(
+                        row[x][2] + 1 >= row[x + 1][2],
+                        "linear 45 row not monotone at {x}: {:?} {:?}",
+                        row[x],
+                        row[x + 1]
+                    );
+                }
+                for y in 0..63 {
+                    assert!(
+                        col[y][2] <= col[y + 1][2] + 1,
+                        "linear 45 column not monotone at {y}: {:?} {:?}",
+                        col[y],
+                        col[y + 1]
+                    );
+                }
+                assert!(
+                    row[31][2].abs_diff(row[32][2]) <= 4,
+                    "linear 45 center row jump: {:?} {:?}",
+                    row[31],
+                    row[32]
+                );
+                assert!(
+                    col[31][2].abs_diff(col[32][2]) <= 4,
+                    "linear 45 center column jump: {:?} {:?}",
+                    col[31],
+                    col[32]
+                );
+                assert!((175..=200).contains(&row[32][2]), "linear 45 mid {row:?}");
+                assert!(i32::from(row[2][2]) - i32::from(row[31][2]) > 25);
+                assert!(i32::from(row[32][2]) - i32::from(row[61][2]) > 25);
+            }
+        }
+
+        // Radial circle and ellipse gradients stay symmetric about the center
+        // and continuous along the center row for square and non-square boxes.
+        for (width, height, center_x, center_y) in [
+            (64.0f32, 64.0f32, 32.0f32, 32.0f32),
+            (80.0f32, 40.0f32, 40.0f32, 20.0f32),
+        ] {
+            for shape in [RadialShape::Circle, RadialShape::Ellipse] {
+                let pixel_width = width as u32;
+                let pixel_height = height as u32;
+                let frame = CpuRenderer::render(
+                    &DisplayList::new(pixel_width, pixel_height).with_layer(
+                        Layer::gradient(
+                            id("radial-opaque"),
+                            Rect::new(0.0, 0.0, width, height),
+                            Gradient::new(
+                                GradientGeometry::Radial {
+                                    shape,
+                                    center: ninocut_core::Vec2::new(center_x, center_y),
+                                },
+                                stops.clone(),
+                            )
+                            .with_shape(GradientShape::Ellipse),
+                        ),
+                    ),
+                )
+                .unwrap();
+                for y in 0..pixel_height {
+                    for x in 0..pixel_width {
+                        let pixel = frame.pixel(x, y).unwrap();
+                        let mirror_x = frame.pixel(pixel_width - 1 - x, y).unwrap();
+                        let mirror_y = frame.pixel(x, pixel_height - 1 - y).unwrap();
+                        assert!(
+                            pixel[2].abs_diff(mirror_x[2]) <= 2
+                                && pixel[3].abs_diff(mirror_x[3]) <= 2,
+                            "radial {shape:?} {width}x{height} x symmetry at ({x},{y}): {pixel:?} vs {mirror_x:?}"
+                        );
+                        assert!(
+                            pixel[2].abs_diff(mirror_y[2]) <= 2
+                                && pixel[3].abs_diff(mirror_y[3]) <= 2,
+                            "radial {shape:?} {width}x{height} y symmetry at ({x},{y}): {pixel:?} vs {mirror_y:?}"
+                        );
+                    }
+                }
+                let row_y = (center_y as u32).min(pixel_height - 1);
+                let mut maximum_blue = 0u8;
+                let mut minimum_blue = 255u8;
+                let mut distinct = std::collections::BTreeSet::new();
+                for x in 0..pixel_width {
+                    let pixel = frame.pixel(x, row_y).unwrap();
+                    maximum_blue = maximum_blue.max(pixel[2]);
+                    minimum_blue = minimum_blue.min(pixel[2]);
+                    if pixel[3] > 0 {
+                        distinct.insert(pixel[2]);
+                    }
+                    if x + 1 < pixel_width {
+                        let next = frame.pixel(x + 1, row_y).unwrap();
+                        assert!(
+                            pixel[2].abs_diff(next[2]) <= 10,
+                            "radial {shape:?} {width}x{height} jump at x={x}: {pixel:?} {next:?}"
+                        );
+                    }
+                }
+                assert!(maximum_blue >= 235, "radial center not bright: {maximum_blue}");
+                assert!(minimum_blue <= 170, "radial edge not faded: {minimum_blue}");
+                assert!(
+                    distinct.len() >= 12,
+                    "radial {shape:?} {width}x{height} half-flat: {} distinct blues",
+                    distinct.len()
+                );
+                let left_center_x = center_x.floor() as u32 - 1;
+                let right_center_x = center_x.floor() as u32;
+                if right_center_x < pixel_width {
+                    let left = frame.pixel(left_center_x, row_y).unwrap();
+                    let right = frame.pixel(right_center_x, row_y).unwrap();
+                    assert!(
+                        left[2].abs_diff(right[2]) <= 3,
+                        "radial {shape:?} center seam: {left:?} {right:?}"
+                    );
+                    assert!(left[2] >= 235 && right[2] >= 235);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn gradients_honor_radius_opacity_clip_and_affine() {
         use crate::display::{Affine, GradientGeometry};
 

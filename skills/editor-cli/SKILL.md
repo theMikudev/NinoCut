@@ -494,6 +494,12 @@ Material:
   `--fill-gradient-kind`) is an error. Clear flags are still useful to remove a
   paint slot alone. Gradients need 2–256 stops with non-decreasing positions in
   0..1.
+- **Stop alpha:** gradient stops honor per-stop alpha (`#rgb`, `#rgba`,
+  `#rrggbb`, `#rrggbbaa`, or JSON `{r,g,b,a}`); for example
+  `#2e6bff@0` → `#2e6bff00@1` fades to transparent. Stops interpolate
+  premultiplied in linear light on CPU and GPU (visible RGB is preserved as
+  alpha falls, and PNG output keeps the alpha channel). Opaque stops render a
+  continuous gradient across the shape with no center seam.
 
 Masks: `node mask add NODE --id MASK_ID (--shape rect|ellipse|polygon |
 --shape-json JSON) [--name] [--enabled BOOL] [--mode add|subtract|intersect]
