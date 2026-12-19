@@ -303,7 +303,7 @@ fn precomp_cache_keys_dirty_bounds_and_determinism_stay_correct() {
         .expect("render");
     assert_eq!(first.frame.pixels(), second.frame.pixels());
 
-    // Dirty bounds of the transformed 16x16 instance at (10,10) scale 2.
+    // World bounds of the transformed 16x16 instance at (10,10) scale 2.
     let bounds = node_world_bounds(&scene, &id("hero"), 64, 64)
         .expect("bounds")
         .expect("some");
@@ -311,13 +311,15 @@ fn precomp_cache_keys_dirty_bounds_and_determinism_stay_correct() {
     assert_eq!(bounds.y, 10.0);
     assert_eq!(bounds.width, 32.0);
     assert_eq!(bounds.height, 32.0);
+    // Dirty bounds include the 0.5 px analytic coverage fringe on each side
+    // before the scale-2 instance transform: 9..43 -> 34x34.
     let dirty = dirty_rect_for_nodes(&scene, &[id("hero")], 64, 64)
         .expect("dirty")
         .expect("some");
-    assert_eq!(dirty.x, 10.0);
-    assert_eq!(dirty.y, 10.0);
-    assert_eq!(dirty.width, 32.0);
-    assert_eq!(dirty.height, 32.0);
+    assert_eq!(dirty.x, 9.0);
+    assert_eq!(dirty.y, 9.0);
+    assert_eq!(dirty.width, 34.0);
+    assert_eq!(dirty.height, 34.0);
 
     // Change the nested definition color; cache key changes and dirty render matches full render.
     let mut changed = scene.clone();
