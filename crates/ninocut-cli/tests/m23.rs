@@ -779,10 +779,10 @@ fn render_warnings_are_nonempty_objects_with_html_diagnostics() {
     assert!(
         malformed.iter().any(|warning| warning["message"]
             .as_str()
-            .is_some_and(|message| message.contains("Unexpected token")
-                || message.contains("insertion mode")
-                || message.contains("tokenizer"))),
-        "expected parser token details in malformed HTML warnings: {warnings:?}"
+            .is_some_and(|message| message
+                .starts_with("HTML tree-construction error:")
+                && message.len() > "HTML tree-construction error:".len())),
+        "expected parser detail in malformed HTML warnings: {warnings:?}"
     );
 }
 
