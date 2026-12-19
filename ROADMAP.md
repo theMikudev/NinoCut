@@ -1358,6 +1358,10 @@ RGBA32F pass/output formats. Still verified missing and tracked here:
 - **Bounds/params:** layer-bounds growth semantics for custom effect output and
   larger/animatable complex params (curve >16 points), plus host layer-quality
   and working color-space queries.
+- **Issue #20 follow-up:** scaled per-call fuel behaviour (`200M + pixels*1024`,
+  capped at 2B; audio `512/sample`) is documented in bundled skills (issue #18);
+  an explicit manifest/CLI fuel override and dry-run/preflight fuel estimate
+  remain future work.
 
 ### M33 - Native .ncx plugin package format from GitHub issue #12 (implemented)
 
@@ -1476,14 +1480,21 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   4:2:0, alpha rules, hardware-only Windows MF H.264/HEVC; AV1/VP9/audio
   hardware not wired).
 
-**M34 implementation status (must be included in next release, user decision 2026-12-19):**
+**M34 implementation status (mandatory v1.8.0 scope, implemented 2026-12-19):**
 - Adjustment layers implemented (branch CI 50498014662; `Node.adjustment`
   childless group scope wrapping, CLI/schemas/ADR 0040).
 - Track mattes implemented (branch CI 50499197687; alpha/luma/inverted,
   CPU+GPU WGSL matte pipeline, CLI/schemas/ADR 0042).
-- Precompositions in progress; expressions/controllers, motion blur/shutter,
-  time remapping and layer styles remain M34 follow-up increments for the
-  release cycle.
+- Precompositions implemented (branch CI 50503974407; scene `precomps`
+  definitions/instances, rational time offset/scale and time remap, isolation
+  groups, scoped layer/plugin IDs, CLI `precomp`/`node --kind precomp`,
+  schemas, ADR 0041).
+- Integrated M34 branch CI 50507913992 Linux+Windows green; shipped in v1.8.0.
+- Remaining M34 follow-up increments (post-1.8.0): expression/controller rigs,
+  per-layer 2D motion blur/shutter and temporal supersampling, layer styles,
+  pre/post-effect layer separation, 3D camera/light layer parity, and
+  animated precomp definition editing (definition nodes are replaced via
+  `precomp update --definition`).
 
 **Suggested phases**
 1. **Implemented (M35 phase 1 + part of phase 2):** HEVC-in-MP4/MOV

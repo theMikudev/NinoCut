@@ -5,7 +5,7 @@ All notable changes to NinoCut are documented here. The format follows
 [Semantic Versioning](https://semver.org/). NinoCut is pre-`1.0`; minor versions
 may contain breaking changes.
 
-## [Unreleased]
+## [1.8.0] - 2026-12-19
 
 ### Added
 
@@ -65,6 +65,42 @@ may contain breaking changes.
   dirty-bounds/cache closure, CLI `--track-matte/--clear-track-matte` and
   schemas (ADR 0042). HTML exports report unsupported matte/adjustment
   semantics; use raster rendering for parity.
+- **M34 precompositions:** additive `Scene.precomps` definitions
+  (`PrecompDefinition` with local nodes/roots/animations, size/background) and
+  `NodeKind::Precomp` instances with rational `time_offset`/`time_scale`,
+  optional keyframed `time_remap`, cycle/depth/missing-reference validation,
+  deterministic scoped layer/plugin IDs, isolation groups with overflow clip,
+  effects/masks/plugin effects on instances, content-hash/cache invalidation,
+  CLI `precomp create|update|remove|list|show` and `node create/update --kind
+  precomp [--time-offset --time-scale --time-remap]`, project/checkpoint/scene
+  schemas, HTML raster fallback tiles + unsupported static diagnostics, tests
+  and ADR 0041. Branch CI 50503974407 Linux+Windows green.
+- **Issue #15–#20 recreation fixes (v1.8.0):** HEVC `hvc1` MP4 `codec frames`
+  confirmed covered; native decoded frame budget raised consistently to 8 GiB
+  (`MAX_NATIVE_DECODED_BYTES`, bitstream caps stay 1 GiB; reported in `codec
+  capabilities`) for 1080p/4K verification; text `material.stroke` now emits
+  deterministic `unsupported_stroke_on_text` CPU/GPU warning; typed
+  `effect.<index>.<field>` animation paths map to generic scalar/color effect
+  channels (negative values accepted); `node effect add/update` rejects
+  non-adjustment groups and materialized HTML nodes with typed
+  `invalid_argument`; HTML flex max-content sizing/grow-priority fixes,
+  `box-sizing` content-box/border-box documentation, fragment parsing
+  (no false missing-doctype `html_malformed_html`), `exact_errors` token/mode
+  diagnostics, one gradient + final background-color shorthand fallback,
+  `rgba()` alpha units/percentages, and border-radius ring rendering;
+  `node reparent --index len` appends; empty/whitespace warnings are filtered;
+  exact cubic path bounds include interior x/y extrema; radial gradient
+  `center` documented as node-local pixels and angle flags documented
+  linear-only; capabilities list all node kinds/effect types; `animation clip
+  list [NODE]` filter; quiet stale-session JSON scans with `skipped`/
+  `unavailable`; clearer `node effect update` errors; scaled M32 fuel budget
+  and 2D motion/gradient/warp limits documented in bundled skills
+  (FX plugin issues directed to `theMikudev/NinoCut-MainFX`). Issue #16
+  scaled rounded-rect ghosting fixed by including the analytic coverage AA
+  fringe in CPU/GPU pixel bounds and engine dirty bounds (branch CI
+  50519575946); issue #17 branch CI 50514515312; issue #19 branch CI
+  50516567333; issue #15 branch CI 50522045643; issue #18 docs CI 50511928281;
+  integrated verification CI 50507913992 + post-issue integration run.
 - **M35 MPEG-TS container:** pure-Rust deterministic 188-byte MPEG-TS
   mux/demux (`encode_mpegts`, `encode_h264_mpegts`, `encode_hevc_mpegts`,
   `demux_mpegts`, `decode_mpegts`, `decode_mpegts_audio`) with PAT/PMT/PCR/
