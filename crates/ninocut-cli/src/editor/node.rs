@@ -6,7 +6,7 @@ use ninocut_core::{AssetId, Color, ErrorCode, ErrorInfo, NodeId, Transform, Vec2
 use ninocut_scene::{
     AnchorMode, CornerRadii, Effect, Gradient, GradientStop, ImageFit, Mask, MaskId, MaskMode,
     MaskShape, Node, NodeKind, PathCommand, PathFillRule, PluginEffect, RadialShape, Stroke,
-    StrokeGradient, TextAlign, TextBoxSize,
+    StrokeGradient, TextAlign, TextBoxSize, TrackMatte, TrackMatteMode,
 };
 use serde_json::{json, Value};
 
@@ -69,6 +69,59 @@ fn parse_anchor_mode(value: &str) -> Result<AnchorMode, ErrorInfo> {
             format!("unknown anchor mode `{other}`; use legacy or pivot"),
         )),
     }
+}
+
+fn parse_track_matte_mode(value: &str) -> Result<TrackMatteMode, ErrorInfo> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "alpha" => Ok(TrackMatteMode::Alpha),
+        "luma" => Ok(TrackMatteMode::Luma),
+        "alpha-inverted" | "alpha_inverted" => Ok(TrackMatteMode::AlphaInverted),
+        "luma-inverted" | "luma_inverted" => Ok(TrackMatteMode::LumaInverted),
+        other => Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "unknown track matte mode `{other}`; use alpha, luma, alpha-inverted, or luma-inverted"
+            ),
+        )),
+    }
+}
+
+fn parse_track_matte(value: &str) -> Result<TrackMatte, ErrorInfo> {
+    let raw = value.trim();
+    if raw.is_empty() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "track matte must be LAYER_ID[:alpha|luma|alpha-inverted|luma-inverted]",
+        ));
+    }
+    if let Some((layer_part, mode_part)) = raw.rsplit_once(':') {
+        let normalized = mode_part.trim().to_ascii_lowercase();
+        if matches!(
+            normalized.as_str(),
+            "alpha"
+                | "luma"
+                | "alpha-inverted"
+                | "alpha_inverted"
+                | "luma-inverted"
+                | "luma_inverted"
+        ) {
+            let layer = parse_node_id(layer_part)?;
+            return Ok(TrackMatte::with_mode(
+                layer,
+                parse_track_matte_mode(&normalized)?,
+            ));
+        }
+        if normalized.starts_with("alpha") || normalized.starts_with("luma") {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "unknown track matte mode `{mode_part}`; use alpha, luma, alpha-inverted, or luma-inverted"
+                ),
+            ));
+        }
+    }
+    let layer = parse_node_id(raw)?;
+    Ok(TrackMatte::new(layer))
 }
 
 fn parse_text_align(value: &str) -> Result<TextAlign, ErrorInfo> {
@@ -1398,6 +1451,10 @@ fn apply_node_edits(
         "--fill conflicts with --clear-fill",
     )?;
     reject_flag(
+        edit.track_matte.is_some() && edit.clear_track_matte,
+        "--track-matte conflicts with --clear-track-matte",
+    )?;
+    reject_flag(
         edit.clear_stroke && (edit.stroke_color.is_some() || edit.stroke_width.is_some()),
         "--clear-stroke conflicts with stroke fields",
     )?;
@@ -1466,6 +1523,11 @@ fn apply_node_edits(
     }
     if let Some(mode) = &edit.blend_mode {
         node.blend_mode = parse_blend_mode(mode)?;
+    }
+    if edit.clear_track_matte {
+        node.track_matte = None;
+    } else if let Some(value) = &edit.track_matte {
+        node.track_matte = Some(parse_track_matte(value)?);
     }
     let mut new_fill = node.material.fill;
     if edit.clear_fill {
@@ -1852,6 +1914,7 @@ fn static_bounds_payload(project: &ninocut_engine::Project, id: &NodeId) -> Resu
     if node.adjustment {
         payload["adjustment"] = json!(true);
     }
+    payload["track_matte"] = json!(&node.track_matte);
     Ok(payload)
 }
 
@@ -1901,6 +1964,7 @@ fn evaluated_bounds_payload(
         "effective_opacity": evaluated.effective_opacity,
         "ancestors": ancestors(&project.scene, id),
         "mask_count": node.masks.len(),
+        "track_matte": &node.track_matte,
         "text_metrics": &evaluated.text_metrics,
     });
     if evaluated.node.adjustment {
@@ -1989,6 +2053,7 @@ pub fn dispatch(
                 node.parent = Some(parent_id);
             }
             project.scene.add_node(node).map_err(scene_error)?;
+            project.scene.validate().map_err(scene_error)?;
             save_project(&project_file, &project, session_id)?;
             let saved = project
                 .scene
@@ -2091,6 +2156,12 @@ pub fn dispatch(
             payload["bounds"] = bounds.clone();
             payload["masks"] = serde_json::to_value(&node_data.masks).map_err(|error| {
                 ErrorInfo::new(ErrorCode::Internal, format!("serialize masks: {error}"))
+            })?;
+            payload["track_matte"] = serde_json::to_value(&node_data.track_matte).map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::Internal,
+                    format!("serialize track matte: {error}"),
+                )
             })?;
             payload["id"] = json!(id.to_string());
             payload["effective_visible"] = bounds["effective_visible"].clone();
@@ -2260,6 +2331,7 @@ pub fn dispatch(
                     Ok(())
                 })
                 .map_err(scene_error)?;
+            project.scene.validate().map_err(scene_error)?;
             save_project(&project_file, &project, session_id)?;
             let node_value = project
                 .scene
@@ -2294,6 +2366,7 @@ pub fn dispatch(
                 ));
             }
             let removed = project.scene.remove_subtree(&id).map_err(scene_error)?;
+            project.scene.validate().map_err(scene_error)?;
             save_project(&project_file, &project, session_id)?;
             let ids: Vec<String> = removed.iter().map(|node| node.id.to_string()).collect();
             let mut payload = project_payload(&project_file, session_id);
@@ -2363,6 +2436,11 @@ pub fn dispatch(
                 } else {
                     source.parent.as_ref().and_then(|parent| new_ids.get(parent).cloned())
                 };
+                if let Some(track_matte) = &mut copy.track_matte {
+                    if let Some(mapped_matte) = new_ids.get(&track_matte.layer) {
+                        track_matte.layer = mapped_matte.clone();
+                    }
+                }
                 project.scene.add_node(copy).map_err(scene_error)?;
                 added.push(mapped);
             }
@@ -2376,6 +2454,7 @@ pub fn dispatch(
                         .map_err(scene_error)?;
                 }
             }
+            project.scene.validate().map_err(scene_error)?;
             save_project(&project_file, &project, session_id)?;
             let node_value = project
                 .scene
@@ -2534,6 +2613,7 @@ pub fn dispatch(
                 .transpose()?;
             let (ids, replaced_ids) =
                 import_nodes_into_scene(&mut project.scene, nodes, parent_id.clone(), replace)?;
+            project.scene.validate().map_err(scene_error)?;
             save_project(&project_file, &project, session_id)?;
             let count = ids.len();
             let mut payload = project_payload(&project_file, session_id);
@@ -2565,6 +2645,7 @@ pub fn dispatch(
             visible,
             animated,
             has_masks,
+            has_track_matte,
             has_effects,
             frame,
             fps,
@@ -2627,6 +2708,11 @@ pub fn dispatch(
                         continue;
                     }
                 }
+                if let Some(expected) = has_track_matte {
+                    if node.track_matte.is_some() != expected {
+                        continue;
+                    }
+                }
                 if let Some(expected) = has_effects {
                     if (!node.effects.is_empty() || !node.plugin_effects.is_empty()) != expected {
                         continue;
@@ -2656,6 +2742,8 @@ pub fn dispatch(
                     "opacity": evaluated.node.opacity,
                     "animated": evaluated.animated,
                     "has_masks": !evaluated.node.masks.is_empty(),
+                    "has_track_matte": evaluated.node.track_matte.is_some(),
+                    "track_matte": &evaluated.node.track_matte,
                     "has_effects": !evaluated.node.effects.is_empty()
                         || !evaluated.node.plugin_effects.is_empty(),
                     "anchor_mode": evaluated.anchor_mode,
@@ -2682,6 +2770,7 @@ pub fn dispatch(
                 "visible": visible,
                 "animated": animated,
                 "has_masks": has_masks,
+                "has_track_matte": has_track_matte,
                 "has_effects": has_effects,
                 "frame": frame_info.map(|(index, _)| index),
                 "fps": frame_info.map(|(_, rate)| format!("{}/{}", rate.numerator, rate.denominator)),

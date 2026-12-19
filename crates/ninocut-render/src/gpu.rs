@@ -47,8 +47,8 @@ use wgpu::util::DeviceExt;
 
 use crate::display::{
     Affine, DisplayList, FillRule, Gradient, GradientGeometry, GradientShape, Layer, LayerContent,
-    LayerEffect, LayerMask, LayerPluginEffect, MaskCombine, MaskShape, Paint, PathShape,
-    RadialShape, StrokeShape,
+    LayerEffect, LayerMask, LayerPluginEffect, MaskCombine, MaskShape, MatteMode, Paint,
+    PathShape, RadialShape, StrokeShape,
 };
 use crate::{
     blur_reach_pixels, plugin_effect_padding_pixels, quantize_shadow_offset, Frame, PixelRect,
@@ -115,6 +115,7 @@ enum PipelineKind {
     Glow,
     Shadow,
     Mask,
+    Matte,
     Final,
 }
 
@@ -147,6 +148,7 @@ pub struct GpuRenderer {
     glow_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
     mask_pipeline: wgpu::RenderPipeline,
+    matte_pipeline: wgpu::RenderPipeline,
     final_pipeline: wgpu::RenderPipeline,
     dummy_view: wgpu::TextureView,
     _dummy_texture: wgpu::Texture,
@@ -373,6 +375,14 @@ impl GpuRenderer {
             "fs_mask",
             INTERMEDIATE_FORMAT,
         );
+        let matte_pipeline = create_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            "ninocut matte pipeline",
+            "fs_matte",
+            INTERMEDIATE_FORMAT,
+        );
         let final_pipeline = create_pipeline(
             &device,
             &pipeline_layout,
@@ -433,6 +443,7 @@ impl GpuRenderer {
             glow_pipeline,
             shadow_pipeline,
             mask_pipeline,
+            matte_pipeline,
             final_pipeline,
             dummy_view,
             _dummy_texture: dummy_texture,
@@ -902,6 +913,7 @@ impl<'a, 'p> RenderState<'a, 'p> {
             PipelineKind::Glow => &renderer.glow_pipeline,
             PipelineKind::Shadow => &renderer.shadow_pipeline,
             PipelineKind::Mask => &renderer.mask_pipeline,
+            PipelineKind::Matte => &renderer.matte_pipeline,
             PipelineKind::Final => &renderer.final_pipeline,
         };
         renderer.record_pass(
@@ -1016,11 +1028,13 @@ impl<'a, 'p> RenderState<'a, 'p> {
         let flatten = is_group
             && !has_effects
             && layer.masks.is_empty()
+            && layer.matte.is_none()
             && layer.clip.is_none()
             && layer.blend == BlendMode::Normal
             && (layer.opacity - 1.0).abs() <= 1.0e-4;
         let offscreen = has_effects
             || !layer.masks.is_empty()
+            || layer.matte.is_some()
             || (is_group && !flatten);
         if !offscreen {
             if let LayerContent::Group(children) = &layer.content {
@@ -1073,6 +1087,14 @@ impl<'a, 'p> RenderState<'a, 'p> {
         }
         if !layer.masks.is_empty() {
             scratch = self.apply_masks(scratch, &layer.masks)?;
+        }
+        if let Some(matte) = &layer.matte {
+            let matte_region = self.arena.textures[scratch].region;
+            let mut matte_canvas = self.fill("matte", matte_region, [0.0, 0.0, 0.0, 0.0]);
+            for matte_layer in &matte.layers {
+                matte_canvas = self.render_layer(matte_layer, matte_canvas, depth + 1)?;
+            }
+            scratch = self.apply_matte(scratch, matte_canvas, matte.mode)?;
         }
         if has_native_effects {
             scratch = self.apply_effects(scratch, &layer.effects)?;
@@ -1500,6 +1522,32 @@ impl<'a, 'p> RenderState<'a, 'p> {
             output,
         );
         Ok(index)
+    }
+
+    fn apply_matte(
+        &mut self,
+        content: usize,
+        matte: usize,
+        mode: MatteMode,
+    ) -> RenderResult<usize> {
+        let region = self.arena.textures[content].region;
+        let mut uniform = ShaderUniform::zeroed();
+        uniform.flags_u[0] = match mode {
+            MatteMode::Alpha => 0,
+            MatteMode::Luma => 1,
+            MatteMode::AlphaInverted => 2,
+            MatteMode::LumaInverted => 3,
+        };
+        let output =
+            self.renderer
+                .create_render_texture("matte", INTERMEDIATE_FORMAT, region);
+        Ok(self.run_pass(
+            "matte",
+            PipelineKind::Matte,
+            &uniform,
+            [Some(content), Some(matte), None],
+            output,
+        ))
     }
 
     fn apply_effects(
@@ -3889,5 +3937,118 @@ mod tests {
         assert_eq!(region_outcome.frame.pixel(0, 0), Some([255, 0, 255, 255]));
         assert_eq!(region_outcome.frame.pixel(8, 0), Some([0, 0, 0, 255]));
         assert_eq!(region_host.calls.borrow().as_slice(), &[(8u32, 8u32)]);
+    }
+
+    #[test]
+    fn gpu_track_mattes_match_cpu_and_region_crops() {
+        use crate::display::{
+            Affine, LayerMatte, LayerMask, MaskCombine, MaskShape, MatteMode,
+        };
+
+        let Some(renderer) = gpu_facade_for_test() else {
+            return;
+        };
+        let matte = Layer::group(
+            NodeId::new("matte").unwrap(),
+            vec![
+                Layer::solid(
+                    NodeId::new("white").unwrap(),
+                    Rect::new(0.0, 0.0, 8.0, 8.0),
+                    Color::WHITE,
+                ),
+                Layer::solid(
+                    NodeId::new("red").unwrap(),
+                    Rect::new(8.0, 0.0, 8.0, 8.0),
+                    Color::from_srgba8(255, 0, 0, 255),
+                ),
+            ],
+        );
+        for mode in [
+            MatteMode::Alpha,
+            MatteMode::Luma,
+            MatteMode::AlphaInverted,
+            MatteMode::LumaInverted,
+        ] {
+            let list = DisplayList::new(24, 8).with_layer(
+                Layer::solid(
+                    NodeId::new("target").unwrap(),
+                    Rect::new(0.0, 0.0, 24.0, 8.0),
+                    Color::from_srgba8(255, 0, 0, 255),
+                )
+                .with_matte(LayerMatte::new(mode, vec![matte.clone()])),
+            );
+            let cpu = CpuRenderer::render(&list).unwrap();
+            let outcome = renderer.render_outcome(&list).unwrap();
+            assert_eq!(outcome.backend, Backend::Gpu, "{:?}", outcome.warnings);
+            assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+            assert_close(&outcome.frame, &cpu, 8);
+            let region = Rect::new(2.0, 1.0, 14.0, 6.0);
+            let region_outcome = renderer.render_region_outcome(&list, region).unwrap();
+            assert_eq!(
+                region_outcome.backend,
+                Backend::Gpu,
+                "{:?}",
+                region_outcome.warnings
+            );
+            let pixels = crate::PixelRect::from_rect(region, 24, 8).unwrap();
+            assert_eq!(
+                region_outcome.frame.pixels(),
+                outcome.frame.crop(pixels).unwrap().pixels()
+            );
+        }
+
+        let matte_layer = Layer::solid(
+            NodeId::new("shape-matte").unwrap(),
+            Rect::new(4.0, 4.0, 12.0, 12.0),
+            Color::from_srgba8(120, 200, 80, 200),
+        )
+        .with_transform(ninocut_core::Transform {
+            position: ninocut_core::Vec3::new(2.0, 1.0, 0.0),
+            ..ninocut_core::Transform::identity()
+        })
+        .with_opacity(0.8)
+        .with_mask(LayerMask {
+            shape: MaskShape::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 8.0,
+                height: 14.0,
+                corner_radius: 0.0,
+            },
+            affine: Affine {
+                tx: 4.0,
+                ty: 2.0,
+                ..Affine::IDENTITY
+            },
+            feather: 1.0,
+            invert: false,
+            opacity: 1.0,
+            mode: MaskCombine::Add,
+        })
+        .with_effect(LayerEffect::Blur { radius: 2.0 });
+        let target = Layer::rounded(
+            NodeId::new("rounded").unwrap(),
+            Rect::new(0.0, 0.0, 32.0, 32.0),
+            Color::from_srgba8(40, 80, 220, 255),
+            4.0,
+        )
+        .with_effect(LayerEffect::Blur { radius: 2.0 })
+        .with_matte(LayerMatte::new(MatteMode::LumaInverted, vec![matte_layer]));
+        let list = DisplayList::new(32, 32)
+            .with_background(Color::from_srgba8(10, 20, 30, 255))
+            .with_layer(target);
+        let cpu = CpuRenderer::render(&list).unwrap();
+        let outcome = renderer.render_outcome(&list).unwrap();
+        assert_eq!(outcome.backend, Backend::Gpu, "{:?}", outcome.warnings);
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+        assert_close(&outcome.frame, &cpu, 8);
+        let region = Rect::new(3.0, 2.0, 20.0, 18.0);
+        let region_outcome = renderer.render_region_outcome(&list, region).unwrap();
+        assert_eq!(region_outcome.backend, Backend::Gpu);
+        let pixels = crate::PixelRect::from_rect(region, 32, 32).unwrap();
+        assert_eq!(
+            region_outcome.frame.pixels(),
+            outcome.frame.crop(pixels).unwrap().pixels()
+        );
     }
 }

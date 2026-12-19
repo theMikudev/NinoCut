@@ -41,3 +41,4 @@ current design; superseding records must reference the one they replace.
 | 0038 | Optional Windows Media Foundation H.264/HEVC hardware codec backend (probe/dispatch/fallback; target-specific) |
 | 0039 | M31 remaining gaps: vec4 plugin keyframes, GPU triangles_culled, HE-AAC v1 M4A/MP4, 10 GiB metadata limit, post-release soak/auto-issue and periodic GitHub checks |
 | 0040 | M34 adjustment layers: childless group adjustment compositing over lower siblings |
+| 0042 | M34 track mattes: sibling alpha/luma/inverted mattes in scene, CPU/GPU render, CLI, schemas, bounds/caching |

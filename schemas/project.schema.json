@@ -474,6 +474,21 @@
       },
       "additionalProperties": false
     },
+    "track_matte_mode": {
+      "description": "Track matte coverage mode: alpha uses matte alpha, luma uses Rec.709 luminance of clamp(0.2126*r + 0.7152*g + 0.0722*b, 0, 1) multiplied by matte alpha in linear straight-alpha working space, and inverted variants use 1 - coverage.",
+      "type": "string",
+      "enum": ["alpha", "luma", "alpha_inverted", "luma_inverted"]
+    },
+    "track_matte": {
+      "description": "Optional sibling-layer track matte. layer must name a sibling node in the same parent scope (including roots sharing the null parent scope); scene validation rejects unknown, self, non-sibling, and cyclic references. The matte layer remains a normal sibling layer in paint order.",
+      "type": "object",
+      "required": ["layer", "mode"],
+      "properties": {
+        "layer": { "$ref": "#/$defs/node_id" },
+        "mode": { "$ref": "#/$defs/track_matte_mode" }
+      },
+      "additionalProperties": false
+    },
     "node": {
       "description": "A node is a closed object: base fields plus exactly one kind's fields. Serde flattens NodeKind into the node object with a 'kind' tag.",
       "oneOf": [
@@ -538,6 +553,9 @@
               "items": {
                 "$ref": "#/$defs/mask"
               }
+            },
+            "track_matte": {
+              "$ref": "#/$defs/track_matte"
             },
             "plugin_effects": {
               "type": "array",
@@ -621,6 +639,9 @@
               "items": {
                 "$ref": "#/$defs/mask"
               }
+            },
+            "track_matte": {
+              "$ref": "#/$defs/track_matte"
             },
             "plugin_effects": {
               "type": "array",
@@ -706,6 +727,9 @@
                 "$ref": "#/$defs/mask"
               }
             },
+            "track_matte": {
+              "$ref": "#/$defs/track_matte"
+            },
             "plugin_effects": {
               "type": "array",
               "items": {
@@ -788,6 +812,9 @@
               "items": {
                 "$ref": "#/$defs/mask"
               }
+            },
+            "track_matte": {
+              "$ref": "#/$defs/track_matte"
             },
             "plugin_effects": {
               "type": "array",
@@ -876,6 +903,9 @@
               "items": {
                 "$ref": "#/$defs/mask"
               }
+            },
+            "track_matte": {
+              "$ref": "#/$defs/track_matte"
             },
             "plugin_effects": {
               "type": "array",
@@ -980,6 +1010,9 @@
                 "$ref": "#/$defs/mask"
               }
             },
+            "track_matte": {
+              "$ref": "#/$defs/track_matte"
+            },
             "plugin_effects": {
               "type": "array",
               "items": {
@@ -1082,6 +1115,9 @@
                 "$ref": "#/$defs/mask"
               }
             },
+            "track_matte": {
+              "$ref": "#/$defs/track_matte"
+            },
             "plugin_effects": {
               "type": "array",
               "items": {
@@ -1166,6 +1202,9 @@
                 "$ref": "#/$defs/mask"
               }
             },
+            "track_matte": {
+              "$ref": "#/$defs/track_matte"
+            },
             "plugin_effects": {
               "type": "array",
               "items": {
@@ -1214,6 +1253,9 @@
               "type": "array",
               "maxItems": 64,
               "items": { "$ref": "#/$defs/mask" }
+            },
+            "track_matte": {
+              "$ref": "#/$defs/track_matte"
             },
             "plugin_effects": {
               "type": "array",

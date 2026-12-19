@@ -32,6 +32,13 @@
 //! * Masks multiply a layer's composed alpha in target space using each
 //!   mask's stored shape-to-target affine, before effects run. A layer with
 //!   masks always paints through an offscreen buffer.
+//! * Track mattes multiply a layer's composed alpha in target space by a
+//!   coverage map derived from the matte layers rendered standalone on a
+//!   transparent buffer in the same target coordinates. Coverage is applied
+//!   after masks and before effects: alpha uses the matte pixel alpha, luma
+//!   uses `clamp(0.2126*r + 0.7152*g + 0.0722*b, 0, 1) * alpha` in linear
+//!   straight-alpha working space, and inverted variants use `1 - coverage`.
+//!   A layer with a matte always paints through an offscreen buffer.
 //! * Effects are evaluated on a node's composed content through a
 //!   region-bounded offscreen buffer derived from target-space content bounds
 //!   expanded by each effect's kernel reach and clipped to the render target,
@@ -634,6 +641,35 @@ pub struct LayerMask {
     pub mode: MaskCombine,
 }
 
+/// Coverage extraction mode for a [`LayerMatte`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatteMode {
+    /// Matte layer alpha.
+    Alpha,
+    /// Rec.709 luminance of straight RGB multiplied by matte alpha.
+    Luma,
+    /// Inverted alpha coverage.
+    AlphaInverted,
+    /// Inverted luma coverage.
+    LumaInverted,
+}
+
+/// One deterministic track matte: layers rendered standalone onto a
+/// transparent target-sized buffer, then converted to coverage in target
+/// space. Applied after masks and before effects.
+#[derive(Debug, Clone)]
+pub struct LayerMatte {
+    pub mode: MatteMode,
+    pub layers: Vec<Layer>,
+}
+
+impl LayerMatte {
+    #[must_use]
+    pub fn new(mode: MatteMode, layers: Vec<Layer>) -> Self {
+        Self { mode, layers }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RenderTarget {
     pub width: u32,
@@ -732,6 +768,8 @@ pub struct Layer {
     pub plugin_effects: Vec<LayerPluginEffect>,
     /// Optional masks in target space (applied before effects).
     pub masks: Vec<LayerMask>,
+    /// Optional track matte applied after masks and before effects.
+    pub matte: Option<LayerMatte>,
     pub content: LayerContent,
 }
 
@@ -791,6 +829,7 @@ impl Layer {
             effects: Vec::new(),
             plugin_effects: Vec::new(),
             masks: Vec::new(),
+            matte: None,
             content: LayerContent::Solid(color),
         }
     }
@@ -809,6 +848,7 @@ impl Layer {
             effects: Vec::new(),
             plugin_effects: Vec::new(),
             masks: Vec::new(),
+            matte: None,
             content: LayerContent::RoundedRect {
                 fill: color,
                 radius,
@@ -830,6 +870,7 @@ impl Layer {
             effects: Vec::new(),
             plugin_effects: Vec::new(),
             masks: Vec::new(),
+            matte: None,
             content: LayerContent::Image(image),
         }
     }
@@ -848,6 +889,7 @@ impl Layer {
             effects: Vec::new(),
             plugin_effects: Vec::new(),
             masks: Vec::new(),
+            matte: None,
             content: LayerContent::Ellipse { fill },
         }
     }
@@ -873,6 +915,7 @@ impl Layer {
             effects: Vec::new(),
             plugin_effects: Vec::new(),
             masks: Vec::new(),
+            matte: None,
             content: LayerContent::Stroke {
                 color,
                 width,
@@ -896,6 +939,7 @@ impl Layer {
             effects: Vec::new(),
             plugin_effects: Vec::new(),
             masks: Vec::new(),
+            matte: None,
             content: LayerContent::Gradient(gradient),
         }
     }
@@ -921,6 +965,7 @@ impl Layer {
             effects: Vec::new(),
             plugin_effects: Vec::new(),
             masks: Vec::new(),
+            matte: None,
             content: LayerContent::GradientStroke {
                 gradient,
                 width,
@@ -944,6 +989,7 @@ impl Layer {
             effects: Vec::new(),
             plugin_effects: Vec::new(),
             masks: Vec::new(),
+            matte: None,
             content: LayerContent::PathFill { shape, paint },
         }
     }
@@ -969,6 +1015,7 @@ impl Layer {
             effects: Vec::new(),
             plugin_effects: Vec::new(),
             masks: Vec::new(),
+            matte: None,
             content: LayerContent::PathStroke {
                 shape,
                 width,
@@ -992,6 +1039,7 @@ impl Layer {
             effects: Vec::new(),
             plugin_effects: Vec::new(),
             masks: Vec::new(),
+            matte: None,
             content: LayerContent::Group(layers),
         }
     }
@@ -1050,11 +1098,16 @@ impl Layer {
         self
     }
 
-    /// True when this layer or any nested group contains a plugin effect.
+    /// True when this layer, a nested group, or its track matte layers contain
+    /// a plugin effect.
     #[must_use]
     pub fn has_plugin_effects(&self) -> bool {
         !self.plugin_effects.is_empty()
             || matches!(&self.content, LayerContent::Group(children) if children.iter().any(Layer::has_plugin_effects))
+            || self
+                .matte
+                .as_ref()
+                .is_some_and(|matte| matte.layers.iter().any(Layer::has_plugin_effects))
     }
 
     #[must_use]
@@ -1066,6 +1119,12 @@ impl Layer {
     #[must_use]
     pub fn with_mask(mut self, mask: LayerMask) -> Self {
         self.masks.push(mask);
+        self
+    }
+
+    #[must_use]
+    pub fn with_matte(mut self, matte: LayerMatte) -> Self {
+        self.matte = Some(matte);
         self
     }
 

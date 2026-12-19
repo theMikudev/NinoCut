@@ -952,6 +952,78 @@ fn m23_invalid_scene_and_animation_fields_are_rejected() {
 }
 
 #[test]
+fn m34_track_matte_documents_validate_and_reject_bad_fields() {
+    let base: Value = serde_json::from_str(
+        &fixture_scene().to_json().expect("scene JSON"),
+    )
+    .expect("scene value");
+    validate("scene", &base);
+    let mut document = base.clone();
+    document["nodes"]["rect"]["track_matte"] =
+        json!({"layer": "layer", "mode": "luma_inverted"});
+    validate("scene", &document);
+
+    let mut scene = fixture_scene();
+    scene
+        .update_node(&node_id("rect"), |node| {
+            node.track_matte = Some(ninocut_scene::TrackMatte::with_mode(
+                node_id("layer"),
+                ninocut_scene::TrackMatteMode::LumaInverted,
+            ));
+            Ok(())
+        })
+        .expect("track matte update");
+    let serialized: Value =
+        serde_json::from_str(&scene.to_json().expect("scene JSON")).expect("scene value");
+    validate("scene", &serialized);
+    assert_eq!(
+        serialized["nodes"]["rect"]["track_matte"],
+        document["nodes"]["rect"]["track_matte"]
+    );
+
+    for mode in ["alpha", "luma", "alpha_inverted", "luma_inverted"] {
+        let mut variant = document.clone();
+        variant["nodes"]["rect"]["track_matte"]["mode"] = json!(mode);
+        validate("scene", &variant);
+    }
+    for (label, matte) in [
+        ("unknown mode", json!({"layer": "layer", "mode": "screen"})),
+        ("missing layer", json!({"mode": "alpha"})),
+        ("missing mode", json!({"layer": "layer"})),
+        ("extra field", json!({"layer": "layer", "mode": "alpha", "extra": 1})),
+        ("bad layer id", json!({"layer": "../escape", "mode": "alpha"})),
+    ] {
+        let mut bad = document.clone();
+        bad["nodes"]["rect"]["track_matte"] = matte;
+        let error = validate_document("scene", &bad)
+            .expect_err(&format!("scene should reject track matte {label}"));
+        assert!(matches!(error, SchemaError::InvalidDocument { .. }));
+    }
+
+    let mut project: Value = serde_json::from_str(
+        &fixture_project().to_json_pretty().expect("project JSON"),
+    )
+    .expect("project value");
+    project["scene"] = document.clone();
+    validate("project", &project);
+
+    let snapshot = fixture_scene().snapshot().expect("snapshot");
+    let mut snapshot_value: Value = serde_json::from_str(
+        &snapshot.to_json().expect("snapshot JSON"),
+    )
+    .expect("snapshot value");
+    snapshot_value["scene"] = document;
+    let checkpoint = json!({
+        "schema": schema_for("checkpoint").expect("checkpoint schema").id,
+        "id": "checkpoint-m34",
+        "label": "track matte",
+        "created": 1u64,
+        "snapshot": snapshot_value
+    });
+    validate("checkpoint", &checkpoint);
+}
+
+#[test]
 fn project_documents_with_and_without_timeline_validate() {
     let project = fixture_project();
     let document: Value =
