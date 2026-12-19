@@ -242,7 +242,7 @@ impl Project {
                 .to_ascii_lowercase();
             if matches!(
                 extension.as_str(),
-                "png" | "gif" | "webp" | "jpg" | "jpeg"
+                "png" | "gif" | "webp" | "jpg" | "jpeg" | "bmp"
             ) {
                 match asset_map.load_image(asset.clone(), &path) {
                     Ok(_) => {}
@@ -270,6 +270,9 @@ impl Project {
                     | "hevc"
                     | "h265"
                     | "wav"
+                    | "aiff"
+                    | "aif"
+                    | "aifc"
                     | "mp3"
                     | "flac"
                     | "ogg"
@@ -280,7 +283,7 @@ impl Project {
                 warnings.push(ProjectAssetWarning {
                     asset: asset.to_string(),
                     message: format!(
-                        "unsupported asset type `{extension}`; expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, or OPUS"
+                        "unsupported asset type `{extension}`; expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, or OPUS (BMP images and AIFF/AIFC audio are also supported)"
                     ),
                 });
             }

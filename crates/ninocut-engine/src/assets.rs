@@ -346,12 +346,13 @@ impl AssetMap {
             && &prefix[0..4] == b"RIFF"
             && &prefix[8..12] == b"WEBP";
         let jpeg_magic = prefix.starts_with(&[0xff, 0xd8, 0xff]);
+        let bmp_magic = prefix.starts_with(b"BM");
         let frame = if png_magic
-            || (!gif_magic && !webp_magic && !jpeg_magic && extension == "png")
+            || (!gif_magic && !webp_magic && !jpeg_magic && !bmp_magic && extension == "png")
         {
             Frame::load_png(path)?
         } else if gif_magic
-            || (!png_magic && !webp_magic && !jpeg_magic && extension == "gif")
+            || (!png_magic && !webp_magic && !jpeg_magic && !bmp_magic && extension == "gif")
         {
             let bytes = read_image_bytes_bounded(path)?;
             let animation = ninocut_codec::decode_gif_animation(&bytes).map_err(|error| {
@@ -372,7 +373,7 @@ impl AssetMap {
                 loop_count,
             );
         } else if webp_magic
-            || (!png_magic && !gif_magic && !jpeg_magic && extension == "webp")
+            || (!png_magic && !gif_magic && !jpeg_magic && !bmp_magic && extension == "webp")
         {
             let bytes = read_image_bytes_bounded(path)?;
             let animation = ninocut_codec::decode_webp_animation_with_timing(&bytes)
@@ -400,6 +401,7 @@ impl AssetMap {
             || (!png_magic
                 && !gif_magic
                 && !webp_magic
+                && !bmp_magic
                 && matches!(extension.as_str(), "jpg" | "jpeg"))
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -407,9 +409,21 @@ impl AssetMap {
                 EngineError::invalid(format!("decode JPEG image {}: {error}", path.display()))
             })?;
             codec_frame_to_render(decoded, "JPEG", path)?
+        } else if bmp_magic
+            || (!png_magic
+                && !gif_magic
+                && !webp_magic
+                && !jpeg_magic
+                && extension == "bmp")
+        {
+            let bytes = read_image_bytes_bounded(path)?;
+            let decoded = ninocut_codec::decode_bmp(&bytes).map_err(|error| {
+                EngineError::invalid(format!("decode BMP image {}: {error}", path.display()))
+            })?;
+            codec_frame_to_render(decoded, "BMP", path)?
         } else {
             return Err(EngineError::invalid(format!(
-                "unsupported image asset format {}; expected PNG, GIF, WebP, or JPEG",
+                "unsupported image asset format {}; expected PNG, GIF, WebP, JPEG, or BMP",
                 path.display()
             )));
         };

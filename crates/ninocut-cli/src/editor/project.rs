@@ -18,8 +18,8 @@ use crate::output::Output;
 
 const MAX_METADATA_BYTES: u64 = 1024 * 1024;
 const SUPPORTED_ASSET_EXTENSIONS: &[&str] = &[
-    "png", "gif", "webp", "jpg", "jpeg", "glb", "gltf", "mp4", "webm", "avi", "mov",
-    "ogv", "ivf", "hevc", "h265", "wav", "mp3", "flac", "ogg", "opus",
+    "png", "gif", "webp", "jpg", "jpeg", "bmp", "glb", "gltf", "mp4", "webm", "avi", "mov",
+    "ogv", "ivf", "hevc", "h265", "wav", "aiff", "aif", "aifc", "mp3", "flac", "ogg", "opus",
 ];
 
 fn color_hex(color: Color) -> String {
@@ -483,7 +483,7 @@ pub fn validate(
                     "error",
                     "unsupported_asset_extension",
                     format!(
-                        "asset `{asset}` has unsupported extension `{extension}`; expected png, gif, webp, jpg, jpeg, glb, gltf, mp4, webm, avi, mov, ogv, ivf, hevc, h265, wav, mp3, flac, ogg, or opus"
+                        "asset `{asset}` has unsupported extension `{extension}`; expected png, gif, webp, jpg, jpeg, bmp, glb, gltf, mp4, webm, avi, mov, ogv, ivf, hevc, h265, wav, aiff, aif, aifc, mp3, flac, ogg, or opus"
                     ),
                     &[("asset", json!(asset.to_string())), ("path", json!(relative))],
                 ));

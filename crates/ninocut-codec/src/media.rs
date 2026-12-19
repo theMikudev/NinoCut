@@ -77,6 +77,8 @@ pub fn probe_media(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
         ContainerFormat::Hevc => crate::hevc::probe_hevc(bytes),
         ContainerFormat::ProRes => crate::prores::probe_prores_mov(bytes),
         ContainerFormat::Wav => crate::wav::probe_wav(bytes),
+        ContainerFormat::Aiff | ContainerFormat::Aifc => crate::aiff::probe_aiff(bytes),
+        ContainerFormat::Bmp => crate::bmp::probe_bmp(bytes),
         ContainerFormat::Avi => crate::avi::probe_avi(bytes),
         ContainerFormat::Mp4 => crate::mp4::probe_mp4(bytes),
         ContainerFormat::Mp3 => crate::mp3::probe_mp3(bytes),

@@ -17,11 +17,11 @@ use crate::output::Output;
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const SUPPORTED_ASSET_EXTENSIONS: &[&str] = &[
-    "png", "gif", "webp", "jpg", "jpeg", "glb", "gltf", "mp4", "webm", "avi", "mov",
-    "ogv", "ivf", "hevc", "h265", "wav", "mp3", "flac", "ogg", "opus",
+    "png", "gif", "webp", "jpg", "jpeg", "bmp", "glb", "gltf", "mp4", "webm", "avi", "mov",
+    "ogv", "ivf", "hevc", "h265", "wav", "aiff", "aif", "aifc", "mp3", "flac", "ogg", "opus",
 ];
 const SUPPORTED_ASSET_EXTENSION_LIST: &str =
-    "png, gif, webp, jpg, jpeg, glb, gltf, mp4, webm, avi, mov, ogv, ivf, hevc, h265, wav, mp3, flac, ogg, or opus";
+    "png, gif, webp, jpg, jpeg, bmp, glb, gltf, mp4, webm, avi, mov, ogv, ivf, hevc, h265, wav, aiff, aif, aifc, mp3, flac, ogg, or opus";
 
 fn extension_of(path: &str) -> Option<String> {
     Path::new(path)
@@ -36,6 +36,7 @@ fn asset_kind(relative: &str) -> &'static str {
         Some("gif") => "image_gif",
         Some("webp") => "image_webp",
         Some("jpg" | "jpeg") => "image_jpeg",
+        Some("bmp") => "image_bmp",
         Some("glb" | "gltf") => "mesh",
         Some("mp4") => "video_mp4",
         Some("webm") => "video_webm",
@@ -45,6 +46,7 @@ fn asset_kind(relative: &str) -> &'static str {
         Some("ivf") => "video_ivf",
         Some("hevc" | "h265") => "video_hevc",
         Some("wav") => "audio_wav",
+        Some("aiff" | "aif" | "aifc") => "audio_aiff",
         Some("mp3") => "audio_mp3",
         Some("flac") => "audio_flac",
         Some("ogg") => "audio_ogg",
