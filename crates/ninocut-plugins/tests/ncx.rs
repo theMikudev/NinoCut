@@ -156,33 +156,40 @@ fn duplicate_entry_zip(bytes: Vec<u8>, target: &str) -> Vec<u8> {
     let cd_offset = read_u32(&bytes, eocd + 16) as usize;
     let mut pos = cd_offset;
     let mut target_central = None;
+    let mut target_local = None;
+    let mut local_offsets = Vec::new();
     for _ in 0..entry_count {
         assert_eq!(&bytes[pos..pos + 4], b"PK\x01\x02");
         let name_len = read_u16(&bytes, pos + 28) as usize;
         let extra_len = read_u16(&bytes, pos + 30) as usize;
         let comment_len = read_u16(&bytes, pos + 32) as usize;
         let name = std::str::from_utf8(&bytes[pos + 46..pos + 46 + name_len]).unwrap();
+        let local_offset = read_u32(&bytes, pos + 42) as usize;
+        local_offsets.push(local_offset);
         if name == target {
             target_central = Some(pos);
-            break;
+            target_local = Some(local_offset);
         }
         pos += 46 + name_len + extra_len + comment_len;
     }
     let central_pos = target_central.expect("target central entry");
+    let local_offset = target_local.expect("target local entry");
     let name_len = read_u16(&bytes, central_pos + 28) as usize;
     let extra_len = read_u16(&bytes, central_pos + 30) as usize;
     let comment_len = read_u16(&bytes, central_pos + 32) as usize;
     let central_header_len = 46 + name_len + extra_len + comment_len;
-    let compressed_size = read_u32(&bytes, central_pos + 20) as usize;
-    let local_offset = read_u32(&bytes, central_pos + 42) as usize;
-    let local_name_len = read_u16(&bytes, local_offset + 26) as usize;
-    let local_extra_len = read_u16(&bytes, local_offset + 28) as usize;
-    let local_record_len = 30 + local_name_len + local_extra_len + compressed_size;
-    let local_record = bytes[local_offset..local_offset + local_record_len].to_vec();
+    let record_end = local_offsets
+        .iter()
+        .copied()
+        .filter(|&offset| offset > local_offset)
+        .min()
+        .unwrap_or(cd_offset);
+    let local_record_len = record_end - local_offset;
+    let local_record = bytes[local_offset..record_end].to_vec();
     let central_record = bytes[central_pos..central_pos + central_header_len].to_vec();
 
     let new_local_offset = cd_offset;
-    let new_central_offset = cd_offset + local_record_len + cd_size;
+    let new_central_start = cd_offset + local_record_len;
     let mut out = Vec::with_capacity(bytes.len() + local_record_len + central_header_len);
     out.extend_from_slice(&bytes[..cd_offset]);
     out.extend_from_slice(&local_record);
@@ -199,7 +206,7 @@ fn duplicate_entry_zip(bytes: Vec<u8>, target: &str) -> Vec<u8> {
     out[new_eocd + 12..new_eocd + 16]
         .copy_from_slice(&((cd_size + central_header_len) as u32).to_le_bytes());
     out[new_eocd + 16..new_eocd + 20]
-        .copy_from_slice(&(new_central_offset as u32).to_le_bytes());
+        .copy_from_slice(&(new_central_start as u32).to_le_bytes());
     out
 }
 
