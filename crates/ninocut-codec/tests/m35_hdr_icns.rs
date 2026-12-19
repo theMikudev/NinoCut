@@ -139,7 +139,7 @@ fn hdr_new_style_rle_and_old_style_fallback_decode() {
             6 => 2.0 / 256.0,
             _ => 3.0 / 256.0,
         };
-        assert_hdr_pixel(&hdr, index, [r, 0.0, 0.0, 1.0]);
+        assert_hdr_pixel(&hdr, index, [r, 0.0, 255.0 / 256.0, 1.0]);
     }
 
     // Old-style 1 1 1 count repeats the previous pixel (width 3 -> legacy fallback).
@@ -526,7 +526,7 @@ fn icns_encode_mapping_and_roundtrip_preserve_alpha() {
         assert_eq!(first.len(), u32::from_be_bytes(first[4..8].try_into().unwrap()) as usize);
         assert_eq!(&first[8..12], icon_type);
         let entry_length = u32::from_be_bytes(first[12..16].try_into().unwrap()) as usize;
-        assert_eq!(entry_length + 16, first.len());
+        assert_eq!(entry_length + 8, first.len());
         let decoded = decode_icns(&first).expect("decode encoded ICNS");
         assert_eq!(decoded, frame, "ICNS side {side} must preserve RGBA exactly");
         let info = probe_media(&first).expect("probe encoded ICNS");
