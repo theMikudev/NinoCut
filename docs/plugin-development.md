@@ -38,7 +38,7 @@ A NinoCut plugin repository has these required files at its root:
 | `README.md` (or `readme.md`, matched case-insensitively) | yes | Human/AI documentation checked by the builder |
 | `effect.ncut` | yes | The effect shader source |
 | `SKILL.md` and/or `skills/<slug>/SKILL.md` | optional | Agent guidance listed in manifest `skills` |
-| `plugin.wasm` | release only | Built WASM payload; attach to GitHub Releases |
+| `plugin.wasm` | release only | Built WASM payload; attach to GitHub Releases (or ship the builder's `.ncx` package as `plugin.ncx`) |
 
 Additional repository rules:
 
@@ -50,9 +50,11 @@ Additional repository rules:
 - **Release tags**: use `vX.Y.Z` semantic-version tags, for example `v1.0.0`.
   Optional prerelease/build suffixes are accepted by the version lister, but
   `v<major>.<minor>.<patch>` is the simplest stable form.
-- **Release asset**: upload the built file with the fixed asset name
-  `plugin.wasm` to every GitHub Release. Only releases with a `plugin.wasm`
-  asset appear in the installable version list.
+- **Release asset**: upload the builder's `.ncx` package with asset name
+  `plugin.ncx` (or safe `<id>.ncx`), or the built WASM payload with fixed
+  asset name `plugin.wasm`, to every GitHub Release. Only releases with one
+  of those installable assets appear in the version list. Selection priority
+  is `plugin.ncx`, then `<id>.ncx`, then `plugin.wasm`.
 - **No prebuilt binaries required in git**: do not commit `plugin.wasm` unless
   you want to; release assets and the builder output are enough. The SDK itself
   must not need network access or a Rust toolchain.
@@ -468,10 +470,12 @@ exposes bounded reads of recorded `assets/...` files only (rooted in the
 installed package directory, rejecting symlinks/unrecorded paths/traversal).
 The SDK builder packages `plugin.wasm`, `marketplace.json`, `README.md`,
 declared skills, and project `assets/` into `plugin.ncx` automatically
-(see section 3). Marketplace Release asset resolution still installs
-`plugin.wasm`/suite `.wasm` assets from GitHub Releases; marketplace
-`.ncx` release-asset discovery is not implemented in this increment, so
-`.ncx` packages are distributed and installed offline with `plugin install`.
+(see section 3). GitHub Releases may ship that package as `plugin.ncx` or
+`<id>.ncx` for single-effect repositories, or as a safe `.ncx` asset
+declared by a suite entry. Marketplace install/update verifies the release
+digest, size, and package, records repository/asset provenance, and installs
+the package metadata, README, skills, and assets atomically; expected package
+id and version/tag must match the repository metadata and release tag.
 
 ## 2. Multi-effect suite repositories (official NinoCut-MainFX)
 
@@ -479,13 +483,14 @@ There are two repository formats:
 
 1. **Single-effect plugin** (section 1): root `marketplace.json` schema
    `ninocut.plugin/v3` (or legacy `ninocut.plugin/v2`), one effect, topic
-   `NinoCut-marketplace`, releases tagged `vX.Y.Z` with fixed asset
-   `plugin.wasm`.
+   `NinoCut-marketplace`, releases tagged `vX.Y.Z` carrying `plugin.ncx`
+   (preferred), safe `<id>.ncx`, or legacy `plugin.wasm`.
 2. **Multi-effect suite**: root `marketplace.json` schema
    `ninocut.plugin-suite/v1` listing multiple effect plugins, each plugin in
    its own `plugins/<slug>/` project (or the directory named by the entry
    `path`), topics `NinoCut-marketplace` **and** `NinoCut-suite`, and
-   releases tagged `vX.Y.Z` carrying one asset per suite plugin.
+   releases tagged `vX.Y.Z` carrying one safe `.wasm` or `.ncx` asset per
+   suite plugin.
 
 The official suite repository for all official NinoCut plugins is
 <https://github.com/theMikudev/NinoCut-MainFX> (repository name
@@ -542,13 +547,13 @@ Each entry in `plugins` is an object with:
   their schema version: `type` must be `"effect"`, `effect.name`
   non-empty, valid plugin id, valid typed params, etc. Old/non-effect
   manifests and unknown fields are rejected.
-- `asset`: optional safe release asset basename ending in `.wasm`. Allowed
-  characters are ASCII `[A-Za-z0-9_-]` for the first character followed by
-  `[A-Za-z0-9._-]`, maximum 128 bytes, and the name must not contain path
-  separators or `..`. When omitted, the asset name defaults to
-  `<plugin id>.wasm` if that name is safe; if the default is unsafe (for
-  example an id containing `:` or an overlong id) validation fails and you
-  must set an explicit safe `asset`.
+- `asset`: optional safe release asset basename ending in `.wasm` or
+  `.ncx`. Allowed characters are ASCII `[A-Za-z0-9_-]` for the first
+  character followed by `[A-Za-z0-9._-]`, maximum 128 bytes, and the name
+  must not contain path separators or `..`. When omitted, the asset name
+  defaults to `<plugin id>.wasm` if that name is safe; if the default is
+  unsafe (for example an id containing `:` or an overlong id) validation
+  fails and you must set an explicit safe `asset`.
 - `path`: optional safe relative plugin project directory within the suite
   repository, maximum 256 bytes, default `""`. It may be empty or `.` or a
   relative path such as `plugins/glow`; paths containing `..`, backslashes,
@@ -639,8 +644,9 @@ release asset according to the suite entry:
 
 Release tags are `vX.Y.Z` (valid semver). Attach the assets with exactly the
 names declared in the suite entries (or the safe default `<id>.wasm`), for
-example `glow.wasm` and `brightness.wasm`, instead of the single-plugin
-fixed `plugin.wasm`:
+example `glow.wasm` and `brightness.wasm`, or rename a plugin's builder
+`plugin.ncx` to a declared `.ncx` asset name such as `glow.ncx` (instead of
+the single-plugin fixed `plugin.wasm`):
 
 ```bash
 gh release create v1.0.0 dist/glow.wasm dist/brightness.wasm \
@@ -1655,20 +1661,24 @@ be checked with the usual NinoCut inspection/verification commands, and
    git push origin v1.0.0
    ```
 
-5. Create a GitHub Release for that tag and attach **exactly named**
-   `plugin.wasm`:
+5. Create a GitHub Release for that tag and attach the native package as
+   `plugin.ncx` (or safe `<id>.ncx`), or legacy `plugin.wasm`:
 
    ```bash
-   gh release create v1.0.0 plugin.wasm \
+   gh release create v1.0.0 plugin.ncx \
      --title "Glow v1.0.0" \
      --notes "Initial release."
    ```
 
-   For later versions, increment the semantic version (`v1.0.1`, `v1.1.0`,
-   `v2.0.0`, ...), rebuild, and upload the new `plugin.wasm` asset to the new
-   release. Prerelease tags such as `v1.2.0-beta.1` may be used; the version
-   lister sorts semantic versions and marks the highest stable version as
-   latest, falling back to the highest prerelease when no stable version exists.
+   The builder writes `plugin.ncx` beside `plugin.wasm`; you may rename it
+   to `plugin.ncx` or safe `<id>.ncx` for upload. For later versions,
+   increment the semantic version (`v1.0.1`, `v1.1.0`, `v2.0.0`, ...),
+   rebuild, and upload the new asset to the new release. Prerelease tags such
+   as `v1.2.0-beta.1` may be used; the version lister sorts semantic versions
+   and marks the highest stable version as latest, falling back to the highest
+   prerelease when no stable version exists. If a release ships multiple
+   installable assets, selection prefers `plugin.ncx`, then `<id>.ncx`, then
+   `plugin.wasm`.
 
 For a **suite repository**, follow section 2 instead: root
 `marketplace.json` uses `ninocut.plugin-suite/v1`, each plugin lives in its
@@ -1676,7 +1686,8 @@ project directory (for example `plugins/<slug>/`, declared via optional
 `path`) with its own `marketplace.json`, `README.md`, `effect.ncut`, and
 optional skills, you build each plugin separately with `Build.exe --dir
 plugins/<slug>`, and each `vX.Y.Z` release attaches assets named per suite
-entry (for example `glow.wasm`) rather than `plugin.wasm`. Add both topics
+entry (for example `glow.wasm` or a declared `glow.ncx` renamed from the
+builder's `plugin.ncx`) rather than `plugin.wasm`. Add both topics
 `NinoCut-marketplace` and `NinoCut-suite`.
 
 The NinoCut marketplace index workflow
@@ -1756,15 +1767,21 @@ stable release (fallback highest prerelease).
 
 Marketplace install/update fetch the repository's `marketplace.json` and verify
 the selected release asset's GitHub digest SHA-256 when present, BLAKE3 payload
-checksum, WASM header, and size, then replace the installed payload atomically
-with rollback on failure. v3 skill files are copied and recorded as on local
-installs. Single-effect plugins use fixed `plugin.wasm`; suite plugins
-require `--plugin ID` on install (missing/unknown ids list available ids;
-single-effect repositories reject `--plugin`) and require the chosen release to
-contain that suite asset. Installed metadata records the local id, version/tag,
-repository, release `asset` file name (when present), checksum, and enabled
-state. For suite updates, `latest` selects the highest stable release
-containing the plugin's asset (fallback highest prerelease containing it).
+checksum, WASM header or `.ncx` package (max 32 MiB archive) validation, and
+size, then replace the installed payload atomically with rollback on failure.
+v3 skill files are copied and recorded as on local installs for `.wasm`
+assets; `.ncx` assets install package metadata, README, embedded skills, and
+`assets/...` with package provenance and require matching plugin id and
+release version/tag. Single-effect plugins select `plugin.ncx`, safe
+`<id>.ncx`, or legacy `plugin.wasm` in that order; suite plugins require
+`--plugin ID` on install (missing/unknown ids list available ids;
+single-effect repositories reject `--plugin`) and require the chosen release
+to contain that suite asset. Installed metadata records the local id,
+version/tag, repository, release `asset` file name (when present), checksum,
+package provenance for `.ncx`, and enabled state. For suite updates,
+`latest` selects the highest stable release containing the plugin's asset
+(fallback highest prerelease containing it). Malformed/unsafe/oversized/
+mismatched/incompatible packages fail with typed marketplace codes.
 
 `plugin install-official` (alias `official-install`, path
 `plugin.install-official`) installs/updates the full official suite in one
@@ -1882,8 +1899,9 @@ available offline.
   builder exits non-zero. Ship `SKILL.md` guidance for v3 plugins when it helps
   agents choose presets/parameters, and verify delivery with
   `ninocut --get-skills --dir PATH --json`. Agents publishing single plugins
-  should create the `vX.Y.Z` tag and `plugin.wasm` release asset, and agents
-  publishing suites should create the `vX.Y.Z` tag and one asset per suite
+  should create the `vX.Y.Z` tag and `plugin.ncx` (or safe `<id>.ncx`, or
+  legacy `plugin.wasm`) release asset, and agents publishing suites should
+  create the `vX.Y.Z` tag and one safe `.wasm` or `.ncx` asset per suite
   entry, using explicit commands (or `gh`) only when the user asks to publish.
   Use the explicit marketplace refresh/search/info/versions/install/update and
   `plugin install-official` commands rather than assuming network access.
@@ -1912,11 +1930,11 @@ available offline.
 | `operator ... requires bool operands` | `&&`, `||`, and `!` accept bool expressions such as comparisons. |
 | Output looks wrong for transparent pixels | Input channels are premultiplied alpha; v2 is normalized `0..1` RGBA8, v3 RGBA32F passes/output are unclamped linear floats. Respect premultiplication and alpha. |
 | Build fails with `cannot write` / permission error | Ensure the output directory is writable and the output path is not a directory or open/locked file. `--check` writes nothing. |
-| `marketplace-versions` shows no versions / `marketplace-install` fails | The tag must look like `vX.Y.Z`. Single-plugin releases need a `plugin.wasm` asset; suite releases need at least one asset named by a suite entry. Check the repository topic `NinoCut-marketplace`, refresh the index, and check the error for the missing asset name. |
+| `marketplace-versions` shows no versions / `marketplace-install` fails | The tag must look like `vX.Y.Z`. Single-plugin releases need `plugin.ncx`, safe `<id>.ncx`, or `plugin.wasm`; suite releases need at least one asset named by a suite entry (`.wasm` or `.ncx`). Check the repository topic `NinoCut-marketplace`, refresh the index, and check the error for the missing asset name. |
 | Suite install/update says `--plugin` is required or unknown | Suite repositories require `plugin marketplace-install <target> --plugin ID`; run `marketplace-info <target> --json` and read `suite_metadata.plugins[].id`. Single-effect repositories reject `--plugin`. |
 | `plugin.marketplace.suite_not_indexed` | The repository's root `marketplace.json` is a suite but its cached index entry lacks `suite: true`. Add topics `NinoCut-suite` and `NinoCut-marketplace`, then run `ninocut plugin marketplace-refresh --json`. |
-| Suite release has no asset for the selected plugin | The chosen tag does not contain the suite entry's asset (for example `glow.wasm`). Attach the asset to the release, choose a tag that includes it, or use `latest` on update to select the newest release containing it. |
-| Suite manifest rejected | Validate `schema` is `ninocut.plugin-suite/v1`, `plugins` is non-empty (max 256), each nested `manifest` is a valid `ninocut.plugin/v3` or `v2` effect, plugin ids and resolved assets are unique, each `asset` is a safe `.wasm` basename (no path separators/`..`; omitted defaults to `<id>.wasm` only when safe), and optional `path` is a safe relative project directory <=256 bytes without `..`/backslash/absolute prefix. |
+| Suite release has no asset for the selected plugin | The chosen tag does not contain the suite entry's asset (for example `glow.wasm` or `glow.ncx`). Attach the asset to the release, choose a tag that includes it, or use `latest` on update to select the newest release containing it. |
+| Suite manifest rejected | Validate `schema` is `ninocut.plugin-suite/v1`, `plugins` is non-empty (max 256), each nested `manifest` is a valid `ninocut.plugin/v3` or `v2` effect, plugin ids and resolved assets are unique, each `asset` is a safe `.wasm` or `.ncx` basename (no path separators/`..`; omitted defaults to `<id>.wasm` only when safe), and optional `path` is a safe relative project directory <=256 bytes without `..`/backslash/absolute prefix. |
 | New release not found in marketplace | The index workflow runs hourly and marketplace commands lazily refresh the cached index when due (about 30 minutes after the next hourly run); run `ninocut plugin marketplace-refresh --json` for an immediate explicit check. |
 | `--effect-params` JSON rejected | Use declared parameter names with valid typed values (or keyframes for animatable scalar/color/vec params), a declared `--effect-preset`, or a legacy hex blob. Unknown names/options/keys and invalid types fail typed. |
 | `--effect-input` rejected | Name must match a declared v3 `effect.inputs` entry; image roles decode the first frame, data roles are capped at 16 MiB; previous/next frame roles are auto-supplied from the render sequence when omitted. |

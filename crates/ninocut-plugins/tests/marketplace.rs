@@ -343,6 +343,10 @@ fn versions_filter_tags_detect_prereleases_and_mark_latest_stable() {
             "brightness",
             "https://github.com/acme/ninocut-brightness",
         )]),
+        manifests: BTreeMap::from([(
+            "acme/ninocut-brightness".to_string(),
+            manifest_json("com.example.brightness", "Brightness"),
+        )]),
         releases: BTreeMap::from([(
             "acme/ninocut-brightness".to_string(),
             vec![
@@ -503,6 +507,10 @@ fn paginates_release_pages() {
     let state = RemoteState {
         sha: "12".repeat(20),
         index_json: index_json(&[("many", "https://github.com/acme/many")]),
+        manifests: BTreeMap::from([(
+            "acme/many".to_string(),
+            manifest_json("com.example.many", "Many"),
+        )]),
         releases: BTreeMap::from([("acme/many".to_string(), specs)]),
         assets,
         ..RemoteState::default()

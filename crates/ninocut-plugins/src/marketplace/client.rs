@@ -18,8 +18,9 @@ use crate::manifest::{
     PluginManifest, MAX_METADATA_BYTES, MAX_SKILL_FILE_BYTES, MAX_SKILL_TOTAL_BYTES, PLUGIN_SCHEMA,
     PLUGIN_SCHEMA_V3, PLUGIN_WASM_FILE,
 };
+use crate::ncx::{NcxPackage, MAX_NCX_PACKAGE_BYTES};
 use crate::registry::{InstalledPlugin, PluginRegistry, MAX_PLUGIN_WASM_BYTES};
-use crate::suite::{PluginSuite, PLUGIN_SUITE_SCHEMA};
+use crate::suite::{validate_asset_filename, PluginSuite, PLUGIN_SUITE_SCHEMA, SUITE_NCX_ASSET_EXTENSION};
 use crate::PluginError;
 
 use super::error::MarketplaceError;
@@ -28,8 +29,9 @@ use super::index::{
     DEFAULT_MARKETPLACE_REPOSITORY, OFFICIAL_SUITE_REPOSITORY,
 };
 use super::release::{
-    build_releases, select_release, select_release_for_asset, GitHubRelease, PluginRelease,
-    MAX_RELEASES, MAX_RELEASE_API_BYTES, MAX_RELEASE_PAGES, RELEASES_PER_PAGE,
+    build_releases, select_release, select_release_for_asset, select_single_release_asset,
+    single_release_expected_assets, GitHubRelease, PluginRelease, MAX_RELEASES,
+    MAX_RELEASE_API_BYTES, MAX_RELEASE_PAGES, PLUGIN_NCX_FILE, RELEASES_PER_PAGE,
 };
 use super::schedule::{
     next_check_from_latest_run, next_local_check_unix, parse_rfc3339_unix, CacheSchedule,
@@ -273,10 +275,6 @@ enum RepositoryMetadata {
 struct SchemaProbe {
     #[serde(default)]
     schema: String,
-}
-
-fn single_release_assets() -> BTreeSet<String> {
-    BTreeSet::from([PLUGIN_WASM_FILE.to_string()])
 }
 
 fn suite_metadata(suite: &PluginSuite) -> Result<SuiteMetadata, MarketplaceError> {
@@ -793,22 +791,17 @@ impl MarketplaceClient {
         self.ensure_fresh();
         let resolved = self.resolve_local(selector)?;
         let repository = resolved.repository_ref();
-        let expected_assets = if resolved.suite {
-            match self.fetch_repository_metadata(&repository)? {
-                RepositoryMetadata::Suite(suite) => suite
-                    .asset_names()
-                    .map_err(|error| MarketplaceError::Manifest(error.to_string()))?
-                    .into_iter()
-                    .collect::<BTreeSet<_>>(),
-                RepositoryMetadata::Plugin(manifest) => {
-                    return Err(MarketplaceError::Invalid(format!(
-                        "cached marketplace index marks `{}` as a plugin suite but its marketplace.json is a single-effect `{}` manifest; update the repository topics or run `ninocut plugin marketplace-refresh`",
-                        resolved.repository, manifest.schema
-                    )));
-                }
+        let metadata = self.fetch_repository_metadata(&repository)?;
+        self.validate_repository_kind(&resolved, &metadata)?;
+        let expected_assets = match metadata {
+            RepositoryMetadata::Suite(suite) => suite
+                .asset_names()
+                .map_err(|error| MarketplaceError::Manifest(error.to_string()))?
+                .into_iter()
+                .collect::<BTreeSet<_>>(),
+            RepositoryMetadata::Plugin(manifest) => {
+                single_release_expected_assets(&manifest.id)
             }
-        } else {
-            single_release_assets()
         };
         let versions = self.fetch_releases(&repository, &expected_assets)?;
         Ok(VersionsReport {
@@ -893,25 +886,28 @@ impl MarketplaceClient {
                     Err(PluginError::NotFound(_)) => {}
                     Err(error) => return Err(error.into()),
                 }
-                let releases = self.fetch_releases(&repository, &single_release_assets())?;
-                let release = select_release(&releases, version)?;
-                let (wasm, checksum) = self.download_wasm(release)?;
-                let skills = self.download_skill_files(&repository, &release.tag, "", &manifest)?;
-                let installed = registry.install_from_bytes_with_asset_and_skills(
-                    &manifest,
-                    &wasm,
-                    &release.version,
-                    Some(&release.tag),
-                    Some(&repository_url),
-                    Some(PLUGIN_WASM_FILE),
-                    &skills,
+                let releases = self.fetch_releases(
+                    &repository,
+                    &single_release_expected_assets(&manifest.id),
                 )?;
-                if !installed.record.checksum.eq_ignore_ascii_case(&checksum) {
-                    return Err(MarketplaceError::Checksum(format!(
-                        "installed checksum {} does not match downloaded payload {checksum}",
-                        installed.record.checksum
-                    )));
-                }
+                let release = select_release(&releases, version)?;
+                let asset = select_single_release_asset(release, &manifest.id).ok_or_else(|| {
+                    MarketplaceError::NotFound(format!(
+                        "release `{}` has no installable asset (`{PLUGIN_NCX_FILE}`, `{}.ncx`, or `{PLUGIN_WASM_FILE}`)",
+                        release.tag, manifest.id
+                    ))
+                })?;
+                let (installed, _) = self.apply_release_asset(
+                    registry,
+                    &repository,
+                    &repository_url,
+                    release,
+                    &asset.name,
+                    &manifest.id,
+                    &manifest,
+                    "",
+                    false,
+                )?;
                 Ok(installed)
             }
             RepositoryMetadata::Suite(suite) => {
@@ -955,28 +951,17 @@ impl MarketplaceClient {
                         release.tag, entry.manifest.id
                     )));
                 }
-                let (wasm, checksum) = self.download_asset(release, &asset)?;
-                let skills = self.download_skill_files(
+                let (installed, _) = self.apply_release_asset(
+                    registry,
                     &repository,
-                    &release.tag,
+                    &repository_url,
+                    release,
+                    &asset,
+                    &entry.manifest.id,
+                    &entry.manifest,
                     entry.path_prefix(),
-                    &entry.manifest,
+                    false,
                 )?;
-                let installed = registry.install_from_bytes_with_asset_and_skills(
-                    &entry.manifest,
-                    &wasm,
-                    &release.version,
-                    Some(&release.tag),
-                    Some(&repository_url),
-                    Some(&asset),
-                    &skills,
-                )?;
-                if !installed.record.checksum.eq_ignore_ascii_case(&checksum) {
-                    return Err(MarketplaceError::Checksum(format!(
-                        "installed checksum {} does not match downloaded payload {checksum}",
-                        installed.record.checksum
-                    )));
-                }
                 Ok(installed)
             }
         }
@@ -1017,26 +1002,28 @@ impl MarketplaceClient {
                         manifest.id
                     )));
                 }
-                let releases =
-                    self.fetch_releases(&repository, &single_release_assets())?;
-                let release = select_release(&releases, version)?;
-                let (wasm, checksum) = self.download_wasm(release)?;
-                let skills = self.download_skill_files(&repository, &release.tag, "", &manifest)?;
-                let updated = registry.update_from_bytes_with_asset_and_skills(
-                    &manifest,
-                    &wasm,
-                    &release.version,
-                    Some(&release.tag),
-                    Some(&repository_url),
-                    Some(PLUGIN_WASM_FILE),
-                    &skills,
+                let releases = self.fetch_releases(
+                    &repository,
+                    &single_release_expected_assets(&manifest.id),
                 )?;
-                if !updated.record.checksum.eq_ignore_ascii_case(&checksum) {
-                    return Err(MarketplaceError::Checksum(format!(
-                        "updated checksum {} does not match downloaded payload {checksum}",
-                        updated.record.checksum
-                    )));
-                }
+                let release = select_release(&releases, version)?;
+                let asset = select_single_release_asset(release, &manifest.id).ok_or_else(|| {
+                    MarketplaceError::NotFound(format!(
+                        "release `{}` has no installable asset (`{PLUGIN_NCX_FILE}`, `{}.ncx`, or `{PLUGIN_WASM_FILE}`)",
+                        release.tag, manifest.id
+                    ))
+                })?;
+                let (updated, _) = self.apply_release_asset(
+                    registry,
+                    &repository,
+                    &repository_url,
+                    release,
+                    &asset.name,
+                    &manifest.id,
+                    &manifest,
+                    "",
+                    true,
+                )?;
                 Ok(updated)
             }
             RepositoryMetadata::Suite(suite) => {
@@ -1063,28 +1050,17 @@ impl MarketplaceClient {
                     .collect::<BTreeSet<_>>();
                 let releases = self.fetch_releases(&repository, &expected_assets)?;
                 let release = select_release_for_asset(&releases, version, &asset)?;
-                let (wasm, checksum) = self.download_asset(release, &asset)?;
-                let skills = self.download_skill_files(
+                let (updated, _) = self.apply_release_asset(
+                    registry,
                     &repository,
-                    &release.tag,
+                    &repository_url,
+                    release,
+                    &asset,
+                    &entry.manifest.id,
+                    &entry.manifest,
                     entry.path_prefix(),
-                    &entry.manifest,
+                    true,
                 )?;
-                let updated = registry.update_from_bytes_with_asset_and_skills(
-                    &entry.manifest,
-                    &wasm,
-                    &release.version,
-                    Some(&release.tag),
-                    Some(&repository_url),
-                    Some(&asset),
-                    &skills,
-                )?;
-                if !updated.record.checksum.eq_ignore_ascii_case(&checksum) {
-                    return Err(MarketplaceError::Checksum(format!(
-                        "updated checksum {} does not match downloaded payload {checksum}",
-                        updated.record.checksum
-                    )));
-                }
                 Ok(updated)
             }
         }
@@ -1312,50 +1288,20 @@ impl MarketplaceClient {
                 }
             }
             let was_update = existing.is_some();
-            let outcome = (|| -> Result<(InstalledPlugin, u64), MarketplaceError> {
-                let (wasm, checksum) = self.download_asset(&target.release, &target.asset)?;
-                let skills = self.download_skill_files(
-                    &repository,
-                    &target.release.tag,
-                    &target.path_prefix,
-                    &target.manifest,
-                )?;
-                let installed = if was_update {
-                    registry.update_from_bytes_with_asset_and_skills(
-                        &target.manifest,
-                        &wasm,
-                        &target.release.version,
-                        Some(&target.release.tag),
-                        Some(&repository_url),
-                        Some(&target.asset),
-                        &skills,
-                    )?
-                } else {
-                    registry.install_from_bytes_with_asset_and_skills(
-                        &target.manifest,
-                        &wasm,
-                        &target.release.version,
-                        Some(&target.release.tag),
-                        Some(&repository_url),
-                        Some(&target.asset),
-                        &skills,
-                    )?
-                };
-                if !installed
-                    .record
-                    .checksum
-                    .eq_ignore_ascii_case(&checksum)
-                {
-                    return Err(MarketplaceError::Checksum(format!(
-                        "installed checksum {} does not match downloaded payload {checksum}",
-                        installed.record.checksum
-                    )));
-                }
-                Ok((installed, wasm.len() as u64))
-            })();
+            let outcome = self.apply_release_asset(
+                registry,
+                &repository,
+                &repository_url,
+                &target.release,
+                &target.asset,
+                &target.manifest.id,
+                &target.manifest,
+                &target.path_prefix,
+                was_update,
+            );
             match outcome {
-                Ok((_installed, wasm_bytes)) => {
-                    downloaded_bytes = downloaded_bytes.saturating_add(wasm_bytes);
+                Ok((_installed, asset_bytes)) => {
+                    downloaded_bytes = downloaded_bytes.saturating_add(asset_bytes);
                     let mut entry = planned.clone();
                     if was_update {
                         counts.updated += 1;
@@ -1398,18 +1344,19 @@ impl MarketplaceClient {
         })
     }
 
-    fn download_wasm(
-        &self,
-        release: &PluginRelease,
-    ) -> Result<(Vec<u8>, String), MarketplaceError> {
-        self.download_asset(release, PLUGIN_WASM_FILE)
-    }
-
-    fn download_asset(
+    fn download_release_asset(
         &self,
         release: &PluginRelease,
         asset_name: &str,
-    ) -> Result<(Vec<u8>, String), MarketplaceError> {
+    ) -> Result<DownloadedAsset, MarketplaceError> {
+        validate_asset_filename(asset_name)
+            .map_err(|error| MarketplaceError::Invalid(error.to_string()))?;
+        let is_ncx = asset_name.ends_with(SUITE_NCX_ASSET_EXTENSION);
+        let max_bytes = if is_ncx {
+            MAX_NCX_PACKAGE_BYTES
+        } else {
+            MAX_PLUGIN_WASM_BYTES
+        };
         let asset = release.asset_named(asset_name).ok_or_else(|| {
             MarketplaceError::NotFound(format!(
                 "release `{}` has no `{asset_name}` asset",
@@ -1417,9 +1364,9 @@ impl MarketplaceClient {
             ))
         })?;
         if let Some(size) = asset.size {
-            if size > MAX_PLUGIN_WASM_BYTES {
+            if size > max_bytes {
                 return Err(MarketplaceError::ResourceLimit(format!(
-                    "release `{}` asset `{asset_name}` is {size} bytes, above the {MAX_PLUGIN_WASM_BYTES} byte limit",
+                    "release `{}` asset `{asset_name}` is {size} bytes, above the {max_bytes} byte limit",
                     release.tag
                 )));
             }
@@ -1430,7 +1377,7 @@ impl MarketplaceClient {
                 "unsupported {asset_name} download URL `{url}`"
             )));
         }
-        let bytes = self.get_bytes(url, MAX_PLUGIN_WASM_BYTES, "application/octet-stream")?;
+        let bytes = self.get_bytes(url, max_bytes, "application/octet-stream")?;
         if let Some(digest) = asset.digest.as_deref() {
             let digest = digest.trim();
             let Some((algorithm, expected)) = digest.split_once(':') else {
@@ -1461,9 +1408,125 @@ impl MarketplaceClient {
             }
         }
         let checksum = blake3_hex(&bytes);
-        validate_wasm_header(&bytes)
-            .map_err(|error| MarketplaceError::InvalidWasm(error.to_string()))?;
-        Ok((bytes, checksum))
+        let size = bytes.len() as u64;
+        if is_ncx {
+            let package = NcxPackage::from_bytes(&bytes).map_err(map_ncx_error)?;
+            if package.version() != release.version.as_str() || package.tag() != release.tag {
+                return Err(MarketplaceError::IncompatiblePackage(format!(
+                    "release `{}` asset `{asset_name}` is .ncx package version `{}` (tag `{}`), expected version `{}` (tag `{}`)",
+                    release.tag,
+                    package.version(),
+                    package.tag(),
+                    release.version,
+                    release.tag
+                )));
+            }
+            Ok(DownloadedAsset::Ncx {
+                package,
+                checksum,
+                size,
+            })
+        } else {
+            validate_wasm_header(&bytes)
+                .map_err(|error| MarketplaceError::InvalidWasm(error.to_string()))?;
+            Ok(DownloadedAsset::Wasm {
+                bytes,
+                checksum,
+                size,
+            })
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_release_asset(
+        &self,
+        registry: &PluginRegistry,
+        repository: &RepositoryRef,
+        repository_url: &str,
+        release: &PluginRelease,
+        asset_name: &str,
+        expected_id: &str,
+        manifest: &PluginManifest,
+        path_prefix: &str,
+        update: bool,
+    ) -> Result<(InstalledPlugin, u64), MarketplaceError> {
+        let downloaded = self.download_release_asset(release, asset_name)?;
+        match downloaded {
+            DownloadedAsset::Wasm {
+                bytes,
+                checksum,
+                size,
+            } => {
+                let skills =
+                    self.download_skill_files(repository, &release.tag, path_prefix, manifest)?;
+                let installed = if update {
+                    registry.update_from_bytes_with_asset_and_skills(
+                        manifest,
+                        &bytes,
+                        &release.version,
+                        Some(&release.tag),
+                        Some(repository_url),
+                        Some(asset_name),
+                        &skills,
+                    )?
+                } else {
+                    registry.install_from_bytes_with_asset_and_skills(
+                        manifest,
+                        &bytes,
+                        &release.version,
+                        Some(&release.tag),
+                        Some(repository_url),
+                        Some(asset_name),
+                        &skills,
+                    )?
+                };
+                if !installed.record.checksum.eq_ignore_ascii_case(&checksum) {
+                    return Err(MarketplaceError::Checksum(format!(
+                        "installed checksum {} does not match downloaded payload {checksum}",
+                        installed.record.checksum
+                    )));
+                }
+                Ok((installed, size))
+            }
+            DownloadedAsset::Ncx {
+                package,
+                checksum,
+                size,
+            } => {
+                if package.id() != expected_id {
+                    return Err(MarketplaceError::InvalidPackage(format!(
+                        "release `{}` asset `{asset_name}` contains plugin `{}`, expected `{expected_id}`",
+                        release.tag,
+                        package.id()
+                    )));
+                }
+                let installed = if update {
+                    registry.update_ncx_package_with_provenance(
+                        &package,
+                        Some(repository_url),
+                        Some(asset_name),
+                    )?
+                } else {
+                    registry.install_ncx_package_with_provenance(
+                        &package,
+                        Some(repository_url),
+                        Some(asset_name),
+                    )?
+                };
+                let installed_checksum = installed
+                    .record
+                    .package
+                    .as_ref()
+                    .map(|record| record.checksum.as_str())
+                    .unwrap_or("");
+                if !installed_checksum.eq_ignore_ascii_case(&checksum) {
+                    return Err(MarketplaceError::Checksum(format!(
+                        "installed package checksum {installed_checksum} does not match downloaded package {checksum}"
+                    )));
+                }
+                Ok((installed, size))
+            }
+        }
     }
 
     fn download_skill_files(
@@ -1559,6 +1622,34 @@ fn read_bounded_response(
         )));
     }
     Ok(bytes)
+}
+
+enum DownloadedAsset {
+    Wasm {
+        bytes: Vec<u8>,
+        checksum: String,
+        size: u64,
+    },
+    Ncx {
+        package: NcxPackage,
+        checksum: String,
+        size: u64,
+    },
+}
+
+fn map_ncx_error(error: PluginError) -> MarketplaceError {
+    match error {
+        PluginError::IncompatiblePackage(message) => MarketplaceError::IncompatiblePackage(message),
+        PluginError::Checksum(message) => MarketplaceError::Checksum(message),
+        PluginError::UnsafePath(message) | PluginError::UnsafePackage(message) => {
+            MarketplaceError::UnsafePath(message)
+        }
+        PluginError::PackageLimit(message) => MarketplaceError::ResourceLimit(message),
+        PluginError::Invalid(message) => MarketplaceError::InvalidPackage(message),
+        PluginError::NotFound(message) => MarketplaceError::NotFound(message),
+        PluginError::AlreadyInstalled(id) => MarketplaceError::AlreadyInstalled(id),
+        PluginError::Io(error) => MarketplaceError::Io(error),
+    }
 }
 
 fn parse_json<T: DeserializeOwned>(bytes: &[u8], url: &str) -> Result<T, MarketplaceError> {

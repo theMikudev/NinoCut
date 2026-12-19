@@ -2,7 +2,7 @@
 //! HTTP server injected through the API/raw base environment variables.
 
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::io::{Cursor, Read, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
 use std::process::Command;
@@ -1517,5 +1517,251 @@ fn plugin_install_official_dry_run_installs_with_skills_and_is_idempotent() {
     assert_eq!(value["data"]["dry_run"], true);
     assert_eq!(value["data"]["counts"]["planned"], 2);
 
+    let _ = std::fs::remove_dir_all(root);
+}
+
+fn ncx_package_bytes(manifest: &str, version: &str, wasm: &[u8]) -> Vec<u8> {
+    let manifest: Value = serde_json::from_str(manifest).expect("manifest JSON");
+    let wrapper = serde_json::json!({
+        "schema": "ninocut.plugin-package/v1",
+        "version": version,
+        "effect_version": version,
+        "plugin": manifest,
+        "effect_wasm": {
+            "size": wasm.len(),
+            "blake3": ninocut_plugins::blake3_hex(wasm),
+            "sha256": ninocut_plugins::sha256_hex(wasm)
+        }
+    })
+    .to_string();
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    writer
+        .start_file("manifest.json", options)
+        .expect("manifest entry");
+    writer.write_all(wrapper.as_bytes()).expect("manifest write");
+    writer
+        .start_file("effect.wasm", options)
+        .expect("wasm entry");
+    writer.write_all(wasm).expect("wasm write");
+    writer
+        .start_file("README.md", options)
+        .expect("readme entry");
+    writer
+        .write_all(b"# NCX CLI Marketplace\n")
+        .expect("readme write");
+    if manifest["skills"]
+        .as_array()
+        .is_some_and(|skills| skills.iter().any(|skill| skill == "SKILL.md"))
+    {
+        writer
+            .start_file("SKILL.md", options)
+            .expect("skill entry");
+        writer.write_all(b"# NCX CLI skill\n").expect("skill write");
+    }
+    writer.finish().expect("finish zip").into_inner()
+}
+
+#[test]
+fn marketplace_cli_installs_and_updates_single_ncx_release_with_rollback() {
+    let root = unique_root("cli-marketplace-ncx");
+    let cache = root.join("cache");
+    let plugin_root = root.join("plugins");
+    let wasm_v1 = b"\0asm\x01\0\0\0ncx-v1".to_vec();
+    let wasm_v2 = b"\0asm\x01\0\0\0ncx-v2".to_vec();
+    let manifest = v3_manifest_json("com.example.glow", "Glow", &["SKILL.md"]);
+    let pkg_v1 = ncx_package_bytes(&manifest, "1.0.0", &wasm_v1);
+    let pkg_v2 = ncx_package_bytes(&manifest, "1.1.0", &wasm_v2);
+    let broken = b"not a zip package".to_vec();
+    let state = RemoteState {
+        sha: "dd".repeat(20),
+        index_json: index_json(&[("glow", "https://github.com/acme/ninocut-glow")]),
+        manifests: BTreeMap::from([("acme/ninocut-glow".to_string(), manifest.clone())]),
+        releases: BTreeMap::from([(
+            "acme/ninocut-glow".to_string(),
+            vec![
+                ReleaseSpec {
+                    tag: "v1.0.0".to_string(),
+                    draft: false,
+                    prerelease: false,
+                    assets: vec![named_asset(
+                        "plugin.ncx",
+                        "glow-1.ncx",
+                        Some(sha256_digest(&pkg_v1)),
+                    )],
+                },
+                ReleaseSpec {
+                    tag: "v1.1.0".to_string(),
+                    draft: false,
+                    prerelease: false,
+                    assets: vec![named_asset(
+                        "plugin.ncx",
+                        "glow-2.ncx",
+                        Some(sha256_digest(&pkg_v2)),
+                    )],
+                },
+                ReleaseSpec {
+                    tag: "v0.9.0".to_string(),
+                    draft: false,
+                    prerelease: false,
+                    assets: vec![named_asset(
+                        "plugin.ncx",
+                        "glow-broken.ncx",
+                        Some(sha256_digest(&broken)),
+                    )],
+                },
+            ],
+        )]),
+        assets: BTreeMap::from([
+            ("glow-1.ncx".to_string(), pkg_v1.clone()),
+            ("glow-2.ncx".to_string(), pkg_v2.clone()),
+            ("glow-broken.ncx".to_string(), broken),
+        ]),
+        ..RemoteState::default()
+    };
+    let (server, state) = start_remote(state);
+    let envs = [
+        (
+            "NINOCUT_GITHUB_API_BASE",
+            format!("{}/api", server.base_url()),
+        ),
+        (
+            "NINOCUT_GITHUB_RAW_BASE",
+            format!("{}/raw", server.base_url()),
+        ),
+        ("NINOCUT_PLUGIN_ROOT", plugin_root.display().to_string()),
+        ("NINOCUT_PLUGIN_CACHE", cache.display().to_string()),
+    ];
+    let refresh = run_command(&["plugin", "marketplace-refresh", "--json"], &envs);
+    assert!(refresh.status.success());
+
+    let install = run_command(
+        &["plugin", "marketplace-install", "glow", "--json"],
+        &envs,
+    );
+    assert!(
+        install.status.success(),
+        "ncx install failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&install.stdout),
+        String::from_utf8_lossy(&install.stderr)
+    );
+    let value = common::json(&install);
+    assert_eq!(value["command"], "plugin.marketplace-install");
+    let data = common::ok(&value);
+    assert_eq!(data["id"], "com.example.glow");
+    assert_eq!(data["version"], "1.1.0");
+    assert_eq!(data["tag"], "v1.1.0");
+    assert_eq!(data["asset"], "plugin.ncx");
+    assert_eq!(
+        data["repository"],
+        "https://github.com/acme/ninocut-glow"
+    );
+    assert_eq!(data["checksum"], ninocut_plugins::blake3_hex(&wasm_v2));
+    assert_eq!(data["enabled"], true);
+    assert_eq!(data["package"]["format"], "ninocut.ncx/v1");
+    assert_eq!(data["package"]["version"], "1.1.0");
+    assert_eq!(
+        data["package"]["checksum"],
+        ninocut_plugins::blake3_hex(&pkg_v2)
+    );
+    assert_eq!(
+        data["package"]["sha256"],
+        ninocut_plugins::sha256_hex(&pkg_v2)
+    );
+    let glow_dir = plugin_root.join("plugins").join("com.example.glow");
+    assert_eq!(
+        std::fs::read_to_string(glow_dir.join("SKILL.md")).unwrap(),
+        "# NCX CLI skill\n"
+    );
+
+    let disable = run_command(&["plugin", "disable", "com.example.glow", "--json"], &envs);
+    assert!(disable.status.success());
+    let update = run_command(
+        &[
+            "plugin",
+            "marketplace-update",
+            "com.example.glow",
+            "--version",
+            "v1.0.0",
+            "--json",
+        ],
+        &envs,
+    );
+    assert!(
+        update.status.success(),
+        "ncx update failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&update.stdout),
+        String::from_utf8_lossy(&update.stderr)
+    );
+    let value = common::json(&update);
+    assert_eq!(value["command"], "plugin.marketplace-update");
+    let data = common::ok(&value);
+    assert_eq!(data["version"], "1.0.0");
+    assert_eq!(data["tag"], "v1.0.0");
+    assert_eq!(data["asset"], "plugin.ncx");
+    assert_eq!(data["enabled"], false);
+    assert_eq!(data["package"]["version"], "1.0.0");
+    assert_eq!(
+        data["package"]["checksum"],
+        ninocut_plugins::blake3_hex(&pkg_v1)
+    );
+
+    // GitHub asset digest mismatch keeps the previous .ncx install intact.
+    state
+        .lock()
+        .unwrap()
+        .releases
+        .get_mut("acme/ninocut-glow")
+        .expect("releases")[1]
+        .assets[0]
+        .digest = Some(format!("sha256:{}", "00".repeat(32)));
+    let digest_failure = run_command(
+        &[
+            "plugin",
+            "marketplace-update",
+            "com.example.glow",
+            "--version",
+            "v1.1.0",
+            "--json",
+        ],
+        &envs,
+    );
+    assert!(!digest_failure.status.success());
+    let value = common::json(&digest_failure);
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["error"]["code"], "invalid_argument");
+    assert!(value["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("SHA-256 mismatch"));
+
+    // Malformed package bytes fail with a typed package error and roll back.
+    let broken_failure = run_command(
+        &[
+            "plugin",
+            "marketplace-update",
+            "com.example.glow",
+            "--version",
+            "v0.9.0",
+            "--json",
+        ],
+        &envs,
+    );
+    assert!(!broken_failure.status.success());
+    let value = common::json(&broken_failure);
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["error"]["code"], "invalid_argument");
+    assert!(value["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("invalid plugin package"));
+
+    let list = run_command(&["plugin", "list", "--json"], &envs);
+    let value = common::json(&list);
+    assert_eq!(value["data"][0]["version"], "1.0.0");
+    assert_eq!(value["data"][0]["enabled"], false);
+    assert_eq!(value["data"][0]["asset"], "plugin.ncx");
+    assert_eq!(value["data"][0]["package"]["version"], "1.0.0");
     let _ = std::fs::remove_dir_all(root);
 }

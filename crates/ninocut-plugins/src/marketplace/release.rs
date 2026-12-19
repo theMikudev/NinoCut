@@ -4,8 +4,12 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 
 use crate::manifest::PLUGIN_WASM_FILE;
+use crate::suite::validate_asset_filename;
 
 use super::MarketplaceError;
+
+/// Canonical native `.ncx` release asset name for single-effect plugins.
+pub const PLUGIN_NCX_FILE: &str = "plugin.ncx";
 
 /// Releases requested per GitHub API page.
 pub const RELEASES_PER_PAGE: u32 = 100;
@@ -50,6 +54,34 @@ impl PluginRelease {
     }
 }
 
+/// Deterministic single-effect release asset preference order:
+/// `plugin.ncx`, then `<id>.ncx` when that is a safe asset basename, then
+/// `plugin.wasm`. Existing `.wasm`-only releases resolve unchanged.
+pub(crate) fn single_release_asset_names(id: &str) -> Vec<String> {
+    let mut names = vec![PLUGIN_NCX_FILE.to_string()];
+    let id_asset = format!("{id}.ncx");
+    if id_asset.as_str() != PLUGIN_NCX_FILE && validate_asset_filename(&id_asset).is_ok() {
+        names.push(id_asset);
+    }
+    names.push(PLUGIN_WASM_FILE.to_string());
+    names
+}
+
+/// Expected release asset names for a single-effect repository manifest id.
+pub(crate) fn single_release_expected_assets(id: &str) -> std::collections::BTreeSet<String> {
+    single_release_asset_names(id).into_iter().collect()
+}
+
+/// Selects the deterministic installable asset for a single-effect release.
+pub(crate) fn select_single_release_asset<'a>(
+    release: &'a PluginRelease,
+    id: &str,
+) -> Option<&'a ReleaseAssetInfo> {
+    single_release_asset_names(id)
+        .iter()
+        .find_map(|name| release.asset_named(name))
+}
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct GitHubRelease {
     #[serde(default)]
@@ -83,9 +115,10 @@ struct ParsedRelease {
 /// from `expected_assets`, sorts by semver descending, and marks the highest
 /// stable release (or highest prerelease fallback) as latest.
 ///
-/// For a single-effect repository `expected_assets` contains only
-/// `plugin.wasm`. For a suite it contains every resolved suite asset name, so
-/// releases with at least one suite asset are listed.
+/// For a single-effect repository `expected_assets` contains `plugin.ncx`,
+/// optional safe `<id>.ncx`, and legacy `plugin.wasm`. For a suite it
+/// contains every resolved suite asset name (`.wasm` or `.ncx`), so releases
+/// with at least one expected asset are listed.
 pub(crate) fn build_releases(
     raw: Vec<GitHubRelease>,
     expected_assets: &std::collections::BTreeSet<String>,
@@ -202,8 +235,7 @@ pub(crate) fn select_release<'a>(
             .find(|release| release.latest)
             .ok_or_else(|| {
                 MarketplaceError::NotFound(
-                    "plugin has no installable releases (tags must match v<semver> and include plugin.wasm)"
-                        .to_string(),
+                    "plugin has no installable releases (tags must match v<semver> and include an installable plugin asset)".to_string(),
                 )
             })
     }

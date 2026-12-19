@@ -1077,6 +1077,18 @@ fn plugin_suite_documents_validate() {
         parsed.plugins[1].resolved_asset().expect("default asset"),
         "com.example.contrast.wasm"
     );
+    let mut ncx_suite = document.clone();
+    ncx_suite["plugins"][0]["asset"] = json!("glow.ncx");
+    validate("plugin-suite", &ncx_suite);
+    let mut minimal_ncx_suite = document.clone();
+    minimal_ncx_suite["plugins"][0]["asset"] = json!("a.ncx");
+    validate("plugin-suite", &minimal_ncx_suite);
+    let mut traversal_ncx = document.clone();
+    traversal_ncx["plugins"][0]["asset"] = json!("../escape.ncx");
+    assert!(validate_document("plugin-suite", &traversal_ncx).is_err());
+    let mut wrong_extension = document.clone();
+    wrong_extension["plugins"][0]["asset"] = json!("glow.ncx.exe");
+    assert!(validate_document("plugin-suite", &wrong_extension).is_err());
 }
 
 #[test]

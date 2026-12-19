@@ -351,7 +351,14 @@ impl PluginRegistry {
         self.update_ncx_package(&package)
     }
 
-    fn install_ncx_package(&self, package: &NcxPackage) -> PluginResult<InstalledPlugin> {
+    /// Validates and installs a native `.ncx` package atomically while
+    /// recording marketplace repository/asset provenance in `installed.json`.
+    pub fn install_ncx_package_with_provenance(
+        &self,
+        package: &NcxPackage,
+        repository: Option<&str>,
+        asset: Option<&str>,
+    ) -> PluginResult<InstalledPlugin> {
         let package_record = package_record(package);
         let tag = package.tag();
         self.install_package_full(
@@ -363,12 +370,20 @@ impl PluginRegistry {
             Some(&package_record),
             package.version(),
             Some(tag.as_str()),
-            None,
-            None,
+            repository,
+            asset,
         )
     }
 
-    fn update_ncx_package(&self, package: &NcxPackage) -> PluginResult<InstalledPlugin> {
+    /// Atomically replaces an installed plugin from a validated native `.ncx`
+    /// package, preserving its enabled state, updating marketplace
+    /// repository/asset provenance, and rolling back on failure.
+    pub fn update_ncx_package_with_provenance(
+        &self,
+        package: &NcxPackage,
+        repository: Option<&str>,
+        asset: Option<&str>,
+    ) -> PluginResult<InstalledPlugin> {
         let package_record = package_record(package);
         let tag = package.tag();
         self.update_package_full(
@@ -380,9 +395,17 @@ impl PluginRegistry {
             Some(&package_record),
             package.version(),
             Some(tag.as_str()),
-            None,
-            None,
+            repository,
+            asset,
         )
+    }
+
+    fn install_ncx_package(&self, package: &NcxPackage) -> PluginResult<InstalledPlugin> {
+        self.install_ncx_package_with_provenance(package, None, None)
+    }
+
+    fn update_ncx_package(&self, package: &NcxPackage) -> PluginResult<InstalledPlugin> {
+        self.update_ncx_package_with_provenance(package, None, None)
     }
 
     /// Installs prepared plugin bytes as a new installed plugin.

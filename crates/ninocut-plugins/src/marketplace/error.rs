@@ -12,6 +12,8 @@ pub enum MarketplaceError {
     Manifest(String),
     Invalid(String),
     InvalidWasm(String),
+    InvalidPackage(String),
+    IncompatiblePackage(String),
     NotFound(String),
     AlreadyInstalled(String),
     Ambiguous {
@@ -41,6 +43,8 @@ impl MarketplaceError {
             Self::Manifest(_) => "plugin.marketplace.manifest",
             Self::Invalid(_) => "plugin.marketplace.invalid",
             Self::InvalidWasm(_) => "plugin.marketplace.invalid_wasm",
+            Self::InvalidPackage(_) => "plugin.marketplace.invalid_package",
+            Self::IncompatiblePackage(_) => "plugin.marketplace.incompatible_package",
             Self::NotFound(_) => "plugin.marketplace.not_found",
             Self::AlreadyInstalled(_) => "plugin.marketplace.already_installed",
             Self::Ambiguous { .. } => "plugin.marketplace.ambiguous",
@@ -62,6 +66,10 @@ impl fmt::Display for MarketplaceError {
             Self::Manifest(message) => write!(formatter, "invalid plugin metadata: {message}"),
             Self::Invalid(message) => formatter.write_str(message),
             Self::InvalidWasm(message) => write!(formatter, "invalid plugin.wasm: {message}"),
+            Self::InvalidPackage(message) => write!(formatter, "invalid plugin package: {message}"),
+            Self::IncompatiblePackage(message) => {
+                write!(formatter, "incompatible plugin package: {message}")
+            }
             Self::NotFound(message) => formatter.write_str(message),
             Self::AlreadyInstalled(id) => write!(formatter, "plugin `{id}` is already installed"),
             Self::Ambiguous {
@@ -108,7 +116,7 @@ impl From<PluginError> for MarketplaceError {
                 Self::UnsafePath(message)
             }
             PluginError::PackageLimit(message) => Self::ResourceLimit(message),
-            PluginError::IncompatiblePackage(message) => Self::Unsupported(message),
+            PluginError::IncompatiblePackage(message) => Self::IncompatiblePackage(message),
         }
     }
 }

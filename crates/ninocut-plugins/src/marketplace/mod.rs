@@ -28,7 +28,7 @@ pub use index::{
 };
 pub use release::{
     PluginRelease, ReleaseAssetInfo, MAX_RELEASES, MAX_RELEASE_API_BYTES, MAX_RELEASE_PAGES,
-    RELEASES_PER_PAGE,
+    PLUGIN_NCX_FILE, RELEASES_PER_PAGE,
 };
 pub use schedule::{
     floor_hour_unix, next_check_from_latest_run, next_local_check_unix, next_top_of_hour_unix,
