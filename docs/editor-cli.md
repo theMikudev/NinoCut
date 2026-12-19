@@ -502,6 +502,13 @@ pivot:
   its gradient (for example `--fill` plus a fill-gradient flag) is an error.
   The `--clear-*` flags remain available to remove a slot explicitly.
 - Gradients require `2..=256` stops with non-decreasing positions in `0..=1`.
+- **Stop alpha and interpolation:** gradient stop colors honor per-stop alpha
+  (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, or JSON `{r,g,b,a}`), so
+  `#2e6bff@0` -> `#2e6bff00@1` fades to transparent. Stops interpolate
+  premultiplied in linear light on both CPU and GPU (visible RGB is not
+  darkened as alpha approaches zero), and PNG output preserves the resulting
+  alpha. Opaque stops render one continuous gradient across the whole shape
+  with no center seam.
 
 ### Kind properties
 

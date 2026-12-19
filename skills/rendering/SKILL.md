@@ -153,7 +153,8 @@ catch unsupported format/flag/audio combinations without trial and error.
   when no hardware adapter exists. Local runs without an adapter skip GPU
   runtime tests when the variable is unset.
 - Rendered: groups, rects/rounded corners, ellipses, vector paths, images,
-  text, native linear/radial gradients, node masks, sibling track mattes
+  text, native linear/radial gradients (premultiplied linear interpolation
+  honoring per-stop alpha on CPU and GPU), node masks, sibling track mattes
   (alpha/luma/inverted; masks then matte then effects; matte layer stays a
   normal sibling), static HTML
   backgrounds/text, transforms, opacity, blend modes, blur/shadow/glow/color
