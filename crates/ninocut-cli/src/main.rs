@@ -31,7 +31,7 @@ use sha2::{Digest, Sha256};
 
 use cli::{
     AiCommand, CheckpointCommand, Cli, CodecCommand, Command, FontCommand, PluginCommand,
-    ProjectCommand, RenderCommand, SessionCommand, TextCommand,
+    PrecompCommand, ProjectCommand, RenderCommand, SessionCommand, TextCommand,
 };
 use ninocut_core::{
     default_install_root, BuildInfo, ErrorCode, ErrorInfo, FrameRate, NodeId, PRODUCT_NAME,
@@ -367,6 +367,7 @@ fn dispatch(
         Command::Text { command } => dispatch_text(command, output),
         Command::Project { command } => dispatch_project(command, session_id, output),
         Command::Node { command } => editor::dispatch_node(command, session_id, output),
+        Command::Precomp { command } => editor::dispatch_precomp(command, session_id, output),
         Command::Asset { command } => editor::dispatch_asset(command, session_id, output),
         Command::Animation { command } => editor::dispatch_animation(command, session_id, output),
         Command::Timeline { command } => editor::dispatch_timeline(command, session_id, output),
@@ -849,6 +850,11 @@ fn capabilities() -> Vec<Capability> {
         "node.mask.update",
         "node.mask.remove",
         "node.mask.list",
+        "precomp.create",
+        "precomp.update",
+        "precomp.remove",
+        "precomp.list",
+        "precomp.show",
         "asset.list",
         "asset.import",
         "asset.remove",

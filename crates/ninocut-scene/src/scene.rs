@@ -3,13 +3,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ninocut_anim::{AnimationClip, AnimationSample, ClipId};
-use ninocut_core::{AssetId, Color, NodeId, Rect, Time};
+use ninocut_core::{AssetId, Color, NodeId, PrecompId, Rect, Time};
 use serde::{Deserialize, Serialize};
 
 use crate::geometry::Affine2;
+use crate::graph;
+use crate::precomp::MAX_PRECOMP_DEPTH;
 use crate::snapshot::SceneSnapshot;
 use crate::validate;
-use crate::{AssetReference, ContentHash, Node, SceneError};
+use crate::{AssetReference, ContentHash, Node, NodeKind, PrecompDefinition, SceneError};
 
 /// Stable schema identifier written into every scene document.
 pub const SCENE_SCHEMA: &str = "ninocut.scene/v1";
@@ -36,6 +38,9 @@ pub struct Scene {
     roots: Vec<NodeId>,
     #[serde(default, with = "crate::unique_map")]
     animations: BTreeMap<NodeId, Vec<AnimationClip>>,
+    /// Reusable precomposition definitions keyed by stable ID; omitted when empty.
+    #[serde(default, with = "crate::unique_map", skip_serializing_if = "BTreeMap::is_empty")]
+    precomps: BTreeMap<PrecompId, PrecompDefinition>,
 }
 
 impl Default for Scene {
@@ -49,6 +54,7 @@ impl Default for Scene {
             nodes: BTreeMap::new(),
             roots: Vec::new(),
             animations: BTreeMap::new(),
+            precomps: BTreeMap::new(),
         }
     }
 }
@@ -111,6 +117,125 @@ impl Scene {
     }
 
     #[must_use]
+    pub fn precomp(&self, id: &PrecompId) -> Option<&PrecompDefinition> {
+        self.precomps.get(id)
+    }
+
+    pub fn precomps(&self) -> impl Iterator<Item = (&PrecompId, &PrecompDefinition)> {
+        self.precomps.iter()
+    }
+
+    #[must_use]
+    pub fn precomp_count(&self) -> usize {
+        self.precomps.len()
+    }
+
+    /// Add a reusable precomposition definition transactionally.
+    pub fn add_precomp(
+        &mut self,
+        id: PrecompId,
+        definition: PrecompDefinition,
+    ) -> Result<(), SceneError> {
+        PrecompId::new(id.as_str()).map_err(|error| SceneError::InvalidPrecomp {
+            id: id.clone(),
+            reason: error.to_string(),
+        })?;
+        if self.precomps.contains_key(&id) {
+            return Err(SceneError::DuplicatePrecomp { id });
+        }
+        let backup = self.precomps.clone();
+        self.precomps.insert(id, definition);
+        if let Err(error) = self.validate() {
+            self.precomps = backup;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Transactionally update a precomposition definition. On failure the
+    /// scene is restored unchanged.
+    pub fn update_precomp<F>(&mut self, id: &PrecompId, update: F) -> Result<(), SceneError>
+    where
+        F: FnOnce(&mut PrecompDefinition) -> Result<(), SceneError>,
+    {
+        let current = self
+            .precomps
+            .get(id)
+            .cloned()
+            .ok_or_else(|| SceneError::MissingPrecomp { id: id.clone() })?;
+        let mut updated = current;
+        update(&mut updated)?;
+        let previous = self.precomps.insert(id.clone(), updated);
+        if let Err(error) = self.validate() {
+            match previous {
+                Some(previous) => {
+                    self.precomps.insert(id.clone(), previous);
+                }
+                None => {
+                    self.precomps.remove(id);
+                }
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Remove a precomposition definition that is no longer referenced.
+    pub fn remove_precomp(&mut self, id: &PrecompId) -> Result<PrecompDefinition, SceneError> {
+        if !self.precomps.contains_key(id) {
+            return Err(SceneError::MissingPrecomp { id: id.clone() });
+        }
+        let used_by_node = self.nodes.values().any(|node| {
+            matches!(&node.kind, NodeKind::Precomp { precomp, .. } if precomp == id)
+        });
+        let used_by_definition = self.precomps.iter().any(|(other, definition)| {
+            other != id && definition.references_precomp(id)
+        });
+        if used_by_node || used_by_definition {
+            return Err(SceneError::PrecompInUse { id: id.clone() });
+        }
+        match self.precomps.remove(id) {
+            Some(definition) => Ok(definition),
+            None => Err(SceneError::MissingPrecomp { id: id.clone() }),
+        }
+    }
+
+    /// Replace the complete precomposition map transactionally; used by
+    /// import/tile helpers to copy definitions between scenes.
+    pub fn set_precomps(
+        &mut self,
+        precomps: BTreeMap<PrecompId, PrecompDefinition>,
+    ) -> Result<(), SceneError> {
+        let backup = std::mem::replace(&mut self.precomps, precomps);
+        if let Err(error) = self.validate() {
+            self.precomps = backup;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Scene-aware local bounds of a node. Precomposition instances resolve
+    /// their canvas extent from the referenced definition.
+    #[must_use]
+    pub fn node_local_bounds(&self, node: &Node) -> Rect {
+        match &node.kind {
+            NodeKind::Precomp { precomp, .. } => {
+                let intrinsic = match self.precomps.get(precomp) {
+                    Some(definition) => Rect::new(
+                        0.0,
+                        0.0,
+                        definition.width.max(0.0),
+                        definition.height.max(0.0),
+                    ),
+                    None => Rect::new(0.0, 0.0, 0.0, 0.0),
+                };
+                node.local_bounds_for_intrinsic(intrinsic)
+            }
+            _ => node.local_bounds(),
+        }
+    }
+
+    #[must_use]
     pub fn node(&self, id: &NodeId) -> Option<&Node> {
         self.nodes.get(id)
     }
@@ -146,111 +271,76 @@ impl Scene {
         validate::dimension(self.height, "scene height")?;
         validate::color(self.background, "scene background")?;
 
-        for (key, node) in &self.nodes {
-            if key != &node.id {
-                return Err(SceneError::NodeIdMismatch {
-                    key: key.clone(),
-                    node: node.id.clone(),
-                });
-            }
-            NodeId::new(key.as_str()).map_err(|error| SceneError::InvalidNode {
+        graph::validate_graph(&self.nodes, &self.roots, &self.animations)?;
+        for (key, definition) in &self.precomps {
+            PrecompId::new(key.as_str()).map_err(|error| SceneError::InvalidPrecomp {
                 id: key.clone(),
                 reason: error.to_string(),
             })?;
-            node.validate()?;
+            definition.validate()?;
         }
+        self.validate_precomp_references()?;
+        Ok(())
+    }
 
-        let mut root_set = BTreeSet::new();
-        for root in &self.roots {
-            if !root_set.insert(root.clone()) {
-                return Err(SceneError::DuplicateRoot { id: root.clone() });
-            }
-            let node = self
-                .nodes
-                .get(root)
-                .ok_or_else(|| SceneError::MissingNode { id: root.clone() })?;
-            if let Some(parent) = &node.parent {
-                return Err(SceneError::RootHasParent {
-                    id: root.clone(),
-                    parent: parent.clone(),
-                });
-            }
-        }
-
-        let mut child_set = BTreeSet::new();
-        for (id, node) in &self.nodes {
-            for child in &node.children {
-                let child_node = self
-                    .nodes
-                    .get(child)
-                    .ok_or_else(|| SceneError::MissingNode { id: child.clone() })?;
-                if !child_set.insert(child.clone()) {
-                    return Err(SceneError::DuplicateChild {
-                        parent: id.clone(),
-                        id: child.clone(),
-                    });
-                }
-                if child_node.parent.as_ref() != Some(id) {
-                    return Err(SceneError::ParentMismatch {
-                        id: child.clone(),
-                        expected: Some(id.clone()),
-                        found: child_node.parent.clone(),
-                    });
+    fn validate_precomp_references(&self) -> Result<(), SceneError> {
+        for node in self.nodes.values() {
+            if let NodeKind::Precomp { precomp, .. } = &node.kind {
+                if !self.precomps.contains_key(precomp) {
+                    return Err(SceneError::MissingPrecomp { id: precomp.clone() });
                 }
             }
         }
-
-        for (id, node) in &self.nodes {
-            match &node.parent {
-                Some(parent) => {
-                    if !self.nodes.contains_key(parent) {
-                        return Err(SceneError::MissingParent {
-                            id: id.clone(),
-                            parent: parent.clone(),
-                        });
-                    }
-                    if !child_set.contains(id) {
-                        return Err(SceneError::UnlistedChild {
-                            parent: parent.clone(),
-                            id: id.clone(),
-                        });
-                    }
-                }
-                None => {
-                    if !root_set.contains(id) {
-                        return Err(SceneError::NodeNotRoot { id: id.clone() });
+        for definition in self.precomps.values() {
+            for node in definition.nodes.values() {
+                if let NodeKind::Precomp { precomp, .. } = &node.kind {
+                    if !self.precomps.contains_key(precomp) {
+                        return Err(SceneError::MissingPrecomp { id: precomp.clone() });
                     }
                 }
             }
         }
-
-        let visited: BTreeSet<NodeId> = self.preorder().into_iter().collect();
-        if visited.len() != self.nodes.len() {
-            for id in self.nodes.keys() {
-                if !visited.contains(id) {
-                    return Err(SceneError::Cycle { id: id.clone() });
-                }
-            }
-        }
-
-        for (node_id, clips) in &self.animations {
-            if !self.nodes.contains_key(node_id) {
-                return Err(SceneError::MissingNode {
-                    id: node_id.clone(),
-                });
-            }
-            let mut clip_ids = BTreeSet::new();
-            for clip in clips {
-                clip.validate()?;
-                if !clip_ids.insert(clip.id.clone()) {
-                    return Err(SceneError::DuplicateAnimation {
-                        node: node_id.clone(),
-                        clip: clip.id.clone(),
-                    });
-                }
-            }
+        let mut state: BTreeMap<PrecompId, u8> = BTreeMap::new();
+        let mut heights: BTreeMap<PrecompId, usize> = BTreeMap::new();
+        let ids: Vec<PrecompId> = self.precomps.keys().cloned().collect();
+        for id in &ids {
+            self.validate_precomp_tree(id, &mut state, &mut heights)?;
         }
         Ok(())
+    }
+
+    fn validate_precomp_tree(
+        &self,
+        id: &PrecompId,
+        state: &mut BTreeMap<PrecompId, u8>,
+        heights: &mut BTreeMap<PrecompId, usize>,
+    ) -> Result<usize, SceneError> {
+        match state.get(id).copied().unwrap_or(0) {
+            1 => return Err(SceneError::PrecompCycle { id: id.clone() }),
+            2 => return Ok(heights.get(id).copied().unwrap_or(1)),
+            _ => {}
+        }
+        state.insert(id.clone(), 1);
+        let Some(definition) = self.precomps.get(id) else {
+            return Err(SceneError::MissingPrecomp { id: id.clone() });
+        };
+        let mut child_height = 0usize;
+        for node in definition.nodes.values() {
+            if let NodeKind::Precomp { precomp, .. } = &node.kind {
+                let height = self.validate_precomp_tree(precomp, state, heights)?;
+                child_height = child_height.max(height);
+            }
+        }
+        let height = child_height.saturating_add(1);
+        if height > MAX_PRECOMP_DEPTH {
+            return Err(SceneError::PrecompDepthExceeded {
+                id: id.clone(),
+                limit: MAX_PRECOMP_DEPTH,
+            });
+        }
+        state.insert(id.clone(), 2);
+        heights.insert(id.clone(), height);
+        Ok(height)
     }
 
     /// Add a single leaf node. Parents are attached by naming an existing node.
@@ -516,7 +606,7 @@ impl Scene {
                 .get(node_id)
                 .copied()
                 .unwrap_or(Affine2::IDENTITY);
-            let local = node.local_bounds();
+            let local = self.node_local_bounds(node);
             let mut current = if local.is_empty() {
                 None
             } else {
@@ -570,7 +660,7 @@ impl Scene {
                 .copied()
                 .unwrap_or(Affine2::IDENTITY);
             let visible = visibility.get(node_id).copied().unwrap_or(false);
-            let local = node.local_bounds();
+            let local = self.node_local_bounds(node);
             let mut current = if visible && !local.is_empty() {
                 Some(world.transform_rect(local))
             } else {
@@ -642,7 +732,23 @@ impl Scene {
                     node: id,
                     asset: asset.clone(),
                     usage,
+                    precomp: None,
                 });
+            }
+        }
+        for (precomp_id, definition) in &self.precomps {
+            for id in definition.preorder() {
+                let Some(node) = definition.node(&id) else {
+                    continue;
+                };
+                if let (Some(asset), Some(usage)) = (node.kind.asset(), node.kind.asset_usage()) {
+                    references.push(AssetReference {
+                        node: id,
+                        asset: asset.clone(),
+                        usage,
+                        precomp: Some(precomp_id.clone()),
+                    });
+                }
             }
         }
         references

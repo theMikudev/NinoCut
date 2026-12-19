@@ -40,3 +40,4 @@ current design; superseding records must reference the one they replace.
 | 0037 | GPU renderer plugin-effect path (bounded scratch readback/upload around host call) |
 | 0038 | Optional Windows Media Foundation H.264/HEVC hardware codec backend (probe/dispatch/fallback; target-specific) |
 | 0039 | M31 remaining gaps: vec4 plugin keyframes, GPU triangles_culled, HE-AAC v1 M4A/MP4, 10 GiB metadata limit, post-release soak/auto-issue and periodic GitHub checks |
+| 0040 | Reusable precompositions (precomps): definitions, instances, rational time mapping, isolation groups, CLI/schema |

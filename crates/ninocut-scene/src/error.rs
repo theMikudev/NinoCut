@@ -3,7 +3,7 @@
 use std::fmt;
 
 use ninocut_anim::{AnimError, ClipId};
-use ninocut_core::NodeId;
+use ninocut_core::{NodeId, PrecompId};
 
 use crate::ContentHash;
 
@@ -63,6 +63,26 @@ pub enum SceneError {
     Cycle {
         id: NodeId,
     },
+    MissingPrecomp {
+        id: PrecompId,
+    },
+    DuplicatePrecomp {
+        id: PrecompId,
+    },
+    PrecompInUse {
+        id: PrecompId,
+    },
+    PrecompCycle {
+        id: PrecompId,
+    },
+    PrecompDepthExceeded {
+        id: PrecompId,
+        limit: usize,
+    },
+    InvalidPrecomp {
+        id: PrecompId,
+        reason: String,
+    },
     NodeAlreadyExists {
         id: NodeId,
     },
@@ -116,6 +136,12 @@ impl SceneError {
             Self::UnlistedChild { .. } => "unlisted_child",
             Self::NodeNotRoot { .. } => "node_not_root",
             Self::Cycle { .. } => "cycle",
+            Self::MissingPrecomp { .. } => "missing_precomp",
+            Self::DuplicatePrecomp { .. } => "duplicate_precomp",
+            Self::PrecompInUse { .. } => "precomp_in_use",
+            Self::PrecompCycle { .. } => "precomp_cycle",
+            Self::PrecompDepthExceeded { .. } => "precomp_depth_exceeded",
+            Self::InvalidPrecomp { .. } => "invalid_precomp",
             Self::NodeAlreadyExists { .. } => "node_already_exists",
             Self::NodeHasChildren { .. } => "node_has_children",
             Self::InvalidIndex { .. } => "invalid_index",
@@ -176,6 +202,25 @@ impl fmt::Display for SceneError {
                 write!(formatter, "parentless node '{id}' is missing from the root list")
             }
             Self::Cycle { id } => write!(formatter, "node '{id}' is part of a hierarchy cycle"),
+            Self::MissingPrecomp { id } => {
+                write!(formatter, "precomposition '{id}' does not exist")
+            }
+            Self::DuplicatePrecomp { id } => {
+                write!(formatter, "precomposition '{id}' already exists")
+            }
+            Self::PrecompInUse { id } => {
+                write!(formatter, "precomposition '{id}' is still referenced by scene content")
+            }
+            Self::PrecompCycle { id } => {
+                write!(formatter, "precomposition '{id}' is part of a nesting cycle")
+            }
+            Self::PrecompDepthExceeded { id, limit } => write!(
+                formatter,
+                "precomposition '{id}' exceeds the maximum nesting depth of {limit}"
+            ),
+            Self::InvalidPrecomp { id, reason } => {
+                write!(formatter, "invalid precomposition '{id}': {reason}")
+            }
             Self::NodeAlreadyExists { id } => write!(formatter, "node '{id}' already exists"),
             Self::NodeHasChildren { id } => write!(
                 formatter,

@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use ninocut_core::{AssetId, BlendMode, Color, NodeId, Rect, Time, Transform, Vec2};
+use ninocut_core::{AssetId, BlendMode, Color, NodeId, PrecompId, Rect, Time, Transform, Vec2};
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -10,6 +10,7 @@ use crate::asset::AssetUsage;
 use crate::gradient::{Gradient, StrokeGradient};
 use crate::mask::{Mask, MAX_MASKS_PER_NODE};
 use crate::path::{flatten_path, validate_path, PathCommand, PathFillRule};
+use crate::precomp::TimeRemap;
 use crate::validate;
 use crate::SceneError;
 
@@ -601,10 +602,26 @@ pub enum NodeKind {
         #[serde(default)]
         fill_rule: PathFillRule,
     },
+    Precomp {
+        precomp: PrecompId,
+        #[serde(default = "zero_time")]
+        time_offset: Time,
+        #[serde(default = "default_time_scale")]
+        time_scale: Time,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time_remap: Option<TimeRemap>,
+    },
 }
 
 const fn default_speed() -> f32 {
     1.0
+}
+
+const fn default_time_scale() -> Time {
+    Time {
+        numerator: 1,
+        denominator: 1,
+    }
 }
 
 const fn default_volume() -> f32 {
@@ -695,6 +712,18 @@ impl NodeKind {
         }
     }
 
+    /// Build a precomposition instance referencing `precomp` with identity
+    /// timing (zero offset, unit scale, no remap).
+    #[must_use]
+    pub fn precomp(precomp: PrecompId) -> Self {
+        Self::Precomp {
+            precomp,
+            time_offset: Time::ZERO,
+            time_scale: default_time_scale(),
+            time_remap: None,
+        }
+    }
+
     /// Build a closed polygon path from points (a star is just a polygon
     /// point list). Returns a path with a move plus line commands and close.
     #[must_use]
@@ -727,6 +756,7 @@ impl NodeKind {
             Self::Html { .. } => "html",
             Self::Mesh3D { .. } => "mesh3d",
             Self::Path { .. } => "path",
+            Self::Precomp { .. } => "precomp",
         }
     }
 
@@ -823,6 +853,26 @@ impl NodeKind {
                 Ok(())
             }
             Self::Path { commands, .. } => validate_path(commands, id),
+            Self::Precomp {
+                precomp,
+                time_offset,
+                time_scale,
+                time_remap,
+            } => {
+                PrecompId::new(precomp.as_str()).map_err(|error| SceneError::InvalidNode {
+                    id: id.clone(),
+                    reason: format!("invalid precomp id '{precomp}': {error}"),
+                })?;
+                validate::time(*time_offset, id, "precomp time_offset")?;
+                validate::time(*time_scale, id, "precomp time_scale")?;
+                if let Some(remap) = time_remap {
+                    remap.validate().map_err(|reason| SceneError::InvalidNode {
+                        id: id.clone(),
+                        reason: format!("precomp time_remap: {reason}"),
+                    })?;
+                }
+                Ok(())
+            }
         }
     }
 
@@ -851,6 +901,7 @@ impl NodeKind {
                     .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
                 Vec2::new(bounds.width, bounds.height)
             }
+            Self::Precomp { .. } => Vec2::ZERO,
         }
     }
 
@@ -1099,6 +1150,23 @@ impl Node {
     #[must_use]
     pub fn local_bounds(&self) -> Rect {
         self.local_bounds_for_anchor(self.transform.anchor)
+    }
+
+    /// Axis-aligned content bounds for a supplied intrinsic content rect.
+    /// Scene-aware callers use this to resolve precomposition instance
+    /// bounds from the referenced definition's canvas size.
+    #[must_use]
+    pub fn local_bounds_for_intrinsic(&self, intrinsic: Rect) -> Rect {
+        let (origin_x, origin_y) = match self.anchor_mode {
+            AnchorMode::Legacy => (intrinsic.x, intrinsic.y),
+            AnchorMode::Pivot => (0.0, 0.0),
+        };
+        Rect::new(
+            origin_x - self.transform.anchor.x * intrinsic.width,
+            origin_y - self.transform.anchor.y * intrinsic.height,
+            intrinsic.width,
+            intrinsic.height,
+        )
     }
 }
 

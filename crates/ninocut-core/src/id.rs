@@ -102,6 +102,7 @@ macro_rules! string_id {
 
 string_id!(NodeId, "node id");
 string_id!(AssetId, "asset id");
+string_id!(PrecompId, "precomp id");
 
 #[cfg(test)]
 mod tests {

@@ -100,6 +100,7 @@ fn project_info_value(
         "background_hex": color_hex(project.scene.background()),
         "metadata": project.scene.metadata(),
         "nodes": project.scene.node_count(),
+        "precomps": project.scene.precomp_count(),
         "roots": project.scene.roots().iter().map(ToString::to_string).collect::<Vec<_>>(),
         "masks": project.scene.nodes().map(|node| node.masks.len()).sum::<usize>(),
         "assets": project.assets.len(),
@@ -447,18 +448,29 @@ pub fn validate(
         }
         for reference in project.scene.asset_references() {
             if !project.assets.contains_key(&reference.asset) {
-                diagnostics.push(diagnostic(
-                    "error",
-                    "missing_asset_mapping",
-                    format!(
+                let mut data = vec![
+                    ("asset", json!(reference.asset.to_string())),
+                    ("node", json!(reference.node.to_string())),
+                    ("usage", json!(reference.usage)),
+                ];
+                if let Some(precomp) = &reference.precomp {
+                    data.push(("precomp", json!(precomp.to_string())));
+                }
+                let message = match &reference.precomp {
+                    Some(precomp) => format!(
+                        "precomp `{precomp}` node `{}` references unmapped asset `{}`",
+                        reference.node, reference.asset
+                    ),
+                    None => format!(
                         "node `{}` references unmapped asset `{}`",
                         reference.node, reference.asset
                     ),
-                    &[
-                        ("asset", json!(reference.asset.to_string())),
-                        ("node", json!(reference.node.to_string())),
-                        ("usage", json!(reference.usage)),
-                    ],
+                };
+                diagnostics.push(diagnostic(
+                    "error",
+                    "missing_asset_mapping",
+                    message,
+                    &data,
                 ));
             }
         }

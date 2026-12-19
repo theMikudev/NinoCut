@@ -9,10 +9,12 @@ mod asset;
 mod error;
 mod geometry;
 mod gradient;
+mod graph;
 mod hash;
 mod mask;
 mod node;
 mod path;
+mod precomp;
 mod scene;
 mod snapshot;
 pub(crate) mod unique_map;
@@ -35,6 +37,10 @@ pub use node::{
 pub use path::{
     flatten_path, FlattenedPath, PathCommand, PathContour, PathFillRule, MAX_PATH_COMMANDS,
     PATH_CUBIC_SEGMENTS,
+};
+pub use precomp::{
+    precomp_local_time, scope_node_id, PrecompDefinition, TimeRemap, TimeRemapKeyframe,
+    MAX_PRECOMP_DEPTH, MAX_TIME_REMAP_KEYFRAMES,
 };
 pub use scene::{Metadata, Scene, SCENE_SCHEMA};
 pub use snapshot::{SceneSnapshot, SNAPSHOT_SCHEMA};

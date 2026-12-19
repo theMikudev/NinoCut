@@ -9,8 +9,8 @@ use ninocut_anim::{
     Transition, TransitionKind,
 };
 use ninocut_core::{
-    AssetId, BlendMode, Color, ErrorCode, ErrorInfo, FrameRate, NodeId, Time, Transform, Vec2,
-    Vec3, Vec4, CLI_SCHEMA, VERSION,
+    AssetId, BlendMode, Color, ErrorCode, ErrorInfo, FrameRate, NodeId, PrecompId, Time,
+    Transform, Vec2, Vec3, Vec4, CLI_SCHEMA, VERSION,
 };
 use ninocut_engine::{InteractionState, Project};
 use ninocut_plugins::{
@@ -19,7 +19,8 @@ use ninocut_plugins::{
 };
 use ninocut_scene::{
     AnchorMode, CornerRadii, Effect, Gradient, GradientStop, ImageFit, Mask, MaskId, MaskShape,
-    Node, NodeKind, PathCommand, PathFillRule, Scene, Stroke, TextAlign, TextStyle, TextBoxSize,
+    Node, NodeKind, PathCommand, PathFillRule, PrecompDefinition, Scene, Stroke, TextAlign,
+    TextStyle, TextBoxSize, TimeRemap, TimeRemapKeyframe,
 };
 use ninocut_schemas::{schema_for, validate_document, SchemaError};
 use serde_json::{json, Value};
@@ -290,6 +291,57 @@ fn fixture_scene() -> Scene {
         )
     });
     scene.add_node(path).expect("path");
+
+    let mut badge_definition =
+        PrecompDefinition::new(320.0, 180.0, Color::TRANSPARENT).expect("precomp definition");
+    badge_definition.name = "Badge".to_string();
+    let mut badge_rect = Node::rect(node_id("badge-rect"), Vec2::new(160.0, 90.0));
+    badge_rect.material.fill = Some(Color::WHITE);
+    badge_definition.add_node(badge_rect).expect("badge rect");
+    let mut badge_clip =
+        AnimationClip::new(clip_id("badge-fade"), "Badge Fade", time(1, 1)).expect("badge clip");
+    badge_clip
+        .add_channel(
+            AnimationChannel::new(
+                PropertyPath::Opacity,
+                vec![
+                    Keyframe::new(time(0, 1), AnimValue::scalar(0.0)),
+                    Keyframe::new(time(1, 1), AnimValue::scalar(1.0)),
+                ],
+            )
+            .expect("badge opacity"),
+        )
+        .expect("badge channel");
+    badge_definition
+        .attach_animation(&node_id("badge-rect"), badge_clip)
+        .expect("badge animation");
+    scene
+        .add_precomp(PrecompId::new("badge").expect("precomp id"), badge_definition)
+        .expect("precomp definition");
+    let precomp_id = PrecompId::new("badge").expect("precomp id");
+    let mut precomp_instance = Node::new(
+        node_id("precomp"),
+        NodeKind::Precomp {
+            precomp: precomp_id,
+            time_offset: time(1, 2),
+            time_scale: time(2, 1),
+            time_remap: Some(TimeRemap {
+                keyframes: vec![
+                    TimeRemapKeyframe {
+                        at: time(0, 1),
+                        value: time(0, 1),
+                    },
+                    TimeRemapKeyframe {
+                        at: time(1, 1),
+                        value: time(1, 2),
+                    },
+                ],
+            }),
+        },
+    );
+    precomp_instance.parent = Some(node_id("root"));
+    precomp_instance.effects.push(Effect::Blur { radius: 1.0 });
+    scene.add_node(precomp_instance).expect("precomp");
 
     let mut clip =
         AnimationClip::new(clip_id("fade"), "Fade", time(2, 1)).expect("clip");
@@ -743,7 +795,8 @@ fn scene_documents_with_every_node_kind_validate() {
     assert_eq!(
         kinds,
         BTreeSet::from([
-            "ellipse", "group", "html", "image", "mesh3d", "path", "rect", "text", "video"
+            "ellipse", "group", "html", "image", "mesh3d", "path", "precomp", "rect", "text",
+            "video"
         ])
     );
     assert!(document["animations"]
@@ -1447,4 +1500,105 @@ fn negative_documents_are_rejected_for_every_schema() {
             "{schema} returned non-document error for {label}: {error}"
         );
     }
+}
+
+#[test]
+fn m34_precomp_scene_fields_validate_and_reject_bad_shapes() {
+    let scene = fixture_scene();
+    let document: Value =
+        serde_json::from_str(&scene.to_json().expect("scene JSON")).expect("scene value");
+    validate("scene", &document);
+    assert_eq!(document["nodes"]["precomp"]["kind"], "precomp");
+    assert_eq!(document["nodes"]["precomp"]["precomp"], "badge");
+    assert_eq!(
+        document["nodes"]["precomp"]["time_remap"]["keyframes"][0]["value"],
+        json!({"numerator": 0, "denominator": 1})
+    );
+    assert_eq!(document["precomps"]["badge"]["nodes"]["badge-rect"]["kind"], "rect");
+    assert_eq!(
+        document["precomps"]["badge"]["animations"]["badge-rect"][0]["id"],
+        "badge-fade"
+    );
+    // Minimal scenes still omit precomps entirely.
+    let minimal = Scene::default();
+    let minimal_document: Value =
+        serde_json::from_str(&minimal.to_json().expect("minimal JSON")).expect("minimal value");
+    validate("scene", &minimal_document);
+    assert!(minimal_document.get("precomps").is_none());
+
+    // The embedded copies in project and checkpoint schemas accept the same scene.
+    let checkpoint = json!({
+        "schema": "ninocut.checkpoint/v1",
+        "id": "precomp-checkpoint",
+        "label": "precomp",
+        "created": 1_766_000_000u64,
+        "snapshot": serde_json::to_value(scene.snapshot().expect("snapshot")).expect("snapshot"),
+    });
+    validate("checkpoint", &checkpoint);
+
+    let mut bad_extra = document.clone();
+    bad_extra["precomps"]["badge"]["extra"] = json!(true);
+    assert!(validate_document("scene", &bad_extra).is_err());
+
+    let mut bad_missing_nodes = document.clone();
+    bad_missing_nodes["precomps"]["badge"]
+        .as_object_mut()
+        .expect("definition")
+        .remove("nodes");
+    assert!(validate_document("scene", &bad_missing_nodes).is_err());
+
+    let mut bad_empty_remap = document.clone();
+    bad_empty_remap["nodes"]["precomp"]["time_remap"]["keyframes"] = json!([]);
+    assert!(validate_document("scene", &bad_empty_remap).is_err());
+
+    let mut bad_remap_key = document.clone();
+    bad_remap_key["nodes"]["precomp"]["time_remap"]["keyframes"][0]["at"] =
+        json!({"numerator": 0, "denominator": 0});
+    assert!(validate_document("scene", &bad_remap_key).is_err());
+
+    let mut out_of_order_remap = document.clone();
+    let keyframes = out_of_order_remap["nodes"]["precomp"]["time_remap"]["keyframes"]
+        .as_array_mut()
+        .expect("keyframes");
+    keyframes.swap(0, 1);
+    validate("scene", &out_of_order_remap);
+
+    let mut bad_instance_missing_source = document.clone();
+    bad_instance_missing_source["nodes"]["precomp"]
+        .as_object_mut()
+        .expect("precomp node")
+        .remove("precomp");
+    assert!(validate_document("scene", &bad_instance_missing_source).is_err());
+
+    let mut bad_instance_scale = document.clone();
+    bad_instance_scale["nodes"]["precomp"]["time_scale"] =
+        json!({"numerator": 1, "denominator": 0});
+    assert!(validate_document("scene", &bad_instance_scale).is_err());
+
+    let mut bad_precomp_id = document.clone();
+    bad_precomp_id["nodes"]["precomp"]["precomp"] = json!("../escape");
+    assert!(validate_document("scene", &bad_precomp_id).is_err());
+
+    let mut bad_definition_background = document.clone();
+    bad_definition_background["precomps"]["badge"]["background"] =
+        json!({"r": 0, "g": 0, "b": 0});
+    assert!(validate_document("scene", &bad_definition_background).is_err());
+
+    // Time remap keyframe keys must be closed objects.
+    let mut bad_remap_null = document.clone();
+    bad_remap_null["nodes"]["precomp"]["time_remap"] = Value::Null;
+    assert!(validate_document("scene", &bad_remap_null).is_err());
+
+    // Project schema rejects precomps at the wrong location.
+    let project = fixture_project();
+    let mut project_document: Value =
+        serde_json::from_str(&project.to_json_pretty().expect("project JSON"))
+            .expect("project value");
+    validate("project", &project_document);
+    assert_eq!(
+        project_document["scene"]["nodes"]["precomp"]["kind"],
+        "precomp"
+    );
+    project_document["precomps"] = project_document["scene"]["precomps"].clone();
+    assert!(validate_document("project", &project_document).is_err());
 }

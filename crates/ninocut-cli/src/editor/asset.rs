@@ -313,11 +313,15 @@ fn asset_references(project: &ninocut_engine::Project, asset: &AssetId) -> Vec<s
     let mut references = Vec::new();
     for reference in project.scene.asset_references() {
         if &reference.asset == asset {
-            references.push(json!({
-                "kind": "node",
+            let mut entry = json!({
+                "kind": if reference.precomp.is_some() { "precomp_node" } else { "node" },
                 "node": reference.node.to_string(),
                 "usage": reference.usage,
-            }));
+            });
+            if let Some(precomp) = &reference.precomp {
+                entry["precomp"] = json!(precomp.to_string());
+            }
+            references.push(entry);
         }
     }
     if let Some(timeline) = &project.timeline {

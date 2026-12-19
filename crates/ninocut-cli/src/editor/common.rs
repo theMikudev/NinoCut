@@ -2,7 +2,9 @@
 
 use clap::Args;
 use ninocut_anim::{AnimError, AnimValue, ClipId, Easing, PropertyPath, TrackId};
-use ninocut_core::{AssetId, Color, ErrorCode, ErrorInfo, FrameRate, NodeId, Time, Transform};
+use ninocut_core::{
+    AssetId, Color, ErrorCode, ErrorInfo, FrameRate, NodeId, PrecompId, Time, Transform,
+};
 use ninocut_engine::{EngineError, Project};
 use ninocut_scene::SceneError;
 use serde::Deserialize;
@@ -31,6 +33,15 @@ pub fn parse_asset_id(value: &str) -> Result<AssetId, ErrorInfo> {
         ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!("invalid asset id `{value}`: {error}"),
+        )
+    })
+}
+
+pub fn parse_precomp_id(value: &str) -> Result<PrecompId, ErrorInfo> {
+    PrecompId::new(value.to_owned()).map_err(|error| {
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("invalid precomp id `{value}`: {error}"),
         )
     })
 }
@@ -128,7 +139,8 @@ pub fn scene_error(error: SceneError) -> ErrorInfo {
     let code = match &error {
         SceneError::MissingNode { .. }
         | SceneError::MissingParent { .. }
-        | SceneError::UnknownAnimation { .. } => ErrorCode::NotFound,
+        | SceneError::UnknownAnimation { .. }
+        | SceneError::MissingPrecomp { .. } => ErrorCode::NotFound,
         SceneError::NodeAlreadyExists { .. }
         | SceneError::NodeHasChildren { .. }
         | SceneError::DuplicateAnimation { .. }
@@ -138,7 +150,11 @@ pub fn scene_error(error: SceneError) -> ErrorInfo {
         | SceneError::DuplicateRoot { .. }
         | SceneError::DuplicateChild { .. }
         | SceneError::NodeNotRoot { .. }
-        | SceneError::UnlistedChild { .. } => ErrorCode::InvalidState,
+        | SceneError::UnlistedChild { .. }
+        | SceneError::DuplicatePrecomp { .. }
+        | SceneError::PrecompInUse { .. }
+        | SceneError::PrecompCycle { .. }
+        | SceneError::PrecompDepthExceeded { .. } => ErrorCode::InvalidState,
         _ => ErrorCode::InvalidArgument,
     };
     ErrorInfo::new(code, format!("scene error: {error}"))

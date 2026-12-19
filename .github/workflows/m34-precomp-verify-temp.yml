@@ -1,0 +1,58 @@
+name: M34 precomp verify (temp)
+
+on:
+  push:
+    branches: [feat/m34-precomps]
+  workflow_dispatch:
+
+concurrency:
+  group: m34-precomp-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  verify:
+    name: ${{ matrix.os }} check and tests
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            require_gpu: "1"
+          - os: windows-latest
+            require_gpu: "0"
+    env:
+      NINOCUT_REQUIRE_GPU: ${{ matrix.require_gpu }}
+      RUST_TEST_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Install software Vulkan driver
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
+          ls -l /usr/share/vulkan/icd.d
+          vulkaninfo --summary
+
+      - name: Check workspace
+        run: cargo check --workspace --all-targets --locked
+
+      - name: Test precomp packages
+        run: cargo test --locked -p ninocut-scene -p ninocut-engine -p ninocut-schemas -p ninocut-cli

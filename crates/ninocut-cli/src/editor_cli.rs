@@ -255,6 +255,30 @@ pub struct NodeEditArgs {
     /// Path fill rule: nonzero/non_zero/non-zero or even_odd/evenodd/even-odd.
     #[arg(long, value_name = "RULE")]
     pub fill_rule: Option<String>,
+
+    /// Precomp definition id for a precomp instance node.
+    #[arg(long, value_name = "ID")]
+    pub precomp: Option<String>,
+
+    /// Precomp instance local time offset (NUM/DEN or decimal seconds).
+    #[arg(long, value_name = "TIME", allow_hyphen_values = true)]
+    pub time_offset: Option<String>,
+
+    /// Precomp instance rational time scale (NUM/DEN or decimal factor).
+    #[arg(long, value_name = "RATIO", allow_hyphen_values = true)]
+    pub time_scale: Option<String>,
+
+    /// Precomp instance time remap keyframes as JSON.
+    #[arg(long, value_name = "JSON", conflicts_with = "time_remap_file")]
+    pub time_remap: Option<String>,
+
+    /// Read precomp time remap JSON from a file inside the active session folder.
+    #[arg(long, value_name = "FILE", conflicts_with = "time_remap")]
+    pub time_remap_file: Option<PathBuf>,
+
+    /// Remove the precomp instance time remap.
+    #[arg(long)]
+    pub clear_time_remap: bool,
 }
 
 impl NodeEditArgs {
@@ -324,6 +348,12 @@ impl NodeEditArgs {
             || self.commands_file.is_some()
             || self.closed.is_some()
             || self.fill_rule.is_some()
+            || self.precomp.is_some()
+            || self.time_offset.is_some()
+            || self.time_scale.is_some()
+            || self.time_remap.is_some()
+            || self.time_remap_file.is_some()
+            || self.clear_time_remap
     }
 }
 
@@ -332,7 +362,7 @@ impl NodeEditArgs {
 pub enum NodeCommand {
     /// Create a scene node of any existing kind.
     Create {
-        /// Node kind: group, rect, ellipse, image, text, video, html, or mesh3d.
+        /// Node kind: group, rect, ellipse, image, text, video, html, mesh3d, path, or precomp.
         #[arg(long, value_name = "KIND")]
         kind: String,
         /// Stable node id.
@@ -452,7 +482,7 @@ pub enum NodeCommand {
     },
     /// Query nodes with deterministic filters and evaluated bounds/metadata.
     Query {
-        /// Filter by node kind: group, rect, ellipse, image, text, video, html, mesh3d, or path.
+        /// Filter by node kind: group, rect, ellipse, image, text, video, html, mesh3d, path, or precomp.
         #[arg(long, value_name = "KIND")]
         kind: Option<String>,
         /// Filter by parent node id.
@@ -1932,4 +1962,90 @@ pub struct ProjectEditArgs {
     /// Remove scene metadata.
     #[arg(long, conflicts_with_all = ["metadata", "metadata_file"])]
     pub clear_metadata: bool,
+}
+
+/// Shared definition edit flags used by `precomp create` and `precomp update`.
+#[derive(Debug, Clone, Args)]
+pub struct PrecompEditArgs {
+    /// Definition display name.
+    #[arg(long, value_name = "NAME")]
+    pub name: Option<String>,
+
+    /// Definition canvas width in pixels (create defaults to the scene width).
+    #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+    pub width: Option<f32>,
+
+    /// Definition canvas height in pixels (create defaults to the scene height).
+    #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+    pub height: Option<f32>,
+
+    /// Definition background color as #rgb, #rrggbb, or #rrggbbaa (create default transparent).
+    #[arg(long, value_name = "HEX")]
+    pub background: Option<String>,
+
+    /// Replace definition content from JSON ({nodes, roots, animations}).
+    #[arg(long, value_name = "JSON", conflicts_with = "definition_file")]
+    pub definition: Option<String>,
+
+    /// Read replacement definition content JSON from a file inside the active session folder (max 16 MiB).
+    #[arg(long, value_name = "FILE")]
+    pub definition_file: Option<PathBuf>,
+}
+
+/// Top-level `precomp` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum PrecompCommand {
+    /// Create a reusable precomposition definition.
+    Create {
+        /// Stable precomp definition id.
+        #[arg(long, value_name = "ID")]
+        id: String,
+        #[command(flatten)]
+        edit: PrecompEditArgs,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Update a precomposition definition transactionally.
+    Update {
+        /// Existing precomp definition id.
+        #[arg(long, value_name = "ID")]
+        id: String,
+        #[command(flatten)]
+        edit: PrecompEditArgs,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Remove an unreferenced precomposition definition.
+    Remove {
+        /// Existing precomp definition id.
+        #[arg(long, value_name = "ID")]
+        id: String,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// List precomposition definitions.
+    List {
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+    /// Show one precomposition definition and its references.
+    Show {
+        /// Existing precomp definition id.
+        #[arg(long, value_name = "ID")]
+        id: String,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+}
+
+impl PrecompCommand {
+    pub fn path(&self) -> &'static str {
+        match self {
+            Self::Create { .. } => "precomp.create",
+            Self::Update { .. } => "precomp.update",
+            Self::Remove { .. } => "precomp.remove",
+            Self::List { .. } => "precomp.list",
+            Self::Show { .. } => "precomp.show",
+        }
+    }
 }

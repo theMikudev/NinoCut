@@ -24,8 +24,9 @@ use ninocut_render::{
     resolve_gradient_stops, Backend, Frame, GradientStop as RenderGradientStop, PluginEffectHost,
 };
 use ninocut_scene::{
-    flatten_path, AnchorMode, Effect, Gradient, GradientKind, ImageFit, Mask, Material, Node,
-    NodeKind, PathCommand, PathFillRule, RadialShape as SceneRadialShape, Scene, TextBoxSize,
+    flatten_path, precomp_local_time, AnchorMode, Effect, Gradient, GradientKind, ImageFit, Mask,
+    Material, Node, NodeKind, PathCommand, PathFillRule, RadialShape as SceneRadialShape, Scene,
+    TextBoxSize,
 };
 use ninocut_text::TextRenderer;
 use serde::Serialize;
@@ -434,6 +435,7 @@ impl FrameExporter<'_> {
         let sample = self.samples.get(id).cloned();
         let eval = evaluate_node(
             &node,
+            self.scene,
             sample.as_ref(),
             parent_affine,
             parent_opacity,
@@ -979,6 +981,55 @@ impl FrameExporter<'_> {
                         );
                     }
                 }
+                NodeKind::Precomp {
+                    precomp,
+                    time_offset,
+                    time_scale,
+                    time_remap,
+                } => {
+                    let definition = self.scene.precomp(precomp);
+                    let mut meta = Map::new();
+                    meta.insert("precomp".to_owned(), json!(precomp.as_str()));
+                    meta.insert("available".to_owned(), json!(definition.is_some()));
+                    meta.insert("time_offset".to_owned(), time_json(*time_offset));
+                    meta.insert("time_scale".to_owned(), time_json(*time_scale));
+                    meta.insert(
+                        "local_time".to_owned(),
+                        precomp_local_time(
+                            self.time,
+                            *time_offset,
+                            *time_scale,
+                            time_remap.as_ref(),
+                        )
+                        .map_or(Value::Null, time_json),
+                    );
+                    if let Some(definition) = definition {
+                        meta.insert("width".to_owned(), json!(definition.width));
+                        meta.insert("height".to_owned(), json!(definition.height));
+                        meta.insert("nodes".to_owned(), json!(definition.node_count()));
+                    }
+                    extra.insert("precomp".to_owned(), Value::Object(meta));
+                    if definition.is_some() {
+                        representation = "raster_fallback";
+                        add_feature(
+                            &mut parity,
+                            "precomp",
+                            HtmlParity::RasterFallback,
+                            "precomp instance content, transform, opacity, blend, effects, masks, and local-time animation are rendered by NinoCut into a per-node PNG tile; inner precomp nodes are not expanded into DOM elements",
+                        );
+                        add_effect_features(&mut parity, &eval.node, &eval);
+                        add_mask_features(&mut parity, &eval, ancestors);
+                        self.fallback_body(&eval.node, &eval, ancestors, &mut inner)?;
+                    } else {
+                        representation = "unsupported";
+                        add_feature(
+                            &mut parity,
+                            "precomp",
+                            HtmlParity::Unsupported,
+                            "precomp definition is missing from the scene; nothing was painted",
+                        );
+                    }
+                }
                 NodeKind::Path {
                     commands,
                     closed,
@@ -1449,6 +1500,12 @@ impl FrameExporter<'_> {
         ancestors: &[Ancestor],
     ) -> EngineResult<Option<Tile>> {
         let mut temp = Scene::new(self.scene.width(), self.scene.height(), Color::TRANSPARENT)?;
+        let precomps = self
+            .scene
+            .precomps()
+            .map(|(id, definition)| (id.clone(), definition.clone()))
+            .collect();
+        temp.set_precomps(precomps)?;
         let mut parent: Option<NodeId> = None;
         let _ = node;
         for ancestor in ancestors {
@@ -1564,6 +1621,7 @@ impl FrameExporter<'_> {
 
 fn evaluate_node(
     node: &Node,
+    scene: &Scene,
     sample: Option<&AnimationSample>,
     parent_affine: Affine,
     parent_opacity: f32,
@@ -1582,7 +1640,7 @@ fn evaluate_node(
             })?;
             (measured.local_bounds, Some(measured.metrics))
         }
-        _ => (effective.local_bounds(), None),
+        _ => (scene.node_local_bounds(&effective), None),
     };
     let effective_visible = parent_visible && effective.visible;
     let effective_opacity =
@@ -2405,6 +2463,7 @@ fn node_kind_name(kind: &NodeKind) -> &'static str {
         NodeKind::Html { .. } => "html",
         NodeKind::Mesh3D { .. } => "mesh3d",
         NodeKind::Path { .. } => "path",
+        NodeKind::Precomp { .. } => "precomp",
     }
 }
 

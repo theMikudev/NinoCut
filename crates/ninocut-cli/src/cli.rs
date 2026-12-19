@@ -13,7 +13,8 @@ use std::path::PathBuf;
 use clap::{ArgGroup, Parser, Subcommand};
 
 use crate::editor_cli::{
-    AnimationCommand, AssetCommand, NodeCommand, ProjectArg, ProjectEditArgs, TimelineCommand,
+    AnimationCommand, AssetCommand, NodeCommand, PrecompCommand, ProjectArg, ProjectEditArgs,
+    TimelineCommand,
 };
 
 /// NinoCut - headless AI video editor.
@@ -111,6 +112,12 @@ pub enum Command {
     Node {
         #[command(subcommand)]
         command: NodeCommand,
+    },
+
+    /// Create, inspect, and edit reusable precomposition definitions.
+    Precomp {
+        #[command(subcommand)]
+        command: PrecompCommand,
     },
 
     /// Import and manage project assets.

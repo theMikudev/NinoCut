@@ -159,6 +159,7 @@ fn scene_body(scene: &Scene) -> (String, Vec<String>) {
                     &mut body,
                     depth,
                     node,
+                    scene,
                     parent_origin,
                     open,
                     &mut diagnostics,
@@ -168,7 +169,7 @@ fn scene_body(scene: &Scene) -> (String, Vec<String>) {
                 }
                 depth += 1;
                 stack.push(Step::Close);
-                let bounds = node.local_bounds();
+                let bounds = scene.node_local_bounds(node);
                 let child_origin = Vec2::new(bounds.x, bounds.y);
                 for child in node.children.iter().rev() {
                     stack.push(Step::Open(child.clone(), child_origin));
@@ -183,12 +184,13 @@ fn write_node(
     out: &mut String,
     depth: usize,
     node: &Node,
+    scene: &Scene,
     parent_origin: Vec2,
     open: bool,
     diagnostics: &mut Vec<String>,
 ) {
     let id = node.id.as_str();
-    let bounds = node.local_bounds();
+    let bounds = scene.node_local_bounds(node);
     let left = node.transform.position.x + bounds.x - parent_origin.x;
     let top = node.transform.position.y + bounds.y - parent_origin.y;
 
@@ -280,6 +282,15 @@ fn write_node(
             attributes.push_str(" data-unsupported=\"path\"");
             diagnostics.push(format!(
                 "node {id} is a vector path node and has no HTML/CSS representation; the export keeps its geometry as an empty marker"
+            ));
+        }
+        NodeKind::Precomp { precomp, .. } => {
+            attributes.push_str(&format!(
+                " data-precomp-id=\"{}\" data-unsupported=\"precomp\"",
+                escape_html(precomp.as_str())
+            ));
+            diagnostics.push(format!(
+                "node {id} is a precomp instance of '{precomp}'; the static HTML/CSS export does not expand precomposition definitions and keeps its geometry as an empty marker (use HTML frame export for a raster fallback tile)"
             ));
         }
     }
