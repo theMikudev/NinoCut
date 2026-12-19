@@ -19,6 +19,8 @@ or succeeding with empty output.
 | WebP | Lossless VP8L still, lossy still (quality 1..=100, alpha lossless), lossless/lossy animated WebP | Still or every animated frame with millisecond delays and loop count; opaque RGB expands to alpha 255 | `codec webp` (still lossy/lossless, animation, still decode), `codec convert`, `codec frames` (all frames), `codec probe` | `.webp` (single-frame lossless still) | `webp` (animated frames/timing when multi-frame; still image otherwise) |
 | JPEG | Baseline still JPEG encode (quality 1..=100, CLI default 85), alpha dropped | Still JPEG to RGBA8: grayscale L8, RGB24, CMYK/YCCK (Adobe APP14), 12/16-bit lossless grayscale (L12/L16 scaled to 8-bit) | `codec jpeg`, `codec convert`, `codec frames` (one PNG frame), `codec probe` | `.jpg` / `.jpeg` (single frame) | `jpg`, `jpeg` (still image) |
 | BMP | Deterministic uncompressed 32-bit BGRA `BITMAPV4HEADER` with RGBA masks preserving alpha | Uncompressed 8-bit palette, 16-bit 555/565, 24-bit BGR, 32-bit BGRA/BGRX; bottom-up/top-down; BI_RGB/BI_BITFIELDS/V4/V5 alpha masks | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset | - (not a render output) | `bmp` (still image) |
+| TGA | Deterministic uncompressed top-left 24-bit BGR (opaque frames) or 32-bit BGRA with 8 alpha bits (non-opaque frames, alpha preserved); `encode_tga_rle` writes deterministic RLE true-color with the same rule | Uncompressed/RLE true-color (24-bit BGR, 32-bit BGRA), 8-bit grayscale, 8-bit color-mapped (24/32-bit palette entries, color map origin); left/right and top/bottom origins normalized | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset | - (not a render output) | `tga` (still image) |
+| ICO | Deterministic single-entry PNG-compressed 32-bit RGBA8 ICO (sides 1..=256, alpha preserved) | ICO (type 1) multi-entry: embedded PNG or uncompressed BITMAPINFOHEADER DIB (1/4/8-bit palette, 24-bit BGR, 32-bit BGRA with AND mask); deterministic selection: largest area, highest depth (PNG = 32), lowest index; CUR (type 2) typed unsupported | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset | - (not a render output) | `ico` (still image) |
 | WAV | Canonical PCM16 RIFF/WAVE, 1-8 channels; `codec flac` also writes PCM WAV 8/16/24/32-bit | Canonical/chunked RIFF/WAVE PCM16, 1-8 channels; `codec flac` also reads PCM WAV 8/16/24/32-bit | `audio synth`, `audio analyze`, `audio compose`, `audio master`, `audio effect`, `codec mp3/flac/ogg/heaac/convert` input/output, render `--audio` input | - | `wav` (audio) |
 | AIFF / AIFC | AIFF big-endian PCM and AIFC `NONE`/`sowt`, 8/16/24/32-bit, 1-8 channels, 8-192 kHz, exact 80-bit extended sample rate | AIFF/AIFC `NONE`/`sowt` PCM to extended audio; malformed FORM/COMM/SSND rejected typed | `codec convert` (`.aiff`/`.aif`/`.aifc`), `codec probe`, `audio analyze`, `audio master`, `audio effect`, timeline audio | - | `aiff`, `aif`, `aifc` (audio) |
 | MP3 (MPEG Layer III) | CBR PCM16 mono/stereo (32-320 kbps requested) and VBR (LAME quality 0..=9) with LAME/Info or Xing tag frame | MP3 including ID3v2-prefixed streams to PCM16; gapless delay/padding trimming when a valid LAME/Info/Xing tag is present | `codec mp3`, `codec convert`, `codec probe`, `audio analyze`, `audio master` | - | `mp3` (audio) |
@@ -59,7 +61,9 @@ Unknown Ogg codecs return typed `unsupported`.
   hardware report".
 - **Alpha:** VP8, AV1, H.264, HEVC, Ogg Theora, and ProRes 422 profiles ignore alpha
   (opaque output). ProRes 4444 and 4444 XQ preserve alpha. PNG/APNG, GIF,
-  WebP, and JPEG (no alpha in JPEG) follow their own alpha rules.
+  WebP, JPEG (no alpha in JPEG), BMP, TGA (32-bit when descriptor alpha bits
+  are non-zero or 32-bit palette entries), and ICO (32-bit DIB alpha/AND mask
+  and PNG entries) follow their own alpha rules.
 - **Video profiles:** HEVC is Main-profile 8-bit 4:2:0 only (no 10-bit/HDR,
   4:2:2, 4:4:4, or alpha); AV1 encode/decode is 8-bit 4:2:0 in IVF only; VP8
   is 8-bit 4:2:0 in IVF only; Theora decode supports 4:2:0 only; ProRes MOV
@@ -249,6 +253,42 @@ Theora probe width, height, reduced rational `frame_rate`, `frame_count`,
   side <=16384 px, pixels <=64 Mi, RGBA output <=256 MiB. Invalid quality is
   `encode`; malformed input is `decode`; resource bombs are `unsupported`.
   Probe reports dimensions and codec `jpeg`.
+- **TGA** (`decode_tga`/`encode_tga`/`encode_tga_rle`): pure-Rust decoder for
+  uncompressed (types 1/2/3) and RLE (types 9/10/11) images: 24-bit BGR and
+  32-bit BGRA true-color, 8-bit grayscale, and 8-bit color-mapped images with
+  24-bit or 32-bit palette entries and color map origin. Left/right and
+  top/bottom origins (descriptor bits 4/5) are normalized to top-left RGBA8.
+  Alpha/depth rules: 24-bit true-color and 8-bit grayscale are opaque; 32-bit
+  true-color uses the fourth byte as alpha only when descriptor alpha bits
+  (bits 0-3) are non-zero (zero alpha bits = opaque BGRX); 32-bit palette
+  entries preserve their alpha byte and 24-bit entries are opaque. Encoding
+  writes a deterministic top-left TGA: non-opaque RGBA frames become 32-bit
+  BGRA with 8 alpha bits (exact alpha round-trip), opaque frames become 24-bit
+  BGR; `encode_tga` is uncompressed (type 2) and `encode_tga_rle` is RLE
+  (type 10). Bounds: input/output <=256 MiB, side <=16,384 px, pixels <=64 Mi,
+  RGBA output <=256 MiB. Malformed/truncated input is `decode`; unsupported
+  image/pixel/map depths and resource limits are `unsupported`. Probe reports
+  dimensions and codec `tga`. TGA has no fixed magic; probe uses a strict
+  header heuristic (image type, color map declaration, dimensions, pixel depth,
+  descriptor reserved bits/alpha bits).
+- **ICO** (`decode_ico`/`encode_ico`): pure-Rust ICO (type 1) decoder for
+  multi-entry files whose entries contain embedded PNG streams (decoded through
+  the native PNG decoder) or uncompressed BITMAPINFOHEADER DIBs (1/4/8-bit
+  palette, 24-bit BGR, 32-bit BGRA, optional 1-bit AND mask; BI_RGB only).
+  Every directory entry is structurally validated before decoding (PNG IHDR
+  dimensions/signature, DIB header/planes/compression/dimensions/palette/pixel
+  sizes, offsets/sizes within input). One entry is selected deterministically:
+  largest pixel area, then highest actual bit depth (PNG entries count as
+  32-bit RGBA8, DIB entries use biBitCount), then lowest directory index.
+  32-bit DIB alpha rules: if any alpha byte is non-zero the alpha channel is
+  used (AND mask ignored); if all alpha bytes are zero and an AND mask is
+  present, mask bit 1 means transparent and 0 means opaque; otherwise opaque.
+  Non-32-bit DIBs use palette/BGR color with AND-mask transparency. Encode
+  writes a deterministic single-entry PNG-compressed 32-bit RGBA8 ICO for frames
+  with both sides 1..=256 px (non-square allowed), preserving alpha exactly.
+  Bounds: input/output <=256 MiB, <=256 directory entries, side <=256 px; CUR
+  (type 2) and unsupported DIB header sizes/depths/compression return typed
+  `unsupported`. Probe reports the selected entry dimensions and codec `ico`.
 
 ## Audio codec details
 
@@ -319,6 +359,8 @@ Theora probe width, height, reduced rational `frame_rate`, `frame_count`,
 | GIF | Input/output <=256 MiB; frames <=4096; pixels/frame or screen <=16,777,216; 16-bit dimensions | Alpha threshold 128; per-frame deterministic quantization; full-canvas frames with Background disposal; fps delay nearest centisecond clamped 1..=65535; loop extension optional; decode returns timing/loop metadata |
 | WebP | Input/output <=256 MiB; side <=16,384 px; pixels <=16,777,216; RGBA output <=256 MiB; animation frames <=4096; frame delay <=0xFFFFFF ms | Lossless still exact; lossy still/animation quality 1..=100 with lossless alpha; animation full-canvas with exact per-frame alpha, delays rounded to ms; decode returns all frames + delays + loop; malformed `decode`, limits `unsupported` |
 | JPEG | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; RGBA output <=256 MiB; quality 1..=100 | Baseline encode drops alpha; decode L8/RGB24/CMYK/YCCK/L12/L16 to opaque RGBA8; invalid quality `encode`; malformed `decode`; limits `unsupported`; probe dimensions/codec `jpeg` |
+| TGA | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; RGBA output <=256 MiB | Uncompressed/RLE 24/32-bit BGR/BGRA, 8-bit grayscale, 8-bit color map (24/32-bit entries); all four origins; 32-bit alpha only with non-zero descriptor alpha bits; encode deterministic uncompressed (`encode_tga`) or RLE (`encode_tga_rle`), 32-bit BGRA when any alpha !=255 else 24-bit BGR; malformed/truncated `decode`, unsupported depths/limits `unsupported`; probe dimensions/codec `tga` |
+| ICO | Input/output <=256 MiB; <=256 entries; side <=256 px | Type 1 ICO only (CUR type 2 `unsupported`); embedded PNG or uncompressed 40-byte BITMAPINFOHEADER DIB (1/4/8/24/32-bit, optional AND mask); deterministic selection largest area, highest depth (PNG=32), lowest index; encode single PNG-compressed 32-bit RGBA8 entry; malformed/truncated `decode`, unsupported entries/limits `unsupported`; probe selected dimensions/codec `ico` |
 | VP8 IVF | <=100,000 frames; side <=16,384; <=64 Mi pixels/frame; encoded <=512 MiB; decoded RGBA <=1 GiB | BT.709 limited 8-bit 4:2:0; alpha ignored; even/16-padded with visible crop; quality 1..=100 bpp mapping; every frame one packet; exact rational fps; deterministic |
 | AV1 IVF | Same IVF bounds as VP8 | `rav1e` single-threaded low-latency CQ (quantizer = 255 - quality*251/100); `rav1d` 8-bit 4:2:0 decode via isolated FFI adapter; alpha ignored; even/16-padded with visible crop; deterministic |
 | H.264 Annex-B | <=100,000 frames; side <=16,384; <=2,000,000 NALs; <=1 GiB | Constrained Baseline 8-bit 4:2:0 BT.709; alpha ignored; quality 1..=100; gop_size 250/min_keyint 25; SPS/PPS prepended; VUI timing fps; odd sizes encoded even with SEI `NINOCUT-H264DIM1` original dimensions; deterministic |
@@ -335,9 +377,10 @@ Theora probe width, height, reduced rational `frame_rate`, `frame_count`,
 
 `codec capabilities --json` (global, no session, non-mutating) is the
 authoritative machine-readable description: supported formats (including
-JPEG, Ogg Opus, Ogg Vorbis encode/decode, VP8/AV1 IVF, raw H.264 Annex-B, HEVC, ProRes, Ogg
-Theora, HE-AAC ADTS, WebP lossy/animated, MP3 CBR/VBR, extended FLAC
-8/16/24/32-bit), encode/decode availability, limits, `render_outputs` (`png`,
+JPEG, BMP, TGA, ICO, Ogg Opus, Ogg Vorbis encode/decode, VP8/AV1 IVF, raw
+H.264 Annex-B, HEVC, ProRes, Ogg Theora, HE-AAC ADTS, WebP lossy/animated,
+MP3 CBR/VBR, extended FLAC 8/16/24/32-bit), encode/decode availability,
+limits, `render_outputs` (`png`,
 `mp4`, `webm`, `gif`, `webp`, `jpg`, `jpeg`, `mov`, `ogv`, `ivf`, `hevc`), and
 a `hardware_acceleration` status block.
 

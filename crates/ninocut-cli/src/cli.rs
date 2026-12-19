@@ -541,7 +541,7 @@ impl AiCommand {
 /// Native codec commands.
 #[derive(Debug, Subcommand)]
 pub enum CodecCommand {
-    /// Identify a PNG, GIF, WebP, JPEG, WAV, MP3, FLAC, Ogg, or media container or PNG sequence directory.
+    /// Identify a PNG, GIF, WebP, JPEG, BMP, TGA, ICO, WAV, MP3, FLAC, Ogg, or media container or PNG sequence directory.
     Probe {
         /// File or directory to inspect.
         path: PathBuf,
@@ -777,7 +777,7 @@ pub enum CodecCommand {
 
     /// Decode a native video/image container into a numbered PNG sequence.
     Frames {
-        /// Source AVI, MP4, WebM, Matroska, IVF, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, GIF, WebP, PNG, or JPEG file.
+        /// Source AVI, MP4, WebM, Matroska, IVF, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, GIF, WebP, PNG, JPEG, BMP, TGA, or ICO file.
         input: PathBuf,
 
         /// Destination frame directory.
@@ -863,10 +863,10 @@ pub enum CodecCommand {
 
     /// Convert a still image or audio file; output extension selects the target format.
     Convert {
-        /// Source media file (image: PNG/JPEG/BMP/WebP/GIF first frame; audio: WAV/AIFF/AIFC/MP3/FLAC/Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4 audio track).
+        /// Source media file (image: PNG/JPEG/BMP/TGA/ICO/WebP/GIF first frame; audio: WAV/AIFF/AIFC/MP3/FLAC/Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4 audio track).
         input: PathBuf,
 
-        /// Destination media file (image: .png/.jpg/.jpeg/.webp/.bmp; audio: .wav/.aiff/.aif/.aifc/.mp3/.flac/.ogg/.opus/.aac/.m4a).
+        /// Destination media file (image: .png/.jpg/.jpeg/.webp/.bmp/.tga/.ico; audio: .wav/.aiff/.aif/.aifc/.mp3/.flac/.ogg/.opus/.aac/.m4a).
         output: PathBuf,
 
         /// Quality 1..=100 for JPEG (default 85) or Ogg (default 80) targets only.

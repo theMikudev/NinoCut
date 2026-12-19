@@ -15,6 +15,8 @@ pub enum ContainerFormat {
     Aiff,
     Aifc,
     Bmp,
+    Tga,
+    Ico,
     Avi,
     Mp4,
     Mp3,
@@ -92,6 +94,15 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
         }
     } else if prefix.len() >= 2 && &prefix[0..2] == b"BM" {
         ContainerFormat::Bmp
+    } else if prefix.len() >= 4
+        && prefix[0] == 0
+        && prefix[1] == 0
+        && matches!(prefix[2], 1 | 2)
+        && prefix[3] == 0
+    {
+        ContainerFormat::Ico
+    } else if crate::tga::looks_like_tga(prefix) {
+        ContainerFormat::Tga
     } else {
         ContainerFormat::Unknown
     }

@@ -13,7 +13,9 @@
 //! CBR/VBR encode with gapless LAME-tag trimming, 8/16/24/32-bit 1-8 channel
 //! FLAC, 8/16/24/32-bit AIFF/AIFC PCM (big-endian and AIFC `sowt`),
 //! uncompressed BMP (8-bit palette, 16-bit 555/565, 24-bit BGR, 32-bit BGRA),
-//! and an optional deterministic hardware codec dispatch framework with
+//! TGA (uncompressed/RLE true-color, grayscale, and color-mapped), ICO
+//! (embedded PNG or BMP DIB entries), and an optional deterministic hardware
+//! codec dispatch framework with
 //! honest software fallback. Containers and codecs outside that native subset
 //! expose typed unsupported errors and are never accepted silently.
 
@@ -32,6 +34,7 @@ mod frame;
 mod gif_codec;
 mod h264;
 mod hardware;
+mod ico;
 #[allow(unsafe_code)]
 #[cfg(windows)]
 mod hardware_windows;
@@ -46,6 +49,7 @@ mod opus;
 mod png_codec;
 mod probe;
 mod prores;
+mod tga;
 mod theora;
 mod vp8;
 mod vp9;
@@ -65,6 +69,10 @@ pub use av1::{decode_av1_ivf, encode_av1_ivf};
 pub use bmp::{
     MAX_BMP_DIMENSION, MAX_BMP_INPUT_BYTES, MAX_BMP_OUTPUT_BYTES, MAX_BMP_PIXELS, decode_bmp,
     encode_bmp,
+};
+pub use ico::{
+    MAX_ICO_DIMENSION, MAX_ICO_ENTRIES, MAX_ICO_INPUT_BYTES, MAX_ICO_OUTPUT_BYTES, decode_ico,
+    encode_ico,
 };
 pub use avi::{
     decode_mjpeg_avi, decode_mjpeg_avi_audio, encode_mjpeg_avi, encode_mjpeg_avi_with_audio,
@@ -100,6 +108,10 @@ pub use png_codec::{
 };
 pub use probe::{probe_path, ContainerFormat};
 pub use prores::{decode_prores_mov, encode_prores_mov, ProResProfile};
+pub use tga::{
+    MAX_TGA_DIMENSION, MAX_TGA_INPUT_BYTES, MAX_TGA_OUTPUT_BYTES, MAX_TGA_PIXELS, decode_tga,
+    encode_tga, encode_tga_rle,
+};
 pub use theora::{decode_theora_ogv, encode_theora_ogv};
 pub use vp8::{decode_vp8_ivf, encode_vp8_ivf};
 pub use wav::{
