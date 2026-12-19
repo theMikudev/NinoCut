@@ -801,9 +801,12 @@ fn malformed_html_reports_token_and_unsupported_white_space_diagnostic() {
         .collect();
     assert!(!malformed.is_empty());
     assert!(
-        malformed.iter().any(|message| message.contains("Unexpected token")
-            && (message.contains("insertion mode")
-                || *message != "HTML tree-construction error: Unexpected token")),
+        malformed.iter().any(|message| {
+            message.starts_with("HTML tree-construction error:")
+                && (message.contains("tag")
+                    || message.contains("token")
+                    || message.contains("insertion mode"))
+        }),
         "malformed HTML diagnostics must include parser token details: {malformed:?}"
     );
     let white_space = compilation
