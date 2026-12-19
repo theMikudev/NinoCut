@@ -204,7 +204,10 @@ fn m35_mpegts_h264_aac_cli_encode_probe_frames_convert_and_capabilities() {
     assert_eq!(decoded["frames"], 4);
     assert_eq!(decoded["width"], 16);
     assert_eq!(decoded["height"], 16);
-    assert_eq!(decoded["audio"], path_str(&audio_wav));
+    assert_eq!(
+        std::fs::canonicalize(decoded["audio"].as_str().expect("audio path")).unwrap(),
+        std::fs::canonicalize(&audio_wav).unwrap()
+    );
     for (index, source) in frames.iter().enumerate() {
         let frame_path = decoded_dir.join(format!("frame-{index:06}.png"));
         let decoded_frame = ninocut_codec::decode_png(&std::fs::read(&frame_path).unwrap())
@@ -453,7 +456,10 @@ fn m35_mpegts_hevc_heaac_cli_encode_probe_frames_audio_and_errors() {
     assert_eq!(decoded["frames"], 4);
     assert_eq!(decoded["width"], 32);
     assert_eq!(decoded["height"], 24);
-    assert_eq!(decoded["audio"], path_str(&audio_wav));
+    assert_eq!(
+        std::fs::canonicalize(decoded["audio"].as_str().expect("audio path")).unwrap(),
+        std::fs::canonicalize(&audio_wav).unwrap()
+    );
     for (index, source) in frames.iter().enumerate() {
         let frame_path = decoded_dir.join(format!("frame-{index:06}.png"));
         let decoded_frame = ninocut_codec::decode_png(&std::fs::read(&frame_path).unwrap())

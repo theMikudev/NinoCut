@@ -283,7 +283,12 @@ fn psi_packet(pid: u16, cc: u8, section: &[u8]) -> Vec<u8> {
     let mut payload = vec![0u8];
     payload.extend_from_slice(section);
     payload.resize(184, 0xFF);
-    let mut packet = vec![0x47, ((pid >> 8) & 0x1F) as u8, (pid & 0xFF) as u8, 0x10 | (cc & 0x0F)];
+    let mut packet = vec![
+        0x47,
+        0x40 | ((pid >> 8) & 0x1F) as u8,
+        (pid & 0xFF) as u8,
+        0x10 | (cc & 0x0F),
+    ];
     packet.extend_from_slice(&payload);
     packet
 }
@@ -462,7 +467,7 @@ fn mpegts_demux_rejects_malformed_non_sync_truncated_and_limits() {
 }
 
 #[test]
-fn mpegts_demux_rejects_unsupported_stream_types_and_audio_only_probe() {
+fn mpegts_demux_rejects_unsupported_stream_types() {
     let pat = build_test_pat(0x1000);
     let pmt = build_test_pmt(0x06, 0x0100);
     let mut stream = psi_packet(0x0000, 0, &pat);
