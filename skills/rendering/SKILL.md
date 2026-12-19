@@ -71,7 +71,7 @@ rationals; `--width`/`--height` override dimensions (one given keeps aspect).
 
 | Extension | Frames | Video / audio | Constraints |
 | --- | --- | --- | --- |
-| `.mp4` | range or single frame | H.264 with AAC-LC audio (or PCM) | `--split` allowed (2-32 workers); `--audio WAV`, `--audio-effect-plugin ID [--audio-effect-params JSON] [--audio-effect-preset NAME]`, `--normalize-audio`, `--mastering`, `--target-lufs`, `--video-quality`, `--audio-bitrate`, `--encoding-preset` |
+| `.mp4` | range or single frame | H.264 with AAC-LC/HE-AAC/PCM audio, or HEVC with `--video-codec hevc` (silent or AAC-LC/HE-AAC) | `--split` allowed (2-32 workers); `--audio WAV`, `--audio-effect-plugin ID [--audio-effect-params JSON] [--audio-effect-preset NAME]`, `--normalize-audio`, `--mastering`, `--target-lufs`, `--video-quality`, `--video-codec auto|hevc`, `--audio-codec auto|aac|heaac`, `--audio-bitrate`, `--encoding-preset` |
 | `.png` | exactly one frame | PNG RGBA8, silent | Rejects ranges and audio/audio-effect/mastering flags; `--split N` fails typed frame-count error (1 frame < N) |
 | `.jpg` / `.jpeg` | exactly one frame | JPEG still, silent | Same silent/audio/audio-effect/mastering rejections; `--split N` fails typed frame-count error; `--video-quality 1..=100` controls JPEG quality when given, otherwise resolved default/preset (default 85; see `encoding.video_quality`) |
 | `.webm` | range or single frame | VP9 + Opus audio, or silent VP9 | `--split` allowed (2-32); `--audio WAV`, `--audio-effect-plugin` flags, `--normalize-audio`, `--mastering`, `--target-lufs`, encoding flags; resolved mapping reported in `encoding` |
@@ -175,7 +175,7 @@ trial and error.
 | `--normalize-audio` | Deterministic linear LUFS-targeted scalar gain + fixed -1 dBFS peak ceiling before audio encode (MP4 AAC or WebM Opus; rejected for PNG/JPEG/WebP/GIF). Without `--mastering`, unchanged legacy path. |
 | `--mastering` | Dynamic mastering for MP4/WebM with audio: 3-band multiband compressor + target LUFS + 4x true-peak look-ahead limiter (ceiling -1 dBFS); requires audio; rejected for silent formats |
 | `--audio-effect-plugin ID [--audio-effect-params JSON] [--audio-effect-preset NAME]` | Apply an installed enabled v3 audio plugin (`effect.media="audio"`) once in the parent to prepared render audio after mixing and before normalize/mastering; MP4/WebM with audio only; silent formats/missing audio/wrong-media/disabled/missing plugins fail typed; dry-run validates plugin/params/input; split applies once; summary `audio.plugin {plugin_id, frames, channels, sample_rate, fuel_used}`; dry-run `audio_plan` adds `plugin`/`plugin_preset` |
-| `--video-codec auto|vp8|av1` | Render video codec override; `vp8`/`av1` valid only for `.ivf` output; default `auto` picks per-format codec |
+| `--video-codec auto|vp8|av1|hevc` | Render video codec override; `vp8`/`av1` valid only for `.ivf` output, `hevc` only for `.mp4` output; default `auto` picks per-format codec |
 | `--target-lufs <LUFS>` | Target integrated loudness for normalization/mastering, default `-14` (valid -70..=-5); requires `--normalize-audio` or `--mastering` |
 | `--audio WAV` | External PCM16 WAV soundtrack; replaces the automatic timeline audio mix for MP4 or WebM (rejected for GIF/PNG/JPEG/WebP) |
 | `--split N` (alias `--split-jobs`) | N parallel worker processes (2-32) for all render formats; workers render raw source frames, parent merges frames, applies any `--effect-plugin` once in the parent, and encodes target; requires >=N frames; incompatible with `--clip` |
@@ -457,7 +457,10 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
 - `codec vp8|av1|hevc|prores|theora <png-dir> <out>`: `--fps RATE` default
   30; `--quality 1..=100` default 80 (VP8/AV1/HEVC/Theora); ProRes `--profile
   proxy|lt|standard|422|422hq|4444|4444xq` default 422hq (4444 preserves
-  alpha; single video track no audio). 8-bit 4:2:0 opaque except ProRes 4444;
+  alpha; single video track no audio). `codec hevc` targets `.hevc` Annex-B or
+  `.mp4` (`hvc1`/`hvcC` with optional `--audio WAV --audio-codec
+  aac|heaac|pcm --audio-bitrate`); audio flags valid only for `.mp4`. 8-bit
+  4:2:0 opaque except ProRes 4444;
   bounds <=100000 frames, <=16384 side, 512 MiB (VP8/AV1) or 1 GiB others.
 - `codec heaac <input> <output> [--bitrate KBPS default 96, 8..=192]`: WAV ->
   HE-AAC v1 ADTS `.aac` or M4A `.m4a` (`profile: heaac_v1`), or
@@ -490,12 +493,15 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   PNG sequence -> animated GIF (default infinite loop; `--once` plays once;
   alpha threshold 128, quantized palette).
 - `codec convert <in> <out> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis]`:
-  image inputs PNG/JPEG/WebP/GIF (first frame) -> PNG/JPEG/WebP; audio inputs
-  WAV/MP3/FLAC (including extended)/Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4 ->
-  WAV/MP3/FLAC/Ogg (Opus or Vorbis via `--codec`)/HE-AAC `.aac`/`.m4a`.
-  Defaults: JPEG 85, Ogg 80, MP3 192, HE-AAC 96. `--quality` only JPEG/Ogg;
-  `--bitrate` only MP3/HE-AAC `.aac`/`.m4a`; `--codec` only Ogg; inapplicable flags fail
-  typed; payload labels include `aac-he`, `ogg-vorbis`, `ogg-opus`.
+  image inputs PNG/JPEG/WebP/GIF (first frame)/BMP -> PNG/JPEG/WebP/BMP;
+  audio inputs WAV/MP3/FLAC (including extended)/AIFF/AIFC/Ogg Opus/Vorbis/
+  HE-AAC ADTS/M4A/MP4 -> WAV/MP3/FLAC/AIFF/AIFC/Ogg (Opus or Vorbis via
+  `--codec`)/HE-AAC `.aac`/`.m4a`. AIFF/AIFC PCM supports 8/16/24/32-bit
+  1-8ch 8-192 kHz (`NONE`/`sowt`); BMP decodes uncompressed 8/16/24/32-bit
+  and encodes deterministic 32-bit BGRA. Defaults: JPEG 85, Ogg 80, MP3 192,
+  HE-AAC 96. `--quality` only JPEG/Ogg; `--bitrate` only MP3/HE-AAC `.aac`/`.m4a`;
+  `--codec` only Ogg; inapplicable flags fail typed; payload labels include
+  `aac-he`, `aiff`, `aifc`, `bmp`, `ogg-vorbis`, `ogg-opus`.
 - `codec probe` recognizes PNG/PNG-sequence/GIF/WebP/JPEG/WAV/AVI/MP4/MP3/
   FLAC/AAC-ADTS/Ogg/Ogg Theora/WebM/Matroska/IVF-VP8/IVF-AV1/HEVC/ProRes and
   adds `info` (container, dimensions, frame rate/count, duration,
@@ -505,12 +511,12 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   `--audio WAV` only for containers with audio (MP4/AVI/WebM/Matroska);
   silent/new video and audio-only Ogg reject `--audio` typed.
 - Asset extensions accepted by import/relink/validate: `png`, `gif`, `webp`,
-  `jpg`, `jpeg`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`,
-  `ogg`, `opus`. Multi-frame GIF/WebP assets store all frames/delays/loop
+  `jpg`, `jpeg`, `bmp`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`, `mp3`,
+  `flac`, `aiff`, `aif`, `aifc`, `ogg`, `opus`. Multi-frame GIF/WebP assets store all frames/delays/loop
   metadata and animate on image nodes at the playhead and timeline image
   clips at source time; finite loops hold the last frame; cache hash includes
   frames/timing. MP3/FLAC/Ogg audio assets work in timeline/`audio analyze`;
-  `audio analyze` also accepts extended FLAC and HE-AAC ADTS/M4A/MP4 files. See
+  `audio analyze` also accepts extended FLAC, AIFF/AIFC and HE-AAC ADTS/M4A/MP4 files. See
   `docs/codecs.md`.
 
 ## Output contract and exit codes
