@@ -111,7 +111,7 @@ Iterate in this order: author -> `project validate --stats` -> `node show/bounds
 ### Decision tree: which codec/command?
 
 - Codec format/metadata? `codec probe <file>` returns `format` (including
-  ivf-vp8, ivf-av1, hevc, prores, ogg-theora, aac-adts) + `info`. Capabilities?
+  ivf-vp8, ivf-av1, hevc, mpegts, prores, ogg-theora, aac-adts) + `info`. Capabilities?
   `codec capabilities`; hardware status? `codec hardware` (global; honestly
   reports optional Windows MF H.264/HEVC availability with software fallback;
   available:false on hosted CI).
@@ -123,7 +123,7 @@ Iterate in this order: author -> `project validate --stats` -> `node show/bounds
 - Single audio conversion? `codec convert <in> <out>` for WAV/MP3/FLAC/AIFF/
   AIFC/CAF/Ogg (Opus or Vorbis via `--codec`)/HE-AAC `.aac`/`.m4a` targets from
   WAV/RF64 (PCM, IEEE float, extensible)/MP3/FLAC (extended 8/16/24/32-bit)/
-  AIFF/AIFC/CAF/Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4; use `codec
+  AIFF/AIFC/CAF/Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4/MPEG-TS audio; use `codec
   ogg` (Opus or `--codec vorbis`, 1-8 ch decode, first stream), `codec mp3`
   (CBR/VBR + gapless trim), `codec flac` (PCM WAV 8/16/24/32-bit 1-8ch 8-192k),
   `codec heaac` (HE-AAC v1 ADTS `.aac`/M4A `.m4a`, `--bitrate` 8..=192 default 96; decode `.aac`/`.m4a`/`.mp4` -> `.wav`).
@@ -132,10 +132,12 @@ Iterate in this order: author -> `project validate --stats` -> `node show/bounds
 - Video sequence encode? `codec vp8|av1|hevc|prores|theora <png-dir> <out>`
   (`--fps` default 30; `--quality` 1..=100 default 80; ProRes `--profile`
   proxy|lt|standard|422|422hq|4444|4444xq default 422hq; 4444 preserves
-  alpha); `codec hevc` also targets `.mp4` (`hvc1`/`hvcC`, optional `--audio WAV
-  --audio-codec aac|heaac|pcm --audio-bitrate`). Decode frames/containers with `codec frames` (all new containers,
-  all animated GIF/WebP frames); `--audio WAV` only works for containers
-  with audio (MP4/AVI/WebM/Matroska), silent/new video rejects typed.
+  alpha); `codec hevc` also targets `.mp4` (`hvc1`/`hvcC`) and `.ts`
+  (MPEG-TS, both optional `--audio WAV --audio-codec aac|heaac --audio-bitrate`;
+  pcm only for .mp4); `codec h264` targets `.mp4`/`.h264`/`.ts` (same ADTS
+  audio rules for .ts, .h264 silent). Decode frames/containers with `codec frames`
+  (all new containers, all animated GIF/WebP frames); `--audio WAV` works for
+  containers with audio (MP4/MPEG-TS/AVI/WebM/Matroska), silent/new video rejects typed.
 - Music audio? `audio instruments` (global list), `audio compose --score
   FILE --output WAV` (`ninocut.music/v1` deterministic stereo PCM16),
   `audio master <in> <out>` (dynamic mastering config/flags).
@@ -1330,6 +1332,8 @@ ninocut codec probe .\media.ogv --session-id <ID> --json
 ninocut codec vp8 .\frames .\out.ivf --fps 30 --quality 80 --session-id <ID> --json
 ninocut codec av1 .\frames .\out.av1.ivf --fps 30 --quality 80 --session-id <ID> --json
 ninocut codec hevc .\frames .\out.hevc --fps 30 --quality 80 --session-id <ID> --json
+ninocut codec hevc .\work\frames .\work\out.ts --fps 30 --audio .\work\tone.wav --audio-codec heaac --audio-bitrate 64 --session-id <ID> --json
+ninocut codec h264 .\work\frames .\work\out.ts --fps 30 --audio .\work\tone.wav --audio-codec aac --audio-bitrate 96 --session-id <ID> --json
 ninocut codec prores .\frames .\out.mov --fps 30 --profile 422hq --session-id <ID> --json
 ninocut codec theora .\frames .\out.ogv --fps 30 --quality 80 --session-id <ID> --json
 ninocut codec heaac .\sound.wav .\sound.aac --bitrate 96 --session-id <ID> --json
@@ -1367,18 +1371,21 @@ ninocut codec frames .\out.hevc .\frames-out --session-id <ID> --json
 ninocut codec frames .\out.mov .\frames-out --session-id <ID> --json
 ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
 ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <ID> --json
+ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID> --json
 ```
 
 - `codec probe` reports `format` (png, png-sequence, gif, webp, jpeg, bmp,
-  tga, ico, tiff, exr, hdr, icns, wav, avi, mp4, mp3, flac, aac-adts, ogg, ogg-theora, webm,
-  matroska, ivf-vp8, ivf-av1, hevc, prores, unknown) and adds `info` from `MediaInfo`:
+  tga, ico, tiff, exr, hdr, icns, wav, avi, mp4, mpegts, mp3, flac, aac-adts, ogg, ogg-theora, webm,
+  matroska, ivf-vp8, ivf-av1, hevc, mpegts, prores, unknown) and adds `info` from `MediaInfo`:
   container, width/height, frame rate/count, `duration_ms`,
   `has_video`/`has_audio`, audio sample rate/channels/sample frames/duration,
   additive Ogg `stream_count`, optional `video_codec`/`audio_codec` labels
   (fields absent/null when not derivable).
 - `codec vp8|av1|hevc|prores|theora <png-dir> <out>`: PNG sequence -> native
-  VP8/AV1 IVF, HEVC Annex-B (`.hevc`) or HEVC-in-MP4 (`.mp4`, optional `--audio
-  WAV --audio-codec aac|heaac|pcm --audio-bitrate`), ProRes MOV (`.mov`), or
+  VP8/AV1 IVF, HEVC Annex-B (`.hevc`), HEVC-in-MP4 (`.mp4`, optional `--audio
+  WAV --audio-codec aac|heaac|pcm --audio-bitrate`), MPEG-TS (`.ts`, H.264/HEVC
+  Annex-B 188-byte packets, PAT/PMT/PCR/PES PTS, optional AAC-LC/HE-AAC v1 ADTS
+  audio only; pcm rejected for .ts), ProRes MOV (`.mov`), or
   Ogg Theora (`.ogv`). `--fps RATE` default 30; `--quality 1..=100` default 80
   for VP8/AV1/HEVC/Theora; ProRes `--profile
   proxy|lt|standard|422|422hq|4444|4444xq` (default 422hq; 4444 preserves
@@ -1448,7 +1455,7 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   `--codec` only Ogg targets; inapplicable flags/unsupported pairs fail typed
   `invalid_argument` with no partial output. Payload labels include `png`,
   `jpeg`, `gif`, `webp`, `bmp`, `tga`, `ico`, `tiff`, `exr`, `hdr`, `icns`, `wav`, `mp3`, `flac`, `aiff`,
-  `aifc`, `ogg-opus`, `ogg-vorbis`, `aac-he`.
+  `aifc`, `ogg-opus`, `ogg-vorbis`, `aac-he`, `mpegts`.
 - `codec frames <input> <output-dir> [--audio WAV]`: decodes IVF VP8/AV1,
   HEVC Annex-B (`.hevc`/`.h265`) or H.264/HEVC/MJPEG MP4, ProRes MOV, Ogg
   Theora `.ogv`, animated GIF/WebP (all frames), JPEG/PNG/BMP/TGA/ICO/TIFF/OpenEXR/HDR/ICNS
@@ -1460,20 +1467,23 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   `jpeg`, `gif`, `webp`, `bmp`, `tga`, `ico`, `tiff`, `exr`, `wav`, `mp3`, `flac`, `aiff`, `aifc`,
   `caf`, `ogg-opus`, `ogg-vorbis`, `aac-he`.
 - `codec frames <input> <output-dir> [--audio WAV]`: decodes IVF VP8/AV1,
-  HEVC Annex-B (`.hevc`/`.h265`) or H.264/HEVC/MJPEG MP4, ProRes MOV, Ogg
+  HEVC Annex-B (`.hevc`/`.h265`) or H.264/HEVC/MJPEG MP4, MPEG-TS `.ts`
+  (H.264/HEVC + ADTS AAC-LC/HE-AAC v1), ProRes MOV, Ogg
   Theora `.ogv`, animated GIF/WebP (all frames), JPEG/PNG/BMP/TGA/ICO/TIFF/OpenEXR/HDR/ICNS (one frame),
-  AVI/MP4/WebM (Matroska subset)
-  to a PNG sequence; `--audio WAV` extracts audio only from containers with
-  audio (MP4/AVI/WebM/Matroska); audio-only Ogg and silent/new video inputs
+  AVI/MP4/MPEG-TS/WebM (Matroska subset)
+  to a PNG sequence; `--audio WAV` extracts audio from containers with
+  audio (MP4/MPEG-TS/AVI/WebM/Matroska); audio-only Ogg and silent/new video inputs
   reject `--audio` typed. Existing `codec h264|webm|mp4|avi|apng` stay
-  available.
+  available; `.ts` assets are accepted as scene/timeline video assets
+  (`asset kind video_mpegts`; 188-byte packets only, .m2ts unsupported).
 - Limits/unsupported (see `docs/codecs.md` and `codec capabilities --json`):
   JPEG <=16384 side/64Mi px/256 MiB; GIF <=4096 frames/16M px/256 MiB; WebP
   <=16384 side/16M px/4096 frames/256 MiB; VP8/AV1 <=100000 frames/16384
   side/512 MiB encoded/1 GiB decoded; HEVC/ProRes/Theora <=100000 frames/16384
   side/1 GiB; Ogg <=256 MiB/2M pages/1M packets/64M PCM samples/3600 s; MP3
   <=256 MiB/64M PCM; FLAC <=256 MiB/32M PCM; HE-AAC <=256 MiB/64M PCM/1M
-  frames; TIFF/OpenEXR/HDR/ICNS <=16384 side/64M px/256 MiB input and output buffers
+  frames; MPEG-TS <=256 MiB input/<=1 GiB output/<=6M packets/<=64 MiB PES/<=256 MiB
+  elementary stream/<=1M ADTS frames; TIFF/OpenEXR/HDR/ICNS <=16384 side/64M px/256 MiB input and output buffers
   (EXR and HDR linear RGBA f32 working buffer caps decode/encode at 16,777,216 px); ICNS <=256 entries. Hardware codec probe reports available:false on hosted CI
   (deterministic; optional Windows Media Foundation hardware-only H.264/HEVC
   decode/encode with safe byte-identical software fallback; Linux placeholder;
@@ -1531,8 +1541,8 @@ WebP outputs are silent.
   `project run-script` is a typed `not_implemented` stub because the embedded
   JavaScript runtime was removed.
 - Assets: supported extensions `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`,
-  `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`,
-  `ogg`, `opus`. PNG/JPEG/BMP/TGA/ICO/TIFF/OpenEXR/HDR/PIC/ICNS and single-frame GIF/WebP are still images; multi-frame GIF/WebP
+  `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `mov`, `ogv`, `ivf`, `h264`, `hevc`, `ts`, `wav`, `mp3`, `flac`,
+  `ogg`, `opus`. `.ts` MPEG-TS is a scene/timeline video asset (`video_mpegts`, 188-byte packets, H.264/HEVC). PNG/JPEG/BMP/TGA/ICO/TIFF/OpenEXR/HDR/PIC/ICNS and single-frame GIF/WebP are still images; multi-frame GIF/WebP
   store all frames/delays/loop metadata and are selected deterministically at
   image-node playhead time or timeline clip `source_time`
   (`source_in + (timeline_time - clip.start) * speed`); finite loops hold the

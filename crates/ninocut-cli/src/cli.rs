@@ -587,12 +587,12 @@ pub enum CodecCommand {
         quality: u8,
     },
 
-    /// Encode a PNG sequence as HEVC Main-profile Annex-B (.hevc) or HEVC-in-MP4 (.mp4).
+    /// Encode a PNG sequence as HEVC Main-profile Annex-B (.hevc), HEVC-in-MP4 (.mp4), or MPEG-TS (.ts).
     Hevc {
         /// Directory containing frame-000000.png, ...
         input: PathBuf,
 
-        /// Destination HEVC Annex-B (.hevc) or ISO BMFF MP4 (.mp4) file.
+        /// Destination HEVC Annex-B (.hevc), ISO BMFF MP4 (.mp4), or MPEG-TS (.ts) file.
         output: PathBuf,
 
         /// Frame rate as an integer or fraction.
@@ -603,11 +603,11 @@ pub enum CodecCommand {
         #[arg(long, default_value_t = 80, value_name = "QUALITY")]
         quality: u8,
 
-        /// Optional PCM16 WAV soundtrack to mux into .mp4 output (.hevc output is silent).
+        /// Optional PCM16 WAV soundtrack to mux into .mp4 or .ts output (.hevc output is silent).
         #[arg(long, value_name = "FILE")]
         audio: Option<PathBuf>,
 
-        /// Audio codec for --audio in .mp4 output: aac (AAC-LC), heaac (HE-AAC v1), or pcm (sowt PCM16).
+        /// Audio codec for --audio: aac (AAC-LC), heaac (HE-AAC v1), or pcm (sowt PCM16; .mp4 only, not .ts).
         #[arg(
             long,
             default_value = "aac",
@@ -616,7 +616,7 @@ pub enum CodecCommand {
         )]
         audio_codec: String,
 
-        /// Audio bitrate in kbps for --audio in .mp4 output: AAC-LC 16..=192, HE-AAC 8..=192 (defaults: quality-mapped AAC-LC, 96 HE-AAC).
+        /// Audio bitrate in kbps for --audio in .mp4/.ts output: AAC-LC 16..=192, HE-AAC 8..=192 (defaults: quality-mapped AAC-LC, 96 HE-AAC).
         #[arg(long, value_name = "KBPS")]
         audio_bitrate: Option<u32>,
     },
@@ -675,12 +675,12 @@ pub enum CodecCommand {
         bitrate: u32,
     },
 
-    /// Encode a PNG sequence as a native H.264 MP4 (with optional AAC-LC, HE-AAC v1, or PCM audio) or a raw H.264 Annex-B elementary stream (.h264, silent).
+    /// Encode a PNG sequence as a native H.264 MP4 (with optional AAC-LC, HE-AAC v1, or PCM audio), a raw H.264 Annex-B elementary stream (.h264, silent), or MPEG-TS (.ts, optional AAC-LC/HE-AAC v1 audio).
     H264 {
         /// Directory containing frame-000000.png, ...
         input: PathBuf,
 
-        /// Destination MP4 file, or raw H.264 Annex-B file when the extension is .h264.
+        /// Destination MP4 file, MPEG-TS file when the extension is .ts, or raw H.264 Annex-B file when the extension is .h264.
         output: PathBuf,
 
         /// Frame rate as an integer or fraction.
@@ -691,11 +691,11 @@ pub enum CodecCommand {
         #[arg(long, default_value_t = 80, value_name = "QUALITY")]
         quality: u8,
 
-        /// Optional PCM16 WAV soundtrack to mux into the MP4 (rejected for .h264 output).
+        /// Optional PCM16 WAV soundtrack to mux into MP4 or MPEG-TS output (rejected for .h264 output).
         #[arg(long, value_name = "FILE")]
         audio: Option<PathBuf>,
 
-        /// Audio codec for --audio: aac (native AAC-LC), heaac (HE-AAC v1), or pcm (sowt PCM16); defaults to aac for MP4, rejected for .h264 output.
+        /// Audio codec for --audio: aac (native AAC-LC), heaac (HE-AAC v1), or pcm (sowt PCM16 in .mp4 only); defaults to aac, pcm is rejected for .ts and .h264 output.
         #[arg(
             long,
             value_name = "CODEC",
@@ -777,13 +777,13 @@ pub enum CodecCommand {
 
     /// Decode a native video/image container into a numbered PNG sequence.
     Frames {
-        /// Source AVI, MP4, WebM, Matroska, IVF, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, GIF, WebP, PNG, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, Radiance HDR, or ICNS file.
+        /// Source AVI, MP4, MPEG-TS, WebM, Matroska, IVF, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, GIF, WebP, PNG, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, Radiance HDR, or ICNS file.
         input: PathBuf,
 
         /// Destination frame directory.
         output: PathBuf,
 
-        /// Optional destination WAV for audio from containers with audio (MP4/AVI/WebM/Matroska only).
+        /// Optional destination WAV for audio from containers with audio (MP4/MPEG-TS/AVI/WebM/Matroska only).
         #[arg(long, value_name = "FILE")]
         audio: Option<PathBuf>,
     },
@@ -863,7 +863,7 @@ pub enum CodecCommand {
 
     /// Convert a still image or audio file; output extension selects the target format.
     Convert {
-        /// Source media file (image: PNG/JPEG/BMP/TGA/ICO/TIFF/OpenEXR/Radiance HDR/ICNS/WebP/GIF first frame; audio: WAV/RF64/AIFF/AIFC/CAF/MP3/FLAC/Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4 audio track).
+        /// Source media file (image: PNG/JPEG/BMP/TGA/ICO/TIFF/OpenEXR/Radiance HDR/ICNS/WebP/GIF first frame; audio: WAV/RF64/AIFF/AIFC/CAF/MP3/FLAC/Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4/MPEG-TS audio track).
         input: PathBuf,
 
         /// Destination media file (image: .png/.jpg/.jpeg/.webp/.bmp/.tga/.ico/.tif/.tiff/.exr/.hdr/.pic/.icns; audio: .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.opus/.aac/.m4a).

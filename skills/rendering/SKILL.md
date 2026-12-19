@@ -457,9 +457,12 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
 - `codec vp8|av1|hevc|prores|theora <png-dir> <out>`: `--fps RATE` default
   30; `--quality 1..=100` default 80 (VP8/AV1/HEVC/Theora); ProRes `--profile
   proxy|lt|standard|422|422hq|4444|4444xq` default 422hq (4444 preserves
-  alpha; single video track no audio). `codec hevc` targets `.hevc` Annex-B or
+  alpha; single video track no audio). `codec hevc` targets `.hevc` Annex-B,
   `.mp4` (`hvc1`/`hvcC` with optional `--audio WAV --audio-codec
-  aac|heaac|pcm --audio-bitrate`); audio flags valid only for `.mp4`. 8-bit
+  aac|heaac|pcm --audio-bitrate`), or `.ts` MPEG-TS (`codec h264` also targets
+  `.ts`; optional `--audio WAV --audio-codec aac|heaac --audio-bitrate` ADTS,
+  pcm rejected for .ts; `.ts` is not a render output but is a scene/timeline
+  video asset, asset kind `video_mpegts`). 8-bit
   4:2:0 opaque except ProRes 4444;
   bounds <=100000 frames, <=16384 side, 512 MiB (VP8/AV1) or 1 GiB others.
 - `codec heaac <input> <output> [--bitrate KBPS default 96, 8..=192]`: WAV ->
@@ -468,6 +471,11 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   `oxideav-aac` band tables; M4A/MP4 use explicit hierarchical SBR ASC and
   have no gapless edit-list trim; `codec h264 --audio-codec heaac` and render
   `.mp4 --audio-codec heaac` mux H.264+HE-AAC; probe adds `audio_profile`.
+- MPEG-TS (`.ts`, 188-byte packets, PAT/PMT/PCR/PES PTS): `codec h264|hevc
+  <png-dir> <out.ts> [--audio WAV --audio-codec aac|heaac --audio-bitrate]`,
+  `codec frames <in.ts> <out-dir> [--audio WAV]`, `codec probe` format
+  `mpegts`, and `codec convert` audio extraction; deterministic/bounded with
+  typed decode/unsupported errors; .m2ts 192-byte packets unsupported.
 - `codec ogg <in> <out> [--quality 1..=100 default 80] [--codec opus|vorbis default opus]`:
   WAV -> Ogg Opus (48 kHz 1-8ch; mono/stereo 24-96/32-160 kbps mapping) or
   Ogg Vorbis (mono/stereo 8-192 kHz; `--codec vorbis`); Ogg Opus/Vorbis -> WAV

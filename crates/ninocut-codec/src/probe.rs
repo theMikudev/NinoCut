@@ -24,6 +24,7 @@ pub enum ContainerFormat {
     Icns,
     Avi,
     Mp4,
+    MpegTs,
     Mp3,
     AacAdts,
     Flac,
@@ -90,6 +91,8 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
         } else {
             ContainerFormat::Mp4
         }
+    } else if crate::mpegts::looks_like_mpegts(prefix) {
+        ContainerFormat::MpegTs
     } else if crate::hevc::looks_like_hevc_annexb(prefix) {
         ContainerFormat::Hevc
     } else if crate::h264::looks_like_h264_annexb(prefix) {

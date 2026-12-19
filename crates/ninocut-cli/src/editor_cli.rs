@@ -882,7 +882,7 @@ pub enum AssetCommand {
     },
     /// Copy a source file into the project asset folder and map an asset id (GIF/WebP/JPEG images use their first frame/still).
     Import {
-        /// Source file to copy (png, gif, webp, jpg, jpeg, bmp, tga, ico, glb, gltf, mp4, webm, avi, mov, ogv, ivf, h264, hevc, wav, aiff, aif, aifc, caf, mp3, flac, ogg, or opus).
+        /// Source file to copy (png, gif, webp, jpg, jpeg, bmp, tga, ico, glb, gltf, mp4, webm, avi, mov, ogv, ivf, h264, hevc, ts, wav, aiff, aif, aifc, caf, mp3, flac, ogg, or opus).
         source: PathBuf,
         /// Asset id to map.
         #[arg(long, value_name = "ID")]
