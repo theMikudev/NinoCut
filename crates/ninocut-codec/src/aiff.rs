@@ -30,7 +30,7 @@ pub const MAX_AIFF_INPUT_BYTES: usize = 256 * 1024 * 1024;
 pub const MAX_AIFF_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
 
 const EXTENDED_BIAS: i32 = 16_383;
-const AIFC_VERSION_1: u16 = 0xA280_5140;
+const AIFC_VERSION_1: u32 = 0xA280_5140;
 
 /// AIFC PCM byte order selected when encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

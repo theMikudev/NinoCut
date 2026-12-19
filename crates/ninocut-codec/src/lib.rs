@@ -10,7 +10,7 @@
 //! encode/decode, Ogg Vorbis mono/stereo encode and 1-8 channel decode, Ogg
 //! multi-logical-stream decode, HE-AAC v1 ADTS/M4A/MP4 encode/decode, MP3
 //! CBR/VBR encode with gapless LAME-tag trimming, 8/16/24/32-bit 1-8 channel
-//! FLAC, 8/16/24/32-bit AIFF/AIFC PCM (big-endian and AIFC \`sowt\`),
+//! FLAC, 8/16/24/32-bit AIFF/AIFC PCM (big-endian and AIFC `sowt`),
 //! uncompressed BMP (8-bit palette, 16-bit 555/565, 24-bit BGR, 32-bit BGRA),
 //! and an optional deterministic hardware codec dispatch framework with
 //! honest software fallback. Containers and codecs outside that native subset
