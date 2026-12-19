@@ -448,7 +448,7 @@ fn codec_exr_probe_convert_frames_assets_and_capabilities() {
 
     // Malformed, truncated, unsupported-compression, and deep EXRs fail typed.
     let bad_exr = root.join("bad.exr");
-    std::fs::write(&bad_exr, b"not an exr").unwrap();
+    std::fs::write(&bad_exr, b"\x76\x2f\x31\x01bad").unwrap();
     let bad_out = root.join("bad.png");
     let failure = err(
         &session,
