@@ -1,0 +1,52 @@
+name: Issue 21 temporary verification
+
+on:
+  push:
+    branches: [fix/issue-21]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  linux:
+    name: Linux check and targeted tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      NINOCUT_REQUIRE_GPU: "1"
+      RUST_TEST_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - name: Install software Vulkan driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
+          vulkaninfo --summary
+      - name: Check workspace
+        run: cargo check --workspace --all-targets --locked
+      - name: Test codec, render, engine, cli, scene, html, text, schemas
+        run: cargo test --locked -p ninocut-engine -p ninocut-render -p ninocut-cli -p ninocut-codec -p ninocut-scene -p ninocut-html -p ninocut-text -p ninocut-schemas
+
+  windows:
+    name: Windows check and targeted tests
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - name: Check workspace
+        run: cargo check --workspace --all-targets --locked
+      - name: Test codec, render, engine, cli, scene, html, text, schemas
+        run: cargo test --locked -p ninocut-engine -p ninocut-render -p ninocut-cli -p ninocut-codec -p ninocut-scene -p ninocut-html -p ninocut-text -p ninocut-schemas
