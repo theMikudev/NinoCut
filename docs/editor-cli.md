@@ -870,10 +870,10 @@ linear `{r,g,b,a}`):
 
 ## Asset commands
 
-Supported asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`,
-`glb`, `gltf`, `mp4`, `webm`, `avi`, `mov`, `ogv`, `ivf`, `hevc`,
+Supported asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `tga`,
+`ico`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `mov`, `ogv`, `ivf`, `hevc`,
 `h265`, `wav`, `mp3`, `flac`, `ogg`, `opus`.
-PNG/JPEG and single-frame GIF/WebP are still images. Multi-frame GIF and WebP
+PNG/JPEG/BMP/TGA/ICO and single-frame GIF/WebP are still images. Multi-frame GIF and WebP
 assets are decoded into all composited RGBA frames with per-frame millisecond
 delays and loop metadata; `image` nodes select the frame at the render
 playhead time and timeline image clips select the frame at the clip's exact
@@ -1763,8 +1763,9 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
 ```
 
 - `codec probe` reports `format`: `png`, `png-sequence`, `gif`, `webp`,
-  `jpeg`, `wav`, `avi`, `mp4`, `mp3`, `flac`, `aac-adts`, `ogg`,
-  `ogg-theora`, `webm`, `matroska`, `ivf-vp8`, `ivf-av1`, `hevc`,
+  `jpeg`, `bmp`, `tga`, `ico`, `wav`, `avi`, `mp4`, `mp3`, `flac`,
+  `aac-adts`, `ogg`, `ogg-theora`, `webm`, `matroska`, `ivf-vp8`,
+  `ivf-av1`, `hevc`,
   `prores`, or `unknown`, and adds an additive `info` object from
   `MediaInfo` (container; width/height; frame rate/count; `duration_ms`;
   `has_video`/`has_audio`; audio sample rate/channels/sample frames/duration;
@@ -1824,8 +1825,8 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   lossy output (default 80).
 - `codec convert <input> <output> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis]`
   performs one session-scoped atomic conversion with target format chosen by
-  output extension. Images: inputs PNG/JPEG/WebP/GIF (first frame)/BMP,
-  targets PNG/JPEG/WebP/BMP. Audio: inputs WAV/MP3/FLAC (including extended
+  output extension. Images: inputs PNG/JPEG/BMP/TGA/ICO/WebP/GIF (first
+  frame), targets PNG/JPEG/WebP/BMP/TGA/ICO. Audio: inputs WAV/MP3/FLAC (including extended
   8/16/24/32-bit)/AIFF/AIFC/Ogg Opus/Ogg Vorbis/HE-AAC ADTS/M4A/MP4 audio,
   targets WAV/MP3/FLAC/AIFF (`.aiff`/`.aif`)/AIFC (`.aifc`)/Ogg (Opus or Vorbis
   via `--codec`; default opus)/HE-AAC `.aac`/`.m4a`. Defaults:
@@ -1835,11 +1836,16 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   inapplicable flags and unsupported input/target combinations fail typed
   `invalid_argument` with no partial output. Payload reports `kind`,
   `input_format`/`output_format` labels (`png`, `jpeg`, `gif`, `webp`, `wav`,
-  `mp3`, `flac`, `aiff`, `aifc`, `bmp`, `ogg-opus`, `ogg-vorbis`, `aac-he`),
-  format details, quality/bitrate/codec when used, and output bytes. AIFF/AIFC
-  supports PCM 8/16/24/32-bit 1-8ch 8-192 kHz (`NONE`/`sowt`); BMP supports
-  uncompressed 8-bit palette/16-bit/24-bit/32-bit decode and deterministic
-  32-bit BGRA encode.
+  `mp3`, `flac`, `aiff`, `aifc`, `bmp`, `tga`, `ico`, `ogg-opus`,
+  `ogg-vorbis`, `aac-he`), format details, quality/bitrate/codec when used,
+  and output bytes. AIFF/AIFC supports PCM 8/16/24/32-bit 1-8ch 8-192 kHz
+  (`NONE`/`sowt`); BMP supports uncompressed 8-bit palette/16-bit/24-bit/32-bit
+  decode and deterministic 32-bit BGRA encode; TGA decodes uncompressed/RLE
+  true-color (24/32-bit), 8-bit grayscale, and 8-bit color-mapped images with
+  all four origins and encodes deterministic top-left 24-bit (opaque) or 32-bit
+  BGRA (alpha preserved) TGA; ICO decodes type-1 multi-entry PNG/BMP-DIB icons
+  using deterministic largest-area/highest-depth/lowest-index selection and
+  encodes a single PNG-compressed 32-bit RGBA8 entry (sides 1..=256).
 - `codec gif <input-dir> <output.gif> [--fps RATE default 30] [--once]` — PNG
   sequence to animated GIF; default infinite NETSCAPE loop, `--once` plays
   once. Alpha threshold 128 and deterministic per-frame quantized palette.
@@ -1851,7 +1857,7 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
 - `codec frames <input> <output-dir> [--audio WAV]` decodes IVF VP8/AV1,
   H.264 Annex-B (`.h264`), HEVC Annex-B (`.hevc`/`.h265`), or HEVC/H.264/MJPEG
   MP4, ProRes MOV, Ogg Theora (`.ogv`), animated GIF/WebP (all frames),
-  JPEG/PNG/BMP (one frame), AVI/MP4/WebM (Matroska subset) to a numbered PNG
+  JPEG/PNG/BMP/TGA/ICO (one frame), AVI/MP4/WebM (Matroska subset) to a numbered PNG
   sequence. `--audio WAV` extracts audio only from
   containers with audio (MP4/AVI/WebM/Matroska); audio-only Ogg and new silent
   video/image inputs reject `--audio` with a typed error.
@@ -1880,11 +1886,11 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   `invalid_argument`. Render codec failures map `unsupported` to
   `invalid_argument`; render encode failures are `internal` (exit 50).
 - Asset support: `asset import`/`asset relink`/`project validate` accept
-  `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `glb`, `gltf`, `mp4`, `webm`,
-  `avi`, `mov`, `ogv`, `ivf`, `hevc`, `h265`, `wav`, `mp3`, `flac`, `aiff`,
-  `aif`, `aifc`, `ogg`, `opus`. Multi-frame GIF/WebP image assets store all
-  frames/timing and animate deterministically in image nodes and timeline image
-  clips; JPEG/BMP are still images; `.mov`/`.ogv`/`.ivf`/`.hevc` video assets
+  `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `tga`, `ico`, `glb`, `gltf`, `mp4`,
+  `webm`, `avi`, `mov`, `ogv`, `ivf`, `hevc`, `h265`, `wav`, `mp3`, `flac`,
+  `aiff`, `aif`, `aifc`, `ogg`, `opus`. Multi-frame GIF/WebP image assets store
+  all frames/timing and animate deterministically in image nodes and timeline
+  image clips; JPEG/BMP/TGA/ICO are still images; `.mov`/`.ogv`/`.ivf`/`.hevc` video assets
   and HEVC/H.264/MJPEG MP4 decode in scene Video nodes and timeline video
   clips; MP3/FLAC/AIFF/AIFC/Ogg Opus/Vorbis audio is supported by timeline
   mixing, `timeline audio`, `audio analyze`, and `audio effect`.

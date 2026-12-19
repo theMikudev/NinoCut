@@ -299,12 +299,13 @@ impl AssetMap {
 
     /// Decode an image asset into the asset map.
     ///
-    /// PNG files use the existing PNG decoder, JPEG is a still image, and GIF
-    /// and WebP are decoded through `ninocut-codec`. Multi-frame GIF and WebP
-    /// files are stored as animated assets with per-frame delays and loop
-    /// metadata; single-frame GIF/WebP files and PNG/JPEG are stored as still
-    /// images. `image()` returns the first frame for animated assets and
-    /// `image_at()` selects the frame at a render or source time. Inputs are
+    /// PNG files use the existing PNG decoder, JPEG, BMP, TGA, and ICO are
+    /// still images, and GIF and WebP are decoded through `ninocut-codec`.
+    /// Multi-frame GIF and WebP files are stored as animated assets with
+    /// per-frame delays and loop metadata; single-frame GIF/WebP files and
+    /// PNG/JPEG/BMP/TGA/ICO are stored as still images. `image()` returns the
+    /// first frame for animated assets and `image_at()` selects the frame at a
+    /// render or source time. Inputs are
     /// bounded to 256 MiB, animation frames are bounded by codec limits, and
     /// codec failures map to `EngineError::Invalid`.
     pub fn load_image(&mut self, id: AssetId, path: &Path) -> EngineResult<Arc<Frame>> {
@@ -347,12 +348,27 @@ impl AssetMap {
             && &prefix[8..12] == b"WEBP";
         let jpeg_magic = prefix.starts_with(&[0xff, 0xd8, 0xff]);
         let bmp_magic = prefix.starts_with(b"BM");
+        let ico_magic = prefix.len() >= 4
+            && prefix[0] == 0
+            && prefix[1] == 0
+            && prefix[2] == 1
+            && prefix[3] == 0;
         let frame = if png_magic
-            || (!gif_magic && !webp_magic && !jpeg_magic && !bmp_magic && extension == "png")
+            || (!gif_magic
+                && !webp_magic
+                && !jpeg_magic
+                && !bmp_magic
+                && !ico_magic
+                && extension == "png")
         {
             Frame::load_png(path)?
         } else if gif_magic
-            || (!png_magic && !webp_magic && !jpeg_magic && !bmp_magic && extension == "gif")
+            || (!png_magic
+                && !webp_magic
+                && !jpeg_magic
+                && !bmp_magic
+                && !ico_magic
+                && extension == "gif")
         {
             let bytes = read_image_bytes_bounded(path)?;
             let animation = ninocut_codec::decode_gif_animation(&bytes).map_err(|error| {
@@ -373,7 +389,12 @@ impl AssetMap {
                 loop_count,
             );
         } else if webp_magic
-            || (!png_magic && !gif_magic && !jpeg_magic && !bmp_magic && extension == "webp")
+            || (!png_magic
+                && !gif_magic
+                && !jpeg_magic
+                && !bmp_magic
+                && !ico_magic
+                && extension == "webp")
         {
             let bytes = read_image_bytes_bounded(path)?;
             let animation = ninocut_codec::decode_webp_animation_with_timing(&bytes)
@@ -402,6 +423,7 @@ impl AssetMap {
                 && !gif_magic
                 && !webp_magic
                 && !bmp_magic
+                && !ico_magic
                 && matches!(extension.as_str(), "jpg" | "jpeg"))
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -414,6 +436,7 @@ impl AssetMap {
                 && !gif_magic
                 && !webp_magic
                 && !jpeg_magic
+                && !ico_magic
                 && extension == "bmp")
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -421,9 +444,35 @@ impl AssetMap {
                 EngineError::invalid(format!("decode BMP image {}: {error}", path.display()))
             })?;
             codec_frame_to_render(decoded, "BMP", path)?
+        } else if ico_magic
+            || (!png_magic
+                && !gif_magic
+                && !webp_magic
+                && !jpeg_magic
+                && !bmp_magic
+                && extension == "ico")
+        {
+            let bytes = read_image_bytes_bounded(path)?;
+            let decoded = ninocut_codec::decode_ico(&bytes).map_err(|error| {
+                EngineError::invalid(format!("decode ICO image {}: {error}", path.display()))
+            })?;
+            codec_frame_to_render(decoded, "ICO", path)?
+        } else if !png_magic
+            && !gif_magic
+            && !webp_magic
+            && !jpeg_magic
+            && !bmp_magic
+            && !ico_magic
+            && extension == "tga"
+        {
+            let bytes = read_image_bytes_bounded(path)?;
+            let decoded = ninocut_codec::decode_tga(&bytes).map_err(|error| {
+                EngineError::invalid(format!("decode TGA image {}: {error}", path.display()))
+            })?;
+            codec_frame_to_render(decoded, "TGA", path)?
         } else {
             return Err(EngineError::invalid(format!(
-                "unsupported image asset format {}; expected PNG, GIF, WebP, JPEG, or BMP",
+                "unsupported image asset format {}; expected PNG, GIF, WebP, JPEG, BMP, TGA, or ICO",
                 path.display()
             )));
         };

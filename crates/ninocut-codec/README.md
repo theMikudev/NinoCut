@@ -5,7 +5,7 @@ Native, pure-Rust codec primitives for NinoCut (ADR 0010, extended by ADR
 lossless/lossy/animated WebP, JPEG stills (including CMYK/YCCK/L12/L16
 decode), MJPEG AVI/MP4, H.264/AAC-LC/PCM MP4, VP9/Opus WebM, VP8/AV1 IVF,
 HEVC Annex-B, ProRes MOV, Ogg Theora, PCM WAV, MP3 CBR/VBR with gapless LAME
-trimming, FLAC 8/16/24-bit 1-8 channels 8-192 kHz, HE-AAC v1 ADTS, and Ogg
+trimming, FLAC 8/16/24-bit 1-8 channels 8-192 kHz, TGA/ICO stills, HE-AAC v1 ADTS, and Ogg
 (Opus 1-8ch encode/decode, Vorbis mono/stereo encode + 1-8ch decode,
 multi-logical-stream API) plus native media probing without FFmpeg. Full
 format matrix, limits, CLI commands, render outputs, and asset support are
@@ -29,6 +29,14 @@ documented in `docs/codecs.md`.
   Adobe CMYK/YCCK, and 12/16-bit lossless grayscale L12/L16 scaled to 8-bit
   opaque RGBA8; typed malformed/limit errors; exact numeric limits in `codec
   capabilities --json`).
+- Native uncompressed/RLE TGA decode (24/32-bit BGR/BGRA true-color, 8-bit
+  grayscale, 8-bit color-mapped, all four origins; deterministic uncompressed
+  and RLE encode choosing 32-bit BGRA for non-opaque frames and 24-bit BGR for
+  opaque frames; <=16,384 side, 64 Mi pixels, 256 MiB) and ICO type-1 decode
+  (embedded PNG or uncompressed 1/4/8/24/32-bit BITMAPINFOHEADER DIB entries
+  with deterministic largest-area/highest-depth/lowest-index selection;
+  deterministic single-entry PNG-compressed RGBA8 encode for 1..=256 sides;
+  CUR and unsupported DIB entries typed unsupported).
 - Motion-JPEG AVI/MP4 and H.264/PCM16 MP4 encode/decode with AAC-LC MP4
   support (`rusty_h264`/`rusty_aac`, checked AVCC/Annex-B parsing, edit-list
   priming trim).
@@ -75,8 +83,8 @@ documented in `docs/codecs.md`.
 - Native media probing (`MediaInfo`, `probe_media`, `probe_media_path`) for
   dimensions, rational frame rate, frame count, duration, audio metadata, and
   video/audio codec labels; container formats include PNG/PNG sequence,
-  GIF, WebP, JPEG, WAV, AVI, MP4, MP3, AAC-ADTS, FLAC, Ogg, Ogg Theora,
-  WebM, Matroska, IVF VP8/AV1, HEVC, ProRes.
+  GIF, WebP, JPEG, BMP, TGA, ICO, WAV, AVI, MP4, MP3, AAC-ADTS, FLAC, Ogg,
+  Ogg Theora, WebM, Matroska, IVF VP8/AV1, HEVC, ProRes.
 - Canonical PCM16 WAV encode/decode (1-8 interleaved channels) and WAV
   probing; numbered PNG sequence write/read with sorted order and atomic frame
   files; typed `CodecError` codes (`invalid_frame`, `decode`, `encode`,

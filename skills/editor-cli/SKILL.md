@@ -115,8 +115,8 @@ Iterate in this order: author -> `project validate --stats` -> `node show/bounds
   `codec capabilities`; hardware status? `codec hardware` (global; honestly
   reports optional Windows MF H.264/HEVC availability with software fallback;
   available:false on hosted CI).
-- Single image conversion? `codec convert <in> <out>` for PNG/JPEG/WebP/BMP
-  targets from PNG/JPEG/WebP/GIF (first frame)/BMP; use `codec jpeg` for PNG <->
+- Single image conversion? `codec convert <in> <out>` for PNG/JPEG/WebP/BMP/
+  TGA/ICO targets from PNG/JPEG/WebP/GIF (first frame)/BMP/TGA/ICO; use `codec jpeg` for PNG <->
   JPEG (CMYK/YCCK/L12/L16 decode), `codec webp` for lossless/lossy still or
   PNG sequence -> animated WebP (`--lossy`, `--fps`, `--once`), `codec gif`
   for PNG sequence -> animated GIF. GIF output is not a `codec convert` target.
@@ -1367,9 +1367,9 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
 ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <ID> --json
 ```
 
-- `codec probe` reports `format` (png, png-sequence, gif, webp, jpeg, wav,
-  avi, mp4, mp3, flac, aac-adts, ogg, ogg-theora, webm, matroska, ivf-vp8,
-  ivf-av1, hevc, prores, unknown) and adds `info` from `MediaInfo`:
+- `codec probe` reports `format` (png, png-sequence, gif, webp, jpeg, bmp,
+  tga, ico, wav, avi, mp4, mp3, flac, aac-adts, ogg, ogg-theora, webm,
+  matroska, ivf-vp8, ivf-av1, hevc, prores, unknown) and adds `info` from `MediaInfo`:
   container, width/height, frame rate/count, `duration_ms`,
   `has_video`/`has_audio`, audio sample rate/channels/sample frames/duration,
   additive Ogg `stream_count`, optional `video_codec`/`audio_codec` labels
@@ -1418,21 +1418,27 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   palette deterministically quantized, alpha threshold 128.
 - `codec convert <input> <output> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis]`:
   session-scoped atomic single-file conversion, output format from extension.
-  Images: PNG/JPEG/WebP/GIF (first frame)/BMP -> PNG/JPEG/WebP/BMP. Audio:
+  Images: PNG/JPEG/WebP/GIF (first frame)/BMP/TGA/ICO -> PNG/JPEG/WebP/BMP/
+  TGA/ICO. Audio:
   WAV/MP3/FLAC (including extended 8/16/24/32-bit)/AIFF/AIFC/Ogg Opus/Ogg
   Vorbis/HE-AAC ADTS/M4A/MP4 -> WAV/MP3/FLAC/AIFF/AIFC/Ogg (Opus or Vorbis via
   `--codec`)/HE-AAC `.aac`/`.m4a`. AIFF/AIFC PCM is 8/16/24/32-bit 1-8ch
   8-192 kHz (`NONE`/`sowt`); BMP decodes uncompressed 8/16/24/32-bit and
-  encodes deterministic 32-bit BGRA. Defaults: JPEG 85, Ogg 80, MP3 192
+  encodes deterministic 32-bit BGRA; TGA decodes uncompressed/RLE true-color
+  24/32-bit, 8-bit grayscale and 8-bit color-mapped with all origins and encodes
+  deterministic 24-bit (opaque) or 32-bit BGRA (alpha) TGA; ICO decodes type-1
+  multi-entry PNG/BMP-DIB (deterministic largest area, highest depth, lowest
+  index) and encodes single PNG-compressed 32-bit RGBA8 1..=256 px (CUR
+  unsupported). Defaults: JPEG 85, Ogg 80, MP3 192
   (32..=320), HE-AAC 96 (8..=192).
   `--quality` only JPEG/Ogg targets; `--bitrate` only MP3/HE-AAC `.aac`/`.m4a`;
   `--codec` only Ogg targets; inapplicable flags/unsupported pairs fail typed
   `invalid_argument` with no partial output. Payload labels include `png`,
-  `jpeg`, `gif`, `webp`, `bmp`, `wav`, `mp3`, `flac`, `aiff`, `aifc`,
+  `jpeg`, `gif`, `webp`, `bmp`, `tga`, `ico`, `wav`, `mp3`, `flac`, `aiff`, `aifc`,
   `ogg-opus`, `ogg-vorbis`, `aac-he`.
 - `codec frames <input> <output-dir> [--audio WAV]`: decodes IVF VP8/AV1,
   HEVC Annex-B (`.hevc`/`.h265`) or H.264/HEVC/MJPEG MP4, ProRes MOV, Ogg
-  Theora `.ogv`, animated GIF/WebP (all frames), JPEG/PNG/BMP (one frame),
+  Theora `.ogv`, animated GIF/WebP (all frames), JPEG/PNG/BMP/TGA/ICO (one frame),
   AVI/MP4/WebM (Matroska subset)
   to a PNG sequence; `--audio WAV` extracts audio only from containers with
   audio (MP4/AVI/WebM/Matroska); audio-only Ogg and silent/new video inputs
@@ -1457,7 +1463,7 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   audio/audio-effect/mastering flags typed. `--video-codec` other combinations
   typed `invalid_argument`; summary labels `mov/prores`, `ogv/theora`,
   `ivf/vp8|av1`, `hevc/hevc`.
-- Assets: PNG/JPEG and single-frame GIF/WebP are still; multi-frame GIF/WebP
+- Assets: PNG/JPEG/BMP/TGA/ICO and single-frame GIF/WebP are still; multi-frame GIF/WebP
   store all frames/timing in the asset map, animate deterministically at
   playhead/source time, and hold the last frame after finite loops. MP3/FLAC/
   Ogg Opus/Vorbis audio is supported in timeline mixing, `timeline audio`,
@@ -1498,9 +1504,9 @@ WebP outputs are silent.
   with `--node`, `--start`, `--duration`, plus preset-specific flags).
   `project run-script` is a typed `not_implemented` stub because the embedded
   JavaScript runtime was removed.
-- Assets: supported extensions `png`, `gif`, `webp`, `jpg`, `jpeg`,
-  `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`, `ogg`, `opus`.
-  PNG/JPEG and single-frame GIF/WebP are still images; multi-frame GIF/WebP
+- Assets: supported extensions `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`,
+  `tga`, `ico`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`,
+  `ogg`, `opus`. PNG/JPEG/BMP/TGA/ICO and single-frame GIF/WebP are still images; multi-frame GIF/WebP
   store all frames/delays/loop metadata and are selected deterministically at
   image-node playhead time or timeline clip `source_time`
   (`source_in + (timeline_time - clip.start) * speed`); finite loops hold the
@@ -1704,7 +1710,7 @@ failure and removes incomplete output.
   gapless LAME trimming; FLAC supports extended 8/16/24/32-bit 1-8ch 8-192 kHz.
   VP8/AV1/HEVC/ProRes/Theora encode PNG sequences; decode via `codec frames`.
   Supported asset extensions are
-  png/gif/webp/jpg/jpeg/glb/gltf/mp4/webm/avi/wav/mp3/flac/ogg/opus.
+  png/gif/webp/jpg/jpeg/bmp/tga/ico/glb/gltf/mp4/webm/avi/wav/mp3/flac/ogg/opus.
 - **Audio missing or clipped** → check `timeline audio` (speed ≠ 1 is skipped
   with `timeline_audio_speed`; muted/solo filtering; linear pan/fades; mix
   clamps ±1). `--normalize-audio --target-lufs -14` is linear gain + -1 dBFS
