@@ -1409,7 +1409,7 @@ provenance and atomic update/rollback). Remaining limits: direct URL `.ncx`
 install, signatures/trust keys, assets CLI command, ZIP64/multi-disk, v2
 skills.
 
-### M34 - After Effects-style compositing for layers and effects (mandatory next-release scope; in progress)
+### M34 - After Effects-style compositing for layers and effects (v1.8.0 core implemented; follow-ups tracked)
 
 User direction (2026-12-19): NinoCut remains a video editor, but its core
 editing model should move from a Premiere-style timeline editor toward an
@@ -1438,7 +1438,7 @@ the headless JSON CLI (no GUI).
   masks/paths, source-before-effect-stack input, reductions, HDR inputs) as
   they land.
 
-### M35 - Missing codec/container expansion (verified gaps, start after v1.7.0 release)
+### M35 - Missing codec/container expansion (phase 1 + AVIF implemented in v1.8.0; remaining gaps tracked)
 
 Verified missing native media coverage (pure-Rust, offline-first, bounded, no
 FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
