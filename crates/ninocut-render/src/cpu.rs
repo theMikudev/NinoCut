@@ -3881,8 +3881,15 @@ mod tests {
                 .with_matte(LayerMatte::new(MatteMode::Alpha, vec![matte.clone()])),
         );
         let frame = CpuRenderer::render(&blurred).unwrap();
-        assert!(frame.pixel(18, 16).unwrap()[3] > 0);
+        assert!(frame.pixel(22, 16).unwrap()[3] > 0);
         assert_eq!(frame.pixel(31, 16).unwrap()[3], 0);
+        let blurred_region = crate::PixelRect::new(8, 8, 16, 16);
+        assert_eq!(
+            CpuRenderer::render_region(&blurred, blurred_region)
+                .unwrap()
+                .pixels(),
+            frame.crop(blurred_region).unwrap().pixels()
+        );
 
         let blurred_matte = Layer::solid(id("matte"), Rect::new(12.0, 0.0, 8.0, 32.0), Color::WHITE)
             .with_effect(LayerEffect::Blur { radius: 3.0 });

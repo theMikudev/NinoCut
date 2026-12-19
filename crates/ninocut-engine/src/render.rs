@@ -6584,9 +6584,13 @@ mod tests {
         let first = renderer
             .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
             .unwrap();
+        // The matte sibling itself is visible on the left (white at opacity 0.5),
+        // and the matted target (coverage 0.5 for a 0.5 opacity matte, then
+        // target opacity 0.5 -> alpha 0.25) composites over it:
+        // 0.25 + 0.5 * 0.75 = 0.625 -> ~159.
         let left_alpha = first.frame.pixel(4, 8).unwrap()[3];
         assert!(
-            (60..=66).contains(&left_alpha),
+            (155..=163).contains(&left_alpha),
             "masked/opacity matte alpha {left_alpha}"
         );
         assert_eq!(first.frame.pixel(12, 8).unwrap()[3], 0);
@@ -6605,7 +6609,7 @@ mod tests {
             .unwrap();
         let inverted_left_alpha = second.frame.pixel(4, 8).unwrap()[3];
         assert!(
-            (60..=66).contains(&inverted_left_alpha),
+            (155..=163).contains(&inverted_left_alpha),
             "semi-transparent inverted matte alpha {inverted_left_alpha}"
         );
         let right_alpha = second.frame.pixel(12, 8).unwrap()[3];
