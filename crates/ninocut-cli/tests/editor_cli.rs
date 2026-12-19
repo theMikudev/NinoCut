@@ -1873,19 +1873,18 @@ fn render_start_json_suppresses_stale_session_warnings() {
         &project,
     ));
     let output_path = harness.root.join("quiet.png");
-    let output = harness.raw(&with_project(
-        &[
-            "render",
-            "start",
-            "--output",
-            output_path.to_str().unwrap(),
-            "--frame",
-            "0",
-            "--backend",
-            "cpu",
-        ],
-        &project,
-    ));
+    // render start takes the project as a positional argument, not --project.
+    let output = harness.raw(&[
+        "render".to_owned(),
+        "start".to_owned(),
+        project.to_string_lossy().into_owned(),
+        "--output".to_owned(),
+        output_path.to_string_lossy().into_owned(),
+        "--frame".to_owned(),
+        "0".to_owned(),
+        "--backend".to_owned(),
+        "cpu".to_owned(),
+    ]);
     assert!(
         output.status.success(),
         "render start failed\nstdout: {}\nstderr: {}",
