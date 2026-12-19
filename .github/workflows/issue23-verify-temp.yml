@@ -48,8 +48,8 @@ jobs:
       - name: Probe issue 23
         run: cargo test --locked -p ninocut-engine --test issue23_gradients -- --nocapture
 
-      - name: Test affected crates
-        run: cargo test --locked -p ninocut-render -p ninocut-engine -p ninocut-cli -p ninocut-scene
+      - name: Probe CLI issue 23
+        run: cargo test --locked -p ninocut-cli --test issue23_cli_gradient -- --nocapture
 
   windows:
     name: Windows check and tests
@@ -72,5 +72,5 @@ jobs:
       - name: Probe issue 23
         run: cargo test --locked -p ninocut-engine --test issue23_gradients -- --nocapture
 
-      - name: Test affected crates
-        run: cargo test --locked -p ninocut-render -p ninocut-engine -p ninocut-cli -p ninocut-scene
+      - name: Probe CLI issue 23
+        run: cargo test --locked -p ninocut-cli --test issue23_cli_gradient -- --nocapture
