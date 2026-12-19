@@ -81,11 +81,11 @@ fn map_tiff_encode_error(error: ::tiff::TiffError) -> CodecError {
 }
 
 fn tiff_limits() -> ::tiff::decoder::Limits {
-    ::tiff::decoder::Limits {
-        decoding_buffer_size: MAX_TIFF_OUTPUT_BYTES,
-        intermediate_buffer_size: INTERMEDIATE_BUFFER_BYTES,
-        ifd_value_size: IFD_VALUE_BYTES,
-    }
+    let mut limits = ::tiff::decoder::Limits::default();
+    limits.decoding_buffer_size = MAX_TIFF_OUTPUT_BYTES;
+    limits.intermediate_buffer_size = INTERMEDIATE_BUFFER_BYTES;
+    limits.ifd_value_size = IFD_VALUE_BYTES;
+    limits
 }
 
 fn validate_decode_dimensions(width: u32, height: u32) -> Result<u64, CodecError> {

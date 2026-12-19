@@ -33,7 +33,7 @@ use std::io::Cursor;
 
 use ::exr::prelude::{
     AnyChannels, Compression as ExrCompression, Encoding, FlatSamples, Image, Layer, MetaData,
-    SampleType, SpecificChannels, Vec2, WritableImage, read,
+    ReadChannels, ReadLayers, SampleType, SpecificChannels, Vec2, WritableImage, read,
 };
 
 use crate::{CodecError, ContainerFormat, Frame, MediaInfo};
