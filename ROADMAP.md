@@ -1495,6 +1495,13 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   pre/post-effect layer separation, 3D camera/light layer parity, and
   animated precomp definition editing (definition nodes are replaced via
   `precomp update --definition`).
+- **Issue #21 feature follow-ups (post-1.8.0):** `font_style: normal|italic`
+  text style + system italic/oblique face resolution; native
+  `image` `corner_radii` clipping (currently via rect mask, which emits
+  `clip_approximated` inside rotated groups); rotation-aware mask/image corner
+  clipping instead of the axis-aligned approximation; source-vs-render audio
+  clipping warning distinction if needed. Bugs/docs from #21 (group masks,
+  warning tables, HEVC probe) are fixed in the v1.8.0 cycle.
 
 **Suggested phases**
 1. **Implemented (M35 phase 1 + part of phase 2):** HEVC-in-MP4/MOV
