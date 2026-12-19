@@ -1457,13 +1457,16 @@ impl FrameExporter<'_> {
     fn warnings_for(&self, id: &NodeId) -> Vec<Value> {
         self.warnings
             .iter()
-            .filter(|warning| warning.node.as_ref() == Some(id))
+            .filter(|warning| warning.node.as_ref() == Some(id) && !warning.is_blank())
             .map(|warning| json!({"code": warning.code, "message": warning.message}))
             .collect()
     }
 
     fn merge_warnings(&mut self, extra: Vec<RenderWarning>) {
         for warning in extra {
+            if warning.is_blank() {
+                continue;
+            }
             if !self.warnings.iter().any(|existing| {
                 existing.node == warning.node
                     && existing.code == warning.code

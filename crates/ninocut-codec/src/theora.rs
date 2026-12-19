@@ -686,7 +686,7 @@ pub fn decode_theora_ogv(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
                         .ok_or_else(|| {
                             CodecError::Unsupported("decoded Theora size overflows".to_string())
                         })?;
-                    if total_bytes > MAX_THEORA_BYTES {
+                    if total_bytes > crate::MAX_NATIVE_DECODED_BYTES {
                         return Err(CodecError::Unsupported(
                             "decoded Theora exceeds the native size budget".to_string(),
                         ));

@@ -1010,6 +1010,380 @@ fn animation_generic_bool_and_generic_m19_channels() {
 }
 
 #[test]
+fn animation_typed_effect_paths_map_to_generic_channels() {
+    let harness = Harness::new("animation-effect-paths");
+    let project = harness.project("EffectPaths");
+    harness.ok(&with_project(
+        &[
+            "node", "create", "--kind", "rect", "--id", "box", "--size", "20,20",
+        ],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &[
+            "node", "effect", "add", "box", "--type", "blur", "--radius", "1",
+        ],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &[
+            "node", "effect", "add", "box", "--type", "glow", "--color", "#000000",
+            "--radius", "2", "--intensity", "1",
+        ],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &[
+            "node", "effect", "add", "box", "--type", "shadow", "--color", "#000000",
+            "--offset", "0,0", "--blur", "1",
+        ],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &[
+            "node", "effect", "add", "box", "--type", "color_adjust", "--brightness", "1",
+        ],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &[
+            "animation", "clip", "add", "box", "--id", "anim", "--duration-frames", "30",
+        ],
+        &project,
+    ));
+
+    let cases = [
+        ("effect.0.radius", "generic.scalar:effect.0.radius", "0", "scalar"),
+        ("effect.1.radius", "generic.scalar:effect.1.radius", "2", "scalar"),
+        ("effect.1.intensity", "generic.scalar:effect.1.intensity", "1", "scalar"),
+        ("effect.1.color", "generic.color:effect.1.color", "#ff0000", "color"),
+        ("effect.2.blur", "generic.scalar:effect.2.blur", "3", "scalar"),
+        ("effect.2.offset_x", "generic.scalar:effect.2.offset_x", "2", "scalar"),
+        ("effect.2.offset_y", "generic.scalar:effect.2.offset_y", "-3", "scalar"),
+        ("effect.2.color", "generic.color:effect.2.color", "#00ff00", "color"),
+        ("effect.3.brightness", "generic.scalar:effect.3.brightness", "1.1", "scalar"),
+        ("effect.3.contrast", "generic.scalar:effect.3.contrast", "1.2", "scalar"),
+        ("effect.3.saturation", "generic.scalar:effect.3.saturation", "1.3", "scalar"),
+    ];
+    for (typed, generic, value, kind) in cases {
+        let added = harness.ok(&with_project(
+            &[
+                "animation", "channel", "add", "box", "anim", "--path", typed, "--frame",
+                "0", "--value", value,
+            ],
+            &project,
+        ));
+        assert_eq!(added["path"], generic, "typed path {typed}");
+        assert_eq!(added["channel"]["path_text"], generic);
+        if kind == "scalar" {
+            assert_eq!(added["channel"]["path"]["channel"], "generic_scalar");
+        } else {
+            assert_eq!(added["channel"]["path"]["channel"], "generic_color");
+        }
+        let keyframe = harness.ok(&with_project(
+            &[
+                "animation", "keyframe", "add", "box", "anim", "--path", typed, "--frame",
+                "10", "--value", value,
+            ],
+            &project,
+        ));
+        assert_eq!(keyframe["path"], generic);
+        let evaluated = harness.ok(&with_project(
+            &[
+                "animation", "evaluate", "box", "--clip", "anim", "--path", typed,
+                "--frame", "10",
+            ],
+            &project,
+        ));
+        assert_eq!(evaluated["path"], generic);
+        assert!(
+            evaluated["values"].get(generic).is_some(),
+            "evaluated values must use generic key {generic}: {evaluated}"
+        );
+    }
+    let keyframe_update = harness.ok(&with_project(
+        &[
+            "animation", "keyframe", "update", "box", "anim", "--path", "effect.0.radius",
+            "--frame", "0", "--value", "5",
+        ],
+        &project,
+    ));
+    assert_eq!(keyframe_update["path"], "generic.scalar:effect.0.radius");
+    let listed = harness.ok(&with_project(
+        &[
+            "animation", "keyframe", "list", "box", "anim", "--path", "effect.0.radius",
+        ],
+        &project,
+    ));
+    assert_eq!(listed["path"], "generic.scalar:effect.0.radius");
+    assert_eq!(listed["channels"].as_array().unwrap().len(), 1);
+    let removed = harness.ok(&with_project(
+        &[
+            "animation", "channel", "remove", "box", "anim", "--path", "effect.0.radius",
+        ],
+        &project,
+    ));
+    assert_eq!(removed["path"], "generic.scalar:effect.0.radius");
+
+    let shown = harness.ok(&with_project(
+        &["animation", "clip", "show", "box", "anim"],
+        &project,
+    ));
+    let mut imported_clip = shown["clip"].clone();
+    imported_clip["id"] = serde_json::json!("imported");
+    let import_file = harness.root.join("imported-clip.json");
+    std::fs::write(
+        &import_file,
+        serde_json::to_vec_pretty(&imported_clip).expect("serialize clip"),
+    )
+    .expect("write clip");
+    let import_path = import_file.to_string_lossy().into_owned();
+    let imported = harness.ok(&with_project(
+        &[
+            "animation", "clip", "import", "box", "--file", import_path.as_str(),
+        ],
+        &project,
+    ));
+    assert_eq!(imported["id"], "imported");
+    let imported_eval = harness.ok(&with_project(
+        &[
+            "animation", "evaluate", "box", "--clip", "imported", "--path",
+            "effect.1.color", "--frame", "10",
+        ],
+        &project,
+    ));
+    assert_eq!(imported_eval["path"], "generic.color:effect.1.color");
+    assert!(imported_eval["values"]
+        .get("generic.color:effect.1.color")
+        .is_some());
+
+    for invalid in [
+        "effect.0",
+        "effect..radius",
+        "effect.x.radius",
+        "effect.0.unknown",
+        "effect.0.radius.extra",
+    ] {
+        let failure = harness.err(
+            &with_project(
+                &[
+                    "animation", "channel", "add", "box", "anim", "--path", invalid,
+                    "--frame", "20", "--value", "1",
+                ],
+                &project,
+            ),
+            "invalid_argument",
+        );
+        let message = failure["error"]["message"].as_str().expect("error message");
+        assert!(message.contains("effect.<index>.radius"), "{message}");
+        assert!(message.contains("effect.<index>.color"), "{message}");
+    }
+    harness.err(
+        &with_project(
+            &[
+                "animation", "channel", "add", "box", "anim", "--path", "effect.1.color",
+                "--frame", "20", "--value", "not-a-color",
+            ],
+            &project,
+        ),
+        "invalid_argument",
+    );
+}
+
+#[test]
+fn node_effect_rejects_non_adjustment_groups_and_materialized_html() {
+    let harness = Harness::new("effect-targets");
+    let project = harness.project("EffectTargets");
+    harness.ok(&with_project(
+        &[
+            "node", "create", "--kind", "group", "--id", "grp",
+        ],
+        &project,
+    ));
+    let error = harness.err(
+        &with_project(
+            &[
+                "node", "effect", "add", "grp", "--type", "blur", "--radius", "2",
+            ],
+            &project,
+        ),
+        "invalid_argument",
+    );
+    assert!(error["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("non-adjustment group"));
+    let error = harness.err(
+        &with_project(
+            &[
+                "node", "effect", "update", "grp", "--index", "0", "--radius", "2",
+            ],
+            &project,
+        ),
+        "invalid_argument",
+    );
+    assert!(error["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("non-adjustment group"));
+    harness.ok(&with_project(
+        &["node", "update", "grp", "--adjustment", "true"],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &[
+            "node", "effect", "add", "grp", "--type", "blur", "--radius", "2",
+        ],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &[
+            "node", "effect", "update", "grp", "--index", "0", "--radius", "3",
+        ],
+        &project,
+    ));
+
+    harness.ok(&with_project(
+        &[
+            "node", "create", "--kind", "html", "--id", "page", "--size", "32,32",
+            "--markup", "<div id='card' style='width:16px;height:16px;background:#ff0000'></div>",
+        ],
+        &project,
+    ));
+    harness.ok(&with_project(
+        &[
+            "node", "effect", "add", "page", "--type", "blur", "--radius", "1",
+        ],
+        &project,
+    ));
+    harness.ok(&with_project(&["project", "materialize-html"], &project));
+    let error = harness.err(
+        &with_project(
+            &[
+                "node", "effect", "add", "page", "--type", "blur", "--radius", "1",
+            ],
+            &project,
+        ),
+        "invalid_argument",
+    );
+    assert!(error["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("materialized HTML"));
+    let error = harness.err(
+        &with_project(
+            &[
+                "node", "effect", "update", "page", "--index", "0", "--radius", "2",
+            ],
+            &project,
+        ),
+        "invalid_argument",
+    );
+    assert!(error["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("materialized HTML"));
+}
+
+#[test]
+fn node_reparent_index_equal_to_target_length_appends() {
+    let harness = Harness::new("reparent-append");
+    let project = harness.project("ReparentAppend");
+    harness.ok(&with_project(
+        &[
+            "node", "create", "--kind", "group", "--id", "target",
+        ],
+        &project,
+    ));
+    for id in ["a", "b"] {
+        harness.ok(&with_project(
+            &[
+                "node", "create", "--kind", "rect", "--id", id, "--parent", "target",
+                "--size", "4,4",
+            ],
+            &project,
+        ));
+    }
+    harness.ok(&with_project(
+        &[
+            "node", "create", "--kind", "rect", "--id", "mover", "--size", "4,4",
+        ],
+        &project,
+    ));
+    let appended = harness.ok(&with_project(
+        &[
+            "node", "reparent", "mover", "--parent", "target", "--index", "2",
+        ],
+        &project,
+    ));
+    assert_eq!(appended["parent"], "target");
+    assert_eq!(appended["index"], 2);
+    let tree = harness.ok(&with_project(&["node", "tree", "--node", "target"], &project));
+    let children: Vec<&str> = tree["tree"][0]["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|child| child["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(children, vec!["a", "b", "mover"]);
+
+    // Reparenting within the same parent accepts its pre-move sibling count
+    // as append and clamps to the final position.
+    let same_parent_append = harness.ok(&with_project(
+        &[
+            "node", "reparent", "mover", "--parent", "target", "--index", "3",
+        ],
+        &project,
+    ));
+    assert_eq!(same_parent_append["parent"], "target");
+    let tree = harness.ok(&with_project(&["node", "tree", "--node", "target"], &project));
+    let children: Vec<&str> = tree["tree"][0]["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|child| child["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(children, vec!["a", "b", "mover"]);
+
+    harness.ok(&with_project(&["node", "reparent", "mover", "--to-root"], &project));
+    harness.ok(&with_project(
+        &[
+            "node", "create", "--kind", "rect", "--id", "other", "--size", "4,4",
+        ],
+        &project,
+    ));
+    let appended_root = harness.ok(&with_project(
+        &[
+            "node", "reparent", "mover", "--to-root", "--index", "3",
+        ],
+        &project,
+    ));
+    assert!(appended_root["parent"].is_null());
+    assert_eq!(appended_root["index"], 3);
+    let tree = harness.ok(&with_project(&["node", "tree"], &project));
+    let roots: Vec<&str> = tree["tree"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(roots, vec!["target", "other", "mover"]);
+
+    let error = harness.err(
+        &with_project(
+            &[
+                "node", "reparent", "mover", "--parent", "target", "--index", "3",
+            ],
+            &project,
+        ),
+        "invalid_argument",
+    );
+    let message = error["error"]["message"].as_str().unwrap();
+    assert!(message.contains("0..=2"), "{message}");
+    assert!(message.contains("appends"), "{message}");
+}
+
+#[test]
 fn timeline_m19_fades_track_fields_and_transitions() {
     let harness = Harness::new("timeline19");
     let project = harness.project("Timeline19");

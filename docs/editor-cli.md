@@ -301,6 +301,7 @@ Distinct text warning codes:
 | `missing_font` | Requested family not found; identifies requested family and fallback family or none |
 | `missing_glyph` | Character has no glyph; identifies character/codepoint, paragraph, and family |
 | `text_truncated` | Hidden lines from `max_lines` or box height; includes hidden line count |
+| `unsupported_stroke_on_text` | Text nodes do not render `material.stroke` or `material.stroke_gradient`; the stroke is skipped deterministically on CPU and GPU (fails `--strict-warnings`) |
 
 ### Font enumeration: `font list`
 
@@ -790,6 +791,15 @@ shadow blur, and glow radius above 128 target pixels are clamped to 128 with an
   flags, and valid index range on mismatch; use `node effect list` to map
   indices to types.
 
+**Target restriction:** `node effect add` and `node effect update` reject
+non-adjustment `group` nodes and materialized `html` nodes (HTML nodes with
+child scene nodes) with typed `invalid_argument`, because those containers do
+not render node effects. Childless adjustment-layer groups (`--adjustment`)
+do legitimately apply effects to lower siblings and remain allowed; plain HTML
+nodes without materialized children also render effects. Loaded/legacy project
+files that already contain such effects still validate and render with the
+deterministic `unsupported_effect_on_group` warning.
+
 **HTML/CSS parse effects (`html_parse`):** these four built-in effect types are
 native renderer primitives derived from HTML/CSS filters, shadows, glows, and
 color adjustment; they are kept for HTML/CSS and renderer parity and are not
@@ -1038,7 +1048,12 @@ Limits and behavior:
 - `node delete ID` — removes the node and descendants; returns removed IDs.
 - `node duplicate ID --new-id NEW_ID` — deep-copies subtree and its clips.
 - `node reparent ID --parent NEW_PARENT [--index N]` or
-  `node reparent ID --to-root [--index N]`.
+  `node reparent ID --to-root [--index N]`. `N` is the final zero-based
+  index among the target siblings; `N == target sibling count` appends and is
+  equivalent to omitting `--index` (when the node is already under the same
+  parent, its pre-move sibling count is also accepted as append and clamped).
+  Only `N > length` is out of range (`invalid_argument` names
+  `0..=length`).
 - `node reorder ID --index N`.
 - Legacy `project add-node` remains supported, requires the active session
   through the shared project path, and delegates to the shared node creation
@@ -1247,6 +1262,14 @@ Documented generic channel names (ADR 0013):
   `effect.<index>.color` (glow/shadow),
   `effect.<index>.offset_x`/`.offset_y` (shadow), and
   `effect.<index>.brightness`/`.contrast`/`.saturation` (color_adjust).
+  The CLI accepts these typed `effect.<index>.<field>` paths directly in
+  `animation channel add/remove/set-keyframes`, keyframe/modifier commands,
+  `animation evaluate --path`, and list filters; they map to
+  `generic.scalar:effect.<index>.<field>` (all fields except color) or
+  `generic.color:effect.<index>.color` and are stored/serialized under that
+  generic channel name. Unknown/malformed effect paths fail typed
+  `invalid_argument` listing valid fields; the underlying generic names remain
+  accepted.
 - Node plugin effects (ADR 0036): `plugin_effect.<index>.<param>` under
   `generic.scalar:` (float/int/enum index), `generic.bool:`,
   `generic.color:`, `generic.vec2:`, `generic.vec3:`, and `generic.vec4:` for
@@ -1891,9 +1914,11 @@ a very large MP4). Reduce with `--quality preview|draft`, `--video-quality 50..7
 sample peaks by ~0.15 dB; leave headroom (default -1 dBFS ceiling helps).
 
 **Warnings** (`warnings` array): missing assets, text warnings
-(`missing_font`, `missing_glyph`, `text_truncated`), audio
+(`missing_font`, `missing_glyph`, `text_truncated`,
+`unsupported_stroke_on_text`), audio
 analysis/clipping warnings, `gpu_cpu_fallback`, and unsupported features are
-reported, not silent. `--strict-warnings` exits non-zero with a typed error
+reported, not silent. Blank/whitespace-only warning entries are filtered, and
+`--strict-warnings` exits non-zero with a typed error
 carrying warnings and removes incomplete output created by the failed render.
 
 **Split rendering**: `--split N` (alias `--split-jobs`) works for **all**
@@ -2186,12 +2211,17 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   (L12/L16 scaled to 8-bit), normalized to opaque RGBA8.
 - `codec frames <input> <output-dir> [--audio WAV]` decodes IVF VP8/AV1,
   H.264 Annex-B (`.h264`), HEVC Annex-B (`.hevc`/`.h265`), or HEVC/H.264/MJPEG
-  MP4, MPEG-TS (`.ts`), ProRes MOV, Ogg Theora (`.ogv`), animated GIF/WebP (all frames),
+  MP4 (including `hvc1` `hvcC` HEVC plus PCM16/AAC-LC/HE-AAC v1 audio),
+  MPEG-TS (`.ts`), ProRes MOV, Ogg Theora (`.ogv`), animated GIF/WebP (all frames),
   JPEG/PNG/BMP/TGA/ICO/TIFF/OpenEXR/HDR/ICNS/AVIF (one frame), AVI/MP4/MPEG-TS/WebM (Matroska subset) to a numbered PNG
   sequence. `--audio WAV` extracts audio from
   containers with audio (MP4/MPEG-TS/AVI/WebM/Matroska; MPEG-TS audio is ADTS
   AAC-LC/HE-AAC v1); audio-only Ogg and silent video/image inputs reject
-  `--audio` with a typed error.
+  `--audio` with a typed error. Inputs are capped at 2 GiB and read fully
+  into memory; all frames are decoded/retained as RGBA8 before PNG output under
+  the shared 8 GiB `MAX_NATIVE_DECODED_BYTES` budget (see `docs/codecs.md`);
+  356 1920x1080 RGBA frames use 2,952,806,400 bytes (~2.75 GiB) and fit, while
+  larger decodes fail typed with `decoded ... exceeds the native size budget`.
 - Existing helpers remain: `codec h264` (PNG sequence -> H.264 MP4, optional
   `--audio` WAV and `--audio-codec aac|heaac|pcm`; output extension `.h264`
   writes raw H.264 Annex-B and rejects audio flags; output extension `.ts`

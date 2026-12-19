@@ -275,7 +275,8 @@ bounded pages/bytes):
   at 1 to 0.40 bpp at 100); frame dropping is disabled so every input frame
   produces one IVF packet; exact rational fps is written to the IVF header.
   Bounds: 100000 frames, 16384 px per side, 64 Mi pixels/frame, 512 MiB
-  encoded, 1 GiB decoded RGBA. Deterministic.
+  encoded, 8 GiB decoded RGBA (shared `MAX_NATIVE_DECODED_BYTES` video
+  budget). Deterministic.
 - **AV1 IVF** (`encode_av1_ivf`/`decode_av1_ivf`): `rav1e` pure Rust built
   without assembly/binaries/threading, single-threaded speed preset 10,
   low-latency constant-quantizer mode; `quantizer = 255 - quality * 251 / 100`
@@ -285,7 +286,7 @@ bounded pages/bytes):
   (pure-Rust dav1d port) through the isolated `av1_ffi` adapter: single thread,
   no film grain, 8-bit 4:2:0 output, bounded frame-size limit and pixel budget.
   Same IVF bounds as VP8 (100000 frames, 16384 side, 64 Mi pixels/frame,
-  512 MiB encoded, 1 GiB decoded). Deterministic.
+  512 MiB encoded, 8 GiB decoded RGBA). Deterministic.
 - **H.264 Annex-B** (`encode_h264_annexb`/`decode_h264_annexb`): reuses the
   pure-Rust `rusty_h264` Constrained Baseline adapter (no new dependencies).
   8-bit BT.709 limited 4:2:0 YUV; alpha ignored; quality 1..=100; gop_size 250
@@ -296,9 +297,9 @@ bounded pages/bytes):
   user_data_unregistered message (`NINOCUT-H264DIM1`); the decoder and probe
   crop back to those dimensions. Hardware H.264 encode/decode dispatch is
   used with safe byte-identical software fallback. Bounds: 100000 frames,
-  16384 px per side, 2000000 NAL units, 1 GiB input/output/decoded; strict
-  start-code/NAL/SPS validation with typed `decode`/`unsupported` errors.
-  Deterministic.
+  16384 px per side, 2000000 NAL units, 1 GiB bitstream input/output, 8 GiB
+  decoded RGBA (shared native video budget); strict start-code/NAL/SPS
+  validation with typed `decode`/`unsupported` errors. Deterministic.
 - **HEVC Annex-B / MP4** (`encode_hevc_annexb`/`decode_hevc_annexb`,
   `encode_hevc_mp4`/`encode_hevc_aac_mp4`/`encode_hevc_heaac_mp4`,
   `extract_hevc_mp4_config`, `decode_native_mp4`): pure-Rust
@@ -314,7 +315,8 @@ bounded pages/bytes):
   optional PCM16/AAC-LC/HE-AAC v1 audio (no gapless edit list); MP4 decode
   accepts `hvc1`/`hev1` by reconstructing Annex-B from `hvcC` + samples. No
   `hvc2`/multilayer support. Bounds: 100000 frames, 16384 px per side,
-  2000000 NAL units, 1 GiB. Deterministic.
+  2000000 NAL units, 1 GiB bitstream, 8 GiB decoded RGBA (shared native video
+  budget). Deterministic.
 - **ProRes MOV** (`encode_prores_mov`/`decode_prores_mov`): pure-Rust
   `filmcraft-prores` (SMPTE RDD 36) with a bounded single-video-track
   QuickTime `.mov` muxer/demuxer (`ftyp` `qt  `, `moov` with
@@ -333,8 +335,9 @@ bounded pages/bytes):
   | `4444` (`ap4h`) | `ap4h` | 4:4:4, alpha preserved |
   | `4444xq` or `xq` (`ap4x`) | `ap4x` | 4:4:4, alpha preserved |
 
-  Bounds: 100000 frames, 16384 px per side, 1 GiB, 100000 MOV boxes, 1000000
-  entries. Single video track, no audio. Deterministic; the profile's nominal
+  Bounds: 100000 frames, 16384 px per side, 1 GiB bitstream, 8 GiB decoded
+  RGBA (shared native video budget), 100000 MOV boxes, 1000000 entries. Single
+  video track, no audio. Deterministic; the profile's nominal
   Apple bitrate controls quality.
 - **Ogg Theora** (`encode_theora_ogv`/`decode_theora_ogv`): pure-Rust
   `oxideav-theora` with a dedicated bounded Ogg muxer/demuxer (CRC32,
@@ -343,7 +346,8 @@ bounded pages/bytes):
   sizes are carried inside 16-pixel-aligned coded frames), alpha ignored;
   quality 1..=100; keyframe interval 30; exact rational fps. Decode supports
   4:2:0 only; other Theora pixel formats return typed `unsupported`. Bounds:
-  100000 frames, 16384 px per side, 1 GiB, 2000000 Ogg pages. Deterministic.
+  100000 frames, 16384 px per side, 1 GiB stream, 8 GiB decoded RGBA (shared
+  native video budget), 2000000 Ogg pages. Deterministic.
 
 - **MPEG-TS** (`encode_mpegts`/`encode_h264_mpegts`/`encode_hevc_mpegts`,
   `demux_mpegts`/`demux_mpegts_with_limits`, `decode_mpegts`,
@@ -526,18 +530,18 @@ Theora probe width, height, reduced rational `frame_rate`, `frame_count`,
 | Radiance HDR | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; linear RGBA f32 working buffer <=256 MiB (<=16,777,216 px); RGBA8 output <=256 MiB | RGBE/XYZE headers, signed X/Y order normalization, new-style RLE and old-style/raw; RGBE/XYZE -> linear f32 RGBA (alpha 1.0); RGBA8 clamp + sRGB OETF + alpha=1; deterministic RGBE encode (RLE widths 8..=32767 else raw), alpha discarded; malformed/truncated/trailing `decode`, unsupported FORMAT/limits `unsupported`; probe dimensions/codec `hdr` |
 | ICNS | Input/output <=256 MiB; <=256 entries; side <=16,384 px; pixels <=64 Mi; RGBA8 output <=256 MiB | PNG entries `icp4`..`ic14`; legacy ARGB (`ic04`/`ic05`), RGB RLE (`is32`/`il32`/`ih32`/`it32`, legacy `icp4`/`icp5`), masks (`s8mk`/`l8mk`/`h8mk`/`t8mk`); selection largest area, highest depth (PNG/ARGB=32, RGB=24), lowest index; encode single PNG entry for square sides 16..=1024; malformed/truncated/trailing `decode`, JPEG 2000/unsupported entries/limits `unsupported`; probe selected dimensions/codec `icns` |
 | AVIF | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; RGBA8 output <=256 MiB; <=4096 items/properties/extents | Single primary `av01` still item (8-bit 4:2:0; `colr` nclx BT.709/BT.601 limited/full, default BT.709 limited) plus optional monochrome full-range alpha auxiliary item; encode deterministic still AVIF (primary BT.709 limited 4:2:0 + optional alpha, quality 1..=100); animated `avis`/tracks, HEIF/HEIC, 10/12-bit, HDR transfer/primaries, 4:2:2/4:4:4/identity, monochrome primary, grid/overlay/derived items, external/idat storage, unknown essential properties `unsupported`; malformed/truncated/trailing/outside-mdat `decode`; probe dimensions/codec `avif` |
-| VP8 IVF | <=100,000 frames; side <=16,384; <=64 Mi pixels/frame; encoded <=512 MiB; decoded RGBA <=1 GiB | BT.709 limited 8-bit 4:2:0; alpha ignored; even/16-padded with visible crop; quality 1..=100 bpp mapping; every frame one packet; exact rational fps; deterministic |
+| VP8 IVF | <=100,000 frames; side <=16,384; <=64 Mi pixels/frame; encoded <=512 MiB; decoded RGBA <=8 GiB (`MAX_NATIVE_DECODED_BYTES`) | BT.709 limited 8-bit 4:2:0; alpha ignored; even/16-padded with visible crop; quality 1..=100 bpp mapping; every frame one packet; exact rational fps; deterministic |
 | AV1 IVF | Same IVF bounds as VP8 | `rav1e` single-threaded low-latency CQ (quantizer = 255 - quality*251/100); `rav1d` 8-bit 4:2:0 decode via isolated FFI adapter; alpha ignored; even/16-padded with visible crop; deterministic |
-| H.264 Annex-B | <=100,000 frames; side <=16,384; <=2,000,000 NALs; <=1 GiB | Constrained Baseline 8-bit 4:2:0 BT.709; alpha ignored; quality 1..=100; gop_size 250/min_keyint 25; SPS/PPS prepended; VUI timing fps; odd sizes encoded even with SEI `NINOCUT-H264DIM1` original dimensions; deterministic |
-| HEVC Annex-B / MP4 | <=100,000 frames; side <=16,384; <=2,000,000 NALs; <=1 GiB | Main-profile 8-bit 4:2:0 BT.709; alpha ignored; quality 1..=100; keyint 60; odd sizes encoded even with SEI `NINOCUT-HEVCDIM1` original dimensions; deterministic. MP4 uses `hvc1`/`hvcC` (single VPS/SPS/PPS per list), 4-byte lengths, `stts/stss/stsz/stsc/stco`; `hev1` decode/probe accepted from sample entry; no `hvc2`/multilayer; audio variants share existing AAC-LC/HE-AAC/PCM limits and have no gapless edit list |
+| H.264 Annex-B | <=100,000 frames; side <=16,384; <=2,000,000 NALs; <=1 GiB bitstream; decoded RGBA <=8 GiB (`MAX_NATIVE_DECODED_BYTES`) | Constrained Baseline 8-bit 4:2:0 BT.709; alpha ignored; quality 1..=100; gop_size 250/min_keyint 25; SPS/PPS prepended; VUI timing fps; odd sizes encoded even with SEI `NINOCUT-H264DIM1` original dimensions; deterministic |
+| HEVC Annex-B / MP4 | <=100,000 frames; side <=16,384; <=2,000,000 NALs; <=1 GiB bitstream; decoded RGBA <=8 GiB (`MAX_NATIVE_DECODED_BYTES`) | Main-profile 8-bit 4:2:0 BT.709; alpha ignored; quality 1..=100; keyint 60; odd sizes encoded even with SEI `NINOCUT-HEVCDIM1` original dimensions; deterministic. MP4 uses `hvc1`/`hvcC` (single VPS/SPS/PPS per list), 4-byte lengths, `stts/stss/stsz/stsc/stco`; `hev1` decode/probe accepted from sample entry; no `hvc2`/multilayer; audio variants share existing AAC-LC/HE-AAC/PCM limits and have no gapless edit list |
 | MPEG-TS | Input <=256 MiB; packets <=6,000,000; PES <=64 MiB; elementary stream <=256 MiB; <=1,000,000 ADTS frames; output <=1 GiB; H.264/HEVC video limits above; AAC-LC 16..=192 kbps; HE-AAC v1 8..=192 kbps mono/stereo | 188-byte packets; PAT/PMT CRC32, PCR in video adaptation fields, PES PTS 90 kHz, one access unit and one ADTS frame per PES; strict sync/adaptation/continuity/PES validation; typed `decode` for malformed/truncated, `unsupported` for scrambling/limits/no supported streams; deterministic |
-| ProRes MOV | <=100,000 frames; side <=16,384; <=1 GiB; <=100,000 boxes; <=1,000,000 entries | Single QuickTime video track no audio; 6 profiles/fourccs; 10-bit 4:2:2 (422 profiles, opaque) or 4:4:4 (4444/4444XQ with alpha); BT.709 limited; deterministic |
-| Ogg Theora | <=100,000 frames; side <=16,384; <=1 GiB; <=2,000,000 pages; <=100,064 packets | Ogg `.ogv` fixed serial; 8-bit 4:2:0 BT.709; alpha ignored; quality 1..=100; keyint 30; 4:2:0 decode only; odd picture sizes in 16-aligned coded frames; deterministic |
+| ProRes MOV | <=100,000 frames; side <=16,384; <=1 GiB bitstream; decoded RGBA <=8 GiB (`MAX_NATIVE_DECODED_BYTES`); <=100,000 boxes; <=1,000,000 entries | Single QuickTime video track no audio; 6 profiles/fourccs; 10-bit 4:2:2 (422 profiles, opaque) or 4:4:4 (4444/4444XQ with alpha); BT.709 limited; deterministic |
+| Ogg Theora | <=100,000 frames; side <=16,384; <=1 GiB stream; decoded RGBA <=8 GiB (`MAX_NATIVE_DECODED_BYTES`); <=2,000,000 pages; <=100,064 packets | Ogg `.ogv` fixed serial; 8-bit 4:2:0 BT.709; alpha ignored; quality 1..=100; keyint 30; 4:2:0 decode only; odd picture sizes in 16-aligned coded frames; deterministic |
 | Ogg Opus / Vorbis | Ogg input/output <=256 MiB; pages <=2,000,000; packets <=1,000,000; packet <=64 MiB; PCM <=64,000,000 samples; duration <=3600 s | Version 0, CRC-32 0x04C11DB7 init 0 no xorout, lacing, continued packets, BOS/EOS, granule positions; Opus encode 48 kHz 1-8 ch, quality 0..=100 (CLI 1..=100), pre-skip 120, mapping family 0/1, fixed serial, deterministic; Opus decode family 0/1 1-8 ch incl. nonstandard family-1 multistream, pre-skip/EOS trim; Vorbis encode mono/stereo 8-192 kHz quality 0..=100 (CLI 1..=100), fixed serial, gapless; Vorbis decode 1-8 ch, f32 `round(x*32768)` clamp, Symphonia gapless + EOS; `decode_ogg*` single-stream only, multi-stream API by serial; unknown codecs `unsupported`; bad CRC/truncation/missing EOS `decode` |
 | HE-AAC v1 ADTS / M4A / MP4 | Coded <=256 MiB; PCM <=64,000,000 samples; <=1,000,000 frames; encode mono/stereo; SBR rates 16-96 kHz subject to `oxideav-aac` SBR band tables; bitrate 8..=192 kbps | ADTS uses implicit SBR in fill element; M4A/MP4 use explicit hierarchical SBR ASC (AOT 5) in `mp4a`/`esds`; deterministic; decode returns all SBR frames without gapless trim/edit list; malformed/truncated/trailing garbage `decode`; unsupported rate/channels `unsupported`; out-of-range bitrate `encode`; probe adds `audio_profile`; M4A/MP4 decode also accepts AAC-LC |
 | MP3 | Coded <=256 MiB; PCM <=64,000,000 samples; CBR 32..=320 kbps; VBR quality 0..=9; mono/stereo; MPEG Layer III rates 8-48 kHz | CBR snaps legal bitrate (MPEG-2/2.5 cap 160 kbps); LAME/Info or Xing tag with delay/padding; deterministic; decode skips ID3v2, trims valid LAME tags by encoder delay + 529 decoder delay + padding for exact NinoCut round-trip, untrimmed otherwise; empty `invalid_frame`; unsupported `unsupported` |
 | FLAC | Coded <=256 MiB; PCM <=32,000,000 samples; 8/16/24/32-bit; 1-8 channels; 8-192 kHz (legacy wrapper PCM16 mono/stereo 8-96 kHz) | Exact lossless deterministic single-threaded; empty `invalid_frame`; unsupported bits/channels/rates/caps `unsupported`; malformed/truncated `decode` |
-| Other native codecs | PNG/AVI decoded <=1 GiB; H.264/VP9 <=100,000 frames; VP9/Opus/WebM streams <=512 MiB; WebM <=512 MiB, dimensions <=16,384, elements <=4,000,000; CLI codec helper inputs <=256 MiB where the codec input cap applies; CLI media files <=2 GiB | All demuxers/muxers validate bounds, table/sample counts, typed errors; AAC-LC bitrate 16..=192 kbps; WebM Opus 48 kHz mono/stereo CELT-only with pre-skip/DiscardPadding |
+| Other native codecs | PNG decoded <=1 GiB; AVI/VP9/WebM decoded video RGBA <=8 GiB (`MAX_NATIVE_DECODED_BYTES`, shared with H.264/HEVC/VP8/AV1/ProRes/Theora); H.264/VP9 <=100,000 frames; VP9/Opus/WebM streams <=512 MiB; WebM <=512 MiB, dimensions <=16,384, elements <=4,000,000; CLI codec helper inputs <=256 MiB where the codec input cap applies; CLI media files <=2 GiB | All demuxers/muxers validate bounds, table/sample counts, typed errors; AAC-LC bitrate 16..=192 kbps; WebM Opus 48 kHz mono/stereo CELT-only with pre-skip/DiscardPadding |
 
 ## Codec capabilities and hardware report
 
@@ -872,10 +876,26 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
   H.264 Annex-B (`.h264`), HEVC Annex-B (`.hevc`/`.h265`), MPEG-TS (`.ts`),
   ProRes MOV, Ogg Theora (`.ogv`), animated
   GIF/WebP (all frames), JPEG/PNG/BMP/TGA/ICO/TIFF/OpenEXR/HDR/ICNS/AVIF (one frame),
-  AVI/MP4/MPEG-TS/WebM (Matroska subset) to a numbered PNG sequence. `--audio WAV` extracts audio from
+  AVI/MP4/MPEG-TS/WebM (Matroska subset) to a numbered PNG sequence. MP4
+  covers MJPEG, H.264 (`avc1`) and HEVC (`hvc1`/`hev1`) with PCM16/AAC-LC/
+  HE-AAC v1 audio. `--audio WAV` extracts audio from
   containers with audio (MP4/MPEG-TS/AVI/WebM/Matroska; ADTS AAC-LC/HE-AAC v1
   from MPEG-TS); audio-only Ogg and silent video/image inputs reject `--audio`
   with a typed `not_found`/`invalid_argument` error.
+  **Native decode budgets and memory:** input files are capped at 2 GiB
+  (`MAX_NATIVE_MEDIA_BYTES`) and read completely into memory. Video frames are
+  decoded and retained in memory as RGBA8 (4 bytes per pixel) before the PNG
+  sequence is written, bounded by `MAX_NATIVE_DECODED_BYTES` = 8 GiB total
+  decoded RGBA across H.264/HEVC/VP8/AV1/VP9/AVI/ProRes/Theora/WebM paths
+  (plus the codec's own frame/side caps: 100000 frames, 16384 px per side).
+  For example, 356 full-HD frames at 1920x1080 are 2,952,806,400 bytes
+  (~2.75 GiB), which fits the 8 GiB budget (so self-verification of NinoCut's
+  own 1080p H.264 render works), and 60 4K UHD frames are ~1.99 GiB. Budget
+  failure returns typed `unsupported` (`not_implemented`) with
+  `decoded ... exceeds the native size budget`; memory use during
+  `codec frames` is roughly the decoded RGBA bytes plus the input bytes and
+  output PNG buffers, so budget RAM accordingly. Still-image and audio decoders
+  keep their smaller per-format limits documented below.
 - `codec jpeg` unchanged: PNG <-> JPEG, quality 1..=100 default 85; decode
   now covers CMYK/YCCK and L12/L16 grayscale as well as L8/RGB24.
 - `codec gif` unchanged: PNG sequence -> animated GIF, `--fps RATE` default

@@ -434,6 +434,14 @@ impl Scene {
         }
 
         let backup = self.clone();
+        let target_length_before = match new_parent {
+            Some(parent) => self
+                .nodes
+                .get(parent)
+                .map(|node| node.children.len())
+                .unwrap_or(0),
+            None => self.roots.len(),
+        };
         let old_parent = self.nodes.get(id).and_then(|node| node.parent.clone());
         match &old_parent {
             Some(parent) => {
@@ -452,14 +460,22 @@ impl Scene {
                 .unwrap_or(0),
             None => self.roots.len(),
         };
-        let position = index.unwrap_or(length);
-        if position > length {
-            *self = backup;
-            return Err(SceneError::InvalidIndex {
-                index: position,
-                length,
-            });
-        }
+        // Index == target sibling count appends. When the node is already a
+        // child of the target parent, its pre-move sibling count is also
+        // accepted as append and clamped to the post-removal length.
+        let position = match index {
+            Some(requested) => {
+                if requested > target_length_before {
+                    *self = backup;
+                    return Err(SceneError::InvalidIndex {
+                        index: requested,
+                        length: target_length_before,
+                    });
+                }
+                requested.min(length)
+            }
+            None => length,
+        };
         match new_parent {
             Some(parent) => {
                 let parent_node =
@@ -1063,6 +1079,12 @@ mod tests {
         assert!(scene.validate().is_ok());
         assert_eq!(scene.node(&id("child")).unwrap().parent, Some(id("rect")));
         assert_eq!(scene.children(&id("rect")).unwrap(), &[id("child")]);
+        // Same-parent index == pre-move sibling count appends (clamped).
+        let children_before = scene.children(&id("rect")).unwrap().to_vec();
+        scene
+            .reparent(&id("child"), Some(&id("rect")), Some(children_before.len()))
+            .unwrap();
+        assert_eq!(scene.children(&id("rect")).unwrap(), children_before.as_slice());
         assert!(matches!(
             scene.update_node(&id("rect"), |node| {
                 node.id = id("renamed");

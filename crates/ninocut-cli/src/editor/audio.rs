@@ -812,6 +812,7 @@ pub fn timeline_audio(
     payload["clip_count"] = json!(clip_count);
     payload["missing_assets"] = json!(missing_assets.into_iter().collect::<Vec<_>>());
     payload["mix"] = mix_json;
+    warnings.retain(|warning| !warning.is_blank());
     payload["warnings"] = json!(warnings);
     if output.is_json() {
         output.success("timeline.audio", &payload)

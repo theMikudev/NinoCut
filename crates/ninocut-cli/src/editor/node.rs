@@ -2734,10 +2734,19 @@ pub fn dispatch(
                 }
                 Some(parent_id)
             };
-            project
-                .scene
-                .reparent(&id, parent_id.as_ref(), index)
-                .map_err(scene_error)?;
+            if let Err(error) = project.scene.reparent(&id, parent_id.as_ref(), index) {
+                return Err(match error {
+                    ninocut_scene::SceneError::InvalidIndex { index, length } => {
+                        ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            format!(
+                                "scene error: index {index} is out of range for length {length}; reparent index must be in 0..={length} (index == length appends, or omit --index)"
+                            ),
+                        )
+                    }
+                    other => scene_error(other),
+                });
+            }
             save_project(&project_file, &project, session_id)?;
             let mut payload = project_payload(&project_file, session_id);
             payload["id"] = json!(id.to_string());
@@ -3038,6 +3047,35 @@ fn print_tree_human(tree: &[serde_json::Value], depth: usize) {
     }
 }
 
+fn reject_unsupported_effect_target(
+    scene: &ninocut_scene::Scene,
+    id: &NodeId,
+    action: &str,
+) -> Result<(), ErrorInfo> {
+    let Some(node) = scene.node(id) else {
+        return Ok(());
+    };
+    if matches!(node.kind, NodeKind::Group) && !node.adjustment {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "cannot {action} effect on non-adjustment group node `{id}`: effects on group nodes are not rendered; apply effects to child nodes or mark a childless group as an adjustment layer with --adjustment"
+            ),
+        ));
+    }
+    if matches!(node.kind, NodeKind::Html { .. })
+        && scene.children(id).is_some_and(|children| !children.is_empty())
+    {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "cannot {action} effect on materialized HTML node `{id}`: effects on materialized HTML nodes are not rendered; apply effects to the HTML node before materializing or to its child nodes"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn dispatch_effect(
     command: NodeEffectCommand,
     session_id: Option<&str>,
@@ -3065,6 +3103,7 @@ fn dispatch_effect(
                     format!("scene node `{id}` does not exist"),
                 ));
             }
+            reject_unsupported_effect_target(&project.scene, &id, "add")?;
             let any_color_adjust = brightness.is_some() || contrast.is_some() || saturation.is_some();
             let effect = match effect_type.trim().to_ascii_lowercase().as_str() {
                 "blur" => {
@@ -3221,6 +3260,13 @@ fn dispatch_effect(
         } => {
             let (project_file, mut project) = load_project(project_arg.project, session_id)?;
             let id = parse_node_id(&node)?;
+            if project.scene.node(&id).is_none() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::NotFound,
+                    format!("scene node `{id}` does not exist"),
+                ));
+            }
+            reject_unsupported_effect_target(&project.scene, &id, "update")?;
             let effect_count = project
                 .scene
                 .node(&id)

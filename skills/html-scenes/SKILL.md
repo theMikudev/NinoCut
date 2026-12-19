@@ -32,7 +32,12 @@ ninocut node update html-card --markup-file scene.html --size 640,360 --session-
 - `--size W,H` is the viewport; layout starts at the node's local origin. The
   node transform, opacity, masks, effects, and blend mode apply to the whole
   document. Each element gets a stable scene id (`html:<id>` or
-  `html:dom:<path>`).
+  `html:dom:<path>`). Built-in `node effect add/update` is allowed on
+  unmaterialized HTML nodes but rejected typed `invalid_argument` once the
+  HTML node has child scene nodes (`project materialize-html`); apply effects
+  before materializing or to child nodes. Non-adjustment group nodes also
+  reject effect add/update typed (adjustment-layer groups with `--adjustment`
+  are allowed; legacy loaded docs emit `unsupported_effect_on_group`).
 - For new layouts use `--anchor-mode pivot` (position is the pivot; rotation/
   scale happen around it; `--anchor 0.5,0.5` centers the viewport on position).
   The default legacy mode keeps the historical double-anchor offset. See the
@@ -87,8 +92,39 @@ CSS paints the fallback color below the gradient. `rgba()` alpha accepts unit
 numbers `0..1` or percentages. Radial gradient `at x y` percentages resolve
 against the element border box and sizing is farthest-corner.
 
+**Box sizing / padding:** `box-sizing` is supported and defaults to CSS
+`content-box`: `width:332px; padding:24px` creates a 380px outer border box
+and overflows a 332px viewport (the padding/border are added outside). Set
+`box-sizing: border-box` to include padding and border in the declared
+width/height so wrappers stay inside their viewport. `--size W,H` on the
+HTML node is the viewport; content-box overflow can clip right/bottom content.
+
+**Flex and layout limits:** flex row/column, wrap, grow/shrink, gaps,
+alignment, justify-content, and max-content flex base sizing are implemented.
+Text directly inside a `display:flex` or `display:grid` container is
+ignored with `html_layout_fallback` (`"text directly inside a flex or grid
+container is ignored; wrap it in an element"`) - always wrap flex/grid text in
+an element such as `<div>`/`<span>`. `white-space` is unsupported and
+ignored with `html_unsupported_property` (`property "white-space" is outside
+the supported CSS subset`); there is no `nowrap`, so long text wraps at the
+available content width (use explicit widths/nowrap-free layout or native text
+nodes if you need unbounded single-line text). `overflow:hidden` clipping is
+approximated by clipping layers to the HTML node box and emits `html_overflow`;
+clipped text may additionally emit `text_truncated` (`"text was clipped by
+the text box or canvas; N line(s) were hidden"`). `html_malformed_html`
+diagnostics include the HTML parser's offending token/insertion mode (or
+tokenizer state) when available; html5ever's `RcDom` sink does not expose
+source line/column/offset spans, so those are not reported for malformed HTML
+(CSS diagnostics do carry selector, line, and column).
+
+**Text stroke:** native text nodes do not render `material.stroke` or
+`material.stroke_gradient`. Setting a stroke is accepted by the editor but
+paints without it and emits deterministic `unsupported_stroke_on_text` on CPU
+and GPU (fails `--strict-warnings`); build outlined lettering from path
+contours with `stroke.width`/`stroke.color` if needed.
+
 Unsupported/unpainted: `@media`, `@import`, `@font-face`, `calc()`, tables,
-floats, pseudo-elements, URL images, multiple background image layers (more
+floats, pseudo-elements, `white-space`, URL images, multiple background image layers (more
 than one gradient; the shorthand supports one gradient plus the final color
 layer only), background positions/repeats, inset box shadows, dashed/dotted
 borders, and borders whose four sides differ, full bidi and line-breaking
@@ -99,6 +135,7 @@ Extracted CSS transitions and keyframes are not sampled by the renderer; HTML
 nodes paint their static compiled state. `html` nodes are static compiled
 layers (not full browsers); forced interaction states are the supported way to
 change compiled state.
+
 
 ## Materialize and force interaction states
 
@@ -197,7 +234,11 @@ M19 engine features are integrated as follows:
 - **Generic animation channels:** `GenericBool` (for example
   `mask.<id>.enabled` / `.invert`) and generic scalar/color/transform channels
   (mask/effect/gradient parameters) appear in animation comments with
-  keyframes, easing, current segment, and merged sampled values.
+  keyframes, easing, current segment, and merged sampled values. CLI typed
+  `effect.<index>.<field>` paths map to
+  `generic.scalar:effect.<index>.<field>` /
+  `generic.color:effect.<index>.color` and evaluate identically in render and
+  HTML export.
 - **M23 animation/model coverage:** typed paths (`style.color`,
   `style.font_size`, `style.letter_spacing`, `size`, `corner_radius`,
   `stroke.width`, `stroke.color`), anchor/pivot modes, measured auto-size text

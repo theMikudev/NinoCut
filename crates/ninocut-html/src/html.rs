@@ -128,9 +128,11 @@ pub(crate) fn parse_html(
     // `iframe_srcdoc` parsing keeps no-quirks defaults and suppresses the
     // HTML5 parser's missing-doctype error for otherwise valid fragments such
     // as `<div style="..."></div>` while still reporting real tree errors.
+    // `exact_errors` adds the offending token and insertion mode to messages.
     let options = ParseOpts {
         tree_builder: TreeBuilderOpts {
             iframe_srcdoc: true,
+            exact_errors: true,
             ..TreeBuilderOpts::default()
         },
         ..ParseOpts::default()
@@ -138,6 +140,9 @@ pub(crate) fn parse_html(
     let rc: RcDom = parse_document(RcDom::default(), options).one(source);
 
     for error in rc.errors.borrow().iter() {
+        // html5ever's RcDom sink exposes parse-error strings without source
+        // line/column/offset spans; exact_errors adds the offending token and
+        // insertion mode when the tree builder knows them.
         diagnostics.push(Diagnostic::new(
             Severity::Warning,
             DiagnosticCode::MalformedHtml,

@@ -659,6 +659,126 @@ fn render_strict_warnings_and_audio_controls() {
 }
 
 #[test]
+fn text_stroke_warns_explicitly_and_strict_warnings_rejects() {
+    let session = TestSession::new("m23-text-stroke");
+    create_project(&session, "TextStroke");
+    ok(
+        &session,
+        &["project", "update", "--width", "120", "--height", "50", "--fps", "30"],
+    );
+    ok(
+        &session,
+        &[
+            "node", "create", "--kind", "text", "--id", "outlined", "--content", "Hi",
+            "--font-size", "24", "--position", "10,10", "--box-size", "100,30",
+        ],
+    );
+    let updated = ok(
+        &session,
+        &[
+            "node", "update", "outlined", "--stroke-width", "3", "--stroke-color",
+            "#ff0000",
+        ],
+    );
+    assert_eq!(updated["node"]["material"]["stroke"]["width"], 3.0);
+    let png = session.root.join("text-stroke.png");
+    let rendered = ok(
+        &session,
+        &[
+            "render", "start", "--output", &path_str(&png), "--frame", "0", "--backend",
+            "cpu",
+        ],
+    );
+    let warnings = rendered["warnings"].as_array().expect("warnings");
+    let stroke_warning = warnings
+        .iter()
+        .find(|warning| warning["code"] == "unsupported_stroke_on_text")
+        .unwrap_or_else(|| panic!("expected unsupported_stroke_on_text in {warnings:?}"));
+    assert!(stroke_warning["message"]
+        .as_str()
+        .unwrap()
+        .contains("stroke"));
+    assert!(png.is_file());
+    let strict = session.root.join("text-stroke-strict.png");
+    let failure = err(
+        &session,
+        &[
+            "render", "start", "--output", &path_str(&strict), "--frame", "0", "--backend",
+            "cpu", "--strict-warnings",
+        ],
+        "invalid_state",
+    );
+    assert!(failure["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("unsupported_stroke_on_text"));
+    assert!(!strict.exists());
+}
+
+#[test]
+fn render_warnings_are_nonempty_objects_with_html_diagnostics() {
+    let session = TestSession::new("m23-warning-filter");
+    create_project(&session, "Warnings");
+    ok(
+        &session,
+        &["project", "update", "--width", "120", "--height", "80", "--fps", "30"],
+    );
+    ok(
+        &session,
+        &[
+            "node", "create", "--kind", "html", "--id", "page", "--size", "120,80",
+            "--markup",
+            "<div id='panel' style='width:80px;height:60px;padding:10px;overflow:hidden;white-space:nowrap'>Hello<p>one<div>two</p></div>",
+        ],
+    );
+    let png = session.root.join("html-warnings.png");
+    let rendered = ok(
+        &session,
+        &[
+            "render", "start", "--output", &path_str(&png), "--frame", "0", "--backend",
+            "cpu",
+        ],
+    );
+    let warnings = rendered["warnings"].as_array().expect("warnings");
+    assert!(!warnings.is_empty(), "expected HTML warnings");
+    for warning in warnings {
+        assert!(warning.is_object(), "warning must be an object: {warning:?}");
+        assert!(
+            warning["code"]
+                .as_str()
+                .is_some_and(|code| !code.trim().is_empty()),
+            "empty warning code: {warning:?}"
+        );
+        assert!(
+            warning["message"]
+                .as_str()
+                .is_some_and(|message| !message.trim().is_empty()),
+            "empty warning message: {warning:?}"
+        );
+    }
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning["code"] == "html_unsupported_property"),
+        "expected white-space unsupported diagnostic: {warnings:?}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning["code"] == "html_overflow"),
+        "expected overflow approximation warning: {warnings:?}"
+    );
+    let malformed = warnings
+        .iter()
+        .find(|warning| warning["code"] == "html_malformed_html")
+        .unwrap_or_else(|| panic!("expected html_malformed_html warning: {warnings:?}"));
+    assert!(malformed["message"]
+        .as_str()
+        .unwrap()
+        .contains("Unexpected token"));
+}
+
+#[test]
 fn split_preview_scales_workers_and_strict_warnings_propagate() {
     let session = TestSession::new("m23-split");
     create_project(&session, "Split");

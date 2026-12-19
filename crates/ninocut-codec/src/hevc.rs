@@ -23,7 +23,9 @@ use effectcraft_hevcenc::{Encoder, EncoderConfig, RateControl};
 use filmcraft_hevc::params::Sps;
 use filmcraft_hevc::{Decoder, Picture, Plane};
 
-use crate::{CodecError, ContainerFormat, Frame, MediaInfo};
+use crate::{
+    CodecError, ContainerFormat, Frame, MediaInfo, MAX_NATIVE_DECODED_BYTES,
+};
 
 pub(crate) const MAX_HEVC_DIMENSION: u32 = 16_384;
 pub(crate) const MAX_HEVC_FRAMES: usize = 100_000;
@@ -966,7 +968,7 @@ pub fn decode_hevc_annexb(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
         total_bytes = total_bytes
             .checked_add(bytes)
             .ok_or_else(|| CodecError::Unsupported("decoded HEVC size overflows".to_string()))?;
-        if total_bytes > MAX_HEVC_BYTES {
+        if total_bytes > MAX_NATIVE_DECODED_BYTES {
             return Err(CodecError::Unsupported(
                 "decoded HEVC exceeds the native size budget".to_string(),
             ));

@@ -32,6 +32,14 @@
 
 #![deny(unsafe_code)]
 
+/// Maximum total decoded RGBA8 pixel bytes retained by a native video decode
+/// (8 GiB). This is a bounded denial-of-service limit, not an input file limit:
+/// for example, 356 full-HD frames at 1920x1080 RGBA8 are 2,952,806,400 bytes
+/// (~2.75 GiB), while 8 GiB caps a single decode at roughly 1024 full-HD
+/// frames or 258 4K UHD frames. Encoded bitstream/input limits stay smaller
+/// and are checked separately.
+pub const MAX_NATIVE_DECODED_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+
 mod aac;
 mod aiff;
 mod apng;
@@ -218,3 +226,27 @@ impl std::fmt::Display for CodecError {
 }
 
 impl std::error::Error for CodecError {}
+
+#[cfg(test)]
+mod tests {
+    use super::MAX_NATIVE_DECODED_BYTES;
+
+    #[test]
+    fn native_decoded_budget_covers_full_hd_self_verification() {
+        assert_eq!(MAX_NATIVE_DECODED_BYTES, 8 * 1024 * 1024 * 1024);
+        let full_hd_frame = 1920u64 * 1080 * 4;
+        let frames_356 = full_hd_frame.checked_mul(356).expect("no overflow");
+        assert_eq!(frames_356, 2_952_806_400);
+        assert!(frames_356 > 1024 * 1024 * 1024);
+        assert!(frames_356 <= MAX_NATIVE_DECODED_BYTES);
+        let uhd_frame = 3840u64 * 2160 * 4;
+        assert!(uhd_frame.checked_mul(60).expect("no overflow") <= MAX_NATIVE_DECODED_BYTES);
+        // The budget stays bounded: 100001 full-HD RGBA frames exceed it.
+        assert!(
+            full_hd_frame
+                .checked_mul(100_001)
+                .expect("no overflow")
+                > MAX_NATIVE_DECODED_BYTES
+        );
+    }
+}

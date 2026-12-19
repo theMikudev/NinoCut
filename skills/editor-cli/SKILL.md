@@ -227,7 +227,14 @@ deliverables.
 
 - **Fixed box clipping**: omitted/`auto` `box_size` measures text; fixed
   `--box-size W,H` clips and emits `text_truncated`. Check `font list` and
-  `text measure` before authoring.
+  `text measure` before authoring. Text nodes do **not** render
+  `material.stroke`/`stroke_gradient`: setting one succeeds but emits
+  deterministic `unsupported_stroke_on_text` (CPU/GPU parity; fails
+  `--strict-warnings`); use path contours for outlined text.
+- **Effect targets**: built-in `node effect` on a non-adjustment `group` or
+  materialized `html` node is rejected typed `invalid_argument`; apply
+  effects to children, keep HTML unmaterialized, or use a childless
+  `--adjustment` group.
 - **Fonts environment**: default loading is system + bundled + embedded Noto
   fallback + persistent user fonts (`NINOCUT_USER_FONTS`, default
   `<default_install_root()>/config/fonts`); identical font bytes load once in
@@ -450,7 +457,11 @@ Common fields: `--name`, `--position x,y[,z]`, `--rotation x,y[,z]`
 normal|multiply|screen|add|overlay`. Other commands: `node list`, `node show`,
 `node bounds`, `node tree [--node ID]`, `node delete ID`, `node duplicate ID
 --new-id NEW_ID`, `node reparent ID --parent P [--to-root] [--index N]`,
-`node reorder ID --index N`.
+`node reorder ID --index N`. For reparent, `N` is the final zero-based
+index among the target siblings; `N == target sibling count` appends (same as
+omitting `--index`; same-parent reparent also accepts its pre-move sibling
+count as append and clamps), and only `N > length` fails typed
+`invalid_argument` (with the valid `0..=length` range).
 
 Material:
 
@@ -570,8 +581,13 @@ existing effect type and preserves unspecified fields; effects apply in index
 order (§4 generic `effect.<index>.*` paths). All four are **HTML/CSS parse
 effects** (`html_parse`; `Effect::source()` and CLI effect payloads include
 `"source": "html_parse"`), kept as internal renderer primitives for
-HTML/CSS/masks/GPU parity. Official effect plugins (glow, deep glow, drop
+HTML/CSS/masks/GPU parity. `add`/`update` reject non-adjustment `group` nodes and materialized `html`
+nodes (HTML with child scene nodes) with typed `invalid_argument` because
+those containers do not render node effects; childless adjustment-layer
+groups (`--adjustment`) are allowed, and legacy loaded docs still warn
+`unsupported_effect_on_group`. Official effect plugins (glow, deep glow, drop
 shadow, MainFX) are separate and NOT bundled: install with
+
 `plugin install-official --json`.
 
 - **Leaf-only rendering**: built-in effects paint on leaf content nodes
@@ -862,6 +878,7 @@ Flags: `--content TEXT` (alias `--text`), `--font-family`, `--font-size`,
 | `missing_font` | Requested family not found; payload names requested family and fallback family or none. |
 | `missing_glyph` | A character has no glyph; payload identifies character/codepoint, paragraph, and family. |
 | `text_truncated` | RenderWarning code for lines hidden by `max_lines` or fixed box height; `text measure` reports `TextWarning.kind` `truncated` or `clipped` with `hidden_lines`. |
+| `unsupported_stroke_on_text` | Text nodes do not render `material.stroke`/`stroke_gradient`; the stroke is skipped on CPU and GPU with this explicit warning and fails `--strict-warnings`. |
 
 Treat these warnings as defects unless the fallback/truncation is intentional.
 For deterministic renders pin `NINOCUT_FONTS` (or use identical installed fonts
@@ -1023,7 +1040,12 @@ Documented generic names from ADR 0013:
   beyond fixed stops (for example white→blue to blue→white).
 - Effects: `effect.<index>.radius` (blur/glow), `.blur` (shadow),
   `.intensity` (glow), `.color` (glow/shadow), `.offset_x`/`.offset_y`
-  (shadow), `.brightness`/`.contrast`/`.saturation` (color_adjust).
+  (shadow), `.brightness`/`.contrast`/`.saturation` (color_adjust). These
+  typed `effect.<index>.<field>` paths are accepted directly by CLI animation
+  commands and `animation evaluate --path` and map to
+  `generic.scalar:effect.<index>.<field>` (all fields except `.color`) or
+  `generic.color:effect.<index>.color`; unknown/malformed paths fail typed
+  `invalid_argument` listing the valid fields.
 - Node plugin effects (ADR 0036): `generic.scalar:plugin_effect.<i>.<param>`
   (float/int/enum index), `generic.bool:`, `generic.color:`, `generic.vec2:`,
   `generic.vec3:`, `generic.vec4:` update node attachment params (key must exist in `params`;
@@ -1677,7 +1699,8 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
   `jpeg`, `gif`, `webp`, `bmp`, `tga`, `ico`, `tiff`, `exr`, `wav`, `mp3`, `flac`, `aiff`, `aifc`,
   `caf`, `ogg-opus`, `ogg-vorbis`, `aac-he`.
 - `codec frames <input> <output-dir> [--audio WAV]`: decodes IVF VP8/AV1,
-  HEVC Annex-B (`.hevc`/`.h265`) or H.264/HEVC/MJPEG MP4, MPEG-TS `.ts`
+  HEVC Annex-B (`.hevc`/`.h265`) or H.264/HEVC/MJPEG MP4 (HEVC `hvc1`
+  with PCM16/AAC-LC/HE-AAC v1 audio included), MPEG-TS `.ts`
   (H.264/HEVC + ADTS AAC-LC/HE-AAC v1), ProRes MOV, Ogg
   Theora `.ogv`, animated GIF/WebP (all frames), JPEG/PNG/BMP/TGA/ICO/TIFF/OpenEXR/HDR/ICNS/AVIF (one frame),
   AVI/MP4/MPEG-TS/WebM (Matroska subset)
@@ -1686,11 +1709,20 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
   reject `--audio` typed. Existing `codec h264|webm|mp4|avi|apng` stay
   available; `.ts` assets are accepted as scene/timeline video assets
   (`asset kind video_mpegts`; 188-byte packets only, .m2ts unsupported).
+  Input files are capped at 2 GiB and read fully into memory; video frames are
+  decoded and retained as RGBA8 in memory before PNG output under
+  `MAX_NATIVE_DECODED_BYTES` = 8 GiB total decoded RGBA (356 1920x1080 frames
+  = 2,952,806,400 bytes ~2.75 GiB fits; 60 4K UHD frames ~1.99 GiB fits;
+  larger decodes fail typed `unsupported`/`not_implemented` with
+  `decoded ... exceeds the native size budget`). Budget RAM for the decoded
+  bytes plus input and PNG buffers.
 - Limits/unsupported (see `docs/codecs.md` and `codec capabilities --json`):
   JPEG <=16384 side/64Mi px/256 MiB; GIF <=4096 frames/16M px/256 MiB; WebP
   <=16384 side/16M px/4096 frames/256 MiB; VP8/AV1 <=100000 frames/16384
-  side/512 MiB encoded/1 GiB decoded; HEVC/ProRes/Theora <=100000 frames/16384
-  side/1 GiB; Ogg <=256 MiB/2M pages/1M packets/64M PCM samples/3600 s; MP3
+  side/512 MiB encoded/8 GiB decoded RGBA; HEVC/H.264/ProRes/Theora
+  <=100000 frames/16384 side/1 GiB bitstream or stream/8 GiB decoded RGBA
+  (shared `MAX_NATIVE_DECODED_BYTES`; AVI/VP9/WebM video decoded RGBA also
+  <=8 GiB); Ogg <=256 MiB/2M pages/1M packets/64M PCM samples/3600 s; MP3
   <=256 MiB/64M PCM; FLAC <=256 MiB/32M PCM; HE-AAC <=256 MiB/64M PCM/1M
   frames; MPEG-TS <=256 MiB input/<=1 GiB output/<=6M packets/<=64 MiB PES/<=256 MiB
   elementary stream/<=1M ADTS frames; TIFF/OpenEXR/HDR/ICNS <=16384 side/64M px/256 MiB input and output buffers

@@ -458,10 +458,10 @@ impl<'a> Engine<'a> {
         let mut margin = used_margins(&style, available_width);
         let (padding_h, padding_v) = extras(&style, padding, border);
         let mut width_auto = false;
-        let mut content_width = if let Some(specified) = resolve(style.width, available_width) {
-            content_from_specified(&style, specified, padding_h)
-        } else if let Some(hint_width) = hint.width {
+        let mut content_width = if let Some(hint_width) = hint.width {
             hint_width.max(0.0)
+        } else if let Some(specified) = resolve(style.width, available_width) {
+            content_from_specified(&style, specified, padding_h)
         } else if fill_width {
             width_auto = true;
             (available_width - padding_h).max(0.0)
@@ -498,10 +498,12 @@ impl<'a> Engine<'a> {
         }
 
         let height_specified = resolve(style.height, available_height.unwrap_or(0.0));
-        let mut content_height = if let Some(specified) = height_specified {
+        let mut content_height = if let Some(hint_height) = hint.height {
+            hint_height.max(0.0)
+        } else if let Some(specified) = height_specified {
             content_from_specified(&style, specified, padding_v)
         } else {
-            hint.height.unwrap_or(0.0)
+            0.0
         };
         let content_x = x + margin.left + border.left + padding.left;
         let content_y = y + margin.top + border.top + padding.top;
@@ -723,7 +725,7 @@ impl<'a> Engine<'a> {
                             + border_widths(&item_style).horizontal_f32(),
                     )
                 } else {
-                    self.intrinsic_width(*item, content_width, depth + 1)
+                    self.max_content_width(*item, content_width, depth + 1)
                 }
             } else if let Some(basis) = resolve(item_style.flex_basis, available_height.unwrap_or(0.0))
             {
@@ -1274,7 +1276,7 @@ impl<'a> Engine<'a> {
                             let padding = used_padding(&item_style, content_width);
                             let border = border_widths(&item_style);
                             width = width.max(
-                                self.intrinsic_width(*item, content_width, depth + 1)
+                                self.max_content_width(*item, content_width, depth + 1)
                                     + margins.horizontal_f32()
                                     + padding.horizontal_f32()
                                     + border.horizontal_f32(),
@@ -1481,7 +1483,9 @@ impl<'a> Engine<'a> {
             } else if let (Some(left), Some(right)) = (left, right) {
                 (containing.width - left - right - extra_h - margin.horizontal_f32()).max(0.0)
             } else {
-                self.intrinsic_width(id, containing.width, depth + 1)
+                let available = (containing.width - margin.horizontal_f32()).max(0.0);
+                self.max_content_width(id, available, depth + 1)
+                    .min(available)
             };
             let content_height = if let Some(height) = specified_height {
                 content_from_specified(&style, height, extra_v)
@@ -2016,6 +2020,128 @@ impl<'a> Engine<'a> {
                 }
                 for child in &layout_box.children {
                     stack.push(*child);
+                }
+            }
+        }
+    }
+
+    /// Intrinsic max-content width used for flex base sizes, grid auto tracks,
+    /// and shrink-to-fit absolute boxes. Unlike [`Self::intrinsic_width`], text
+    /// contributes its full unbroken line width instead of only the longest
+    /// word, so flex items with auto widths do not collapse to one word.
+    fn max_content_width(&mut self, id: BoxId, available_width: f32, depth: usize) -> f32 {
+        if depth > 64 {
+            return 0.0;
+        }
+        let layout_box = match self.boxes.get(id.index()) {
+            Some(layout_box) => layout_box,
+            None => return 0.0,
+        };
+        if matches!(layout_box.kind, BoxKind::Text) {
+            let Some(run) = layout_box.text.as_ref() else {
+                return 0.0;
+            };
+            let (words, _, _) = tokenize_words(&run.text);
+            if words.is_empty() {
+                return 0.0;
+            }
+            let text = words.join(" ");
+            return self.measure(&text, &run.style).width;
+        }
+        let style = self.style_of(id);
+        let padding = used_padding(&style, available_width);
+        let border = border_widths(&style);
+        let extra = padding.horizontal_f32() + border.horizontal_f32();
+        if let Some(specified) = resolve(style.width, available_width) {
+            return content_from_specified(&style, specified, extra);
+        }
+        let children = layout_box.children.clone();
+        let outer_width = |engine: &mut Self, child: BoxId| {
+            let child_style = engine.style_of(child);
+            let margins = used_margins(&child_style, available_width);
+            let child_padding = used_padding(&child_style, available_width);
+            let child_border = border_widths(&child_style);
+            engine.max_content_width(child, available_width, depth + 1)
+                + margins.horizontal_f32()
+                + child_padding.horizontal_f32()
+                + child_border.horizontal_f32()
+        };
+        match style.display {
+            Display::Flex => {
+                let gap = resolve(style.column_gap, available_width).unwrap_or(0.0);
+                if style.flex_direction.is_row() {
+                    let mut total = 0.0f32;
+                    let mut count = 0usize;
+                    for child in children {
+                        let child_style = self.style_of(child);
+                        if child_style.position.is_out_of_flow() {
+                            continue;
+                        }
+                        total += outer_width(self, child);
+                        count += 1;
+                    }
+                    if count > 1 {
+                        total += gap * (count - 1) as f32;
+                    }
+                    total
+                } else {
+                    let mut widest = 0.0f32;
+                    for child in children {
+                        if self.style_of(child).position.is_out_of_flow() {
+                            continue;
+                        }
+                        widest = widest.max(outer_width(self, child));
+                    }
+                    widest
+                }
+            }
+            Display::Grid => {
+                let mut widest = 0.0f32;
+                for child in children {
+                    if self.style_of(child).position.is_out_of_flow() {
+                        continue;
+                    }
+                    widest = widest.max(outer_width(self, child));
+                }
+                widest
+            }
+            _ => {
+                let mut has_inline = false;
+                let mut has_block = false;
+                for child in &children {
+                    let child_style = self.style_of(*child);
+                    if child_style.position.is_out_of_flow() {
+                        continue;
+                    }
+                    let is_text = self
+                        .boxes
+                        .get(child.index())
+                        .is_some_and(|layout_box| matches!(layout_box.kind, BoxKind::Text));
+                    if is_text || matches!(child_style.display, Display::Inline | Display::InlineBlock) {
+                        has_inline = true;
+                    } else {
+                        has_block = true;
+                    }
+                }
+                if has_inline && !has_block {
+                    let mut total = 0.0f32;
+                    for child in children {
+                        let child_style = self.style_of(child);
+                        if child_style.position.is_out_of_flow() {
+                            continue;
+                        }
+                        total += outer_width(self, child);
+                    }
+                    total
+                } else {
+                    let mut widest = 0.0f32;
+                    for child in children {
+                        if self.style_of(child).position.is_out_of_flow() {
+                            continue;
+                        }
+                        widest = widest.max(outer_width(self, child));
+                    }
+                    widest
                 }
             }
         }

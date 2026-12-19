@@ -2388,7 +2388,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "encode": true,
                 "decode": true,
                 "notes": "Motion-JPEG AVI with optional PCM16 audio via codec avi and codec frames.",
-                "limits": {"video": "MJPEG", "audio": "PCM16 optional"}
+                "limits": {"video": "MJPEG", "audio": "PCM16 optional", "max_decoded_bytes": 8589934592u64}
             },
             {
                 "name": "mjpeg-mp4",
@@ -2398,7 +2398,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "encode": true,
                 "decode": true,
                 "notes": "Motion-JPEG MP4 with optional PCM16 audio via codec mp4 and codec frames.",
-                "limits": {"video": "MJPEG", "audio": "PCM16 optional"}
+                "limits": {"video": "MJPEG", "audio": "PCM16 optional", "max_decoded_bytes": 8589934592u64}
             },
             {
                 "name": "h264-aac-mp4",
@@ -2408,7 +2408,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "encode": true,
                 "decode": true,
                 "notes": "Native H.264 MP4 with AAC-LC audio via codec h264 and render .mp4 output; AAC bitrate 16..=192 kbps.",
-                "limits": {"video_quality": "1..=100", "audio_bitrate_kbps": "16..=192"}
+                "limits": {"video_quality": "1..=100", "audio_bitrate_kbps": "16..=192", "max_decoded_bytes": 8589934592u64}
             },
             {
                 "name": "h264-pcm-mp4",
@@ -2418,7 +2418,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "encode": true,
                 "decode": true,
                 "notes": "Native H.264 MP4 with PCM16 (sowt) audio via codec h264 --audio-codec pcm.",
-                "limits": {"video_quality": "1..=100", "audio": "PCM16"}
+                "limits": {"video_quality": "1..=100", "audio": "PCM16", "max_decoded_bytes": 8589934592u64}
             },
             {
                 "name": "h264-heaac-mp4",
@@ -2428,7 +2428,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "encode": true,
                 "decode": true,
                 "notes": "Native H.264 (Constrained Baseline) MP4 with HE-AAC v1 (AAC-LC core + explicit hierarchical SBR AudioSpecificConfig in mp4a/esds) audio via codec h264 --audio-codec heaac [--audio-bitrate] or render --audio-codec heaac; mono/stereo, SBR output rates 16-96 kHz subject to the oxideav SBR band tables (unsupported configurations return typed unsupported), bitrate 8..=192 kbps; audio track has no gapless edit list (decoded PCM includes encoder priming/flush frames); deterministic.",
-                "limits": {"video_quality": "1..=100", "audio_bitrate_kbps": "8..=192", "channels": "mono/stereo", "sample_rates": "SBR 16000..=96000"}
+                "limits": {"video_quality": "1..=100", "audio_bitrate_kbps": "8..=192", "channels": "mono/stereo", "sample_rates": "SBR 16000..=96000", "max_decoded_bytes": 8589934592u64}
             },
             {
                 "name": "h264-annexb",
@@ -2438,7 +2438,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "encode": true,
                 "decode": true,
                 "notes": "Pure-Rust H.264 Constrained Baseline 8-bit 4:2:0 Annex-B encode/decode with SPS/PPS prepended, VUI timing for rational fps, and odd dimensions carried in SEI NINOCUT-H264DIM1; deterministic. Supported via codec h264 with .h264 output, codec frames, codec probe, and silent scene Video/timeline .h264 assets; .h264 outputs reject audio flags.",
-                "limits": {"max_frames": 100000, "max_side": 16384, "max_nals": 2000000, "max_bytes": 1073741824, "quality": "1..=100", "pixel_format": "RGBA8"}
+                "limits": {"max_frames": 100000, "max_side": 16384, "max_nals": 2000000, "max_bytes": 1073741824, "max_decoded_bytes": 8589934592u64, "quality": "1..=100", "pixel_format": "RGBA8"}
             },
             {
                 "name": "vp9-webm",
@@ -2548,7 +2548,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "encode": true,
                 "decode": true,
                 "notes": "Pure-Rust VP8 IVF encode/decode (vp8-encoder/vp8-decoder), BT.709 limited 8-bit 4:2:0 opaque, exact rational fps, visible crop; deterministic. Supported as render .ivf default output (--video-codec vp8) and as scene Video/timeline .ivf assets.",
-                "limits": {"max_frames": 100000, "max_side": 16384, "max_pixels_per_frame": 67108864, "max_encoded_bytes": 536870912, "max_decoded_bytes": 1073741824, "quality": "1..=100"}
+                "limits": {"max_frames": 100000, "max_side": 16384, "max_pixels_per_frame": 67108864, "max_encoded_bytes": 536870912, "max_decoded_bytes": 8589934592u64, "quality": "1..=100"}
             },
             {
                 "name": "av1-ivf",
@@ -2558,7 +2558,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "encode": true,
                 "decode": true,
                 "notes": "Pure-Rust rav1e AV1 IVF encode (single-threaded low-latency constant quantizer, 8-bit 4:2:0) and rav1d pure-Rust decode via isolated FFI adapter; opaque, exact rational fps; deterministic. Supported as render .ivf output with --video-codec av1 and as scene Video/timeline .ivf assets.",
-                "limits": {"max_frames": 100000, "max_side": 16384, "max_pixels_per_frame": 67108864, "max_encoded_bytes": 536870912, "max_decoded_bytes": 1073741824, "quality": "1..=100"}
+                "limits": {"max_frames": 100000, "max_side": 16384, "max_pixels_per_frame": 67108864, "max_encoded_bytes": 536870912, "max_decoded_bytes": 8589934592u64, "quality": "1..=100"}
             },
             {
                 "name": "hevc-annexb",
@@ -2568,7 +2568,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "encode": true,
                 "decode": true,
                 "notes": "Pure-Rust HEVC Main-profile 8-bit 4:2:0 Annex-B encode/decode; odd dimensions carried in SEI NINOCUT-HEVCDIM1; keyint 60; deterministic. Supported as silent render .hevc output and as scene Video/timeline .hevc assets.",
-                "limits": {"max_frames": 100000, "max_side": 16384, "max_nals": 2000000, "max_bytes": 1073741824, "quality": "1..=100"}
+                "limits": {"max_frames": 100000, "max_side": 16384, "max_nals": 2000000, "max_bytes": 1073741824, "max_decoded_bytes": 8589934592u64, "quality": "1..=100"}
             },
             {
                 "name": "hevc-mp4",
@@ -2578,7 +2578,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "encode": true,
                 "decode": true,
                 "notes": "Pure-Rust HEVC Main-profile 8-bit 4:2:0 in ISO BMFF MP4 with hvc1 sample entry and out-of-band hvcC VPS/SPS/PPS; 4-byte length-prefixed NAL samples in mdat; odd dimensions carried in SEI NINOCUT-HEVCDIM1; keyint 60; deterministic. Encode via codec hevc <png-dir> <out.mp4> (optional AAC-LC, HE-AAC v1, or PCM16 audio) or render .mp4 --video-codec hevc; probe reports video_codec hevc and decode via codec frames / decode_native_mp4 reconstructs VPS/SPS/PPS and sample Annex-B; hev1 tracks with in-band parameter sets are accepted for probe/decode.",
-                "limits": {"max_frames": 100000, "max_side": 16384, "max_nals": 2000000, "max_bytes": 1073741824, "quality": "1..=100"}
+                "limits": {"max_frames": 100000, "max_side": 16384, "max_nals": 2000000, "max_bytes": 1073741824, "max_decoded_bytes": 8589934592u64, "quality": "1..=100"}
             },
             {
                 "name": "mpegts",
@@ -2598,7 +2598,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "encode": true,
                 "decode": true,
                 "notes": "Pure-Rust ProRes in a bounded single-video-track QuickTime MOV; profiles proxy/lt/standard/422/422hq/4444/4444xq; 4:2:2 10-bit opaque for 422 profiles, 4:4:4 10-bit with alpha for 4444/4444XQ; deterministic. Supported as silent render .mov output using the 422hq profile and as scene Video/timeline .mov assets.",
-                "limits": {"max_frames": 100000, "max_side": 16384, "max_bytes": 1073741824, "max_boxes": 100000, "max_entries": 1000000, "profiles": ["proxy", "lt", "standard", "422", "422hq", "4444", "4444xq"]}
+                "limits": {"max_frames": 100000, "max_side": 16384, "max_bytes": 1073741824, "max_decoded_bytes": 8589934592u64, "max_boxes": 100000, "max_entries": 1000000, "profiles": ["proxy", "lt", "standard", "422", "422hq", "4444", "4444xq"]}
             },
             {
                 "name": "ogg-theora",
@@ -2608,7 +2608,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "encode": true,
                 "decode": true,
                 "notes": "Pure-Rust Ogg Theora .ogv encode/decode with bounded Ogg muxer/demuxer, fixed serial, 8-bit 4:2:0 opaque encode and 4:2:0 decode only; keyint 30; deterministic. Supported as silent render .ogv output and as scene Video/timeline .ogv assets.",
-                "limits": {"max_frames": 100000, "max_side": 16384, "max_bytes": 1073741824, "max_pages": 2000000, "max_packets": 100064, "quality": "1..=100"}
+                "limits": {"max_frames": 100000, "max_side": 16384, "max_bytes": 1073741824, "max_decoded_bytes": 8589934592u64, "max_pages": 2000000, "max_packets": 100064, "quality": "1..=100"}
             },
             {
                 "name": "heaac-adts",
@@ -2639,6 +2639,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
             "max_webp_animation_frames": 4096,
             "max_video_frames": 100000,
             "max_video_side": 16384,
+            "max_decoded_video_bytes": 8_589_345_792u64,
             "max_audio_pcm_samples": 64000000,
             "max_flac_pcm_samples": 32000000,
             "max_ogg_duration_seconds": 3600
@@ -3440,7 +3441,7 @@ fn dispatch_codec(
                 .transpose()?;
             let metadata = std::fs::metadata(&input)
                 .map_err(|error| ErrorInfo::io("inspect media", error))?;
-            if metadata.len() > 2 * 1024 * 1024 * 1024 {
+            if metadata.len() > MAX_NATIVE_MEDIA_BYTES {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
                     "media file exceeds the 2 GiB native decode limit",
@@ -9954,6 +9955,7 @@ fn render_start(
         }
     }
 
+    warnings.retain(|warning| !warning.is_blank());
     let audio_codec = match format {
         RenderOutputFormat::Mp4 if audio_summary.is_some() => Some(audio_codec.to_string()),
         RenderOutputFormat::Webm if audio_summary.is_some() => Some("opus".to_string()),
@@ -10355,6 +10357,9 @@ fn verify_split_worker_summary(
             let Some(message) = item.get("message").and_then(serde_json::Value::as_str) else {
                 continue;
             };
+            if code.trim().is_empty() || message.trim().is_empty() {
+                continue;
+            }
             let node = item
                 .get("node")
                 .and_then(serde_json::Value::as_str)
@@ -10557,6 +10562,7 @@ fn dispatch_capture(
         }
     }
 
+    warnings.retain(|warning| !warning.is_blank());
     let summary = CaptureSummary {
         output_dir: output_directory.display().to_string(),
         count: end - start,
@@ -10997,21 +11003,22 @@ fn prepare_render_audio(
 }
 
 fn strict_warnings_error(warnings: &[RenderWarning]) -> Result<(), ErrorInfo> {
-    if warnings.is_empty() {
-        return Ok(());
-    }
+    let mut count = 0usize;
     let mut codes: Vec<String> = Vec::new();
-    for warning in warnings {
+    for warning in warnings.iter().filter(|warning| !warning.is_blank()) {
+        count += 1;
         if !codes.contains(&warning.code) {
             codes.push(warning.code.clone());
         }
+    }
+    if count == 0 {
+        return Ok(());
     }
     let shown: Vec<String> = codes.into_iter().take(5).collect();
     Err(ErrorInfo::new(
         ErrorCode::InvalidState,
         format!(
-            "render produced {} warning(s) with --strict-warnings ({}); no output was written",
-            warnings.len(),
+            "render produced {count} warning(s) with --strict-warnings ({}); no output was written",
             shown.join(", ")
         ),
     ))
@@ -13360,6 +13367,7 @@ fn dispatch_inspect(
                 evidence_frames.push(evidence::report_json(&directory, &written));
             }
         }
+        warnings.retain(|warning| !warning.is_blank());
         let count = frames.len();
         let mut report = serde_json::json!({
             "schema": "ninocut.inspect/v1",
@@ -13447,6 +13455,7 @@ fn dispatch_inspect(
         )
         .map_err(verify_error)?;
         let metadata = image.metadata(frame_index).map_err(verify_error)?;
+        warnings.retain(|warning| !warning.is_blank());
         let mut report = serde_json::json!({
             "schema": "ninocut.inspect/v1",
             "project": project.display().to_string(),
@@ -13969,6 +13978,9 @@ fn encode_native_mp4_with_codec(
 
 fn append_warnings(target: &mut Vec<RenderWarning>, source: Vec<RenderWarning>) {
     for warning in source {
+        if warning.is_blank() {
+            continue;
+        }
         if !target
             .iter()
             .any(|existing| existing.code == warning.code && existing.node == warning.node)

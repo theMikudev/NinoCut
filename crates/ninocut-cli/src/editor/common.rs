@@ -410,7 +410,30 @@ pub fn parse_property_path(value: &str) -> Result<PropertyPath, ErrorInfo> {
         "stroke.color" | "stroke_color" | "stroke-color" => PropertyPath::StrokeColor,
         "transform" => PropertyPath::Transform,
         _ => {
-            if let Some(name) = text
+            if let Some(rest) = text.strip_prefix("effect.") {
+                let mut parts = rest.split('.');
+                let index_text = parts.next().unwrap_or_default();
+                let field = parts.next().unwrap_or_default();
+                let index = if !index_text.is_empty()
+                    && index_text.bytes().all(|byte| byte.is_ascii_digit())
+                {
+                    index_text.parse::<usize>().ok()
+                } else {
+                    None
+                };
+                if parts.next().is_some() || index.is_none() {
+                    return Err(effect_path_error(value));
+                }
+                let index = index.unwrap_or_default();
+                match field {
+                    "radius" | "blur" | "intensity" | "offset_x" | "offset_y"
+                    | "brightness" | "contrast" | "saturation" => {
+                        PropertyPath::GenericScalar(format!("effect.{index}.{field}"))
+                    }
+                    "color" => PropertyPath::GenericColor(format!("effect.{index}.{field}")),
+                    _ => return Err(effect_path_error(value)),
+                }
+            } else if let Some(name) = text
                 .strip_prefix("generic.scalar:")
                 .or_else(|| text.strip_prefix("generic_scalar:"))
                 .or_else(|| text.strip_prefix("generic-scalar:"))
@@ -456,7 +479,7 @@ pub fn parse_property_path(value: &str) -> Result<PropertyPath, ErrorInfo> {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
                     format!(
-                        "unknown property path `{value}`; use transform.position, transform.rotation, transform.scale, transform, opacity, visible, fill_color, style.color, style.font_size, style.letter_spacing, size, corner_radius, stroke.width, stroke.color, generic.scalar:<name>, generic.color:<name>, generic.transform:<name>, generic.bool:<name>, generic.vec2:<name>, generic.vec3:<name>, or generic.vec4:<name>"
+                        "unknown property path `{value}`; use transform.position, transform.rotation, transform.scale, transform, opacity, visible, fill_color, style.color, style.font_size, style.letter_spacing, size, corner_radius, stroke.width, stroke.color, effect.<index>.<field> (radius, blur, intensity, offset_x, offset_y, brightness, contrast, saturation, color), generic.scalar:<name>, generic.color:<name>, generic.transform:<name>, generic.bool:<name>, generic.vec2:<name>, generic.vec3:<name>, or generic.vec4:<name>"
                     ),
                 ));
             }
@@ -464,6 +487,15 @@ pub fn parse_property_path(value: &str) -> Result<PropertyPath, ErrorInfo> {
     };
     path.validate().map_err(anim_error)?;
     Ok(path)
+}
+
+fn effect_path_error(value: &str) -> ErrorInfo {
+    ErrorInfo::new(
+        ErrorCode::InvalidArgument,
+        format!(
+            "unknown effect property path `{value}`; valid effect paths are effect.<index>.radius, effect.<index>.blur, effect.<index>.intensity, effect.<index>.offset_x, effect.<index>.offset_y, effect.<index>.brightness, effect.<index>.contrast, effect.<index>.saturation (scalar) or effect.<index>.color (color) with a zero-based numeric index"
+        ),
+    )
 }
 
 fn strip_vector_brackets(value: &str) -> &str {
