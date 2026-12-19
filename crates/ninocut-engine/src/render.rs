@@ -3294,7 +3294,7 @@ mod tests {
         PropertyPath,
     };
     use ninocut_core::{
-        AssetId, Color, FrameRate, NodeId, Time, Vec2, Vec3, Vec4,
+        AssetId, Color, FrameRate, NodeId, Rect, Time, Vec2, Vec3, Vec4,
     };
     use ninocut_render::{
         Backend, Frame, LayerPluginEffect, PluginEffectContext, PluginEffectHost, RenderError,
