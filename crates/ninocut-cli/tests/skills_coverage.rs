@@ -97,6 +97,9 @@ fn bundled_skills_and_docs_document_fuel_and_2d_motion_limits() {
         "2,000,000,000",
         "1024",
         "per source pixel",
+        "730,841,600",
+        "960x540",
+        "v1.7.0",
         "plugin.fuel_exhausted",
         "no dry-run fuel estimate",
         "304,857,600",
@@ -122,6 +125,9 @@ fn bundled_skills_and_docs_document_fuel_and_2d_motion_limits() {
     for token in [
         "plugin.fuel_exhausted",
         "no dry-run fuel estimate",
+        "730,841,600",
+        "960x540",
+        "v1.7.0",
         "motion blur/shutter",
         "shape/text warp",
         "gradient.stop.<i>.color",
@@ -143,6 +149,9 @@ fn bundled_skills_and_docs_document_fuel_and_2d_motion_limits() {
         for token in [
             "200,000,000",
             "2,000,000,000",
+            "730,841,600",
+            "960x540",
+            "v1.7.0",
             "plugin.fuel_exhausted",
             "padded scratch region",
         ] {

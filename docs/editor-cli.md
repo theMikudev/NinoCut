@@ -771,34 +771,41 @@ Scene model and rendering:
   include the channels. Parity metadata reports `effects` and `effect.plugin`
   as `raster_fallback`. Missing or broken plugins fail typed instead of
   rendering without the effect.
-- **Host WASM fuel budget:** each plugin image invocation gets
+- **Host WASM fuel budget (M32 scaled per invocation):** `EffectLimits`
+  defaults are `fuel = 200_000_000`, `fuel_per_pixel = 1024`,
+  `fuel_per_audio_sample = 512`, `max_fuel = 2_000_000_000`; each plugin
+  image invocation gets
   `min(2,000,000,000, 200,000,000 + width * height * 1024)` fuel (a
   deterministic wasmtime instruction budget; see `docs/plugin-development.md`
-  and `docs/plugin-sdk.md`). For node plugin effects, `width * height` is the
-  node's padded scratch region in target pixels for the current frame: content
-  bounds after the animated transform (animated scale/position/size change the
-  region dimensions) expanded by `--padding` (rounded up to whole pixels,
-  0..=1024, clipped to the render target). Larger regions/padding raise the
-  allowance by 1024 per pixel (up to the 2B cap) but also increase plugin work;
-  a blur kernel can grow faster than the allowance. Example: a 240x240 node at
-  1.0x with `--padding 40` has a roughly 320x320 = 102,400 px region, so the
-  effective budget is `200,000,000 + 102,400 * 1024 = 304,857,600`; a full
-  1920x1080 frame hits the 2,000,000,000 cap. There is **no dry-run fuel
-  estimate** and no CLI/manifest flag to inspect or raise the budget:
-  `--dry-run` loads and validates enabled attachments (plugin/ABI/media/
-  initial params/padding) but does not execute frames. Fuel exhaustion is
-  detected at render/capture/inspect/export time and surfaces as a typed render
-  error with `invalid_argument` (exit code 2) naming the node, plugin, and
-  attachment index; the underlying host error is `HostError::FuelExhausted`
-  (code `plugin.fuel_exhausted`) with message `plugin <id> exhausted its fuel
-  budget of <effective budget>`. Mitigate by keeping `--padding` at the
-  kernel's real reach, reducing blur/kernel cost or node region/animated
-  scale, or using built-in `node effect add --type blur` when acceptable
-  (test frames at maximum animated scale with `capture --frame N`; `--split`
-  does not reduce per-frame node fuel). Fuel/efficiency failures in official
-  MainFX plugins (for example `gaussian_blur`) are FX plugin issues outside
-  this repository: report them in the dedicated
-  `theMikudev/NinoCut-MainFX` repository.
+  and `docs/plugin-sdk.md`). The budget is scaled per invocation, not a fixed
+  200M cap: 960x540 (518,400 px) gets `200,000,000 + 518,400 * 1024 =
+  730,841,600`; 1920x1080 (2,073,600 px) is capped at `2,000,000,000`.
+  Older v1.7.0 builds used a fixed `200,000,000` base budget without
+  per-pixel scaling; current builds report the effective scaled budget. For
+  node plugin effects, `width * height` is the node's padded scratch region
+  in target pixels for the current frame: content bounds after the animated
+  transform (animated scale/position/size change the region dimensions)
+  expanded by `--padding` (rounded up to whole pixels, 0..=1024, clipped to
+  the render target). Larger regions/padding raise the allowance by 1024 per
+  pixel (up to the 2B cap) but also increase plugin work; a blur kernel can
+  grow faster than the allowance. Example: a 240x240 node at 1.0x with
+  `--padding 40` has a roughly 320x320 = 102,400 px region, so the effective
+  budget is `200,000,000 + 102,400 * 1024 = 304,857,600`. There is **no
+  dry-run fuel estimate/preflight** and no manifest fuel field or CLI fuel
+  override: `--dry-run` loads and validates enabled attachments
+  (plugin/ABI/media/initial params/padding) but does not execute frames. Fuel
+  exhaustion is detected at render/capture/inspect/export time and surfaces as
+  a typed render error with `invalid_argument` (exit code 2) naming the node,
+  plugin, and attachment index; the underlying host error is
+  `HostError::FuelExhausted` (code `plugin.fuel_exhausted`) with message
+  `plugin <id> exhausted its fuel budget of <effective budget>`. Mitigate by
+  keeping `--padding` at the kernel's real reach, reducing blur/kernel cost
+  or node region/animated scale, or using built-in `node effect add --type
+  blur` when acceptable (test frames at maximum animated scale with
+  `capture --frame N`; `--split` does not reduce per-frame node fuel).
+  Fuel/efficiency failures in official MainFX plugins (for example
+  `gaussian_blur`) are FX plugin issues outside this repository: report them
+  in the dedicated `theMikudev/NinoCut-MainFX` repository.
 
 #### Animating node plugin effect parameters (ADR 0036)
 

@@ -434,7 +434,12 @@ audio invocations (`process_audio`) get
 `min(max_fuel, fuel + samples * fuel_per_audio_sample)` where `samples`
 is the interleaved sample count and `fuel_per_audio_sample` default 512
 (0 disables scaling). Arithmetic saturates and `max_fuel` is the hard upper
-bound, so huge inputs cannot demand unbounded fuel. `EffectLimits` also has
+bound, so huge inputs cannot demand unbounded fuel. The budget is scaled per
+invocation, not a fixed 200M cap: 960x540 (518,400 px) gets
+`200,000,000 + 518,400 * 1024 = 730,841,600` and 1920x1080 is capped at
+`2,000,000,000`; older v1.7.0 builds enforced a fixed `200,000,000` base
+without scaling. Manifests have no fuel override field and the CLI has no
+fuel flag or dry-run fuel preflight/estimate. `EffectLimits` also has
 `max_total_input_bytes` and `max_inputs`; existing fields keep their names
 and defaults. `fuel_used` reports deterministic consumed fuel and
 `HostError::FuelExhausted { plugin, fuel }` reports the effective per-call

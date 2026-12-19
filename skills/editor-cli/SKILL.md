@@ -552,24 +552,31 @@ ninocut node plugin-effect list NODE --session-id <ID> --json
   output fail typed with the node id). Missing/disabled plugins and bad
   params/padding fail typed `--dry-run` and render/export (never silently
   skipped).
-- Host WASM fuel: each image invocation gets
+- Host WASM fuel (M32 scaled per-invocation budget): `EffectLimits`
+  defaults are `fuel = 200_000_000`, `fuel_per_pixel = 1024`,
+  `max_fuel = 2_000_000_000`, so each image invocation gets
   `min(2,000,000,000, 200,000,000 + width * height * 1024)` fuel
-  (deterministic wasmtime instruction budget). For node attachments the
-  plugin's `width * height` is the node's padded scratch region in target
-  pixels at that frame: content bounds after the animated transform
-  (animated scale/size changes the region) expanded by `--padding` (rounded
-  up, clipped to target). Larger region/padding raises the allowance by 1024
-  per pixel (capped at 2B) but also raises plugin work. There is **no dry-run
-  fuel estimate**: `--dry-run` validates attachments but does not execute
-  frames, so exhaustion appears only during render/capture/inspect/export as a
-  typed render error (`invalid_argument`, exit 2) naming node/plugin/index;
-  the host error is `HostError::FuelExhausted` (code `plugin.fuel_exhausted`)
+  (deterministic wasmtime instruction budget). This is not a fixed 200M cap:
+  960x540 (518,400 px) gives `200,000,000 + 518,400 * 1024 = 730,841,600`;
+  1920x1080 (2,073,600 px) is capped at `2,000,000,000`. Older v1.7.0
+  builds used a fixed `200,000,000` base without scaling; current builds
+  report the effective scaled budget. For node attachments the plugin's
+  `width * height` is the node's padded scratch region in target pixels at
+  that frame: content bounds after the animated transform (animated
+  scale/size changes the region) expanded by `--padding` (rounded up,
+  clipped to target). Larger region/padding raises the allowance by 1024 per
+  pixel (capped at 2B) but also raises plugin work. There is **no dry-run
+  fuel estimate/preflight** and no manifest fuel field or CLI fuel override:
+  `--dry-run` validates attachments but does not execute frames, so
+  exhaustion appears only during render/capture/inspect/export as a typed
+  render error (`invalid_argument`, exit 2) naming node/plugin/index; the
+  host error is `HostError::FuelExhausted` (code `plugin.fuel_exhausted`)
   with message `plugin <id> exhausted its fuel budget of <effective budget>`.
-  No CLI flag inspects or raises the budget. Mitigate by reducing
-  `--padding`, node size/animated scale, or kernel cost, or use built-in
-  `node effect add --type blur`; official MainFX plugin fuel/efficiency
-  failures belong in the dedicated `theMikudev/NinoCut-MainFX` repository
-  (see `plugin-usage` skill for details and examples).
+  Mitigate by reducing `--padding`, node size/animated scale, or kernel
+  cost, or use built-in `node effect add --type blur`; official MainFX
+  plugin fuel/efficiency failures belong in the dedicated
+  `theMikudev/NinoCut-MainFX` repository (see `plugin-usage` skill for
+  details and examples).
 
 Payloads: all commands return `project`, `session`, `node` (id),
 `plugin_effects` (declaration order), `count`; `add`/`update`/`remove` also

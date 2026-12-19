@@ -345,14 +345,22 @@ plugin effects. Official MainFX/glow plugins are not bundled.
 **Host WASM fuel budget (how node bounds, `--padding`, and animated scale
 affect it):**
 
-- **Defaults (verified in `crates/ninocut-plugins/src/wasm/abi.rs`):** each
-  image invocation gets a deterministic fuel budget
+- **Defaults (verified in `crates/ninocut-plugins/src/wasm/abi.rs`,
+  M32 scaled fuel):** `EffectLimits` defaults are `fuel = 200_000_000`,
+  `fuel_per_pixel = 1024`, `fuel_per_audio_sample = 512`,
+  `max_fuel = 2_000_000_000`. Each image invocation gets
   `min(2_000_000_000, 200_000_000 + width * height * 1024)` where
   `width * height` is the source pixel count passed to the plugin; audio
   calls use `min(2_000_000_000, 200_000_000 + interleaved_samples * 512)`.
-  Fuel is wasmtime instruction accounting, not wall-clock time. The CLI uses
-  `EffectLimits::default()`; there is no CLI/manifest option to inspect or
-  raise the budget.
+  Examples: 960x540 (518,400 px) -> `200,000,000 + 518,400 * 1024 =
+  730,841,600`; 1920x1080 (2,073,600 px) -> capped at `2,000,000,000`.
+  The budget is scaled per invocation, not a fixed 200M cap. Fuel is wasmtime
+  instruction accounting, not wall-clock time. Older v1.7.0 builds enforced a
+  fixed `200,000,000` base budget without per-pixel scaling; current builds
+  use the scaled formula above and report the effective scaled budget in the
+  error. The CLI uses `EffectLimits::default()`; there is no manifest fuel
+  field, CLI fuel flag, or dry-run preflight/estimate to inspect, configure,
+  or raise the budget.
 - **Node plugin effects:** the plugin receives the node's bounded scratch
   region in target pixels for the current frame: content bounds after the
   node's animated transform (so animated `scale`/`position`/`size` change
@@ -362,8 +370,8 @@ affect it):**
   2B cap) but also increase plugin work; a blur kernel can grow faster than
   that allowance. Example: a 240x240 node at 1.0x scale with `--padding 40`
   has a roughly 320x320 = 102,400 px region -> effective budget
-  `200,000,000 + 102,400 * 1024 = 304,857,600`; a full 1920x1080 frame
-  reaches the `2,000,000,000` cap.
+  `200,000,000 + 102,400 * 1024 = 304,857,600`; a 960x540 region ->
+  `730,841,600`; a full 1920x1080 frame reaches the `2,000,000,000` cap.
 - **No dry-run fuel estimate:** `--dry-run`, render, capture, inspect, and
   HTML export load and validate enabled attachments (installed/enabled image
   plugin, ABI, media, initial params at frame 0, padding range) but do not
