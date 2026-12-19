@@ -587,12 +587,12 @@ pub enum CodecCommand {
         quality: u8,
     },
 
-    /// Encode a PNG sequence as an HEVC Main-profile Annex-B elementary stream.
+    /// Encode a PNG sequence as HEVC Main-profile Annex-B (.hevc) or HEVC-in-MP4 (.mp4).
     Hevc {
         /// Directory containing frame-000000.png, ...
         input: PathBuf,
 
-        /// Destination HEVC Annex-B file (must end in .hevc).
+        /// Destination HEVC Annex-B (.hevc) or ISO BMFF MP4 (.mp4) file.
         output: PathBuf,
 
         /// Frame rate as an integer or fraction.
@@ -602,6 +602,23 @@ pub enum CodecCommand {
         /// Quality 1..=100 (higher is better).
         #[arg(long, default_value_t = 80, value_name = "QUALITY")]
         quality: u8,
+
+        /// Optional PCM16 WAV soundtrack to mux into .mp4 output (.hevc output is silent).
+        #[arg(long, value_name = "FILE")]
+        audio: Option<PathBuf>,
+
+        /// Audio codec for --audio in .mp4 output: aac (AAC-LC), heaac (HE-AAC v1), or pcm (sowt PCM16).
+        #[arg(
+            long,
+            default_value = "aac",
+            value_name = "CODEC",
+            value_parser = clap::builder::PossibleValuesParser::new(["aac", "heaac", "pcm"])
+        )]
+        audio_codec: String,
+
+        /// Audio bitrate in kbps for --audio in .mp4 output: AAC-LC 16..=192, HE-AAC 8..=192 (defaults: quality-mapped AAC-LC, 96 HE-AAC).
+        #[arg(long, value_name = "KBPS")]
+        audio_bitrate: Option<u32>,
     },
 
     /// Encode a PNG sequence as a single-video-track QuickTime ProRes MOV.
@@ -1377,7 +1394,7 @@ impl SessionCommand {
 pub enum RenderCommand {
     /// Start rendering a project.
     ///
-    /// Output format follows the --output extension: .mp4 (H.264 with AAC-LC by default, HE-AAC v1 with --audio-codec heaac, or no audio), .webm (VP9 with Opus audio), .mov (silent ProRes 422 HQ), .ogv (silent Ogg Theora), .ivf (silent VP8 by default or AV1 with --video-codec av1), .hevc (silent HEVC Annex-B), .gif (animated silent GIF, looping forever), .webp (lossless still, one frame), .jpg/.jpeg (JPEG still, one frame), or .png (still, one frame). GIF/WebP/JPEG image assets use their first frame/still when loaded into scenes.
+    /// Output format follows the --output extension: .mp4 (H.264 by default, or HEVC with --video-codec hevc; AAC-LC by default, HE-AAC v1 with --audio-codec heaac, or no audio), .webm (VP9 with Opus audio), .mov (silent ProRes 422 HQ), .ogv (silent Ogg Theora), .ivf (silent VP8 by default or AV1 with --video-codec av1), .hevc (silent HEVC Annex-B), .gif (animated silent GIF, looping forever), .webp (lossless still, one frame), .jpg/.jpeg (JPEG still, one frame), or .png (still, one frame). GIF/WebP/JPEG image assets use their first frame/still when loaded into scenes.
     /// File size expectations: final-quality native H.264 baseline is high-bitrate (1080p60 for 10 seconds can exceed 100 MB). Reduce size with --quality preview/draft, --video-quality 50..70, --encoding-preset web, and --audio-bitrate.
     /// Linear-light opacity: 0.20 linear alpha of white over black encodes to about #7c7c7c (~50% sRGB brightness), not 20%.
     Start {
@@ -1448,16 +1465,16 @@ pub enum RenderCommand {
         #[arg(long, visible_alias = "fail-on-warning")]
         strict_warnings: bool,
 
-        /// Override H.264/VP9/Theora/VP8/AV1/HEVC video quality or JPEG/WebP still quality 1..=100 (higher is better/larger); ProRes MOV uses the fixed 422hq profile.
+        /// Override H.264/HEVC/VP9/Theora/VP8/AV1 video quality or JPEG/WebP still quality 1..=100 (higher is better/larger); ProRes MOV uses the fixed 422hq profile.
         #[arg(long, value_name = "1..=100")]
         video_quality: Option<u8>,
 
-        /// Video codec override: auto (default per format), vp8, or av1; vp8/av1 are valid only for .ivf output.
+        /// Video codec override: auto (default per format), vp8, av1, or hevc; vp8/av1 are valid only for .ivf output, hevc only for .mp4 output.
         #[arg(
             long,
             default_value = "auto",
             value_name = "CODEC",
-            value_parser = clap::builder::PossibleValuesParser::new(["auto", "vp8", "av1"])
+            value_parser = clap::builder::PossibleValuesParser::new(["auto", "vp8", "av1", "hevc"])
         )]
         video_codec: String,
 

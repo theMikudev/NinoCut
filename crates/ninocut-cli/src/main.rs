@@ -2371,6 +2371,16 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "limits": {"max_frames": 100000, "max_side": 16384, "max_nals": 2000000, "max_bytes": 1073741824, "quality": "1..=100"}
             },
             {
+                "name": "hevc-mp4",
+                "container_format": "mp4",
+                "kind": "video",
+                "extensions": ["mp4"],
+                "encode": true,
+                "decode": true,
+                "notes": "Pure-Rust HEVC Main-profile 8-bit 4:2:0 in ISO BMFF MP4 with hvc1 sample entry and out-of-band hvcC VPS/SPS/PPS; 4-byte length-prefixed NAL samples in mdat; odd dimensions carried in SEI NINOCUT-HEVCDIM1; keyint 60; deterministic. Encode via codec hevc <png-dir> <out.mp4> (optional AAC-LC, HE-AAC v1, or PCM16 audio) or render .mp4 --video-codec hevc; probe reports video_codec hevc and decode via codec frames / decode_native_mp4 reconstructs VPS/SPS/PPS and sample Annex-B; hev1 tracks with in-band parameter sets are accepted for probe/decode.",
+                "limits": {"max_frames": 100000, "max_side": 16384, "max_nals": 2000000, "max_bytes": 1073741824, "quality": "1..=100"}
+            },
+            {
                 "name": "prores-mov",
                 "container_format": "prores",
                 "kind": "video",
@@ -2426,7 +2436,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
         "hardware_acceleration": hardware,
         "notes": [
             "All codec primitives are pure Rust (rav1d AV1 decode isolated FFI adapter only), deterministic, offline-first, and bounded; malformed input returns typed errors.",
-            "Render output format is selected by extension: .png (one frame), .jpg/.jpeg (JPEG still, one frame), .mp4 (H.264 with AAC-LC, HE-AAC v1 with --audio-codec heaac, or no audio), .webm (VP9/Opus), .mov (silent ProRes 422 HQ), .ogv (silent Ogg Theora), .ivf (silent VP8 by default or AV1 with --video-codec av1), .hevc (silent HEVC Annex-B), .gif (animated, silent, loop forever), .webp (lossless still, one frame).",
+            "Render output format is selected by extension: .png (one frame), .jpg/.jpeg (JPEG still, one frame), .mp4 (H.264 by default or HEVC with --video-codec hevc; AAC-LC, HE-AAC v1 with --audio-codec heaac, or no audio), .webm (VP9/Opus), .mov (silent ProRes 422 HQ), .ogv (silent Ogg Theora), .ivf (silent VP8 by default or AV1 with --video-codec av1), .hevc (silent HEVC Annex-B), .gif (animated, silent, loop forever), .webp (lossless still, one frame).",
             "Multi-frame GIF/WebP image assets store all frames/timing and animate deterministically in image nodes and timeline image clips; Ogg Opus/Vorbis audio is accepted in timeline mixing, audio analyze, and asset imports; audio analyze also accepts extended FLAC and HE-AAC ADTS/M4A/MP4 files.",
             "HE-AAC v1 M4A/MP4 uses an explicit hierarchical SBR AudioSpecificConfig (AOT 5) in mp4a/esds and carries decoded encoder priming/flush frames without an edit-list trim; HE-AAC v2/PS and Vorbis >2-channel encoding remain unsupported.",
             "Codec filesystem inputs and outputs are contained in the active session folder; outputs are written atomically. Hardware acceleration is optional: Windows registers Media Foundation hardware-only H.264/HEVC decode/encode with safe byte-identical software fallback on any failure, Linux uses the unavailable placeholder, and AV1/VP9/audio hardware codecs remain software; probe_hardware reports backends honestly and software codecs remain deterministic fallbacks."
@@ -2533,7 +2543,6 @@ fn dispatch_codec_hardware(output: Output) -> Result<(), ErrorInfo> {
 enum NewVideoKind {
     Vp8,
     Av1,
-    Hevc,
     Prores,
     Theora,
 }
@@ -2543,7 +2552,6 @@ impl NewVideoKind {
         match self {
             Self::Vp8 => "vp8",
             Self::Av1 => "av1",
-            Self::Hevc => "hevc",
             Self::Prores => "prores",
             Self::Theora => "theora",
         }
@@ -2552,7 +2560,6 @@ impl NewVideoKind {
     const fn output_extension(self) -> &'static str {
         match self {
             Self::Vp8 | Self::Av1 => "ivf",
-            Self::Hevc => "hevc",
             Self::Prores => "mov",
             Self::Theora => "ogv",
         }
@@ -2561,7 +2568,6 @@ impl NewVideoKind {
     const fn output_kind(self) -> &'static str {
         match self {
             Self::Vp8 | Self::Av1 => "ivf",
-            Self::Hevc => "hevc",
             Self::Prores => "mov",
             Self::Theora => "ogv",
         }
@@ -2627,16 +2633,6 @@ fn dispatch_codec_new_video(
             )
             .map_err(codec_error)?
         }
-        NewVideoKind::Hevc => {
-            let quality = quality.unwrap_or(80);
-            ninocut_codec::encode_hevc_annexb(
-                &frames,
-                rate.numerator,
-                rate.denominator,
-                quality,
-            )
-            .map_err(codec_error)?
-        }
         NewVideoKind::Prores => {
             let resolved = resolved_profile.ok_or_else(|| {
                 ErrorInfo::new(ErrorCode::Internal, "missing ProRes profile")
@@ -2686,6 +2682,213 @@ fn dispatch_codec_new_video(
         println!(
             "wrote {} {} frame(s) to {} ({}x{}, {} bytes)",
             kind.codec_label().to_ascii_uppercase(),
+            frames.len(),
+            destination.display(),
+            width,
+            height,
+            bytes.len()
+        );
+        Ok(())
+    }
+}
+
+fn dispatch_codec_hevc(
+    input: PathBuf,
+    output_path: PathBuf,
+    fps: &str,
+    quality: u8,
+    audio: Option<PathBuf>,
+    audio_codec: &str,
+    audio_bitrate: Option<u32>,
+    record: &session::SessionRecord,
+    session_id: &str,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    let input = session::ensure_within(&record.folder, &input)?;
+    let destination = session::ensure_within(&record.folder, &output_path)?;
+    let extension = path_extension_lower(&destination);
+    if extension != "hevc" && extension != "mp4" {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "codec hevc output {} must use the .hevc or .mp4 extension",
+                destination.display()
+            ),
+        ));
+    }
+    let rate = parse_frame_rate(fps)?;
+    validate_quality_flag(quality, "--quality")?;
+    let audio = audio
+        .map(|path| session::ensure_within(&record.folder, &path))
+        .transpose()?;
+    let audio_codec = audio_codec.to_ascii_lowercase();
+    if audio.is_none() && audio_bitrate.is_some() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "--audio-bitrate requires --audio".to_string(),
+        ));
+    }
+    if extension == "hevc" && audio.is_some() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "--audio is not supported for .hevc output; HEVC Annex-B is silent (use .mp4 to mux audio)",
+        ));
+    }
+    if extension == "mp4" && audio.is_some() {
+        match audio_codec.as_str() {
+            "aac" => {
+                if let Some(kbps) = audio_bitrate {
+                    if !(16..=192).contains(&kbps) {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            format!(
+                                "--audio-bitrate for AAC-LC must be between 16 and 192 kbps, got {kbps}"
+                            ),
+                        ));
+                    }
+                }
+            }
+            "heaac" => {
+                if let Some(kbps) = audio_bitrate {
+                    if !(8..=192).contains(&kbps) {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            format!(
+                                "--audio-bitrate for HE-AAC must be between 8 and 192 kbps, got {kbps}"
+                            ),
+                        ));
+                    }
+                }
+            }
+            "pcm" => {
+                if audio_bitrate.is_some() {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        "--audio-bitrate is not supported for pcm audio".to_string(),
+                    ));
+                }
+            }
+            other => {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("--audio-codec must be aac, heaac, or pcm, got '{other}'"),
+                ));
+            }
+        }
+    }
+    let audio_buffer = audio
+        .as_ref()
+        .map(|path| {
+            let raw = std::fs::read(path)
+                .map_err(|error| ErrorInfo::io("read HEVC MP4 audio", error))?;
+            ninocut_codec::decode_wav_pcm16(&raw).map_err(codec_error)
+        })
+        .transpose()?;
+    let frames = ninocut_codec::read_png_sequence(&input).map_err(codec_error)?;
+    let bytes = if extension == "hevc" {
+        ninocut_codec::encode_hevc_annexb(
+            &frames,
+            rate.numerator,
+            rate.denominator,
+            quality,
+        )
+        .map_err(codec_error)?
+    } else {
+        match (audio_buffer.as_ref(), audio_codec.as_str()) {
+            (None, _) => ninocut_codec::encode_hevc_mp4(
+                &frames,
+                rate.numerator,
+                rate.denominator,
+                quality,
+                None,
+            )
+            .map_err(codec_error)?,
+            (Some(buffer), "aac") => match audio_bitrate {
+                Some(kbps) => ninocut_codec::encode_hevc_aac_mp4_with_bitrate(
+                    &frames,
+                    rate.numerator,
+                    rate.denominator,
+                    quality,
+                    buffer,
+                    kbps * 1_000,
+                )
+                .map_err(codec_error)?,
+                None => ninocut_codec::encode_hevc_aac_mp4(
+                    &frames,
+                    rate.numerator,
+                    rate.denominator,
+                    quality,
+                    buffer,
+                )
+                .map_err(codec_error)?,
+            },
+            (Some(buffer), "heaac") => {
+                let kbps = audio_bitrate.unwrap_or(96);
+                ninocut_codec::encode_hevc_heaac_mp4(
+                    &frames,
+                    rate.numerator,
+                    rate.denominator,
+                    quality,
+                    buffer,
+                    kbps,
+                )
+                .map_err(codec_error)?
+            }
+            (Some(buffer), "pcm") => ninocut_codec::encode_hevc_mp4(
+                &frames,
+                rate.numerator,
+                rate.denominator,
+                quality,
+                Some(buffer),
+            )
+            .map_err(codec_error)?,
+            (Some(_), other) => {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("--audio-codec must be aac, heaac, or pcm, got '{other}'"),
+                ));
+            }
+        }
+    };
+    write_output_atomically(&destination, &bytes, &extension)?;
+    let width = frames.first().map(ninocut_codec::Frame::width).unwrap_or(0);
+    let height = frames.first().map(ninocut_codec::Frame::height).unwrap_or(0);
+    let mut payload = serde_json::json!({
+        "input": input.display().to_string(),
+        "output": destination.display().to_string(),
+        "frames": frames.len(),
+        "width": width,
+        "height": height,
+        "fps": format!("{}/{}", rate.numerator, rate.denominator),
+        "quality": quality,
+        "codec": "hevc",
+        "bytes": bytes.len(),
+    });
+    if extension == "mp4" {
+        payload["container"] = serde_json::json!("mp4");
+        payload["audio"] = serde_json::json!(audio.is_some());
+        payload["audio_codec"] = serde_json::json!(if audio.is_some() {
+            Some(audio_codec.as_str())
+        } else {
+            None
+        });
+        if let Some(kbps) = audio_bitrate {
+            payload["audio_bitrate_kbps"] = serde_json::json!(kbps);
+        }
+        if audio.is_some() {
+            match audio_codec.as_str() {
+                "aac" => payload["audio_profile"] = serde_json::json!("aac_lc"),
+                "heaac" => payload["audio_profile"] = serde_json::json!("heaac_v1"),
+                _ => {}
+            }
+        }
+    }
+    attach_session(&mut payload, Some(session_id));
+    if output.is_json() {
+        output.success("codec.hevc", &payload)
+    } else {
+        println!(
+            "wrote {} HEVC frame(s) to {} ({}x{}, {} bytes)",
             frames.len(),
             destination.display(),
             width,
@@ -2889,13 +3092,17 @@ fn dispatch_codec(
             output: output_path,
             fps,
             quality,
-        } => dispatch_codec_new_video(
-            NewVideoKind::Hevc,
+            audio,
+            audio_codec,
+            audio_bitrate,
+        } => dispatch_codec_hevc(
             input,
             output_path,
             &fps,
-            Some(quality),
-            None,
+            quality,
+            audio,
+            &audio_codec,
+            audio_bitrate,
             &record,
             session_id_value,
             output,
@@ -7578,11 +7785,24 @@ fn resolve_render_plan(
             }
             if requested_video_codec == "av1" { "av1" } else { "vp8" }
         }
+        "hevc" => {
+            if format != RenderOutputFormat::Mp4 {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "--video-codec `{requested_video_codec}` is only supported for .mp4 output; .{} uses {}",
+                        format.format_name(),
+                        format.default_video_codec()
+                    ),
+                ));
+            }
+            "hevc"
+        }
         other => {
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "unknown --video-codec `{other}`; use auto, vp8, or av1 (vp8/av1 are valid only for .ivf output)"
+                    "unknown --video-codec `{other}`; use auto, vp8, av1, or hevc (vp8/av1 are valid only for .ivf output; hevc only for .mp4 output)"
                 ),
             ));
         }
@@ -8891,6 +9111,7 @@ fn render_start(
                 frame_rate,
                 effective_video_quality,
                 audio_bitrate_bps,
+                video_codec,
                 audio_codec,
                 mux_audio.as_deref(),
                 &output_path,
@@ -12703,17 +12924,20 @@ fn encode_native_mp4_with_options(
         rate,
         video_quality,
         audio_bitrate_bps,
+        "h264",
         "aac",
         audio_wav,
         output,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn encode_native_mp4_with_codec(
     frames: &[ninocut_render::Frame],
     rate: FrameRate,
     video_quality: u8,
     audio_bitrate_bps: Option<u32>,
+    video_codec: &str,
     audio_codec: &str,
     audio_wav: Option<&Path>,
     output: &Path,
@@ -12727,7 +12951,21 @@ fn encode_native_mp4_with_codec(
     if !(1..=100).contains(&video_quality) {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
-            format!("H.264 quality must be between 1 and 100, got {video_quality}"),
+            format!(
+                "{} quality must be between 1 and 100, got {video_quality}",
+                if video_codec.eq_ignore_ascii_case("hevc") {
+                    "HEVC"
+                } else {
+                    "H.264"
+                }
+            ),
+        ));
+    }
+    let video_codec = video_codec.to_ascii_lowercase();
+    if !matches!(video_codec.as_str(), "h264" | "hevc") {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("unsupported native MP4 video codec '{}'", video_codec),
         ));
     }
     let audio_codec = audio_codec.to_ascii_lowercase();
@@ -12782,42 +13020,81 @@ fn encode_native_mp4_with_codec(
             })
         })
         .transpose()?;
-    let bytes = match audio.as_ref() {
-        Some(audio) if audio_codec == "heaac" => {
-            let bitrate_kbps = audio_bitrate_bps.map_or(96, |bitrate_bps| bitrate_bps / 1000);
-            ninocut_codec::encode_h264_heaac_mp4(
+    let bytes = match video_codec.as_str() {
+        "hevc" => match audio.as_ref() {
+            Some(audio) if audio_codec == "heaac" => {
+                let bitrate_kbps = audio_bitrate_bps.map_or(96, |bitrate_bps| bitrate_bps / 1000);
+                ninocut_codec::encode_hevc_heaac_mp4(
+                    &codec_frames,
+                    rate.numerator,
+                    rate.denominator,
+                    video_quality,
+                    audio,
+                    bitrate_kbps,
+                )
+            }
+            Some(audio) => match audio_bitrate_bps {
+                Some(bitrate_bps) => ninocut_codec::encode_hevc_aac_mp4_with_bitrate(
+                    &codec_frames,
+                    rate.numerator,
+                    rate.denominator,
+                    video_quality,
+                    audio,
+                    bitrate_bps,
+                ),
+                None => ninocut_codec::encode_hevc_aac_mp4(
+                    &codec_frames,
+                    rate.numerator,
+                    rate.denominator,
+                    video_quality,
+                    audio,
+                ),
+            },
+            None => ninocut_codec::encode_hevc_mp4(
                 &codec_frames,
                 rate.numerator,
                 rate.denominator,
                 video_quality,
-                audio,
-                bitrate_kbps,
-            )
-        }
-        Some(audio) => match audio_bitrate_bps {
-            Some(bitrate_bps) => ninocut_codec::encode_h264_aac_mp4_with_bitrate(
-                &codec_frames,
-                rate.numerator,
-                rate.denominator,
-                video_quality,
-                audio,
-                bitrate_bps,
-            ),
-            None => ninocut_codec::encode_h264_aac_mp4(
-                &codec_frames,
-                rate.numerator,
-                rate.denominator,
-                video_quality,
-                audio,
+                None,
             ),
         },
-        None => ninocut_codec::encode_h264_mp4(
-            &codec_frames,
-            rate.numerator,
-            rate.denominator,
-            video_quality,
-            None,
-        ),
+        _ => match audio.as_ref() {
+            Some(audio) if audio_codec == "heaac" => {
+                let bitrate_kbps = audio_bitrate_bps.map_or(96, |bitrate_bps| bitrate_bps / 1000);
+                ninocut_codec::encode_h264_heaac_mp4(
+                    &codec_frames,
+                    rate.numerator,
+                    rate.denominator,
+                    video_quality,
+                    audio,
+                    bitrate_kbps,
+                )
+            }
+            Some(audio) => match audio_bitrate_bps {
+                Some(bitrate_bps) => ninocut_codec::encode_h264_aac_mp4_with_bitrate(
+                    &codec_frames,
+                    rate.numerator,
+                    rate.denominator,
+                    video_quality,
+                    audio,
+                    bitrate_bps,
+                ),
+                None => ninocut_codec::encode_h264_aac_mp4(
+                    &codec_frames,
+                    rate.numerator,
+                    rate.denominator,
+                    video_quality,
+                    audio,
+                ),
+            },
+            None => ninocut_codec::encode_h264_mp4(
+                &codec_frames,
+                rate.numerator,
+                rate.denominator,
+                video_quality,
+                None,
+            ),
+        },
     }
     .map_err(|error| match error {
         ninocut_codec::CodecError::Unsupported(message) => ErrorInfo::new(

@@ -403,6 +403,520 @@ pub fn encode_h264_heaac_mp4(
     )
 }
 
+/// Encode RGBA frames as an HEVC/PCM16 MP4 using the native pure-Rust HEVC encoder.
+///
+/// Video is encoded as HEVC Main profile into an 'hvc1' sample entry with
+/// out-of-band 'hvcC' VPS/SPS/PPS configuration; samples in 'mdat' use 4-byte
+/// length-prefixed NAL units and optional audio uses 'sowt' PCM16.
+pub fn encode_hevc_mp4(
+    frames: &[Frame],
+    fps_numerator: u32,
+    fps_denominator: u32,
+    quality: u8,
+    audio: Option<&AudioBuffer>,
+) -> Result<Vec<u8>, CodecError> {
+    if frames.is_empty() {
+        return Err(CodecError::InvalidFrame(
+            "an HEVC MP4 needs at least one frame".to_string(),
+        ));
+    }
+    let width = frames[0].width();
+    let height = frames[0].height();
+    let width_u16 = u16::try_from(width)
+        .map_err(|_| CodecError::Unsupported("MP4 width exceeds 65535".to_string()))?;
+    let height_u16 = u16::try_from(height)
+        .map_err(|_| CodecError::Unsupported("MP4 height exceeds 65535".to_string()))?;
+    if width == 0 || height == 0 {
+        return Err(CodecError::InvalidFrame("MP4 frame is empty".to_string()));
+    }
+    validate_mp4_audio_rate(audio)?;
+    let encoded = crate::hevc::encode_hevc_for_mp4(
+        frames,
+        fps_numerator,
+        fps_denominator,
+        quality,
+    )?;
+    let hvcc = mp4_box(b"hvcC", &crate::hevc::build_hvcc(&encoded)?);
+    let stsd = hevc_stsd(width_u16, height_u16, &hvcc);
+    let (audio_samples, audio_duration) = pcm_audio_payload(audio);
+    let audio_sample_count = audio.map_or(0usize, |audio| {
+        audio.samples().len() / usize::from(audio.channels())
+    });
+    assemble_mp4(
+        &encoded.samples,
+        fps_numerator,
+        fps_denominator,
+        &audio_samples,
+        audio_duration,
+        |duration, sizes, offsets| {
+            build_video_trak(
+                frames.len(),
+                fps_numerator,
+                fps_denominator,
+                duration,
+                width,
+                height,
+                &stsd,
+                sizes,
+                offsets,
+                Some(&encoded.sync_samples),
+            )
+        },
+        |sizes, offsets, duration| {
+            let audio = audio.ok_or_else(|| {
+                CodecError::Encode("missing PCM audio for MP4 muxing".to_string())
+            })?;
+            let size = *sizes.first().ok_or_else(|| {
+                CodecError::Encode("missing PCM audio sample for MP4 muxing".to_string())
+            })?;
+            let offset = *offsets.first().ok_or_else(|| {
+                CodecError::Encode("missing PCM audio offset for MP4 muxing".to_string())
+            })?;
+            build_audio_trak(
+                audio,
+                size as usize,
+                audio_sample_count,
+                offset,
+                duration,
+            )
+        },
+    )
+}
+
+/// Encode RGBA frames as HEVC video with AAC-LC audio in a native MP4.
+pub fn encode_hevc_aac_mp4(
+    frames: &[Frame],
+    fps_numerator: u32,
+    fps_denominator: u32,
+    quality: u8,
+    audio: &AudioBuffer,
+) -> Result<Vec<u8>, CodecError> {
+    encode_hevc_aac_mp4_inner(
+        frames,
+        fps_numerator,
+        fps_denominator,
+        quality,
+        audio,
+        None,
+    )
+}
+
+/// Encode RGBA frames as HEVC video with AAC-LC audio at an explicit bitrate
+/// in bits per second (16..=192 kbps). Video quality uses the same 1..=100
+/// mapping as [`encode_hevc_aac_mp4`].
+pub fn encode_hevc_aac_mp4_with_bitrate(
+    frames: &[Frame],
+    fps_numerator: u32,
+    fps_denominator: u32,
+    quality: u8,
+    audio: &AudioBuffer,
+    bitrate_bps: u32,
+) -> Result<Vec<u8>, CodecError> {
+    encode_hevc_aac_mp4_inner(
+        frames,
+        fps_numerator,
+        fps_denominator,
+        quality,
+        audio,
+        Some(bitrate_bps),
+    )
+}
+
+fn encode_hevc_aac_mp4_inner(
+    frames: &[Frame],
+    fps_numerator: u32,
+    fps_denominator: u32,
+    quality: u8,
+    audio: &AudioBuffer,
+    bitrate_bps: Option<u32>,
+) -> Result<Vec<u8>, CodecError> {
+    if let Some(bitrate_bps) = bitrate_bps {
+        if !(16_000..=192_000).contains(&bitrate_bps) {
+            return Err(CodecError::Encode(
+                "AAC bitrate must be between 16 and 192 kbps".to_string(),
+            ));
+        }
+    }
+    if frames.is_empty() {
+        return Err(CodecError::InvalidFrame(
+            "an HEVC MP4 needs at least one frame".to_string(),
+        ));
+    }
+    let width = frames[0].width();
+    let height = frames[0].height();
+    let width_u16 = u16::try_from(width)
+        .map_err(|_| CodecError::Unsupported("MP4 width exceeds 65535".to_string()))?;
+    let height_u16 = u16::try_from(height)
+        .map_err(|_| CodecError::Unsupported("MP4 height exceeds 65535".to_string()))?;
+    if width == 0 || height == 0 {
+        return Err(CodecError::InvalidFrame("MP4 frame is empty".to_string()));
+    }
+    if audio.sample_rate() > 65_535 {
+        return Err(CodecError::Unsupported(
+            "MP4 AAC sample rate must be <= 65535".to_string(),
+        ));
+    }
+    let encoded_video = crate::hevc::encode_hevc_for_mp4(
+        frames,
+        fps_numerator,
+        fps_denominator,
+        quality,
+    )?;
+    let encoded_audio = match bitrate_bps {
+        Some(bitrate_bps) => crate::aac::encode_aac_with_bitrate(audio, bitrate_bps)?,
+        None => crate::aac::encode_aac(audio, quality)?,
+    };
+    let hvcc = mp4_box(b"hvcC", &crate::hevc::build_hvcc(&encoded_video)?);
+    let video_stsd = hevc_stsd(width_u16, height_u16, &hvcc);
+    let esds = full_box(
+        b"esds",
+        0,
+        0,
+        &crate::aac::build_esds(
+            &encoded_audio.audio_specific_config,
+            encoded_audio.bitrate,
+        ),
+    );
+    let audio_stsd = audio_stsd_aac(
+        encoded_audio.sample_rate,
+        encoded_audio.channels,
+        &esds,
+    );
+    let input_frames = audio.samples().len() / usize::from(audio.channels());
+    let audio_duration = (input_frames as u64)
+        .saturating_mul(u64::from(MOVIE_TIMESCALE))
+        / u64::from(audio.sample_rate());
+    assemble_mp4(
+        &encoded_video.samples,
+        fps_numerator,
+        fps_denominator,
+        &encoded_audio.packets,
+        audio_duration,
+        |duration, sizes, offsets| {
+            build_video_trak(
+                frames.len(),
+                fps_numerator,
+                fps_denominator,
+                duration,
+                width,
+                height,
+                &video_stsd,
+                sizes,
+                offsets,
+                Some(&encoded_video.sync_samples),
+            )
+        },
+        |sizes, offsets, duration| {
+            build_aac_audio_trak(&encoded_audio, sizes, offsets, duration, &audio_stsd, 2)
+        },
+    )
+}
+
+/// Encode RGBA frames as HEVC video with HE-AAC v1 audio in a native MP4.
+///
+/// Video uses the same HEVC encoder as [`encode_hevc_mp4`] (quality
+/// 1..=100). Audio uses the same HE-AAC v1 path and constraints as
+/// [`encode_h264_heaac_mp4`].
+pub fn encode_hevc_heaac_mp4(
+    frames: &[Frame],
+    fps_numerator: u32,
+    fps_denominator: u32,
+    quality: u8,
+    audio: &AudioBuffer,
+    bitrate_kbps: u32,
+) -> Result<Vec<u8>, CodecError> {
+    if frames.is_empty() {
+        return Err(CodecError::InvalidFrame(
+            "an HEVC MP4 needs at least one frame".to_string(),
+        ));
+    }
+    let width = frames[0].width();
+    let height = frames[0].height();
+    let width_u16 = u16::try_from(width)
+        .map_err(|_| CodecError::Unsupported("MP4 width exceeds 65535".to_string()))?;
+    let height_u16 = u16::try_from(height)
+        .map_err(|_| CodecError::Unsupported("MP4 height exceeds 65535".to_string()))?;
+    if width == 0 || height == 0 {
+        return Err(CodecError::InvalidFrame("MP4 frame is empty".to_string()));
+    }
+    let encoded_video = crate::hevc::encode_hevc_for_mp4(
+        frames,
+        fps_numerator,
+        fps_denominator,
+        quality,
+    )?;
+    let encoded_audio = crate::aac::encode_heaac_packets(audio, bitrate_kbps)?;
+    let hvcc = mp4_box(b"hvcC", &crate::hevc::build_hvcc(&encoded_video)?);
+    let video_stsd = hevc_stsd(width_u16, height_u16, &hvcc);
+    let esds = full_box(
+        b"esds",
+        0,
+        0,
+        &crate::aac::build_esds(&encoded_audio.audio_specific_config, encoded_audio.bitrate),
+    );
+    let stsd_rate = if encoded_audio.sample_rate <= 65_535 {
+        encoded_audio.sample_rate
+    } else {
+        encoded_audio.core_sample_rate
+    };
+    let audio_stsd = audio_stsd_aac(stsd_rate, encoded_audio.channels, &esds);
+    let audio_duration = heaac_audio_duration_ms(
+        encoded_audio.packets.len(),
+        encoded_audio.samples_per_packet,
+        encoded_audio.sample_rate,
+    )?;
+    assemble_mp4(
+        &encoded_video.samples,
+        fps_numerator,
+        fps_denominator,
+        &encoded_audio.packets,
+        audio_duration,
+        |duration, sizes, offsets| {
+            build_video_trak(
+                frames.len(),
+                fps_numerator,
+                fps_denominator,
+                duration,
+                width,
+                height,
+                &video_stsd,
+                sizes,
+                offsets,
+                Some(&encoded_video.sync_samples),
+            )
+        },
+        |sizes, offsets, duration| {
+            build_aac_audio_trak(&encoded_audio, sizes, offsets, duration, &audio_stsd, 2)
+        },
+    )
+}
+
+/// Parsed HEVC configuration extracted from an MP4 `hvcC` box.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HevcMp4Config {
+    /// NAL unit length field size in bytes (1, 2, or 4).
+    pub length_size: usize,
+    pub vps: Vec<Vec<u8>>,
+    pub sps: Vec<Vec<u8>>,
+    pub pps: Vec<Vec<u8>>,
+    /// Raw `hvcC` box payload bytes.
+    pub raw: Vec<u8>,
+}
+
+struct ParsedHvcc {
+    config: HevcMp4Config,
+    /// Parameter-set NAL units in hvcC array order for Annex-B reconstruction.
+    nals: Vec<(u8, Vec<u8>)>,
+}
+
+const MAX_MP4_HEVC_PARAMETER_SETS: usize = 4096;
+const MAX_MP4_HEVC_CONFIG_BYTES: usize = 16 * 1024 * 1024;
+
+fn parse_hvcc_payload(payload: &[u8], require_complete: bool) -> Result<ParsedHvcc, CodecError> {
+    if payload.len() < 23 {
+        return Err(CodecError::Decode("short MP4 hvcC box".to_string()));
+    }
+    if payload.len() > MAX_MP4_HEVC_CONFIG_BYTES {
+        return Err(CodecError::Unsupported(
+            "MP4 hvcC exceeds the native configuration budget".to_string(),
+        ));
+    }
+    let version = payload[0];
+    if version != 1 {
+        return Err(CodecError::Decode(format!(
+            "unsupported HEVC hvcC configuration version {version}"
+        )));
+    }
+    let length_size = usize::from(payload[21] & 0x03) + 1;
+    if length_size == 3 {
+        return Err(CodecError::Decode(
+            "MP4 hvcC uses unsupported 3-byte NAL lengths".to_string(),
+        ));
+    }
+    let num_arrays = usize::from(payload[22]);
+    let mut offset = 23usize;
+    let mut config = HevcMp4Config {
+        length_size,
+        vps: Vec::new(),
+        sps: Vec::new(),
+        pps: Vec::new(),
+        raw: payload.to_vec(),
+    };
+    let mut nals = Vec::new();
+    let mut total_sets = 0usize;
+    for _ in 0..num_arrays {
+        let header_end = offset
+            .checked_add(3)
+            .ok_or_else(|| CodecError::Decode("MP4 hvcC offset overflows".to_string()))?;
+        let header = payload
+            .get(offset..header_end)
+            .ok_or_else(|| CodecError::Decode("truncated MP4 hvcC array header".to_string()))?;
+        if header[0] & 0x40 != 0 {
+            return Err(CodecError::Decode(
+                "MP4 hvcC array has reserved bits set".to_string(),
+            ));
+        }
+        let nal_type = header[0] & 0x3f;
+        let count = usize::from(u16::from_be_bytes([header[1], header[2]]));
+        offset = header_end;
+        total_sets = total_sets
+            .checked_add(count)
+            .ok_or_else(|| CodecError::Decode("MP4 hvcC NAL count overflows".to_string()))?;
+        if total_sets > MAX_MP4_HEVC_PARAMETER_SETS {
+            return Err(CodecError::Unsupported(
+                "MP4 hvcC has too many NAL units".to_string(),
+            ));
+        }
+        for _ in 0..count {
+            let length_end = offset
+                .checked_add(2)
+                .ok_or_else(|| CodecError::Decode("MP4 hvcC offset overflows".to_string()))?;
+            let length_bytes = payload
+                .get(offset..length_end)
+                .ok_or_else(|| CodecError::Decode("truncated MP4 hvcC NAL length".to_string()))?;
+            let length = usize::from(u16::from_be_bytes([length_bytes[0], length_bytes[1]]));
+            if length == 0 {
+                return Err(CodecError::Decode("empty MP4 hvcC NAL unit".to_string()));
+            }
+            let body_end = length_end
+                .checked_add(length)
+                .ok_or_else(|| CodecError::Decode("MP4 hvcC NAL overflows".to_string()))?;
+            let body = payload
+                .get(length_end..body_end)
+                .ok_or_else(|| CodecError::Decode("truncated MP4 hvcC NAL unit".to_string()))?;
+            if crate::hevc::nal_unit_type(body) != Some(nal_type) {
+                return Err(CodecError::Decode(
+                    "MP4 hvcC NAL unit type mismatch".to_string(),
+                ));
+            }
+            let owned = body.to_vec();
+            match nal_type {
+                32 => config.vps.push(owned.clone()),
+                33 => config.sps.push(owned.clone()),
+                34 => config.pps.push(owned.clone()),
+                _ => {}
+            }
+            nals.push((nal_type, owned));
+            offset = body_end;
+        }
+    }
+    if offset != payload.len() {
+        return Err(CodecError::Decode(
+            "trailing bytes in MP4 hvcC".to_string(),
+        ));
+    }
+    if require_complete && (config.vps.is_empty() || config.sps.is_empty() || config.pps.is_empty())
+    {
+        return Err(CodecError::Decode(
+            "MP4 hvc1 hvcC is missing VPS/SPS/PPS parameter sets".to_string(),
+        ));
+    }
+    for sps in &config.sps {
+        crate::hevc::validate_hevc_sps_nal(sps)?;
+    }
+    Ok(ParsedHvcc { config, nals })
+}
+
+fn hevc_hvcc_config(
+    bytes: &[u8],
+    entry_start: usize,
+    entry_end: usize,
+    entry_type: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<ParsedHvcc, CodecError> {
+    if width == 0 || height == 0 {
+        return Err(CodecError::Decode(
+            "MP4 video dimensions must be positive".to_string(),
+        ));
+    }
+    if width > crate::hevc::MAX_HEVC_DIMENSION || height > crate::hevc::MAX_HEVC_DIMENSION {
+        return Err(CodecError::Unsupported(format!(
+            "HEVC dimensions exceed the {} pixel limit",
+            crate::hevc::MAX_HEVC_DIMENSION
+        )));
+    }
+    let header_end = entry_start
+        .checked_add(36)
+        .ok_or_else(|| CodecError::Decode("MP4 HEVC sample entry overflows".to_string()))?;
+    if header_end > entry_end {
+        return Err(CodecError::Decode(
+            "short MP4 HEVC sample entry".to_string(),
+        ));
+    }
+    let children_start = entry_start
+        .checked_add(86)
+        .ok_or_else(|| CodecError::Decode("MP4 HEVC sample entry overflows".to_string()))?;
+    if children_start > entry_end {
+        return Err(CodecError::Decode(
+            "short MP4 HEVC sample entry".to_string(),
+        ));
+    }
+    let hvcc = child_boxes(bytes, children_start, entry_end)?
+        .into_iter()
+        .find(|item| &item.key == b"hvcC")
+        .ok_or_else(|| {
+            CodecError::Decode(format!(
+                "MP4 {} is missing hvcC",
+                String::from_utf8_lossy(entry_type)
+            ))
+        })?;
+    let payload = bytes
+        .get(hvcc.body_start..hvcc.body_end)
+        .ok_or_else(|| CodecError::Decode("truncated MP4 hvcC".to_string()))?;
+    parse_hvcc_payload(payload, entry_type == b"hvc1")
+}
+
+/// Extract the HEVC `hvcC` parameter sets from the first `hvc1`/`hev1`
+/// video track in an ISO BMFF MP4.
+pub fn extract_hevc_mp4_config(bytes: &[u8]) -> Result<HevcMp4Config, CodecError> {
+    if bytes.len() < 8 || &bytes[4..8] != b"ftyp" {
+        return Err(CodecError::Decode("not an MP4 stream".to_string()));
+    }
+    let top = child_boxes(bytes, 0, bytes.len())?;
+    let moov = top
+        .iter()
+        .copied()
+        .find(|item| &item.key == b"moov")
+        .ok_or_else(|| CodecError::Decode("MP4 has no moov box".to_string()))?;
+    for trak in child_boxes(bytes, moov.body_start, moov.body_end)? {
+        if &trak.key != b"trak" {
+            continue;
+        }
+        let mdia = required_child(bytes, trak, b"mdia", "trak")?;
+        let handler = probe_handler(bytes, mdia)?;
+        if &handler != b"vide" {
+            continue;
+        }
+        let minf = required_child(bytes, mdia, b"minf", "mdia")?;
+        let stbl = required_child(bytes, minf, b"stbl", "minf")?;
+        let (entry_start, entry_end, entry_type) = probe_sample_entry(bytes, stbl)?;
+        if &entry_type != b"hvc1" && &entry_type != b"hev1" {
+            continue;
+        }
+        let dimensions_end = probe_offset(entry_start, 36, "video sample entry")?;
+        if dimensions_end > entry_end {
+            return Err(CodecError::Decode(
+                "short MP4 video sample entry".to_string(),
+            ));
+        }
+        let width = probe_be_u16(bytes, entry_start + 32)?;
+        let height = probe_be_u16(bytes, entry_start + 34)?;
+        let parsed = hevc_hvcc_config(
+            bytes,
+            entry_start,
+            entry_end,
+            &entry_type,
+            u32::from(width),
+            u32::from(height),
+        )?;
+        return Ok(parsed.config);
+    }
+    Err(CodecError::Decode(
+        "MP4 contains no HEVC video track".to_string(),
+    ))
+}
+
 fn heaac_audio_duration_ms(
     packet_count: usize,
     samples_per_packet: u32,
@@ -988,6 +1502,14 @@ fn h264_stsd(width: u16, height: u16, avcc: &[u8]) -> Vec<u8> {
     full_box(b"stsd", 0, 0, &payload)
 }
 
+fn hevc_stsd(width: u16, height: u16, hvcc: &[u8]) -> Vec<u8> {
+    let entry = video_sample_entry(width, height, b"hvc1", b"HEVC", hvcc);
+    let mut payload = Vec::new();
+    put_u32(&mut payload, 1);
+    payload.extend_from_slice(&entry);
+    full_box(b"stsd", 0, 0, &payload)
+}
+
 fn audio_stsd(audio: &AudioBuffer) -> Vec<u8> {
     let mut entry = Vec::new();
     entry.extend_from_slice(&[0u8; 6]);
@@ -1413,7 +1935,7 @@ pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
             probe_timescale_duration(bytes, mdhd, "mdia")?;
         if &handler == b"vide" {
             let (width, height) = match &entry_type[..] {
-                b"mjpg" | b"avc1" => {
+                b"mjpg" | b"avc1" | b"hvc1" | b"hev1" => {
                     let dimensions_end = probe_offset(entry_start, 36, "video sample entry")?;
                     if dimensions_end > entry_end {
                         return Err(CodecError::Decode(
@@ -1427,11 +1949,21 @@ pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
                             "MP4 video dimensions must be positive".to_string(),
                         ));
                     }
+                    if &entry_type[..] == b"hvc1" || &entry_type[..] == b"hev1" {
+                        let _ = hevc_hvcc_config(
+                            bytes,
+                            entry_start,
+                            entry_end,
+                            &entry_type,
+                            u32::from(width),
+                            u32::from(height),
+                        )?;
+                    }
                     (u32::from(width), u32::from(height))
                 }
                 _ => {
                     return Err(CodecError::Unsupported(format!(
-                        "MP4 video sample entry '{}' is not supported; native decoding supports MJPEG and H.264",
+                        "MP4 video sample entry '{}' is not supported; native decoding supports MJPEG, H.264, and HEVC",
                         String::from_utf8_lossy(&entry_type)
                     )));
                 }
@@ -1458,7 +1990,11 @@ pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
             }
             info.has_video = true;
             if info.video_codec.is_none() {
-                let video_label = if &entry_type[..] == b"mjpg" { "mjpeg" } else { "h264" };
+                let video_label = match &entry_type[..] {
+                    b"mjpg" => "mjpeg",
+                    b"avc1" => "h264",
+                    _ => "hevc",
+                };
                 info.video_codec = Some(video_label.to_string());
             }
             found_track = true;
@@ -1583,7 +2119,7 @@ pub fn decode_mjpeg_mp4(bytes: &[u8]) -> Result<(Vec<Frame>, Option<AudioBuffer>
     decode_mp4_inner(bytes, false)
 }
 
-/// Decode a NinoCut-style native MP4 (MJPEG or H.264 video, optional PCM16/AAC/HE-AAC audio).
+/// Decode a NinoCut-style native MP4 (MJPEG, H.264, or HEVC video, optional PCM16/AAC/HE-AAC audio).
 pub fn decode_native_mp4(bytes: &[u8]) -> Result<(Vec<Frame>, Option<AudioBuffer>), CodecError> {
     decode_mp4_inner(bytes, true)
 }
@@ -1906,9 +2442,92 @@ fn parse_track(
             u32::from(height),
         )?;
         frames.extend(decoded);
+    } else if handler == b"vide" && (entry_type == b"hvc1" || entry_type == b"hev1") {
+        if !allow_h264 {
+            return Err(CodecError::Unsupported(
+                "MP4 HEVC video requires the native MP4 decoder".to_string(),
+            ));
+        }
+        let header_end = entry_start
+            .checked_add(36)
+            .ok_or_else(|| CodecError::Decode("MP4 HEVC sample entry overflows".to_string()))?;
+        if header_end > entry_end {
+            return Err(CodecError::Decode(
+                "short MP4 HEVC sample entry".to_string(),
+            ));
+        }
+        let width = u16::from_be_bytes(
+            bytes[entry_start + 32..entry_start + 34]
+                .try_into()
+                .map_err(|_| CodecError::Decode("truncated MP4 HEVC width".to_string()))?,
+        );
+        let height = u16::from_be_bytes(
+            bytes[entry_start + 34..entry_start + 36]
+                .try_into()
+                .map_err(|_| CodecError::Decode("truncated MP4 HEVC height".to_string()))?,
+        );
+        if width == 0 || height == 0 {
+            return Err(CodecError::Decode(
+                "MP4 HEVC dimensions must be positive".to_string(),
+            ));
+        }
+        let parsed = hevc_hvcc_config(
+            bytes,
+            entry_start,
+            entry_end,
+            entry_type,
+            u32::from(width),
+            u32::from(height),
+        )?;
+        if ranges.len() > crate::hevc::MAX_HEVC_FRAMES {
+            return Err(CodecError::Unsupported(
+                "MP4 has more than 100000 frames".to_string(),
+            ));
+        }
+        let sample_count = ranges.len();
+        if sample_count == 0 {
+            return Err(CodecError::Decode(
+                "MP4 HEVC track has no samples".to_string(),
+            ));
+        }
+        let mut annex_b = Vec::new();
+        for (_, nal) in &parsed.nals {
+            if (annex_b.len() as u64)
+                .saturating_add(4)
+                .saturating_add(nal.len() as u64)
+                > MAX_MP4_DECODED_BYTES
+            {
+                return Err(CodecError::Unsupported(
+                    "MP4 HEVC bitstream exceeds the native size budget".to_string(),
+                ));
+            }
+            annex_b.extend_from_slice(&[0, 0, 0, 1]);
+            annex_b.extend_from_slice(nal);
+        }
+        for (offset, size) in ranges {
+            let sample = sample_slice(bytes, offset, size, "HEVC sample")?;
+            if annex_b.len() as u64 + sample.len() as u64 > MAX_MP4_DECODED_BYTES {
+                return Err(CodecError::Unsupported(
+                    "MP4 HEVC bitstream exceeds the native size budget".to_string(),
+                ));
+            }
+            crate::hevc::hvcc_sample_to_annex_b(
+                sample,
+                parsed.config.length_size,
+                &mut annex_b,
+            )?;
+        }
+        let decoded = crate::hevc::decode_hevc_annexb(&annex_b)?;
+        if decoded.len() != sample_count {
+            return Err(CodecError::Decode(format!(
+                "MP4 HEVC decoded {} picture(s) from {sample_count} sample(s)",
+                decoded.len()
+            )));
+        }
+        frames.extend(decoded);
     } else if handler == b"vide" {
         return Err(CodecError::Unsupported(format!(
-            "MP4 video sample entry '{}' is not supported; native decoding supports MJPEG and H.264",
+            "MP4 video sample entry '{}' is not supported; native decoding supports MJPEG, H.264, and HEVC",
             String::from_utf8_lossy(entry_type)
         )));
     } else if handler == b"soun" {
@@ -2315,5 +2934,218 @@ mod tests {
         assert!(audio.is_none());
         assert_eq!(frames.len(), 1);
         assert_eq!((frames[0].width(), frames[0].height()), (7, 5));
+    }
+
+    #[test]
+    fn hevc_mp4_round_trips_frames_and_is_deterministic() {
+        let mut pixels = vec![0u8; 16 * 16 * 4];
+        for y in 0..16usize {
+            for x in 0..16usize {
+                let index = (y * 16 + x) * 4;
+                pixels[index] = (x * 16) as u8;
+                pixels[index + 1] = (y * 16) as u8;
+                pixels[index + 2] = 128;
+                pixels[index + 3] = 255;
+            }
+        }
+        let first = Frame::new(16, 16, pixels.clone()).unwrap();
+        let second = Frame::black(16, 16).unwrap();
+        let bytes =
+            super::encode_hevc_mp4(&[first.clone(), second.clone()], 30, 1, 80, None).unwrap();
+        let repeated =
+            super::encode_hevc_mp4(&[first, second], 30, 1, 80, None).unwrap();
+        assert_eq!(bytes, repeated, "HEVC MP4 output must be deterministic");
+        assert_eq!(&bytes[4..8], b"ftyp");
+        assert!(bytes.windows(4).any(|window| window == b"hvc1"));
+        assert!(bytes.windows(4).any(|window| window == b"hvcC"));
+        assert!(bytes.windows(4).any(|window| window == b"mdat"));
+        assert!(!bytes.windows(4).any(|window| window == b"avc1"));
+        let info = crate::probe_media(&bytes).unwrap();
+        assert_eq!(info.container, crate::ContainerFormat::Mp4);
+        assert_eq!(info.video_codec.as_deref(), Some("hevc"));
+        assert_eq!((info.width, info.height), (Some(16), Some(16)));
+        assert_eq!(info.frame_rate, Some((30, 1)));
+        assert_eq!(info.frame_count, Some(2));
+        assert_eq!(info.duration_ms, Some(66));
+        assert!(info.has_video);
+        assert!(!info.has_audio);
+        let config = super::extract_hevc_mp4_config(&bytes).unwrap();
+        assert_eq!(config.length_size, 4);
+        assert_eq!(config.vps.len(), 1);
+        assert_eq!(config.sps.len(), 1);
+        assert_eq!(config.pps.len(), 1);
+        assert!(!config.raw.is_empty());
+        let (frames, decoded_audio) = crate::decode_native_mp4(&bytes).unwrap();
+        assert!(decoded_audio.is_none());
+        assert_eq!(frames.len(), 2);
+        assert_eq!((frames[0].width(), frames[0].height()), (16, 16));
+        let diff_sum: u64 = frames[0]
+            .rgba()
+            .iter()
+            .zip(&pixels)
+            .map(|(left, right)| u64::from(left.abs_diff(*right)))
+            .sum();
+        let mean = diff_sum as f64 / pixels.len() as f64;
+        assert!(mean < 30.0, "HEVC decode mean channel error {mean}");
+        assert!(super::decode_mjpeg_mp4(&bytes).is_err());
+    }
+
+    #[test]
+    fn hevc_mp4_round_trips_odd_dimensions_and_pcm_audio() {
+        let frame = Frame::new(7, 5, vec![120u8; 7 * 5 * 4]).unwrap();
+        let audio = AudioBuffer::new(8_000, 1, vec![0, 1, -1, 2]).unwrap();
+        let bytes = super::encode_hevc_mp4(
+            &[frame],
+            30_000,
+            1_001,
+            60,
+            Some(&audio),
+        )
+        .unwrap();
+        assert!(bytes.windows(4).any(|window| window == b"sowt"));
+        let info = crate::probe_media(&bytes).unwrap();
+        assert_eq!(info.video_codec.as_deref(), Some("hevc"));
+        assert_eq!((info.width, info.height), (Some(7), Some(5)));
+        assert_eq!(info.frame_rate, Some((30_000, 1_001)));
+        assert_eq!(info.frame_count, Some(1));
+        assert_eq!(info.audio_codec.as_deref(), Some("pcm"));
+        assert_eq!(info.audio_sample_rate, Some(8_000));
+        assert_eq!(info.audio_channels, Some(1));
+        assert_eq!(info.audio_sample_frames, Some(4));
+        let config = super::extract_hevc_mp4_config(&bytes).unwrap();
+        let (sps_width, sps_height) =
+            crate::hevc::validate_hevc_sps_nal(&config.sps[0]).unwrap();
+        assert!(sps_width >= 7 && sps_height >= 5);
+        let (frames, decoded_audio) = crate::decode_native_mp4(&bytes).unwrap();
+        assert_eq!(frames.len(), 1);
+        assert_eq!((frames[0].width(), frames[0].height()), (7, 5));
+        assert_eq!(decoded_audio.unwrap(), audio);
+    }
+
+    #[test]
+    fn hevc_mp4_with_aac_and_heaac_audio_round_trips() {
+        let frames = vec![Frame::black(16, 16).unwrap(), Frame::black(16, 16).unwrap()];
+        let mut samples = Vec::new();
+        for index in 0..4096usize {
+            let phase = (index as f32 * 440.0 / 8000.0 * std::f32::consts::TAU).sin();
+            samples.push((phase * 16000.0).round() as i16);
+        }
+        let audio = AudioBuffer::new(8_000, 1, samples).unwrap();
+        let bytes =
+            super::encode_hevc_aac_mp4(&frames, 30, 1, 80, &audio).unwrap();
+        let repeated =
+            super::encode_hevc_aac_mp4(&frames, 30, 1, 80, &audio).unwrap();
+        assert_eq!(bytes, repeated, "HEVC/AAC MP4 output must be deterministic");
+        assert!(bytes.windows(4).any(|window| window == b"hvc1"));
+        assert!(bytes.windows(4).any(|window| window == b"hvcC"));
+        assert!(bytes.windows(4).any(|window| window == b"mp4a"));
+        assert!(bytes.windows(4).any(|window| window == b"esds"));
+        let info = crate::probe_media(&bytes).unwrap();
+        assert_eq!(info.video_codec.as_deref(), Some("hevc"));
+        assert_eq!(info.audio_codec.as_deref(), Some("aac"));
+        assert_eq!(info.audio_profile.as_deref(), Some("aac_lc"));
+        let (decoded_frames, decoded_audio) = crate::decode_native_mp4(&bytes).unwrap();
+        assert_eq!(decoded_frames.len(), 2);
+        assert_eq!(decoded_audio.unwrap().samples().len(), 4096);
+
+        let mut tone = Vec::new();
+        for index in 0..4800usize {
+            let phase = (index as f32 * 440.0 / 48000.0 * std::f32::consts::TAU).sin();
+            tone.push((phase * 12000.0).round() as i16);
+        }
+        let he_audio = AudioBuffer::new(48_000, 1, tone).unwrap();
+        let he_bytes =
+            super::encode_hevc_heaac_mp4(&frames, 30, 1, 80, &he_audio, 32).unwrap();
+        assert!(he_bytes.windows(4).any(|window| window == b"hvc1"));
+        assert!(he_bytes.windows(4).any(|window| window == b"mp4a"));
+        let info = crate::probe_media(&he_bytes).unwrap();
+        assert_eq!(info.video_codec.as_deref(), Some("hevc"));
+        assert_eq!(info.audio_codec.as_deref(), Some("aac"));
+        assert_eq!(info.audio_profile.as_deref(), Some("heaac_v1"));
+        let (decoded_frames, decoded_audio) =
+            crate::decode_native_mp4(&he_bytes).unwrap();
+        assert_eq!(decoded_frames.len(), 2);
+        assert!(!decoded_audio.unwrap().samples().is_empty());
+    }
+
+    #[test]
+    fn hevc_mp4_rejects_malformed_boxes_samples_and_bounds() {
+        let frame = Frame::black(16, 16).unwrap();
+        let bytes = super::encode_hevc_mp4(&[frame], 30, 1, 60, None).unwrap();
+        assert!(crate::probe_media(&bytes[..bytes.len() - 1]).is_err());
+        assert!(crate::decode_native_mp4(&bytes[..bytes.len() - 1]).is_err());
+        let hvcc_index = bytes.windows(4).position(|window| window == b"hvcC").unwrap();
+        let payload = hvcc_index + 4;
+        let mut corrupted = bytes.clone();
+        corrupted[payload] = 2;
+        assert_eq!(crate::probe_media(&corrupted).unwrap_err().code(), "decode");
+        assert_eq!(
+            crate::decode_native_mp4(&corrupted).unwrap_err().code(),
+            "decode"
+        );
+        assert_eq!(
+            super::extract_hevc_mp4_config(&corrupted).unwrap_err().code(),
+            "decode"
+        );
+        let mut corrupted = bytes.clone();
+        corrupted[payload + 21] = (corrupted[payload + 21] & !0x03) | 2;
+        assert_eq!(crate::probe_media(&corrupted).unwrap_err().code(), "decode");
+        let mut corrupted = bytes.clone();
+        corrupted[payload + 22] = 255;
+        assert!(crate::probe_media(&corrupted).is_err());
+        let config = super::extract_hevc_mp4_config(&bytes).unwrap();
+        let sps_array = 23 + 3 + 2 + config.vps[0].len();
+        let mut corrupted = bytes.clone();
+        corrupted[payload + sps_array] = 0x80 | 34;
+        assert!(crate::probe_media(&corrupted).is_err());
+        assert!(crate::decode_native_mp4(&corrupted).is_err());
+        let mut corrupted = bytes.clone();
+        let index = corrupted.windows(4).position(|window| window == b"hvcC").unwrap();
+        corrupted[index..index + 4].copy_from_slice(b"hvcX");
+        assert!(crate::probe_media(&corrupted).is_err());
+        assert!(crate::decode_native_mp4(&corrupted).is_err());
+        assert!(super::extract_hevc_mp4_config(&corrupted).is_err());
+        let mdat_index = bytes.windows(4).position(|window| window == b"mdat").unwrap();
+        let sample_start = mdat_index + 4;
+        let mut corrupted = bytes.clone();
+        corrupted[sample_start..sample_start + 4].copy_from_slice(&0u32.to_be_bytes());
+        assert!(crate::decode_native_mp4(&corrupted).is_err());
+        let mut corrupted = bytes.clone();
+        corrupted[sample_start..sample_start + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(crate::decode_native_mp4(&corrupted).is_err());
+        assert!(super::encode_hevc_mp4(&[], 30, 1, 60, None).is_err());
+        let sample = Frame::black(8, 8).unwrap();
+        assert_eq!(
+            super::encode_hevc_mp4(&[sample.clone()], 0, 1, 60, None)
+                .unwrap_err()
+                .code(),
+            "invalid_frame"
+        );
+        assert_eq!(
+            super::encode_hevc_mp4(&[sample.clone()], 30, 0, 60, None)
+                .unwrap_err()
+                .code(),
+            "invalid_frame"
+        );
+        assert_eq!(
+            super::encode_hevc_mp4(&[sample], 30, 1, 0, None)
+                .unwrap_err()
+                .code(),
+            "encode"
+        );
+        let mixed = vec![Frame::black(8, 8).unwrap(), Frame::black(8, 6).unwrap()];
+        assert_eq!(
+            super::encode_hevc_mp4(&mixed, 30, 1, 60, None)
+                .unwrap_err()
+                .code(),
+            "invalid_frame"
+        );
+        let wide = Frame::black(16_385, 8).unwrap();
+        assert_eq!(
+            super::encode_hevc_mp4(&[wide], 30, 1, 60, None)
+                .unwrap_err()
+                .code(),
+            "unsupported"
+        );
     }
 }

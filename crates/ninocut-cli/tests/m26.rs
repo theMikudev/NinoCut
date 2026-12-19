@@ -335,7 +335,7 @@ fn m26_video_codecs_probe_frames_and_errors() {
     );
     err(
         &session,
-        &["codec", "hevc", &path_str(&frames_dir), &path_str(&root.join("bad.hevc.mp4"))],
+        &["codec", "hevc", &path_str(&frames_dir), &path_str(&root.join("bad.hevc.avi"))],
         "invalid_argument",
     );
 

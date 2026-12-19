@@ -190,19 +190,20 @@ fn m28_render_formats_split_validation_dry_run_and_capabilities() {
     let render = find_command("render.start");
     let video_codec_flag = flag(render, "video-codec");
     assert_eq!(video_codec_flag["default"], "auto");
-    assert_eq!(video_codec_flag["possible_values"], json!(["auto", "vp8", "av1"]));
+    assert_eq!(video_codec_flag["possible_values"], json!(["auto", "vp8", "av1", "hevc"]));
     assert_eq!(video_codec_flag["takes_value"], true);
     assert!(video_codec_flag["help"].as_str().unwrap().contains(".ivf"));
     let ogg = find_command("codec.ogg");
     assert_eq!(flag(ogg, "stream")["takes_value"], true);
     assert_eq!(flag(ogg, "serial")["takes_value"], true);
 
-    let cases: [( &str, Vec<&str>, &str, &str); 5] = [
+    let cases: [( &str, Vec<&str>, &str, &str); 6] = [
         ("mov", vec![], "mov", "prores"),
         ("ogv", vec![], "ogv", "theora"),
         ("ivf", vec![], "ivf", "vp8"),
         ("ivf", vec!["--video-codec", "av1"], "ivf", "av1"),
         ("hevc", vec![], "hevc", "hevc"),
+        ("mp4", vec!["--video-codec", "hevc"], "mp4", "hevc"),
     ];
     for (index, (extension, extra, expected_format, expected_codec)) in cases.iter().enumerate() {
         let normal_path = root.join(format!("normal-{index}.{extension}"));
@@ -347,7 +348,7 @@ fn m28_render_formats_split_validation_dry_run_and_capabilities() {
     assert!(!normalize_path.exists());
 
     // Incompatible or unknown --video-codec values are typed invalid_argument.
-    for (extension, value) in [("mov", "av1"), ("ogv", "vp8"), ("hevc", "av1"), ("ivf", "bogus")] {
+    for (extension, value) in [("mov", "av1"), ("ogv", "vp8"), ("hevc", "av1"), ("mp4", "vp8"), ("ivf", "bogus")] {
         let output_path = root.join(format!("bad-codec-{extension}-{value}.{extension}"));
         let failure = err(
             &session,
