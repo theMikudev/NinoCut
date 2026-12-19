@@ -1,6 +1,8 @@
 //! M34 precomposition engine tests: nested rendering, isolation, timing,
 //! effects/masks, caching/dirty bounds, evaluation, HTML fallback, and GPU parity.
 
+use std::cell::RefCell;
+
 use ninocut_anim::{AnimValue, AnimationChannel, AnimationClip, ClipId, Keyframe, PropertyPath};
 use ninocut_core::{
     BlendMode, Color, FrameRate, NodeId, PrecompId, Time, Vec2, Vec3,
@@ -9,11 +11,14 @@ use ninocut_engine::{
     dirty_rect_for_nodes, node_world_bounds, render::PrecompEvaluation, scene_to_html, AssetMap,
     HtmlFrameExportOptions, HtmlParity, HtmlStates, RenderOptions, SceneRenderer,
 };
-use ninocut_render::{Backend, Frame};
-use ninocut_scene::{
-    Effect, Mask, MaskId, MaskShape, Node, NodeKind, PrecompDefinition, Scene, TimeRemap,
-    TimeRemapKeyframe,
+use ninocut_render::{
+    Backend, Frame, LayerPluginEffect, PluginEffectContext, PluginEffectHost, RenderResult,
 };
+use ninocut_scene::{
+    Effect, Mask, MaskId, MaskShape, Node, NodeKind, PluginEffect, PrecompDefinition, Scene,
+    TimeRemap, TimeRemapKeyframe,
+};
+use serde_json::json;
 
 fn id(value: &str) -> NodeId {
     NodeId::new(value).expect("node id")
@@ -388,6 +393,80 @@ fn evaluate_reports_precomp_info_and_html_export_uses_raster_fallback() {
     }));
     let static_html = scene_to_html(&scene).expect("static html export");
     assert!(static_html.contains("data-unsupported=\"precomp\""));
+}
+
+
+struct BlueTintHost {
+    calls: RefCell<Vec<(NodeId, usize)>>,
+}
+
+impl PluginEffectHost for BlueTintHost {
+    fn apply(
+        &self,
+        _effect: &LayerPluginEffect,
+        context: &PluginEffectContext,
+        frame: &Frame,
+    ) -> RenderResult<Frame> {
+        self.calls
+            .borrow_mut()
+            .push((context.node.clone(), context.effect_index));
+        let mut output = frame.clone();
+        for pixel in output.pixels_mut().chunks_exact_mut(4) {
+            if pixel[3] > 0 {
+                pixel[0] = 0;
+                pixel[1] = 0;
+                pixel[2] = 255;
+            }
+        }
+        Ok(output)
+    }
+}
+
+#[test]
+fn plugin_effects_on_instance_and_definition_groups_use_scoped_host_keys() {
+    let mut definition = PrecompDefinition::new(16.0, 16.0, Color::TRANSPARENT).expect("def");
+    let mut group = Node::group(id("stage"));
+    group.plugin_effects.push(PluginEffect {
+        plugin: "test.blue".to_owned(),
+        params: json!({}),
+        enabled: true,
+        padding: 0.0,
+    });
+    definition.add_node(group).expect("group");
+    let mut dot = fill_node("dot", Vec2::new(16.0, 16.0), red());
+    dot.parent = Some(id("stage"));
+    definition.add_node(dot).expect("dot");
+    let mut scene = Scene::new(64.0, 64.0, black()).expect("scene");
+    scene.add_precomp(pid("card"), definition).expect("def");
+    let mut hero = instance("hero", "card");
+    hero.plugin_effects.push(PluginEffect {
+        plugin: "test.blue".to_owned(),
+        params: json!({}),
+        enabled: true,
+        padding: 0.0,
+    });
+    scene.add_node(hero).expect("hero");
+    assert!(ninocut_engine::scene_has_enabled_plugin_effects(&scene));
+    let host = BlueTintHost {
+        calls: RefCell::new(Vec::new()),
+    };
+    let rendered = bad_renderer()
+        .render_with_plugins(
+            &scene,
+            &AssetMap::new(),
+            0,
+            rate(),
+            RenderOptions::default(),
+            Some(&host),
+        )
+        .expect("render with plugin host");
+    assert_eq!(rendered.frame.pixel(8, 8), Some([0, 0, 255, 255]));
+    let calls = host.calls.borrow();
+    assert!(calls.contains(&(id("hero"), 0)), "host calls {calls:?}");
+    assert!(
+        calls.contains(&(id("hero:stage"), 0)),
+        "definition group plugin effect must use scoped node id: {calls:?}"
+    );
 }
 
 #[test]
