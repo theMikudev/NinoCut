@@ -1418,6 +1418,7 @@ fn visit(
         let mut matte_display = DisplayList::new(target_width, target_height)
             .with_frame_index(frame_index);
         let mut matte_warnings = Vec::new();
+        let matte_scope_start = matte_display.layers.len();
         visit(
             scene,
             assets,
@@ -1432,6 +1433,7 @@ fn visit(
             html_states,
             gpu3d,
             use_gpu_3d,
+            matte_scope_start,
             &mut matte_display,
             &mut matte_warnings,
         );
