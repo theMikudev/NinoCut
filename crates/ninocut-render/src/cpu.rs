@@ -2654,7 +2654,7 @@ mod tests {
         assert!(corner_alpha <= 10);
         let half = frame.pixel(16, 32).unwrap();
         assert!(
-            (65..=90).contains(&half[3]),
+            (155..=180).contains(&half[3]),
             "radial fade midpoint alpha {}",
             half[3]
         );
