@@ -45,6 +45,16 @@ may contain breaking changes.
   failures/API 404/403 fall back to local cache/backoff while a missing cache
   keeps the typed refresh error; explicit `marketplace-refresh` stays
   honest. Deterministic schedule/mock-server/CLI tests added.
+- **M35 Radiance HDR and ICNS images:** pure-Rust Radiance `.hdr`/`.pic`
+  RGBE/XYZE decode (new-style RLE + old/raw fallback, all axis orientations,
+  `decode_hdr` linear f32 `HdrFrame` + `decode_hdr_rgba8` clamp/sRGB, EXPOSURE/
+  COLORCORR ignored) and deterministic RLE/raw RGBE encode (8-bit mantissa,
+  alpha dropped); ICNS strict container decode (PNG entry types + legacy
+  ARGB/RGB RLE entries with raw-alpha masks, deterministic largest-area/
+  highest-depth/lowest-index selection) and deterministic single-entry PNG
+  encode for 16..1024 square sizes; probe/CLI convert/frames/capabilities/
+  engine assets `hdr`/`pic`/`icns`; CLI recursion_limit raised to 512. Temp CI
+  `50460441939` Linux+Windows green.
 - **M35 TIFF and OpenEXR HDR images:** pure-Rust `tiff` 0.11.3 (MIT,
   deflate+lzw) first-page 8-bit grayscale/RGB/RGBA decode + deterministic
   uncompressed RGBA8 encode; pure-Rust `exr` 1.74.3 (BSD-3-Clause, no rayon)

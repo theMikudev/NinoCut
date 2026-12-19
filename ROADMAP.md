@@ -1466,8 +1466,10 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   (uncompressed 8/16/24/32-bit decode, 32-bit BGRA encode, still asset),
   **TGA and ICO implemented** (TGA color-mapped/true-color/grayscale + RLE raw
   decode, uncompressed/RLE encode; ICO multi-entry PNG/DIB decode, PNG ICO
-  encode; still assets), ICNS, AVIF/HEIF
-  still+animation, Radiance HDR, PNG/JPEG HDR or 16-bit variants, KTX2/DDS.
+  encode; still assets), **Radiance HDR (`.hdr`/`.pic` RGBE/XYZE + RLE) and
+  ICNS implemented** (PNG/legacy entries, deterministic selection, PNG ICNS
+  encode 16..1024; branch CI 50460441939), AVIF/HEIF still+animation,
+  PNG/JPEG HDR or 16-bit variants, KTX2/DDS.
 - Existing documented codec limits remain (HEVC Main 8-bit, AV1/VP8 8-bit
   4:2:0, alpha rules, hardware-only Windows MF H.264/HEVC; AV1/VP9/audio
   hardware not wired).
@@ -1478,8 +1480,8 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
    (branch CI 50420980687), raw H.264 Annex-B I/O + `.h264` assets (branch CI
    50424935184), TGA + ICO images (branch CI 50434285362), TIFF + OpenEXR HDR
    images (branch CI 50444548691), CAF PCM + extended WAV float/RF64/
-   extensible (branch CI 50445818264); probe/CLI/asset/render support and
-   tests included.
+   extensible (branch CI 50445818264), Radiance HDR + ICNS images (branch CI
+   50460441939); probe/CLI/asset/render support and tests included.
 2. AVIF/HEIF HDR and animation image support, ICNS, Radiance HDR, PNG/JPEG
    HDR/16-bit, KTX2/DDS; ALAC/AC-3/Ogg FLAC containers (remaining audio/codec
    crates with license checks and CI-generated lockfiles).
