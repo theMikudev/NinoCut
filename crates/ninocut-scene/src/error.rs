@@ -63,6 +63,20 @@ pub enum SceneError {
     Cycle {
         id: NodeId,
     },
+    TrackMatteMissing {
+        id: NodeId,
+        layer: NodeId,
+    },
+    TrackMatteSelf {
+        id: NodeId,
+    },
+    TrackMatteNotSibling {
+        id: NodeId,
+        layer: NodeId,
+    },
+    TrackMatteCycle {
+        id: NodeId,
+    },
     NodeAlreadyExists {
         id: NodeId,
     },
@@ -116,6 +130,10 @@ impl SceneError {
             Self::UnlistedChild { .. } => "unlisted_child",
             Self::NodeNotRoot { .. } => "node_not_root",
             Self::Cycle { .. } => "cycle",
+            Self::TrackMatteMissing { .. } => "track_matte_missing",
+            Self::TrackMatteSelf { .. } => "track_matte_self",
+            Self::TrackMatteNotSibling { .. } => "track_matte_not_sibling",
+            Self::TrackMatteCycle { .. } => "track_matte_cycle",
             Self::NodeAlreadyExists { .. } => "node_already_exists",
             Self::NodeHasChildren { .. } => "node_has_children",
             Self::InvalidIndex { .. } => "invalid_index",
@@ -176,6 +194,21 @@ impl fmt::Display for SceneError {
                 write!(formatter, "parentless node '{id}' is missing from the root list")
             }
             Self::Cycle { id } => write!(formatter, "node '{id}' is part of a hierarchy cycle"),
+            Self::TrackMatteMissing { id, layer } => write!(
+                formatter,
+                "node '{id}' references missing track matte layer '{layer}'"
+            ),
+            Self::TrackMatteSelf { id } => {
+                write!(formatter, "node '{id}' may not use itself as a track matte")
+            }
+            Self::TrackMatteNotSibling { id, layer } => write!(
+                formatter,
+                "node '{id}' track matte layer '{layer}' is not a sibling in the same scope"
+            ),
+            Self::TrackMatteCycle { id } => write!(
+                formatter,
+                "node '{id}' is part of a track matte cycle"
+            ),
             Self::NodeAlreadyExists { id } => write!(formatter, "node '{id}' already exists"),
             Self::NodeHasChildren { id } => write!(
                 formatter,

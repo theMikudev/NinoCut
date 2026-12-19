@@ -20,6 +20,7 @@ use ninocut_plugins::{
 use ninocut_scene::{
     AnchorMode, CornerRadii, Effect, Gradient, GradientStop, ImageFit, Mask, MaskId, MaskShape,
     Node, NodeKind, PathCommand, PathFillRule, Scene, Stroke, TextAlign, TextStyle, TextBoxSize,
+    TrackMatte, TrackMatteMode,
 };
 use ninocut_schemas::{schema_for, validate_document, SchemaError};
 use serde_json::{json, Value};
@@ -137,6 +138,10 @@ fn fixture_scene() -> Scene {
         width: 3.0,
     });
     rect.effects.push(Effect::Blur { radius: 2.0 });
+    rect.track_matte = Some(TrackMatte::with_mode(
+        node_id("layer"),
+        TrackMatteMode::LumaInverted,
+    ));
     rect.plugin_effects.push(ninocut_scene::PluginEffect {
         plugin: "com.example.tint".to_string(),
         params: json!({"amount": 0.5}),
@@ -882,6 +887,55 @@ fn m23_invalid_scene_and_animation_fields_are_rejected() {
     extra_modifier_field["animations"]["rect"][0]["channels"][0]["modifiers"] =
         json!([{"type": "loop", "extra": 1}]);
     assert!(validate_document("scene", &extra_modifier_field).is_err());
+}
+
+#[test]
+fn m34_track_matte_documents_validate_and_reject_bad_fields() {
+    let document: Value = serde_json::from_str(
+        &fixture_scene().to_json().expect("scene JSON"),
+    )
+    .expect("scene value");
+    validate("scene", &document);
+    assert_eq!(
+        document["nodes"]["rect"]["track_matte"],
+        json!({"layer": "layer", "mode": "luma_inverted"})
+    );
+    for mode in ["alpha", "luma", "alpha_inverted", "luma_inverted"] {
+        let mut variant = document.clone();
+        variant["nodes"]["rect"]["track_matte"]["mode"] = json!(mode);
+        validate("scene", &variant);
+    }
+    for (label, matte) in [
+        ("unknown mode", json!({"layer": "layer", "mode": "screen"})),
+        ("missing layer", json!({"mode": "alpha"})),
+        ("missing mode", json!({"layer": "layer"})),
+        ("extra field", json!({"layer": "layer", "mode": "alpha", "extra": 1})),
+        ("bad layer id", json!({"layer": "../escape", "mode": "alpha"})),
+    ] {
+        let mut bad = document.clone();
+        bad["nodes"]["rect"]["track_matte"] = matte;
+        let error = validate_document("scene", &bad)
+            .expect_err(&format!("scene should reject track matte {label}"));
+        assert!(matches!(error, SchemaError::InvalidDocument { .. }));
+    }
+
+    let project: Value = serde_json::from_str(
+        &fixture_project().to_json_pretty().expect("project JSON"),
+    )
+    .expect("project value");
+    validate("project", &project);
+    let snapshot = fixture_scene().snapshot().expect("snapshot");
+    let checkpoint = json!({
+        "schema": schema_for("checkpoint").expect("checkpoint schema").id,
+        "id": "checkpoint-m34",
+        "label": "track matte",
+        "created": 1u64,
+        "snapshot": serde_json::from_str::<Value>(
+            &snapshot.to_json().expect("snapshot JSON")
+        )
+        .expect("snapshot value")
+    });
+    validate("checkpoint", &checkpoint);
 }
 
 #[test]

@@ -7,7 +7,8 @@ description: Build deterministic 2D motion graphics in NinoCut with native nodes
 
 Author native scene nodes for motion graphics: groups, rects, ellipses, vector
 paths, images, and text, with solid or linear/radial gradient fills and strokes,
-node masks, and HTML/CSS parse effects (`html_parse`: blur/shadow/glow/color-adjust,
+node masks, sibling track mattes (alpha/luma/inverted via `--track-matte`),
+and HTML/CSS parse effects (`html_parse`: blur/shadow/glow/color-adjust,
 not official plugin effects). Keep node IDs, mask IDs,
 clip IDs, and track IDs explicit and stable. For the complete CLI surface read
 the `editor-cli` skill, `docs/editor-cli.md`, and `docs/codecs.md`; discover
@@ -136,8 +137,8 @@ and `easing` is `{"type":"linear"}`, `{"type":"step"}`, or
 `{"type":"cubic_bezier","x1":..,"y1":..,"x2":..,"y2":..}`. Use
 `node import FILE [--parent ID] [--replace]` for complete Node JSON arrays or
 `{"nodes":[...]}` atomically, and `node query` to filter nodes by kind,
-parent/root, name substring, visibility, animated/masks/effects with
-bounds/effective state/text_metrics.
+parent/root, name substring, visibility, animated/masks/track-matte/effects
+with bounds/effective state/text_metrics.
 
 ### Keyframe rules
 
@@ -344,7 +345,7 @@ with deterministic IDs (inspect `animation clip list`). `duplicate` accepts
   `.jpg`/`.jpeg`, and `.webp` take exactly one frame and reject audio/
   mastering flags.
 - Use `--backend cpu` for byte-reference comparisons; `gpu`/`auto` now
-  support gradients/paths/masks/effects/blends/clips/groups over RGBA16F
+  support gradients/paths/masks/track mattes/effects/blends/clips/groups over RGBA16F
   without `gpu_cpu_fallback`, falling back only on explicit adapter limits/
   validation errors (fixed adapter/driver deterministic, ~6-8 code values from
   CPU).

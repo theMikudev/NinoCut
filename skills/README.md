@@ -103,7 +103,7 @@ ninocut session stop --id <ID> --json
   (all frames/timing on image nodes and timeline image clips), `--split N` for
   all render formats, render `--mastering` dynamic mastering, `audio compose`
   / `audio instruments` / `audio master` (music arranger `ninocut.music/v1` +
-  mastering), full 2D GPU parity (gradients/paths/masks/effects/blends/clips/
+  mastering), full 2D GPU parity (gradients/paths/masks/track mattes/effects/blends/clips/
   groups over RGBA16F without `gpu_cpu_fallback`; explicit fallback only adapter
   limits/errors), partial dirty-region effects support, 3D GPU parity
   (textures/lights/depth/skinning), `font import`/`font remove` user fonts,

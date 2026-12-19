@@ -26,9 +26,9 @@
 //!   marker elements with `data-unsupported`.
 //! - HTML node markup is never inlined, so scene-authored `<script>` can never
 //!   reach the export.
-//! - Strokes, native gradients, masks, blur/shadow/glow/color-adjust effects,
-//!   non-normal blend modes, and X/Y rotation have no faithful CSS mapping and
-//!   are not painted; diagnostics report each skipped feature.
+//! - Strokes, native gradients, masks, track mattes, blur/shadow/glow/color-adjust
+//!   effects, non-normal blend modes, and X/Y rotation have no faithful CSS
+//!   mapping and are not painted; diagnostics report each skipped feature.
 //! - Vector path nodes and video/HTML/3D markers keep only an inert geometry
 //!   marker element.
 
@@ -302,6 +302,11 @@ fn write_node(
     if !node.masks.is_empty() {
         diagnostics.push(format!(
             "node {id} has masks; the HTML/CSS export does not emit masks"
+        ));
+    }
+    if node.track_matte.is_some() {
+        diagnostics.push(format!(
+            "node {id} has a track matte; the HTML/CSS export does not emit track mattes"
         ));
     }
     if node.blend_mode != BlendMode::Normal {

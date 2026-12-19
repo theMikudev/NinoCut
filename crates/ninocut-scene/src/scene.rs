@@ -233,6 +233,42 @@ impl Scene {
             }
         }
 
+        for (id, node) in &self.nodes {
+            let Some(track_matte) = &node.track_matte else {
+                continue;
+            };
+            if &track_matte.layer == id {
+                return Err(SceneError::TrackMatteSelf { id: id.clone() });
+            }
+            let Some(matte_node) = self.nodes.get(&track_matte.layer) else {
+                return Err(SceneError::TrackMatteMissing {
+                    id: id.clone(),
+                    layer: track_matte.layer.clone(),
+                });
+            };
+            if matte_node.parent != node.parent {
+                return Err(SceneError::TrackMatteNotSibling {
+                    id: id.clone(),
+                    layer: track_matte.layer.clone(),
+                });
+            }
+        }
+
+        for start in self.nodes.keys() {
+            let mut visited = BTreeSet::new();
+            let mut current = Some(start.clone());
+            while let Some(candidate) = current {
+                if !visited.insert(candidate.clone()) {
+                    return Err(SceneError::TrackMatteCycle { id: candidate });
+                }
+                current = self
+                    .nodes
+                    .get(&candidate)
+                    .and_then(|node| node.track_matte.as_ref())
+                    .map(|track_matte| track_matte.layer.clone());
+            }
+        }
+
         for (node_id, clips) in &self.animations {
             if !self.nodes.contains_key(node_id) {
                 return Err(SceneError::MissingNode {
@@ -820,7 +856,7 @@ mod tests {
     use serde_json::json;
 
     use super::{Scene, SCENE_SCHEMA};
-    use crate::{AnchorMode, AssetUsage, Node, NodeKind, SceneError};
+    use crate::{AnchorMode, AssetUsage, Node, NodeKind, SceneError, TrackMatte, TrackMatteMode};
 
     fn id(value: &str) -> NodeId {
         NodeId::new(value).unwrap()
@@ -1543,5 +1579,123 @@ mod tests {
         let json = gradient.to_json().unwrap();
         assert!(json.contains("\"fill_gradient\""));
         assert_eq!(Scene::from_json(&json).unwrap(), gradient);
+    }
+
+    #[test]
+    fn track_mattes_round_trip_and_change_content_hash() {
+        let mut scene = tree_scene();
+        let base_json = scene.to_json().unwrap();
+        assert!(!base_json.contains("track_matte"));
+        let base_hash = scene.content_hash().unwrap();
+
+        let mut matte = Node::rect(id("matte"), Vec2::new(12.0, 12.0));
+        matte.parent = Some(id("root"));
+        scene.add_node(matte).unwrap();
+        scene
+            .update_node(&id("rect"), |node| {
+                node.track_matte = Some(TrackMatte::with_mode(
+                    id("matte"),
+                    TrackMatteMode::LumaInverted,
+                ));
+                Ok(())
+            })
+            .unwrap();
+        scene.validate().unwrap();
+        assert_ne!(scene.content_hash().unwrap(), base_hash);
+
+        let json = scene.to_json().unwrap();
+        assert!(json.contains("\"track_matte\""));
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            value["nodes"]["rect"]["track_matte"],
+            json!({ "layer": "matte", "mode": "luma_inverted" })
+        );
+        let back = Scene::from_json(&json).unwrap();
+        assert_eq!(back, scene);
+        assert_eq!(back.content_hash().unwrap(), scene.content_hash().unwrap());
+
+        let mut alpha = scene.clone();
+        alpha
+            .update_node(&id("rect"), |node| {
+                node.track_matte = Some(TrackMatte::new(id("matte")));
+                Ok(())
+            })
+            .unwrap();
+        assert_ne!(alpha.content_hash().unwrap(), scene.content_hash().unwrap());
+        let value: serde_json::Value = serde_json::from_str(&alpha.to_json().unwrap()).unwrap();
+        assert_eq!(value["nodes"]["rect"]["track_matte"]["mode"], "alpha");
+    }
+
+    #[test]
+    fn track_matte_references_reject_missing_self_non_sibling_and_cycles() {
+        let mut scene = tree_scene();
+        scene
+            .update_node(&id("rect"), |node| {
+                node.track_matte = Some(TrackMatte::new(id("missing")));
+                Ok(())
+            })
+            .unwrap();
+        assert!(matches!(
+            scene.validate(),
+            Err(SceneError::TrackMatteMissing { .. })
+        ));
+
+        let self_error = scene
+            .update_node(&id("rect"), |node| {
+                node.track_matte = Some(TrackMatte::new(id("rect")));
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(matches!(self_error, SceneError::TrackMatteSelf { .. }));
+
+        // child is not a sibling of rect (child.parent == rect).
+        scene
+            .update_node(&id("rect"), |node| {
+                node.track_matte = Some(TrackMatte::new(id("child")));
+                Ok(())
+            })
+            .unwrap();
+        assert!(matches!(
+            scene.validate(),
+            Err(SceneError::TrackMatteNotSibling { .. })
+        ));
+
+        let mut nested = tree_scene();
+        let mut target = Node::rect(id("target"), Vec2::new(10.0, 10.0));
+        target.parent = Some(id("root"));
+        let mut matte = Node::rect(id("matte"), Vec2::new(10.0, 10.0));
+        matte.parent = Some(id("root"));
+        nested.add_node(target).unwrap();
+        nested.add_node(matte).unwrap();
+        nested
+            .update_node(&id("target"), |node| {
+                node.track_matte = Some(TrackMatte::with_mode(
+                    id("matte"),
+                    TrackMatteMode::Luma,
+                ));
+                Ok(())
+            })
+            .unwrap();
+        nested.validate().unwrap();
+
+        let mut chain = nested.clone();
+        chain
+            .update_node(&id("matte"), |node| {
+                node.track_matte = Some(TrackMatte::new(id("rect")));
+                Ok(())
+            })
+            .unwrap();
+        chain.validate().unwrap();
+
+        chain
+            .update_node(&id("rect"), |node| {
+                node.track_matte = Some(TrackMatte::new(id("target")));
+                Ok(())
+            })
+            .unwrap();
+        assert!(matches!(
+            chain.validate(),
+            Err(SceneError::TrackMatteCycle { .. })
+        ));
     }
 }

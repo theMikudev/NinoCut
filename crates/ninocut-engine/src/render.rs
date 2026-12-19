@@ -10,9 +10,9 @@ use ninocut_core::{
 use ninocut_render::display::{
     Affine, DisplayList, FillRule as RenderFillRule, Gradient as RenderGradient,
     GradientGeometry, GradientShape, GradientStop as RenderGradientStop, Layer, LayerEffect,
-    LayerMask, LayerPluginEffect, MaskCombine, MaskShape as RenderMaskShape, Paint as RenderPaint,
-    PathContour as RenderPathContour, PathShape as RenderPathShape,
-    RadialShape as RenderRadialShape, StrokeShape,
+    LayerMask, LayerMatte, LayerPluginEffect, MaskCombine, MaskShape as RenderMaskShape,
+    MatteMode as RenderMatteMode, Paint as RenderPaint, PathContour as RenderPathContour,
+    PathShape as RenderPathShape, RadialShape as RenderRadialShape, StrokeShape,
 };
 use ninocut_render::{
     blur_reach_pixels, quantize_shadow_offset, Backend, Frame, PixelRect, PluginEffectHost,
@@ -21,7 +21,7 @@ use ninocut_render::{
 use ninocut_scene::{
     flatten_path, AnchorMode, CornerRadii, Effect, Gradient as SceneGradient,
     GradientKind as SceneGradientKind, ImageFit, Mask, MaskMode, Node, NodeKind, PathFillRule,
-    PluginEffect, RadialShape as SceneRadialShape, Scene, TextBoxSize,
+    PluginEffect, RadialShape as SceneRadialShape, Scene, TextBoxSize, TrackMatteMode,
 };
 use ninocut_text::{
     FontBook, FontStyle, FontWeight, PreparedText, TextAlign as TextCrateAlign, TextError,
@@ -991,9 +991,10 @@ pub fn scene_has_enabled_plugin_effects(scene: &Scene) -> bool {
 /// content bounds by their exact target-pixel kernel reach (blur/glow/color
 /// adjust and the quantized shadow offset union); enabled plugin effects
 /// expand the bounds by their padding reach; masks and clips only remove
-/// painted pixels and never expand bounds. HTML nodes without materialized
-/// children and unsized 3D meshes return the whole target rectangle because
-/// their painted extent is not known without rasterizing.
+/// painted pixels and never expand bounds. For a node with a track matte the
+/// result is the union of the target and direct matte layer bounds. HTML nodes
+/// without materialized children and unsized 3D meshes return the whole target
+/// rectangle because their painted extent is not known without rasterizing.
 ///
 /// This is a conservative helper for [`SceneRenderer::render_dirty`]: the
 /// dirty rectangle should be the union of the bounds before and after a
@@ -1024,7 +1025,23 @@ pub fn node_world_bounds(
     let Some(parent_affine) = ancestor_affine(scene, node, root_affine) else {
         return Ok(None);
     };
-    Ok(node_bounds(scene, node, parent_affine, width, height))
+    let mut bounds = node_bounds(scene, node, parent_affine, width, height);
+    if let Some(track_matte) = scene
+        .node(node)
+        .and_then(|found| found.track_matte.as_ref())
+    {
+        let matte_affine = ancestor_affine(scene, &track_matte.layer, root_affine)
+            .unwrap_or(parent_affine);
+        if let Some(matte_bounds) =
+            node_bounds(scene, &track_matte.layer, matte_affine, width, height)
+        {
+            bounds = Some(match bounds {
+                Some(current) => current.union(matte_bounds),
+                None => matte_bounds,
+            });
+        }
+    }
+    Ok(bounds)
 }
 
 /// Union of [`node_world_bounds`] for several nodes, clamped to integer
@@ -1036,6 +1053,9 @@ pub fn node_world_bounds(
 /// Effect kernel reach (blur/glow/shadow spread) is included by
 /// [`node_world_bounds`]; masks, clips, and groups are pointwise or
 /// bounded-content operations and never add pixels outside node content.
+/// Track mattes are closed transitively over the undirected scene dependency
+/// graph: dirtying a target includes its matte bounds, and dirtying a matte
+/// includes dependent target bounds.
 pub fn dirty_rect_for_nodes(
     scene: &Scene,
     nodes: &[NodeId],
@@ -1045,8 +1065,26 @@ pub fn dirty_rect_for_nodes(
     if width == 0 || height == 0 {
         return Err(EngineError::invalid("render size must be positive"));
     }
+    let mut affected: BTreeSet<NodeId> = nodes.iter().cloned().collect();
+    loop {
+        let mut added = false;
+        for node in scene.nodes() {
+            let Some(track_matte) = &node.track_matte else {
+                continue;
+            };
+            if affected.contains(&node.id) && affected.insert(track_matte.layer.clone()) {
+                added = true;
+            }
+            if affected.contains(&track_matte.layer) && affected.insert(node.id.clone()) {
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
     let mut union: Option<Rect> = None;
-    for node in nodes {
+    for node in &affected {
         if let Some(bounds) = node_world_bounds(scene, node, width, height)? {
             union = Some(match union {
                 Some(current) => current.union(bounds),
@@ -1344,6 +1382,36 @@ fn visit(
         return;
     }
 
+    let layer_matte = node.track_matte.as_ref().map(|track_matte| {
+        let target_width = display.target.width;
+        let target_height = display.target.height;
+        let frame_index = display.frame_index;
+        let mut matte_display = DisplayList::new(target_width, target_height)
+            .with_frame_index(frame_index);
+        let mut matte_warnings = Vec::new();
+        visit(
+            scene,
+            assets,
+            &track_matte.layer,
+            parent_affine,
+            1.0,
+            true,
+            time,
+            samples,
+            text_renderer,
+            html_cache,
+            html_states,
+            gpu3d,
+            use_gpu_3d,
+            &mut matte_display,
+            &mut matte_warnings,
+        );
+        LayerMatte::new(
+            render_matte_mode(track_matte.mode),
+            matte_display.layers,
+        )
+    });
+
     let mut prepared_text: Option<MeasuredSceneText> = None;
     let local_bounds = if matches!(&node.kind, NodeKind::Text { .. }) {
         let mut text = lock_text(text_renderer);
@@ -1381,7 +1449,16 @@ fn visit(
     } else {
         Vec::new()
     };
-    let wrap_subtree = (!layer_masks.is_empty() || !wrapper_plugin_effects.is_empty()) && has_children;
+    let subtree_matte = has_children && layer_matte.is_some();
+    let direct_matte = if has_children {
+        None
+    } else {
+        layer_matte.clone()
+    };
+    let wrap_subtree = (!layer_masks.is_empty()
+        || !wrapper_plugin_effects.is_empty()
+        || subtree_matte)
+        && has_children;
     let node_masks: &[LayerMask] = if wrap_subtree { &[] } else { &layer_masks };
     let mask_start = wrap_subtree.then(|| display.layers.len());
 
@@ -1405,6 +1482,7 @@ fn visit(
                 effects,
                 plugin_effects.clone(),
                 node_masks,
+                direct_matte.clone(),
                 warnings,
             );
         }
@@ -1422,6 +1500,7 @@ fn visit(
                 effects,
                 plugin_effects.clone(),
                 node_masks,
+                direct_matte.clone(),
                 warnings,
             );
         }
@@ -1510,6 +1589,7 @@ fn visit(
                     effects,
                     plugin_effects.clone(),
                     node_masks,
+                    direct_matte.clone(),
                     layers,
                 );
             }
@@ -1540,6 +1620,7 @@ fn visit(
                     effects,
                     plugin_effects.clone(),
                     node_masks,
+                    direct_matte.clone(),
                     vec![layer],
                 );
             }
@@ -1587,6 +1668,7 @@ fn visit(
                                 effects,
                                 plugin_effects.clone(),
                                 node_masks,
+                                direct_matte.clone(),
                                 vec![layer],
                             );
                         }
@@ -1632,6 +1714,7 @@ fn visit(
                         effects,
                         plugin_effects.clone(),
                         node_masks,
+                        direct_matte.clone(),
                         vec![layer],
                     );
                 }
@@ -1650,7 +1733,8 @@ fn visit(
                 let start = display.layers.len();
                 let needs_group = !effects.is_empty()
                     || !plugin_effects.is_empty()
-                    || !node_masks.is_empty();
+                    || !node_masks.is_empty()
+                    || direct_matte.is_some();
                 // With effects or masks the layers are rendered into a group
                 // and the group's opacity is applied once at composite time.
                 let opacity = if needs_group {
@@ -1672,14 +1756,16 @@ fn visit(
                 );
                 if needs_group && display.layers.len() > start {
                     let inner = display.layers.split_off(start);
-                    display.push(
-                        Layer::group(id.clone(), inner)
-                            .with_opacity(effective_opacity)
-                            .with_blend(node.blend_mode)
-                            .with_effects(effects)
-                            .with_plugin_effects(plugin_effects.clone())
-                            .with_masks(node_masks.to_vec()),
-                    );
+                    let mut group = Layer::group(id.clone(), inner)
+                        .with_opacity(effective_opacity)
+                        .with_blend(node.blend_mode)
+                        .with_effects(effects)
+                        .with_plugin_effects(plugin_effects.clone())
+                        .with_masks(node_masks.to_vec());
+                    if let Some(matte) = direct_matte.clone() {
+                        group = group.with_matte(matte);
+                    }
+                    display.push(group);
                 }
             } else {
                 warn_container_effects(&animated_effects, id, warnings);
@@ -1802,6 +1888,7 @@ fn visit(
                                     effects,
                                     plugin_effects.clone(),
                                     node_masks,
+                                    direct_matte.clone(),
                                     vec![layer],
                                 );
                             }
@@ -1853,13 +1940,24 @@ fn visit(
     if let Some(start) = mask_start {
         if display.layers.len() > start {
             let inner = display.layers.split_off(start);
-            display.push(
-                Layer::group(id.clone(), inner)
-                    .with_opacity(1.0)
-                    .with_plugin_effects(wrapper_plugin_effects)
-                    .with_masks(layer_masks),
-            );
+            let mut group = Layer::group(id.clone(), inner)
+                .with_opacity(1.0)
+                .with_plugin_effects(wrapper_plugin_effects)
+                .with_masks(layer_masks);
+            if let Some(matte) = layer_matte {
+                group = group.with_matte(matte);
+            }
+            display.push(group);
         }
+    }
+}
+
+fn render_matte_mode(mode: TrackMatteMode) -> RenderMatteMode {
+    match mode {
+        TrackMatteMode::Alpha => RenderMatteMode::Alpha,
+        TrackMatteMode::Luma => RenderMatteMode::Luma,
+        TrackMatteMode::AlphaInverted => RenderMatteMode::AlphaInverted,
+        TrackMatteMode::LumaInverted => RenderMatteMode::LumaInverted,
     }
 }
 
@@ -2605,20 +2703,23 @@ fn push_layers(
     effects: Vec<LayerEffect>,
     plugin_effects: Vec<LayerPluginEffect>,
     masks: &[LayerMask],
+    matte: Option<LayerMatte>,
     layers: Vec<Layer>,
 ) {
     if layers.is_empty() {
         return;
     }
     if effects.is_empty() && plugin_effects.is_empty() && layers.len() == 1 {
-        if let Some(layer) = layers.into_iter().next() {
-            display.push(
-                layer
-                    .with_affine(world)
-                    .with_opacity(opacity)
-                    .with_blend(blend)
-                    .with_masks(masks.to_vec()),
-            );
+        if let Some(mut layer) = layers.into_iter().next() {
+            layer = layer
+                .with_affine(world)
+                .with_opacity(opacity)
+                .with_blend(blend)
+                .with_masks(masks.to_vec());
+            if let Some(matte) = matte {
+                layer = layer.with_matte(matte);
+            }
+            display.push(layer);
         }
         return;
     }
@@ -2629,14 +2730,16 @@ fn push_layers(
         .into_iter()
         .map(|layer| layer.with_affine(world))
         .collect();
-    display.push(
-        Layer::group(id.clone(), inner)
-            .with_opacity(opacity)
-            .with_blend(blend)
-            .with_effects(effects)
-            .with_plugin_effects(plugin_effects)
-            .with_masks(masks.to_vec()),
-    );
+    let mut group = Layer::group(id.clone(), inner)
+        .with_opacity(opacity)
+        .with_blend(blend)
+        .with_effects(effects)
+        .with_plugin_effects(plugin_effects)
+        .with_masks(masks.to_vec());
+    if let Some(matte) = matte {
+        group = group.with_matte(matte);
+    }
+    display.push(group);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2652,6 +2755,7 @@ fn push_shape(
     effects: Vec<LayerEffect>,
     plugin_effects: Vec<LayerPluginEffect>,
     masks: &[LayerMask],
+    matte: Option<LayerMatte>,
     warnings: &mut Vec<RenderWarning>,
 ) {
     if !(bounds.width > 0.0) || !(bounds.height > 0.0) {
@@ -2720,6 +2824,7 @@ fn push_shape(
         effects,
         plugin_effects,
         masks,
+        matte,
         layers,
     );
 }
@@ -6387,5 +6492,303 @@ mod tests {
             params[1],
             serde_json::json!({"quad": [0.5, 0.25, -0.125, 2.0], "keep": true})
         );
+    }
+
+    #[test]
+    fn track_matte_clips_target_keeps_matte_sibling_and_supports_nested_modes() {
+        use ninocut_scene::{TrackMatte, TrackMatteMode};
+
+        let mut scene = Scene::new(32.0, 40.0, black()).unwrap();
+        let matte_id = NodeId::new("matte").unwrap();
+        let mut matte = Node::rect(matte_id.clone(), Vec2::new(16.0, 40.0));
+        matte.material.fill = Some(Color::WHITE);
+        matte.transform.position = Vec3::new(0.0, -4.0, 0.0);
+        scene.add_node(matte).unwrap();
+        let target_id = NodeId::new("target").unwrap();
+        let mut target = Node::rect(target_id.clone(), Vec2::new(24.0, 32.0));
+        target.material.fill = Some(red());
+        target.track_matte = Some(TrackMatte::new(matte_id));
+        scene.add_node(target).unwrap();
+        scene.validate().unwrap();
+
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(rendered.frame.pixel(8, 16), Some([255, 0, 0, 255]));
+        assert_eq!(rendered.frame.pixel(20, 16), Some([0, 0, 0, 255]));
+        // The matte layer is a normal sibling and stays visible outside the target.
+        assert_eq!(rendered.frame.pixel(8, 34), Some([255, 255, 255, 255]));
+
+        // Nested same-scope sibling reference inside a transformed group.
+        let mut nested = Scene::new(32.0, 16.0, black()).unwrap();
+        let group_id = NodeId::new("scope").unwrap();
+        let mut group = Node::group(group_id.clone());
+        group.transform.position = Vec3::new(4.0, 0.0, 0.0);
+        nested.add_node(group).unwrap();
+        let nested_matte_id = NodeId::new("scope-matte").unwrap();
+        let mut nested_matte = Node::rect(nested_matte_id.clone(), Vec2::new(6.0, 16.0));
+        nested_matte.material.fill = Some(Color::WHITE);
+        nested_matte.parent = Some(group_id.clone());
+        nested.add_node(nested_matte).unwrap();
+        let nested_target_id = NodeId::new("scope-target").unwrap();
+        let mut nested_target = Node::rect(nested_target_id.clone(), Vec2::new(12.0, 16.0));
+        nested_target.material.fill = Some(red());
+        nested_target.parent = Some(group_id);
+        nested_target.track_matte = Some(TrackMatte::with_mode(
+            nested_matte_id,
+            TrackMatteMode::LumaInverted,
+        ));
+        nested.add_node(nested_target).unwrap();
+        nested.validate().unwrap();
+
+        let frame = renderer()
+            .render(&nested, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(frame.frame.pixel(6, 8), Some([255, 255, 255, 255]));
+        assert_eq!(frame.frame.pixel(12, 8), Some([255, 0, 0, 255]));
+        assert_eq!(frame.frame.pixel(2, 8), Some([0, 0, 0, 255]));
+        assert_eq!(frame.frame.pixel(20, 8), Some([0, 0, 0, 255]));
+    }
+
+    #[test]
+    fn track_matte_composes_with_masks_effects_opacity_and_invalidates_cache() {
+        use ninocut_scene::{
+            Effect, Mask, MaskId, MaskShape, TrackMatte, TrackMatteMode,
+        };
+
+        let mut scene = Scene::new(16.0, 16.0, Color::TRANSPARENT).unwrap();
+        let matte_id = NodeId::new("matte").unwrap();
+        let mut matte = Node::rect(matte_id.clone(), Vec2::new(16.0, 16.0));
+        matte.material.fill = Some(Color::WHITE);
+        matte.opacity = 0.5;
+        matte.masks.push(Mask::new(
+            MaskId::new("left").unwrap(),
+            MaskShape::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 8.0,
+                height: 16.0,
+                corner_radius: 0.0,
+            },
+        ));
+        scene.add_node(matte).unwrap();
+        let target_id = NodeId::new("target").unwrap();
+        let mut target = Node::rect(target_id.clone(), Vec2::new(16.0, 16.0));
+        target.material.fill = Some(red());
+        target.opacity = 0.5;
+        target.track_matte = Some(TrackMatte::new(matte_id.clone()));
+        scene.add_node(target).unwrap();
+        scene.validate().unwrap();
+
+        let renderer = renderer();
+        let first = renderer
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        let left_alpha = first.frame.pixel(4, 8).unwrap()[3];
+        assert!(
+            (60..=66).contains(&left_alpha),
+            "masked/opacity matte alpha {left_alpha}"
+        );
+        assert_eq!(first.frame.pixel(12, 8).unwrap()[3], 0);
+
+        scene
+            .update_node(&target_id, |node| {
+                node.track_matte = Some(TrackMatte::with_mode(
+                    matte_id.clone(),
+                    TrackMatteMode::AlphaInverted,
+                ));
+                Ok(())
+            })
+            .unwrap();
+        let second = renderer
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(second.frame.pixel(4, 8).unwrap()[3], 0);
+        let right_alpha = second.frame.pixel(12, 8).unwrap()[3];
+        assert!(
+            (124..=130).contains(&right_alpha),
+            "inverted target opacity alpha {right_alpha}"
+        );
+        assert_ne!(first.frame.pixels(), second.frame.pixels());
+
+        // Native effects on the matte layer are rendered before coverage extraction.
+        let mut blurred = Scene::new(32.0, 32.0, black()).unwrap();
+        let blur_matte_id = NodeId::new("blur-matte").unwrap();
+        let mut blur_matte = Node::rect(blur_matte_id.clone(), Vec2::new(8.0, 32.0));
+        blur_matte.material.fill = Some(Color::WHITE);
+        blur_matte.transform.position = Vec3::new(12.0, 0.0, 0.0);
+        blur_matte.effects.push(Effect::Blur { radius: 3.0 });
+        blurred.add_node(blur_matte).unwrap();
+        let blur_target_id = NodeId::new("blur-target").unwrap();
+        let mut blur_target = Node::rect(blur_target_id.clone(), Vec2::new(32.0, 32.0));
+        blur_target.material.fill = Some(red());
+        blur_target.track_matte = Some(TrackMatte::new(blur_matte_id));
+        blurred.add_node(blur_target).unwrap();
+        let frame = renderer
+            .render(&blurred, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert!(frame.frame.pixel(10, 16).unwrap()[0] > 0);
+        assert_eq!(frame.frame.pixel(2, 16), Some([0, 0, 0, 255]));
+        assert_eq!(frame.frame.pixel(16, 16), Some([255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn track_matte_hidden_chains_dirty_bounds_and_partial_renders_are_deterministic() {
+        use ninocut_scene::{TrackMatte, TrackMatteMode};
+
+        let mut scene = Scene::new(8.0, 8.0, Color::TRANSPARENT).unwrap();
+        let matte_id = NodeId::new("matte").unwrap();
+        let mut matte = Node::rect(matte_id.clone(), Vec2::new(8.0, 8.0));
+        matte.material.fill = Some(Color::WHITE);
+        matte.visible = false;
+        scene.add_node(matte).unwrap();
+        let target_id = NodeId::new("target").unwrap();
+        let mut target = Node::rect(target_id.clone(), Vec2::new(8.0, 8.0));
+        target.material.fill = Some(red());
+        target.track_matte = Some(TrackMatte::new(matte_id.clone()));
+        scene.add_node(target).unwrap();
+        scene.validate().unwrap();
+        let hidden_alpha = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(hidden_alpha.frame.pixel(4, 4).unwrap()[3], 0);
+        scene
+            .update_node(&target_id, |node| {
+                node.track_matte = Some(TrackMatte::with_mode(
+                    matte_id.clone(),
+                    TrackMatteMode::AlphaInverted,
+                ));
+                Ok(())
+            })
+            .unwrap();
+        let inverted = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(inverted.frame.pixel(4, 4), Some([255, 0, 0, 255]));
+
+        // Acyclic chains are valid: B is matted by C, and A is matted by B.
+        let mut chain = Scene::new(8.0, 8.0, black()).unwrap();
+        let c_id = NodeId::new("c").unwrap();
+        let mut c = Node::rect(c_id.clone(), Vec2::new(4.0, 8.0));
+        c.material.fill = Some(Color::WHITE);
+        chain.add_node(c).unwrap();
+        let b_id = NodeId::new("b").unwrap();
+        let mut b = Node::rect(b_id.clone(), Vec2::new(8.0, 8.0));
+        b.material.fill = Some(red());
+        b.track_matte = Some(TrackMatte::new(c_id));
+        chain.add_node(b).unwrap();
+        let a_id = NodeId::new("a").unwrap();
+        let mut a = Node::rect(a_id.clone(), Vec2::new(8.0, 8.0));
+        a.material.fill = Some(Color::from_srgba8(0, 0, 255, 255));
+        a.track_matte = Some(TrackMatte::new(b_id));
+        chain.add_node(a).unwrap();
+        chain.validate().unwrap();
+        let chain_frame = renderer()
+            .render(&chain, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(chain_frame.frame.pixel(2, 4), Some([0, 0, 255, 255]));
+        assert_eq!(chain_frame.frame.pixel(6, 4), Some([0, 0, 0, 255]));
+        assert_eq!(
+            chain_frame.frame.pixels(),
+            renderer()
+                .render(&chain, &AssetMap::new(), 0, rate(), RenderOptions::default())
+                .unwrap()
+                .frame
+                .pixels()
+        );
+
+        // Dirty and bounds calculations union target and matte layers in both directions.
+        let mut bounds_scene = Scene::new(100.0, 100.0, black()).unwrap();
+        let shape_matte_id = NodeId::new("shape-matte").unwrap();
+        let mut shape_matte = Node::rect(shape_matte_id.clone(), Vec2::new(20.0, 10.0));
+        shape_matte.material.fill = Some(Color::WHITE);
+        shape_matte.transform.position = Vec3::new(20.0, 20.0, 0.0);
+        bounds_scene.add_node(shape_matte).unwrap();
+        let shape_target_id = NodeId::new("shape-target").unwrap();
+        let mut shape_target = Node::rect(shape_target_id.clone(), Vec2::new(20.0, 20.0));
+        shape_target.material.fill = Some(red());
+        shape_target.transform.position = Vec3::new(10.0, 10.0, 0.0);
+        shape_target.track_matte = Some(TrackMatte::new(shape_matte_id.clone()));
+        bounds_scene.add_node(shape_target).unwrap();
+        bounds_scene.validate().unwrap();
+
+        let target_bounds = node_world_bounds(&bounds_scene, &shape_target_id, 100, 100)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (
+                target_bounds.x,
+                target_bounds.y,
+                target_bounds.width,
+                target_bounds.height
+            ),
+            (10.0, 10.0, 30.0, 20.0)
+        );
+        let target_dirty = dirty_rect_for_nodes(&bounds_scene, &[shape_target_id.clone()], 100, 100)
+            .unwrap()
+            .unwrap();
+        let matte_dirty = dirty_rect_for_nodes(&bounds_scene, &[shape_matte_id.clone()], 100, 100)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (
+                target_dirty.x,
+                target_dirty.y,
+                target_dirty.width,
+                target_dirty.height
+            ),
+            (10.0, 10.0, 30.0, 20.0)
+        );
+        assert_eq!(
+            (
+                matte_dirty.x,
+                matte_dirty.y,
+                matte_dirty.width,
+                matte_dirty.height
+            ),
+            (10.0, 10.0, 30.0, 20.0)
+        );
+
+        let renderer = renderer();
+        let first = renderer
+            .render(&bounds_scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(first.frame.pixel(35, 25), Some([255, 255, 255, 255]));
+        assert_eq!(first.frame.pixel(25, 25), Some([255, 0, 0, 255]));
+        bounds_scene
+            .update_node(&shape_matte_id, |node| {
+                node.transform.position = Vec3::new(10.0, 10.0, 0.0);
+                Ok(())
+            })
+            .unwrap();
+        bounds_scene.validate().unwrap();
+        let new_bounds = dirty_rect_for_nodes(&bounds_scene, &[shape_matte_id.clone()], 100, 100)
+            .unwrap()
+            .unwrap();
+        let dirty = Rect::new(
+            target_dirty.x.min(new_bounds.x),
+            target_dirty.y.min(new_bounds.y),
+            target_dirty.right().max(new_bounds.right()) - target_dirty.x.min(new_bounds.x),
+            target_dirty.bottom().max(new_bounds.bottom()) - target_dirty.y.min(new_bounds.y),
+        );
+        let full = renderer
+            .render(&bounds_scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        assert_eq!(full.frame.pixel(35, 25), Some([0, 0, 0, 255]));
+        assert_eq!(full.frame.pixel(15, 15), Some([255, 0, 0, 255]));
+        let dirty_frame = renderer
+            .render_dirty(
+                &bounds_scene,
+                &AssetMap::new(),
+                &crate::HtmlStates::new(),
+                0,
+                rate(),
+                RenderOptions::default(),
+                &first.frame,
+                dirty,
+            )
+            .unwrap();
+        assert_eq!(dirty_frame.frame.pixels(), full.frame.pixels());
+        assert_eq!(dirty_frame.backend, Backend::Cpu);
     }
 }

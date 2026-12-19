@@ -10,6 +10,7 @@ use crate::asset::AssetUsage;
 use crate::gradient::{Gradient, StrokeGradient};
 use crate::mask::{Mask, MAX_MASKS_PER_NODE};
 use crate::path::{flatten_path, validate_path, PathCommand, PathFillRule};
+use crate::track_matte::TrackMatte;
 use crate::validate;
 use crate::SceneError;
 
@@ -916,6 +917,9 @@ pub struct Node {
     /// Optional node masks in node-local coordinates; omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub masks: Vec<Mask>,
+    /// Optional sibling track matte; omitted when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_matte: Option<TrackMatte>,
     /// Anchor semantics for this node; omitted in JSON when legacy.
     #[serde(default, skip_serializing_if = "AnchorMode::is_legacy")]
     pub anchor_mode: AnchorMode,
@@ -947,6 +951,7 @@ impl Node {
             effects: Vec::new(),
             plugin_effects: Vec::new(),
             masks: Vec::new(),
+            track_matte: None,
             anchor_mode: AnchorMode::Legacy,
             kind,
         }
@@ -1055,6 +1060,9 @@ impl Node {
                 });
             }
             mask.validate(&self.id)?;
+        }
+        if let Some(track_matte) = &self.track_matte {
+            track_matte.validate(&self.id)?;
         }
         self.kind.validate(&self.id)
     }

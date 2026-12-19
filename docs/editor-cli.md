@@ -546,6 +546,55 @@ winding would otherwise fill holes.
 - `node show` exposes top-level `masks` plus the full `node.masks`, and
   `node bounds` reports `mask_count`.
 
+### Track mattes
+
+Every node may carry an optional additive `track_matte` object (omitted from
+JSON when absent):
+
+```json
+"track_matte": { "layer": "matte-layer", "mode": "alpha" }
+```
+
+- Modes: `alpha` (default), `luma`, `alpha_inverted` (CLI also accepts
+  `alpha-inverted`), `luma_inverted` (`luma-inverted`).
+- `layer` must be a sibling node in the same parent scope (roots share the
+  null parent scope). Scene validation rejects unknown (`track_matte_missing`),
+  self (`track_matte_self`), non-sibling (`track_matte_not_sibling`), and
+  cyclic (`track_matte_cycle`) references; acyclic matte chains are valid.
+- `node create` and `node update` (visible alias `node set`) accept
+  `--track-matte LAYER_ID[:MODE]` (mode defaults to `alpha`) and
+  `--clear-track-matte`. The two flags conflict; an unknown mode returns
+  `invalid_argument`. Scene validation errors map to `not_found` (missing)
+  or `invalid_state` (self/non-sibling/cycle) in the CLI error envelope and
+  never persist a partial edit. Delete and duplicate also validate, and
+  duplicating a subtree remaps matte references that point inside the copied
+  subtree.
+- Rendering order: target content -> target masks -> track matte coverage ->
+  target native effects -> target plugin effects -> target opacity/blend/clip
+  composite. The target's node+children are wrapped and matted together when
+  the target has children. The matte layer is rendered standalone in the same
+  parent coordinate space/world transform on a transparent buffer with its own
+  transform, opacity, masks, effects, and matte chain (ancestor group opacity
+  is applied once to the target subtree); it stays a normal sibling layer in
+  paint order unless hidden. A hidden/empty matte gives zero coverage
+  (inverted modes give full coverage).
+- Coverage is evaluated in linear straight-alpha working space: `alpha` uses
+  `clamp(a, 0, 1)`; `luma` uses
+  `clamp(clamp(0.2126*r + 0.7152*g + 0.0722*b, 0, 1) * clamp(a, 0, 1), 0, 1)`;
+  inverted modes use `clamp(1 - coverage, 0, 1)`.
+- CPU and GPU both implement matte coverage natively (`fs_matte`, no
+  `gpu_cpu_fallback`); GPU matches CPU within the existing ~6-8 code value
+  tolerance and region renders match the full GPU crop on a fixed adapter.
+  Track matte content participates in the scene content hash/frame cache key.
+- `node show` exposes top-level `track_matte` (plus full `node.track_matte` and
+  `bounds.track_matte`), `node bounds` reports `track_matte`, and `node query`
+  returns `has_track_matte` + `track_matte` and accepts
+  `--has-track-matte BOOL`. Dirty bounds union a target with its matte and
+  close transitively over matte dependencies in both directions.
+- HTML frame export per-node tiles and legacy `project export-html` do not
+  evaluate track matte semantics; use pixel rendering for byte-reference
+  parity.
+
 ### Node effects
 
 `node effect add NODE --type <blur|shadow|color_adjust|glow> [fields]`
@@ -741,14 +790,15 @@ Limits and behavior:
 
 ### Other node commands
 
-- `node list` — deterministic pre-order with full node objects (masks,
-  material gradients, path commands, effects, plugin effects).
+- `node list` - deterministic pre-order with full node objects (masks,
+  track_matte, material gradients, path commands, effects, plugin effects).
 - `node query [--kind KIND] [--parent ID|--root] [--name-contains TEXT]
   [--visible BOOL] [--animated BOOL] [--has-masks BOOL]
-  [--has-effects BOOL] [--frame N --fps RATE]` — deterministic preorder query
-  list filtered by kind, parent/root, name substring, effective visibility,
-  animated channels/clips, masks, or effects (built-in `effects` or
-  `plugin_effects`). With `--frame`/`--fps` results
+  [--has-track-matte BOOL] [--has-effects BOOL] [--frame N --fps RATE]` -
+  deterministic preorder query list filtered by kind, parent/root, name
+  substring, effective visibility, animated channels/clips, masks, track
+  mattes, or effects (built-in `effects` or `plugin_effects`). With
+  `--frame`/`--fps` results
   report sampled bounds/effective state at that frame; text nodes include
   measured `text_metrics`. Use this to plan edits instead of filtering
   `node list` manually.
@@ -758,14 +808,14 @@ Limits and behavior:
   existing node. Existing node IDs are rejected unless `--replace` is given;
   the whole document is validated before anything is saved. Use the exact
   full node objects from `node show`/`node list`/scene JSON.
-- `node show ID [--frame N] [--fps RATE]` — full node (including
-  `masks`, `effects`, and `plugin_effects`), top-level `masks`, bounds,
-  effective values, and when a frame is given, sampled animation values at
-  that frame.
-- `node bounds ID [--frame N] [--fps RATE]` — measured/animated
+- `node show ID [--frame N] [--fps RATE]` - full node (including
+  `masks`, `track_matte`, `effects`, and `plugin_effects`), top-level `masks`
+  and `track_matte`, bounds, effective values, and when a frame is given,
+  sampled animation values at that frame.
+- `node bounds ID [--frame N] [--fps RATE]` - measured/animated
   `local_bounds`, `world_bounds`, `visible_world_bounds`, `anchor_mode`,
-  visibility/effective visibility, opacity/effective opacity, ancestors, and
-  mask count. `--fps` defaults to project fps.
+  visibility/effective visibility, opacity/effective opacity, ancestors,
+  mask count, and `track_matte`. `--fps` defaults to project fps.
 - `node tree [--node ID]` — nested `{id,name,kind,parent,children,...}`.
 - `node delete ID` — removes the node and descendants; returns removed IDs.
 - `node duplicate ID --new-id NEW_ID` — deep-copies subtree and its clips.
@@ -1624,13 +1674,14 @@ to workers. Split metadata (`split_jobs`, `split_chunks`, `split_workers`,
 `split_devices`) is in the response.
 
 **Backends**: CPU is the deterministic reference and handles the complete 2D
-display list (gradients, paths, masks, effects, blends, clips, groups, text
-layering, HTML, timeline audio, and per-node WASM plugin effects). The GPU
-backend uses wgpu over linear
+display list (gradients, paths, masks, track mattes, effects, blends, clips,
+groups, text layering, HTML, timeline audio, and per-node WASM plugin effects).
+The GPU backend uses wgpu over linear
 `RGBA16F` working textures with a final sRGB conversion and supports
-gradients, paths, masks, blur/shadow/glow/color adjust effects (including
-nested masks/groups/effects), non-normal blend modes, clips, groups, opacity,
-images, and per-node WASM plugin effects without `gpu_cpu_fallback`; text
+gradients, paths, masks, track mattes (alpha/luma/inverted via `fs_matte`),
+blur/shadow/glow/color adjust effects (including nested masks/groups/effects),
+non-normal blend modes, clips, groups, opacity, images, and per-node WASM
+plugin effects without `gpu_cpu_fallback`; text
 glyph rasterization is done on the CPU into an image layer that the GPU
 composites. For node plugin effects, the GPU renderer reads back only the
 current layer's bounded scratch region to the shared sRGB premultiplied RGBA8

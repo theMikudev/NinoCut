@@ -43,8 +43,8 @@ use ninocut_core::{BlendMode, Color, Rect, Transform, Vec2};
 
 use crate::display::{
     Affine, DisplayList, FillRule, Gradient, GradientShape, GradientStop, Layer, LayerContent,
-    LayerEffect, LayerMask, LayerPluginEffect, MaskCombine, MaskShape, Paint, PathShape,
-    StrokeShape,
+    LayerEffect, LayerMask, LayerPluginEffect, MaskCombine, MaskShape, MatteMode, Paint,
+    PathShape, StrokeShape,
 };
 use crate::{
     plugin_effect_padding_pixels, Frame, PixelRect, PluginEffectContext, PluginEffectHost,
@@ -579,10 +579,14 @@ fn paint_layer(
         && layer.effects.is_empty()
         && layer.plugin_effects.is_empty()
         && layer.masks.is_empty()
+        && layer.matte.is_none()
         && layer.clip.is_none()
         && layer.blend == BlendMode::Normal
         && (layer.opacity - 1.0).abs() <= 1.0e-4;
-    let offscreen = has_effects || !layer.masks.is_empty() || (is_group && !flatten);
+    let offscreen = has_effects
+        || !layer.masks.is_empty()
+        || layer.matte.is_some()
+        || (is_group && !flatten);
     if !offscreen {
         match &layer.content {
             LayerContent::Group(children) => {
@@ -663,6 +667,25 @@ fn paint_layer(
     }
     if !layer.masks.is_empty() {
         apply_masks(&mut scratch, &layer.masks);
+    }
+    if let Some(matte) = &layer.matte {
+        let mut matte_canvas = Canvas::blank(
+            scratch.region,
+            canvas.target_width,
+            canvas.target_height,
+        )?;
+        for matte_layer in &matte.layers {
+            paint_layer(
+                matte_layer,
+                &mut matte_canvas,
+                depth + 1,
+                allow_effects,
+                bounded_effects,
+                frame_index,
+                plugins,
+            )?;
+        }
+        apply_matte(&mut scratch, &matte_canvas, matte.mode);
     }
     if has_effects {
         #[cfg(test)]
@@ -1201,6 +1224,44 @@ fn apply_masks(canvas: &mut Canvas, masks: &[LayerMask]) {
                 canvas.pixels[index][3] = alpha;
                 if alpha <= 0.0 {
                     canvas.pixels[index] = [0.0; 4];
+                }
+            }
+        }
+    }
+}
+
+fn matte_coverage(pixel: [f32; 4], mode: MatteMode) -> f32 {
+    let finite = |value: f32| if value.is_finite() { value } else { 0.0 };
+    let alpha = finite(pixel[3]).clamp(0.0, 1.0);
+    let base = match mode {
+        MatteMode::Alpha | MatteMode::AlphaInverted => alpha,
+        MatteMode::Luma | MatteMode::LumaInverted => {
+            let luma = 0.2126 * finite(pixel[0])
+                + 0.7152 * finite(pixel[1])
+                + 0.0722 * finite(pixel[2]);
+            luma.clamp(0.0, 1.0) * alpha
+        }
+    }
+    .clamp(0.0, 1.0);
+    match mode {
+        MatteMode::Alpha | MatteMode::Luma => base,
+        MatteMode::AlphaInverted | MatteMode::LumaInverted => (1.0 - base).clamp(0.0, 1.0),
+    }
+}
+
+fn apply_matte(target: &mut Canvas, matte: &Canvas, mode: MatteMode) {
+    let region = target.region;
+    for y in region.y..region.bottom() {
+        for x in region.x..region.right() {
+            let coverage = matte_coverage(matte.pixels[matte.index(x, y)], mode);
+            let index = target.index(x, y);
+            if coverage <= 0.0 {
+                target.pixels[index] = [0.0; 4];
+            } else if coverage < 1.0 {
+                let alpha = (target.pixels[index][3] * coverage).clamp(0.0, 1.0);
+                target.pixels[index][3] = alpha;
+                if alpha <= 0.0 {
+                    target.pixels[index] = [0.0; 4];
                 }
             }
         }
@@ -1921,7 +1982,9 @@ mod tests {
     use ninocut_core::{BlendMode, Color, NodeId, Rect, Transform};
 
     use super::CpuRenderer;
-    use crate::display::{DisplayList, Layer, LayerEffect, LayerPluginEffect};
+    use crate::display::{
+        DisplayList, Layer, LayerEffect, LayerMatte, LayerPluginEffect, MatteMode,
+    };
     use crate::{
         Backend, Frame, PluginEffectContext, PluginEffectHost, RenderError, RenderResult, Renderer,
     };
@@ -3668,5 +3731,177 @@ mod tests {
         }
         assert_eq!(region.pixel(0, 0), Some([255, 0, 255, 255]));
         assert_eq!(region.pixel(8, 0), Some([0, 0, 0, 255]));
+    }
+
+    #[test]
+    fn track_matte_alpha_luma_inverted_and_opacity_modes() {
+        use crate::display::{Affine, LayerMask, MaskCombine, MaskShape};
+
+        let matte = Layer::group(
+            id("matte"),
+            vec![
+                Layer::solid(id("white"), Rect::new(0.0, 0.0, 8.0, 8.0), Color::WHITE),
+                Layer::solid(
+                    id("red"),
+                    Rect::new(8.0, 0.0, 8.0, 8.0),
+                    Color::from_srgba8(255, 0, 0, 255),
+                ),
+            ],
+        );
+        for mode in [
+            MatteMode::Alpha,
+            MatteMode::Luma,
+            MatteMode::AlphaInverted,
+            MatteMode::LumaInverted,
+        ] {
+            let list = DisplayList::new(24, 8).with_layer(
+                Layer::solid(
+                    id("target"),
+                    Rect::new(0.0, 0.0, 24.0, 8.0),
+                    opaque(255, 0, 0),
+                )
+                .with_matte(LayerMatte::new(mode, vec![matte.clone()])),
+            );
+            let frame = CpuRenderer::render(&list).unwrap();
+            let left = frame.pixel(4, 4).unwrap();
+            let middle = frame.pixel(12, 4).unwrap();
+            let right = frame.pixel(20, 4).unwrap();
+            match mode {
+                MatteMode::Alpha => {
+                    assert_eq!(left[3], 255);
+                    assert_eq!(middle[3], 255);
+                    assert_eq!(right[3], 0);
+                }
+                MatteMode::Luma => {
+                    assert_eq!(left[3], 255);
+                    assert!((52..=56).contains(&middle[3]), "red luma alpha {}", middle[3]);
+                    assert_eq!(right[3], 0);
+                }
+                MatteMode::AlphaInverted => {
+                    assert_eq!(left[3], 0);
+                    assert_eq!(middle[3], 0);
+                    assert_eq!(right[3], 255);
+                }
+                MatteMode::LumaInverted => {
+                    assert_eq!(left[3], 0);
+                    assert!(
+                        (199..=203).contains(&middle[3]),
+                        "red luma inverse {}",
+                        middle[3]
+                    );
+                    assert_eq!(right[3], 255);
+                }
+            }
+        }
+
+        let half_matte = Layer::solid(id("half"), Rect::new(0.0, 0.0, 8.0, 8.0), Color::WHITE)
+            .with_opacity(0.5);
+        let list = DisplayList::new(8, 8).with_layer(
+            Layer::solid(
+                id("target"),
+                Rect::new(0.0, 0.0, 8.0, 8.0),
+                opaque(255, 0, 0),
+            )
+            .with_matte(LayerMatte::new(MatteMode::Alpha, vec![half_matte])),
+        );
+        let frame = CpuRenderer::render(&list).unwrap();
+        let alpha = frame.pixel(4, 4).unwrap()[3];
+        assert!((126..=128).contains(&alpha), "half opacity alpha {alpha}");
+
+        let empty = LayerMatte::new(MatteMode::Alpha, vec![]);
+        let list = DisplayList::new(4, 4).with_layer(
+            Layer::solid(id("target"), Rect::new(0.0, 0.0, 4.0, 4.0), Color::WHITE)
+                .with_matte(empty),
+        );
+        assert_eq!(CpuRenderer::render(&list).unwrap().pixel(1, 1).unwrap()[3], 0);
+        let inverted = LayerMatte::new(MatteMode::LumaInverted, vec![]);
+        let list = DisplayList::new(4, 4).with_layer(
+            Layer::solid(id("target"), Rect::new(0.0, 0.0, 4.0, 4.0), Color::WHITE)
+                .with_matte(inverted),
+        );
+        assert_eq!(CpuRenderer::render(&list).unwrap().pixel(1, 1).unwrap()[3], 255);
+
+        let masked = LayerMask {
+            shape: MaskShape::Rect {
+                x: 8.0,
+                y: 0.0,
+                width: 4.0,
+                height: 8.0,
+                corner_radius: 0.0,
+            },
+            affine: Affine::IDENTITY,
+            feather: 0.0,
+            invert: false,
+            opacity: 1.0,
+            mode: MaskCombine::Add,
+        };
+        let masked_matte = Layer::solid(id("masked"), Rect::new(0.0, 0.0, 8.0, 8.0), Color::WHITE)
+            .with_mask(masked)
+            .with_transform(Transform {
+                position: ninocut_core::Vec3::new(8.0, 0.0, 0.0),
+                ..Transform::identity()
+            });
+        let list = DisplayList::new(16, 8).with_layer(
+            Layer::solid(id("target"), Rect::new(0.0, 0.0, 16.0, 8.0), opaque(0, 255, 0))
+                .with_matte(LayerMatte::new(MatteMode::Alpha, vec![masked_matte])),
+        );
+        let frame = CpuRenderer::render(&list).unwrap();
+        assert_eq!(frame.pixel(10, 4).unwrap()[3], 255);
+        assert_eq!(frame.pixel(14, 4).unwrap()[3], 0);
+        assert_eq!(frame.pixel(2, 4).unwrap()[3], 0);
+    }
+
+    #[test]
+    fn track_matte_applies_before_target_effects_supports_matte_effects_and_region_parity() {
+        let matte = Layer::solid(id("matte"), Rect::new(12.0, 0.0, 8.0, 32.0), Color::WHITE);
+        let target = Layer::solid(
+            id("target"),
+            Rect::new(0.0, 0.0, 32.0, 32.0),
+            opaque(255, 0, 0),
+        );
+        let list = DisplayList::new(32, 32).with_layer(
+            target
+                .clone()
+                .with_matte(LayerMatte::new(MatteMode::Alpha, vec![matte.clone()])),
+        );
+        let full = CpuRenderer::render(&list).unwrap();
+        let repeat = CpuRenderer::render(&list).unwrap();
+        assert_eq!(full.pixels(), repeat.pixels());
+        assert_eq!(full.pixel(16, 16).unwrap()[3], 255);
+        assert_eq!(full.pixel(8, 16).unwrap()[3], 0);
+        assert_eq!(full.pixel(24, 16).unwrap()[3], 0);
+        let region = crate::PixelRect::new(4, 4, 20, 20);
+        let region_frame = CpuRenderer::render_region(&list, region).unwrap();
+        assert_eq!(region_frame.pixels(), full.crop(region).unwrap().pixels());
+
+        let blurred = DisplayList::new(32, 32).with_layer(
+            target
+                .clone()
+                .with_effect(LayerEffect::Blur { radius: 4.0 })
+                .with_matte(LayerMatte::new(MatteMode::Alpha, vec![matte.clone()])),
+        );
+        let frame = CpuRenderer::render(&blurred).unwrap();
+        assert!(frame.pixel(18, 16).unwrap()[3] > 0);
+        assert_eq!(frame.pixel(31, 16).unwrap()[3], 0);
+
+        let blurred_matte = Layer::solid(id("matte"), Rect::new(12.0, 0.0, 8.0, 32.0), Color::WHITE)
+            .with_effect(LayerEffect::Blur { radius: 3.0 });
+        let list = DisplayList::new(32, 32).with_layer(
+            target
+                .clone()
+                .with_matte(LayerMatte::new(MatteMode::Alpha, vec![blurred_matte])),
+        );
+        let frame = CpuRenderer::render(&list).unwrap();
+        assert!(frame.pixel(10, 16).unwrap()[3] > 0);
+        assert_eq!(frame.pixel(2, 16).unwrap()[3], 0);
+        assert_eq!(frame.pixel(16, 16).unwrap()[3], 255);
+
+        let group = Layer::group(id("group"), vec![target])
+            .with_opacity(0.5)
+            .with_matte(LayerMatte::new(MatteMode::Alpha, vec![matte]));
+        let list = DisplayList::new(32, 32).with_layer(group);
+        let frame = CpuRenderer::render(&list).unwrap();
+        let alpha = frame.pixel(16, 16).unwrap()[3];
+        assert!((126..=128).contains(&alpha), "group opacity alpha {alpha}");
     }
 }

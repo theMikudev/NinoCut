@@ -436,6 +436,22 @@ polygon: `--points "x,y;x,y;x,y"` or JSON array (3–4096 points). Also `node ma
 update NODE --id MASK_ID ...`, `node mask remove NODE --id MASK_ID`, `node mask
 list NODE`.
 
+Track mattes: `node create`/`node update` (alias `node set`) accept
+`--track-matte LAYER_ID[:alpha|luma|alpha-inverted|luma-inverted]`
+(default `alpha`) and `--clear-track-matte`. `LAYER_ID` must be a sibling in
+the same parent scope; unknown/self/non-sibling/cyclic references fail typed
+(`not_found`/`invalid_state`) and are never saved. JSON is optional additive
+`"track_matte": {"layer": "...", "mode": "alpha|luma|alpha_inverted|luma_inverted"}`.
+Coverage multiplies target alpha after masks and before target effects (luma
+is Rec.709 linear luminance x matte alpha; inverted uses 1-coverage); the
+matte sibling remains rendered normally in paint order, supports its own
+transform/opacity/masks/effects/matte chain, and is rendered standalone on a
+transparent buffer (hidden matte = zero coverage, inverted = full). CPU and
+GPU both render mattes natively without fallback. `node show`/`node bounds`
+expose `track_matte`, `node query` adds `--has-track-matte BOOL` and returns
+`has_track_matte` + `track_matte`; dirty bounds union target+matte
+transitively. HTML exports do not evaluate track matte semantics.
+
 Effects (`node effect add NODE --type ...`; `update --index N`; `remove
 --index N`; `list`): `blur --radius PX`; `shadow --color #hex --offset x,y
 --blur PX`; `color_adjust --brightness/--contrast/--saturation` (at least one,
@@ -585,10 +601,11 @@ ninocut node query --parent root --name-contains card --has-masks true --has-eff
   fields, and kind fields.
 - `node query [--kind KIND] [--parent ID|--root] [--name-contains TEXT]
   [--visible BOOL] [--animated BOOL] [--has-masks BOOL]
-  [--has-effects BOOL] [--frame N --fps RATE]` returns a deterministic
-  preorder list of matching nodes with bounds, effective state, and
-  `text_metrics` for text nodes. `--frame`/`--fps` sample animated state;
-  default is the static/project evaluation.
+  [--has-track-matte BOOL] [--has-effects BOOL] [--frame N --fps RATE]`
+  returns a deterministic preorder list of matching nodes with bounds,
+  effective state, `has_track_matte`/`track_matte`, and `text_metrics` for
+  text nodes. `--frame`/`--fps` sample animated state; default is the
+  static/project evaluation.
 
 ### Anchor vs pivot: use `--anchor-mode pivot` for predictable transforms
 
@@ -614,11 +631,13 @@ pivot:
   `[150, 250]`. Set `--anchor 0.5,0.5 --anchor-mode pivot` to center a box on
   its position. Groups have W=H=0 and pivot at `position`. Paths normalize their
   intrinsic origin into their pivot-local box.
-- `node show <node> [--frame N] [--fps RATE]` returns the node/masks/effective
-  values plus sampled animation values at that frame.
+- `node show <node> [--frame N] [--fps RATE]` returns the
+  node/masks/track_matte/effective values plus sampled animation values at
+  that frame.
 - `node bounds <node> [--frame N] [--fps RATE]` returns measured/animated
   local/world/visible bounds plus `anchor_mode`, visibility, opacity,
-  ancestors, and mask count. `--fps` defaults to the project rate.
+  ancestors, mask count, and `track_matte`. `--fps` defaults to the project
+  rate.
 - For new scenes requiring anchored rotation/scale or text layout, use
   `--anchor-mode pivot`; legacy stays for existing projects.
 
@@ -1136,8 +1155,8 @@ palette; WebP lossless still) are in `docs/codecs.md` and `codec capabilities
 --json`.
 
 **GPU parity and partial rendering**: GPU uses wgpu with `RGBA16F`
-intermediates and final sRGB; it supports gradients, paths, masks,
-blur/shadow/glow/color adjust (including nested effects/groups/masks),
+intermediates and final sRGB; it supports gradients, paths, masks, track
+mattes (`fs_matte` alpha/luma/inverted, no fallback), blur/shadow/glow/color adjust (including nested effects/groups/masks),
 non-normal blends, clips, groups, opacity, images, and node plugin effects
 without `gpu_cpu_fallback` (text glyphs are rasterized on CPU into an image
 layer). Node plugin effects keep the GPU path: only the layer's bounded

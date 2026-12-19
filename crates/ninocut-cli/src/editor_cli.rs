@@ -52,6 +52,16 @@ pub struct NodeEditArgs {
     #[arg(long, value_name = "MODE")]
     pub blend_mode: Option<String>,
 
+    /// Track matte sibling as LAYER_ID[:alpha|luma|alpha-inverted|luma-inverted]
+    /// (mode defaults to alpha). The referenced node must be a sibling in the
+    /// same parent scope.
+    #[arg(long = "track-matte", value_name = "LAYER[:MODE]")]
+    pub track_matte: Option<String>,
+
+    /// Remove the node track matte.
+    #[arg(long)]
+    pub clear_track_matte: bool,
+
     /// Material fill color as #rgb, #rrggbb, or #rrggbbaa.
     #[arg(long, value_name = "HEX")]
     pub fill: Option<String>,
@@ -269,6 +279,8 @@ impl NodeEditArgs {
             || self.visible.is_some()
             || self.opacity.is_some()
             || self.blend_mode.is_some()
+            || self.track_matte.is_some()
+            || self.clear_track_matte
             || self.fill.is_some()
             || self.clear_fill
             || self.stroke_color.is_some()
@@ -385,7 +397,8 @@ pub enum NodeCommand {
         #[command(flatten)]
         project: ProjectArg,
     },
-    /// Update node properties transactionally.
+    /// Update node properties transactionally (alias: set).
+    #[command(visible_alias = "set")]
     Update {
         /// Node id.
         node: String,
@@ -473,6 +486,9 @@ pub enum NodeCommand {
         /// Filter by whether the node has masks.
         #[arg(long, value_name = "BOOL")]
         has_masks: Option<bool>,
+        /// Filter by whether the node has a track matte.
+        #[arg(long, value_name = "BOOL")]
+        has_track_matte: Option<bool>,
         /// Filter by whether the node has effects.
         #[arg(long, value_name = "BOOL")]
         has_effects: Option<bool>,

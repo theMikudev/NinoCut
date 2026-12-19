@@ -847,6 +847,35 @@ fn fs_mask(frag: FragmentIn) -> @location(0) vec4<f32> {
 }
 
 @fragment
+fn fs_matte(frag: FragmentIn) -> @location(0) vec4<f32> {
+    let local_pixel = vec2<i32>(frag.position.xy);
+    let pixel = textureLoad(tex_a, local_pixel, 0);
+    let matte = textureLoad(tex_b, local_pixel, 0);
+    let matte_alpha = clamp(matte.a, 0.0, 1.0);
+    let mode = u.flags_u.x;
+    var coverage = matte_alpha;
+    if (mode == 1u || mode == 3u) {
+        let luma = 0.2126 * matte.r + 0.7152 * matte.g + 0.0722 * matte.b;
+        coverage = clamp(luma, 0.0, 1.0) * matte_alpha;
+    }
+    if (mode == 2u || mode == 3u) {
+        coverage = 1.0 - coverage;
+    }
+    coverage = clamp(coverage, 0.0, 1.0);
+    if (!(coverage > 0.0)) {
+        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    }
+    if (coverage < 1.0) {
+        let alpha = clamp(pixel.a * coverage, 0.0, 1.0);
+        if (!(alpha > 0.0)) {
+            return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+        }
+        return vec4<f32>(pixel.r, pixel.g, pixel.b, alpha);
+    }
+    return pixel;
+}
+
+@fragment
 fn fs_final(frag: FragmentIn) -> @location(0) vec4<f32> {
     let pixel = textureLoad(tex_a, vec2<i32>(frag.position.xy), 0);
     return vec4<f32>(

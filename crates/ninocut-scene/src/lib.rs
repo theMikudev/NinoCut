@@ -15,6 +15,7 @@ mod node;
 mod path;
 mod scene;
 mod snapshot;
+mod track_matte;
 pub(crate) mod unique_map;
 mod validate;
 
@@ -38,3 +39,4 @@ pub use path::{
 };
 pub use scene::{Metadata, Scene, SCENE_SCHEMA};
 pub use snapshot::{SceneSnapshot, SNAPSHOT_SCHEMA};
+pub use track_matte::{TrackMatte, TrackMatteMode};

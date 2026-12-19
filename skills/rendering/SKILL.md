@@ -116,10 +116,11 @@ trial and error.
 ## Backends and what is rendered
 
 - `--backend cpu` is the deterministic reference: CPU handles gradients, masks,
-  text, effects, paths, images (including animated GIF/WebP timed frames),
-  HTML, animation, and timeline audio.
+  track mattes (alpha/luma/inverted), text, effects, paths, images (including
+  animated GIF/WebP timed frames), HTML, animation, and timeline audio.
 - `--backend auto` uses wgpu when available; `--backend gpu` requests GPU.
   The 2D GPU path renders the complete display list (gradients, paths, masks,
+  track mattes via `fs_matte` alpha/luma/inverted,
   HTML/CSS parse effects (`html_parse`: blur/shadow/glow/color adjust)
   including nested masks/groups/effects,
   non-normal blends, clips, groups, opacity, images, and per-node WASM plugin
@@ -150,7 +151,9 @@ trial and error.
   when no hardware adapter exists. Local runs without an adapter skip GPU
   runtime tests when the variable is unset.
 - Rendered: groups, rects/rounded corners, ellipses, vector paths, images,
-  text, native linear/radial gradients, node masks, static HTML
+  text, native linear/radial gradients, node masks, sibling track mattes
+  (alpha/luma/inverted; masks then matte then effects; matte layer stays a
+  normal sibling), static HTML
   backgrounds/text, transforms, opacity, blend modes, blur/shadow/glow/color
   adjust, all animation paths (including typed `style.*`, `size`,
   `corner_radius`, `stroke.*`, generic `vec2`/`vec3` channels, and keyframed
@@ -310,8 +313,8 @@ approx #bcbcbc. Use explicit dark hex colors or lower alpha.
 CPU offscreen HTML/CSS parse effects (`html_parse`: blur, shadow, glow, color adjust) operate on
 **bounded regions** = content bounds + effect reach, rather than full
 target-sized buffers; parity tests verify byte-identical output. The 2D GPU
-path handles gradients, paths, masks, effects, blends, clips, groups, and
-node plugin effects without `gpu_cpu_fallback` (GPU plugin effects use bounded
+path handles gradients, paths, masks, track mattes (`fs_matte`), effects,
+blends, clips, groups, and node plugin effects without `gpu_cpu_fallback` (GPU plugin effects use bounded
 scratch-region readback/upload around the sandboxed host call; `backend` stays
 `gpu`, no full CPU fallback; explicit fallback only on adapter limits, >64
 masks, huge data textures, target-limit/GPU validation errors; uses RGBA16F
@@ -332,7 +335,7 @@ WARP and Linux Mesa lavapipe (`NINOCUT_REQUIRE_GPU=1` + required smoke tests).
 | Situation | Basis | Guidance |
 | --- | --- | --- |
 | Small layer blur/glow/shadow/color adjust | Verified in code/tests (bounded region, byte-identical parity) | Cost tracks content bounds + reach, not full frame; still a pass per effect layer |
-| GPU with gradients/masks/paths/effects/blends | Verified renderer behavior | Full 2D support including node plugin effects (bounded scratch readback/upload, `backend` stays `gpu`) without `gpu_cpu_fallback`; use `--backend cpu` for byte-reference claims |
+| GPU with gradients/masks/track mattes/paths/effects/blends | Verified renderer behavior | Full 2D support including native track matte coverage (`fs_matte`), node plugin effects (bounded scratch readback/upload, `backend` stays `gpu`) without `gpu_cpu_fallback`; use `--backend cpu` for byte-reference claims |
 | Per-node WASM plugin effects | Verified host application on bounded node scratch region with padding; CPU/GPU paths share conversion helpers; GPU region render matches full GPU crop exactly | Keyframed params via `plugin_effect.<index>.<param>` generic scalar/bool/color/vec2/vec3/vec4 channels; state cached per node/effect across sequential frames (`--split` fresh per chunk) |
 | Partial dirty-region re-render | Verified CPU region parity; 2D GPU region-sized resources/readback with bounded effect scratch | CPU/GPU byte-identical if dirty covers effect reach; GPU avoids full-frame work except nested full-target effect scratch |
 | 28 small glow layers | Guidance (no timing benchmark claimed here) | Replace decorative glows with radial gradient ellipses + `--blend-mode add`; reserve real glow for hero elements; merge layers; use `--split` with sufficient RAM/CPU |

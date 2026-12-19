@@ -128,11 +128,15 @@ pub fn scene_error(error: SceneError) -> ErrorInfo {
     let code = match &error {
         SceneError::MissingNode { .. }
         | SceneError::MissingParent { .. }
-        | SceneError::UnknownAnimation { .. } => ErrorCode::NotFound,
+        | SceneError::UnknownAnimation { .. }
+        | SceneError::TrackMatteMissing { .. } => ErrorCode::NotFound,
         SceneError::NodeAlreadyExists { .. }
         | SceneError::NodeHasChildren { .. }
         | SceneError::DuplicateAnimation { .. }
         | SceneError::Cycle { .. }
+        | SceneError::TrackMatteSelf { .. }
+        | SceneError::TrackMatteNotSibling { .. }
+        | SceneError::TrackMatteCycle { .. }
         | SceneError::RootHasParent { .. }
         | SceneError::ParentMismatch { .. }
         | SceneError::DuplicateRoot { .. }
