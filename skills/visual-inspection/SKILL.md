@@ -169,8 +169,12 @@ webp, jpeg, avif, wav, avi, mp4, mp3, flac, aac-adts, ogg, ogg-theora, webm,
 matroska, ivf-vp8, ivf-av1, hevc, prores, and unknown (unknown files are
 reported as `unknown` by probe), and adds an additive `info` object with
 container, width/height, frame rate/count, duration, has_video/has_audio,
-audio sample rate/channels/sample frames/duration, and optional video_codec/
-audio_codec labels (absent/null when not derivable). `codec capabilities`
+audio sample rate/channels/sample frames/duration, audio_profile
+(`aac_lc`/`heaac_v1`/`heaac_v2`; HE-AAC v2/PS decode is unsupported while
+probe still classifies the ASC), and optional video_codec/audio_codec labels
+(absent/null when not derivable). HEVC `hvc1`/`hev1` MP4 probes return
+non-null info with video_codec hevc, dimensions, fps, frame count, and codec
+fields. `codec capabilities`
 (global, no session) reports supported formats including VP8/AV1/HEVC/ProRes/
 Theora/HE-AAC/WebP lossy+animated/JPEG CMYK+L16/Ogg Opus+Vorbis encode+decode/
 MP3 CBR+VBR/extended FLAC, encode/decode availability, limits,
@@ -228,12 +232,53 @@ history mechanism; no separate history format exists.
   explicit `NINOCUT_FONTS` directory makes render/inspect/`font list` fail typed
   `invalid_argument` while `status` reports `fonts.error`.
 - Treat a render warning as a defect unless the limitation is explicitly
-  accepted and documented. Warning codes include text `missing_font`,
-  `missing_glyph`, `text_truncated`, missing asset warnings, and
-  explicit `gpu_cpu_fallback`. `render start --strict-warnings` (alias
-  `--fail-on-warning`) fails typed with warnings and does not leave incomplete
-  output. Check render warnings and `encoding`/`audio`/split/limiter reports
-  for the selected format.
+  accepted and documented. `render start --strict-warnings` (alias
+  `--fail-on-warning`) fails typed with any warning and does not leave
+  incomplete output. Check render warnings and `encoding`/`audio`/split/limiter
+  reports for the selected format. Render warning codes:
+
+| Code | Trigger / behavior |
+| --- | --- |
+| `clip_approximated` | Axis-aligned approximation of a rotated clip: emitted for a precomposition instance with painted content whose world transform is rotated (isolation clip uses a conservative target-space AABB), for image nodes with `fit` other than `fill` (`cover` is the default, plus `contain`/`none`) when the image world transform is rotated, and for rotated video nodes (always clipped to the node box). Rotation is detected when `\|m12\| > 0.0001` or `\|m21\| > 0.0001`. Masks themselves (including rounded-rect image/group masks) transform with the full affine and are exact on CPU/GPU; rotating a group with a masked image still triggers this warning through the image's non-`fill` clip. Use `fit: fill` for rotated full-box images where aspect allows. Fails `--strict-warnings`. |
+| `approximated_corner_radii` | Rect `corner_radii` are non-uniform when `max - min > 0.0001`; the renderer approximates all four corners with the minimum radius and warns. Uniform radii (within `0.0001`) do not warn. In project JSON, omitted `corner_radii` fields default to 0, which can make radii non-uniform; specify all four values or use the CLI's uniform `corner_radius`. Use a path for truly different corners. Fails `--strict-warnings`. |
+| `unsupported_stroke_on_text` | Text node has `material.stroke` or `material.stroke_gradient`; the stroke is skipped deterministically on CPU and GPU. Fails `--strict-warnings`; build outlined lettering from path contours. |
+| `audio_clipping` | Prepared audio has at least one interleaved sample with normalized `abs >= 1.0` (for PCM16 source samples divided by 32768 this means `-32768`; `+32767` is `0.99997`), or timeline mixing clamped pre-clamp samples (`clipped_samples > 0`). With `--audio WAV` and no processing it reports full-scale/clipped samples already present in the supplied source soundtrack, not clipping introduced by NinoCut; `--normalize-audio`/`--mastering` can lower peaks below full scale but cannot undo distortion already in the source. Distinguish source, mix, and processing with `audio analyze`/`timeline audio`, summary `audio.analysis` (final), `audio.analysis_before` (pre-normalize/mastering when present), and timeline `audio.clipped_samples`/`audio.pre_clamp_peak`. Fails `--strict-warnings`. |
+| `missing_font`, `missing_glyph`, `text_truncated`, `text_error` | Text warnings: requested family missing/fallback, missing glyph in family, lines hidden by `max_lines` or box/canvas clipping, text layout/rasterization failure. |
+| `missing_asset`, `missing_video_asset`, `missing_precomp`, `missing_3d_asset` | Referenced image/video/precomp/3D asset missing or not decoded; node content is not painted. |
+| `effect_radius_clamped` | Blur, shadow blur, or glow radius is finite and > 128 target pixels; clamped to 128. |
+| `unsupported_stroke` | Stroke on image/video/html/mesh3d/group skipped (strokes render only for rect, ellipse, path). |
+| `unsupported_effect_on_group` | Native effects on group or materialized HTML-with-children not rendered; apply effects to leaf nodes. |
+| `degenerate_shape`, `invalid_stroke`, `no_fill` | Zero/negative content size not drawn; non-finite/negative stroke width skipped; path/shape has no fill or stroke material. |
+| `gpu_cpu_fallback` | GPU backend returned explicit `RenderError::Gpu` (adapter/data limit, >64 masks on one layer, texture/validation error); CPU reference rendered instead and `backend` reports `cpu`. |
+| `partial_render_fallback` | `render_dirty` could not use region rendering (invalid/non-finite dirty rect, mismatched previous frame, unsupported region) and rendered the full frame instead. |
+| `gpu_3d_unavailable`, `gpu_3d_fallback`, `3d_render_error`, `3d_camera_error` | 3D GPU renderer unavailable/failed (CPU 3D used); 3D render failed or no usable camera; node not painted. |
+| `invalid_index`, `degenerate_triangle`, `missing_uv_set`, `missing_normal_uv_set`, `missing_skin_attributes`, `incomplete_primitive_data`, `unsupported_primitive_mode`, `texture_unavailable`, `texture_decode_failed`, `invalid_material_value`, `unsupported_texture_uv_set`, `invalid_light`, `light_budget_exceeded` | 3D renderer diagnostics forwarded from CPU/GPU 3D: invalid indices, degenerate triangles, missing UV/skin attributes, incomplete primitives, skipped primitive modes, missing/undecodable textures, invalid material/light values, texture maps using a non-base UV set sampled with the base UV set, light budget exceeded. |
+| `html_compile_error`, `html_empty_box`, `html_clip_approximated`, `html_overflow`, `html_blur_clamped`, `html_text_shadow_error`, `html_text_error`, `html_border`, `html_box_shadow_inset` | HTML/CSS subset warnings: compile failure, non-positive box, rotated overflow clipping approximation, overflow clipping to node box, clamped text/box shadow blur, text-shadow/text rasterization failure, borders painted only when all four sides share a solid style/width/color, inset box-shadow not painted. |
+| `html_unsupported_property`, `html_unsupported_value`, `html_unsupported_at_rule`, `html_unsupported_element`, `html_invalid_selector`, `html_invalid_declaration`, `html_invalid_value`, `html_undefined_custom_property`, `html_malformed_css`, `html_malformed_html`, `html_duplicate_id`, `html_sanitized_id`, `html_grid_placement_fallback`, `html_layout_fallback` | HTML/CSS parser/layout diagnostics prefixed `html_` (message includes selector/source position where available). |
+| `html_materialized_text_shadow_unsupported`, `html_materialized_background_image_unsupported`, `html_materialized_box_shadow_unsupported` | Materialized HTML scene nodes cannot paint these properties. |
+| `adjustment_html_export_unsupported` | HTML frame export marks adjustment layers unsupported (not represented in HTML output/metadata). |
+| `timeline_clip_without_asset`, `timeline_missing_asset`, `timeline_video_decode`, `timeline_invalid_clip_id` | Timeline clip skipped: no asset reference, asset missing from map, video decode failed, or clip id not usable as overlay node id. |
+| `scene_video_probe`, `scene_video_source_time`, `scene_video_asset_conflict`, `scene_video_decode` | Scene video prepare warnings: asset probe failed/no video stream, invalid/non-finite/overflow source time, multiple scene nodes using the same video asset at different source frames (asset map holds one frame; last node wins), frame decode failed. |
+| `timeline_audio_decode`, `timeline_audio_stream` | Timeline audio asset probe/decode failed or has no audio stream; clip skipped. |
+| `timeline_audio_speed`, `timeline_audio_missing_asset`, `timeline_audio_format`, `timeline_audio_range` | Timeline audio mix skipped/partially used: speed != 1.0, missing asset reference/asset, not mono/stereo PCM16 whole frames or no samples, invalid/out-of-source-range start. |
+
+  `audio_clipping` with external `--audio WAV` and no processing reports
+  full-scale/clipped samples already in the supplied source soundtrack, not
+  clipping newly introduced by NinoCut; pre-check with `audio analyze <file>`
+  or `timeline audio`, and compare summary `audio.analysis`,
+  `audio.analysis_before`, and timeline `audio.clipped_samples`/`pre_clamp_peak`.
+- Current documented limitations to check before claiming parity: text has no
+  `font_style`/`italic` field and always requests normal style (import an
+  italic-only face with `font import` and select its family; system italic
+  faces under regular families fall back with `missing_font`); image nodes
+  have no native `corner_radius` (use a node-local rect mask; rotated
+  non-`fill` images emit `clip_approximated` while mask geometry itself is
+  affine-exact); group masks clip composed children on CPU/GPU/partial dirty
+  renders with nested intersection; HE-AAC v2/PS encode/decode is unsupported
+  (HE-AAC v1 is AAC-LC core + SBR mono/stereo in ADTS/M4A/MP4).
+- `session list --json` skips stale/unavailable discovery entries quietly and
+  reports `skipped` and `unavailable` payload entries; human mode prints the
+  warnings on stderr.
 - Do not claim visual quality from a single thumbnail; inspect multiple frames,
   transitions, alpha, bounds, and out-of-bounds content, plus contact sheet and
   sampled values where motion is involved.

@@ -293,6 +293,13 @@ Text node flags:
   agree; `node bounds` reports real measured text bounds.
 - A fixed box keeps its dimensions; lines that do not fit vertically are
   clipped and produce `text_truncated`.
+- `text_style` has no `font_style`/`italic`/`oblique` field and the renderer
+  always requests normal style. Weight-suffix aliases parse weight words only
+  (not `Italic`), and system italic faces under a regular family are not
+  selectable; for example `--font-family "Times New Roman Italic"` falls back
+  with `missing_font`. Workaround: import an italic-only face with `font
+  import` (for example `InstrumentSerif-Italic.ttf`) so its family contains
+  only that face, then select that imported family.
 
 Distinct text warning codes:
 
@@ -505,6 +512,9 @@ pivot:
   `--corner-bottom-left`.
 - **ellipse**: `--size W,H` bounding box (stored as radii W/2,H/2).
 - **image**: `--asset ID`, `--size W,H`, `--fit contain|cover|fill|none`.
+  Image nodes have no native `corner_radius`; round them with a node-local
+  rect mask (see Node masks). Non-`fill` image clips are axis-aligned
+  approximations under rotation and emit `clip_approximated` (see Warnings).
 - **text**: flags in the Fonts and text layout section.
 - **video**: `--asset ID`, `--size W,H`, `--source-in`/`--source-in-frame`,
   `--source-out`/`--source-out-frame` / `--clear-source-out`, `--speed`,
@@ -647,7 +657,13 @@ authored in its own 0..W/H box is centered on `position` by
   `clamp(0.5 - d/feather, 0, 1)` for feather > 0 and `clamp(0.5 - d, 0, 1)`
   at feather 0 (d < 0 inside). `invert` flips coverage, `opacity` multiplies
   it, enabled masks combine in declaration order with add/subtract/intersect,
-  and masks apply before node effects.
+  and masks apply before node effects. Masks on a `group` wrap and clip the
+  composed children on CPU, GPU, and partial dirty-region renders; nested
+  group masks intersect.
+- Mask shapes are exact affine transforms on CPU and GPU (including rounded
+  rect masks and rotated groups/parents); the `clip_approximated` limitation
+  applies to non-`fill` image/video/precomp axis-aligned clips, not to mask
+  geometry itself.
 
 ### Adjustment layers (M34)
 
@@ -1269,7 +1285,12 @@ Documented generic channel names (ADR 0013):
   `generic.color:effect.<index>.color` and are stored/serialized under that
   generic channel name. Unknown/malformed effect paths fail typed
   `invalid_argument` listing valid fields; the underlying generic names remain
-  accepted.
+  accepted. This typed form is a CLI convenience only: `project.json` stores
+  channels with the generic `property_path` variants, i.e.
+  `"path": {"channel":"generic_scalar","name":"effect.<index>.<field>"}` or
+  `"path": {"channel":"generic_color","name":"effect.<index>.color"}`; a bare
+  `effect.<index>.*` string is not a valid `property_path` variant in scene
+  JSON.
 - Node plugin effects (ADR 0036): `plugin_effect.<index>.<param>` under
   `generic.scalar:` (float/int/enum index), `generic.bool:`,
   `generic.color:`, `generic.vec2:`, `generic.vec3:`, and `generic.vec4:` for
@@ -1560,6 +1581,17 @@ deterministic 48 kHz stereo mixer (unless `--audio WAV` overrides it):
   audio streams from MP4, AVI, WebM, and Matroska containers. It reports sample
   rate/channels/duration, peak/RMS dBFS with -120 floor, integrated LUFS,
   clipped samples with abs >= 1.0, and a clipping flag.
+- `audio_clipping` on a render means the prepared (muxed) audio has samples
+  with normalized abs >= 1.0 or the timeline mix clamped pre-clamp samples.
+  For external `--audio WAV` with no processing it flags clipping/full-scale
+  samples already in the supplied source soundtrack (not newly introduced by
+  NinoCut). Check `audio analyze <file>` or `timeline audio` before rendering;
+  in the render summary, `audio.analysis` is the final analysis,
+  `audio.analysis_before` is present when normalize/mastering ran, and the
+  timeline summary carries `audio.clipped_samples` and `audio.pre_clamp_peak`.
+  `--normalize-audio`/`--mastering` can lower peaks below full scale and clear
+  the final-sample warning, but cannot undo distortion already in the source.
+  `--strict-warnings` fails on `audio_clipping` like any other render warning.
 - `render start --normalize-audio --target-lufs <LUFS>` (default -14 LUFS,
   peak ceiling -1 dBFS) applies deterministic **linear gain + peak ceiling**
   normalization to MP4 AAC or WebM Opus audio without `--mastering`; this
@@ -1913,13 +1945,37 @@ a very large MP4). Reduce with `--quality preview|draft`, `--video-quality 50..7
 `--encoding-preset web`, and `--audio-bitrate`. AAC encode/decode can raise
 sample peaks by ~0.15 dB; leave headroom (default -1 dBFS ceiling helps).
 
-**Warnings** (`warnings` array): missing assets, text warnings
-(`missing_font`, `missing_glyph`, `text_truncated`,
-`unsupported_stroke_on_text`), audio
-analysis/clipping warnings, `gpu_cpu_fallback`, and unsupported features are
+**Warnings** (`warnings` array): entries carry `node` (or null), `code`, and
+`message`. Missing assets, text warnings, audio analysis/clipping warnings,
+approximated features, `gpu_cpu_fallback`, and unsupported features are
 reported, not silent. Blank/whitespace-only warning entries are filtered, and
-`--strict-warnings` exits non-zero with a typed error
-carrying warnings and removes incomplete output created by the failed render.
+`--strict-warnings` exits non-zero with a typed error carrying warnings and
+removes incomplete output created by the failed render. Render warning codes:
+
+| Code | Trigger / behavior |
+| --- | --- |
+| `clip_approximated` | Axis-aligned approximation of a rotated clip: emitted for a precomposition instance with painted content whose world transform is rotated (isolation clip uses a conservative target-space AABB), for image nodes with `fit` other than `fill` (`cover` is the default, plus `contain`/`none`) when the image world transform is rotated, and for rotated video nodes (always clipped to the node box). Rotation is detected when `\|m12\| > 0.0001` or `\|m21\| > 0.0001`. Masks themselves (including rounded-rect image/group masks) transform with the full affine and are exact on CPU/GPU; rotating a group with a masked image still triggers this warning through the image's non-`fill` clip. Use `fit: fill` for rotated full-box images where aspect allows. Fails `--strict-warnings`. |
+| `approximated_corner_radii` | Rect `corner_radii` are non-uniform when `max - min > 0.0001`; the renderer approximates all four corners with the minimum radius and warns. Uniform radii (within `0.0001`) do not warn. In project JSON, omitted `corner_radii` fields default to 0, which can make radii non-uniform; specify all four values or use the CLI's uniform `corner_radius`. Use a path for truly different corners. Fails `--strict-warnings`. |
+| `unsupported_stroke_on_text` | Text node has `material.stroke` or `material.stroke_gradient`; the stroke is skipped deterministically on CPU and GPU. Fails `--strict-warnings`; build outlined lettering from path contours. |
+| `audio_clipping` | Prepared audio has at least one interleaved sample with normalized `abs >= 1.0` (for PCM16 source samples divided by 32768 this means `-32768`; `+32767` is `0.99997`), or timeline mixing clamped pre-clamp samples (`clipped_samples > 0`). With `--audio WAV` and no processing it reports full-scale/clipped samples already present in the supplied source soundtrack, not clipping introduced by NinoCut; `--normalize-audio`/`--mastering` can lower peaks below full scale but cannot undo distortion already in the source. Distinguish source, mix, and processing with `audio analyze`/`timeline audio`, summary `audio.analysis` (final), `audio.analysis_before` (pre-normalize/mastering when present), and timeline `audio.clipped_samples`/`audio.pre_clamp_peak`. Fails `--strict-warnings`. |
+| `missing_font`, `missing_glyph`, `text_truncated`, `text_error` | Text warnings: requested family missing/fallback, missing glyph in family, lines hidden by `max_lines` or box/canvas clipping, text layout/rasterization failure. |
+| `missing_asset`, `missing_video_asset`, `missing_precomp`, `missing_3d_asset` | Referenced image/video/precomp/3D asset missing or not decoded; node content is not painted. |
+| `effect_radius_clamped` | Blur, shadow blur, or glow radius is finite and > 128 target pixels; clamped to 128. |
+| `unsupported_stroke` | Stroke on image/video/html/mesh3d/group skipped (strokes render only for rect, ellipse, path). |
+| `unsupported_effect_on_group` | Native effects on group or materialized HTML-with-children not rendered; apply effects to leaf nodes. |
+| `degenerate_shape`, `invalid_stroke`, `no_fill` | Zero/negative content size not drawn; non-finite/negative stroke width skipped; path/shape has no fill or stroke material. |
+| `gpu_cpu_fallback` | GPU backend returned explicit `RenderError::Gpu` (adapter/data limit, >64 masks on one layer, texture/validation error); CPU reference rendered instead and `backend` reports `cpu`. |
+| `partial_render_fallback` | `render_dirty` could not use region rendering (invalid/non-finite dirty rect, mismatched previous frame, unsupported region) and rendered the full frame instead. |
+| `gpu_3d_unavailable`, `gpu_3d_fallback`, `3d_render_error`, `3d_camera_error` | 3D GPU renderer unavailable/failed (CPU 3D used); 3D render failed or no usable camera; node not painted. |
+| `invalid_index`, `degenerate_triangle`, `missing_uv_set`, `missing_normal_uv_set`, `missing_skin_attributes`, `incomplete_primitive_data`, `unsupported_primitive_mode`, `texture_unavailable`, `texture_decode_failed`, `invalid_material_value`, `unsupported_texture_uv_set`, `invalid_light`, `light_budget_exceeded` | 3D renderer diagnostics forwarded from CPU/GPU 3D: invalid indices, degenerate triangles, missing UV/skin attributes, incomplete primitives, skipped primitive modes, missing/undecodable textures, invalid material/light values, texture maps using a non-base UV set sampled with the base UV set, light budget exceeded. |
+| `html_compile_error`, `html_empty_box`, `html_clip_approximated`, `html_overflow`, `html_blur_clamped`, `html_text_shadow_error`, `html_text_error`, `html_border`, `html_box_shadow_inset` | HTML/CSS subset warnings: compile failure, non-positive box, rotated overflow clipping approximation, overflow clipping to node box, clamped text/box shadow blur, text-shadow/text rasterization failure, borders painted only when all four sides share a solid style/width/color, inset box-shadow not painted. |
+| `html_unsupported_property`, `html_unsupported_value`, `html_unsupported_at_rule`, `html_unsupported_element`, `html_invalid_selector`, `html_invalid_declaration`, `html_invalid_value`, `html_undefined_custom_property`, `html_malformed_css`, `html_malformed_html`, `html_duplicate_id`, `html_sanitized_id`, `html_grid_placement_fallback`, `html_layout_fallback` | HTML/CSS parser/layout diagnostics prefixed `html_` (message includes selector/source position where available). |
+| `html_materialized_text_shadow_unsupported`, `html_materialized_background_image_unsupported`, `html_materialized_box_shadow_unsupported` | Materialized HTML scene nodes cannot paint these properties. |
+| `adjustment_html_export_unsupported` | HTML frame export marks adjustment layers unsupported (not represented in HTML output/metadata). |
+| `timeline_clip_without_asset`, `timeline_missing_asset`, `timeline_video_decode`, `timeline_invalid_clip_id` | Timeline clip skipped: no asset reference, asset missing from map, video decode failed, or clip id not usable as overlay node id. |
+| `scene_video_probe`, `scene_video_source_time`, `scene_video_asset_conflict`, `scene_video_decode` | Scene video prepare warnings: asset probe failed/no video stream, invalid/non-finite/overflow source time, multiple scene nodes using the same video asset at different source frames (asset map holds one frame; last node wins), frame decode failed. |
+| `timeline_audio_decode`, `timeline_audio_stream` | Timeline audio asset probe/decode failed or has no audio stream; clip skipped. |
+| `timeline_audio_speed`, `timeline_audio_missing_asset`, `timeline_audio_format`, `timeline_audio_range` | Timeline audio mix skipped/partially used: speed != 1.0, missing asset reference/asset, not mono/stereo PCM16 whole frames or no samples, invalid/out-of-source-range start. |
 
 **Split rendering**: `--split N` (alias `--split-jobs`) works for **all**
 render formats: `2 <= N <= 32`, at least N frames in the requested range, and
@@ -2099,7 +2155,13 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   fields absent or null when not derivable). It keeps the existing `path` and
   `format` fields. MPEG-TS (`.ts`) reports format/container `mpegts` with
   `video_codec` `h264`/`hevc` (dimensions, fps, frame count derived from the
-  Annex-B probe) and optional `audio_codec` `aac` (ADTS fields).
+  Annex-B probe) and optional `audio_codec` `aac` (ADTS fields). HEVC
+  `hvc1`/`hev1` MP4 probes report non-null `info` (`video_codec: hevc`,
+  dimensions, fps, frame count, codecs); AAC `mp4a` probes add
+  `audio_profile` (`aac_lc`/`heaac_v1`/`heaac_v2`, the last classified from
+  an AOT 29/PS ASC even though HE-AAC v2/PS decode is unsupported). `info` is
+  null only for `png-sequence` or when media probing cannot derive a
+  `MediaInfo` (malformed container or unsupported sample entry/audio metadata).
 - `codec vp8 <png-dir> <output.ivf> [--fps RATE default 30] [--quality 1..=100 default 80]`,
   `codec av1 <png-dir> <output.ivf> [--fps RATE] [--quality]`,
   `codec hevc <png-dir> <output.hevc|output.mp4|output.ts> [--fps RATE] [--quality]
@@ -2121,7 +2183,10 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   rate/channels (MP4 `mp4a` also accepts AAC-LC). `codec h264 --audio heaac
   --audio-bitrate` muxes H.264+HE-AAC and render `.mp4 --audio-codec
   auto|aac|heaac` selects it; HE-AAC bitrate is 8..=192, AAC-LC 16..=192;
-  M4A/MP4 have no gapless edit-list trim and HE-AAC v2/PS is unsupported.
+  M4A/MP4 have no gapless edit-list trim and HE-AAC v2/PS encode/decode is
+  unsupported (probe reports `audio_profile: heaac_v2` from the ASC without
+  implementing PS decode). HE-AAC v1 scope is AAC-LC core + SBR, mono/stereo,
+  in ADTS/M4A/MP4.
 - `codec ogg <input> <output> [--quality 1..=100 default 80] [--codec opus|vorbis default opus] [--stream INDEX] [--serial U32]`:
   WAV -> Ogg Opus (`.ogg`/`.opus`) or Ogg Vorbis (`--codec vorbis`), or
   Ogg Opus/Vorbis -> WAV. Opus encode requires 48 kHz 1-8 channel PCM16

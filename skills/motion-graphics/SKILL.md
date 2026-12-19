@@ -208,7 +208,11 @@ Compatibility generic names remain honored: `generic.scalar:stroke.width`,
 `generic.color:stroke.color`, `generic.scalar:mask.<id>.invert` (>=0.5 is
 true), and `mask.<id>.enabled` (via `generic.bool:mask.<id>.enabled`).
 Existing ADR 0013 generic names cover `mask.<id>.*`, `gradient.*`,
-`stroke.gradient.*`, and `effect.<index>.*` (see editor-cli skill).
+`stroke.gradient.*`, and `effect.<index>.*` (see editor-cli skill). Typed
+`effect.<index>.<field>` strings are CLI conveniences; `project.json` stores
+the generic `property_path` variants
+`{"channel":"generic_scalar","name":"effect.<index>.<field>"}` or
+`{"channel":"generic_color","name":"effect.<index>.color"}`.
 Generic `vec2`/`vec3`/`vec4` paths (`generic.vec2:<name>`, `generic.vec3:<name>`,
 `generic.vec4:<name>`; aliases `generic_vec2:`/`generic-vec2:`,
 `generic_vec3:`/`generic-vec3:`, `generic_vec4:`/`generic-vec4:`) use
@@ -387,6 +391,17 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
   center/shape are fixed at creation. Stacked gradient layers with animated
   `opacity` are the workaround when you need more than a fixed-stop color
   fade.
+- **No italic/oblique text style:** `text_style` has no `font_style`
+  field and the renderer always requests normal style; weight-suffix aliases
+  parse weight words only, so system italic faces under a regular family are
+  not selectable (`--font-family "Times New Roman Italic"` falls back with
+  `missing_font`). Import an italic-only face with `font import` (for example
+  `InstrumentSerif-Italic.ttf`) so its family contains only that face, then
+  select that imported family.
+- **No native image `corner_radius`:** image nodes have no corner-radius
+  property; use a node-local rect mask with `corner_radius` to round them.
+  Masks are affine-exact on CPU/GPU, but rotated non-`fill` image nodes emit
+  `clip_approximated` (`fit: fill` avoids the fit clip when aspect allows).
 - **No 2D shape/text warp, deformation, or path-command morphing:** path
   `commands` and shapes are static geometry; text supports typed style/size
   and affine `transform.*` only. There is no morph between path command sets

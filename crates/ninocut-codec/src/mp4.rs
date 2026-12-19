@@ -3069,6 +3069,100 @@ mod tests {
         assert!(!decoded_audio.unwrap().samples().is_empty());
     }
 
+    fn patch_heaac_asc_aot(bytes: &mut [u8], aot: u8) {
+        fn descriptor(bytes: &[u8], pos: &mut usize) -> (u8, usize, usize) {
+            let tag = bytes[*pos];
+            *pos += 1;
+            let mut length = 0usize;
+            loop {
+                let byte = bytes[*pos];
+                *pos += 1;
+                length = (length << 7) | usize::from(byte & 0x7f);
+                if byte & 0x80 == 0 {
+                    break;
+                }
+            }
+            let start = *pos;
+            let end = start + length;
+            *pos = end;
+            (tag, start, end)
+        }
+
+        let esds = bytes
+            .windows(4)
+            .position(|window| window == b"esds")
+            .expect("esds box");
+        // Skip the 4-byte box type and the full-box version/flags field.
+        let mut pos = esds + 4 + 4;
+        let (tag, es_start, es_end) = descriptor(bytes, &mut pos);
+        assert_eq!(tag, 0x03, "esds must start with an ES descriptor");
+        let flags = bytes[es_start + 2];
+        let mut inner = es_start + 3;
+        if flags & 0x80 != 0 {
+            inner += 2;
+        }
+        if flags & 0x40 != 0 {
+            let url_length = usize::from(bytes[inner]);
+            inner += 1 + url_length;
+        }
+        if flags & 0x20 != 0 {
+            inner += 2;
+        }
+        let mut asc = None;
+        while inner < es_end {
+            let (tag, start, end) = descriptor(bytes, &mut inner);
+            if tag == 0x04 {
+                let mut nested = start + 13;
+                while nested < end {
+                    let (nested_tag, nested_start, nested_end) = descriptor(bytes, &mut nested);
+                    if nested_tag == 0x05 {
+                        asc = Some((nested_start, nested_end - nested_start));
+                    }
+                }
+            }
+        }
+        let (start, length) = asc.expect("AudioSpecificConfig descriptor");
+        assert!(length >= 1);
+        assert_eq!(bytes[start] >> 3, 5, "expected HE-AAC v1 AOT 5 ASC");
+        bytes[start] = (aot << 3) | (bytes[start] & 0x07);
+    }
+
+    #[test]
+    fn hevc_hvc1_heaac_v2_probe_reports_media_info() {
+        let frames = vec![Frame::black(16, 16).unwrap(), Frame::black(16, 16).unwrap()];
+        let mut samples = Vec::with_capacity(4800 * 2);
+        for index in 0..4800usize {
+            let time = index as f32 / 44_100.0;
+            samples.push(
+                ((std::f32::consts::TAU * 440.0 * time).sin() * 12_000.0).round() as i16,
+            );
+            samples.push(
+                ((std::f32::consts::TAU * 660.0 * time).sin() * 12_000.0).round() as i16,
+            );
+        }
+        let audio = AudioBuffer::new(44_100, 2, samples).unwrap();
+        let mut bytes = super::encode_hevc_heaac_mp4(&frames, 30, 1, 80, &audio, 32).unwrap();
+        assert!(bytes.windows(4).any(|window| window == b"hvc1"));
+        assert!(bytes.windows(4).any(|window| window == b"mp4a"));
+        assert!(bytes.windows(4).any(|window| window == b"esds"));
+        patch_heaac_asc_aot(&mut bytes, 29);
+        let info = crate::probe_media(&bytes)
+            .expect("HEVC hvc1 + HE-AAC v2 MP4 probe must return MediaInfo");
+        assert_eq!(info.container, crate::ContainerFormat::Mp4);
+        assert_eq!(info.video_codec.as_deref(), Some("hevc"));
+        assert_eq!(info.audio_codec.as_deref(), Some("aac"));
+        assert_eq!(info.audio_profile.as_deref(), Some("heaac_v2"));
+        assert_eq!((info.width, info.height), (Some(16), Some(16)));
+        assert_eq!(info.frame_rate, Some((30, 1)));
+        assert_eq!(info.frame_count, Some(2));
+        assert!(info.has_video);
+        assert!(info.has_audio);
+        assert_eq!(info.audio_sample_rate, Some(44_100));
+        assert_eq!(info.audio_channels, Some(2));
+        assert!(info.duration_ms.is_some_and(|value| value > 0));
+        assert!(info.audio_duration_ms.is_some_and(|value| value > 0));
+    }
+
     #[test]
     fn hevc_mp4_rejects_malformed_boxes_samples_and_bounds() {
         let frame = Frame::black(16, 16).unwrap();

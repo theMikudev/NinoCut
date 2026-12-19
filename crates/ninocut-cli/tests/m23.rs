@@ -782,6 +782,7 @@ fn render_warnings_are_nonempty_objects_with_html_diagnostics() {
             .is_some_and(|message| message
                 .starts_with("HTML tree-construction error:")
                 && message.len() > "HTML tree-construction error:".len())),
+
         "expected parser detail in malformed HTML warnings: {warnings:?}"
     );
 }

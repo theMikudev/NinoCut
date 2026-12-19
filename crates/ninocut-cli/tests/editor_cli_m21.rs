@@ -1101,6 +1101,29 @@ fn animation_typed_effect_paths_map_to_generic_channels() {
             "evaluated values must use generic key {generic}: {evaluated}"
         );
     }
+    // project.json persists generic property_path variants, not typed CLI aliases.
+    let project_json: Value = serde_json::from_str(
+        &std::fs::read_to_string(&project).expect("read project.json"),
+    )
+    .expect("project JSON");
+    let channels = project_json["scene"]["animations"]["box"][0]["channels"]
+        .as_array()
+        .expect("project animation channels");
+    assert_eq!(channels.len(), cases.len());
+    assert!(
+        channels.iter().any(|channel| {
+            channel["path"]
+                == serde_json::json!({"channel": "generic_scalar", "name": "effect.0.radius"})
+        }),
+        "project.json must store generic scalar property_path for effect.0.radius: {channels:?}"
+    );
+    assert!(
+        channels.iter().any(|channel| {
+            channel["path"]
+                == serde_json::json!({"channel": "generic_color", "name": "effect.1.color"})
+        }),
+        "project.json must store generic color property_path for effect.1.color: {channels:?}"
+    );
     let keyframe_update = harness.ok(&with_project(
         &[
             "animation", "keyframe", "update", "box", "anim", "--path", "effect.0.radius",
