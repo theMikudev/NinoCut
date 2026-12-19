@@ -97,9 +97,12 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
     } else if prefix.len() >= 4
         && prefix[0] == 0
         && prefix[1] == 0
-        && matches!(prefix[2], 1 | 2)
+        && prefix[2] == 1
         && prefix[3] == 0
     {
+        // ICO (type 1) magic. CUR (type 2) is not classified here because an
+        // uncompressed true-color TGA with no image ID/color map starts with
+        // the identical [0, 0, 2, 0] prefix; decode_ico rejects CUR explicitly.
         ContainerFormat::Ico
     } else if crate::tga::looks_like_tga(prefix) {
         ContainerFormat::Tga
