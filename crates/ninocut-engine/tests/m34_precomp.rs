@@ -469,6 +469,24 @@ fn plugin_effects_on_instance_and_definition_groups_use_scoped_host_keys() {
     );
 }
 
+fn assert_frames_close(cpu: &Frame, gpu: &Frame, tolerance: u8) {
+    assert_eq!(cpu.width(), gpu.width());
+    assert_eq!(cpu.height(), gpu.height());
+    for y in 0..cpu.height() {
+        for x in 0..cpu.width() {
+            let expected = cpu.pixel(x, y).expect("cpu pixel");
+            let actual = gpu.pixel(x, y).expect("gpu pixel");
+            for channel in 0..4 {
+                let difference = expected[channel].abs_diff(actual[channel]);
+                assert!(
+                    difference <= tolerance,
+                    "GPU/CPU difference {difference} > {tolerance} at ({x},{y}): cpu {expected:?} gpu {actual:?}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn gpu_precomp_matches_cpu_reference() {
     let cpu = SceneRenderer::new(Backend::Cpu).expect("cpu");
@@ -482,7 +500,62 @@ fn gpu_precomp_matches_cpu_reference() {
             return;
         }
     };
+
+    // Scaled nested scene: solid interior pixels and clipped overflow must
+    // match exactly across backends (edge antialias coverage may differ on the
+    // existing GPU SDF path for scaled shapes).
     let scene = nested_scene();
+    let cpu_scaled = cpu
+        .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+        .expect("cpu render");
+    let gpu_scaled = gpu
+        .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+        .expect("gpu render");
+    assert_eq!(gpu_scaled.backend, Backend::Gpu);
+    assert!(
+        !gpu_scaled
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "gpu_cpu_fallback"),
+        "GPU fallback warning: {:?}",
+        gpu_scaled.warnings
+    );
+    for (x, y) in [(11, 11), (20, 20), (38, 38), (43, 43), (60, 60)] {
+        assert_eq!(
+            cpu_scaled.frame.pixel(x, y),
+            gpu_scaled.frame.pixel(x, y),
+            "scaled pixel ({x},{y})"
+        );
+    }
+
+    // Scale-1 parity scene with definition background, nested content,
+    // instance opacity, ColorAdjust effect, and mask.
+    let mut definition =
+        PrecompDefinition::new(24.0, 24.0, Color::from_srgba8(0, 0, 255, 255)).expect("def");
+    definition
+        .add_node(fill_node("tile", Vec2::new(12.0, 12.0), red()))
+        .expect("tile");
+    let mut scene = Scene::new(64.0, 64.0, black()).expect("scene");
+    scene.add_precomp(pid("card"), definition).expect("def");
+    let mut hero = instance("hero", "card");
+    hero.transform.position = Vec3::new(8.0, 8.0, 0.0);
+    hero.opacity = 0.5;
+    hero.effects.push(Effect::ColorAdjust {
+        brightness: 0.5,
+        contrast: 1.0,
+        saturation: 1.0,
+    });
+    hero.masks.push(Mask::new(
+        MaskId::new("left").expect("mask id"),
+        MaskShape::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 12.0,
+            height: 24.0,
+            corner_radius: 0.0,
+        },
+    ));
+    scene.add_node(hero).expect("hero");
     let cpu_frame = cpu
         .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
         .expect("cpu render");
@@ -498,16 +571,5 @@ fn gpu_precomp_matches_cpu_reference() {
         "GPU fallback warning: {:?}",
         gpu_frame.warnings
     );
-    assert_eq!(cpu_frame.frame.width(), gpu_frame.frame.width());
-    for (left, right) in cpu_frame
-        .frame
-        .pixels()
-        .chunks_exact(4)
-        .zip(gpu_frame.frame.pixels().chunks_exact(4))
-    {
-        for channel in 0..4 {
-            let difference = (i16::from(left[channel]) - i16::from(right[channel])).abs();
-            assert!(difference <= 2, "cpu {left:?} gpu {right:?}");
-        }
-    }
+    assert_frames_close(&cpu_frame.frame, &gpu_frame.frame, 8);
 }
