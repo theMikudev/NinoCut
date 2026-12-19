@@ -1773,10 +1773,13 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   `format` fields.
 - `codec vp8 <png-dir> <output.ivf> [--fps RATE default 30] [--quality 1..=100 default 80]`,
   `codec av1 <png-dir> <output.ivf> [--fps RATE] [--quality]`,
-  `codec hevc <png-dir> <output.hevc> [--fps RATE] [--quality]`,
+  `codec hevc <png-dir> <output.hevc|output.mp4> [--fps RATE] [--quality]
+  [--audio WAV --audio-codec aac|heaac|pcm --audio-bitrate KBPS]`,
   `codec theora <png-dir> <output.ogv> [--fps RATE] [--quality]` encode PNG
-  sequences to native VP8/AV1 IVF, HEVC Annex-B, or Ogg Theora; all are 8-bit
+  sequences to native VP8/AV1 IVF, HEVC Annex-B or `hvc1`/`hvcC` HEVC MP4
+  (with optional PCM16/AAC-LC/HE-AAC v1 audio), or Ogg Theora; all are 8-bit
   4:2:0 opaque (alpha ignored), deterministic, with bounded stream limits.
+  Audio flags are valid only for `codec hevc` `.mp4` targets.
 - `codec prores <png-dir> <output.mov> [--fps RATE default 30] [--profile proxy|lt|standard|422|422hq|4444|4444xq default 422hq]`
   encodes a single-video-track QuickTime ProRes MOV; profiles map ProRes
   Proxy/LT/422/422HQ/4444/4444XQ and 4444 profiles preserve alpha (422
@@ -1853,13 +1856,14 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   (PNG sequence -> MJPEG AVI), `codec apng` (PNG sequence -> APNG).
 - Render formats added in M28: `.mov` (silent ProRes 422 HQ), `.ogv` (silent
   Ogg Theora), `.ivf` (silent VP8 by default; `--video-codec av1` selects AV1
-  IVF), and `.hevc` (silent HEVC Annex-B). All support `--split`, atomic
-  writes, strict warnings, and dry-run; audio flags (including
-  `--audio-effect-plugin` and mastering/normalization) are rejected typed for
-  these silent formats, and `--video-codec` values other than `auto` (default)
-  or `vp8`/`av1` on `.ivf` fail typed `invalid_argument`. Summary `format` /
-  `video_codec` labels are `mov`/`prores`, `ogv`/`theora`, `ivf`/`vp8|av1`,
-  and `hevc`/`hevc`.
+  IVF), and `.hevc` (silent HEVC Annex-B). `.mp4` additionally supports
+  `--video-codec hevc` (silent or AAC-LC/HE-AAC audio; `--video-codec` values
+  are `auto|vp8|av1|hevc` with `vp8`/`av1` only for `.ivf` and `hevc` only for
+  `.mp4`; other combinations fail typed `invalid_argument`). All support
+  `--split`, atomic writes, strict warnings, and dry-run; audio flags
+  (including `--audio-effect-plugin` and mastering/normalization) are rejected
+  typed for silent formats. Summary `format`/`video_codec` labels are
+  `mov`/`prores`, `ogv`/`theora`, `ivf`/`vp8|av1`, and `hevc`/`hevc`.
 - All codec primitives are pure Rust (the `rav1d` AV1 decoder uses isolated
   SAFETY-justified FFI-boundary blocks), deterministic, and bounded. New
   audio commands/formats also accept Ogg/FLAC/HE-AAC where documented;
