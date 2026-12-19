@@ -1,5 +1,7 @@
 //! NinoCut CLI entry point.
 
+#![recursion_limit = "256"]
+
 mod cli;
 mod daemon_mode;
 mod editor;
