@@ -1996,6 +1996,10 @@ spaces (for example `project.validate` is `ninocut project validate`).
   `project.update`, `project.validate`, `project.save`, `project.add-node`,
   `project.add-preset`, `project.import-otio`, `project.materialize-html`,
   `project.state`, `project.export-html`, `project.run-script` (stub).
+- Precomps: `precomp.create`, `precomp.update`, `precomp.remove`,
+  `precomp.list`, `precomp.show` (definitions with `--definition`/
+  `--definition-file`); instances via `node.create --kind precomp --precomp ID`
+  with `--time-offset`, `--time-scale`, `--time-remap`/`--clear-time-remap`.
 - Nodes: `node.create`, `node.list`, `node.show`, `node.bounds`, `node.tree`,
   `node.update`, `node.delete`, `node.duplicate`, `node.reparent`,
   `node.reorder`, `node.import`, `node.query`; masks `node.mask.add`,
@@ -2052,3 +2056,26 @@ spaces (for example `project.validate` is `ninocut project validate`).
   `plugin.install-official` (alias `official-install`; explicit network batch
   official suite install/update with `--version`, `--cache`, `--dry-run`), and
   `get-skills` plugin-skill delivery (see the `plugin-usage` skill).
+
+
+## Precompositions (M34)
+
+Precomps are reusable scene subgraphs stored in `scene.precomps` (stable id,
+width/height/background, own `nodes`/`roots`/`animations`). Discover flags
+with `capabilities --json precomp.create` and `capabilities --json node.create`.
+
+```pwsh
+ninocut precomp create --id badge --width 16 --height 16 --background "#00000000" --definition-file .\work\badge.json --session-id <ID> --json
+ninocut precomp update --id badge --name "Badge 2" --definition-file .\work\badge-v2.json --session-id <ID> --json
+ninocut precomp list --session-id <ID> --json
+ninocut precomp show --id badge --session-id <ID> --json
+ninocut node create --kind precomp --id hero --precomp badge --position 4,4 --time-scale 1/2 --time-offset 0 --time-remap '[{"at":"0/1","value":"0/1"},{"at":"1/1","value":"2/1"}]' --session-id <ID> --json
+ninocut node update hero --time-offset 1/2 --clear-time-remap --session-id <ID> --json
+ninocut node show hero --frame 1 --fps 1 --session-id <ID> --json
+ninocut precomp remove --id badge --session-id <ID> --json
+```
+
+- Definition content JSON is `{ "nodes": {...}, "roots": [...], "animations": {...} }` (same node/clip shapes as scene; `precomp show` output under `precomp` is accepted since extra dimension keys are ignored). Definition-local node ids are separate from outer scene ids.
+- Instances are ordinary scene nodes (`kind: "precomp"`) with transform, anchor, visible, opacity, blend, effects, masks, and plugin effects. Exact rational time maps `local = remap((parent - time_offset) * time_scale)`; time_scale is rational (`1/2`, `0/1` freezes); remap keys are strictly increasing `at` with rational `value` (clamped outside, linear exact interpolation between, max 1024). Nested definitions are allowed to depth 32; cycles/missing references fail validation.
+- Rendering composites definition background + children into one isolated group clipped to the definition canvas, then applies instance opacity/blend/effects/masks/plugin effects. Inner display layer/plugin ids are scoped `instance:child[:...]` (stable hash suffix if >128 bytes). Dirty bounds cover the transformed definition canvas + outer children + effect/plugin reach; scene content hash/cache keys include definitions.
+- HTML: static `project export-html` emits an empty `data-unsupported="precomp"` marker; HTML frame export emits a per-node NinoCut raster tile (`HtmlParity::RasterFallback`) with precomp metadata. Rotated isolation clipping is axis-aligned approximate and warns `clip_approximated`. Removing a referenced precomp fails `invalid_state`; delete/repoint instances first. Definition node animations are edited through `--definition`/`--definition-file` content replacement (no per-definition node animation CLI yet).

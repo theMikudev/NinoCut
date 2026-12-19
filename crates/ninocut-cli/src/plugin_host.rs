@@ -23,7 +23,9 @@ use ninocut_plugins::{
 use ninocut_render::{
     Frame, LayerPluginEffect, PluginEffectContext, PluginEffectHost, RenderError, RenderResult,
 };
-use ninocut_scene::Scene;
+use ninocut_scene::{
+    scope_node_id, Node, NodeKind, PrecompDefinition, Scene, MAX_PRECOMP_DEPTH,
+};
 
 type EffectKey = (String, NodeId, usize);
 
@@ -101,20 +103,20 @@ impl CliPluginHost {
         let registry = PluginRegistry::new(plugin_root)
             .map_err(|error| registry_error("<registry>", error))?;
         let mut effects = BTreeMap::new();
-        for node in scene.nodes() {
+        let mut register = |display_id: &NodeId, node: &Node| -> Result<(), ErrorInfo> {
             let mut enabled_index = 0usize;
             for effect in &node.plugin_effects {
                 if !effect.enabled {
                     continue;
                 }
-                let key = (effect.plugin.clone(), node.id.clone(), enabled_index);
+                let key = (effect.plugin.clone(), display_id.clone(), enabled_index);
                 enabled_index += 1;
                 NodeId::new(effect.plugin.as_str()).map_err(|error| {
                     ErrorInfo::new(
                         ErrorCode::InvalidArgument,
                         format!(
-                            "node `{}` plugin effect has invalid plugin id `{}`: {error}",
-                            node.id, effect.plugin
+                            "node `{display_id}` plugin effect has invalid plugin id `{}`: {error}",
+                            effect.plugin
                         ),
                     )
                 })?;
@@ -122,8 +124,8 @@ impl CliPluginHost {
                     return Err(ErrorInfo::new(
                         ErrorCode::InvalidArgument,
                         format!(
-                            "node `{}` plugin effect `{}` padding must be finite and within 0..=1024, got {}",
-                            node.id, effect.plugin, effect.padding
+                            "node `{display_id}` plugin effect `{}` padding must be finite and within 0..=1024, got {}",
+                            effect.plugin, effect.padding
                         ),
                     ));
                 }
@@ -135,8 +137,8 @@ impl CliPluginHost {
                     return Err(ErrorInfo::new(
                         ErrorCode::InvalidArgument,
                         format!(
-                            "node `{}` plugin effect `{}` is an audio effect; node plugin effects require an image effect plugin",
-                            node.id, effect.plugin
+                            "node `{display_id}` plugin effect `{}` is an audio effect; node plugin effects require an image effect plugin",
+                            effect.plugin
                         ),
                     ));
                 }
@@ -144,8 +146,8 @@ impl CliPluginHost {
                     ErrorInfo::new(
                         ErrorCode::InvalidArgument,
                         format!(
-                            "node `{}` plugin effect `{}`: {}",
-                            node.id, effect.plugin, message
+                            "node `{display_id}` plugin effect `{}`: {message}",
+                            effect.plugin
                         ),
                     )
                 })?;
@@ -153,8 +155,8 @@ impl CliPluginHost {
                     ErrorInfo::new(
                         ErrorCode::InvalidArgument,
                         format!(
-                            "node `{}` plugin effect `{}` params: {error}",
-                            node.id, effect.plugin
+                            "node `{display_id}` plugin effect `{}` params: {error}",
+                            effect.plugin
                         ),
                     )
                 })?;
@@ -162,8 +164,8 @@ impl CliPluginHost {
                     return Err(ErrorInfo::new(
                         ErrorCode::InvalidArgument,
                         format!(
-                            "node `{}` plugin effect `{}` uses animated params; keyframe animation of node plugin effect params is not supported",
-                            node.id, effect.plugin
+                            "node `{display_id}` plugin effect `{}` uses animated params; keyframe animation of node plugin effect params is not supported",
+                            effect.plugin
                         ),
                     ));
                 }
@@ -178,8 +180,8 @@ impl CliPluginHost {
                     return Err(ErrorInfo::new(
                         ErrorCode::InvalidState,
                         format!(
-                            "node `{}` plugin effect `{}` manifest schema does not match the loaded ABI version",
-                            node.id, effect.plugin
+                            "node `{display_id}` plugin effect `{}` manifest schema does not match the loaded ABI version",
+                            effect.plugin
                         ),
                     ));
                 }
@@ -194,6 +196,17 @@ impl CliPluginHost {
                     },
                 );
             }
+            Ok(())
+        };
+        for root in scene.roots() {
+            visit_plugin_nodes(
+                scene,
+                PluginGraph::Scene,
+                root,
+                root,
+                0,
+                &mut register,
+            )?;
         }
         Ok(Self {
             frame_rate,
@@ -201,6 +214,83 @@ impl CliPluginHost {
             effects: RefCell::new(effects),
         })
     }
+}
+
+
+#[derive(Clone, Copy)]
+enum PluginGraph<'a> {
+    Scene,
+    Precomp(&'a PrecompDefinition),
+}
+
+impl<'a> PluginGraph<'a> {
+    fn node(self, scene: &'a Scene, id: &NodeId) -> Option<&'a Node> {
+        match self {
+            Self::Scene => scene.node(id),
+            Self::Precomp(definition) => definition.node(id),
+        }
+    }
+
+    fn children(self, scene: &'a Scene, id: &NodeId) -> &'a [NodeId] {
+        match self {
+            Self::Scene => scene.children(id).unwrap_or(&[]),
+            Self::Precomp(definition) => definition.children(id).unwrap_or(&[]),
+        }
+    }
+
+    fn is_precomp(self) -> bool {
+        matches!(self, Self::Precomp(_))
+    }
+}
+
+fn visit_plugin_nodes<F>(
+    scene: &Scene,
+    graph: PluginGraph<'_>,
+    node_id: &NodeId,
+    display_id: &NodeId,
+    depth: usize,
+    visit: &mut F,
+) -> Result<(), ErrorInfo>
+where
+    F: FnMut(&NodeId, &Node) -> Result<(), ErrorInfo>,
+{
+    let Some(node) = graph.node(scene, node_id) else {
+        return Ok(());
+    };
+    visit(display_id, node)?;
+    if let NodeKind::Precomp { precomp, .. } = &node.kind {
+        if depth < MAX_PRECOMP_DEPTH {
+            if let Some(definition) = scene.precomp(precomp) {
+                for root in definition.roots() {
+                    let root_display = scope_node_id(display_id, root);
+                    visit_plugin_nodes(
+                        scene,
+                        PluginGraph::Precomp(definition),
+                        root,
+                        &root_display,
+                        depth + 1,
+                        visit,
+                    )?;
+                }
+            }
+        }
+    }
+    for child in graph.children(scene, node_id) {
+        let child_display = if graph.is_precomp() {
+            scope_node_id(display_id, child)
+        } else {
+            child.clone()
+        };
+        visit_plugin_nodes(
+            scene,
+            graph,
+            child,
+            &child_display,
+            depth,
+            visit,
+        )?;
+    }
+    Ok(())
 }
 
 impl PluginEffectHost for CliPluginHost {

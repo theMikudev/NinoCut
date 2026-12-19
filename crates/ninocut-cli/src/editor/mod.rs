@@ -5,13 +5,16 @@ pub mod asset;
 pub mod audio;
 pub mod common;
 pub mod node;
+pub mod precomp;
 pub mod project;
 pub mod timeline;
 
 use ninocut_core::ErrorInfo;
 
 use crate::cli::AudioCommand;
-use crate::editor_cli::{AnimationCommand, AssetCommand, NodeCommand, TimelineCommand};
+use crate::editor_cli::{
+    AnimationCommand, AssetCommand, NodeCommand, PrecompCommand, TimelineCommand,
+};
 use crate::output::Output;
 
 pub fn dispatch_node(
@@ -20,6 +23,14 @@ pub fn dispatch_node(
     output: Output,
 ) -> Result<(), ErrorInfo> {
     node::dispatch(command, session_id, output)
+}
+
+pub fn dispatch_precomp(
+    command: PrecompCommand,
+    session_id: Option<&str>,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    precomp::dispatch(command, session_id, output)
 }
 
 pub fn dispatch_asset(

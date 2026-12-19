@@ -75,6 +75,16 @@ pub(crate) fn time_non_negative(
     Ok(())
 }
 
+pub(crate) fn time(time: Time, id: &NodeId, field: &'static str) -> Result<(), SceneError> {
+    if time.denominator <= 0 {
+        return Err(SceneError::InvalidNode {
+            id: id.clone(),
+            reason: format!("{field} must have a positive denominator"),
+        });
+    }
+    Ok(())
+}
+
 pub(crate) fn asset(asset: &AssetId, id: &NodeId) -> Result<(), SceneError> {
     AssetId::new(asset.as_str()).map_err(|error| SceneError::InvalidNode {
         id: id.clone(),

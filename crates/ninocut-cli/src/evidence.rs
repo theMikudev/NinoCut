@@ -31,7 +31,7 @@ pub fn scene_view(scene: &Scene, assets: &AssetMap, viewport: Rect) -> SceneView
             .world_bounds(&node.id)
             .ok()
             .flatten()
-            .unwrap_or_else(|| node.local_bounds());
+            .unwrap_or_else(|| scene.node_local_bounds(node));
         let mut object = SceneObjectView::new(node.id.as_str(), bounds);
         object.name = if node.name.is_empty() {
             None

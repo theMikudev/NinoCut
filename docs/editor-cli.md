@@ -2166,6 +2166,56 @@ and split plan. Split workers each render ranges in their own processes.
 - `project export-html` — structural frame export; see the `html-scenes`
   skill.
 
+## Precomposition commands (M34)
+
+Reusable precompositions are stored additively in the scene as `precomps`
+(stable `PrecompId` keys, each with `name`, `width`, `height`, `background`,
+`nodes`, `roots`, and `animations`). Definition-local node ids live in their
+own namespace; instances are regular scene nodes of kind `precomp`.
+
+| Command | Purpose |
+| --- | --- |
+| `precomp create --id ID [--name NAME] [--width W] [--height H] [--background HEX] [--definition JSON | --definition-file FILE]` | Create a definition. Width/height default to the scene size; background defaults to transparent (`#00000000`). The definition JSON object may contain `nodes`, `roots`, and `animations` (same shapes as scene fields); `--definition-file` is session-contained (max 16 MiB). |
+| `precomp update --id ID [--name NAME] [--width W] [--height H] [--background HEX] [--definition JSON | --definition-file FILE]` | Transactionally update metadata and/or replace content. |
+| `precomp remove --id ID` | Remove an unreferenced definition; referenced definitions fail with `invalid_state`. |
+| `precomp list` | List definitions with id, name, size, node/root/animation/instance counts. |
+| `precomp show --id ID` | Show the full definition and referencing scene nodes/precomps. |
+| `node create --kind precomp --id ID --precomp SOURCE [--time-offset TIME] [--time-scale RATIO] [--time-remap JSON | --time-remap-file FILE] [--clear-time-remap]` | Create an instance with ordinary node transform, opacity, blend, effects, masks, and plugin effects. `node update` edits the same flags. |
+
+Time mapping uses exact rational arithmetic:
+`local = remap((parent_time - time_offset) * time_scale)`.
+`time_offset` accepts `NUM/DEN` or decimal seconds; `time_scale` accepts a
+rational factor such as `2/1` or `1/2` (default `1/1`, `0/1` freezes at the
+remapped zero time). `time_remap` accepts a keyframe array or
+`{"keyframes":[...]}`; each keyframe has `at` and `value` times as rational
+strings or `{numerator,denominator}` objects, strictly increasing `at`
+(clamped before first/after last, exact rational linear interpolation between
+keys, max 1024 keys). Definition animations, images, video, and 3D playback
+sample at the mapped local time; nested instances compose recursively.
+
+Rendering isolates each instance: definition background (if any) and children
+render into one group clipped to the definition canvas, then the instance's
+opacity, blend, effects, masks, and plugin effects apply to the composite.
+Nested definitions are supported up to depth 32; missing references and cycles
+are rejected by scene validation/project validate, including for untrusted
+project JSON. Descendant display layer ids and plugin host keys are scoped as
+`instance:child[:descendant]` with a stable hash suffix when longer than 128
+bytes. Node show/bounds/query/tree report `precomp` metadata (definition id,
+size, timing, and mapped `local_time` at `--frame`). Static
+`project export-html` marks precomp instances as `data-unsupported="precomp"`
+empty markers; HTML frame export uses a per-node raster fallback tile with
+`HtmlParity::RasterFallback`. Rotated instance isolation clipping uses a
+conservative axis-aligned target-space rectangle and emits `clip_approximated`.
+
+```pwsh
+ninocut precomp create --id badge --name Badge --width 16 --height 16 --background "#00000000" --definition-file .\work\badge.json --session-id <ID> --json
+ninocut precomp list --session-id <ID> --json
+ninocut node create --kind precomp --id hero --precomp badge --position 4,4 --time-scale 1/2 --time-offset 0 --session-id <ID> --json
+ninocut node show hero --frame 1 --fps 1 --session-id <ID> --json
+ninocut project validate --stats --session-id <ID> --json
+ninocut capture --frame 0 --output .\work\captures --backend cpu --session-id <ID> --json
+```
+
 ## Existing helper command groups
 
 These already-implemented groups remain available; use `capabilities --json`

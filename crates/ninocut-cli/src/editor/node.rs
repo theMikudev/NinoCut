@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ninocut_core::{AssetId, Color, ErrorCode, ErrorInfo, NodeId, Transform, Vec2};
+use ninocut_core::{AssetId, Color, ErrorCode, ErrorInfo, NodeId, PrecompId, Time, Transform, Vec2};
 use ninocut_scene::{
     AnchorMode, CornerRadii, Effect, Gradient, GradientStop, ImageFit, Mask, MaskId, MaskMode,
     MaskShape, Node, NodeKind, PathCommand, PathFillRule, PluginEffect, RadialShape, Stroke,
@@ -13,6 +13,9 @@ use serde_json::{json, Value};
 use crate::editor::common::{
     engine_error, finish, load_project, optional_time, parse_asset_id, parse_color_arg,
     parse_node_id, project_payload, read_session_text_file, save_project, scene_error,
+};
+use crate::editor::precomp::{
+    parse_time_remap_json, precomp_instance_info, validate_precomp_source,
 };
 use crate::editor_cli::{
     NodeCommand, NodeEditArgs, NodeEffectCommand, NodeMaskCommand, NodePluginEffectCommand,
@@ -163,10 +166,11 @@ fn parse_kind(kind: &str) -> Result<&'static str, ErrorInfo> {
         "html" => Ok("html"),
         "mesh3d" => Ok("mesh3d"),
         "path" => Ok("path"),
+        "precomp" => Ok("precomp"),
         other => Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!(
-                "unknown node kind `{other}`; use group, rect, ellipse, image, text, video, html, mesh3d, or path"
+                "unknown node kind `{other}`; use group, rect, ellipse, image, text, video, html, mesh3d, path, or precomp"
             ),
         )),
     }
@@ -512,6 +516,15 @@ fn placeholder_kind(kind: &str) -> Result<NodeKind, ErrorInfo> {
         "html" => Ok(NodeKind::html("", Vec2::ZERO)),
         "mesh3d" => Ok(NodeKind::mesh(pending()?)),
         "path" => Ok(NodeKind::path(Vec::new())),
+        "precomp" => {
+            let precomp = PrecompId::new("pending").map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::Internal,
+                    format!("static placeholder precomp id: {error}"),
+                )
+            })?;
+            Ok(NodeKind::precomp(precomp))
+        }
         _ => Err(ErrorInfo::new(
             ErrorCode::Internal,
             "kind validated by parse_kind".to_string(),
@@ -1446,6 +1459,26 @@ fn apply_node_edits(
         "--adjustment only applies to group nodes",
     )?;
 
+    let precomp_flag = edit.precomp.is_some()
+        || edit.time_offset.is_some()
+        || edit.time_scale.is_some()
+        || edit.time_remap.is_some()
+        || edit.time_remap_file.is_some()
+        || edit.clear_time_remap;
+    reject_flag(
+        precomp_flag && kind != "precomp",
+        "--precomp and precomp timing flags only apply to precomp nodes",
+    )?;
+    reject_flag(
+        edit.time_remap.is_some() && edit.time_remap_file.is_some(),
+        "--time-remap conflicts with --time-remap-file",
+    )?;
+    reject_flag(
+        edit.clear_time_remap
+            && (edit.time_remap.is_some() || edit.time_remap_file.is_some()),
+        "--clear-time-remap conflicts with --time-remap/--time-remap-file",
+    )?;
+
     reject_flag(
         edit.fill.is_some() && edit.clear_fill,
         "--fill conflicts with --clear-fill",
@@ -1805,6 +1838,39 @@ fn apply_node_edits(
                 *fill_rule = parse_path_fill_rule(value)?;
             }
         }
+        NodeKind::Precomp {
+            precomp,
+            time_offset,
+            time_scale,
+            time_remap,
+        } => {
+            if let Some(value) = &edit.precomp {
+                *precomp = crate::editor::common::parse_precomp_id(value)?;
+            }
+            if let Some(value) = &edit.time_offset {
+                *time_offset = crate::editor::common::parse_rational_time(
+                    value,
+                    "precomp time offset",
+                )?;
+            }
+            if let Some(value) = &edit.time_scale {
+                *time_scale =
+                    crate::editor::common::parse_rational_time(value, "precomp time scale")?;
+            }
+            if edit.clear_time_remap {
+                *time_remap = None;
+            } else if let Some(raw) = &edit.time_remap {
+                *time_remap = Some(parse_time_remap_json(raw)?);
+            } else if let Some(path) = &edit.time_remap_file {
+                let raw = read_session_text_file(
+                    path,
+                    session_id,
+                    "time remap",
+                    MAX_MARKUP_BYTES,
+                )?;
+                *time_remap = Some(parse_time_remap_json(&raw)?);
+            }
+        }
     }
 
     if creating {
@@ -1844,6 +1910,9 @@ fn apply_node_edits(
                     edit.commands.is_none() && edit.commands_file.is_none(),
                     "path nodes require --commands JSON or --commands-file",
                 )?;
+            }
+            NodeKind::Precomp { .. } => {
+                reject_flag(edit.precomp.is_none(), "precomp nodes require --precomp ID")?;
             }
             NodeKind::Group => {}
         }
@@ -1892,7 +1961,7 @@ fn static_bounds_payload(project: &ninocut_engine::Project, id: &NodeId) -> Resu
         .scene
         .node(id)
         .ok_or_else(|| ErrorInfo::new(ErrorCode::NotFound, format!("scene node `{id}` does not exist")))?;
-    let local = node.local_bounds();
+    let local = project.scene.node_local_bounds(node);
     let world = project.scene.world_bounds(id).map_err(scene_error)?;
     let visible_world = project.scene.visible_world_bounds(id).map_err(scene_error)?;
     let effective_visible = project
@@ -1915,6 +1984,9 @@ fn static_bounds_payload(project: &ninocut_engine::Project, id: &NodeId) -> Resu
         payload["adjustment"] = json!(true);
     }
     payload["track_matte"] = json!(&node.track_matte);
+    if let Some(info) = precomp_instance_info(&project.scene, node, None) {
+        payload["precomp"] = info;
+    }
     Ok(payload)
 }
 
@@ -1974,6 +2046,10 @@ fn evaluated_bounds_payload(
         payload["frame"] = json!(frame_index);
         payload["fps"] = json!(format!("{}/{}", rate.numerator, rate.denominator));
     }
+    let at_time = frame.map(|(frame_index, rate)| Time::from_frames(frame_index, rate));
+    if let Some(info) = precomp_instance_info(&project.scene, &evaluated.node, at_time) {
+        payload["precomp"] = info;
+    }
     Ok(payload)
 }
 
@@ -1992,6 +2068,9 @@ fn node_summary(project: &ninocut_engine::Project, id: &NodeId) -> serde_json::V
     });
     if node.adjustment {
         value["adjustment"] = json!(true);
+    }
+    if let NodeKind::Precomp { precomp, .. } = &node.kind {
+        value["precomp"] = json!(precomp.to_string());
     }
     value
 }
@@ -2049,6 +2128,7 @@ pub fn dispatch(
             }
             let mut node = Node::new(id.clone(), placeholder_kind(kind_name)?);
             apply_node_edits(&mut node, &edit, true, project.fps, session_id)?;
+            validate_precomp_source(&project.scene, &node)?;
             if let Some(parent_id) = parent_id {
                 node.parent = Some(parent_id);
             }
@@ -2204,6 +2284,10 @@ pub fn dispatch(
                     ErrorInfo::new(ErrorCode::Internal, format!("serialize html states: {error}"))
                 })?;
             }
+            let show_time = frame_info.map(|(frame_index, rate)| Time::from_frames(frame_index, rate));
+            if let Some(info) = precomp_instance_info(&project.scene, &node_data, show_time) {
+                payload["precomp"] = info;
+            }
             if output.is_json() {
                 output.success("node.show", &payload)
             } else {
@@ -2324,6 +2408,7 @@ pub fn dispatch(
                 )
             })?;
             apply_node_edits(&mut updated, &edit, false, project.fps, session_id)?;
+            validate_precomp_source(&project.scene, &updated)?;
             project
                 .scene
                 .update_node(&id, move |node| {
@@ -2732,7 +2817,7 @@ pub fn dispatch(
                         continue;
                     }
                 }
-                let mut entry = json!({
+                let mut result = json!({
                     "id": id.to_string(),
                     "name": evaluated.node.name,
                     "kind": evaluated.node.kind.kind_name(),
@@ -2753,10 +2838,14 @@ pub fn dispatch(
                     "effective_opacity": evaluated.effective_opacity,
                     "text_metrics": &evaluated.text_metrics,
                 });
-                if evaluated.node.adjustment {
-                    entry["adjustment"] = json!(true);
+                let query_time = frame_info.map(|(frame_index, rate)| Time::from_frames(frame_index, rate));
+                if let Some(info) = precomp_instance_info(&project.scene, &evaluated.node, query_time) {
+                    result["precomp"] = info;
                 }
-                results.push(entry);
+                if evaluated.node.adjustment {
+                    result["adjustment"] = json!(true);
+                }
+                results.push(result);
             }
             let count = results.len();
             let mut payload = project_payload(&project_file, session_id);

@@ -14,7 +14,7 @@ pub mod math;
 pub mod time;
 
 pub use color::{BlendMode, Color};
-pub use id::{AssetId, IdError, NodeId};
+pub use id::{AssetId, IdError, NodeId, PrecompId};
 pub use math::{Rect, Transform, Vec2, Vec3, Vec4};
 pub use time::{FrameIndex, FrameRate, Time, TimeError};
 

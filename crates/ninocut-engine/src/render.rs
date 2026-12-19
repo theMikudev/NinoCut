@@ -5,7 +5,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use ninocut_anim::{AnimValue, AnimationSample, PropertyPath};
 use ninocut_core::{
-    BlendMode, Color, FrameIndex, FrameRate, NodeId, Rect, Time, Transform, Vec2, Vec4,
+    BlendMode, Color, FrameIndex, FrameRate, NodeId, PrecompId, Rect, Time, Transform, Vec2, Vec4,
 };
 use ninocut_render::display::{
     Affine, DisplayList, FillRule as RenderFillRule, Gradient as RenderGradient,
@@ -19,9 +19,10 @@ use ninocut_render::{
     RenderError, Renderer, MAX_BLUR_RADIUS,
 };
 use ninocut_scene::{
-    flatten_path, AnchorMode, CornerRadii, Effect, Gradient as SceneGradient,
-    GradientKind as SceneGradientKind, ImageFit, Mask, MaskMode, Node, NodeKind, PathFillRule,
-    PluginEffect, RadialShape as SceneRadialShape, Scene, TextBoxSize, TrackMatteMode,
+    flatten_path, precomp_local_time, scope_node_id, AnchorMode, CornerRadii, Effect,
+    Gradient as SceneGradient, GradientKind as SceneGradientKind, ImageFit, Mask, MaskMode, Node,
+    NodeKind, PathFillRule, PluginEffect, PrecompDefinition, RadialShape as SceneRadialShape,
+    Scene, TextBoxSize, TrackMatteMode,
 };
 use ninocut_text::{
     FontBook, FontStyle, FontWeight, PreparedText, TextAlign as TextCrateAlign, TextError,
@@ -93,6 +94,19 @@ pub struct TextNodeMetrics {
     pub warnings: Vec<TextWarning>,
 }
 
+/// Resolved precomposition instance metadata at an evaluated frame.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PrecompEvaluation {
+    /// Referenced precomposition definition id.
+    pub precomp: PrecompId,
+    /// Definition canvas width in precomp-local pixels.
+    pub width: f32,
+    /// Definition canvas height in precomp-local pixels.
+    pub height: f32,
+    /// Mapped definition-local time at the requested frame, if a frame was given.
+    pub local_time: Option<Time>,
+}
+
 /// Effective node state and bounds evaluated at a frame.
 ///
 /// Returned by [`SceneRenderer::evaluate_node_at_frame`]. `node` is the
@@ -124,6 +138,9 @@ pub struct EvaluatedNode {
     pub effective_opacity: f32,
     /// Measured text metrics for a text node.
     pub text_metrics: Option<TextNodeMetrics>,
+    /// Precomposition reference and mapped local time for a precomp instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precomp: Option<PrecompEvaluation>,
 }
 
 /// Machine-readable frame-cache memory report for agents, status output, and
@@ -567,6 +584,22 @@ impl SceneRenderer {
         };
         let animated = !scene.animations_for(id).is_empty();
         let anchor_mode = tree.single.node.anchor_mode;
+        let precomp = match &tree.single.node.kind {
+            NodeKind::Precomp {
+                precomp: source,
+                time_offset,
+                time_scale,
+                time_remap,
+            } => scene.precomp(source).map(|definition| PrecompEvaluation {
+                precomp: source.clone(),
+                width: definition.width,
+                height: definition.height,
+                local_time: time.and_then(|time| {
+                    precomp_local_time(time, *time_offset, *time_scale, time_remap.as_ref())
+                }),
+            }),
+            _ => None,
+        };
         Ok(Some(EvaluatedNode {
             id: id.clone(),
             animated,
@@ -579,6 +612,7 @@ impl SceneRenderer {
             effective_visible: tree.effective_visible,
             effective_opacity: tree.effective_opacity,
             text_metrics: tree.single.text_metrics,
+            precomp,
         }))
     }
 
@@ -828,16 +862,21 @@ impl SceneRenderer {
         };
         let mut warnings = Vec::new();
         let root_scope_start = display.layers.len();
+        let graph = NodeGraph::Scene {
+            scene,
+            samples: &samples,
+        };
         for root in scene.roots() {
             visit(
                 scene,
                 assets,
+                &graph,
+                root,
                 root,
                 root_affine,
                 1.0,
                 true,
                 time,
-                &samples,
                 &self.text,
                 &self.html,
                 html_states,
@@ -846,7 +885,7 @@ impl SceneRenderer {
                 root_scope_start,
                 &mut display,
                 &mut warnings,
-            );
+            )?;
         }
 
         for overlay in overlays {
@@ -986,9 +1025,11 @@ const fn is_false(value: &bool) -> bool {
 /// deterministic state progression is never skipped by a cache hit.
 #[must_use]
 pub fn scene_has_enabled_plugin_effects(scene: &Scene) -> bool {
-    scene
-        .nodes()
-        .any(|node| node.plugin_effects.iter().any(|effect| effect.enabled))
+    let node_has_plugin = |node: &Node| node.plugin_effects.iter().any(|effect| effect.enabled);
+    scene.nodes().any(node_has_plugin)
+        || scene
+            .precomps()
+            .any(|(_, definition)| definition.nodes().any(node_has_plugin))
 }
 
 /// World-space axis-aligned bounds of one node's painted content, in target
@@ -1152,7 +1193,7 @@ fn ancestor_affine(scene: &Scene, node: &NodeId, root_affine: Affine) -> Option<
     }
     let mut affine = root_affine;
     for ancestor in chain.into_iter().rev() {
-        let bounds = ancestor.local_bounds();
+        let bounds = scene.node_local_bounds(ancestor);
         affine = affine.compose(local_affine_for_node(ancestor, bounds));
     }
     Some(affine)
@@ -1169,7 +1210,8 @@ fn node_bounds(
     if !found.visible || !found.opacity.is_finite() || found.opacity <= 0.0 {
         return None;
     }
-    let local_bounds = conservative_text_local_bounds(found).unwrap_or_else(|| found.local_bounds());
+    let local_bounds =
+        conservative_text_local_bounds(found).unwrap_or_else(|| scene.node_local_bounds(found));
     let world = parent_affine.compose(local_affine_for_node(found, local_bounds));
     let full = Rect::new(0.0, 0.0, width as f32, height as f32);
     let base = if found.adjustment {
@@ -1179,6 +1221,13 @@ fn node_bounds(
     } else {
         match &found.kind {
             NodeKind::Group => child_bounds(scene, node, world, width, height)?,
+            NodeKind::Precomp { .. } => {
+                let own = world.transform_rect(local_bounds);
+                match child_bounds(scene, node, world, width, height) {
+                    Some(children) => own.union(children),
+                    None => own,
+                }
+            }
             NodeKind::Html { .. } => {
                 if scene.children(node).map_or(true, |children| children.is_empty()) {
                     full
@@ -1364,15 +1413,62 @@ fn render_cache_key(
     Ok(key)
 }
 
+#[derive(Clone, Copy)]
+enum NodeGraph<'a> {
+    Scene {
+        scene: &'a Scene,
+        samples: &'a BTreeMap<NodeId, AnimationSample>,
+    },
+    Precomp {
+        definition: &'a PrecompDefinition,
+        samples: &'a BTreeMap<NodeId, AnimationSample>,
+    },
+}
+
+impl<'a> NodeGraph<'a> {
+    fn node(self, id: &NodeId) -> Option<&'a Node> {
+        match self {
+            Self::Scene { scene, .. } => scene.node(id),
+            Self::Precomp { definition, .. } => definition.node(id),
+        }
+    }
+
+    fn children(self, id: &NodeId) -> &'a [NodeId] {
+        match self {
+            Self::Scene { scene, .. } => scene.children(id).unwrap_or(&[]),
+            Self::Precomp { definition, .. } => definition.children(id).unwrap_or(&[]),
+        }
+    }
+
+    fn sample(self, id: &NodeId) -> Option<&'a AnimationSample> {
+        match self {
+            Self::Scene { samples, .. } | Self::Precomp { samples, .. } => samples.get(id),
+        }
+    }
+
+    fn canvas_size(self) -> (f32, f32) {
+        match self {
+            Self::Scene { scene, .. } => (scene.width(), scene.height()),
+            Self::Precomp { definition, .. } => (definition.width, definition.height),
+        }
+    }
+
+    fn is_precomp(self) -> bool {
+        matches!(self, Self::Precomp { .. })
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn visit(
     scene: &Scene,
     assets: &AssetMap,
-    id: &NodeId,
+    graph: &NodeGraph<'_>,
+    node_id: &NodeId,
+    display_id: &NodeId,
     parent_affine: Affine,
     parent_opacity: f32,
     parent_visible: bool,
     time: Time,
-    samples: &BTreeMap<NodeId, AnimationSample>,
     text_renderer: &Mutex<TextRenderer>,
     html_cache: &Mutex<HtmlCache>,
     html_states: &HtmlStates,
@@ -1381,24 +1477,25 @@ fn visit(
     scope_start: usize,
     display: &mut DisplayList,
     warnings: &mut Vec<RenderWarning>,
-) {
-    let Some(source) = scene.node(id) else {
-        return;
+) -> EngineResult<()> {
+    let Some(source) = graph.node(node_id) else {
+        return Ok(());
     };
     let mut node = source.clone();
-    if let Some(sample) = samples.get(id) {
+    if let Some(sample) = graph.sample(node_id) {
         apply_animation_sample(&mut node, sample);
     }
     let material = node.material.clone();
     let masks = node.masks.clone();
     let animated_effects = node.effects.clone();
     let plugin_effects = layer_plugin_effects(&node);
+    let id = display_id;
 
     let effective_visible = parent_visible && node.visible;
     let effective_opacity =
         (parent_opacity * node.opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
     if !effective_visible || effective_opacity <= 0.0 {
-        return;
+        return Ok(());
     }
     // Adjustment layers apply their own opacity to the adjusted lower
     // backdrop; parent opacity is already baked into the lower sibling layers.
@@ -1408,38 +1505,50 @@ fn visit(
         0.0
     };
     if own_opacity <= 0.0 {
-        return;
+        return Ok(());
     }
 
-    let layer_matte = node.track_matte.as_ref().map(|track_matte| {
-        let target_width = display.target.width;
-        let target_height = display.target.height;
-        let frame_index = display.frame_index;
-        let mut matte_display = DisplayList::new(target_width, target_height)
-            .with_frame_index(frame_index);
-        let mut matte_warnings = Vec::new();
-        visit(
-            scene,
-            assets,
-            &track_matte.layer,
-            parent_affine,
-            1.0,
-            true,
-            time,
-            samples,
-            text_renderer,
-            html_cache,
-            html_states,
-            gpu3d,
-            use_gpu_3d,
-            &mut matte_display,
-            &mut matte_warnings,
-        );
-        LayerMatte::new(
-            render_matte_mode(track_matte.mode),
-            matte_display.layers,
-        )
-    });
+    let layer_matte = node
+        .track_matte
+        .as_ref()
+        .map(|track_matte| -> EngineResult<LayerMatte> {
+            let target_width = display.target.width;
+            let target_height = display.target.height;
+            let frame_index = display.frame_index;
+            let mut matte_display = DisplayList::new(target_width, target_height)
+                .with_frame_index(frame_index);
+            let mut matte_warnings = Vec::new();
+            let matte_display_id = if graph.is_precomp() {
+                scope_node_id(id, &track_matte.layer)
+            } else {
+                track_matte.layer.clone()
+            };
+            let matte_scope_start = matte_display.layers.len();
+            visit(
+                scene,
+                assets,
+                graph,
+                &track_matte.layer,
+                &matte_display_id,
+                parent_affine,
+                1.0,
+                true,
+                time,
+                text_renderer,
+                html_cache,
+                html_states,
+                gpu3d,
+                use_gpu_3d,
+                matte_scope_start,
+                &mut matte_display,
+                &mut matte_warnings,
+            )?;
+            Ok(LayerMatte::new(
+                render_matte_mode(track_matte.mode),
+                matte_display.layers,
+            ))
+        })
+        .transpose()?;
 
     let mut prepared_text: Option<MeasuredSceneText> = None;
     let local_bounds = if matches!(&node.kind, NodeKind::Text { .. }) {
@@ -1461,7 +1570,18 @@ fn visit(
             }
         }
     } else {
-        node.local_bounds()
+        match &node.kind {
+            NodeKind::Precomp { precomp, .. } => match scene.precomp(precomp) {
+                Some(definition) => node.local_bounds_for_intrinsic(Rect::new(
+                    0.0,
+                    0.0,
+                    definition.width,
+                    definition.height,
+                )),
+                None => node.local_bounds(),
+            },
+            _ => node.local_bounds(),
+        }
     };
     let content_width = local_bounds.width;
     let content_height = local_bounds.height;
@@ -1475,7 +1595,7 @@ fn visit(
         // paint on top of the adjusted group, and later adjustments wrap it
         // again in paint order.
         if display.layers.len() <= scope_start {
-            return;
+            return Ok(());
         }
         warn_unsupported_stroke(&material, id, warnings);
         let effects = layer_effects(&animated_effects, id, warnings);
@@ -1488,11 +1608,9 @@ fn visit(
                 .with_plugin_effects(plugin_effects)
                 .with_masks(layer_masks),
         );
-        return;
+        return Ok(());
     }
-    let has_children = scene
-        .children(id)
-        .is_some_and(|children| !children.is_empty());
+    let has_children = !graph.children(node_id).is_empty();
     let wrapper_plugin_effects = if has_children
         && matches!(&node.kind, NodeKind::Group | NodeKind::Html { .. })
     {
@@ -1509,7 +1627,8 @@ fn visit(
     let wrap_subtree = (!layer_masks.is_empty()
         || !wrapper_plugin_effects.is_empty()
         || subtree_matte)
-        && has_children;
+        && has_children
+        && (!matches!(&node.kind, NodeKind::Precomp { .. }) || subtree_matte);
     let node_masks: &[LayerMask] = if wrap_subtree { &[] } else { &layer_masks };
     let mask_start = wrap_subtree.then(|| display.layers.len());
 
@@ -1517,6 +1636,107 @@ fn visit(
         NodeKind::Group => {
             warn_unsupported_stroke(&material, id, warnings);
             warn_container_effects(&animated_effects, id, warnings);
+        }
+        NodeKind::Precomp {
+            precomp,
+            time_offset,
+            time_scale,
+            time_remap,
+        } => {
+            if let Some(definition) = scene.precomp(precomp) {
+                let child_time =
+                    precomp_local_time(time, *time_offset, *time_scale, time_remap.as_ref())
+                        .ok_or_else(|| {
+                            EngineError::invalid(format!(
+                                "precomp instance `{id}` time mapping overflowed or has invalid denominators"
+                            ))
+                        })?;
+                let content_affine = world.compose(Affine {
+                    m11: 1.0,
+                    m12: 0.0,
+                    m21: 0.0,
+                    m22: 1.0,
+                    tx: local_bounds.x,
+                    ty: local_bounds.y,
+                });
+                let start = display.layers.len();
+                if definition.background.a > 0.0
+                    && definition.width > 0.0
+                    && definition.height > 0.0
+                {
+                    display.push(
+                        Layer::rounded(
+                            id.clone(),
+                            Rect::new(0.0, 0.0, definition.width, definition.height),
+                            definition.background,
+                            0.0,
+                        )
+                        .with_affine(content_affine),
+                    );
+                }
+                let definition_samples = if definition.animations.is_empty() {
+                    BTreeMap::new()
+                } else {
+                    definition.evaluate_animations(child_time)?
+                };
+                let child_graph = NodeGraph::Precomp {
+                    definition,
+                    samples: &definition_samples,
+                };
+                let precomp_root_scope_start = display.layers.len();
+                for root in definition.roots() {
+                    let root_display = scope_node_id(id, root);
+                    visit(
+                        scene,
+                        assets,
+                        &child_graph,
+                        root,
+                        &root_display,
+                        content_affine,
+                        1.0,
+                        true,
+                        child_time,
+                        text_renderer,
+                        html_cache,
+                        html_states,
+                        gpu3d,
+                        use_gpu_3d,
+                        precomp_root_scope_start,
+                        display,
+                        warnings,
+                    )?;
+                }
+                if display.layers.len() > start {
+                    if content_affine.m12.abs() > 1.0e-4 || content_affine.m21.abs() > 1.0e-4 {
+                        warning(
+                            warnings,
+                            id,
+                            "clip_approximated",
+                            "precomp isolation clip is axis-aligned and approximate for rotated instances",
+                        );
+                    }
+                    let effects = layer_effects(&animated_effects, id, warnings);
+                    let inner = display.layers.split_off(start);
+                    let mut group = Layer::group(id.clone(), inner)
+                        .with_opacity(effective_opacity)
+                        .with_blend(node.blend_mode)
+                        .with_clip(world.transform_rect(local_bounds))
+                        .with_effects(effects)
+                        .with_plugin_effects(plugin_effects.clone())
+                        .with_masks(node_masks.to_vec());
+                    if let Some(matte) = if has_children { None } else { layer_matte.clone() } {
+                        group = group.with_matte(matte);
+                    }
+                    display.push(group);
+                }
+            } else {
+                warning(
+                    warnings,
+                    id,
+                    "missing_precomp",
+                    &format!("precomposition `{precomp}` is missing; instance was not painted"),
+                );
+            }
         }
         NodeKind::Rect { corner_radii, .. } => {
             let radius = uniform_radius(*corner_radii, id, warnings);
@@ -1825,6 +2045,7 @@ fn visit(
         NodeKind::Mesh3D { asset, size } => match assets.model(asset) {
             Some(model) => {
                 warn_unsupported_stroke(&material, id, warnings);
+                let (canvas_width, canvas_height) = graph.canvas_size();
                 let (render_width, render_height, render_bounds) = if size.is_some()
                     && content_width > 0.0
                     && content_height > 0.0
@@ -1836,9 +2057,9 @@ fn visit(
                     )
                 } else {
                     (
-                        scene.width().round().max(1.0) as u32,
-                        scene.height().round().max(1.0) as u32,
-                        Rect::new(0.0, 0.0, scene.width(), scene.height()),
+                        canvas_width.round().max(1.0) as u32,
+                        canvas_height.round().max(1.0) as u32,
+                        Rect::new(0.0, 0.0, canvas_width, canvas_height),
                     )
                 };
                 let camera_node = model.nodes.iter().position(|node| node.camera.is_some());
@@ -1969,16 +2190,22 @@ fn visit(
     }
 
     let child_scope_start = display.layers.len();
-    for child in scene.children(id).unwrap_or(&[]) {
+    for child in graph.children(node_id) {
+        let child_display = if graph.is_precomp() {
+            scope_node_id(id, child)
+        } else {
+            child.clone()
+        };
         visit(
             scene,
             assets,
+            graph,
             child,
+            &child_display,
             world,
             effective_opacity,
             effective_visible,
             time,
-            samples,
             text_renderer,
             html_cache,
             html_states,
@@ -1987,7 +2214,7 @@ fn visit(
             child_scope_start,
             display,
             warnings,
-        );
+        )?;
     }
 
     if let Some(start) = mask_start {
@@ -2003,6 +2230,7 @@ fn visit(
             display.push(group);
         }
     }
+    Ok(())
 }
 
 fn render_matte_mode(mode: TrackMatteMode) -> RenderMatteMode {
@@ -3209,7 +3437,7 @@ fn evaluate_single_node(
             })?;
             (measured.local_bounds, Some(measured.metrics))
         }
-        _ => (node.local_bounds(), None),
+        _ => (scene.node_local_bounds(&node), None),
     };
     Ok(Some(EvaluatedSingle {
         node,
