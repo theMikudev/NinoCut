@@ -163,6 +163,22 @@ catch unsupported format/flag/audio combinations without trial and error.
   scalar/bool/color/vec2/vec3/vec4 channels), channel modifiers, PNG alpha, and
   deterministic 48 kHz stereo timeline audio mixing (WAV/MP3/FLAC/Ogg
   Opus/Vorbis assets).
+- Built-in effects (`blur`, `shadow`, `color_adjust`, `glow`) are leaf-only:
+  effects attached to group nodes (or HTML with children) are not rendered and
+  emit `unsupported_effect_on_group`; apply them to leaf content nodes.
+  Native blur is isotropic only: one scalar `radius` in target pixels
+  (capped at 128 with a warning), rendered as a symmetric three-pass box blur
+  on both axes on CPU and GPU. There is no direction/angle/X-Y/`radius_x`/
+  `radius_y`/`length` control; animate leaf blur via
+  `generic.scalar:effect.<index>.radius`. MainFX `directional_blur` is an FX
+  plugin option with its own fuel limits (issues belong in the
+  `NinoCut-MainFX` repository), not native blur.
+- Path cubic segments flatten deterministically at 16 parameter steps plus
+  interior x/y extrema (tight curve bounds; control points do not expand
+  bounds). Mask shapes and feather are in node-local pixels (`local_bounds`
+  box; `0..W` with anchor 0,0, `-W/2..W/2` with anchor 0.5,0.5), transformed
+  with the node/parent world affine and applied before effects. See the
+  `editor-cli` skill for path auto-fit/pivot and mask examples.
 - Not native browser parity: HTML CSS transforms/animations are documented
   subsets; embedded JavaScript was removed; 3D Mesh3D composites as an image
   layer; see `html-scenes` and `3d-scenes` skills for limits and warnings.
@@ -435,6 +451,11 @@ Do not invent timing numbers; measure on the target machine.
 - `session start --no-limit` disables limits; `--limit-ram SIZE`,
   `--min-ram SIZE`, and `--sample-seconds N` configure them. `resources
   [--probe] [--frames START:END]` reports the global budget/split plan.
+- Stale/unreadable session-index entries are skipped during scans. Human
+  `session list` warns on stderr; `--json` runs (`session list --json`,
+  `render start --json`, `capture --json`) suppress those warnings so stderr
+  stays quiet while stdout keeps the JSON envelope. Real scan errors still
+  fail typed.
 
 ## Codec commands and assets (M24-M26)
 

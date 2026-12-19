@@ -615,10 +615,10 @@ pub enum NodeMaskCommand {
         /// Rect corner radius.
         #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
         corner_radius: Option<f32>,
-        /// Ellipse center as x,y.
+        /// Ellipse center as x,y in node-local pixels (same space as node bounds `local_bounds`; pivot-local with `--anchor-mode pivot`).
         #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
         center: Option<String>,
-        /// Ellipse radii as x,y.
+        /// Ellipse radii as x,y in node-local pixels.
         #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
         radii: Option<String>,
         /// Polygon points as JSON array or x,y;x,y;... coordinates.
@@ -636,7 +636,7 @@ pub enum NodeMaskCommand {
         /// Mask transform anchor as x,y.
         #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
         anchor: Option<String>,
-        /// Mask feather distance in pixels.
+        /// Mask feather distance in node-local pixels (scaled with the node transform).
         #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
         feather: Option<f32>,
         /// Invert mask coverage (true or false).
@@ -685,10 +685,10 @@ pub enum NodeMaskCommand {
         /// Rect corner radius.
         #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
         corner_radius: Option<f32>,
-        /// Ellipse center as x,y.
+        /// Ellipse center as x,y in node-local pixels (same space as node bounds `local_bounds`; pivot-local with `--anchor-mode pivot`).
         #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
         center: Option<String>,
-        /// Ellipse radii as x,y.
+        /// Ellipse radii as x,y in node-local pixels.
         #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
         radii: Option<String>,
         /// Polygon points as JSON array or x,y;x,y;... coordinates.
@@ -706,7 +706,7 @@ pub enum NodeMaskCommand {
         /// Mask transform anchor as x,y.
         #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
         anchor: Option<String>,
-        /// Mask feather distance in pixels.
+        /// Mask feather distance in node-local pixels (scaled with the node transform).
         #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
         feather: Option<f32>,
         /// Invert mask coverage (true or false).
@@ -1092,7 +1092,15 @@ pub enum AnimationClipCommand {
     /// List animation clips, optionally for one node.
     List {
         /// Restrict to one node id.
-        #[arg(long, value_name = "NODE")]
+        #[arg(id = "node", value_name = "NODE")]
+        node_positional: Option<String>,
+        /// Restrict to one node id (equivalent to the positional NODE form).
+        #[arg(
+            id = "node_option",
+            long = "node",
+            value_name = "NODE",
+            conflicts_with = "node"
+        )]
         node: Option<String>,
         #[command(flatten)]
         project: ProjectArg,

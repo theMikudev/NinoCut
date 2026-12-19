@@ -45,6 +45,7 @@ pub struct SampledLimiter {
     applied_cache_budget: Option<usize>,
     samples: u64,
     evicted_bytes: u64,
+    quiet_session_scan: bool,
 }
 
 impl SampledLimiter {
@@ -64,6 +65,7 @@ impl SampledLimiter {
             applied_cache_budget: None,
             samples: 0,
             evicted_bytes: 0,
+            quiet_session_scan: false,
         })
     }
 
@@ -77,6 +79,14 @@ impl SampledLimiter {
             return Ok(None);
         }
         Self::new(record.resource_limit.clone()).map(Some)
+    }
+
+    /// Suppress stderr warnings about unavailable session index entries
+    /// (used in JSON mode so stderr stays quiet while stdout carries the
+    /// machine-readable envelope).
+    pub fn with_quiet_session_scan(mut self, quiet: bool) -> Self {
+        self.quiet_session_scan = quiet;
+        self
     }
 
     /// Apply the initial sample before the first frame is rendered.
@@ -140,10 +150,14 @@ impl SampledLimiter {
     }
 
     fn sample_and_apply(&mut self, renderer: &SceneRenderer) -> Result<(), ErrorInfo> {
-        let active_sessions = session::list()
-            .map(|records| u32::try_from(records.len()).unwrap_or(u32::MAX))
-            .unwrap_or(1)
-            .max(1);
+        let active_sessions = if self.quiet_session_scan {
+            session::list_quiet()
+        } else {
+            session::list()
+        }
+        .map(|records| u32::try_from(records.len()).unwrap_or(u32::MAX))
+        .unwrap_or(1)
+        .max(1);
         let measurement = measure_with(&mut self.system, active_sessions)?;
         let plan = self.state.sample(session::now_unix(), measurement);
         self.samples = self.samples.saturating_add(1);

@@ -6383,6 +6383,7 @@ fn dispatch_session(
         }
         SessionCommand::List => {
             let (records, unavailable) = session::list_with_unavailable()?;
+
             let sessions: Vec<session::SessionSummary> = records
                 .iter()
                 .map(session::SessionRecord::summary)
@@ -6943,8 +6944,14 @@ fn dispatch_resources(
     };
     let adaptive = if probe || adaptive_config.is_some() {
         let effective = adaptive_config.clone().unwrap_or_default();
-        let active_sessions = session::list()
-            .map(|records| u32::try_from(records.len()).unwrap_or(u32::MAX))
+        let session_scan = session::list_with_diagnostics();
+        if !output.is_json() {
+            if let Ok((_, unavailable)) = &session_scan {
+                session::report_unavailable(unavailable);
+            }
+        }
+        let active_sessions = session_scan
+            .map(|(records, _)| u32::try_from(records.len()).unwrap_or(u32::MAX))
             .unwrap_or(1)
             .max(1);
         let measurement = resource_runtime::measure_now(active_sessions)?;
@@ -9503,7 +9510,8 @@ fn render_start(
         ..
     } = plan;
     let renderer = select_renderer(&backend)?;
-    let mut limiter = resource_runtime::SampledLimiter::for_record(Some(&session_record))?;
+    let mut limiter = resource_runtime::SampledLimiter::for_record(Some(&session_record))?
+        .map(|limiter| limiter.with_quiet_session_scan(output.is_json()));
     if let Some(limiter) = limiter.as_mut() {
         limiter.start(&renderer)?;
     }
@@ -10478,7 +10486,8 @@ fn dispatch_capture(
     }
 
     let renderer = select_renderer(backend)?;
-    let mut limiter = resource_runtime::SampledLimiter::for_record(Some(&session_record))?;
+    let mut limiter = resource_runtime::SampledLimiter::for_record(Some(&session_record))?
+        .map(|limiter| limiter.with_quiet_session_scan(output.is_json()));
     if let Some(limiter) = limiter.as_mut() {
         limiter.start(&renderer)?;
     }

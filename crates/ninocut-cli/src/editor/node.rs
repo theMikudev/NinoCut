@@ -36,6 +36,46 @@ fn effect_json(effect: &Effect) -> Result<Value, ErrorInfo> {
     Ok(value)
 }
 
+fn effect_kind_label(effect: &Effect) -> &'static str {
+    match effect {
+        Effect::Blur { .. } => "blur",
+        Effect::Shadow { .. } => "shadow",
+        Effect::ColorAdjust { .. } => "color_adjust",
+        Effect::Glow { .. } => "glow",
+    }
+}
+
+fn effect_accepted_flags(effect: &Effect) -> &'static str {
+    match effect {
+        Effect::Blur { .. } => "--radius",
+        Effect::Shadow { .. } => "--color, --offset, and --blur",
+        Effect::ColorAdjust { .. } => "--brightness, --contrast, and --saturation",
+        Effect::Glow { .. } => "--color, --radius, and --intensity",
+    }
+}
+
+fn effect_update_flag_error(node: &NodeId, index: usize, effect: &Effect) -> ErrorInfo {
+    let kind = effect_kind_label(effect);
+    ErrorInfo::new(
+        ErrorCode::InvalidArgument,
+        format!(
+            "effect {index} on node `{node}` is {kind}; {kind} effects only accept {} (`node effect update` cannot change an effect's type; inspect indices with `node effect list {node}`)",
+            effect_accepted_flags(effect),
+        ),
+    )
+}
+
+fn effect_update_field_required_error(node: &NodeId, index: usize, effect: &Effect) -> ErrorInfo {
+    ErrorInfo::new(
+        ErrorCode::InvalidArgument,
+        format!(
+            "effect {index} on node `{node}` is {}; update requires at least one of {}",
+            effect_kind_label(effect),
+            effect_accepted_flags(effect),
+        ),
+    )
+}
+
 fn parse_blend_mode(value: &str) -> Result<ninocut_core::BlendMode, ErrorInfo> {
     match value.trim().to_ascii_lowercase().as_str() {
         "normal" => Ok(ninocut_core::BlendMode::Normal),
@@ -3179,14 +3219,28 @@ fn dispatch_effect(
         } => {
             let (project_file, mut project) = load_project(project_arg.project, session_id)?;
             let id = parse_node_id(&node)?;
+            let effect_count = project
+                .scene
+                .node(&id)
+                .map_or(0, |node| node.effects.len());
             let current = project
                 .scene
                 .node(&id)
                 .and_then(|node| node.effects.get(index).copied())
                 .ok_or_else(|| {
+                    let available = if effect_count == 0 {
+                        "node has no effects".to_owned()
+                    } else {
+                        format!(
+                            "node has {effect_count} effect(s); valid indices are 0..={}",
+                            effect_count - 1
+                        )
+                    };
                     ErrorInfo::new(
                         ErrorCode::NotFound,
-                        format!("effect index {index} does not exist on node `{id}`"),
+                        format!(
+                            "effect index {index} does not exist on node `{id}` ({available})"
+                        ),
                     )
                 })?;
             let any_color_adjust = brightness.is_some() || contrast.is_some() || saturation.is_some();
@@ -3198,16 +3252,10 @@ fn dispatch_effect(
                         || any_color_adjust
                         || intensity.is_some()
                     {
-                        return Err(ErrorInfo::new(
-                            ErrorCode::InvalidArgument,
-                            "blur effects only accept --radius",
-                        ));
+                        return Err(effect_update_flag_error(&id, index, &current));
                     }
                     let radius = radius.ok_or_else(|| {
-                        ErrorInfo::new(
-                            ErrorCode::InvalidArgument,
-                            "effect update requires at least one field",
-                        )
+                        effect_update_field_required_error(&id, index, &current)
                     })?;
                     Effect::Blur { radius }
                 }
@@ -3217,16 +3265,10 @@ fn dispatch_effect(
                     blur: old_blur,
                 } => {
                     if radius.is_some() || any_color_adjust || intensity.is_some() {
-                        return Err(ErrorInfo::new(
-                            ErrorCode::InvalidArgument,
-                            "shadow effects only accept --color, --offset, and --blur",
-                        ));
+                        return Err(effect_update_flag_error(&id, index, &current));
                     }
                     if color.is_none() && offset.is_none() && blur.is_none() {
-                        return Err(ErrorInfo::new(
-                            ErrorCode::InvalidArgument,
-                            "effect update requires at least one field",
-                        ));
+                        return Err(effect_update_field_required_error(&id, index, &current));
                     }
                     let color = match &color {
                         Some(value) => parse_color_arg(value, "shadow color")?,
@@ -3253,16 +3295,10 @@ fn dispatch_effect(
                         || blur.is_some()
                         || intensity.is_some()
                     {
-                        return Err(ErrorInfo::new(
-                            ErrorCode::InvalidArgument,
-                            "color_adjust effects only accept --brightness, --contrast, and --saturation",
-                        ));
+                        return Err(effect_update_flag_error(&id, index, &current));
                     }
                     if !any_color_adjust {
-                        return Err(ErrorInfo::new(
-                            ErrorCode::InvalidArgument,
-                            "effect update requires at least one field",
-                        ));
+                        return Err(effect_update_field_required_error(&id, index, &current));
                     }
                     Effect::ColorAdjust {
                         brightness: brightness.unwrap_or(old_brightness),
@@ -3276,16 +3312,10 @@ fn dispatch_effect(
                     intensity: old_intensity,
                 } => {
                     if offset.is_some() || blur.is_some() || any_color_adjust {
-                        return Err(ErrorInfo::new(
-                            ErrorCode::InvalidArgument,
-                            "glow effects only accept --color, --radius, and --intensity",
-                        ));
+                        return Err(effect_update_flag_error(&id, index, &current));
                     }
                     if color.is_none() && radius.is_none() && intensity.is_none() {
-                        return Err(ErrorInfo::new(
-                            ErrorCode::InvalidArgument,
-                            "effect update requires at least one field",
-                        ));
+                        return Err(effect_update_field_required_error(&id, index, &current));
                     }
                     let color = match &color {
                         Some(value) => parse_color_arg(value, "glow color")?,

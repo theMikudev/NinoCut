@@ -825,19 +825,64 @@ fn effects_color_adjust_glow_and_list_roundtrip() {
         ),
         "invalid_argument",
     );
-    harness.err(
+    let wrong_type = harness.err(
         &with_project(
             &["node", "effect", "update", "card", "--index", "0", "--radius", "2"],
             &project,
         ),
         "invalid_argument",
     );
-    harness.err(
+    let message = wrong_type["error"]["message"]
+        .as_str()
+        .expect("error message");
+    assert!(
+        message.contains("effect 0 on node `card` is color_adjust")
+            && message.contains("--brightness, --contrast, and --saturation"),
+        "wrong-type error must name index, actual type, and accepted flags: {message}"
+    );
+    let wrong_glow_on_blur = harness.err(
+        &with_project(
+            &["node", "effect", "update", "card", "--index", "1", "--intensity", "1"],
+            &project,
+        ),
+        "invalid_argument",
+    );
+    let message = wrong_glow_on_blur["error"]["message"]
+        .as_str()
+        .expect("error message");
+    assert!(
+        message.contains("effect 1 on node `card` is blur")
+            && message.contains("blur effects only accept --radius")
+            && message.contains("node effect list card"),
+        "misleading wrong-index update must name actual index/type and guidance: {message}"
+    );
+    let missing_index = harness.err(
         &with_project(
             &["node", "effect", "update", "card", "--index", "9", "--intensity", "1"],
             &project,
         ),
         "not_found",
+    );
+    let message = missing_index["error"]["message"]
+        .as_str()
+        .expect("error message");
+    assert!(
+        message.contains("effect index 9 does not exist on node `card`")
+            && message.contains("3 effect(s)")
+            && message.contains("0..=2"),
+        "missing-index error must include count and valid range: {message}"
+    );
+    let no_fields = harness.err(
+        &with_project(&["node", "effect", "update", "card", "--index", "1"], &project),
+        "invalid_argument",
+    );
+    let message = no_fields["error"]["message"]
+        .as_str()
+        .expect("error message");
+    assert!(
+        message.contains("effect 1 on node `card` is blur")
+            && message.contains("update requires at least one of --radius"),
+        "no-field update error must name index, type, and accepted flags: {message}"
     );
     harness.err(
         &with_project(

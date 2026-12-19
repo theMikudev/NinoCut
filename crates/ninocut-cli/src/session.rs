@@ -1323,6 +1323,7 @@ pub fn list_with_unavailable() -> Result<(Vec<SessionRecord>, Vec<UnavailableSes
     let entries = match std::fs::read_dir(&directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), Vec::new())),
+
         Err(error) => return Err(ErrorInfo::io("read session index directory", error)),
     };
     let mut records = Vec::new();
@@ -1345,6 +1346,7 @@ pub fn list_with_unavailable() -> Result<(Vec<SessionRecord>, Vec<UnavailableSes
                 id: stem.to_string(),
                 message: error.message,
             }),
+
         }
     }
     records.sort_by(|left, right| {
@@ -1360,6 +1362,12 @@ pub fn list_with_unavailable() -> Result<(Vec<SessionRecord>, Vec<UnavailableSes
 /// entries are skipped silently; use [`list_with_unavailable`] to report them.
 pub fn list() -> Result<Vec<SessionRecord>, ErrorInfo> {
     Ok(list_with_unavailable()?.0)
+
+}
+
+/// All live sessions without stderr diagnostics (JSON mode).
+pub fn list_quiet() -> Result<Vec<SessionRecord>, ErrorInfo> {
+    list_with_diagnostics().map(|(records, _)| records)
 }
 
 /// Load one active session by id.

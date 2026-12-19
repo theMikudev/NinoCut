@@ -49,12 +49,44 @@ px=200, ax=0.5 gives legacy x=[100,200] but pivot x=[150,250]. So:
 ninocut node create --kind rect --id card --size 320,180 --position 540,960 --anchor 0.5,0.5 --anchor-mode pivot --fill "#1d3557" --corner-radius 18 --session-id <ID> --json
 ```
 
-- **Paths**: normalize points to the 0..W/H box (e.g. 0..200 for a 200×200
-  path). Commands are `move_to`, `line_to`, `cubic_to`
+- **Paths**: commands are `move_to`, `line_to`, `cubic_to`
   (`control1`,`control2`,`to`), `close`; polygons/stars are move/line
-  sequences. Fill rule JSON accepts `non_zero`/`nonzero`/`non-zero` and
+  sequences. Cubic segments flatten deterministically at 16 parameter steps
+  plus interior x/y extrema, so geometry and `local_bounds` cover the tight
+  curve bounds; control points are not on-curve and never expand bounds (an
+  open arch `move_to(10,180)`, `cubic_to(10,20)-(270,20)->(290,180)` has
+  bounds `{x:10,y:60,width:280,height:120}` and renders as one smooth arch).
+  Fill rule JSON accepts `non_zero`/`nonzero`/`non-zero` and
   `even_odd`/`evenodd`/`even-odd` (canonical output `non_zero`/`even_odd`).
-  Paths support native gradients, filled or stroked.
+  Paths support native gradients, filled or stroked. Author points in a
+  0..W/H box to center on `position` with `--anchor 0.5,0.5 --anchor-mode
+  pivot`. Each path auto-fits its own raw bbox: legacy `--anchor 0,0
+  --position 0,0` keeps raw coordinates; pivot normalizes the intrinsic origin
+  and maps raw `p` to `p - min - anchor*size + position`, so to share one
+  coordinate space across multiple open paths either use legacy anchor 0,0 at
+  position 0,0 or set each pivot node's position to its anchor point in raw
+  coordinates (`min + anchor*size`; bbox center for 0.5,0.5, bbox top-left
+  for 0,0). No explicit path box/origin flag exists.
+- **Masks**: shape coordinates (`--center`/`--radii`, rect x/y/w/h, polygon
+  points) and `--feather` are in node-local pixels (`local_bounds` box). With
+  `--anchor 0,0` that box is `0..W x 0..H`; with `--anchor 0.5,0.5` it is
+  `-W/2..W/2 x -H/2..H/2`. Example: a 66x66 image node with `--anchor
+  0.5,0.5 --anchor-mode pivot --position 48,48` has local bounds
+  `-33..33`; centered circle mask = `--shape ellipse --center 0,0 --radii
+  31,31 --feather 1.5` (using center 32,32 from intrinsic coordinates masks
+  only the positive quadrant and looks rectangularly clipped). Mask transform
+  flags transform the shape about its bounding-box anchor and compose with
+  the node/parent world transform; feather is a signed-distance band width in
+  mask-local pixels (scaled by node transform); masks apply before effects.
+- **Effects/blur**: built-in effects (`blur`, `shadow`, `color_adjust`,
+  `glow`) are leaf-only: effects on groups/HTML-with-children do not render
+  (renderer warning `unsupported_effect_on_group`), so apply them to leaf
+  nodes. Native `blur` is isotropic only: scalar `radius` px (cap 128 with
+  warning), three-pass box blur on both axes; there is no direction/angle/X-Y/
+  `radius_x`/`radius_y`/`length` control. Animate leaf blur with
+  `generic.scalar:effect.<index>.radius`. MainFX `directional_blur` is an
+  FX plugin option with its own fuel limits and issues tracked in the
+  `NinoCut-MainFX` repository, not native blur.
 - **Text**: `--box-size auto` (also omitted or `--clear-box`) measures laid-out
   text honoring `--max-width` and renders into the measured box; `node bounds`
   reports real measured bounds. Fixed `--box-size W,H` clips and can emit
@@ -253,9 +285,9 @@ ninocut animation clip update card pulse --duration-frames 60 --session-id <ID> 
 
 `animation clip stagger` processes `--nodes` in list order, spaced by
 `--offset-frames` per target (each subsequent target starts N frames later),
-with deterministic IDs (inspect `animation clip list`). `duplicate` accepts
-`--name`, absolute `--start`/`--start-frame`, or relative
-`--offset-frames`/`--offset-time`.
+with deterministic IDs (inspect `animation clip list [NODE]` or
+`animation clip list --node NODE`). `duplicate` accepts `--name`, absolute
+`--start`/`--start-frame`, or relative `--offset-frames`/`--offset-time`.
 
 ## Media and codec facts (M24-M26)
 
