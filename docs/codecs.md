@@ -18,14 +18,16 @@ or succeeding with empty output.
 | GIF | Animated GIF (deterministic palette, 1-bit alpha, loop or play-once) | Animated GIF composited to full RGBA8 frames with timing and loop metadata (Background/Previous/Keep disposal, partial frames, transparency) | `codec gif`, `codec convert` (first-frame input), `codec frames` (all frames), `codec probe` | `.gif` (animated, loop infinite) | `gif` (animated frames/timing when multi-frame; still image otherwise) |
 | WebP | Lossless VP8L still, lossy still (quality 1..=100, alpha lossless), lossless/lossy animated WebP | Still or every animated frame with millisecond delays and loop count; opaque RGB expands to alpha 255 | `codec webp` (still lossy/lossless, animation, still decode), `codec convert`, `codec frames` (all frames), `codec probe` | `.webp` (single-frame lossless still) | `webp` (animated frames/timing when multi-frame; still image otherwise) |
 | JPEG | Baseline still JPEG encode (quality 1..=100, CLI default 85), alpha dropped | Still JPEG to RGBA8: grayscale L8, RGB24, CMYK/YCCK (Adobe APP14), 12/16-bit lossless grayscale (L12/L16 scaled to 8-bit) | `codec jpeg`, `codec convert`, `codec frames` (one PNG frame), `codec probe` | `.jpg` / `.jpeg` (single frame) | `jpg`, `jpeg` (still image) |
+| BMP | Deterministic uncompressed 32-bit BGRA `BITMAPV4HEADER` with RGBA masks preserving alpha | Uncompressed 8-bit palette, 16-bit 555/565, 24-bit BGR, 32-bit BGRA/BGRX; bottom-up/top-down; BI_RGB/BI_BITFIELDS/V4/V5 alpha masks | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset | - (not a render output) | `bmp` (still image) |
 | WAV | Canonical PCM16 RIFF/WAVE, 1-8 channels; `codec flac` also writes PCM WAV 8/16/24/32-bit | Canonical/chunked RIFF/WAVE PCM16, 1-8 channels; `codec flac` also reads PCM WAV 8/16/24/32-bit | `audio synth`, `audio analyze`, `audio compose`, `audio master`, `audio effect`, `codec mp3/flac/ogg/heaac/convert` input/output, render `--audio` input | - | `wav` (audio) |
+| AIFF / AIFC | AIFF big-endian PCM and AIFC `NONE`/`sowt`, 8/16/24/32-bit, 1-8 channels, 8-192 kHz, exact 80-bit extended sample rate | AIFF/AIFC `NONE`/`sowt` PCM to extended audio; malformed FORM/COMM/SSND rejected typed | `codec convert` (`.aiff`/`.aif`/`.aifc`), `codec probe`, `audio analyze`, `audio master`, `audio effect`, timeline audio | - | `aiff`, `aif`, `aifc` (audio) |
 | MP3 (MPEG Layer III) | CBR PCM16 mono/stereo (32-320 kbps requested) and VBR (LAME quality 0..=9) with LAME/Info or Xing tag frame | MP3 including ID3v2-prefixed streams to PCM16; gapless delay/padding trimming when a valid LAME/Info/Xing tag is present | `codec mp3`, `codec convert`, `codec probe`, `audio analyze`, `audio master` | - | `mp3` (audio) |
 | FLAC | Legacy PCM16 mono/stereo 8-96 kHz; extended 8/16/24/32-bit, 1-8 channels, 8-192 kHz | Legacy PCM16 mono/stereo 8-96 kHz; extended 8/16/24/32-bit, 1-8 channels, 8-192 kHz | `codec flac`, `codec convert`, `codec probe`, `audio analyze`, `audio master`, `audio effect` | - | `flac` (audio) |
 | Ogg Opus | Deterministic pure-Rust Ogg page muxer + Opus encode at 48 kHz, 1-8 channels (mapping family 0 mono/stereo, family 1 multichannel), library quality 0..=100 (CLI 1..=100 default 80) | Pure-Rust Ogg Opus decode (pre-skip, mapping family 0/1 1-8 channels, nonstandard family-1 layouts via multistream decoder, bounded samples) | `codec ogg`, `codec convert`, `codec probe`, `audio analyze`, `audio master` | - | `ogg`, `opus` (audio) |
 | Ogg Vorbis | Pure-Rust Vorbis encode (mono/stereo, 8-192 kHz, quality 0..=100, CLI 1..=100 default 80) | Pure-Rust Symphonia decode to PCM16, 1-8 channels at source rate, gapless trim, bounded | `codec ogg` (`--codec vorbis` encode or Ogg -> WAV decode), `codec convert`, `codec probe`, `audio analyze`, `audio master` | - | `ogg` (audio) |
 | HE-AAC v1 ADTS / M4A / MP4 | HE-AAC v1 (AAC-LC core + SBR), mono/stereo, 8-192 kbps (CLI default 96), SBR rates 16-96 kHz subject to `oxideav-aac` SBR band tables; ADTS (implicit SBR) and ISO BMFF `.m4a`/H.264 `.mp4` (explicit hierarchical SBR AudioSpecificConfig AOT 5 in `mp4a`/`esds`) | HE-AAC v1 ADTS/M4A/MP4 to PCM16 at SBR output rate/channels, all decoded frames (no gapless edit list/trim); MP4 `mp4a` also accepts AAC-LC | `codec heaac`, `codec h264 --audio-codec heaac`, `render --audio-codec heaac`, `codec convert` (`.aac`/`.m4a`), `codec probe`, `audio analyze`, `audio master` | `.mp4` with `--audio-codec heaac` | - (not an engine asset extension) |
 | AVI | MJPEG video with optional PCM16 audio | MJPEG frames and optional PCM16 audio | `codec avi`, `codec frames` (`--audio WAV`), `codec probe` | - | `avi` (video) |
-| MP4 | Native MJPEG/PCM16 MP4 and H.264 (Constrained Baseline) with PCM16, AAC-LC, or HE-AAC v1 audio | MJPEG/H.264 frames and PCM16/AAC-LC/HE-AAC v1 audio | `codec mp4`, `codec h264`, `codec frames`, `codec probe` | `.mp4` | `mp4` (video) |
+| MP4 | Native MJPEG/PCM16 MP4, H.264 (Constrained Baseline) with PCM16/AAC-LC/HE-AAC v1 audio, and HEVC (`hvc1`/`hvcC`) with optional PCM16/AAC-LC/HE-AAC v1 audio | MJPEG/H.264/HEVC frames and PCM16/AAC-LC/HE-AAC v1 audio | `codec mp4`, `codec h264`, `codec hevc`, `codec frames`, `codec probe` | `.mp4` (H.264 or `--video-codec hevc`) | `mp4` (video) |
 | WebM / Matroska subset | Deterministic in-repo EBML WebM with VP9 video and optional Opus audio (silent VP9 supported) | VP9 frames and Opus/PCM16 audio from the same subset; Matroska DocType accepted | `codec webm`, `codec frames`, `codec probe` | `.webm` | `webm` (video) |
 | VP8 IVF | Raw VP8 packets in standard IVF (BT.709 limited 4:2:0, opaque) | VP8 IVF to RGBA8 at IVF visible dimensions | `codec vp8`, `codec frames`, `codec probe`, engine video asset decode | `.ivf` (silent VP8; `--video-codec vp8`) | `ivf` (video; VP8/AV1 detected) |
 | AV1 IVF | `rav1e` pure-Rust AV1 8-bit 4:2:0 IVF (opaque, single-threaded low-latency) | `rav1d` pure-Rust AV1 decode via isolated FFI adapter (8-bit 4:2:0) | `codec av1`, `codec frames`, `codec probe`, engine video asset decode | `.ivf` with `--video-codec av1` (silent AV1) | `ivf` (video; VP8/AV1 detected) |
@@ -426,10 +428,10 @@ mapping.
 `asset import`, `asset relink`, and `project validate` accept these extensions:
 
 ```text
-png  gif  webp  jpg  jpeg  glb  gltf  mp4  webm  avi  mov  ogv  ivf  hevc  h265  wav  mp3  flac  ogg  opus
+png  gif  webp  jpg  jpeg  bmp  glb  gltf  mp4  webm  avi  mov  ogv  ivf  hevc  h265  wav  mp3  flac  aiff  aif  aifc  ogg  opus
 ```
 
-- `png`, `gif`, `webp`, `jpg`, `jpeg`: image assets. PNG/JPEG and
+- `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`: image assets (`bmp` is a still image decoded to RGBA8). PNG/JPEG and
   single-frame GIF/WebP are still images. Multi-frame GIF and WebP are stored
   in the engine `AssetMap` as animated images with all composited RGBA frames,
   per-frame millisecond delays, and loop metadata; `image()` still returns the
@@ -452,11 +454,11 @@ png  gif  webp  jpg  jpeg  glb  gltf  mp4  webm  avi  mov  ogv  ivf  hevc  h265 
   video clips (native decode limits apply). CLI input extensions, probing
   (`prores`, `ogg-theora`, `ivf-vp8`, `ivf-av1`, `hevc`), and decoding cover
   these formats deterministically.
-- `wav`, `mp3`, `flac`, `ogg`, `opus`: audio assets for timeline audio
-  mixing, `timeline audio`, and `audio analyze`. Ogg assets may contain Opus
-  or Vorbis. `audio analyze` and `audio effect` also accept decoded audio
-  streams from MP4, AVI, WebM, and Matroska containers (and HE-AAC ADTS as an
-  audio file).
+- `wav`, `mp3`, `flac`, `aiff`, `aif`, `aifc`, `ogg`, `opus`: audio assets
+  for timeline audio mixing, `timeline audio`, and `audio analyze`. Ogg assets
+  may contain Opus or Vorbis; AIFF/AIFC provide PCM audio (8/16/24/32-bit) and
+  `audio analyze`/`audio effect` accept decoded audio streams from MP4, AVI,
+  WebM, and Matroska containers (and HE-AAC ADTS/M4A/MP4 as audio files).
 
 Other extensions are rejected by `asset import`/`asset relink`
 (`invalid_argument`) and reported by `project validate` as
@@ -551,9 +553,10 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   `MediaInfo`: `container`, optional `width`/`height`, frame rate/frame count,
   `duration_ms`, `has_video`, `has_audio`, audio `sample_rate`/`channels`/
   `sample_frames`/`duration_ms`, additive `stream_count` for Ogg, and optional
-  `video_codec`/`audio_codec` labels (`video_codec`: png/gif/webp/jpeg/mjpeg/
-  h264/vp9/vp8/av1/hevc/prores/theora; `audio_codec`: pcm/mp3/flac/aac/opus/
-  vorbis). Fields are absent or null when they cannot be derived.
+  `video_codec`/`audio_codec` labels (`video_codec`: png/gif/webp/jpeg/bmp/
+  mjpeg/h264/vp9/vp8/av1/hevc/prores/theora; `audio_codec`: pcm/mp3/flac/aac/
+  opus/vorbis). Fields are absent or null when they cannot be derived; AIFF/AIFC
+  labels are `aiff`/`aifc` and BMP is `bmp`.
 - `codec vp8`, `codec av1`, `codec hevc`, `codec prores`, `codec theora`:
   encode a PNG sequence directory to `.ivf` (VP8/AV1), `.hevc` (HEVC Annex-B)
   or `.mp4` (`codec hevc` HEVC-in-MP4 with optional `--audio FILE
@@ -600,9 +603,10 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
 - `codec convert <input> <output> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis]`:
   single-file conversion with target selected by extension. Image inputs are
   PNG/JPEG/WebP/GIF (first frame) and targets are PNG/JPEG/WebP. Audio inputs
-  are WAV/MP3/FLAC (including extended 8/16/24/32-bit FLAC)/Ogg Opus/Ogg
-  Vorbis/HE-AAC ADTS/M4A/MP4 audio and targets are WAV/MP3/FLAC/Ogg (`--codec
-  opus|vorbis` selects the Ogg codec, default `opus`)/HE-AAC `.aac`/`.m4a`.
+  are WAV/MP3/FLAC (including extended 8/16/24/32-bit FLAC)/AIFF/AIFC/Ogg
+  Opus/Ogg Vorbis/HE-AAC ADTS/M4A/MP4 audio and targets are WAV/MP3/FLAC/AIFF/
+  AIFC/Ogg (`--codec opus|vorbis` selects the Ogg codec, default `opus`)/
+  HE-AAC `.aac`/`.m4a`; image inputs also include BMP and targets include BMP.
   Defaults: JPEG quality
   85, Ogg quality 80, MP3 bitrate 192 (range 32..=320), HE-AAC bitrate 96
   (range 8..=192). `--quality` applies only to JPEG and Ogg targets;
@@ -640,7 +644,8 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
 
 - `audio synth` and `audio analyze` are documented in
   [docs/editor-cli.md](editor-cli.md); `audio analyze` now also accepts
-  HE-AAC ADTS/M4A/MP4 and extended FLAC.
+  HE-AAC ADTS/M4A/MP4, AIFF/AIFC PCM, BMP/WAV/MP3/FLAC/Ogg inputs, and
+  extended FLAC.
 - `audio compose --score FILE --output WAV [--session-id <ID>] --json`:
   session-required mutating command rendering a `ninocut.music/v1` score JSON
   to deterministic stereo PCM16 WAV (sample rate from the score, default
