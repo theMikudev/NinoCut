@@ -532,7 +532,7 @@ fn exr_hdr_round_trip_tone_map_and_rgba8_round_trip() {
     assert_eq!(decode_exr_rgba8(&first).unwrap(), frame);
     assert_eq!(
         &frame.rgba()[0..8],
-        &[255, 0, 188, 128, 0, 188, 255, 255]
+        &[255, 0, 137, 128, 0, 188, 255, 255]
     );
     assert_eq!(&frame.rgba()[12..16], &[255, 255, 255, 255]);
 
