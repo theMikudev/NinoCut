@@ -75,7 +75,7 @@ fn avif_roundtrip_opaque_alpha_odd_tiny_and_determinism() {
         let first = encode_avif(&frame, 90).expect("encode AVIF");
         let second = encode_avif(&frame, 90).expect("encode AVIF again");
         assert_eq!(first, second, "AVIF encoding must be deterministic");
-        assert_eq!(&first[0..4], &(first.len() as u32).to_be_bytes());
+        assert_eq!(&first[0..4], &28u32.to_be_bytes());
         assert_eq!(&first[4..8], b"ftyp");
         assert_eq!(&first[8..12], b"avif");
         assert!(find_bytes(&first, b"av1C").is_some());
