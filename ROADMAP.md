@@ -1457,17 +1457,21 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   containers, Vorbis >2-channel encode, HE-AAC v2/PS.
 - Image/HDR codecs for compositing: OpenEXR (HDR/float EXR sequences),
   TIFF (uncompressed/LZW/Deflate), **BMP implemented** (uncompressed 8/16/24/32-bit
-  decode, 32-bit BGRA encode, still asset), TGA, ICO/ICNS, AVIF/HEIF
+  decode, 32-bit BGRA encode, still asset), **TGA and ICO implemented**
+  (TGA color-mapped/true-color/grayscale + RLE raw decode, uncompressed/RLE
+  encode; ICO multi-entry PNG/DIB decode, PNG ICO encode; still assets),
+  ICNS, AVIF/HEIF
   still+animation, Radiance HDR, PNG/JPEG HDR or 16-bit variants, KTX2/DDS.
 - Existing documented codec limits remain (HEVC Main 8-bit, AV1/VP8 8-bit
   4:2:0, alpha rules, hardware-only Windows MF H.264/HEVC; AV1/VP9/audio
   hardware not wired).
 
 **Suggested phases**
-1. **Implemented (M35 phase 1):** HEVC-in-MP4/MOV (`hvc1`/`hvcC`, branch CI
-   50413941541), AIFF/AIFC PCM + BMP still images (branch CI 50420980687), raw
-   H.264 Annex-B I/O + `.h264` assets (branch CI 50424935184); probe/CLI/
-   asset/render support and tests included.
+1. **Implemented (M35 phase 1 + part of phase 2):** HEVC-in-MP4/MOV
+   (`hvc1`/`hvcC`, branch CI 50413941541), AIFF/AIFC PCM + BMP still images
+   (branch CI 50420980687), raw H.264 Annex-B I/O + `.h264` assets (branch CI
+   50424935184), TGA + ICO images (branch CI 50434285362); probe/CLI/asset/
+   render support and tests included.
 2. OpenEXR/TIFF/AVIF/HEIF/TGA/ICO HDR and animation image support (chosen
    pure-Rust maintained crates, license check, Cargo.lock via CI) for M34
    compositing; ALAC/Caf/AC-3/Ogg FLAC containers.

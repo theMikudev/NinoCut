@@ -45,6 +45,16 @@ may contain breaking changes.
   failures/API 404/403 fall back to local cache/backoff while a missing cache
   keeps the typed refresh error; explicit `marketplace-refresh` stays
   honest. Deterministic schedule/mock-server/CLI tests added.
+- **M35 TGA and ICO images:** pure-Rust TGA decode (color-mapped types 1/9,
+  true-color types 2/10 24/32-bit, grayscale types 3/11, all origins, RLE,
+  palette alpha rules) and deterministic encode (uncompressed/RLE,
+  24-bit/32-bit BGRA); ICO decode (type 1 multi-entry PNG or uncompressed
+  BITMAPINFOHEADER DIBs, palettes, AND masks, deterministic largest/highest-
+  depth selection) and deterministic single-entry PNG ICO encode (1..=256);
+  probe labels `tga`/`ico`, `codec convert`/`codec frames`/capabilities,
+  still-image asset support (`image_tga`/`image_ico`) and engine rendering;
+  16,384/256 side and 256 MiB bounds with typed errors. Temp CI `50434285362`
+  Linux+Windows green.
 - **M35 raw H.264 Annex-B:** `encode_h264_annexb`/`decode_h264_annexb`
   reuse the pure-Rust H.264 Constrained Baseline adapter with SPS/PPS and VUI
   timing, odd-dimension SEI (`NINOCUT-H264DIM1`), hardware dispatch/fallback,
