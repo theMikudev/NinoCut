@@ -104,7 +104,11 @@ impl From<PluginError> for MarketplaceError {
             PluginError::NotFound(message) => Self::NotFound(message),
             PluginError::AlreadyInstalled(id) => Self::AlreadyInstalled(id),
             PluginError::Checksum(message) => Self::Checksum(message),
-            PluginError::UnsafePath(message) => Self::UnsafePath(message),
+            PluginError::UnsafePath(message) | PluginError::UnsafePackage(message) => {
+                Self::UnsafePath(message)
+            }
+            PluginError::PackageLimit(message) => Self::ResourceLimit(message),
+            PluginError::IncompatiblePackage(message) => Self::Unsupported(message),
         }
     }
 }

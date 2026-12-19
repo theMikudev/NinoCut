@@ -1862,6 +1862,14 @@ pub fn blake3_hex(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
 
+/// Computes the lowercase SHA-256 digest of bytes.
+#[must_use]
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    crate::hex::encode(&digest)
+}
+
 /// Computes the lowercase BLAKE3 digest of a file.
 pub fn file_checksum(path: &Path) -> PluginResult<String> {
     let bytes = fs::read(path)?;

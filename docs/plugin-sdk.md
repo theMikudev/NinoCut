@@ -523,7 +523,9 @@ the guest.
 
 Plugin commands are global and do not require `--session-id`. JSON output uses
 the normal `--json` envelope. Set `NINOCUT_PLUGIN_ROOT` to isolate the local
-registry (default `<install-root>/plugins`).
+registry (default `<install-root>/plugins`). `plugin inspect <file.ncx>`
+validates a native `.ncx` package without mutating the registry; see
+"Native `.ncx` packages" below.
 
 ### Local registry
 
@@ -536,19 +538,73 @@ ninocut plugin remove com.example.effect --json
 ```
 
 `plugin install <path>` requires a local directory containing
-`marketplace.json` and `plugin.wasm`; `README.md` (or `readme.md`) is copied
-when present. For v3 manifests, listed skill files are validated (bounded:
-max 256 KiB each, max 1 MiB total, non-empty UTF-8, safe relative paths) and
-copied into the installed plugin directory. `--version` defaults to
-`0.0.0-local`. The registry records `id`, `version`, `tag`, `repository`,
-optional `asset` (release asset file name for marketplace/suite installs;
-omitted for legacy/local records), BLAKE3 `checksum`, `enabled`,
-`type: "effect"`, `effect`, and for v3 optional `skills` (omitted when
-empty). Symlinks, oversized files, non-regular files, invalid metadata,
-invalid WASM headers, and traversal ids are rejected. Install/update/remove are
-staged and atomic; updates preserve the enabled state and roll back on failure.
+`marketplace.json` and `plugin.wasm`, or a native `.ncx` package file.
+`README.md` (or `readme.md`) is copied when present. For v3 manifests,
+listed skill files are validated (bounded: max 256 KiB each, max 1 MiB total,
+non-empty UTF-8, safe relative paths) and copied into the installed plugin
+directory. `--version` defaults to `0.0.0-local` for directories and is
+rejected for `.ncx` packages, whose manifest declares the version. The
+registry records `id`, `version`, `tag`, `repository`, optional `asset`
+(release asset file name for marketplace/suite installs; omitted for
+legacy/local records), BLAKE3 `checksum`, `enabled`, `type: "effect"`,
+`effect`, optional v3 `skills` (omitted when empty), and for `.ncx`
+installs an optional `package` provenance object. Symlinks, oversized files,
+non-regular files, invalid metadata, invalid WASM headers, and traversal ids
+are rejected. Install/update/remove are staged and atomic; updates preserve
+the enabled state and roll back on failure.
+
+### Native `.ncx` packages
+
+```pwsh
+ninocut plugin inspect my-effect.ncx --json
+ninocut plugin install my-effect.ncx --json
+```
+
+`plugin inspect <file.ncx>` (capability `plugin.inspect`, non-mutating,
+global) validates the package without touching the registry and returns the
+package format/schema/version/effect_version/tag, package and WASM
+size/BLAKE3/SHA-256, embedded manifest/effect metadata, README path, skills,
+assets, and sorted file list. `plugin install <file.ncx>` validates and
+extracts `marketplace.json` (from the wrapper `plugin`), `plugin.wasm`
+(from `effect.wasm`), optional `README.md`, declared skill files, and
+recorded `assets/...` into the installed plugin directory atomically;
+reinstalling a different `.ncx` for the same plugin id updates atomically
+and preserves `enabled`. The installed record stores `version`, tag
+`v<version>`, WASM BLAKE3 `checksum`, and `package` =
+`{format:"ninocut.ncx/v1", version, effect_version?, checksum (archive
+BLAKE3), sha256 (archive SHA-256), assets}`. Installed package skills are
+delivered by `--get-skills`; `plugin list --json` exposes paths/provenance
+without skill text; `InstalledPlugin::read_asset` provides bounded reads of
+recorded `assets/...` files only.
+
+Package format: ZIP archive containing required `manifest.json`
+(`ninocut.plugin-package/v1` wrapper; schema
+[`schemas/plugin-ncx.schema.json`](../schemas/plugin-ncx.schema.json)) and
+`effect.wasm`, optional `README.md`, declared `SKILL.md` /
+`skills/<slug>/SKILL.md` files, and `assets/...`. Wrapper fields:
+`schema`, `version` (semver), optional `effect_version` (semver, defaults
+to `version`), `plugin` (existing `ninocut.plugin/v2` or `v3` manifest),
+and optional `effect_wasm` `{size, blake3, sha256}` checksums verified
+against the embedded WASM. Limits: max 256 entries, 32 MiB archive/total
+uncompressed, 16 MiB WASM, 1 MiB manifest/README, 256 KiB per skill (1 MiB
+total), 4 MiB per asset, 8 MiB total assets. Unsafe paths, directory/symlink/
+encrypted/duplicate/case-colliding entries, unexpected entries, non-UTF-8
+JSON/text, and checksum mismatches are rejected with typed codes
+`plugin.package_unsafe`, `plugin.package_limit`,
+`plugin.package_incompatible`, `plugin.checksum`, or `plugin.invalid`.
+
+Marketplace repository discovery and release installation still resolve the
+existing `plugin.wasm` (single-effect) and suite `.wasm` release assets;
+marketplace `.ncx` release-asset resolution is not implemented in this
+increment. `.ncx` packages are installed offline with `plugin install
+<file.ncx>` and produced by the SDK builder (`docs/plugin-development.md`).
 
 ### Marketplace
+
+Marketplace release installs currently resolve `plugin.wasm` for
+single-effect repositories and per-plugin `.wasm` assets for suites; `.ncx`
+release asset resolution is a remaining limit (use offline `plugin install
+<file.ncx>`).
 
 The marketplace index lives at `marketplace.json` in `theMikudev/NinoCut`
 (`main`) using schema `ninocut.marketplace-index/v1`

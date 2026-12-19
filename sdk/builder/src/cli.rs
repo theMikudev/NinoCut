@@ -5,27 +5,37 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
-use crate::builder::{build, BuildOutcome, BuildRequest};
+use crate::builder::{
+    build_with_package_options, BuildOutcome, BuildRequest, PackageOptions,
+};
 use crate::error::{BuildError, Diagnostic};
+use crate::package::DEFAULT_PACKAGE_VERSION;
 
 const USAGE: &str = "Self-contained NinoCut effect plugin builder and DSL compiler.
 
 Usage:
   Build.exe [--dir PATH] [--out PATH] [--check] [--json]
+  Build.exe [--dir PATH] [--out PATH] [--package-out PATH] [--package-version SEMVER] [--no-package] [--check] [--json]
   build [--dir PATH] [--out PATH] [--check] [--json]
 
 Options:
-  --dir PATH   Plugin project directory (default: current directory)
-  --out PATH   Output .wasm path (default: <dir>/plugin.wasm)
-  --check      Validate metadata, README, and effect.ncut without writing output
-  --json       Emit one deterministic JSON result object on stdout
-  --help       Show this help
-  --version    Show the builder version";
+  --dir PATH             Plugin project directory (default: current directory)
+  --out PATH             Output .wasm path (default: <dir>/plugin.wasm)
+  --package-out PATH     Output .ncx package path (default: <out stem>.ncx)
+  --package-version VER  Semantic version for the .ncx package (default: 0.1.0)
+  --no-package           Do not build a .ncx package alongside plugin.wasm
+  --check                Validate metadata, README, skills, assets, effect.ncut, and package without writing output
+  --json                 Emit one deterministic JSON result object on stdout
+  --help                 Show this help
+  --version              Show the builder version";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CliArgs {
     dir: Option<PathBuf>,
     out: Option<PathBuf>,
+    package_out: Option<PathBuf>,
+    package_version: Option<String>,
+    no_package: bool,
     check: bool,
     json: bool,
     help: bool,
@@ -38,6 +48,14 @@ struct JsonSuccess<'a> {
     mode: &'static str,
     dir: String,
     output: Option<String>,
+    package_output: Option<String>,
+    package_version: Option<String>,
+    package_tag: Option<String>,
+    package_bytes: Option<usize>,
+    package_blake3: Option<String>,
+    package_sha256: Option<String>,
+    package_skills: usize,
+    package_assets: usize,
     plugin_id: &'a str,
     plugin_name: &'a str,
     effect_name: &'a str,
@@ -83,7 +101,14 @@ pub fn run(args: &[String]) -> i32 {
         out: parsed.out,
         check: parsed.check,
     };
-    match build(&request) {
+    let package_options = PackageOptions {
+        enabled: !parsed.no_package,
+        version: parsed
+            .package_version
+            .unwrap_or_else(|| DEFAULT_PACKAGE_VERSION.to_string()),
+        out: parsed.package_out,
+    };
+    match build_with_package_options(&request, &package_options) {
         Ok(outcome) => report_success(&outcome, parsed.json),
         Err(error) => report_failure(&error, parsed.json, 1),
     }
@@ -93,6 +118,9 @@ fn parse_args(args: &[String]) -> Result<CliArgs, BuildError> {
     let mut parsed = CliArgs {
         dir: None,
         out: None,
+        package_out: None,
+        package_version: None,
+        no_package: false,
         check: false,
         json: false,
         help: false,
@@ -127,6 +155,36 @@ fn parse_args(args: &[String]) -> Result<CliArgs, BuildError> {
                 }
                 parsed.out = Some(PathBuf::from(value));
             }
+            "--package-out" => {
+                index = index.saturating_add(1);
+                let value = args.get(index).ok_or_else(|| {
+                    BuildError::new("cli_error", "`--package-out` requires a path argument")
+                })?;
+                if value.is_empty() {
+                    return Err(BuildError::new(
+                        "cli_error",
+                        "`--package-out` requires a non-empty path",
+                    ));
+                }
+                parsed.package_out = Some(PathBuf::from(value));
+            }
+            "--package-version" => {
+                index = index.saturating_add(1);
+                let value = args.get(index).ok_or_else(|| {
+                    BuildError::new(
+                        "cli_error",
+                        "`--package-version` requires a semver argument",
+                    )
+                })?;
+                if value.is_empty() {
+                    return Err(BuildError::new(
+                        "cli_error",
+                        "`--package-version` requires a non-empty semver",
+                    ));
+                }
+                parsed.package_version = Some(value.clone());
+            }
+            "--no-package" => parsed.no_package = true,
             "--check" => parsed.check = true,
             "--json" => parsed.json = true,
             "--help" | "-h" => parsed.help = true,
@@ -148,6 +206,22 @@ fn parse_args(args: &[String]) -> Result<CliArgs, BuildError> {
                         ));
                     }
                     parsed.out = Some(PathBuf::from(value));
+                } else if let Some(value) = other.strip_prefix("--package-out=") {
+                    if value.is_empty() {
+                        return Err(BuildError::new(
+                            "cli_error",
+                            "`--package-out=` requires a non-empty path",
+                        ));
+                    }
+                    parsed.package_out = Some(PathBuf::from(value));
+                } else if let Some(value) = other.strip_prefix("--package-version=") {
+                    if value.is_empty() {
+                        return Err(BuildError::new(
+                            "cli_error",
+                            "`--package-version=` requires a non-empty semver",
+                        ));
+                    }
+                    parsed.package_version = Some(value.to_string());
                 } else {
                     return Err(BuildError::new(
                         "cli_error",
@@ -157,6 +231,12 @@ fn parse_args(args: &[String]) -> Result<CliArgs, BuildError> {
             }
         }
         index = index.saturating_add(1);
+    }
+    if parsed.no_package && (parsed.package_out.is_some() || parsed.package_version.is_some()) {
+        return Err(BuildError::new(
+            "cli_error",
+            "`--no-package` cannot be combined with `--package-out` or `--package-version`",
+        ));
     }
     Ok(parsed)
 }
@@ -168,6 +248,37 @@ fn report_success(outcome: &BuildOutcome, json: bool) -> i32 {
             mode: if outcome.check { "check" } else { "build" },
             dir: outcome.directory.display().to_string(),
             output: outcome.output.as_ref().map(|path| path.display().to_string()),
+            package_output: outcome
+                .package_output
+                .as_ref()
+                .map(|path| path.display().to_string()),
+            package_version: outcome
+                .package
+                .as_ref()
+                .map(|package| package.version.clone()),
+            package_tag: outcome
+                .package
+                .as_ref()
+                .map(|package| package.tag.clone()),
+            package_bytes: outcome.package.as_ref().map(|package| package.bytes.len()),
+            package_blake3: outcome
+                .package
+                .as_ref()
+                .map(|package| package.blake3.clone()),
+            package_sha256: outcome
+                .package
+                .as_ref()
+                .map(|package| package.sha256.clone()),
+            package_skills: outcome
+                .package
+                .as_ref()
+                .map(|package| package.skills.len())
+                .unwrap_or(0),
+            package_assets: outcome
+                .package
+                .as_ref()
+                .map(|package| package.assets.len())
+                .unwrap_or(0),
             plugin_id: &outcome.metadata.id,
             plugin_name: &outcome.metadata.name,
             effect_name: &outcome.metadata.effect_name,
@@ -207,12 +318,20 @@ fn report_success(outcome: &BuildOutcome, json: bool) -> i32 {
             .as_ref()
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| "<none>".to_string());
-        print_stdout(&format!(
+        let mut line = format!(
             "built `{}` -> `{}` ({} bytes)",
             outcome.metadata.id,
             target,
             outcome.wasm.len()
-        ))
+        );
+        if let (Some(path), Some(package)) = (&outcome.package_output, &outcome.package) {
+            line.push_str(&format!(
+                "; package `{}` ({} bytes)",
+                path.display(),
+                package.bytes.len()
+            ));
+        }
+        print_stdout(&line)
     }
 }
 
@@ -260,6 +379,9 @@ mod tests {
             "--dir",
             "project",
             "--out=dist/plugin.wasm",
+            "--package-out=dist/plugin.ncx",
+            "--package-version",
+            "1.2.3",
             "--check",
             "--json",
         ]
@@ -269,6 +391,11 @@ mod tests {
         let parsed = parse_args(&args).unwrap();
         assert_eq!(parsed.dir.unwrap().to_string_lossy(), "project");
         assert_eq!(parsed.out.unwrap().to_string_lossy(), "dist/plugin.wasm");
+        assert_eq!(
+            parsed.package_out.unwrap().to_string_lossy(),
+            "dist/plugin.ncx"
+        );
+        assert_eq!(parsed.package_version.as_deref(), Some("1.2.3"));
         assert!(parsed.check);
         assert!(parsed.json);
         assert!(!parsed.help);

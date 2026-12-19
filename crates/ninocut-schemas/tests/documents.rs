@@ -987,6 +987,45 @@ fn plugin_manifest_documents_validate() {
 }
 
 #[test]
+fn plugin_ncx_package_documents_validate() {
+    let plugin = serde_json::to_value(fixture_manifest()).expect("plugin manifest value");
+    let document = json!({
+        "schema": "ninocut.plugin-package/v1",
+        "version": "1.2.3",
+        "effect_version": "1.2.3",
+        "plugin": plugin,
+        "effect_wasm": {
+            "size": 8,
+            "blake3": "a".repeat(64),
+            "sha256": "b".repeat(64)
+        }
+    });
+    validate("plugin-ncx", &document);
+    let serialized: Value = serde_json::from_str(
+        &serde_json::to_string(&document).expect("package wrapper JSON"),
+    )
+    .expect("package wrapper parses");
+    validate("plugin-ncx", &serialized);
+    assert_eq!(serialized["schema"], "ninocut.plugin-package/v1");
+
+    let mut wrong_schema = document.clone();
+    wrong_schema["schema"] = json!("ninocut.plugin-package/v2");
+    assert!(validate_document("plugin-ncx", &wrong_schema).is_err());
+    let mut prefixed_version = document.clone();
+    prefixed_version["version"] = json!("v1.2.3");
+    assert!(validate_document("plugin-ncx", &prefixed_version).is_err());
+    let mut native_dll = document.clone();
+    native_dll["native_dll"] = json!("evil.dll");
+    assert!(validate_document("plugin-ncx", &native_dll).is_err());
+    let mut wrong_wasm_digest = document.clone();
+    wrong_wasm_digest["effect_wasm"]["blake3"] = json!("not-hex");
+    assert!(validate_document("plugin-ncx", &wrong_wasm_digest).is_err());
+    let mut wrong_plugin_type = document.clone();
+    wrong_plugin_type["plugin"]["type"] = json!("renderer");
+    assert!(validate_document("plugin-ncx", &wrong_plugin_type).is_err());
+}
+
+#[test]
 fn plugin_marketplace_index_documents_validate() {
     let index = fixture_index();
     let document = serde_json::to_value(&index).expect("index value");

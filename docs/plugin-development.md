@@ -372,6 +372,107 @@ installed plugin skills as `skills/plugin-<safe-id>/SKILL.md` (root) or
 skills; with no enabled plugin skills the output stays at `written: 9`,
 `skills: 8`.
 
+### Native `.ncx` plugin packages (`ninocut.plugin-package/v1`)
+
+A `.ncx` file is a ZIP-compatible native plugin package for one effect-only
+plugin. It is an offline, self-contained distribution format around the same
+sandboxed WebAssembly effect model: no native DLLs, Web/JS plugins, external
+runtime, or capability grants are added. The schema is
+[`schemas/plugin-ncx.schema.json`](../schemas/plugin-ncx.schema.json).
+
+Archive layout (files only, no directory entries):
+
+| Entry | Required | Purpose |
+| --- | --- | --- |
+| `manifest.json` | yes | Package wrapper (`ninocut.plugin-package/v1`) |
+| `effect.wasm` | yes | Compiled effect-only WebAssembly module (same validation as `plugin.wasm`) |
+| `README.md` | no | UTF-8 plugin documentation |
+| `SKILL.md`, `skills/<slug>/SKILL.md` | no | Skill files listed in the embedded v3 manifest `skills` |
+| `assets/...` | no | Presets/resources, safe relative paths below `assets/` |
+
+`manifest.json` embeds the full existing `ninocut.plugin/v3` or legacy
+`ninocut.plugin/v2` manifest under `plugin` and adds package/effect semver
+metadata. The optional `effect_wasm` object declares expected `size`,
+`blake3`, and `sha256` digests for `effect.wasm`; when present, both digests
+and the size are verified against the embedded WASM. Future package
+capabilities use a new wrapper schema version.
+
+```json
+{
+  "schema": "ninocut.plugin-package/v1",
+  "version": "1.0.0",
+  "effect_version": "1.0.0",
+  "plugin": {
+    "schema": "ninocut.plugin/v3",
+    "id": "com.example.glow",
+    "name": "Glow",
+    "type": "effect",
+    "skills": ["SKILL.md"],
+    "effect": { "name": "Glow", "params": [] }
+  },
+  "effect_wasm": {
+    "size": 1234,
+    "blake3": "<64 lowercase hex>",
+    "sha256": "<64 lowercase hex>"
+  }
+}
+```
+
+`effect_version` defaults to `version` when omitted. Package tags recorded
+on install are `v<version>`. Skills require a v3 manifest `skills` list
+(the legacy v2 manifest has no `skills` field).
+
+Validation treats packages as untrusted archives:
+
+- Only safe package-relative ASCII paths with `[A-Za-z0-9._-]` segments are
+  accepted; `..`/`.` segments, empty segments, absolute paths, backslashes,
+  drive prefixes/colons, control characters, and Windows reserved device names
+  are rejected.
+- Directory entries, symlinks, encrypted entries, duplicate or case-colliding
+  entry names, missing required entries, and unexpected entries (including
+  DLL/executable files or undeclared skill files) are rejected.
+- Bounds: max 256 entries, 32 MiB archive size, 32 MiB total uncompressed
+  payload, 16 MiB `effect.wasm`, 1 MiB `manifest.json`/`README.md`, 256 KiB
+  per skill (1 MiB total), 4 MiB per asset, 8 MiB total assets.
+- `manifest.json`, `README.md`, skills, and the embedded plugin manifest are
+  strict UTF-8 / validated JSON and reuse `PluginManifest` validation.
+
+CLI usage:
+
+```powershell
+ninocut plugin inspect my-effect.ncx --json              # non-mutating summary
+ninocut plugin install my-effect.ncx --json              # atomic install
+ninocut plugin list --json                               # compact index (paths, no skill text)
+ninocut --get-skills --dir .\skills --json               # delivers embedded skills
+ninocut plugin remove com.example.glow --json            # uninstall
+```
+
+`plugin inspect` validates the archive without touching the registry and
+returns `format`, `schema`, `version`, `effect_version`, `tag`, package and
+WASM `size`/`blake3`/`sha256`, `id`, `name`, `plugin_schema`, `effect`,
+the full embedded `manifest`, `readme`, `skills`, `assets`, and sorted
+`files` entries (path, kind, size, BLAKE3, SHA-256).
+
+`plugin install <file.ncx>` installs atomically through the existing plugin
+registry; `--version` is rejected because the package manifest owns the
+version. Installing an `.ncx` for an already-installed plugin id atomically
+updates it and preserves the enabled state (legacy directory installs keep
+their `already_installed` behavior). The installed record stores `version`
+(package version), `tag` (`v<version>`), BLAKE3 `checksum` of
+`plugin.wasm`, and a `package` provenance object with `format`, `version`,
+optional `effect_version`, archive BLAKE3 `checksum`, archive `sha256`, and
+recorded `assets`. `marketplace.json`, `plugin.wasm`, `README.md`, declared
+skills, and `assets/...` are extracted into the installed plugin directory.
+The registry verifies installed assets on read; `InstalledPlugin::read_asset`
+exposes bounded reads of recorded `assets/...` files only (rooted in the
+installed package directory, rejecting symlinks/unrecorded paths/traversal).
+The SDK builder packages `plugin.wasm`, `marketplace.json`, `README.md`,
+declared skills, and project `assets/` into `plugin.ncx` automatically
+(see section 3). Marketplace Release asset resolution still installs
+`plugin.wasm`/suite `.wasm` assets from GitHub Releases; marketplace
+`.ncx` release-asset discovery is not implemented in this increment, so
+`.ncx` packages are distributed and installed offline with `plugin install`.
+
 ## 2. Multi-effect suite repositories (official NinoCut-MainFX)
 
 There are two repository formats:
@@ -620,24 +721,42 @@ Both modes validate `marketplace.json`, `README.md` presence, and
 `effect.ncut`; `--check` writes nothing. Metadata and DSL failures are
 reported with the same deterministic JSON/human error contract.
 
+Both modes also build (or validate in `--check`) a native `.ncx` package
+next to the WASM output: default version `0.1.0`, package tag `v<version>`,
+fixed ZIP entry order (UTF-8 path order), fixed DOS timestamp
+`1980-01-01 00:00:00`, fixed permissions `0644`, deflate compression, and
+BLAKE3/SHA-256 checksums of `effect.wasm` recorded in `manifest.json`.
+Regular files under the project `assets/` directory are included as
+`assets/...`; symlinks, unsafe asset names, and oversized assets fail the
+build. The package wrapper schema is `ninocut.plugin-package/v1`.
+
 ### Command line
 
 ```text
 Build.exe [--dir PATH] [--out PATH] [--check] [--json]
+Build.exe [--dir PATH] [--out PATH] [--package-out PATH] [--package-version SEMVER] [--no-package] [--check] [--json]
 build     [--dir PATH] [--out PATH] [--check] [--json]
 ```
 
 - `--dir PATH`: plugin project directory; defaults to the current directory.
 - `--out PATH`: output WASM path; defaults to `<dir>/plugin.wasm`.
+- `--package-out PATH`: output `.ncx` package path; defaults to the WASM
+  output path with its extension replaced by `.ncx` (for example
+  `dist/glow.wasm` -> `dist/glow.ncx`).
+- `--package-version SEMVER`: semantic package/effect version written to the
+  `.ncx` manifest; defaults to `0.1.0`. The tag is `v<version>`.
+- `--no-package`: skip building `.ncx` (cannot be combined with
+  `--package-out` or `--package-version`).
 - `--check`: validate `marketplace.json`, README presence, listed skill
-  files, and `effect.ncut` (including compilation) without writing any output
-  file.
+  files, project `assets/`, and `effect.ncut` (including compilation) and
+  build the package in memory without writing any output file.
 - `--json`: print exactly one deterministic machine-readable JSON object on
   stdout. In JSON mode, errors are also reported in that JSON object on stdout;
   human-readable errors otherwise go to stderr.
 - `--help`, `-h`: print usage and exit 0.
 - `--version`, `-V`: print the builder version and exit 0.
-- `--dir=PATH` and `--out=PATH` are also accepted.
+- `--dir=PATH`, `--out=PATH`, `--package-out=PATH`, and
+  `--package-version=SEMVER` are also accepted.
 
 Exit codes: `0` success, `1` validation/build failure, `2` command-line usage
 error. Output writes are atomic: the builder writes a temporary file in the
@@ -672,6 +791,14 @@ Success (check or build):
   "mode": "check",
   "dir": "my-plugin",
   "output": null,
+  "package_output": null,
+  "package_version": "0.1.0",
+  "package_tag": "v0.1.0",
+  "package_bytes": 1234,
+  "package_blake3": "<64 hex>",
+  "package_sha256": "<64 hex>",
+  "package_skills": 0,
+  "package_assets": 0,
   "plugin_id": "com.example.glow",
   "plugin_name": "Glow",
   "effect_name": "Glow",
@@ -687,9 +814,14 @@ Success (check or build):
 }
 ```
 
-For a build, `mode` is `"build"` and `output` is the written path string (set
-to `null` for `--check`). No timestamps or ordering-sensitive data are emitted,
-so repeated runs on the same inputs produce identical JSON text.
+For a build, `mode` is `"build"`, `output` is the written WASM path
+string, and `package_output` is the written `.ncx` path (`null` for
+`--check` or `--no-package`). `package_version`, `package_tag`,
+`package_bytes`, `package_blake3`, `package_sha256`, `package_skills`,
+and `package_assets` describe the built package and are `null`/`0` when
+packaging is disabled. No timestamps or ordering-sensitive data are emitted,
+so repeated runs on the same inputs produce identical JSON text and
+byte-identical `.ncx` archives.
 
 Failure:
 
@@ -716,9 +848,11 @@ Failure:
 ```
 
 Error codes include `cli_error`, `missing_file`, `invalid_metadata`,
-`invalid_dsl`, `compile_error`, and `io_error`. DSL diagnostics always include
-one-based `line` and `column`. Metadata JSON syntax errors include the
-JSON parser line/column; semantic metadata errors identify `marketplace.json`.
+`invalid_dsl`, `compile_error`, `invalid_package_version`,
+`invalid_asset`, `invalid_readme`, `unsafe_path`, `package_limit`,
+and `io_error`. DSL diagnostics always include one-based `line` and
+`column`. Metadata JSON syntax errors include the JSON parser line/column;
+semantic metadata errors identify `marketplace.json`.
 
 ## 4. DSL v3 language reference (`ninocut.plugin/v3` + ABI v2)
 
@@ -1409,18 +1543,25 @@ ninocut node plugin-effect remove title --index 0 --session-id <ID> --json
 
 ## 6. Local testing with NinoCut
 
-Install and enable the plugin from its local project directory (the directory
-containing `marketplace.json` and `plugin.wasm`):
+Build, inspect, install, and enable the plugin offline. `Build.exe --json`
+automatically writes `plugin.wasm` and a native `.ncx` package (`plugin.ncx`
+by default; pass `--package-version 1.0.0` for the release version):
 
 ```powershell
-.\Build.exe --dir . --json
-ninocut plugin install . --version 1.0.0 --json
+.\Build.exe --dir . --package-version 1.0.0 --json
+ninocut plugin inspect .\plugin.ncx --json
+ninocut plugin install .\plugin.ncx --json
 ninocut plugin enable com.example.glow --json
 ninocut plugin list --json
 ```
 
-`--version` is optional for local installs; when omitted, the local version is
-recorded as `0.0.0-local`. Local install works offline without the marketplace.
+`plugin inspect` validates the `.ncx` without changing the registry.
+`plugin install .\plugin.ncx` installs from the package manifest version and
+records package provenance; reinstalling an updated `.ncx` for the same id
+updates atomically and preserves `enabled`. The legacy directory install
+`ninocut plugin install . --version 1.0.0 --json` remains supported; its
+`--version` defaults to `0.0.0-local` when omitted. Local install works
+offline without the marketplace.
 For v3 plugins, listed skill files are validated, copied into the installed
 plugin directory, and recorded in `installed.json`. Set `NINOCUT_PLUGIN_ROOT`
 to isolate the plugin registry during tests or automation, and inspect the JSON
@@ -1702,8 +1843,17 @@ available offline.
   explicit network command; treat plugin repositories and release assets as
   untrusted input until reviewed. Do not embed secrets, tokens, or personal
   data in plugin metadata or release assets.
-- The builder validates metadata, README presence, skills, and DSL before
-  writing output; `--check` is safe for CI and agent loops.
+- Native `.ncx` packages are validated as untrusted ZIP archives before any
+  extraction: safe relative ASCII paths only (no traversal, absolute paths,
+  backslashes, drive prefixes, control characters, or Windows device names),
+  no directory/symlink/encrypted/duplicate/case-colliding entries, bounded
+  entry count and per-entry/total uncompressed sizes, strict UTF-8 JSON/text,
+  checksum verification when declared, and the same effect-only WASM header and
+  manifest validation. Assets are extracted only under `assets/` in the
+  installed package directory and read through bounded recorded-path APIs.
+- The builder validates metadata, README presence, skills, assets, and DSL
+  before writing output and writes deterministic `.ncx` archives;
+  `--check` is safe for CI and agent loops.
 
 ## 10. Labels, notices, and AI-agent usage
 

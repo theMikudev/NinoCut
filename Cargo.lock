@@ -2619,10 +2619,14 @@ dependencies = [
 name = "ninocut-plugin-builder"
 version = "1.7.0"
 dependencies = [
+ "blake3",
+ "semver",
  "serde",
  "serde_json",
+ "sha2",
  "wasmtime",
  "wat",
+ "zip 2.6.1",
 ]
 
 [[package]]
@@ -2638,6 +2642,7 @@ dependencies = [
  "ureq",
  "wasmtime",
  "wat",
+ "zip 2.6.1",
 ]
 
 [[package]]

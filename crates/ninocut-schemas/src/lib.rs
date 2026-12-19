@@ -69,6 +69,9 @@ pub const PLUGIN_MANIFEST_V3_SCHEMA: &str =
 /// Raw JSON text of the ninocut.plugin-suite/v1 schema.
 pub const PLUGIN_SUITE_SCHEMA: &str =
     include_str!("../../../schemas/plugin-suite.schema.json");
+/// Raw JSON text of the ninocut.plugin-package/v1 (.ncx wrapper) schema.
+pub const PLUGIN_NCX_SCHEMA: &str =
+    include_str!("../../../schemas/plugin-ncx.schema.json");
 /// Raw JSON text of the ninocut.marketplace-index/v1 schema.
 pub const PLUGIN_MARKETPLACE_INDEX_SCHEMA: &str =
     include_str!("../../../schemas/plugin-marketplace-index.schema.json");
@@ -162,6 +165,13 @@ pub const ALL_SCHEMAS: &[SchemaDocument] = &[
         id: "ninocut.plugin-suite/v1",
         title: "NinoCut plugin suite manifest",
         json: PLUGIN_SUITE_SCHEMA,
+    },
+    SchemaDocument {
+        name: "plugin-ncx",
+        file: "plugin-ncx.schema.json",
+        id: "ninocut.plugin-package/v1",
+        title: "NinoCut .ncx plugin package manifest",
+        json: PLUGIN_NCX_SCHEMA,
     },
     SchemaDocument {
         name: "plugin-marketplace-index",

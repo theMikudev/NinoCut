@@ -3,6 +3,9 @@
 //!
 //! - [`manifest`] defines `ninocut.plugin/v2` effect metadata and parameter
 //!   encoding.
+//! - [`ncx`] validates native `.ncx` ZIP plugin packages
+//!   (`ninocut.plugin-package/v1`) containing a versioned wrapper manifest,
+//!   `effect.wasm`, optional skills/README, and bounded `assets/`.
 //! - [`registry`] atomically installs, lists, updates, enables/disables, and
 //!   removes local effect plugins with BLAKE3 checksums.
 //! - [`marketplace`] refreshes and searches the GitHub-hosted main marketplace
@@ -24,13 +27,14 @@ mod hex;
 
 pub mod manifest;
 pub mod marketplace;
+pub mod ncx;
 pub mod registry;
 pub mod suite;
 #[cfg(feature = "wasm")]
 pub mod wasm;
 
 pub use manifest::{
-    blake3_hex, validate_skill_bytes, validate_skill_path, validate_wasm_header, EffectMedia,
+    blake3_hex, sha256_hex, validate_skill_bytes, validate_skill_path, validate_wasm_header, EffectMedia,
     EffectMetadata, EffectParam, EffectParams, InputRole, InputSpec, OutputDimensions,
     OutputFormat, OutputSpec,
     PluginManifest, PresetSpec, EFFECT_PARAM_TYPE_FLOAT, MAX_EFFECT_INPUTS, MAX_EFFECT_PARAMS,
@@ -52,9 +56,17 @@ pub use marketplace::{
     MAX_RELEASES, MAX_SCHEDULE_BYTES, OFFICIAL_SUITE_REPOSITORY, REFRESH_BUFFER_SECONDS,
     RELEASES_PER_PAGE, SCHEDULE_SOURCE_ACTIONS, SCHEDULE_SOURCE_LOCAL, SCHEDULE_SOURCE_OFFLINE,
 };
+pub use ncx::{
+    validate_ncx_asset_path, validate_ncx_path, NcxChecksumSummary, NcxFileInfo, NcxInspectReport,
+    NcxManifest, NcxPackage, NcxWasmChecksum, MAX_NCX_ASSET_FILE_BYTES, MAX_NCX_ASSET_TOTAL_BYTES,
+    MAX_NCX_ENTRIES, MAX_NCX_MANIFEST_BYTES, MAX_NCX_PACKAGE_BYTES, MAX_NCX_PATH_LEN,
+    MAX_NCX_TOTAL_UNCOMPRESSED_BYTES, NCX_EXTENSION, NCX_MANIFEST_FILE, NCX_PACKAGE_FORMAT,
+    NCX_PACKAGE_SCHEMA, NCX_README_FILE, NCX_WASM_FILE,
+};
 pub use registry::{
-    InstalledPlugin, InstalledRecord, PluginRegistry, DEFAULT_LOCAL_VERSION, MAX_PLUGIN_WASM_BYTES,
-    MAX_README_BYTES, METADATA_FILE, PLUGINS_DIR, README_FILE, RECORD_FILE,
+    InstalledPackageRecord, InstalledPlugin, InstalledRecord, PluginRegistry,
+    DEFAULT_LOCAL_VERSION, MAX_PLUGIN_WASM_BYTES, MAX_README_BYTES, METADATA_FILE, PLUGINS_DIR,
+    README_FILE, RECORD_FILE,
 };
 pub use suite::{
     validate_asset_filename, validate_suite_path, PluginSuite, SuitePlugin,
@@ -84,6 +96,9 @@ pub enum PluginError {
     AlreadyInstalled(String),
     Checksum(String),
     UnsafePath(String),
+    UnsafePackage(String),
+    PackageLimit(String),
+    IncompatiblePackage(String),
 }
 
 impl PluginError {
@@ -102,6 +117,9 @@ impl PluginError {
             Self::AlreadyInstalled(_) => "plugin.already_installed",
             Self::Checksum(_) => "plugin.checksum",
             Self::UnsafePath(_) => "plugin.unsafe_path",
+            Self::UnsafePackage(_) => "plugin.package_unsafe",
+            Self::PackageLimit(_) => "plugin.package_limit",
+            Self::IncompatiblePackage(_) => "plugin.package_incompatible",
         }
     }
 }
@@ -117,6 +135,11 @@ impl fmt::Display for PluginError {
             }
             Self::Checksum(message) => write!(formatter, "checksum failure: {message}"),
             Self::UnsafePath(message) => write!(formatter, "unsafe path: {message}"),
+            Self::UnsafePackage(message) => write!(formatter, "unsafe .ncx package: {message}"),
+            Self::PackageLimit(message) => write!(formatter, ".ncx package limit: {message}"),
+            Self::IncompatiblePackage(message) => {
+                write!(formatter, "incompatible .ncx package: {message}")
+            }
         }
     }
 }

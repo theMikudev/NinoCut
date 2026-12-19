@@ -8,9 +8,13 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+blake3 = "1"
+semver = "1"
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 wat = "1"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 wasmtime = { version = "34", default-features = false, features = [
