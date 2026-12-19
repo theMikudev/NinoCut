@@ -1419,7 +1419,8 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
 
 **Containers / video container-codec combinations**
 - HEVC inside MP4/MOV (`hvc1`/`hev1` + `hvcC`, read/write/probe/CLI/render) -
-  **implemented** (branch CI 50413941541; `encode_hevc_mp4` family,
+  **implemented** (branch CI 50413941541; AIFF/AIFC + BMP branch CI
+  50420980687; `encode_hevc_mp4` family,
   `extract_hevc_mp4_config`, `codec hevc ... .mp4 [--audio ...]`, `codec
   frames`, `render .mp4 --video-codec hevc`; `hev1` decode/probe accepted,
   no `hvc2`/multilayer).
@@ -1428,11 +1429,13 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   I/O, MPEG-2 / MPEG-4 Part 2 (DivX/Xvid) / VC-1, DNxHD/DNxHR, multi-track/
   fragmented MP4, and HEVC/AV1/VP9 profile depths beyond 8-bit 4:2:0 where
   feasible.
-- Audio containers/codecs: AIFF/AIFC and CAF PCM, ALAC in M4A, AC-3/E-AC-3,
+- Audio containers/codecs: **AIFF/AIFC PCM implemented** (M35; 8/16/24/32-bit,
+  1-8ch 8-192 kHz, NONE/sowt; no fl32/fl64); CAF PCM, ALAC in M4A, AC-3/E-AC-3,
   DTS, WavPack, Ogg FLAC/FLAC-in-MP4, Speex, Opus/FLAC in additional
   containers, Vorbis >2-channel encode, HE-AAC v2/PS.
 - Image/HDR codecs for compositing: OpenEXR (HDR/float EXR sequences),
-  TIFF (uncompressed/LZW/Deflate), BMP, TGA, ICO/ICNS, AVIF/HEIF
+  TIFF (uncompressed/LZW/Deflate), **BMP implemented** (uncompressed 8/16/24/32-bit
+  decode, 32-bit BGRA encode, still asset), TGA, ICO/ICNS, AVIF/HEIF
   still+animation, Radiance HDR, PNG/JPEG HDR or 16-bit variants, KTX2/DDS.
 - Existing documented codec limits remain (HEVC Main 8-bit, AV1/VP8 8-bit
   4:2:0, alpha rules, hardware-only Windows MF H.264/HEVC; AV1/VP9/audio

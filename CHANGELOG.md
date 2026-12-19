@@ -27,6 +27,16 @@ may contain breaking changes.
   failures/API 404/403 fall back to local cache/backoff while a missing cache
   keeps the typed refresh error; explicit `marketplace-refresh` stays
   honest. Deterministic schedule/mock-server/CLI tests added.
+- **M35 AIFF/AIFC PCM and BMP images:** pure-Rust AIFF/AIFC decode/encode
+  for PCM 8/16/24/32-bit, 1-8 channels, 8-192 kHz with exact 80-bit extended
+  sample-rate encoding and `NONE`/`sowt` AIFC compression; probe labels
+  `aiff`/`aifc`, `codec convert` sources/targets, `audio analyze/master/effect`
+  inputs, timeline/asset support. BMP decode (uncompressed 8-bit palette,
+  16-bit 555/565, 24-bit BGR, 32-bit BGRA/BGRX, bottom-up/top-down, bitfield
+  alpha masks), deterministic 32-bit BGRA `BITMAPV4HEADER` encode, probe label
+  `bmp`, `codec convert`/`codec frames`, still-image asset support; bounded
+  to 256 MiB and typed errors for malformed/unsupported inputs. Temp CI
+  `50420980687` Linux+Windows green.
 - **M35 HEVC-in-MP4/MOV:** `encode_hevc_mp4`, `encode_hevc_aac_mp4`,
   `encode_hevc_aac_mp4_with_bitrate`, `encode_hevc_heaac_mp4`, and
   `extract_hevc_mp4_config` mux/decode `hvc1`/`hev1` with out-of-band `hvcC`
