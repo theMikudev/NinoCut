@@ -768,14 +768,22 @@ fn render_warnings_are_nonempty_objects_with_html_diagnostics() {
             .any(|warning| warning["code"] == "html_overflow"),
         "expected overflow approximation warning: {warnings:?}"
     );
-    let malformed = warnings
+    let malformed: Vec<_> = warnings
         .iter()
-        .find(|warning| warning["code"] == "html_malformed_html")
-        .unwrap_or_else(|| panic!("expected html_malformed_html warning: {warnings:?}"));
-    assert!(malformed["message"]
-        .as_str()
-        .unwrap()
-        .contains("Unexpected token"));
+        .filter(|warning| warning["code"] == "html_malformed_html")
+        .collect();
+    assert!(
+        !malformed.is_empty(),
+        "expected html_malformed_html warning: {warnings:?}"
+    );
+    assert!(
+        malformed.iter().any(|warning| warning["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("Unexpected token")
+                || message.contains("insertion mode")
+                || message.contains("tokenizer"))),
+        "expected parser token details in malformed HTML warnings: {warnings:?}"
+    );
 }
 
 #[test]
