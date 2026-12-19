@@ -32,6 +32,7 @@ fn probe_cli_project_gradient_render() {
         &session,
         &[
             "project", "update", "--project", &project, "--width", "96", "--height", "96",
+            "--background", "#00000000",
         ],
     );
     ok(
@@ -57,7 +58,7 @@ fn probe_cli_project_gradient_render() {
     let rendered = ok(
         &session,
         &[
-            "render", "start", "--project", &project, "--output", &png_text, "--frame", "0",
+            "render", "start", &project, "--output", &png_text, "--frame", "0",
             "--backend", "cpu",
         ],
     );
@@ -74,4 +75,39 @@ fn probe_cli_project_gradient_render() {
     eprintln!("cli center={center:?} right={right:?} edge={edge:?}");
     assert!(center[3] >= 245, "center alpha {center:?}");
     assert!(right[3] <= 120, "outer alpha should fade: {right:?}");
+    assert_eq!(edge[3], 0, "outside alpha {edge:?}");
+
+    // Linear alpha fade on a rect.
+    ok(
+        &session,
+        &[
+            "node", "create", "--project", &project, "--kind", "rect", "--id", "bar",
+            "--size", "64,64", "--position", "16,16",
+        ],
+    );
+    ok(
+        &session,
+        &[
+            "node", "update", "bar", "--project", &project,
+            "--fill-gradient-kind", "linear", "--fill-gradient-angle", "90",
+            "--fill-gradient-stop", "#2e6bff@0",
+            "--fill-gradient-stop", "#2e6bff00@1",
+        ],
+    );
+    let linear_png = session.root.join("linear.png");
+    let linear_text = linear_png.to_string_lossy().into_owned();
+    ok(
+        &session,
+        &[
+            "render", "start", &project, "--output", &linear_text, "--frame", "0",
+            "--backend", "cpu",
+        ],
+    );
+    let linear = ninocut_render::Frame::load_png(&linear_png).expect("load linear png");
+    eprintln!(
+        "cli linear row48: {:?}",
+        (14..=82).map(|x| linear.pixel(x, 48).unwrap()).collect::<Vec<_>>()
+    );
+    assert!(linear.pixel(48, 48).unwrap()[3] >= 120);
+    assert!(linear.pixel(78, 48).unwrap()[3] <= 20);
 }
