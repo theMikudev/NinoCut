@@ -34,9 +34,9 @@ use rav1e::prelude::{
 use crate::av1_ffi::{Av1Data, Av1Decoder, Av1Picture, SendOutcome};
 use crate::ivf::{
     IVF_FOURCC_AV1, MAX_DECODED_BYTES, MAX_ENCODED_BYTES, MAX_FRAMES, parse_ivf,
-    padded_dimensions, validate_encode_request, write_ivf,
+    padded_dimensions, validate_dimensions, validate_encode_request, write_ivf,
 };
-use crate::yuv::rgba_to_yuv420;
+use crate::yuv::{YuvMatrix, rgba_to_yuv420, rgba_to_yuv420_exact};
 use crate::{CodecError, Frame};
 
 const AV1_SPEED_PRESET: u8 = 10;
@@ -285,4 +285,723 @@ pub fn decode_av1_ivf(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
         ));
     }
     Ok(frames)
+}
+
+/// Parsed fields from an AV1 reduced still-picture Sequence Header OBU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Av1SequenceInfo {
+    pub(crate) profile: u8,
+    pub(crate) level_idx_0: u8,
+    pub(crate) tier_0: u8,
+    pub(crate) high_bitdepth: bool,
+    pub(crate) twelve_bit: bool,
+    pub(crate) monochrome: bool,
+    pub(crate) subsampling_x: bool,
+    pub(crate) subsampling_y: bool,
+    pub(crate) chroma_sample_position: u8,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) full_range: bool,
+    pub(crate) primaries: u8,
+    pub(crate) transfer: u8,
+    pub(crate) matrix: u8,
+}
+
+impl Av1SequenceInfo {
+    /// Encode the 4-byte AV1CodecConfigurationRecord prefix matching this
+    /// sequence header (configOBUs left empty, as AVIF recommends).
+    pub(crate) const fn av1c_record(&self) -> [u8; 4] {
+        let byte0 = 0x81;
+        let byte1 = ((self.profile & 0x07) << 5) | (self.level_idx_0 & 0x1F);
+        let byte2 = ((self.tier_0 & 0x01) << 7)
+            | ((self.high_bitdepth as u8) << 6)
+            | ((self.twelve_bit as u8) << 5)
+            | ((self.monochrome as u8) << 4)
+            | ((self.subsampling_x as u8) << 3)
+            | ((self.subsampling_y as u8) << 2)
+            | (self.chroma_sample_position & 0x03);
+        [byte0, byte1, byte2, 0]
+    }
+}
+
+/// One raw OBU stream produced by rav1e for a single still image.
+pub(crate) struct Av1StillPacket {
+    pub(crate) data: Vec<u8>,
+    pub(crate) sequence: Av1SequenceInfo,
+}
+
+/// Summary of an AV1 OBU stream (each OBU must have a size field when more
+/// than one OBU is present; a legacy trailing no-size OBU consumes the rest).
+pub(crate) struct ObuStreamInfo<'a> {
+    pub(crate) sequence_header: Option<&'a [u8]>,
+    pub(crate) sequence_header_count: usize,
+}
+
+/// Walk an AV1 OBU stream with strict framing checks.
+pub(crate) fn inspect_obu_stream(data: &[u8]) -> Result<ObuStreamInfo<'_>, CodecError> {
+    if data.is_empty() {
+        return Err(CodecError::Decode(
+            "AV1 OBU stream is empty".to_string(),
+        ));
+    }
+    let mut position = 0usize;
+    let mut sequence_header: Option<&[u8]> = None;
+    let mut sequence_header_count = 0usize;
+    while position < data.len() {
+        let header = data[position];
+        position += 1;
+        if header & 0x80 != 0 {
+            return Err(CodecError::Decode(
+                "AV1 OBU forbidden header bit is set".to_string(),
+            ));
+        }
+        let obu_type = (header >> 3) & 0x0F;
+        if obu_type == 0 {
+            return Err(CodecError::Decode(
+                "AV1 OBU type 0 is reserved".to_string(),
+            ));
+        }
+        let extension = (header >> 2) & 1;
+        let has_size_field = (header >> 1) & 1;
+        if header & 1 != 0 {
+            return Err(CodecError::Decode(
+                "AV1 OBU reserved header bit is set".to_string(),
+            ));
+        }
+        if extension != 0 {
+            let extension_byte = *data.get(position).ok_or_else(|| {
+                CodecError::Decode("truncated AV1 OBU extension header".to_string())
+            })?;
+            position += 1;
+            if extension_byte & 0x07 != 0 {
+                return Err(CodecError::Decode(
+                    "AV1 OBU extension reserved bits are set".to_string(),
+                ));
+            }
+        }
+        let payload_len = if has_size_field != 0 {
+            let mut value: u64 = 0;
+            let mut shift = 0u32;
+            let mut count = 0usize;
+            loop {
+                let byte = *data.get(position).ok_or_else(|| {
+                    CodecError::Decode("truncated AV1 OBU size field".to_string())
+                })?;
+                position += 1;
+                count += 1;
+                if count > 8 || shift >= 64 {
+                    return Err(CodecError::Decode(
+                        "AV1 OBU size field overflows".to_string(),
+                    ));
+                }
+                value |= u64::from(byte & 0x7F) << shift;
+                if byte & 0x80 == 0 {
+                    break;
+                }
+                shift += 7;
+            }
+            usize::try_from(value)
+                .map_err(|_| CodecError::Unsupported("AV1 OBU payload is too large".to_string()))?
+        } else {
+            data.len().saturating_sub(position)
+        };
+        let end = position
+            .checked_add(payload_len)
+            .ok_or_else(|| CodecError::Decode("AV1 OBU payload length overflows".to_string()))?;
+        if end > data.len() {
+            return Err(CodecError::Decode(
+                "truncated AV1 OBU payload".to_string(),
+            ));
+        }
+        let payload = &data[position..end];
+        if obu_type == 1 {
+            sequence_header_count = sequence_header_count.saturating_add(1);
+            if sequence_header.is_none() {
+                sequence_header = Some(payload);
+            }
+        }
+        position = end;
+    }
+    Ok(ObuStreamInfo {
+        sequence_header,
+        sequence_header_count,
+    })
+}
+
+struct BitReader<'a> {
+    data: &'a [u8],
+    bit_position: usize,
+}
+
+impl<'a> BitReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self {
+            data,
+            bit_position: 0,
+        }
+    }
+
+    fn read_bits(&mut self, bits: u32) -> Option<u32> {
+        if bits > 32 {
+            return None;
+        }
+        let total_bits = self.data.len().checked_mul(8)?;
+        let end = self.bit_position.checked_add(bits as usize)?;
+        if end > total_bits {
+            return None;
+        }
+        let mut value = 0u32;
+        for _ in 0..bits {
+            let byte = self.data[self.bit_position / 8];
+            let bit = (byte >> (7 - (self.bit_position % 8))) & 1;
+            value = (value << 1) | u32::from(bit);
+            self.bit_position += 1;
+        }
+        Some(value)
+    }
+}
+
+fn parse_reduced_sequence_header(payload: &[u8]) -> Option<Av1SequenceInfo> {
+    let mut reader = BitReader::new(payload);
+    let profile = reader.read_bits(3)? as u8;
+    let still_picture = reader.read_bits(1)?;
+    let reduced_still_picture_header = reader.read_bits(1)?;
+    if still_picture != 1 || reduced_still_picture_header != 1 {
+        return None;
+    }
+    let level_idx_0 = reader.read_bits(5)? as u8;
+    let width_bits = reader.read_bits(4)? + 1;
+    let height_bits = reader.read_bits(4)? + 1;
+    let width = reader.read_bits(width_bits)? + 1;
+    let height = reader.read_bits(height_bits)? + 1;
+    if width > u32::from(u16::MAX) || height > u32::from(u16::MAX) {
+        return None;
+    }
+    // use_128x128_superblock, enable_filter_intra, enable_intra_edge_filter,
+    // enable_superres, enable_cdef, enable_restoration (reduced header skips
+    // inter and screen-content tool flags).
+    for _ in 0..6 {
+        reader.read_bits(1)?;
+    }
+    let high_bitdepth = reader.read_bits(1)? != 0;
+    let twelve_bit = if profile == 2 && high_bitdepth {
+        reader.read_bits(1)? != 0
+    } else {
+        false
+    };
+    let monochrome = if profile == 1 {
+        false
+    } else {
+        reader.read_bits(1)? != 0
+    };
+    let color_description_present = reader.read_bits(1)? != 0;
+    let (primaries, transfer, matrix) = if color_description_present {
+        (
+            reader.read_bits(8)? as u8,
+            reader.read_bits(8)? as u8,
+            reader.read_bits(8)? as u8,
+        )
+    } else {
+        (2, 2, 2)
+    };
+    let srgb_triple = primaries == 1 && transfer == 13 && matrix == 0;
+    let full_range = if monochrome || !srgb_triple {
+        reader.read_bits(1)? != 0
+    } else {
+        true
+    };
+    let (subsampling_x, subsampling_y, chroma_sample_position) = if monochrome {
+        (true, true, 0)
+    } else {
+        let (subsampling_x, subsampling_y) = if srgb_triple {
+            (false, false)
+        } else if profile == 0 {
+            (true, true)
+        } else if profile == 1 {
+            (false, false)
+        } else if high_bitdepth && twelve_bit {
+            let sx = reader.read_bits(1)? != 0;
+            let sy = if sx { reader.read_bits(1)? != 0 } else { false };
+            (sx, sy)
+        } else if profile == 2 {
+            (true, false)
+        } else {
+            return None;
+        };
+        let chroma_sample_position = if subsampling_x && subsampling_y {
+            reader.read_bits(2)? as u8
+        } else {
+            0
+        };
+        // separate_uv_delta_q is written for every non-monochrome colour config.
+        reader.read_bits(1)?;
+        (subsampling_x, subsampling_y, chroma_sample_position)
+    };
+    Some(Av1SequenceInfo {
+        profile,
+        level_idx_0,
+        tier_0: 0,
+        high_bitdepth,
+        twelve_bit,
+        monochrome,
+        subsampling_x,
+        subsampling_y,
+        chroma_sample_position,
+        width,
+        height,
+        full_range,
+        primaries,
+        transfer,
+        matrix,
+    })
+}
+
+fn new_still_encoder(
+    width: u32,
+    height: u32,
+    quality: u8,
+    chroma_sampling: ChromaSampling,
+    pixel_range: PixelRange,
+    color_description: Option<ColorDescription>,
+) -> Result<Context<u8>, CodecError> {
+    if !(1..=100).contains(&quality) {
+        return Err(CodecError::Encode(
+            "AV1 quality must be between 1 and 100".to_string(),
+        ));
+    }
+    let quantizer = 255usize - (usize::from(quality) * 251 / 100);
+    let mut encoder_config = EncoderConfig::with_speed_preset(AV1_SPEED_PRESET);
+    encoder_config.width = width as usize;
+    encoder_config.height = height as usize;
+    encoder_config.bit_depth = 8;
+    encoder_config.chroma_sampling = chroma_sampling;
+    encoder_config.pixel_range = pixel_range;
+    encoder_config.color_description = color_description;
+    encoder_config.time_base = Rational::new(1, 1);
+    encoder_config.low_latency = true;
+    encoder_config.quantizer = quantizer;
+    encoder_config.bitrate = 0;
+    encoder_config.min_quantizer = 0;
+    encoder_config.set_key_frame_interval(0, 0);
+    encoder_config.still_picture = true;
+    encoder_config.enable_timing_info = false;
+    encoder_config.error_resilient = false;
+    encoder_config.film_grain_params = None;
+    encoder_config.tile_cols = 0;
+    encoder_config.tile_rows = 0;
+    encoder_config.tiles = 0;
+    encoder_config.level_idx = Some(31);
+    encoder_config.speed_settings.rdo_lookahead_frames = 1;
+    let config = Config::new()
+        .with_encoder_config(encoder_config)
+        .with_threads(1);
+    config
+        .new_context::<u8>()
+        .map_err(|error| CodecError::Encode(format!("AVIF AV1 encoder configuration failed: {error}")))
+}
+
+fn encode_single_still_packet(
+    mut encoder: Context<u8>,
+    frame: rav1e::Frame<u8>,
+) -> Result<Vec<u8>, CodecError> {
+    encoder.send_frame(frame).map_err(|status| {
+        CodecError::Encode(format!("AVIF AV1 encoder rejected the still frame: {status}"))
+    })?;
+    encoder.flush();
+    let mut packet_data: Option<Vec<u8>> = None;
+    let mut iterations = 0usize;
+    loop {
+        iterations = iterations.saturating_add(1);
+        if iterations > 64 {
+            return Err(CodecError::Encode(
+                "AVIF AV1 encoder did not finish producing its still packet after flush"
+                    .to_string(),
+            ));
+        }
+        match encoder.receive_packet() {
+            Ok(packet) => {
+                if packet.data.is_empty() {
+                    return Err(CodecError::Encode(
+                        "AVIF AV1 encoder emitted an empty packet".to_string(),
+                    ));
+                }
+                if packet_data.is_some() {
+                    return Err(CodecError::Encode(
+                        "AVIF AV1 encoder emitted more than one packet for one still frame"
+                            .to_string(),
+                    ));
+                }
+                if packet.data.len() as u64 > MAX_ENCODED_BYTES {
+                    return Err(CodecError::Unsupported(
+                        "encoded AV1 still packet exceeds the native 512 MiB size budget"
+                            .to_string(),
+                    ));
+                }
+                packet_data = Some(packet.data);
+            }
+            Err(EncoderStatus::Encoded) => continue,
+            Err(EncoderStatus::LimitReached) => break,
+            Err(EncoderStatus::NeedMoreData) => {
+                return Err(CodecError::Encode(
+                    "AVIF AV1 encoder requested more input after flush".to_string(),
+                ));
+            }
+            Err(error) => {
+                return Err(CodecError::Encode(format!(
+                    "AVIF AV1 encode failed: {error}"
+                )));
+            }
+        }
+    }
+    let Some(data) = packet_data else {
+        return Err(CodecError::Encode(
+            "AVIF AV1 encoder produced no packet for the still frame".to_string(),
+        ));
+    };
+    Ok(data)
+}
+
+/// Encode one RGBA8 frame as a raw OBU AV1 still-image packet (exact
+/// dimensions, still_picture + reduced header, BT.709 limited 4:2:0).
+pub(crate) fn encode_av1_still_color(
+    frame: &Frame,
+    quality: u8,
+) -> Result<Av1StillPacket, CodecError> {
+    let width = frame.width();
+    let height = frame.height();
+    validate_dimensions(width, height, "AVIF")?;
+    let ([y, u, v], [y_stride, u_stride, v_stride]) =
+        rgba_to_yuv420_exact(frame, "AVIF")?;
+    let color_description = Some(ColorDescription {
+        color_primaries: ColorPrimaries::BT709,
+        transfer_characteristics: TransferCharacteristics::BT709,
+        matrix_coefficients: MatrixCoefficients::BT709,
+    });
+    let encoder = new_still_encoder(
+        width,
+        height,
+        quality,
+        ChromaSampling::Cs420,
+        PixelRange::Limited,
+        color_description,
+    )?;
+    let mut rav1e_frame = encoder.new_frame();
+    rav1e_frame.planes[0].copy_from_raw_u8(&y, y_stride, 1);
+    rav1e_frame.planes[1].copy_from_raw_u8(&u, u_stride, 1);
+    rav1e_frame.planes[2].copy_from_raw_u8(&v, v_stride, 1);
+    for plane in &mut rav1e_frame.planes {
+        plane.pad(width as usize, height as usize);
+    }
+    let data = encode_single_still_packet(encoder, rav1e_frame)?;
+    let info = inspect_obu_stream(&data)?;
+    if info.sequence_header_count != 1 {
+        return Err(CodecError::Encode(format!(
+            "AVIF AV1 encoder emitted {} sequence header OBUs, expected 1",
+            info.sequence_header_count
+        )));
+    }
+    let Some(sequence_payload) = info.sequence_header else {
+        return Err(CodecError::Encode(
+            "AVIF AV1 encoder emitted no sequence header OBU".to_string(),
+        ));
+    };
+    let sequence = parse_reduced_sequence_header(sequence_payload).ok_or_else(|| {
+        CodecError::Encode(
+            "AVIF AV1 encoder emitted an unsupported sequence header".to_string(),
+        )
+    })?;
+    if sequence.width != width
+        || sequence.height != height
+        || sequence.profile != 0
+        || sequence.high_bitdepth
+        || sequence.twelve_bit
+        || sequence.monochrome
+        || !sequence.subsampling_x
+        || !sequence.subsampling_y
+        || sequence.full_range
+    {
+        return Err(CodecError::Encode(
+            "AVIF AV1 encoder sequence header does not match 8-bit 4:2:0 limited BT.709 still output"
+                .to_string(),
+        ));
+    }
+    Ok(Av1StillPacket { data, sequence })
+}
+
+/// Encode one 8-bit monochrome luma plane as a raw OBU AV1 still-image packet
+/// (exact dimensions, still_picture + reduced header, full range) for AVIF
+/// alpha auxiliary items.
+pub(crate) fn encode_av1_still_monochrome(
+    samples: &[u8],
+    width: u32,
+    height: u32,
+    quality: u8,
+) -> Result<Av1StillPacket, CodecError> {
+    validate_dimensions(width, height, "AVIF")?;
+    let expected = usize::try_from(width)
+        .ok()
+        .and_then(|w| {
+            usize::try_from(height)
+                .ok()
+                .and_then(|h| w.checked_mul(h))
+        })
+        .ok_or_else(|| CodecError::Unsupported("AVIF alpha plane dimensions overflow".to_string()))?;
+    if samples.len() != expected {
+        return Err(CodecError::InvalidFrame(format!(
+            "AVIF alpha plane has {} bytes, expected {expected}",
+            samples.len()
+        )));
+    }
+    let encoder = new_still_encoder(
+        width,
+        height,
+        quality,
+        ChromaSampling::Cs400,
+        PixelRange::Full,
+        None,
+    )?;
+    let mut rav1e_frame = encoder.new_frame();
+    rav1e_frame.planes[0].copy_from_raw_u8(samples, width as usize, 1);
+    rav1e_frame.planes[0].pad(width as usize, height as usize);
+    let data = encode_single_still_packet(encoder, rav1e_frame)?;
+    let info = inspect_obu_stream(&data)?;
+    if info.sequence_header_count != 1 {
+        return Err(CodecError::Encode(format!(
+            "AVIF AV1 encoder emitted {} alpha sequence header OBUs, expected 1",
+            info.sequence_header_count
+        )));
+    }
+    let Some(sequence_payload) = info.sequence_header else {
+        return Err(CodecError::Encode(
+            "AVIF AV1 encoder emitted no alpha sequence header OBU".to_string(),
+        ));
+    };
+    let sequence = parse_reduced_sequence_header(sequence_payload).ok_or_else(|| {
+        CodecError::Encode(
+            "AVIF AV1 encoder emitted an unsupported alpha sequence header".to_string(),
+        )
+    })?;
+    if sequence.width != width
+        || sequence.height != height
+        || sequence.profile != 0
+        || sequence.high_bitdepth
+        || sequence.twelve_bit
+        || !sequence.monochrome
+        || !sequence.full_range
+    {
+        return Err(CodecError::Encode(
+            "AVIF AV1 alpha sequence header does not match 8-bit monochrome full-range output"
+                .to_string(),
+        ));
+    }
+    Ok(Av1StillPacket { data, sequence })
+}
+
+fn drain_still_color(
+    decoder: &mut Av1Decoder,
+    visible_width: u32,
+    visible_height: u32,
+    matrix: YuvMatrix,
+    full_range: bool,
+    frames: &mut Vec<Frame>,
+    expected_dims: &mut Option<(u32, u32)>,
+) -> Result<(), CodecError> {
+    let mut iterations = 0usize;
+    loop {
+        iterations = iterations.saturating_add(1);
+        if iterations > 64 {
+            return Err(CodecError::Decode(
+                "AV1 still-picture decoder did not stop returning frames".to_string(),
+            ));
+        }
+        let mut picture = Av1Picture::new();
+        if !decoder.receive(&mut picture)? {
+            break;
+        }
+        let (frame, coded_width, coded_height) = picture.decode_picture_with_color(
+            visible_width,
+            visible_height,
+            matrix,
+            full_range,
+            "AVIF",
+        )?;
+        let dims = (coded_width, coded_height);
+        match *expected_dims {
+            Some(expected) if expected != dims => {
+                return Err(CodecError::Decode(
+                    "AV1 still-picture dimensions changed mid-decode".to_string(),
+                ));
+            }
+            None => *expected_dims = Some(dims),
+            _ => {}
+        }
+        if !frames.is_empty() {
+            return Err(CodecError::Decode(
+                "AVIF AV1 image item decoded more than one frame".to_string(),
+            ));
+        }
+        frames.push(frame);
+    }
+    Ok(())
+}
+
+fn drain_still_monochrome(
+    decoder: &mut Av1Decoder,
+    visible_width: u32,
+    visible_height: u32,
+    output: &mut Option<(Vec<u8>, bool)>,
+    expected_dims: &mut Option<(u32, u32)>,
+) -> Result<(), CodecError> {
+    let mut iterations = 0usize;
+    loop {
+        iterations = iterations.saturating_add(1);
+        if iterations > 64 {
+            return Err(CodecError::Decode(
+                "AV1 alpha decoder did not stop returning frames".to_string(),
+            ));
+        }
+        let mut picture = Av1Picture::new();
+        if !decoder.receive(&mut picture)? {
+            break;
+        }
+        let (luma, coded_width, coded_height, full_range) =
+            picture.decode_luma_plane(visible_width, visible_height)?;
+        let dims = (coded_width, coded_height);
+        match *expected_dims {
+            Some(expected) if expected != dims => {
+                return Err(CodecError::Decode(
+                    "AV1 alpha dimensions changed mid-decode".to_string(),
+                ));
+            }
+            None => *expected_dims = Some(dims),
+            _ => {}
+        }
+        if output.is_some() {
+            return Err(CodecError::Decode(
+                "AVIF alpha AV1 image item decoded more than one frame".to_string(),
+            ));
+        }
+        *output = Some((luma, full_range));
+    }
+    Ok(())
+}
+
+/// Decode one raw OBU AV1 still-image packet to RGBA8 using the selected YUV
+/// matrix and range.
+pub(crate) fn decode_av1_still_color(
+    bytes: &[u8],
+    visible_width: u32,
+    visible_height: u32,
+    matrix: YuvMatrix,
+    full_range: bool,
+) -> Result<Frame, CodecError> {
+    let mut decoder = Av1Decoder::new()?;
+    let mut data = Av1Data::from_bytes(bytes)?;
+    let mut frames = Vec::new();
+    let mut expected_dims: Option<(u32, u32)> = None;
+    let mut retries = 0usize;
+    loop {
+        retries = retries.saturating_add(1);
+        if retries > 64 {
+            return Err(CodecError::Decode(
+                "AV1 still-picture decoder stalled while consuming input".to_string(),
+            ));
+        }
+        match decoder.send(&mut data)? {
+            SendOutcome::Accepted => {
+                drain_still_color(
+                    &mut decoder,
+                    visible_width,
+                    visible_height,
+                    matrix,
+                    full_range,
+                    &mut frames,
+                    &mut expected_dims,
+                )?;
+                break;
+            }
+            SendOutcome::Again => {
+                drain_still_color(
+                    &mut decoder,
+                    visible_width,
+                    visible_height,
+                    matrix,
+                    full_range,
+                    &mut frames,
+                    &mut expected_dims,
+                )?;
+            }
+        }
+    }
+    drain_still_color(
+        &mut decoder,
+        visible_width,
+        visible_height,
+        matrix,
+        full_range,
+        &mut frames,
+        &mut expected_dims,
+    )?;
+    if frames.len() != 1 {
+        return Err(CodecError::Decode(format!(
+            "AVIF AV1 image item decoded {} frame(s), expected exactly 1",
+            frames.len()
+        )));
+    }
+    frames.into_iter().next().ok_or_else(|| {
+        CodecError::Decode("AVIF AV1 image item produced no frame".to_string())
+    })
+}
+
+/// Decode one raw OBU monochrome AV1 still-image packet to packed visible luma
+/// samples plus whether the sequence header declared full range.
+pub(crate) fn decode_av1_still_monochrome(
+    bytes: &[u8],
+    visible_width: u32,
+    visible_height: u32,
+) -> Result<(Vec<u8>, bool), CodecError> {
+    let mut decoder = Av1Decoder::new()?;
+    let mut data = Av1Data::from_bytes(bytes)?;
+    let mut output: Option<(Vec<u8>, bool)> = None;
+    let mut expected_dims: Option<(u32, u32)> = None;
+    let mut retries = 0usize;
+    loop {
+        retries = retries.saturating_add(1);
+        if retries > 64 {
+            return Err(CodecError::Decode(
+                "AV1 alpha decoder stalled while consuming input".to_string(),
+            ));
+        }
+        match decoder.send(&mut data)? {
+            SendOutcome::Accepted => {
+                drain_still_monochrome(
+                    &mut decoder,
+                    visible_width,
+                    visible_height,
+                    &mut output,
+                    &mut expected_dims,
+                )?;
+                break;
+            }
+            SendOutcome::Again => {
+                drain_still_monochrome(
+                    &mut decoder,
+                    visible_width,
+                    visible_height,
+                    &mut output,
+                    &mut expected_dims,
+                )?;
+            }
+        }
+    }
+    drain_still_monochrome(
+        &mut decoder,
+        visible_width,
+        visible_height,
+        &mut output,
+        &mut expected_dims,
+    )?;
+    output.ok_or_else(|| {
+        CodecError::Decode("AVIF alpha AV1 image item produced no frame".to_string())
+    })
 }

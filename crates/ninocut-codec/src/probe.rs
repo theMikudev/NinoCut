@@ -22,6 +22,7 @@ pub enum ContainerFormat {
     Exr,
     Hdr,
     Icns,
+    Avif,
     Avi,
     Mp4,
     MpegTs,
@@ -86,7 +87,11 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
     } else if crate::mp3::looks_like_mp3(prefix) {
         ContainerFormat::Mp3
     } else if prefix.len() >= 8 && &prefix[4..8] == b"ftyp" {
-        if crate::prores::is_prores_mov_prefix(prefix) {
+        if crate::avif::looks_like_avif_prefix(prefix) {
+            ContainerFormat::Avif
+        } else if crate::avif::looks_like_heif_prefix(prefix) {
+            ContainerFormat::Unknown
+        } else if crate::prores::is_prores_mov_prefix(prefix) {
             ContainerFormat::ProRes
         } else {
             ContainerFormat::Mp4

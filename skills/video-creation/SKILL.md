@@ -39,7 +39,7 @@ and render again.
 `asset import SOURCE --id ID` copies media into `<project>/assets/` atomically;
 SOURCE must stay inside the session folder. Supported extensions: `png`,
 `gif`, `webp`, `jpg`, `jpeg`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`,
-`mp3`, `flac`, `ogg`, `opus`. PNG/JPEG and single-frame GIF/WebP are still
+`mp3`, `flac`, `ogg`, `opus`. PNG/JPEG/AVIF and single-frame GIF/WebP are still
 images; multi-frame GIF/WebP store all frames/delays/loop metadata and animate
 deterministically on image nodes (playhead time) and timeline image clips
 (clip source time); finite loops hold the last frame. MP3/FLAC/Ogg Opus/Vorbis
@@ -108,8 +108,7 @@ ninocut codec frames .\anim.webp .\frames-out --session-id <ID> --json
 ninocut codec frames .\out.mov .\frames-out --session-id <ID> --json
 ```
 
-`codec convert` handles one file at a time: images PNG/JPEG/WebP/GIF (first
-frame) -> PNG/JPEG/WebP; audio WAV/MP3/FLAC (including extended 8/16/24/32-bit)/
+`codec convert` handles one file at a time: images PNG/JPEG/WebP/AVIF/GIF (first frame) -> PNG/JPEG/WebP/AVIF; audio WAV/MP3/FLAC (including extended 8/16/24/32-bit)/
 Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4 -> WAV/MP3/FLAC/Ogg (Opus or Vorbis via
 `--codec`)/HE-AAC `.aac`/`.m4a`. Defaults JPEG 85, Ogg 80, MP3 192, HE-AAC 96;
 `--quality` only JPEG/Ogg targets, `--bitrate` only MP3/HE-AAC targets,

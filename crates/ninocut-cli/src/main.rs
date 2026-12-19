@@ -1084,6 +1084,9 @@ fn decode_native_frames(path: &Path) -> Result<Vec<ninocut_render::Frame>, Strin
         ninocut_codec::ContainerFormat::Icns => {
             vec![ninocut_codec::decode_icns(&bytes).map_err(|error| error.to_string())?]
         }
+        ninocut_codec::ContainerFormat::Avif => {
+            vec![ninocut_codec::decode_avif(&bytes).map_err(|error| error.to_string())?]
+        }
         ninocut_codec::ContainerFormat::Gif => {
             ninocut_codec::decode_gif(&bytes).map_err(|error| error.to_string())?
         }
@@ -1110,7 +1113,7 @@ fn decode_native_frames(path: &Path) -> Result<Vec<ninocut_render::Frame>, Strin
         }
         _ => {
             return Err(
-                "unsupported video container; native decoding supports MP4, MPEG-TS, AVI, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, PNG, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, GIF, and WebP"
+                "unsupported video container; native decoding supports MP4, MPEG-TS, AVI, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, PNG, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, HDR, ICNS, AVIF, GIF, and WebP"
                     .to_string(),
             );
         }
@@ -2362,6 +2365,16 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "limits": {"max_side": 16384, "max_pixels": 67108864, "max_entries": 256, "max_input_bytes": 268435456, "max_output_bytes": 268435456, "encode_sides": [16, 32, 64, 128, 256, 512, 1024]}
             },
             {
+                "name": "avif",
+                "container_format": "avif",
+                "kind": "image",
+                "extensions": ["avif"],
+                "encode": true,
+                "decode": true,
+                "notes": "Pure-Rust AVIF still-image codec with own bounded ISO BMFF parser/muxer (ftyp, meta/hdlr/pitm/iloc/iinf/iprp/ipco/ipma, mdat): decodes one primary av01 item (8-bit 4:2:0 limited/full-range per colr nclx BT.709/BT.601; default BT.709 limited) through rav1d and an optional monochrome full-range alpha auxiliary item (auxC urn:mpeg:mpegB:cicp:systems:auxiliary:alpha) through rav1d I400; encode writes deterministic single-still ftyp(avif/mif1/miaf)/meta/mdat with av1C fields derived from rav1e still_picture/reduced sequence headers, BT.709 limited 4:2:0 color, and full-range monochrome alpha when any pixel is non-opaque (quality 1..=100, CLI default 80). Malformed/truncated input and invalid boxes return typed decode errors; animated avis sequences/tracks, HEIF/HEIC brands, 10/12-bit, HDR transfer/primaries, 4:2:2/4:4:4, monochrome primary images, grid/overlay/derived items, essential unknown properties, external data references, and idat construction return typed unsupported errors. Supported by codec probe/convert/frames, engine still-image assets (avif), and capabilities; not a render output extension or animated format.",
+                "limits": {"max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456}
+            },
+            {
                 "name": "mjpeg-avi",
                 "container_format": "avi",
                 "kind": "video",
@@ -2635,6 +2648,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
             "MPEG-TS (.ts) is written by codec h264/hevc with a .ts output (optional --audio WAV and --audio-codec aac|heaac for ADTS AAC-LC/HE-AAC v1; pcm is rejected for .ts), decoded by codec frames (video to PNG, --audio WAV extracts audio) and codec probe (format mpegts), accepted as an audio source by codec convert, and accepted as scene/timeline .ts video assets (asset kind video_mpegts); 188-byte transport packets only (BDAV .m2ts 192-byte packets remain unsupported).",
             "TGA (.tga) is decoded from uncompressed/RLE true-color, grayscale, and color-mapped streams with all four origins; encoding writes deterministic uncompressed top-left 24-bit BGR for opaque frames or 32-bit BGRA preserving alpha for non-opaque frames. ICO (.ico) selects one embedded PNG or uncompressed BMP DIB entry deterministically (largest area, highest bit depth, lowest index) and encodes a single PNG-compressed RGBA8 entry with sides 1..=256.",
             "Radiance HDR (.hdr/.pic) decodes RGBE/XYZE headers, new-style RLE and old-style/raw scanlines, and all signed X/Y resolution orders to linear f32 RGBA/RGBA8; encode writes deterministic RGBE RLE/raw. ICNS (.icns) decodes modern PNG entries and legacy ARGB/RGB RLE entries with masks using largest-area/highest-depth/lowest-index selection and encodes deterministic single-entry PNG-bearing icons for square sides 16..=1024.",
+            "AVIF (.avif) decodes single-still av01 primary items with optional monochrome alpha auxiliary items using the pure-Rust rav1d adapter and 8-bit 4:2:0 BT.709/BT.601 limited/full colr handling (default BT.709 limited); encode writes deterministic still AVIF files from RGBA8 with rav1e still-picture AV1 (color plus optional full-range alpha) and a minimal ISO BMFF muxer. Animated avis/HEIF, 10/12-bit, HDR transfer/primaries, other chroma layouts, monochrome primary images, derived/overlay/grid items, and external/idat item storage return typed unsupported errors; files stay bounded to 16,384 side, 64 Mi pixels, and 256 MiB input/output.",
             "Codec filesystem inputs and outputs are contained in the active session folder; outputs are written atomically. Hardware acceleration is optional: Windows registers Media Foundation hardware-only H.264/HEVC decode/encode with safe byte-identical software fallback on any failure, Linux uses the unavailable placeholder, and AV1/VP9/audio hardware codecs remain software; probe_hardware reports backends honestly and software codecs remain deterministic fallbacks."
         ]
     })
@@ -3558,6 +3572,16 @@ fn dispatch_codec(
                     let frame = ninocut_codec::decode_icns(&bytes).map_err(codec_error)?;
                     (vec![frame], None)
                 }
+                ninocut_codec::ContainerFormat::Avif => {
+                    if audio_output.is_some() {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            "codec frames: AVIF image has no audio stream; omit --audio",
+                        ));
+                    }
+                    let frame = ninocut_codec::decode_avif(&bytes).map_err(codec_error)?;
+                    (vec![frame], None)
+                }
                 ninocut_codec::ContainerFormat::IvfVp8 => {
                     if audio_output.is_some() {
                         return Err(ErrorInfo::new(
@@ -3627,7 +3651,7 @@ fn dispatch_codec(
                 _ => {
                     return Err(ErrorInfo::new(
                         ErrorCode::InvalidArgument,
-                        "codec frames accepts AVI, MP4, MPEG-TS, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, HDR, or ICNS"
+                        "codec frames accepts AVI, MP4, MPEG-TS, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, HDR, ICNS, or AVIF"
                     ));
                 }
             };
@@ -4795,6 +4819,7 @@ fn container_label(format: ninocut_codec::ContainerFormat) -> &'static str {
         ninocut_codec::ContainerFormat::Exr => "exr",
         ninocut_codec::ContainerFormat::Hdr => "hdr",
         ninocut_codec::ContainerFormat::Icns => "icns",
+        ninocut_codec::ContainerFormat::Avif => "avif",
         ninocut_codec::ContainerFormat::Avi => "avi",
         ninocut_codec::ContainerFormat::Mp4 => "mp4",
         ninocut_codec::ContainerFormat::MpegTs => "mpegts",
@@ -5247,6 +5272,7 @@ enum ConvertTarget {
     ImageExr,
     ImageHdr,
     ImageIcns,
+    ImageAvif,
     AudioWav,
     AudioAiff,
     AudioAifc,
@@ -5270,7 +5296,8 @@ impl ConvertTarget {
             | Self::ImageTiff
             | Self::ImageExr
             | Self::ImageHdr
-            | Self::ImageIcns => "image",
+            | Self::ImageIcns
+            | Self::ImageAvif => "image",
             Self::AudioWav
             | Self::AudioAiff
             | Self::AudioAifc
@@ -5295,6 +5322,7 @@ impl ConvertTarget {
             Self::ImageExr => "exr",
             Self::ImageHdr => "hdr",
             Self::ImageIcns => "icns",
+            Self::ImageAvif => "avif",
             Self::AudioWav => "wav",
             Self::AudioAiff => "aiff",
             Self::AudioAifc => "aifc",
@@ -5325,6 +5353,7 @@ impl ConvertTarget {
             Self::ImageExr => "exr",
             Self::ImageHdr => "hdr",
             Self::ImageIcns => "icns",
+            Self::ImageAvif => "avif",
             Self::AudioWav => "wav",
             Self::AudioAiff => "aiff",
             Self::AudioAifc => "aifc",
@@ -5356,6 +5385,9 @@ fn decode_convert_image(
         }
         ninocut_codec::ContainerFormat::Icns => {
             ninocut_codec::decode_icns(bytes).map_err(codec_error)
+        }
+        ninocut_codec::ContainerFormat::Avif => {
+            ninocut_codec::decode_avif(bytes).map_err(codec_error)
         }
         ninocut_codec::ContainerFormat::Jpeg => {
             ninocut_codec::decode_jpeg(bytes).map_err(codec_error)
@@ -5408,6 +5440,7 @@ fn dispatch_codec_convert(
         "exr" => ConvertTarget::ImageExr,
         "hdr" | "pic" => ConvertTarget::ImageHdr,
         "icns" => ConvertTarget::ImageIcns,
+        "avif" => ConvertTarget::ImageAvif,
         "wav" => ConvertTarget::AudioWav,
         "aiff" | "aif" => ConvertTarget::AudioAiff,
         "aifc" => ConvertTarget::AudioAifc,
@@ -5430,18 +5463,21 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.tga/.ico/.tif/.tiff/.exr/.hdr/.pic/.icns and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.opus/.aac/.m4a",
+                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.tga/.ico/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.opus/.aac/.m4a",
                     destination.display()
                 ),
             ));
         }
     };
-    let quality_target = matches!(target, ConvertTarget::ImageJpeg | ConvertTarget::AudioOgg);
+    let quality_target = matches!(
+        target,
+        ConvertTarget::ImageJpeg | ConvertTarget::ImageAvif | ConvertTarget::AudioOgg
+    );
     if quality.is_some() && !quality_target {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!(
-                "--quality applies only to JPEG and Ogg targets in codec convert, not {} output",
+                "--quality applies only to JPEG, AVIF, and Ogg targets in codec convert, not {} output",
                 target.output_format("opus")
             ),
         ));
@@ -5495,6 +5531,11 @@ fn dispatch_codec_convert(
             validate_quality_flag(value, "--quality")?;
             Some(value)
         }
+        ConvertTarget::ImageAvif => {
+            let value = quality.unwrap_or(80);
+            validate_quality_flag(value, "--quality")?;
+            Some(value)
+        }
         ConvertTarget::AudioOgg => {
             let value = quality.unwrap_or(80);
             validate_quality_flag(value, "--quality")?;
@@ -5540,6 +5581,7 @@ fn dispatch_codec_convert(
         ninocut_codec::ContainerFormat::Exr => ("image", "exr"),
         ninocut_codec::ContainerFormat::Hdr => ("image", "hdr"),
         ninocut_codec::ContainerFormat::Icns => ("image", "icns"),
+        ninocut_codec::ContainerFormat::Avif => ("image", "avif"),
         ninocut_codec::ContainerFormat::Wav => ("audio", "wav"),
         ninocut_codec::ContainerFormat::Aiff => ("audio", "aiff"),
         ninocut_codec::ContainerFormat::Aifc => ("audio", "aifc"),
@@ -5585,7 +5627,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis, HE-AAC ADTS, M4A/MP4 audio tracks, and MPEG-TS audio tracks",
+                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis, HE-AAC ADTS, M4A/MP4 audio tracks, and MPEG-TS audio tracks",
                     input.display()
                 ),
             ));
@@ -5672,6 +5714,16 @@ fn dispatch_codec_convert(
             payload["width"] = serde_json::json!(frame.width());
             payload["height"] = serde_json::json!(frame.height());
             ninocut_codec::encode_icns(&frame).map_err(codec_error)?
+        }
+        ConvertTarget::ImageAvif => {
+            let frame = decode_convert_image(container, &input_bytes)?;
+            let quality = effective_quality.ok_or_else(|| {
+                ErrorInfo::new(ErrorCode::Internal, "missing AVIF quality for conversion")
+            })?;
+            payload["width"] = serde_json::json!(frame.width());
+            payload["height"] = serde_json::json!(frame.height());
+            payload["quality"] = serde_json::json!(quality);
+            ninocut_codec::encode_avif(&frame, quality).map_err(codec_error)?
         }
         ConvertTarget::AudioAiff => {
             let (audio, _) = decode_audio_supported(container, &input_bytes)?;

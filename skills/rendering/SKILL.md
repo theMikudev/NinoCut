@@ -504,8 +504,8 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   PNG sequence -> animated GIF (default infinite loop; `--once` plays once;
   alpha threshold 128, quantized palette).
 - `codec convert <in> <out> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis]`:
-  image inputs PNG/JPEG/WebP/GIF (first frame)/BMP/TGA/ICO/TIFF/OpenEXR/HDR (.hdr/.pic)/ICNS -> PNG/JPEG/WebP/
-  BMP/TGA/ICO/TIFF/OpenEXR/HDR (`.hdr`/`.pic`)/ICNS (`.icns`);
+  image inputs PNG/JPEG/WebP/GIF (first frame)/BMP/TGA/ICO/TIFF/OpenEXR/HDR (.hdr/.pic)/ICNS/AVIF -> PNG/JPEG/WebP/
+  BMP/TGA/ICO/TIFF/OpenEXR/HDR (`.hdr`/`.pic`)/ICNS (`.icns`)/AVIF (`.avif`, quality 1..=100 default 80);
   audio inputs WAV/MP3/FLAC (including extended)/AIFF/AIFC/Ogg Opus/Vorbis/
   HE-AAC ADTS/M4A/MP4 -> WAV/MP3/FLAC/AIFF/AIFC/Ogg (Opus or Vorbis via
   `--codec`)/HE-AAC `.aac`/`.m4a`. AIFF/AIFC PCM supports 8/16/24/32-bit
@@ -530,7 +530,7 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   HE-AAC 96. `--quality` only JPEG/Ogg; `--bitrate` only MP3/HE-AAC `.aac`/`.m4a`;
   `--codec` only Ogg; inapplicable flags fail typed; payload labels include
   `aac-he`, `aiff`, `aifc`, `bmp`, `tga`, `ico`, `tiff`, `exr`, `hdr`, `icns`, `ogg-vorbis`, `ogg-opus`.
-- `codec probe` recognizes PNG/PNG-sequence/GIF/WebP/JPEG/BMP/TGA/ICO/TIFF/EXR/HDR/ICNS/WAV/AVI/MP4/MP3/
+- `codec probe` recognizes PNG/PNG-sequence/GIF/WebP/JPEG/BMP/TGA/ICO/TIFF/EXR/HDR/ICNS/AVIF/WAV/AVI/MP4/MP3/
   FLAC/AAC-ADTS/Ogg/Ogg Theora/WebM/Matroska/IVF-VP8/IVF-AV1/HEVC/ProRes and
   adds `info` (container, dimensions, frame rate/count, duration,
   has_video/has_audio, audio sample rate/channels/sample frames/duration,
@@ -539,7 +539,7 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   `--audio WAV` only for containers with audio (MP4/AVI/WebM/Matroska);
   silent/new video and audio-only Ogg reject `--audio` typed.
 - Asset extensions accepted by import/relink/validate: `png`, `gif`, `webp`,
-  `jpg`, `jpeg`, `bmp`, `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`, `mp3`,
+  `jpg`, `jpeg`, `bmp`, `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`, `mp3`,
   `flac`, `aiff`, `aif`, `aifc`, `ogg`, `opus`. Multi-frame GIF/WebP assets store all frames/delays/loop
   metadata and animate on image nodes at the playhead and timeline image
   clips at source time; finite loops hold the last frame; cache hash includes

@@ -20,7 +20,9 @@
 //! (embedded PNG or BMP DIB entries), baseline TIFF stills (8-bit
 //! grayscale/RGB/RGBA, uncompressed/Deflate/LZW), OpenEXR HDR stills
 //! (half/float RGB/RGBA/grayscale to linear f32 RGBA and RGBA8, deterministic
-//! uncompressed f32 RGBA encode), Radiance HDR (RGBE/XYZE RGBE RLE and raw to
+//! uncompressed f32 RGBA encode), AVIF still images (own bounded ISO BMFF
+//! parser/muxer, pure-Rust rav1d/rav1e AV1 8-bit 4:2:0 plus optional
+//! monochrome alpha), Radiance HDR (RGBE/XYZE RGBE RLE and raw to
 //! linear f32 RGBA and RGBA8, deterministic RGBE encode), ICNS (PNG-bearing
 //! modern entries plus legacy ARGB/RGB RLE and masks, deterministic PNG-bearing
 //! encode), and an optional deterministic hardware
@@ -34,6 +36,7 @@ mod aac;
 mod aiff;
 mod apng;
 mod av1;
+mod avif;
 #[allow(unsafe_code)]
 mod av1_ffi;
 mod avi;
@@ -86,6 +89,10 @@ pub use caf::{
 };
 pub use apng::encode_apng;
 pub use av1::{decode_av1_ivf, encode_av1_ivf};
+pub use avif::{
+    MAX_AVIF_DIMENSION, MAX_AVIF_INPUT_BYTES, MAX_AVIF_OUTPUT_BYTES, MAX_AVIF_PIXELS, decode_avif,
+    encode_avif,
+};
 pub use bmp::{
     MAX_BMP_DIMENSION, MAX_BMP_INPUT_BYTES, MAX_BMP_OUTPUT_BYTES, MAX_BMP_PIXELS, decode_bmp,
     encode_bmp,

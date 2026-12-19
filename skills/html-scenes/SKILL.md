@@ -194,7 +194,7 @@ M19 engine features are integrated as follows:
   validated JSON (complete Node/AnimationClip/Keyframe serialization) in one
   atomic save.
 - **M24-M26 asset/render coverage:** accepted asset extensions include
-  `png`, `gif`, `webp`, `jpg`, `jpeg`, `glb`, `gltf`, `mp4`, `webm`,
+  `png`, `gif`, `webp`, `jpg`, `jpeg`, `avif`, `glb`, `gltf`, `mp4`, `webm`,
   `avi`, `wav`, `mp3`, `flac`, `ogg`, `opus`; PNG/JPEG and single-frame
   GIF/WebP are still, multi-frame GIF/WebP store all frames/timing and animate
   deterministically on image nodes and timeline image clips (HTML frame export

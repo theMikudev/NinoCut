@@ -242,7 +242,7 @@ impl Project {
                 .to_ascii_lowercase();
             if matches!(
                 extension.as_str(),
-                "png" | "gif" | "webp" | "jpg" | "jpeg" | "bmp" | "tga" | "ico" | "tif" | "tiff" | "exr" | "hdr" | "pic" | "icns"
+                "png" | "gif" | "webp" | "jpg" | "jpeg" | "bmp" | "tga" | "ico" | "tif" | "tiff" | "exr" | "hdr" | "pic" | "icns" | "avif"
             ) {
                 match asset_map.load_image(asset.clone(), &path) {
                     Ok(_) => {}
@@ -286,7 +286,7 @@ impl Project {
                 warnings.push(ProjectAssetWarning {
                     asset: asset.to_string(),
                     message: format!(
-                        "unsupported asset type `{extension}`; expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, or OPUS (H.264, MPEG-TS .ts video, BMP, TGA, ICO, TIFF, OpenEXR, HDR/PIC, and ICNS images, and AIFF/AIFC/CAF audio are also supported)"
+                        "unsupported asset type `{extension}`; expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, or OPUS (H.264, MPEG-TS .ts video, BMP, TGA, ICO, TIFF, OpenEXR, HDR/PIC, ICNS, and AVIF images, and AIFF/AIFC/CAF audio are also supported)"
                     ),
                 });
             }
