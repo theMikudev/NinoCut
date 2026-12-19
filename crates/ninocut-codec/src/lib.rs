@@ -19,7 +19,10 @@
 //! (embedded PNG or BMP DIB entries), baseline TIFF stills (8-bit
 //! grayscale/RGB/RGBA, uncompressed/Deflate/LZW), OpenEXR HDR stills
 //! (half/float RGB/RGBA/grayscale to linear f32 RGBA and RGBA8, deterministic
-//! uncompressed f32 RGBA encode), and an optional deterministic hardware
+//! uncompressed f32 RGBA encode), Radiance HDR (RGBE/XYZE RGBE RLE and raw to
+//! linear f32 RGBA and RGBA8, deterministic RGBE encode), ICNS (PNG-bearing
+//! modern entries plus legacy ARGB/RGB RLE and masks, deterministic PNG-bearing
+//! encode), and an optional deterministic hardware
 //! codec dispatch framework with
 //! honest software fallback. Containers and codecs outside that native subset
 //! expose typed unsupported errors and are never accepted silently.
@@ -40,6 +43,8 @@ mod frame;
 mod gif_codec;
 mod h264;
 mod hardware;
+mod hdr;
+mod icns;
 mod ico;
 #[allow(unsafe_code)]
 #[cfg(windows)]
@@ -102,7 +107,15 @@ pub use hardware::{
     HardwareDispatchError, HardwareEncodeRequest,
 };
 pub use h264::{decode_h264_annexb, encode_h264_annexb};
+pub use hdr::{
+    MAX_HDR_DIMENSION, MAX_HDR_INPUT_BYTES, MAX_HDR_OUTPUT_BYTES, MAX_HDR_PIXELS,
+    MAX_HDR_WORKING_BYTES, decode_hdr, decode_hdr_rgba8, encode_hdr, encode_hdr_rgba8,
+};
 pub use hevc::{decode_hevc_annexb, encode_hevc_annexb};
+pub use icns::{
+    MAX_ICNS_DIMENSION, MAX_ICNS_ENTRIES, MAX_ICNS_INPUT_BYTES, MAX_ICNS_OUTPUT_BYTES,
+    MAX_ICNS_PIXELS, decode_icns, encode_icns,
+};
 pub use jpeg::{decode_jpeg, encode_jpeg};
 pub use media::{MediaInfo, probe_media, probe_media_path};
 pub use mp3::{decode_mp3, encode_mp3, encode_mp3_vbr};

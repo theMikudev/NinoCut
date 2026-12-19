@@ -1,6 +1,6 @@
 //! NinoCut CLI entry point.
 
-#![recursion_limit = "256"]
+#![recursion_limit = "512"]
 
 mod cli;
 mod daemon_mode;
@@ -1072,6 +1072,12 @@ fn decode_native_frames(path: &Path) -> Result<Vec<ninocut_render::Frame>, Strin
         }
         ninocut_codec::ContainerFormat::Exr => {
             vec![ninocut_codec::decode_exr_rgba8(&bytes).map_err(|error| error.to_string())?]
+        }
+        ninocut_codec::ContainerFormat::Hdr => {
+            vec![ninocut_codec::decode_hdr_rgba8(&bytes).map_err(|error| error.to_string())?]
+        }
+        ninocut_codec::ContainerFormat::Icns => {
+            vec![ninocut_codec::decode_icns(&bytes).map_err(|error| error.to_string())?]
         }
         ninocut_codec::ContainerFormat::Gif => {
             ninocut_codec::decode_gif(&bytes).map_err(|error| error.to_string())?
@@ -2319,6 +2325,26 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "limits": {"max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456, "max_hdr_decode_pixels": 16777216}
             },
             {
+                "name": "hdr",
+                "container_format": "hdr",
+                "kind": "image",
+                "extensions": ["hdr", "pic"],
+                "encode": true,
+                "decode": true,
+                "notes": "Pure-Rust Radiance HDR RGBE/XYZE decoder: accepts #?RADIANCE or #?RGBE headers, FORMAT=32-bit_rle_rgbe or 32-bit_rle_xyze, and signed X/Y resolution tokens in either axis order (standard -Y H +X W normalized top-left; other sign/order combinations normalized). Decodes new-style RLE scanlines (2 2 hi lo marker, 8..=32767 width) and old-style/raw scanlines (1 1 1 count repeats previous pixel); EXPOSURE/COLORCORR metadata is ignored. RGBE decodes to linear f32 RGBA with alpha 1.0 via component*2^(e-136); XYZE decodes via the documented D65 XYZ-to-linear-sRGB matrix. RGBA8 conversion clamps linear RGB [0,1], applies the standard sRGB OETF, rounds to nearest, and sets alpha 255. Encode writes deterministic #?RADIANCE FORMAT=32-bit_rle_rgbe -Y H +X W with new-style RLE for widths 8..=32767 and raw RGBE otherwise; encode_hdr encodes linear HdrFrame values directly (NaN/negative to 0, +inf clamped) and discards alpha; encode_hdr_rgba8 linearizes sRGB RGB8 with the sRGB EOTF and discards alpha. Malformed/truncated headers, scanlines, RLE streams, and trailing data return typed decode errors; unsupported FORMAT values and resource limits return typed unsupported errors. Supported by codec probe/convert/frames, engine still-image assets (hdr), and capabilities; not a render output extension or animated format.",
+                "limits": {"max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456, "max_hdr_working_bytes": 268435456, "max_hdr_working_pixels": 16777216}
+            },
+            {
+                "name": "icns",
+                "container_format": "icns",
+                "kind": "image",
+                "extensions": ["icns"],
+                "encode": true,
+                "decode": true,
+                "notes": "Pure-Rust Apple ICNS decoder: big-endian icns magic and total length, bounded entries (<=256) with strict size/truncation checks. Supports PNG-bearing entries icp4 (16), icp5 (32), icp6 (64), ic07 (128), ic08 (256), ic09 (512), ic10 (1024), ic11 (32), ic12 (64), ic13 (256), ic14 (512), plus PNG or legacy data in ic04/ic05 (ARGB marker + 4 RLE channels), is32/il32/ih32/it32 (3 RLE channels; it32 ignores a 4-byte header), and legacy 24-bit RGB RLE in icp4/icp5; raw 8-bit masks s8mk/l8mk/h8mk/t8mk supply alpha for matching legacy RGB entries. Deterministic selection: largest area, highest bit depth (PNG and legacy ARGB = 32, legacy RGB = 24), lowest index; masks are not selectable. JPEG 2000 payloads and unsupported entry types (including TOC /icnV/name metadata) return typed unsupported errors; malformed/truncated containers, entries, PNG headers, masks, RLE streams, and trailing data return typed decode errors. Encode writes deterministic single-entry PNG-bearing ICNS for square RGBA8 frames with sides 16, 32, 64, 128, 256, 512, or 1024 mapped to icp4/icp5/icp6/ic07/ic08/ic09/ic10, preserving alpha via PNG RGBA8. Supported by codec probe/convert/frames, engine still-image assets (icns), and capabilities; not a render output extension or animated format.",
+                "limits": {"max_side": 16384, "max_pixels": 67108864, "max_entries": 256, "max_input_bytes": 268435456, "max_output_bytes": 268435456, "encode_sides": [16, 32, 64, 128, 256, 512, 1024]}
+            },
+            {
                 "name": "mjpeg-avi",
                 "container_format": "avi",
                 "kind": "video",
@@ -2580,6 +2606,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
             "CAF (.caf) provides lpcm integer/float audio; WAV decode accepts IEEE float tag 3, WAVE_FORMAT_EXTENSIBLE (PCM/float GUID, validated channel mask), and RF64/ds64 bounded to 256 MiB; CLI codec convert .wav remains PCM16 and .caf preserves decoded integer PCM bit depth.",
             "Raw H.264 Annex-B (.h264) is written by codec h264 when the output extension is .h264 with audio flags rejected, decoded by codec frames, labeled h264 by codec probe, and accepted as scene/timeline video assets; its SPS VUI timing reports rational fps when present and odd dimensions use SEI NINOCUT-H264DIM1.",
             "TGA (.tga) is decoded from uncompressed/RLE true-color, grayscale, and color-mapped streams with all four origins; encoding writes deterministic uncompressed top-left 24-bit BGR for opaque frames or 32-bit BGRA preserving alpha for non-opaque frames. ICO (.ico) selects one embedded PNG or uncompressed BMP DIB entry deterministically (largest area, highest bit depth, lowest index) and encodes a single PNG-compressed RGBA8 entry with sides 1..=256.",
+            "Radiance HDR (.hdr/.pic) decodes RGBE/XYZE headers, new-style RLE and old-style/raw scanlines, and all signed X/Y resolution orders to linear f32 RGBA/RGBA8; encode writes deterministic RGBE RLE/raw. ICNS (.icns) decodes modern PNG entries and legacy ARGB/RGB RLE entries with masks using largest-area/highest-depth/lowest-index selection and encodes deterministic single-entry PNG-bearing icons for square sides 16..=1024.",
             "Codec filesystem inputs and outputs are contained in the active session folder; outputs are written atomically. Hardware acceleration is optional: Windows registers Media Foundation hardware-only H.264/HEVC decode/encode with safe byte-identical software fallback on any failure, Linux uses the unavailable placeholder, and AV1/VP9/audio hardware codecs remain software; probe_hardware reports backends honestly and software codecs remain deterministic fallbacks."
         ]
     })
@@ -3446,6 +3473,26 @@ fn dispatch_codec(
                     let frame = ninocut_codec::decode_exr_rgba8(&bytes).map_err(codec_error)?;
                     (vec![frame], None)
                 }
+                ninocut_codec::ContainerFormat::Hdr => {
+                    if audio_output.is_some() {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            "codec frames: HDR image has no audio stream; omit --audio",
+                        ));
+                    }
+                    let frame = ninocut_codec::decode_hdr_rgba8(&bytes).map_err(codec_error)?;
+                    (vec![frame], None)
+                }
+                ninocut_codec::ContainerFormat::Icns => {
+                    if audio_output.is_some() {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            "codec frames: ICNS image has no audio stream; omit --audio",
+                        ));
+                    }
+                    let frame = ninocut_codec::decode_icns(&bytes).map_err(codec_error)?;
+                    (vec![frame], None)
+                }
                 ninocut_codec::ContainerFormat::IvfVp8 => {
                     if audio_output.is_some() {
                         return Err(ErrorInfo::new(
@@ -3515,7 +3562,7 @@ fn dispatch_codec(
                 _ => {
                     return Err(ErrorInfo::new(
                         ErrorCode::InvalidArgument,
-                        "codec frames accepts AVI, MP4, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, JPEG, BMP, TGA, ICO, TIFF, or OpenEXR"
+                        "codec frames accepts AVI, MP4, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, HDR, or ICNS"
                     ));
                 }
             };
@@ -4553,6 +4600,8 @@ fn container_label(format: ninocut_codec::ContainerFormat) -> &'static str {
         ninocut_codec::ContainerFormat::Ico => "ico",
         ninocut_codec::ContainerFormat::Tiff => "tiff",
         ninocut_codec::ContainerFormat::Exr => "exr",
+        ninocut_codec::ContainerFormat::Hdr => "hdr",
+        ninocut_codec::ContainerFormat::Icns => "icns",
         ninocut_codec::ContainerFormat::Avi => "avi",
         ninocut_codec::ContainerFormat::Mp4 => "mp4",
         ninocut_codec::ContainerFormat::Mp3 => "mp3",
@@ -5002,6 +5051,8 @@ enum ConvertTarget {
     ImageIco,
     ImageTiff,
     ImageExr,
+    ImageHdr,
+    ImageIcns,
     AudioWav,
     AudioAiff,
     AudioAifc,
@@ -5021,9 +5072,11 @@ impl ConvertTarget {
             | Self::ImageWebp
             | Self::ImageBmp
             | Self::ImageTga
-            | Self::ImageIco => "image",
+            | Self::ImageIco
             | Self::ImageTiff
-            | Self::ImageExr => "image",
+            | Self::ImageExr
+            | Self::ImageHdr
+            | Self::ImageIcns => "image",
             Self::AudioWav
             | Self::AudioAiff
             | Self::AudioAifc
@@ -5046,6 +5099,8 @@ impl ConvertTarget {
             Self::ImageIco => "ico",
             Self::ImageTiff => "tiff",
             Self::ImageExr => "exr",
+            Self::ImageHdr => "hdr",
+            Self::ImageIcns => "icns",
             Self::AudioWav => "wav",
             Self::AudioAiff => "aiff",
             Self::AudioAifc => "aifc",
@@ -5074,6 +5129,8 @@ impl ConvertTarget {
             Self::ImageIco => "ico",
             Self::ImageTiff => "tiff",
             Self::ImageExr => "exr",
+            Self::ImageHdr => "hdr",
+            Self::ImageIcns => "icns",
             Self::AudioWav => "wav",
             Self::AudioAiff => "aiff",
             Self::AudioAifc => "aifc",
@@ -5099,6 +5156,12 @@ fn decode_convert_image(
         ninocut_codec::ContainerFormat::Tiff => ninocut_codec::decode_tiff(bytes).map_err(codec_error),
         ninocut_codec::ContainerFormat::Exr => {
             ninocut_codec::decode_exr_rgba8(bytes).map_err(codec_error)
+        }
+        ninocut_codec::ContainerFormat::Hdr => {
+            ninocut_codec::decode_hdr_rgba8(bytes).map_err(codec_error)
+        }
+        ninocut_codec::ContainerFormat::Icns => {
+            ninocut_codec::decode_icns(bytes).map_err(codec_error)
         }
         ninocut_codec::ContainerFormat::Jpeg => {
             ninocut_codec::decode_jpeg(bytes).map_err(codec_error)
@@ -5149,6 +5212,8 @@ fn dispatch_codec_convert(
         "ico" => ConvertTarget::ImageIco,
         "tif" | "tiff" => ConvertTarget::ImageTiff,
         "exr" => ConvertTarget::ImageExr,
+        "hdr" | "pic" => ConvertTarget::ImageHdr,
+        "icns" => ConvertTarget::ImageIcns,
         "wav" => ConvertTarget::AudioWav,
         "aiff" | "aif" => ConvertTarget::AudioAiff,
         "aifc" => ConvertTarget::AudioAifc,
@@ -5171,7 +5236,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.tga/.ico/.tif/.tiff/.exr and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.opus/.aac/.m4a",
+                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.tga/.ico/.tif/.tiff/.exr/.hdr/.pic/.icns and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.opus/.aac/.m4a",
                     destination.display()
                 ),
             ));
@@ -5279,6 +5344,8 @@ fn dispatch_codec_convert(
         ninocut_codec::ContainerFormat::Ico => ("image", "ico"),
         ninocut_codec::ContainerFormat::Tiff => ("image", "tiff"),
         ninocut_codec::ContainerFormat::Exr => ("image", "exr"),
+        ninocut_codec::ContainerFormat::Hdr => ("image", "hdr"),
+        ninocut_codec::ContainerFormat::Icns => ("image", "icns"),
         ninocut_codec::ContainerFormat::Wav => ("audio", "wav"),
         ninocut_codec::ContainerFormat::Aiff => ("audio", "aiff"),
         ninocut_codec::ContainerFormat::Aifc => ("audio", "aifc"),
@@ -5311,7 +5378,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis, HE-AAC ADTS, and M4A/MP4 audio tracks",
+                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis, HE-AAC ADTS, and M4A/MP4 audio tracks",
                     input.display()
                 ),
             ));
@@ -5386,6 +5453,18 @@ fn dispatch_codec_convert(
             payload["width"] = serde_json::json!(frame.width());
             payload["height"] = serde_json::json!(frame.height());
             ninocut_codec::encode_exr_rgba8(&frame).map_err(codec_error)?
+        }
+        ConvertTarget::ImageHdr => {
+            let frame = decode_convert_image(container, &input_bytes)?;
+            payload["width"] = serde_json::json!(frame.width());
+            payload["height"] = serde_json::json!(frame.height());
+            ninocut_codec::encode_hdr_rgba8(&frame).map_err(codec_error)?
+        }
+        ConvertTarget::ImageIcns => {
+            let frame = decode_convert_image(container, &input_bytes)?;
+            payload["width"] = serde_json::json!(frame.width());
+            payload["height"] = serde_json::json!(frame.height());
+            ninocut_codec::encode_icns(&frame).map_err(codec_error)?
         }
         ConvertTarget::AudioAiff => {
             let (audio, _) = decode_audio_supported(container, &input_bytes)?;

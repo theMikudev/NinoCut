@@ -401,7 +401,7 @@ fn assign_exr_sample(name: &str, pixels: &mut [f32], index: usize, value: f32) {
     }
 }
 
-fn srgb8_to_linear(byte: u8) -> f32 {
+pub(crate) fn srgb8_to_linear(byte: u8) -> f32 {
     let encoded = f64::from(byte) / 255.0;
     let linear = if encoded <= 0.04045 {
         encoded / 12.92

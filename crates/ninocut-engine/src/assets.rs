@@ -299,11 +299,12 @@ impl AssetMap {
 
     /// Decode an image asset into the asset map.
     ///
-    /// PNG files use the existing PNG decoder, JPEG, BMP, TGA, and ICO are
-    /// still images, and GIF and WebP are decoded through `ninocut-codec`.
-    /// Multi-frame GIF and WebP files are stored as animated assets with
-    /// per-frame delays and loop metadata; single-frame GIF/WebP files and
-    /// PNG/JPEG/BMP/TGA/ICO are stored as still images. `image()` returns the
+    /// PNG files use the existing PNG decoder, JPEG, BMP, TGA, ICO, TIFF,
+    /// OpenEXR, Radiance HDR, and ICNS are still images, and GIF and WebP are
+    /// decoded through `ninocut-codec`. Multi-frame GIF and WebP files are
+    /// stored as animated assets with per-frame delays and loop metadata;
+    /// single-frame GIF/WebP files and the still-image codecs are stored as
+    /// still images. `image()` returns the
     /// first frame for animated assets and `image_at()` selects the frame at a
     /// render or source time. Inputs are
     /// bounded to 256 MiB, animation frames are bounded by codec limits, and
@@ -359,6 +360,8 @@ impl AssetMap {
                 || prefix.starts_with(&[0x49, 0x49, 0x2B, 0x00])
                 || prefix.starts_with(&[0x4D, 0x4D, 0x00, 0x2B]));
         let exr_magic = prefix.starts_with(&[0x76, 0x2F, 0x31, 0x01]);
+        let hdr_magic = prefix.starts_with(b"#?RADIANCE") || prefix.starts_with(b"#?RGBE");
+        let icns_magic = prefix.starts_with(b"icns");
         let frame = if png_magic
             || (!gif_magic
                 && !webp_magic
@@ -366,7 +369,7 @@ impl AssetMap {
                 && !bmp_magic
                 && !ico_magic
                 && !tiff_magic
-                && !exr_magic
+                && !exr_magic && !hdr_magic && !icns_magic
                 && extension == "png")
         {
             Frame::load_png(path)?
@@ -377,7 +380,7 @@ impl AssetMap {
                 && !bmp_magic
                 && !ico_magic
                 && !tiff_magic
-                && !exr_magic
+                && !exr_magic && !hdr_magic && !icns_magic
                 && extension == "gif")
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -405,7 +408,7 @@ impl AssetMap {
                 && !bmp_magic
                 && !ico_magic
                 && !tiff_magic
-                && !exr_magic
+                && !exr_magic && !hdr_magic && !icns_magic
                 && extension == "webp")
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -437,7 +440,7 @@ impl AssetMap {
                 && !bmp_magic
                 && !ico_magic
                 && !tiff_magic
-                && !exr_magic
+                && !exr_magic && !hdr_magic && !icns_magic
                 && matches!(extension.as_str(), "jpg" | "jpeg"))
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -452,7 +455,7 @@ impl AssetMap {
                 && !jpeg_magic
                 && !ico_magic
                 && !tiff_magic
-                && !exr_magic
+                && !exr_magic && !hdr_magic && !icns_magic
                 && extension == "bmp")
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -467,7 +470,7 @@ impl AssetMap {
                 && !jpeg_magic
                 && !bmp_magic
                 && !tiff_magic
-                && !exr_magic
+                && !exr_magic && !hdr_magic && !icns_magic
                 && extension == "ico")
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -482,7 +485,7 @@ impl AssetMap {
             && !bmp_magic
             && !ico_magic
             && !tiff_magic
-            && !exr_magic
+            && !exr_magic && !hdr_magic && !icns_magic
             && extension == "tga"
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -497,7 +500,7 @@ impl AssetMap {
                 && !jpeg_magic
                 && !bmp_magic
                 && !ico_magic
-                && !exr_magic
+                && !exr_magic && !hdr_magic && !icns_magic
                 && matches!(extension.as_str(), "tif" | "tiff"))
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -513,6 +516,8 @@ impl AssetMap {
                 && !bmp_magic
                 && !ico_magic
                 && !tiff_magic
+                && !hdr_magic
+                && !icns_magic
                 && extension == "exr")
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -520,9 +525,43 @@ impl AssetMap {
                 EngineError::invalid(format!("decode OpenEXR image {}: {error}", path.display()))
             })?;
             codec_frame_to_render(decoded, "OpenEXR", path)?
+        } else if hdr_magic
+            || (!png_magic
+                && !gif_magic
+                && !webp_magic
+                && !jpeg_magic
+                && !bmp_magic
+                && !ico_magic
+                && !tiff_magic
+                && !exr_magic
+                && !icns_magic
+                && matches!(extension.as_str(), "hdr" | "pic"))
+        {
+            let bytes = read_image_bytes_bounded(path)?;
+            let decoded = ninocut_codec::decode_hdr_rgba8(&bytes).map_err(|error| {
+                EngineError::invalid(format!("decode HDR image {}: {error}", path.display()))
+            })?;
+            codec_frame_to_render(decoded, "HDR", path)?
+        } else if icns_magic
+            || (!png_magic
+                && !gif_magic
+                && !webp_magic
+                && !jpeg_magic
+                && !bmp_magic
+                && !ico_magic
+                && !tiff_magic
+                && !exr_magic
+                && !hdr_magic
+                && extension == "icns")
+        {
+            let bytes = read_image_bytes_bounded(path)?;
+            let decoded = ninocut_codec::decode_icns(&bytes).map_err(|error| {
+                EngineError::invalid(format!("decode ICNS image {}: {error}", path.display()))
+            })?;
+            codec_frame_to_render(decoded, "ICNS", path)?
         } else {
             return Err(EngineError::invalid(format!(
-                "unsupported image asset format {}; expected PNG, GIF, WebP, JPEG, BMP, TGA, ICO, TIFF, or OpenEXR",
+                "unsupported image asset format {}; expected PNG, GIF, WebP, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, HDR, or ICNS",
                 path.display()
             )));
         };
