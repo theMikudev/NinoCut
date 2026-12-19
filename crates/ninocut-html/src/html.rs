@@ -123,9 +123,19 @@ pub(crate) fn parse_html(
     max_elements: usize,
     diagnostics: &mut Diagnostics,
 ) -> Result<Dom, CompileError> {
-    let rc: RcDom = parse_document(RcDom::default(), Default::default()).one(source);
+    let parse_options = html5ever::driver::ParseOpts {
+        tree_builder: html5ever::tree_builder::TreeBuilderOpts {
+            exact_errors: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let rc: RcDom = parse_document(RcDom::default(), parse_options).one(source);
 
     for error in rc.errors.borrow().iter() {
+        // html5ever's RcDom sink exposes parse-error strings without source
+        // line/column/offset spans; exact_errors adds the offending token and
+        // insertion mode when the tree builder knows them.
         diagnostics.push(Diagnostic::new(
             Severity::Warning,
             DiagnosticCode::MalformedHtml,

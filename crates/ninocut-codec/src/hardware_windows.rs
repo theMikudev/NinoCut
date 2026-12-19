@@ -45,7 +45,7 @@ use crate::{CodecError, Frame};
 const BACKEND_ID: &str = "windows-media-foundation";
 const MAX_DIMENSION: u32 = 8192;
 const MAX_FRAMES: usize = 100_000;
-const MAX_DECODED_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_DECODED_BYTES: u64 = crate::MAX_NATIVE_DECODED_BYTES;
 const MAX_ENCODED_BYTES: usize = 512 * 1024 * 1024;
 const MAX_SAMPLE_BYTES: u32 = 320 * 1024 * 1024;
 const MAX_PARAMETER_SET_BYTES: usize = 1024 * 1024;

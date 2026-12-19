@@ -1724,7 +1724,7 @@ pub fn decode_prores_mov(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
         total_bytes = total_bytes
             .checked_add(frame.rgba().len() as u64)
             .ok_or_else(|| CodecError::Unsupported("decoded ProRes size overflows".to_string()))?;
-        if total_bytes > MAX_PRORES_BYTES {
+        if total_bytes > crate::MAX_NATIVE_DECODED_BYTES {
             return Err(CodecError::Unsupported(
                 "decoded ProRes exceeds the native size budget".to_string(),
             ));

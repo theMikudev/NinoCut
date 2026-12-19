@@ -248,7 +248,7 @@ fn encode_avi(
 ///
 /// Audio and additional streams are ignored. Only MJPEG video and 8-bit
 /// grayscale/RGB JPEG frames are supported.
-pub const MAX_DECODED_BYTES: u64 = 1024 * 1024 * 1024;
+pub const MAX_DECODED_BYTES: u64 = crate::MAX_NATIVE_DECODED_BYTES;
 const MAX_DECODED_FRAMES: usize = 100_000;
 
 pub fn decode_mjpeg_avi(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {

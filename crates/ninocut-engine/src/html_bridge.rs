@@ -1005,6 +1005,9 @@ fn push_warning(
     code: &str,
     message: &str,
 ) {
+    if code.trim().is_empty() || message.trim().is_empty() {
+        return;
+    }
     warnings.push(RenderWarning {
         node: Some(node.clone()),
         code: code.to_string(),

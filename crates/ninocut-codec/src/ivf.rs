@@ -23,8 +23,8 @@ pub(crate) const MAX_DIMENSION: u32 = 16_384;
 pub(crate) const MAX_PIXELS: u64 = 64 * 1024 * 1024;
 /// Maximum encoded stream size (512 MiB).
 pub(crate) const MAX_ENCODED_BYTES: u64 = 512 * 1024 * 1024;
-/// Maximum total decoded RGBA output size (1 GiB).
-pub(crate) const MAX_DECODED_BYTES: u64 = 1024 * 1024 * 1024;
+/// Maximum total decoded RGBA output size (8 GiB, shared native video budget).
+pub(crate) const MAX_DECODED_BYTES: u64 = crate::MAX_NATIVE_DECODED_BYTES;
 
 /// IVF FourCC for VP8 bitstreams.
 pub(crate) const IVF_FOURCC_VP8: [u8; 4] = *b"VP80";

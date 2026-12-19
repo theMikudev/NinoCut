@@ -238,6 +238,95 @@ fn text_warnings_are_distinct_detailed_and_deduplicated() {
 }
 
 #[test]
+fn text_stroke_is_skipped_with_explicit_cpu_and_gpu_warning() {
+    let build_scene = |gradient: bool| {
+        let mut scene = Scene::new(140.0, 60.0, black()).expect("scene");
+        let id = node_id("outlined-text");
+        let mut text = Node::new(
+            id.clone(),
+            NodeKind::Text {
+                content: "Outlined".to_owned(),
+                style: TextStyle {
+                    font_family: "Noto Sans".to_owned(),
+                    font_size: 24.0,
+                    color: Color::WHITE,
+                    ..TextStyle::default()
+                },
+                box_size: Some(TextBoxSize::Fixed(Vec2::new(130.0, 40.0))),
+            },
+        );
+        text.transform.position = Vec3::new(5.0, 10.0, 0.0);
+        if gradient {
+            text.material.stroke_gradient = Some(StrokeGradient {
+                width: 3.0,
+                gradient: Gradient::linear(
+                    0.0,
+                    vec![GradientStop {
+                        color: red(),
+                        position: Some(0.0),
+                    }],
+                ),
+            });
+        } else {
+            text.material.stroke = Some(Stroke {
+                color: red(),
+                width: 3.0,
+            });
+        }
+        scene.add_node(text).expect("text node");
+        (scene, id)
+    };
+    let cpu = renderer();
+    for gradient in [false, true] {
+        let (scene, id) = build_scene(gradient);
+        let rendered = cpu
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .expect("cpu render");
+        let warning = rendered
+            .warnings
+            .iter()
+            .find(|warning| {
+                warning.node.as_ref() == Some(&id) && warning.code == "unsupported_stroke_on_text"
+            })
+            .unwrap_or_else(|| {
+                panic!("expected unsupported_stroke_on_text warning, got {:?}", rendered.warnings)
+            });
+        assert!(warning.message.contains("text"));
+        assert!(warning.message.contains("stroke"));
+        assert!(!rendered
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "unsupported_stroke"));
+    }
+
+    let mut fonts = FontBook::empty();
+    fonts
+        .load_bytes(
+            "NotoSans-Regular.ttf",
+            include_bytes!("../../../assets/fonts/NotoSans-Regular.ttf").to_vec(),
+        )
+        .expect("bundled font loads");
+    let gpu = match SceneRenderer::with_font_book(Backend::Gpu, fonts) {
+        Ok(renderer) => renderer,
+        Err(error) => {
+            if std::env::var("NINOCUT_REQUIRE_GPU").as_deref() == Ok("1") {
+                panic!("NINOCUT_REQUIRE_GPU=1 requires a 2D GPU adapter: {error}");
+            }
+            eprintln!("GPU unavailable, skipping GPU text stroke warning test: {error}");
+            return;
+        }
+    };
+    let (scene, id) = build_scene(false);
+    let rendered = gpu
+        .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+        .expect("gpu render");
+    assert_eq!(rendered.backend, Backend::Gpu, "{:?}", rendered.warnings);
+    assert!(rendered.warnings.iter().any(|warning| {
+        warning.node.as_ref() == Some(&id) && warning.code == "unsupported_stroke_on_text"
+    }));
+}
+
+#[test]
 fn auto_size_bounds_match_measured_layout_and_html_metadata() {
     let renderer = renderer();
     let mut scene = Scene::new(260.0, 160.0, black()).expect("scene");

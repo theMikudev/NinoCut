@@ -156,11 +156,16 @@ trial and error.
   normal sibling), static HTML
   backgrounds/text, transforms, opacity, blend modes, blur/shadow/glow/color
   adjust, all animation paths (including typed `style.*`, `size`,
-  `corner_radius`, `stroke.*`, generic `vec2`/`vec3` channels, and keyframed
-  node plugin effect params via `plugin_effect.<index>.<param>` generic
-  scalar/bool/color/vec2/vec3/vec4 channels), channel modifiers, PNG alpha, and
-  deterministic 48 kHz stereo timeline audio mixing (WAV/MP3/FLAC/Ogg
-  Opus/Vorbis assets).
+  `corner_radius`, `stroke.*`, typed `effect.<index>.<field>` paths mapped
+  to generic scalar/color effect channels, generic `vec2`/`vec3` channels,
+  and keyframed node plugin effect params via
+  `plugin_effect.<index>.<param>` generic scalar/bool/color/vec2/vec3/vec4
+  channels), channel modifiers, PNG alpha, and deterministic 48 kHz stereo
+  timeline audio mixing (WAV/MP3/FLAC/Ogg Opus/Vorbis assets). Native text
+  nodes skip `material.stroke`/`stroke_gradient` with deterministic
+  `unsupported_stroke_on_text` on CPU and GPU; built-in `node effect` is
+  rejected on non-adjustment groups and materialized HTML nodes (legacy loaded
+  docs warn `unsupported_effect_on_group`) and allowed on adjustment groups.
 - Not native browser parity: HTML CSS transforms/animations are documented
   subsets; embedded JavaScript was removed; 3D Mesh3D composites as an image
   layer; see `html-scenes` and `3d-scenes` skills for limits and warnings.
@@ -269,10 +274,12 @@ high-bitrate. A 1080p60 10-second final render can be on the order of
   warnings.
 
 **Strict warnings**: use `--strict-warnings` for deliverables. When any warning
-occurs (missing asset, text `missing_font`/`missing_glyph`/`text_truncated`,
+occurs (missing asset, text
+`missing_font`/`missing_glyph`/`text_truncated`/`unsupported_stroke_on_text`,
 explicit `gpu_cpu_fallback`, audio clipping, unsupported feature, etc.) the command exits
 non-zero with the typed error envelope containing the warnings, and no
-incomplete output file is left behind. Fix warnings instead of ignoring them.
+incomplete output file is left behind. Blank/whitespace-only warning entries
+are filtered from warning arrays. Fix warnings instead of ignoring them.
 
 ## Split rendering
 
@@ -467,7 +474,8 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   pcm rejected for .ts; `.ts` is not a render output but is a scene/timeline
   video asset, asset kind `video_mpegts`). 8-bit
   4:2:0 opaque except ProRes 4444;
-  bounds <=100000 frames, <=16384 side, 512 MiB (VP8/AV1) or 1 GiB others.
+  bounds <=100000 frames, <=16384 side, 512 MiB encoded (VP8/AV1) or 1 GiB
+  bitstream/stream others, with 8 GiB decoded RGBA total.
 - `codec heaac <input> <output> [--bitrate KBPS default 96, 8..=192]`: WAV ->
   HE-AAC v1 ADTS `.aac` or M4A `.m4a` (`profile: heaac_v1`), or
   `.aac`/`.m4a`/`.mp4` -> WAV; mono/stereo SBR rates 16-96 kHz subject to
@@ -534,10 +542,17 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   FLAC/AAC-ADTS/Ogg/Ogg Theora/WebM/Matroska/IVF-VP8/IVF-AV1/HEVC/ProRes and
   adds `info` (container, dimensions, frame rate/count, duration,
   has_video/has_audio, audio sample rate/channels/sample frames/duration,
-  optional codec labels). `codec frames` decodes all new video containers,
-  animated GIF/WebP (all frames), JPEG/PNG/BMP/TGA/ICO/TIFF/OpenEXR/HDR/ICNS, AVI/MP4/WebM to numbered PNGs;
+  optional codec labels). `codec frames` decodes all new video containers
+  (including HEVC `hvc1` MP4 + PCM16/AAC-LC/HE-AAC v1 audio), animated
+  GIF/WebP (all frames), JPEG/PNG/BMP/TGA/ICO/TIFF/OpenEXR/HDR/ICNS, AVI/MP4/WebM to numbered PNGs;
   `--audio WAV` only for containers with audio (MP4/AVI/WebM/Matroska);
-  silent/new video and audio-only Ogg reject `--audio` typed.
+  silent/new video and audio-only Ogg reject `--audio` typed. `codec frames`
+  reads inputs up to 2 GiB fully into memory and retains all decoded frames as
+  RGBA8 under the shared 8 GiB `MAX_NATIVE_DECODED_BYTES` budget (356
+  1920x1080 frames = 2,952,806,400 bytes ~2.75 GiB fits; 4K UHD 60 frames
+  ~1.99 GiB fits; larger decodes fail typed `unsupported`/`not_implemented`
+  with `decoded ... exceeds the native size budget`). Budget RAM for decoded
+  frames plus input and PNG output buffers; see `docs/codecs.md`.
 - Asset extensions accepted by import/relink/validate: `png`, `gif`, `webp`,
   `jpg`, `jpeg`, `bmp`, `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`, `mp3`,
   `flac`, `aiff`, `aif`, `aifc`, `ogg`, `opus`. Multi-frame GIF/WebP assets store all frames/delays/loop

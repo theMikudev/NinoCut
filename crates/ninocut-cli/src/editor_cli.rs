@@ -441,7 +441,7 @@ pub enum NodeCommand {
         /// Move the node to the root list.
         #[arg(long = "to-root")]
         to_root: bool,
-        /// Final index among the target siblings; omitted appends.
+        /// Final zero-based index among the target siblings (0..=target sibling count); N == length appends (same as omitting --index; moving within the same parent also accepts its pre-move sibling count as append).
         #[arg(long, value_name = "INDEX")]
         index: Option<usize>,
         #[command(flatten)]

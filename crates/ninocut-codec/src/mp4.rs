@@ -1,6 +1,6 @@
 use jpeg_encoder::{ColorType, Encoder};
 
-use crate::{AudioBuffer, CodecError, Frame};
+use crate::{AudioBuffer, CodecError, Frame, MAX_NATIVE_DECODED_BYTES};
 
 const MOVIE_TIMESCALE: u32 = 1000;
 
@@ -2365,7 +2365,7 @@ fn parse_track(
             let sample = sample_slice(bytes, offset, size, "sample")?;
             let frame = crate::avi::decode_jpeg(sample)?;
             total = total.saturating_add(frame.rgba().len() as u64);
-            if total > MAX_MP4_DECODED_BYTES {
+            if total > MAX_NATIVE_DECODED_BYTES {
                 return Err(CodecError::Unsupported(
                     "decoded MP4 exceeds the native size budget".to_string(),
                 ));
@@ -2429,7 +2429,7 @@ fn parse_track(
         }
         for (offset, size) in ranges {
             let sample = sample_slice(bytes, offset, size, "H.264 sample")?;
-            if annex_b.len() as u64 + sample.len() as u64 > MAX_MP4_DECODED_BYTES {
+            if annex_b.len() as u64 + sample.len() as u64 > MAX_MP4_BITSTREAM_BYTES {
                 return Err(CodecError::Unsupported(
                     "MP4 H.264 bitstream exceeds the native size budget".to_string(),
                 ));
@@ -2495,7 +2495,7 @@ fn parse_track(
             if (annex_b.len() as u64)
                 .saturating_add(4)
                 .saturating_add(nal.len() as u64)
-                > MAX_MP4_DECODED_BYTES
+                > MAX_MP4_BITSTREAM_BYTES
             {
                 return Err(CodecError::Unsupported(
                     "MP4 HEVC bitstream exceeds the native size budget".to_string(),
@@ -2506,7 +2506,7 @@ fn parse_track(
         }
         for (offset, size) in ranges {
             let sample = sample_slice(bytes, offset, size, "HEVC sample")?;
-            if annex_b.len() as u64 + sample.len() as u64 > MAX_MP4_DECODED_BYTES {
+            if annex_b.len() as u64 + sample.len() as u64 > MAX_MP4_BITSTREAM_BYTES {
                 return Err(CodecError::Unsupported(
                     "MP4 HEVC bitstream exceeds the native size budget".to_string(),
                 ));
@@ -2575,7 +2575,7 @@ fn decode_audio_track(
         let mut pcm = Vec::new();
         for &(offset, size) in ranges {
             let sample = sample_slice(bytes, offset, size, "audio sample")?;
-            if pcm.len() as u64 + sample.len() as u64 > MAX_MP4_DECODED_BYTES {
+            if pcm.len() as u64 + sample.len() as u64 > MAX_MP4_DECODED_AUDIO_BYTES {
                 return Err(CodecError::Unsupported(
                     "decoded MP4 audio exceeds the native size budget".to_string(),
                 ));
@@ -2668,7 +2668,8 @@ fn decode_audio_track(
     Ok(None)
 }
 
-const MAX_MP4_DECODED_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_MP4_BITSTREAM_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_MP4_DECODED_AUDIO_BYTES: u64 = 1024 * 1024 * 1024;
 
 fn checked_table_end(start: usize, count: usize, width: usize) -> Option<usize> {
     count

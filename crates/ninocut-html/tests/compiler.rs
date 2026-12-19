@@ -698,6 +698,142 @@ fn grid_auto_placement_fills_rows() {
     approx(gc.content.y, 30.0);
 }
 
+#[test]
+fn box_sizing_content_box_and_border_box_treat_padding_and_border() {
+    let html = r#"<div id="content"></div><div id="border"></div>"#;
+    let css = r#"
+        body { margin: 0; }
+        #content { width: 100px; height: 50px; padding: 10px; border: 2px solid black; box-sizing: content-box; }
+        #border { width: 100px; height: 50px; padding: 10px; border: 2px solid black; box-sizing: border-box; }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+    let content = layout_box(&compilation, "content");
+    approx(content.content.width, 100.0);
+    approx(content.content.height, 50.0);
+    approx(content.border_box().width, 124.0);
+    approx(content.border_box().height, 74.0);
+    let border = layout_box(&compilation, "border");
+    approx(border.content.width, 76.0);
+    approx(border.content.height, 26.0);
+    approx(border.border_box().width, 100.0);
+    approx(border.border_box().height, 50.0);
+}
+
+#[test]
+fn flex_auto_base_uses_max_content_and_grow_overrides_width() {
+    let html = r#"
+        <div id="labels"><div id="label">Make logo bounce</div><div id="short">Go</div></div>
+        <div id="grow"><div id="left"></div><div id="right"></div></div>
+    "#;
+    let css = r#"
+        body { margin: 0; font-size: 10px; }
+        #labels { display: flex; width: 400px; gap: 10px; }
+        #label, #short { flex: none; }
+        #grow { display: flex; width: 300px; height: 10px; }
+        #left, #right { width: 50px; height: 10px; flex: 1 1 0; }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+    let labels = layout_box(&compilation, "labels");
+    let label = layout_box(&compilation, "label");
+    let short = layout_box(&compilation, "short");
+    // The deterministic measurer is 5px/character at font-size 10.
+    approx(label.content.width, 80.0);
+    approx(short.content.x - label.content.x, 90.0);
+    approx(labels.content.width, 400.0);
+    let text = label
+        .children
+        .iter()
+        .filter_map(|id| compilation.layout.get(*id))
+        .find_map(|layout_box| layout_box.text.as_ref())
+        .expect("label text");
+    assert_eq!(text.lines.len(), 1, "text must not wrap to a single word: {text:?}");
+    assert_eq!(text.lines[0].text, "Make logo bounce");
+
+    let left = layout_box(&compilation, "left");
+    let right = layout_box(&compilation, "right");
+    approx(left.content.width, 150.0);
+    approx(right.content.width, 150.0);
+    approx(right.content.x - left.content.x, 150.0);
+}
+
+#[test]
+fn absolute_flex_layout_uses_content_width_and_stays_single_line() {
+    let html = r#"
+        <div id="rel"><div id="abs"><span id="a">Make logo bounce</span><span id="b">Go</span></div></div>
+    "#;
+    let css = r#"
+        body { margin: 0; font-size: 10px; }
+        #rel { position: relative; width: 200px; height: 100px; margin-left: 20px; margin-top: 10px; }
+        #abs { position: absolute; left: 10px; top: 5px; display: flex; gap: 10px; }
+        #a, #b { flex: none; }
+    "#;
+    let compilation = compile(html, &[css], &options()).expect("compile");
+    let abs = layout_box(&compilation, "abs");
+    approx(abs.content.x, 30.0);
+    approx(abs.content.y, 15.0);
+    approx(abs.content.width, 100.0);
+    let a = layout_box(&compilation, "a");
+    let b = layout_box(&compilation, "b");
+    approx(a.content.x, 30.0);
+    approx(b.content.x, 120.0);
+    let text = a
+        .children
+        .iter()
+        .filter_map(|id| compilation.layout.get(*id))
+        .find_map(|layout_box| layout_box.text.as_ref())
+        .expect("header text");
+    assert_eq!(text.lines.len(), 1);
+    assert_eq!(text.lines[0].text, "Make logo bounce");
+}
+
+#[test]
+fn malformed_html_reports_token_and_unsupported_white_space_diagnostic() {
+    let compilation = compile(
+        "<div><p>one<div>two</p></div><div style='white-space: nowrap'>x</div>",
+        &[],
+        &options(),
+    )
+    .expect("compile");
+    let malformed: Vec<_> = compilation
+        .diagnostics
+        .with_code(DiagnosticCode::MalformedHtml)
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert!(!malformed.is_empty());
+    assert!(
+        malformed.iter().any(|message| message.contains("Unexpected token")
+            && (message.contains("insertion mode") || message != "HTML tree-construction error: Unexpected token")),
+        "malformed HTML diagnostics must include parser token details: {malformed:?}"
+    );
+    let white_space = compilation
+        .diagnostics
+        .with_code(DiagnosticCode::UnsupportedProperty)
+        .find(|diagnostic| diagnostic.message.contains("white-space"))
+        .expect("white-space diagnostic");
+    assert!(white_space.message.contains("outside the supported CSS subset"));
+}
+
+#[test]
+fn flex_direct_text_reports_layout_fallback() {
+    let compilation = compile(
+        "<div id='row'><div id='item'>kept</div>ignored text</div>",
+        &["body { margin: 0 } #row { display: flex; width: 200px }"],
+        &options(),
+    )
+    .expect("compile");
+    let fallback = compilation
+        .diagnostics
+        .with_code(DiagnosticCode::LayoutFallback)
+        .find(|diagnostic| {
+            diagnostic
+                .message
+                .contains("text directly inside a flex or grid container is ignored")
+        })
+        .expect("flex raw text fallback diagnostic");
+    assert!(fallback.message.contains("wrap it in an element"));
+    assert!(fallback.element.as_deref().is_some_and(|path| path.contains("text")));
+}
+
 struct WideMeasurer;
 
 impl ninocut_html::TextMeasurer for WideMeasurer {

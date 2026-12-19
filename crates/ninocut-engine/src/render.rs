@@ -65,6 +65,14 @@ pub struct RenderWarning {
     pub message: String,
 }
 
+impl RenderWarning {
+    /// True when this warning carries no usable code or message text.
+    #[must_use]
+    pub fn is_blank(&self) -> bool {
+        self.code.trim().is_empty() || self.message.trim().is_empty()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RenderedFrame {
     pub frame: Frame,
@@ -1683,7 +1691,7 @@ fn visit(
             ),
         },
         NodeKind::Text { .. } => {
-            warn_unsupported_stroke(&material, id, warnings);
+            warn_unsupported_stroke_on_text(&material, id, warnings);
             if let Some(measured) = prepared_text {
                 if measured.paintable
                     && local_bounds.width > 0.0
@@ -2713,6 +2721,21 @@ fn warn_unsupported_stroke(
     }
 }
 
+fn warn_unsupported_stroke_on_text(
+    material: &ninocut_scene::Material,
+    id: &NodeId,
+    warnings: &mut Vec<RenderWarning>,
+) {
+    if material.stroke.is_some() || material.stroke_gradient.is_some() {
+        warning(
+            warnings,
+            id,
+            "unsupported_stroke_on_text",
+            "text nodes do not render material.stroke or material.stroke_gradient; the stroke is skipped",
+        );
+    }
+}
+
 fn warn_container_effects(
     effects: &[Effect],
     id: &NodeId,
@@ -3158,6 +3181,9 @@ fn push_render_warning_dedup(
     code: &str,
     message: &str,
 ) {
+    if code.trim().is_empty() || message.trim().is_empty() {
+        return;
+    }
     if warnings.iter().any(|existing| {
         existing.node.as_ref() == Some(node)
             && existing.code == code
@@ -3306,6 +3332,9 @@ fn push_backend_warnings(
     backend_warnings: Vec<ninocut_render::RenderWarning>,
 ) {
     for backend_warning in backend_warnings {
+        if backend_warning.code.trim().is_empty() || backend_warning.message.trim().is_empty() {
+            continue;
+        }
         warnings.push(RenderWarning {
             node: None,
             code: backend_warning.code,
@@ -3331,6 +3360,9 @@ fn warning(
     code: &str,
     message: &str,
 ) {
+    if code.trim().is_empty() || message.trim().is_empty() {
+        return;
+    }
     warnings.push(RenderWarning {
         node: Some(node.clone()),
         code: code.to_string(),
@@ -3357,7 +3389,8 @@ mod tests {
 
     use super::{
         apply_animation_sample, dirty_rect_for_nodes, node_world_bounds, parse_frame_cache_budget,
-        scene_has_enabled_plugin_effects, RenderOptions, SceneRenderer, DEFAULT_FRAME_CACHE_BYTES,
+        push_backend_warnings, push_render_warning_dedup, scene_has_enabled_plugin_effects,
+        warning, RenderOptions, SceneRenderer, DEFAULT_FRAME_CACHE_BYTES,
     };
     use crate::assets::{AnimatedImage, AssetMap};
 
@@ -4668,6 +4701,44 @@ mod tests {
             "{:?}",
             rendered.warnings
         );
+    }
+
+    #[test]
+    fn text_stroke_emits_explicit_warning_and_is_skipped() {
+        let mut scene = Scene::new(80.0, 40.0, black()).unwrap();
+        let id = NodeId::new("label").unwrap();
+        let mut text = Node::new(
+            id.clone(),
+            NodeKind::Text {
+                content: "Hi".to_owned(),
+                style: ninocut_scene::TextStyle {
+                    font_family: "sans-serif".to_owned(),
+                    font_size: 20.0,
+                    color: Color::WHITE,
+                    ..ninocut_scene::TextStyle::default()
+                },
+                box_size: Some(ninocut_scene::TextBoxSize::Fixed(Vec2::new(70.0, 30.0))),
+            },
+        );
+        text.material.stroke = Some(ninocut_scene::Stroke {
+            color: red(),
+            width: 4.0,
+        });
+        scene.add_node(text).unwrap();
+        let rendered = renderer()
+            .render(&scene, &AssetMap::new(), 0, rate(), RenderOptions::default())
+            .unwrap();
+        let warning = rendered
+            .warnings
+            .iter()
+            .find(|warning| warning.node.as_ref() == Some(&id))
+            .unwrap_or_else(|| panic!("expected text stroke warning, got {:?}", rendered.warnings));
+        assert_eq!(warning.code, "unsupported_stroke_on_text");
+        assert!(warning.message.contains("stroke"));
+        assert!(!rendered
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "unsupported_stroke"));
     }
 
     #[test]
@@ -6851,5 +6922,113 @@ mod tests {
             .unwrap();
         assert_eq!(dirty_frame.frame.pixels(), full.frame.pixels());
         assert_eq!(dirty_frame.backend, Backend::Cpu);
+    }
+
+    #[test]
+    fn blank_warnings_are_filtered_and_valid_dedup_order_is_preserved() {
+        let id = NodeId::new("node").unwrap();
+        let mut warnings = Vec::new();
+        warning(&mut warnings, &id, "", "missing code");
+        warning(&mut warnings, &id, "empty_message", "   ");
+        push_render_warning_dedup(&mut warnings, &id, "first", "one");
+        push_render_warning_dedup(&mut warnings, &id, "first", "one");
+        push_render_warning_dedup(&mut warnings, &id, "second", "two");
+        push_backend_warnings(
+            &mut warnings,
+            vec![
+                ninocut_render::RenderWarning::new("", "blank backend code"),
+                ninocut_render::RenderWarning::new("blank_backend_message", "  "),
+                ninocut_render::RenderWarning::new("backend", "real backend"),
+            ],
+        );
+        assert_eq!(
+            warnings
+                .iter()
+                .map(|warning| warning.code.as_str())
+                .collect::<Vec<_>>(),
+            vec!["first", "second", "backend"]
+        );
+        assert!(warnings.iter().all(|warning| !warning.is_blank()));
+    }
+
+    #[test]
+    fn effect_generic_channels_apply_all_documented_fields() {
+        use ninocut_scene::Effect;
+
+        let mut node = Node::rect(NodeId::new("fx").unwrap(), Vec2::ONE);
+        node.effects.push(Effect::Blur { radius: 0.0 });
+        node.effects.push(Effect::Shadow {
+            color: Color::BLACK,
+            offset: Vec2::ZERO,
+            blur: 0.0,
+        });
+        node.effects.push(Effect::ColorAdjust {
+            brightness: 1.0,
+            contrast: 1.0,
+            saturation: 1.0,
+        });
+        node.effects.push(Effect::Glow {
+            color: Color::BLACK,
+            radius: 0.0,
+            intensity: 0.0,
+        });
+        let mut sample = AnimationSample::default();
+        let scalar = |name: &str, value: f32| {
+            (PropertyPath::GenericScalar(name.to_owned()), AnimValue::scalar(value))
+        };
+        for (path, value) in [
+            scalar("effect.0.radius", 4.0),
+            scalar("effect.1.blur", 3.0),
+            scalar("effect.1.offset_x", 2.0),
+            scalar("effect.1.offset_y", -5.0),
+            scalar("effect.2.brightness", 1.1),
+            scalar("effect.2.contrast", 1.2),
+            scalar("effect.2.saturation", 1.3),
+            scalar("effect.3.radius", 6.0),
+            scalar("effect.3.intensity", 0.7),
+        ] {
+            sample.insert(path, value);
+        }
+        sample.insert(
+            PropertyPath::GenericColor("effect.3.color".to_owned()),
+            AnimValue::color(Color::from_srgba8(0, 255, 0, 255)),
+        );
+        sample.insert(
+            PropertyPath::GenericColor("effect.1.color".to_owned()),
+            AnimValue::color(Color::from_srgba8(255, 0, 0, 255)),
+        );
+        apply_animation_sample(&mut node, &sample);
+        match node.effects[0] {
+            Effect::Blur { radius } => assert!((radius - 4.0).abs() < 1e-4),
+            other => panic!("unexpected effect {other:?}"),
+        }
+        match node.effects[1] {
+            Effect::Shadow { color, offset, blur } => {
+                assert_eq!(color.to_srgba8(), [255, 0, 0, 255]);
+                assert_eq!(offset, Vec2::new(2.0, -5.0));
+                assert!((blur - 3.0).abs() < 1e-4);
+            }
+            other => panic!("unexpected effect {other:?}"),
+        }
+        match node.effects[2] {
+            Effect::ColorAdjust {
+                brightness,
+                contrast,
+                saturation,
+            } => {
+                assert!((brightness - 1.1).abs() < 1e-4);
+                assert!((contrast - 1.2).abs() < 1e-4);
+                assert!((saturation - 1.3).abs() < 1e-4);
+            }
+            other => panic!("unexpected effect {other:?}"),
+        }
+        match node.effects[3] {
+            Effect::Glow { color, radius, intensity } => {
+                assert_eq!(color.to_srgba8(), [0, 255, 0, 255]);
+                assert!((radius - 6.0).abs() < 1e-4);
+                assert!((intensity - 0.7).abs() < 1e-4);
+            }
+            other => panic!("unexpected effect {other:?}"),
+        }
     }
 }

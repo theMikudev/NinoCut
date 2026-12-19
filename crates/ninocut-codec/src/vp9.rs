@@ -17,7 +17,7 @@ use crate::{CodecError, Frame};
 pub(crate) const MAX_VP9_FRAMES: usize = 100_000;
 const MAX_VP9_DIMENSION: usize = 16_384;
 const MAX_VP9_ENCODED_BYTES: u64 = 512 * 1024 * 1024;
-const MAX_VP9_DECODED_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_VP9_DECODED_BYTES: u64 = crate::MAX_NATIVE_DECODED_BYTES;
 const VP9_KEYFRAME_INTERVAL: u32 = 250;
 const VP9_SPEED: u32 = 4;
 

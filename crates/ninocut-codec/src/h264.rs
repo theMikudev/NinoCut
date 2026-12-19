@@ -19,10 +19,11 @@
 
 use rusty_h264::{Decoder, Encoder, EncoderConfig, YuvFrame};
 
-use crate::{CodecError, ContainerFormat, Frame, MediaInfo};
+use crate::{
+    CodecError, ContainerFormat, Frame, MediaInfo, MAX_NATIVE_DECODED_BYTES,
+};
 
 const MAX_H264_FRAMES: usize = 100_000;
-const MAX_H264_DECODED_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_H264_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_H264_DIMENSION: u32 = 16_384;
 const MAX_H264_NALS: usize = 2_000_000;
@@ -222,7 +223,7 @@ pub(crate) fn decode_stream_to_frames(
             "MP4 H.264 dimensions must be positive".to_string(),
         ));
     }
-    if annex_b.len() as u64 > MAX_H264_DECODED_BYTES {
+    if annex_b.len() as u64 > MAX_H264_BYTES {
         return Err(CodecError::Unsupported(
             "MP4 H.264 bitstream exceeds the native size budget".to_string(),
         ));
@@ -260,7 +261,7 @@ pub(crate) fn decode_stream_to_frames(
     let total = frame_bytes
         .checked_mul(yuv_frames.len() as u64)
         .ok_or_else(|| CodecError::Unsupported("decoded MP4 size overflows".to_string()))?;
-    if total > MAX_H264_DECODED_BYTES {
+    if total > MAX_NATIVE_DECODED_BYTES {
         return Err(CodecError::Unsupported(
             "decoded MP4 exceeds the native size budget".to_string(),
         ));
@@ -1401,7 +1402,7 @@ fn validate_hardware_h264_frames(frames: &[Frame]) -> Result<(), CodecError> {
         total = total
             .checked_add(frame.rgba().len() as u64)
             .ok_or_else(|| CodecError::Unsupported("decoded H.264 size overflows".to_string()))?;
-        if total > MAX_H264_DECODED_BYTES {
+        if total > MAX_NATIVE_DECODED_BYTES {
             return Err(CodecError::Unsupported(
                 "decoded H.264 exceeds the native size budget".to_string(),
             ));
@@ -1661,7 +1662,7 @@ pub fn decode_h264_annexb(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
     let total = frame_bytes
         .checked_mul(yuv_frames.len() as u64)
         .ok_or_else(|| CodecError::Unsupported("decoded H.264 size overflows".to_string()))?;
-    if total > MAX_H264_DECODED_BYTES {
+    if total > MAX_NATIVE_DECODED_BYTES {
         return Err(CodecError::Unsupported(
             "decoded H.264 exceeds the native size budget".to_string(),
         ));
