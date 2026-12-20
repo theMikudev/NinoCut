@@ -1079,8 +1079,8 @@ fn dds_rejects_malformed_truncated_unsupported_and_oversized_inputs() {
     put_u32(&mut oversized_pixels, OFF_HEIGHT, 8193);
     expect_unsupported(decode_dds(&oversized_pixels), "pixel limit");
     let mut huge = valid.clone();
-    put_u32(&mut huge, OFF_WIDTH, 16_384);
-    put_u32(&mut huge, OFF_HEIGHT, 16_384);
+    put_u32(&mut huge, OFF_WIDTH, 8192);
+    put_u32(&mut huge, OFF_HEIGHT, 8192);
     expect_decode(decode_dds(&huge), "truncated");
     let bomb = legacy_dds(8000, 8000, DDPF_FOURCC, u32::from_le_bytes(*b"DXT1"), 0, [0; 4], &[0; 8]);
     expect_decode(decode_dds(&bomb), "truncated");
