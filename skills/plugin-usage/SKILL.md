@@ -459,7 +459,7 @@ for multiplexed Ogg, mutually exclusive, payload `stream_count`), `codec mp3` (C
 (format + `info` labels + Ogg `stream_count`), and `codec frames` (all new
 containers + animated GIF/WebP frames). Codec formats, limits, and asset
 support (`png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `glb`, `gltf`,
-`mp4`, `webm`, `avi`, `mov`, `ogv`, `ivf`, `h264`, `hevc`, `h265`, `wav`,
+`mp4`, `webm`, `avi`, `mov`, `ogv`, `ivf`, `h264`, `hevc`, `h265`, `ts`, `flv`, `wav`,
 `aiff`, `aif`, `aifc`, `caf`, `mp3`, `flac`, `ogg`, `oga`, `opus`; multi-frame GIF/WebP animate deterministically in image nodes/clips)
 are documented in `docs/codecs.md`. Global non-mutating commands include
 `font list`, `text measure`, `codec capabilities`, `codec hardware`, and

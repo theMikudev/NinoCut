@@ -581,9 +581,10 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   alpha; single video track no audio). `codec hevc` targets `.hevc` Annex-B,
   `.mp4` (`hvc1`/`hvcC` with optional `--audio WAV --audio-codec
   aac|heaac|pcm --audio-bitrate`), or `.ts` MPEG-TS (`codec h264` also targets
-  `.ts`; optional `--audio WAV --audio-codec aac|heaac --audio-bitrate` ADTS,
-  pcm rejected for .ts; `.ts` is not a render output but is a scene/timeline
-  video asset, asset kind `video_mpegts`). 8-bit
+  `.ts` and `.flv`; optional `--audio WAV --audio-codec aac|heaac --audio-bitrate`,
+  pcm rejected for .ts/.flv; `.ts` is not a render output but is a scene/timeline
+  video asset, asset kind `video_mpegts`, and `.flv` is a scene/timeline video
+  asset, asset kind `video_flv`). 8-bit
   4:2:0 opaque except ProRes 4444;
   bounds <=100000 frames, <=16384 side, 512 MiB encoded (VP8/AV1) or 1 GiB
   bitstream/stream others, with 8 GiB decoded RGBA total.
@@ -601,6 +602,18 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   `codec frames <in.ts> <out-dir> [--audio WAV]`, `codec probe` format
   `mpegts`, and `codec convert` audio extraction; deterministic/bounded with
   typed decode/unsupported errors; .m2ts 192-byte packets unsupported.
+- FLV (`.flv`, version 1): `codec h264 <png-dir> <out.flv> [--fps RATE]
+  [--quality 1..=100 default 80] [--audio WAV --audio-codec aac|heaac
+  --audio-bitrate]` (pcm rejected for .flv; deterministic onMetaData script
+  metadata; AVC/H.264 Constrained Baseline 8-bit, AAC-LC 1-6 ch or HE-AAC v1
+  mono/stereo, one frame/AU per tag, optional end-of-sequence), `codec frames
+  <in.flv> <out-dir> [--audio WAV]`, `codec probe` format `flv`, `codec
+  convert` audio extraction, `.flv` scene/timeline assets (`video_flv`); strict
+  header/tag/PreviousTagSize/AMF0 metadata/AVCC NAL/AudioSpecificConfig
+  validation, rejects VP6/VP8/VP9/AV1/Sorenson/MP3/Nellymoser/Speex, encrypted
+  metadata, composition-time offsets, subtitles; not a render output; bounds
+  input <=512 MiB, mux output <=256 MiB, <=1M tags, <=24-bit tag bytes,
+  <=100k video frames, <=1M audio frames, <=2M NALs, timestamps <=7 days.
 - `codec ogg <in> <out> [--quality 1..=100 default 80] [--codec opus|vorbis|flac default opus]`:
   WAV -> Ogg Opus (48 kHz 1-8ch; mono/stereo 24-96/32-160 kbps mapping), Ogg
   Vorbis (mono/stereo 8-192 kHz; `--codec vorbis`), or Ogg FLAC mapping
@@ -688,8 +701,8 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   with `decoded ... exceeds the native size budget`). Budget RAM for decoded
   frames plus input and PNG output buffers; see `docs/codecs.md`.
 - Asset extensions accepted by import/relink/validate: `png` (including 16-bit PNGs normalized to RGBA8 for compositing by the bounded codec decoder), `gif`, `webp`,
-  `jpg`, `jpeg`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`, `mp3`,
-  `flac`, `aiff`, `aif`, `aifc`, `ogg`, `oga`, `opus`. Multi-frame GIF/WebP assets store all frames/delays/loop
+  `jpg`, `jpeg`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `ts`, `flv`, `wav`, `mp3`,
+  `flac`, `aiff`, `aif`, `aifc`, `caf`, `ogg`, `oga`, `opus`, `m4a`. Multi-frame GIF/WebP assets store all frames/delays/loop
   metadata and animate on image nodes at the playhead and timeline image
   clips at source time; finite loops hold the last frame; cache hash includes
   frames/timing. MP3/FLAC/Ogg audio assets work in timeline/`audio analyze`;
