@@ -342,8 +342,10 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
   `codec mp3`, `codec flac`, `codec heaac`, `codec vp8|av1|hevc|prores|theora`,
   `codec probe` (format + `info` labels), `codec frames`; `codec convert`
   defaults JPEG 85 / Ogg 80 / MP3 192 / HE-AAC 96, strict flag applicability
-  (`--quality` JPEG/Ogg, `--bitrate` MP3/AAC, `--codec` Ogg), inapplicable
-  flags typed errors. See `docs/codecs.md`.
+  (`--quality` JPEG/Ogg, `--bitrate` MP3/AAC, `--codec` Ogg, `--bit-depth 8|16`
+  for `.png` targets; 16-bit PNG preserve/upsample/HDR clamp+sRGB OETF),
+  inapplicable flags typed errors; probe adds PNG `image_bits_per_channel`/
+  `image_color_type`. See `docs/codecs.md`.
 
 ## Motion recipes
 

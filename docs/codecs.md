@@ -13,7 +13,7 @@ or succeeding with empty output.
 
 | Format | Encode | Decode | CLI helpers | Render output | Engine asset |
 | --- | --- | --- | --- | --- | --- |
-| PNG | Still RGBA8, numbered `frame-000000.png` sequences | Still RGB/gray/RGBA normalized to RGBA8, PNG sequences | `codec probe`, `codec frames`, `codec convert`, image codec sequences/inputs | `.png` (single frame) | `png` (still image) |
+| PNG | Still RGBA8, numbered `frame-000000.png` sequences; bounded 16-bit APIs: deterministic 16-bit RGBA (`encode_png16`) and linear HDR -> 16-bit sRGB RGBA (`encode_png_hdr`, clamp [0,1] + sRGB OETF, highlights clip) | Still 1/2/4/8/16-bit gray/GA/RGB/RGBA/indexed normalized to RGBA8 (16-bit takes high byte; Adam7 deinterlaced), PNG sequences; 16-bit APIs decode 16-bit gray/GA/RGB/RGBA (interlaced or not) to straight-alpha sRGB-encoded `Png16Frame`/RGBA16 or linear `HdrFrame` (sRGB EOTF); 1/2/4/8-bit/indexed rejected typed unsupported | `codec probe` (adds `image_bits_per_channel`/`image_color_type`), `codec frames`, `codec convert` (`--bit-depth 8|16` for `.png` output), image codec sequences/inputs | `.png` (single frame, RGBA8) | `png` (still image, 16-bit normalized to RGBA8) |
 | APNG | Animated PNG with rational frame delay | Full-canvas APNG frames (sub-frame APNG rejected); still PNG returns one frame | `codec apng` | - | - |
 | GIF | Animated GIF (deterministic palette, 1-bit alpha, loop or play-once) | Animated GIF composited to full RGBA8 frames with timing and loop metadata (Background/Previous/Keep disposal, partial frames, transparency) | `codec gif`, `codec convert` (first-frame input), `codec frames` (all frames), `codec probe` | `.gif` (animated, loop infinite) | `gif` (animated frames/timing when multi-frame; still image otherwise) |
 | WebP | Lossless VP8L still, lossy still (quality 1..=100, alpha lossless), lossless/lossy animated WebP | Still or every animated frame with millisecond delays and loop count; opaque RGB expands to alpha 255 | `codec webp` (still lossy/lossless, animation, still decode), `codec convert`, `codec frames` (all frames), `codec probe` | `.webp` (single-frame lossless still) | `webp` (animated frames/timing when multi-frame; still image otherwise) |
@@ -68,6 +68,25 @@ Unknown Ogg codecs return typed `unsupported`.
   `software_codecs` list, and the compile-time `HardwareBackend` extension
   point). No hardware acceleration is faked; see "Codec capabilities and
   hardware report".
+- **PNG 16-bit (remaining limits):** `encode_png`/`decode_png` remain RGBA8;
+  `decode_png` normalizes 16-bit samples to their high byte (no rounding).
+  `decode_png16`/`decode_png_hdr` accept only 16-bit grayscale, grayscale+alpha,
+  RGB, and RGBA (non-interlaced or Adam7; first frame only); 1/2/4/8-bit and
+  indexed inputs return typed `unsupported`, malformed/truncated input `decode`.
+  `Png16Frame`/`encode_png16` preserve straight-alpha sRGB-encoded RGBA16
+  samples exactly and always write deterministic 16-bit RGBA (color type 6).
+  PNG 16-bit samples are interpreted as sRGB-encoded sRGB primaries; embedded
+  iCCP/sRGB/gAMA/cHRM profiles are not applied (no CMS conversion).
+  `decode_png_hdr`/`encode_png_hdr` convert with the standard sRGB EOTF/OETF;
+  `encode_png_hdr` clamps linear RGB to [0,1] (NaN/negative -> 0, >=1/+inf ->
+  65535), clamps alpha linearly without premultiplication, and clips highlights
+  above linear 1.0 (no compressive tone mapping). 16-bit PNG is
+  display-referred sRGB-encoded data, not scene-linear HDR storage. Bounds:
+  input/output <=256 MiB, side <=16,384 px, pixels <=64 Mi, png-crate
+  intermediate buffers <=64 MiB; RGBA16 output/input <=256 MiB (<=33,554,432
+  px) and linear HdrFrame output/input <=256 MiB (<=16,777,216 px). `codec
+  frames` and engine PNG assets normalize 16-bit PNG to RGBA8 (high byte);
+  APNG 16-bit animation is not supported (APNG remains RGBA8).
 - **TIFF/OpenEXR (remaining limits):** TIFF decodes only the first page,
   chunky 8-bit grayscale/RGB/RGBA, and uncompressed/Deflate/LZW (PackBits,
   JPEG, Fax, ZSTD, WebP, planar storage, 16/32/64-bit or float samples and
@@ -144,6 +163,23 @@ Unknown Ogg codecs return typed `unsupported`.
 
 ## TIFF, OpenEXR, Radiance HDR, ICNS, and AVIF details
 
+- **PNG 16-bit** (`Png16Frame`/`decode_png16`/`encode_png16`,
+  `decode_png_hdr`/`encode_png_hdr`, pure-Rust `png` 0.18): `decode_png16`
+  returns row-major straight-alpha RGBA16 samples interpreted as sRGB-encoded
+  sRGB primaries; grayscale expands to R=G=B and missing alpha becomes 65535.
+  `decode_png_hdr` returns linear f32 RGBA `HdrFrame` via the standard sRGB
+  EOTF (alpha linear `a/65535`); `encode_png_hdr` converts linear `HdrFrame`
+  with the sRGB OETF and clamps linear RGB [0,1] (NaN/negative -> 0, >=1 and
+  +infinity -> 65535) and alpha linearly [0,1] (no premultiplication).
+  `encode_png16` writes a deterministic `Compression::Balanced` 16-bit RGBA
+  PNG preserving every sample exactly. `decode_png` keeps its RGBA8 contract
+  (`EXPAND | STRIP_16` high-byte normalization), and `codec probe` reports
+  PNG IHDR `image_bits_per_channel` (1/2/4/8/16) and `image_color_type`
+  (`grayscale`/`rgb`/`indexed`/`grayscale_alpha`/`rgba`). 1/2/4/8-bit and
+  indexed inputs are rejected by the 16-bit APIs with typed `unsupported`;
+  truncated/malformed/bad-CRC input returns typed `decode`; side >16,384,
+  pixels >64 Mi, buffers >256 MiB, and png-crate intermediate allocations
+  >64 MiB return typed `unsupported`.
 - **TIFF** (`decode_tiff`/`encode_tiff`, pure-Rust `tiff` 0.11.3, MIT,
   `default-features = false` with only `deflate` and `lzw`): BigTIFF is
   accepted by the decoder; multi-page files deterministically decode the first
@@ -688,6 +724,7 @@ Theora probe width, height, reduced rational `frame_rate`, `frame_count`,
 
 | Codec | Limits | Behavior notes |
 | --- | --- | --- |
+| PNG | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; png-crate intermediate buffers <=64 MiB; RGBA8 output <=256 MiB; RGBA16 output/input <=256 MiB (<=33,554,432 px); linear HdrFrame output/input <=256 MiB (<=16,777,216 px) | `encode_png`/`decode_png` RGBA8 stills/sequences (decode normalizes every depth to RGBA8; 16-bit samples take high byte); 16-bit APIs `decode_png16`/`decode_png_hdr` support 16-bit gray/GA/RGB/RGBA interlaced or not (sRGB-encoded sRGB primaries, straight alpha, embedded profiles ignored), `encode_png16` deterministic 16-bit RGBA, `encode_png_hdr` clamp [0,1] + sRGB OETF (highlights clip); 1/2/4/8-bit/indexed rejected `unsupported` by 16-bit APIs; malformed/truncated `decode`; probe adds `image_bits_per_channel`/`image_color_type`; `codec convert .png --bit-depth 8|16`; engine assets/`codec frames` normalize 16-bit to RGBA8; not a render output; APNG 16-bit animation unsupported |
 | GIF | Input/output <=256 MiB; frames <=4096; pixels/frame or screen <=16,777,216; 16-bit dimensions | Alpha threshold 128; per-frame deterministic quantization; full-canvas frames with Background disposal; fps delay nearest centisecond clamped 1..=65535; loop extension optional; decode returns timing/loop metadata |
 | WebP | Input/output <=256 MiB; side <=16,384 px; pixels <=16,777,216; RGBA output <=256 MiB; animation frames <=4096; frame delay <=0xFFFFFF ms | Lossless still exact; lossy still/animation quality 1..=100 with lossless alpha; animation full-canvas with exact per-frame alpha, delays rounded to ms; decode returns all frames + delays + loop; malformed `decode`, limits `unsupported` |
 | JPEG | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; RGBA output <=256 MiB; quality 1..=100 | Baseline encode drops alpha; decode L8/RGB24/CMYK/YCCK/L12/L16 to opaque RGBA8; invalid quality `encode`; malformed `decode`; limits `unsupported`; probe dimensions/codec `jpeg` |
@@ -710,13 +747,13 @@ Theora probe width, height, reduced rational `frame_rate`, `frame_count`,
 | MP3 | Coded <=256 MiB; PCM <=64,000,000 samples; CBR 32..=320 kbps; VBR quality 0..=9; mono/stereo; MPEG Layer III rates 8-48 kHz | CBR snaps legal bitrate (MPEG-2/2.5 cap 160 kbps); LAME/Info or Xing tag with delay/padding; deterministic; decode skips ID3v2, trims valid LAME tags by encoder delay + 529 decoder delay + padding for exact NinoCut round-trip, untrimmed otherwise; empty `invalid_frame`; unsupported `unsupported` |
 | FLAC | Coded <=256 MiB; PCM <=32,000,000 samples; 8/16/24/32-bit; 1-8 channels; 8-192 kHz (legacy wrapper PCM16 mono/stereo 8-96 kHz) | Exact lossless deterministic single-threaded; empty `invalid_frame`; unsupported bits/channels/rates/caps `unsupported`; malformed/truncated `decode` |
 | FLAC in MP4/M4A | FLAC coded/stream bytes <=256 MiB; PCM <=32,000,000 samples; MP4 samples <=1,000,000; dfLa metadata blocks <=4096; 8/16/24/32-bit; 1-8 channels; 8-192 kHz (legacy wrapper PCM16 mono/stereo 8-96 kHz) | ISO BMFF fLaC sample entry + version-0 dfLa STREAMINFO metadata blocks; one FLAC frame per MP4 sample; stsc/stco/stsz/stts, no stss; audio-only mux (no video track); deterministic; decode validates sample-entry/STREAMINFO consistency, dfLa blocks/bounds, frame sync/CRC-8/CRC-16/sequence, STREAMINFO totals, and existing FLAC decoder; malformed/truncated `decode`; unsupported version/profile/encrypted/other entries/limits `unsupported`; no gapless edit list or cover-art semantics |
-| Other native codecs | PNG decoded <=1 GiB; AVI/VP9/AV1 WebM decoded video RGBA <=8 GiB (`MAX_NATIVE_DECODED_BYTES`, shared with H.264/HEVC/VP8/AV1/ProRes/Theora); H.264/VP9/AV1 WebM <=100,000 frames; VP9/AV1/Opus/WebM streams <=512 MiB; WebM <=512 MiB, dimensions <=16,384, elements <=4,000,000; CLI codec helper inputs <=256 MiB where the codec input cap applies; CLI media files <=2 GiB | All demuxers/muxers validate bounds, table/sample counts, typed errors; AAC-LC bitrate 16..=192 kbps; WebM Opus 48 kHz mono/stereo CELT-only with pre-skip/DiscardPadding |
+| Other native codecs | AVI/VP9/AV1 WebM decoded video RGBA <=8 GiB (`MAX_NATIVE_DECODED_BYTES`, shared with H.264/HEVC/VP8/AV1/ProRes/Theora); H.264/VP9/AV1 WebM <=100,000 frames; VP9/AV1/Opus/WebM streams <=512 MiB; WebM <=512 MiB, dimensions <=16,384, elements <=4,000,000; CLI codec helper inputs <=256 MiB where the codec input cap applies; CLI media files <=2 GiB | All demuxers/muxers validate bounds, table/sample counts, typed errors; AAC-LC bitrate 16..=192 kbps; WebM Opus 48 kHz mono/stereo CELT-only with pre-skip/DiscardPadding |
 
 ## Codec capabilities and hardware report
 
 `codec capabilities --json` (global, no session, non-mutating) is the
 authoritative machine-readable description: supported formats (including
-JPEG, BMP, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, Ogg Opus, Ogg Vorbis, Ogg FLAC encode/decode, FLAC-in-MP4/M4A encode/decode, VP8/AV1 IVF, AV1-in-MP4 (`av1-mp4`), raw
+PNG 16-bit APIs/limits, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, Ogg Opus, Ogg Vorbis, Ogg FLAC encode/decode, FLAC-in-MP4/M4A encode/decode, VP8/AV1 IVF, AV1-in-MP4 (`av1-mp4`), raw
 H.264 Annex-B, HEVC, ProRes, Ogg Theora, HE-AAC ADTS, WebP lossy/animated,
 MP3 CBR/VBR, extended FLAC 8/16/24/32-bit), encode/decode availability,
 limits, `render_outputs` (`png`,
@@ -828,7 +865,7 @@ mapping.
 png  gif  webp  jpg  jpeg  bmp  tga  ico  tif  tiff  exr  hdr  pic  icns  avif  glb  gltf  mp4  webm  avi  mov  ogv  ivf  h264  hevc  h265  ts  wav  mp3  flac  aiff  aif  aifc  caf  ogg  oga  opus  m4a
 ```
 
-- `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`: image assets. BMP, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, and AVIF are still images decoded to RGBA8; EXR and HDR use the documented clamp + sRGB OETF conversion and encode/linearization rules, ICNS selects one entry deterministically, and AVIF decodes a still `av01` primary item plus optional alpha auxiliary item (opaque `image_avif` assets render as still images; animated `avis` is unsupported). PNG/JPEG and
+- `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`: image assets. PNG assets use the bounded native PNG codec decoder (`decode_png`: all bit depths including 16-bit gray/GA/RGB/RGBA are normalized to RGBA8, 16-bit samples take the high byte, Adam7 deinterlaces, alpha/tRNS preserved); BMP, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, and AVIF are still images decoded to RGBA8; EXR and HDR use the documented clamp + sRGB OETF conversion and encode/linearization rules, ICNS selects one entry deterministically, and AVIF decodes a still `av01` primary item plus optional alpha auxiliary item (opaque `image_avif` assets render as still images; animated `avis` is unsupported). PNG/JPEG and
   single-frame GIF/WebP are still images. Multi-frame GIF and WebP are stored
   in the engine `AssetMap` as animated images with all composited RGBA frames,
   per-frame millisecond delays, and loop metadata; `image()` still returns the
@@ -976,7 +1013,8 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
   `MediaInfo`: `container`, optional `width`/`height`, frame rate/frame count,
   `duration_ms`, `has_video`, `has_audio`, audio `sample_rate`/`channels`/
   `bits_per_sample` (additive `audio_bits_per_sample` for FLAC-in-MP4/M4A)/
-  `sample_frames`/`duration_ms`, additive `stream_count` for Ogg, and optional
+  `sample_frames`/`duration_ms`, additive `stream_count` for Ogg, additive PNG
+  `image_bits_per_channel`/`image_color_type` (IHDR bit depth and color type), and optional
   `video_codec`/`audio_codec` labels (`video_codec`: png/gif/webp/jpeg/bmp/
   tga/ico/tiff/exr/hdr/icns/avif/mjpeg/h264/vp9/vp8/av1/hevc/prores/theora; `audio_codec`:
   pcm/float/mp3/flac/aac/opus/vorbis). Fields are absent or null when they cannot be derived;
@@ -1048,7 +1086,7 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
   still/first frame. `codec frames` decodes all animated frames to a PNG
   sequence. `--quality` controls lossy output (default 80); lossless output is
   exact.
-- `codec convert <input> <output> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis|flac]`:
+- `codec convert <input> <output> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis|flac] [--bit-depth 8|16]`:
   single-file conversion with target selected by extension. Image inputs are
   PNG/JPEG/WebP/GIF (first frame)/BMP/TGA/ICO/TIFF/OpenEXR/Radiance HDR/ICNS/AVIF and targets are
   PNG/JPEG/WebP/BMP/TGA/ICO/TIFF (`.tif`/`.tiff`)/OpenEXR (`.exr`, linearized from the
@@ -1068,7 +1106,14 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
   (range 8..=192). `--quality` applies only to JPEG, AVIF, and Ogg targets;
   `--bitrate` applies only to MP3 and HE-AAC `.aac`/`.m4a` targets; `--codec` applies
   only to Ogg (`opus`/`vorbis`/`flac`) and FLAC-in-MP4 (`.m4a`/`.mp4` with
-  `flac`) targets; inapplicable flags and unsupported input/target
+  `flac`) targets. `--bit-depth` applies only to `.png` targets and accepts
+  `8` (default RGBA8) or `16`: with `--bit-depth 16` a 16-bit PNG input is
+  decoded with `decode_png16` and re-encoded exactly as deterministic 16-bit
+  RGBA (`encode_png16`), an 8-bit/other sRGB image input is upsampled by
+  `v * 257`, and EXR/HDR linear inputs are clamp + sRGB-OETF converted with
+  `encode_png_hdr`; default/`8` output normalizes any input to RGBA8 (16-bit
+  PNG input takes its high byte). PNG output payloads add `bits_per_channel`
+  (8 or 16); inapplicable flags and unsupported input/target
   combinations fail typed `invalid_argument` with no partial output. The JSON
   payload reports `kind`, `input_format`/`output_format` labels (image
   `png`/`jpeg`/`gif`/`webp`/`bmp`/`tga`/`ico`/`tiff`/`exr`/`hdr`/`icns`/`avif`; `wav`, `mp3`, `flac`,
@@ -1079,7 +1124,7 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
 - `codec frames <input> <output-dir> [--audio WAV]`: decodes IVF VP8/AV1,
   H.264 Annex-B (`.h264`), HEVC Annex-B (`.hevc`/`.h265`), MPEG-TS (`.ts`),
   ProRes MOV, Ogg Theora (`.ogv`), animated
-  GIF/WebP (all frames), JPEG/PNG/BMP/TGA/ICO/TIFF/OpenEXR/HDR/ICNS/AVIF (one frame),
+  GIF/WebP (all frames), JPEG/PNG/BMP/TGA/ICO/TIFF/OpenEXR/HDR/ICNS/AVIF (one frame; 16-bit PNG stills are normalized to RGBA8 PNG output via the high byte),
   AVI/MP4/MPEG-TS/WebM (Matroska subset) to a numbered PNG sequence. MP4
   covers MJPEG, H.264 (`avc1`), HEVC (`hvc1`/`hev1`), and AV1
   (`av01`/`av1C`) with PCM16/AAC-LC/HE-AAC v1 audio, and `fLaC` audio

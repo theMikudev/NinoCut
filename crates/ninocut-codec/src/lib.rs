@@ -1,7 +1,9 @@
 //! Native codec primitives for NinoCut.
 //!
 //! This crate is the foundation of ADR 0010: NinoCut-owned, pure-Rust codec
-//! I/O. It currently covers PNG/APNG stills and sequences, JPEG stills
+//! I/O. It currently covers PNG/APNG stills and sequences (RGBA8 plus bounded
+//! 16-bit grayscale/GA/RGB/RGBA PNG to raw RGBA16 or linear HdrFrame with
+//! sRGB transfer), JPEG stills
 //! (including CMYK/YCCK and 12/16-bit lossless grayscale), animated GIF,
 //! lossless/lossy WebP stills and animated WebP, MJPEG AVI/MP4, H.264 MP4 with
 //! AAC-LC, HE-AAC v1, or PCM16 audio, audio-only HE-AAC v1 M4A, native
@@ -173,7 +175,9 @@ pub use openexr::{
     decode_exr, decode_exr_rgba8, encode_exr, encode_exr_rgba8, hdr_to_frame,
 };
 pub use png_codec::{
-    decode_apng, decode_png, encode_png, read_png_sequence, write_png_sequence,
+    MAX_PNG_DIMENSION, MAX_PNG_INPUT_BYTES, MAX_PNG_INTERMEDIATE_BYTES, MAX_PNG_OUTPUT_BYTES,
+    MAX_PNG_PIXELS, Png16Frame, decode_apng, decode_png, decode_png16, decode_png_hdr,
+    encode_png, encode_png16, encode_png_hdr, read_png_sequence, write_png_sequence,
 };
 pub use probe::{probe_path, ContainerFormat};
 pub use prores::{decode_prores_mov, encode_prores_mov, ProResProfile};

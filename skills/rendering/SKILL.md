@@ -628,8 +628,8 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
 - `codec gif <input-dir> <output.gif> [--fps RATE default 30] [--once]`:
   PNG sequence -> animated GIF (default infinite loop; `--once` plays once;
   alpha threshold 128, quantized palette).
-- `codec convert <in> <out> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis|flac]`:
-  image inputs PNG/JPEG/WebP/GIF (first frame)/BMP/TGA/ICO/TIFF/OpenEXR/HDR (.hdr/.pic)/ICNS/AVIF -> PNG/JPEG/WebP/
+- `codec convert <in> <out> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis|flac] [--bit-depth 8|16]`:
+  `--bit-depth 16` applies only to `.png` targets and writes deterministic 16-bit RGBA PNG (16-bit PNG inputs preserved exactly via decode_png16/encode_png16, 8-bit sRGB inputs upsampled v*257, EXR/HDR linear inputs clamped [0,1] + sRGB OETF with highlights clipped; payload `bits_per_channel`); default/`8` normalizes to RGBA8 (16-bit PNG takes high byte). Image inputs PNG/JPEG/WebP/GIF (first frame)/BMP/TGA/ICO/TIFF/OpenEXR/HDR (.hdr/.pic)/ICNS/AVIF -> PNG/JPEG/WebP/
   BMP/TGA/ICO/TIFF/OpenEXR/HDR (`.hdr`/`.pic`)/ICNS (`.icns`)/AVIF (`.avif`, quality 1..=100 default 80);
   audio inputs WAV/MP3/FLAC (including extended)/AIFF/AIFC/Ogg Opus/Vorbis/FLAC/
   HE-AAC ADTS/M4A/MP4 (including FLAC-in-MP4/M4A) -> WAV/MP3/FLAC/AIFF/AIFC/Ogg (Opus, Vorbis, or FLAC via
@@ -658,11 +658,13 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
 - `codec probe` recognizes PNG/PNG-sequence/GIF/WebP/JPEG/BMP/TGA/ICO/TIFF/EXR/HDR/ICNS/AVIF/WAV/AVI/MP4/MP3/
   FLAC/AAC-ADTS/Ogg/Ogg Theora/WebM/Matroska/IVF-VP8/IVF-AV1/HEVC/ProRes and
   adds `info` (container, dimensions, frame rate/count, duration,
-  has_video/has_audio, audio sample rate/channels/sample frames/duration,
+  has_video/has_audio, PNG additive `image_bits_per_channel`/`image_color_type`,
+  audio sample rate/channels/sample frames/duration,
   additive `audio_bits_per_sample` for FLAC-in-MP4/M4A, optional codec labels).
+  PNG 16-bit APIs (`decode_png16`/`encode_png16` raw sRGB RGBA16, `decode_png_hdr`/`encode_png_hdr` linear HdrFrame via sRGB EOTF/OETF with clamp [0,1]) accept 16-bit gray/GA/RGB/RGBA interlaced or not; 1/2/4/8-bit/indexed unsupported there; bounds 256 MiB/16,384 side/64 Mi pixels/64 MiB png intermediate, HdrFrame output <=256 MiB (<=16,777,216 px).
   `codec frames` decodes all new video containers
   (including HEVC `hvc1` MP4 + PCM16/AAC-LC/HE-AAC v1 audio), animated
-  GIF/WebP (all frames), JPEG/PNG/BMP/TGA/ICO/TIFF/OpenEXR/HDR/ICNS, AVI/MP4/WebM to numbered PNGs;
+  GIF/WebP (all frames), JPEG/PNG (16-bit PNG normalized to RGBA8)/BMP/TGA/ICO/TIFF/OpenEXR/HDR/ICNS, AVI/MP4/WebM to numbered PNGs;
   `--audio WAV` only for containers with audio (MP4/AVI/WebM/Matroska);
   silent/new video and audio-only Ogg reject `--audio` typed. `codec frames`
   reads inputs up to 2 GiB fully into memory and retains all decoded frames as
@@ -671,7 +673,7 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   ~1.99 GiB fits; larger decodes fail typed `unsupported`/`not_implemented`
   with `decoded ... exceeds the native size budget`). Budget RAM for decoded
   frames plus input and PNG output buffers; see `docs/codecs.md`.
-- Asset extensions accepted by import/relink/validate: `png`, `gif`, `webp`,
+- Asset extensions accepted by import/relink/validate: `png` (including 16-bit PNGs normalized to RGBA8 for compositing by the bounded codec decoder), `gif`, `webp`,
   `jpg`, `jpeg`, `bmp`, `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`, `mp3`,
   `flac`, `aiff`, `aif`, `aifc`, `ogg`, `oga`, `opus`. Multi-frame GIF/WebP assets store all frames/delays/loop
   metadata and animate on image nodes at the playhead and timeline image

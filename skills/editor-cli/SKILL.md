@@ -116,7 +116,7 @@ Iterate in this order: author -> `project validate --stats` -> `node show/bounds
   reports optional Windows MF H.264/HEVC availability with software fallback;
   available:false on hosted CI).
 - Single image conversion? `codec convert <in> <out>` for PNG/JPEG/WebP/BMP/
-  TGA/ICO/TIFF/OpenEXR/HDR (`.hdr`/`.pic`)/ICNS/AVIF targets from PNG/JPEG/WebP/GIF (first frame)/BMP/TGA/ICO/TIFF/OpenEXR/HDR/ICNS/AVIF; use `codec jpeg` for PNG <->
+  TGA/ICO/TIFF/OpenEXR/HDR (`.hdr`/`.pic`)/ICNS/AVIF targets from PNG/JPEG/WebP/GIF (first frame)/BMP/TGA/ICO/TIFF/OpenEXR/HDR/ICNS/AVIF (`.png` targets accept `--bit-depth 8|16`: 16-bit PNG inputs preserved exactly, 8-bit sRGB upsampled by v*257, EXR/HDR linear clamped + sRGB OETF); use `codec jpeg` for PNG <->
   JPEG (CMYK/YCCK/L12/L16 decode), `codec webp` for lossless/lossy still or
   PNG sequence -> animated WebP (`--lossy`, `--fps`, `--once`), `codec gif`
   for PNG sequence -> animated GIF. GIF output is not a `codec convert` target.
@@ -1692,7 +1692,8 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
   tga, ico, tiff, exr, hdr, icns, avif, wav, avi, mp4, mpegts, mp3, flac, aac-adts, ogg, ogg-theora, webm,
   matroska, ivf-vp8, ivf-av1, hevc, mpegts, prores, unknown) and adds `info` from `MediaInfo`:
   container, width/height, frame rate/count, `duration_ms`,
-  `has_video`/`has_audio`, audio sample rate/channels/sample frames/duration,
+  `has_video`/`has_audio`, PNG additive `image_bits_per_channel` (1/2/4/8/16) and
+  `image_color_type` (grayscale/rgb/indexed/grayscale_alpha/rgba), audio sample rate/channels/sample frames/duration,
   additive `audio_bits_per_sample` (FLAC-in-MP4/M4A), additive Ogg `stream_count`,
   optional `video_codec`/`audio_codec` labels (fields absent/null when not derivable).
 - `codec vp8|av1|hevc|prores|theora <png-dir> <out>`: PNG sequence -> native
@@ -1751,13 +1752,13 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
 - `codec gif <input-dir> <output.gif> [--fps RATE default 30] [--once]`: PNG
   sequence -> animated GIF; default infinite loop, `--once` plays once;
   palette deterministically quantized, alpha threshold 128.
-- `codec convert <input> <output> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis|flac]`:
+- `codec convert <input> <output> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis|flac] [--bit-depth 8|16]`:
   session-scoped atomic single-file conversion, output format from extension.
   Images: PNG/JPEG/WebP/GIF (first frame)/BMP/TGA/ICO/TIFF/OpenEXR/HDR (.hdr/.pic)/ICNS/AVIF -> PNG/JPEG/WebP/BMP/
   TGA/ICO/TIFF (`.tif`/`.tiff`)/OpenEXR (`.exr`)/HDR (`.hdr`/`.pic`)/ICNS (`.icns`)/AVIF (`.avif`, quality 1..=100 default 80). Audio:
   WAV/RF64/MP3/FLAC (including extended 8/16/24/32-bit)/AIFF/AIFC/CAF/Ogg Opus/Ogg
   Vorbis/Ogg FLAC/HE-AAC ADTS/M4A/MP4 (including FLAC-in-MP4/M4A) -> WAV/MP3/FLAC/AIFF/AIFC/CAF/Ogg (Opus, Vorbis, or
-  FLAC via `--codec`; FLAC `.ogg`/`.oga`)/HE-AAC `.aac`/`.m4a` (plain `.m4a` stays HE-AAC)/audio-only FLAC-in-MP4 `.m4a`/`.mp4` (`--codec flac`; `.mp4` requires it). AIFF/AIFC PCM is 8/16/24/32-bit 1-8ch
+  FLAC via `--codec`; FLAC `.ogg`/`.oga`)/HE-AAC `.aac`/`.m4a` (plain `.m4a` stays HE-AAC)/audio-only FLAC-in-MP4 `.m4a`/`.mp4` (`--codec flac`; `.mp4` requires it). `--bit-depth` applies only to `.png` targets: 8 default (RGBA8, 16-bit PNG high-byte normalized) or 16 (16-bit PNG input preserved via decode_png16/encode_png16; 8-bit sRGB upsampled v*257; EXR/HDR linear clamped + sRGB OETF with highlights clipped); PNG payload adds `bits_per_channel`; PNG 16-bit is sRGB-encoded straight-alpha (profiles ignored), 16-bit APIs decode 16-bit gray/GA/RGB/RGBA only, and `codec frames`/engine PNG assets normalize 16-bit PNG to RGBA8. AIFF/AIFC PCM is 8/16/24/32-bit 1-8ch
   8-192 kHz (`NONE`/`sowt`); BMP decodes uncompressed 8/16/24/32-bit and
   encodes deterministic 32-bit BGRA; TGA decodes uncompressed/RLE true-color
   24/32-bit, 8-bit grayscale and 8-bit color-mapped with all origins and encodes
