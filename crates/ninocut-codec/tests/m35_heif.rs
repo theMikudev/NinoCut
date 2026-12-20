@@ -117,7 +117,7 @@ fn heif_with_alpha_items(valid: &[u8], alpha_count: usize) -> Vec<u8> {
         .position(|(kind, _)| kind == b"meta")
         .expect("meta box");
     let meta_payload = top[meta_index].1.clone();
-    assert_eq!(&meta_payload[..4], &[0, 0, 0, 0]);
+    assert!(meta_payload.starts_with(&[0u8, 0, 0, 0]));
     let mut children = split_boxes(&meta_payload[4..]);
     let old_meta_len = meta_payload.len() + 8;
 
@@ -303,16 +303,11 @@ fn heif_alpha_behavior_and_encode_limits() {
         encode_heif(&opaque, 101),
         Err(CodecError::Encode(_))
     ));
-    let wide = Frame::new(
-        MAX_HEIF_DIMENSION + 1,
-        1,
-        vec![0u8; (MAX_HEIF_DIMENSION as usize + 1) * 4]
-            .into_iter()
-            .enumerate()
-            .map(|(index, _)| if index % 4 == 3 { 255 } else { 0 })
-            .collect(),
-    )
-    .unwrap();
+    let mut wide_rgba = vec![0u8; (MAX_HEIF_DIMENSION as usize + 1) * 4];
+    for pixel in wide_rgba.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+    let wide = Frame::new(MAX_HEIF_DIMENSION + 1, 1, wide_rgba).unwrap();
     assert!(matches!(
         encode_heif(&wide, 80),
         Err(CodecError::Unsupported(_))

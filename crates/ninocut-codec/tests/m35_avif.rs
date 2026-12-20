@@ -169,13 +169,17 @@ fn avif_rejects_malformed_truncated_unsupported_and_limits() {
         Err(CodecError::Unsupported(_))
     ));
 
-    // HEIF/HEIC brands classify as unknown/unsupported, never as AVIF.
+    // HEIF/HEIC brands are rejected by AVIF and classify as HEIF (never AVIF).
     let heif = ftyp_box(b"mif1", &[b"mif1", b"heic"]);
     assert!(matches!(decode_avif(&heif), Err(CodecError::Unsupported(_))));
-    assert!(matches!(
-        probe_media(&heif),
-        Err(CodecError::Unsupported(_))
+    assert!(matches!(probe_media(&heif), Err(CodecError::Decode(_))));
+    let heif_path = std::env::temp_dir().join(format!(
+        "ninocut-m35-avif-heif-classify-{}.heif",
+        std::process::id()
     ));
+    std::fs::write(&heif_path, &heif).unwrap();
+    assert_eq!(probe_path(&heif_path).unwrap(), ContainerFormat::Heif);
+    let _ = std::fs::remove_file(&heif_path);
 
     // Unsupported derived item type (av01 -> grid).
     let mut derived = valid.clone();
