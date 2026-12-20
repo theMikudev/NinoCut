@@ -25,3 +25,4 @@ jobs:
         run: |
           cargo check --locked -p ninocut-conformance --all-targets
           cargo test --locked -p ninocut-conformance --test usage_benchmark
+          cargo test --locked -p ninocut-conformance --lib

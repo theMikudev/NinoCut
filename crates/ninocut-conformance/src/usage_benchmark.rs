@@ -1513,7 +1513,7 @@ mod tests {
         assert!(svg.contains("n/a on this runner"));
         assert!(svg.contains("@keyframes reveal"));
         assert!(svg.contains("@keyframes appear"));
-        assert!(svg.contains("animation-delay:.55s"));
+        assert!(svg.contains("animation-delay:0.55s"));
         assert!(svg.ends_with("</svg>\n"));
     }
 

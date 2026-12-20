@@ -201,7 +201,7 @@ fn svg_contains_expected_labels_values_and_dimensions() {
     assert!(svg.contains(">3,000<"));
     assert!(svg.contains("GPU MEMORY"));
     assert!(svg.contains("n/a on this runner"));
-    assert!(svg.contains("animation-delay:.55s"));
+    assert!(svg.contains("animation-delay:0.55s"));
     assert!(svg.ends_with("</svg>\n"));
 }
 
