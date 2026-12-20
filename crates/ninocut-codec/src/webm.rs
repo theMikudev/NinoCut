@@ -2650,13 +2650,13 @@ mod tests {
             demux_webm(&missing).err().expect("demux error"),
             CodecError::Decode(_)
         ));
-        let short = raw_webm_cluster("V_AV1", Some(&[0x81, 0x08, 0x18]), &simple_block(0x80, b"x"));
+        let short = raw_webm_cluster("V_AV1", Some(&[0x81, 0x08, 0x0C]), &simple_block(0x80, b"x"));
         assert!(matches!(
             demux_webm(&short).err().expect("demux error"),
             CodecError::Decode(_)
         ));
 
-        let record = [0x81u8, 0x08, 0x18, 0x00];
+        let record = [0x81u8, 0x08, 0x0C, 0x00];
         let matching_obu = av1_sequence_header_obu(0, 8);
         let mut matching_private = record.to_vec();
         matching_private.extend_from_slice(&matching_obu);
@@ -2732,7 +2732,7 @@ mod tests {
 
     #[test]
     fn webm_av1_rejects_unsupported_blocks_and_bounds() {
-        let record = [0x81u8, 0x08, 0x18, 0x00];
+        let record = [0x81u8, 0x08, 0x0C, 0x00];
         let packet = b"payload";
         let check_unsupported = |children: Vec<u8>| {
             let bytes = raw_webm_cluster("V_AV1", Some(&record), &children);

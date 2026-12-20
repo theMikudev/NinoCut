@@ -128,7 +128,7 @@ fn av1_webm_round_trips_odd_multiframe_and_probes() {
     assert_eq!(first[av1c] & 0x80, 0x80, "av1C marker bit");
     assert_eq!(first[av1c] & 0x7F, 1, "av1C version 1");
     assert_eq!((first[av1c + 1] >> 5) & 0x07, 0, "Main profile 0");
-    assert_eq!(first[av1c + 2] & 0x78, 0x18, "8-bit 4:2:0 non-monochrome");
+    assert_eq!(first[av1c + 2] & 0x7C, 0x0C, "8-bit 4:2:0 non-monochrome");
 
     let (decoded, audio) = decode_native_webm(&first).unwrap();
     assert!(audio.is_none());
@@ -316,7 +316,7 @@ fn av1_webm_rejects_malformed_av1c_and_truncated_input() {
     ));
     let mut bad_codec = base.clone();
     let codec = find_subslice(&bad_codec, b"V_AV1").unwrap();
-    bad_codec[codec..codec + 5].copy_from_slice(b"V_VP9");
+    bad_codec[codec..codec + 5].copy_from_slice(b"V_VP8");
     let error = decode_native_webm(&bad_codec).unwrap_err();
-    assert!(matches!(error, CodecError::Unsupported(_)) || matches!(error, CodecError::Decode(_)));
+    assert!(matches!(error, CodecError::Unsupported(_)));
 }
