@@ -171,7 +171,9 @@ reported as `unknown` by probe), and adds an additive `info` object with
 container, width/height, frame rate/count, duration, has_video/has_audio,
 audio sample rate/channels/sample frames/duration (Ogg FLAC reports container
 `ogg`, `audio_codec: "flac"`, STREAMINFO rate/channels and EOS/STREAMINFO
-sample frames/duration), audio_profile
+sample frames/duration; FLAC-in-MP4/M4A reports container `mp4`,
+`audio_codec: "flac"`, STREAMINFO rate/channels, additive `audio_bits_per_sample`
+and sample frames/durations), audio_profile
 (`aac_lc`/`heaac_v1`/`heaac_v2`; HE-AAC v2/PS decode is unsupported while
 probe still classifies the ASC), and optional video_codec/audio_codec labels
 (absent/null when not derivable). HEVC `hvc1`/`hev1` MP4 probes return
@@ -179,7 +181,7 @@ non-null info with video_codec hevc, dimensions, fps, frame count, and codec
 fields. `codec capabilities`
 (global, no session) reports supported formats including VP8/AV1/HEVC/ProRes/
 Theora/HE-AAC/WebP lossy+animated/JPEG CMYK+L16/Ogg Opus+Vorbis+FLAC encode+decode/
-MP3 CBR+VBR/extended FLAC, encode/decode availability, limits,
+FLAC-in-MP4/M4A (`flac-mp4`) encode+decode/MP3 CBR+VBR/extended FLAC, encode/decode availability, limits,
 `render_outputs`, and `hardware_acceleration`; `codec hardware --json`
 reports `available:false`, `supported:false`, reason, and `software_codecs`.
 `codec frames` decodes all new video containers (IVF VP8/AV1, HEVC Annex-B,

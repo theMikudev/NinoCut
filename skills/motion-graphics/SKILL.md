@@ -329,7 +329,9 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
   ProRes/Ogg Theora encode PNG sequences (`codec vp8|av1|hevc|prores|theora`)
   and decode via `codec frames`; Ogg Opus encode 48 kHz 1-8ch, Vorbis encode
   mono/stereo 8-192 kHz, Ogg FLAC mapping version 1.0 lossless 8/16/24/32-bit
-  1-8ch 8-192 kHz (`--codec flac`, `.ogg`/`.oga`, deterministic), Vorbis/FLAC
+  1-8ch 8-192 kHz (`--codec flac`, `.ogg`/`.oga`, deterministic), FLAC-in-MP4/M4A
+  (`--codec flac` with `.m4a`/`.mp4`, audio-only fLaC/dfLa, probe adds
+  `audio_bits_per_sample`), Vorbis/FLAC
   decode 1-8ch (multiplexed CLI decode selects first logical stream; FLAC
   decode preserves PCM bit depth); HE-AAC v1 ADTS/M4A/MP4 (`codec heaac`, `--bitrate` 8..=192
   default 96; no gapless edit-list trim); MP3 CBR/VBR with gapless LAME trim; FLAC extended 8/16/24/32-bit

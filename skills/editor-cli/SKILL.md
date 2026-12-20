@@ -121,15 +121,15 @@ Iterate in this order: author -> `project validate --stats` -> `node show/bounds
   PNG sequence -> animated WebP (`--lossy`, `--fps`, `--once`), `codec gif`
   for PNG sequence -> animated GIF. GIF output is not a `codec convert` target.
 - Single audio conversion? `codec convert <in> <out>` for WAV/MP3/FLAC/AIFF/
-  AIFC/CAF/Ogg (Opus, Vorbis, or FLAC via `--codec`; FLAC `.ogg`/`.oga`)/HE-AAC `.aac`/`.m4a` targets from
+  AIFC/CAF/Ogg (Opus, Vorbis, or FLAC via `--codec`; FLAC `.ogg`/`.oga`)/HE-AAC `.aac`/`.m4a`/FLAC-in-MP4 `.m4a`/`.mp4` (`--codec flac`; plain `.m4a` stays HE-AAC) targets from
   WAV/RF64 (PCM, IEEE float, extensible)/MP3/FLAC (extended 8/16/24/32-bit)/
   AIFF/AIFC/CAF/Ogg Opus/Vorbis/FLAC/HE-AAC ADTS/M4A/MP4/MPEG-TS audio; use `codec
   ogg` (Opus, Vorbis, or `--codec flac`; 1-8 ch decode, first stream; FLAC
   preserves PCM bit depth), `codec mp3`
-  (CBR/VBR + gapless trim), `codec flac` (PCM WAV 8/16/24/32-bit 1-8ch 8-192k),
+  (CBR/VBR + gapless trim), `codec flac` (PCM WAV 8/16/24/32-bit 1-8ch 8-192k; `.flac`/`.m4a`/`.mp4` FLAC-in-MP4),
   `codec heaac` (HE-AAC v1 ADTS `.aac`/M4A `.m4a`, `--bitrate` 8..=192 default 96; decode `.aac`/`.m4a`/`.mp4` -> `.wav`).
   Strict flag rules apply: `--quality` only JPEG/Ogg; `--bitrate` only
-  MP3/HE-AAC; `--codec` only Ogg; inapplicable flags fail typed.
+  MP3/HE-AAC; `--codec` only Ogg/FLAC-in-MP4; inapplicable flags fail typed.
 - Video sequence encode? `codec vp8|av1|hevc|prores|theora <png-dir> <out>`
   (`--fps` default 30; `--quality` 1..=100 default 80; ProRes `--profile`
   proxy|lt|standard|422|422hq|4444|4444xq default 422hq; 4444 preserves
@@ -165,6 +165,8 @@ ninocut codec ogg .\work\tone-flac.ogg .\work\tone-flac.wav --session-id <ID> --
 ninocut codec mp3 .\work\tone.wav .\work\tone-vbr.mp3 --mode vbr --quality 4 --session-id <ID> --json
 ninocut codec heaac .\work\tone.wav .\work\tone.aac --bitrate 96 --session-id <ID> --json
 ninocut codec flac .\work\tone.wav .\work\tone.flac --session-id <ID> --json
+ninocut codec flac .\work\tone.wav .\work\tone-flac.m4a --session-id <ID> --json
+ninocut codec convert .\work\tone.wav .\work\tone-flac.mp4 --codec flac --session-id <ID> --json
 ninocut codec webp .\work\frames .\work\anim.webp --fps 30 --lossy --quality 80 --session-id <ID> --json
 ninocut codec vp8 .\work\frames .\work\out.ivf --fps 30 --quality 80 --session-id <ID> --json
 ninocut codec av1 .\work\frames .\work\out.av1.ivf --fps 30 --session-id <ID> --json
@@ -1649,7 +1651,10 @@ ninocut codec mp3 .\sound.wav .\sound.mp3 --mode cbr --bitrate 192 --session-id 
 ninocut codec mp3 .\sound.wav .\sound-vbr.mp3 --mode vbr --quality 4 --session-id <ID> --json
 ninocut codec mp3 .\sound.mp3 .\sound.wav --session-id <ID> --json
 ninocut codec flac .\sound.wav .\sound.flac --session-id <ID> --json
+ninocut codec flac .\sound.wav .\sound-flac.m4a --session-id <ID> --json
+ninocut codec flac .\sound.wav .\sound-flac.mp4 --session-id <ID> --json
 ninocut codec flac .\sound.flac .\sound.wav --session-id <ID> --json
+ninocut codec flac .\sound-flac.m4a .\sound.wav --session-id <ID> --json
 ninocut codec jpeg .\frame.png .\frame.jpg --quality 85 --session-id <ID> --json
 ninocut codec jpeg .\frame.jpg .\frame.png --session-id <ID> --json
 ninocut codec webp .\frame.png .\frame.webp --session-id <ID> --json
@@ -1662,6 +1667,9 @@ ninocut codec gif .\frames .\once.gif --fps 30 --once --session-id <ID> --json
 ninocut codec convert .\frame.png .\frame.jpg --quality 90 --session-id <ID> --json
 ninocut codec convert .\sound.wav .\sound.ogg --quality 80 --session-id <ID> --json
 ninocut codec convert .\sound.wav .\sound-vorbis.ogg --codec vorbis --quality 80 --session-id <ID> --json
+ninocut codec convert .\sound.wav .\sound-flac.m4a --codec flac --session-id <ID> --json
+ninocut codec convert .\sound.wav .\sound-flac.mp4 --codec flac --session-id <ID> --json
+ninocut codec convert .\sound-flac.m4a .\roundtrip.wav --session-id <ID> --json
 ninocut codec convert .\sound.wav .\sound.aac --bitrate 96 --session-id <ID> --json
 ninocut codec convert .\sound.wav .\sound.mp3 --bitrate 192 --session-id <ID> --json
 ninocut codec frames .\still.jpg .\frames-out --session-id <ID> --json
@@ -1680,8 +1688,8 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
   matroska, ivf-vp8, ivf-av1, hevc, mpegts, prores, unknown) and adds `info` from `MediaInfo`:
   container, width/height, frame rate/count, `duration_ms`,
   `has_video`/`has_audio`, audio sample rate/channels/sample frames/duration,
-  additive Ogg `stream_count`, optional `video_codec`/`audio_codec` labels
-  (fields absent/null when not derivable).
+  additive `audio_bits_per_sample` (FLAC-in-MP4/M4A), additive Ogg `stream_count`,
+  optional `video_codec`/`audio_codec` labels (fields absent/null when not derivable).
 - `codec vp8|av1|hevc|prores|theora <png-dir> <out>`: PNG sequence -> native
   VP8/AV1 IVF, HEVC Annex-B (`.hevc`), HEVC-in-MP4 (`.mp4`, optional `--audio
   WAV --audio-codec aac|heaac|pcm --audio-bitrate`), MPEG-TS (`.ts`, H.264/HEVC
@@ -1725,9 +1733,9 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
   WAV <-> MP3; explicit `--bitrate` with VBR or `--quality` with CBR fails
   typed `invalid_argument`; decode trims LAME delay/padding for CBR and VBR
   (exact NinoCut round-trip); streams without valid LAME tag untrimmed.
-- `codec flac <input.wav> <output.flac>` / `.flac -> .wav`: PCM WAV
+- `codec flac <input.wav> <output.flac|.m4a|.mp4>` / `.flac|.m4a|.mp4 -> .wav`: PCM WAV
   8/16/24/32-bit, 1-8 channels, 8-192 kHz via extended FLAC APIs, preserving
-  bit depth/channels/rate; legacy PCM16 mono/stereo 8-96 kHz remains.
+  bit depth/channels/rate; `.m4a`/`.mp4` write deterministic audio-only FLAC-in-MP4/M4A (`fLaC` sample entry + version-0 `dfLa` STREAMINFO, one FLAC frame per MP4 sample, no video track) and decode writes extended PCM WAV; legacy PCM16 mono/stereo 8-96 kHz `.flac` remains.
 - `codec webp <input> <output> [--fps RATE default 30] [--quality 1..=100 default 80] [--lossy] [--once]`:
   single PNG -> lossless WebP default or lossy with `--lossy`; PNG sequence
   dir -> animated WebP with `--fps`/`--lossy`/`--once` (default infinite
@@ -1741,8 +1749,8 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
   Images: PNG/JPEG/WebP/GIF (first frame)/BMP/TGA/ICO/TIFF/OpenEXR/HDR (.hdr/.pic)/ICNS/AVIF -> PNG/JPEG/WebP/BMP/
   TGA/ICO/TIFF (`.tif`/`.tiff`)/OpenEXR (`.exr`)/HDR (`.hdr`/`.pic`)/ICNS (`.icns`)/AVIF (`.avif`, quality 1..=100 default 80). Audio:
   WAV/RF64/MP3/FLAC (including extended 8/16/24/32-bit)/AIFF/AIFC/CAF/Ogg Opus/Ogg
-  Vorbis/Ogg FLAC/HE-AAC ADTS/M4A/MP4 -> WAV/MP3/FLAC/AIFF/AIFC/CAF/Ogg (Opus, Vorbis, or
-  FLAC via `--codec`; FLAC `.ogg`/`.oga`)/HE-AAC `.aac`/`.m4a`. AIFF/AIFC PCM is 8/16/24/32-bit 1-8ch
+  Vorbis/Ogg FLAC/HE-AAC ADTS/M4A/MP4 (including FLAC-in-MP4/M4A) -> WAV/MP3/FLAC/AIFF/AIFC/CAF/Ogg (Opus, Vorbis, or
+  FLAC via `--codec`; FLAC `.ogg`/`.oga`)/HE-AAC `.aac`/`.m4a` (plain `.m4a` stays HE-AAC)/audio-only FLAC-in-MP4 `.m4a`/`.mp4` (`--codec flac`; `.mp4` requires it). AIFF/AIFC PCM is 8/16/24/32-bit 1-8ch
   8-192 kHz (`NONE`/`sowt`); BMP decodes uncompressed 8/16/24/32-bit and
   encodes deterministic 32-bit BGRA; TGA decodes uncompressed/RLE true-color
   24/32-bit, 8-bit grayscale and 8-bit color-mapped with all origins and encodes
@@ -1762,10 +1770,10 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
   lowest index), rejects JPEG 2000/metadata types typed, and encodes single
   PNG-bearing square sides 16..=1024 (alpha preserved). Defaults: JPEG 85, AVIF 80, Ogg 80, MP3 192 (32..=320), HE-AAC 96 (8..=192).
   `--quality` only JPEG/AVIF/Ogg targets; `--bitrate` only MP3/HE-AAC `.aac`/`.m4a`;
-  `--codec` only Ogg targets; inapplicable flags/unsupported pairs fail typed
+  `--codec` only Ogg (`opus`/`vorbis`/`flac`) and FLAC-in-MP4 (`.m4a`/`.mp4` with `flac`) targets; inapplicable flags/unsupported pairs fail typed
   `invalid_argument` with no partial output. Payload labels include `png`,
   `jpeg`, `gif`, `webp`, `bmp`, `tga`, `ico`, `tiff`, `exr`, `hdr`, `icns`, `wav`, `mp3`, `flac`, `aiff`,
-  `aifc`, `ogg-opus`, `ogg-vorbis`, `ogg-flac`, `aac-he`, `mpegts`.
+  `aifc`, `ogg-opus`, `ogg-vorbis`, `ogg-flac`, `aac-he`, `mpegts`, `flac-m4a`/`flac-mp4`.
 - `codec frames <input> <output-dir> [--audio WAV]`: decodes IVF VP8/AV1,
   HEVC Annex-B (`.hevc`/`.h265`) or H.264/HEVC/MJPEG MP4, ProRes MOV, Ogg
   Theora `.ogv`, animated GIF/WebP (all frames), JPEG/PNG/BMP/TGA/ICO/TIFF/OpenEXR/HDR/ICNS/AVIF
@@ -1828,9 +1836,11 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
 ### Timeline audio formats and timeline commands
 
 Timeline audio mixing accepts WAV (including IEEE float/extensible/RF64),
-AIFF/AIFC, CAF lpcm, MP3, FLAC (legacy/extended), and Ogg Opus/Vorbis/FLAC audio
-assets; `audio analyze` also accepts HE-AAC ADTS/M4A/MP4 and decoded
-container audio. Ogg Opus/Vorbis/FLAC `.ogg`/`.opus` assets are imported
+AIFF/AIFC, CAF lpcm, MP3, FLAC (legacy/extended), FLAC-in-MP4/M4A, and Ogg
+Opus/Vorbis/FLAC audio assets; `audio analyze` also accepts HE-AAC ADTS/M4A/MP4,
+FLAC-in-MP4/M4A (`format: flac-mp4`), and decoded container audio. Ogg
+Opus/Vorbis/FLAC `.ogg`/`.opus` and `.m4a` (`asset kind audio_m4a`; `.mp4`
+keeps `video_mp4` and audio-only FLAC-in-MP4 also decodes) assets are imported
 with `asset import` and placed on audio tracks like WAV. The mixer behavior
 is documented above.
 
@@ -1862,7 +1872,7 @@ WebP outputs are silent.
   JavaScript runtime was removed.
 - Assets: supported extensions `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`,
   `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `mov`, `ogv`, `ivf`, `h264`, `hevc`, `ts`, `wav`, `mp3`, `flac`,
-  `ogg`, `oga`, `opus`. `.ts` MPEG-TS is a scene/timeline video asset (`video_mpegts`, 188-byte packets, H.264/HEVC). PNG/JPEG/BMP/TGA/ICO/TIFF/OpenEXR/HDR/PIC/ICNS/AVIF and single-frame GIF/WebP are still images; multi-frame GIF/WebP
+  `ogg`, `oga`, `opus`, `m4a`. `.ts` MPEG-TS is a scene/timeline video asset (`video_mpegts`, 188-byte packets, H.264/HEVC); `.m4a` assets report kind `audio_m4a`. PNG/JPEG/BMP/TGA/ICO/TIFF/OpenEXR/HDR/PIC/ICNS/AVIF and single-frame GIF/WebP are still images; multi-frame GIF/WebP
   store all frames/delays/loop metadata and are selected deterministically at
   image-node playhead time or timeline clip `source_time`
   (`source_in + (timeline_time - clip.start) * speed`); finite loops hold the

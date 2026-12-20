@@ -549,12 +549,16 @@ ninocut codec ogg .\sound.wav .\sound-flac.ogg --codec flac --session-id <ID> --
 ninocut codec ogg .\sound-flac.ogg .\sound-flac.wav --session-id <ID> --json
 ninocut codec mp3 .\sound.wav .\sound-vbr.mp3 --mode vbr --quality 4 --session-id <ID> --json
 ninocut codec flac .\sound.wav .\sound.flac --session-id <ID> --json
+ninocut codec flac .\sound.wav .\sound-flac.m4a --session-id <ID> --json
+ninocut codec flac .\sound.wav .\sound-flac.mp4 --session-id <ID> --json
 ninocut codec jpeg .\frame.png .\frame.jpg --quality 85 --session-id <ID> --json
 ninocut codec webp .\frame.png .\frame-lossy.webp --lossy --quality 80 --session-id <ID> --json
 ninocut codec webp .\frames .\anim.webp --fps 30 --lossy --once --session-id <ID> --json
 ninocut codec gif .\frames .\anim.gif --fps 30 --session-id <ID> --json
 ninocut codec convert .\sound.wav .\sound-vorbis.ogg --codec vorbis --quality 80 --session-id <ID> --json
 ninocut codec convert .\sound.wav .\sound.aac --bitrate 96 --session-id <ID> --json
+ninocut codec convert .\sound.wav .\sound-flac.m4a --codec flac --session-id <ID> --json
+ninocut codec convert .\sound.wav .\sound-flac.mp4 --codec flac --session-id <ID> --json
 ninocut codec convert .\sound.wav .\sound.mp3 --bitrate 192 --session-id <ID> --json
 ninocut codec frames .\anim.webp .\frames-out --session-id <ID> --json
 ninocut codec frames .\out.mov .\frames-out --session-id <ID> --json
@@ -602,9 +606,9 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   WAV <-> MP3; explicit `--bitrate` with VBR or `--quality` with CBR fails
   typed `invalid_argument`; LAME gapless trim for CBR and VBR (exact
   round-trip), untrimmed if no valid LAME tag.
-- `codec flac <input.wav> <output.flac>` / `.flac -> .wav`: PCM WAV
+- `codec flac <input.wav> <output.flac|.m4a|.mp4>` / `.flac|.m4a|.mp4 -> .wav`: PCM WAV
   8/16/24/32-bit, 1-8 channels, 8-192 kHz via extended FLAC APIs preserving
-  bit depth/channels/rate; legacy PCM16 mono/stereo 8-96 kHz remains.
+  bit depth/channels/rate; `.m4a`/`.mp4` write deterministic audio-only FLAC-in-MP4/M4A (`fLaC` sample entry + version-0 `dfLa` STREAMINFO, one FLAC frame per MP4 sample, no video track) and decode writes extended PCM WAV; legacy PCM16 mono/stereo 8-96 kHz `.flac` remains.
 - `codec jpeg <in> <out> [--quality 1..=100 default 85]`: PNG <-> JPEG still;
   decode L8/RGB24/CMYK/YCCK(Adobe APP14)/L12/L16 grayscale to opaque RGBA8;
   bounded dimensions/pixels/bytes. JPEG can render directly as `.jpg`/`.jpeg`.
@@ -620,8 +624,8 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   image inputs PNG/JPEG/WebP/GIF (first frame)/BMP/TGA/ICO/TIFF/OpenEXR/HDR (.hdr/.pic)/ICNS/AVIF -> PNG/JPEG/WebP/
   BMP/TGA/ICO/TIFF/OpenEXR/HDR (`.hdr`/`.pic`)/ICNS (`.icns`)/AVIF (`.avif`, quality 1..=100 default 80);
   audio inputs WAV/MP3/FLAC (including extended)/AIFF/AIFC/Ogg Opus/Vorbis/FLAC/
-  HE-AAC ADTS/M4A/MP4 -> WAV/MP3/FLAC/AIFF/AIFC/Ogg (Opus, Vorbis, or FLAC via
-  `--codec`; FLAC `.ogg`/`.oga`)/HE-AAC `.aac`/`.m4a`. AIFF/AIFC PCM supports 8/16/24/32-bit
+  HE-AAC ADTS/M4A/MP4 (including FLAC-in-MP4/M4A) -> WAV/MP3/FLAC/AIFF/AIFC/Ogg (Opus, Vorbis, or FLAC via
+  `--codec`; FLAC `.ogg`/`.oga`)/HE-AAC `.aac`/`.m4a` (plain `.m4a` stays HE-AAC)/audio-only FLAC-in-MP4 `.m4a`/`.mp4` (`--codec flac`; `.mp4` requires it). AIFF/AIFC PCM supports 8/16/24/32-bit
   1-8ch 8-192 kHz (`NONE`/`sowt`); BMP decodes uncompressed 8/16/24/32-bit
   and encodes deterministic 32-bit BGRA; TGA decodes uncompressed/RLE
   true-color 24/32-bit, 8-bit grayscale, and 8-bit color-mapped with all four
@@ -641,13 +645,14 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   depth, lowest index), rejects JPEG 2000/metadata types typed, and encodes a
   single PNG-bearing entry for square sides 16..=1024 (alpha preserved). Defaults: JPEG 85, Ogg 80, MP3 192,
   HE-AAC 96. `--quality` only JPEG/Ogg; `--bitrate` only MP3/HE-AAC `.aac`/`.m4a`;
-  `--codec` only Ogg; inapplicable flags fail typed; payload labels include
-  `aac-he`, `aiff`, `aifc`, `bmp`, `tga`, `ico`, `tiff`, `exr`, `hdr`, `icns`, `ogg-vorbis`, `ogg-opus`, `ogg-flac`.
+  `--codec` only Ogg (`opus`/`vorbis`/`flac`) and FLAC-in-MP4 (`.m4a`/`.mp4` with `flac`); inapplicable flags fail typed; payload labels include
+  `aac-he`, `aiff`, `aifc`, `bmp`, `tga`, `ico`, `tiff`, `exr`, `hdr`, `icns`, `ogg-vorbis`, `ogg-opus`, `ogg-flac`, `flac-m4a`/`flac-mp4`.
 - `codec probe` recognizes PNG/PNG-sequence/GIF/WebP/JPEG/BMP/TGA/ICO/TIFF/EXR/HDR/ICNS/AVIF/WAV/AVI/MP4/MP3/
   FLAC/AAC-ADTS/Ogg/Ogg Theora/WebM/Matroska/IVF-VP8/IVF-AV1/HEVC/ProRes and
   adds `info` (container, dimensions, frame rate/count, duration,
   has_video/has_audio, audio sample rate/channels/sample frames/duration,
-  optional codec labels). `codec frames` decodes all new video containers
+  additive `audio_bits_per_sample` for FLAC-in-MP4/M4A, optional codec labels).
+  `codec frames` decodes all new video containers
   (including HEVC `hvc1` MP4 + PCM16/AAC-LC/HE-AAC v1 audio), animated
   GIF/WebP (all frames), JPEG/PNG/BMP/TGA/ICO/TIFF/OpenEXR/HDR/ICNS, AVI/MP4/WebM to numbered PNGs;
   `--audio WAV` only for containers with audio (MP4/AVI/WebM/Matroska);

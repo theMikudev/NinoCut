@@ -19,10 +19,10 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 const SUPPORTED_ASSET_EXTENSIONS: &[&str] = &[
     "png", "gif", "webp", "jpg", "jpeg", "bmp", "tga", "ico", "tif", "tiff", "exr", "hdr", "pic",
     "icns", "avif", "glb", "gltf", "mp4", "webm", "avi", "mov", "ogv", "ivf", "h264", "hevc", "h265", "ts",
-    "wav", "aiff", "aif", "aifc", "caf", "mp3", "flac", "ogg", "oga", "opus",
+    "wav", "aiff", "aif", "aifc", "caf", "mp3", "flac", "ogg", "oga", "opus", "m4a",
 ];
 const SUPPORTED_ASSET_EXTENSION_LIST: &str =
-    "png, gif, webp, jpg, jpeg, bmp, tga, ico, tif, tiff, exr, hdr, pic, icns, avif, glb, gltf, mp4, webm, avi, mov, ogv, ivf, h264, hevc, h265, ts, wav, aiff, aif, aifc, caf, mp3, flac, ogg, oga, or opus";
+    "png, gif, webp, jpg, jpeg, bmp, tga, ico, tif, tiff, exr, hdr, pic, icns, avif, glb, gltf, mp4, webm, avi, mov, ogv, ivf, h264, hevc, h265, ts, wav, aiff, aif, aifc, caf, mp3, flac, ogg, oga, opus, or m4a";
 
 fn extension_of(path: &str) -> Option<String> {
     Path::new(path)
@@ -62,6 +62,7 @@ fn asset_kind(relative: &str) -> &'static str {
         Some("flac") => "audio_flac",
         Some("ogg" | "oga") => "audio_ogg",
         Some("opus") => "audio_opus",
+        Some("m4a") => "audio_m4a",
         _ => "unsupported",
     }
 }

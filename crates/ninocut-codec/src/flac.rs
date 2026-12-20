@@ -398,6 +398,12 @@ pub fn decode_flac(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
         return Err(CodecError::Decode("not a FLAC stream".to_string()));
     }
     let extended = decode_flac_extended_inner(bytes)?;
+    wrapper_audio_from_extended(extended)
+}
+
+/// Convert extended decoded FLAC audio into the legacy PCM16 mono/stereo
+/// 8-96 kHz wrapper buffer, preserving the native FLAC wrapper error codes.
+pub(crate) fn wrapper_audio_from_extended(extended: FlacAudio) -> Result<AudioBuffer, CodecError> {
     validate_wrapper_format(extended.sample_rate, extended.channels)?;
     if extended.bits_per_sample != FLAC_BITS_PER_SAMPLE as u8 {
         return Err(CodecError::Unsupported(format!(

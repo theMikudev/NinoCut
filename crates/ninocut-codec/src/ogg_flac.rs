@@ -46,11 +46,11 @@ pub(crate) fn looks_like_ogg_flac_packet(packet: &[u8]) -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct OggFlacStreamInfo {
-    sample_rate: u32,
-    channels: u16,
-    bits_per_sample: u8,
-    total_samples: u64,
+pub(crate) struct OggFlacStreamInfo {
+    pub(crate) sample_rate: u32,
+    pub(crate) channels: u16,
+    pub(crate) bits_per_sample: u8,
+    pub(crate) total_samples: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -60,12 +60,12 @@ struct OggFlacIdentification {
     streaminfo_payload: [u8; OGG_FLAC_STREAMINFO_BYTES],
 }
 
-fn read_u24_be(bytes: &[u8]) -> Option<u32> {
+pub(crate) fn read_u24_be(bytes: &[u8]) -> Option<u32> {
     let slice = bytes.get(..3)?;
     Some((u32::from(slice[0]) << 16) | (u32::from(slice[1]) << 8) | u32::from(slice[2]))
 }
 
-fn parse_streaminfo_payload(
+pub(crate) fn parse_streaminfo_payload(
     payload: &[u8; OGG_FLAC_STREAMINFO_BYTES],
 ) -> Result<OggFlacStreamInfo, CodecError> {
     let min_block_size = u16::from_be_bytes([payload[0], payload[1]]);
@@ -76,12 +76,12 @@ fn parse_streaminfo_payload(
         (u32::from(payload[7]) << 16) | (u32::from(payload[8]) << 8) | u32::from(payload[9]);
     if min_block_size < 16 || max_block_size < 16 || min_block_size > max_block_size {
         return Err(CodecError::Decode(format!(
-            "Ogg FLAC STREAMINFO block size range {min_block_size}..={max_block_size} is invalid"
+            "FLAC STREAMINFO block size range {min_block_size}..={max_block_size} is invalid"
         )));
     }
     if min_frame_size != 0 && max_frame_size != 0 && min_frame_size > max_frame_size {
         return Err(CodecError::Decode(format!(
-            "Ogg FLAC STREAMINFO frame size range {min_frame_size}..={max_frame_size} is invalid"
+            "FLAC STREAMINFO frame size range {min_frame_size}..={max_frame_size} is invalid"
         )));
     }
     let packed = u64::from_be_bytes([
@@ -89,17 +89,17 @@ fn parse_streaminfo_payload(
         payload[17],
     ]);
     let sample_rate = u32::try_from(packed >> 44)
-        .map_err(|_| CodecError::Decode("Ogg FLAC STREAMINFO sample rate overflows".to_string()))?;
+        .map_err(|_| CodecError::Decode("FLAC STREAMINFO sample rate overflows".to_string()))?;
     let channels_raw = u16::try_from((packed >> 41) & 0x07)
-        .map_err(|_| CodecError::Decode("Ogg FLAC STREAMINFO channels overflow".to_string()))?;
+        .map_err(|_| CodecError::Decode("FLAC STREAMINFO channels overflow".to_string()))?;
     let channels = channels_raw
         .checked_add(1)
-        .ok_or_else(|| CodecError::Decode("Ogg FLAC STREAMINFO channels overflow".to_string()))?;
+        .ok_or_else(|| CodecError::Decode("FLAC STREAMINFO channels overflow".to_string()))?;
     let bits_raw = u8::try_from((packed >> 36) & 0x1f)
-        .map_err(|_| CodecError::Decode("Ogg FLAC STREAMINFO bit depth overflows".to_string()))?;
+        .map_err(|_| CodecError::Decode("FLAC STREAMINFO bit depth overflows".to_string()))?;
     let bits_per_sample = bits_raw
         .checked_add(1)
-        .ok_or_else(|| CodecError::Decode("Ogg FLAC STREAMINFO bit depth overflows".to_string()))?;
+        .ok_or_else(|| CodecError::Decode("FLAC STREAMINFO bit depth overflows".to_string()))?;
     let total_samples = packed & 0x0000_000f_ffff_ffff;
     let (channels, bits_per_sample) =
         validate_extended_format_decode(sample_rate, u32::from(channels), u32::from(bits_per_sample))?;
@@ -525,17 +525,17 @@ fn parse_flac_subframe(
 }
 
 #[derive(Default)]
-struct FrameSequenceState {
-    frames_parsed: u64,
-    samples_encoded: u64,
+pub(crate) struct FrameSequenceState {
+    pub(crate) frames_parsed: u64,
+    pub(crate) samples_encoded: u64,
 }
 
-struct ParsedFlacFrame {
-    frame_len: usize,
-    block_size: u32,
+pub(crate) struct ParsedFlacFrame {
+    pub(crate) frame_len: usize,
+    pub(crate) block_size: u32,
 }
 
-fn parse_flac_frame(
+pub(crate) fn parse_flac_frame(
     bytes: &[u8],
     offset: usize,
     streaminfo: &OggFlacStreamInfo,
@@ -733,12 +733,12 @@ fn parse_flac_frame(
     })
 }
 
-struct NativeFlacParts {
-    streaminfo_payload: [u8; OGG_FLAC_STREAMINFO_BYTES],
-    audio_start: usize,
+pub(crate) struct NativeFlacParts {
+    pub(crate) streaminfo_payload: [u8; OGG_FLAC_STREAMINFO_BYTES],
+    pub(crate) audio_start: usize,
 }
 
-fn parse_native_flac_metadata(bytes: &[u8]) -> Result<NativeFlacParts, String> {
+pub(crate) fn parse_native_flac_metadata(bytes: &[u8]) -> Result<NativeFlacParts, String> {
     if !bytes.starts_with(b"fLaC") {
         return Err("native FLAC stream is missing the fLaC signature".to_string());
     }
