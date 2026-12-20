@@ -9,6 +9,17 @@ may contain breaking changes.
 
 ### Added
 
+- **Text italic/oblique style (issue #21):** additive optional `TextStyle`
+  `font_style: normal|italic|oblique` (default normal omitted from JSON/hash),
+  CLI `--font-style` on `node create/update` and `text measure`, capabilities
+  metadata, scene/project/checkpoint schemas, `Italic`/`Oblique` family-suffix
+  aliases (incl. weight+suffix), closest-face selection across system/bundled/
+  imported fonts, `FontBook::faces()` and `font list` `faces` metadata,
+  cosmic-text synthetic 14-degree fake-italic skew when selected face is
+  upright (advances unchanged, no synthetic emboldening), HTML/CSS
+  `font-style`/`font` shorthand/`<em>`/`<i>` and materialize/export mapping,
+  tests and docs/skills. Branch CI 50573493949 (plus html/conformance
+  50575341916) Linux+Windows green.
 - **Image corner radii (issue #21):** additive `NodeKind::Image`
   `corner_radii` (four finite non-negative radii, zero default omitted from
   JSON/hash) with CLI `--corner-radius`/`--corner-radii` and per-corner flags,

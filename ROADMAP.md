@@ -1500,8 +1500,14 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   pre/post-effect layer separation, 3D camera/light layer parity, and
   animated precomp definition editing (definition nodes are replaced via
   `precomp update --definition`).
-- **Issue #21 feature follow-ups (post-1.8.0):** `font_style: normal|italic`
-  text style + system italic/oblique face resolution (in progress); **native
+- **Issue #21 feature follow-ups (post-1.8.0):** **`font_style:
+  normal|italic|oblique` text style + system italic/oblique face resolution
+  implemented** (branch CI 50573493949/50575341916; optional TextStyle field,
+  CLI `--font-style`, Italic/Oblique family-suffix aliases, FontBook faces +
+  `font list` metadata, closest-face selection with cosmic-text synthetic
+  14-degree fake italic when no slanted face, HTML font-style mapping,
+  schemas/tests/docs); remaining rotation-aware mask clipping and
+  source-vs-render audio clipping warning distinction; **native
   `image` `corner_radii` clipping implemented** (branch CI 50572805123;
   additive Image field, CLI flags, CPU+GPU rounded-rect SDF clipping,
   rotated fill/cover/contain/none, HTML border-radius, schemas/tests/docs;
