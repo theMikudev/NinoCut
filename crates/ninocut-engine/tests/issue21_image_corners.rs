@@ -2,8 +2,6 @@
 //! natively on CPU/GPU/dirty renders, is rotation-aware inside rotated groups
 //! without `clip_approximated`, and keeps zero-radius behavior unchanged.
 
-use std::sync::Arc;
-
 use ninocut_core::{AssetId, Color, FrameRate, NodeId, Rect, Vec2, Vec3};
 use ninocut_engine::{AssetMap, HtmlStates, RenderOptions, SceneRenderer};
 use ninocut_render::{Backend, Frame};
@@ -24,7 +22,7 @@ fn transparent_scene() -> Scene {
     Scene::new(WIDTH as f32, HEIGHT as f32, Color::TRANSPARENT).unwrap()
 }
 
-fn split_frame() -> Arc<Frame> {
+fn split_frame() -> Frame {
     let mut frame = Frame::new(4, 2).unwrap();
     for y in 0..2 {
         for x in 0..4 {
@@ -36,7 +34,7 @@ fn split_frame() -> Arc<Frame> {
             frame.set_pixel(x, y, pixel);
         }
     }
-    Arc::new(frame)
+    frame
 }
 
 fn image_node(
