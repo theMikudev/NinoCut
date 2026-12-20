@@ -143,7 +143,8 @@ Iterate in this order: author -> `project validate --stats` -> `node show/bounds
   FILE --output WAV` (`ninocut.music/v1` deterministic stereo PCM16),
   `audio master <in> <out>` (dynamic mastering config/flags).
 - Render output? Extension chooses format: `.mp4` (H.264/AAC or PCM),
-  `.webm` (VP9/Opus or silent VP9), `.png`/`.jpg`/`.jpeg`/`.webp` (one
+  `.webm` (VP9/Opus default or AV1/Opus with `--video-codec av1`, or silent),
+  `.png`/`.jpg`/`.jpeg`/`.webp` (one
   silent still frame), `.gif` (animated silent). `--split N` (2-32) works
   for all formats; single-frame formats fail typed frame-count error;
   `--mastering` enables dynamic mastering for MP4/WebM with audio; silent
@@ -1245,7 +1246,7 @@ combinations fail typed (never silently changes format):
 | `.mp4` | range or single frame | H.264 + AAC-LC (or PCM) | `--split N` (2-32); audio/audio-effect/normalize/mastering controls apply |
 | `.png` | exactly one frame | PNG RGBA8, silent | rejects ranges/audio/audio-effect/normalize/mastering/target-lufs/audio-bitrate; `--split N` fails typed frame-count error (1 frame < N) |
 | `.jpg` / `.jpeg` | exactly one frame | JPEG still, silent | same silent/audio rejections + `--split` frame-count error; `--video-quality 1..=100` when given, else resolved default/preset (default 85; see `encoding.video_quality`) |
-| `.webm` | range or single frame | VP9 + Opus, or silent VP9 | `--split N` (2-32); audio/audio-effect/normalize/mastering/encoding controls apply; resolved mapping in `encoding` |
+| `.webm` | range or single frame | VP9 (default) or AV1 (`--video-codec av1`), with Opus or silent | `--split N` (2-32); `--video-codec auto|av1`; audio/audio-effect/normalize/mastering/encoding controls apply; resolved mapping in `encoding` |
 | `.gif` | range or single frame | animated GIF, loop infinite, silent | rejects explicit audio/audio-effect/mastering/bitrate/target-lufs flags; `--split N` (2-32) allowed; quantized palette/1-bit alpha; <=4096 frames |
 | `.webp` | exactly one frame | lossless WebP still, silent | single frame only; rejects audio/audio-effect/normalize/mastering/target-lufs/audio-bitrate; `--split N` fails typed frame-count error |
 | `.mov` | range or single frame | silent ProRes 422 HQ MOV | rejects audio/audio-effect/mastering flags; `--split N` allowed |
@@ -1793,7 +1794,10 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
   to a PNG sequence; `--audio WAV` extracts audio from containers with
   audio (MP4/MPEG-TS/AVI/WebM/Matroska); audio-only Ogg and silent/new video inputs
   reject `--audio` typed. Existing `codec h264|webm|mp4|avi|apng` stay
-  available; `.ts` assets are accepted as scene/timeline video assets
+  available (`codec webm --video-codec av1` writes AV1 `V_AV1`+`av1C` WebM
+  with optional `--audio` WAV/Opus; `codec av1 ... .webm` writes silent AV1
+  WebM; WebM probe reports `video_codec: av1`; `.webm` video assets decode
+  VP9 or AV1); `.ts` assets are accepted as scene/timeline video assets
   (`asset kind video_mpegts`; 188-byte packets only, .m2ts unsupported).
   Input files are capped at 2 GiB and read fully into memory; video frames are
   decoded and retained as RGBA8 in memory before PNG output under

@@ -25,8 +25,10 @@ ninocut render start scene.json --session-id <ID> --output frame.png --frame 0 -
 # MP4 range (START:END end-exclusive), project fps unless --fps overrides
 ninocut render start --session-id <ID> --output out.mp4 --frames 0:300 --fps 30000/1001 --quality preview --json
 
-# WebM VP9/Opus (split allowed; silent VP9 when no audio is present)
+# WebM VP9/Opus (default; split allowed; silent VP9 when no audio is present)
 ninocut render start --session-id <ID> --output out.webm --frames 0:300 --fps 30 --backend cpu --json
+# WebM AV1/Opus (V_AV1 + av1C; 8-bit 4:2:0 Main profile 0; optional Opus audio)
+ninocut render start --session-id <ID> --output out-av1.webm --frames 0:300 --fps 30 --video-codec av1 --backend cpu --json
 
 # animated GIF (loop infinite, silent; rejects audio/normalize/mastering flags; split allowed)
 ninocut render start --session-id <ID> --output out.gif --frames 0:60 --fps 15 --quality preview --backend cpu --json
@@ -74,12 +76,12 @@ rationals; `--width`/`--height` override dimensions (one given keeps aspect).
 | `.mp4` | range or single frame | H.264 with AAC-LC/HE-AAC/PCM audio, or HEVC with `--video-codec hevc` (silent or AAC-LC/HE-AAC) | `--split` allowed (2-32 workers); `--audio WAV`, `--audio-effect-plugin ID [--audio-effect-params JSON] [--audio-effect-preset NAME]`, `--normalize-audio`, `--mastering`, `--target-lufs`, `--video-quality`, `--video-codec auto|hevc`, `--audio-codec auto|aac|heaac`, `--audio-bitrate`, `--encoding-preset` |
 | `.png` | exactly one frame | PNG RGBA8, silent | Rejects ranges and audio/audio-effect/mastering flags; `--split N` fails typed frame-count error (1 frame < N) |
 | `.jpg` / `.jpeg` | exactly one frame | JPEG still, silent | Same silent/audio/audio-effect/mastering rejections; `--split N` fails typed frame-count error; `--video-quality 1..=100` controls JPEG quality when given, otherwise resolved default/preset (default 85; see `encoding.video_quality`) |
-| `.webm` | range or single frame | VP9 + Opus audio, or silent VP9 | `--split` allowed (2-32); `--audio WAV`, `--audio-effect-plugin` flags, `--normalize-audio`, `--mastering`, `--target-lufs`, encoding flags; resolved mapping reported in `encoding` |
+| `.webm` | range or single frame | VP9 (default) or AV1 (`--video-codec av1`) with optional Opus audio, or silent | `--split` allowed (2-32); `--video-codec auto|av1`; `--audio WAV`, `--audio-effect-plugin` flags, `--normalize-audio`, `--mastering`, `--target-lufs`, encoding flags; resolved mapping reported in `encoding` |
 | `.gif` | range or single frame | Animated GIF, loop infinite, silent | Rejects explicit audio/audio-effect/mastering/bitrate/target-lufs flags; `--split` allowed (2-32); alpha threshold 128, quantized palette, <=4096 frames |
 | `.webp` | exactly one frame | Lossless WebP still, silent | Single frame only; rejects audio/audio-effect/normalize/mastering/target-lufs/audio-bitrate; `--split N` fails typed frame-count error |
 | `.mov` | range or single frame | Silent ProRes 422 HQ MOV | Rejects audio/audio-effect/mastering flags; `--split` allowed (2-32); no audio track |
 | `.ogv` | range or single frame | Silent Ogg Theora | Rejects audio/audio-effect/mastering flags; `--split` allowed (2-32); 8-bit 4:2:0 opaque |
-| `.ivf` | range or single frame | Silent VP8 IVF by default; AV1 with `--video-codec av1` | `--video-codec auto|vp8|av1` (vp8/av1 only for `.ivf`; other combinations typed `invalid_argument`); rejects audio flags; `--split` allowed |
+| `.ivf` | range or single frame | Silent VP8 IVF by default; AV1 with `--video-codec av1` | `--video-codec auto|vp8|av1` (vp8 only for `.ivf`; av1 for `.ivf` or `.webm`; other combinations typed `invalid_argument`); rejects audio flags; `--split` allowed |
 | `.hevc` | range or single frame | Silent HEVC Main 8-bit 4:2:0 Annex-B | Rejects audio flags; `--split` allowed (2-32) |
 
 `RenderSummary` includes `format`, `video_codec`, and `audio_codec` alongside
@@ -94,9 +96,10 @@ sample_rate, fuel_used}`; with `--mastering`, `audio.mastering` carries
 `max_gain_reduction_db`, `average_gain_reduction_db`,
 `limiter_max_reduction_db`, `target_reached`, `clipped_samples`, `config`).
 Silent outputs have no audio codec/audio block. `format`/`video_codec` labels
-are `mov`/`prores`, `ogv`/`theora`, `ivf`/`vp8|av1`, `hevc`/`hevc`. For WebM,
-treat the `encoding` block as the authoritative mapping of requested audio
-bitrate/preset/quality to the actual VP9/Opus encoding settings.
+are `mov`/`prores`, `ogv`/`theora`, `ivf`/`vp8|av1`, `webm`/`vp9|av1`,
+`hevc`/`hevc`. For WebM, treat the `encoding` block as the authoritative
+mapping of requested audio bitrate/preset/quality to the actual VP9/AV1 and
+Opus encoding settings.
 
 ### `--dry-run` planning
 
@@ -289,7 +292,8 @@ validates plugin/params/preset/inputs and reports planned/source dims.
 supports at most 4096 frames, 16,777,216 pixels per frame/screen, and 256 MiB
 input/output; alpha is thresholded at 128 and colours are deterministically
 quantized per frame. WebP render output is lossless still (single frame only),
-while WebM uses native VP9 with optional 48 kHz Opus. `.mov` is silent ProRes
+while WebM uses native VP9 by default or AV1 with `--video-codec av1`
+(8-bit 4:2:0 Main profile 0, V_AV1 + av1C) with optional 48 kHz Opus. `.mov` is silent ProRes
 422 HQ, `.ogv` silent Ogg Theora, `.ivf` silent VP8/AV1 (VP8 default,
 `--video-codec av1`), and `.hevc` silent HEVC Annex-B. MP3/FLAC/Ogg audio are
 asset/codec formats; MP4/WebM are the only audio render formats.

@@ -2506,6 +2506,26 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "limits": {"video_quality": "1..=100", "audio_quality": "1..=100", "audio_sample_rate": 48000}
             },
             {
+                "name": "av1-webm",
+                "container_format": "webm",
+                "kind": "video",
+                "extensions": ["webm"],
+                "encode": true,
+                "decode": true,
+                "notes": "Native AV1 WebM without audio via codec webm --video-codec av1, codec av1 <png-dir> <out.webm>, and render .webm --video-codec av1; V_AV1 track with required av1C CodecPrivate derived from the encoded sequence header (marker/version/profile/level/tier/bit-depth/subsampling and optional configOBUs validated). Encode/decode is 8-bit 4:2:0 Main profile 0 non-monochrome (rav1e/rav1d), opaque, exact rational fps, odd dimensions cropped, deterministic; decoder accepts in-band or configOBUs sequence headers. 10/12-bit, other profiles/chroma layouts, monochrome, HDR, multi-track, subtitles, BlockAdditions/lacing/encryption return typed unsupported errors.",
+                "limits": {"video_quality": "1..=100", "max_frames": 100000, "max_side": 16384, "max_pixels_per_frame": 67108864, "max_input_bytes": 536870912, "max_output_bytes": 536870912, "max_elements": 4000000, "max_decoded_bytes": 8589934592u64}
+            },
+            {
+                "name": "av1-opus-webm",
+                "container_format": "webm",
+                "kind": "video",
+                "extensions": ["webm"],
+                "encode": true,
+                "decode": true,
+                "notes": "Native AV1 (V_AV1 track with av1C CodecPrivate) + Opus WebM via codec webm --video-codec av1 --audio or render .webm --video-codec av1 with audio; Opus encode requires 48 kHz mono/stereo PCM and maps audio quality 1..=100 to 24..96 kbps (mono) or 32..160 kbps (stereo). Render maps --audio-bitrate to the nearest Opus quality; same AV1 8-bit 4:2:0 Main profile 0 limits and deterministic mux/demux as av1-webm.",
+                "limits": {"video_quality": "1..=100", "audio_quality": "1..=100", "audio_sample_rate": 48000, "channels": "mono/stereo", "max_input_bytes": 536870912, "max_output_bytes": 536870912}
+            },
+            {
                 "name": "pcm16-wav",
                 "container_format": "wav",
                 "kind": "audio",
@@ -2712,7 +2732,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
         "hardware_acceleration": hardware,
         "notes": [
             "All codec primitives are pure Rust (rav1d AV1 decode isolated FFI adapter only), deterministic, offline-first, and bounded; malformed input returns typed errors.",
-            "Render output format is selected by extension: .png (one frame), .jpg/.jpeg (JPEG still, one frame), .mp4 (H.264 by default or HEVC with --video-codec hevc; AAC-LC, HE-AAC v1 with --audio-codec heaac, or no audio), .webm (VP9/Opus), .mov (silent ProRes 422 HQ), .ogv (silent Ogg Theora), .ivf (silent VP8 by default or AV1 with --video-codec av1), .hevc (silent HEVC Annex-B), .gif (animated, silent, loop forever), .webp (lossless still, one frame).",
+            "Render output format is selected by extension: .png (one frame), .jpg/.jpeg (JPEG still, one frame), .mp4 (H.264 by default or HEVC with --video-codec hevc; AAC-LC, HE-AAC v1 with --audio-codec heaac, or no audio), .webm (VP9 by default or AV1 with --video-codec av1, with optional Opus audio), .mov (silent ProRes 422 HQ), .ogv (silent Ogg Theora), .ivf (silent VP8 by default or AV1 with --video-codec av1), .hevc (silent HEVC Annex-B), .gif (animated, silent, loop forever), .webp (lossless still, one frame).",
             "Multi-frame GIF/WebP image assets store all frames/timing and animate deterministically in image nodes and timeline image clips; Ogg Opus/Vorbis/FLAC audio is accepted in timeline mixing, audio analyze, and asset imports; audio analyze also accepts extended FLAC and HE-AAC ADTS/M4A/MP4 files.",
             "HE-AAC v1 M4A/MP4 uses an explicit hierarchical SBR AudioSpecificConfig (AOT 5) in mp4a/esds and carries decoded encoder priming/flush frames without an edit-list trim; HE-AAC v2/PS and Vorbis >2-channel encoding remain unsupported.",
             "CAF (.caf) provides lpcm integer/float audio; WAV decode accepts IEEE float tag 3, WAVE_FORMAT_EXTENSIBLE (PCM/float GUID, validated channel mask), and RF64/ds64 bounded to 256 MiB; CLI codec convert .wav remains PCM16 and .caf preserves decoded integer PCM bit depth.",
@@ -2872,7 +2892,18 @@ fn dispatch_codec_new_video(
     let destination = session::ensure_within(&record.folder, &output_path)?;
     let extension = path_extension_lower(&destination);
     let expected = kind.output_extension();
-    if extension != expected {
+    let is_av1 = matches!(kind, NewVideoKind::Av1);
+    if is_av1 {
+        if extension != "ivf" && extension != "webm" {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "codec av1 output {} must use the .ivf or .webm extension",
+                    destination.display()
+                ),
+            ));
+        }
+    } else if extension != expected {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!(
@@ -2907,13 +2938,23 @@ fn dispatch_codec_new_video(
         }
         NewVideoKind::Av1 => {
             let quality = quality.unwrap_or(80);
-            ninocut_codec::encode_av1_ivf(
-                &frames,
-                rate.numerator,
-                rate.denominator,
-                quality,
-            )
-            .map_err(codec_error)?
+            if extension == "webm" {
+                ninocut_codec::encode_av1_webm(
+                    &frames,
+                    rate.numerator,
+                    rate.denominator,
+                    quality,
+                )
+                .map_err(codec_error)?
+            } else {
+                ninocut_codec::encode_av1_ivf(
+                    &frames,
+                    rate.numerator,
+                    rate.denominator,
+                    quality,
+                )
+                .map_err(codec_error)?
+            }
         }
         NewVideoKind::Prores => {
             let resolved = resolved_profile.ok_or_else(|| {
@@ -2938,7 +2979,12 @@ fn dispatch_codec_new_video(
             .map_err(codec_error)?
         }
     };
-    write_output_atomically(&destination, &bytes, kind.output_kind())?;
+    let output_kind = if is_av1 && extension == "webm" {
+        "webm"
+    } else {
+        kind.output_kind()
+    };
+    write_output_atomically(&destination, &bytes, output_kind)?;
     let width = frames.first().map(ninocut_codec::Frame::width).unwrap_or(0);
     let height = frames.first().map(ninocut_codec::Frame::height).unwrap_or(0);
     let mut payload = serde_json::json!({
@@ -4113,6 +4159,7 @@ fn dispatch_codec(
             output: output_path,
             fps,
             quality,
+            video_codec,
             audio,
             audio_quality,
         } => {
@@ -4130,8 +4177,8 @@ fn dispatch_codec(
                     ninocut_codec::decode_wav_pcm16(&raw).map_err(codec_error)
                 })
                 .transpose()?;
-            let bytes = match audio_buffer.as_ref() {
-                Some(buffer) => ninocut_codec::encode_vp9_opus_webm(
+            let bytes = match (video_codec.as_str(), audio_buffer.as_ref()) {
+                ("av1", Some(buffer)) => ninocut_codec::encode_av1_opus_webm(
                     &frames,
                     rate.numerator,
                     rate.denominator,
@@ -4140,7 +4187,23 @@ fn dispatch_codec(
                     audio_quality,
                 )
                 .map_err(codec_error)?,
-                None => ninocut_codec::encode_vp9_webm(
+                ("av1", None) => ninocut_codec::encode_av1_webm(
+                    &frames,
+                    rate.numerator,
+                    rate.denominator,
+                    quality,
+                )
+                .map_err(codec_error)?,
+                ("vp9", Some(buffer)) => ninocut_codec::encode_vp9_opus_webm(
+                    &frames,
+                    rate.numerator,
+                    rate.denominator,
+                    quality,
+                    buffer,
+                    audio_quality,
+                )
+                .map_err(codec_error)?,
+                _ => ninocut_codec::encode_vp9_webm(
                     &frames,
                     rate.numerator,
                     rate.denominator,
@@ -4167,7 +4230,7 @@ fn dispatch_codec(
                 "audio": audio.is_some(),
                 "audio_codec": if audio.is_some() { Some("opus") } else { None },
                 "audio_quality": if audio.is_some() { Some(audio_quality) } else { None },
-                "codec": "vp9",
+                "codec": video_codec,
                 "bytes": bytes.len(),
             });
             attach_session(&mut payload, Some(session_id_value));
@@ -4175,8 +4238,9 @@ fn dispatch_codec(
                 output.success("codec.webm", &payload)
             } else {
                 println!(
-                    "wrote {} VP9 frame(s) to {} ({} bytes)",
+                    "wrote {} {} frame(s) to {} ({} bytes)",
                     frames.len(),
+                    video_codec.to_ascii_uppercase(),
                     destination.display(),
                     bytes.len()
                 );
@@ -8865,7 +8929,7 @@ fn resolve_render_plan(
     let requested_video_codec = video_codec.trim().to_ascii_lowercase();
     let resolved_video_codec = match requested_video_codec.as_str() {
         "" | "auto" => format.default_video_codec(),
-        "vp8" | "av1" => {
+        "vp8" => {
             if format != RenderOutputFormat::Ivf {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
@@ -8876,8 +8940,21 @@ fn resolve_render_plan(
                     ),
                 ));
             }
-            if requested_video_codec == "av1" { "av1" } else { "vp8" }
+            "vp8"
         }
+        "av1" => match format {
+            RenderOutputFormat::Ivf | RenderOutputFormat::Webm => "av1",
+            _ => {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "--video-codec `{requested_video_codec}` is only supported for .ivf and .webm output; .{} uses {}",
+                        format.format_name(),
+                        format.default_video_codec()
+                    ),
+                ));
+            }
+        },
         "hevc" => {
             if format != RenderOutputFormat::Mp4 {
                 return Err(ErrorInfo::new(
@@ -8895,7 +8972,7 @@ fn resolve_render_plan(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "unknown --video-codec `{other}`; use auto, vp8, av1, or hevc (vp8/av1 are valid only for .ivf output; hevc only for .mp4 output)"
+                    "unknown --video-codec `{other}`; use auto, vp8, av1, or hevc (vp8 only for .ivf output; av1 for .ivf or .webm; hevc only for .mp4 output)"
                 ),
             ));
         }
@@ -9323,6 +9400,7 @@ fn encode_render_gif_frames(
 fn encode_render_webm(
     frames: &[ninocut_render::Frame],
     frame_rate: FrameRate,
+    video_codec: &str,
     video_quality: u8,
     mux_audio: Option<&Path>,
     effective_audio_bitrate_kbps: Option<u16>,
@@ -9356,23 +9434,45 @@ fn encode_render_webm(
                 channels,
                 effective_audio_bitrate_kbps,
             ));
-            ninocut_codec::encode_vp9_opus_webm(
-                &codec_frames,
-                frame_rate.numerator,
-                frame_rate.denominator,
-                video_quality,
-                &audio_buffer,
-                audio_quality,
-            )
+            if video_codec == "av1" {
+                ninocut_codec::encode_av1_opus_webm(
+                    &codec_frames,
+                    frame_rate.numerator,
+                    frame_rate.denominator,
+                    video_quality,
+                    &audio_buffer,
+                    audio_quality,
+                )
+            } else {
+                ninocut_codec::encode_vp9_opus_webm(
+                    &codec_frames,
+                    frame_rate.numerator,
+                    frame_rate.denominator,
+                    video_quality,
+                    &audio_buffer,
+                    audio_quality,
+                )
+            }
             .map_err(|error| render_codec_error("native WebM export", error))
         }
-        None => ninocut_codec::encode_vp9_webm(
-            &codec_frames,
-            frame_rate.numerator,
-            frame_rate.denominator,
-            video_quality,
-        )
-        .map_err(|error| render_codec_error("native WebM export", error)),
+        None => {
+            if video_codec == "av1" {
+                ninocut_codec::encode_av1_webm(
+                    &codec_frames,
+                    frame_rate.numerator,
+                    frame_rate.denominator,
+                    video_quality,
+                )
+            } else {
+                ninocut_codec::encode_vp9_webm(
+                    &codec_frames,
+                    frame_rate.numerator,
+                    frame_rate.denominator,
+                    video_quality,
+                )
+            }
+            .map_err(|error| render_codec_error("native WebM export", error))
+        }
     }
 }
 
@@ -10005,6 +10105,7 @@ fn render_start(
             let bytes = encode_render_webm(
                 &frames,
                 frame_rate,
+                video_codec,
                 effective_video_quality,
                 mux_audio.as_deref(),
                 effective_audio_bitrate_kbps,
@@ -13910,7 +14011,7 @@ fn load_reference(
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
                     format!(
-                        "reference video {} uses unsupported container `{other:?}`; native references support MP4, MPEG-TS, MJPEG AVI, VP9/Opus WebM/Matroska, ProRes MOV, Ogg Theora, VP8/AV1 IVF, and HEVC Annex-B",
+                        "reference video {} uses unsupported container `{other:?}`; native references support MP4, MPEG-TS, MJPEG AVI, VP9/AV1 WebM/Matroska, ProRes MOV, Ogg Theora, VP8/AV1 IVF, and HEVC Annex-B",
                         path.display()
                     ),
                 ));

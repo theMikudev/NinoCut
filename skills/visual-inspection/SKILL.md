@@ -193,8 +193,9 @@ avi, mov, ogv, ivf, h264, hevc, ts, aiff, aif, aifc, caf, wav, mp3, flac, ogg, o
 and animate on image nodes/timeline clips; CAF lpcm, WAV (including float/extensible/RF64), AIFF/AIFC, MP3/FLAC/Ogg Opus/Vorbis/FLAC as
 timeline/analysis audio; `audio analyze` also accepts extended FLAC and
 HE-AAC ADTS/M4A/MP4. Render outputs can be `.mp4` (H.264/AAC-LC/HE-AAC v1/PCM), `.png` (one
-frame), `.jpg`/`.jpeg` (one JPEG still frame), `.webm` (VP9/Opus or silent
-VP9), `.gif` (animated, silent), or `.webp` (single-frame lossless);
+frame), `.jpg`/`.jpeg` (one JPEG still frame), `.webm` (VP9/Opus default or
+AV1/Opus with `--video-codec av1`, or silent), `.gif` (animated, silent), or
+`.webp` (single-frame lossless);
 `--split N` works for all formats (single-frame PNG/JPEG/WebP fail typed
 frame-count error), `--mastering` works for MP4/WebM with audio. Use
 `render start --dry-run` to validate a plan (`dry_run: true`, `warnings`

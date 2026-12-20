@@ -578,12 +578,12 @@ pub enum CodecCommand {
         quality: u8,
     },
 
-    /// Encode a PNG sequence as an AV1 IVF stream.
+    /// Encode a PNG sequence as an AV1 IVF stream or silent AV1 WebM.
     Av1 {
         /// Directory containing frame-000000.png, ...
         input: PathBuf,
 
-        /// Destination IVF file (must end in .ivf).
+        /// Destination IVF file (.ivf) or silent AV1 WebM file (.webm).
         output: PathBuf,
 
         /// Frame rate as an integer or fraction.
@@ -716,7 +716,7 @@ pub enum CodecCommand {
         audio_bitrate: Option<u32>,
     },
 
-    /// Encode a PNG sequence as a native VP9/Opus WebM.
+    /// Encode a PNG sequence as a native VP9/Opus or AV1/Opus WebM.
     Webm {
         /// Directory containing frame-000000.png, ...
         input: PathBuf,
@@ -728,9 +728,18 @@ pub enum CodecCommand {
         #[arg(long, default_value = "30", value_name = "RATE")]
         fps: String,
 
-        /// Quality 1-100 mapped to VP9 video quality (higher is better).
+        /// Quality 1-100 mapped to VP9 or AV1 video quality (higher is better).
         #[arg(long, default_value_t = 80, value_name = "QUALITY")]
         quality: u8,
+
+        /// Video codec: vp9 (default) or av1 (8-bit 4:2:0 Main with V_AV1 av1C).
+        #[arg(
+            long,
+            default_value = "vp9",
+            value_name = "CODEC",
+            value_parser = clap::builder::PossibleValuesParser::new(["vp9", "av1"])
+        )]
+        video_codec: String,
 
         /// Optional PCM16 WAV soundtrack to encode as native Opus.
         #[arg(long, value_name = "FILE")]
@@ -1410,7 +1419,7 @@ impl SessionCommand {
 pub enum RenderCommand {
     /// Start rendering a project.
     ///
-    /// Output format follows the --output extension: .mp4 (H.264 by default, or HEVC with --video-codec hevc; AAC-LC by default, HE-AAC v1 with --audio-codec heaac, or no audio), .webm (VP9 with Opus audio), .mov (silent ProRes 422 HQ), .ogv (silent Ogg Theora), .ivf (silent VP8 by default or AV1 with --video-codec av1), .hevc (silent HEVC Annex-B), .gif (animated silent GIF, looping forever), .webp (lossless still, one frame), .jpg/.jpeg (JPEG still, one frame), or .png (still, one frame). GIF/WebP/JPEG image assets use their first frame/still when loaded into scenes.
+    /// Output format follows the --output extension: .mp4 (H.264 by default, or HEVC with --video-codec hevc; AAC-LC by default, HE-AAC v1 with --audio-codec heaac, or no audio), .webm (VP9 with optional Opus audio by default, or AV1 with --video-codec av1), .mov (silent ProRes 422 HQ), .ogv (silent Ogg Theora), .ivf (silent VP8 by default or AV1 with --video-codec av1), .hevc (silent HEVC Annex-B), .gif (animated silent GIF, looping forever), .webp (lossless still, one frame), .jpg/.jpeg (JPEG still, one frame), or .png (still, one frame). GIF/WebP/JPEG image assets use their first frame/still when loaded into scenes.
     /// File size expectations: final-quality native H.264 baseline is high-bitrate (1080p60 for 10 seconds can exceed 100 MB). Reduce size with --quality preview/draft, --video-quality 50..70, --encoding-preset web, and --audio-bitrate.
     /// Linear-light opacity: 0.20 linear alpha of white over black encodes to about #7c7c7c (~50% sRGB brightness), not 20%.
     Start {
@@ -1485,7 +1494,7 @@ pub enum RenderCommand {
         #[arg(long, value_name = "1..=100")]
         video_quality: Option<u8>,
 
-        /// Video codec override: auto (default per format), vp8, av1, or hevc; vp8/av1 are valid only for .ivf output, hevc only for .mp4 output.
+        /// Video codec override: auto (default per format), vp8, av1, or hevc; vp8 only for .ivf output, av1 for .ivf or .webm output, hevc only for .mp4 output.
         #[arg(
             long,
             default_value = "auto",

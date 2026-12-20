@@ -311,7 +311,7 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
 - Render formats: `.mp4` (H.264/AAC or PCM), `.png` (one frame), `.jpg`/
   `.jpeg` (one JPEG still frame, silent; `--video-quality` controls JPEG
   quality when given, otherwise resolved encoding default/preset, default 85),
-  `.webm` (VP9/Opus or silent VP9), `.gif` (animated, loop infinite, silent),
+  `.webm` (VP9/Opus default or AV1 with `--video-codec av1`, or silent), `.gif` (animated, loop infinite, silent),
   `.webp` (single frame lossless, silent). `--split N` (2-32) works for all
   formats; single-frame PNG/JPEG/WebP fail typed frame-count error with N>=2.
   PNG/JPEG/WebP/GIF reject audio/normalize/mastering/target-lufs flags.

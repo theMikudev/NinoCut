@@ -28,7 +28,8 @@
 
 use rav1e::prelude::{
     ChromaSampling, ColorDescription, ColorPrimaries, Config, Context, EncoderConfig,
-    EncoderStatus, MatrixCoefficients, PixelRange, Rational, TransferCharacteristics,
+    EncoderStatus, FrameType, MatrixCoefficients, PixelRange, Rational,
+    TransferCharacteristics,
 };
 
 use crate::av1_ffi::{Av1Data, Av1Decoder, Av1Picture, SendOutcome};
@@ -95,16 +96,23 @@ fn drain_pictures(
     Ok(())
 }
 
-/// Encode RGBA frames as an AV1 IVF stream.
-///
-/// `fps_numerator` / `fps_denominator` must be greater than zero and are
-/// preserved exactly in the IVF header. `quality` is validated in 1..=100.
-pub fn encode_av1_ivf(
+/// Encoded AV1 video packets and sequence metadata shared by IVF and WebM
+/// muxers.
+pub(crate) struct Av1EncodedVideo {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) packets: Vec<Vec<u8>>,
+    pub(crate) keyframes: Vec<bool>,
+    pub(crate) sequence: Av1SequenceInfo,
+}
+
+/// Encode RGBA frames into raw AV1 OBU packets.
+pub(crate) fn encode_av1_video(
     frames: &[Frame],
     fps_numerator: u32,
     fps_denominator: u32,
     quality: u8,
-) -> Result<Vec<u8>, CodecError> {
+) -> Result<Av1EncodedVideo, CodecError> {
     let (width, height) = validate_encode_request(
         frames,
         fps_numerator,
@@ -161,6 +169,7 @@ pub fn encode_av1_ivf(
     }
     encoder.flush();
     let mut packets: Vec<Vec<u8>> = Vec::with_capacity(frames.len());
+    let mut keyframes: Vec<bool> = Vec::with_capacity(frames.len());
     let mut total_payload_bytes = 0u64;
     let max_iterations = frames.len().saturating_mul(4).saturating_add(16);
     let mut iterations = 0usize;
@@ -188,6 +197,7 @@ pub fn encode_av1_ivf(
                         "encoded AV1 stream exceeds the native 512 MiB size budget".to_string(),
                     ));
                 }
+                keyframes.push(packet.frame_type == FrameType::KEY);
                 packets.push(packet.data);
             }
             Err(EncoderStatus::Encoded) => continue,
@@ -211,33 +221,100 @@ pub fn encode_av1_ivf(
             frames.len()
         )));
     }
-    let packet_refs: Vec<&[u8]> = packets.iter().map(Vec::as_slice).collect();
-    write_ivf(
-        IVF_FOURCC_AV1,
+    if keyframes.first() != Some(&true) {
+        return Err(CodecError::Encode(
+            "AV1 encoder did not emit a keyframe first".to_string(),
+        ));
+    }
+    let mut sequence: Option<Av1SequenceInfo> = None;
+    for packet in &packets {
+        let info = inspect_obu_stream(packet).map_err(|error| {
+            CodecError::Encode(format!("AV1 encoder emitted an invalid OBU stream: {error}"))
+        })?;
+        if info.sequence_header_count == 0 {
+            continue;
+        }
+        if info.sequence_header_count > 1 {
+            return Err(CodecError::Encode(
+                "AV1 encoder emitted multiple sequence header OBUs in one packet".to_string(),
+            ));
+        }
+        let Some(payload) = info.sequence_header else {
+            continue;
+        };
+        let parsed = parse_sequence_header(payload).ok_or_else(|| {
+            CodecError::Encode("AV1 encoder emitted an unsupported sequence header".to_string())
+        })?;
+        sequence = Some(parsed);
+        break;
+    }
+    let sequence = sequence.ok_or_else(|| {
+        CodecError::Encode("AV1 encoder emitted no sequence header OBU".to_string())
+    })?;
+    if sequence.width != padded_width as u32
+        || sequence.height != padded_height as u32
+        || sequence.profile != 0
+        || sequence.high_bitdepth
+        || sequence.twelve_bit
+        || sequence.monochrome
+        || !sequence.subsampling_x
+        || !sequence.subsampling_y
+        || sequence.full_range
+        || (sequence.level_idx_0 > 23 && sequence.level_idx_0 != 31)
+    {
+        return Err(CodecError::Encode(
+            "AV1 encoder sequence header does not match 8-bit 4:2:0 limited Main-profile output"
+                .to_string(),
+        ));
+    }
+    Ok(Av1EncodedVideo {
         width,
         height,
+        packets,
+        keyframes,
+        sequence,
+    })
+}
+
+/// Encode RGBA frames as an AV1 IVF stream.
+///
+/// `fps_numerator` / `fps_denominator` must be greater than zero and are
+/// preserved exactly in the IVF header. `quality` is validated in 1..=100.
+pub fn encode_av1_ivf(
+    frames: &[Frame],
+    fps_numerator: u32,
+    fps_denominator: u32,
+    quality: u8,
+) -> Result<Vec<u8>, CodecError> {
+    let video = encode_av1_video(frames, fps_numerator, fps_denominator, quality)?;
+    let packet_refs: Vec<&[u8]> = video.packets.iter().map(Vec::as_slice).collect();
+    write_ivf(
+        IVF_FOURCC_AV1,
+        video.width,
+        video.height,
         fps_numerator,
         fps_denominator,
         &packet_refs,
     )
 }
 
-/// Decode an AV1 IVF stream to RGBA frames at the IVF header's visible size.
-pub fn decode_av1_ivf(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
-    let file = parse_ivf(bytes, IVF_FOURCC_AV1)?;
-    if file.frames.is_empty() {
+/// Decode raw AV1 OBU packets into RGBA frames cropped to the visible size.
+pub(crate) fn decode_av1_packets(
+    packets: &[&[u8]],
+    width: u32,
+    height: u32,
+) -> Result<Vec<Frame>, CodecError> {
+    if packets.is_empty() {
         return Err(CodecError::Decode(
-            "AV1 IVF stream contains no frames".to_string(),
+            "AV1 stream contains no frames".to_string(),
         ));
     }
-    let width = file.header.width;
-    let height = file.header.height;
     let mut decoder = Av1Decoder::new()?;
     let mut frames = Vec::new();
     let mut expected_dims: Option<(u32, u32)> = None;
     let mut total_output_bytes = 0u64;
-    for packet in &file.frames {
-        let mut data = Av1Data::from_bytes(packet.data)?;
+    for packet in packets {
+        let mut data = Av1Data::from_bytes(packet)?;
         let mut retries = 0usize;
         loop {
             retries = retries.saturating_add(1);
@@ -285,6 +362,18 @@ pub fn decode_av1_ivf(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
         ));
     }
     Ok(frames)
+}
+
+/// Decode an AV1 IVF stream to RGBA frames at the IVF header's visible size.
+pub fn decode_av1_ivf(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
+    let file = parse_ivf(bytes, IVF_FOURCC_AV1)?;
+    if file.frames.is_empty() {
+        return Err(CodecError::Decode(
+            "AV1 IVF stream contains no frames".to_string(),
+        ));
+    }
+    let packets: Vec<&[u8]> = file.frames.iter().map(|frame| frame.data).collect();
+    decode_av1_packets(&packets, file.header.width, file.header.height)
 }
 
 /// Parsed fields from an AV1 reduced still-picture Sequence Header OBU.
@@ -337,16 +426,14 @@ pub(crate) struct ObuStreamInfo<'a> {
     pub(crate) sequence_header_count: usize,
 }
 
-/// Walk an AV1 OBU stream with strict framing checks.
-pub(crate) fn inspect_obu_stream(data: &[u8]) -> Result<ObuStreamInfo<'_>, CodecError> {
+fn walk_obu_stream<'a>(
+    data: &'a [u8],
+    mut visit: impl FnMut(u8, &'a [u8]) -> Result<(), CodecError>,
+) -> Result<(), CodecError> {
     if data.is_empty() {
-        return Err(CodecError::Decode(
-            "AV1 OBU stream is empty".to_string(),
-        ));
+        return Err(CodecError::Decode("AV1 OBU stream is empty".to_string()));
     }
     let mut position = 0usize;
-    let mut sequence_header: Option<&[u8]> = None;
-    let mut sequence_header_count = 0usize;
     while position < data.len() {
         let header = data[position];
         position += 1;
@@ -414,18 +501,58 @@ pub(crate) fn inspect_obu_stream(data: &[u8]) -> Result<ObuStreamInfo<'_>, Codec
             ));
         }
         let payload = &data[position..end];
+        visit(obu_type, payload)?;
+        position = end;
+    }
+    Ok(())
+}
+
+/// Walk an AV1 OBU stream with strict framing checks.
+pub(crate) fn inspect_obu_stream(data: &[u8]) -> Result<ObuStreamInfo<'_>, CodecError> {
+    let mut sequence_header: Option<&[u8]> = None;
+    let mut sequence_header_count = 0usize;
+    walk_obu_stream(data, |obu_type, payload| {
         if obu_type == 1 {
             sequence_header_count = sequence_header_count.saturating_add(1);
             if sequence_header.is_none() {
                 sequence_header = Some(payload);
             }
         }
-        position = end;
-    }
+        Ok(())
+    })?;
     Ok(ObuStreamInfo {
         sequence_header,
         sequence_header_count,
     })
+}
+
+/// Validate AV1CodecConfigurationRecord configOBUs and return the sequence
+/// header payload when one is present.
+pub(crate) fn validate_config_obus(data: &[u8]) -> Result<Option<&[u8]>, CodecError> {
+    if data.is_empty() {
+        return Ok(None);
+    }
+    let mut sequence_header: Option<&[u8]> = None;
+    walk_obu_stream(data, |obu_type, payload| {
+        match obu_type {
+            1 => {
+                if sequence_header.is_some() {
+                    return Err(CodecError::Decode(
+                        "AV1 configOBUs contain multiple sequence header OBUs".to_string(),
+                    ));
+                }
+                sequence_header = Some(payload);
+            }
+            5 | 15 => {}
+            other => {
+                return Err(CodecError::Unsupported(format!(
+                    "AV1 configOBUs OBU type {other} is not allowed"
+                )));
+            }
+        }
+        Ok(())
+    })?;
+    Ok(sequence_header)
 }
 
 struct BitReader<'a> {
@@ -459,17 +586,105 @@ impl<'a> BitReader<'a> {
         }
         Some(value)
     }
+
+    fn skip_uvlc(&mut self) -> Option<()> {
+        let mut leading_zeros = 0u32;
+        loop {
+            if self.read_bits(1)? == 1 {
+                break;
+            }
+            leading_zeros += 1;
+            if leading_zeros > 31 {
+                return None;
+            }
+        }
+        if leading_zeros > 0 {
+            self.read_bits(leading_zeros)?;
+        }
+        Some(())
+    }
+}
+
+/// Parse an AV1 Sequence Header OBU payload (reduced or full) into the
+/// fields needed for av1C configuration and validation.
+pub(crate) fn parse_sequence_header(payload: &[u8]) -> Option<Av1SequenceInfo> {
+    parse_sequence_header_impl(payload, false)
 }
 
 fn parse_reduced_sequence_header(payload: &[u8]) -> Option<Av1SequenceInfo> {
+    parse_sequence_header_impl(payload, true)
+}
+
+fn parse_sequence_header_impl(
+    payload: &[u8],
+    require_reduced_still: bool,
+) -> Option<Av1SequenceInfo> {
     let mut reader = BitReader::new(payload);
     let profile = reader.read_bits(3)? as u8;
-    let still_picture = reader.read_bits(1)?;
-    let reduced_still_picture_header = reader.read_bits(1)?;
-    if still_picture != 1 || reduced_still_picture_header != 1 {
+    if profile > 2 {
         return None;
     }
-    let level_idx_0 = reader.read_bits(5)? as u8;
+    let still_picture = reader.read_bits(1)? != 0;
+    let reduced = reader.read_bits(1)? != 0;
+    if require_reduced_still && (!still_picture || !reduced) {
+        return None;
+    }
+    if reduced && !still_picture {
+        return None;
+    }
+    let mut level_idx_0 = 0u8;
+    let mut tier_0 = 0u8;
+    if reduced {
+        level_idx_0 = reader.read_bits(5)? as u8;
+    } else {
+        let timing_info_present = reader.read_bits(1)? != 0;
+        let mut decoder_model_info_present = false;
+        let mut buffer_delay_length_minus_1 = 0u32;
+        if timing_info_present {
+            reader.read_bits(32)?;
+            reader.read_bits(32)?;
+            let equal_picture_interval = reader.read_bits(1)? != 0;
+            if equal_picture_interval {
+                reader.skip_uvlc()?;
+            }
+            decoder_model_info_present = reader.read_bits(1)? != 0;
+            if decoder_model_info_present {
+                buffer_delay_length_minus_1 = reader.read_bits(5)?;
+                reader.read_bits(32)?;
+                reader.read_bits(5)?;
+                reader.read_bits(5)?;
+            }
+        }
+        let initial_display_delay_present = reader.read_bits(1)? != 0;
+        let operating_points_cnt_minus_1 = reader.read_bits(5)?;
+        for index in 0..=operating_points_cnt_minus_1 {
+            reader.read_bits(12)?;
+            let seq_level_idx = reader.read_bits(5)? as u8;
+            let seq_tier = if seq_level_idx > 7 {
+                reader.read_bits(1)? as u8
+            } else {
+                0
+            };
+            if index == 0 {
+                level_idx_0 = seq_level_idx;
+                tier_0 = seq_tier;
+            }
+            if decoder_model_info_present {
+                let present = reader.read_bits(1)? != 0;
+                if present {
+                    let delay_bits = buffer_delay_length_minus_1.checked_add(1)?;
+                    reader.read_bits(delay_bits)?;
+                    reader.read_bits(delay_bits)?;
+                    reader.read_bits(1)?;
+                }
+            }
+            if initial_display_delay_present {
+                if reader.read_bits(1)? != 0 {
+                    reader.read_bits(4)?;
+                }
+            }
+        }
+    }
     let width_bits = reader.read_bits(4)? + 1;
     let height_bits = reader.read_bits(4)? + 1;
     let width = reader.read_bits(width_bits)? + 1;
@@ -477,12 +692,49 @@ fn parse_reduced_sequence_header(payload: &[u8]) -> Option<Av1SequenceInfo> {
     if width > u32::from(u16::MAX) || height > u32::from(u16::MAX) {
         return None;
     }
-    // use_128x128_superblock, enable_filter_intra, enable_intra_edge_filter,
-    // enable_superres, enable_cdef, enable_restoration (reduced header skips
-    // inter and screen-content tool flags).
-    for _ in 0..6 {
-        reader.read_bits(1)?;
+    if !reduced {
+        let frame_id_numbers_present = reader.read_bits(1)? != 0;
+        if frame_id_numbers_present {
+            reader.read_bits(4)?;
+            reader.read_bits(3)?;
+        }
     }
+    // use_128x128_superblock, enable_filter_intra, enable_intra_edge_filter.
+    reader.read_bits(1)?;
+    reader.read_bits(1)?;
+    reader.read_bits(1)?;
+    if !reduced {
+        // enable_interintra_compound, enable_masked_compound,
+        // enable_warped_motion, enable_dual_filter.
+        reader.read_bits(1)?;
+        reader.read_bits(1)?;
+        reader.read_bits(1)?;
+        reader.read_bits(1)?;
+        let enable_order_hint = reader.read_bits(1)? != 0;
+        if enable_order_hint {
+            reader.read_bits(1)?;
+            reader.read_bits(1)?;
+        }
+        let seq_choose_screen_content_tools = reader.read_bits(1)? != 0;
+        let seq_force_screen_content_tools = if seq_choose_screen_content_tools {
+            2
+        } else {
+            reader.read_bits(1)?
+        };
+        if seq_force_screen_content_tools > 0 {
+            let seq_choose_integer_mv = reader.read_bits(1)? != 0;
+            if !seq_choose_integer_mv {
+                reader.read_bits(1)?;
+            }
+        }
+        if enable_order_hint {
+            reader.read_bits(3)?;
+        }
+    }
+    // enable_superres, enable_cdef, enable_restoration.
+    reader.read_bits(1)?;
+    reader.read_bits(1)?;
+    reader.read_bits(1)?;
     let high_bitdepth = reader.read_bits(1)? != 0;
     let twelve_bit = if profile == 2 && high_bitdepth {
         reader.read_bits(1)? != 0
@@ -505,42 +757,46 @@ fn parse_reduced_sequence_header(payload: &[u8]) -> Option<Av1SequenceInfo> {
         (2, 2, 2)
     };
     let srgb_triple = primaries == 1 && transfer == 13 && matrix == 0;
-    let full_range = if monochrome || !srgb_triple {
-        reader.read_bits(1)? != 0
+    let (full_range, subsampling_x, subsampling_y, chroma_sample_position) = if monochrome {
+        let color_range = reader.read_bits(1)? != 0;
+        (color_range, true, true, 0)
     } else {
-        true
-    };
-    let (subsampling_x, subsampling_y, chroma_sample_position) = if monochrome {
-        (true, true, 0)
-    } else {
-        let (subsampling_x, subsampling_y) = if srgb_triple {
-            (false, false)
-        } else if profile == 0 {
-            (true, true)
-        } else if profile == 1 {
-            (false, false)
-        } else if high_bitdepth && twelve_bit {
-            let sx = reader.read_bits(1)? != 0;
-            let sy = if sx { reader.read_bits(1)? != 0 } else { false };
-            (sx, sy)
-        } else if profile == 2 {
-            (true, false)
+        let (full_range, subsampling_x, subsampling_y, chroma_sample_position) = if srgb_triple
+        {
+            (true, false, false, 0)
         } else {
-            return None;
-        };
-        let chroma_sample_position = if subsampling_x && subsampling_y {
-            reader.read_bits(2)? as u8
-        } else {
-            0
+            let color_range = reader.read_bits(1)? != 0;
+            let (subsampling_x, subsampling_y) = if profile == 0 {
+                (true, true)
+            } else if profile == 1 {
+                (false, false)
+            } else if high_bitdepth && twelve_bit {
+                let sx = reader.read_bits(1)? != 0;
+                let sy = if sx { reader.read_bits(1)? != 0 } else { false };
+                (sx, sy)
+            } else {
+                (true, false)
+            };
+            let chroma_sample_position = if subsampling_x && subsampling_y {
+                reader.read_bits(2)? as u8
+            } else {
+                0
+            };
+            (
+                color_range,
+                subsampling_x,
+                subsampling_y,
+                chroma_sample_position,
+            )
         };
         // separate_uv_delta_q is written for every non-monochrome colour config.
         reader.read_bits(1)?;
-        (subsampling_x, subsampling_y, chroma_sample_position)
+        (full_range, subsampling_x, subsampling_y, chroma_sample_position)
     };
     Some(Av1SequenceInfo {
         profile,
         level_idx_0,
-        tier_0: 0,
+        tier_0,
         high_bitdepth,
         twelve_bit,
         monochrome,

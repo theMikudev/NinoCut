@@ -153,7 +153,7 @@ quickstart/template `sdk/README.md` and `sdk/template/`.
   render, capture, inspect, checkpoint, all codec commands except global `codec
   capabilities` (`codec jpeg`, `codec ogg`, `codec convert`, `codec gif`,
   `codec webp`, `codec mp3`, `codec flac`, `codec probe`, `codec frames`,
-  `codec h264`, `codec webm`, `codec mp4`, `codec avi`, `codec apng`), audio
+  `codec h264`, `codec webm` (`--video-codec vp9|av1`), `codec mp4`, `codec avi`, `codec apng`), audio
   synth/analyze/compose/master/effect, and AI output commands require an
   active `--session-id <ID>`.
 
@@ -431,7 +431,7 @@ session. Payload: `input`, `output`, `plugin_id`, `media:"audio"`, `format`,
 
 M28 render formats: extension selects `.mp4` (H.264/AAC or PCM), `.png`
 (single frame), `.jpg`/`.jpeg` (single JPEG still frame, silent), `.webm`
-(VP9/Opus or silent VP9), `.gif` (animated, silent), `.webp` (single-frame
+(VP9/Opus default or AV1 with `--video-codec av1`, or silent), `.gif` (animated, silent), `.webp` (single-frame
 lossless, silent), `.mov` (silent ProRes 422 HQ), `.ogv` (silent Ogg Theora),
 `.ivf` (silent VP8 by default; `--video-codec av1` selects AV1), or `.hevc`
 (silent HEVC Annex-B). `--video-codec auto|vp8|av1` (vp8/av1 only for `.ivf`);
