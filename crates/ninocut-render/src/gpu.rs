@@ -2697,7 +2697,7 @@ mod tests {
 
     #[test]
     fn uniform_matches_the_wgsl_layout() {
-        assert_eq!(std::mem::size_of::<ShaderUniform>(), 272);
+        assert_eq!(std::mem::size_of::<ShaderUniform>(), 304);
         assert_eq!(box_radius_gpu(0.0), 0);
         assert_eq!(box_radius_gpu(f32::NAN), 0);
         assert_eq!(box_radius_gpu(1.0e30), 64);
