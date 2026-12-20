@@ -76,8 +76,8 @@ const KHR_DF_CHANNEL_ALPHA: u8 = 15;
 const KTX2_ENCODE_SAMPLES: usize = 4;
 const KTX2_ENCODE_DFD_BLOCK_BYTES: usize = 24 + 16 * KTX2_ENCODE_SAMPLES;
 const KTX2_ENCODE_DFD_BYTES: usize = 4 + KTX2_ENCODE_DFD_BLOCK_BYTES;
-const KTX2_ENCODE_LEVEL_OFFSET: usize =
-    KTX2_HEADER_BYTES + KTX2_LEVEL_INDEX_ENTRY_BYTES + KTX2_ENCODE_DFD_BYTES;
+const KTX2_ENCODE_DFD_OFFSET: usize = KTX2_HEADER_BYTES + KTX2_LEVEL_INDEX_ENTRY_BYTES;
+const KTX2_ENCODE_LEVEL_OFFSET: usize = KTX2_ENCODE_DFD_OFFSET + KTX2_ENCODE_DFD_BYTES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ktx2Layout {
@@ -934,7 +934,7 @@ pub fn encode_ktx2(frame: &Frame) -> Result<Vec<u8>, CodecError> {
     push_u32_le(&mut bytes, 1); // faceCount
     push_u32_le(&mut bytes, 1); // levelCount
     push_u32_le(&mut bytes, 0); // supercompressionScheme
-    push_u32_le(&mut bytes, KTX2_ENCODE_LEVEL_OFFSET as u32); // dfdByteOffset
+    push_u32_le(&mut bytes, KTX2_ENCODE_DFD_OFFSET as u32); // dfdByteOffset
     push_u32_le(&mut bytes, KTX2_ENCODE_DFD_BYTES as u32); // dfdByteLength
     push_u32_le(&mut bytes, 0); // kvdByteOffset
     push_u32_le(&mut bytes, 0); // kvdByteLength

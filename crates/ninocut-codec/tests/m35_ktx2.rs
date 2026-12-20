@@ -148,7 +148,7 @@ fn build_dfd(spec: &FormatSpec) -> Vec<u8> {
     push_u32(&mut dfd, 0);
     for (byte_index, channel) in spec.channels.iter().enumerate() {
         let channel_byte = if *channel == 15 && spec.srgb {
-            channel | 0x10
+            *channel | 0x10
         } else {
             *channel
         };
@@ -699,7 +699,7 @@ fn ktx2_rejects_unsupported_features_and_oversized_dimensions() {
 
     let mut bytes = valid.clone();
     put_u32(&mut bytes, OFF_VK_FORMAT, 0);
-    expect_unsupported(decode_ktx2(&bytes), "vkformat_undefined");
+    expect_unsupported(decode_ktx2(&bytes), "vkformat 0");
     let mut bytes = valid.clone();
     put_u32(&mut bytes, OFF_VK_FORMAT, 98);
     expect_unsupported(decode_ktx2(&bytes), "vkformat 98 is not supported");
