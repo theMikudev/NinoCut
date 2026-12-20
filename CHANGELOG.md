@@ -9,6 +9,24 @@ may contain breaking changes.
 
 ### Added
 
+- **M35 HEIF/HEIC still images:** pure-Rust bounded HEIF/HEIC ISO BMFF
+  decode/encode using existing AVIF helpers, MP4 hvcC parser and HEVC codec
+  path (no new dependencies): ftyp heic/heix/hevc/hevx/mif1/msf1,
+  meta/hdlr pict/pitm/iinf/infe v2-3/iprp/ipco/ipma/iloc v0-2/mdat; primary
+  hvc1/hev1 item with ispe/hvcC/pixi/optional colr nclx; reconstructs Annex-B
+  from hvcC + length-prefixed item NALs and decodes one still picture (8-bit
+  4:2:0 Main, BT.709/BT.601 limited/full, default BT.709 limited);
+  deterministic opaque HEVC still encode (quality 1..=100, CLI default 80)
+  with ispe/hvcC via build_hvcc/pixi 3x8/BT.709 limited colr; bounds 16,384
+  side, 64 Mi pixels, 256 MiB input/output; typed unsupported for alpha
+  auxiliary items/non-opaque alpha encode, moov/moof/avis sequences,
+  grid/overlay/derived items, 10-bit/HDR/multilayer, other chroma, ICC/prof/
+  rICC, unknown essential properties, external data refs and idat; probe
+  container/format `heif`, image_bits_per_channel 8, video_pixel_format
+  yuv420p; CLI `codec convert` HEIC/HEIF source/target, `codec frames` one
+  still (rejects --audio), probe/capabilities `heif`; engine `.heic`/`.heif`
+  still assets (`image_heic`/`image_heif`); README/docs/skills/tests. Branch CI
+  50686894263 Linux+Windows green.
 - **M35 Matroska/MKV container:** pure-Rust deterministic EBML Matroska
   (`DocType matroska`) mux/demux with no new dependencies: Info/Tracks/Clusters
   SimpleBlock/BlockGroup (DiscardPadding final Opus block only, no lacing),

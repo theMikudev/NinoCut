@@ -1512,7 +1512,14 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   ICNS implemented** (PNG/legacy entries, deterministic selection, PNG ICNS
   encode 16..1024; branch CI 50460441939), **AVIF still images implemented**
   (branch CI 50500625038; 8-bit 4:2:0 + I400 alpha, BT.709/601, rav1e still
-  encode, no new deps; `avis`/HEIF/HEIC/10-bit remain), **16-bit/HDR PNG
+  encode, no new deps; `avis`/10-bit remain), **HEIF/HEIC still images
+  implemented** (branch CI 50686894263; bounded HEIC/HEIF ISO BMFF primary
+  hvc1/hev1 + hvcC + ispe/pixi/colr decode via existing HEVC decoder, 8-bit
+  4:2:0 Main BT.709/601 limited/full, deterministic opaque HEVC encode with
+  hvcC/ispe/pixi/colr quality 1..=100, probe heif, CLI convert/probe/frames/
+  capabilities, engine image_heic/image_heif assets; alpha auxiliary encode/
+  decode, sequences/avis, grid/derived, 10-bit/HDR/multilayer/ICC unsupported,
+  256 MiB/16,384 side/64 Mi px bounds, tests/docs), **16-bit/HDR PNG
   implemented** (branch CI 50625386499; `decode_png16`/`encode_png16`,
   `decode_png_hdr`/`encode_png_hdr` linear sRGB EOTF/OETF + clip/no
   tone-map, 16-bit gray/GA/RGB/RGBA non-interlaced+Adam7, probe
@@ -1531,8 +1538,8 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   `image_vk_format`/`image_type_size`/`image_mip_levels`/
   `video_bits_per_pixel`, CLI convert/probe/frames/capabilities, engine
   `.ktx2` still assets; BasisLZ/Zstd/ZLIB/vendor supercompression, arrays/
-  cubemaps/3D/1D/premultiplied unsupported, bounded tests/docs), HEIF/HEIC,
-  JPEG HDR or 16-bit variants.
+  cubemaps/3D/1D/premultiplied unsupported, bounded tests/docs), **HEIF/HEIC
+  implemented** (branch CI 50686894263), JPEG HDR or 16-bit variants.
 - Existing documented codec limits remain (HEVC Main 8-bit, AV1/VP8 8-bit
   4:2:0, alpha rules, hardware-only Windows MF H.264/HEVC; AV1/VP9/audio
   hardware not wired).
@@ -1577,7 +1584,8 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
    extensible (branch CI 50445818264), Radiance HDR + ICNS images (branch CI
    50460441939), AVIF still images (branch CI 50500625038); probe/CLI/asset/
    render support and tests included.
-2. AVIF/HEIF HDR and animation image support, **16-bit/HDR PNG implemented**
+2. AVIF/HEIF HDR and animation image support (**HEIF/HEIC still implemented**,
+   branch CI 50686894263), **16-bit/HDR PNG implemented**
    (branch CI 50625386499), **DDS implemented** (branch CI 50630590818),
    JPEG 16-bit; **KTX2 implemented** (branch CI 50642913274);
    **Ogg FLAC container implemented** (branch CI 50561199493); **FLAC-in-MP4/
