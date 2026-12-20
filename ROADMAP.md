@@ -1455,7 +1455,12 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   mux/demux, rav1e/rav1d 8-bit 4:2:0 Main, probe `webm`/`video_codec: av1`,
   CLI `codec webm --video-codec av1`, `codec av1 ... .webm`, `codec frames`/
   convert/render `.webm --video-codec av1`, assets/capabilities/tests/docs;
-  no 10-bit/4:2:2/4:4:4/alpha/multi-track/encryption), AV1 in MP4/Matroska,
+  no 10-bit/4:2:2/4:4:4/alpha/multi-track/encryption), **AV1 in MP4
+  implemented** (branch CI 50612174101; `av01`+`av1C`/`colr` mux/demux,
+  AV1+AAC-LC/HE-AAC v1/PCM16 audio, `codec av1 ... .mp4`, render `.mp4
+  --video-codec av1`, probe/frames/convert/assets/capabilities, strict
+  validation; 8-bit 4:2:0 Main, no Opus-in-MP4/edit lists/fragmented MP4),
+  AV1 in Matroska,
   VP9/AV1/H.264/HEVC in full
   Matroska/MKV beyond the WebM subset, MPEG-TS, FLV, MXF, raw H.264 Annex-B
   I/O, MPEG-2 / MPEG-4 Part 2 (DivX/Xvid) / VC-1, DNxHD/DNxHR, multi-track/
@@ -1546,8 +1551,9 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
    HE-AAC ADTS 188-byte TS mux/demux, probe label `mpegts`, CLI/`.ts` assets;
    `.m2ts` and PCM-in-TS remain unsupported); remaining: MPEG-2 video, MPEG-4
    Part 2, full MKV (H.264/HEVC/AV1/VP9/AAC/FLAC), MXF/DNx; **AV1 in WebM
-   implemented** (branch CI 50599860147), remaining AV1/VP9 container
-   coverage (MP4/Matroska); remaining audio profiles and hardware
+   implemented** (branch CI 50599860147), **AV1 in MP4 implemented** (branch
+   CI 50612174101), remaining AV1/VP9 container coverage (Matroska); remaining
+   audio profiles and hardware
    expansions.
 - Each phase keeps deterministic encode/decode bounds, typed errors, probe
   metadata, JSON CLI envelopes, docs/schemas/skills, and Windows+Linux CI.

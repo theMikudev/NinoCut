@@ -9,6 +9,23 @@ may contain breaking changes.
 
 ### Added
 
+- **M35 AV1 in MP4:** pure-Rust deterministic ISO BMFF AV1 mux/demux using
+  existing rav1e/rav1d codecs and MP4 machinery, no new dependencies: `isom`/
+  `mp42` ftyp, `av01` sample entry + validated `av1C` derived from sequence
+  header, BT.709 limited `colr` nclx, one OBU sample/frame with stts/stss/
+  stsz/stsc/stco, optional PCM16/AAC-LC/HE-AAC v1 audio; APIs `encode_av1_mp4`,
+  `encode_av1_aac_mp4`, `encode_av1_aac_mp4_with_bitrate`,
+  `encode_av1_heaac_mp4`, `extract_av1_mp4_config`; strict decode validates
+  av1C/reserved/configOBUs/sequence-header/tables/framed OBUs and rejects
+  encrypted/fragmented/HDR/10-12-bit/unsupported profiles/multi-track/malformed
+  input; `decode_native_mp4`/probe handle `av01`; CLI `codec av1 <frames>
+  <.mp4|.webm|.ivf>` with audio flags for MP4, `codec probe`/`frames`/audio
+  extraction/`convert`, engine/timeline `.mp4` assets, `render .mp4
+  --video-codec av1` (AAC/HE-AAC audio), capabilities `av1-mp4`; tests and
+  docs/skills updated. Branch CI 50612174101 Linux+Windows green. Limits: 8-bit
+  4:2:0 Main profile 0 non-monochrome, no Opus-in-MP4, no edit lists or
+  fragmented MP4, bounds 1 GiB bitstream / 512 MiB AV1 encode / 8 GiB decoded
+  RGBA; `codec mp4` remains MJPEG and `codec convert` image/audio only.
 - **M35 AV1 in WebM:** pure-Rust deterministic WebM mux/demux for `V_AV1`
   video (silent or + Opus audio) using existing rav1e/rav1d codec adapters and
   EBML machinery, no new dependencies: validated `av1C` CodecPrivate (marker/
