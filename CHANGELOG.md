@@ -9,6 +9,21 @@ may contain breaking changes.
 
 ### Added
 
+- **M35 FLAC-in-MP4/M4A:** pure-Rust deterministic ISO BMFF mux/demux using
+  existing native FLAC codec and bounded MP4 machinery (no new dependencies):
+  `fLaC` audio sample entry + version-0 `dfLa` box with STREAMINFO (and
+  bounded metadata blocks), one FLAC frame per sample, `stsc`/`stco`/`stsz`/
+  `stts`, strict box/entry/dfLa/frame CRC-8/CRC-16/STREAMINFO/sample-table
+  validation; public `encode_flac_m4a`/`encode_flac_mp4` (+ extended) and
+  `decode_flac_m4a`/`decode_flac_mp4` (+ extended), `codec probe` MediaInfo
+  container `mp4`/`audio_codec: flac`/`audio_bits_per_sample`, `codec convert
+  --codec flac` `.m4a`/`.mp4`, `codec flac` WAV<->`.flac`/`.m4a`/`.mp4`,
+  `decode_m4a`/`decode_native_mp4` fLaC track routing, audio analyze/master/
+  effect and timeline/asset `.m4a` support, capabilities `flac-mp4`;
+  docs/skills updated. Branch CI 50586598327 Linux+Windows green. Limits:
+  audio-only mux (external MP4 fLaC tracks decode), no gapless edit lists or
+  cover-art semantics, 256 MiB FLAC/PCM bound 32M samples, 1M MP4 samples,
+  4096 dfLa metadata blocks; `codec frames` requires a video track.
 - **Text italic/oblique style (issue #21):** additive optional `TextStyle`
   `font_style: normal|italic|oblique` (default normal omitted from JSON/hash),
   CLI `--font-style` on `node create/update` and `text measure`, capabilities

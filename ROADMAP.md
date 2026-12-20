@@ -1464,8 +1464,14 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   1-8ch 8-192 kHz extended, deterministic serial/granule/CRC, probe
   `ogg`/`audio_codec: flac`, CLI `codec ogg --codec flac`, `.ogg`/`.oga`
   decode/convert/assets, bounded tests; no cover-art/application semantics),
-  ALAC in M4A, AC-3/E-AC-3,
-  DTS, WavPack, FLAC-in-MP4, Speex, Opus/FLAC in additional
+  **FLAC-in-MP4/M4A implemented** (branch CI 50586598327; deterministic ISO
+  BMFF mux/demux `fLaC` sample entry + `dfLa` STREAMINFO, PCM16/extended
+  8-32-bit 1-8ch 8-192kHz, probe MediaInfo `audio_codec: flac` +
+  `audio_bits_per_sample`, `codec convert --codec flac` `.m4a`/`.mp4`,
+  `codec flac` WAV<->`.flac`/`.m4a`/`.mp4`, timeline/asset `.m4a` audio,
+  bounded tests; audio-only mux, external fLaC track decode, no edit lists/
+  cover-art semantics), ALAC in M4A, AC-3/E-AC-3,
+  DTS, WavPack, Speex, Opus/FLAC in additional
   containers, Vorbis >2-channel encode, HE-AAC v2/PS.
 - Image/HDR codecs for compositing: **OpenEXR and TIFF implemented**
   (pure-Rust `tiff` 0.11.3 MIT first-page 8-bit/RGB/RGBA + uncompressed
@@ -1526,7 +1532,8 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
    50460441939), AVIF still images (branch CI 50500625038); probe/CLI/asset/
    render support and tests included.
 2. AVIF/HEIF HDR and animation image support, PNG/JPEG HDR/16-bit, KTX2/DDS;
-   **Ogg FLAC container implemented** (branch CI 50561199493); remaining
+   **Ogg FLAC container implemented** (branch CI 50561199493); **FLAC-in-MP4/
+   M4A implemented** (branch CI 50586598327); remaining
    ALAC/AC-3 containers (codec crates with license checks and CI-generated
    lockfiles).
 3. **MPEG-TS implemented** (branch CI 50487473299; H.264/HEVC + AAC-LC/
