@@ -36,7 +36,9 @@
 //! uncompressed f32 RGBA encode), AVIF still images (own bounded ISO BMFF
 //! parser/muxer, pure-Rust rav1d/rav1e AV1 8-bit 4:2:0 plus optional
 //! monochrome alpha), HEIF/HEIC still images (own bounded ISO BMFF parser/muxer,
-//! pure-Rust HEVC Main 8-bit 4:2:0 primary item, opaque encode), Radiance HDR (RGBE/XYZE RGBE RLE and raw to
+//! pure-Rust HEVC Main 8-bit 4:2:0 primary item, opaque encode), QOI
+//! (lossless RGB/RGBA straight-alpha decode/encode), Netpbm (P1-P7
+//! PBM/PGM/PPM/PAM decode, deterministic P6 PPM encode), Radiance HDR (RGBE/XYZE RGBE RLE and raw to
 //! linear f32 RGBA and RGBA8, deterministic RGBE encode), ICNS (PNG-bearing
 //! modern entries plus legacy ARGB/RGB RLE and masks, deterministic PNG-bearing
 //! encode), and an optional deterministic hardware
@@ -87,12 +89,14 @@ mod media;
 mod mp3;
 mod mp4;
 mod mpegts;
+mod netpbm;
 mod ogg;
 mod ogg_flac;
 mod openexr;
 mod opus;
 mod png_codec;
 mod probe;
+mod qoi;
 mod prores;
 mod tga;
 mod theora;
@@ -196,6 +200,10 @@ pub use mpegts::{
     MpegTsVideoTrack, decode_mpegts, decode_mpegts_audio, demux_mpegts,
     demux_mpegts_with_limits, encode_h264_mpegts, encode_hevc_mpegts, encode_mpegts,
 };
+pub use netpbm::{
+    MAX_NETPBM_DIMENSION, MAX_NETPBM_INPUT_BYTES, MAX_NETPBM_OUTPUT_BYTES, MAX_NETPBM_PIXELS,
+    decode_netpbm, encode_netpbm,
+};
 pub use ogg::{
     decode_ogg, decode_ogg_opus, decode_ogg_stream, decode_ogg_streams, decode_ogg_vorbis,
     encode_ogg_opus, encode_ogg_vorbis, ogg_stream_serials,
@@ -215,6 +223,10 @@ pub use png_codec::{
 };
 pub use probe::{probe_path, ContainerFormat};
 pub use prores::{decode_prores_mov, encode_prores_mov, ProResProfile};
+pub use qoi::{
+    MAX_QOI_DIMENSION, MAX_QOI_INPUT_BYTES, MAX_QOI_OUTPUT_BYTES, MAX_QOI_PIXELS, decode_qoi,
+    encode_qoi,
+};
 pub use tga::{
     MAX_TGA_DIMENSION, MAX_TGA_INPUT_BYTES, MAX_TGA_OUTPUT_BYTES, MAX_TGA_PIXELS, decode_tga,
     encode_tga, encode_tga_rle,

@@ -242,7 +242,7 @@ impl Project {
                 .to_ascii_lowercase();
             if matches!(
                 extension.as_str(),
-                "png" | "gif" | "webp" | "jpg" | "jpeg" | "bmp" | "dds" | "ktx2" | "tga" | "ico" | "tif" | "tiff" | "exr" | "hdr" | "pic" | "icns" | "avif" | "heic" | "heif"
+                "png" | "gif" | "webp" | "jpg" | "jpeg" | "bmp" | "dds" | "ktx2" | "tga" | "ico" | "tif" | "tiff" | "exr" | "hdr" | "pic" | "icns" | "avif" | "heic" | "heif" | "qoi" | "pnm" | "ppm" | "pgm" | "pbm" | "pam"
             ) {
                 match asset_map.load_image(asset.clone(), &path) {
                     Ok(_) => {}

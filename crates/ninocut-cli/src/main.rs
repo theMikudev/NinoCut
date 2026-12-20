@@ -1112,6 +1112,12 @@ fn decode_native_frames(path: &Path) -> Result<Vec<ninocut_render::Frame>, Strin
         ninocut_codec::ContainerFormat::Heif => {
             vec![ninocut_codec::decode_heif(&bytes).map_err(|error| error.to_string())?]
         }
+        ninocut_codec::ContainerFormat::Qoi => {
+            vec![ninocut_codec::decode_qoi(&bytes).map_err(|error| error.to_string())?]
+        }
+        ninocut_codec::ContainerFormat::Netpbm => {
+            vec![ninocut_codec::decode_netpbm(&bytes).map_err(|error| error.to_string())?]
+        }
         ninocut_codec::ContainerFormat::Gif => {
             ninocut_codec::decode_gif(&bytes).map_err(|error| error.to_string())?
         }
@@ -1138,7 +1144,7 @@ fn decode_native_frames(path: &Path) -> Result<Vec<ninocut_render::Frame>, Strin
         }
         _ => {
             return Err(
-                "unsupported video container; native decoding supports MP4, MPEG-TS, FLV, AVI, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, HDR, ICNS, AVIF, HEIC/HEIF, GIF, and WebP"
+                "unsupported video container; native decoding supports MP4, MPEG-TS, FLV, AVI, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, HDR, ICNS, AVIF, HEIC/HEIF, QOI, Netpbm, GIF, and WebP"
                     .to_string(),
             );
         }
@@ -2489,6 +2495,26 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "limits": {"max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456}
             },
             {
+                "name": "qoi",
+                "container_format": "qoi",
+                "kind": "image",
+                "extensions": ["qoi"],
+                "encode": true,
+                "decode": true,
+                "notes": "Pure-Rust QOI (Quite OK Image) still-image decode/encode: strict 14-byte 'qoif' header (big-endian width/height, 3 or 4 channels, colorspace 0 sRGB or 1 linear), INDEX/DIFF/LUMA/RUN/RGB/RGBA chunks, exact 8-byte end marker, and no trailing bytes; output straight-alpha RGBA8 (colorspace is reported by probe and pixel values are not converted). Deterministic standard encoder writes colorspace 0 (sRGB), channels 3 when every alpha byte is 255 and channels 4 otherwise, using the 64-entry running index plus RUN/INDEX/DIFF/LUMA/RGB/RGBA choices, and losslessly roundtrips every RGBA8 input. Malformed/truncated/run-overflow/trailing/end-marker input returns typed decode; resource limits return typed unsupported. Probe reports width/height, image_bits_per_channel 8, image_color_type rgb/rgba, image_channels 3|4, and image_colorspace srgb|linear. Bounded to 256 MiB input/output, 16,384 side, and 64 Mi pixels. Supported by codec probe/convert/frames, engine still-image assets (.qoi, kind image_qoi), and capabilities; not a render output extension or animated format.",
+                "limits": {"max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456}
+            },
+            {
+                "name": "netpbm",
+                "container_format": "netpbm",
+                "kind": "image",
+                "extensions": ["pnm", "ppm", "pgm", "pbm", "pam"],
+                "encode": true,
+                "decode": true,
+                "notes": "Pure-Rust Netpbm (PNM/PAM) still-image decode: ASCII P1/P2/P3 and binary P4/P5/P6 PBM/PGM/PPM plus P7 PAM; MAXVAL 1..=255 scaled to 0..=255 with deterministic integer rounding (MAXVAL >255/16-bit typed unsupported); header whitespace/comments, binary single-whitespace delimiter, P4 MSB-first padded rows (padding bits ignored), PAM BLACKANDWHITE/GRAYSCALE/RGB/BLACKANDWHITE_ALPHA/GRAYSCALE_ALPHA/RGB_ALPHA tuple types (PBM/PAM black-and-white 1=black, PAM alpha straight scaled without premultiply), output straight-alpha RGBA8. Deterministic encode writes binary PPM P6 RGB8 MAXVAL 255 and drops alpha (opaque output). Strict malformed/truncated/trailing/unknown-magic/bad-maxval/sample errors return typed decode; unsupported MAXVAL/tuple/resource limits return typed unsupported. Probe label/container/video_codec is netpbm; probe reports width/height, image_bits_per_channel 8, image_color_type blackandwhite/grayscale/rgb/blackandwhite_alpha/grayscale_alpha/rgba, and image_channels source depth. Bounded to 256 MiB input/output, 16,384 side, and 64 Mi pixels. Supported by codec probe/convert/frames, engine still-image assets (.pnm/.ppm/.pgm/.pbm/.pam, kind image_netpbm), and capabilities; not a render output extension or animated format.",
+                "limits": {"max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456}
+            },
+            {
                 "name": "mjpeg-avi",
                 "container_format": "avi",
                 "kind": "video",
@@ -2840,6 +2866,8 @@ fn codec_capabilities_payload() -> serde_json::Value {
             "Radiance HDR (.hdr/.pic) decodes RGBE/XYZE headers, new-style RLE and old-style/raw scanlines, and all signed X/Y resolution orders to linear f32 RGBA/RGBA8; encode writes deterministic RGBE RLE/raw. ICNS (.icns) decodes modern PNG entries and legacy ARGB/RGB RLE entries with masks using largest-area/highest-depth/lowest-index selection and encodes deterministic single-entry PNG-bearing icons for square sides 16..=1024.",
             "AVIF (.avif) decodes single-still av01 primary items with optional monochrome alpha auxiliary items using the pure-Rust rav1d adapter and 8-bit 4:2:0 BT.709/BT.601 limited/full colr handling (default BT.709 limited); encode writes deterministic still AVIF files from RGBA8 with rav1e still-picture AV1 (color plus optional full-range alpha) and a minimal ISO BMFF muxer. Animated avis sequences/tracks, 10/12-bit, HDR transfer/primaries, other chroma layouts, monochrome primary images, derived/overlay/grid items, and external/idat item storage return typed unsupported errors; HEIF/HEIC brands are handled by the separate heif codec entry; files stay bounded to 16,384 side, 64 Mi pixels, and 256 MiB input/output.",
             "HEIF/HEIC (.heic/.heif) decodes single-still hvc1/hev1 primary items (8-bit 4:2:0 Main HEVC, hvcC + item extents, ispe, optional pixi/colr nclx BT.709/BT.601 limited/full default BT.709 limited) through the pure-Rust HEVC decoder; encode writes deterministic opaque heic/mif1 HEIF files from RGBA8 via the existing HEVC encoder and build_hvcc (BT.709 limited, quality 1..=100 default 80). Non-opaque alpha and alpha auxiliary items (no monochrome HEVC), HEIF sequences/moov/avis, grid/overlay/derived items, 10-bit/HDR/multilayer, other chroma formats, ICC/prof/rICC colour, unknown essential properties, external/idat storage return typed unsupported; probe reports container/format heif, video_codec heif, image_bits_per_channel 8, video_pixel_format yuv420p; bounds 16,384 side, 64 Mi pixels, 256 MiB input/output; not a render output or animated format.",
+            "QOI (.qoi) decodes strict qoif headers and INDEX/DIFF/LUMA/RUN/RGB/RGBA chunks with exact end-marker/trailing checks to straight-alpha RGBA8; deterministic standard encode writes colorspace 0 sRGB, channels 3 for opaque frames or 4 with lossless alpha, and losslessly roundtrips RGBA8. Probe reports container/format/video_codec qoi, image_channels 3|4, image_colorspace srgb|linear; bounds 16,384 side, 64 Mi pixels, 256 MiB input/output; engine assets report image_qoi.",
+            "Netpbm (.pnm/.ppm/.pgm/.pbm/.pam) decodes P1/P2/P3 ASCII and P4/P5/P6 binary PBM/PGM/PPM plus P7 PAM (MAXVAL 1..=255 scaled to RGBA8; >255/16-bit typed unsupported; PAM BLACKANDWHITE/GRAYSCALE/RGB/BLACKANDWHITE_ALPHA/GRAYSCALE_ALPHA/RGB_ALPHA; straight alpha) and encodes deterministic binary PPM P6 RGB8 MAXVAL 255 dropping alpha. Probe reports container/format/video_codec netpbm, source depth in image_channels, and image_color_type; bounds 16,384 side, 64 Mi pixels, 256 MiB input/output; engine assets report image_netpbm."
             "Codec filesystem inputs and outputs are contained in the active session folder; outputs are written atomically. Hardware acceleration is optional: Windows registers Media Foundation hardware-only H.264/HEVC decode/encode with safe byte-identical software fallback on any failure, Linux uses the unavailable placeholder, and AV1/VP9/audio hardware codecs remain software; probe_hardware reports backends honestly and software codecs remain deterministic fallbacks."
         ]
     })
@@ -4351,6 +4379,26 @@ fn dispatch_codec(
                     let frame = ninocut_codec::decode_heif(&bytes).map_err(codec_error)?;
                     (vec![frame], None)
                 }
+                ninocut_codec::ContainerFormat::Qoi => {
+                    if audio_output.is_some() {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            "codec frames: QOI image has no audio stream; omit --audio",
+                        ));
+                    }
+                    let frame = ninocut_codec::decode_qoi(&bytes).map_err(codec_error)?;
+                    (vec![frame], None)
+                }
+                ninocut_codec::ContainerFormat::Netpbm => {
+                    if audio_output.is_some() {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            "codec frames: Netpbm image has no audio stream; omit --audio",
+                        ));
+                    }
+                    let frame = ninocut_codec::decode_netpbm(&bytes).map_err(codec_error)?;
+                    (vec![frame], None)
+                }
                 ninocut_codec::ContainerFormat::IvfVp8 => {
                     if audio_output.is_some() {
                         return Err(ErrorInfo::new(
@@ -5860,6 +5908,8 @@ fn container_label(format: ninocut_codec::ContainerFormat) -> &'static str {
         ninocut_codec::ContainerFormat::Icns => "icns",
         ninocut_codec::ContainerFormat::Avif => "avif",
         ninocut_codec::ContainerFormat::Heif => "heif",
+        ninocut_codec::ContainerFormat::Qoi => "qoi",
+        ninocut_codec::ContainerFormat::Netpbm => "netpbm",
         ninocut_codec::ContainerFormat::Avi => "avi",
         ninocut_codec::ContainerFormat::Mp4 => "mp4",
         ninocut_codec::ContainerFormat::MpegTs => "mpegts",
@@ -5894,6 +5944,8 @@ fn media_info_json(info: &ninocut_codec::MediaInfo) -> serde_json::Value {
         "has_audio": info.has_audio,
         "image_bits_per_channel": info.image_bits_per_channel,
         "image_color_type": info.image_color_type.as_deref(),
+        "image_channels": info.image_channels,
+        "image_colorspace": info.image_colorspace.as_deref(),
         "image_vk_format": info.image_vk_format,
         "image_type_size": info.image_type_size,
         "image_mip_levels": info.image_mip_levels,
@@ -5940,6 +5992,12 @@ fn print_media_info_human(info: &serde_json::Value) {
     }
     if let Some(color) = info["image_color_type"].as_str() {
         details.push(format!("image_color_type={color}"));
+    }
+    if let Some(channels) = info["image_channels"].as_u64() {
+        details.push(format!("image_channels={channels}"));
+    }
+    if let Some(colorspace) = info["image_colorspace"].as_str() {
+        details.push(format!("image_colorspace={colorspace}"));
     }
     if let Some(vk_format) = info["image_vk_format"].as_u64() {
         details.push(format!("image_vk_format={vk_format}"));
@@ -6443,6 +6501,8 @@ enum ConvertTarget {
     ImageIcns,
     ImageAvif,
     ImageHeif,
+    ImageQoi,
+    ImageNetpbm,
     AudioWav,
     AudioAiff,
     AudioAifc,
@@ -6472,7 +6532,9 @@ impl ConvertTarget {
             | Self::ImageHdr
             | Self::ImageIcns
             | Self::ImageAvif
-            | Self::ImageHeif => "image",
+            | Self::ImageHeif
+            | Self::ImageQoi
+            | Self::ImageNetpbm => "image",
             Self::AudioWav
             | Self::AudioAiff
             | Self::AudioAifc
@@ -6503,6 +6565,8 @@ impl ConvertTarget {
             Self::ImageIcns => "icns",
             Self::ImageAvif => "avif",
             Self::ImageHeif => "heif",
+            Self::ImageQoi => "qoi",
+            Self::ImageNetpbm => "netpbm",
             Self::AudioWav => "wav",
             Self::AudioAiff => "aiff",
             Self::AudioAifc => "aifc",
@@ -6541,6 +6605,8 @@ impl ConvertTarget {
             Self::ImageIcns => "icns",
             Self::ImageAvif => "avif",
             Self::ImageHeif => "heic",
+            Self::ImageQoi => "qoi",
+            Self::ImageNetpbm => "ppm",
             Self::AudioWav => "wav",
             Self::AudioAiff => "aiff",
             Self::AudioAifc => "aifc",
@@ -6595,6 +6661,12 @@ fn decode_convert_image(
         }
         ninocut_codec::ContainerFormat::Heif => {
             ninocut_codec::decode_heif(bytes).map_err(codec_error)
+        }
+        ninocut_codec::ContainerFormat::Qoi => {
+            ninocut_codec::decode_qoi(bytes).map_err(codec_error)
+        }
+        ninocut_codec::ContainerFormat::Netpbm => {
+            ninocut_codec::decode_netpbm(bytes).map_err(codec_error)
         }
         ninocut_codec::ContainerFormat::Jpeg => {
             ninocut_codec::decode_jpeg(bytes).map_err(codec_error)
@@ -6653,6 +6725,8 @@ fn dispatch_codec_convert(
         "icns" => ConvertTarget::ImageIcns,
         "avif" => ConvertTarget::ImageAvif,
         "heic" | "heif" => ConvertTarget::ImageHeif,
+        "qoi" => ConvertTarget::ImageQoi,
+        "ppm" | "pnm" => ConvertTarget::ImageNetpbm,
         "wav" => ConvertTarget::AudioWav,
         "aiff" | "aif" => ConvertTarget::AudioAiff,
         "aifc" => ConvertTarget::AudioAifc,
@@ -6703,7 +6777,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif/.heic/.heif and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 (FLAC-in-MP4 .m4a/.mp4 require --codec flac)",
+                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif/.heic/.heif/.qoi/.ppm/.pnm and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 (FLAC-in-MP4 .m4a/.mp4 require --codec flac)",
                     destination.display()
                 ),
             ));
@@ -6875,6 +6949,8 @@ fn dispatch_codec_convert(
         ninocut_codec::ContainerFormat::Icns => ("image", "icns"),
         ninocut_codec::ContainerFormat::Avif => ("image", "avif"),
         ninocut_codec::ContainerFormat::Heif => ("image", "heif"),
+        ninocut_codec::ContainerFormat::Qoi => ("image", "qoi"),
+        ninocut_codec::ContainerFormat::Netpbm => ("image", "netpbm"),
         ninocut_codec::ContainerFormat::Wav => ("audio", "wav"),
         ninocut_codec::ContainerFormat::Aiff => ("audio", "aiff"),
         ninocut_codec::ContainerFormat::Aifc => ("audio", "aifc"),
@@ -6960,7 +7036,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIC/HEIF, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, M4A/MP4 audio tracks, MPEG-TS audio tracks, FLV audio tracks, and WebM/Matroska audio tracks",
+                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIC/HEIF, QOI, Netpbm (PBM/PGM/PPM/PAM/PNM), WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, M4A/MP4 audio tracks, MPEG-TS audio tracks, FLV audio tracks, and WebM/Matroska audio tracks",
                     input.display()
                 ),
             ));
@@ -7134,6 +7210,18 @@ fn dispatch_codec_convert(
             payload["height"] = serde_json::json!(frame.height());
             payload["quality"] = serde_json::json!(quality);
             ninocut_codec::encode_heif(&frame, quality).map_err(codec_error)?
+        }
+        ConvertTarget::ImageQoi => {
+            let frame = decode_convert_image(container, &input_bytes)?;
+            payload["width"] = serde_json::json!(frame.width());
+            payload["height"] = serde_json::json!(frame.height());
+            ninocut_codec::encode_qoi(&frame).map_err(codec_error)?
+        }
+        ConvertTarget::ImageNetpbm => {
+            let frame = decode_convert_image(container, &input_bytes)?;
+            payload["width"] = serde_json::json!(frame.width());
+            payload["height"] = serde_json::json!(frame.height());
+            ninocut_codec::encode_netpbm(&frame).map_err(codec_error)?
         }
         ConvertTarget::AudioAiff => {
             let (audio, _) = decode_audio_supported(container, &input_bytes)?;
