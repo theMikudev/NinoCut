@@ -236,7 +236,7 @@ fn m35_av1_webm_codec_encode_probe_frames_and_audio() {
             "--audio",
             path_str(&root.join("none.wav")).as_str(),
         ],
-        "invalid_argument",
+        "not_found",
     );
 
     // AV1 + Opus WebM with audio extraction.
