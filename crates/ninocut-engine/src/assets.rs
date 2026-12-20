@@ -18,6 +18,9 @@ const MAX_ANIMATED_IMAGE_FRAMES: usize = 4096;
 /// Maximum rendered pixels per animated image frame (matches codec limits).
 const MAX_ANIMATED_IMAGE_PIXELS: u64 = 16_777_216;
 const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+const KTX2_MAGIC: [u8; 12] = [
+    0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A,
+];
 
 /// Decoded animated image with per-frame display timing and loop semantics.
 ///
@@ -301,7 +304,7 @@ impl AssetMap {
     ///
     /// PNG files use the bounded native codec PNG decoder (normalizing every
     /// PNG bit depth, including 16-bit gray/GA/RGB/RGBA, to RGBA8 for normal
-    /// compositing; 16-bit samples take the high byte), JPEG, BMP, DDS, TGA, ICO, TIFF,
+    /// compositing; 16-bit samples take the high byte), JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF,
     /// OpenEXR/, Radiance HDR, ICNS, and AVIF are still images, and GIF and
     /// WebP are decoded through `ninocut-codec`. Multi-frame GIF and WebP files are
     /// stored as animated assets with per-frame delays and loop metadata;
@@ -362,6 +365,7 @@ impl AssetMap {
                 || prefix.starts_with(&[0x49, 0x49, 0x2B, 0x00])
                 || prefix.starts_with(&[0x4D, 0x4D, 0x00, 0x2B]));
         let dds_magic = prefix.starts_with(b"DDS ");
+        let ktx2_magic = prefix.starts_with(&KTX2_MAGIC);
         let exr_magic = prefix.starts_with(&[0x76, 0x2F, 0x31, 0x01]);
         let hdr_magic = prefix.starts_with(b"#?RADIANCE") || prefix.starts_with(b"#?RGBE");
         let icns_magic = prefix.starts_with(b"icns");
@@ -390,6 +394,7 @@ impl AssetMap {
                 && !bmp_magic
                 && !ico_magic
                 && !dds_magic
+                && !ktx2_magic
                 && !tiff_magic
                 && !exr_magic && !hdr_magic && !icns_magic && !avif_magic
                 && extension == "png")
@@ -406,6 +411,7 @@ impl AssetMap {
                 && !jpeg_magic
                 && !bmp_magic
                 && !ico_magic
+                && !ktx2_magic
                 && !tiff_magic
                 && !exr_magic
                 && !hdr_magic
@@ -418,6 +424,26 @@ impl AssetMap {
                 EngineError::invalid(format!("decode DDS image {}: {error}", path.display()))
             })?;
             codec_frame_to_render(decoded, "DDS", path)?
+        } else if ktx2_magic
+            || (!png_magic
+                && !gif_magic
+                && !webp_magic
+                && !jpeg_magic
+                && !bmp_magic
+                && !ico_magic
+                && !dds_magic
+                && !tiff_magic
+                && !exr_magic
+                && !hdr_magic
+                && !icns_magic
+                && !avif_magic
+                && extension == "ktx2")
+        {
+            let bytes = read_image_bytes_bounded(path)?;
+            let decoded = ninocut_codec::decode_ktx2(&bytes).map_err(|error| {
+                EngineError::invalid(format!("decode KTX2 image {}: {error}", path.display()))
+            })?;
+            codec_frame_to_render(decoded, "KTX2", path)?
         } else if gif_magic
             || (!png_magic
                 && !webp_magic
@@ -627,7 +653,7 @@ impl AssetMap {
             codec_frame_to_render(decoded, "AVIF", path)?
         } else {
             return Err(EngineError::invalid(format!(
-                "unsupported image asset format {}; expected PNG, GIF, WebP, JPEG, BMP, DDS, TGA, ICO, TIFF, OpenEXR, HDR, ICNS, or AVIF",
+                "unsupported image asset format {}; expected PNG, GIF, WebP, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, HDR, ICNS, or AVIF",
                 path.display()
             )));
         };

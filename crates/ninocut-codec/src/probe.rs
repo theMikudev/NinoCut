@@ -17,6 +17,7 @@ pub enum ContainerFormat {
     Caf,
     Bmp,
     Dds,
+    Ktx2,
     Tga,
     Ico,
     Tiff,
@@ -48,7 +49,9 @@ const EBML_MAGIC: [u8; 4] = [0x1a, 0x45, 0xdf, 0xa3];
 const PROBE_PREFIX_BYTES: usize = 4096;
 
 pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
-    if prefix.starts_with(&PNG_MAGIC) {
+    if prefix.starts_with(&crate::ktx2::KTX2_IDENTIFIER) {
+        ContainerFormat::Ktx2
+    } else if prefix.starts_with(&PNG_MAGIC) {
         ContainerFormat::Png
     } else if prefix.len() >= 12
         && (&prefix[0..4] == b"RIFF" || &prefix[0..4] == b"RF64")

@@ -20,6 +20,7 @@ or succeeding with empty output.
 | JPEG | Baseline still JPEG encode (quality 1..=100, CLI default 85), alpha dropped | Still JPEG to RGBA8: grayscale L8, RGB24, CMYK/YCCK (Adobe APP14), 12/16-bit lossless grayscale (L12/L16 scaled to 8-bit) | `codec jpeg`, `codec convert`, `codec frames` (one PNG frame), `codec probe` | `.jpg` / `.jpeg` (single frame) | `jpg`, `jpeg` (still image) |
 | BMP | Deterministic uncompressed 32-bit BGRA `BITMAPV4HEADER` with RGBA masks preserving alpha | Uncompressed 8-bit palette, 16-bit 555/565, 24-bit BGR, 32-bit BGRA/BGRX; bottom-up/top-down; BI_RGB/BI_BITFIELDS/V4/V5 alpha masks | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset | - (not a render output) | `bmp` (still image) |
 | DDS | Deterministic uncompressed A8R8G8B8 (R `0x00FF0000`, G `0x0000FF00`, B `0x000000FF`, A `0xFF000000`), 32-bit BGRA pixels, `DDSD_PITCH = width*4`, mip count 1, `DDSCAPS_TEXTURE`; straight alpha preserved | Legacy uncompressed `DDPF_RGB` 8/16/24/32-bit contiguous masks (A8R8G8B8, X8R8G8B8, A8B8G8R8, X8B8G8R8, R8G8B8, B8G8R8, R5G6B5, A1R5G5B5, X1R5G5B5, A4R4G4B4, X4R4G4B4, generic masks), L8 opaque gray, A8 `[0,0,0,a]`; DXT1/BC1 (4 bpp incl. 1-bit transparent mode), DXT3/BC2 (explicit 4-bit alpha), DXT5/BC3 (interpolated alpha), ATI2/BC5U (R/G, B=0, A=255); DX10 basics R8G8B8A8/B8G8R8A8/B8G8R8X8 UNORM/SRGB, BC1/BC2/BC3 UNORM/SRGB, BC5_UNORM; top-level mip only; cubemaps/volume/arrays/DX10 1D/3D/premultiplied unsupported | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset | - (not a render output) | `dds` (still image) |
+| KTX2 | Deterministic uncompressed `VK_FORMAT_R8G8B8A8_UNORM` (37), `typeSize` 1, levelCount 1, no supercompression/KVD/SGD, 92-byte Khronos basic DFD (RGBSDA, BT709 primaries, LINEAR transfer, straight alpha, 4 samples), RGBA8 straight pixels, top mip only | Uncompressed (`supercompressionScheme` 0) 2D single-face non-array non-3D textures (`pixelDepth` 0, `layerCount` 0, `faceCount` 1), `typeSize` 1, `vkFormat`: R8_UNORM (9), R8G8_UNORM (16), R8G8B8_UNORM/SRGB (23/29), B8G8R8_UNORM/SRGB (30/36), R8G8B8A8_UNORM/SRGB (37/43), B8G8R8A8_UNORM/SRGB (44/50); validated 12-byte identifier/80-byte header/level index/KVD/DFD (SRGB transfer + linear alpha samples); straight alpha; level 0 only; BasisLZ/Zstandard/ZLIB/vendor supercompression, vkFormat 0/other, premultiplied alpha, 1D/3D/array/cubemaps unsupported | `codec convert`, `codec frames` (one frame), `codec probe` (adds `image_vk_format`/`image_type_size`/`image_mip_levels`), engine image asset | - (not a render output) | `ktx2` (still image) |
 | TGA | Deterministic uncompressed top-left 24-bit BGR (opaque frames) or 32-bit BGRA with 8 alpha bits (non-opaque frames, alpha preserved); `encode_tga_rle` writes deterministic RLE true-color with the same rule | Uncompressed/RLE true-color (24-bit BGR, 32-bit BGRA), 8-bit grayscale, 8-bit color-mapped (24/32-bit palette entries, color map origin); left/right and top/bottom origins normalized | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset | - (not a render output) | `tga` (still image) |
 | ICO | Deterministic single-entry PNG-compressed 32-bit RGBA8 ICO (sides 1..=256, alpha preserved) | ICO (type 1) multi-entry: embedded PNG or uncompressed BITMAPINFOHEADER DIB (1/4/8-bit palette, 24-bit BGR, 32-bit BGRA with AND mask); deterministic selection: largest area, highest depth (PNG = 32), lowest index; CUR (type 2) typed unsupported | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset | - (not a render output) | `ico` (still image) |
 | TIFF | Deterministic single-page little-endian uncompressed baseline RGBA8 strip preserving alpha | First page of 8-bit grayscale (BlackIsZero/WhiteIsZero -> opaque gray RGBA), RGB (opaque alpha 255), RGBA (straight alpha preserved); chunky; uncompressed, Deflate (8/0x80B2), LZW | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset | - (not a render output) | `tif`, `tiff` (still image) |
@@ -131,6 +132,29 @@ Unknown Ogg codecs return typed `unsupported`.
   A8R8G8B8 (no block-compressed encode). Bounded to 16,384 px per side, 64 Mi
   pixels, and 256 MiB input/output; for 64 Mi-pixel frames the 128-byte header
   makes total output exceed 256 MiB, so encode returns `unsupported`.
+- **KTX2 (remaining limits):** only uncompressed (`supercompressionScheme == 0`)
+  KTX2 files are supported; BasisLZ (1), Zstandard (2), ZLIB (3), vendor, and
+  other supercompression schemes return typed `unsupported` (no Basis
+  transcode, Zstd, or Deflate inflation). Only 2D single-face non-array,
+  non-3D textures (`pixelDepth` 0, `layerCount` 0, `faceCount` 1) are
+  supported; 1D/3D/array/cubemaps return typed `unsupported`. Supported
+  `vkFormat` values are exactly R8_UNORM (9), R8G8_UNORM (16), R8G8B8_UNORM
+  (23), R8G8B8_SRGB (29), B8G8R8_UNORM (30), B8G8R8_SRGB (36),
+  R8G8B8A8_UNORM (37), R8G8B8A8_SRGB (43), B8G8R8A8_UNORM (44), and
+  B8G8R8A8_SRGB (50) with `typeSize` 1; other `vkFormat` values and
+  `VK_FORMAT_UNDEFINED` (0) return typed `unsupported`. Only level 0 (the
+  base mip) is decoded; trailing mip levels are ignored after level-index
+  range/alignment/non-overlap validation. The DFD must contain a Khronos basic
+  RGBSDA block matching bytesPlane and all samples (straight alpha only;
+  premultiplied alpha is `unsupported`), and KVD entries are bounds-validated
+  but otherwise ignored. Missing channels decode as 0 and missing alpha as 255
+  (R8 -> `[r,0,0,255]`, R8G8 -> `[r,g,0,255]`); SRGB formats preserve
+  their sRGB-encoded bytes in RGBA8 without linearization. Encode is always
+  uncompressed VK_FORMAT_R8G8B8A8_UNORM (no block compression, no mips, no
+  KVD); total output includes the 196-byte prefix, so 64 Mi-pixel frames
+  exceed 256 MiB and return `unsupported`. Malformed/truncated input and DFD
+  or level-index inconsistencies are `decode`; bounded to 16,384 px per side,
+  64 Mi pixels, and 256 MiB input/output.
 - **Alpha:** VP8, AV1 IVF/WebM/MP4, H.264, HEVC, Ogg Theora, and ProRes 422 profiles
   ignore alpha (opaque output). AVIF preserves alpha through an optional
   full-range monochrome AV1 alpha auxiliary item and ignores alpha when all
@@ -142,7 +166,8 @@ Unknown Ogg codecs return typed `unsupported`.
   are non-zero or 32-bit palette entries), ICO (32-bit DIB alpha/AND mask and
   PNG entries), Radiance HDR (always opaque alpha 1.0), TIFF, OpenEXR, and
   ICNS (PNG entries, legacy ARGB, and legacy RGB with matching mask; unmasked
-  legacy RGB is opaque) follow their own alpha rules.
+  legacy RGB is opaque), and KTX2 (straight alpha only; premultiplied DFD flag
+  rejected; missing alpha opaque) follow their own alpha rules.
 - **Video profiles:** HEVC is Main-profile 8-bit 4:2:0 only (no 10-bit/HDR,
   4:2:2, 4:4:4, or alpha); AV1 encode/decode is 8-bit 4:2:0 Main profile 0
   (non-monochrome) in IVF, WebM (`V_AV1` `av1C`), MP4 (`av01` `av1C` +
@@ -622,6 +647,34 @@ Theora probe width, height, reduced rational `frame_rate`, `frame_count`,
   Probe reports dimensions, codec `dds`, additive `video_bits_per_pixel`
   (uncompressed bit depth or block bpp), and `video_pixel_format` (for example
   `A8R8G8B8`, `R8G8B8A8_UNORM`, or `DXT1`).
+- **KTX2** (`decode_ktx2`/`encode_ktx2`): pure-Rust Khronos Texture 2.0
+  decoder/encoder with no new dependency. Decode validates the 12-byte
+  `«KTX 20»\r\n\x1A\n` identifier, the 80-byte header, supercompression
+  scheme 0, 2D single-face non-array non-3D layout, bounded dimensions/typeSize
+  1, the level index (overflow, file bounds, alignment `lcm(bytes_per_pixel,4)`,
+  non-overlap, `byteLength == uncompressedByteLength`, exact level 0 size),
+  DFD total size/offset, Khronos basic DFD block (version <= 2, RGBSDA color
+  model, 1x1x1x1 texel block, bytesPlane matching the format, 8-bit sample
+  descriptors with exact channel IDs/offsets/range, SRGB transfer for SRGB
+  formats and LINEAR alpha qualifier for SRGB alpha samples, straight alpha),
+  and KVD entry framing before allocating pixels. Supported formats: R8_UNORM
+  (9), R8G8_UNORM (16), R8G8B8_UNORM/SRGB (23/29), B8G8R8_UNORM/SRGB (30/36),
+  R8G8B8A8_UNORM/SRGB (37/43), B8G8R8A8_UNORM/SRGB (44/50). Only level 0 is
+  decoded; trailing mips are bounds/alignment/overlap-checked but ignored.
+  Missing channels become 0 and missing alpha 255; SRGB bytes are returned
+  as-is in RGBA8. Encode writes deterministic minimal uncompressed
+  VK_FORMAT_R8G8B8A8_UNORM (37) with typeSize 1, levelCount 1, no
+  supercompression/KVD/SGD, a 92-byte basic DFD (RGBSDA, BT709 primaries,
+  LINEAR transfer, straight alpha, 4 samples), level index entry at offset
+  196, and level 0 only, preserving straight alpha exactly. Bounds: input/output
+  <=256 MiB (encode total includes the 196-byte prefix), side <=16,384 px,
+  pixels <=64 Mi, RGBA output <=256 MiB. Malformed/truncated input and
+  header/index/DFD/KVD inconsistencies are `decode`; BasisLZ/Zstandard/ZLIB
+  and other supercompression schemes, vkFormat 0/unsupported values,
+  premultiplied alpha, 1D/3D/array/cubemaps, and resource limits are
+  `unsupported`. Probe reports dimensions, codec `ktx2`, additive
+  `image_vk_format`, `image_type_size`, `image_mip_levels`
+  (`max(1, levelCount)`), and `video_bits_per_pixel`.
 
 - **AV1 WebM** (`encode_av1_webm`, `encode_av1_opus_webm`,
   `decode_native_webm`, reusing the existing `rav1e`/`rav1d` AV1 adapters and
@@ -776,6 +829,7 @@ Theora probe width, height, reduced rational `frame_rate`, `frame_count`,
 | TGA | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; RGBA output <=256 MiB | Uncompressed/RLE 24/32-bit BGR/BGRA, 8-bit grayscale, 8-bit color map (24/32-bit entries); all four origins; 32-bit alpha only with non-zero descriptor alpha bits; encode deterministic uncompressed (`encode_tga`) or RLE (`encode_tga_rle`), 32-bit BGRA when any alpha !=255 else 24-bit BGR; malformed/truncated `decode`, unsupported depths/limits `unsupported`; probe dimensions/codec `tga` |
 | ICO | Input/output <=256 MiB; <=256 entries; side <=256 px | Type 1 ICO only (CUR type 2 `unsupported`); embedded PNG or uncompressed 40-byte BITMAPINFOHEADER DIB (1/4/8/24/32-bit, optional AND mask); deterministic selection largest area, highest depth (PNG=32), lowest index; encode single PNG-compressed 32-bit RGBA8 entry; malformed/truncated `decode`, unsupported entries/limits `unsupported`; probe selected dimensions/codec `ico` |
 | DDS | Input/output <=256 MiB (encode includes 128-byte header); side <=16,384 px; pixels <=64 Mi; RGBA output <=256 MiB | Top-level mip only; legacy DDPF_RGB 8/16/24/32-bit masks (A8R8G8B8/X8R8G8B8/A8B8G8R8/X8B8G8R8/R8G8B8/B8G8R8/R5G6B5/A1R5G5B5/A4R4G4B4/generic), L8, A8; FourCC DXT1/BC1, DXT3/BC2, DXT5/BC3, ATI2/BC5U; DX10 basics R8G8B8A8/B8G8R8A8/B8G8R8X8 UNORM/SRGB, BC1/BC2/BC3 UNORM/SRGB, BC5_UNORM; encode deterministic uncompressed A8R8G8B8 BGRA preserving straight alpha; cubemaps/volume/arrays/premultiplied/unsupported formats `unsupported`, malformed/truncated `decode`; probe dimensions/codec `dds` + `video_bits_per_pixel`/`video_pixel_format` |
+| KTX2 | Input/output <=256 MiB (encode includes 196-byte prefix); side <=16,384 px; pixels <=64 Mi; RGBA output <=256 MiB | Uncompressed 2D single-face non-array non-3D `typeSize` 1 textures: R8_UNORM (9), R8G8_UNORM (16), R8G8B8_UNORM/SRGB (23/29), B8G8R8_UNORM/SRGB (30/36), R8G8B8A8_UNORM/SRGB (37/43), B8G8R8A8_UNORM/SRGB (44/50); strict identifier/header/level-index/DFD/KVD validation; level 0 only (trailing mip entries bounds-checked, ignored); SRGB formats require SRGB transfer + linear alpha samples; straight alpha; missing channels 0/alpha 255; encode deterministic uncompressed VK_FORMAT_R8G8B8A8_UNORM (37) preserving straight alpha; BasisLZ/Zstandard/ZLIB/other supercompression, vkFormat 0/other, premultiplied alpha, 1D/3D/array/cubemaps/limits `unsupported`; malformed/truncated/DFD/level-index/KVD errors `decode`; probe dimensions/codec `ktx2` + `image_vk_format`/`image_type_size`/`image_mip_levels`/`video_bits_per_pixel` |
 | Radiance HDR | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; linear RGBA f32 working buffer <=256 MiB (<=16,777,216 px); RGBA8 output <=256 MiB | RGBE/XYZE headers, signed X/Y order normalization, new-style RLE and old-style/raw; RGBE/XYZE -> linear f32 RGBA (alpha 1.0); RGBA8 clamp + sRGB OETF + alpha=1; deterministic RGBE encode (RLE widths 8..=32767 else raw), alpha discarded; malformed/truncated/trailing `decode`, unsupported FORMAT/limits `unsupported`; probe dimensions/codec `hdr` |
 | ICNS | Input/output <=256 MiB; <=256 entries; side <=16,384 px; pixels <=64 Mi; RGBA8 output <=256 MiB | PNG entries `icp4`..`ic14`; legacy ARGB (`ic04`/`ic05`), RGB RLE (`is32`/`il32`/`ih32`/`it32`, legacy `icp4`/`icp5`), masks (`s8mk`/`l8mk`/`h8mk`/`t8mk`); selection largest area, highest depth (PNG/ARGB=32, RGB=24), lowest index; encode single PNG entry for square sides 16..=1024; malformed/truncated/trailing `decode`, JPEG 2000/unsupported entries/limits `unsupported`; probe selected dimensions/codec `icns` |
 | AVIF | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; RGBA8 output <=256 MiB; <=4096 items/properties/extents | Single primary `av01` still item (8-bit 4:2:0; `colr` nclx BT.709/BT.601 limited/full, default BT.709 limited) plus optional monochrome full-range alpha auxiliary item; encode deterministic still AVIF (primary BT.709 limited 4:2:0 + optional alpha, quality 1..=100); animated `avis`/tracks, HEIF/HEIC, 10/12-bit, HDR transfer/primaries, 4:2:2/4:4:4/identity, monochrome primary, grid/overlay/derived items, external/idat storage, unknown essential properties `unsupported`; malformed/truncated/trailing/outside-mdat `decode`; probe dimensions/codec `avif` |
@@ -799,7 +853,7 @@ Theora probe width, height, reduced rational `frame_rate`, `frame_count`,
 
 `codec capabilities --json` (global, no session, non-mutating) is the
 authoritative machine-readable description: supported formats (including
-PNG 16-bit APIs/limits, JPEG, BMP, DDS, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, Ogg Opus, Ogg Vorbis, Ogg FLAC encode/decode, FLAC-in-MP4/M4A encode/decode, VP8/AV1 IVF, AV1-in-MP4 (`av1-mp4`), raw
+PNG 16-bit APIs/limits, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, Ogg Opus, Ogg Vorbis, Ogg FLAC encode/decode, FLAC-in-MP4/M4A encode/decode, VP8/AV1 IVF, AV1-in-MP4 (`av1-mp4`), raw
 
 H.264 Annex-B, HEVC, ProRes, Ogg Theora, HE-AAC ADTS, WebP lossy/animated,
 MP3 CBR/VBR, extended FLAC 8/16/24/32-bit), encode/decode availability,
@@ -909,10 +963,10 @@ mapping.
 `asset import`, `asset relink`, and `project validate` accept these extensions:
 
 ```text
-png  gif  webp  jpg  jpeg  bmp  dds  tga  ico  tif  tiff  exr  hdr  pic  icns  avif  glb  gltf  mp4  webm  avi  mov  ogv  ivf  h264  hevc  h265  ts  wav  mp3  flac  aiff  aif  aifc  caf  ogg  oga  opus  m4a
+png  gif  webp  jpg  jpeg  bmp  dds  ktx2  tga  ico  tif  tiff  exr  hdr  pic  icns  avif  glb  gltf  mp4  webm  avi  mov  ogv  ivf  h264  hevc  h265  ts  wav  mp3  flac  aiff  aif  aifc  caf  ogg  oga  opus  m4a
 ```
 
-- `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `dds`, `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`: image assets. PNG assets use the bounded native PNG codec decoder (`decode_png`: all bit depths including 16-bit gray/GA/RGB/RGBA are normalized to RGBA8, 16-bit samples take the high byte, Adam7 deinterlaces, alpha/tRNS preserved); BMP, DDS, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, and AVIF are still images decoded to RGBA8; DDS assets report kind `image_dds` and decode the documented legacy/DXT1/DXT3/DXT5/BC5/DX10 top-level-mip subset; EXR and HDR use the documented clamp + sRGB OETF conversion and encode/linearization rules, ICNS selects one entry deterministically, and AVIF decodes a still `av01` primary item plus optional alpha auxiliary item (opaque `image_avif` assets render as still images; animated `avis` is unsupported). PNG/JPEG and
+- `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`: image assets. PNG assets use the bounded native PNG codec decoder (`decode_png`: all bit depths including 16-bit gray/GA/RGB/RGBA are normalized to RGBA8, 16-bit samples take the high byte, Adam7 deinterlaces, alpha/tRNS preserved); BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, and AVIF are still images decoded to RGBA8; DDS assets report kind `image_dds` and decode the documented legacy/DXT1/DXT3/DXT5/BC5/DX10 top-level-mip subset; KTX2 assets report kind `image_ktx2` and decode the documented uncompressed R8/R8G8/RGB/BGR/RGBA/BGRA UNORM/SRGB top-level-mip subset; EXR and HDR use the documented clamp + sRGB OETF conversion and encode/linearization rules, ICNS selects one entry deterministically, and AVIF decodes a still `av01` primary item plus optional alpha auxiliary item (opaque `image_avif` assets render as still images; animated `avis` is unsupported). PNG/JPEG and
   single-frame GIF/WebP are still images. Multi-frame GIF and WebP are stored
   in the engine `AssetMap` as animated images with all composited RGBA frames,
   per-frame millisecond delays, and loop metadata; `image()` still returns the
@@ -965,7 +1019,7 @@ ninocut codec capabilities --json
 ninocut codec hardware --json
 
 # probe magic bytes/container; labels include png, png-sequence, gif, webp, jpeg,
-# bmp, dds, tga, ico, tiff, exr, hdr, icns, avif, wav, aiff, aifc, caf, avi, mp4, mp3, flac, aac-adts, ogg, ogg-theora,
+# bmp, dds, ktx2, tga, ico, tiff, exr, hdr, icns, avif, wav, aiff, aifc, caf, avi, mp4, mp3, flac, aac-adts, ogg, ogg-theora,
 # webm, matroska, ivf-vp8, ivf-av1, h264, hevc, mpegts, prores, unknown
 ninocut codec probe .\media.ogv --session-id <ID> --json
 
@@ -1062,13 +1116,15 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
   `bits_per_sample` (additive `audio_bits_per_sample` for FLAC-in-MP4/M4A)/
   `sample_frames`/`duration_ms`, additive `stream_count` for Ogg, additive PNG
   `image_bits_per_channel`/`image_color_type` (IHDR bit depth and color type), additive DDS
-  `video_bits_per_pixel`/`video_pixel_format`, and optional
+  `video_bits_per_pixel`/`video_pixel_format`, additive KTX2
+  `image_vk_format`/`image_type_size`/`image_mip_levels`, and optional
   `video_codec`/`audio_codec` labels (`video_codec`: png/gif/webp/jpeg/bmp/
-  dds/tga/ico/tiff/exr/hdr/icns/avif/mjpeg/h264/vp9/vp8/av1/hevc/prores/theora;
-  DDS adds additive `video_bits_per_pixel` and `video_pixel_format`; `audio_codec`:
+  dds/ktx2/tga/ico/tiff/exr/hdr/icns/avif/mjpeg/h264/vp9/vp8/av1/hevc/prores/theora;
+  DDS adds additive `video_bits_per_pixel` and `video_pixel_format`; KTX2 adds
+  `video_bits_per_pixel`; `audio_codec`:
   pcm/float/mp3/flac/aac/opus/vorbis). Fields are absent or null when they cannot be derived;
   AIFF/AIFC labels are `aiff`/`aifc`, CAF is `caf`, RF64 reports container `wav`,
-  BMP is `bmp`, DDS is `dds`, TGA/ICO are `tga`/`ico`, TIFF is `tiff`, OpenEXR is `exr`,
+  BMP is `bmp`, DDS is `dds`, KTX2 is `ktx2`, TGA/ICO are `tga`/`ico`, TIFF is `tiff`, OpenEXR is `exr`,
   Radiance HDR/PIC is `hdr`, ICNS is `icns`, and AVIF stills report container/format
   `avif`, codec `avif`, dimensions, and `frame_count: 1`.
 - `avif`: still AVIF is handled through `codec convert` (source/target `.avif`),
@@ -1085,6 +1141,16 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
   DXT2/DXT4/BC4/BC6/BC7, and unsupported formats fail typed `unsupported`.
   Encode is deterministic uncompressed A8R8G8B8 preserving straight alpha;
   DDS is not a render output extension.
+- `ktx2`: KTX2 is handled through `codec convert` (source/target `.ktx2`),
+  `codec frames` (one PNG frame; `--audio` rejected), `codec probe` (format
+  `ktx2`, additive `image_vk_format`/`image_type_size`/`image_mip_levels`/
+  `video_bits_per_pixel`), and engine `ktx2` image assets (`image_ktx2`).
+  Decode supports the bounded uncompressed 2D 8-bit R8/R8G8/RGB/BGR/RGBA/BGRA
+  UNORM/SRGB subset with level 0 only; BasisLZ/Zstandard/ZLIB/other
+  supercompression, VK_FORMAT_UNDEFINED, other vkFormat values, premultiplied
+  alpha, 1D/3D/array/cubemaps, and limits fail typed `unsupported`. Encode is
+  deterministic uncompressed VK_FORMAT_R8G8B8A8_UNORM (37) preserving straight
+  alpha; KTX2 is not a render output extension.
 - `codec vp8`, `codec av1`, `codec hevc`, `codec prores`, `codec theora`:
   encode a PNG sequence directory to `.ivf` (VP8; AV1 also writes `.ivf`),
   `.webm` (AV1 silent `.webm`), `.hevc` (HEVC Annex-B),
@@ -1146,8 +1212,8 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
   exact.
 - `codec convert <input> <output> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis|flac] [--bit-depth 8|16]`:
   single-file conversion with target selected by extension. Image inputs are
-  PNG/JPEG/WebP/GIF (first frame)/BMP/DDS/TGA/ICO/TIFF/OpenEXR/Radiance HDR/ICNS/AVIF and targets are
-  PNG/JPEG/WebP/BMP/DDS/TGA/ICO/TIFF (`.tif`/`.tiff`)/OpenEXR (`.exr`, linearized from the
+  PNG/JPEG/WebP/GIF (first frame)/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/Radiance HDR/ICNS/AVIF and targets are
+  PNG/JPEG/WebP/BMP/DDS/KTX2/TGA/ICO/TIFF (`.tif`/`.tiff`)/OpenEXR (`.exr`, linearized from the
   RGBA8 conversion)/Radiance HDR (`.hdr`/`.pic`, linearized from RGBA8)/ICNS
   (`.icns`, square sides 16/32/64/128/256/512/1024)/AVIF (`.avif`, quality 1..=100
   default 80). Audio inputs
@@ -1174,7 +1240,7 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
   (8 or 16); inapplicable flags and unsupported input/target
   combinations fail typed `invalid_argument` with no partial output. The JSON
   payload reports `kind`, `input_format`/`output_format` labels (image
-  `png`/`jpeg`/`gif`/`webp`/`bmp`/`dds`/`tga`/`ico`/`tiff`/`exr`/`hdr`/`icns`/`avif`; `wav`, `mp3`, `flac`,
+  `png`/`jpeg`/`gif`/`webp`/`bmp`/`dds`/`ktx2`/`tga`/`ico`/`tiff`/`exr`/`hdr`/`icns`/`avif`; `wav`, `mp3`, `flac`,
   `aiff`, `aifc`, `caf`,
   `ogg-opus`, `ogg-vorbis`, `ogg-flac`, `aac-he`, `mpegts`; FLAC-in-MP4
   `flac-m4a`/`flac-mp4` input and output labels), format details, quality/bitrate/codec
@@ -1182,7 +1248,7 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
 - `codec frames <input> <output-dir> [--audio WAV]`: decodes IVF VP8/AV1,
   H.264 Annex-B (`.h264`), HEVC Annex-B (`.hevc`/`.h265`), MPEG-TS (`.ts`),
   ProRes MOV, Ogg Theora (`.ogv`), animated
-  GIF/WebP (all frames), JPEG/PNG/BMP/DDS/TGA/ICO/TIFF/OpenEXR/HDR/ICNS/AVIF (one frame; 16-bit PNG stills are normalized to RGBA8 PNG output via the high byte),
+  GIF/WebP (all frames), JPEG/PNG/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR/ICNS/AVIF (one frame; 16-bit PNG stills are normalized to RGBA8 PNG output via the high byte),
   AVI/MP4/MPEG-TS/WebM (Matroska subset) to a numbered PNG sequence. MP4
   covers MJPEG, H.264 (`avc1`), HEVC (`hvc1`/`hev1`), and AV1
   (`av01`/`av1C`) with PCM16/AAC-LC/HE-AAC v1 audio, and `fLaC` audio

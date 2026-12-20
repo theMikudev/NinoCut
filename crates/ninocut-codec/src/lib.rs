@@ -25,7 +25,8 @@
 //! uncompressed BMP (8-bit palette, 16-bit 555/565, 24-bit BGR, 32-bit BGRA),
 //! TGA (uncompressed/RLE true-color, grayscale, and color-mapped), DDS
 //! (uncompressed bitmask RGBA/BGRA/RGB/L8/A8, R5G6B5, DXT1/DXT3/DXT5,
-//! ATI2/BC5U, and DX10 basics), ICO
+//! ATI2/BC5U, and DX10 basics), KTX2 (uncompressed 2D 8-bit
+//! R8/R8G8/RGB/BGR/RGBA/BGRA UNORM/SRGB top-level mip), ICO
 //! (embedded PNG or BMP DIB entries), baseline TIFF stills (8-bit
 //! grayscale/RGB/RGBA, uncompressed/Deflate/LZW), OpenEXR HDR stills
 //! (half/float RGB/RGBA/grayscale to linear f32 RGBA and RGBA8, deterministic
@@ -74,6 +75,7 @@ mod hardware_windows;
 mod hevc;
 mod ivf;
 mod jpeg;
+mod ktx2;
 mod media;
 mod mp3;
 mod mp4;
@@ -149,6 +151,10 @@ pub use icns::{
     MAX_ICNS_PIXELS, decode_icns, encode_icns,
 };
 pub use jpeg::{decode_jpeg, encode_jpeg};
+pub use ktx2::{
+    MAX_KTX2_DIMENSION, MAX_KTX2_INPUT_BYTES, MAX_KTX2_OUTPUT_BYTES, MAX_KTX2_PIXELS, decode_ktx2,
+    encode_ktx2,
+};
 pub use media::{MediaInfo, probe_media, probe_media_path};
 pub use mp3::{decode_mp3, encode_mp3, encode_mp3_vbr};
 pub use mp4::{

@@ -28,6 +28,14 @@ pub struct MediaInfo {
     /// Image color type when declared by image metadata (for example PNG:
     /// `grayscale`, `rgb`, `indexed`, `grayscale_alpha`, or `rgba`).
     pub image_color_type: Option<String>,
+    /// KTX2 `vkFormat` Vulkan enum value when reported (for example 37 for
+    /// `VK_FORMAT_R8G8B8A8_UNORM`).
+    pub image_vk_format: Option<u32>,
+    /// KTX2 `typeSize` header field when reported (always 1 for the
+    /// supported unpacked 8-bit component formats).
+    pub image_type_size: Option<u32>,
+    /// KTX2 effective mip level count when reported (`max(1, levelCount)`).
+    pub image_mip_levels: Option<u32>,
     /// Audio sample bit depth when the container/codec metadata declares it
     /// (for example FLAC-in-MP4 STREAMINFO bits per sample).
     pub audio_bits_per_sample: Option<u8>,
@@ -68,6 +76,9 @@ impl MediaInfo {
             has_audio: false,
             image_bits_per_channel: None,
             image_color_type: None,
+            image_vk_format: None,
+            image_type_size: None,
+            image_mip_levels: None,
             audio_sample_rate: None,
             audio_channels: None,
             audio_bits_per_sample: None,
@@ -102,6 +113,7 @@ pub fn probe_media(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
         ContainerFormat::Caf => crate::caf::probe_caf(bytes),
         ContainerFormat::Bmp => crate::bmp::probe_bmp(bytes),
         ContainerFormat::Dds => crate::dds::probe_dds(bytes),
+        ContainerFormat::Ktx2 => crate::ktx2::probe_ktx2(bytes),
         ContainerFormat::Tga => crate::tga::probe_tga(bytes),
         ContainerFormat::Ico => crate::ico::probe_ico(bytes),
         ContainerFormat::Tiff => crate::tiff::probe_tiff(bytes),
