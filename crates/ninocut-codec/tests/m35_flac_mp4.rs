@@ -171,7 +171,12 @@ fn flac_mp4_pcm16_roundtrips_deterministically_and_probes() {
         let dfla_start = chain[7].0;
         assert_eq!(read_u16(&m4a, entry_start + 24), channels);
         assert_eq!(read_u16(&m4a, entry_start + 26), 16);
-        assert_eq!(read_u32(&m4a, entry_start + 32) >> 16, sample_rate);
+        let expected_entry_rate = match sample_rate {
+            192_000 | 96_000 => 48_000,
+            176_400 | 88_200 => 44_100,
+            rate => rate,
+        };
+        assert_eq!(read_u32(&m4a, entry_start + 32) >> 16, expected_entry_rate);
         assert_eq!(read_u32(&m4a, dfla_start), 50);
         assert_eq!(&m4a[dfla_start + 4..dfla_start + 8], b"dfLa");
         assert_eq!(&m4a[dfla_start + 8..dfla_start + 12], &[0, 0, 0, 0]);
@@ -339,7 +344,7 @@ fn flac_mp4_rejects_malformed_dfLa_streaminfo_entries_and_frames() {
     let (stco_start, _) = box_span(&good, stbl_start + 8, stbl_end, b"stco");
     let (mdat_start, mdat_end) = box_span(&good, 0, good.len(), b"mdat");
     let body = dfla_body_with_codec_header(&good);
-    assert_eq!(moov_start > mdat_end, true);
+    assert_eq!(moov_start, mdat_end);
 
     // dfLa version/flags errors.
     let mut bad = good.clone();
