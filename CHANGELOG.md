@@ -5,7 +5,7 @@ All notable changes to NinoCut are documented here. The format follows
 [Semantic Versioning](https://semver.org/). NinoCut is pre-`1.0`; minor versions
 may contain breaking changes.
 
-## [Unreleased]
+## [1.9.0] - 2026-12-20
 
 ### Added
 
