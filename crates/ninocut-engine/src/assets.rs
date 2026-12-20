@@ -299,7 +299,9 @@ impl AssetMap {
 
     /// Decode an image asset into the asset map.
     ///
-    /// PNG files use the existing PNG decoder, JPEG, BMP, TGA, ICO, TIFF,
+    /// PNG files use the bounded native codec PNG decoder (normalizing every
+    /// PNG bit depth, including 16-bit gray/GA/RGB/RGBA, to RGBA8 for normal
+    /// compositing; 16-bit samples take the high byte), JPEG, BMP, TGA, ICO, TIFF,
     /// OpenEXR, Radiance HDR, ICNS, and AVIF are still images, and GIF and
     /// WebP are decoded through `ninocut-codec`. Multi-frame GIF and WebP files are
     /// stored as animated assets with per-frame delays and loop metadata;
@@ -390,7 +392,11 @@ impl AssetMap {
                 && !exr_magic && !hdr_magic && !icns_magic && !avif_magic
                 && extension == "png")
         {
-            Frame::load_png(path)?
+            let bytes = read_image_bytes_bounded(path)?;
+            let decoded = ninocut_codec::decode_png(&bytes).map_err(|error| {
+                EngineError::invalid(format!("decode PNG image {}: {error}", path.display()))
+            })?;
+            codec_frame_to_render(decoded, "PNG", path)?
         } else if gif_magic
             || (!png_magic
                 && !webp_magic

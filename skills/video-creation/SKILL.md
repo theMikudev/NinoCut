@@ -112,11 +112,11 @@ ninocut codec frames .\anim.webp .\frames-out --session-id <ID> --json
 ninocut codec frames .\out.mov .\frames-out --session-id <ID> --json
 ```
 
-`codec convert` handles one file at a time: images PNG/JPEG/WebP/AVIF/GIF (first frame) -> PNG/JPEG/WebP/AVIF; audio WAV/MP3/FLAC (including extended 8/16/24/32-bit)/
+`codec convert` handles one file at a time: images PNG/JPEG/WebP/GIF (first frame) -> PNG/JPEG/WebP/AVIF (PNG output accepts `--bit-depth 8|16`; 16-bit PNG input preserved with `--bit-depth 16`, 8-bit sRGB output normalizes via high byte, EXR/HDR linear -> 16-bit clamps + sRGB OETF); audio WAV/MP3/FLAC (including extended 8/16/24/32-bit)/
 Ogg Opus/Vorbis/FLAC/HE-AAC ADTS/M4A/MP4 -> WAV/MP3/FLAC/Ogg (Opus, Vorbis, or
 FLAC via `--codec`; FLAC `.ogg`/`.oga`)/HE-AAC `.aac`/`.m4a`. Defaults JPEG 85, Ogg 80, MP3 192, HE-AAC 96;
 `--quality` only JPEG/Ogg targets, `--bitrate` only MP3/HE-AAC targets,
-`--codec` only Ogg targets; inapplicable flags/pairs fail typed with no
+`--codec` only Ogg targets, `--bit-depth` only `.png` targets; inapplicable flags/pairs fail typed with no
 partial output. Hardware codec framework probe reports `available:false` in CI
 (deterministic, no system deps, no fake support; optional H.264/HEVC dispatch
 falls back byte-identically to software); Ogg Opus/Vorbis/FLAC encode supported

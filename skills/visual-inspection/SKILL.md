@@ -169,6 +169,8 @@ webp, jpeg, avif, wav, avi, mp4, mp3, flac, aac-adts, ogg, ogg-theora, webm,
 matroska, ivf-vp8, ivf-av1, hevc, prores, and unknown (unknown files are
 reported as `unknown` by probe), and adds an additive `info` object with
 container, width/height, frame rate/count, duration, has_video/has_audio,
+PNG additive `image_bits_per_channel` (1/2/4/8/16) and `image_color_type`
+(grayscale/rgb/indexed/grayscale_alpha/rgba),
 audio sample rate/channels/sample frames/duration (Ogg FLAC reports container
 `ogg`, `audio_codec: "flac"`, STREAMINFO rate/channels and EOS/STREAMINFO
 sample frames/duration; FLAC-in-MP4/M4A reports container `mp4`,
@@ -187,6 +189,7 @@ reports `available:false`, `supported:false`, reason, and `software_codecs`.
 `codec frames` decodes all new video containers (IVF VP8/AV1, HEVC Annex-B,
 ProRes MOV, Ogg Theora, AVI/MP4/WebM/Matroska) and animated GIF/WebP (all
 frames) plus JPEG/PNG to PNG sequences for inspection (JPEG -> one frame;
+16-bit PNG input stills are normalized to RGBA8 8-bit PNG frames via the high byte;
 audio-only Ogg typed error; `--audio WAV` only containers with audio).
 Asset extensions include png, gif, webp, jpg, jpeg, avif, glb, gltf, mp4, webm,
 avi, mov, ogv, ivf, h264, hevc, ts, aiff, aif, aifc, caf, wav, mp3, flac, ogg, opus; multi-frame GIF/WebP store all frames/timing

@@ -2302,8 +2302,8 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "extensions": ["png"],
                 "encode": true,
                 "decode": true,
-                "notes": "Lossless RGBA8 PNG stills and frame sequences (frame-000000.png).",
-                "limits": {"pixel_format": "RGBA8"}
+                "notes": "Pure-Rust PNG stills and numbered frame sequences (frame-000000.png) via the png crate. RGBA8 encode_png/decode_png normalize every PNG (1/2/4/8/16-bit grayscale/RGB/GA/RGBA/indexed with tRNS expansion, Adam7 deinterlace) to RGBA8; 16-bit samples take the high byte. Bounded 16-bit APIs: Png16Frame/decode_png16/encode_png16 preserve straight-alpha 16-bit sRGB-encoded RGBA samples exactly (16-bit grayscale/GA/RGB/RGBA inputs, interlaced or not; 1/2/4/8-bit and indexed inputs return typed unsupported); decode_png_hdr/encode_png_hdr convert between 16-bit PNG and linear HdrFrame with the standard sRGB EOTF/OETF, clamping linear RGB to [0,1] (NaN/negative -> 0, >=1/+inf -> max; highlights clip, no tone mapping) and clamping alpha linearly without premultiplication; embedded iCCP/sRGB/gAMA/cHRM profiles are parsed/validated but not applied. Png16Frame/encode_png16 always write deterministic 16-bit RGBA (color type 6); codec probe reports image_bits_per_channel and image_color_type; codec convert .png supports --bit-depth 8|16 (16 preserves 16-bit PNG inputs exactly, upsamples 8-bit sRGB inputs by v*257, and clamps+OETF-converts EXR/HDR linear inputs; default 8); codec frames and engine PNG assets normalize 16-bit PNG assets to RGBA8. Malformed/truncated PNG returns typed decode; unsupported bit depths/color layouts and resource limits return typed unsupported. Not a render output extension; APNG 16-bit animation is not supported (APNG remains RGBA8).",
+                "limits": {"pixel_format": "RGBA8; RGBA16 sRGB-encoded via 16-bit APIs", "bit_depths": "1/2/4/8/16 normalize to RGBA8; 16-bit APIs decode only 16-bit grayscale/GA/RGB/RGBA; encode 8 or 16", "max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456, "max_intermediate_bytes": 67108864, "max_rgba16_pixels": 33554432, "max_hdr_working_pixels": 16777216}
             },
             {
                 "name": "apng",
@@ -2749,6 +2749,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
             "Raw H.264 Annex-B (.h264) is written by codec h264 when the output extension is .h264 with audio flags rejected, decoded by codec frames, labeled h264 by codec probe, and accepted as scene/timeline video assets; its SPS VUI timing reports rational fps when present and odd dimensions use SEI NINOCUT-H264DIM1.",
             "MPEG-TS (.ts) is written by codec h264/hevc with a .ts output (optional --audio WAV and --audio-codec aac|heaac for ADTS AAC-LC/HE-AAC v1; pcm is rejected for .ts), decoded by codec frames (video to PNG, --audio WAV extracts audio) and codec probe (format mpegts), accepted as an audio source by codec convert, and accepted as scene/timeline .ts video assets (asset kind video_mpegts); 188-byte transport packets only (BDAV .m2ts 192-byte packets remain unsupported).",
             "TGA (.tga) is decoded from uncompressed/RLE true-color, grayscale, and color-mapped streams with all four origins; encoding writes deterministic uncompressed top-left 24-bit BGR for opaque frames or 32-bit BGRA preserving alpha for non-opaque frames. ICO (.ico) selects one embedded PNG or uncompressed BMP DIB entry deterministically (largest area, highest bit depth, lowest index) and encodes a single PNG-compressed RGBA8 entry with sides 1..=256.",
+            "PNG supports RGBA8 stills/sequences and bounded 16-bit APIs (Png16Frame/decode_png16/encode_png16 raw straight-alpha sRGB-encoded RGBA16; decode_png_hdr/encode_png_hdr linear HdrFrame via sRGB EOTF/OETF with linear RGB clamped to [0,1], highlights clip, linear alpha without premultiplication; embedded iCCP/sRGB/gAMA/cHRM profiles ignored). 16-bit PNG decode accepts 16-bit grayscale/grayscale_alpha/rgb/rgba (interlaced or not) and rejects 1/2/4/8-bit/indexed typed unsupported; encode_png16 writes deterministic 16-bit RGBA. codec probe adds image_bits_per_channel/image_color_type; codec convert .png --bit-depth 8|16 preserves 16-bit PNG inputs, upsamples 8-bit sRGB by v*257, and clamp+OETF-converts EXR/HDR; codec frames and engine PNG assets normalize 16-bit PNG to RGBA8 (high byte); bounds 16,384 side, 64 Mi pixels, 256 MiB input/output, 64 MiB png intermediate buffers, RGBA16 <=33,554,432 px, linear HdrFrame <=16,777,216 px; APNG remains RGBA8.",
             "Radiance HDR (.hdr/.pic) decodes RGBE/XYZE headers, new-style RLE and old-style/raw scanlines, and all signed X/Y resolution orders to linear f32 RGBA/RGBA8; encode writes deterministic RGBE RLE/raw. ICNS (.icns) decodes modern PNG entries and legacy ARGB/RGB RLE entries with masks using largest-area/highest-depth/lowest-index selection and encodes deterministic single-entry PNG-bearing icons for square sides 16..=1024.",
             "AVIF (.avif) decodes single-still av01 primary items with optional monochrome alpha auxiliary items using the pure-Rust rav1d adapter and 8-bit 4:2:0 BT.709/BT.601 limited/full colr handling (default BT.709 limited); encode writes deterministic still AVIF files from RGBA8 with rav1e still-picture AV1 (color plus optional full-range alpha) and a minimal ISO BMFF muxer. Animated avis/HEIF, 10/12-bit, HDR transfer/primaries, other chroma layouts, monochrome primary images, derived/overlay/grid items, and external/idat item storage return typed unsupported errors; files stay bounded to 16,384 side, 64 Mi pixels, and 256 MiB input/output.",
             "Codec filesystem inputs and outputs are contained in the active session folder; outputs are written atomically. Hardware acceleration is optional: Windows registers Media Foundation hardware-only H.264/HEVC decode/encode with safe byte-identical software fallback on any failure, Linux uses the unavailable placeholder, and AV1/VP9/audio hardware codecs remain software; probe_hardware reports backends honestly and software codecs remain deterministic fallbacks."
@@ -4718,12 +4719,14 @@ fn dispatch_codec(
             quality,
             bitrate,
             codec,
+            bit_depth,
         } => dispatch_codec_convert(
             input,
             output_path,
             quality,
             bitrate,
             codec.as_deref(),
+            bit_depth.as_deref(),
             &record,
             session_id_value,
             output,
@@ -5196,6 +5199,8 @@ fn media_info_json(info: &ninocut_codec::MediaInfo) -> serde_json::Value {
         "duration_ms": info.duration_ms,
         "has_video": info.has_video,
         "has_audio": info.has_audio,
+        "image_bits_per_channel": info.image_bits_per_channel,
+        "image_color_type": info.image_color_type.as_deref(),
         "audio_sample_rate": info.audio_sample_rate,
         "audio_channels": info.audio_channels,
         "audio_bits_per_sample": info.audio_bits_per_sample,
@@ -5231,6 +5236,12 @@ fn print_media_info_human(info: &serde_json::Value) {
     }
     if let Some(codec) = info["video_codec"].as_str() {
         details.push(format!("video_codec={codec}"));
+    }
+    if let Some(bits) = info["image_bits_per_channel"].as_u64() {
+        details.push(format!("image_bits_per_channel={bits}"));
+    }
+    if let Some(color) = info["image_color_type"].as_str() {
+        details.push(format!("image_color_type={color}"));
     }
     if let Some(codec) = info["audio_codec"].as_str() {
         details.push(format!("audio_codec={codec}"));
@@ -5819,6 +5830,17 @@ impl ConvertTarget {
     }
 }
 
+fn rgba8_frame_to_png16(
+    frame: &ninocut_codec::Frame,
+) -> Result<ninocut_codec::Png16Frame, ErrorInfo> {
+    let pixels: Vec<u16> = frame
+        .rgba()
+        .iter()
+        .map(|value| u16::from(*value) * 257)
+        .collect();
+    ninocut_codec::Png16Frame::new(frame.width(), frame.height(), pixels).map_err(codec_error)
+}
+
 fn decode_convert_image(
     container: ninocut_codec::ContainerFormat,
     bytes: &[u8],
@@ -5874,6 +5896,7 @@ fn dispatch_codec_convert(
     quality: Option<u8>,
     bitrate: Option<u32>,
     codec: Option<&str>,
+    bit_depth: Option<&str>,
     record: &session::SessionRecord,
     session_id: &str,
     output: Output,
@@ -5949,6 +5972,29 @@ fn dispatch_codec_convert(
                 ),
             ));
         }
+    };
+    let effective_png_bit_depth: u8 = if target == ConvertTarget::ImagePng {
+        match bit_depth {
+            None | Some("8") => 8,
+            Some("16") => 16,
+            Some(other) => {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("--bit-depth must be 8 or 16, got '{other}'"),
+                ));
+            }
+        }
+    } else {
+        if let Some(other) = bit_depth {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "--bit-depth applies only to .png targets in codec convert, not {} output (got {other})",
+                    target.output_format("opus")
+                ),
+            ));
+        }
+        8
     };
     let quality_target = matches!(
         target,
@@ -6161,10 +6207,65 @@ fn dispatch_codec_convert(
     });
     let encoded: Vec<u8> = match target {
         ConvertTarget::ImagePng => {
-            let frame = decode_convert_image(container, &input_bytes)?;
-            payload["width"] = serde_json::json!(frame.width());
-            payload["height"] = serde_json::json!(frame.height());
-            ninocut_codec::encode_png(&frame).map_err(codec_error)?
+            if effective_png_bit_depth == 16 {
+                let (width, height, encoded) = match container {
+                    ninocut_codec::ContainerFormat::Png => {
+                        let info = ninocut_codec::probe_media(&input_bytes).map_err(codec_error)?;
+                        if info.image_bits_per_channel == Some(16) {
+                            let png16 =
+                                ninocut_codec::decode_png16(&input_bytes).map_err(codec_error)?;
+                            let width = png16.width();
+                            let height = png16.height();
+                            let encoded =
+                                ninocut_codec::encode_png16(&png16).map_err(codec_error)?;
+                            (width, height, encoded)
+                        } else {
+                            let frame = decode_convert_image(container, &input_bytes)?;
+                            let width = frame.width();
+                            let height = frame.height();
+                            let png16 = rgba8_frame_to_png16(&frame)?;
+                            let encoded =
+                                ninocut_codec::encode_png16(&png16).map_err(codec_error)?;
+                            (width, height, encoded)
+                        }
+                    }
+                    ninocut_codec::ContainerFormat::Exr => {
+                        let hdr = ninocut_codec::decode_exr(&input_bytes).map_err(codec_error)?;
+                        let width = hdr.width();
+                        let height = hdr.height();
+                        let encoded =
+                            ninocut_codec::encode_png_hdr(&hdr).map_err(codec_error)?;
+                        (width, height, encoded)
+                    }
+                    ninocut_codec::ContainerFormat::Hdr => {
+                        let hdr = ninocut_codec::decode_hdr(&input_bytes).map_err(codec_error)?;
+                        let width = hdr.width();
+                        let height = hdr.height();
+                        let encoded =
+                            ninocut_codec::encode_png_hdr(&hdr).map_err(codec_error)?;
+                        (width, height, encoded)
+                    }
+                    _ => {
+                        let frame = decode_convert_image(container, &input_bytes)?;
+                        let width = frame.width();
+                        let height = frame.height();
+                        let png16 = rgba8_frame_to_png16(&frame)?;
+                        let encoded =
+                            ninocut_codec::encode_png16(&png16).map_err(codec_error)?;
+                        (width, height, encoded)
+                    }
+                };
+                payload["width"] = serde_json::json!(width);
+                payload["height"] = serde_json::json!(height);
+                payload["bits_per_channel"] = serde_json::json!(16);
+                encoded
+            } else {
+                let frame = decode_convert_image(container, &input_bytes)?;
+                payload["width"] = serde_json::json!(frame.width());
+                payload["height"] = serde_json::json!(frame.height());
+                payload["bits_per_channel"] = serde_json::json!(8);
+                ninocut_codec::encode_png(&frame).map_err(codec_error)?
+            }
         }
         ConvertTarget::ImageJpeg => {
             let frame = decode_convert_image(container, &input_bytes)?;

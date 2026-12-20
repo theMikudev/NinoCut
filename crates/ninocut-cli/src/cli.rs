@@ -810,7 +810,7 @@ pub enum CodecCommand {
 
     /// Decode a native video/image container into a numbered PNG sequence.
     Frames {
-        /// Source AVI, MP4, MPEG-TS, WebM, Matroska, IVF, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, GIF, WebP, PNG, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, or AVIF file.
+        /// Source AVI, MP4, MPEG-TS, WebM, Matroska, IVF, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, GIF, WebP, PNG (including 16-bit PNG normalized to RGBA8), JPEG, BMP, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, or AVIF file.
         input: PathBuf,
 
         /// Destination frame directory.
@@ -917,6 +917,14 @@ pub enum CodecCommand {
             value_parser = clap::builder::PossibleValuesParser::new(["opus", "vorbis", "flac"])
         )]
         codec: Option<String>,
+
+        /// PNG output bit depth: 8 (default RGBA8) or 16 (16-bit RGBA; valid only for .png targets).
+        #[arg(
+            long,
+            value_name = "BITS",
+            value_parser = clap::builder::PossibleValuesParser::new(["8", "16"])
+        )]
+        bit_depth: Option<String>,
     },
 
     /// Encode a PNG still or sequence as WebP, or decode a WebP first frame to PNG.

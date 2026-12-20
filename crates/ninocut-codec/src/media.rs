@@ -22,6 +22,12 @@ pub struct MediaInfo {
     pub has_audio: bool,
     pub audio_sample_rate: Option<u32>,
     pub audio_channels: Option<u16>,
+    /// Image bits per channel when the container/image metadata declares it
+    /// (for example PNG IHDR bit depth: 1, 2, 4, 8, or 16).
+    pub image_bits_per_channel: Option<u8>,
+    /// Image color type when declared by image metadata (for example PNG:
+    /// `grayscale`, `rgb`, `indexed`, `grayscale_alpha`, or `rgba`).
+    pub image_color_type: Option<String>,
     /// Audio sample bit depth when the container/codec metadata declares it
     /// (for example FLAC-in-MP4 STREAMINFO bits per sample).
     pub audio_bits_per_sample: Option<u8>,
@@ -54,6 +60,8 @@ impl MediaInfo {
             duration_ms: None,
             has_video: false,
             has_audio: false,
+            image_bits_per_channel: None,
+            image_color_type: None,
             audio_sample_rate: None,
             audio_channels: None,
             audio_bits_per_sample: None,
@@ -151,6 +159,19 @@ fn probe_png(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
             "PNG is missing its IHDR chunk".to_string(),
         ));
     }
+    let ihdr_length = u32::from_be_bytes(
+        bytes[8..12]
+            .try_into()
+            .map_err(|_| CodecError::Decode("truncated PNG IHDR length".to_string()))?,
+    );
+    if ihdr_length != 13 {
+        return Err(CodecError::Decode(format!(
+            "PNG IHDR chunk length must be 13, got {ihdr_length}"
+        )));
+    }
+    if bytes.len() < 29 {
+        return Err(CodecError::Decode("truncated PNG IHDR".to_string()));
+    }
     let width = u32::from_be_bytes(
         bytes[16..20]
             .try_into()
@@ -166,11 +187,46 @@ fn probe_png(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
             "PNG dimensions must be positive".to_string(),
         ));
     }
+    let bit_depth = bytes[24];
+    let color_type = bytes[25];
+    let compression = bytes[26];
+    let filter = bytes[27];
+    let interlace = bytes[28];
+    let color_name = match color_type {
+        0 => "grayscale",
+        2 => "rgb",
+        3 => "indexed",
+        4 => "grayscale_alpha",
+        6 => "rgba",
+        other => {
+            return Err(CodecError::Decode(format!(
+                "invalid PNG color type {other}"
+            )));
+        }
+    };
+    let valid_depth = match color_type {
+        0 => matches!(bit_depth, 1 | 2 | 4 | 8 | 16),
+        2 | 4 | 6 => matches!(bit_depth, 8 | 16),
+        3 => matches!(bit_depth, 1 | 2 | 4 | 8),
+        _ => false,
+    };
+    if !valid_depth {
+        return Err(CodecError::Decode(format!(
+            "invalid PNG bit depth {bit_depth} for color type {color_name}"
+        )));
+    }
+    if compression != 0 || filter != 0 || interlace > 1 {
+        return Err(CodecError::Decode(
+            "unsupported PNG IHDR compression/filter/interlace method".to_string(),
+        ));
+    }
     let mut info = MediaInfo::empty(ContainerFormat::Png);
     info.width = Some(width);
     info.height = Some(height);
     info.has_video = true;
     info.video_codec = Some("png".to_string());
+    info.image_bits_per_channel = Some(bit_depth);
+    info.image_color_type = Some(color_name.to_string());
     Ok(info)
 }
 
