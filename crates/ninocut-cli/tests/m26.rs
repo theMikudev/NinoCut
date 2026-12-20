@@ -152,7 +152,7 @@ fn m26_capabilities_hardware_and_instruments_are_global_and_documented() {
     for name in [
         "png", "apng", "gif", "webp", "jpeg", "mjpeg-avi", "mjpeg-mp4",
         "h264-aac-mp4", "h264-pcm-mp4", "vp9-webm", "vp9-opus-webm", "pcm16-wav",
-        "mp3", "flac", "ogg-opus", "ogg-vorbis", "vp8-ivf", "av1-ivf",
+        "mp3", "flac", "ogg-opus", "ogg-vorbis", "ogg-flac", "vp8-ivf", "av1-ivf",
         "hevc-annexb", "prores-mov", "ogg-theora", "heaac-adts",
     ] {
         let entry = formats
@@ -218,14 +218,20 @@ fn m26_capabilities_hardware_and_instruments_are_global_and_documented() {
     );
     let ogg = find("codec.ogg");
     assert_eq!(flag(ogg, "codec")["default"], "opus");
-    assert_eq!(flag(ogg, "codec")["possible_values"], json!(["opus", "vorbis"]));
+    assert_eq!(
+        flag(ogg, "codec")["possible_values"],
+        json!(["opus", "vorbis", "flac"])
+    );
     let mp3 = find("codec.mp3");
     assert_eq!(flag(mp3, "mode")["default"], "cbr");
     assert_eq!(flag(mp3, "mode")["possible_values"], json!(["cbr", "vbr"]));
     assert_eq!(flag(mp3, "bitrate")["takes_value"], true);
     assert_eq!(flag(mp3, "quality")["takes_value"], true);
     let convert = find("codec.convert");
-    assert_eq!(flag(convert, "codec")["possible_values"], json!(["opus", "vorbis"]));
+    assert_eq!(
+        flag(convert, "codec")["possible_values"],
+        json!(["opus", "vorbis", "flac"])
+    );
     let heaac = find("codec.heaac");
     assert_eq!(flag(heaac, "bitrate")["default"], "96");
     let render = find("render.start");

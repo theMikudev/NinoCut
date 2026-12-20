@@ -29,7 +29,7 @@ const OGG_FLAG_CONTINUED: u8 = 0x01;
 const OGG_FLAG_BOS: u8 = 0x02;
 const OGG_FLAG_EOS: u8 = 0x04;
 const OGG_ALL_FLAGS: u8 = OGG_FLAG_CONTINUED | OGG_FLAG_BOS | OGG_FLAG_EOS;
-const OGG_MAX_SEGMENTS: usize = 255;
+pub(crate) const OGG_MAX_SEGMENTS: usize = 255;
 const OGG_MAX_PAGE_BYTES: usize = 27 + OGG_MAX_SEGMENTS + OGG_MAX_SEGMENTS * 255;
 pub(crate) const OGG_DEFAULT_SERIAL: u32 = 0x4E49_4E4F; // "NINO"
 const OPUS_TAGS_VENDOR: &[u8] = b"NinoCut";
@@ -67,7 +67,7 @@ fn ogg_crc_update(mut crc: u32, bytes: &[u8]) -> u32 {
     crc
 }
 
-fn compute_page_crc(page: &[u8]) -> u32 {
+pub(crate) fn compute_page_crc(page: &[u8]) -> u32 {
     let mut crc = 0;
     if let Some(prefix) = page.get(..22) {
         crc = ogg_crc_update(crc, prefix);
@@ -105,17 +105,17 @@ fn read_le_i64(bytes: &[u8], offset: usize) -> Result<i64, CodecError> {
     Ok(i64::from_le_bytes(array))
 }
 
-struct ParsedPage<'a> {
-    header_type: u8,
-    granule_position: i64,
-    serial: u32,
-    sequence: u32,
-    lacing: &'a [u8],
-    payload: &'a [u8],
-    total_len: usize,
+pub(crate) struct ParsedPage<'a> {
+    pub(crate) header_type: u8,
+    pub(crate) granule_position: i64,
+    pub(crate) serial: u32,
+    pub(crate) sequence: u32,
+    pub(crate) lacing: &'a [u8],
+    pub(crate) payload: &'a [u8],
+    pub(crate) total_len: usize,
 }
 
-fn parse_ogg_page<'a>(bytes: &'a [u8], offset: usize) -> Result<ParsedPage<'a>, CodecError> {
+pub(crate) fn parse_ogg_page<'a>(bytes: &'a [u8], offset: usize) -> Result<ParsedPage<'a>, CodecError> {
     let remaining = bytes
         .len()
         .checked_sub(offset)
@@ -224,7 +224,7 @@ fn parse_ogg_page<'a>(bytes: &'a [u8], offset: usize) -> Result<ParsedPage<'a>, 
     })
 }
 
-struct OggPageWriter {
+pub(crate) struct OggPageWriter {
     serial: u32,
     next_sequence: u32,
     output: Vec<u8>,
@@ -232,7 +232,7 @@ struct OggPageWriter {
 }
 
 impl OggPageWriter {
-    fn new(serial: u32) -> Self {
+    pub(crate) fn new(serial: u32) -> Self {
         Self {
             serial,
             next_sequence: 0,
@@ -241,7 +241,7 @@ impl OggPageWriter {
         }
     }
 
-    fn write_page(
+    pub(crate) fn write_page(
         &mut self,
         header_type: u8,
         granule_position: i64,
@@ -326,7 +326,7 @@ impl OggPageWriter {
         Ok(())
     }
 
-    fn write_packet(
+    pub(crate) fn write_packet(
         &mut self,
         packet: &[u8],
         granule_position: i64,
@@ -395,7 +395,7 @@ impl OggPageWriter {
         Ok(())
     }
 
-    fn into_bytes(self) -> Vec<u8> {
+    pub(crate) fn into_bytes(self) -> Vec<u8> {
         self.output
     }
 }
@@ -411,6 +411,9 @@ struct StreamState {
     in_progress: bool,
     ended: bool,
     final_granule: i64,
+    first_page_len: usize,
+    first_page_granule: i64,
+    first_page_packets: usize,
     pages: usize,
 }
 
@@ -427,6 +430,9 @@ impl StreamState {
             in_progress: false,
             ended: false,
             final_granule: -1,
+            first_page_len: 0,
+            first_page_granule: -1,
+            first_page_packets: 0,
             pages: 0,
         }
     }
@@ -439,6 +445,9 @@ pub(crate) struct OggStream {
     first_packet: Option<Vec<u8>>,
     pub eos: bool,
     pub final_granule: i64,
+    pub(crate) first_page_len: usize,
+    pub(crate) first_page_granule: i64,
+    pub(crate) first_page_packets: usize,
 }
 
 impl OggStream {
@@ -456,7 +465,7 @@ pub(crate) struct OggFile {
     pub streams: Vec<OggStream>,
 }
 
-fn parse_ogg(bytes: &[u8], collect_packets: bool) -> Result<OggFile, CodecError> {
+pub(crate) fn parse_ogg(bytes: &[u8], collect_packets: bool) -> Result<OggFile, CodecError> {
     validate_ogg_input_len(bytes.len())?;
     let mut states: BTreeMap<u32, StreamState> = BTreeMap::new();
     let mut order: Vec<u32> = Vec::new();
@@ -545,6 +554,9 @@ fn parse_ogg(bytes: &[u8], collect_packets: bool) -> Result<OggFile, CodecError>
             payload_offset = segment_end;
             if length < 255 {
                 state.in_progress = false;
+                if state.pages == 0 {
+                    state.first_page_packets = state.first_page_packets.saturating_add(1);
+                }
                 total_packets = total_packets
                     .checked_add(1)
                     .ok_or_else(|| CodecError::Unsupported("Ogg packet count overflows".to_string()))?;
@@ -569,6 +581,10 @@ fn parse_ogg(bytes: &[u8], collect_packets: bool) -> Result<OggFile, CodecError>
             return Err(CodecError::Decode(
                 "Ogg lacing table does not cover the page payload".to_string(),
             ));
+        }
+        if state.pages == 0 {
+            state.first_page_len = page.total_len;
+            state.first_page_granule = page.granule_position;
         }
         state.pages += 1;
         if is_eos {
@@ -614,20 +630,23 @@ fn parse_ogg(bytes: &[u8], collect_packets: bool) -> Result<OggFile, CodecError>
             first_packet: state.first_packet,
             eos: state.ended,
             final_granule: state.final_granule,
+            first_page_len: state.first_page_len,
+            first_page_granule: state.first_page_granule,
+            first_page_packets: state.first_page_packets,
         });
     }
     Ok(OggFile { streams })
 }
 
-fn demux_ogg(bytes: &[u8]) -> Result<OggFile, CodecError> {
+pub(crate) fn demux_ogg(bytes: &[u8]) -> Result<OggFile, CodecError> {
     parse_ogg(bytes, true)
 }
 
-fn inspect_ogg(bytes: &[u8]) -> Result<OggFile, CodecError> {
+pub(crate) fn inspect_ogg(bytes: &[u8]) -> Result<OggFile, CodecError> {
     parse_ogg(bytes, false)
 }
 
-fn single_ogg_stream(ogg: &OggFile) -> Result<&OggStream, CodecError> {
+pub(crate) fn single_ogg_stream(ogg: &OggFile) -> Result<&OggStream, CodecError> {
     if ogg.streams.len() != 1 {
         return Err(CodecError::Unsupported(format!(
             "Ogg file has {} logical streams; native decoding supports exactly one audio stream",
@@ -639,7 +658,7 @@ fn single_ogg_stream(ogg: &OggFile) -> Result<&OggStream, CodecError> {
         .ok_or_else(|| CodecError::Decode("Ogg file has no logical streams".to_string()))
 }
 
-fn frames_to_ms(frames: u64, sample_rate: u32) -> Option<u64> {
+pub(crate) fn frames_to_ms(frames: u64, sample_rate: u32) -> Option<u64> {
     if sample_rate == 0 {
         return None;
     }
@@ -1288,9 +1307,11 @@ fn decode_ogg_selected(bytes: &[u8], stream: &OggStream) -> Result<AudioBuffer, 
         decode_opus_stream(stream)
     } else if first.first() == Some(&1) && first.get(1..7) == Some(&b"vorbis"[..]) {
         decode_vorbis_stream(bytes, stream)
+    } else if crate::ogg_flac::looks_like_ogg_flac_packet(first) {
+        crate::ogg_flac::decode_ogg_flac_stream_audio(stream)
     } else {
         Err(CodecError::Unsupported(
-            "Ogg stream codec is not supported natively (only Opus and Vorbis)".to_string(),
+            "Ogg stream codec is not supported natively (only Opus, Vorbis, and FLAC)".to_string(),
         ))
     }
 }
@@ -1387,13 +1408,20 @@ pub(crate) fn probe_ogg(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
                 info.duration_ms = duration_ms;
             }
         }
+    } else if crate::ogg_flac::looks_like_ogg_flac_packet(first) {
+        return crate::ogg_flac::probe_ogg_flac_stream(
+            first,
+            stream.eos,
+            stream.final_granule,
+            ogg.streams.len(),
+        );
     } else if first.is_empty() {
         return Err(CodecError::Decode(
             "Ogg stream has an empty BOS packet".to_string(),
         ));
     } else {
         return Err(CodecError::Unsupported(
-            "Ogg stream codec is not supported natively (only Opus and Vorbis)".to_string(),
+            "Ogg stream codec is not supported natively (only Opus, Vorbis, and FLAC)".to_string(),
         ));
     }
     Ok(info)

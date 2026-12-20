@@ -252,7 +252,7 @@ M19 engine features are integrated as follows:
   atomic save.
 - **M24-M26 asset/render coverage:** accepted asset extensions include
   `png`, `gif`, `webp`, `jpg`, `jpeg`, `avif`, `glb`, `gltf`, `mp4`, `webm`,
-  `avi`, `wav`, `mp3`, `flac`, `ogg`, `opus`; PNG/JPEG and single-frame
+  `avi`, `wav`, `mp3`, `flac`, `ogg`, `oga`, `opus`; PNG/JPEG and single-frame
   GIF/WebP are still, multi-frame GIF/WebP store all frames/timing and animate
   deterministically on image nodes and timeline image clips (HTML frame export
   selects the timed frame; HTML markup URL images remain unsupported). Render
@@ -275,9 +275,9 @@ M19 engine features are integrated as follows:
   adapter) and partial dirty rendering supports effects/masks/clips/groups.
   Codec helpers: `codec capabilities` and `codec hardware` (global; hardware
   available:false), `codec vp8|av1|hevc|prores|theora`, `codec heaac`,
-  `codec jpeg`, `codec ogg` (Opus/Vorbis encode+decode), `codec mp3`
+  `codec jpeg`, `codec ogg` (Opus/Vorbis/FLAC encode+decode), `codec mp3`
   (CBR/VBR+gapless), `codec flac` (extended 8/16/24/32-bit), `codec webp`
-  (lossy/animated), `codec convert` (WAV/RF64/AIFF/AIFC/CAF/MP3/FLAC/Ogg Opus+Vorbis/HE-AAC),
+  (lossy/animated), `codec convert` (WAV/RF64/AIFF/AIFC/CAF/MP3/FLAC/Ogg Opus+Vorbis+FLAC/HE-AAC),
   `codec gif`, `codec probe` (format + `info` labels including ivf-vp8,
   ivf-av1, hevc, prores, ogg-theora, aac-adts), `codec frames` (all new
   containers + all animated GIF/WebP frames; `--audio WAV` only containers

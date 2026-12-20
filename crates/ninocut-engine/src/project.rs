@@ -279,6 +279,7 @@ impl Project {
                     | "mp3"
                     | "flac"
                     | "ogg"
+                    | "oga"
                     | "opus"
             ) {
                 // Media assets are resolved lazily by the render/timeline media context.
@@ -286,7 +287,7 @@ impl Project {
                 warnings.push(ProjectAssetWarning {
                     asset: asset.to_string(),
                     message: format!(
-                        "unsupported asset type `{extension}`; expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, or OPUS (H.264, MPEG-TS .ts video, BMP, TGA, ICO, TIFF, OpenEXR, HDR/PIC, ICNS, and AVIF images, and AIFF/AIFC/CAF audio are also supported)"
+                        "unsupported asset type `{extension}`; expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, OGA, or OPUS (H.264, MPEG-TS .ts video, BMP, TGA, ICO, TIFF, OpenEXR, HDR/PIC, ICNS, and AVIF images, and AIFF/AIFC/CAF audio are also supported)"
                     ),
                 });
             }
@@ -532,7 +533,7 @@ mod tests {
         assert!(!warnings[0].message.contains("unsupported asset type `ogg`"));
         assert!(!warnings[0].message.contains("unsupported asset type `opus`"));
         assert!(warnings[0].message.contains(
-            "expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, or OPUS"
+            "expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, OGA, or OPUS"
         ));
         let gif = assets.image(&AssetId::new("gif").unwrap()).unwrap();
         assert_eq!(gif.pixel(0, 0), Some([0, 0, 0, 255]));

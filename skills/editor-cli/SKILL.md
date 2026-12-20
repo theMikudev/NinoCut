@@ -121,10 +121,11 @@ Iterate in this order: author -> `project validate --stats` -> `node show/bounds
   PNG sequence -> animated WebP (`--lossy`, `--fps`, `--once`), `codec gif`
   for PNG sequence -> animated GIF. GIF output is not a `codec convert` target.
 - Single audio conversion? `codec convert <in> <out>` for WAV/MP3/FLAC/AIFF/
-  AIFC/CAF/Ogg (Opus or Vorbis via `--codec`)/HE-AAC `.aac`/`.m4a` targets from
+  AIFC/CAF/Ogg (Opus, Vorbis, or FLAC via `--codec`; FLAC `.ogg`/`.oga`)/HE-AAC `.aac`/`.m4a` targets from
   WAV/RF64 (PCM, IEEE float, extensible)/MP3/FLAC (extended 8/16/24/32-bit)/
-  AIFF/AIFC/CAF/Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4/MPEG-TS audio; use `codec
-  ogg` (Opus or `--codec vorbis`, 1-8 ch decode, first stream), `codec mp3`
+  AIFF/AIFC/CAF/Ogg Opus/Vorbis/FLAC/HE-AAC ADTS/M4A/MP4/MPEG-TS audio; use `codec
+  ogg` (Opus, Vorbis, or `--codec flac`; 1-8 ch decode, first stream; FLAC
+  preserves PCM bit depth), `codec mp3`
   (CBR/VBR + gapless trim), `codec flac` (PCM WAV 8/16/24/32-bit 1-8ch 8-192k),
   `codec heaac` (HE-AAC v1 ADTS `.aac`/M4A `.m4a`, `--bitrate` 8..=192 default 96; decode `.aac`/`.m4a`/`.mp4` -> `.wav`).
   Strict flag rules apply: `--quality` only JPEG/Ogg; `--bitrate` only
@@ -159,6 +160,8 @@ Iterate in this order: author -> `project validate --stats` -> `node show/bounds
 ninocut codec jpeg .\work\frame.png .\work\frame.jpg --quality 85 --session-id <ID> --json
 ninocut codec ogg .\work\tone.wav .\work\tone.ogg --quality 80 --session-id <ID> --json
 ninocut codec ogg .\work\tone.wav .\work\tone-vorbis.ogg --codec vorbis --session-id <ID> --json
+ninocut codec ogg .\work\tone.wav .\work\tone-flac.ogg --codec flac --session-id <ID> --json
+ninocut codec ogg .\work\tone-flac.ogg .\work\tone-flac.wav --session-id <ID> --json
 ninocut codec mp3 .\work\tone.wav .\work\tone-vbr.mp3 --mode vbr --quality 4 --session-id <ID> --json
 ninocut codec heaac .\work\tone.wav .\work\tone.aac --bitrate 96 --session-id <ID> --json
 ninocut codec flac .\work\tone.wav .\work\tone.flac --session-id <ID> --json
@@ -1502,7 +1505,7 @@ ninocut audio analyze .\kick.wav --session-id <ID> --json
   8000–192000. Noise/presets are deterministic from `--seed`.
 - `audio analyze <FILE>` accepts WAV/RF64 (PCM, IEEE float, extensible),
   AIFF/AIFC, CAF lpcm, MP3, FLAC (including extended 8/16/24/32-bit 1-8
-  channels), Ogg Opus/Vorbis, HE-AAC ADTS/M4A/MP4, plus decoded audio streams
+  channels), Ogg Opus/Vorbis/FLAC, HE-AAC ADTS/M4A/MP4, plus decoded audio streams
   from MP4, AVI, WebM, and Matroska containers. It
   reports sample rate/channels/duration, peak/RMS dBFS (floor -120), integrated
   LUFS (ITU-R BS.1770-style K-weighted, 400 ms blocks, 75% overlap, -70 LUFS
@@ -1593,7 +1596,7 @@ ninocut audio analyze .\kick.wav --session-id <ID> --json
 
 `codec capabilities --json` and `codec hardware --json` are global (no
 session, non-mutating). `codec capabilities` reports formats (including VP8/AV1
-IVF, HEVC, ProRes, Ogg Theora, HE-AAC v1 ADTS/M4A/MP4, Ogg Opus/Vorbis encode+decode,
+IVF, HEVC, ProRes, Ogg Theora, HE-AAC v1 ADTS/M4A/MP4, Ogg Opus/Vorbis/FLAC encode+decode,
 WebP lossy/animated, JPEG CMYK/L16, MP3 CBR/VBR, extended FLAC including
 32-bit), encode/decode availability, limits, `render_outputs` (`png`, `mp4`,
 `webm`, `gif`, `webp`, `jpg`, `jpeg`, `mov`, `ogv`, `ivf`, `hevc`), and a
@@ -1688,15 +1691,23 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
 - `codec jpeg <input> <output> [--quality 1..=100 default 85]`: PNG <-> JPEG
   still (extension chooses direction); decode L8/RGB24/CMYK/YCCK (Adobe
   APP14)/L12/L16 grayscale to opaque RGBA8; bounded dimensions/pixels/bytes.
-- `codec ogg <input> <output> [--quality 1..=100 default 80] [--codec opus|vorbis default opus] [--stream INDEX] [--serial U32]`:
-  WAV -> Ogg Opus (`.ogg`/`.opus`, 48 kHz 1-8 ch) or Ogg Vorbis (`--codec
-  vorbis`, mono/stereo 8-192 kHz, CLI quality 1..=100), or Ogg Opus/Vorbis
-  -> WAV (Opus mapping family 0/1 1-8 ch, Vorbis 1-8 ch, gapless). Multiplexed
-  Ogg WAV decode selects the first logical stream in BOS order by default, or
-  0-based `--stream INDEX`, or `--serial U32` (mutually exclusive, decode-only;
-  encode paths reject typed `invalid_argument`; out-of-range `not_found`;
-  payload `stream_count`). Library API supports all/by-serial streams. Unknown
-  Ogg codecs fail typed `unsupported`.
+- `codec ogg <input> <output> [--quality 1..=100 default 80] [--codec opus|vorbis|flac default opus] [--stream INDEX] [--serial U32]`:
+  WAV -> Ogg Opus (`.ogg`/`.opus`, 48 kHz 1-8 ch), Ogg Vorbis (`--codec
+  vorbis`, mono/stereo 8-192 kHz, CLI quality 1..=100), or Ogg FLAC mapping
+  version 1.0 (`--codec flac`, `.ogg`/`.oga`; WAV PCM preserved 8/16/24/32-bit,
+  1-8 ch, 8-192 kHz; `--quality` ignored), or Ogg Opus/Vorbis/FLAC -> WAV
+  (Opus mapping family 0/1 1-8 ch, Vorbis 1-8 ch gapless, FLAC 8/16/24/32-bit
+  1-8 ch with WAV bit depth preserved and payload `bits_per_sample`).
+  Multiplexed Ogg WAV decode selects the first logical stream in BOS order by
+  default, or 0-based `--stream INDEX`, or `--serial U32` (mutually exclusive,
+  decode-only; encode paths reject typed `invalid_argument`; out-of-range
+  `not_found`; payload `stream_count`). Library API supports all/by-serial
+  streams. Unknown Ogg codecs fail typed `unsupported`. Ogg FLAC encode/decode
+  is deterministic, bounded by shared Ogg/FLAC limits, validates mapping
+  header/version, metadata block types/lengths (first metadata packet must be
+  `VORBIS_COMMENT`, other blocks skipped bounded), STREAMINFO/frame CRCs/
+  frame sequence/granule/EOS; no cover-art/application semantics beyond
+  validation/skipping.
 - `codec mp3 <input> <output> [--mode cbr|vbr default cbr] [--bitrate KBPS 32..=320 default 192 CBR] [--quality 0..=9 default 4 VBR, 0 best/9 smallest]`:
   WAV <-> MP3; explicit `--bitrate` with VBR or `--quality` with CBR fails
   typed `invalid_argument`; decode trims LAME delay/padding for CBR and VBR
@@ -1712,13 +1723,13 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
 - `codec gif <input-dir> <output.gif> [--fps RATE default 30] [--once]`: PNG
   sequence -> animated GIF; default infinite loop, `--once` plays once;
   palette deterministically quantized, alpha threshold 128.
-- `codec convert <input> <output> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis]`:
+- `codec convert <input> <output> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis|flac]`:
   session-scoped atomic single-file conversion, output format from extension.
   Images: PNG/JPEG/WebP/GIF (first frame)/BMP/TGA/ICO/TIFF/OpenEXR/HDR (.hdr/.pic)/ICNS/AVIF -> PNG/JPEG/WebP/BMP/
   TGA/ICO/TIFF (`.tif`/`.tiff`)/OpenEXR (`.exr`)/HDR (`.hdr`/`.pic`)/ICNS (`.icns`)/AVIF (`.avif`, quality 1..=100 default 80). Audio:
   WAV/RF64/MP3/FLAC (including extended 8/16/24/32-bit)/AIFF/AIFC/CAF/Ogg Opus/Ogg
-  Vorbis/HE-AAC ADTS/M4A/MP4 -> WAV/MP3/FLAC/AIFF/AIFC/CAF/Ogg (Opus or Vorbis via
-  `--codec`)/HE-AAC `.aac`/`.m4a`. AIFF/AIFC PCM is 8/16/24/32-bit 1-8ch
+  Vorbis/Ogg FLAC/HE-AAC ADTS/M4A/MP4 -> WAV/MP3/FLAC/AIFF/AIFC/CAF/Ogg (Opus, Vorbis, or
+  FLAC via `--codec`; FLAC `.ogg`/`.oga`)/HE-AAC `.aac`/`.m4a`. AIFF/AIFC PCM is 8/16/24/32-bit 1-8ch
   8-192 kHz (`NONE`/`sowt`); BMP decodes uncompressed 8/16/24/32-bit and
   encodes deterministic 32-bit BGRA; TGA decodes uncompressed/RLE true-color
   24/32-bit, 8-bit grayscale and 8-bit color-mapped with all origins and encodes
@@ -1741,7 +1752,7 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
   `--codec` only Ogg targets; inapplicable flags/unsupported pairs fail typed
   `invalid_argument` with no partial output. Payload labels include `png`,
   `jpeg`, `gif`, `webp`, `bmp`, `tga`, `ico`, `tiff`, `exr`, `hdr`, `icns`, `wav`, `mp3`, `flac`, `aiff`,
-  `aifc`, `ogg-opus`, `ogg-vorbis`, `aac-he`, `mpegts`.
+  `aifc`, `ogg-opus`, `ogg-vorbis`, `ogg-flac`, `aac-he`, `mpegts`.
 - `codec frames <input> <output-dir> [--audio WAV]`: decodes IVF VP8/AV1,
   HEVC Annex-B (`.hevc`/`.h265`) or H.264/HEVC/MJPEG MP4, ProRes MOV, Ogg
   Theora `.ogv`, animated GIF/WebP (all frames), JPEG/PNG/BMP/TGA/ICO/TIFF/OpenEXR/HDR/ICNS/AVIF
@@ -1804,9 +1815,9 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
 ### Timeline audio formats and timeline commands
 
 Timeline audio mixing accepts WAV (including IEEE float/extensible/RF64),
-AIFF/AIFC, CAF lpcm, MP3, FLAC (legacy/extended), and Ogg Opus/Vorbis audio
+AIFF/AIFC, CAF lpcm, MP3, FLAC (legacy/extended), and Ogg Opus/Vorbis/FLAC audio
 assets; `audio analyze` also accepts HE-AAC ADTS/M4A/MP4 and decoded
-container audio. Ogg Opus/Vorbis `.ogg`/`.opus` assets are imported
+container audio. Ogg Opus/Vorbis/FLAC `.ogg`/`.opus` assets are imported
 with `asset import` and placed on audio tracks like WAV. The mixer behavior
 is documented above.
 
@@ -1838,12 +1849,12 @@ WebP outputs are silent.
   JavaScript runtime was removed.
 - Assets: supported extensions `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`,
   `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `mov`, `ogv`, `ivf`, `h264`, `hevc`, `ts`, `wav`, `mp3`, `flac`,
-  `ogg`, `opus`. `.ts` MPEG-TS is a scene/timeline video asset (`video_mpegts`, 188-byte packets, H.264/HEVC). PNG/JPEG/BMP/TGA/ICO/TIFF/OpenEXR/HDR/PIC/ICNS/AVIF and single-frame GIF/WebP are still images; multi-frame GIF/WebP
+  `ogg`, `oga`, `opus`. `.ts` MPEG-TS is a scene/timeline video asset (`video_mpegts`, 188-byte packets, H.264/HEVC). PNG/JPEG/BMP/TGA/ICO/TIFF/OpenEXR/HDR/PIC/ICNS/AVIF and single-frame GIF/WebP are still images; multi-frame GIF/WebP
   store all frames/delays/loop metadata and are selected deterministically at
   image-node playhead time or timeline clip `source_time`
   (`source_in + (timeline_time - clip.start) * speed`); finite loops hold the
   last frame after their cycles end; animation frames/timing are in the asset
-  cache hash. MP3/FLAC and Ogg Opus/Vorbis are audio assets for timeline
+  cache hash. MP3/FLAC and Ogg Opus/Vorbis/FLAC are audio assets for timeline
   mixing, `timeline audio`, and `audio analyze`. Other extensions
   fail `invalid_argument` on import/relink and report
   `unsupported_asset_extension` in `project validate`. `asset import SOURCE --id ID [--filename NAME] [--overwrite]`

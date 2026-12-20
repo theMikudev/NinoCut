@@ -37,7 +37,7 @@ bounds/effective state at `--frame/--fps`, and `animation evaluate <node>
 --frame N` samples scene-node animation channels (not glTF internal clips).
 
 - Supported asset extensions overall are `png`, `gif`, `webp`, `jpg`, `jpeg`,
-  `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`, `ogg`, `opus`;
+  `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`, `ogg`, `oga`, `opus`;
   3D assets are `glb` and `gltf`. External buffers and images are constrained
   to the asset directory; path traversal and remote schemes are rejected.
   Missing external images are reported as diagnostics; missing buffers fail the
@@ -119,10 +119,10 @@ let scene = ninocut_3d::import("model.glb")?;
   deterministic pure-Rust hardware framework probe available:false in CI with
   backends/extension point, optional dispatch software fallback, no fake
   support), `codec vp8|av1|hevc|prores|theora`, `codec heaac`,
-  `codec jpeg`, `codec ogg` (Opus/Vorbis encode+decode; WAV decode `--stream INDEX` or `--serial U32`, payload `stream_count`), `codec mp3`
+  `codec jpeg`, `codec ogg` (Opus/Vorbis/FLAC encode+decode; WAV decode `--stream INDEX` or `--serial U32`, payload `stream_count`), `codec mp3`
   (CBR/VBR+gapless), `codec flac` (extended 8/16/24/32-bit), `codec webp`
-  (lossy/animated), `codec convert` (audio targets WAV/MP3/FLAC/AIFF/AIFC/CAF/Ogg Opus+
-  Vorbis/HE-AAC `.aac`), `codec gif`, `codec probe` (format + `info` labels),
+  (lossy/animated), `codec convert` (audio targets WAV/MP3/FLAC/AIFF/AIFC/CAF/Ogg Opus/Vorbis/FLAC
+  via `--codec`/HE-AAC `.aac`), `codec gif`, `codec probe` (format + `info` labels),
   `codec frames` (all new containers + all animated GIF/WebP frames; audio
   only for containers with audio). `font list`, `text measure`, and `audio
   instruments` are global non-mutating helpers; `font import`/`font remove`

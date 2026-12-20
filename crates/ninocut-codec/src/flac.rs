@@ -11,8 +11,8 @@ use flacenc::error::Verify;
 
 use crate::{AudioBuffer, CodecError};
 
-const MAX_FLAC_CODED_BYTES: usize = 256 * 1024 * 1024;
-const MAX_FLAC_PCM_SAMPLES: usize = 32_000_000;
+pub(crate) const MAX_FLAC_CODED_BYTES: usize = 256 * 1024 * 1024;
+pub(crate) const MAX_FLAC_PCM_SAMPLES: usize = 32_000_000;
 const MIN_FLAC_SAMPLE_RATE: u32 = 8_000;
 const MAX_FLAC_WRAPPER_SAMPLE_RATE: u32 = 96_000;
 const MAX_FLAC_EXTENDED_SAMPLE_RATE: u32 = 192_000;
@@ -33,7 +33,7 @@ pub struct FlacAudio {
     pub samples_interleaved_i32: Vec<i32>,
 }
 
-fn validate_wrapper_format(sample_rate: u32, channels: u16) -> Result<(), CodecError> {
+pub(crate) fn validate_wrapper_format(sample_rate: u32, channels: u16) -> Result<(), CodecError> {
     if channels != 1 && channels != 2 {
         return Err(CodecError::Unsupported(format!(
             "FLAC encoding/decoding wrapper supports mono or stereo, got {channels} channels"
@@ -70,7 +70,7 @@ fn validate_extended_format_encode(
     Ok(())
 }
 
-fn validate_extended_format_decode(
+pub(crate) fn validate_extended_format_decode(
     sample_rate: u32,
     channels: u32,
     bits_per_sample: u32,
