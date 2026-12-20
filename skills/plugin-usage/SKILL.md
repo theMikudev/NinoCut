@@ -429,12 +429,15 @@ session. Payload: `input`, `output`, `plugin_id`, `media:"audio"`, `format`,
 `invalid_argument`; missing plugin `not_found`; disabled/broken plugin typed
 `invalid_state`.
 
-M28 render formats: extension selects `.mp4` (H.264/AAC or PCM), `.png`
+M28 render formats: extension selects `.mp4` (H.264/AAC or PCM by default,
+HEVC with `--video-codec hevc`, or AV1 with `--video-codec av1` plus optional
+AAC-LC/HE-AAC), `.png`
 (single frame), `.jpg`/`.jpeg` (single JPEG still frame, silent), `.webm`
 (VP9/Opus default or AV1 with `--video-codec av1`, or silent), `.gif` (animated, silent), `.webp` (single-frame
 lossless, silent), `.mov` (silent ProRes 422 HQ), `.ogv` (silent Ogg Theora),
 `.ivf` (silent VP8 by default; `--video-codec av1` selects AV1), or `.hevc`
-(silent HEVC Annex-B). `--video-codec auto|vp8|av1` (vp8/av1 only for `.ivf`);
+(silent HEVC Annex-B). `--video-codec auto|vp8|av1|hevc` (vp8 only for `.ivf`,
+av1 for `.ivf`/`.webm`/`.mp4`, hevc only for `.mp4`);
 `--split` works for all formats, `--mastering` (MP4/WebM with audio) enables
 dynamic multiband + true-peak limiter mastering, and silent formats reject
 audio/audio-effect/normalize/mastering/target-lufs flags. Unsupported

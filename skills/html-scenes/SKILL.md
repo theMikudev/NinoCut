@@ -262,7 +262,8 @@ M19 engine features are integrated as follows:
   GIF/WebP are still, multi-frame GIF/WebP store all frames/timing and animate
   deterministically on image nodes and timeline image clips (HTML frame export
   selects the timed frame; HTML markup URL images remain unsupported). Render
-  outputs include `.mp4` (H.264/AAC or PCM), `.png` (one frame), `.jpg`/
+  outputs include `.mp4` (H.264/AAC or PCM, HEVC with `--video-codec hevc`,
+  or AV1 with `--video-codec av1` plus AAC-LC/HE-AAC), `.png` (one frame), `.jpg`/
   `.jpeg` (one JPEG still frame, silent), `.webm` (VP9/Opus default or AV1 with `--video-codec av1`, or silent),
   `.gif` (animated, silent), `.webp` (single-frame lossless); extension
   selects format and unsupported combinations fail typed. `--split N` (2-32)

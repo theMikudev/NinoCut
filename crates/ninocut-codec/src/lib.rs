@@ -6,7 +6,8 @@
 //! lossless/lossy WebP stills and animated WebP, MJPEG AVI/MP4, H.264 MP4 with
 //! AAC-LC, HE-AAC v1, or PCM16 audio, audio-only HE-AAC v1 M4A, native
 //! VP9/Opus WebM, AV1/Opus WebM, native VP8 and AV1 IVF, raw H.264 Annex-B, HEVC Annex-B,
-//! HEVC-in-MP4 ('hvc1'/'hev1' + 'hvcC'), H.264/HEVC MPEG-TS with optional
+//! HEVC-in-MP4 ('hvc1'/'hev1' + 'hvcC'), AV1-in-MP4 ('av01' + 'av1C' + optional
+//! 'colr' nclx), H.264/HEVC MPEG-TS with optional
 //! AAC-LC or HE-AAC v1 ADTS audio, ProRes MOV, Ogg Theora,
 //! PCM WAV, Ogg Opus mono/stereo and mapping-family-1 multichannel
 //! encode/decode, Ogg Vorbis mono/stereo encode and 1-8 channel decode, Ogg
@@ -142,13 +143,15 @@ pub use jpeg::{decode_jpeg, encode_jpeg};
 pub use media::{MediaInfo, probe_media, probe_media_path};
 pub use mp3::{decode_mp3, encode_mp3, encode_mp3_vbr};
 pub use mp4::{
-    HevcMp4Config, decode_flac_m4a, decode_flac_m4a_extended, decode_flac_mp4,
-    decode_flac_mp4_extended, decode_m4a, decode_mjpeg_mp4, decode_native_mp4,
-    encode_flac_m4a, encode_flac_m4a_extended, encode_flac_mp4, encode_flac_mp4_extended,
-    encode_h264_aac_mp4, encode_h264_aac_mp4_with_bitrate, encode_h264_heaac_mp4,
-    encode_h264_mp4, encode_heaac_m4a, encode_hevc_aac_mp4,
-    encode_hevc_aac_mp4_with_bitrate, encode_hevc_heaac_mp4, encode_hevc_mp4,
-    encode_mjpeg_mp4, extract_hevc_mp4_config,
+    Av1Mp4Colr, Av1Mp4Config, HevcMp4Config, decode_flac_m4a, decode_flac_m4a_extended,
+    decode_flac_mp4, decode_flac_mp4_extended, decode_m4a, decode_mjpeg_mp4,
+    decode_native_mp4, encode_av1_aac_mp4, encode_av1_aac_mp4_with_bitrate,
+    encode_av1_heaac_mp4, encode_av1_mp4, encode_flac_m4a, encode_flac_m4a_extended,
+    encode_flac_mp4, encode_flac_mp4_extended, encode_h264_aac_mp4,
+    encode_h264_aac_mp4_with_bitrate, encode_h264_heaac_mp4, encode_h264_mp4,
+    encode_heaac_m4a, encode_hevc_aac_mp4, encode_hevc_aac_mp4_with_bitrate,
+    encode_hevc_heaac_mp4, encode_hevc_mp4, encode_mjpeg_mp4, extract_av1_mp4_config,
+    extract_hevc_mp4_config,
 };
 pub use mpegts::{
     MAX_MPEGTS_AUDIO_FRAMES, MAX_MPEGTS_INPUT_BYTES, MAX_MPEGTS_OUTPUT_BYTES,

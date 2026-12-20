@@ -549,7 +549,8 @@ fn m35_av1_webm_render_probe_dry_run_split_and_capabilities() {
     assert!(!plan_path.exists());
 
     // Invalid codec/extension combinations remain typed invalid_argument.
-    for (extension, value) in [("mp4", "av1"), ("webm", "vp8"), ("mov", "av1")] {
+    // (.mp4 + av1 is now valid AV1-in-MP4; covered by m35_av1_mp4.rs.)
+    for (extension, value) in [("webm", "vp8"), ("mov", "av1"), ("mp4", "vp8")] {
         let output_path = root.join(format!("bad-{extension}-{value}.{extension}"));
         let failure = err(
             &session,
