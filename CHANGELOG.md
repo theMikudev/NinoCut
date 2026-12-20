@@ -9,6 +9,24 @@ may contain breaking changes.
 
 ### Added
 
+- **M35 KTX2 image codec:** pure-Rust bounded Khronos Texture 2.0
+  decode/encode with no new dependencies: strict 12-byte identifier/80-byte
+  header/24-byte level-index validation, DFD/KVD checks, overflow/bounds/
+  alignment/non-overlap before allocation; uncompressed 2D single-face
+  non-array non-3D `typeSize=1` level-0 formats R8_UNORM, R8G8_UNORM,
+  R8G8B8_UNORM/SRGB, B8G8R8_UNORM/SRGB, R8G8B8A8_UNORM/SRGB,
+  B8G8R8A8_UNORM/SRGB (SRGB DFD transfer/linear alpha validation; missing
+  channels 0/missing alpha 255; trailing mips bounds-checked and ignored);
+  deterministic minimal encode VK_FORMAT_R8G8B8A8_UNORM 37 with 92-byte
+  Khronos DFD, no KVD/SGD, straight alpha preserved; typed unsupported for
+  BasisLZ/Zstd/ZLIB/vendor supercompression, UNDEFINED/other vkFormats,
+  premultiplied alpha, 1D/3D/array/cubemap and limits; bounds 256 MiB input/
+  output (incl. 196-byte encode prefix), 16,384 side, 64 Mi pixels; probe
+  label `ktx2` with additive `image_vk_format`/`image_type_size`/
+  `image_mip_levels`/`video_bits_per_pixel`; CLI `codec convert` PNG<->KTX2,
+  `codec frames` still image (rejecting `--audio`), probe/capabilities `ktx2`;
+  engine `.ktx2` still assets (`image_ktx2`) load/render/validate; docs/skills
+  and tests added. Branch CI 50642913274 Linux+Windows green.
 - **M35 DDS image codec:** pure-Rust bounded DDS decode/encode using no new
   dependencies: strict header validation (magic/DDS_HEADER/pixel format/
   flags/caps/pitch/linear-size, payload bounds before allocation, top-level mip

@@ -1508,8 +1508,15 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   basic DX10 formats top-level mip, deterministic A8R8G8B8 BGRA encode,
   probe `dds` with `video_bits_per_pixel`/`video_pixel_format`, CLI
   convert/probe/frames/capabilities, engine `.dds` still assets; cubemaps/
-  volumes/arrays/BC encode unsupported, bounded tests/docs), HEIF/HEIC,
-  JPEG HDR or 16-bit variants, KTX2.
+  volumes/arrays/BC encode unsupported, bounded tests/docs), **KTX2
+  implemented** (branch CI 50642913274; uncompressed KTX 2.0 2D single-face
+  vkFormat R8/R8G8/RGB/RGBA/BGRA UNORM/SRGB level 0, strict DFD/KVD/level-index
+  validation, deterministic RGBA8 UNORM encode; probe `ktx2` with
+  `image_vk_format`/`image_type_size`/`image_mip_levels`/
+  `video_bits_per_pixel`, CLI convert/probe/frames/capabilities, engine
+  `.ktx2` still assets; BasisLZ/Zstd/ZLIB/vendor supercompression, arrays/
+  cubemaps/3D/1D/premultiplied unsupported, bounded tests/docs), HEIF/HEIC,
+  JPEG HDR or 16-bit variants.
 - Existing documented codec limits remain (HEVC Main 8-bit, AV1/VP8 8-bit
   4:2:0, alpha rules, hardware-only Windows MF H.264/HEVC; AV1/VP9/audio
   hardware not wired).
@@ -1556,7 +1563,7 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
    render support and tests included.
 2. AVIF/HEIF HDR and animation image support, **16-bit/HDR PNG implemented**
    (branch CI 50625386499), **DDS implemented** (branch CI 50630590818),
-   JPEG 16-bit, KTX2;
+   JPEG 16-bit; **KTX2 implemented** (branch CI 50642913274);
    **Ogg FLAC container implemented** (branch CI 50561199493); **FLAC-in-MP4/
    M4A implemented** (branch CI 50586598327); remaining
    ALAC/AC-3 containers (codec crates with license checks and CI-generated
