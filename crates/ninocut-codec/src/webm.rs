@@ -1,26 +1,38 @@
-//! Native WebM muxer/demuxer for VP9 video and optional Opus audio.
+//! Native WebM muxer/demuxer for VP9 or AV1 video and optional Opus audio.
 //!
 //! This is a deterministic, checked EBML/WebM subset with no external
 //! dependencies:
 //!
 //! * EBML header (`DocType "webm"`, version 4, read version 2), a single
 //!   `Segment`, `Info`, `Tracks`, and `Cluster` elements.
-//! * Video track `V_VP9` (track 1, fixed TrackUID 1) and optional audio track
-//!   `A_OPUS` (track 2, fixed TrackUID 2) with `OpusHead` `CodecPrivate`,
-//!   `CodecDelay`, `SeekPreRoll`, and `DiscardPadding` on the final audio
-//!   block.
+//! * Video track `V_VP9` or `V_AV1` (track 1, fixed TrackUID 1; AV1 carries an
+//!   `av1C` `CodecPrivate` derived from the encoded sequence header) and
+//!   optional audio track `A_OPUS` (track 2, fixed TrackUID 2) with
+//!   `OpusHead` `CodecPrivate`, `CodecDelay`, `SeekPreRoll`, and
+//!   `DiscardPadding` on the final audio block.
 //! * `SimpleBlock` for normal packets and `BlockGroup` only when
-//!   `DiscardPadding` is needed. Lacing is not emitted.
+//!   `DiscardPadding` is needed. One frame per block; lacing is not emitted.
 //! * Timestamps use `TimecodeScale = 1_000_000` (1 ms ticks) and integer
 //!   rational rounding. No Cues/SeekHead are emitted; the file is valid WebM.
 //!
 //! The demuxer accepts known- and unknown-size `Segment` and `Cluster`
-//! elements, skips `SeekHead`/`Cues`/`Tags`/`Void`/`CRC-32` and unknown
-//! known-size elements, and rejects unsupported features with typed errors.
-//! Block lacing and `ContentEncodings` (encryption/compression) are rejected as
-//! `Unsupported`; so are negative `DiscardPadding` and a `DiscardPadding` on
-//! any audio block other than the final one.
+//! elements, skips `SeekHead`/`Cues`/`Tags`/`Void`/`CRC-32` (validating
+//! CRC-32 length) and unknown known-size elements, and rejects unsupported
+//! features with typed errors. Block lacing, BlockAdditions, CodecState,
+//! Slices, SilentTracks, invisible/discardable block flags,
+//! `ContentEncodings` (encryption/compression), negative `DiscardPadding`,
+//! and a `DiscardPadding` on any audio block other than the final one are
+//! rejected as `Unsupported`.
+//!
+//! AV1 support matches `av1.rs`: 8-bit 4:2:0 Main profile (0), non-monochrome,
+//! with `av1C` marker/version/reserved/profile/level/tier/bit-depth/subsampling
+//! validation and optional configOBU sequence-header consistency checks.
 
+use crate::av1::{
+    decode_av1_packets, encode_av1_video, inspect_obu_stream, parse_sequence_header,
+    validate_config_obus,
+};
+use crate::avif::Av1CConfig;
 use crate::opus::{
     MAX_OPUS_PACKETS, OPUS_FRAME_SAMPLES, OPUS_PRE_SKIP, OPUS_SAMPLE_RATE, OpusEncoded,
     decode_opus, encode_opus, padding_samples_from_ns, parse_opus_head,
@@ -79,16 +91,27 @@ const BLOCK_GROUP: u32 = 0xA0;
 const BLOCK: u32 = 0xA1;
 const DISCARD_PADDING: u32 = 0x75A2;
 const REFERENCE_BLOCK: u32 = 0xFB;
+const REFERENCE_PRIORITY: u32 = 0xFA;
+const BLOCK_DURATION: u32 = 0x9B;
+const BLOCK_ADDITIONS: u32 = 0x75A1;
+const BLOCK_VIRTUAL: u32 = 0xA2;
+const CODEC_STATE: u32 = 0xA4;
+const SLICES: u32 = 0x8E;
+const REFERENCE_FRAME: u32 = 0xC8;
 const ENCRYPTED_BLOCK: u32 = 0xAF;
 const POSITION: u32 = 0xA7;
 const PREV_SIZE: u32 = 0xAB;
 const SILENT_TRACKS: u32 = 0x5854;
+const TRACK_OPERATION: u32 = 0xE2;
+const TRACK_TRANSLATE: u32 = 0x6624;
+const ALPHA_MODE: u32 = 0x53C0;
 const CUES: u32 = 0x1C53_BB6B;
 const TAGS: u32 = 0x1254_C367;
 const CHAPTERS: u32 = 0x1043_A770;
 const ATTACHMENTS: u32 = 0x1941_A469;
 const VOID: u32 = 0xEC;
 const CRC32: u32 = 0xBF;
+const CRC32_LENGTH: usize = 4;
 
 const TRACK_TYPE_VIDEO: u64 = 1;
 const TRACK_TYPE_AUDIO: u64 = 2;
@@ -230,12 +253,35 @@ fn build_info(duration_ms: u64) -> Result<Vec<u8>, CodecError> {
     Ok(out)
 }
 
+enum TrackVideoCodec<'a> {
+    Vp9,
+    Av1 { codec_private: &'a [u8] },
+}
+
 fn build_tracks(
     width: u32,
     height: u32,
     fps_numerator: u32,
     fps_denominator: u32,
     audio: Option<&OpusEncoded>,
+) -> Result<Vec<u8>, CodecError> {
+    build_tracks_for(
+        width,
+        height,
+        fps_numerator,
+        fps_denominator,
+        audio,
+        TrackVideoCodec::Vp9,
+    )
+}
+
+fn build_tracks_for(
+    width: u32,
+    height: u32,
+    fps_numerator: u32,
+    fps_denominator: u32,
+    audio: Option<&OpusEncoded>,
+    video_codec: TrackVideoCodec<'_>,
 ) -> Result<Vec<u8>, CodecError> {
     let default_duration_ns = scale_round(
         u64::from(fps_denominator),
@@ -258,7 +304,15 @@ fn build_tracks(
     push_uint_element(&mut video_entry, TRACK_UID, 1)?;
     push_uint_element(&mut video_entry, TRACK_TYPE, TRACK_TYPE_VIDEO)?;
     push_uint_element(&mut video_entry, FLAG_LACING, 0)?;
-    push_string_element(&mut video_entry, CODEC_ID, "V_VP9")?;
+    match video_codec {
+        TrackVideoCodec::Vp9 => {
+            push_string_element(&mut video_entry, CODEC_ID, "V_VP9")?;
+        }
+        TrackVideoCodec::Av1 { codec_private } => {
+            push_string_element(&mut video_entry, CODEC_ID, "V_AV1")?;
+            write_element(&mut video_entry, CODEC_PRIVATE, codec_private)?;
+        }
+    }
     push_uint_element(&mut video_entry, DEFAULT_DURATION, default_duration_ns)?;
     write_element(&mut video_entry, VIDEO, &video)?;
     write_element(&mut tracks_body, TRACK_ENTRY, &video_entry)?;
@@ -327,14 +381,45 @@ fn append_block(
     }
 }
 
+enum WebmVideoEncoder {
+    Vp9,
+    Av1,
+}
+
+impl WebmVideoEncoder {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Vp9 => "VP9",
+            Self::Av1 => "AV1",
+        }
+    }
+}
+
 fn encode_webm(
+    video_encoder: WebmVideoEncoder,
     frames: &[Frame],
     fps_numerator: u32,
     fps_denominator: u32,
     quality: u8,
     audio: Option<(&AudioBuffer, u8)>,
 ) -> Result<Vec<u8>, CodecError> {
-    let video = encode_vp9(frames, fps_numerator, fps_denominator, quality)?;
+    let (width, height, video_packets, video_keyframes, codec_private) = match video_encoder {
+        WebmVideoEncoder::Vp9 => {
+            let video = encode_vp9(frames, fps_numerator, fps_denominator, quality)?;
+            (video.width, video.height, video.packets, video.keyframes, None)
+        }
+        WebmVideoEncoder::Av1 => {
+            let video = encode_av1_video(frames, fps_numerator, fps_denominator, quality)?;
+            let record = video.sequence.av1c_record();
+            (
+                video.width,
+                video.height,
+                video.packets,
+                video.keyframes,
+                Some(record.to_vec()),
+            )
+        }
+    };
     let encoded_audio = match audio {
         Some((buffer, audio_quality)) => Some(encode_opus(buffer, audio_quality)?),
         None => None,
@@ -346,14 +431,18 @@ fn encode_webm(
         .checked_mul(1000)
         .ok_or_else(|| CodecError::Unsupported("WebM frame rate overflows".to_string()))?;
     for index in 0..frame_count {
-        let packet = video
-            .packets
-            .get(index)
-            .ok_or_else(|| CodecError::Encode("VP9 packet count mismatch".to_string()))?;
-        let keyframe = *video
-            .keyframes
-            .get(index)
-            .ok_or_else(|| CodecError::Encode("VP9 keyframe count mismatch".to_string()))?;
+        let packet = video_packets.get(index).ok_or_else(|| {
+            CodecError::Encode(format!(
+                "{} packet count mismatch",
+                video_encoder.label()
+            ))
+        })?;
+        let keyframe = *video_keyframes.get(index).ok_or_else(|| {
+            CodecError::Encode(format!(
+                "{} keyframe count mismatch",
+                video_encoder.label()
+            ))
+        })?;
         let timestamp_ms = scale_round(index as u64, denominator_ms, u64::from(fps_numerator))?;
         blocks.push(MuxBlock {
             track_number: 1,
@@ -445,12 +534,17 @@ fn encode_webm(
 
     let header = build_ebml_header()?;
     let info = build_info(duration_ms)?;
-    let tracks = build_tracks(
-        video.width,
-        video.height,
+    let track_codec = match codec_private.as_deref() {
+        Some(codec_private) => TrackVideoCodec::Av1 { codec_private },
+        None => TrackVideoCodec::Vp9,
+    };
+    let tracks = build_tracks_for(
+        width,
+        height,
         fps_numerator,
         fps_denominator,
         encoded_audio.as_ref(),
+        track_codec,
     )?;
     let mut segment_body = Vec::with_capacity(info.len() + tracks.len() + clusters.len());
     segment_body.extend_from_slice(&info);
@@ -477,7 +571,14 @@ pub fn encode_vp9_webm(
     fps_denominator: u32,
     quality: u8,
 ) -> Result<Vec<u8>, CodecError> {
-    encode_webm(frames, fps_numerator, fps_denominator, quality, None)
+    encode_webm(
+        WebmVideoEncoder::Vp9,
+        frames,
+        fps_numerator,
+        fps_denominator,
+        quality,
+        None,
+    )
 }
 
 /// Encode RGBA frames as a native VP9 + Opus WebM.
@@ -490,6 +591,43 @@ pub fn encode_vp9_opus_webm(
     audio_quality: u8,
 ) -> Result<Vec<u8>, CodecError> {
     encode_webm(
+        WebmVideoEncoder::Vp9,
+        frames,
+        fps_numerator,
+        fps_denominator,
+        quality,
+        Some((audio, audio_quality)),
+    )
+}
+
+/// Encode RGBA frames as a native AV1 WebM (video only, 8-bit 4:2:0 Main).
+pub fn encode_av1_webm(
+    frames: &[Frame],
+    fps_numerator: u32,
+    fps_denominator: u32,
+    quality: u8,
+) -> Result<Vec<u8>, CodecError> {
+    encode_webm(
+        WebmVideoEncoder::Av1,
+        frames,
+        fps_numerator,
+        fps_denominator,
+        quality,
+        None,
+    )
+}
+
+/// Encode RGBA frames as a native AV1 + Opus WebM.
+pub fn encode_av1_opus_webm(
+    frames: &[Frame],
+    fps_numerator: u32,
+    fps_denominator: u32,
+    quality: u8,
+    audio: &AudioBuffer,
+    audio_quality: u8,
+) -> Result<Vec<u8>, CodecError> {
+    encode_webm(
+        WebmVideoEncoder::Av1,
         frames,
         fps_numerator,
         fps_denominator,
@@ -655,6 +793,16 @@ fn parse_uint(payload: &[u8], context: &str) -> Result<u64, CodecError> {
     Ok(value)
 }
 
+fn check_crc32_length(payload: &[u8]) -> Result<(), CodecError> {
+    if payload.len() != CRC32_LENGTH {
+        return Err(CodecError::Decode(format!(
+            "WebM CRC-32 element must be {CRC32_LENGTH} bytes, got {}",
+            payload.len()
+        )));
+    }
+    Ok(())
+}
+
 fn parse_signed(payload: &[u8], context: &str) -> Result<i64, CodecError> {
     if payload.len() > 8 {
         return Err(CodecError::Decode(format!(
@@ -784,6 +932,7 @@ fn parse_ebml_header(bytes: &[u8], budget: &mut ParseBudget) -> Result<usize, Co
             DOC_TYPE_VERSION => {
                 let _ = parse_uint(payload, "DocTypeVersion")?;
             }
+            CRC32 => check_crc32_length(payload)?,
             _ => {}
         }
         body_pos = child_end;
@@ -854,11 +1003,112 @@ fn parse_info(
     Ok(())
 }
 
+enum WebmVideoCodec {
+    Vp9,
+    Av1 { config: Av1CConfig },
+}
+
+impl WebmVideoCodec {
+    const fn label(&self) -> &'static str {
+        match self {
+            Self::Vp9 => "vp9",
+            Self::Av1 { .. } => "av1",
+        }
+    }
+
+    fn config_obus(&self) -> &[u8] {
+        match self {
+            Self::Vp9 => &[],
+            Self::Av1 { config } => &config.config_obus,
+        }
+    }
+}
+
 struct VideoTrackConfig {
     number: u64,
     width: u32,
     height: u32,
     default_duration_ns: Option<u64>,
+    codec: WebmVideoCodec,
+}
+
+/// Validate a WebM AV1 track av1C record against the supported 8-bit 4:2:0
+/// Main-profile video subset and any configOBU sequence header.
+fn validate_webm_av1c(
+    config: &Av1CConfig,
+    width: u32,
+    height: u32,
+) -> Result<(), CodecError> {
+    if config.high_bitdepth || config.twelve_bit {
+        let bit_depth = if config.twelve_bit { 12 } else { 10 };
+        return Err(CodecError::Unsupported(format!(
+            "WebM AV1 {bit_depth}-bit video is not supported (only 8-bit)"
+        )));
+    }
+    if config.profile != 0 {
+        return Err(CodecError::Unsupported(format!(
+            "WebM AV1 profile {} is not supported (only Main profile 0 8-bit 4:2:0)",
+            config.profile
+        )));
+    }
+    if config.monochrome {
+        return Err(CodecError::Unsupported(
+            "monochrome AV1 video in WebM is not supported".to_string(),
+        ));
+    }
+    if !config.subsampling_x || !config.subsampling_y {
+        return Err(CodecError::Unsupported(
+            "WebM AV1 chroma subsampling other than 4:2:0 is not supported".to_string(),
+        ));
+    }
+    if config.chroma_sample_position > 2 {
+        return Err(CodecError::Decode(
+            "WebM av1C chroma_sample_position is reserved".to_string(),
+        ));
+    }
+    if (24..=30).contains(&config.level_idx_0) {
+        return Err(CodecError::Decode(format!(
+            "WebM av1C seq_level_idx_0 {} is reserved",
+            config.level_idx_0
+        )));
+    }
+    if config.tier_0 != 0 && config.level_idx_0 <= 7 {
+        return Err(CodecError::Decode(
+            "WebM av1C seq_tier_0 must be zero for levels below 4.0".to_string(),
+        ));
+    }
+    if let Some(sequence_payload) = validate_config_obus(&config.config_obus)? {
+        let sequence = parse_sequence_header(sequence_payload).ok_or_else(|| {
+            CodecError::Decode(
+                "WebM av1C configOBUs contain an invalid AV1 sequence header".to_string(),
+            )
+        })?;
+        if sequence.profile != config.profile
+            || sequence.level_idx_0 != config.level_idx_0
+            || sequence.tier_0 != config.tier_0
+            || sequence.high_bitdepth != config.high_bitdepth
+            || sequence.twelve_bit != config.twelve_bit
+            || sequence.monochrome != config.monochrome
+            || sequence.subsampling_x != config.subsampling_x
+            || sequence.subsampling_y != config.subsampling_y
+            || sequence.chroma_sample_position != config.chroma_sample_position
+        {
+            return Err(CodecError::Decode(
+                "WebM av1C configOBUs sequence header disagrees with av1C fields".to_string(),
+            ));
+        }
+        if sequence.width > MAX_WEBM_DIMENSION || sequence.height > MAX_WEBM_DIMENSION {
+            return Err(CodecError::Unsupported(
+                "WebM AV1 sequence dimensions exceed the 16384 pixel limit".to_string(),
+            ));
+        }
+        if sequence.width < width || sequence.height < height {
+            return Err(CodecError::Decode(
+                "WebM AV1 sequence dimensions are smaller than the track dimensions".to_string(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 struct AudioTrackConfig {
@@ -900,6 +1150,11 @@ fn parse_video_settings(
             .ok_or_else(|| CodecError::Decode("WebM Video child has unknown size".to_string()))?;
         let payload = slice_range(bytes, child.body_start, child_end)?;
         match child.id {
+            ALPHA_MODE => {
+                return Err(CodecError::Unsupported(
+                    "WebM video AlphaMode is not supported".to_string(),
+                ));
+            }
             PIXEL_WIDTH => {
                 if width.is_some() {
                     return Err(CodecError::Decode(
@@ -1129,6 +1384,13 @@ fn parse_track_entry(
             TRACK_UID => {
                 let _ = parse_uint(payload, "TrackUID")?;
             }
+            TRACK_OPERATION | TRACK_TRANSLATE => {
+                return Err(CodecError::Unsupported(format!(
+                    "WebM TrackEntry element 0x{:X} is not supported",
+                    child.id
+                )));
+            }
+            CRC32 => check_crc32_length(payload)?,
             _ => {}
         }
         pos = child_end;
@@ -1158,6 +1420,30 @@ fn parse_track_entry(
                 width,
                 height,
                 default_duration_ns,
+                codec: WebmVideoCodec::Vp9,
+            }))
+        }
+        "V_AV1" => {
+            if track_type != TRACK_TYPE_VIDEO {
+                return Err(CodecError::Decode(
+                    "WebM V_AV1 track is not a video track".to_string(),
+                ));
+            }
+            let (width, height) = video_settings
+                .ok_or_else(|| CodecError::Decode("WebM AV1 track has no Video settings".to_string()))?;
+            let codec_private = codec_private.ok_or_else(|| {
+                CodecError::Decode(
+                    "WebM AV1 track has no CodecPrivate av1C configuration record".to_string(),
+                )
+            })?;
+            let config = Av1CConfig::parse(&codec_private)?;
+            validate_webm_av1c(&config, width, height)?;
+            Ok(ParsedTrack::Video(VideoTrackConfig {
+                number: track_number,
+                width,
+                height,
+                default_duration_ns,
+                codec: WebmVideoCodec::Av1 { config },
             }))
         }
         "A_OPUS" => {
@@ -1251,6 +1537,9 @@ fn parse_tracks(
                     parsed.audio = Some(audio);
                 }
             }
+        } else if child.id == CRC32 {
+            let payload = slice_range(bytes, child.body_start, child_end)?;
+            check_crc32_length(payload)?;
         }
         pos = child_end;
     }
@@ -1321,6 +1610,21 @@ fn parse_block_payload(
     let relative = i16::from_be_bytes([header[0], header[1]]);
     let flags = header[2];
     pos = header_end;
+    if flags & 0x70 != 0 {
+        return Err(CodecError::Decode(
+            "WebM block flags reserved bits are set".to_string(),
+        ));
+    }
+    if flags & 0x08 != 0 {
+        return Err(CodecError::Unsupported(
+            "WebM blocks with invisible (non-presented) frames are not supported".to_string(),
+        ));
+    }
+    if flags & 0x01 != 0 {
+        return Err(CodecError::Unsupported(
+            "WebM discardable blocks are not supported".to_string(),
+        ));
+    }
     let lacing = (flags >> 1) & 0x03;
     if lacing != 0 {
         return Err(CodecError::Unsupported(
@@ -1430,7 +1734,25 @@ fn parse_block_group(
             REFERENCE_BLOCK => {
                 let _ = parse_signed(payload, "ReferenceBlock")?;
             }
-            _ => {}
+            BLOCK_DURATION => {
+                let _ = parse_uint(payload, "BlockDuration")?;
+            }
+            REFERENCE_PRIORITY => {
+                let _ = parse_uint(payload, "ReferencePriority")?;
+            }
+            CRC32 => check_crc32_length(payload)?,
+            BLOCK_ADDITIONS | CODEC_STATE | SLICES | BLOCK_VIRTUAL | REFERENCE_FRAME => {
+                return Err(CodecError::Unsupported(format!(
+                    "WebM BlockGroup element 0x{:X} is not supported",
+                    child.id
+                )));
+            }
+            _ => {
+                return Err(CodecError::Unsupported(format!(
+                    "WebM BlockGroup child element 0x{:X} is not supported",
+                    child.id
+                )));
+            }
         }
         pos = child_end;
     }
@@ -1506,7 +1828,13 @@ fn parse_cluster_child(
                 budget,
             )?;
         }
-        POSITION | PREV_SIZE | SILENT_TRACKS | VOID | CRC32 => {}
+        POSITION | PREV_SIZE | VOID => {}
+        SILENT_TRACKS => {
+            return Err(CodecError::Unsupported(
+                "WebM SilentTracks are not supported".to_string(),
+            ));
+        }
+        CRC32 => check_crc32_length(payload)?,
         _ => {}
     }
     Ok(())
@@ -1594,6 +1922,7 @@ fn parse_unknown_cluster(
 struct ParsedWebm {
     width: u32,
     height: u32,
+    video_codec: WebmVideoCodec,
     video_packets: Vec<DemuxedVideoPacket>,
     audio: Option<ParsedWebmAudio>,
     timecode_scale: u64,
@@ -1678,6 +2007,10 @@ fn parse_segment(
                         element.id
                     ))
                 })?;
+                if element.id == CRC32 {
+                    let payload = slice_range(bytes, element.body_start, element_end)?;
+                    check_crc32_length(payload)?;
+                }
                 pos = element_end;
             }
             _ => {
@@ -1694,13 +2027,14 @@ fn parse_segment(
     let tracks = tracks.ok_or_else(|| CodecError::Decode("WebM has no Tracks element".to_string()))?;
     let video = tracks
         .video
-        .ok_or_else(|| CodecError::Decode("WebM contains no VP9 video track".to_string()))?;
+        .ok_or_else(|| CodecError::Decode("WebM contains no video track".to_string()))?;
     if sink.video_packets.is_empty() {
         return Err(CodecError::Decode(
-            "WebM contains no VP9 video packets".to_string(),
+            "WebM contains no video packets".to_string(),
         ));
     }
     let video_default_duration_ns = video.default_duration_ns;
+    let video_codec = video.codec;
     let audio_channels = tracks.audio.as_ref().map(|track| track.channels);
     let audio_sample_rate = tracks.audio.as_ref().and_then(|track| {
         let frequency = track.sampling_frequency;
@@ -1727,6 +2061,7 @@ fn parse_segment(
     Ok(ParsedWebm {
         width: video.width,
         height: video.height,
+        video_codec,
         video_packets: sink.video_packets,
         audio,
         timecode_scale: webm_info.timecode_scale,
@@ -1772,6 +2107,10 @@ fn demux_webm(bytes: &[u8]) -> Result<ParsedWebm, CodecError> {
                 let element_end = element
                     .end
                     .ok_or_else(|| CodecError::Decode("WebM top-level element has unknown size".to_string()))?;
+                if element.id == CRC32 {
+                    let payload = slice_range(bytes, element.body_start, element_end)?;
+                    check_crc32_length(payload)?;
+                }
                 pos = element_end;
             }
             _ => {
@@ -1788,18 +2127,54 @@ fn demux_webm(bytes: &[u8]) -> Result<ParsedWebm, CodecError> {
     parsed.ok_or_else(|| CodecError::Decode("WebM has no Segment element".to_string()))
 }
 
-/// Decode a native VP9/Opus WebM into RGBA frames and optional 48 kHz PCM16.
+/// Decode a native VP9/AV1 + Opus WebM into RGBA frames and optional 48 kHz
+/// PCM16.
 pub fn decode_native_webm(bytes: &[u8]) -> Result<(Vec<Frame>, Option<AudioBuffer>), CodecError> {
     let parsed = demux_webm(bytes)?;
-    let mut video_refs: Vec<&[u8]> = Vec::with_capacity(parsed.video_packets.len());
-    let mut pts: Vec<i64> = Vec::with_capacity(parsed.video_packets.len());
-    for packet in &parsed.video_packets {
-        video_refs.push(packet.data.as_slice());
-        let timestamp = i64::try_from(packet.timestamp)
-            .map_err(|_| CodecError::Decode("WebM video timestamp exceeds 64 bits".to_string()))?;
-        pts.push(timestamp);
-    }
-    let frames = decode_vp9(&video_refs, &pts, parsed.width, parsed.height)?;
+    let frames = match &parsed.video_codec {
+        WebmVideoCodec::Vp9 => {
+            let mut video_refs: Vec<&[u8]> = Vec::with_capacity(parsed.video_packets.len());
+            let mut pts: Vec<i64> = Vec::with_capacity(parsed.video_packets.len());
+            for packet in &parsed.video_packets {
+                video_refs.push(packet.data.as_slice());
+                let timestamp = i64::try_from(packet.timestamp).map_err(|_| {
+                    CodecError::Decode("WebM video timestamp exceeds 64 bits".to_string())
+                })?;
+                pts.push(timestamp);
+            }
+            decode_vp9(&video_refs, &pts, parsed.width, parsed.height)?
+        }
+        WebmVideoCodec::Av1 { config } => {
+            let mut video_refs: Vec<&[u8]> = parsed
+                .video_packets
+                .iter()
+                .map(|packet| packet.data.as_slice())
+                .collect();
+            let mut first_with_config: Vec<u8> = Vec::new();
+            if !config.config_obus.is_empty() {
+                let first_has_sequence_header = parsed
+                    .video_packets
+                    .first()
+                    .is_some_and(|first| {
+                        inspect_obu_stream(first.data.as_slice())
+                            .is_ok_and(|info| info.sequence_header_count > 0)
+                    });
+                if !first_has_sequence_header {
+                    if let (Some(first), Some(slot)) =
+                        (parsed.video_packets.first(), video_refs.first_mut())
+                    {
+                        first_with_config = Vec::with_capacity(
+                            config.config_obus.len() + first.data.len(),
+                        );
+                        first_with_config.extend_from_slice(&config.config_obus);
+                        first_with_config.extend_from_slice(&first.data);
+                        *slot = first_with_config.as_slice();
+                    }
+                }
+            }
+            decode_av1_packets(&video_refs, parsed.width, parsed.height)?
+        }
+    };
     let audio = match parsed.audio {
         None => None,
         Some(track) => {
@@ -1840,14 +2215,14 @@ pub fn decode_native_webm(bytes: &[u8]) -> Result<(Vec<Frame>, Option<AudioBuffe
     Ok((frames, audio))
 }
 
-/// Probe a native VP9/Opus WebM without decoding frames or audio.
+/// Probe a native VP9/AV1 + Opus WebM without decoding frames or audio.
 pub(crate) fn probe_webm(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
     let parsed = demux_webm(bytes)?;
     let mut info = crate::MediaInfo::empty(crate::ContainerFormat::Webm);
     info.width = Some(parsed.width);
     info.height = Some(parsed.height);
     info.has_video = true;
-    info.video_codec = Some("vp9".to_string());
+    info.video_codec = Some(parsed.video_codec.label().to_string());
     let frame_count = parsed.video_packets.len() as u64;
     info.frame_count = Some(frame_count);
     let duration_ms = parsed.duration_ticks.and_then(|ticks| {

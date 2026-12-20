@@ -1,0 +1,68 @@
+name: Temp M35 AV1 WebM verification
+
+on:
+  push:
+    branches: [feat/m35-av1-webm]
+  workflow_dispatch:
+
+concurrency:
+  group: temp-m35-av1-webm-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  linux:
+    name: Linux check and codec/cli/engine tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      NINOCUT_REQUIRE_GPU: "1"
+      RUST_TEST_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Install software Vulkan driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
+
+      - name: Check workspace
+        run: cargo check --workspace --all-targets --locked
+
+      - name: Test codec, cli, and engine
+        run: cargo test --locked -p ninocut-codec -p ninocut-cli -p ninocut-engine
+
+  windows:
+    name: Windows check and codec/cli/engine tests
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Check workspace
+        run: cargo check --workspace --all-targets --locked
+
+      - name: Test codec, cli, and engine
+        run: cargo test --locked -p ninocut-codec -p ninocut-cli -p ninocut-engine

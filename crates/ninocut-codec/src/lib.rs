@@ -5,7 +5,7 @@
 //! (including CMYK/YCCK and 12/16-bit lossless grayscale), animated GIF,
 //! lossless/lossy WebP stills and animated WebP, MJPEG AVI/MP4, H.264 MP4 with
 //! AAC-LC, HE-AAC v1, or PCM16 audio, audio-only HE-AAC v1 M4A, native
-//! VP9/Opus WebM, native VP8 and AV1 IVF, raw H.264 Annex-B, HEVC Annex-B,
+//! VP9/Opus WebM, AV1/Opus WebM, native VP8 and AV1 IVF, raw H.264 Annex-B, HEVC Annex-B,
 //! HEVC-in-MP4 ('hvc1'/'hev1' + 'hvcC'), H.264/HEVC MPEG-TS with optional
 //! AAC-LC or HE-AAC v1 ADTS audio, ProRes MOV, Ogg Theora,
 //! PCM WAV, Ogg Opus mono/stereo and mapping-family-1 multichannel
@@ -189,7 +189,10 @@ pub use wav::{
     encode_wav_float32, encode_wav_float64, encode_wav_pcm16, encode_wav_pcm_extended,
     AudioBuffer, FloatAudio, MAX_WAV_INPUT_BYTES, MAX_WAV_OUTPUT_BYTES, MAX_WAV_SAMPLES,
 };
-pub use webm::{decode_native_webm, encode_vp9_opus_webm, encode_vp9_webm};
+pub use webm::{
+    decode_native_webm, encode_av1_opus_webm, encode_av1_webm, encode_vp9_opus_webm,
+    encode_vp9_webm,
+};
 pub use webp::{
     WebpAnimation, decode_webp, decode_webp_animation, decode_webp_animation_with_timing,
     decode_webp_frames, encode_webp, encode_webp_animation, encode_webp_lossy,

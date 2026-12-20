@@ -211,21 +211,21 @@ struct AvifColor {
 }
 
 #[derive(Clone, Debug)]
-struct Av1CConfig {
-    profile: u8,
-    level_idx_0: u8,
-    tier_0: u8,
-    high_bitdepth: bool,
-    twelve_bit: bool,
-    monochrome: bool,
-    subsampling_x: bool,
-    subsampling_y: bool,
-    chroma_sample_position: u8,
-    config_obus: Vec<u8>,
+pub(crate) struct Av1CConfig {
+    pub(crate) profile: u8,
+    pub(crate) level_idx_0: u8,
+    pub(crate) tier_0: u8,
+    pub(crate) high_bitdepth: bool,
+    pub(crate) twelve_bit: bool,
+    pub(crate) monochrome: bool,
+    pub(crate) subsampling_x: bool,
+    pub(crate) subsampling_y: bool,
+    pub(crate) chroma_sample_position: u8,
+    pub(crate) config_obus: Vec<u8>,
 }
 
 impl Av1CConfig {
-    fn parse(payload: &[u8]) -> Result<Self, CodecError> {
+    pub(crate) fn parse(payload: &[u8]) -> Result<Self, CodecError> {
         if payload.len() < 4 {
             return Err(CodecError::Decode(
                 "truncated av1C property record".to_string(),
@@ -270,7 +270,7 @@ impl Av1CConfig {
         })
     }
 
-    fn validate_unused_config_obus(&self) -> Result<(), CodecError> {
+    pub(crate) fn validate_unused_config_obus(&self) -> Result<(), CodecError> {
         if self.config_obus.is_empty() {
             return Ok(());
         }
