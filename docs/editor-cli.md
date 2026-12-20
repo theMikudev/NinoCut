@@ -1843,12 +1843,12 @@ combinations fail typed (never a silent format change):
 | `.mp4` | range or single frame | H.264 with AAC-LC (or PCM) | `--split` allowed (2-32); `--audio WAV`, `--audio-effect-plugin ID [--audio-effect-params JSON] [--audio-effect-preset NAME]`, `--normalize-audio`, `--mastering`, `--target-lufs`, `--video-quality`, `--audio-bitrate`, `--encoding-preset` |
 | `.png` | exactly one frame | PNG RGBA8, silent | Rejects ranges and audio flags (`--audio`, `--audio-effect-plugin`, `--normalize-audio`, `--mastering`, `--audio-bitrate`, `--target-lufs`); `--split N` is validated but fails typed frame-count error because one frame < N |
 | `.jpg` / `.jpeg` | exactly one frame | JPEG still, silent | Rejects ranges and audio flags (including `--audio-effect-plugin`); `--split N` fails typed frame-count error; JPEG quality is explicit `--video-quality 1..=100`, else `--encoding-preset` video quality, else resolved quality preset (`final` 85, `preview` 60, `draft` 40); reported in `encoding.video_quality` |
-| `.webm` | range or single frame | VP9 with Opus, or silent VP9 | `--split` allowed (2-32); audio/audio-effect/normalize/mastering/encoding controls apply; resolved audio/codec mapping reported in `encoding` |
+| `.webm` | range or single frame | VP9 (default) or AV1 (`--video-codec av1`) with optional Opus audio, or silent | `--split` allowed (2-32); `--video-codec auto|av1`; audio/audio-effect/normalize/mastering/encoding controls apply; resolved audio/codec mapping reported in `encoding` |
 | `.gif` | range or single frame | Animated GIF, loop infinite, silent | Rejects explicit audio flags (`--audio`, `--audio-effect-plugin`, `--normalize-audio`, `--mastering`, `--audio-bitrate`, `--target-lufs`); `--split` allowed (2-32); quantized palette/1-bit alpha; <=4096 frames |
 | `.webp` | exactly one frame | Lossless WebP still, silent | Single frame only; rejects audio/audio-effect/normalize/mastering/audio-bitrate/target-lufs; `--split N` fails typed frame-count error |
 | `.mov` | range or single frame | ProRes 422 HQ MOV, silent | Rejects audio/audio-effect/normalize/mastering/target-lufs/audio-bitrate; `--split` allowed (2-32); no audio track; quality maps where supported |
 | `.ogv` | range or single frame | Ogg Theora, silent | Rejects audio/audio-effect/normalize/mastering/target-lufs/audio-bitrate; `--split` allowed (2-32); 8-bit 4:2:0 opaque |
-| `.ivf` | range or single frame | VP8 IVF by default, AV1 with `--video-codec av1`, silent | `--video-codec auto|vp8|av1` (vp8/av1 only for `.ivf`; other combinations typed `invalid_argument`); rejects audio flags; `--split` allowed (2-32) |
+| `.ivf` | range or single frame | VP8 IVF by default, AV1 with `--video-codec av1`, silent | `--video-codec auto|vp8|av1` (vp8 only for `.ivf`, av1 for `.ivf` or `.webm`; other combinations typed `invalid_argument`); rejects audio flags; `--split` allowed (2-32) |
 | `.hevc` | range or single frame | HEVC Main 8-bit 4:2:0 Annex-B, silent | Rejects audio flags; `--split` allowed (2-32) |
 
 `--frame N` or `--frames START:END` (end-exclusive); `--fps RATE`; `--width`/
@@ -1942,7 +1942,8 @@ exact defaults `(video quality, AAC kbps)`: `web` = (55, 96), `balanced` =
 (70, 128), `high` = (85, 168); explicit quality/bitrate flags win. The
 `encoding` summary reports the effective `video_quality`, optional
 `audio_bitrate_kbps` (present when a flag or preset sets it), and `preset`.
-For `.webm`, the resolved video/audio encoding mapping is reported in
+For `.webm`, the resolved video/audio encoding mapping (VP9 by default or AV1
+with `--video-codec av1`, with optional Opus audio) is reported in
 `encoding` and is authoritative.
 
 **Render summary and dry-run**: every render summary includes
@@ -2115,7 +2116,8 @@ Codec formats, encode/decode availability, limits, and render/asset support
 are documented in [`docs/codecs.md`](codecs.md). `codec capabilities --json`
 and `codec hardware --json` are global (no session, non-mutating). `codec
 capabilities` returns the authoritative machine-readable formats (including
-VP8/AV1 IVF, HEVC Annex-B, ProRes MOV, Ogg Theora, HE-AAC v1 ADTS/M4A/MP4, Ogg
+VP8/AV1 IVF, VP9/AV1 WebM (`vp9-webm`, `vp9-opus-webm`, `av1-webm`,
+`av1-opus-webm`), HEVC Annex-B, ProRes MOV, Ogg Theora, HE-AAC v1 ADTS/M4A/MP4, Ogg
 Opus/Vorbis encode/decode, WebP lossy/animated, JPEG CMYK/L16, MP3 CBR/VBR,
 extended FLAC including 32-bit), encode/decode availability, limits,
 `render_outputs` (`png`, `mp4`, `webm`, `gif`, `webp`, `jpg`, `jpeg`, `mov`,
@@ -2218,11 +2220,16 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   an AOT 29/PS ASC even though HE-AAC v2/PS decode is unsupported). FLAC-in-MP4/M4A
   (`fLaC` sample entry + `dfLa` STREAMINFO) probes report container `mp4`,
   `audio_codec: flac`, native STREAMINFO sample rate/channels, `audio_bits_per_sample`,
-  and `audio_sample_frames`/durations. `info` is
+  and `audio_sample_frames`/durations. AV1 WebM (`V_AV1` + `av1C`
+  CodecPrivate) reports format `webm` (or `matroska` for Matroska DocType)
+  with `video_codec: av1`, dimensions, fps, frame count, duration, and optional
+  `audio_codec: opus`; VP9 WebM reports `video_codec: vp9`. `info` is
   null only for `png-sequence` or when media probing cannot derive a
   `MediaInfo` (malformed container or unsupported sample entry/audio metadata).
 - `codec vp8 <png-dir> <output.ivf> [--fps RATE default 30] [--quality 1..=100 default 80]`,
-  `codec av1 <png-dir> <output.ivf> [--fps RATE] [--quality]`,
+  `codec av1 <png-dir> <output.ivf|output.webm> [--fps RATE] [--quality]`
+  (silent AV1 IVF or silent AV1 WebM; use `codec webm --video-codec av1` for
+  optional WAV/Opus audio),
   `codec hevc <png-dir> <output.hevc|output.mp4|output.ts> [--fps RATE] [--quality]
   [--audio WAV --audio-codec aac|heaac|pcm --audio-bitrate KBPS]`,
   `codec theora <png-dir> <output.ogv> [--fps RATE] [--quality]` encode PNG
@@ -2362,14 +2369,19 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   writes raw H.264 Annex-B and rejects audio flags; output extension `.ts`
   writes MPEG-TS with optional AAC-LC/HE-AAC v1 ADTS audio and rejects
   `--audio-codec pcm`), `codec hevc` also targets `.ts` MPEG-TS with the
-  same ADTS audio rules, `codec webm` (PNG sequence ->
-  VP9/Opus WebM), `codec mp4` (PNG sequence -> MJPEG MP4), `codec avi`
+  same ADTS audio rules, `codec webm` (PNG sequence -> VP9/Opus WebM by
+  default, or AV1/Opus WebM with `--video-codec av1`), `codec av1` (PNG
+  sequence -> AV1 IVF or silent AV1 WebM when the output is `.webm`),
+  `codec mp4` (PNG sequence -> MJPEG MP4), `codec avi`
   (PNG sequence -> MJPEG AVI), `codec apng` (PNG sequence -> APNG).
 - Render formats added in M28: `.mov` (silent ProRes 422 HQ), `.ogv` (silent
   Ogg Theora), `.ivf` (silent VP8 by default; `--video-codec av1` selects AV1
-  IVF), and `.hevc` (silent HEVC Annex-B). `.mp4` additionally supports
+  IVF), and `.hevc` (silent HEVC Annex-B). `.webm` supports
+  `--video-codec av1` (AV1 `V_AV1` video with `av1C` CodecPrivate; optional
+  Opus audio or silent; default remains VP9). `.mp4` additionally supports
   `--video-codec hevc` (silent or AAC-LC/HE-AAC audio; `--video-codec` values
-  are `auto|vp8|av1|hevc` with `vp8`/`av1` only for `.ivf` and `hevc` only for
+  are `auto|vp8|av1|hevc` with `vp8` only for `.ivf`, `av1` for `.ivf` or
+  `.webm`, and `hevc` only for
   `.mp4`; other combinations fail typed `invalid_argument`). All support
   `--split`, atomic writes, strict warnings, and dry-run; audio flags
   (including `--audio-effect-plugin` and mastering/normalization) are rejected

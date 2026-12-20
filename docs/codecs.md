@@ -39,7 +39,7 @@ or succeeding with empty output.
 | AVI | MJPEG video with optional PCM16 audio | MJPEG frames and optional PCM16 audio | `codec avi`, `codec frames` (`--audio WAV`), `codec probe` | - | `avi` (video) |
 | MP4 | Native MJPEG/PCM16 MP4, H.264 (Constrained Baseline) with PCM16/AAC-LC/HE-AAC v1 audio, HEVC (`hvc1`/`hvcC`) with optional PCM16/AAC-LC/HE-AAC v1 audio, and audio-only FLAC-in-MP4/M4A (`fLaC`/`dfLa`) | MJPEG/H.264/HEVC frames and PCM16/AAC-LC/HE-AAC v1 audio; `fLaC` tracks decode through `decode_m4a` wrapper PCM16 mono/stereo 8-96 kHz or `decode_flac_m4a_extended` for all FLAC profiles | `codec mp4`, `codec h264`, `codec hevc`, `codec frames`, `codec probe` | `.mp4` (H.264 or `--video-codec hevc`) | `mp4` (video) |
 | MPEG-TS | Deterministic ISO/IEC 13818-1 transport stream (188-byte packets): PAT/PMT (H.264 0x1B, HEVC 0x24, AAC ADTS 0x0F), PCR in video adaptation fields, PES PTS, one video access unit and one ADTS frame per PES, per-PID continuity counters; H.264/HEVC Annex-B video with optional AAC-LC or HE-AAC v1 ADTS audio | Strict sync 0x47, packet/adaptation/continuity, PAT/PMT CRC32, PES length/PTS and bounded reassembly validation; H.264/HEVC Annex-B frames and AAC-LC/HE-AAC v1 ADTS audio decode | `codec h264`/`codec hevc` (`.ts`), `codec frames` (`--audio WAV`), `codec probe`, `codec convert` (audio), `codec capabilities` | - (not a render output) | `ts` (video; asset kind `video_mpegts`) |
-| WebM / Matroska subset | Deterministic in-repo EBML WebM with VP9 video and optional Opus audio (silent VP9 supported) | VP9 frames and Opus/PCM16 audio from the same subset; Matroska DocType accepted | `codec webm`, `codec frames`, `codec probe` | `.webm` | `webm` (video) |
+| WebM / Matroska subset | Deterministic in-repo EBML WebM with VP9 (`V_VP9`) or AV1 (`V_AV1` + required `av1C` `CodecPrivate` derived from the encoded sequence header) video and optional Opus audio (silent VP9/AV1 supported) | VP9 or AV1 frames (AV1 8-bit 4:2:0 Main profile 0, non-monochrome) and Opus/PCM16 audio from the same subset; Matroska DocType accepted; `av1C` marker/version/reserved/profile/level/tier/bit-depth/subsampling/configOBUs validated | `codec webm --video-codec vp9|av1`, `codec av1` (.webm silent or .ivf), `codec frames`, `codec probe`, `render .webm --video-codec av1` | `.webm` (VP9 default or `--video-codec av1`) | `webm` (video) |
 | VP8 IVF | Raw VP8 packets in standard IVF (BT.709 limited 4:2:0, opaque) | VP8 IVF to RGBA8 at IVF visible dimensions | `codec vp8`, `codec frames`, `codec probe`, engine video asset decode | `.ivf` (silent VP8; `--video-codec vp8`) | `ivf` (video; VP8/AV1 detected) |
 | AV1 IVF | `rav1e` pure-Rust AV1 8-bit 4:2:0 IVF (opaque, single-threaded low-latency) | `rav1d` pure-Rust AV1 decode via isolated FFI adapter (8-bit 4:2:0) | `codec av1`, `codec frames`, `codec probe`, engine video asset decode | `.ivf` with `--video-codec av1` (silent AV1) | `ivf` (video; VP8/AV1 detected) |
 | H.264 Annex-B | Pure-Rust H.264 Constrained Baseline 8-bit 4:2:0 Annex-B elementary stream (SPS/PPS prepended, VUI timing, odd-dimension SEI) | Pure-Rust H.264 Annex-B decode | `codec h264` (.h264 output), `codec frames`, `codec probe`, engine video asset decode | - (raw write via `codec h264` .h264 output) | `h264` (video) |
@@ -113,13 +113,14 @@ Unknown Ogg codecs return typed `unsupported`.
   ICNS (PNG entries, legacy ARGB, and legacy RGB with matching mask; unmasked
   legacy RGB is opaque) follow their own alpha rules.
 - **Video profiles:** HEVC is Main-profile 8-bit 4:2:0 only (no 10-bit/HDR,
-  4:2:2, 4:4:4, or alpha); AV1 encode/decode is 8-bit 4:2:0 in IVF and still
-  AVIF (still AVIF adds monochrome alpha auxiliary items); VP8
-  is 8-bit 4:2:0 in IVF only; Theora decode supports 4:2:0 only; ProRes MOV
-  has one video track and no audio. Render output supports silent `.mov`
-  (ProRes 422 HQ), `.ogv` (Theora), `.ivf` (VP8 default or AV1 with
-  `--video-codec av1`), and `.hevc` (HEVC Annex-B); MP4/WebM are the only
-  audio-bearing render formats.
+  4:2:2, 4:4:4, or alpha); AV1 encode/decode is 8-bit 4:2:0 Main profile 0
+  (non-monochrome) in IVF, WebM (`V_AV1` `av1C`), and still AVIF (still AVIF
+  adds monochrome alpha auxiliary items); VP8 is 8-bit 4:2:0 in IVF only;
+  Theora decode supports 4:2:0 only; ProRes MOV has one video track and no
+  audio. Render output supports silent `.mov` (ProRes 422 HQ), `.ogv`
+  (Theora), `.ivf` (VP8 default or AV1 with `--video-codec av1`), `.webm`
+  (VP9 default or AV1 with `--video-codec av1`, optional Opus audio), and
+  `.hevc` (HEVC Annex-B); MP4/WebM are the only audio-bearing render formats.
 - **Audio profiles (remaining limits):** Ogg Vorbis encode supports mono/stereo
   only (1-8 channel Vorbis decode is supported; Vorbis encode >2 channels is
   not implemented); HE-AAC v1 (mono/stereo) is supported in ADTS, M4A, and
@@ -538,6 +539,39 @@ Theora probe width, height, reduced rational `frame_rate`, `frame_count`,
   (type 2) and unsupported DIB header sizes/depths/compression return typed
   `unsupported`. Probe reports the selected entry dimensions and codec `ico`.
 
+- **AV1 WebM** (`encode_av1_webm`, `encode_av1_opus_webm`,
+  `decode_native_webm`, reusing the existing `rav1e`/`rav1d` AV1 adapters and
+  in-repo EBML muxer/demuxer, no new dependency): video track `V_AV1` carries a
+  required 4-byte `av1C` `CodecPrivate` derived from the encoded sequence
+  header (configOBUs empty on encode; sequence header in-band in the first
+  packet). Demux validates `av1C` marker/version/reserved bits, profile 0
+  (Main), 8-bit (rejects high_bitdepth/twelve_bit), non-monochrome 4:2:0
+  subsampling, chroma_sample_position <= 2, level (reserved 24-30 rejected,
+  31 maximum parameters accepted), tier zero below level 4.0, and optional
+  configOBUs framing (sequence header/metadata/padding only, at most one
+  sequence header that must match all `av1C` fields and cover the track
+  dimensions); decode prepends a configOBU sequence header when the first
+  block lacks an in-band sequence header. One frame per SimpleBlock/Block;
+  strict parsing rejects missing/invalid CodecPrivate, lacing, invisible or
+  discardable block flags, reserved flag bits, BlockAdditions, CodecState,
+  Slices, BlockVirtual, ReferenceFrame, unknown BlockGroup children,
+  SilentTracks, encrypted blocks, `ContentEncodings`, AlphaMode,
+  TrackOperation/TrackTranslate, malformed CRC-32 lengths (must be 4 bytes),
+  and negative/non-final DiscardPadding. Quality is the 1..=100 AV1 scale
+  (quantizer = 255 - quality*251/100); odd source dimensions pad to even
+  at-least-16 and crop back to the WebM PixelWidth/PixelHeight; encoder
+  output and decode are deterministic. Supported subset is exactly 8-bit
+  4:2:0 Main profile 0 (no 10/12-bit, 4:2:2/4:4:4, monochrome, HDR, alpha,
+  multi-track, subtitles, or encryption). Bounds match the existing WebM
+  path: <=100,000 frames, dimensions <=16,384 px, <=64 Mi pixels/frame,
+  WebM input/output and packet data <=512 MiB, <=4,000,000 elements,
+  Opus 48 kHz mono/stereo, decoded RGBA <=8 GiB. `codec probe` reports
+  container `webm`/`matroska`, `video_codec: av1`, dimensions, fps, duration,
+  frame count, and optional `audio_codec: opus`; supported by `codec webm
+  --video-codec av1` (optional `--audio` WAV), `codec av1 ... .webm` (silent),
+  `codec frames`/probe/convert, engine video assets, and `render .webm
+  --video-codec av1`.
+
 ## Audio codec details
 
 - **HE-AAC v1 M4A/MP4** (`encode_heaac_m4a`/`encode_h264_heaac_mp4`/
@@ -628,7 +662,7 @@ Theora probe width, height, reduced rational `frame_rate`, `frame_count`,
 | MP3 | Coded <=256 MiB; PCM <=64,000,000 samples; CBR 32..=320 kbps; VBR quality 0..=9; mono/stereo; MPEG Layer III rates 8-48 kHz | CBR snaps legal bitrate (MPEG-2/2.5 cap 160 kbps); LAME/Info or Xing tag with delay/padding; deterministic; decode skips ID3v2, trims valid LAME tags by encoder delay + 529 decoder delay + padding for exact NinoCut round-trip, untrimmed otherwise; empty `invalid_frame`; unsupported `unsupported` |
 | FLAC | Coded <=256 MiB; PCM <=32,000,000 samples; 8/16/24/32-bit; 1-8 channels; 8-192 kHz (legacy wrapper PCM16 mono/stereo 8-96 kHz) | Exact lossless deterministic single-threaded; empty `invalid_frame`; unsupported bits/channels/rates/caps `unsupported`; malformed/truncated `decode` |
 | FLAC in MP4/M4A | FLAC coded/stream bytes <=256 MiB; PCM <=32,000,000 samples; MP4 samples <=1,000,000; dfLa metadata blocks <=4096; 8/16/24/32-bit; 1-8 channels; 8-192 kHz (legacy wrapper PCM16 mono/stereo 8-96 kHz) | ISO BMFF fLaC sample entry + version-0 dfLa STREAMINFO metadata blocks; one FLAC frame per MP4 sample; stsc/stco/stsz/stts, no stss; audio-only mux (no video track); deterministic; decode validates sample-entry/STREAMINFO consistency, dfLa blocks/bounds, frame sync/CRC-8/CRC-16/sequence, STREAMINFO totals, and existing FLAC decoder; malformed/truncated `decode`; unsupported version/profile/encrypted/other entries/limits `unsupported`; no gapless edit list or cover-art semantics |
-| Other native codecs | PNG decoded <=1 GiB; AVI/VP9/WebM decoded video RGBA <=8 GiB (`MAX_NATIVE_DECODED_BYTES`, shared with H.264/HEVC/VP8/AV1/ProRes/Theora); H.264/VP9 <=100,000 frames; VP9/Opus/WebM streams <=512 MiB; WebM <=512 MiB, dimensions <=16,384, elements <=4,000,000; CLI codec helper inputs <=256 MiB where the codec input cap applies; CLI media files <=2 GiB | All demuxers/muxers validate bounds, table/sample counts, typed errors; AAC-LC bitrate 16..=192 kbps; WebM Opus 48 kHz mono/stereo CELT-only with pre-skip/DiscardPadding |
+| Other native codecs | PNG decoded <=1 GiB; AVI/VP9/AV1 WebM decoded video RGBA <=8 GiB (`MAX_NATIVE_DECODED_BYTES`, shared with H.264/HEVC/VP8/AV1/ProRes/Theora); H.264/VP9/AV1 WebM <=100,000 frames; VP9/AV1/Opus/WebM streams <=512 MiB; WebM <=512 MiB, dimensions <=16,384, elements <=4,000,000; CLI codec helper inputs <=256 MiB where the codec input cap applies; CLI media files <=2 GiB | All demuxers/muxers validate bounds, table/sample counts, typed errors; AAC-LC bitrate 16..=192 kbps; WebM Opus 48 kHz mono/stereo CELT-only with pre-skip/DiscardPadding |
 
 ## Codec capabilities and hardware report
 
@@ -697,12 +731,12 @@ warnings are aggregated and failures leave no partial output.
 | `.mp4` | range or single frame | H.264 with AAC-LC/HE-AAC/PCM audio, or HEVC with `--video-codec hevc` (silent or AAC-LC/HE-AAC audio) | `--split N` (2-32), `--audio WAV`, `--audio-effect-plugin ID [--audio-effect-params JSON] [--audio-effect-preset NAME]`, `--normalize-audio`, `--mastering`, `--target-lufs`, `--video-quality`, `--video-codec auto|hevc`, `--audio-codec auto|aac|heaac`, `--audio-bitrate` (16..=192 kbps for AAC-LC, 8..=192 for HE-AAC), `--encoding-preset` |
 | `.png` | exactly one frame | PNG RGBA8, silent | Rejects ranges and audio flags (`--audio`, `--audio-effect-plugin`, `--normalize-audio`, `--mastering`, `--audio-bitrate`, `--target-lufs`); `--split N` is validated but fails typed frame-count error because one frame < N |
 | `.jpg` / `.jpeg` | exactly one frame | JPEG still, silent | Same silent/audio rejections; `--split N` fails typed frame-count error; `--video-quality 1..=100` controls JPEG quality when given, otherwise resolved encoding default/preset applies (default 85; reported in `encoding.video_quality`) |
-| `.webm` | range or single frame | VP9 video with Opus audio, or silent VP9 | `--split N` (2-32), `--audio WAV`, `--audio-effect-plugin` flags, `--normalize-audio`, `--mastering`, `--target-lufs`, `--video-quality`, `--audio-bitrate`, `--encoding-preset`; resolved audio/codec mapping reported in `encoding` |
+| `.webm` | range or single frame | VP9 (default) or AV1 (`--video-codec av1`) with optional Opus audio; silent when no audio | `--split N` (2-32), `--video-codec auto|av1`, `--audio WAV`, `--audio-effect-plugin` flags, `--normalize-audio`, `--mastering`, `--target-lufs`, `--video-quality`, `--audio-bitrate`, `--encoding-preset`; resolved audio/codec mapping reported in `encoding` |
 | `.gif` | range or single frame | Animated GIF, loop infinite, silent | Rejects explicit `--audio`, `--audio-effect-plugin`, `--normalize-audio`, `--mastering`, `--audio-bitrate`, `--target-lufs`; `--split N` (2-32) allowed; alpha threshold 128, deterministic quantized palette, <=4096 frames, <=16M pixels/frame |
 | `.webp` | exactly one frame | Lossless WebP still, silent | Single frame only; rejects audio/audio-effect/normalize/mastering/target-lufs/audio-bitrate; `--split N` fails typed frame-count error |
 | `.mov` | range or single frame | QuickTime ProRes 422 HQ, silent | Rejects audio/audio-effect/normalize/mastering/target-lufs/audio-bitrate; `--split N` (2-32) allowed; quality maps where supported; no audio track |
 | `.ogv` | range or single frame | Ogg Theora, silent | Rejects audio/audio-effect/normalize/mastering/target-lufs/audio-bitrate; `--split N` (2-32) allowed; 8-bit 4:2:0 opaque |
-| `.ivf` | range or single frame | VP8 IVF by default or AV1 IVF with `--video-codec av1`, silent | `--video-codec auto|vp8|av1` (vp8/av1 valid only for `.ivf`; other combinations typed `invalid_argument`); rejects audio/audio-effect/normalize/mastering flags; `--split N` allowed |
+| `.ivf` | range or single frame | VP8 IVF by default or AV1 IVF with `--video-codec av1`, silent | `--video-codec auto|vp8|av1` (vp8 only for `.ivf`; av1 for `.ivf` or `.webm`; other combinations typed `invalid_argument`); rejects audio/audio-effect/normalize/mastering flags; `--split N` allowed |
 | `.hevc` | range or single frame | HEVC Main 8-bit 4:2:0 Annex-B elementary stream, silent | Rejects audio/audio-effect/normalize/mastering flags; `--split N` allowed |
 
 `--mastering` works only for formats with audio (`.mp4`, `.webm`) and
@@ -806,6 +840,8 @@ ninocut codec probe .\media.ogv --session-id <ID> --json
 # quality 1..=100 default 80; ProRes profile default 422hq)
 ninocut codec vp8 .\frames .\out.ivf --fps 30 --quality 80 --session-id <ID> --json
 ninocut codec av1 .\frames .\out.ivf --fps 30 --quality 80 --session-id <ID> --json
+ninocut codec av1 .\frames .\out-av1.webm --fps 30 --quality 80 --session-id <ID> --json
+ninocut codec webm .\frames .\out-av1-opus.webm --video-codec av1 --audio .\sound.wav --session-id <ID> --json
 ninocut codec hevc .\frames .\out.hevc --fps 30 --quality 80 --session-id <ID> --json
 ninocut codec hevc .\frames .\out.mp4 --fps 30 --audio .\sound.wav --audio-codec aac --session-id <ID> --json
 ninocut codec hevc .\frames .\out.ts --fps 30 --audio .\sound.wav --audio-codec heaac --audio-bitrate 64 --session-id <ID> --json
@@ -1023,8 +1059,9 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
   `--audio` WAV and `--audio-codec aac|heaac|pcm`, MPEG-TS when the output
   extension is `.ts` with AAC-LC/HE-AAC v1 ADTS audio and PCM rejected, or raw
   H.264 Annex-B when the output extension is `.h264` with audio flags rejected),
-  `codec webm` (PNG sequence -> VP9/Opus
-  WebM), `codec mp4` (PNG sequence -> MJPEG MP4), `codec avi` (PNG sequence
+  `codec webm` (PNG sequence -> VP9/Opus WebM by default, or AV1/Opus WebM
+  with `--video-codec av1`), `codec av1` (`.ivf` or silent `.webm`),
+  `codec mp4` (PNG sequence -> MJPEG MP4), `codec avi` (PNG sequence
   -> MJPEG AVI), `codec apng` (PNG sequence -> APNG).
 - Codec errors map to the standard envelope: codec `unsupported` ->
   `not_implemented` (exit 10), codec `io` -> `io` (exit 40), other codec

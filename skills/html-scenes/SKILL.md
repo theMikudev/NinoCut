@@ -263,7 +263,7 @@ M19 engine features are integrated as follows:
   deterministically on image nodes and timeline image clips (HTML frame export
   selects the timed frame; HTML markup URL images remain unsupported). Render
   outputs include `.mp4` (H.264/AAC or PCM), `.png` (one frame), `.jpg`/
-  `.jpeg` (one JPEG still frame, silent), `.webm` (VP9/Opus or silent VP9),
+  `.jpeg` (one JPEG still frame, silent), `.webm` (VP9/Opus default or AV1 with `--video-codec av1`, or silent),
   `.gif` (animated, silent), `.webp` (single-frame lossless); extension
   selects format and unsupported combinations fail typed. `--split N` (2-32)
   works for all formats (single-frame PNG/JPEG/WebP fail typed frame-count

@@ -308,7 +308,7 @@ ninocut render start --session-id <ID> --output final.mp4 --frames 0:300 --fps 3
 # fast draft with preview scaling and explicit controls
 ninocut render start --session-id <ID> --output draft.mp4 --frames 0:300 --fps 30 --quality preview --backend cpu --json
 
-# other formats: WebM VP9/Opus (split allowed), silent GIF (split allowed), single-frame WebP/JPEG
+# other formats: WebM VP9/Opus default or AV1 with --video-codec av1 (split allowed), silent GIF, single-frame WebP/JPEG
 ninocut render start --session-id <ID> --output out.webm --frames 0:300 --fps 30 --backend cpu --json
 ninocut render start --session-id <ID> --output out.gif --frames 0:90 --fps 15 --quality preview --backend cpu --json
 ninocut render start --session-id <ID> --output frame.webp --frame 30 --backend cpu --json
@@ -343,7 +343,8 @@ ninocut capture --session-id <ID> --frame 30 --output .\captures --backend cpu -
   silent change): `.mp4` (H.264/AAC or PCM; ranges), `.png` (exactly one
   frame, silent), `.jpg`/`.jpeg` (exactly one JPEG still frame, silent;
   `--video-quality` controls JPEG quality when given, otherwise resolved
-  encoding default/preset, default 85), `.webm` (VP9/Opus or silent VP9),
+  encoding default/preset, default 85), `.webm` (VP9/Opus default or AV1/Opus
+  with `--video-codec av1`, or silent),
   `.gif` (animated GIF loop infinite, silent), `.webp` (single-frame
   lossless, silent), `.mov` (silent ProRes 422 HQ), `.ogv` (silent Ogg
   Theora), `.ivf` (silent VP8 default or AV1 with `--video-codec av1`), and

@@ -100,7 +100,7 @@ let scene = ninocut_3d::import("model.glb")?;
   reports bounds/effective state.
 - Render formats (M24-M26): extension selects output — `.mp4` (H.264/AAC or
   PCM), `.png` (one frame), `.jpg`/`.jpeg` (one JPEG still frame, silent),
-  `.webm` (VP9/Opus or silent VP9), `.gif` (animated, silent),
+  `.webm` (VP9/Opus default or AV1 with `--video-codec av1`, or silent), `.gif` (animated, silent),
   `.webp` (single-frame lossless, silent). `--split N` (2-32) works for all
   formats (single-frame PNG/JPEG/WebP fail typed frame-count error);
   `--mastering` (MP4/WebM with audio; requires audio) enables multiband

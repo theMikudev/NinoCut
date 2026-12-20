@@ -381,6 +381,7 @@ fn append_block(
     }
 }
 
+#[derive(Clone, Copy)]
 enum WebmVideoEncoder {
     Vp9,
     Av1,
@@ -2339,10 +2340,15 @@ pub(crate) fn probe_ebml_doctype(prefix: &[u8]) -> DocTypeProbe {
 #[cfg(test)]
 mod tests {
     use super::{
-        CLUSTER, DISCARD_PADDING, SEGMENT, SIMPLE_BLOCK, TIMECODE, build_ebml_header, build_info,
-        build_tracks, decode_native_webm, encode_vp9_opus_webm, encode_vp9_webm,
-        push_signed_element, push_uint_element, write_element, write_id,
+        BLOCK, BLOCK_ADDITIONS, BLOCK_GROUP, BLOCK_VIRTUAL, CLUSTER, CODEC_ID, CODEC_PRIVATE,
+        CODEC_STATE, CRC32, DEFAULT_DURATION, DISCARD_PADDING, FLAG_LACING, PIXEL_HEIGHT,
+        PIXEL_WIDTH, SEGMENT, SILENT_TRACKS, SIMPLE_BLOCK, SLICES, TIMECODE, TRACKS, TRACK_ENTRY,
+        TRACK_NUMBER, TRACK_TYPE, TRACK_UID, VIDEO, build_ebml_header, build_info, build_tracks,
+        decode_native_webm, demux_webm, encode_av1_opus_webm, encode_av1_webm,
+        encode_vp9_opus_webm, encode_vp9_webm, probe_webm, push_signed_element,
+        push_string_element, push_uint_element, write_element, write_id, write_vint_size,
     };
+    use crate::av1::{encode_av1_video, inspect_obu_stream};
     use crate::opus::encode_opus;
     use crate::vp9::encode_vp9;
     use crate::{AudioBuffer, CodecError, Frame};
@@ -2531,5 +2537,303 @@ mod tests {
         let mut out = Vec::new();
         push_signed_element(&mut out, DISCARD_PADDING, -2_400_000).unwrap();
         assert!(!out.is_empty());
+    }
+
+    fn raw_webm_cluster(
+        codec_id: &str,
+        codec_private: Option<&[u8]>,
+        cluster_children: &[u8],
+    ) -> Vec<u8> {
+        let header = build_ebml_header().unwrap();
+        let info = build_info(33).unwrap();
+        let mut video = Vec::new();
+        push_uint_element(&mut video, PIXEL_WIDTH, 16).unwrap();
+        push_uint_element(&mut video, PIXEL_HEIGHT, 16).unwrap();
+        let mut video_entry = Vec::new();
+        push_uint_element(&mut video_entry, TRACK_NUMBER, 1).unwrap();
+        push_uint_element(&mut video_entry, TRACK_UID, 1).unwrap();
+        push_uint_element(&mut video_entry, TRACK_TYPE, 1).unwrap();
+        push_uint_element(&mut video_entry, FLAG_LACING, 0).unwrap();
+        push_string_element(&mut video_entry, CODEC_ID, codec_id).unwrap();
+        if let Some(private) = codec_private {
+            write_element(&mut video_entry, CODEC_PRIVATE, private).unwrap();
+        }
+        push_uint_element(&mut video_entry, DEFAULT_DURATION, 33_333_333).unwrap();
+        write_element(&mut video_entry, VIDEO, &video).unwrap();
+        let mut tracks_body = Vec::new();
+        write_element(&mut tracks_body, TRACK_ENTRY, &video_entry).unwrap();
+        let mut tracks = Vec::new();
+        write_element(&mut tracks, TRACKS, &tracks_body).unwrap();
+        let mut cluster_payload = Vec::new();
+        push_uint_element(&mut cluster_payload, TIMECODE, 0).unwrap();
+        cluster_payload.extend_from_slice(cluster_children);
+        let mut cluster = Vec::new();
+        write_element(&mut cluster, CLUSTER, &cluster_payload).unwrap();
+        let mut segment_body = Vec::new();
+        segment_body.extend_from_slice(&info);
+        segment_body.extend_from_slice(&tracks);
+        segment_body.extend_from_slice(&cluster);
+        let mut out = Vec::new();
+        out.extend_from_slice(&header);
+        write_element(&mut out, SEGMENT, &segment_body).unwrap();
+        out
+    }
+
+    fn simple_block(flags: u8, data: &[u8]) -> Vec<u8> {
+        let mut block = Vec::new();
+        write_vint_size(&mut block, 1).unwrap();
+        block.extend_from_slice(&0i16.to_be_bytes());
+        block.push(flags);
+        block.extend_from_slice(data);
+        let mut out = Vec::new();
+        write_element(&mut out, SIMPLE_BLOCK, &block).unwrap();
+        out
+    }
+
+    fn av1_sequence_header_obu(profile: u32, level: u32) -> Vec<u8> {
+        let mut bits: Vec<u8> = Vec::new();
+        let mut push = |value: u32, count: u32| {
+            for shift in (0..count).rev() {
+                bits.push(((value >> shift) & 1) as u8);
+            }
+        };
+        push(profile, 3);
+        push(1, 1); // still_picture
+        push(1, 1); // reduced_still_picture_header
+        push(level, 5);
+        push(3, 4); // frame_width_bits_minus_1
+        push(3, 4); // frame_height_bits_minus_1
+        push(15, 4); // max_frame_width_minus_1 (16)
+        push(15, 4); // max_frame_height_minus_1 (16)
+        for _ in 0..6 {
+            push(0, 1);
+        }
+        push(0, 1); // high_bitdepth
+        push(0, 1); // monochrome
+        push(0, 1); // color_description_present_flag
+        push(0, 1); // color_range
+        push(0, 2); // chroma_sample_position
+        push(0, 1); // separate_uv_delta_q
+        push(0, 1); // film_grain_params_present
+        while bits.len() % 8 != 0 {
+            bits.push(0);
+        }
+        let mut payload = Vec::new();
+        for chunk in bits.chunks(8) {
+            let mut byte = 0u8;
+            for bit in chunk {
+                byte = (byte << 1) | *bit;
+            }
+            payload.push(byte);
+        }
+        let mut obu = vec![0x0A, payload.len() as u8];
+        obu.extend_from_slice(&payload);
+        obu
+    }
+
+    #[test]
+    fn webm_av1_round_trips_and_strict_av1c_validation() {
+        let frame = test_frame(17, 9);
+        let frames = [frame.clone(), frame];
+        let bytes = encode_av1_webm(&frames, 24, 1, 85).unwrap();
+        let (decoded, audio) = decode_native_webm(&bytes).unwrap();
+        assert!(audio.is_none());
+        assert_eq!(decoded.len(), 2);
+        let info = probe_webm(&bytes).unwrap();
+        assert_eq!(info.video_codec.as_deref(), Some("av1"));
+        assert_eq!((info.width, info.height), (Some(17), Some(9)));
+        assert_eq!(info.frame_count, Some(2));
+        assert_eq!(info.frame_rate, Some((24, 1)));
+
+        let missing = raw_webm_cluster("V_AV1", None, &simple_block(0x80, b"x"));
+        assert!(matches!(
+            demux_webm(&missing).unwrap_err(),
+            CodecError::Decode(_)
+        ));
+        let short = raw_webm_cluster("V_AV1", Some(&[0x81, 0x08, 0x18]), &simple_block(0x80, b"x"));
+        assert!(matches!(
+            demux_webm(&short).unwrap_err(),
+            CodecError::Decode(_)
+        ));
+
+        let record = [0x81u8, 0x08, 0x18, 0x00];
+        let matching_obu = av1_sequence_header_obu(0, 8);
+        let mut matching_private = record.to_vec();
+        matching_private.extend_from_slice(&matching_obu);
+        let matching = raw_webm_cluster(
+            "V_AV1",
+            Some(&matching_private),
+            &simple_block(0x80, b"x"),
+        );
+        assert!(demux_webm(&matching).is_ok());
+
+        let mut mismatched_private = record.to_vec();
+        mismatched_private.extend_from_slice(&av1_sequence_header_obu(0, 9));
+        let mismatched = raw_webm_cluster(
+            "V_AV1",
+            Some(&mismatched_private),
+            &simple_block(0x80, b"x"),
+        );
+        assert!(matches!(
+            demux_webm(&mismatched).unwrap_err(),
+            CodecError::Decode(_)
+        ));
+
+        let mut disallowed_obu = record.to_vec();
+        disallowed_obu.extend_from_slice(&[0x12, 0x00]); // Temporal Delimiter OBU
+        let disallowed = raw_webm_cluster(
+            "V_AV1",
+            Some(&disallowed_obu),
+            &simple_block(0x80, b"x"),
+        );
+        assert!(matches!(
+            demux_webm(&disallowed).unwrap_err(),
+            CodecError::Unsupported(_)
+        ));
+
+        // configOBUs with the real encoded sequence header must match av1C and
+        // decode (even when the sequence header is also in-band).
+        let video = encode_av1_video(&frames, 24, 1, 85).unwrap();
+        let record = video.sequence.av1c_record();
+        let packet = video.packets[0].as_slice();
+        let info = inspect_obu_stream(packet).unwrap();
+        let sequence_payload = info.sequence_header.expect("sequence header");
+        let mut config_obus = vec![0x0A];
+        let mut length = sequence_payload.len();
+        loop {
+            let mut byte = (length & 0x7F) as u8;
+            length >>= 7;
+            if length != 0 {
+                byte |= 0x80;
+            }
+            config_obus.push(byte);
+            if length == 0 {
+                break;
+            }
+        }
+        config_obus.extend_from_slice(sequence_payload);
+        let mut private = record.to_vec();
+        private.extend_from_slice(&config_obus);
+        let with_config = raw_webm_cluster("V_AV1", Some(&private), &simple_block(0x80, packet));
+        let (frames_with_config, audio) = decode_native_webm(&with_config).unwrap();
+        assert!(audio.is_none());
+        assert_eq!(frames_with_config.len(), 1);
+
+        let mut mismatched_record = record;
+        mismatched_record[1] = (mismatched_record[1] & 0xE0) | 8;
+        let mut bad_private = mismatched_record.to_vec();
+        bad_private.extend_from_slice(&config_obus);
+        let mismatch = raw_webm_cluster("V_AV1", Some(&bad_private), &simple_block(0x80, packet));
+        assert!(matches!(
+            demux_webm(&mismatch).unwrap_err(),
+            CodecError::Decode(_)
+        ));
+    }
+
+    #[test]
+    fn webm_av1_rejects_unsupported_blocks_and_bounds() {
+        let record = [0x81u8, 0x08, 0x18, 0x00];
+        let packet = b"payload";
+        let check_unsupported = |children: Vec<u8>| {
+            let bytes = raw_webm_cluster("V_AV1", Some(&record), &children);
+            let error = demux_webm(&bytes).unwrap_err();
+            assert!(
+                matches!(error, CodecError::Unsupported(_)),
+                "expected unsupported, got {error:?}"
+            );
+        };
+        check_unsupported(simple_block(0x82, packet)); // lacing
+        check_unsupported(simple_block(0x88, packet)); // invisible frame flag
+        check_unsupported(simple_block(0x81, packet)); // discardable flag
+        let error = demux_webm(&raw_webm_cluster(
+            "V_AV1",
+            Some(&record),
+            &simple_block(0x90, packet),
+        ))
+        .unwrap_err();
+        assert!(matches!(error, CodecError::Decode(_))); // reserved flag bit
+
+        // BlockGroup with Block + unsupported children.
+        let block_payload = {
+            let mut block = Vec::new();
+            write_vint_size(&mut block, 1).unwrap();
+            block.extend_from_slice(&0i16.to_be_bytes());
+            block.push(0x80);
+            block.extend_from_slice(packet);
+            block
+        };
+        let mut block_element = Vec::new();
+        write_element(&mut block_element, BLOCK, &block_payload).unwrap();
+        for (id, payload) in [
+            (BLOCK_ADDITIONS, &[][..]),
+            (CODEC_STATE, &[][..]),
+            (SLICES, &[][..]),
+            (BLOCK_VIRTUAL, &[][..]),
+        ] {
+            let mut group_payload = block_element.clone();
+            write_element(&mut group_payload, id, payload).unwrap();
+            let mut children = Vec::new();
+            write_element(&mut children, BLOCK_GROUP, &group_payload).unwrap();
+            let bytes = raw_webm_cluster("V_AV1", Some(&record), &children);
+            assert!(matches!(
+                demux_webm(&bytes).unwrap_err(),
+                CodecError::Unsupported(_)
+            ));
+        }
+        let mut unknown_payload = block_element.clone();
+        write_element(&mut unknown_payload, 0x4DBB, b"").unwrap(); // unknown BlockGroup child id
+        let mut children = Vec::new();
+        write_element(&mut children, BLOCK_GROUP, &unknown_payload).unwrap();
+        let bytes = raw_webm_cluster("V_AV1", Some(&record), &children);
+        assert!(matches!(
+            demux_webm(&bytes).unwrap_err(),
+            CodecError::Unsupported(_)
+        ));
+
+        // SilentTracks and malformed CRC-32 sizes are rejected.
+        let mut children = Vec::new();
+        write_element(&mut children, SILENT_TRACKS, b"").unwrap();
+        children.extend_from_slice(&simple_block(0x80, packet));
+        let bytes = raw_webm_cluster("V_AV1", Some(&record), &children);
+        assert!(matches!(
+            demux_webm(&bytes).unwrap_err(),
+            CodecError::Unsupported(_)
+        ));
+        for crc_length in [0usize, 3, 5] {
+            let mut children = Vec::new();
+            write_element(&mut children, CRC32, &vec![0u8; crc_length]).unwrap();
+            children.extend_from_slice(&simple_block(0x80, packet));
+            let bytes = raw_webm_cluster("V_AV1", Some(&record), &children);
+            assert!(matches!(
+                demux_webm(&bytes).unwrap_err(),
+                CodecError::Decode(_)
+            ));
+        }
+
+        // A block declared to extend past the cluster/file is truncated.
+        let mut declared = simple_block(0x80, packet);
+        declared[1] = 0xFF; // huge VINT size for the block payload
+        let bytes = raw_webm_cluster("V_AV1", Some(&record), &declared);
+        assert!(matches!(
+            demux_webm(&bytes).unwrap_err(),
+            CodecError::Decode(_)
+        ));
+    }
+
+    #[test]
+    fn webm_av1_opus_round_trips_audio_and_probe() {
+        let frame = test_frame(32, 32);
+        let frames = [frame.clone(), frame];
+        let audio = test_audio(2, 2_400);
+        let first = encode_av1_opus_webm(&frames, 30, 1, 90, &audio, 70).unwrap();
+        let second = encode_av1_opus_webm(&frames, 30, 1, 90, &audio, 70).unwrap();
+        assert_eq!(first, second);
+        let (decoded_frames, decoded_audio) = decode_native_webm(&first).unwrap();
+        assert_eq!(decoded_frames.len(), 2);
+        assert_eq!(decoded_audio.unwrap().samples().len(), audio.samples().len());
+        let info = probe_webm(&first).unwrap();
+        assert_eq!(info.video_codec.as_deref(), Some("av1"));
+        assert_eq!(info.audio_codec.as_deref(), Some("opus"));
+        assert_eq!(info.frame_count, Some(2));
     }
 }
