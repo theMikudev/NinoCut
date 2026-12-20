@@ -238,6 +238,7 @@ fn write_node(
             asset,
             fit,
             corner_radii,
+            ..
         } => {
             attributes.push_str(&format!(
                 " data-asset-id=\"{}\"",

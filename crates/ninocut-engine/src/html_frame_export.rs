@@ -581,6 +581,7 @@ impl FrameExporter<'_> {
                     asset,
                     fit,
                     corner_radii,
+                    ..
                 } => {
                     let image = self.assets.image_at(asset, self.time).cloned();
                     let mut meta = Map::new();

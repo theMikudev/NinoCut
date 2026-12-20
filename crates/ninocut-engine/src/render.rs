@@ -1931,6 +1931,7 @@ fn visit(
             asset,
             fit,
             corner_radii,
+            ..
         } => match assets.image_at(asset, time) {
             Some(image) => {
                 warn_unsupported_stroke(&material, id, warnings);
