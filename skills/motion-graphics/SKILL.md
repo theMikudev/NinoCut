@@ -345,7 +345,7 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
   (`--quality` JPEG/Ogg, `--bitrate` MP3/AAC, `--codec` Ogg, `--bit-depth 8|16`
   for `.png` targets; 16-bit PNG preserve/upsample/HDR clamp+sRGB OETF),
   inapplicable flags typed errors; probe adds PNG `image_bits_per_channel`/
-  `image_color_type`. See `docs/codecs.md`.
+  `image_color_type` and KTX2 `image_vk_format`/`image_type_size`/`image_mip_levels`. See `docs/codecs.md`.
 
 ## Motion recipes
 

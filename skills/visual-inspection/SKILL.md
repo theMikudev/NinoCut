@@ -119,7 +119,7 @@ ninocut audio analyze .\whoosh.wav --session-id <ID> --json
   assets as warnings; `--stats` adds nodes/roots/depth, animation counts
   (clips/channels/keyframes/modifiers), asset counts (missing/unused),
   inactive/effective visibility, and per-frame active node counts for timelines.
-  Asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `dds`, `tga`, `ico`,
+  Asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `dds`, `ktx2`, `tga`, `ico`,
   `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `ogv`, `ivf`, `h264`, `hevc`, `h265`,
   `wav`, `aiff`, `aif`, `aifc`, `caf`, `mp3`, `flac`, `ogg`, `oga`, `opus`. Multi-frame
   GIF/WebP assets carry all frames/delays/loop metadata and select frames at
@@ -170,7 +170,9 @@ matroska, ivf-vp8, ivf-av1, hevc, prores, and unknown (unknown files are
 reported as `unknown` by probe), and adds an additive `info` object with
 container, width/height, frame rate/count, duration, has_video/has_audio,
 PNG additive `image_bits_per_channel` (1/2/4/8/16) and `image_color_type`
-(grayscale/rgb/indexed/grayscale_alpha/rgba),
+(grayscale/rgb/indexed/grayscale_alpha/rgba), DDS additive
+`video_bits_per_pixel`/`video_pixel_format`, KTX2 additive `image_vk_format`/
+`image_type_size`/`image_mip_levels`,
 audio sample rate/channels/sample frames/duration (Ogg FLAC reports container
 `ogg`, `audio_codec: "flac"`, STREAMINFO rate/channels and EOS/STREAMINFO
 sample frames/duration; FLAC-in-MP4/M4A reports container `mp4`,

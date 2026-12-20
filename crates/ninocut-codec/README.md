@@ -5,7 +5,7 @@ Native, pure-Rust codec primitives for NinoCut (ADR 0010, extended by ADR
 lossless/lossy/animated WebP, JPEG stills (including CMYK/YCCK/L12/L16
 decode), MJPEG AVI/MP4, H.264/AAC-LC/PCM MP4, VP9/Opus WebM, VP8/AV1 IVF,
 HEVC Annex-B, ProRes MOV, Ogg Theora, PCM/float WAV, AIFF/AIFC, CAF lpcm, MP3 CBR/VBR with gapless LAME
-trimming, FLAC 8/16/24-bit 1-8 channels 8-192 kHz, DDS/TGA/ICO stills, HE-AAC v1 ADTS, and Ogg
+trimming, FLAC 8/16/24-bit 1-8 channels 8-192 kHz, DDS/KTX2/TGA/ICO stills, HE-AAC v1 ADTS, and Ogg
 (Opus 1-8ch encode/decode, Vorbis mono/stereo encode + 1-8ch decode,
 multi-logical-stream API) plus native media probing without FFmpeg. Full
 format matrix, limits, CLI commands, render outputs, and asset support are
@@ -51,6 +51,21 @@ documented in `docs/codecs.md`.
   unsupported; deterministic uncompressed A8R8G8B8 encode preserving
   straight alpha; <=16,384 side, 64 Mi pixels, 256 MiB input/output. Probe
   adds `video_bits_per_pixel` and `video_pixel_format` for DDS.
+- KTX2 (Khronos Texture 2.0) stills with no new dependency: strict bounded
+  identifier/80-byte header/level index/DFD/KVD/level-data validation before
+  allocation; uncompressed (`supercompressionScheme == 0`) 2D single-face
+  non-array non-3D textures (`pixelDepth` 0, `layerCount` 0, `faceCount` 1)
+  with `typeSize` 1 and `vkFormat` R8_UNORM (9), R8G8_UNORM (16),
+  R8G8B8_UNORM/SRGB (23/29), B8G8R8_UNORM/SRGB (30/36), R8G8B8A8_UNORM/SRGB
+  (37/43), B8G8R8A8_UNORM/SRGB (44/50); Khronos basic RGBSDA DFD matching
+  bytesPlane/sample descriptors, SRGB transfer validation, straight alpha
+  only, level 0 decoded and trailing mips validated-but-ignored; BasisLZ,
+  Zstandard, ZLIB/vendor supercompression, VK_FORMAT_UNDEFINED, other
+  vkFormat values, premultiplied alpha, 1D/3D/array/cubemaps typed
+  unsupported; deterministic minimal uncompressed VK_FORMAT_R8G8B8A8_UNORM
+  encode (no KVD/SGD, 92-byte basic DFD, levelCount 1, straight RGBA); <=16,384
+  side, 64 Mi pixels, 256 MiB input/output. Probe reports `image_vk_format`,
+  `image_type_size`, and `image_mip_levels`.
 - TIFF stills via pure-Rust `tiff` (`default-features = false`, deflate+lzw):
   first-page 8-bit grayscale (WhiteIsZero/BlackIsZero), RGB, and RGBA chunky
   decode with uncompressed/Deflate/LZW; deterministic uncompressed
@@ -111,7 +126,7 @@ documented in `docs/codecs.md`.
 - Native media probing (`MediaInfo`, `probe_media`, `probe_media_path`) for
   dimensions, rational frame rate, frame count, duration, audio metadata, and
   video/audio codec labels; container formats include PNG/PNG sequence,
-  GIF, WebP, JPEG, BMP, DDS, TGA, ICO, TIFF, OpenEXR, WAV/RF64, AIFF/AIFC, CAF, AVI,
+  GIF, WebP, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, WAV/RF64, AIFF/AIFC, CAF, AVI,
   MP4, MP3, AAC-ADTS, FLAC, Ogg, Ogg Theora, WebM, Matroska, IVF VP8/AV1, HEVC, ProRes.
 - Canonical PCM16 WAV encode/decode (1-8 interleaved channels) and WAV
   probing; extended WAV decode supports PCM 8/16/24/32-bit, IEEE float32/64
