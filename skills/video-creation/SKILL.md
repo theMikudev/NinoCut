@@ -102,6 +102,7 @@ ninocut codec av1 .\frames .\out.av1.ivf --fps 30 --session-id <ID> --json
 ninocut codec hevc .\frames .\out.hevc --fps 30 --session-id <ID> --json
 ninocut codec hevc .\frames .\out.ts --fps 30 --audio .\sound.wav --audio-codec heaac --session-id <ID> --json
 ninocut codec h264 .\frames .\out.flv --fps 30 --audio .\sound.wav --audio-codec aac --session-id <ID> --json
+ninocut codec mkv .\frames .\out.mkv --video-codec h264 --audio .\sound.wav --audio-codec aac --session-id <ID> --json
 ninocut codec prores .\frames .\out.mov --profile 422hq --session-id <ID> --json
 ninocut codec theora .\frames .\out.ogv --fps 30 --session-id <ID> --json
 ninocut codec convert .\frame.png .\frame.webp --session-id <ID> --json
@@ -309,8 +310,9 @@ ninocut render start --session-id <ID> --output final.mp4 --frames 0:300 --fps 3
 # fast draft with preview scaling and explicit controls
 ninocut render start --session-id <ID> --output draft.mp4 --frames 0:300 --fps 30 --quality preview --backend cpu --json
 
-# other formats: WebM VP9/Opus default or AV1 with --video-codec av1 (split allowed), silent GIF, single-frame WebP/JPEG
+# other formats: WebM VP9/Opus default or AV1 with --video-codec av1 (split allowed), MKV H.264/HEVC/AV1/VP9 + optional AAC-LC/HE-AAC/Opus/FLAC, silent GIF, single-frame WebP/JPEG
 ninocut render start --session-id <ID> --output out.webm --frames 0:300 --fps 30 --backend cpu --json
+ninocut render start --session-id <ID> --output out.mkv --frames 0:300 --fps 30 --video-codec h264 --audio-codec aac --backend cpu --json
 ninocut render start --session-id <ID> --output out.gif --frames 0:90 --fps 15 --quality preview --backend cpu --json
 ninocut render start --session-id <ID> --output frame.webp --frame 30 --backend cpu --json
 ninocut render start --session-id <ID> --output frame.jpg --frame 30 --video-quality 85 --backend cpu --json
@@ -347,7 +349,9 @@ ninocut capture --session-id <ID> --frame 30 --output .\captures --backend cpu -
   frame, silent), `.jpg`/`.jpeg` (exactly one JPEG still frame, silent;
   `--video-quality` controls JPEG quality when given, otherwise resolved
   encoding default/preset, default 85), `.webm` (VP9/Opus default or AV1/Opus
-  with `--video-codec av1`, or silent),
+  with `--video-codec av1`, or silent), `.mkv` (Matroska; H.264 default or
+  HEVC/AV1/VP9 with `--video-codec h264|hevc|av1|vp9`, optional
+  AAC-LC/HE-AAC v1/Opus/FLAC via `--audio-codec`, or silent),
   `.gif` (animated GIF loop infinite, silent), `.webp` (single-frame
   lossless, silent), `.mov` (silent ProRes 422 HQ), `.ogv` (silent Ogg
   Theora), `.ivf` (silent VP8 default or AV1 with `--video-codec av1`), and
@@ -355,7 +359,7 @@ ninocut capture --session-id <ID> --frame 30 --output .\captures --backend cpu -
   single-frame PNG/JPEG/WebP fail typed frame-count error with N>=2. Silent
   formats reject `--audio`, `--audio-effect-plugin`, `--normalize-audio`,
   `--mastering`, `--audio-bitrate`, `--target-lufs`; `--video-codec`
-  `vp8` is valid only for `.ivf`, `av1` for `.ivf`/`.webm`/`.mp4`,
+  `vp8` is valid only for `.ivf`, `av1` for `.ivf`/`.webm`/`.mp4`/`.mkv`,
   `hevc` only for `.mp4`. `START:END` is end-exclusive; project
   fps is used unless `--fps` overrides. `--audio-effect-plugin ID
   [--audio-effect-params JSON] [--audio-effect-preset NAME]` applies an

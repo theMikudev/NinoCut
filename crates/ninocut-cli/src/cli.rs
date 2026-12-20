@@ -578,12 +578,12 @@ pub enum CodecCommand {
         quality: u8,
     },
 
-    /// Encode a PNG sequence as an AV1 IVF stream, silent AV1 WebM, or AV1-in-MP4 (optional AAC-LC, HE-AAC v1, or PCM16 audio).
+    /// Encode a PNG sequence as an AV1 IVF stream, silent AV1 WebM, AV1-in-MP4 (optional AAC-LC, HE-AAC v1, or PCM16 audio), or Matroska MKV (optional AAC-LC, HE-AAC v1, Opus, or FLAC audio).
     Av1 {
         /// Directory containing frame-000000.png, ...
         input: PathBuf,
 
-        /// Destination IVF file (.ivf), silent AV1 WebM (.webm), or AV1 MP4 (.mp4).
+        /// Destination IVF file (.ivf), silent AV1 WebM (.webm), AV1 MP4 (.mp4), or AV1 Matroska (.mkv).
         output: PathBuf,
 
         /// Frame rate as an integer or fraction.
@@ -594,29 +594,29 @@ pub enum CodecCommand {
         #[arg(long, default_value_t = 80, value_name = "QUALITY")]
         quality: u8,
 
-        /// Optional PCM16 WAV soundtrack to mux into .mp4 output (.ivf and .webm output are silent).
+        /// Optional PCM16 WAV soundtrack to mux into .mp4 or .mkv output (.ivf and .webm output are silent).
         #[arg(long, value_name = "FILE")]
         audio: Option<PathBuf>,
 
-        /// Audio codec for --audio in .mp4 output: aac (native AAC-LC), heaac (HE-AAC v1), or pcm (sowt PCM16); defaults to aac.
+        /// Audio codec for --audio in .mp4/.mkv output: aac (native AAC-LC), heaac (HE-AAC v1), pcm (sowt PCM16; .mp4 only), opus (48 kHz mono/stereo; .mkv only), or flac (PCM16 wrapper profile; .mkv only); defaults to aac.
         #[arg(
             long,
             value_name = "CODEC",
-            value_parser = clap::builder::PossibleValuesParser::new(["aac", "heaac", "pcm"])
+            value_parser = clap::builder::PossibleValuesParser::new(["aac", "heaac", "pcm", "opus", "flac"])
         )]
         audio_codec: Option<String>,
 
-        /// Audio bitrate in kbps for --audio in .mp4 output: AAC-LC 16..=192, HE-AAC 8..=192 (defaults: quality-mapped AAC-LC, 96 HE-AAC).
+        /// Audio bitrate in kbps for --audio with aac (16..=192) or heaac (8..=192) in .mp4/.mkv output (defaults: quality-mapped AAC-LC, 96 HE-AAC); rejected for pcm, opus, and flac.
         #[arg(long, value_name = "KBPS")]
         audio_bitrate: Option<u32>,
     },
 
-    /// Encode a PNG sequence as HEVC Main-profile Annex-B (.hevc), HEVC-in-MP4 (.mp4), or MPEG-TS (.ts).
+    /// Encode a PNG sequence as HEVC Main-profile Annex-B (.hevc), HEVC-in-MP4 (.mp4), Matroska MKV (.mkv), or MPEG-TS (.ts).
     Hevc {
         /// Directory containing frame-000000.png, ...
         input: PathBuf,
 
-        /// Destination HEVC Annex-B (.hevc), ISO BMFF MP4 (.mp4), or MPEG-TS (.ts) file.
+        /// Destination HEVC Annex-B (.hevc), ISO BMFF MP4 (.mp4), Matroska (.mkv), or MPEG-TS (.ts) file.
         output: PathBuf,
 
         /// Frame rate as an integer or fraction.
@@ -627,20 +627,20 @@ pub enum CodecCommand {
         #[arg(long, default_value_t = 80, value_name = "QUALITY")]
         quality: u8,
 
-        /// Optional PCM16 WAV soundtrack to mux into .mp4 or .ts output (.hevc output is silent).
+        /// Optional PCM16 WAV soundtrack to mux into .mp4, .mkv, or .ts output (.hevc output is silent).
         #[arg(long, value_name = "FILE")]
         audio: Option<PathBuf>,
 
-        /// Audio codec for --audio: aac (AAC-LC), heaac (HE-AAC v1), or pcm (sowt PCM16; .mp4 only, not .ts).
+        /// Audio codec for --audio: aac (AAC-LC), heaac (HE-AAC v1), pcm (sowt PCM16; .mp4 only), opus (48 kHz mono/stereo; .mkv only), or flac (PCM16 wrapper profile; .mkv only).
         #[arg(
             long,
             default_value = "aac",
             value_name = "CODEC",
-            value_parser = clap::builder::PossibleValuesParser::new(["aac", "heaac", "pcm"])
+            value_parser = clap::builder::PossibleValuesParser::new(["aac", "heaac", "pcm", "opus", "flac"])
         )]
         audio_codec: String,
 
-        /// Audio bitrate in kbps for --audio in .mp4/.ts output: AAC-LC 16..=192, HE-AAC 8..=192 (defaults: quality-mapped AAC-LC, 96 HE-AAC).
+        /// Audio bitrate in kbps for --audio in .mp4/.mkv/.ts output with aac (16..=192) or heaac (8..=192) (defaults: quality-mapped AAC-LC, 96 HE-AAC); rejected for pcm, opus, and flac.
         #[arg(long, value_name = "KBPS")]
         audio_bitrate: Option<u32>,
     },
@@ -667,6 +667,52 @@ pub enum CodecCommand {
             ])
         )]
         profile: String,
+    },
+
+    /// Encode a PNG sequence as a native Matroska (.mkv) with H.264, HEVC, AV1, or VP9 video and optional AAC-LC, HE-AAC v1, Opus, or FLAC audio.
+    Mkv {
+        /// Directory containing frame-000000.png, ...
+        input: PathBuf,
+
+        /// Destination Matroska file (must end in .mkv).
+        output: PathBuf,
+
+        /// Frame rate as an integer or fraction.
+        #[arg(long, default_value = "30", value_name = "RATE")]
+        fps: String,
+
+        /// Video quality 1-100 (higher is better).
+        #[arg(long, default_value_t = 80, value_name = "QUALITY")]
+        quality: u8,
+
+        /// Video codec: h264 (default), hevc, av1, or vp9.
+        #[arg(
+            long,
+            default_value = "h264",
+            value_name = "CODEC",
+            value_parser = clap::builder::PossibleValuesParser::new(["h264", "hevc", "av1", "vp9"])
+        )]
+        video_codec: String,
+
+        /// Optional PCM16 WAV soundtrack to encode into the Matroska file.
+        #[arg(long, value_name = "FILE")]
+        audio: Option<PathBuf>,
+
+        /// Audio codec for --audio: aac (AAC-LC; default), heaac (HE-AAC v1), opus (48 kHz mono/stereo), or flac (lossless PCM16 wrapper profile).
+        #[arg(
+            long,
+            value_name = "CODEC",
+            value_parser = clap::builder::PossibleValuesParser::new(["aac", "heaac", "opus", "flac"])
+        )]
+        audio_codec: Option<String>,
+
+        /// Audio bitrate in kbps for --audio with aac (16..=192) or heaac (8..=192, default 96); rejected for opus and flac.
+        #[arg(long, value_name = "KBPS")]
+        audio_bitrate: Option<u32>,
+
+        /// Audio quality 1..=100 for --audio with opus (default 80) or AAC-LC when --audio-bitrate is omitted (defaults to --quality); ignored for heaac and lossless flac.
+        #[arg(long, value_name = "QUALITY")]
+        audio_quality: Option<u8>,
     },
 
     /// Encode a PNG sequence as an Ogg Theora (.ogv) stream.
@@ -699,12 +745,12 @@ pub enum CodecCommand {
         bitrate: u32,
     },
 
-    /// Encode a PNG sequence as a native H.264 MP4 (with optional AAC-LC, HE-AAC v1, or PCM audio), a raw H.264 Annex-B elementary stream (.h264, silent), MPEG-TS (.ts, optional AAC-LC/HE-AAC v1 audio), or FLV (.flv, optional AAC-LC/HE-AAC v1 audio).
+    /// Encode a PNG sequence as a native H.264 MP4 (with optional AAC-LC, HE-AAC v1, or PCM audio), a raw H.264 Annex-B elementary stream (.h264, silent), Matroska (.mkv, optional AAC-LC/HE-AAC v1/Opus/FLAC audio), MPEG-TS (.ts, optional AAC-LC/HE-AAC v1 audio), or FLV (.flv, optional AAC-LC/HE-AAC v1 audio).
     H264 {
         /// Directory containing frame-000000.png, ...
         input: PathBuf,
 
-        /// Destination MP4 file, MPEG-TS file when the extension is .ts, FLV file when the extension is .flv, or raw H.264 Annex-B file when the extension is .h264.
+        /// Destination MP4 file, Matroska file when the extension is .mkv, MPEG-TS file when the extension is .ts, FLV file when the extension is .flv, or raw H.264 Annex-B file when the extension is .h264.
         output: PathBuf,
 
         /// Frame rate as an integer or fraction.
@@ -715,19 +761,19 @@ pub enum CodecCommand {
         #[arg(long, default_value_t = 80, value_name = "QUALITY")]
         quality: u8,
 
-        /// Optional PCM16 WAV soundtrack to mux into MP4, MPEG-TS, or FLV output (rejected for .h264 output).
+        /// Optional PCM16 WAV soundtrack to mux into MP4, Matroska, MPEG-TS, or FLV output (rejected for .h264 output).
         #[arg(long, value_name = "FILE")]
         audio: Option<PathBuf>,
 
-        /// Audio codec for --audio: aac (native AAC-LC), heaac (HE-AAC v1), or pcm (sowt PCM16 in .mp4 only); defaults to aac, pcm is rejected for .ts, .flv, and .h264 output.
+        /// Audio codec for --audio: aac (native AAC-LC), heaac (HE-AAC v1), pcm (sowt PCM16 in .mp4 only), opus (48 kHz mono/stereo in .mkv only), or flac (PCM16 wrapper profile in .mkv only); defaults to aac; pcm is rejected for .mkv/.ts/.flv/.h264, opus/flac only allowed for .mkv.
         #[arg(
             long,
             value_name = "CODEC",
-            value_parser = clap::builder::PossibleValuesParser::new(["aac", "heaac", "pcm"])
+            value_parser = clap::builder::PossibleValuesParser::new(["aac", "heaac", "pcm", "opus", "flac"])
         )]
         audio_codec: Option<String>,
 
-        /// Audio bitrate in kbps for --audio: AAC-LC 16..=192, HE-AAC 8..=192 (defaults: quality-mapped AAC-LC, 96 HE-AAC); rejected for .h264 output.
+        /// Audio bitrate in kbps for --audio with aac (16..=192) or heaac (8..=192) in .mp4/.mkv/.ts output (defaults: quality-mapped AAC-LC, 96 HE-AAC); rejected for .h264 output, pcm, opus, and flac.
         #[arg(long, value_name = "KBPS")]
         audio_bitrate: Option<u32>,
     },
@@ -1002,6 +1048,7 @@ impl CodecCommand {
             Self::Heaac { .. } => "codec.heaac",
             Self::H264 { .. } => "codec.h264",
             Self::Webm { .. } => "codec.webm",
+            Self::Mkv { .. } => "codec.mkv",
             Self::Mp4 { .. } => "codec.mp4",
             Self::Avi { .. } => "codec.avi",
             Self::Frames { .. } => "codec.frames",
@@ -1443,18 +1490,18 @@ impl SessionCommand {
 pub enum RenderCommand {
     /// Start rendering a project.
     ///
-    /// Output format follows the --output extension: .mp4 (H.264 by default, or HEVC with --video-codec hevc; AAC-LC by default, HE-AAC v1 with --audio-codec heaac, or no audio), .webm (VP9 with optional Opus audio by default, or AV1 with --video-codec av1), .mov (silent ProRes 422 HQ), .ogv (silent Ogg Theora), .ivf (silent VP8 by default or AV1 with --video-codec av1), .hevc (silent HEVC Annex-B), .gif (animated silent GIF, looping forever), .webp (lossless still, one frame), .jpg/.jpeg (JPEG still, one frame), or .png (still, one frame). GIF/WebP/JPEG image assets use their first frame/still when loaded into scenes.
+    /// Output format follows the --output extension: .mp4 (H.264 by default, or HEVC/AV1 with --video-codec; AAC-LC by default, HE-AAC v1 with --audio-codec heaac, or no audio), .webm (VP9 with optional Opus audio by default, or AV1 with --video-codec av1), .mkv (Matroska; H.264 by default or HEVC/AV1/VP9 with --video-codec; optional AAC-LC/HE-AAC v1/Opus/FLAC audio), .mov (silent ProRes 422 HQ), .ogv (silent Ogg Theora), .ivf (silent VP8 by default or AV1 with --video-codec av1), .hevc (silent HEVC Annex-B), .gif (animated silent GIF, looping forever), .webp (lossless still, one frame), .jpg/.jpeg (JPEG still, one frame), or .png (still, one frame). GIF/WebP/JPEG image assets use their first frame/still when loaded into scenes.
     /// File size expectations: final-quality native H.264 baseline is high-bitrate (1080p60 for 10 seconds can exceed 100 MB). Reduce size with --quality preview/draft, --video-quality 50..70, --encoding-preset web, and --audio-bitrate.
     /// Linear-light opacity: 0.20 linear alpha of white over black encodes to about #7c7c7c (~50% sRGB brightness), not 20%.
     Start {
         /// Project or scene file to render. Defaults to the open session.
         project: Option<PathBuf>,
 
-        /// Output file (.mp4, .png, .jpg, .jpeg, .gif, .webm, .webp, .mov, .ogv, .ivf, or .hevc). Format is chosen by extension.
+        /// Output file (.mp4, .mkv, .png, .jpg, .jpeg, .gif, .webm, .webp, .mov, .ogv, .ivf, or .hevc). Format is chosen by extension.
         #[arg(long, value_name = "PATH")]
         output: Option<PathBuf>,
 
-        /// Optional PCM16 WAV soundtrack to mux into MP4 or WebM output (MOV, OGV, IVF, and HEVC outputs are silent and reject audio).
+        /// Optional PCM16 WAV soundtrack to mux into MP4, MKV, or WebM output (MOV, OGV, IVF, and HEVC outputs are silent and reject audio).
         #[arg(long, value_name = "WAV")]
         audio: Option<PathBuf>,
 
@@ -1518,25 +1565,25 @@ pub enum RenderCommand {
         #[arg(long, value_name = "1..=100")]
         video_quality: Option<u8>,
 
-        /// Video codec override: auto (default per format), vp8, av1, or hevc; vp8 only for .ivf output, av1 for .ivf, .webm, or .mp4 output, hevc only for .mp4 output.
+        /// Video codec override: auto (default per format), vp8, av1, hevc, h264, or vp9; vp8 only for .ivf output, av1 for .ivf/.webm/.mp4/.mkv output, hevc and h264 for .mp4/.mkv output, vp9 for .webm/.mkv output.
         #[arg(
             long,
             default_value = "auto",
             value_name = "CODEC",
-            value_parser = clap::builder::PossibleValuesParser::new(["auto", "vp8", "av1", "hevc"])
+            value_parser = clap::builder::PossibleValuesParser::new(["auto", "vp8", "av1", "hevc", "h264", "vp9"])
         )]
         video_codec: String,
 
-        /// Audio codec for .mp4 output: auto/aac (AAC-LC) or heaac (HE-AAC v1); other formats use their fixed audio codec.
+        /// Audio codec for .mp4 output (auto/aac/heaac) or .mkv output (auto/aac/heaac/opus/flac); .webm uses fixed Opus and other formats use their fixed audio codec or are silent.
         #[arg(
             long,
             default_value = "auto",
             value_name = "CODEC",
-            value_parser = clap::builder::PossibleValuesParser::new(["auto", "aac", "heaac"])
+            value_parser = clap::builder::PossibleValuesParser::new(["auto", "aac", "heaac", "opus", "flac"])
         )]
         audio_codec: String,
 
-        /// Override AAC-LC bitrate (16..=192 kbps) or HE-AAC bitrate (8..=192 kbps), or map to the nearest Opus quality for WebM.
+        /// Override AAC-LC bitrate (16..=192 kbps) or HE-AAC bitrate (8..=192 kbps), or map to the nearest Opus quality for WebM/MKV; rejected for MKV FLAC.
         #[arg(long, value_name = "KBPS")]
         audio_bitrate: Option<u16>,
 
@@ -1552,11 +1599,11 @@ pub enum RenderCommand {
         #[arg(long)]
         normalize_audio: bool,
 
-        /// Enable dynamic mastering for MP4/WebM with audio (multiband compressor + target LUFS + true-peak limiter).
+        /// Enable dynamic mastering for MP4/MKV/WebM with audio (multiband compressor + target LUFS + true-peak limiter).
         #[arg(long)]
         mastering: bool,
 
-        /// Apply an installed audio effect plugin to rendered audio after mixing and before normalization/mastering (MP4/WebM with audio only).
+        /// Apply an installed audio effect plugin to rendered audio after mixing and before normalization/mastering (MP4/MKV/WebM with audio only).
         #[arg(long, value_name = "PLUGIN")]
         audio_effect_plugin: Option<String>,
 

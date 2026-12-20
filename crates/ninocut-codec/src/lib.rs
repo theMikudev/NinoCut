@@ -7,7 +7,9 @@
 //! (including CMYK/YCCK and 12/16-bit lossless grayscale), animated GIF,
 //! lossless/lossy WebP stills and animated WebP, MJPEG AVI/MP4, H.264 MP4 with
 //! AAC-LC, HE-AAC v1, or PCM16 audio, audio-only HE-AAC v1 M4A, native
-//! VP9/Opus WebM, AV1/Opus WebM, native VP8 and AV1 IVF, raw H.264 Annex-B, HEVC Annex-B,
+//! VP9/Opus WebM, AV1/Opus WebM, Matroska MKV (H.264/HEVC/AV1/VP9 video with
+//! optional AAC-LC/HE-AAC v1/Opus/FLAC audio), native VP8 and AV1 IVF, raw
+//! H.264 Annex-B, HEVC Annex-B,
 //! HEVC-in-MP4 ('hvc1'/'hev1' + 'hvcC'), AV1-in-MP4 ('av01' + 'av1C' + optional
 //! 'colr' nclx), H.264/HEVC MPEG-TS with optional
 //! AAC-LC or HE-AAC v1 ADTS audio, H.264/AAC-LC/HE-AAC v1 FLV
@@ -78,6 +80,7 @@ mod hevc;
 mod ivf;
 mod jpeg;
 mod ktx2;
+mod matroska;
 mod media;
 mod mp3;
 mod mp4;
@@ -163,6 +166,9 @@ pub use jpeg::{decode_jpeg, encode_jpeg};
 pub use ktx2::{
     MAX_KTX2_DIMENSION, MAX_KTX2_INPUT_BYTES, MAX_KTX2_OUTPUT_BYTES, MAX_KTX2_PIXELS, decode_ktx2,
     encode_ktx2,
+};
+pub use matroska::{
+    MkvAudioCodec, MkvAudioConfig, MkvVideoCodec, decode_native_mkv, encode_mkv,
 };
 pub use media::{MediaInfo, probe_media, probe_media_path};
 pub use mp3::{decode_mp3, encode_mp3, encode_mp3_vbr};

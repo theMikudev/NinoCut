@@ -633,14 +633,14 @@ fn m35_av1_mp4_render_probe_split_audio_and_capabilities() {
     let av1_command = find_command("codec.av1");
     assert_eq!(
         flag(av1_command, "audio-codec")["possible_values"],
-        json!(["aac", "heaac", "pcm"])
+        json!(["aac", "heaac", "pcm", "opus", "flac"])
     );
     assert_eq!(flag(av1_command, "audio-bitrate")["takes_value"], true);
     let render = find_command("render.start");
     let render_codec = flag(render, "video-codec");
     assert_eq!(
         render_codec["possible_values"],
-        json!(["auto", "vp8", "av1", "hevc"])
+        json!(["auto", "vp8", "av1", "hevc", "h264", "vp9"])
     );
     let help = render_codec["help"].as_str().unwrap();
     assert!(help.contains(".mp4"), "{help}");

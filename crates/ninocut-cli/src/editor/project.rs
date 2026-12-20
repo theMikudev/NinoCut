@@ -19,7 +19,7 @@ use crate::output::Output;
 const MAX_METADATA_BYTES: u64 = 1024 * 1024;
 const SUPPORTED_ASSET_EXTENSIONS: &[&str] = &[
     "png", "gif", "webp", "jpg", "jpeg", "bmp", "dds", "ktx2", "tga", "ico", "tif", "tiff", "exr", "hdr", "pic",
-    "icns", "avif", "glb", "gltf", "mp4", "webm", "avi", "mov", "ogv", "ivf", "h264", "hevc", "h265", "ts", "flv",
+    "icns", "avif", "glb", "gltf", "mp4", "mkv", "webm", "avi", "mov", "ogv", "ivf", "h264", "hevc", "h265", "ts", "flv",
     "wav", "aiff", "aif", "aifc", "caf", "mp3", "flac", "ogg", "oga", "opus",
 ];
 
@@ -496,7 +496,7 @@ pub fn validate(
                     "error",
                     "unsupported_asset_extension",
                     format!(
-                        "asset `{asset}` has unsupported extension `{extension}`; expected png, gif, webp, jpg, jpeg, bmp, dds, ktx2, tga, ico, tif, tiff, exr, hdr, pic, icns, avif, glb, gltf, mp4, webm, avi, mov, ogv, ivf, h264, hevc, h265, ts, flv, wav, aiff, aif, aifc, caf, mp3, flac, ogg, oga, or opus"
+                        "asset `{asset}` has unsupported extension `{extension}`; expected png, gif, webp, jpg, jpeg, bmp, dds, ktx2, tga, ico, tif, tiff, exr, hdr, pic, icns, avif, glb, gltf, mp4, mkv, webm, avi, mov, ogv, ivf, h264, hevc, h265, ts, flv, wav, aiff, aif, aifc, caf, mp3, flac, ogg, oga, opus, or m4a"
                     ),
                     &[("asset", json!(asset.to_string())), ("path", json!(relative))],
                 ));

@@ -545,13 +545,13 @@ fn m31_render_heaac_mp4_and_capabilities() {
     let h264 = find("codec.h264");
     assert_eq!(
         flag(h264, "audio-codec")["possible_values"],
-        json!(["aac", "heaac", "pcm"])
+        json!(["aac", "heaac", "pcm", "opus", "flac"])
     );
     assert_eq!(flag(h264, "audio-bitrate")["takes_value"], true);
     let render = find("render.start");
     assert_eq!(flag(render, "audio-codec")["default"], "auto");
     assert_eq!(
         flag(render, "audio-codec")["possible_values"],
-        json!(["auto", "aac", "heaac"])
+        json!(["auto", "aac", "heaac", "opus", "flac"])
     );
 }

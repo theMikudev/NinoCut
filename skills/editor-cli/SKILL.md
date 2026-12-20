@@ -134,14 +134,15 @@ Iterate in this order: author -> `project validate --stats` -> `node show/bounds
   (`--fps` default 30; `--quality` 1..=100 default 80; ProRes `--profile`
   proxy|lt|standard|422|422hq|4444|4444xq default 422hq; 4444 preserves
   alpha); `codec av1` also targets `.mp4` (`av01`/`av1C`/`colr`,
-  optional `--audio WAV --audio-codec aac|heaac|pcm --audio-bitrate`) and
-  `.webm`; `codec hevc` also targets `.mp4` (`hvc1`/`hvcC`) and `.ts`
-  (MPEG-TS, both optional `--audio WAV --audio-codec aac|heaac --audio-bitrate`;
-  pcm only for .mp4); `codec h264` targets `.mp4`/`.h264`/`.ts`/`.flv`
-  (.ts AAC-LC/HE-AAC v1 ADTS, .flv AAC-LC/HE-AAC v1 raw FLV with deterministic
-  onMetaData metadata, .h264 silent, pcm rejected for .ts/.flv/.h264). Decode
-  frames/containers with `codec frames` (all new containers, all animated GIF/WebP
-  frames); `--audio WAV` works for containers with audio
+  optional `--audio WAV --audio-codec aac|heaac|pcm|opus|flac --audio-bitrate`),
+  `.mkv`, and `.webm`; `codec hevc` also targets `.mp4` (`hvc1`/`hvcC`),
+  `.mkv`, and `.ts` (MPEG-TS, both optional `--audio WAV --audio-codec
+  aac|heaac|opus|flac --audio-bitrate`; pcm only for .mp4); `codec h264` targets
+  `.mp4`/`.h264`/`.ts`/`.flv`/`.mkv` (.ts AAC-LC/HE-AAC v1 ADTS, .flv
+  AAC-LC/HE-AAC v1 raw FLV with deterministic onMetaData metadata, .mkv
+  AAC-LC/HE-AAC v1/Opus/FLAC, .h264 silent, pcm rejected for .ts/.flv/.h264).
+  Decode frames/containers with `codec frames` (all new containers, all
+  animated GIF/WebP frames); `--audio WAV` works for containers with audio
   (MP4/MPEG-TS/FLV/AVI/WebM/Matroska), silent/new video rejects typed.
 - Music audio? `audio instruments` (global list), `audio compose --score
   FILE --output WAV` (`ninocut.music/v1` deterministic stereo PCM16),
@@ -328,7 +329,7 @@ deliverables.
 - **Session-required** commands: `project.*`, `node.*`, `asset.*`,
   `animation.*` (including `animation evaluate`), `timeline.*`, `render.*`,
   `capture`, `inspect`, `checkpoint.*`,
-  `codec vp8|av1|hevc|prores|theora|heaac|gif|webp|mp3|flac|jpeg|ogg|convert|probe|frames|h264|webm|mp4|avi|apng`,
+  `codec vp8|av1|hevc|prores|theora|heaac|gif|webp|mp3|flac|jpeg|ogg|convert|probe|frames|h264|webm|mkv|mp4|avi|apng`,
   `audio synth`, `audio analyze`, `audio compose`, `audio master`,
   `audio effect`, and AI output commands (`ai tts`, `ai stt`). Pass
   `--session-id <ID>` on every
@@ -1251,7 +1252,8 @@ combinations fail typed (never silently changes format):
 | `.mp4` | range or single frame | H.264 + AAC-LC (or PCM), HEVC with `--video-codec hevc`, or AV1 with `--video-codec av1` (HEVC/AV1 silent or AAC-LC/HE-AAC) | `--split N` (2-32); `--video-codec auto|hevc|av1`; audio/audio-effect/normalize/mastering controls apply |
 | `.png` | exactly one frame | PNG RGBA8, silent | rejects ranges/audio/audio-effect/normalize/mastering/target-lufs/audio-bitrate; `--split N` fails typed frame-count error (1 frame < N) |
 | `.jpg` / `.jpeg` | exactly one frame | JPEG still, silent | same silent/audio rejections + `--split` frame-count error; `--video-quality 1..=100` when given, else resolved default/preset (default 85; see `encoding.video_quality`) |
-| `.webm` | range or single frame | VP9 (default) or AV1 (`--video-codec av1`), with Opus or silent | `--split N` (2-32); `--video-codec auto|av1`; audio/audio-effect/normalize/mastering/encoding controls apply; resolved mapping in `encoding` |
+| `.webm` | range or single frame | VP9 (default) or AV1 (`--video-codec av1`), with Opus or silent | `--split N` (2-32); `--video-codec auto|vp9|av1`; audio/audio-effect/normalize/mastering/encoding controls apply; resolved mapping in `encoding` |
+| `.mkv` | range or single frame | Matroska: H.264 (default), HEVC, AV1, or VP9 (`--video-codec h264|hevc|av1|vp9`) with optional AAC-LC/HE-AAC v1/Opus/FLAC audio (`--audio-codec auto|aac|heaac|opus|flac`) or silent | `--split N` (2-32); audio/audio-effect/normalize/mastering/encoding controls apply; `--audio-bitrate` rejected for FLAC; resolved mapping in `encoding` |
 | `.gif` | range or single frame | animated GIF, loop infinite, silent | rejects explicit audio/audio-effect/mastering/bitrate/target-lufs flags; `--split N` (2-32) allowed; quantized palette/1-bit alpha; <=4096 frames |
 | `.webp` | exactly one frame | lossless WebP still, silent | single frame only; rejects audio/audio-effect/normalize/mastering/target-lufs/audio-bitrate; `--split N` fails typed frame-count error |
 | `.mov` | range or single frame | silent ProRes 422 HQ MOV | rejects audio/audio-effect/mastering flags; `--split N` allowed |
@@ -1286,7 +1288,7 @@ once in the parent after merging raw frames, so custom dimensions work.
 | `--normalize-audio` | Deterministic linear LUFS-targeted scalar gain + -1 dBFS peak ceiling before audio encode (MP4 AAC or WebM Opus; rejected for silent formats). Without `--mastering`, this legacy path is unchanged. |
 | `--mastering` | Dynamic mastering for MP4/WebM with audio: 3-band multiband compressor + target LUFS + 4x true-peak look-ahead limiter; requires audio; rejected for silent formats |
 | `--audio-effect-plugin ID [--audio-effect-params JSON] [--audio-effect-preset NAME]` | Apply installed v3 audio plugin once in the parent to prepared render audio after mixing and before normalize/mastering; MP4/WebM with audio only; silent formats/missing audio/wrong-media/disabled/missing plugins fail typed; dry-run validates plugin/params/input; split applies once; summary adds `audio.plugin {plugin_id, frames, channels, sample_rate, fuel_used}`; dry-run `audio_plan` adds `plugin`/`plugin_preset` |
-| `--video-codec auto|vp8|av1|hevc` | Render video codec override; default `auto` per extension; `vp8` only for `.ivf`, `av1` for `.ivf`/`.webm`/`.mp4`, `hevc` only for `.mp4` |
+| `--video-codec auto|vp8|av1|hevc|h264|vp9` | Render video codec override; default `auto` per extension; `vp8` only for `.ivf`, `av1` for `.ivf`/`.webm`/`.mp4`/`.mkv`, `hevc`/`h264` for `.mp4`/`.mkv`, `vp9` for `.webm`/`.mkv` |
 | `--target-lufs <LUFS>` | Target loudness for normalization/mastering, default `-14`, valid `-70..=-5`; requires `--normalize-audio` or `--mastering` |
 | `--backend auto|cpu|gpu` | `cpu` is the deterministic reference; `auto` tries GPU then CPU; GPU renders the full 2D feature set (including node plugin effects via bounded scratch-region readback/upload) without `gpu_cpu_fallback` for supported content (explicit fallback only on adapter/resource/validation errors) |
 | `--audio WAV` | External PCM16 WAV soundtrack for MP4 or WebM; replaces automatic timeline audio mix when supplied (rejected for `.gif`, `.png`, `.jpg`/`.jpeg`, `.webp`) |
@@ -1619,8 +1621,9 @@ ninocut audio analyze .\kick.wav --session-id <ID> --json
 session, non-mutating). `codec capabilities` reports formats (including VP8/AV1
 IVF, HEVC, ProRes, Ogg Theora, HE-AAC v1 ADTS/M4A/MP4, Ogg Opus/Vorbis/FLAC encode+decode,
 WebP lossy/animated, JPEG CMYK/L16, MP3 CBR/VBR, extended FLAC including
-32-bit), encode/decode availability, limits, `render_outputs` (`png`, `mp4`,
-`webm`, `gif`, `webp`, `jpg`, `jpeg`, `mov`, `ogv`, `ivf`, `hevc`), and a
+32-bit), Matroska `matroska` entry (H.264/HEVC/AV1/VP9 + AAC-LC/HE-AAC v1/Opus/FLAC),
+encode/decode availability, limits, `render_outputs` (`png`, `mp4`,
+`webm`, `mkv`, `gif`, `webp`, `jpg`, `jpeg`, `mov`, `ogv`, `ivf`, `hevc`), and a
 `hardware_acceleration` status block from the deterministic side-effect-free
 pure-Rust `ninocut-codec::hardware` probe. `codec hardware` reports the probe:
 in CI `available:false`, `supported:false`, a reason, `backends` array
@@ -1641,6 +1644,7 @@ ninocut codec probe .\media.ogv --session-id <ID> --json
 ninocut codec vp8 .\frames .\out.ivf --fps 30 --quality 80 --session-id <ID> --json
 ninocut codec av1 .\frames .\out.av1.ivf --fps 30 --quality 80 --session-id <ID> --json
 ninocut codec av1 .\frames .\out-av1.mp4 --fps 30 --quality 80 --audio .\sound.wav --audio-codec aac --session-id <ID> --json
+ninocut codec mkv .\frames .\out.mkv --video-codec h264 --audio .\sound.wav --audio-codec aac --session-id <ID> --json
 ninocut codec hevc .\frames .\out.hevc --fps 30 --quality 80 --session-id <ID> --json
 ninocut codec hevc .\work\frames .\work\out.ts --fps 30 --audio .\work\tone.wav --audio-codec heaac --audio-bitrate 64 --session-id <ID> --json
 ninocut codec h264 .\work\frames .\work\out.ts --fps 30 --audio .\work\tone.wav --audio-codec aac --audio-bitrate 96 --session-id <ID> --json
@@ -1803,7 +1807,7 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
 - `codec frames <input> <output-dir> [--audio WAV]`: decodes IVF VP8/AV1,
   HEVC Annex-B (`.hevc`/`.h265`) or H.264/HEVC/MJPEG MP4, ProRes MOV, Ogg
   Theora `.ogv`, animated GIF/WebP (all frames), JPEG/PNG/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR/ICNS/AVIF
-  (one frame), AVI/MP4/WebM (Matroska subset Defaults: JPEG 85, Ogg 80, MP3 192
+  (one frame), AVI/MP4/WebM/Matroska (.mkv; H.264/HEVC/AV1/VP9 + AAC-LC/HE-AAC v1/Opus/FLAC; Defaults: JPEG 85, Ogg 80, MP3 192
   (32..=320), HE-AAC 96 (8..=192).
   `--quality` only JPEG/Ogg targets; `--bitrate` only MP3/HE-AAC `.aac`/`.m4a`;
   `--codec` only Ogg targets; inapplicable flags/unsupported pairs fail typed
@@ -1816,7 +1820,7 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   (H.264/HEVC + ADTS AAC-LC/HE-AAC v1), FLV `.flv` (H.264 + raw
   AAC-LC/HE-AAC v1), ProRes MOV, Ogg
   Theora `.ogv`, animated GIF/WebP (all frames), JPEG/PNG/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR/ICNS/AVIF (one frame),
-  AVI/MP4/MPEG-TS/FLV/WebM (Matroska subset)
+  AVI/MP4/MPEG-TS/FLV/WebM/Matroska (.mkv H.264/HEVC/AV1/VP9 + AAC-LC/HE-AAC v1/Opus/FLAC)
   to a PNG sequence; `--audio WAV` extracts audio from containers with
   audio (MP4/MPEG-TS/FLV/AVI/WebM/Matroska); audio-only Ogg and silent/new video inputs
   reject `--audio` typed. Existing `codec h264|webm|mp4|avi|apng` stay
@@ -1905,8 +1909,8 @@ WebP outputs are silent.
   `project run-script` is a typed `not_implemented` stub because the embedded
   JavaScript runtime was removed.
 - Assets: supported extensions `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`,
-  `dds`, `ktx2`, `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `mov`, `ogv`, `ivf`, `h264`, `hevc`, `ts`, `flv`, `wav`, `mp3`, `flac`,
-  `ogg`, `oga`, `opus`, `m4a`. `.ts` MPEG-TS is a scene/timeline video asset (`video_mpegts`, 188-byte packets, H.264/HEVC) and `.flv` FLV is a scene/timeline video asset (`video_flv`, H.264 + AAC-LC/HE-AAC v1); `.m4a` assets report kind `audio_m4a`. PNG/JPEG/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR/PIC/ICNS/AVIF and single-frame GIF/WebP are still images; multi-frame GIF/WebP
+  `dds`, `ktx2`, `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `glb`, `gltf`, `mp4`, `mkv`, `webm`, `avi`, `mov`, `ogv`, `ivf`, `h264`, `hevc`, `ts`, `flv`, `wav`, `mp3`, `flac`,
+  `ogg`, `oga`, `opus`, `m4a`. `.ts` MPEG-TS is a scene/timeline video asset (`video_mpegts`, 188-byte packets, H.264/HEVC), `.flv` FLV is a scene/timeline video asset (`video_flv`, H.264 + AAC-LC/HE-AAC v1), `.mkv` Matroska is a scene/timeline video asset (`video_mkv`, H.264/HEVC/AV1/VP9 + AAC-LC/HE-AAC v1/Opus/FLAC); `.m4a` assets report kind `audio_m4a`. PNG/JPEG/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR/PIC/ICNS/AVIF and single-frame GIF/WebP are still images; multi-frame GIF/WebP
   store all frames/delays/loop metadata and are selected deterministically at
   image-node playhead time or timeline clip `source_time`
   (`source_in + (timeline_time - clip.start) * speed`); finite loops hold the
@@ -2401,7 +2405,7 @@ spaces (for example `project.validate` is `ninocut project validate`).
   `codec.gif`, `codec.webp`, `codec.mp3`, `codec.flac`, `codec.vp8`,
   `codec.av1`, `codec.hevc`, `codec.prores`, `codec.theora`, `codec.heaac`,
   `codec.probe` (non-mutating), `codec.frames`, `codec.h264`, `codec.webm`,
-  `codec.mp4`, `codec.avi`, `codec.apng` (all except `codec.capabilities`/
+  `codec.mkv`, `codec.mp4`, `codec.avi`, `codec.apng` (all except `codec.capabilities`/
   `codec.hardware` are session-required; `codec.capabilities`, `codec.hardware`,
   and `codec.probe` are non-mutating; every other codec command is mutating
   and writes outputs atomically).

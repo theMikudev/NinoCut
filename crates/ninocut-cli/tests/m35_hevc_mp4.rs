@@ -508,7 +508,7 @@ fn m35_hevc_mp4_audio_render_and_capabilities() {
     let hevc = find("codec.hevc");
     assert_eq!(
         flag(hevc, "audio-codec")["possible_values"],
-        json!(["aac", "heaac", "pcm"])
+        json!(["aac", "heaac", "pcm", "opus", "flac"])
     );
     assert_eq!(flag(hevc, "audio-bitrate")["takes_value"], true);
     let render = find("render.start");

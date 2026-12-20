@@ -146,7 +146,7 @@ fn m26_capabilities_hardware_and_instruments_are_global_and_documented() {
     assert!(capabilities["limits"].is_object());
     assert_eq!(
         capabilities["render_outputs"],
-        json!(["png", "mp4", "webm", "gif", "webp", "jpg", "jpeg", "mov", "ogv", "ivf", "hevc"])
+        json!(["png", "mp4", "webm", "mkv", "gif", "webp", "jpg", "jpeg", "mov", "ogv", "ivf", "hevc"])
     );
     let formats = capabilities["formats"].as_array().expect("formats");
     for name in [

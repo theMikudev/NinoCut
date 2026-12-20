@@ -148,7 +148,7 @@ fn m28_render_formats_split_validation_dry_run_and_capabilities() {
     let capabilities = global_ok(&session, &["codec", "capabilities"]);
     assert_eq!(
         capabilities["render_outputs"],
-        json!(["png", "mp4", "webm", "gif", "webp", "jpg", "jpeg", "mov", "ogv", "ivf", "hevc"])
+        json!(["png", "mp4", "webm", "mkv", "gif", "webp", "jpg", "jpeg", "mov", "ogv", "ivf", "hevc"])
     );
     let formats = capabilities["formats"].as_array().expect("formats");
     for name in ["prores-mov", "ogg-theora", "vp8-ivf", "av1-ivf", "hevc-annexb"] {
@@ -190,7 +190,10 @@ fn m28_render_formats_split_validation_dry_run_and_capabilities() {
     let render = find_command("render.start");
     let video_codec_flag = flag(render, "video-codec");
     assert_eq!(video_codec_flag["default"], "auto");
-    assert_eq!(video_codec_flag["possible_values"], json!(["auto", "vp8", "av1", "hevc"]));
+    assert_eq!(
+        video_codec_flag["possible_values"],
+        json!(["auto", "vp8", "av1", "hevc", "h264", "vp9"])
+    );
     assert_eq!(video_codec_flag["takes_value"], true);
     assert!(video_codec_flag["help"].as_str().unwrap().contains(".ivf"));
     let ogg = find_command("codec.ogg");
