@@ -1460,9 +1460,18 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   AV1+AAC-LC/HE-AAC v1/PCM16 audio, `codec av1 ... .mp4`, render `.mp4
   --video-codec av1`, probe/frames/convert/assets/capabilities, strict
   validation; 8-bit 4:2:0 Main, no Opus-in-MP4/edit lists/fragmented MP4),
-  AV1 in Matroska,
-  VP9/AV1/H.264/HEVC in full
-  Matroska/MKV beyond the WebM subset, MPEG-TS, **FLV implemented** (branch
+  **full Matroska/MKV implemented** (branch CI 50670376560; DocType
+  matroska, V_MPEG4/ISO/AVC H.264 Baseline + avcC, V_MPEGH/ISO/HEVC Main +
+  hvcC, V_AV1 + av1C, V_VP9; A_AAC AAC-LC/HE-AAC v1, A_OPUS 48k mono/stereo
+  + CodecDelay/SeekPreRoll/DiscardPadding, A_FLAC PCM16 wrapper; strict EBML/
+  CodecPrivate/CRC-32/block validation; rejects lacing/encryption/subtitles/
+  multi-track/unknown codecs; `codec mkv --video-codec h264|hevc|av1|vp9`,
+  `.mkv` outputs from codec h264/hevc/av1, frames/--audio/probe/convert/
+  analyze, `.mkv` assets, `render .mkv --video-codec ... --audio-codec auto|
+  aac|heaac|opus|flac`, capabilities/docs/tests; bounds 512 MiB/4M elements/
+  100k video frames/1M audio packets/8 GiB RGBA/64M samples; no lacing/
+  subtitles/chapters/attachments/encryption/multi-video-audio tracks, no
+  SeekHead/Cues/Tags, no AAC gapless trim), MPEG-TS, **FLV implemented** (branch
   CI 50667499338; pure-Rust deterministic H.264 Constrained Baseline + AAC-LC/
   HE-AAC v1 FLV v1 mux/demux, strict header/tag/PreviousTagSize/AVCC/ASC/
   AMF0 onMetaData validation, probe `flv`, CLI `codec h264 ... .flv`,
@@ -1578,11 +1587,10 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
 3. **MPEG-TS implemented** (branch CI 50487473299; H.264/HEVC + AAC-LC/
    HE-AAC ADTS 188-byte TS mux/demux, probe label `mpegts`, CLI/`.ts` assets;
    `.m2ts` and PCM-in-TS remain unsupported); remaining: MPEG-2 video, MPEG-4
-   Part 2, full MKV (H.264/HEVC/AV1/VP9/AAC/FLAC), FLV (branch CI
-   50667499338), MXF/DNx; **AV1 in WebM
-   implemented** (branch CI 50599860147), **AV1 in MP4 implemented** (branch
-   CI 50612174101), remaining AV1/VP9 container coverage (Matroska); remaining
-   audio profiles and hardware
+   Part 2, MXF/DNx; **AV1 in WebM implemented** (branch CI 50599860147),
+   **AV1 in MP4 implemented** (branch CI 50612174101), **full Matroska/MKV
+   implemented** (branch CI 50670376560), **FLV implemented** (branch CI
+   50667499338); remaining audio profiles and hardware
    expansions.
 - Each phase keeps deterministic encode/decode bounds, typed errors, probe
   metadata, JSON CLI envelopes, docs/schemas/skills, and Windows+Linux CI.

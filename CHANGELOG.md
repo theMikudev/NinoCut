@@ -9,6 +9,32 @@ may contain breaking changes.
 
 ### Added
 
+- **M35 Matroska/MKV container:** pure-Rust deterministic EBML Matroska
+  (`DocType matroska`) mux/demux with no new dependencies: Info/Tracks/Clusters
+  SimpleBlock/BlockGroup (DiscardPadding final Opus block only, no lacing),
+  V_MPEG4/ISO/AVC H.264 Constrained Baseline (avcC), V_MPEGH/ISO/HEVC Main
+  (hvcC), V_AV1 (av1C), V_VP9; A_AAC (AAC-LC/HE-AAC v1 ASC), A_OPUS (48 kHz
+  mono/stereo OpusHead/CodecDelay/SeekPreRoll), A_FLAC (STREAMINFO CodecPrivate
+  PCM16 wrapper profile); strict bounded demux validates CodecPrivate/field
+  consistency, known/unknown-size segments/clusters, parent CRC-32, block
+  flags, and rejects lacing, encryption/ContentEncodings, BlockAdditions/
+  CodecState/Slices/SilentTracks, subtitles/other tracks, multiple video/audio
+  tracks, unknown codecs (DTS etc), HE-AAC v2/PS and malformed/truncated EBML;
+  probe container `matroska` with video/audio codecs profiles/dimensions/fps/
+  frames/duration/audio metadata; CLI `codec mkv --video-codec h264|hevc|av1|
+  vp9 [--audio WAV --audio-codec aac|heaac|opus|flac --audio-quality/
+  --audio-bitrate]`, `.mkv` targets for `codec h264|hevc|av1`, `codec frames`
+  (`--audio WAV`), `codec probe`/`codec convert` audio extraction, `audio
+  analyze/master/effect`, `.mkv` scene/timeline video assets (`video_mkv`),
+  `render start --output .mkv --video-codec h264|hevc|av1|vp9 --audio-codec
+  auto|aac|heaac|opus|flac` with dry-run/split; capabilities `matroska`,
+  docs/skills/tests; bounds 512 MiB input/output/packet data, 4M elements,
+  16,384 side, 64 Mi pixels, 65,536-byte CodecPrivate, 100k video frames, 1M
+  audio packets, 8 GiB decoded RGBA, 64M audio samples; limits: H.264 Baseline
+  8-bit 4:2:0, HEVC Main 8-bit 4:2:0, AV1/VP9 8-bit 4:2:0, AAC-LC/HE-AAC v1,
+  Opus 48 kHz mono/stereo, FLAC PCM16 mono/stereo 8-96 kHz wrapper, no lacing/
+  subtitles/chapters/attachments interpretation/encryption/multi-track/SeekHead/
+  Cues/Tags/AAC gapless trim. Branch CI 50670376560 Linux+Windows green.
 - **M35 FLV container:** pure-Rust deterministic FLV v1 mux/demux/probe/decode
   with no new dependencies: strict header/flags/data-offset/PreviousTagSize0,
   audio/video/script tag validation, 24/32-bit timestamps, per-track monotonic
