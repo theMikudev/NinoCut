@@ -398,6 +398,18 @@ pub fn encode_flv(
             .cmp(&right.timestamp_ms)
             .then_with(|| left.is_audio.cmp(&right.is_audio))
     });
+    let mut total_tags = media_tags.len().saturating_add(2);
+    if audio_sequence.is_some() {
+        total_tags = total_tags.saturating_add(1);
+    }
+    if options.write_metadata {
+        total_tags = total_tags.saturating_add(1);
+    }
+    if total_tags > MAX_FLV_TAGS {
+        return Err(CodecError::Unsupported(format!(
+            "FLV tag count exceeds the {MAX_FLV_TAGS}-tag limit"
+        )));
+    }
     let last_media_timestamp = media_tags
         .last()
         .map_or(0, |tag| tag.timestamp_ms);

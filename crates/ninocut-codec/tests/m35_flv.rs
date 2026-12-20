@@ -193,7 +193,21 @@ fn flv_h264_aac_roundtrip_probe_demux_decode_and_determinism() {
     assert_eq!(metadata.audio_sample_size, Some(16));
     assert_eq!(metadata.stereo, Some(true));
     assert_eq!(metadata.filesize, Some(bytes.len() as u64));
-    assert!(metadata.duration_seconds.is_some_and(|value| (value - 0.1).abs() < 0.001));
+    let expected_metadata_duration = (demuxed
+        .audio
+        .as_ref()
+        .expect("audio")
+        .frames
+        .len() as f64
+        * 1024.0
+        / 48_000.0)
+        .max(0.1);
+    assert!(
+        metadata
+            .duration_seconds
+            .is_some_and(|value| (value - expected_metadata_duration).abs() < 1e-9),
+        "metadata duration {metadata:?} should be max(video 0.1s, AAC packets duration {expected_metadata_duration})"
+    );
     let video = demuxed.video.as_ref().expect("video track");
     assert_eq!(video.codec_id, 7);
     assert!(!video.avc_config.is_empty());

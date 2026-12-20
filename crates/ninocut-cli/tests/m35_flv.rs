@@ -258,6 +258,11 @@ fn m35_flv_h264_aac_cli_encode_probe_frames_convert_and_capabilities() {
             .expect("decode converted wav");
     assert_eq!(converted_audio.samples().len(), extracted.samples().len());
 
+    let analyzed = ok(&session, &["audio", "analyze", &path_str(&output_flv)]);
+    assert_eq!(analyzed["format"], "flv");
+    assert_eq!(analyzed["sample_rate"], 48_000);
+    assert_eq!(analyzed["channels"], 2);
+
     // Silent FLV output and audio extraction errors.
     let silent_flv = root.join("silent.flv");
     let silent = ok(
