@@ -35,7 +35,8 @@
 //! (half/float RGB/RGBA/grayscale to linear f32 RGBA and RGBA8, deterministic
 //! uncompressed f32 RGBA encode), AVIF still images (own bounded ISO BMFF
 //! parser/muxer, pure-Rust rav1d/rav1e AV1 8-bit 4:2:0 plus optional
-//! monochrome alpha), Radiance HDR (RGBE/XYZE RGBE RLE and raw to
+//! monochrome alpha), HEIF/HEIC still images (own bounded ISO BMFF parser/muxer,
+//! pure-Rust HEVC Main 8-bit 4:2:0 primary item, opaque encode), Radiance HDR (RGBE/XYZE RGBE RLE and raw to
 //! linear f32 RGBA and RGBA8, deterministic RGBE encode), ICNS (PNG-bearing
 //! modern entries plus legacy ARGB/RGB RLE and masks, deterministic PNG-bearing
 //! encode), and an optional deterministic hardware
@@ -76,6 +77,7 @@ mod ico;
 #[allow(unsafe_code)]
 #[cfg(windows)]
 mod hardware_windows;
+mod heif;
 mod hevc;
 mod ivf;
 mod jpeg;
@@ -156,6 +158,10 @@ pub use h264::{decode_h264_annexb, encode_h264_annexb};
 pub use hdr::{
     MAX_HDR_DIMENSION, MAX_HDR_INPUT_BYTES, MAX_HDR_OUTPUT_BYTES, MAX_HDR_PIXELS,
     MAX_HDR_WORKING_BYTES, decode_hdr, decode_hdr_rgba8, encode_hdr, encode_hdr_rgba8,
+};
+pub use heif::{
+    MAX_HEIF_DIMENSION, MAX_HEIF_INPUT_BYTES, MAX_HEIF_OUTPUT_BYTES, MAX_HEIF_PIXELS, decode_heif,
+    encode_heif,
 };
 pub use hevc::{decode_hevc_annexb, encode_hevc_annexb};
 pub use icns::{

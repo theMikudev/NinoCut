@@ -1109,6 +1109,9 @@ fn decode_native_frames(path: &Path) -> Result<Vec<ninocut_render::Frame>, Strin
         ninocut_codec::ContainerFormat::Avif => {
             vec![ninocut_codec::decode_avif(&bytes).map_err(|error| error.to_string())?]
         }
+        ninocut_codec::ContainerFormat::Heif => {
+            vec![ninocut_codec::decode_heif(&bytes).map_err(|error| error.to_string())?]
+        }
         ninocut_codec::ContainerFormat::Gif => {
             ninocut_codec::decode_gif(&bytes).map_err(|error| error.to_string())?
         }
@@ -1135,7 +1138,7 @@ fn decode_native_frames(path: &Path) -> Result<Vec<ninocut_render::Frame>, Strin
         }
         _ => {
             return Err(
-                "unsupported video container; native decoding supports MP4, MPEG-TS, FLV, AVI, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, HDR, ICNS, AVIF, GIF, and WebP"
+                "unsupported video container; native decoding supports MP4, MPEG-TS, FLV, AVI, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, HDR, ICNS, AVIF, HEIC/HEIF, GIF, and WebP"
                     .to_string(),
             );
         }
@@ -2472,7 +2475,17 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "extensions": ["avif"],
                 "encode": true,
                 "decode": true,
-                "notes": "Pure-Rust AVIF still-image codec with own bounded ISO BMFF parser/muxer (ftyp, meta/hdlr/pitm/iloc/iinf/iprp/ipco/ipma, mdat): decodes one primary av01 item (8-bit 4:2:0 limited/full-range per colr nclx BT.709/BT.601; default BT.709 limited) through rav1d and an optional monochrome full-range alpha auxiliary item (auxC urn:mpeg:mpegB:cicp:systems:auxiliary:alpha) through rav1d I400; encode writes deterministic single-still ftyp(avif/mif1/miaf)/meta/mdat with av1C fields derived from rav1e still_picture/reduced sequence headers, BT.709 limited 4:2:0 color, and full-range monochrome alpha when any pixel is non-opaque (quality 1..=100, CLI default 80). Malformed/truncated input and invalid boxes return typed decode errors; animated avis sequences/tracks, HEIF/HEIC brands, 10/12-bit, HDR transfer/primaries, 4:2:2/4:4:4, monochrome primary images, grid/overlay/derived items, essential unknown properties, external data references, and idat construction return typed unsupported errors. Supported by codec probe/convert/frames, engine still-image assets (avif), and capabilities; not a render output extension or animated format.",
+                "notes": "Pure-Rust AVIF still-image codec with own bounded ISO BMFF parser/muxer (ftyp, meta/hdlr/pitm/iloc/iinf/iprp/ipco/ipma, mdat): decodes one primary av01 item (8-bit 4:2:0 limited/full-range per colr nclx BT.709/BT.601; default BT.709 limited) through rav1d and an optional monochrome full-range alpha auxiliary item (auxC urn:mpeg:mpegB:cicp:systems:auxiliary:alpha) through rav1d I400; encode writes deterministic single-still ftyp(avif/mif1/miaf)/meta/mdat with av1C fields derived from rav1e still_picture/reduced sequence headers, BT.709 limited 4:2:0 color, and full-range monochrome alpha when any pixel is non-opaque (quality 1..=100, CLI default 80). Malformed/truncated input and invalid boxes return typed decode errors; animated avis sequences/tracks, HEIF/HEIC brands (handled by the separate heif codec entry), 10/12-bit, HDR transfer/primaries, 4:2:2/4:4:4, monochrome primary images, grid/overlay/derived items, essential unknown properties, external data references, and idat construction return typed unsupported errors. Supported by codec probe/convert/frames, engine still-image assets (avif), and capabilities; not a render output extension or animated format.",
+                "limits": {"max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456}
+            },
+            {
+                "name": "heif",
+                "container_format": "heif",
+                "kind": "image",
+                "extensions": ["heic", "heif"],
+                "encode": true,
+                "decode": true,
+                "notes": "Pure-Rust HEIF/HEIC still-image codec with own bounded ISO BMFF parser/muxer (ftyp brands heic/heix/hevc/hevx/mif1/msf1, meta/hdlr/pict/pitm/iloc v0-2/iinf/infe v2-3/iprp/ipco/ipma, mdat): decodes one primary hvc1/hev1 item with hvcC/ispe/optional pixi/optional colr nclx (BT.709/BT.601 limited/full range, default BT.709 limited; SDR transfer/primaries only) by reconstructing Annex-B from hvcC parameter sets plus item extents and decoding the single still picture through the existing pure-Rust HEVC Main 8-bit 4:2:0 path; encode writes deterministic opaque single-still ftyp(heic/mif1)/meta/mdat via the existing HEVC encoder and build_hvcc (BT.709 limited 4:2:0, pixi 8/8/8, quality 1..=100, CLI default 80). Alpha auxiliary items (monochrome HEVC unsupported), non-opaque RGBA alpha on encode, HEIF sequences/moov tracks/avis, grid/overlay/derived items, 10-bit/HDR/multilayer profiles, other chroma formats, ICC/prof/rICC colour, unknown essential properties, external data references, and idat construction return typed unsupported errors; malformed/truncated input returns typed decode errors. Probe reports container/format heif, video_codec heif, image_bits_per_channel 8, video_pixel_format yuv420p; assets report image_heic/.heic or image_heif/.heif. Supported by codec probe/convert/frames, engine still-image assets, and capabilities; not a render output extension or animated format.",
                 "limits": {"max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456}
             },
             {
@@ -2825,7 +2838,8 @@ fn codec_capabilities_payload() -> serde_json::Value {
             "DDS (.dds) decodes legacy uncompressed bitmask formats (A8R8G8B8/X8R8G8B8/A8B8G8R8/X8B8G8R8, 24-bit RGB, 16-bit R5G6B5/A1R5G5B5/A4R4G4B4, generic contiguous masks, L8, A8), DXT1/BC1, DXT3/BC2, DXT5/BC3, ATI2/BC5U, and basic DX10 formats (R8G8B8A8/B8G8R8A8/B8G8R8X8 UNORM/SRGB, BC1/BC2/BC3 UNORM/SRGB, BC5_UNORM), decoding only the top-level mip; cubemaps, volume/array textures, unsupported FourCC/DXGI formats, and premultiplied alpha are typed unsupported; encode writes deterministic uncompressed A8R8G8B8 32-bit BGRA preserving straight alpha.",
             "KTX2 (.ktx2) decodes uncompressed (supercompressionScheme 0) 2D 8-bit R8/R8G8/RGB/BGR/RGBA/BGRA UNORM/SRGB vkFormat values (9/16/23/29/30/36/37/43/44/50) with typeSize 1, validated header/level index/KVD/DFD basic block, straight alpha, and level 0 only; SRGB formats require DFD transfer SRGB and linear alpha samples; BasisLZ/Zstandard/ZLIB and other supercompression, VK_FORMAT_UNDEFINED, unsupported vkFormat values, premultiplied alpha, 1D/3D/array/cubemap textures are typed unsupported; encode writes deterministic uncompressed VK_FORMAT_R8G8B8A8_UNORM (37) with a minimal 92-byte basic DFD, no KVD/SGD, and top mip only.",
             "Radiance HDR (.hdr/.pic) decodes RGBE/XYZE headers, new-style RLE and old-style/raw scanlines, and all signed X/Y resolution orders to linear f32 RGBA/RGBA8; encode writes deterministic RGBE RLE/raw. ICNS (.icns) decodes modern PNG entries and legacy ARGB/RGB RLE entries with masks using largest-area/highest-depth/lowest-index selection and encodes deterministic single-entry PNG-bearing icons for square sides 16..=1024.",
-            "AVIF (.avif) decodes single-still av01 primary items with optional monochrome alpha auxiliary items using the pure-Rust rav1d adapter and 8-bit 4:2:0 BT.709/BT.601 limited/full colr handling (default BT.709 limited); encode writes deterministic still AVIF files from RGBA8 with rav1e still-picture AV1 (color plus optional full-range alpha) and a minimal ISO BMFF muxer. Animated avis/HEIF, 10/12-bit, HDR transfer/primaries, other chroma layouts, monochrome primary images, derived/overlay/grid items, and external/idat item storage return typed unsupported errors; files stay bounded to 16,384 side, 64 Mi pixels, and 256 MiB input/output.",
+            "AVIF (.avif) decodes single-still av01 primary items with optional monochrome alpha auxiliary items using the pure-Rust rav1d adapter and 8-bit 4:2:0 BT.709/BT.601 limited/full colr handling (default BT.709 limited); encode writes deterministic still AVIF files from RGBA8 with rav1e still-picture AV1 (color plus optional full-range alpha) and a minimal ISO BMFF muxer. Animated avis sequences/tracks, 10/12-bit, HDR transfer/primaries, other chroma layouts, monochrome primary images, derived/overlay/grid items, and external/idat item storage return typed unsupported errors; HEIF/HEIC brands are handled by the separate heif codec entry; files stay bounded to 16,384 side, 64 Mi pixels, and 256 MiB input/output.",
+            "HEIF/HEIC (.heic/.heif) decodes single-still hvc1/hev1 primary items (8-bit 4:2:0 Main HEVC, hvcC + item extents, ispe, optional pixi/colr nclx BT.709/BT.601 limited/full default BT.709 limited) through the pure-Rust HEVC decoder; encode writes deterministic opaque heic/mif1 HEIF files from RGBA8 via the existing HEVC encoder and build_hvcc (BT.709 limited, quality 1..=100 default 80). Non-opaque alpha and alpha auxiliary items (no monochrome HEVC), HEIF sequences/moov/avis, grid/overlay/derived items, 10-bit/HDR/multilayer, other chroma formats, ICC/prof/rICC colour, unknown essential properties, external/idat storage return typed unsupported; probe reports container/format heif, video_codec heif, image_bits_per_channel 8, video_pixel_format yuv420p; bounds 16,384 side, 64 Mi pixels, 256 MiB input/output; not a render output or animated format.",
             "Codec filesystem inputs and outputs are contained in the active session folder; outputs are written atomically. Hardware acceleration is optional: Windows registers Media Foundation hardware-only H.264/HEVC decode/encode with safe byte-identical software fallback on any failure, Linux uses the unavailable placeholder, and AV1/VP9/audio hardware codecs remain software; probe_hardware reports backends honestly and software codecs remain deterministic fallbacks."
         ]
     })
@@ -4327,6 +4341,16 @@ fn dispatch_codec(
                     let frame = ninocut_codec::decode_avif(&bytes).map_err(codec_error)?;
                     (vec![frame], None)
                 }
+                ninocut_codec::ContainerFormat::Heif => {
+                    if audio_output.is_some() {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            "codec frames: HEIF/HEIC image has no audio stream; omit --audio",
+                        ));
+                    }
+                    let frame = ninocut_codec::decode_heif(&bytes).map_err(codec_error)?;
+                    (vec![frame], None)
+                }
                 ninocut_codec::ContainerFormat::IvfVp8 => {
                     if audio_output.is_some() {
                         return Err(ErrorInfo::new(
@@ -4396,7 +4420,7 @@ fn dispatch_codec(
                 _ => {
                     return Err(ErrorInfo::new(
                         ErrorCode::InvalidArgument,
-                        "codec frames accepts AVI, MP4, MPEG-TS, FLV, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, HDR, ICNS, or AVIF"
+                        "codec frames accepts AVI, MP4, MPEG-TS, FLV, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, HDR, ICNS, AVIF, or HEIC/HEIF"
                     ));
                 }
             };
@@ -5835,6 +5859,7 @@ fn container_label(format: ninocut_codec::ContainerFormat) -> &'static str {
         ninocut_codec::ContainerFormat::Hdr => "hdr",
         ninocut_codec::ContainerFormat::Icns => "icns",
         ninocut_codec::ContainerFormat::Avif => "avif",
+        ninocut_codec::ContainerFormat::Heif => "heif",
         ninocut_codec::ContainerFormat::Avi => "avi",
         ninocut_codec::ContainerFormat::Mp4 => "mp4",
         ninocut_codec::ContainerFormat::MpegTs => "mpegts",
@@ -6417,6 +6442,7 @@ enum ConvertTarget {
     ImageHdr,
     ImageIcns,
     ImageAvif,
+    ImageHeif,
     AudioWav,
     AudioAiff,
     AudioAifc,
@@ -6445,7 +6471,8 @@ impl ConvertTarget {
             | Self::ImageExr
             | Self::ImageHdr
             | Self::ImageIcns
-            | Self::ImageAvif => "image",
+            | Self::ImageAvif
+            | Self::ImageHeif => "image",
             Self::AudioWav
             | Self::AudioAiff
             | Self::AudioAifc
@@ -6475,6 +6502,7 @@ impl ConvertTarget {
             Self::ImageHdr => "hdr",
             Self::ImageIcns => "icns",
             Self::ImageAvif => "avif",
+            Self::ImageHeif => "heif",
             Self::AudioWav => "wav",
             Self::AudioAiff => "aiff",
             Self::AudioAifc => "aifc",
@@ -6512,6 +6540,7 @@ impl ConvertTarget {
             Self::ImageHdr => "hdr",
             Self::ImageIcns => "icns",
             Self::ImageAvif => "avif",
+            Self::ImageHeif => "heic",
             Self::AudioWav => "wav",
             Self::AudioAiff => "aiff",
             Self::AudioAifc => "aifc",
@@ -6563,6 +6592,9 @@ fn decode_convert_image(
         }
         ninocut_codec::ContainerFormat::Avif => {
             ninocut_codec::decode_avif(bytes).map_err(codec_error)
+        }
+        ninocut_codec::ContainerFormat::Heif => {
+            ninocut_codec::decode_heif(bytes).map_err(codec_error)
         }
         ninocut_codec::ContainerFormat::Jpeg => {
             ninocut_codec::decode_jpeg(bytes).map_err(codec_error)
@@ -6620,6 +6652,7 @@ fn dispatch_codec_convert(
         "hdr" | "pic" => ConvertTarget::ImageHdr,
         "icns" => ConvertTarget::ImageIcns,
         "avif" => ConvertTarget::ImageAvif,
+        "heic" | "heif" => ConvertTarget::ImageHeif,
         "wav" => ConvertTarget::AudioWav,
         "aiff" | "aif" => ConvertTarget::AudioAiff,
         "aifc" => ConvertTarget::AudioAifc,
@@ -6670,7 +6703,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 (FLAC-in-MP4 .m4a/.mp4 require --codec flac)",
+                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif/.heic/.heif and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 (FLAC-in-MP4 .m4a/.mp4 require --codec flac)",
                     destination.display()
                 ),
             ));
@@ -6701,13 +6734,16 @@ fn dispatch_codec_convert(
     };
     let quality_target = matches!(
         target,
-        ConvertTarget::ImageJpeg | ConvertTarget::ImageAvif | ConvertTarget::AudioOgg
+        ConvertTarget::ImageJpeg
+            | ConvertTarget::ImageAvif
+            | ConvertTarget::ImageHeif
+            | ConvertTarget::AudioOgg
     );
     if quality.is_some() && !quality_target {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!(
-                "--quality applies only to JPEG, AVIF, and Ogg targets in codec convert, not {} output",
+                "--quality applies only to JPEG, AVIF, HEIF/HEIC, and Ogg targets in codec convert, not {} output",
                 target.output_format("opus")
             ),
         ));
@@ -6785,6 +6821,11 @@ fn dispatch_codec_convert(
             validate_quality_flag(value, "--quality")?;
             Some(value)
         }
+        ConvertTarget::ImageHeif => {
+            let value = quality.unwrap_or(80);
+            validate_quality_flag(value, "--quality")?;
+            Some(value)
+        }
         ConvertTarget::AudioOgg => {
             let value = quality.unwrap_or(80);
             validate_quality_flag(value, "--quality")?;
@@ -6833,6 +6874,7 @@ fn dispatch_codec_convert(
         ninocut_codec::ContainerFormat::Hdr => ("image", "hdr"),
         ninocut_codec::ContainerFormat::Icns => ("image", "icns"),
         ninocut_codec::ContainerFormat::Avif => ("image", "avif"),
+        ninocut_codec::ContainerFormat::Heif => ("image", "heif"),
         ninocut_codec::ContainerFormat::Wav => ("audio", "wav"),
         ninocut_codec::ContainerFormat::Aiff => ("audio", "aiff"),
         ninocut_codec::ContainerFormat::Aifc => ("audio", "aifc"),
@@ -6918,7 +6960,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, M4A/MP4 audio tracks, MPEG-TS audio tracks, FLV audio tracks, and WebM/Matroska audio tracks",
+                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIC/HEIF, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, M4A/MP4 audio tracks, MPEG-TS audio tracks, FLV audio tracks, and WebM/Matroska audio tracks",
                     input.display()
                 ),
             ));
@@ -7082,6 +7124,16 @@ fn dispatch_codec_convert(
             payload["height"] = serde_json::json!(frame.height());
             payload["quality"] = serde_json::json!(quality);
             ninocut_codec::encode_avif(&frame, quality).map_err(codec_error)?
+        }
+        ConvertTarget::ImageHeif => {
+            let frame = decode_convert_image(container, &input_bytes)?;
+            let quality = effective_quality.ok_or_else(|| {
+                ErrorInfo::new(ErrorCode::Internal, "missing HEIF/HEIC quality for conversion")
+            })?;
+            payload["width"] = serde_json::json!(frame.width());
+            payload["height"] = serde_json::json!(frame.height());
+            payload["quality"] = serde_json::json!(quality);
+            ninocut_codec::encode_heif(&frame, quality).map_err(codec_error)?
         }
         ConvertTarget::AudioAiff => {
             let (audio, _) = decode_audio_supported(container, &input_bytes)?;

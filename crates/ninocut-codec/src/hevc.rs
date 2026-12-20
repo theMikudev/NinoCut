@@ -34,7 +34,7 @@ const MAX_HEVC_BYTES: u64 = 1024 * 1024 * 1024;
 const DIMENSION_SEI_MAGIC: [u8; 16] = *b"NINOCUT-HEVCDIM1";
 const KEYINT: u32 = 60;
 
-fn unescape_ebsp(data: &[u8]) -> Vec<u8> {
+pub(crate) fn unescape_ebsp(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len());
     let mut zeros = 0usize;
     for &byte in data {
@@ -788,9 +788,11 @@ pub(crate) fn hvcc_sample_to_annex_b(
     Ok(())
 }
 
-fn picture_to_rgba(
+fn picture_to_rgba_with_color(
     picture: &Picture,
     crop_to: Option<(u32, u32)>,
+    matrix: crate::yuv::YuvMatrix,
+    full_range: bool,
 ) -> Result<Frame, CodecError> {
     if picture.width == 0
         || picture.height == 0
@@ -837,13 +839,15 @@ fn picture_to_rgba(
     let y_stride = picture.y_stride;
     let uv_stride = picture.uv_stride;
     match (&picture.y, &picture.u, &picture.v) {
-        (Plane::U8(y), Plane::U8(u), Plane::U8(v)) => crate::yuv::yuv420_to_rgba(
+        (Plane::U8(y), Plane::U8(u), Plane::U8(v)) => crate::yuv::yuv420_to_rgba_with_color(
             [y.as_slice(), u.as_slice(), v.as_slice()],
             [y_stride, uv_stride, uv_stride],
             width,
             height,
             display_width,
             display_height,
+            matrix,
+            full_range,
             "HEVC",
         ),
         (Plane::U16(y), Plane::U16(u), Plane::U16(v)) => {
@@ -880,13 +884,15 @@ fn picture_to_rgba(
             let u8 = narrow(&picture.u, uv_stride, chroma_width, chroma_height)?;
             let v8 = narrow(&picture.v, uv_stride, chroma_width, chroma_height)?;
             let _ = (y, u, v);
-            crate::yuv::yuv420_to_rgba(
+            crate::yuv::yuv420_to_rgba_with_color(
                 [y8.as_slice(), u8.as_slice(), v8.as_slice()],
                 [width, chroma_width, chroma_width],
                 width,
                 height,
                 display_width,
                 display_height,
+                matrix,
+                full_range,
                 "HEVC",
             )
         }
@@ -898,6 +904,16 @@ fn picture_to_rgba(
 
 /// Decode an HEVC Annex-B elementary stream to RGBA frames.
 pub fn decode_hevc_annexb(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
+    decode_hevc_annexb_with_color(bytes, crate::yuv::YuvMatrix::Bt709, false)
+}
+
+/// Decode an HEVC Annex-B stream using the requested 4:2:0 colour matrix and
+/// range while keeping the default BT.709 limited behaviour for public callers.
+pub(crate) fn decode_hevc_annexb_with_color(
+    bytes: &[u8],
+    matrix: crate::yuv::YuvMatrix,
+    full_range: bool,
+) -> Result<Vec<Frame>, CodecError> {
     if bytes.is_empty() {
         return Err(CodecError::Decode(
             "empty HEVC Annex-B stream".to_string(),
@@ -963,7 +979,7 @@ pub fn decode_hevc_annexb(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
         } else {
             expected_dims = Some(dims);
         }
-        let frame = picture_to_rgba(picture, dimension_sei)?;
+        let frame = picture_to_rgba_with_color(picture, dimension_sei, matrix, full_range)?;
         let bytes = frame.rgba().len() as u64;
         total_bytes = total_bytes
             .checked_add(bytes)

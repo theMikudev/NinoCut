@@ -1218,16 +1218,16 @@ linear `{r,g,b,a}`):
 ## Asset commands
 
 Supported asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `dds`, `ktx2`, `tga`,
-`ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `glb`, `gltf`, `mp4`, `mkv`, `webm`,
+`ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `heic`, `heif`, `glb`, `gltf`, `mp4`, `mkv`, `webm`,
 `avi`, `mov`, `ogv`, `ivf`, `h264`, `hevc`, `h265`, `wav`, `aiff`, `aif`, `aifc`,
 `caf`, `mp3`, `flac`, `ogg`, `oga`, `opus`.
-PNG/JPEG/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/Radiance HDR (hdr/pic)/ICNS/AVIF and single-frame
+PNG/JPEG/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/Radiance HDR (hdr/pic)/ICNS/AVIF/HEIC/HEIF and single-frame
 GIF/WebP are still images (HDR uses the documented clamp + sRGB OETF conversion;
 ICNS selects one entry deterministically; DDS stills report asset kind `image_dds`
 and decode the documented legacy/DXT1/DXT3/DXT5/ATI2/BC5U/DX10 top-level-mip
 subset; KTX2 stills report asset kind `image_ktx2` and decode the documented
 uncompressed R8/R8G8/RGB/BGR/RGBA/BGRA UNORM/SRGB top-level-mip subset; AVIF is a still `av01` item with optional
-alpha auxiliary item and rejects animated `avis`/HEIF/10-bit/HDR typed). Multi-frame GIF and WebP
+alpha auxiliary item and rejects animated `avis`/HEIF/10-bit/HDR typed; `.heic`/`.heif` assets report kind `image_heic`/`image_heif` and decode one opaque `hvc1`/`hev1` HEVC Main 8-bit 4:2:0 still item and reject alpha auxiliary items/sequences/10-bit/HDR typed). Multi-frame GIF and WebP
 assets are decoded into all composited RGBA frames with per-frame millisecond
 delays and loop metadata; `image` nodes select the frame at the render
 playhead time and timeline image clips select the frame at the clip's exact
@@ -2212,7 +2212,7 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
 ```
 
 - `codec probe` reports `format`: `png`, `png-sequence`, `gif`, `webp`,
-  `jpeg`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `tiff`, `exr`, `hdr`, `icns`, `avif`, `wav`, `aiff`,
+  `jpeg`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `tiff`, `exr`, `hdr`, `icns`, `avif`, `heif`, `wav`, `aiff`,
   `aifc`, `caf`, `avi`, `mp4`, `mpegts`, `flv`, `mp3`, `flac`, `aac-adts`, `ogg`,
   `ogg-theora`, `webm`, `matroska`, `ivf-vp8`, `ivf-av1`, `hevc`, `prores`, or
   `unknown`, and adds an additive
@@ -2345,7 +2345,7 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
 - `codec convert <input> <output> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis|flac] [--bit-depth 8|16]`
   performs one session-scoped atomic conversion with target format chosen by
   output extension. Images: inputs PNG/JPEG/WebP/GIF (first frame)/BMP/DDS/KTX2/TGA/ICO/TIFF/
-  OpenEXR/Radiance HDR (.hdr/.pic)/ICNS/AVIF, targets PNG/JPEG/WebP/BMP/DDS/KTX2/TGA/ICO/TIFF (`.tif`/`.tiff`)/OpenEXR (`.exr`)/Radiance HDR (`.hdr`/`.pic`)/ICNS (`.icns`)/AVIF (`.avif`, quality 1..=100 default 80).
+  OpenEXR/Radiance HDR (.hdr/.pic)/ICNS/AVIF/HEIC/HEIF, targets PNG/JPEG/WebP/BMP/DDS/KTX2/TGA/ICO/TIFF (`.tif`/`.tiff`)/OpenEXR (`.exr`)/Radiance HDR (`.hdr`/`.pic`)/ICNS (`.icns`)/AVIF (`.avif`, quality 1..=100 default 80)/HEIF/HEIC (`.heic`/`.heif`, quality 1..=100 default 80, opaque frames only).
   Audio: inputs WAV/RF64 (PCM, WAVE_FORMAT_EXTENSIBLE, IEEE float)/MP3/FLAC (including extended
   8/16/24/32-bit)/AIFF/AIFC/CAF/Ogg Opus/Ogg Vorbis/Ogg FLAC/HE-AAC ADTS/M4A/MP4 (including FLAC-in-MP4/M4A)/MPEG-TS/FLV/Matroska audio,
   targets WAV/MP3/FLAC/AIFF (`.aiff`/`.aif`)/AIFC (`.aifc`)/CAF (`.caf`)/Ogg (Opus, Vorbis,
@@ -2353,8 +2353,8 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   audio-only FLAC-in-MP4 `.m4a`/`.mp4` (`--codec flac`; `.mp4` requires `--codec flac`, `.m4a` uses the `M4A ` brand, `.mp4` the `isom` brand). `.wav` targets remain canonical PCM16; `.caf` targets
   write little-endian integer lpcm preserving decoded bit depth (float sources
   become 32-bit PCM). Defaults:
-  JPEG quality 85, AVIF quality 80, Ogg quality 80, MP3 bitrate 192 (32..=320), HE-AAC bitrate
-  96 (8..=192). `--quality` applies only to JPEG, AVIF, and Ogg targets; `--bitrate`
+  JPEG quality 85, AVIF quality 80, HEIF/HEIC quality 80, Ogg quality 80, MP3 bitrate 192 (32..=320), HE-AAC bitrate
+  96 (8..=192). `--quality` applies only to JPEG, AVIF, HEIF/HEIC, and Ogg targets; `--bitrate`
   applies only to MP3 and HE-AAC `.aac`/`.m4a` targets; `--codec` applies only to Ogg (`opus`/`vorbis`/`flac`) and FLAC-in-MP4 (`.m4a`/`.mp4` with `flac`) targets;
   `--bit-depth` applies only to `.png` targets (`8` default or `16`): 16-bit PNG
   output preserves 16-bit PNG inputs (`decode_png16`/`encode_png16`, exact sRGB
@@ -2366,7 +2366,7 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   `invalid_argument` with no partial output. Payload reports `kind`,
   `input_format`/`output_format` labels (`png`, `jpeg`, `gif`, `webp`, `wav`,
   `mp3`, `flac`, `aiff`, `aifc`, `caf`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `tiff`, `exr`, `hdr`,
-  `icns`, `avif`, `ogg-opus`, `ogg-vorbis`, `ogg-flac`, `aac-he`, `mpegts`, `flv`; FLAC-in-MP4 input/output labels `flac-m4a`/`flac-mp4`), format details, quality/bitrate/codec when used,
+  `icns`, `avif`, `heif`, `ogg-opus`, `ogg-vorbis`, `ogg-flac`, `aac-he`, `mpegts`, `flv`; FLAC-in-MP4 input/output labels `flac-m4a`/`flac-mp4`), format details, quality/bitrate/codec when used,
   and output bytes. AIFF/AIFC supports PCM 8/16/24/32-bit 1-8ch 8-192 kHz
   (`NONE`/`sowt`); CAF supports lpcm integer 8/16/24/32-bit and IEEE float
   32/64 decode (big/little endian, 1-8ch, 256 MiB/64M-sample bounds) and
@@ -2405,10 +2405,22 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   `colr` nclx, default BT.709 limited) plus an optional monochrome full-range alpha
   auxiliary item through the existing `rav1d` adapter, and encodes deterministic
   still AVIF files with `rav1e` still-picture AV1 (BT.709 limited primary plus
-  optional alpha when any pixel alpha != 255). Animated `avis`/tracks, HEIF/HEIC,
-  10/12-bit, HDR transfer/primaries, 4:2:2/4:4:4, monochrome primary, grid/overlay
-  items, unknown essential properties, and external/idat item storage fail typed
-  `not_implemented`; AVIF is not a render output extension.
+  optional alpha when any pixel alpha != 255). Animated `avis`/tracks, HEIF/HEIC
+  (handled by the separate heif codec), 10/12-bit, HDR transfer/primaries,
+  4:2:2/4:4:4, monochrome primary, grid/overlay items, unknown essential
+  properties, and external/idat item storage fail typed `not_implemented`; AVIF
+  is not a render output extension.
+  HEIF/HEIC decodes one primary `hvc1`/`hev1` still item (8-bit 4:2:0 Main HEVC
+  via `hvcC` parameter sets + item extents and the existing HEVC decoder;
+  `colr` nclx BT.709/BT.601 limited/full, default BT.709 limited; ftyp brands
+  heic/heix/hevc/hevx/mif1/msf1) and encodes deterministic opaque still HEIC/HEIF
+  files with the existing HEVC encoder and `build_hvcc` (BT.709 limited, quality
+  1..=100 default 80). Non-opaque alpha, alpha auxiliary items, sequences
+  (`moov`/`avis`), grid/overlay/derived items, 10-bit/HDR/multilayer, non-4:2:0,
+  ICC/`prof`/`rICC`, unknown essential properties, and external/idat item storage
+  fail typed `not_implemented`; probe reports container/format/codec `heif`,
+  `image_bits_per_channel: 8`, `video_pixel_format: yuv420p`; HEIF/HEIC is not a
+  render output extension.
 - `codec gif <input-dir> <output.gif> [--fps RATE default 30] [--once]` - PNG
   sequence to animated GIF; default infinite NETSCAPE loop, `--once` plays
   once. Alpha threshold 128 and deterministic per-frame quantized palette.
@@ -2424,7 +2436,7 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   profile; audio-only FLAC-in-MP4/M4A has no video frames),
   MPEG-TS (`.ts`), FLV (`.flv`), Matroska (`.mkv`: H.264/HEVC/AV1/VP9 + AAC-LC/HE-AAC v1/Opus/FLAC),
   ProRes MOV, Ogg Theora (`.ogv`), animated GIF/WebP (all frames),
-  JPEG/PNG/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR/ICNS/AVIF (one frame), AVI/MP4/MPEG-TS/FLV/WebM/Matroska to a numbered PNG
+  JPEG/PNG/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR/ICNS/AVIF/HEIC/HEIF (one frame), AVI/MP4/MPEG-TS/FLV/WebM/Matroska to a numbered PNG
   sequence (16-bit PNG input stills are normalized to RGBA8 8-bit PNG frames via the high byte). `--audio WAV` extracts audio from
   containers with audio (MP4/MPEG-TS/FLV/AVI/WebM/Matroska; MPEG-TS audio is ADTS
   AAC-LC/HE-AAC v1, FLV audio is raw AAC-LC/HE-AAC v1, and Matroska audio is
@@ -2477,14 +2489,14 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   `invalid_argument`. Render codec failures map `unsupported` to
   `invalid_argument`; render encode failures are `internal` (exit 50).
 - Asset support: `asset import`/`asset relink`/`project validate` accept
-  `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `glb`, `gltf`, `mp4`, `mkv`,
+  `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `heic`, `heif`, `glb`, `gltf`, `mp4`, `mkv`,
   `webm`, `avi`, `mov`, `ogv`, `ivf`, `h264`, `hevc`, `h265`, `ts`, `flv`, `wav`, `mp3`, `flac`,
   `aiff`, `aif`, `aifc`, `caf`, `ogg`, `oga`, `opus`, `m4a`. Matroska `.mkv` is a scene/timeline
   video asset (`asset kind video_mkv`; H.264/HEVC/AV1/VP9 + AAC-LC/HE-AAC v1/Opus/FLAC);
   MPEG-TS `.ts` is a scene/timeline video asset (`asset kind video_mpegts`);
   FLV `.flv` is a scene/timeline video asset (`asset kind video_flv`); multi-frame GIF/WebP image assets store
   all frames/timing and animate deterministically in image nodes and timeline
-  image clips; PNG assets (including 16-bit PNG, normalized to RGBA8 with high-byte 16-bit samples by the bounded codec PNG decoder)/JPEG/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR/PIC/ICNS/AVIF are still images; `.mov`/`.ogv`/`.ivf`/`.hevc`/`.ts`/`.flv`/`.mkv`/`.webm` video assets
+  image clips; PNG assets (including 16-bit PNG, normalized to RGBA8 with high-byte 16-bit samples by the bounded codec PNG decoder)/JPEG/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR/PIC/ICNS/AVIF/HEIC/HEIF are still images; `.mov`/`.ogv`/`.ivf`/`.hevc`/`.ts`/`.flv`/`.mkv`/`.webm` video assets
   and AV1/HEVC/H.264/MJPEG MP4 / H.264/HEVC MPEG-TS / H.264 FLV / H.264/HEVC/AV1/VP9 Matroska decode in scene Video nodes and timeline video
   clips; CAF lpcm and WAV (including float/extensible/RF64), MP3/FLAC/AIFF/AIFC/Ogg Opus/Vorbis/FLAC audio is supported by timeline
   mixing, `timeline audio`, `audio analyze`, and `audio effect`; `.m4a` assets

@@ -1709,14 +1709,25 @@ pub(crate) struct ParsedHvcc {
 const MAX_MP4_HEVC_PARAMETER_SETS: usize = 4096;
 const MAX_MP4_HEVC_CONFIG_BYTES: usize = 16 * 1024 * 1024;
 
-pub(crate) fn parse_hvcc_payload(payload: &[u8], require_complete: bool) -> Result<ParsedHvcc, CodecError> {
+pub(crate) fn parse_hvcc_payload(
+    payload: &[u8],
+    require_complete: bool,
+) -> Result<ParsedHvcc, CodecError> {
+    parse_hvcc_payload_labeled(payload, require_complete, "MP4")
+}
+
+pub(crate) fn parse_hvcc_payload_labeled(
+    payload: &[u8],
+    require_complete: bool,
+    label: &str,
+) -> Result<ParsedHvcc, CodecError> {
     if payload.len() < 23 {
-        return Err(CodecError::Decode("short MP4 hvcC box".to_string()));
+        return Err(CodecError::Decode(format!("short {label} hvcC box")));
     }
     if payload.len() > MAX_MP4_HEVC_CONFIG_BYTES {
-        return Err(CodecError::Unsupported(
-            "MP4 hvcC exceeds the native configuration budget".to_string(),
-        ));
+        return Err(CodecError::Unsupported(format!(
+            "{label} hvcC exceeds the native configuration budget"
+        )));
     }
     let version = payload[0];
     if version != 1 {
@@ -1726,9 +1737,9 @@ pub(crate) fn parse_hvcc_payload(payload: &[u8], require_complete: bool) -> Resu
     }
     let length_size = usize::from(payload[21] & 0x03) + 1;
     if length_size == 3 {
-        return Err(CodecError::Decode(
-            "MP4 hvcC uses unsupported 3-byte NAL lengths".to_string(),
-        ));
+        return Err(CodecError::Decode(format!(
+            "{label} hvcC uses unsupported 3-byte NAL lengths"
+        )));
     }
     let num_arrays = usize::from(payload[22]);
     let mut offset = 23usize;
@@ -1744,47 +1755,47 @@ pub(crate) fn parse_hvcc_payload(payload: &[u8], require_complete: bool) -> Resu
     for _ in 0..num_arrays {
         let header_end = offset
             .checked_add(3)
-            .ok_or_else(|| CodecError::Decode("MP4 hvcC offset overflows".to_string()))?;
+            .ok_or_else(|| CodecError::Decode(format!("{label} hvcC offset overflows")))?;
         let header = payload
             .get(offset..header_end)
-            .ok_or_else(|| CodecError::Decode("truncated MP4 hvcC array header".to_string()))?;
+            .ok_or_else(|| CodecError::Decode(format!("truncated {label} hvcC array header")))?;
         if header[0] & 0x40 != 0 {
-            return Err(CodecError::Decode(
-                "MP4 hvcC array has reserved bits set".to_string(),
-            ));
+            return Err(CodecError::Decode(format!(
+                "{label} hvcC array has reserved bits set"
+            )));
         }
         let nal_type = header[0] & 0x3f;
         let count = usize::from(u16::from_be_bytes([header[1], header[2]]));
         offset = header_end;
         total_sets = total_sets
             .checked_add(count)
-            .ok_or_else(|| CodecError::Decode("MP4 hvcC NAL count overflows".to_string()))?;
+            .ok_or_else(|| CodecError::Decode(format!("{label} hvcC NAL count overflows")))?;
         if total_sets > MAX_MP4_HEVC_PARAMETER_SETS {
-            return Err(CodecError::Unsupported(
-                "MP4 hvcC has too many NAL units".to_string(),
-            ));
+            return Err(CodecError::Unsupported(format!(
+                "{label} hvcC has too many NAL units"
+            )));
         }
         for _ in 0..count {
             let length_end = offset
                 .checked_add(2)
-                .ok_or_else(|| CodecError::Decode("MP4 hvcC offset overflows".to_string()))?;
+                .ok_or_else(|| CodecError::Decode(format!("{label} hvcC offset overflows")))?;
             let length_bytes = payload
                 .get(offset..length_end)
-                .ok_or_else(|| CodecError::Decode("truncated MP4 hvcC NAL length".to_string()))?;
+                .ok_or_else(|| CodecError::Decode(format!("truncated {label} hvcC NAL length")))?;
             let length = usize::from(u16::from_be_bytes([length_bytes[0], length_bytes[1]]));
             if length == 0 {
-                return Err(CodecError::Decode("empty MP4 hvcC NAL unit".to_string()));
+                return Err(CodecError::Decode(format!("empty {label} hvcC NAL unit")));
             }
             let body_end = length_end
                 .checked_add(length)
-                .ok_or_else(|| CodecError::Decode("MP4 hvcC NAL overflows".to_string()))?;
+                .ok_or_else(|| CodecError::Decode(format!("{label} hvcC NAL overflows")))?;
             let body = payload
                 .get(length_end..body_end)
-                .ok_or_else(|| CodecError::Decode("truncated MP4 hvcC NAL unit".to_string()))?;
+                .ok_or_else(|| CodecError::Decode(format!("truncated {label} hvcC NAL unit")))?;
             if crate::hevc::nal_unit_type(body) != Some(nal_type) {
-                return Err(CodecError::Decode(
-                    "MP4 hvcC NAL unit type mismatch".to_string(),
-                ));
+                return Err(CodecError::Decode(format!(
+                    "{label} hvcC NAL unit type mismatch"
+                )));
             }
             let owned = body.to_vec();
             match nal_type {
@@ -1798,15 +1809,15 @@ pub(crate) fn parse_hvcc_payload(payload: &[u8], require_complete: bool) -> Resu
         }
     }
     if offset != payload.len() {
-        return Err(CodecError::Decode(
-            "trailing bytes in MP4 hvcC".to_string(),
-        ));
+        return Err(CodecError::Decode(format!(
+            "trailing bytes in {label} hvcC"
+        )));
     }
     if require_complete && (config.vps.is_empty() || config.sps.is_empty() || config.pps.is_empty())
     {
-        return Err(CodecError::Decode(
-            "MP4 hvc1 hvcC is missing VPS/SPS/PPS parameter sets".to_string(),
-        ));
+        return Err(CodecError::Decode(format!(
+            "{label} hvcC is missing VPS/SPS/PPS parameter sets"
+        )));
     }
     for sps in &config.sps {
         crate::hevc::validate_hevc_sps_nal(sps)?;

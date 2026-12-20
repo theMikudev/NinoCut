@@ -116,7 +116,7 @@ Iterate in this order: author -> `project validate --stats` -> `node show/bounds
   reports optional Windows MF H.264/HEVC availability with software fallback;
   available:false on hosted CI).
 - Single image conversion? `codec convert <in> <out>` for PNG/JPEG/WebP/BMP/
-  DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR (`.hdr`/`.pic`)/ICNS/AVIF targets from PNG/JPEG/WebP/GIF (first frame)/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR/ICNS/AVIF (`.png` targets accept `--bit-depth 8|16`: 16-bit PNG inputs preserved exactly, 8-bit sRGB upsampled by v*257, EXR/HDR linear clamped + sRGB OETF); use `codec jpeg` for PNG <->
+  DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR (`.hdr`/`.pic`)/ICNS/AVIF/HEIC/HEIF targets from PNG/JPEG/WebP/GIF (first frame)/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR/ICNS/AVIF/HEIC/HEIF (`.png` targets accept `--bit-depth 8|16`: 16-bit PNG inputs preserved exactly, 8-bit sRGB upsampled by v*257, EXR/HDR linear clamped + sRGB OETF); HEIC/HEIF encode is opaque-only (quality 1..=100 default 80) and rejects non-opaque alpha/alpha auxiliary items/sequences/grid/10-bit/HDR typed; use `codec jpeg` for PNG <->
   JPEG (CMYK/YCCK/L12/L16 decode), `codec webp` for lossless/lossy still or
   PNG sequence -> animated WebP (`--lossy`, `--fps`, `--once`), `codec gif`
   for PNG sequence -> animated GIF. GIF output is not a `codec convert` target.
@@ -1697,7 +1697,7 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
 ```
 
 - `codec probe` reports `format` (png, png-sequence, gif, webp, jpeg, bmp,
-  dds, ktx2, tga, ico, tiff, exr, hdr, icns, avif, wav, avi, mp4, mpegts, flv, mp3, flac, aac-adts, ogg, ogg-theora, webm,
+  dds, ktx2, tga, ico, tiff, exr, hdr, icns, avif, heif, wav, avi, mp4, mpegts, flv, mp3, flac, aac-adts, ogg, ogg-theora, webm,
   matroska, ivf-vp8, ivf-av1, hevc, prores, unknown) and adds `info` from `MediaInfo`:
   container, width/height, frame rate/count, `duration_ms`,
   `has_video`/`has_audio`, PNG additive `image_bits_per_channel` (1/2/4/8/16) and
@@ -1764,8 +1764,8 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   palette deterministically quantized, alpha threshold 128.
 - `codec convert <input> <output> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis|flac] [--bit-depth 8|16]`:
   session-scoped atomic single-file conversion, output format from extension.
-  Images: PNG/JPEG/WebP/GIF (first frame)/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR (.hdr/.pic)/ICNS/AVIF -> PNG/JPEG/WebP/BMP/DDS/KTX2/
-  TGA/ICO/TIFF (`.tif`/`.tiff`)/OpenEXR (`.exr`)/HDR (`.hdr`/`.pic`)/ICNS (`.icns`)/AVIF (`.avif`, quality 1..=100 default 80). Audio:
+  Images: PNG/JPEG/WebP/GIF (first frame)/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR (.hdr/.pic)/ICNS/AVIF/HEIC/HEIF -> PNG/JPEG/WebP/BMP/DDS/KTX2/
+  TGA/ICO/TIFF (`.tif`/`.tiff`)/OpenEXR (`.exr`)/HDR (`.hdr`/`.pic`)/ICNS (`.icns`)/AVIF (`.avif`, quality 1..=100 default 80)/HEIF/HEIC (`.heic`/`.heif`, quality 1..=100 default 80, opaque frames only; probe reports container/format/codec `heif`, bits 8, `yuv420p`). Audio:
   WAV/RF64/MP3/FLAC (including extended 8/16/24/32-bit)/AIFF/AIFC/CAF/Ogg Opus/Ogg
   Vorbis/Ogg FLAC/HE-AAC ADTS/M4A/MP4 (including FLAC-in-MP4/M4A) -> WAV/MP3/FLAC/AIFF/AIFC/CAF/Ogg (Opus, Vorbis, or
   FLAC via `--codec`; FLAC `.ogg`/`.oga`)/HE-AAC `.aac`/`.m4a` (plain `.m4a` stays HE-AAC)/audio-only FLAC-in-MP4 `.m4a`/`.mp4` (`--codec flac`; `.mp4` requires it). `--bit-depth` applies only to `.png` targets: 8 default (RGBA8, 16-bit PNG high-byte normalized) or 16 (16-bit PNG input preserved via decode_png16/encode_png16; 8-bit sRGB upsampled v*257; EXR/HDR linear clamped + sRGB OETF with highlights clipped); PNG payload adds `bits_per_channel`; PNG 16-bit is sRGB-encoded straight-alpha (profiles ignored), 16-bit APIs decode 16-bit gray/GA/RGB/RGBA only, and `codec frames`/engine PNG assets normalize 16-bit PNG to RGBA8. AIFF/AIFC PCM is 8/16/24/32-bit 1-8ch
@@ -1798,15 +1798,15 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   deterministic RGBE RLE/raw (alpha discarded). ICNS decodes modern PNG entries
   and legacy ARGB/RGB RLE entries with masks (largest area, highest bit depth,
   lowest index), rejects JPEG 2000/metadata types typed, and encodes single
-  PNG-bearing square sides 16..=1024 (alpha preserved). Defaults: JPEG 85, AVIF 80, Ogg 80, MP3 192 (32..=320), HE-AAC 96 (8..=192).
-  `--quality` only JPEG/AVIF/Ogg targets; `--bitrate` only MP3/HE-AAC `.aac`/`.m4a`;
+  PNG-bearing square sides 16..=1024 (alpha preserved). Defaults: JPEG 85, AVIF 80, HEIF/HEIC 80, Ogg 80, MP3 192 (32..=320), HE-AAC 96 (8..=192).
+  `--quality` only JPEG/AVIF/HEIF/HEIC/Ogg targets; `--bitrate` only MP3/HE-AAC `.aac`/`.m4a`;
   `--codec` only Ogg (`opus`/`vorbis`/`flac`) and FLAC-in-MP4 (`.m4a`/`.mp4` with `flac`) targets; inapplicable flags/unsupported pairs fail typed
   `invalid_argument` with no partial output. Payload labels include `png`,
   `jpeg`, `gif`, `webp`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `tiff`, `exr`, `hdr`, `icns`, `wav`, `mp3`, `flac`, `aiff`,
   `aifc`, `ogg-opus`, `ogg-vorbis`, `ogg-flac`, `aac-he`, `mpegts`, `flv`, `flac-m4a`/`flac-mp4`.
 - `codec frames <input> <output-dir> [--audio WAV]`: decodes IVF VP8/AV1,
   HEVC Annex-B (`.hevc`/`.h265`) or H.264/HEVC/MJPEG MP4, ProRes MOV, Ogg
-  Theora `.ogv`, animated GIF/WebP (all frames), JPEG/PNG/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR/ICNS/AVIF
+  Theora `.ogv`, animated GIF/WebP (all frames), JPEG/PNG/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR/ICNS/AVIF/HEIC/HEIF
   (one frame), AVI/MP4/WebM/Matroska (.mkv; H.264/HEVC/AV1/VP9 + AAC-LC/HE-AAC v1/Opus/FLAC; Defaults: JPEG 85, Ogg 80, MP3 192
   (32..=320), HE-AAC 96 (8..=192).
   `--quality` only JPEG/Ogg targets; `--bitrate` only MP3/HE-AAC `.aac`/`.m4a`;
@@ -1819,7 +1819,7 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   with PCM16/AAC-LC/HE-AAC v1 audio included), MPEG-TS `.ts`
   (H.264/HEVC + ADTS AAC-LC/HE-AAC v1), FLV `.flv` (H.264 + raw
   AAC-LC/HE-AAC v1), ProRes MOV, Ogg
-  Theora `.ogv`, animated GIF/WebP (all frames), JPEG/PNG/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR/ICNS/AVIF (one frame),
+  Theora `.ogv`, animated GIF/WebP (all frames), JPEG/PNG/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR/ICNS/AVIF/HEIC/HEIF (one frame),
   AVI/MP4/MPEG-TS/FLV/WebM/Matroska (.mkv H.264/HEVC/AV1/VP9 + AAC-LC/HE-AAC v1/Opus/FLAC)
   to a PNG sequence; `--audio WAV` extracts audio from containers with
   audio (MP4/MPEG-TS/FLV/AVI/WebM/Matroska); audio-only Ogg and silent/new video inputs
@@ -1863,7 +1863,7 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   HEVC (`--video-codec hevc`), and AV1 (`--video-codec av1`, `av01`/`av1C`/`colr`).
   `--video-codec` other combinations typed `invalid_argument`; summary labels
   `mov/prores`, `ogv/theora`, `ivf/vp8|av1`, `mp4/h264|hevc|av1`, `hevc/hevc`.
-- Assets: PNG/JPEG/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR/PIC/ICNS/AVIF and single-frame GIF/WebP are still; multi-frame GIF/WebP
+- Assets: PNG/JPEG/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR/PIC/ICNS/AVIF/HEIC/HEIF and single-frame GIF/WebP are still; multi-frame GIF/WebP
   store all frames/timing in the asset map, animate deterministically at
   playhead/source time, and hold the last frame after finite loops. CAF lpcm,
   WAV (including IEEE float/extensible/RF64), AIFF/AIFC, MP3/FLAC/Ogg
@@ -1909,8 +1909,8 @@ WebP outputs are silent.
   `project run-script` is a typed `not_implemented` stub because the embedded
   JavaScript runtime was removed.
 - Assets: supported extensions `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`,
-  `dds`, `ktx2`, `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `glb`, `gltf`, `mp4`, `mkv`, `webm`, `avi`, `mov`, `ogv`, `ivf`, `h264`, `hevc`, `ts`, `flv`, `wav`, `mp3`, `flac`,
-  `ogg`, `oga`, `opus`, `m4a`. `.ts` MPEG-TS is a scene/timeline video asset (`video_mpegts`, 188-byte packets, H.264/HEVC), `.flv` FLV is a scene/timeline video asset (`video_flv`, H.264 + AAC-LC/HE-AAC v1), `.mkv` Matroska is a scene/timeline video asset (`video_mkv`, H.264/HEVC/AV1/VP9 + AAC-LC/HE-AAC v1/Opus/FLAC); `.m4a` assets report kind `audio_m4a`. PNG/JPEG/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR/PIC/ICNS/AVIF and single-frame GIF/WebP are still images; multi-frame GIF/WebP
+  `dds`, `ktx2`, `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `heic`, `heif`, `glb`, `gltf`, `mp4`, `mkv`, `webm`, `avi`, `mov`, `ogv`, `ivf`, `h264`, `hevc`, `ts`, `flv`, `wav`, `mp3`, `flac`,
+  `ogg`, `oga`, `opus`, `m4a`. `.ts` MPEG-TS is a scene/timeline video asset (`video_mpegts`, 188-byte packets, H.264/HEVC), `.flv` FLV is a scene/timeline video asset (`video_flv`, H.264 + AAC-LC/HE-AAC v1), `.mkv` Matroska is a scene/timeline video asset (`video_mkv`, H.264/HEVC/AV1/VP9 + AAC-LC/HE-AAC v1/Opus/FLAC); `.m4a` assets report kind `audio_m4a`; `.heic`/`.heif` report `image_heic`/`image_heif`. PNG/JPEG/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR/PIC/ICNS/AVIF/HEIC/HEIF and single-frame GIF/WebP are still images; multi-frame GIF/WebP
   store all frames/delays/loop metadata and are selected deterministically at
   image-node playhead time or timeline clip `source_time`
   (`source_in + (timeline_time - clip.start) * speed`); finite loops hold the

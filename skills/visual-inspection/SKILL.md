@@ -120,7 +120,7 @@ ninocut audio analyze .\whoosh.wav --session-id <ID> --json
   (clips/channels/keyframes/modifiers), asset counts (missing/unused),
   inactive/effective visibility, and per-frame active node counts for timelines.
   Asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `dds`, `ktx2`, `tga`, `ico`,
-  `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `glb`, `gltf`, `mp4`, `mkv`, `webm`, `avi`, `ogv`, `ivf`, `h264`, `hevc`, `h265`, `ts`, `flv`,
+  `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `heic`, `heif`, `glb`, `gltf`, `mp4`, `mkv`, `webm`, `avi`, `ogv`, `ivf`, `h264`, `hevc`, `h265`, `ts`, `flv`,
   `wav`, `aiff`, `aif`, `aifc`, `caf`, `mp3`, `flac`, `ogg`, `oga`, `opus`. Multi-frame
   GIF/WebP assets carry all frames/delays/loop metadata and select frames at
   playhead/source time (finite loops hold last frame).
@@ -165,12 +165,12 @@ ninocut project export-html --session-id <ID> --frame 45 --fps 30 --backend cpu 
 ```
 
 Codec/asset inspection: `codec probe` recognizes png, png-sequence, gif,
-webp, jpeg, avif, wav, avi, mp4, mkv, mp3, flac, aac-adts, ogg, ogg-theora, webm,
+webp, jpeg, avif, heif, wav, avi, mp4, mkv, mp3, flac, aac-adts, ogg, ogg-theora, webm,
 matroska, ivf-vp8, ivf-av1, hevc, prores, and unknown (unknown files are
 reported as `unknown` by probe), and adds an additive `info` object with
 container, width/height, frame rate/count, duration, has_video/has_audio,
 PNG additive `image_bits_per_channel` (1/2/4/8/16) and `image_color_type`
-(grayscale/rgb/indexed/grayscale_alpha/rgba), DDS additive
+(grayscale/rgb/indexed/grayscale_alpha/rgba), HEIF/HEIC additive `image_bits_per_channel: 8` and `video_pixel_format: yuv420p`, DDS additive
 `video_bits_per_pixel`/`video_pixel_format`, KTX2 additive `image_vk_format`/
 `image_type_size`/`image_mip_levels`,
 audio sample rate/channels/sample frames/duration (Ogg FLAC reports container
@@ -193,7 +193,7 @@ ProRes MOV, Ogg Theora, AVI/MP4/WebM/Matroska MKV H.264/HEVC/AV1/VP9 + AAC-LC/HE
 frames) plus JPEG/PNG to PNG sequences for inspection (JPEG -> one frame;
 16-bit PNG input stills are normalized to RGBA8 8-bit PNG frames via the high byte;
 audio-only Ogg typed error; `--audio WAV` only containers with audio).
-Asset extensions include png, gif, webp, jpg, jpeg, avif, glb, gltf, mp4, webm,
+Asset extensions include png, gif, webp, jpg, jpeg, avif, heic, heif, glb, gltf, mp4, webm,
 avi, mov, ogv, ivf, h264, hevc, ts, aiff, aif, aifc, caf, wav, mp3, flac, ogg, opus; multi-frame GIF/WebP store all frames/timing
 and animate on image nodes/timeline clips; CAF lpcm, WAV (including float/extensible/RF64), AIFF/AIFC, MP3/FLAC/Ogg Opus/Vorbis/FLAC as
 timeline/analysis audio; `audio analyze` also accepts extended FLAC and
