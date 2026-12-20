@@ -432,7 +432,7 @@ fn flac_mp4_rejects_malformed_dfLa_streaminfo_entries_and_frames() {
     many.extend_from_slice(&body[4..42]);
     many[4] = 0x00; // STREAMINFO, last flag clear
     for _ in 0..4096 {
-        many.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]); // PADDING
+        many.extend_from_slice(&[0x01, 0x00, 0x00, 0x00]); // PADDING, last flag clear
     }
     let last = many.len() - 4;
     many[last] = 0x81;
