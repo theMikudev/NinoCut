@@ -5,6 +5,23 @@ All notable changes to NinoCut are documented here. The format follows
 [Semantic Versioning](https://semver.org/). NinoCut is pre-`1.0`; minor versions
 may contain breaking changes.
 
+## [Unreleased]
+
+### Added
+
+- **M35 Ogg FLAC:** pure-Rust bounded Ogg FLAC mapping v1.0 mux/demux using
+  existing FLAC/Ogg machinery with no new dependencies: deterministic mapping
+  header/STREAMINFO, VORBIS_COMMENT metadata, one FCB frame per packet,
+  cumulative granule positions, fixed serial, EOS, strict mapping/metadata/
+  frame CRC-8/CRC-16/page CRC/sequence/granule/STREAMINFO validation; public
+  `encode_ogg_flac`/`decode_ogg_flac` (+ extended/stream APIs) and
+  `probe_ogg_flac`; `codec ogg --codec flac`, auto-detected `.ogg`/`.oga`
+  decode/convert, audio analyze/master, timeline/asset support (`.oga`),
+  capabilities `ogg-flac`, probe container `ogg`/`audio_codec: flac`; bounded
+  256 MiB input/output, 2M pages, 1M packets, 32M PCM samples, 3600 s; FLAC
+  formats match native 8/16/24/32-bit 1-8ch 8-192 kHz; no cover-art
+  semantics. Branch CI 50561199493 Linux+Windows green.
+
 ## [1.8.0] - 2026-12-19
 
 ### Added
