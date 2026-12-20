@@ -159,6 +159,47 @@ impl Affine {
     }
 }
 
+/// Rounded-corner radii, in local pixels, in CSS order.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CornerRadii {
+    pub top_left: f32,
+    pub top_right: f32,
+    pub bottom_right: f32,
+    pub bottom_left: f32,
+}
+
+impl CornerRadii {
+    #[must_use]
+    pub const fn uniform(radius: f32) -> Self {
+        Self {
+            top_left: radius,
+            top_right: radius,
+            bottom_right: radius,
+            bottom_left: radius,
+        }
+    }
+
+    #[must_use]
+    pub fn is_zero(&self) -> bool {
+        self.top_left == 0.0
+            && self.top_right == 0.0
+            && self.bottom_right == 0.0
+            && self.bottom_left == 0.0
+    }
+}
+
+/// Rounded-rectangle clip evaluated in layer-local coordinates.
+///
+/// Both renderers clip painted image content to this shape in the same local
+/// space used for image sampling, so the clip follows the layer's full affine
+/// (including rotation and scale) instead of an axis-aligned target-space
+/// approximation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RoundedRectClip {
+    pub bounds: Rect,
+    pub corner_radii: CornerRadii,
+}
+
 /// Shape outline used by a stroke layer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum StrokeShape {
@@ -781,7 +822,12 @@ pub enum LayerContent {
     RoundedRect { fill: Color, radius: f32 },
     /// Ellipse inscribed in `bounds`.
     Ellipse { fill: Color },
-    Image(Arc<Frame>),
+    /// Image sampled across `bounds`, optionally clipped to a rounded
+    /// rectangle in layer-local coordinates.
+    Image {
+        frame: Arc<Frame>,
+        clip: Option<RoundedRectClip>,
+    },
     /// Inside stroke along the outline of `bounds`.
     Stroke {
         color: Color,
@@ -873,7 +919,39 @@ impl Layer {
             plugin_effects: Vec::new(),
             masks: Vec::new(),
             matte: None,
-            content: LayerContent::Image(image),
+            content: LayerContent::Image {
+                frame: image,
+                clip: None,
+            },
+        }
+    }
+
+    /// An image layer clipped to a rounded rectangle in layer-local
+    /// coordinates.
+    #[must_use]
+    pub fn rounded_image(
+        id: NodeId,
+        bounds: Rect,
+        image: Arc<Frame>,
+        clip: RoundedRectClip,
+    ) -> Self {
+        Self {
+            id,
+            bounds,
+            transform: Transform::identity(),
+            affine: None,
+            opacity: 1.0,
+            visible: true,
+            blend: BlendMode::Normal,
+            clip: None,
+            effects: Vec::new(),
+            plugin_effects: Vec::new(),
+            masks: Vec::new(),
+            matte: None,
+            content: LayerContent::Image {
+                frame: image,
+                clip: Some(clip),
+            },
         }
     }
 

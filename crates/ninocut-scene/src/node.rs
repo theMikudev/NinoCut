@@ -48,6 +48,15 @@ impl CornerRadii {
             .then_some(self.top_left)
     }
 
+    /// True when every corner radius is exactly zero.
+    #[must_use]
+    pub fn is_zero(&self) -> bool {
+        self.top_left == 0.0
+            && self.top_right == 0.0
+            && self.bottom_right == 0.0
+            && self.bottom_left == 0.0
+    }
+
     fn validate(&self, id: &NodeId) -> Result<(), SceneError> {
         validate::non_negative(self.top_left, id, "corner radius top_left")?;
         validate::non_negative(self.top_right, id, "corner radius top_right")?;
@@ -564,6 +573,8 @@ pub enum NodeKind {
         size: Vec2,
         #[serde(default)]
         fit: ImageFit,
+        #[serde(default, skip_serializing_if = "CornerRadii::is_zero")]
+        corner_radii: CornerRadii,
     },
     Text {
         content: String,
@@ -667,6 +678,7 @@ impl NodeKind {
             asset,
             size,
             fit: ImageFit::Cover,
+            corner_radii: CornerRadii::uniform(0.0),
         }
     }
 
@@ -795,10 +807,16 @@ impl NodeKind {
                 validate::non_negative(radii.x, id, "ellipse x radius")?;
                 validate::non_negative(radii.y, id, "ellipse y radius")
             }
-            Self::Image { asset, size, .. } => {
+            Self::Image {
+                asset,
+                size,
+                corner_radii,
+                ..
+            } => {
                 validate::asset(asset, id)?;
                 validate::non_negative(size.x, id, "image width")?;
-                validate::non_negative(size.y, id, "image height")
+                validate::non_negative(size.y, id, "image height")?;
+                corner_radii.validate(id)
             }
             Self::Text {
                 style, box_size, ..
@@ -1427,6 +1445,68 @@ mod tests {
             },
         );
         assert!(node.validate().is_err());
+    }
+
+    #[test]
+    fn image_corner_radii_default_validate_and_round_trip() {
+        let asset = ninocut_core::AssetId::new("logo.png").unwrap();
+        let mut node = Node::new(
+            NodeId::new("avatar").unwrap(),
+            NodeKind::Image {
+                asset: asset.clone(),
+                size: Vec2::new(64.0, 64.0),
+                fit: super::ImageFit::Cover,
+                corner_radii: CornerRadii::uniform(0.0),
+            },
+        );
+        node.validate().unwrap();
+        assert!(CornerRadii::uniform(0.0).is_zero());
+        let default_json = serde_json::to_value(&node).unwrap();
+        assert!(
+            default_json.get("corner_radii").is_none(),
+            "default zero image corner radii must be omitted from JSON"
+        );
+        let back: Node = serde_json::from_value(default_json).unwrap();
+        assert_eq!(back, node);
+
+        node.kind = NodeKind::Image {
+            asset: asset.clone(),
+            size: Vec2::new(64.0, 64.0),
+            fit: super::ImageFit::Cover,
+            corner_radii: CornerRadii {
+                top_left: 12.0,
+                top_right: 8.0,
+                bottom_right: 4.0,
+                bottom_left: 0.0,
+            },
+        };
+        node.validate().unwrap();
+        let rounded_json = serde_json::to_value(&node).unwrap();
+        assert_eq!(rounded_json["corner_radii"]["top_left"], 12.0);
+        assert_eq!(rounded_json["corner_radii"]["bottom_right"], 4.0);
+        let back: Node = serde_json::from_value(rounded_json).unwrap();
+        assert_eq!(back, node);
+
+        let mut omitted = serde_json::to_value(&node).unwrap();
+        omitted.as_object_mut().unwrap().remove("corner_radii");
+        let back: Node = serde_json::from_value(omitted).unwrap();
+        assert!(matches!(
+            back.kind,
+            NodeKind::Image {
+                corner_radii,
+                ..
+            } if corner_radii.is_zero()
+        ));
+
+        for invalid in [-1.0, f32::NAN, f32::INFINITY] {
+            node.kind = NodeKind::Image {
+                asset: asset.clone(),
+                size: Vec2::new(64.0, 64.0),
+                fit: super::ImageFit::Cover,
+                corner_radii: CornerRadii::uniform(invalid),
+            };
+            assert!(node.validate().is_err(), "radius {invalid} must be rejected");
+        }
     }
 
     #[test]

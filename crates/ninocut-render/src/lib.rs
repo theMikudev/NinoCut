@@ -14,10 +14,10 @@ pub mod gpu;
 
 pub use cpu::CpuRenderer;
 pub use display::{
-    resolve_gradient_stops, sample_gradient_stops, DisplayList, FillRule, Gradient,
+    resolve_gradient_stops, sample_gradient_stops, CornerRadii, DisplayList, FillRule, Gradient,
     GradientGeometry, GradientShape, GradientStop, Layer, LayerContent, LayerEffect, LayerMask,
     LayerMatte, LayerPluginEffect, MaskCombine, MaskShape, MatteMode, Paint, PathContour, PathShape,
-    RadialShape, RenderTarget, StrokeShape,
+    RadialShape, RenderTarget, RoundedRectClip, StrokeShape,
 };
 pub use frame::{Frame, PixelRect};
 pub use gpu::GpuRenderer;

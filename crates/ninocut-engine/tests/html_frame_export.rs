@@ -284,6 +284,7 @@ fn images_use_png_data_uris_and_video_and_mesh3d_report_fallbacks_or_missing_ass
             asset: logo,
             size: Vec2::new(20.0, 20.0),
             fit: ninocut_scene::ImageFit::Fill,
+            corner_radii: ninocut_scene::CornerRadii::uniform(0.0),
         },
     );
     image.transform.position = Vec3::new(5.0, 5.0, 0.0);
@@ -295,6 +296,7 @@ fn images_use_png_data_uris_and_video_and_mesh3d_report_fallbacks_or_missing_ass
             asset: small,
             size: Vec2::new(40.0, 40.0),
             fit: ninocut_scene::ImageFit::Fill,
+            corner_radii: ninocut_scene::CornerRadii::uniform(0.0),
         },
     );
     scaled.transform.position = Vec3::new(30.0, 5.0, 0.0);
@@ -382,6 +384,7 @@ fn animated_images_use_the_exported_playhead_in_semantic_and_fallback_output() {
             asset: asset.clone(),
             size: Vec2::new(20.0, 20.0),
             fit: ninocut_scene::ImageFit::Fill,
+            corner_radii: ninocut_scene::CornerRadii::uniform(0.0),
         },
     );
     semantic.transform.position = Vec3::new(5.0, 5.0, 0.0);
@@ -393,6 +396,7 @@ fn animated_images_use_the_exported_playhead_in_semantic_and_fallback_output() {
             asset,
             size: Vec2::new(20.0, 20.0),
             fit: ninocut_scene::ImageFit::Fill,
+            corner_radii: ninocut_scene::CornerRadii::uniform(0.0),
         },
     );
     fallback.transform.position = Vec3::new(35.0, 5.0, 0.0);

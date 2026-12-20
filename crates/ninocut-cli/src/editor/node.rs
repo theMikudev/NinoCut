@@ -1513,8 +1513,8 @@ fn apply_node_edits(
         || edit.corner_bottom_right.is_some()
         || edit.corner_bottom_left.is_some();
     reject_flag(
-        corner_flag && kind != "rect",
-        "corner radius flags only apply to rect nodes",
+        corner_flag && !matches!(kind, "rect" | "image"),
+        "corner radius flags only apply to rect or image nodes",
     )?;
 
     let asset_flag = edit.asset.is_some() || edit.fit.is_some();
@@ -1824,7 +1824,12 @@ fn apply_node_edits(
                 *radii = Vec2::new(size.x * 0.5, size.y * 0.5);
             }
         }
-        NodeKind::Image { asset, size, fit } => {
+        NodeKind::Image {
+            asset,
+            size,
+            fit,
+            corner_radii,
+        } => {
             if let Some(value) = &edit.asset {
                 *asset = parse_asset_id(value)?;
             }
@@ -1833,6 +1838,21 @@ fn apply_node_edits(
             }
             if let Some(value) = &edit.fit {
                 *fit = parse_image_fit(value)?;
+            }
+            if let Some(radius) = edit.corner_radius {
+                *corner_radii = CornerRadii::uniform(radius);
+            }
+            if let Some(value) = edit.corner_top_left {
+                corner_radii.top_left = value;
+            }
+            if let Some(value) = edit.corner_top_right {
+                corner_radii.top_right = value;
+            }
+            if let Some(value) = edit.corner_bottom_right {
+                corner_radii.bottom_right = value;
+            }
+            if let Some(value) = edit.corner_bottom_left {
+                corner_radii.bottom_left = value;
             }
         }
         NodeKind::Text {
