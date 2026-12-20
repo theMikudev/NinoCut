@@ -169,11 +169,11 @@ fn qoi_roundtrip_odd_tiny_alpha_determinism_compression_and_probe() {
 
 #[test]
 fn qoi_decodes_all_chunk_types_and_linear_colorspace() {
-    // 6 pixels: RGBA, DIFF(+1,+2,+3), LUMA(dg=+5, dr=-2, db=+3), RGB, RUN(2).
+    // 6 pixels: RGBA, DIFF(+1,+1,-1), LUMA(dg=+5, dr=-2, db=+3), RGB, RUN(2).
     let chunks = [
         0xFF, 10, 20, 30, 128, // RGBA
-        0x75, // DIFF: 0x40 | (3<<4) | (4<<2) | 5 = +1,+2,+3
-        0xA5, 0x6B, // LUMA: dg=5, dr-dg=-2, db-dg=+3
+        0x7D, // DIFF: dr=+1, dg=+1, db=-1 -> [11,21,29,128]
+        0xA5, 0x6B, // LUMA: dg=5, dr-dg=-2, db-dg=+3 -> [14,26,37,128]
         0xFE, 1, 2, 3, // RGB (alpha stays 128)
         0xC1, // RUN of 2 copies of [1,2,3,128]
     ];
@@ -182,7 +182,7 @@ fn qoi_decodes_all_chunk_types_and_linear_colorspace() {
     assert_eq!(
         decoded.rgba(),
         &[
-            10, 20, 30, 128, 11, 22, 33, 128, 14, 27, 41, 128, 1, 2, 3, 128, 1, 2, 3, 128, 1,
+            10, 20, 30, 128, 11, 21, 29, 128, 14, 26, 37, 128, 1, 2, 3, 128, 1, 2, 3, 128, 1,
             2, 3, 128
         ]
     );
@@ -271,6 +271,11 @@ fn qoi_rejects_malformed_truncated_trailing_and_limits() {
     ));
     assert!(matches!(
         decode_qoi(&stream(1, 1, 3, 0, &[0x80])),
+        Err(CodecError::Decode(_))
+    ));
+    // A 3-channel stream must decode opaque; alpha data is malformed.
+    assert!(matches!(
+        decode_qoi(&stream(1, 1, 3, 0, &[0xFF, 1, 2, 3, 128])),
         Err(CodecError::Decode(_))
     ));
     // Missing end marker, and extra opcode bytes before the marker.

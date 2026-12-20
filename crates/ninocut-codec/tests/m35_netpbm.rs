@@ -395,7 +395,6 @@ fn netpbm_rejects_malformed_truncated_trailing_unsupported_and_limits() {
         "P7\nWIDTH 1\nHEIGHT 1\nDEPTH 1\nMAXVAL 255\nTUPLTYPE GRAYSCALE\nENDHDR\n",
         "P7\nWIDTH 1\nHEIGHT 1\nDEPTH 1\nMAXVAL 255\nTUPLTYPE GRAYSCALE\nENDHDR\n\x00\x00",
         "P7\nWIDTH 1\nHEIGHT 1\nDEPTH 1\nMAXVAL 10\nTUPLTYPE GRAYSCALE\nENDHDR\n\x0b",
-        "P7\nWIDTH 1\nHEIGHT 1\nDEPTH 1\nMAXVAL 255\nTUPLTYPE GRAYSCALE EXTRA\nENDHDR\n\x00",
     ] {
         assert!(
             matches!(decode_netpbm(header.as_bytes()), Err(CodecError::Decode(_))),
@@ -406,6 +405,7 @@ fn netpbm_rejects_malformed_truncated_trailing_unsupported_and_limits() {
         "P7\nWIDTH 1\nHEIGHT 1\nDEPTH 3\nMAXVAL 255\nTUPLTYPE CMY\nENDHDR\n\x00\x00\x00",
         "P7\nWIDTH 1\nHEIGHT 1\nDEPTH 1\nMAXVAL 256\nTUPLTYPE GRAYSCALE\nENDHDR\n\x00",
         "P7\nWIDTH 1\nHEIGHT 1\nDEPTH 5\nMAXVAL 255\nENDHDR\n",
+        "P7\nWIDTH 1\nHEIGHT 1\nDEPTH 1\nMAXVAL 255\nTUPLTYPE GRAYSCALE EXTRA\nENDHDR\n\x00",
     ];
     for pam in unsupported_pam {
         assert!(

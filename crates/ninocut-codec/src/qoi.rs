@@ -237,6 +237,15 @@ pub fn decode_qoi(bytes: &[u8]) -> Result<Frame, CodecError> {
         index[qoi_hash(pixel)] = pixel;
         decoded += run;
     }
+    if header.channels == 3
+        && rgba
+            .chunks_exact(4)
+            .any(|decoded_pixel| decoded_pixel[3] != 255)
+    {
+        return Err(CodecError::Decode(
+            "QOI 3-channel stream contains non-opaque alpha".to_string(),
+        ));
+    }
     let remaining = bytes
         .get(position..)
         .ok_or_else(|| CodecError::Decode("truncated QOI end marker".to_string()))?;

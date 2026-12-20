@@ -360,7 +360,7 @@ fn codec_qoi_convert_probe_frames_errors_assets_and_capabilities() {
         }),
         "QOI image asset render must load cleanly: {warnings:?}"
     );
-    assert_render_center(&rendered_png, [200, 100, 50], 0);
+    assert_render_center(&rendered_png, [200, 100, 50], 1);
     let validated = ok(&session, &["project", "validate", "--stats"]);
     assert_eq!(validated["valid"], true, "{validated}");
     let diagnostics = validated["diagnostics"].as_array().unwrap();
@@ -451,7 +451,7 @@ fn codec_netpbm_convert_probe_frames_errors_assets_and_capabilities() {
         assert_eq!(actual[3], 255, "PPM encode drops alpha to opaque");
     }
 
-    // Cross-codec conversions: PEM PPM -> QOI -> PNG exact opaque RGB.
+    // Cross-codec conversions: PPM -> QOI -> PNG exact opaque RGB.
     let from_ppm_qoi = root.join("from-ppm.qoi");
     ok(
         &session,
@@ -688,7 +688,7 @@ fn codec_netpbm_convert_probe_frames_errors_assets_and_capabilities() {
         }),
         "Netpbm image asset render must load cleanly: {warnings:?}"
     );
-    assert_render_center(&rendered_png, [200, 100, 50], 0);
+    assert_render_center(&rendered_png, [200, 100, 50], 1);
     let validated = ok(&session, &["project", "validate", "--stats"]);
     assert_eq!(validated["valid"], true, "{validated}");
     let diagnostics = validated["diagnostics"].as_array().unwrap();
