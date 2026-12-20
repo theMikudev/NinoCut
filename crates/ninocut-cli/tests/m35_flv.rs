@@ -112,7 +112,7 @@ fn assert_flv_file(path: &Path) -> Vec<u8> {
     assert!(bytes.len() >= 13, "flv header must be at least 13 bytes");
     assert_eq!(&bytes[0..3], b"FLV");
     assert_eq!(bytes[3], 1);
-    assert_ne!(bytes[4] & !(0x01 | 0x04), 0x00);
+    assert_eq!(bytes[4] & 0xFA, 0);
     assert_eq!(u32::from_be_bytes([bytes[5], bytes[6], bytes[7], bytes[8]]), 9);
     assert_eq!(u32::from_be_bytes([bytes[9], bytes[10], bytes[11], bytes[12]]), 0);
     assert!(bytes.len() > 13);
