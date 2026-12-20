@@ -98,8 +98,8 @@ let scene = ninocut_3d::import("model.glb")?;
   sampling/asset wiring is wrong. `inspect --frame N --values` shows sampled
   animation channels for the scene node; `node query --kind mesh3d --frame N`
   reports bounds/effective state.
-- Render formats (M24-M26): extension selects output — `.mp4` (H.264/AAC or
-  PCM), `.png` (one frame), `.jpg`/`.jpeg` (one JPEG still frame, silent),
+- Render formats (M24-M26): extension selects output - `.mp4` (H.264/AAC or
+  PCM, HEVC with `--video-codec hevc`, or AV1 with `--video-codec av1` plus AAC-LC/HE-AAC), `.png` (one frame), `.jpg`/`.jpeg` (one JPEG still frame, silent),
   `.webm` (VP9/Opus default or AV1 with `--video-codec av1`, or silent), `.gif` (animated, silent),
   `.webp` (single-frame lossless, silent). `--split N` (2-32) works for all
   formats (single-frame PNG/JPEG/WebP fail typed frame-count error);

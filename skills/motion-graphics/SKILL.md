@@ -308,7 +308,8 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
   frame after finite loops, and include frames/timing in the asset cache hash.
   MP3/FLAC/Ogg Opus/Vorbis/FLAC are audio assets for timeline mixing and `audio
   analyze`.
-- Render formats: `.mp4` (H.264/AAC or PCM), `.png` (one frame), `.jpg`/
+- Render formats: `.mp4` (H.264/AAC or PCM, HEVC with `--video-codec hevc`,
+  or AV1 with `--video-codec av1` plus AAC-LC/HE-AAC), `.png` (one frame), `.jpg`/
   `.jpeg` (one JPEG still frame, silent; `--video-quality` controls JPEG
   quality when given, otherwise resolved encoding default/preset, default 85),
   `.webm` (VP9/Opus default or AV1 with `--video-codec av1`, or silent), `.gif` (animated, loop infinite, silent),

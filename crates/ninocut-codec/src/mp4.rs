@@ -77,6 +77,7 @@ pub fn encode_mjpeg_mp4(
         fps_denominator,
         &audio_samples,
         audio_duration,
+        Mp4VideoBrand::IsoMp41,
         |duration, sizes, offsets| {
             build_video_trak(
                 frames.len(),
@@ -148,6 +149,7 @@ pub fn encode_h264_mp4(
         fps_denominator,
         &audio_samples,
         audio_duration,
+        Mp4VideoBrand::IsoMp41,
         |duration, sizes, offsets| {
             build_video_trak(
                 frames.len(),
@@ -284,6 +286,7 @@ fn encode_h264_aac_mp4_inner(
         fps_denominator,
         &encoded_audio.packets,
         audio_duration,
+        Mp4VideoBrand::IsoMp41,
         |duration, sizes, offsets| {
             build_video_trak(
                 frames.len(),
@@ -715,6 +718,7 @@ pub fn encode_h264_heaac_mp4(
         fps_denominator,
         &encoded_audio.packets,
         audio_duration,
+        Mp4VideoBrand::IsoMp41,
         |duration, sizes, offsets| {
             build_video_trak(
                 frames.len(),
@@ -780,6 +784,7 @@ pub fn encode_hevc_mp4(
         fps_denominator,
         &audio_samples,
         audio_duration,
+        Mp4VideoBrand::IsoMp41,
         |duration, sizes, offsets| {
             build_video_trak(
                 frames.len(),
@@ -924,6 +929,7 @@ fn encode_hevc_aac_mp4_inner(
         fps_denominator,
         &encoded_audio.packets,
         audio_duration,
+        Mp4VideoBrand::IsoMp41,
         |duration, sizes, offsets| {
             build_video_trak(
                 frames.len(),
@@ -1003,6 +1009,7 @@ pub fn encode_hevc_heaac_mp4(
         fps_denominator,
         &encoded_audio.packets,
         audio_duration,
+        Mp4VideoBrand::IsoMp41,
         |duration, sizes, offsets| {
             build_video_trak(
                 frames.len(),
@@ -1021,6 +1028,664 @@ pub fn encode_hevc_heaac_mp4(
             build_aac_audio_trak(&encoded_audio, sizes, offsets, duration, &audio_stsd, 2)
         },
     )
+}
+
+/// Encode RGBA frames as an AV1/PCM16 MP4 using the native pure-Rust AV1
+/// encoder.
+///
+/// Video is encoded as 8-bit 4:2:0 Main-profile AV1 into an 'av01' sample
+/// entry with out-of-band 'av1C' derived from the encoded sequence header and
+/// a BT.709 limited-range 'colr' (nclx) box; each sample is one raw OBU access
+/// unit. Optional audio uses 'sowt' PCM16. Output is deterministic.
+pub fn encode_av1_mp4(
+    frames: &[Frame],
+    fps_numerator: u32,
+    fps_denominator: u32,
+    quality: u8,
+    audio: Option<&AudioBuffer>,
+) -> Result<Vec<u8>, CodecError> {
+    if frames.is_empty() {
+        return Err(CodecError::InvalidFrame(
+            "an AV1 MP4 needs at least one frame".to_string(),
+        ));
+    }
+    let width = frames[0].width();
+    let height = frames[0].height();
+    let width_u16 = u16::try_from(width)
+        .map_err(|_| CodecError::Unsupported("MP4 width exceeds 65535".to_string()))?;
+    let height_u16 = u16::try_from(height)
+        .map_err(|_| CodecError::Unsupported("MP4 height exceeds 65535".to_string()))?;
+    if width == 0 || height == 0 {
+        return Err(CodecError::InvalidFrame("MP4 frame is empty".to_string()));
+    }
+    validate_mp4_audio_rate(audio)?;
+    let encoded = crate::av1::encode_av1_video(frames, fps_numerator, fps_denominator, quality)?;
+    let av1c = av1c_box(&encoded.sequence);
+    let stsd = av1_stsd(width_u16, height_u16, &av1c);
+    let sync_samples = av1_sync_samples(&encoded);
+    let (audio_samples, audio_duration) = pcm_audio_payload(audio);
+    let audio_sample_count = audio.map_or(0usize, |audio| {
+        audio.samples().len() / usize::from(audio.channels())
+    });
+    assemble_mp4(
+        &encoded.packets,
+        fps_numerator,
+        fps_denominator,
+        &audio_samples,
+        audio_duration,
+        Mp4VideoBrand::IsoMp42,
+        |duration, sizes, offsets| {
+            build_video_trak(
+                frames.len(),
+                fps_numerator,
+                fps_denominator,
+                duration,
+                width,
+                height,
+                &stsd,
+                sizes,
+                offsets,
+                Some(&sync_samples),
+            )
+        },
+        |sizes, offsets, duration| {
+            let audio = audio.ok_or_else(|| {
+                CodecError::Encode("missing PCM audio for MP4 muxing".to_string())
+            })?;
+            let size = *sizes.first().ok_or_else(|| {
+                CodecError::Encode("missing PCM audio sample for MP4 muxing".to_string())
+            })?;
+            let offset = *offsets.first().ok_or_else(|| {
+                CodecError::Encode("missing PCM audio offset for MP4 muxing".to_string())
+            })?;
+            build_audio_trak(audio, size as usize, audio_sample_count, offset, duration)
+        },
+    )
+}
+
+/// Encode RGBA frames as AV1 video with AAC-LC audio in a native MP4.
+pub fn encode_av1_aac_mp4(
+    frames: &[Frame],
+    fps_numerator: u32,
+    fps_denominator: u32,
+    quality: u8,
+    audio: &AudioBuffer,
+) -> Result<Vec<u8>, CodecError> {
+    encode_av1_aac_mp4_inner(
+        frames,
+        fps_numerator,
+        fps_denominator,
+        quality,
+        audio,
+        None,
+    )
+}
+
+/// Encode RGBA frames as AV1 video with AAC-LC audio at an explicit bitrate
+/// in bits per second (16..=192 kbps). Video quality uses the same 1..=100
+/// mapping as [`encode_av1_aac_mp4`].
+pub fn encode_av1_aac_mp4_with_bitrate(
+    frames: &[Frame],
+    fps_numerator: u32,
+    fps_denominator: u32,
+    quality: u8,
+    audio: &AudioBuffer,
+    bitrate_bps: u32,
+) -> Result<Vec<u8>, CodecError> {
+    encode_av1_aac_mp4_inner(
+        frames,
+        fps_numerator,
+        fps_denominator,
+        quality,
+        audio,
+        Some(bitrate_bps),
+    )
+}
+
+fn encode_av1_aac_mp4_inner(
+    frames: &[Frame],
+    fps_numerator: u32,
+    fps_denominator: u32,
+    quality: u8,
+    audio: &AudioBuffer,
+    bitrate_bps: Option<u32>,
+) -> Result<Vec<u8>, CodecError> {
+    if let Some(bitrate_bps) = bitrate_bps {
+        if !(16_000..=192_000).contains(&bitrate_bps) {
+            return Err(CodecError::Encode(
+                "AAC bitrate must be between 16 and 192 kbps".to_string(),
+            ));
+        }
+    }
+    if frames.is_empty() {
+        return Err(CodecError::InvalidFrame(
+            "an AV1 MP4 needs at least one frame".to_string(),
+        ));
+    }
+    let width = frames[0].width();
+    let height = frames[0].height();
+    let width_u16 = u16::try_from(width)
+        .map_err(|_| CodecError::Unsupported("MP4 width exceeds 65535".to_string()))?;
+    let height_u16 = u16::try_from(height)
+        .map_err(|_| CodecError::Unsupported("MP4 height exceeds 65535".to_string()))?;
+    if width == 0 || height == 0 {
+        return Err(CodecError::InvalidFrame("MP4 frame is empty".to_string()));
+    }
+    if audio.sample_rate() > 65_535 {
+        return Err(CodecError::Unsupported(
+            "MP4 AAC sample rate must be <= 65535".to_string(),
+        ));
+    }
+    let encoded_video =
+        crate::av1::encode_av1_video(frames, fps_numerator, fps_denominator, quality)?;
+    let encoded_audio = match bitrate_bps {
+        Some(bitrate_bps) => crate::aac::encode_aac_with_bitrate(audio, bitrate_bps)?,
+        None => crate::aac::encode_aac(audio, quality)?,
+    };
+    let av1c = av1c_box(&encoded_video.sequence);
+    let video_stsd = av1_stsd(width_u16, height_u16, &av1c);
+    let esds = full_box(
+        b"esds",
+        0,
+        0,
+        &crate::aac::build_esds(
+            &encoded_audio.audio_specific_config,
+            encoded_audio.bitrate,
+        ),
+    );
+    let audio_stsd = audio_stsd_aac(
+        encoded_audio.sample_rate,
+        encoded_audio.channels,
+        &esds,
+    );
+    let input_frames = audio.samples().len() / usize::from(audio.channels());
+    let audio_duration = (input_frames as u64)
+        .saturating_mul(u64::from(MOVIE_TIMESCALE))
+        / u64::from(audio.sample_rate());
+    let sync_samples = av1_sync_samples(&encoded_video);
+    assemble_mp4(
+        &encoded_video.packets,
+        fps_numerator,
+        fps_denominator,
+        &encoded_audio.packets,
+        audio_duration,
+        Mp4VideoBrand::IsoMp42,
+        |duration, sizes, offsets| {
+            build_video_trak(
+                frames.len(),
+                fps_numerator,
+                fps_denominator,
+                duration,
+                width,
+                height,
+                &video_stsd,
+                sizes,
+                offsets,
+                Some(&sync_samples),
+            )
+        },
+        |sizes, offsets, duration| {
+            build_aac_audio_trak(&encoded_audio, sizes, offsets, duration, &audio_stsd, 2)
+        },
+    )
+}
+
+/// Encode RGBA frames as AV1 video with HE-AAC v1 audio in a native MP4.
+///
+/// Video uses the same AV1 encoder as [`encode_av1_mp4`] (quality 1..=100).
+/// Audio uses the same HE-AAC v1 path and constraints as
+/// [`encode_h264_heaac_mp4`].
+pub fn encode_av1_heaac_mp4(
+    frames: &[Frame],
+    fps_numerator: u32,
+    fps_denominator: u32,
+    quality: u8,
+    audio: &AudioBuffer,
+    bitrate_kbps: u32,
+) -> Result<Vec<u8>, CodecError> {
+    if frames.is_empty() {
+        return Err(CodecError::InvalidFrame(
+            "an AV1 MP4 needs at least one frame".to_string(),
+        ));
+    }
+    let width = frames[0].width();
+    let height = frames[0].height();
+    let width_u16 = u16::try_from(width)
+        .map_err(|_| CodecError::Unsupported("MP4 width exceeds 65535".to_string()))?;
+    let height_u16 = u16::try_from(height)
+        .map_err(|_| CodecError::Unsupported("MP4 height exceeds 65535".to_string()))?;
+    if width == 0 || height == 0 {
+        return Err(CodecError::InvalidFrame("MP4 frame is empty".to_string()));
+    }
+    let encoded_video =
+        crate::av1::encode_av1_video(frames, fps_numerator, fps_denominator, quality)?;
+    let encoded_audio = crate::aac::encode_heaac_packets(audio, bitrate_kbps)?;
+    let av1c = av1c_box(&encoded_video.sequence);
+    let video_stsd = av1_stsd(width_u16, height_u16, &av1c);
+    let esds = full_box(
+        b"esds",
+        0,
+        0,
+        &crate::aac::build_esds(&encoded_audio.audio_specific_config, encoded_audio.bitrate),
+    );
+    let stsd_rate = if encoded_audio.sample_rate <= 65_535 {
+        encoded_audio.sample_rate
+    } else {
+        encoded_audio.core_sample_rate
+    };
+    let audio_stsd = audio_stsd_aac(stsd_rate, encoded_audio.channels, &esds);
+    let audio_duration = heaac_audio_duration_ms(
+        encoded_audio.packets.len(),
+        encoded_audio.samples_per_packet,
+        encoded_audio.sample_rate,
+    )?;
+    let sync_samples = av1_sync_samples(&encoded_video);
+    assemble_mp4(
+        &encoded_video.packets,
+        fps_numerator,
+        fps_denominator,
+        &encoded_audio.packets,
+        audio_duration,
+        Mp4VideoBrand::IsoMp42,
+        |duration, sizes, offsets| {
+            build_video_trak(
+                frames.len(),
+                fps_numerator,
+                fps_denominator,
+                duration,
+                width,
+                height,
+                &video_stsd,
+                sizes,
+                offsets,
+                Some(&sync_samples),
+            )
+        },
+        |sizes, offsets, duration| {
+            build_aac_audio_trak(&encoded_audio, sizes, offsets, duration, &audio_stsd, 2)
+        },
+    )
+}
+
+/// Parsed `colr` nclx metadata from an AV1 MP4 sample entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Av1Mp4Colr {
+    pub primaries: u16,
+    pub transfer: u16,
+    pub matrix: u16,
+    pub full_range: bool,
+}
+
+/// Parsed AV1 configuration extracted from an MP4 `av01` sample entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Av1Mp4Config {
+    pub profile: u8,
+    pub level_idx_0: u8,
+    pub tier_0: u8,
+    pub high_bitdepth: bool,
+    pub twelve_bit: bool,
+    pub monochrome: bool,
+    pub subsampling_x: bool,
+    pub subsampling_y: bool,
+    pub chroma_sample_position: u8,
+    pub config_obus: Vec<u8>,
+    pub colr: Option<Av1Mp4Colr>,
+    /// Raw `av1C` box payload bytes.
+    pub raw: Vec<u8>,
+}
+
+const MAX_MP4_AV1_CONFIG_BYTES: usize = 16 * 1024 * 1024;
+
+struct ParsedAv1Config {
+    config: Av1Mp4Config,
+    has_sequence_header: bool,
+}
+
+fn av1_sync_samples(video: &crate::av1::Av1EncodedVideo) -> Vec<u32> {
+    video
+        .keyframes
+        .iter()
+        .enumerate()
+        .filter(|(_, keyframe)| **keyframe)
+        .map(|(index, _)| u32::try_from(index + 1).unwrap_or(u32::MAX))
+        .collect()
+}
+
+fn av1c_box(sequence: &crate::av1::Av1SequenceInfo) -> Vec<u8> {
+    mp4_box(b"av1C", &sequence.av1c_record())
+}
+
+fn av1_colr_box() -> Vec<u8> {
+    let mut payload = Vec::with_capacity(11);
+    payload.extend_from_slice(b"nclx");
+    put_u16(&mut payload, 1);
+    put_u16(&mut payload, 1);
+    put_u16(&mut payload, 1);
+    payload.push(0);
+    mp4_box(b"colr", &payload)
+}
+
+fn av1_stsd(width: u16, height: u16, av1c: &[u8]) -> Vec<u8> {
+    let mut extra = Vec::new();
+    extra.extend_from_slice(av1c);
+    extra.extend_from_slice(&av1_colr_box());
+    let entry = video_sample_entry(width, height, b"av01", b"AV01", &extra);
+    let mut payload = Vec::new();
+    put_u32(&mut payload, 1);
+    payload.extend_from_slice(&entry);
+    full_box(b"stsd", 0, 0, &payload)
+}
+
+fn parse_av1_colr_payload(payload: &[u8]) -> Result<Option<Av1Mp4Colr>, CodecError> {
+    if payload.len() < 4 {
+        return Err(CodecError::Decode("truncated MP4 colr box".to_string()));
+    }
+    let kind = &payload[..4];
+    if kind == b"nclx" {
+        if payload.len() != 11 {
+            return Err(CodecError::Decode(
+                "invalid MP4 colr nclx box length".to_string(),
+            ));
+        }
+        let primaries = u16::from_be_bytes([payload[4], payload[5]]);
+        let transfer = u16::from_be_bytes([payload[6], payload[7]]);
+        let matrix = u16::from_be_bytes([payload[8], payload[9]]);
+        if payload[10] & 0x7F != 0 {
+            return Err(CodecError::Decode(
+                "MP4 colr nclx reserved bits are not zero".to_string(),
+            ));
+        }
+        let full_range = payload[10] & 0x80 != 0;
+        if !matches!(primaries, 1 | 2 | 5 | 6) {
+            return Err(CodecError::Unsupported(format!(
+                "MP4 AV1 colour primaries {primaries} are not supported (only SDR BT.709/BT.601)"
+            )));
+        }
+        if !matches!(transfer, 1 | 2 | 5 | 6 | 13) {
+            return Err(CodecError::Unsupported(format!(
+                "MP4 AV1 transfer characteristics {transfer} are not supported (only SDR BT.709/BT.601/sRGB)"
+            )));
+        }
+        if !matches!(matrix, 1 | 2) {
+            return Err(CodecError::Unsupported(format!(
+                "MP4 AV1 matrix coefficients {matrix} are not supported (only BT.709)"
+            )));
+        }
+        if full_range {
+            return Err(CodecError::Unsupported(
+                "full-range AV1 MP4 video is not supported (only limited range)".to_string(),
+            ));
+        }
+        Ok(Some(Av1Mp4Colr {
+            primaries,
+            transfer,
+            matrix,
+            full_range,
+        }))
+    } else if kind == b"prof" || kind == b"rICC" {
+        Ok(None)
+    } else {
+        Err(CodecError::Unsupported(format!(
+            "MP4 colr colour type '{}' is not supported",
+            String::from_utf8_lossy(kind)
+        )))
+    }
+}
+
+fn validate_av1_sequence_header(
+    sequence: &crate::av1::Av1SequenceInfo,
+    config: &Av1Mp4Config,
+    width: u32,
+    height: u32,
+) -> Result<(), CodecError> {
+    if sequence.profile != config.profile
+        || sequence.level_idx_0 != config.level_idx_0
+        || sequence.tier_0 != config.tier_0
+        || sequence.high_bitdepth != config.high_bitdepth
+        || sequence.twelve_bit != config.twelve_bit
+        || sequence.monochrome != config.monochrome
+        || sequence.subsampling_x != config.subsampling_x
+        || sequence.subsampling_y != config.subsampling_y
+        || sequence.chroma_sample_position != config.chroma_sample_position
+    {
+        return Err(CodecError::Decode(
+            "MP4 av1C configOBUs sequence header disagrees with av1C fields".to_string(),
+        ));
+    }
+    if sequence.width > crate::ivf::MAX_DIMENSION || sequence.height > crate::ivf::MAX_DIMENSION {
+        return Err(CodecError::Unsupported(
+            "MP4 AV1 sequence dimensions exceed the 16384 pixel limit".to_string(),
+        ));
+    }
+    let pixels = u64::from(sequence.width)
+        .checked_mul(u64::from(sequence.height))
+        .ok_or_else(|| CodecError::Unsupported("MP4 AV1 sequence dimensions overflow".to_string()))?;
+    if pixels > crate::ivf::MAX_PIXELS {
+        return Err(CodecError::Unsupported(format!(
+            "MP4 AV1 sequence frame exceeds the {} pixel budget",
+            crate::ivf::MAX_PIXELS
+        )));
+    }
+    if sequence.width < width || sequence.height < height {
+        return Err(CodecError::Decode(
+            "MP4 AV1 sequence dimensions are smaller than the track dimensions".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_av1_mp4_config(
+    config: &Av1Mp4Config,
+    width: u32,
+    height: u32,
+) -> Result<bool, CodecError> {
+    if config.high_bitdepth || config.twelve_bit {
+        let bit_depth = if config.twelve_bit { 12 } else { 10 };
+        return Err(CodecError::Unsupported(format!(
+            "MP4 AV1 {bit_depth}-bit video is not supported (only 8-bit)"
+        )));
+    }
+    if config.profile != 0 {
+        return Err(CodecError::Unsupported(format!(
+            "MP4 AV1 profile {} is not supported (only Main profile 0 8-bit 4:2:0)",
+            config.profile
+        )));
+    }
+    if config.monochrome {
+        return Err(CodecError::Unsupported(
+            "monochrome AV1 video in MP4 is not supported".to_string(),
+        ));
+    }
+    if !config.subsampling_x || !config.subsampling_y {
+        return Err(CodecError::Unsupported(
+            "MP4 AV1 chroma subsampling other than 4:2:0 is not supported".to_string(),
+        ));
+    }
+    if config.chroma_sample_position > 2 {
+        return Err(CodecError::Decode(
+            "MP4 av1C chroma_sample_position is reserved".to_string(),
+        ));
+    }
+    if (24..=30).contains(&config.level_idx_0) {
+        return Err(CodecError::Decode(format!(
+            "MP4 av1C seq_level_idx_0 {} is reserved",
+            config.level_idx_0
+        )));
+    }
+    if config.tier_0 != 0 && config.level_idx_0 <= 7 {
+        return Err(CodecError::Decode(
+            "MP4 av1C seq_tier_0 must be zero for levels below 4.0".to_string(),
+        ));
+    }
+    let mut has_sequence_header = false;
+    if !config.config_obus.is_empty() {
+        if let Some(sequence_payload) = crate::av1::validate_config_obus(&config.config_obus)? {
+            has_sequence_header = true;
+            let sequence = crate::av1::parse_sequence_header(sequence_payload).ok_or_else(|| {
+                CodecError::Decode(
+                    "MP4 av1C configOBUs contain an invalid AV1 sequence header".to_string(),
+                )
+            })?;
+            validate_av1_sequence_header(&sequence, config, width, height)?;
+        }
+    }
+    Ok(has_sequence_header)
+}
+
+fn av1_mp4_config(
+    bytes: &[u8],
+    entry_start: usize,
+    entry_end: usize,
+    width: u32,
+    height: u32,
+) -> Result<ParsedAv1Config, CodecError> {
+    if width == 0 || height == 0 {
+        return Err(CodecError::Decode(
+            "MP4 AV1 dimensions must be positive".to_string(),
+        ));
+    }
+    if width > crate::ivf::MAX_DIMENSION || height > crate::ivf::MAX_DIMENSION {
+        return Err(CodecError::Unsupported(
+            "MP4 AV1 dimensions exceed the 16384 pixel limit".to_string(),
+        ));
+    }
+    let pixels = u64::from(width)
+        .checked_mul(u64::from(height))
+        .ok_or_else(|| CodecError::Unsupported("MP4 AV1 dimensions overflow".to_string()))?;
+    if pixels > crate::ivf::MAX_PIXELS {
+        return Err(CodecError::Unsupported(format!(
+            "MP4 AV1 frame exceeds the {} pixel budget",
+            crate::ivf::MAX_PIXELS
+        )));
+    }
+    let header_end = entry_start
+        .checked_add(36)
+        .ok_or_else(|| CodecError::Decode("MP4 av01 sample entry overflows".to_string()))?;
+    if header_end > entry_end {
+        return Err(CodecError::Decode(
+            "short MP4 av01 sample entry".to_string(),
+        ));
+    }
+    let children_start = entry_start
+        .checked_add(86)
+        .ok_or_else(|| CodecError::Decode("MP4 av01 sample entry overflows".to_string()))?;
+    if children_start > entry_end {
+        return Err(CodecError::Decode(
+            "short MP4 av01 sample entry".to_string(),
+        ));
+    }
+    let mut av1c_payload: Option<&[u8]> = None;
+    let mut colr: Option<Av1Mp4Colr> = None;
+    let mut seen_colr = false;
+    for child in child_boxes(bytes, children_start, entry_end)? {
+        match &child.key {
+            b"sinf" => {
+                return Err(CodecError::Unsupported(
+                    "encrypted MP4 AV1 video is not supported".to_string(),
+                ));
+            }
+            b"av1C" => {
+                if av1c_payload.is_some() {
+                    return Err(CodecError::Decode(
+                        "MP4 av01 has duplicate av1C boxes".to_string(),
+                    ));
+                }
+                let payload = bytes
+                    .get(child.body_start..child.body_end)
+                    .ok_or_else(|| CodecError::Decode("truncated MP4 av1C".to_string()))?;
+                if payload.len() > MAX_MP4_AV1_CONFIG_BYTES {
+                    return Err(CodecError::Unsupported(
+                        "MP4 av1C exceeds the native configuration budget".to_string(),
+                    ));
+                }
+                av1c_payload = Some(payload);
+            }
+            b"colr" => {
+                if seen_colr {
+                    return Err(CodecError::Decode(
+                        "MP4 av01 has duplicate colr boxes".to_string(),
+                    ));
+                }
+                seen_colr = true;
+                let payload = bytes
+                    .get(child.body_start..child.body_end)
+                    .ok_or_else(|| CodecError::Decode("truncated MP4 colr box".to_string()))?;
+                colr = parse_av1_colr_payload(payload)?;
+            }
+            _ => {}
+        }
+    }
+    let payload = av1c_payload
+        .ok_or_else(|| CodecError::Decode("MP4 av01 is missing av1C".to_string()))?;
+    let record = crate::avif::Av1CConfig::parse(payload)?;
+    let config = Av1Mp4Config {
+        profile: record.profile,
+        level_idx_0: record.level_idx_0,
+        tier_0: record.tier_0,
+        high_bitdepth: record.high_bitdepth,
+        twelve_bit: record.twelve_bit,
+        monochrome: record.monochrome,
+        subsampling_x: record.subsampling_x,
+        subsampling_y: record.subsampling_y,
+        chroma_sample_position: record.chroma_sample_position,
+        config_obus: record.config_obus,
+        colr,
+        raw: payload.to_vec(),
+    };
+    let has_sequence_header = validate_av1_mp4_config(&config, width, height)?;
+    Ok(ParsedAv1Config {
+        config,
+        has_sequence_header,
+    })
+}
+
+/// Extract the AV1 `av1C` configuration from the first `av01` video track
+/// in an ISO BMFF MP4.
+pub fn extract_av1_mp4_config(bytes: &[u8]) -> Result<Av1Mp4Config, CodecError> {
+    if bytes.len() < 8 || &bytes[4..8] != b"ftyp" {
+        return Err(CodecError::Decode("not an MP4 stream".to_string()));
+    }
+    let top = child_boxes(bytes, 0, bytes.len())?;
+    let moov = top
+        .iter()
+        .copied()
+        .find(|item| &item.key == b"moov")
+        .ok_or_else(|| CodecError::Decode("MP4 has no moov box".to_string()))?;
+    for trak in child_boxes(bytes, moov.body_start, moov.body_end)? {
+        if &trak.key != b"trak" {
+            continue;
+        }
+        let mdia = required_child(bytes, trak, b"mdia", "trak")?;
+        let handler = probe_handler(bytes, mdia)?;
+        if &handler != b"vide" {
+            continue;
+        }
+        let minf = required_child(bytes, mdia, b"minf", "mdia")?;
+        let stbl = required_child(bytes, minf, b"stbl", "minf")?;
+        let (entry_start, entry_end, entry_type) = probe_sample_entry(bytes, stbl)?;
+        if &entry_type != b"av01" {
+            continue;
+        }
+        let dimensions_end = probe_offset(entry_start, 36, "video sample entry")?;
+        if dimensions_end > entry_end {
+            return Err(CodecError::Decode(
+                "short MP4 video sample entry".to_string(),
+            ));
+        }
+        let width = probe_be_u16(bytes, entry_start + 32)?;
+        let height = probe_be_u16(bytes, entry_start + 34)?;
+        let parsed = av1_mp4_config(
+            bytes,
+            entry_start,
+            entry_end,
+            u32::from(width),
+            u32::from(height),
+        )?;
+        return Ok(parsed.config);
+    }
+    Err(CodecError::Decode(
+        "MP4 contains no AV1 video track".to_string(),
+    ))
 }
 
 /// Parsed HEVC configuration extracted from an MP4 `hvcC` box.
@@ -1292,12 +1957,19 @@ fn pcm_audio_payload(audio: Option<&AudioBuffer>) -> (Vec<Vec<u8>>, u64) {
     (vec![bytes], duration)
 }
 
+#[derive(Clone, Copy)]
+enum Mp4VideoBrand {
+    IsoMp41,
+    IsoMp42,
+}
+
 fn assemble_mp4(
     video_samples: &[Vec<u8>],
     fps_numerator: u32,
     fps_denominator: u32,
     audio_samples: &[Vec<u8>],
     audio_duration: u64,
+    brand: Mp4VideoBrand,
     make_video_track: impl FnOnce(u64, &[u32], &[u32]) -> Result<Vec<u8>, CodecError>,
     make_audio_track: impl FnOnce(&[u32], &[u32], u64) -> Result<Vec<u8>, CodecError>,
 ) -> Result<Vec<u8>, CodecError> {
@@ -1321,7 +1993,10 @@ fn assemble_mp4(
             payload.extend_from_slice(b"isom");
             put_u32(&mut payload, 512);
             payload.extend_from_slice(b"isom");
-            payload.extend_from_slice(b"mp41");
+            payload.extend_from_slice(match brand {
+                Mp4VideoBrand::IsoMp41 => b"mp41",
+                Mp4VideoBrand::IsoMp42 => b"mp42",
+            });
             payload
         },
     );
@@ -2532,6 +3207,11 @@ pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
         .copied()
         .find(|item| &item.key == b"moov")
         .ok_or_else(|| CodecError::Decode("MP4 has no moov box".to_string()))?;
+    if child_box(bytes, moov, b"mvex")?.is_some() {
+        return Err(CodecError::Unsupported(
+            "fragmented MP4 (mvex) is not supported".to_string(),
+        ));
+    }
     let mvhd = required_child(bytes, moov, b"mvhd", "moov")?;
     let (movie_timescale, movie_duration) = probe_timescale_duration(bytes, mvhd, "moov")?;
     let mut info = crate::MediaInfo::empty(crate::ContainerFormat::Mp4);
@@ -2552,7 +3232,7 @@ pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
             probe_timescale_duration(bytes, mdhd, "mdia")?;
         if &handler == b"vide" {
             let (width, height) = match &entry_type[..] {
-                b"mjpg" | b"avc1" | b"hvc1" | b"hev1" => {
+                b"mjpg" | b"avc1" | b"hvc1" | b"hev1" | b"av01" => {
                     let dimensions_end = probe_offset(entry_start, 36, "video sample entry")?;
                     if dimensions_end > entry_end {
                         return Err(CodecError::Decode(
@@ -2576,11 +3256,20 @@ pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
                             u32::from(height),
                         )?;
                     }
+                    if &entry_type[..] == b"av01" {
+                        let _ = av1_mp4_config(
+                            bytes,
+                            entry_start,
+                            entry_end,
+                            u32::from(width),
+                            u32::from(height),
+                        )?;
+                    }
                     (u32::from(width), u32::from(height))
                 }
                 _ => {
                     return Err(CodecError::Unsupported(format!(
-                        "MP4 video sample entry '{}' is not supported; native decoding supports MJPEG, H.264, and HEVC",
+                        "MP4 video sample entry '{}' is not supported; native decoding supports MJPEG, H.264, HEVC, and AV1",
                         String::from_utf8_lossy(&entry_type)
                     )));
                 }
@@ -2610,6 +3299,7 @@ pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
                 let video_label = match &entry_type[..] {
                     b"mjpg" => "mjpeg",
                     b"avc1" => "h264",
+                    b"av01" => "av1",
                     _ => "hevc",
                 };
                 info.video_codec = Some(video_label.to_string());
@@ -2754,8 +3444,14 @@ pub fn decode_mjpeg_mp4(bytes: &[u8]) -> Result<(Vec<Frame>, Option<AudioBuffer>
     decode_mp4_inner(bytes, false)
 }
 
-/// Decode a NinoCut-style native MP4 (MJPEG, H.264, or HEVC video, optional
+/// Decode a NinoCut-style native MP4 (MJPEG, H.264, HEVC, or AV1 video, optional
 /// PCM16, AAC/HE-AAC, or `fLaC` FLAC wrapper-profile audio).
+///
+/// AV1 video uses `av01` sample entries with a validated `av1C` record
+/// (8-bit 4:2:0 Main profile, non-monochrome) and optional `colr` nclx SDR
+/// limited-range metadata; raw OBU samples are decoded through the existing
+/// pure-Rust rav1d adapter with av1C configOBUs prepended to the first sample
+/// when it has no in-band sequence header.
 pub fn decode_native_mp4(bytes: &[u8]) -> Result<(Vec<Frame>, Option<AudioBuffer>), CodecError> {
     decode_mp4_inner(bytes, true)
 }
@@ -2891,6 +3587,11 @@ fn decode_mp4_inner(
         .copied()
         .find(|item| &item.key == b"moov")
         .ok_or_else(|| CodecError::Decode("MP4 has no moov box".to_string()))?;
+    if child_box(bytes, moov, b"mvex")?.is_some() {
+        return Err(CodecError::Unsupported(
+            "fragmented MP4 (mvex) is not supported".to_string(),
+        ));
+    }
     let movie_timescale = box_timescale(bytes, moov, b"mvhd", "moov")?;
     let mut frames = Vec::new();
     let mut audio = None;
@@ -3233,9 +3934,141 @@ fn parse_track(
             )));
         }
         frames.extend(decoded);
+    } else if handler == b"vide" && entry_type == b"av01" {
+        if !allow_h264 {
+            return Err(CodecError::Unsupported(
+                "MP4 AV1 video requires the native MP4 decoder".to_string(),
+            ));
+        }
+        let header_end = entry_start
+            .checked_add(36)
+            .ok_or_else(|| CodecError::Decode("MP4 AV1 sample entry overflows".to_string()))?;
+        if header_end > entry_end {
+            return Err(CodecError::Decode(
+                "short MP4 AV1 sample entry".to_string(),
+            ));
+        }
+        let width = u16::from_be_bytes(
+            bytes[entry_start + 32..entry_start + 34]
+                .try_into()
+                .map_err(|_| CodecError::Decode("truncated MP4 AV1 width".to_string()))?,
+        );
+        let height = u16::from_be_bytes(
+            bytes[entry_start + 34..entry_start + 36]
+                .try_into()
+                .map_err(|_| CodecError::Decode("truncated MP4 AV1 height".to_string()))?,
+        );
+        if width == 0 || height == 0 {
+            return Err(CodecError::Decode(
+                "MP4 AV1 dimensions must be positive".to_string(),
+            ));
+        }
+        let parsed = av1_mp4_config(
+            bytes,
+            entry_start,
+            entry_end,
+            u32::from(width),
+            u32::from(height),
+        )?;
+        if ranges.len() > crate::ivf::MAX_FRAMES {
+            return Err(CodecError::Unsupported(
+                "MP4 has more than 100000 frames".to_string(),
+            ));
+        }
+        if ranges.is_empty() {
+            return Err(CodecError::Decode(
+                "MP4 AV1 track has no samples".to_string(),
+            ));
+        }
+        let sample_count = ranges.len();
+        let mut total_bitstream_bytes = 0u64;
+        let mut first_has_sequence_header = false;
+        let mut sample_slices: Vec<&[u8]> = Vec::with_capacity(sample_count);
+        for (index, (offset, size)) in ranges.iter().enumerate() {
+            let sample = sample_slice(bytes, *offset, *size, "AV1 sample")?;
+            if sample.is_empty() {
+                return Err(CodecError::Decode(
+                    "MP4 AV1 track has an empty sample".to_string(),
+                ));
+            }
+            total_bitstream_bytes = total_bitstream_bytes
+                .checked_add(sample.len() as u64)
+                .ok_or_else(|| {
+                    CodecError::Unsupported("MP4 AV1 bitstream size overflows".to_string())
+                })?;
+            if total_bitstream_bytes > MAX_MP4_BITSTREAM_BYTES {
+                return Err(CodecError::Unsupported(
+                    "MP4 AV1 bitstream exceeds the native size budget".to_string(),
+                ));
+            }
+            let obu = crate::av1::inspect_obu_stream(sample)?;
+            if obu.sequence_header_count > 1 {
+                return Err(CodecError::Decode(
+                    "MP4 AV1 sample contains multiple sequence headers".to_string(),
+                ));
+            }
+            if let Some(sequence_payload) = obu.sequence_header {
+                let sequence =
+                    crate::av1::parse_sequence_header(sequence_payload).ok_or_else(|| {
+                        CodecError::Decode(
+                            "MP4 AV1 sample contains an invalid AV1 sequence header".to_string(),
+                        )
+                    })?;
+                validate_av1_sequence_header(
+                    &sequence,
+                    &parsed.config,
+                    u32::from(width),
+                    u32::from(height),
+                )?;
+                if index == 0 {
+                    first_has_sequence_header = true;
+                }
+            }
+            sample_slices.push(sample);
+        }
+        let config_obus_present = !parsed.config.config_obus.is_empty();
+        if config_obus_present {
+            total_bitstream_bytes = total_bitstream_bytes
+                .checked_add(parsed.config.config_obus.len() as u64)
+                .ok_or_else(|| {
+                    CodecError::Unsupported("MP4 AV1 bitstream size overflows".to_string())
+                })?;
+            if total_bitstream_bytes > MAX_MP4_BITSTREAM_BYTES {
+                return Err(CodecError::Unsupported(
+                    "MP4 AV1 bitstream exceeds the native size budget".to_string(),
+                ));
+            }
+        }
+        if !parsed.has_sequence_header && !first_has_sequence_header {
+            return Err(CodecError::Decode(
+                "MP4 AV1 track has no sequence header in av1C configOBUs or the first sample"
+                    .to_string(),
+            ));
+        }
+        let mut first_with_config = Vec::new();
+        if config_obus_present && !first_has_sequence_header {
+            first_with_config.reserve(
+                parsed.config.config_obus.len() + sample_slices[0].len(),
+            );
+            first_with_config.extend_from_slice(&parsed.config.config_obus);
+            first_with_config.extend_from_slice(sample_slices[0]);
+            sample_slices[0] = first_with_config.as_slice();
+        }
+        let decoded = crate::av1::decode_av1_packets(
+            &sample_slices,
+            u32::from(width),
+            u32::from(height),
+        )?;
+        if decoded.len() != sample_count {
+            return Err(CodecError::Decode(format!(
+                "MP4 AV1 decoded {} picture(s) from {sample_count} sample(s)",
+                decoded.len()
+            )));
+        }
+        frames.extend(decoded);
     } else if handler == b"vide" {
         return Err(CodecError::Unsupported(format!(
-            "MP4 video sample entry '{}' is not supported; native decoding supports MJPEG, H.264, and HEVC",
+            "MP4 video sample entry '{}' is not supported; native decoding supports MJPEG, H.264, HEVC, and AV1",
             String::from_utf8_lossy(entry_type)
         )));
     } else if handler == b"soun" {
@@ -3959,5 +4792,419 @@ mod tests {
                 .code(),
             "unsupported"
         );
+    }
+
+    fn split_sequence_header_obus(data: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let mut position = 0usize;
+        let mut sequence = Vec::new();
+        let mut rest = Vec::new();
+        while position < data.len() {
+            let start = position;
+            let header = data[position];
+            position += 1;
+            let obu_type = (header >> 3) & 0x0F;
+            let extension = (header >> 2) & 1;
+            if extension != 0 {
+                position += 1;
+            }
+            let has_size_field = (header >> 1) & 1;
+            if has_size_field != 0 {
+                let mut payload_len = 0usize;
+                let mut shift = 0u32;
+                loop {
+                    let byte = data[position];
+                    position += 1;
+                    payload_len |= usize::from(byte & 0x7F) << shift;
+                    if byte & 0x80 == 0 {
+                        break;
+                    }
+                    shift += 7;
+                }
+                position += payload_len;
+            } else {
+                position = data.len();
+            }
+            if obu_type == 1 {
+                sequence.extend_from_slice(&data[start..position]);
+            } else {
+                rest.extend_from_slice(&data[start..position]);
+            }
+        }
+        (sequence, rest)
+    }
+
+    fn build_custom_av1_mp4(
+        packets: &[Vec<u8>],
+        fps_numerator: u32,
+        fps_denominator: u32,
+        width: u16,
+        height: u16,
+        children: &[(&[u8; 4], Vec<u8>)],
+    ) -> Vec<u8> {
+        let mut extra = Vec::new();
+        for (kind, payload) in children {
+            extra.extend_from_slice(&super::mp4_box(kind, payload));
+        }
+        let entry = super::video_sample_entry(width, height, b"av01", b"AV01", &extra);
+        let mut stsd_payload = Vec::new();
+        super::put_u32(&mut stsd_payload, 1);
+        stsd_payload.extend_from_slice(&entry);
+        let stsd = super::full_box(b"stsd", 0, 0, &stsd_payload);
+        super::assemble_mp4(
+            packets,
+            fps_numerator,
+            fps_denominator,
+            &[],
+            0,
+            super::Mp4VideoBrand::IsoMp42,
+            |duration, sizes, offsets| {
+                super::build_video_trak(
+                    packets.len(),
+                    fps_numerator,
+                    fps_denominator,
+                    duration,
+                    u32::from(width),
+                    u32::from(height),
+                    &stsd,
+                    sizes,
+                    offsets,
+                    None,
+                )
+            },
+            |_, _, _| Err(crate::CodecError::Encode("unexpected audio track".to_string())),
+        )
+        .unwrap()
+    }
+
+    fn av1_test_frames() -> Vec<Frame> {
+        let mut frames = Vec::new();
+        for phase in 0..3u8 {
+            let mut rgba = Vec::new();
+            for y in 0..9u32 {
+                for x in 0..17u32 {
+                    rgba.extend_from_slice(&[
+                        (x * 14).wrapping_add(u32::from(phase) * 40) as u8,
+                        (y * 26).wrapping_add(u32::from(phase) * 12) as u8,
+                        if (x + y + u32::from(phase)) % 2 == 0 { 190 } else { 60 },
+                        255,
+                    ]);
+                }
+            }
+            frames.push(Frame::new(17, 9, rgba).unwrap());
+        }
+        frames
+    }
+
+    fn nclx_payload(primaries: u16, transfer: u16, matrix: u16, full_range: bool) -> Vec<u8> {
+        let mut payload = b"nclx".to_vec();
+        payload.extend_from_slice(&primaries.to_be_bytes());
+        payload.extend_from_slice(&transfer.to_be_bytes());
+        payload.extend_from_slice(&matrix.to_be_bytes());
+        payload.push(if full_range { 0x80 } else { 0 });
+        payload
+    }
+
+    #[test]
+    fn av1_mp4_config_obus_prepending_and_colr_validation() {
+        let frames = av1_test_frames();
+        let video = crate::av1::encode_av1_video(&frames, 24, 1, 80).unwrap();
+        let record = video.sequence.av1c_record();
+        let (sequence_obu, first_without_sequence) =
+            split_sequence_header_obus(&video.packets[0]);
+        assert!(!sequence_obu.is_empty());
+        assert_ne!(first_without_sequence, video.packets[0]);
+        let mut packets = video.packets.clone();
+        packets[0] = first_without_sequence;
+        let mut av1c_with_config = record.to_vec();
+        av1c_with_config.extend_from_slice(&sequence_obu);
+        let colr = nclx_payload(1, 1, 1, false);
+        let bytes = build_custom_av1_mp4(
+            &packets,
+            24,
+            1,
+            17,
+            9,
+            &[
+                (b"av1C", av1c_with_config.clone()),
+                (b"colr", colr.clone()),
+            ],
+        );
+        let (decoded, audio) = crate::decode_native_mp4(&bytes).expect("decode configOBU AV1 MP4");
+        assert!(audio.is_none());
+        assert_eq!(decoded.len(), 3);
+        assert_eq!((decoded[0].width(), decoded[0].height()), (17, 9));
+        let info = crate::probe_media(&bytes).unwrap();
+        assert_eq!(info.video_codec.as_deref(), Some("av1"));
+        let config = super::extract_av1_mp4_config(&bytes).unwrap();
+        assert_eq!(config.config_obus, sequence_obu);
+        assert_eq!(config.raw, av1c_with_config);
+        assert_eq!(
+            config.colr,
+            Some(super::Av1Mp4Colr {
+                primaries: 1,
+                transfer: 1,
+                matrix: 1,
+                full_range: false,
+            })
+        );
+
+        // ICC/colour-profile passthrough is accepted and ignored.
+        let icc = build_custom_av1_mp4(
+            &packets,
+            24,
+            1,
+            17,
+            9,
+            &[
+                (b"av1C", av1c_with_config.clone()),
+                (b"colr", b"profICC-data".to_vec()),
+            ],
+        );
+        let config_icc = super::extract_av1_mp4_config(&icc).unwrap();
+        assert!(config_icc.colr.is_none());
+        assert!(crate::decode_native_mp4(&icc).is_ok());
+
+        // HDR and full-range nclx metadata are rejected.
+        for payload in [
+            nclx_payload(9, 16, 1, false),
+            nclx_payload(1, 18, 1, false),
+            nclx_payload(1, 1, 9, false),
+            nclx_payload(1, 1, 1, true),
+        ] {
+            let rejected = build_custom_av1_mp4(
+                &packets,
+                24,
+                1,
+                17,
+                9,
+                &[
+                    (b"av1C", av1c_with_config.clone()),
+                    (b"colr", payload),
+                ],
+            );
+            assert!(matches!(
+                super::extract_av1_mp4_config(&rejected),
+                Err(crate::CodecError::Unsupported(_))
+            ));
+            assert!(matches!(
+                crate::probe_media(&rejected),
+                Err(crate::CodecError::Unsupported(_))
+            ));
+        }
+        for payload in [
+            b"nclx\0\0".to_vec(),
+            nclx_payload(1, 1, 1, false)
+                .into_iter()
+                .chain([0u8])
+                .collect::<Vec<u8>>(),
+        ] {
+            let rejected = build_custom_av1_mp4(
+                &packets,
+                24,
+                1,
+                17,
+                9,
+                &[(b"colr", payload)],
+            );
+            assert!(matches!(
+                super::extract_av1_mp4_config(&rejected),
+                Err(crate::CodecError::Decode(_))
+            ));
+        }
+        let mut reserved_colr = nclx_payload(1, 1, 1, false);
+        reserved_colr[10] |= 0x01;
+        let rejected = build_custom_av1_mp4(
+            &packets,
+            24,
+            1,
+            17,
+            9,
+            &[
+                (b"av1C", av1c_with_config.clone()),
+                (b"colr", reserved_colr),
+            ],
+        );
+        assert!(matches!(
+            super::extract_av1_mp4_config(&rejected),
+            Err(crate::CodecError::Decode(_))
+        ));
+        let unknown_colr = build_custom_av1_mp4(
+            &packets,
+            24,
+            1,
+            17,
+            9,
+            &[(b"av1C", av1c_with_config.clone()), (b"colr", b"abcd".to_vec())],
+        );
+        assert!(matches!(
+            super::extract_av1_mp4_config(&unknown_colr),
+            Err(crate::CodecError::Unsupported(_))
+        ));
+        let duplicate_colr = build_custom_av1_mp4(
+            &packets,
+            24,
+            1,
+            17,
+            9,
+            &[
+                (b"av1C", av1c_with_config.clone()),
+                (b"colr", colr.clone()),
+                (b"colr", colr),
+            ],
+        );
+        assert!(matches!(
+            super::extract_av1_mp4_config(&duplicate_colr),
+            Err(crate::CodecError::Decode(_))
+        ));
+        let duplicate_av1c = build_custom_av1_mp4(
+            &packets,
+            24,
+            1,
+            17,
+            9,
+            &[
+                (b"av1C", av1c_with_config.clone()),
+                (b"av1C", av1c_with_config.clone()),
+            ],
+        );
+        assert!(matches!(
+            super::extract_av1_mp4_config(&duplicate_av1c),
+            Err(crate::CodecError::Decode(_))
+        ));
+        let missing_av1c = build_custom_av1_mp4(&packets, 24, 1, 17, 9, &[]);
+        assert!(matches!(
+            super::extract_av1_mp4_config(&missing_av1c),
+            Err(crate::CodecError::Decode(_))
+        ));
+        let encrypted = build_custom_av1_mp4(
+            &packets,
+            24,
+            1,
+            17,
+            9,
+            &[
+                (b"av1C", av1c_with_config.clone()),
+                (b"sinf", vec![0u8; 12]),
+            ],
+        );
+        assert!(matches!(
+            crate::decode_native_mp4(&encrypted),
+            Err(crate::CodecError::Unsupported(_))
+        ));
+
+        // The sequence header in configOBUs must agree with av1C fields.
+        let mut mismatched = av1c_with_config.clone();
+        let different_level = if video.sequence.level_idx_0 == 0 { 1 } else { 0 };
+        mismatched[1] = (record[1] & 0xE0) | different_level;
+        mismatched[2] &= 0x7F;
+        let mismatched_bytes = build_custom_av1_mp4(
+            &packets,
+            24,
+            1,
+            17,
+            9,
+            &[(b"av1C", mismatched)],
+        );
+        assert!(matches!(
+            crate::decode_native_mp4(&mismatched_bytes),
+            Err(crate::CodecError::Decode(_))
+        ));
+        assert!(matches!(
+            crate::probe_media(&mismatched_bytes),
+            Err(crate::CodecError::Decode(_))
+        ));
+
+        // Frame OBUs are not allowed in av1C configOBUs.
+        let mut bad_config_obus = record.to_vec();
+        bad_config_obus.extend_from_slice(&video.packets[0]);
+        let bad_config = build_custom_av1_mp4(
+            &video.packets,
+            24,
+            1,
+            17,
+            9,
+            &[(b"av1C", bad_config_obus)],
+        );
+        assert!(matches!(
+            super::extract_av1_mp4_config(&bad_config),
+            Err(crate::CodecError::Unsupported(_))
+        ));
+
+        // Track dimensions larger than the encoded sequence are rejected.
+        let too_wide = build_custom_av1_mp4(
+            &packets,
+            24,
+            1,
+            33,
+            9,
+            &[(b"av1C", av1c_with_config.clone())],
+        );
+        assert!(matches!(
+            crate::decode_native_mp4(&too_wide),
+            Err(crate::CodecError::Decode(_))
+        ));
+
+        // No sequence header in av1C configOBUs or the first sample.
+        let no_sequence = build_custom_av1_mp4(
+            &packets,
+            24,
+            1,
+            17,
+            9,
+            &[(b"av1C", record.to_vec())],
+        );
+        assert!(matches!(
+            crate::decode_native_mp4(&no_sequence),
+            Err(crate::CodecError::Decode(_))
+        ));
+
+        // Malformed frame OBU boundaries are rejected before decoding.
+        let mut bad_packets = packets.clone();
+        bad_packets[0] = vec![0x80];
+        let bad_sample = build_custom_av1_mp4(
+            &bad_packets,
+            24,
+            1,
+            17,
+            9,
+            &[(b"av1C", record.to_vec())],
+        );
+        assert!(matches!(
+            crate::decode_native_mp4(&bad_sample),
+            Err(crate::CodecError::Decode(_))
+        ));
+    }
+
+    #[test]
+    fn av1_mp4_rejects_fragmented_and_truncated_containers() {
+        let frame = Frame::black(16, 16).unwrap();
+        let bytes = super::encode_av1_mp4(&[frame], 30, 1, 80, None).unwrap();
+        let mut fragmented = bytes.clone();
+        let moov = fragmented
+            .windows(4)
+            .position(|window| window == b"moov")
+            .unwrap()
+            - 4;
+        let old_size = u32::from_be_bytes(fragmented[moov..moov + 4].try_into().unwrap()) as usize;
+        let mvex = super::mp4_box(b"mvex", &[]);
+        let mut rebuilt = Vec::new();
+        rebuilt.extend_from_slice(&fragmented[..moov]);
+        let new_size = u32::try_from(old_size + mvex.len()).unwrap();
+        rebuilt.extend_from_slice(&new_size.to_be_bytes());
+        rebuilt.extend_from_slice(&fragmented[moov + 4..moov + old_size]);
+        rebuilt.extend_from_slice(&mvex);
+        rebuilt.extend_from_slice(&fragmented[moov + old_size..]);
+        fragmented = rebuilt;
+        assert!(matches!(
+            crate::decode_native_mp4(&fragmented),
+            Err(crate::CodecError::Unsupported(_))
+        ));
+        assert!(matches!(
+            crate::probe_media(&fragmented),
+            Err(crate::CodecError::Unsupported(_))
+        ));
+        assert!(crate::decode_native_mp4(&bytes[..bytes.len() - 1]).is_err());
+        assert!(crate::decode_native_mp4(&bytes[..bytes.len() / 2]).is_err());
+        assert!(crate::decode_mjpeg_mp4(&bytes).is_err());
     }
 }

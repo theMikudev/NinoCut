@@ -192,7 +192,8 @@ Asset extensions include png, gif, webp, jpg, jpeg, avif, glb, gltf, mp4, webm,
 avi, mov, ogv, ivf, h264, hevc, ts, aiff, aif, aifc, caf, wav, mp3, flac, ogg, opus; multi-frame GIF/WebP store all frames/timing
 and animate on image nodes/timeline clips; CAF lpcm, WAV (including float/extensible/RF64), AIFF/AIFC, MP3/FLAC/Ogg Opus/Vorbis/FLAC as
 timeline/analysis audio; `audio analyze` also accepts extended FLAC and
-HE-AAC ADTS/M4A/MP4. Render outputs can be `.mp4` (H.264/AAC-LC/HE-AAC v1/PCM), `.png` (one
+HE-AAC ADTS/M4A/MP4. Render outputs can be `.mp4` (H.264/AAC-LC/HE-AAC v1/PCM,
+HEVC with `--video-codec hevc`, or AV1 with `--video-codec av1` plus AAC-LC/HE-AAC), `.png` (one
 frame), `.jpg`/`.jpeg` (one JPEG still frame), `.webm` (VP9/Opus default or
 AV1/Opus with `--video-codec av1`, or silent), `.gif` (animated, silent), or
 `.webp` (single-frame lossless);

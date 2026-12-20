@@ -333,13 +333,14 @@ fn m35_av1_webm_codec_encode_probe_frames_and_audio() {
     );
     let probed = ok(&session, &["codec", "probe", path_str(&av1_ivf).as_str()]);
     assert_eq!(probed["format"], "ivf-av1");
+    // .mp4 is now a valid AV1-in-MP4 target (covered by m35_av1_mp4.rs).
     err(
         &session,
         &[
             "codec",
             "av1",
             path_str(&frames_dir).as_str(),
-            path_str(&root.join("bad.mp4")).as_str(),
+            path_str(&root.join("bad.avi")).as_str(),
         ],
         "invalid_argument",
     );
@@ -549,7 +550,8 @@ fn m35_av1_webm_render_probe_dry_run_split_and_capabilities() {
     assert!(!plan_path.exists());
 
     // Invalid codec/extension combinations remain typed invalid_argument.
-    for (extension, value) in [("mp4", "av1"), ("webm", "vp8"), ("mov", "av1")] {
+    // (.mp4 + av1 is now valid AV1-in-MP4; covered by m35_av1_mp4.rs.)
+    for (extension, value) in [("webm", "vp8"), ("mov", "av1"), ("mp4", "vp8")] {
         let output_path = root.join(format!("bad-{extension}-{value}.{extension}"));
         let failure = err(
             &session,

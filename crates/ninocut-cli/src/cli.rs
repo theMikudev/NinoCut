@@ -578,12 +578,12 @@ pub enum CodecCommand {
         quality: u8,
     },
 
-    /// Encode a PNG sequence as an AV1 IVF stream or silent AV1 WebM.
+    /// Encode a PNG sequence as an AV1 IVF stream, silent AV1 WebM, or AV1-in-MP4 (optional AAC-LC, HE-AAC v1, or PCM16 audio).
     Av1 {
         /// Directory containing frame-000000.png, ...
         input: PathBuf,
 
-        /// Destination IVF file (.ivf) or silent AV1 WebM file (.webm).
+        /// Destination IVF file (.ivf), silent AV1 WebM (.webm), or AV1 MP4 (.mp4).
         output: PathBuf,
 
         /// Frame rate as an integer or fraction.
@@ -593,6 +593,22 @@ pub enum CodecCommand {
         /// Quality 1..=100 (higher is better).
         #[arg(long, default_value_t = 80, value_name = "QUALITY")]
         quality: u8,
+
+        /// Optional PCM16 WAV soundtrack to mux into .mp4 output (.ivf and .webm output are silent).
+        #[arg(long, value_name = "FILE")]
+        audio: Option<PathBuf>,
+
+        /// Audio codec for --audio in .mp4 output: aac (native AAC-LC), heaac (HE-AAC v1), or pcm (sowt PCM16); defaults to aac.
+        #[arg(
+            long,
+            value_name = "CODEC",
+            value_parser = clap::builder::PossibleValuesParser::new(["aac", "heaac", "pcm"])
+        )]
+        audio_codec: Option<String>,
+
+        /// Audio bitrate in kbps for --audio in .mp4 output: AAC-LC 16..=192, HE-AAC 8..=192 (defaults: quality-mapped AAC-LC, 96 HE-AAC).
+        #[arg(long, value_name = "KBPS")]
+        audio_bitrate: Option<u32>,
     },
 
     /// Encode a PNG sequence as HEVC Main-profile Annex-B (.hevc), HEVC-in-MP4 (.mp4), or MPEG-TS (.ts).
@@ -1494,7 +1510,7 @@ pub enum RenderCommand {
         #[arg(long, value_name = "1..=100")]
         video_quality: Option<u8>,
 
-        /// Video codec override: auto (default per format), vp8, av1, or hevc; vp8 only for .ivf output, av1 for .ivf or .webm output, hevc only for .mp4 output.
+        /// Video codec override: auto (default per format), vp8, av1, or hevc; vp8 only for .ivf output, av1 for .ivf, .webm, or .mp4 output, hevc only for .mp4 output.
         #[arg(
             long,
             default_value = "auto",

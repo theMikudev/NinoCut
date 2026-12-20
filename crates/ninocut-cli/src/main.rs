@@ -2526,6 +2526,16 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "limits": {"video_quality": "1..=100", "audio_quality": "1..=100", "audio_sample_rate": 48000, "channels": "mono/stereo", "max_input_bytes": 536870912, "max_output_bytes": 536870912}
             },
             {
+                "name": "av1-mp4",
+                "container_format": "mp4",
+                "kind": "video",
+                "extensions": ["mp4"],
+                "encode": true,
+                "decode": true,
+                "notes": "Native AV1 (8-bit 4:2:0 Main profile 0, non-monochrome, rav1e/rav1d via isolated FFI adapter) in ISO BMFF MP4 with an av01 sample entry, required av1C derived from the encoded sequence header (marker/version/profile/level/tier/bit-depth/subsampling/configOBUs validated), one raw OBU access unit per sample, and deterministic BT.709 limited colr nclx metadata. Encode via codec av1 <png-dir> <out.mp4> (optional AAC-LC 16..=192 kbps, HE-AAC v1 8..=192 kbps, or PCM16 sowt audio) or render .mp4 --video-codec av1; decode via codec frames (with audio extraction) and scene/timeline .mp4 assets, probe reports video_codec av1. External av01 tracks decode with validated av1C/colr metadata, stco/co64/stsc/stsz/stts sample tables, OBU frame-boundary checks, and av1C configOBUs prepended to the first sample when it lacks an in-band sequence header. 10/12-bit, other profiles/chroma layouts, monochrome, HDR/full-range colr, encrypted/encv/sinf tracks, fragmented (mvex) MP4, subtitles, and multi-track AV1 are unsupported; no edit lists are written for AV1 video and Opus-in-MP4 is not implemented.",
+                "limits": {"video_quality": "1..=100", "max_frames": 100000, "max_side": 16384, "max_pixels_per_frame": 67108864, "max_encoded_bytes": 536870912, "max_bitstream_bytes": 1073741824, "max_decoded_bytes": 8589934592u64, "audio": "AAC-LC 16..=192 kbps, HE-AAC v1 8..=192 kbps, PCM16 sowt optional"}
+            },
+            {
                 "name": "pcm16-wav",
                 "container_format": "wav",
                 "kind": "audio",
@@ -2732,7 +2742,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
         "hardware_acceleration": hardware,
         "notes": [
             "All codec primitives are pure Rust (rav1d AV1 decode isolated FFI adapter only), deterministic, offline-first, and bounded; malformed input returns typed errors.",
-            "Render output format is selected by extension: .png (one frame), .jpg/.jpeg (JPEG still, one frame), .mp4 (H.264 by default or HEVC with --video-codec hevc; AAC-LC, HE-AAC v1 with --audio-codec heaac, or no audio), .webm (VP9 by default or AV1 with --video-codec av1, with optional Opus audio), .mov (silent ProRes 422 HQ), .ogv (silent Ogg Theora), .ivf (silent VP8 by default or AV1 with --video-codec av1), .hevc (silent HEVC Annex-B), .gif (animated, silent, loop forever), .webp (lossless still, one frame).",
+            "Render output format is selected by extension: .png (one frame), .jpg/.jpeg (JPEG still, one frame), .mp4 (H.264 by default, HEVC with --video-codec hevc, or AV1 with --video-codec av1; AAC-LC, HE-AAC v1 with --audio-codec heaac, or no audio), .webm (VP9 by default or AV1 with --video-codec av1, with optional Opus audio), .mov (silent ProRes 422 HQ), .ogv (silent Ogg Theora), .ivf (silent VP8 by default or AV1 with --video-codec av1), .hevc (silent HEVC Annex-B), .gif (animated, silent, loop forever), .webp (lossless still, one frame).",
             "Multi-frame GIF/WebP image assets store all frames/timing and animate deterministically in image nodes and timeline image clips; Ogg Opus/Vorbis/FLAC audio is accepted in timeline mixing, audio analyze, and asset imports; audio analyze also accepts extended FLAC and HE-AAC ADTS/M4A/MP4 files.",
             "HE-AAC v1 M4A/MP4 uses an explicit hierarchical SBR AudioSpecificConfig (AOT 5) in mp4a/esds and carries decoded encoder priming/flush frames without an edit-list trim; HE-AAC v2/PS and Vorbis >2-channel encoding remain unsupported.",
             "CAF (.caf) provides lpcm integer/float audio; WAV decode accepts IEEE float tag 3, WAVE_FORMAT_EXTENSIBLE (PCM/float GUID, validated channel mask), and RF64/ds64 bounded to 256 MiB; CLI codec convert .wav remains PCM16 and .caf preserves decoded integer PCM bit depth.",
@@ -2844,7 +2854,6 @@ fn dispatch_codec_hardware(output: Output) -> Result<(), ErrorInfo> {
 #[derive(Debug, Clone, Copy)]
 enum NewVideoKind {
     Vp8,
-    Av1,
     Prores,
     Theora,
 }
@@ -2853,7 +2862,6 @@ impl NewVideoKind {
     const fn codec_label(self) -> &'static str {
         match self {
             Self::Vp8 => "vp8",
-            Self::Av1 => "av1",
             Self::Prores => "prores",
             Self::Theora => "theora",
         }
@@ -2861,7 +2869,7 @@ impl NewVideoKind {
 
     const fn output_extension(self) -> &'static str {
         match self {
-            Self::Vp8 | Self::Av1 => "ivf",
+            Self::Vp8 => "ivf",
             Self::Prores => "mov",
             Self::Theora => "ogv",
         }
@@ -2869,7 +2877,7 @@ impl NewVideoKind {
 
     const fn output_kind(self) -> &'static str {
         match self {
-            Self::Vp8 | Self::Av1 => "ivf",
+            Self::Vp8 => "ivf",
             Self::Prores => "mov",
             Self::Theora => "ogv",
         }
@@ -2892,18 +2900,7 @@ fn dispatch_codec_new_video(
     let destination = session::ensure_within(&record.folder, &output_path)?;
     let extension = path_extension_lower(&destination);
     let expected = kind.output_extension();
-    let is_av1 = matches!(kind, NewVideoKind::Av1);
-    if is_av1 {
-        if extension != "ivf" && extension != "webm" {
-            return Err(ErrorInfo::new(
-                ErrorCode::InvalidArgument,
-                format!(
-                    "codec av1 output {} must use the .ivf or .webm extension",
-                    destination.display()
-                ),
-            ));
-        }
-    } else if extension != expected {
+    if extension != expected {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!(
@@ -2936,26 +2933,6 @@ fn dispatch_codec_new_video(
             )
             .map_err(codec_error)?
         }
-        NewVideoKind::Av1 => {
-            let quality = quality.unwrap_or(80);
-            if extension == "webm" {
-                ninocut_codec::encode_av1_webm(
-                    &frames,
-                    rate.numerator,
-                    rate.denominator,
-                    quality,
-                )
-                .map_err(codec_error)?
-            } else {
-                ninocut_codec::encode_av1_ivf(
-                    &frames,
-                    rate.numerator,
-                    rate.denominator,
-                    quality,
-                )
-                .map_err(codec_error)?
-            }
-        }
         NewVideoKind::Prores => {
             let resolved = resolved_profile.ok_or_else(|| {
                 ErrorInfo::new(ErrorCode::Internal, "missing ProRes profile")
@@ -2979,12 +2956,7 @@ fn dispatch_codec_new_video(
             .map_err(codec_error)?
         }
     };
-    let output_kind = if is_av1 && extension == "webm" {
-        "webm"
-    } else {
-        kind.output_kind()
-    };
-    write_output_atomically(&destination, &bytes, output_kind)?;
+    write_output_atomically(&destination, &bytes, kind.output_kind())?;
     let width = frames.first().map(ninocut_codec::Frame::width).unwrap_or(0);
     let height = frames.first().map(ninocut_codec::Frame::height).unwrap_or(0);
     let mut payload = serde_json::json!({
@@ -3010,6 +2982,229 @@ fn dispatch_codec_new_video(
         println!(
             "wrote {} {} frame(s) to {} ({}x{}, {} bytes)",
             kind.codec_label().to_ascii_uppercase(),
+            frames.len(),
+            destination.display(),
+            width,
+            height,
+            bytes.len()
+        );
+        Ok(())
+    }
+}
+
+fn dispatch_codec_av1(
+    input: PathBuf,
+    output_path: PathBuf,
+    fps: &str,
+    quality: u8,
+    audio: Option<PathBuf>,
+    audio_codec: Option<&str>,
+    audio_bitrate: Option<u32>,
+    record: &session::SessionRecord,
+    session_id: &str,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    let input = session::ensure_within(&record.folder, &input)?;
+    let destination = session::ensure_within(&record.folder, &output_path)?;
+    let extension = path_extension_lower(&destination);
+    if extension != "ivf" && extension != "webm" && extension != "mp4" {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "codec av1 output {} must use the .ivf, .webm, or .mp4 extension",
+                destination.display()
+            ),
+        ));
+    }
+    let rate = parse_frame_rate(fps)?;
+    validate_quality_flag(quality, "--quality")?;
+    let audio = audio
+        .map(|path| session::ensure_within(&record.folder, &path))
+        .transpose()?;
+    if audio.is_none() && audio_bitrate.is_some() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "--audio-bitrate requires --audio".to_string(),
+        ));
+    }
+    if extension != "mp4" && (audio.is_some() || audio_codec.is_some() || audio_bitrate.is_some())
+    {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "audio flags are not supported for .{extension} output; AV1 {} output is silent (use .mp4 to mux audio)",
+                if extension == "webm" { "WebM" } else { "IVF" }
+            ),
+        ));
+    }
+    let audio_codec = audio_codec.unwrap_or("aac").to_ascii_lowercase();
+    if extension == "mp4" && audio.is_some() {
+        match audio_codec.as_str() {
+            "aac" => {
+                if let Some(kbps) = audio_bitrate {
+                    if !(16..=192).contains(&kbps) {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            format!(
+                                "--audio-bitrate for AAC-LC must be between 16 and 192 kbps, got {kbps}"
+                            ),
+                        ));
+                    }
+                }
+            }
+            "heaac" => {
+                if let Some(kbps) = audio_bitrate {
+                    if !(8..=192).contains(&kbps) {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            format!(
+                                "--audio-bitrate for HE-AAC must be between 8 and 192 kbps, got {kbps}"
+                            ),
+                        ));
+                    }
+                }
+            }
+            "pcm" => {
+                if audio_bitrate.is_some() {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        "--audio-bitrate is not supported for pcm audio".to_string(),
+                    ));
+                }
+            }
+            other => {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("--audio-codec must be aac, heaac, or pcm, got '{other}'"),
+                ));
+            }
+        }
+    }
+    let audio_buffer = audio
+        .as_ref()
+        .map(|path| {
+            let raw = std::fs::read(path)
+                .map_err(|error| ErrorInfo::io("read AV1 MP4 audio", error))?;
+            ninocut_codec::decode_wav_pcm16(&raw).map_err(codec_error)
+        })
+        .transpose()?;
+    let frames = ninocut_codec::read_png_sequence(&input).map_err(codec_error)?;
+    let bytes = match extension.as_str() {
+        "ivf" => ninocut_codec::encode_av1_ivf(
+            &frames,
+            rate.numerator,
+            rate.denominator,
+            quality,
+        )
+        .map_err(codec_error)?,
+        "webm" => ninocut_codec::encode_av1_webm(
+            &frames,
+            rate.numerator,
+            rate.denominator,
+            quality,
+        )
+        .map_err(codec_error)?,
+        "mp4" => match (audio_buffer.as_ref(), audio_codec.as_str()) {
+            (None, _) => ninocut_codec::encode_av1_mp4(
+                &frames,
+                rate.numerator,
+                rate.denominator,
+                quality,
+                None,
+            )
+            .map_err(codec_error)?,
+            (Some(buffer), "aac") => match audio_bitrate {
+                Some(kbps) => ninocut_codec::encode_av1_aac_mp4_with_bitrate(
+                    &frames,
+                    rate.numerator,
+                    rate.denominator,
+                    quality,
+                    buffer,
+                    kbps * 1_000,
+                )
+                .map_err(codec_error)?,
+                None => ninocut_codec::encode_av1_aac_mp4(
+                    &frames,
+                    rate.numerator,
+                    rate.denominator,
+                    quality,
+                    buffer,
+                )
+                .map_err(codec_error)?,
+            },
+            (Some(buffer), "heaac") => {
+                let kbps = audio_bitrate.unwrap_or(96);
+                ninocut_codec::encode_av1_heaac_mp4(
+                    &frames,
+                    rate.numerator,
+                    rate.denominator,
+                    quality,
+                    buffer,
+                    kbps,
+                )
+                .map_err(codec_error)?
+            }
+            (Some(buffer), "pcm") => ninocut_codec::encode_av1_mp4(
+                &frames,
+                rate.numerator,
+                rate.denominator,
+                quality,
+                Some(buffer),
+            )
+            .map_err(codec_error)?,
+            (Some(_), other) => {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("--audio-codec must be aac, heaac, or pcm, got '{other}'"),
+                ));
+            }
+        },
+        _ => unreachable!("codec av1 extension already validated"),
+    };
+    let output_kind = match extension.as_str() {
+        "mp4" => "mp4",
+        "webm" => "webm",
+        _ => "ivf",
+    };
+    write_output_atomically(&destination, &bytes, output_kind)?;
+    let width = frames.first().map(ninocut_codec::Frame::width).unwrap_or(0);
+    let height = frames.first().map(ninocut_codec::Frame::height).unwrap_or(0);
+    let mut payload = serde_json::json!({
+        "input": input.display().to_string(),
+        "output": destination.display().to_string(),
+        "frames": frames.len(),
+        "width": width,
+        "height": height,
+        "fps": format!("{}/{}", rate.numerator, rate.denominator),
+        "quality": quality,
+        "codec": "av1",
+        "bytes": bytes.len(),
+    });
+    if extension == "mp4" {
+        payload["container"] = serde_json::json!("mp4");
+        payload["audio"] = serde_json::json!(audio.is_some());
+        payload["audio_codec"] = serde_json::json!(if audio.is_some() {
+            Some(audio_codec.as_str())
+        } else {
+            None
+        });
+        if let Some(kbps) = audio_bitrate {
+            payload["audio_bitrate_kbps"] = serde_json::json!(kbps);
+        }
+        if audio.is_some() {
+            match audio_codec.as_str() {
+                "aac" => payload["audio_profile"] = serde_json::json!("aac_lc"),
+                "heaac" => payload["audio_profile"] = serde_json::json!("heaac_v1"),
+                _ => {}
+            }
+        }
+    }
+    attach_session(&mut payload, Some(session_id));
+    if output.is_json() {
+        output.success("codec.av1", &payload)
+    } else {
+        println!(
+            "wrote {} AV1 frame(s) to {} ({}x{}, {} bytes)",
             frames.len(),
             destination.display(),
             width,
@@ -3438,13 +3633,17 @@ fn dispatch_codec(
             output: output_path,
             fps,
             quality,
-        } => dispatch_codec_new_video(
-            NewVideoKind::Av1,
+            audio,
+            audio_codec,
+            audio_bitrate,
+        } => dispatch_codec_av1(
             input,
             output_path,
             &fps,
-            Some(quality),
-            None,
+            quality,
+            audio,
+            audio_codec.as_deref(),
+            audio_bitrate,
             &record,
             session_id_value,
             output,
@@ -5728,7 +5927,7 @@ fn dispatch_codec_convert(
             None => {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
-                    "codec convert .mp4 output requires --codec flac (audio-only FLAC-in-MP4; video MP4 encoding uses codec h264 or codec hevc)",
+                    "codec convert .mp4 output requires --codec flac (audio-only FLAC-in-MP4; video MP4 encoding uses codec h264, codec hevc, or codec av1)",
                 ));
             }
         },
@@ -8943,12 +9142,12 @@ fn resolve_render_plan(
             "vp8"
         }
         "av1" => match format {
-            RenderOutputFormat::Ivf | RenderOutputFormat::Webm => "av1",
+            RenderOutputFormat::Ivf | RenderOutputFormat::Webm | RenderOutputFormat::Mp4 => "av1",
             _ => {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
                     format!(
-                        "--video-codec `{requested_video_codec}` is only supported for .ivf and .webm output; .{} uses {}",
+                        "--video-codec `{requested_video_codec}` is only supported for .ivf, .webm, and .mp4 output; .{} uses {}",
                         format.format_name(),
                         format.default_video_codec()
                     ),
@@ -8972,7 +9171,7 @@ fn resolve_render_plan(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "unknown --video-codec `{other}`; use auto, vp8, av1, or hevc (vp8 only for .ivf output; av1 for .ivf or .webm; hevc only for .mp4 output)"
+                    "unknown --video-codec `{other}`; use auto, vp8, av1, or hevc (vp8 only for .ivf output; av1 for .ivf, .webm, or .mp4; hevc only for .mp4 output)"
                 ),
             ));
         }
@@ -14190,6 +14389,8 @@ fn encode_native_mp4_with_codec(
                 "{} quality must be between 1 and 100, got {video_quality}",
                 if video_codec.eq_ignore_ascii_case("hevc") {
                     "HEVC"
+                } else if video_codec.eq_ignore_ascii_case("av1") {
+                    "AV1"
                 } else {
                     "H.264"
                 }
@@ -14197,7 +14398,7 @@ fn encode_native_mp4_with_codec(
         ));
     }
     let video_codec = video_codec.to_ascii_lowercase();
-    if !matches!(video_codec.as_str(), "h264" | "hevc") {
+    if !matches!(video_codec.as_str(), "h264" | "hevc" | "av1") {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!("unsupported native MP4 video codec '{}'", video_codec),
@@ -14256,6 +14457,43 @@ fn encode_native_mp4_with_codec(
         })
         .transpose()?;
     let bytes = match video_codec.as_str() {
+        "av1" => match audio.as_ref() {
+            Some(audio) if audio_codec == "heaac" => {
+                let bitrate_kbps = audio_bitrate_bps.map_or(96, |bitrate_bps| bitrate_bps / 1000);
+                ninocut_codec::encode_av1_heaac_mp4(
+                    &codec_frames,
+                    rate.numerator,
+                    rate.denominator,
+                    video_quality,
+                    audio,
+                    bitrate_kbps,
+                )
+            }
+            Some(audio) => match audio_bitrate_bps {
+                Some(bitrate_bps) => ninocut_codec::encode_av1_aac_mp4_with_bitrate(
+                    &codec_frames,
+                    rate.numerator,
+                    rate.denominator,
+                    video_quality,
+                    audio,
+                    bitrate_bps,
+                ),
+                None => ninocut_codec::encode_av1_aac_mp4(
+                    &codec_frames,
+                    rate.numerator,
+                    rate.denominator,
+                    video_quality,
+                    audio,
+                ),
+            },
+            None => ninocut_codec::encode_av1_mp4(
+                &codec_frames,
+                rate.numerator,
+                rate.denominator,
+                video_quality,
+                None,
+            ),
+        },
         "hevc" => match audio.as_ref() {
             Some(audio) if audio_codec == "heaac" => {
                 let bitrate_kbps = audio_bitrate_bps.map_or(96, |bitrate_bps| bitrate_bps / 1000);

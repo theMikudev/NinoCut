@@ -340,7 +340,9 @@ ninocut capture --session-id <ID> --frame 30 --output .\captures --backend cpu -
 ```
 
 - Extension selects format and unsupported combinations fail typed (never a
-  silent change): `.mp4` (H.264/AAC or PCM; ranges), `.png` (exactly one
+  silent change): `.mp4` (H.264/AAC or PCM by default, HEVC with
+  `--video-codec hevc`, or AV1 with `--video-codec av1` plus optional
+  AAC-LC/HE-AAC audio; ranges), `.png` (exactly one
   frame, silent), `.jpg`/`.jpeg` (exactly one JPEG still frame, silent;
   `--video-quality` controls JPEG quality when given, otherwise resolved
   encoding default/preset, default 85), `.webm` (VP9/Opus default or AV1/Opus
@@ -352,7 +354,8 @@ ninocut capture --session-id <ID> --frame 30 --output .\captures --backend cpu -
   single-frame PNG/JPEG/WebP fail typed frame-count error with N>=2. Silent
   formats reject `--audio`, `--audio-effect-plugin`, `--normalize-audio`,
   `--mastering`, `--audio-bitrate`, `--target-lufs`; `--video-codec`
-  `vp8`/`av1` is valid only for `.ivf`. `START:END` is end-exclusive; project
+  `vp8` is valid only for `.ivf`, `av1` for `.ivf`/`.webm`/`.mp4`,
+  `hevc` only for `.mp4`. `START:END` is end-exclusive; project
   fps is used unless `--fps` overrides. `--audio-effect-plugin ID
   [--audio-effect-params JSON] [--audio-effect-preset NAME]` applies an
   installed v3 audio plugin once in the parent after mixing and before

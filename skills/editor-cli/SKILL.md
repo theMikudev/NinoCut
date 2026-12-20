@@ -133,7 +133,9 @@ Iterate in this order: author -> `project validate --stats` -> `node show/bounds
 - Video sequence encode? `codec vp8|av1|hevc|prores|theora <png-dir> <out>`
   (`--fps` default 30; `--quality` 1..=100 default 80; ProRes `--profile`
   proxy|lt|standard|422|422hq|4444|4444xq default 422hq; 4444 preserves
-  alpha); `codec hevc` also targets `.mp4` (`hvc1`/`hvcC`) and `.ts`
+  alpha); `codec av1` also targets `.mp4` (`av01`/`av1C`/`colr`,
+  optional `--audio WAV --audio-codec aac|heaac|pcm --audio-bitrate`) and
+  `.webm`; `codec hevc` also targets `.mp4` (`hvc1`/`hvcC`) and `.ts`
   (MPEG-TS, both optional `--audio WAV --audio-codec aac|heaac --audio-bitrate`;
   pcm only for .mp4); `codec h264` targets `.mp4`/`.h264`/`.ts` (same ADTS
   audio rules for .ts, .h264 silent). Decode frames/containers with `codec frames`
@@ -142,7 +144,8 @@ Iterate in this order: author -> `project validate --stats` -> `node show/bounds
 - Music audio? `audio instruments` (global list), `audio compose --score
   FILE --output WAV` (`ninocut.music/v1` deterministic stereo PCM16),
   `audio master <in> <out>` (dynamic mastering config/flags).
-- Render output? Extension chooses format: `.mp4` (H.264/AAC or PCM),
+- Render output? Extension chooses format: `.mp4` (H.264/AAC or PCM,
+  HEVC with `--video-codec hevc`, or AV1 with `--video-codec av1`),
   `.webm` (VP9/Opus default or AV1/Opus with `--video-codec av1`, or silent),
   `.png`/`.jpg`/`.jpeg`/`.webp` (one
   silent still frame), `.gif` (animated silent). `--split N` (2-32) works
@@ -1243,7 +1246,7 @@ combinations fail typed (never silently changes format):
 
 | Extension | Frames | Codecs | Constraints |
 | --- | --- | --- | --- |
-| `.mp4` | range or single frame | H.264 + AAC-LC (or PCM) | `--split N` (2-32); audio/audio-effect/normalize/mastering controls apply |
+| `.mp4` | range or single frame | H.264 + AAC-LC (or PCM), HEVC with `--video-codec hevc`, or AV1 with `--video-codec av1` (HEVC/AV1 silent or AAC-LC/HE-AAC) | `--split N` (2-32); `--video-codec auto|hevc|av1`; audio/audio-effect/normalize/mastering controls apply |
 | `.png` | exactly one frame | PNG RGBA8, silent | rejects ranges/audio/audio-effect/normalize/mastering/target-lufs/audio-bitrate; `--split N` fails typed frame-count error (1 frame < N) |
 | `.jpg` / `.jpeg` | exactly one frame | JPEG still, silent | same silent/audio rejections + `--split` frame-count error; `--video-quality 1..=100` when given, else resolved default/preset (default 85; see `encoding.video_quality`) |
 | `.webm` | range or single frame | VP9 (default) or AV1 (`--video-codec av1`), with Opus or silent | `--split N` (2-32); `--video-codec auto|av1`; audio/audio-effect/normalize/mastering/encoding controls apply; resolved mapping in `encoding` |
@@ -1251,7 +1254,7 @@ combinations fail typed (never silently changes format):
 | `.webp` | exactly one frame | lossless WebP still, silent | single frame only; rejects audio/audio-effect/normalize/mastering/target-lufs/audio-bitrate; `--split N` fails typed frame-count error |
 | `.mov` | range or single frame | silent ProRes 422 HQ MOV | rejects audio/audio-effect/mastering flags; `--split N` allowed |
 | `.ogv` | range or single frame | silent Ogg Theora | rejects audio/audio-effect/mastering flags; `--split N` allowed |
-| `.ivf` | range or single frame | silent VP8 IVF by default or AV1 with `--video-codec av1` | `--video-codec auto|vp8|av1` (vp8/av1 only for `.ivf`); rejects audio flags; `--split N` allowed |
+| `.ivf` | range or single frame | silent VP8 IVF by default or AV1 with `--video-codec av1` | `--video-codec auto|vp8|av1` (vp8 only for `.ivf`; av1 for `.ivf`/`.webm`/`.mp4`); rejects audio flags; `--split N` allowed |
 | `.hevc` | range or single frame | silent HEVC Annex-B | rejects audio flags; `--split N` allowed |
 
 `--frame N` or `--frames START:END` (end-exclusive); `--fps RATE` integer or
@@ -1281,7 +1284,7 @@ once in the parent after merging raw frames, so custom dimensions work.
 | `--normalize-audio` | Deterministic linear LUFS-targeted scalar gain + -1 dBFS peak ceiling before audio encode (MP4 AAC or WebM Opus; rejected for silent formats). Without `--mastering`, this legacy path is unchanged. |
 | `--mastering` | Dynamic mastering for MP4/WebM with audio: 3-band multiband compressor + target LUFS + 4x true-peak look-ahead limiter; requires audio; rejected for silent formats |
 | `--audio-effect-plugin ID [--audio-effect-params JSON] [--audio-effect-preset NAME]` | Apply installed v3 audio plugin once in the parent to prepared render audio after mixing and before normalize/mastering; MP4/WebM with audio only; silent formats/missing audio/wrong-media/disabled/missing plugins fail typed; dry-run validates plugin/params/input; split applies once; summary adds `audio.plugin {plugin_id, frames, channels, sample_rate, fuel_used}`; dry-run `audio_plan` adds `plugin`/`plugin_preset` |
-| `--video-codec auto|vp8|av1` | Render video codec override; default `auto` per extension; `vp8`/`av1` valid only for `.ivf` output |
+| `--video-codec auto|vp8|av1|hevc` | Render video codec override; default `auto` per extension; `vp8` only for `.ivf`, `av1` for `.ivf`/`.webm`/`.mp4`, `hevc` only for `.mp4` |
 | `--target-lufs <LUFS>` | Target loudness for normalization/mastering, default `-14`, valid `-70..=-5`; requires `--normalize-audio` or `--mastering` |
 | `--backend auto|cpu|gpu` | `cpu` is the deterministic reference; `auto` tries GPU then CPU; GPU renders the full 2D feature set (including node plugin effects via bounded scratch-region readback/upload) without `gpu_cpu_fallback` for supported content (explicit fallback only on adapter/resource/validation errors) |
 | `--audio WAV` | External PCM16 WAV soundtrack for MP4 or WebM; replaces automatic timeline audio mix when supplied (rejected for `.gif`, `.png`, `.jpg`/`.jpeg`, `.webp`) |
@@ -1635,6 +1638,7 @@ ninocut codec hardware --json
 ninocut codec probe .\media.ogv --session-id <ID> --json
 ninocut codec vp8 .\frames .\out.ivf --fps 30 --quality 80 --session-id <ID> --json
 ninocut codec av1 .\frames .\out.av1.ivf --fps 30 --quality 80 --session-id <ID> --json
+ninocut codec av1 .\frames .\out-av1.mp4 --fps 30 --quality 80 --audio .\sound.wav --audio-codec aac --session-id <ID> --json
 ninocut codec hevc .\frames .\out.hevc --fps 30 --quality 80 --session-id <ID> --json
 ninocut codec hevc .\work\frames .\work\out.ts --fps 30 --audio .\work\tone.wav --audio-codec heaac --audio-bitrate 64 --session-id <ID> --json
 ninocut codec h264 .\work\frames .\work\out.ts --fps 30 --audio .\work\tone.wav --audio-codec aac --audio-bitrate 96 --session-id <ID> --json
@@ -1692,7 +1696,9 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
   additive `audio_bits_per_sample` (FLAC-in-MP4/M4A), additive Ogg `stream_count`,
   optional `video_codec`/`audio_codec` labels (fields absent/null when not derivable).
 - `codec vp8|av1|hevc|prores|theora <png-dir> <out>`: PNG sequence -> native
-  VP8/AV1 IVF, HEVC Annex-B (`.hevc`), HEVC-in-MP4 (`.mp4`, optional `--audio
+  VP8/AV1 IVF, silent AV1 WebM (`.webm`), AV1-in-MP4 (`codec av1` `.mp4`,
+  `av01`/`av1C`/`colr`, optional `--audio WAV --audio-codec aac|heaac|pcm
+  --audio-bitrate`), HEVC Annex-B (`.hevc`), HEVC-in-MP4 (`.mp4`, optional `--audio
   WAV --audio-codec aac|heaac|pcm --audio-bitrate`), MPEG-TS (`.ts`, H.264/HEVC
   Annex-B 188-byte packets, PAT/PMT/PCR/PES PTS, optional AAC-LC/HE-AAC v1 ADTS
   audio only; pcm rejected for .ts), ProRes MOV (`.mov`), or
@@ -1797,7 +1803,9 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
   available (`codec webm --video-codec av1` writes AV1 `V_AV1`+`av1C` WebM
   with optional `--audio` WAV/Opus; `codec av1 ... .webm` writes silent AV1
   WebM; WebM probe reports `video_codec: av1`; `.webm` video assets decode
-  VP9 or AV1); `.ts` assets are accepted as scene/timeline video assets
+  VP9 or AV1; `codec av1 ... .mp4` writes AV1-in-MP4 `av01`/`av1C`/`colr`
+  with optional PCM16/AAC-LC/HE-AAC audio, probe reports `video_codec: av1`,
+  and `.mp4` video assets decode AV1 plus H.264/HEVC/MJPEG); `.ts` assets are accepted as scene/timeline video assets
   (`asset kind video_mpegts`; 188-byte packets only, .m2ts unsupported).
   Input files are capped at 2 GiB and read fully into memory; video frames are
   decoded and retained as RGBA8 in memory before PNG output under
@@ -1826,9 +1834,10 @@ ninocut codec frames .\clip.ts .\frames-out --audio .\audio.wav --session-id <ID
 - M28 render formats: `.mov` silent ProRes 422 HQ, `.ogv` silent Ogg Theora,
   `.ivf` silent VP8 default / AV1 with `--video-codec av1`, `.hevc` silent
   HEVC Annex-B; all support `--split`, dry-run, strict warnings, and reject
-  audio/audio-effect/mastering flags typed. `--video-codec` other combinations
-  typed `invalid_argument`; summary labels `mov/prores`, `ogv/theora`,
-  `ivf/vp8|av1`, `hevc/hevc`.
+  audio/audio-effect/mastering flags typed. `.mp4` supports H.264 default,
+  HEVC (`--video-codec hevc`), and AV1 (`--video-codec av1`, `av01`/`av1C`/`colr`).
+  `--video-codec` other combinations typed `invalid_argument`; summary labels
+  `mov/prores`, `ogv/theora`, `ivf/vp8|av1`, `mp4/h264|hevc|av1`, `hevc/hevc`.
 - Assets: PNG/JPEG/BMP/TGA/ICO/TIFF/OpenEXR/HDR/PIC/ICNS/AVIF and single-frame GIF/WebP are still; multi-frame GIF/WebP
   store all frames/timing in the asset map, animate deterministically at
   playhead/source time, and hold the last frame after finite loops. CAF lpcm,
