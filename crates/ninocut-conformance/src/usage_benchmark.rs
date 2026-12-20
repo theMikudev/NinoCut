@@ -445,189 +445,709 @@ fn chart_scale_max(groups: &[PanelGroup], kind: PanelKind) -> f64 {
     }
 }
 
-fn bar_top(value: f64, scale_max: f64, plot_height: f64, baseline: f64) -> f64 {
-    let safe_value = sanitize_non_negative(value);
-    if safe_value <= 0.0 {
-        return baseline;
-    }
-    let scale = if scale_max.is_finite() && scale_max > 0.0 {
-        scale_max
-    } else {
-        1.0
-    };
-    let raw_height = (safe_value / scale) * plot_height;
-    let height = raw_height.clamp(3.0, plot_height);
-    baseline - height
-}
-
-fn rounded_bar_path(x: f64, top: f64, width: f64, baseline: f64) -> String {
-    let height = (baseline - top).max(0.0);
-    let radius = 7.0_f64.min(height / 2.0).min(width / 2.0);
-    format!(
-        "M{x:.1} {baseline:.1}V{:.1}Q{x:.1} {top:.1} {:.1} {top:.1}H{:.1}Q{:.1} {top:.1} {:.1} {:.1}V{baseline:.1}Z",
-        top + radius,
-        x + radius,
-        x + width - radius,
-        x + width,
-        x + width,
-        top + radius
-    )
-}
-
-fn render_framed_label(
-    svg: &mut String,
-    x: f64,
-    y: f64,
-    delay: f64,
-    text: &str,
-) {
-    let escaped = xml_escape(text);
-    let _ = writeln!(
-        svg,
-        r##"<text class="val" style="animation-delay:{delay:.2}s" x="{x:.1}" y="{y:.1}" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">{escaped}</text>"##
-    );
-    let _ = writeln!(
-        svg,
-        r##"<text class="val" style="animation-delay:{delay:.2}s" x="{x:.1}" y="{y:.1}" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">{escaped}</text>"##
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_chart(
-    svg: &mut String,
-    plot_left: f64,
-    plot_right: f64,
-    tick_label_x: f64,
-    kind: PanelKind,
-    groups: &[PanelGroup],
-) {
-    let baseline = 484.0;
-    let plot_top = 308.0;
-    let plot_height = baseline - plot_top;
-    let scale_max = chart_scale_max(groups, kind);
-    for step in 1..=4 {
-        let ratio = f64::from(step) / 4.0;
-        let grid_y = baseline - plot_height * ratio;
-        let _ = writeln!(
-            svg,
-            r##"<line x1="{plot_left:.0}" y1="{grid_y:.1}" x2="{plot_right:.0}" y2="{grid_y:.1}" stroke="#2a2a2e" stroke-width="1" stroke-dasharray="3 5"/>"##
-        );
-        let raw_tick = format_grouped_integer(scale_max * ratio);
-        let tick_label = match kind {
-            PanelKind::Cpu => format!("{raw_tick}%"),
-            PanelKind::Memory => raw_tick,
-        };
-        let _ = writeln!(
-            svg,
-            r##"<text x="{tick_label_x:.0}" y="{:.1}" text-anchor="end" font-size="11.5" fill="#9a9aa3">{}</text>"##,
-            grid_y + 4.0,
-            xml_escape(&tick_label)
-        );
-    }
-    let zero_label = match kind {
-        PanelKind::Cpu => "0%",
-        PanelKind::Memory => "0",
-    };
-    let _ = writeln!(
-        svg,
-        r##"<text x="{tick_label_x:.0}" y="488.0" text-anchor="end" font-size="11.5" fill="#9a9aa3">{zero_label}</text>"##
-    );
-    let _ = writeln!(
-        svg,
-        r##"<line x1="{plot_left:.0}" y1="{baseline:.0}" x2="{plot_right:.0}" y2="{baseline:.0}" stroke="#4a4a50" stroke-width="1.2"/>"##
-    );
-    if groups.is_empty() {
-        let center = (plot_left + plot_right) / 2.0;
-        let _ = writeln!(
-            svg,
-            r##"<text x="{center:.1}" y="410.0" text-anchor="middle" font-size="12.5" fill="#9a9aa3">No data</text>"##
-        );
-        return;
-    }
-    let group_width = (plot_right - plot_left) / groups.len() as f64;
-    let bar_width = ((group_width - 6.0) / 2.0).clamp(4.0, 42.0);
-    let gap = 6.0_f64.min((group_width - bar_width).max(0.0));
-    let pair_width = bar_width * 2.0 + gap;
-    let center_for = |index: usize| plot_left + group_width * (index as f64 + 0.5);
-    let positions = |index: usize| {
-        let center = center_for(index);
-        let idle_x = center - pair_width / 2.0;
-        let active_x = idle_x + bar_width + gap;
-        (center, idle_x, active_x)
-    };
-    for (index, group) in groups.iter().enumerate() {
-        if group.active_value > 0.0 {
-            let (_, _, active_x) = positions(index);
-            let top = bar_top(group.active_value, scale_max, plot_height, baseline);
-            let delay = 0.22 + index as f64 * 0.13;
-            let _ = writeln!(
-                svg,
-                r##"<path class="bar" style="animation-delay:{delay:.2}s" d="{}" fill="#c4313c" opacity=".42" filter="url(#fGlow)"/>"##,
-                rounded_bar_path(active_x, top, bar_width, baseline)
-            );
-        }
-    }
-    for (index, group) in groups.iter().enumerate() {
-        let (_, idle_x, active_x) = positions(index);
-        if group.idle_value > 0.0 {
-            let top = bar_top(group.idle_value, scale_max, plot_height, baseline);
-            let delay = 0.15 + index as f64 * 0.13;
-            let _ = writeln!(
-                svg,
-                r##"<path class="bar" style="animation-delay:{delay:.2}s" d="{}" fill="url(#gIdle)"/>"##,
-                rounded_bar_path(idle_x, top, bar_width, baseline)
-            );
-        }
-        if group.active_value > 0.0 {
-            let top = bar_top(group.active_value, scale_max, plot_height, baseline);
-            let delay = 0.22 + index as f64 * 0.13;
-            let _ = writeln!(
-                svg,
-                r##"<path class="bar" style="animation-delay:{delay:.2}s" d="{}" fill="url(#gActive)"/>"##,
-                rounded_bar_path(active_x, top, bar_width, baseline)
-            );
-        }
-    }
-    for (index, group) in groups.iter().enumerate() {
-        let (_, idle_x, active_x) = positions(index);
-        let idle_top = bar_top(group.idle_value, scale_max, plot_height, baseline);
-        let active_top = bar_top(group.active_value, scale_max, plot_height, baseline);
-        render_framed_label(
-            svg,
-            idle_x + bar_width / 2.0,
-            idle_top - 8.0,
-            0.70 + index as f64 * 0.13,
-            &group.idle_label,
-        );
-        render_framed_label(
-            svg,
-            active_x + bar_width / 2.0,
-            active_top - 8.0,
-            0.77 + index as f64 * 0.13,
-            &group.active_label,
-        );
-    }
-    for (index, group) in groups.iter().enumerate() {
-        let center = center_for(index);
-        let _ = writeln!(
-            svg,
-            r##"<text x="{center:.1}" y="508" text-anchor="middle" font-size="15" font-weight="700" fill="#d8d8dc">{}</text>"##,
-            xml_escape(&group.label)
-        );
-    }
-    let axis_center = (plot_left + plot_right) / 2.0;
-    let _ = writeln!(
-        svg,
-        r##"<text x="{axis_center:.1}" y="527" text-anchor="middle" font-size="12" fill="#9a9aa3">instances running</text>"##
-    );
-}
-
 fn describe_gpu(gpu_bytes: Option<u64>) -> (String, &'static str) {
     match gpu_bytes {
         Some(0) => ("0.0".to_string(), "None used"),
         Some(bytes) => (format_mib(bytes), "Reported"),
         None => ("n/a".to_string(), "n/a on this runner"),
     }
+}
+
+const USAGE_SVG_DEFS: &str = r###"<defs>
+    <style>
+      text {
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI',
+                     'Noto Sans', Helvetica, Arial, sans-serif;
+        font-variant-numeric: tabular-nums;
+        text-rendering: geometricPrecision;
+      }
+
+      .white { fill: #F3F4F7; }
+      .muted { fill: #999BAA; }
+      .silver { fill: #E1E2EB; }
+      .red { fill: #FF5943; }
+
+      .eyebrow {
+        font-size: 10px;
+        font-weight: 750;
+        letter-spacing: 1.5px;
+      }
+
+      .section {
+        font-size: 19px;
+        font-weight: 800;
+        letter-spacing: -.5px;
+      }
+
+      .small {
+        font-size: 12px;
+        font-weight: 500;
+      }
+
+      .tick {
+        font-size: 10.5px;
+        font-weight: 500;
+        fill: #888A9A;
+      }
+
+      .metric {
+        font-size: 29px;
+        font-weight: 800;
+        letter-spacing: -1px;
+      }
+
+      .unit {
+        font-size: 13px;
+        font-weight: 650;
+        letter-spacing: 0;
+      }
+
+      .value {
+        font-size: 12.5px;
+        font-weight: 750;
+        text-anchor: end;
+      }
+
+      .count {
+        font-size: 19px;
+        font-weight: 800;
+        letter-spacing: -.5px;
+        text-anchor: middle;
+        fill: #F3F4F7;
+      }
+
+      .bar {
+        transform-box: fill-box;
+        transform-origin: left center;
+        animation: reveal .85s cubic-bezier(.18,.78,.24,1) both;
+      }
+
+      .appear {
+        animation: appear .5s ease-out both;
+      }
+
+      .row1 { animation-delay: .12s; }
+      .row2 { animation-delay: .25s; }
+      .row3 { animation-delay: .38s; }
+
+      @keyframes reveal {
+        from { transform: scaleX(0); }
+        to { transform: scaleX(1); }
+      }
+
+      @keyframes appear {
+        from { opacity: 0; }
+        to { opacity: 1; }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .bar, .appear { animation: none; }
+      }
+    </style>
+
+    <!-- Original NinoCut material palette -->
+    <linearGradient id="ncAlu" x1="0%" y1="0%" x2="95%" y2="100%">
+      <stop offset="0" stop-color="#A6A6B4"/>
+      <stop offset=".3333" stop-color="#F3F4F7"/>
+      <stop offset=".6667" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#DEDDE3"/>
+    </linearGradient>
+
+    <linearGradient id="ncBlade" x1="0%" y1="0%" x2="95%" y2="100%">
+      <stop offset="0" stop-color="#FF8261"/>
+      <stop offset=".3333" stop-color="#FF4533"/>
+      <stop offset=".6667" stop-color="#FF221B"/>
+      <stop offset="1" stop-color="#BF001B"/>
+    </linearGradient>
+
+    <linearGradient id="ncBlade2" x1="0%" y1="0%" x2="95%" y2="100%">
+      <stop offset="0" stop-color="#FF6042"/>
+      <stop offset=".3333" stop-color="#FF3428"/>
+      <stop offset=".6667" stop-color="#EB1620"/>
+      <stop offset="1" stop-color="#AC0A21"/>
+    </linearGradient>
+
+    <linearGradient id="ncRim" x1="0%" y1="0%" x2="95%" y2="100%">
+      <stop offset="0" stop-color="#FFE3BC"/>
+      <stop offset=".5" stop-color="#FF9571"/>
+      <stop offset="1" stop-color="#FF3D28"/>
+    </linearGradient>
+
+    <linearGradient id="ncEdge" x1="0%" y1="0%" x2="95%" y2="100%">
+      <stop offset="0" stop-color="#FF5738"/>
+      <stop offset=".5" stop-color="#A00619"/>
+      <stop offset="1" stop-color="#610315"/>
+    </linearGradient>
+
+    <!-- Graphite enclosure -->
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1B1B23"/>
+      <stop offset=".45" stop-color="#111117"/>
+      <stop offset="1" stop-color="#15151C"/>
+    </linearGradient>
+
+    <linearGradient id="frame" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#555563"/>
+      <stop offset=".35" stop-color="#30303C"/>
+      <stop offset=".72" stop-color="#252530"/>
+      <stop offset="1" stop-color="#663035"/>
+    </linearGradient>
+
+    <linearGradient id="panel" x1="0" y1="0" x2=".9" y2="1">
+      <stop offset="0" stop-color="#24242E"/>
+      <stop offset="1" stop-color="#191920"/>
+    </linearGradient>
+
+    <linearGradient id="chartPanel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1D1D26"/>
+      <stop offset="1" stop-color="#16161D"/>
+    </linearGradient>
+
+    <linearGradient id="silverBar" x1="0" y1="0" x2=".9" y2="1">
+      <stop offset="0" stop-color="#B1B2C1"/>
+      <stop offset=".36" stop-color="#F3F4F7"/>
+      <stop offset=".7" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#AFB0C0"/>
+    </linearGradient>
+
+    <linearGradient id="activeBar" x1="0" y1="0" x2="1" y2=".35">
+      <stop offset="0" stop-color="#FF7958"/>
+      <stop offset=".33" stop-color="#FF4933"/>
+      <stop offset=".72" stop-color="#FF241D"/>
+      <stop offset="1" stop-color="#C40720"/>
+    </linearGradient>
+
+    <linearGradient id="activeText" x1="0" y1="0" x2=".85" y2="1">
+      <stop offset="0" stop-color="#FF9A78"/>
+      <stop offset=".55" stop-color="#FF5941"/>
+      <stop offset="1" stop-color="#FF3229"/>
+    </linearGradient>
+
+    <linearGradient id="accentLine">
+      <stop offset="0" stop-color="#FF8970"/>
+      <stop offset=".35" stop-color="#FF3828"/>
+      <stop offset="1" stop-color="#B70521" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="headerFade">
+      <stop offset="0" stop-color="#FF3428" stop-opacity="0"/>
+      <stop offset="1" stop-color="#FF3428" stop-opacity=".08"/>
+    </linearGradient>
+
+    <radialGradient id="redAura" cx=".85" cy=".1" r=".75">
+      <stop offset="0" stop-color="#FF3026" stop-opacity=".15"/>
+      <stop offset=".55" stop-color="#BF001B" stop-opacity=".045"/>
+      <stop offset="1" stop-color="#BF001B" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="iceAura" cx=".08" cy=".02" r=".75">
+      <stop offset="0" stop-color="#D8D9F1" stop-opacity=".09"/>
+      <stop offset="1" stop-color="#D8D9F1" stop-opacity="0"/>
+    </radialGradient>
+
+    <pattern id="gridTexture" width="24" height="24"
+             patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r=".7" fill="#C4C4D5" opacity=".1"/>
+    </pattern>
+
+    <pattern id="filmStrip" width="15" height="8"
+             patternUnits="userSpaceOnUse">
+      <rect x="2" y="1" width="8" height="5" rx="1.2"
+            fill="#A6A6B4"/>
+    </pattern>
+
+    <filter id="redGlow" x="-30%" y="-150%" width="160%" height="400%">
+      <feGaussianBlur stdDeviation="4"/>
+    </filter>
+
+    <filter id="logoGlow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="6"/>
+    </filter>
+
+    <clipPath id="outerClip">
+      <rect x="1" y="1" width="918" height="554" rx="22"/>
+    </clipPath>
+
+    <clipPath id="snapshotClip">
+      <path d="M44 106H886V197L874 209H32V118Z"/>
+    </clipPath>
+
+    <!-- Original film-strip element -->
+    <g id="filmSide" transform="translate(20 0) skewX(-11)">
+      <path d="M0 21L31 63.42V104H0Z" fill="url(#ncAlu)"/>
+      <path d="M0 21L31 63.42V81L0 33Z"
+            fill="#666878" opacity=".22"/>
+      <path d="M0 104L31 100V104Z"
+            fill="#858695" opacity=".54"/>
+      <path d="M0 21L1 24V102L0 104Z"
+            fill="#FFFFFF" opacity=".85"/>
+      <g fill="#19191F">
+        <rect x="4" y="44" width="6" height="7.5" rx="1.4"/>
+        <rect x="4" y="56" width="6" height="7.5" rx="1.4"/>
+        <rect x="4" y="68" width="6" height="7.5" rx="1.4"/>
+        <rect x="4" y="80" width="6" height="7.5" rx="1.4"/>
+        <rect x="4" y="92" width="6" height="7.5" rx="1.4"/>
+      </g>
+    </g>
+
+    <!-- Original NinoCut logo -->
+    <g id="ninoLogo">
+      <use xlink:href="#filmSide"/>
+      <use xlink:href="#filmSide" transform="rotate(180 61 52)"/>
+
+      <path d="M13 0H53L77.1 44.8L43.4 56.4Z"
+            fill="url(#ncBlade)"/>
+      <path d="M13 0H53L51 3H18Z"
+            fill="url(#ncRim)"/>
+      <path d="M13 0L26 9L46 50L43.4 56.4Z"
+            fill="url(#ncRim)" opacity=".53"/>
+      <path d="M43.4 56.4L46 50L77.1 44.8Z"
+            fill="url(#ncEdge)"/>
+      <path d="M77.1 44.8L51 3L53 0Z"
+            fill="#940019" opacity=".56"/>
+
+      <path d="M45.2 59.8L78.9 48.2L109 104H69Z"
+            fill="url(#ncBlade2)"/>
+      <path d="M45.2 59.8L78.9 48.2L76 54Z"
+            fill="url(#ncRim)"/>
+      <path d="M78.9 48.2L109 104L98 96L76 54Z"
+            fill="url(#ncEdge)" opacity=".8"/>
+      <path d="M69 104L98 96L109 104Z"
+            fill="#810217" opacity=".47"/>
+      <path d="M45.2 59.8L51 65L69 104Z"
+            fill="#FFB07D" opacity=".67"/>
+    </g>
+
+    <!-- Branded section markers -->
+    <g id="bladeMarker">
+      <path d="M0 0H6L13 13H7Z" fill="url(#ncBlade)"/>
+      <path d="M8 0H12L19 13H15Z" fill="url(#ncAlu)"/>
+      <path d="M0 0H6L5 1H1Z" fill="url(#ncRim)"/>
+    </g>
+
+    <!-- Chart tracks -->
+    <g id="tracks">
+      <rect width="260" height="12" rx="2" fill="#2A2A35"/>
+      <rect y="21" width="260" height="12" rx="2" fill="#2A2A35"/>
+      <path d="M0 0H260M0 21H260"
+            fill="none" stroke="#FFFFFF" stroke-opacity=".035"/>
+    </g>
+
+    <!-- Small film-inspired instance badge -->
+    <g id="instanceBadge">
+      <path d="M5 0H39V37L34 42H0V5Z"
+            fill="#252530" stroke="#383846"/>
+      <path d="M5 0H18" stroke="#757687" stroke-width="1"/>
+      <path d="M23 42H34L39 37" stroke="#4C4D5E" fill="none"/>
+    </g>
+
+    <!-- Reusable chart layout -->
+    <g id="chartBase">
+      <path d="M10 0H422V276L412 286H0V10Z"
+            fill="url(#chartPanel)" stroke="#30303D"/>
+      <path d="M10 .5H160" stroke="url(#accentLine)" stroke-width="1.5"/>
+      <path d="M1 10L10 1" stroke="#FF5840" stroke-width="1.5"/>
+
+      <path d="M16 58H406" stroke="#30303B"/>
+
+      <g stroke="#373744" stroke-width="1" stroke-dasharray="2 5">
+        <path d="M75 82V256"/>
+        <path d="M140 82V256"/>
+        <path d="M205 82V256"/>
+        <path d="M270 82V256"/>
+        <path d="M335 82V256"/>
+      </g>
+
+      <g stroke="#2A2A35">
+        <path d="M16 137H406"/>
+        <path d="M16 199H406"/>
+      </g>
+
+      <use xlink:href="#tracks" x="75" y="91"/>
+      <use xlink:href="#tracks" x="75" y="153"/>
+      <use xlink:href="#tracks" x="75" y="215"/>
+
+      <use xlink:href="#instanceBadge" x="17" y="86"/>
+      <use xlink:href="#instanceBadge" x="17" y="148"/>
+      <use xlink:href="#instanceBadge" x="17" y="210"/>
+
+
+      <text x="36.5" y="75" text-anchor="middle"
+            font-size="8.5" font-weight="700"
+            letter-spacing=".6" fill="#9294A4">APPS</text>
+
+      <path d="M17 264H405" stroke="#30303C"/>
+      <path d="M17 264H49" stroke="#FF4D36" stroke-width="1.5"/>
+    </g>
+  </defs>"###;
+
+const USAGE_SVG_BACKGROUND: &str = r###"  <!-- =========================================================
+       BACKGROUND
+       ========================================================= -->
+  <g clip-path="url(#outerClip)">
+    <rect width="920" height="556" fill="url(#background)"/>
+    <rect width="920" height="556" fill="url(#iceAura)"/>
+    <rect width="920" height="300" fill="url(#redAura)"/>
+    <rect width="920" height="556" fill="url(#gridTexture)" opacity=".48"/>
+
+    <!-- Oversized angular blade reflections -->
+    <path d="M620 -35H750L828 108H698Z"
+          fill="url(#headerFade)" opacity=".65"/>
+    <path d="M783 -35H817L894 108H860Z"
+          fill="#FF3729" opacity=".035"/>
+    <path d="M842 -35H855L932 108H919Z"
+          fill="#FF8060" opacity=".04"/>
+
+    <path d="M680 -20L755 119"
+          stroke="#FF7052" stroke-opacity=".08"/>
+    <path d="M710 -20L785 119"
+          stroke="#FF7052" stroke-opacity=".08"/>
+
+    <!-- Lower film-strip detail -->
+    <rect x="31" y="537" width="858" height="8"
+          fill="url(#filmStrip)" opacity=".105"/>
+    <path d="M32 532H888" stroke="#FFFFFF" stroke-opacity=".035"/>
+
+    <!-- Top metallic cut -->
+    <path d="M30 1H253L245 4H22Z"
+          fill="url(#ncAlu)" opacity=".28"/>
+    <path d="M257 1H390L382 4H249Z"
+          fill="url(#ncBlade)" opacity=".8"/>
+  </g>
+
+  <rect x="1" y="1" width="918" height="554" rx="22"
+        fill="none" stroke="url(#frame)" stroke-width="1.5"/>"###;
+
+const USAGE_SVG_SNAPSHOT_PANEL: &str = r###"  <g>
+    <path d="M44 106H886V197L874 209H32V118Z"
+          fill="url(#panel)" stroke="#3B3B49"/>
+
+    <g clip-path="url(#snapshotClip)">
+      <!-- Angular brand panel -->
+      <path d="M30 104H241L220 211H30Z"
+            fill="#292A35"/>
+
+      <path d="M32 106H232L212 209H32Z"
+            fill="#FFFFFF" opacity=".017"/>
+
+      <path d="M239 106H244L224 209H219Z"
+            fill="url(#ncBlade)"/>
+      <path d="M245 106H247L227 209H225Z"
+            fill="url(#ncRim)" opacity=".32"/>
+
+      <!-- Film perforations -->
+      <g fill="#111119" opacity=".65" transform="translate(41 117)">
+        <rect width="6" height="8" rx="1.3"/>
+        <rect y="13" width="6" height="8" rx="1.3"/>
+        <rect y="26" width="6" height="8" rx="1.3"/>
+        <rect y="39" width="6" height="8" rx="1.3"/>
+        <rect y="52" width="6" height="8" rx="1.3"/>
+        <rect y="65" width="6" height="8" rx="1.3"/>
+      </g>
+
+      <path d="M488 119L473 196M730 119L715 196"
+            stroke="#41414F" stroke-width="1.2"/>
+
+      <path d="M489 119L474 196M731 119L716 196"
+            stroke="#FFFFFF" stroke-opacity=".035"/>
+
+      <path d="M761 105H888V209H818Z"
+            fill="#FFFFFF" opacity=".015"/>
+
+      <path d="M44 106H886" stroke="#FFFFFF" stroke-opacity=".13"/>
+      <path d="M32 208H874" stroke="#000000" stroke-opacity=".3"/>
+    </g>"###;
+
+const USAGE_SVG_SIGNATURE: &str = r###"  <!-- =========================================================
+       SIGNATURE BLADE DETAIL
+       ========================================================= -->
+  <g transform="translate(438 535)">
+    <path d="M0 0H15L20 9H5Z" fill="url(#ncAlu)" opacity=".55"/>
+    <path d="M18 0H33L38 9H23Z" fill="url(#ncBlade)"/>
+    <path d="M18 0H33L32 1H19Z" fill="url(#ncRim)"/>
+    <path d="M36 0H41L46 9H41Z" fill="url(#ncBlade2)" opacity=".65"/>
+  </g>"###;
+
+fn number3(value: f64) -> String {
+    let mut formatted = format!("{value:.3}");
+    while formatted.ends_with('0') {
+        formatted.pop();
+    }
+    if formatted.ends_with('.') {
+        formatted.pop();
+    }
+    if formatted == "-0" {
+        formatted = "0".to_string();
+    }
+    formatted
+}
+
+fn memory_group_value(value: f64, scale_max: f64) -> f64 {
+    let safe_scale = if scale_max.is_finite() && scale_max > 0.0 {
+        scale_max
+    } else {
+        1.0
+    };
+    (sanitize_non_negative(value) / safe_scale * 260.0).clamp(0.0, 260.0)
+}
+
+fn write_skewed_bar(
+    svg: &mut String,
+    top: f64,
+    width: f64,
+    fill: &str,
+    opacity: Option<f64>,
+    filter: Option<&str>,
+) {
+    if width <= 0.0 {
+        return;
+    }
+    let height = 12.0;
+    let end = 75.0 + width;
+    if width < 3.0 {
+        let _ = writeln!(
+            svg,
+            r##"      <rect x="75" y="{}" width="{}" height="12" fill="{fill}"/>"##,
+            number3(top),
+            number3(width.max(1.3))
+        );
+        return;
+    }
+    let skew = 2.328_f64.min(width - 0.5);
+    let bottom_end = (end - skew).max(75.0);
+    let opacity_attr = opacity.map_or_else(String::new, |value| format!(" opacity=\"{value}\""));
+    let filter_attr = filter.map_or_else(String::new, |value| format!(" filter=\"url(#{value})\""));
+    let _ = writeln!(
+        svg,
+        r##"      <path d="M75 {}H{}L{} {}H75Z" fill="{fill}"{opacity_attr}{filter_attr}/>"##,
+        number3(top),
+        number3(end),
+        number3(bottom_end),
+        number3(top + height)
+    );
+}
+
+fn render_bar_rows(
+    svg: &mut String,
+    kind: PanelKind,
+    groups: &[PanelGroup],
+    empty: bool,
+) {
+    let scale_max = chart_scale_max(groups, kind);
+    let rows = [(91.0, 112.0), (153.0, 174.0), (215.0, 236.0)];
+    for (index, group) in groups.iter().take(3).enumerate() {
+        let (idle_y, active_y) = rows[index];
+        let row_class = format!("row{}", index + 1);
+        let delay = 0.55 + index as f64 * 0.13;
+        let idle_width = memory_group_value(group.idle_value, scale_max);
+        let active_width = memory_group_value(group.active_value, scale_max);
+        let _ = writeln!(
+            svg,
+            r##"    <g class="bar {row_class}">"##
+        );
+        match kind {
+            PanelKind::Memory => {
+                write_skewed_bar(svg, idle_y, idle_width, "url(#silverBar)", None, None);
+                if idle_width > 3.0 {
+                    let end = 75.0 + idle_width;
+                    let skew = 2.328_f64.min(idle_width - 0.5);
+                    let _ = writeln!(
+                        svg,
+                        r##"      <path d="M75 {}H{}L{} {}H75Z" fill="#FFFFFF" opacity=".7"/>"##,
+                        number3(idle_y),
+                        number3(end),
+                        number3(end - 0.428),
+                        number3(idle_y + 2.0)
+                    );
+                    if idle_width > 12.0 {
+                        let _ = writeln!(
+                            svg,
+                            r##"      <path d="M{} {}L{} {}H{}Z" fill="#8A8B9B" opacity=".6"/>"##,
+                            number3(end),
+                            number3(idle_y),
+                            number3(end - skew),
+                            number3(idle_y + 12.0),
+                            number3((end - skew - 4.0).max(75.0))
+                        );
+                    }
+                }
+            }
+            PanelKind::Cpu => {
+                if idle_width > 0.0 {
+                    let _ = writeln!(
+                        svg,
+                        r##"      <rect x="75" y="{}" width="{}" height="12" fill="url(#silverBar)"/>"##,
+                        number3(idle_y),
+                        number3(idle_width.max(1.3))
+                    );
+                    if idle_width >= 4.6 {
+                        let end = 75.0 + idle_width;
+                        let _ = writeln!(
+                            svg,
+                            r##"      <path d="M75 {}H{}V{}H75Z" fill="#FFFFFF" opacity=".7"/>"##,
+                            number3(idle_y),
+                            number3(end),
+                            number3(idle_y + 2.0)
+                        );
+                    }
+                }
+            }
+        }
+        let _ = writeln!(svg, "    </g>");
+
+        let _ = writeln!(svg, r##"    <g class="bar {row_class}">"##);
+        if active_width > 0.0 {
+            write_skewed_bar(
+                svg,
+                active_y,
+                active_width,
+                "#FF271F",
+                Some(0.22),
+                Some("redGlow"),
+            );
+        }
+        match kind {
+            PanelKind::Memory => {
+                write_skewed_bar(svg, active_y, active_width, "url(#activeBar)", None, None);
+            }
+            PanelKind::Cpu => {
+                write_skewed_bar(svg, active_y, active_width, "url(#activeBar)", None, None);
+            }
+        }
+        if active_width > 3.0 {
+            let end = 75.0 + active_width;
+            let skew = 2.328_f64.min(active_width - 0.5);
+            let _ = writeln!(
+                svg,
+                r##"      <path d="M75 {}H{}L{} {}H75Z" fill="url(#ncRim)" opacity=".8"/>"##,
+                number3(active_y),
+                number3(end),
+                number3(end - 0.428),
+                number3(active_y + 2.0)
+            );
+            let _ = writeln!(
+                svg,
+                r##"      <path d="M{} {}L{} {}H{}Z" fill="url(#ncEdge)" opacity=".8"/>"##,
+                number3(end),
+                number3(active_y),
+                number3(end - skew),
+                number3(active_y + 12.0),
+                number3((end - skew - 4.8).max(75.0))
+            );
+        }
+        let _ = writeln!(svg, "    </g>");
+
+        let _ = writeln!(
+            svg,
+            r##"    <g class="appear" style="animation-delay:{delay:.2}s">"##
+        );
+        let _ = writeln!(
+            svg,
+            r##"      <text x="405" y="{}" class="value silver">{}</text>"##,
+            number3(idle_y + 11.0),
+            xml_escape(&group.idle_label)
+        );
+        let _ = writeln!(
+            svg,
+            r##"      <text x="405" y="{}" class="value red">{}</text>"##,
+            number3(active_y + 11.0),
+            xml_escape(&group.active_label)
+        );
+        let _ = writeln!(svg, "    </g>");
+    }
+    svg.push_str("    <g class=\"count\">\n");
+    for (index, group) in groups.iter().take(3).enumerate() {
+        let label_y = rows[index].0 + 23.0;
+        let _ = writeln!(
+            svg,
+            r##"      <text x="36.5" y="{}">{}</text>"##,
+            number3(label_y),
+            xml_escape(&group.label)
+        );
+    }
+    svg.push_str("    </g>\n");
+    if empty || groups.is_empty() {
+        let _ = writeln!(
+            svg,
+            r##"    <text x="215" y="182" text-anchor="middle" font-size="13" fill="#999BAA">No data</text>"##
+        );
+    }
+}
+
+fn render_new_chart_block(
+    svg: &mut String,
+    kind: PanelKind,
+    groups: &[PanelGroup],
+    empty: bool,
+) {
+    let (translate_x, title, subtitle, unit) = match kind {
+        PanelKind::Memory => (
+            32.0,
+            "Memory",
+            "Total RAM (RSS) across all instances",
+            "MiB",
+        ),
+        PanelKind::Cpu => (
+            466.0,
+            "CPU load",
+            "Share of total machine capacity",
+            "%",
+        ),
+    };
+    let _ = writeln!(
+        svg,
+        r##"  <g transform="translate({} 231)">"##,
+        number3(translate_x)
+    );
+    svg.push_str(r##"    <use xlink:href="#chartBase"/>
+    <use xlink:href="#bladeMarker" x="17" y="18"/>
+"##);
+    let _ = writeln!(
+        svg,
+        r##"    <text x="44" y="31" class="section white">{title}</text>"##
+    );
+    let _ = writeln!(
+        svg,
+        r##"    <text x="17" y="49" class="small muted">{subtitle}</text>"##
+    );
+    let _ = writeln!(
+        svg,
+        r##"    <path d="M362 15H406L402 36H358Z" fill="#292A35" stroke="#424350"/>"##
+    );
+    let _ = writeln!(
+        svg,
+        r##"    <text x="382" y="29" text-anchor="middle" font-size="11" font-weight="700" fill="#DADBE4">{unit}</text>"##
+    );
+    let scale_max = chart_scale_max(groups, kind);
+    svg.push_str(r##"    <g class="tick" text-anchor="middle">"##);
+    svg.push('\n');
+    for step in 0..=4 {
+        let ratio = step as f64 / 4.0;
+        let x = 75.0 + 65.0 * step as f64;
+        let tick = match kind {
+            PanelKind::Cpu => format!("{}%", format_grouped_integer(scale_max * ratio)),
+            PanelKind::Memory => format_grouped_integer(scale_max * ratio),
+        };
+        let _ = writeln!(
+            svg,
+            r##"      <text x="{}" y="75">{}</text>"##,
+            number3(x),
+            xml_escape(&tick)
+        );
+    }
+    render_bar_rows(svg, kind, groups, empty);
+    svg.push_str(r##"    <g transform="translate(17 271)">
+      <path d="M0 0H13L11.5 8H-1.5Z" fill="url(#ncAlu)"/>
+      <text x="20" y="8" font-size="11" class="silver">Idle</text>
+
+      <path d="M62 0H75L73.5 8H60.5Z" fill="url(#ncBlade)"/>
+      <text x="82" y="8" font-size="11" class="silver">Active load</text>
+
+      <text x="388" y="8" text-anchor="end"
+            font-size="10.5" class="muted">Instances running</text>
+    </g>
+  </g>
+"##);
 }
 
 /// Render the usage benchmark report as a self-contained SVG card.
@@ -645,19 +1165,20 @@ pub fn render_usage_svg(report: &UsageBenchmarkReport) -> String {
     };
     let date = format_utc_date(report.generated_unix);
     let counts = report_counts(report);
-    let counts_or = join_counts_or(&counts);
     let counts_and = join_counts_and(&counts);
     let subtitle = if counts.is_empty() {
-        "Memory and CPU cost of running instances, idle and under load".to_string()
+        "Memory and CPU usage across instances".to_string()
     } else {
-        format!("Memory and CPU cost of running {counts_or} instances, idle and under load")
+        format!("Memory and CPU usage across {counts_and} instances")
     };
     let primary = report.primary_result();
     let gpu_bytes = report.latest_gpu_memory_bytes();
     let (gpu_value, gpu_caption) = describe_gpu(gpu_bytes);
-    let mut desc = format!(
-        "Latest release {version}, measured {date} UTC with {counts_and} instances."
-    );
+    let mut desc = if counts.is_empty() {
+        format!("Latest release {version}, measured {date} UTC.")
+    } else {
+        format!("Latest release {version}, measured {date} UTC with {counts_and} instances.")
+    };
     if !report.results.is_empty() {
         let memory = report
             .results
@@ -685,8 +1206,8 @@ pub fn render_usage_svg(report: &UsageBenchmarkReport) -> String {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        desc.push_str(&format!(" Total memory, idle versus active load: {memory}."));
-        desc.push_str(&format!(" Machine CPU load, idle versus active: {cpu}."));
+        desc.push_str(&format!(" Total memory idle versus active: {memory}."));
+        desc.push_str(&format!(" Machine CPU load idle versus active: {cpu}."));
     }
     if let Some(result) = primary {
         desc.push_str(&format!(
@@ -705,105 +1226,69 @@ pub fn render_usage_svg(report: &UsageBenchmarkReport) -> String {
     let mut svg = String::new();
     let _ = writeln!(
         svg,
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-labelledby="t d">"#
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-labelledby="t d">"#
     );
-    let _ = writeln!(svg, r#"<title id="t">NinoCut usage benchmark</title>"#);
-    let _ = writeln!(svg, r#"<desc id="d">{}</desc>"#, xml_escape(&desc));
-    svg.push_str(r##"<defs>
-  <style>
-    text{font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif}
-    .num{font-variant-numeric:tabular-nums}
-    .bar{transform-box:fill-box;transform-origin:50% 100%;animation:grow .9s cubic-bezier(.2,.8,.2,1) both}
-    .val{animation:fade .5s ease-out both}
-    @keyframes grow{from{transform:scaleY(0)}to{transform:scaleY(1)}}
-    @keyframes fade{from{opacity:0}to{opacity:1}}
-    @media (prefers-reduced-motion:reduce){.bar,.val{animation:none}}
-  </style>
-  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#141416"/><stop offset="1" stop-color="#1f1f22"/></linearGradient>
-  <radialGradient id="glowIce" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(60 0) scale(520 360)"><stop offset="0" stop-color="#9a9aa4" stop-opacity=".14"/><stop offset="1" stop-color="#9a9aa4" stop-opacity="0"/></radialGradient>
-  <radialGradient id="glowEmber" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(900 556) scale(520 340)"><stop offset="0" stop-color="#b3202e" stop-opacity=".26"/><stop offset="1" stop-color="#b3202e" stop-opacity="0"/></radialGradient>
-  <linearGradient id="gIdle" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8a8a94"/><stop offset="1" stop-color="#4a4a52"/></linearGradient>
-  <linearGradient id="gActive" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d13a46"/><stop offset="1" stop-color="#8c1a26"/></linearGradient>
-  <linearGradient id="ncAlu" x1="0%" y1="0%" x2="95%" y2="100%"><stop offset="0" stop-color="#A6A6B4"/><stop offset="0.3333333333333333" stop-color="#F3F4F7"/><stop offset="0.6666666666666666" stop-color="#FFFFFF"/><stop offset="1" stop-color="#DEDDE3"/></linearGradient>
-  <linearGradient id="ncBlade" x1="0%" y1="0%" x2="95%" y2="100%"><stop offset="0" stop-color="#FF8261"/><stop offset="0.3333333333333333" stop-color="#FF4533"/><stop offset="0.6666666666666666" stop-color="#FF221B"/><stop offset="1" stop-color="#BF001B"/></linearGradient>
-  <linearGradient id="ncBlade2" x1="0%" y1="0%" x2="95%" y2="100%"><stop offset="0" stop-color="#FF6042"/><stop offset="0.3333333333333333" stop-color="#FF3428"/><stop offset="0.6666666666666666" stop-color="#EB1620"/><stop offset="1" stop-color="#AC0A21"/></linearGradient>
-  <linearGradient id="ncRim" x1="0%" y1="0%" x2="95%" y2="100%"><stop offset="0" stop-color="#FFE3BC"/><stop offset="0.5" stop-color="#FF9571"/><stop offset="1" stop-color="#FF3D28"/></linearGradient>
-  <linearGradient id="ncEdge" x1="0%" y1="0%" x2="95%" y2="100%"><stop offset="0" stop-color="#FF5738"/><stop offset="0.5" stop-color="#A00619"/><stop offset="1" stop-color="#610315"/></linearGradient>
-  <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#9a9aa4"/></pattern>
-  <linearGradient id="dotFade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".9"/><stop offset=".35" stop-color="#fff" stop-opacity="0"/></linearGradient>
-  <mask id="dotMask"><rect width="920" height="556" fill="url(#dotFade)"/></mask>
-  <filter id="fGlow" filterUnits="userSpaceOnUse" x="0" y="0" width="920" height="556"><feGaussianBlur stdDeviation="9"/></filter>
-  <clipPath id="card"><rect x="1" y="1" width="918" height="554" rx="20"/></clipPath>
-</defs>
+    let _ = writeln!(svg, r#"  <title id="t">NinoCut — Usage Benchmark</title>"#);
+    let _ = writeln!(svg, r#"  <desc id="d">{}</desc>"#, xml_escape(&desc));
+    svg.push_str(USAGE_SVG_DEFS);
+    svg.push_str("\n\n");
+    svg.push_str(USAGE_SVG_BACKGROUND);
+    svg.push_str("\n\n");
+    svg.push_str(r##"  <!-- =========================================================
+       HEADER
+       ========================================================= -->
+  <g>
+    <ellipse cx="64" cy="51" rx="27" ry="22"
+             fill="#FF2C20" opacity=".12" filter="url(#logoGlow)"/>
 
-<g clip-path="url(#card)">
-  <rect width="920" height="556" fill="url(#bg)"/>
-  <rect width="920" height="556" fill="url(#glowIce)"/>
-  <rect width="920" height="556" fill="url(#glowEmber)"/>
-  <rect width="920" height="556" fill="url(#dots)" opacity=".13" mask="url(#dotMask)"/>
-</g>
-<rect x="1" y="1" width="918" height="554" rx="20" fill="none" stroke="#303035" stroke-width="1.2"/>
+    <use xlink:href="#ninoLogo"
+         transform="translate(32 23) scale(.535)"/>
 
-<!-- header -->
-<!-- NinoCut logo mark -->
-<g transform="translate(34 27) scale(0.36)">
-  <g transform="translate(20 0) skewX(-11)">
-    <path d="M0 21L31 63.42V104H0Z" fill="url(#ncAlu)" opacity="1"/>
-    <path d="M0 21L31 63.42V81L0 33Z" fill="#666878" opacity="0.22"/>
-    <path d="M0 104L31 100V104Z" fill="#858695" opacity="0.54"/>
-    <path d="M0 21L1 24V102L0 104Z" fill="#FFFFFF" opacity="0.85"/>
-    <g fill="#19191F"><rect x="4" y="44" width="6" height="7.5" rx="1.4"/><rect x="4" y="56" width="6" height="7.5" rx="1.4"/><rect x="4" y="68" width="6" height="7.5" rx="1.4"/><rect x="4" y="80" width="6" height="7.5" rx="1.4"/><rect x="4" y="92" width="6" height="7.5" rx="1.4"/></g>
-  </g>
-  <g transform="rotate(180 61 52)"><g transform="translate(20 0) skewX(-11)">
-    <path d="M0 21L31 63.42V104H0Z" fill="url(#ncAlu)" opacity="1"/>
-    <path d="M0 21L31 63.42V81L0 33Z" fill="#666878" opacity="0.22"/>
-    <path d="M0 104L31 100V104Z" fill="#858695" opacity="0.54"/>
-    <path d="M0 21L1 24V102L0 104Z" fill="#FFFFFF" opacity="0.85"/>
-    <g fill="#19191F"><rect x="4" y="44" width="6" height="7.5" rx="1.4"/><rect x="4" y="56" width="6" height="7.5" rx="1.4"/><rect x="4" y="68" width="6" height="7.5" rx="1.4"/><rect x="4" y="80" width="6" height="7.5" rx="1.4"/><rect x="4" y="92" width="6" height="7.5" rx="1.4"/></g>
-  </g></g>
-  <path d="M13 0H53L77.1 44.8L43.4 56.4Z" fill="url(#ncBlade)" opacity="1"/>
-  <path d="M13 0H53L51 3H18Z" fill="url(#ncRim)" opacity="1"/>
-  <path d="M13 0L26 9L46 50L43.4 56.4Z" fill="url(#ncRim)" opacity="0.53"/>
-  <path d="M43.4 56.4L46 50L77.1 44.8Z" fill="url(#ncEdge)" opacity="1"/>
-  <path d="M77.1 44.8L51 3L53 0Z" fill="#940019" opacity="0.56"/>
-  <path d="M45.2 59.8L78.9 48.2L109 104H69Z" fill="url(#ncBlade2)" opacity="1"/>
-  <path d="M45.2 59.8L78.9 48.2L76 54Z" fill="url(#ncRim)" opacity="1"/>
-  <path d="M78.9 48.2L109 104L98 96L76 54Z" fill="url(#ncEdge)" opacity="0.8"/>
-  <path d="M69 104L98 96L109 104Z" fill="#810217" opacity="0.47"/>
-  <path d="M45.2 59.8L51 65L69 104Z" fill="#FFB07D" opacity="0.67"/>
-</g>
+    <text x="111" y="51" font-size="31" font-weight="900"
+          letter-spacing="-1.4" font-style="italic"
+          fill="url(#ncAlu)">Nino<tspan fill="url(#activeText)">Cut</tspan></text>
+
+    <path d="M248 27L242 56"
+          stroke="#50505F" stroke-width="1.5"/>
+
+    <text x="263" y="50" class="white"
+          font-size="25" font-weight="750"
+          letter-spacing="-.75">Usage benchmark</text>
+
+    <text x="112" y="74" class="muted" font-size="13">
 "##);
-    let _ = writeln!(
-        svg,
-        r##"<text x="84" y="50" font-size="28" font-weight="800" fill="#f2f2f4" letter-spacing="-0.4">NinoCut usage benchmark</text>"##
-    );
-    let _ = writeln!(
-        svg,
-        r##"<text x="84" y="73" font-size="14" fill="#9a9aa3">{}</text>"##,
-        xml_escape(&subtitle)
-    );
-    let _ = writeln!(
-        svg,
-        r##"<rect x="722" y="26" width="162" height="28" rx="14" fill="#1f1f23" stroke="#c4313c" stroke-opacity=".55"/>"##
-    );
-    let _ = writeln!(
-        svg,
-        r##"<text x="738" y="44.5" font-size="12.5" fill="#9a9aa3">Latest release</text>"##
-    );
-    let _ = writeln!(
-        svg,
-        r##"<text x="826" y="44.5" font-size="12.5" font-weight="700" fill="#ffffff">{}</text>"##,
-        xml_escape(&version)
-    );
-    let _ = writeln!(
-        svg,
-        r##"<text x="884" y="74" text-anchor="end" font-size="12" fill="#9a9aa3">Measured {date} UTC</text>"##
-    );
+    let _ = writeln!(svg, "      {}", xml_escape(&subtitle));
+    svg.push_str(r##"    </text>
 
-    let at_label = match primary {
-        Some(result) => format!("At {} instances", result.instances),
-        None => "No data".to_string(),
-    };
+    <!-- Release badge -->
+    <path d="M720 24H888L882 53H714Z"
+          fill="#301B22" stroke="#85302F"/>
+    <path d="M720 24H888L887 26H720Z"
+          fill="url(#ncRim)" opacity=".65"/>
+    <path d="M720 24H725L719 53H714Z"
+          fill="url(#ncBlade)"/>
+
+    <text x="737" y="42.5" font-size="10.5"
+          font-weight="700" letter-spacing=".7"
+          fill="#E9B7B1">LATEST RELEASE</text>
+    <text x="871" y="43" text-anchor="end"
+          font-size="13.5" font-weight="800"
+          fill="#FFFFFF">"##);
+    let _ = write!(svg, "{}", xml_escape(&version));
+    svg.push_str(r##"</text>
+
+    <text x="886" y="74" text-anchor="end"
+          font-size="11.5" fill="#A2A3B1">Measured "##);
+    let _ = write!(svg, "{}", xml_escape(&date));
+    svg.push_str(r##" UTC</text>
+  </g>
+
+  <!-- =========================================================
+       100 INSTANCE SNAPSHOT
+       ========================================================= -->
+"##);
+    svg.push_str(USAGE_SVG_SNAPSHOT_PANEL);
+    svg.push_str("\n\n");
     let (per_idle, per_active, cpu_idle, cpu_active) = match primary {
         Some(result) => (
             format_mib(result.idle.rss_per_instance_bytes),
@@ -818,92 +1303,91 @@ pub fn render_usage_svg(report: &UsageBenchmarkReport) -> String {
             "0.0".to_string(),
         ),
     };
-    svg.push_str(r##"<!-- snapshot strip -->
-<rect x="36" y="108" width="848" height="96" rx="16" fill="#ffffff" fill-opacity=".035" stroke="#303035"/>
-"##);
+    let count_text = primary
+        .map_or_else(|| "0".to_string(), |result| result.instances.to_string());
     let _ = writeln!(
         svg,
-        r##"<text x="60" y="136" font-size="15" font-weight="700" fill="#f2f2f4">{}</text>"##,
-        xml_escape(&at_label)
+        r##"    <!-- Snapshot heading -->
+    <text x="61" y="131" class="eyebrow muted">AT A GLANCE</text>
+    <text x="59" y="169" font-size="38" font-weight="900"
+          font-style="italic" letter-spacing="-1.8"
+          fill="url(#ncAlu)">{}</text>
+    <text x="134" y="168" font-size="14"
+          font-weight="700" fill="#F3F4F7">instances</text>
+    <text x="61" y="190" font-size="11.5" class="muted">
+      Idle vs. active load
+    </text>"##,
+        xml_escape(&count_text)
     );
-    svg.push_str(r##"<text x="60" y="158" font-size="12.5" fill="#9a9aa3">RAM is per instance.</text>
-<text x="60" y="176" font-size="12.5" fill="#9a9aa3">CPU is for the whole machine.</text>
-<line x1="262" y1="124" x2="262" y2="188" stroke="#303035"/>
-<line x1="506" y1="124" x2="506" y2="188" stroke="#303035"/>
-<line x1="750" y1="124" x2="750" y2="188" stroke="#303035"/>
-"##);
-    let _ = writeln!(
-        svg,
-        r##"<text x="286" y="132" font-size="12.5" fill="#9a9aa3">RAM per instance</text>"##
-    );
-    let _ = writeln!(
-        svg,
-        r##"<text x="286" y="166" font-size="26" font-weight="700" fill="#b4b4bc" class="num">{per_idle}<tspan font-size="13" font-weight="600" dx="5">MiB</tspan></text>"##
-    );
-    let _ = writeln!(
-        svg,
-        r##"<text x="392" y="166" font-size="26" font-weight="700" fill="#ee5a60" class="num">{per_active}<tspan font-size="13" font-weight="600" dx="5">MiB</tspan></text>"##
-    );
-    svg.push_str(r##"<text x="286" y="186" font-size="12.5" font-weight="600" fill="#b4b4bc">Idle</text>
-<text x="392" y="186" font-size="12.5" font-weight="600" fill="#ee5a60">Active load</text>
-"##);
-    let _ = writeln!(
-        svg,
-        r##"<text x="530" y="132" font-size="12.5" fill="#9a9aa3">CPU load, whole machine</text>"##
-    );
-    let _ = writeln!(
-        svg,
-        r##"<text x="530" y="166" font-size="26" font-weight="700" fill="#b4b4bc" class="num">{cpu_idle}<tspan font-size="13" font-weight="600" dx="1">%</tspan></text>"##
-    );
-    let _ = writeln!(
-        svg,
-        r##"<text x="636" y="166" font-size="26" font-weight="700" fill="#ee5a60" class="num">{cpu_active}<tspan font-size="13" font-weight="600" dx="1">%</tspan></text>"##
-    );
-    svg.push_str(r##"<text x="530" y="186" font-size="12.5" font-weight="600" fill="#b4b4bc">Idle</text>
-<text x="636" y="186" font-size="12.5" font-weight="600" fill="#ee5a60">Active load</text>
-"##);
-    let _ = writeln!(
-        svg,
-        r##"<text x="774" y="132" font-size="12.5" fill="#9a9aa3">GPU memory</text>"##
-    );
-    let gpu_markup = match gpu_bytes {
-        Some(_) => format!(
-            r#"{}<tspan font-size="13" font-weight="600" dx="5">MiB</tspan>"#,
-            xml_escape(&gpu_value)
-        ),
-        None => xml_escape(&gpu_value),
-    };
-    let _ = writeln!(
-        svg,
-        r##"<text x="774" y="166" font-size="26" font-weight="700" fill="#f2f2f4" class="num">{gpu_markup}</text>"##
-    );
-    let _ = writeln!(
-        svg,
-        r##"<text x="774" y="186" font-size="12.5" fill="#9a9aa3">{}</text>"##,
-        xml_escape(gpu_caption)
-    );
+    svg.push_str(r##"
 
-    svg.push_str(r##"<!-- charts -->
-<g>
-  <circle cx="730" cy="245" r="5" fill="url(#gIdle)"/>
-  <text x="742" y="250" font-size="13" fill="#d8d8dc">Idle</text>
-  <circle cx="796" cy="245" r="5" fill="url(#gActive)"/>
-  <text x="808" y="250" font-size="13" fill="#d8d8dc">Active load</text>
-</g>
-<line x1="460" y1="238" x2="460" y2="533" stroke="#303035"/>
-"##);
-    svg.push_str(r##"<text x="36" y="250" font-size="18" font-weight="700" fill="#f2f2f4">Memory</text>
-<text x="36" y="270" font-size="12.5" fill="#9a9aa3">Total RAM (RSS) across all instances, in MiB</text>
+    <!-- RAM -->
+    <g>
+      <text x="263" y="131" class="eyebrow muted">RAM PER INSTANCE</text>
+
+      <text x="262" y="167" class="metric" fill="url(#ncAlu)">"##);
+    let _ = write!(svg, "{}", xml_escape(&per_idle));
+    svg.push_str(r##"<tspan dx="4" class="unit">MiB</tspan></text>
+
+      <text x="370" y="167" class="metric" fill="url(#activeText)">"##);
+    let _ = write!(svg, "{}", xml_escape(&per_active));
+    svg.push_str(r##"<tspan dx="4" class="unit">MiB</tspan></text>
+
+      <path d="M264 181H273L277 188H268Z" fill="url(#ncAlu)"/>
+      <text x="283" y="189" class="small silver">Idle</text>
+
+      <path d="M372 181H381L385 188H376Z" fill="url(#ncBlade)"/>
+      <text x="391" y="189" class="small red">Active</text>
+    </g>
+
+    <!-- CPU -->
+    <g>
+      <text x="504" y="131" class="eyebrow muted">MACHINE CPU LOAD</text>
+
+      <text x="503" y="167" class="metric" fill="url(#ncAlu)">"##);
+    let _ = write!(svg, "{}", xml_escape(&cpu_idle));
+    svg.push_str(r##"<tspan dx="1" class="unit">%</tspan></text>
+
+      <text x="610" y="167" class="metric" fill="url(#activeText)">"##);
+    let _ = write!(svg, "{}", xml_escape(&cpu_active));
+    svg.push_str(r##"<tspan dx="1" class="unit">%</tspan></text>
+
+      <path d="M505 181H514L518 188H509Z" fill="url(#ncAlu)"/>
+      <text x="524" y="189" class="small silver">Idle</text>
+
+      <path d="M612 181H621L625 188H616Z" fill="url(#ncBlade)"/>
+      <text x="631" y="189" class="small red">Active</text>
+    </g>
+
+    <!-- GPU -->
+    <g>
+      <text x="749" y="131" class="eyebrow muted">GPU MEMORY</text>
+      <text x="748" y="167" class="metric" fill="url(#ncAlu)">"##);
+    let _ = write!(svg, "{}", xml_escape(&gpu_value));
+    if gpu_bytes.is_some() {
+        svg.push_str(r##"<tspan dx="4" class="unit">MiB</tspan>"##);
+    }
+    svg.push_str(r##"</text>
+
+      <path d="M750 184L754 188L761 180"
+            stroke="#A6A7B7" stroke-width="1.6"
+            stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      <text x="768" y="189" class="small muted">"##);
+    let _ = write!(svg, "{}", xml_escape(gpu_caption));
+    svg.push_str(r##"</text>
+    </g>
+  </g>
+
 "##);
     let memory_groups = panel_groups(report, PanelKind::Memory);
-    render_chart(&mut svg, 92.0, 444.0, 82.0, PanelKind::Memory, &memory_groups);
-    svg.push_str(r##"<text x="484" y="250" font-size="18" font-weight="700" fill="#f2f2f4">CPU load</text>
-<text x="484" y="270" font-size="12.5" fill="#9a9aa3">Share of the whole machine, in %</text>
-"##);
     let cpu_groups = panel_groups(report, PanelKind::Cpu);
-    render_chart(&mut svg, 532.0, 884.0, 522.0, PanelKind::Cpu, &cpu_groups);
-    svg.push_str("</svg>
-");
+    let empty = report.results.is_empty();
+    render_new_chart_block(&mut svg, PanelKind::Memory, &memory_groups, empty);
+    svg.push('\n');
+    render_new_chart_block(&mut svg, PanelKind::Cpu, &cpu_groups, empty);
+    svg.push('\n');
+    svg.push_str(USAGE_SVG_SIGNATURE);
+    svg.push_str("</svg>\n");
     svg
 }
 
@@ -1023,25 +1507,29 @@ mod tests {
         let svg = render_usage_svg(&report());
         assert!(svg.starts_with("<svg "));
         assert!(svg.contains(r#"width="920" height="556""#));
-        assert!(svg.contains("#141416"));
-        assert!(svg.contains("Latest release"));
+        assert!(svg.contains("xmlns:xlink=\"http://www.w3.org/1999/xlink\""));
+        assert!(svg.contains("#1B1B23"));
+        assert!(svg.contains("#FF241D"));
+        assert!(svg.contains("LATEST RELEASE"));
         assert!(svg.contains(">v1.2.3<"));
         assert!(svg.contains("Memory"));
-        assert!(svg.contains("Total RAM (RSS) across all instances, in MiB"));
+        assert!(svg.contains("Total RAM (RSS) across all instances"));
         assert!(svg.contains("CPU load"));
-        assert!(svg.contains("Share of the whole machine, in %"));
+        assert!(svg.contains("Share of total machine capacity"));
         assert!(svg.contains(">10<"));
         assert!(svg.contains(">50<"));
         assert!(svg.contains(">100<"));
         assert!(svg.contains("Idle"));
         assert!(svg.contains("Active load"));
         assert!(svg.contains("Measured 2023-11-14 UTC"));
-        assert!(svg.contains("At 100 instances"));
-        assert!(svg.contains("RAM per instance"));
-        assert!(svg.contains("GPU memory"));
+        assert!(svg.contains("AT A GLANCE"));
+        assert!(svg.contains("RAM PER INSTANCE"));
+        assert!(svg.contains("MACHINE CPU LOAD"));
+        assert!(svg.contains("GPU MEMORY"));
         assert!(svg.contains("n/a on this runner"));
-        assert!(svg.contains("@keyframes grow"));
-        assert!(svg.contains("animation-delay:0.70s"));
+        assert!(svg.contains("@keyframes reveal"));
+        assert!(svg.contains("@keyframes appear"));
+        assert!(svg.contains("animation-delay:.55s"));
         assert!(svg.ends_with("</svg>\n"));
     }
 

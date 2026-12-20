@@ -1,176 +1,766 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="920" height="556" viewBox="0 0 920 556" role="img" aria-labelledby="t d">
-<title id="t">NinoCut usage benchmark</title>
-<desc id="d">Latest release v1.8.0, measured 2026-12-20 UTC with 10, 50 and 100 instances. Total memory, idle versus active load: 118.9 vs 1286.8 MiB at 10, 594.3 vs 2276.5 MiB at 50, 1188.6 vs 3556.3 MiB at 100. Machine CPU load, idle versus active: 0.5% vs 64.4% at 10, 1.9% vs 38.0% at 50, 2.3% vs 46.5% at 100. Per instance at 100 instances: 11.9 MiB idle, 35.6 MiB active. GPU memory: 0.0 MiB.</desc>
-<defs>
-  <style>
-    text{font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif}
-    .num{font-variant-numeric:tabular-nums}
-    .bar{transform-box:fill-box;transform-origin:50% 100%;animation:grow .9s cubic-bezier(.2,.8,.2,1) both}
-    .val{animation:fade .5s ease-out both}
-    @keyframes grow{from{transform:scaleY(0)}to{transform:scaleY(1)}}
-    @keyframes fade{from{opacity:0}to{opacity:1}}
-    @media (prefers-reduced-motion:reduce){.bar,.val{animation:none}}
-  </style>
-  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#141416"/><stop offset="1" stop-color="#1f1f22"/></linearGradient>
-  <radialGradient id="glowIce" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(60 0) scale(520 360)"><stop offset="0" stop-color="#9a9aa4" stop-opacity=".14"/><stop offset="1" stop-color="#9a9aa4" stop-opacity="0"/></radialGradient>
-  <radialGradient id="glowEmber" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(900 556) scale(520 340)"><stop offset="0" stop-color="#b3202e" stop-opacity=".26"/><stop offset="1" stop-color="#b3202e" stop-opacity="0"/></radialGradient>
-  <linearGradient id="gIdle" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8a8a94"/><stop offset="1" stop-color="#4a4a52"/></linearGradient>
-  <linearGradient id="gActive" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d13a46"/><stop offset="1" stop-color="#8c1a26"/></linearGradient>
-  <linearGradient id="ncAlu" x1="0%" y1="0%" x2="95%" y2="100%"><stop offset="0" stop-color="#A6A6B4"/><stop offset="0.3333333333333333" stop-color="#F3F4F7"/><stop offset="0.6666666666666666" stop-color="#FFFFFF"/><stop offset="1" stop-color="#DEDDE3"/></linearGradient>
-  <linearGradient id="ncBlade" x1="0%" y1="0%" x2="95%" y2="100%"><stop offset="0" stop-color="#FF8261"/><stop offset="0.3333333333333333" stop-color="#FF4533"/><stop offset="0.6666666666666666" stop-color="#FF221B"/><stop offset="1" stop-color="#BF001B"/></linearGradient>
-  <linearGradient id="ncBlade2" x1="0%" y1="0%" x2="95%" y2="100%"><stop offset="0" stop-color="#FF6042"/><stop offset="0.3333333333333333" stop-color="#FF3428"/><stop offset="0.6666666666666666" stop-color="#EB1620"/><stop offset="1" stop-color="#AC0A21"/></linearGradient>
-  <linearGradient id="ncRim" x1="0%" y1="0%" x2="95%" y2="100%"><stop offset="0" stop-color="#FFE3BC"/><stop offset="0.5" stop-color="#FF9571"/><stop offset="1" stop-color="#FF3D28"/></linearGradient>
-  <linearGradient id="ncEdge" x1="0%" y1="0%" x2="95%" y2="100%"><stop offset="0" stop-color="#FF5738"/><stop offset="0.5" stop-color="#A00619"/><stop offset="1" stop-color="#610315"/></linearGradient>
-  <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#9a9aa4"/></pattern>
-  <linearGradient id="dotFade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".9"/><stop offset=".35" stop-color="#fff" stop-opacity="0"/></linearGradient>
-  <mask id="dotMask"><rect width="920" height="556" fill="url(#dotFade)"/></mask>
-  <filter id="fGlow" filterUnits="userSpaceOnUse" x="0" y="0" width="920" height="556"><feGaussianBlur stdDeviation="9"/></filter>
-  <clipPath id="card"><rect x="1" y="1" width="918" height="554" rx="20"/></clipPath>
-</defs>
+<svg xmlns="http://www.w3.org/2000/svg"
+     xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="920" height="556" viewBox="0 0 920 556"
+     role="img" aria-labelledby="t d">
+  <title id="t">NinoCut — Usage Benchmark</title>
+  <desc id="d">
+    Latest release v1.8.0, measured 2026-12-20 UTC with 10, 50 and 100 instances.
+    Total memory idle versus active: 118.9 vs 1286.8 MiB at 10,
+    594.3 vs 2276.5 MiB at 50, 1188.6 vs 3556.3 MiB at 100.
+    Machine CPU load idle versus active: 0.5% vs 64.4% at 10,
+    1.9% vs 38.0% at 50, 2.3% vs 46.5% at 100.
+    Per instance at 100 instances: 11.9 MiB idle, 35.6 MiB active.
+    GPU memory: 0.0 MiB.
+  </desc>
 
-<g clip-path="url(#card)">
-  <rect width="920" height="556" fill="url(#bg)"/>
-  <rect width="920" height="556" fill="url(#glowIce)"/>
-  <rect width="920" height="556" fill="url(#glowEmber)"/>
-  <rect width="920" height="556" fill="url(#dots)" opacity=".13" mask="url(#dotMask)"/>
-</g>
-<rect x="1" y="1" width="918" height="554" rx="20" fill="none" stroke="#303035" stroke-width="1.2"/>
+  <defs>
+    <style>
+      text {
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI',
+                     'Noto Sans', Helvetica, Arial, sans-serif;
+        font-variant-numeric: tabular-nums;
+        text-rendering: geometricPrecision;
+      }
 
-<!-- header -->
-<!-- NinoCut logo mark -->
-<g transform="translate(34 27) scale(0.36)">
-  <g transform="translate(20 0) skewX(-11)">
-    <path d="M0 21L31 63.42V104H0Z" fill="url(#ncAlu)" opacity="1"/>
-    <path d="M0 21L31 63.42V81L0 33Z" fill="#666878" opacity="0.22"/>
-    <path d="M0 104L31 100V104Z" fill="#858695" opacity="0.54"/>
-    <path d="M0 21L1 24V102L0 104Z" fill="#FFFFFF" opacity="0.85"/>
-    <g fill="#19191F"><rect x="4" y="44" width="6" height="7.5" rx="1.4"/><rect x="4" y="56" width="6" height="7.5" rx="1.4"/><rect x="4" y="68" width="6" height="7.5" rx="1.4"/><rect x="4" y="80" width="6" height="7.5" rx="1.4"/><rect x="4" y="92" width="6" height="7.5" rx="1.4"/></g>
+      .white { fill: #F3F4F7; }
+      .muted { fill: #999BAA; }
+      .silver { fill: #E1E2EB; }
+      .red { fill: #FF5943; }
+
+      .eyebrow {
+        font-size: 10px;
+        font-weight: 750;
+        letter-spacing: 1.5px;
+      }
+
+      .section {
+        font-size: 19px;
+        font-weight: 800;
+        letter-spacing: -.5px;
+      }
+
+      .small {
+        font-size: 12px;
+        font-weight: 500;
+      }
+
+      .tick {
+        font-size: 10.5px;
+        font-weight: 500;
+        fill: #888A9A;
+      }
+
+      .metric {
+        font-size: 29px;
+        font-weight: 800;
+        letter-spacing: -1px;
+      }
+
+      .unit {
+        font-size: 13px;
+        font-weight: 650;
+        letter-spacing: 0;
+      }
+
+      .value {
+        font-size: 12.5px;
+        font-weight: 750;
+        text-anchor: end;
+      }
+
+      .count {
+        font-size: 19px;
+        font-weight: 800;
+        letter-spacing: -.5px;
+        text-anchor: middle;
+        fill: #F3F4F7;
+      }
+
+      .bar {
+        transform-box: fill-box;
+        transform-origin: left center;
+        animation: reveal .85s cubic-bezier(.18,.78,.24,1) both;
+      }
+
+      .appear {
+        animation: appear .5s ease-out both;
+      }
+
+      .row1 { animation-delay: .12s; }
+      .row2 { animation-delay: .25s; }
+      .row3 { animation-delay: .38s; }
+
+      @keyframes reveal {
+        from { transform: scaleX(0); }
+        to { transform: scaleX(1); }
+      }
+
+      @keyframes appear {
+        from { opacity: 0; }
+        to { opacity: 1; }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .bar, .appear { animation: none; }
+      }
+    </style>
+
+    <!-- Original NinoCut material palette -->
+    <linearGradient id="ncAlu" x1="0%" y1="0%" x2="95%" y2="100%">
+      <stop offset="0" stop-color="#A6A6B4"/>
+      <stop offset=".3333" stop-color="#F3F4F7"/>
+      <stop offset=".6667" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#DEDDE3"/>
+    </linearGradient>
+
+    <linearGradient id="ncBlade" x1="0%" y1="0%" x2="95%" y2="100%">
+      <stop offset="0" stop-color="#FF8261"/>
+      <stop offset=".3333" stop-color="#FF4533"/>
+      <stop offset=".6667" stop-color="#FF221B"/>
+      <stop offset="1" stop-color="#BF001B"/>
+    </linearGradient>
+
+    <linearGradient id="ncBlade2" x1="0%" y1="0%" x2="95%" y2="100%">
+      <stop offset="0" stop-color="#FF6042"/>
+      <stop offset=".3333" stop-color="#FF3428"/>
+      <stop offset=".6667" stop-color="#EB1620"/>
+      <stop offset="1" stop-color="#AC0A21"/>
+    </linearGradient>
+
+    <linearGradient id="ncRim" x1="0%" y1="0%" x2="95%" y2="100%">
+      <stop offset="0" stop-color="#FFE3BC"/>
+      <stop offset=".5" stop-color="#FF9571"/>
+      <stop offset="1" stop-color="#FF3D28"/>
+    </linearGradient>
+
+    <linearGradient id="ncEdge" x1="0%" y1="0%" x2="95%" y2="100%">
+      <stop offset="0" stop-color="#FF5738"/>
+      <stop offset=".5" stop-color="#A00619"/>
+      <stop offset="1" stop-color="#610315"/>
+    </linearGradient>
+
+    <!-- Graphite enclosure -->
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1B1B23"/>
+      <stop offset=".45" stop-color="#111117"/>
+      <stop offset="1" stop-color="#15151C"/>
+    </linearGradient>
+
+    <linearGradient id="frame" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#555563"/>
+      <stop offset=".35" stop-color="#30303C"/>
+      <stop offset=".72" stop-color="#252530"/>
+      <stop offset="1" stop-color="#663035"/>
+    </linearGradient>
+
+    <linearGradient id="panel" x1="0" y1="0" x2=".9" y2="1">
+      <stop offset="0" stop-color="#24242E"/>
+      <stop offset="1" stop-color="#191920"/>
+    </linearGradient>
+
+    <linearGradient id="chartPanel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1D1D26"/>
+      <stop offset="1" stop-color="#16161D"/>
+    </linearGradient>
+
+    <linearGradient id="silverBar" x1="0" y1="0" x2=".9" y2="1">
+      <stop offset="0" stop-color="#B1B2C1"/>
+      <stop offset=".36" stop-color="#F3F4F7"/>
+      <stop offset=".7" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#AFB0C0"/>
+    </linearGradient>
+
+    <linearGradient id="activeBar" x1="0" y1="0" x2="1" y2=".35">
+      <stop offset="0" stop-color="#FF7958"/>
+      <stop offset=".33" stop-color="#FF4933"/>
+      <stop offset=".72" stop-color="#FF241D"/>
+      <stop offset="1" stop-color="#C40720"/>
+    </linearGradient>
+
+    <linearGradient id="activeText" x1="0" y1="0" x2=".85" y2="1">
+      <stop offset="0" stop-color="#FF9A78"/>
+      <stop offset=".55" stop-color="#FF5941"/>
+      <stop offset="1" stop-color="#FF3229"/>
+    </linearGradient>
+
+    <linearGradient id="accentLine">
+      <stop offset="0" stop-color="#FF8970"/>
+      <stop offset=".35" stop-color="#FF3828"/>
+      <stop offset="1" stop-color="#B70521" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="headerFade">
+      <stop offset="0" stop-color="#FF3428" stop-opacity="0"/>
+      <stop offset="1" stop-color="#FF3428" stop-opacity=".08"/>
+    </linearGradient>
+
+    <radialGradient id="redAura" cx=".85" cy=".1" r=".75">
+      <stop offset="0" stop-color="#FF3026" stop-opacity=".15"/>
+      <stop offset=".55" stop-color="#BF001B" stop-opacity=".045"/>
+      <stop offset="1" stop-color="#BF001B" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="iceAura" cx=".08" cy=".02" r=".75">
+      <stop offset="0" stop-color="#D8D9F1" stop-opacity=".09"/>
+      <stop offset="1" stop-color="#D8D9F1" stop-opacity="0"/>
+    </radialGradient>
+
+    <pattern id="gridTexture" width="24" height="24"
+             patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r=".7" fill="#C4C4D5" opacity=".1"/>
+    </pattern>
+
+    <pattern id="filmStrip" width="15" height="8"
+             patternUnits="userSpaceOnUse">
+      <rect x="2" y="1" width="8" height="5" rx="1.2"
+            fill="#A6A6B4"/>
+    </pattern>
+
+    <filter id="redGlow" x="-30%" y="-150%" width="160%" height="400%">
+      <feGaussianBlur stdDeviation="4"/>
+    </filter>
+
+    <filter id="logoGlow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="6"/>
+    </filter>
+
+    <clipPath id="outerClip">
+      <rect x="1" y="1" width="918" height="554" rx="22"/>
+    </clipPath>
+
+    <clipPath id="snapshotClip">
+      <path d="M44 106H886V197L874 209H32V118Z"/>
+    </clipPath>
+
+    <!-- Original film-strip element -->
+    <g id="filmSide" transform="translate(20 0) skewX(-11)">
+      <path d="M0 21L31 63.42V104H0Z" fill="url(#ncAlu)"/>
+      <path d="M0 21L31 63.42V81L0 33Z"
+            fill="#666878" opacity=".22"/>
+      <path d="M0 104L31 100V104Z"
+            fill="#858695" opacity=".54"/>
+      <path d="M0 21L1 24V102L0 104Z"
+            fill="#FFFFFF" opacity=".85"/>
+      <g fill="#19191F">
+        <rect x="4" y="44" width="6" height="7.5" rx="1.4"/>
+        <rect x="4" y="56" width="6" height="7.5" rx="1.4"/>
+        <rect x="4" y="68" width="6" height="7.5" rx="1.4"/>
+        <rect x="4" y="80" width="6" height="7.5" rx="1.4"/>
+        <rect x="4" y="92" width="6" height="7.5" rx="1.4"/>
+      </g>
+    </g>
+
+    <!-- Original NinoCut logo -->
+    <g id="ninoLogo">
+      <use xlink:href="#filmSide"/>
+      <use xlink:href="#filmSide" transform="rotate(180 61 52)"/>
+
+      <path d="M13 0H53L77.1 44.8L43.4 56.4Z"
+            fill="url(#ncBlade)"/>
+      <path d="M13 0H53L51 3H18Z"
+            fill="url(#ncRim)"/>
+      <path d="M13 0L26 9L46 50L43.4 56.4Z"
+            fill="url(#ncRim)" opacity=".53"/>
+      <path d="M43.4 56.4L46 50L77.1 44.8Z"
+            fill="url(#ncEdge)"/>
+      <path d="M77.1 44.8L51 3L53 0Z"
+            fill="#940019" opacity=".56"/>
+
+      <path d="M45.2 59.8L78.9 48.2L109 104H69Z"
+            fill="url(#ncBlade2)"/>
+      <path d="M45.2 59.8L78.9 48.2L76 54Z"
+            fill="url(#ncRim)"/>
+      <path d="M78.9 48.2L109 104L98 96L76 54Z"
+            fill="url(#ncEdge)" opacity=".8"/>
+      <path d="M69 104L98 96L109 104Z"
+            fill="#810217" opacity=".47"/>
+      <path d="M45.2 59.8L51 65L69 104Z"
+            fill="#FFB07D" opacity=".67"/>
+    </g>
+
+    <!-- Branded section markers -->
+    <g id="bladeMarker">
+      <path d="M0 0H6L13 13H7Z" fill="url(#ncBlade)"/>
+      <path d="M8 0H12L19 13H15Z" fill="url(#ncAlu)"/>
+      <path d="M0 0H6L5 1H1Z" fill="url(#ncRim)"/>
+    </g>
+
+    <!-- Chart tracks -->
+    <g id="tracks">
+      <rect width="260" height="12" rx="2" fill="#2A2A35"/>
+      <rect y="21" width="260" height="12" rx="2" fill="#2A2A35"/>
+      <path d="M0 0H260M0 21H260"
+            fill="none" stroke="#FFFFFF" stroke-opacity=".035"/>
+    </g>
+
+    <!-- Small film-inspired instance badge -->
+    <g id="instanceBadge">
+      <path d="M5 0H39V37L34 42H0V5Z"
+            fill="#252530" stroke="#383846"/>
+      <path d="M5 0H18" stroke="#757687" stroke-width="1"/>
+      <path d="M23 42H34L39 37" stroke="#4C4D5E" fill="none"/>
+    </g>
+
+    <!-- Reusable chart layout -->
+    <g id="chartBase">
+      <path d="M10 0H422V276L412 286H0V10Z"
+            fill="url(#chartPanel)" stroke="#30303D"/>
+      <path d="M10 .5H160" stroke="url(#accentLine)" stroke-width="1.5"/>
+      <path d="M1 10L10 1" stroke="#FF5840" stroke-width="1.5"/>
+
+      <path d="M16 58H406" stroke="#30303B"/>
+
+      <g stroke="#373744" stroke-width="1" stroke-dasharray="2 5">
+        <path d="M75 82V256"/>
+        <path d="M140 82V256"/>
+        <path d="M205 82V256"/>
+        <path d="M270 82V256"/>
+        <path d="M335 82V256"/>
+      </g>
+
+      <g stroke="#2A2A35">
+        <path d="M16 137H406"/>
+        <path d="M16 199H406"/>
+      </g>
+
+      <use xlink:href="#tracks" x="75" y="91"/>
+      <use xlink:href="#tracks" x="75" y="153"/>
+      <use xlink:href="#tracks" x="75" y="215"/>
+
+      <use xlink:href="#instanceBadge" x="17" y="86"/>
+      <use xlink:href="#instanceBadge" x="17" y="148"/>
+      <use xlink:href="#instanceBadge" x="17" y="210"/>
+
+      <g class="count">
+        <text x="36.5" y="114">10</text>
+        <text x="36.5" y="176">50</text>
+        <text x="36.5" y="238">100</text>
+      </g>
+
+      <text x="36.5" y="75" text-anchor="middle"
+            font-size="8.5" font-weight="700"
+            letter-spacing=".6" fill="#9294A4">APPS</text>
+
+      <path d="M17 264H405" stroke="#30303C"/>
+      <path d="M17 264H49" stroke="#FF4D36" stroke-width="1.5"/>
+    </g>
+  </defs>
+
+  <!-- =========================================================
+       BACKGROUND
+       ========================================================= -->
+  <g clip-path="url(#outerClip)">
+    <rect width="920" height="556" fill="url(#background)"/>
+    <rect width="920" height="556" fill="url(#iceAura)"/>
+    <rect width="920" height="300" fill="url(#redAura)"/>
+    <rect width="920" height="556" fill="url(#gridTexture)" opacity=".48"/>
+
+    <!-- Oversized angular blade reflections -->
+    <path d="M620 -35H750L828 108H698Z"
+          fill="url(#headerFade)" opacity=".65"/>
+    <path d="M783 -35H817L894 108H860Z"
+          fill="#FF3729" opacity=".035"/>
+    <path d="M842 -35H855L932 108H919Z"
+          fill="#FF8060" opacity=".04"/>
+
+    <path d="M680 -20L755 119"
+          stroke="#FF7052" stroke-opacity=".08"/>
+    <path d="M710 -20L785 119"
+          stroke="#FF7052" stroke-opacity=".08"/>
+
+    <!-- Lower film-strip detail -->
+    <rect x="31" y="537" width="858" height="8"
+          fill="url(#filmStrip)" opacity=".105"/>
+    <path d="M32 532H888" stroke="#FFFFFF" stroke-opacity=".035"/>
+
+    <!-- Top metallic cut -->
+    <path d="M30 1H253L245 4H22Z"
+          fill="url(#ncAlu)" opacity=".28"/>
+    <path d="M257 1H390L382 4H249Z"
+          fill="url(#ncBlade)" opacity=".8"/>
   </g>
-  <g transform="rotate(180 61 52)"><g transform="translate(20 0) skewX(-11)">
-    <path d="M0 21L31 63.42V104H0Z" fill="url(#ncAlu)" opacity="1"/>
-    <path d="M0 21L31 63.42V81L0 33Z" fill="#666878" opacity="0.22"/>
-    <path d="M0 104L31 100V104Z" fill="#858695" opacity="0.54"/>
-    <path d="M0 21L1 24V102L0 104Z" fill="#FFFFFF" opacity="0.85"/>
-    <g fill="#19191F"><rect x="4" y="44" width="6" height="7.5" rx="1.4"/><rect x="4" y="56" width="6" height="7.5" rx="1.4"/><rect x="4" y="68" width="6" height="7.5" rx="1.4"/><rect x="4" y="80" width="6" height="7.5" rx="1.4"/><rect x="4" y="92" width="6" height="7.5" rx="1.4"/></g>
-  </g></g>
-  <path d="M13 0H53L77.1 44.8L43.4 56.4Z" fill="url(#ncBlade)" opacity="1"/>
-  <path d="M13 0H53L51 3H18Z" fill="url(#ncRim)" opacity="1"/>
-  <path d="M13 0L26 9L46 50L43.4 56.4Z" fill="url(#ncRim)" opacity="0.53"/>
-  <path d="M43.4 56.4L46 50L77.1 44.8Z" fill="url(#ncEdge)" opacity="1"/>
-  <path d="M77.1 44.8L51 3L53 0Z" fill="#940019" opacity="0.56"/>
-  <path d="M45.2 59.8L78.9 48.2L109 104H69Z" fill="url(#ncBlade2)" opacity="1"/>
-  <path d="M45.2 59.8L78.9 48.2L76 54Z" fill="url(#ncRim)" opacity="1"/>
-  <path d="M78.9 48.2L109 104L98 96L76 54Z" fill="url(#ncEdge)" opacity="0.8"/>
-  <path d="M69 104L98 96L109 104Z" fill="#810217" opacity="0.47"/>
-  <path d="M45.2 59.8L51 65L69 104Z" fill="#FFB07D" opacity="0.67"/>
-</g>
-<text x="84" y="50" font-size="28" font-weight="800" fill="#f2f2f4" letter-spacing="-0.4">NinoCut usage benchmark</text>
-<text x="84" y="73" font-size="14" fill="#9a9aa3">Memory and CPU cost of running 10, 50 or 100 instances, idle and under load</text>
-<rect x="722" y="26" width="162" height="28" rx="14" fill="#1f1f23" stroke="#c4313c" stroke-opacity=".55"/>
-<text x="738" y="44.5" font-size="12.5" fill="#9a9aa3">Latest release</text>
-<text x="826" y="44.5" font-size="12.5" font-weight="700" fill="#ffffff">v1.8.0</text>
-<text x="884" y="74" text-anchor="end" font-size="12" fill="#9a9aa3">Measured 2026-12-20 UTC</text>
-<!-- snapshot strip -->
-<rect x="36" y="108" width="848" height="96" rx="16" fill="#ffffff" fill-opacity=".035" stroke="#303035"/>
-<text x="60" y="136" font-size="15" font-weight="700" fill="#f2f2f4">At 100 instances</text>
-<text x="60" y="158" font-size="12.5" fill="#9a9aa3">RAM is per instance.</text>
-<text x="60" y="176" font-size="12.5" fill="#9a9aa3">CPU is for the whole machine.</text>
-<line x1="262" y1="124" x2="262" y2="188" stroke="#303035"/>
-<line x1="506" y1="124" x2="506" y2="188" stroke="#303035"/>
-<line x1="750" y1="124" x2="750" y2="188" stroke="#303035"/>
-<text x="286" y="132" font-size="12.5" fill="#9a9aa3">RAM per instance</text>
-<text x="286" y="166" font-size="26" font-weight="700" fill="#b4b4bc" class="num">11.9<tspan font-size="13" font-weight="600" dx="5">MiB</tspan></text>
-<text x="392" y="166" font-size="26" font-weight="700" fill="#ee5a60" class="num">35.6<tspan font-size="13" font-weight="600" dx="5">MiB</tspan></text>
-<text x="286" y="186" font-size="12.5" font-weight="600" fill="#b4b4bc">Idle</text>
-<text x="392" y="186" font-size="12.5" font-weight="600" fill="#ee5a60">Active load</text>
-<text x="530" y="132" font-size="12.5" fill="#9a9aa3">CPU load, whole machine</text>
-<text x="530" y="166" font-size="26" font-weight="700" fill="#b4b4bc" class="num">2.3<tspan font-size="13" font-weight="600" dx="1">%</tspan></text>
-<text x="636" y="166" font-size="26" font-weight="700" fill="#ee5a60" class="num">46.5<tspan font-size="13" font-weight="600" dx="1">%</tspan></text>
-<text x="530" y="186" font-size="12.5" font-weight="600" fill="#b4b4bc">Idle</text>
-<text x="636" y="186" font-size="12.5" font-weight="600" fill="#ee5a60">Active load</text>
-<text x="774" y="132" font-size="12.5" fill="#9a9aa3">GPU memory</text>
-<text x="774" y="166" font-size="26" font-weight="700" fill="#f2f2f4" class="num">0.0<tspan font-size="13" font-weight="600" dx="5">MiB</tspan></text>
-<text x="774" y="186" font-size="12.5" fill="#9a9aa3">None used</text>
-<!-- charts -->
-<g>
-  <circle cx="730" cy="245" r="5" fill="url(#gIdle)"/>
-  <text x="742" y="250" font-size="13" fill="#d8d8dc">Idle</text>
-  <circle cx="796" cy="245" r="5" fill="url(#gActive)"/>
-  <text x="808" y="250" font-size="13" fill="#d8d8dc">Active load</text>
-</g>
-<line x1="460" y1="238" x2="460" y2="533" stroke="#303035"/>
-<text x="36" y="250" font-size="18" font-weight="700" fill="#f2f2f4">Memory</text>
-<text x="36" y="270" font-size="12.5" fill="#9a9aa3">Total RAM (RSS) across all instances, in MiB</text>
-<line x1="92" y1="440.0" x2="444" y2="440.0" stroke="#2a2a2e" stroke-width="1" stroke-dasharray="3 5"/>
-<text x="82" y="444.0" text-anchor="end" font-size="11.5" fill="#9a9aa3">1,000</text>
-<line x1="92" y1="396.0" x2="444" y2="396.0" stroke="#2a2a2e" stroke-width="1" stroke-dasharray="3 5"/>
-<text x="82" y="400.0" text-anchor="end" font-size="11.5" fill="#9a9aa3">2,000</text>
-<line x1="92" y1="352.0" x2="444" y2="352.0" stroke="#2a2a2e" stroke-width="1" stroke-dasharray="3 5"/>
-<text x="82" y="356.0" text-anchor="end" font-size="11.5" fill="#9a9aa3">3,000</text>
-<line x1="92" y1="308.0" x2="444" y2="308.0" stroke="#2a2a2e" stroke-width="1" stroke-dasharray="3 5"/>
-<text x="82" y="312.0" text-anchor="end" font-size="11.5" fill="#9a9aa3">4,000</text>
-<text x="82" y="488.0" text-anchor="end" font-size="11.5" fill="#9a9aa3">0</text>
-<line x1="92" y1="484" x2="444" y2="484" stroke="#4a4a50" stroke-width="1.2"/>
-<path class="bar" style="animation-delay:0.22s" d="M153.7 484.0V434.4Q153.7 427.4 160.7 427.4H188.7Q195.7 427.4 195.7 434.4V484.0Z" fill="#c4313c" opacity=".42" filter="url(#fGlow)"/>
-<path class="bar" style="animation-delay:0.35s" d="M271.0 484.0V390.8Q271.0 383.8 278.0 383.8H306.0Q313.0 383.8 313.0 390.8V484.0Z" fill="#c4313c" opacity=".42" filter="url(#fGlow)"/>
-<path class="bar" style="animation-delay:0.48s" d="M388.3 484.0V334.5Q388.3 327.5 395.3 327.5H423.3Q430.3 327.5 430.3 334.5V484.0Z" fill="#c4313c" opacity=".42" filter="url(#fGlow)"/>
-<path class="bar" style="animation-delay:0.15s" d="M105.7 484.0V481.4Q105.7 478.8 108.3 478.8H145.1Q147.7 478.8 147.7 481.4V484.0Z" fill="url(#gIdle)"/>
-<path class="bar" style="animation-delay:0.22s" d="M153.7 484.0V434.4Q153.7 427.4 160.7 427.4H188.7Q195.7 427.4 195.7 434.4V484.0Z" fill="url(#gActive)"/>
-<path class="bar" style="animation-delay:0.28s" d="M223.0 484.0V464.9Q223.0 457.9 230.0 457.9H258.0Q265.0 457.9 265.0 464.9V484.0Z" fill="url(#gIdle)"/>
-<path class="bar" style="animation-delay:0.35s" d="M271.0 484.0V390.8Q271.0 383.8 278.0 383.8H306.0Q313.0 383.8 313.0 390.8V484.0Z" fill="url(#gActive)"/>
-<path class="bar" style="animation-delay:0.41s" d="M340.3 484.0V438.7Q340.3 431.7 347.3 431.7H375.3Q382.3 431.7 382.3 438.7V484.0Z" fill="url(#gIdle)"/>
-<path class="bar" style="animation-delay:0.48s" d="M388.3 484.0V334.5Q388.3 327.5 395.3 327.5H423.3Q430.3 327.5 430.3 334.5V484.0Z" fill="url(#gActive)"/>
-<text class="val" style="animation-delay:0.70s" x="126.7" y="470.8" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">118.9</text>
-<text class="val" style="animation-delay:0.70s" x="126.7" y="470.8" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">118.9</text>
-<text class="val" style="animation-delay:0.77s" x="174.7" y="419.4" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">1,286.8</text>
-<text class="val" style="animation-delay:0.77s" x="174.7" y="419.4" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">1,286.8</text>
-<text class="val" style="animation-delay:0.83s" x="244.0" y="449.9" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">594.3</text>
-<text class="val" style="animation-delay:0.83s" x="244.0" y="449.9" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">594.3</text>
-<text class="val" style="animation-delay:0.90s" x="292.0" y="375.8" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">2,276.5</text>
-<text class="val" style="animation-delay:0.90s" x="292.0" y="375.8" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">2,276.5</text>
-<text class="val" style="animation-delay:0.96s" x="361.3" y="423.7" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">1,188.6</text>
-<text class="val" style="animation-delay:0.96s" x="361.3" y="423.7" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">1,188.6</text>
-<text class="val" style="animation-delay:1.03s" x="409.3" y="319.5" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">3,556.3</text>
-<text class="val" style="animation-delay:1.03s" x="409.3" y="319.5" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">3,556.3</text>
-<text x="150.7" y="508" text-anchor="middle" font-size="15" font-weight="700" fill="#d8d8dc">10</text>
-<text x="268.0" y="508" text-anchor="middle" font-size="15" font-weight="700" fill="#d8d8dc">50</text>
-<text x="385.3" y="508" text-anchor="middle" font-size="15" font-weight="700" fill="#d8d8dc">100</text>
-<text x="268.0" y="527" text-anchor="middle" font-size="12" fill="#9a9aa3">instances running</text>
-<text x="484" y="250" font-size="18" font-weight="700" fill="#f2f2f4">CPU load</text>
-<text x="484" y="270" font-size="12.5" fill="#9a9aa3">Share of the whole machine, in %</text>
-<line x1="532" y1="440.0" x2="884" y2="440.0" stroke="#2a2a2e" stroke-width="1" stroke-dasharray="3 5"/>
-<text x="522" y="444.0" text-anchor="end" font-size="11.5" fill="#9a9aa3">25%</text>
-<line x1="532" y1="396.0" x2="884" y2="396.0" stroke="#2a2a2e" stroke-width="1" stroke-dasharray="3 5"/>
-<text x="522" y="400.0" text-anchor="end" font-size="11.5" fill="#9a9aa3">50%</text>
-<line x1="532" y1="352.0" x2="884" y2="352.0" stroke="#2a2a2e" stroke-width="1" stroke-dasharray="3 5"/>
-<text x="522" y="356.0" text-anchor="end" font-size="11.5" fill="#9a9aa3">75%</text>
-<line x1="532" y1="308.0" x2="884" y2="308.0" stroke="#2a2a2e" stroke-width="1" stroke-dasharray="3 5"/>
-<text x="522" y="312.0" text-anchor="end" font-size="11.5" fill="#9a9aa3">100%</text>
-<text x="522" y="488.0" text-anchor="end" font-size="11.5" fill="#9a9aa3">0%</text>
-<line x1="532" y1="484" x2="884" y2="484" stroke="#4a4a50" stroke-width="1.2"/>
-<path class="bar" style="animation-delay:0.22s" d="M593.7 484.0V377.6Q593.7 370.6 600.7 370.6H628.7Q635.7 370.6 635.7 377.6V484.0Z" fill="#c4313c" opacity=".42" filter="url(#fGlow)"/>
-<path class="bar" style="animation-delay:0.35s" d="M711.0 484.0V424.2Q711.0 417.2 718.0 417.2H746.0Q753.0 417.2 753.0 424.2V484.0Z" fill="#c4313c" opacity=".42" filter="url(#fGlow)"/>
-<path class="bar" style="animation-delay:0.48s" d="M828.3 484.0V409.1Q828.3 402.1 835.3 402.1H863.3Q870.3 402.1 870.3 409.1V484.0Z" fill="#c4313c" opacity=".42" filter="url(#fGlow)"/>
-<path class="bar" style="animation-delay:0.15s" d="M545.7 484.0V482.5Q545.7 481.0 547.2 481.0H586.2Q587.7 481.0 587.7 482.5V484.0Z" fill="url(#gIdle)"/>
-<path class="bar" style="animation-delay:0.22s" d="M593.7 484.0V377.6Q593.7 370.6 600.7 370.6H628.7Q635.7 370.6 635.7 377.6V484.0Z" fill="url(#gActive)"/>
-<path class="bar" style="animation-delay:0.28s" d="M663.0 484.0V482.3Q663.0 480.6 664.7 480.6H703.3Q705.0 480.6 705.0 482.3V484.0Z" fill="url(#gIdle)"/>
-<path class="bar" style="animation-delay:0.35s" d="M711.0 484.0V424.2Q711.0 417.2 718.0 417.2H746.0Q753.0 417.2 753.0 424.2V484.0Z" fill="url(#gActive)"/>
-<path class="bar" style="animation-delay:0.41s" d="M780.3 484.0V482.0Q780.3 479.9 782.4 479.9H820.3Q822.3 479.9 822.3 482.0V484.0Z" fill="url(#gIdle)"/>
-<path class="bar" style="animation-delay:0.48s" d="M828.3 484.0V409.1Q828.3 402.1 835.3 402.1H863.3Q870.3 402.1 870.3 409.1V484.0Z" fill="url(#gActive)"/>
-<text class="val" style="animation-delay:0.70s" x="566.7" y="473.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">0.5%</text>
-<text class="val" style="animation-delay:0.70s" x="566.7" y="473.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">0.5%</text>
-<text class="val" style="animation-delay:0.77s" x="614.7" y="362.6" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">64.4%</text>
-<text class="val" style="animation-delay:0.77s" x="614.7" y="362.6" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">64.4%</text>
-<text class="val" style="animation-delay:0.83s" x="684.0" y="472.6" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">1.9%</text>
-<text class="val" style="animation-delay:0.83s" x="684.0" y="472.6" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">1.9%</text>
-<text class="val" style="animation-delay:0.90s" x="732.0" y="409.2" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">38.0%</text>
-<text class="val" style="animation-delay:0.90s" x="732.0" y="409.2" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">38.0%</text>
-<text class="val" style="animation-delay:0.96s" x="801.3" y="471.9" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">2.3%</text>
-<text class="val" style="animation-delay:0.96s" x="801.3" y="471.9" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">2.3%</text>
-<text class="val" style="animation-delay:1.03s" x="849.3" y="394.1" text-anchor="middle" font-size="12.5" font-weight="700" fill="none" stroke="#141416" stroke-width="4" stroke-linejoin="round">46.5%</text>
-<text class="val" style="animation-delay:1.03s" x="849.3" y="394.1" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f2f2f4">46.5%</text>
-<text x="590.7" y="508" text-anchor="middle" font-size="15" font-weight="700" fill="#d8d8dc">10</text>
-<text x="708.0" y="508" text-anchor="middle" font-size="15" font-weight="700" fill="#d8d8dc">50</text>
-<text x="825.3" y="508" text-anchor="middle" font-size="15" font-weight="700" fill="#d8d8dc">100</text>
-<text x="708.0" y="527" text-anchor="middle" font-size="12" fill="#9a9aa3">instances running</text>
+
+  <rect x="1" y="1" width="918" height="554" rx="22"
+        fill="none" stroke="url(#frame)" stroke-width="1.5"/>
+
+  <!-- =========================================================
+       HEADER
+       ========================================================= -->
+  <g>
+    <ellipse cx="64" cy="51" rx="27" ry="22"
+             fill="#FF2C20" opacity=".12" filter="url(#logoGlow)"/>
+
+    <use xlink:href="#ninoLogo"
+         transform="translate(32 23) scale(.535)"/>
+
+    <text x="111" y="51" font-size="31" font-weight="900"
+          letter-spacing="-1.4" font-style="italic"
+          fill="url(#ncAlu)">Nino<tspan fill="url(#activeText)">Cut</tspan></text>
+
+    <path d="M248 27L242 56"
+          stroke="#50505F" stroke-width="1.5"/>
+
+    <text x="263" y="50" class="white"
+          font-size="25" font-weight="750"
+          letter-spacing="-.75">Usage benchmark</text>
+
+    <text x="112" y="74" class="muted" font-size="13">
+      Memory and CPU usage across 10, 50 and 100 instances
+    </text>
+
+    <!-- Release badge -->
+    <path d="M720 24H888L882 53H714Z"
+          fill="#301B22" stroke="#85302F"/>
+    <path d="M720 24H888L887 26H720Z"
+          fill="url(#ncRim)" opacity=".65"/>
+    <path d="M720 24H725L719 53H714Z"
+          fill="url(#ncBlade)"/>
+
+    <text x="737" y="42.5" font-size="10.5"
+          font-weight="700" letter-spacing=".7"
+          fill="#E9B7B1">LATEST RELEASE</text>
+    <text x="871" y="43" text-anchor="end"
+          font-size="13.5" font-weight="800"
+          fill="#FFFFFF">v1.8.0</text>
+
+    <text x="886" y="74" text-anchor="end"
+          font-size="11.5" fill="#A2A3B1">Measured 2026-12-20 UTC</text>
+  </g>
+
+  <!-- =========================================================
+       100 INSTANCE SNAPSHOT
+       ========================================================= -->
+  <g>
+    <path d="M44 106H886V197L874 209H32V118Z"
+          fill="url(#panel)" stroke="#3B3B49"/>
+
+    <g clip-path="url(#snapshotClip)">
+      <!-- Angular brand panel -->
+      <path d="M30 104H241L220 211H30Z"
+            fill="#292A35"/>
+
+      <path d="M32 106H232L212 209H32Z"
+            fill="#FFFFFF" opacity=".017"/>
+
+      <path d="M239 106H244L224 209H219Z"
+            fill="url(#ncBlade)"/>
+      <path d="M245 106H247L227 209H225Z"
+            fill="url(#ncRim)" opacity=".32"/>
+
+      <!-- Film perforations -->
+      <g fill="#111119" opacity=".65" transform="translate(41 117)">
+        <rect width="6" height="8" rx="1.3"/>
+        <rect y="13" width="6" height="8" rx="1.3"/>
+        <rect y="26" width="6" height="8" rx="1.3"/>
+        <rect y="39" width="6" height="8" rx="1.3"/>
+        <rect y="52" width="6" height="8" rx="1.3"/>
+        <rect y="65" width="6" height="8" rx="1.3"/>
+      </g>
+
+      <path d="M488 119L473 196M730 119L715 196"
+            stroke="#41414F" stroke-width="1.2"/>
+
+      <path d="M489 119L474 196M731 119L716 196"
+            stroke="#FFFFFF" stroke-opacity=".035"/>
+
+      <path d="M761 105H888V209H818Z"
+            fill="#FFFFFF" opacity=".015"/>
+
+      <path d="M44 106H886" stroke="#FFFFFF" stroke-opacity=".13"/>
+      <path d="M32 208H874" stroke="#000000" stroke-opacity=".3"/>
+    </g>
+
+    <!-- Snapshot heading -->
+    <text x="61" y="131" class="eyebrow muted">AT A GLANCE</text>
+    <text x="59" y="169" font-size="38" font-weight="900"
+          font-style="italic" letter-spacing="-1.8"
+          fill="url(#ncAlu)">100</text>
+    <text x="134" y="168" font-size="14"
+          font-weight="700" fill="#F3F4F7">instances</text>
+    <text x="61" y="190" font-size="11.5" class="muted">
+      Idle vs. active load
+    </text>
+
+    <!-- RAM -->
+    <g>
+      <text x="263" y="131" class="eyebrow muted">RAM PER INSTANCE</text>
+
+      <text x="262" y="167" class="metric" fill="url(#ncAlu)">11.9<tspan
+            dx="4" class="unit">MiB</tspan></text>
+
+      <text x="370" y="167" class="metric" fill="url(#activeText)">35.6<tspan
+            dx="4" class="unit">MiB</tspan></text>
+
+      <path d="M264 181H273L277 188H268Z" fill="url(#ncAlu)"/>
+      <text x="283" y="189" class="small silver">Idle</text>
+
+      <path d="M372 181H381L385 188H376Z" fill="url(#ncBlade)"/>
+      <text x="391" y="189" class="small red">Active</text>
+    </g>
+
+    <!-- CPU -->
+    <g>
+      <text x="504" y="131" class="eyebrow muted">MACHINE CPU LOAD</text>
+
+      <text x="503" y="167" class="metric" fill="url(#ncAlu)">2.3<tspan
+            dx="1" class="unit">%</tspan></text>
+
+      <text x="610" y="167" class="metric" fill="url(#activeText)">46.5<tspan
+            dx="1" class="unit">%</tspan></text>
+
+      <path d="M505 181H514L518 188H509Z" fill="url(#ncAlu)"/>
+      <text x="524" y="189" class="small silver">Idle</text>
+
+      <path d="M612 181H621L625 188H616Z" fill="url(#ncBlade)"/>
+      <text x="631" y="189" class="small red">Active</text>
+    </g>
+
+    <!-- GPU -->
+    <g>
+      <text x="749" y="131" class="eyebrow muted">GPU MEMORY</text>
+      <text x="748" y="167" class="metric" fill="url(#ncAlu)">0.0<tspan
+            dx="4" class="unit">MiB</tspan></text>
+
+      <path d="M750 184L754 188L761 180"
+            stroke="#A6A7B7" stroke-width="1.6"
+            stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      <text x="768" y="189" class="small muted">None used</text>
+    </g>
+  </g>
+
+  <!-- =========================================================
+       MEMORY CHART
+       ========================================================= -->
+  <g transform="translate(32 231)">
+    <use xlink:href="#chartBase"/>
+    <use xlink:href="#bladeMarker" x="17" y="18"/>
+
+    <text x="44" y="31" class="section white">Memory</text>
+    <text x="17" y="49" class="small muted">
+      Total RAM (RSS) across all instances
+    </text>
+
+    <!-- Unit label -->
+    <path d="M362 15H406L402 36H358Z"
+          fill="#292A35" stroke="#424350"/>
+    <text x="382" y="29" text-anchor="middle"
+          font-size="11" font-weight="700" fill="#DADBE4">MiB</text>
+
+    <!-- Scale -->
+    <g class="tick" text-anchor="middle">
+      <text x="75" y="75">0</text>
+      <text x="140" y="75">1,000</text>
+      <text x="205" y="75">2,000</text>
+      <text x="270" y="75">3,000</text>
+      <text x="335" y="75">4,000</text>
+    </g>
+
+    <!-- 10 instances -->
+    <g class="bar row1">
+      <path d="M75 91H82.728L80.4 103H75Z"
+            fill="url(#silverBar)"/>
+      <path d="M75 91H82.728L82.3 93H75Z"
+            fill="#FFFFFF" opacity=".7"/>
+    </g>
+
+    <g class="bar row1">
+      <path d="M75 112H158.642L156.31 124H75Z"
+            fill="#FF271F" opacity=".2" filter="url(#redGlow)"/>
+      <path d="M75 112H158.642L156.31 124H75Z"
+            fill="url(#activeBar)"/>
+      <path d="M75 112H158.642L158.25 114H75Z"
+            fill="url(#ncRim)" opacity=".8"/>
+      <path d="M158.642 112L156.31 124H151.5Z"
+            fill="url(#ncEdge)" opacity=".8"/>
+    </g>
+
+    <g class="appear" style="animation-delay:.55s">
+      <text x="405" y="102" class="value silver">118.9</text>
+      <text x="405" y="123" class="value red">1,286.8</text>
+    </g>
+
+    <!-- 50 instances -->
+    <g class="bar row2">
+      <path d="M75 153H113.63L111.3 165H75Z"
+            fill="url(#silverBar)"/>
+      <path d="M75 153H113.63L113.24 155H75Z"
+            fill="#FFFFFF" opacity=".7"/>
+      <path d="M113.63 153L111.3 165H107Z"
+            fill="#8A8B9B" opacity=".6"/>
+    </g>
+
+    <g class="bar row2">
+      <path d="M75 174H222.973L220.64 186H75Z"
+            fill="#FF271F" opacity=".2" filter="url(#redGlow)"/>
+      <path d="M75 174H222.973L220.64 186H75Z"
+            fill="url(#activeBar)"/>
+      <path d="M75 174H222.973L222.58 176H75Z"
+            fill="url(#ncRim)" opacity=".8"/>
+      <path d="M222.973 174L220.64 186H215.8Z"
+            fill="url(#ncEdge)" opacity=".8"/>
+    </g>
+
+    <g class="appear" style="animation-delay:.68s">
+      <text x="405" y="164" class="value silver">594.3</text>
+      <text x="405" y="185" class="value red">2,276.5</text>
+    </g>
+
+    <!-- 100 instances -->
+    <g class="bar row3">
+      <path d="M75 215H152.259L149.93 227H75Z"
+            fill="url(#silverBar)"/>
+      <path d="M75 215H152.259L151.87 217H75Z"
+            fill="#FFFFFF" opacity=".7"/>
+      <path d="M152.259 215L149.93 227H145.6Z"
+            fill="#8A8B9B" opacity=".6"/>
+    </g>
+
+    <g class="bar row3">
+      <path d="M75 236H306.16L303.83 248H75Z"
+            fill="#FF271F" opacity=".22" filter="url(#redGlow)"/>
+      <path d="M75 236H306.16L303.83 248H75Z"
+            fill="url(#activeBar)"/>
+      <path d="M75 236H306.16L305.77 238H75Z"
+            fill="url(#ncRim)" opacity=".8"/>
+      <path d="M306.16 236L303.83 248H298.9Z"
+            fill="url(#ncEdge)" opacity=".8"/>
+    </g>
+
+    <g class="appear" style="animation-delay:.81s">
+      <text x="405" y="226" class="value silver">1,188.6</text>
+      <text x="405" y="247" class="value red">3,556.3</text>
+    </g>
+
+    <!-- Legend -->
+    <g transform="translate(17 271)">
+      <path d="M0 0H13L11.5 8H-1.5Z" fill="url(#ncAlu)"/>
+      <text x="20" y="8" font-size="11" class="silver">Idle</text>
+
+      <path d="M62 0H75L73.5 8H60.5Z" fill="url(#ncBlade)"/>
+      <text x="82" y="8" font-size="11" class="silver">Active load</text>
+
+      <text x="388" y="8" text-anchor="end"
+            font-size="10.5" class="muted">Instances running</text>
+    </g>
+  </g>
+
+  <!-- =========================================================
+       CPU CHART
+       ========================================================= -->
+  <g transform="translate(466 231)">
+    <use xlink:href="#chartBase"/>
+    <use xlink:href="#bladeMarker" x="17" y="18"/>
+
+    <text x="44" y="31" class="section white">CPU load</text>
+    <text x="17" y="49" class="small muted">
+      Share of total machine capacity
+    </text>
+
+    <!-- Unit label -->
+    <path d="M362 15H406L402 36H358Z"
+          fill="#292A35" stroke="#424350"/>
+    <text x="382" y="29" text-anchor="middle"
+          font-size="12" font-weight="750" fill="#DADBE4">%</text>
+
+    <!-- Scale -->
+    <g class="tick" text-anchor="middle">
+      <text x="75" y="75">0%</text>
+      <text x="140" y="75">25%</text>
+      <text x="205" y="75">50%</text>
+      <text x="270" y="75">75%</text>
+      <text x="335" y="75">100%</text>
+    </g>
+
+    <!-- 10 instances -->
+    <g class="bar row1">
+      <rect x="75" y="91" width="1.3" height="12"
+            fill="url(#ncAlu)"/>
+    </g>
+
+    <g class="bar row1">
+      <path d="M75 112H242.44L240.11 124H75Z"
+            fill="#FF271F" opacity=".22" filter="url(#redGlow)"/>
+      <path d="M75 112H242.44L240.11 124H75Z"
+            fill="url(#activeBar)"/>
+      <path d="M75 112H242.44L242.05 114H75Z"
+            fill="url(#ncRim)" opacity=".8"/>
+      <path d="M242.44 112L240.11 124H235.3Z"
+            fill="url(#ncEdge)" opacity=".8"/>
+    </g>
+
+    <g class="appear" style="animation-delay:.55s">
+      <text x="405" y="102" class="value silver">0.5%</text>
+      <text x="405" y="123" class="value red">64.4%</text>
+    </g>
+
+    <!-- 50 instances -->
+    <g class="bar row2">
+      <rect x="75" y="153" width="4.94" height="12"
+            fill="url(#silverBar)"/>
+      <path d="M75 153H79.94V155H75Z"
+            fill="#FFFFFF" opacity=".7"/>
+    </g>
+
+    <g class="bar row2">
+      <path d="M75 174H173.8L171.47 186H75Z"
+            fill="#FF271F" opacity=".22" filter="url(#redGlow)"/>
+      <path d="M75 174H173.8L171.47 186H75Z"
+            fill="url(#activeBar)"/>
+      <path d="M75 174H173.8L173.41 176H75Z"
+            fill="url(#ncRim)" opacity=".8"/>
+      <path d="M173.8 174L171.47 186H166.6Z"
+            fill="url(#ncEdge)" opacity=".8"/>
+    </g>
+
+    <g class="appear" style="animation-delay:.68s">
+      <text x="405" y="164" class="value silver">1.9%</text>
+      <text x="405" y="185" class="value red">38.0%</text>
+    </g>
+
+    <!-- 100 instances -->
+    <g class="bar row3">
+      <rect x="75" y="215" width="5.98" height="12"
+            fill="url(#silverBar)"/>
+      <path d="M75 215H80.98V217H75Z"
+            fill="#FFFFFF" opacity=".7"/>
+    </g>
+
+    <g class="bar row3">
+      <path d="M75 236H195.9L193.57 248H75Z"
+            fill="#FF271F" opacity=".22" filter="url(#redGlow)"/>
+      <path d="M75 236H195.9L193.57 248H75Z"
+            fill="url(#activeBar)"/>
+      <path d="M75 236H195.9L195.51 238H75Z"
+            fill="url(#ncRim)" opacity=".8"/>
+      <path d="M195.9 236L193.57 248H188.7Z"
+            fill="url(#ncEdge)" opacity=".8"/>
+    </g>
+
+    <g class="appear" style="animation-delay:.81s">
+      <text x="405" y="226" class="value silver">2.3%</text>
+      <text x="405" y="247" class="value red">46.5%</text>
+    </g>
+
+    <!-- Legend -->
+    <g transform="translate(17 271)">
+      <path d="M0 0H13L11.5 8H-1.5Z" fill="url(#ncAlu)"/>
+      <text x="20" y="8" font-size="11" class="silver">Idle</text>
+
+      <path d="M62 0H75L73.5 8H60.5Z" fill="url(#ncBlade)"/>
+      <text x="82" y="8" font-size="11" class="silver">Active load</text>
+
+      <text x="388" y="8" text-anchor="end"
+            font-size="10.5" class="muted">Instances running</text>
+    </g>
+  </g>
+
+  <!-- =========================================================
+       SIGNATURE BLADE DETAIL
+       ========================================================= -->
+  <g transform="translate(438 535)">
+    <path d="M0 0H15L20 9H5Z" fill="url(#ncAlu)" opacity=".55"/>
+    <path d="M18 0H33L38 9H23Z" fill="url(#ncBlade)"/>
+    <path d="M18 0H33L32 1H19Z" fill="url(#ncRim)"/>
+    <path d="M36 0H41L46 9H41Z" fill="url(#ncBlade2)" opacity=".65"/>
+  </g>
 </svg>
