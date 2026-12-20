@@ -1072,6 +1072,9 @@ fn decode_native_frames(path: &Path) -> Result<Vec<ninocut_render::Frame>, Strin
         ninocut_codec::ContainerFormat::Bmp => {
             vec![ninocut_codec::decode_bmp(&bytes).map_err(|error| error.to_string())?]
         }
+        ninocut_codec::ContainerFormat::Dds => {
+            vec![ninocut_codec::decode_dds(&bytes).map_err(|error| error.to_string())?]
+        }
         ninocut_codec::ContainerFormat::Tga => {
             vec![ninocut_codec::decode_tga(&bytes).map_err(|error| error.to_string())?]
         }
@@ -1119,7 +1122,7 @@ fn decode_native_frames(path: &Path) -> Result<Vec<ninocut_render::Frame>, Strin
         }
         _ => {
             return Err(
-                "unsupported video container; native decoding supports MP4, MPEG-TS, AVI, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, PNG, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, HDR, ICNS, AVIF, GIF, and WebP"
+                "unsupported video container; native decoding supports MP4, MPEG-TS, AVI, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, PNG, JPEG, BMP, DDS, TGA, ICO, TIFF, OpenEXR, HDR, ICNS, AVIF, GIF, and WebP"
                     .to_string(),
             );
         }
@@ -2356,6 +2359,16 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "limits": {"max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456}
             },
             {
+                "name": "dds",
+                "container_format": "dds",
+                "kind": "image",
+                "extensions": ["dds"],
+                "encode": true,
+                "decode": true,
+                "notes": "Pure-Rust DDS decode: strict 4-byte 'DDS ' magic, 124-byte header (dwSize 124, required CAPS/HEIGHT/WIDTH/PIXELFORMAT flags, pitch/linear size consistency, reserved fields zero), 32-byte pixel format, caps validation, and top-level mip only (first mip level; trailing mip levels ignored). Legacy uncompressed DDPF_RGB 8/16/24/32-bit with contiguous non-overlapping masks (A8R8G8B8, X8R8G8B8, A8B8G8R8, X8B8G8R8, R8G8B8, B8G8R8, R5G6B5, A1R5G5B5, X1R5G5B5, A4R4G4B4, X4R4G4B4, generic contiguous masks), 8-bit L8 (opaque gray), 8-bit A8 ([0,0,0,a]); FourCC DXT1/BC1 (4 bpp including 1-bit transparent mode), DXT3/BC2 (explicit 4-bit alpha), DXT5/BC3 (interpolated alpha), ATI2/BC5U (BC5 R/G, B=0, A=255); DX10 header with R8G8B8A8_UNORM/SRGB, B8G8R8A8_UNORM/SRGB, B8G8R8X8_UNORM/SRGB, BC1/BC2/BC3_UNORM/SRGB, BC5_UNORM, resourceDimension TEXTURE2D, arraySize 1, and OPAQUE alpha mode. Cubemaps, volume textures, texture arrays, DX10 1D/3D resources, premultiplied-alpha DX10 textures, unsupported FourCC/DXGI formats, BC4/BC6/BC7, YUV, and luminance-alpha return typed unsupported errors; malformed/truncated input returns typed decode errors. Encode writes deterministic uncompressed A8R8G8B8 (R 0x00FF0000, G 0x0000FF00, B 0x000000FF, A 0xFF000000) with 32-bit BGRA pixels, DDSD_PITCH=width*4, mip count 1, and DDSCAPS_TEXTURE, preserving straight alpha exactly. Bounded to 256 MiB input/output, 16,384 side, and 64 Mi pixels. Supported by codec probe/convert/frames, engine still-image assets (dds), and effect image inputs; not a render output extension or animated format.",
+                "limits": {"max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456}
+            },
+            {
                 "name": "tga",
                 "container_format": "tga",
                 "kind": "image",
@@ -2749,6 +2762,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
             "Raw H.264 Annex-B (.h264) is written by codec h264 when the output extension is .h264 with audio flags rejected, decoded by codec frames, labeled h264 by codec probe, and accepted as scene/timeline video assets; its SPS VUI timing reports rational fps when present and odd dimensions use SEI NINOCUT-H264DIM1.",
             "MPEG-TS (.ts) is written by codec h264/hevc with a .ts output (optional --audio WAV and --audio-codec aac|heaac for ADTS AAC-LC/HE-AAC v1; pcm is rejected for .ts), decoded by codec frames (video to PNG, --audio WAV extracts audio) and codec probe (format mpegts), accepted as an audio source by codec convert, and accepted as scene/timeline .ts video assets (asset kind video_mpegts); 188-byte transport packets only (BDAV .m2ts 192-byte packets remain unsupported).",
             "TGA (.tga) is decoded from uncompressed/RLE true-color, grayscale, and color-mapped streams with all four origins; encoding writes deterministic uncompressed top-left 24-bit BGR for opaque frames or 32-bit BGRA preserving alpha for non-opaque frames. ICO (.ico) selects one embedded PNG or uncompressed BMP DIB entry deterministically (largest area, highest bit depth, lowest index) and encodes a single PNG-compressed RGBA8 entry with sides 1..=256.",
+            "DDS (.dds) decodes legacy uncompressed bitmask formats (A8R8G8B8/X8R8G8B8/A8B8G8R8/X8B8G8R8, 24-bit RGB, 16-bit R5G6B5/A1R5G5B5/A4R4G4B4, generic contiguous masks, L8, A8), DXT1/BC1, DXT3/BC2, DXT5/BC3, ATI2/BC5U, and basic DX10 formats (R8G8B8A8/B8G8R8A8/B8G8R8X8 UNORM/SRGB, BC1/BC2/BC3 UNORM/SRGB, BC5_UNORM), decoding only the top-level mip; cubemaps, volume/array textures, unsupported FourCC/DXGI formats, and premultiplied alpha are typed unsupported; encode writes deterministic uncompressed A8R8G8B8 32-bit BGRA preserving straight alpha.",
             "Radiance HDR (.hdr/.pic) decodes RGBE/XYZE headers, new-style RLE and old-style/raw scanlines, and all signed X/Y resolution orders to linear f32 RGBA/RGBA8; encode writes deterministic RGBE RLE/raw. ICNS (.icns) decodes modern PNG entries and legacy ARGB/RGB RLE entries with masks using largest-area/highest-depth/lowest-index selection and encodes deterministic single-entry PNG-bearing icons for square sides 16..=1024.",
             "AVIF (.avif) decodes single-still av01 primary items with optional monochrome alpha auxiliary items using the pure-Rust rav1d adapter and 8-bit 4:2:0 BT.709/BT.601 limited/full colr handling (default BT.709 limited); encode writes deterministic still AVIF files from RGBA8 with rav1e still-picture AV1 (color plus optional full-range alpha) and a minimal ISO BMFF muxer. Animated avis/HEIF, 10/12-bit, HDR transfer/primaries, other chroma layouts, monochrome primary images, derived/overlay/grid items, and external/idat item storage return typed unsupported errors; files stay bounded to 16,384 side, 64 Mi pixels, and 256 MiB input/output.",
             "Codec filesystem inputs and outputs are contained in the active session folder; outputs are written atomically. Hardware acceleration is optional: Windows registers Media Foundation hardware-only H.264/HEVC decode/encode with safe byte-identical software fallback on any failure, Linux uses the unavailable placeholder, and AV1/VP9/audio hardware codecs remain software; probe_hardware reports backends honestly and software codecs remain deterministic fallbacks."
@@ -3849,6 +3863,16 @@ fn dispatch_codec(
                     let frame = ninocut_codec::decode_ico(&bytes).map_err(codec_error)?;
                     (vec![frame], None)
                 }
+                ninocut_codec::ContainerFormat::Dds => {
+                    if audio_output.is_some() {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            "codec frames: DDS image has no audio stream; omit --audio",
+                        ));
+                    }
+                    let frame = ninocut_codec::decode_dds(&bytes).map_err(codec_error)?;
+                    (vec![frame], None)
+                }
                 ninocut_codec::ContainerFormat::Tiff => {
                     if audio_output.is_some() {
                         return Err(ErrorInfo::new(
@@ -3968,7 +3992,7 @@ fn dispatch_codec(
                 _ => {
                     return Err(ErrorInfo::new(
                         ErrorCode::InvalidArgument,
-                        "codec frames accepts AVI, MP4, MPEG-TS, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, HDR, ICNS, or AVIF"
+                        "codec frames accepts AVI, MP4, MPEG-TS, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, JPEG, BMP, DDS, TGA, ICO, TIFF, OpenEXR, HDR, ICNS, or AVIF"
                     ));
                 }
             };
@@ -5158,6 +5182,7 @@ fn container_label(format: ninocut_codec::ContainerFormat) -> &'static str {
         ninocut_codec::ContainerFormat::Aifc => "aifc",
         ninocut_codec::ContainerFormat::Caf => "caf",
         ninocut_codec::ContainerFormat::Bmp => "bmp",
+        ninocut_codec::ContainerFormat::Dds => "dds",
         ninocut_codec::ContainerFormat::Tga => "tga",
         ninocut_codec::ContainerFormat::Ico => "ico",
         ninocut_codec::ContainerFormat::Tiff => "tiff",
@@ -5202,6 +5227,8 @@ fn media_info_json(info: &ninocut_codec::MediaInfo) -> serde_json::Value {
         "audio_sample_frames": info.audio_sample_frames,
         "audio_duration_ms": info.audio_duration_ms,
         "video_codec": info.video_codec.as_deref(),
+        "video_bits_per_pixel": info.video_bits_per_pixel,
+        "video_pixel_format": info.video_pixel_format.as_deref(),
         "audio_codec": info.audio_codec.as_deref(),
         "audio_profile": info.audio_profile.as_deref(),
         "stream_count": info.stream_count,
@@ -5231,6 +5258,12 @@ fn print_media_info_human(info: &serde_json::Value) {
     }
     if let Some(codec) = info["video_codec"].as_str() {
         details.push(format!("video_codec={codec}"));
+    }
+    if let Some(bits) = info["video_bits_per_pixel"].as_u64() {
+        details.push(format!("video_bits_per_pixel={bits}"));
+    }
+    if let Some(pixel_format) = info["video_pixel_format"].as_str() {
+        details.push(format!("video_pixel_format={pixel_format}"));
     }
     if let Some(codec) = info["audio_codec"].as_str() {
         details.push(format!("audio_codec={codec}"));
@@ -5708,6 +5741,7 @@ enum ConvertTarget {
     ImageJpeg,
     ImageWebp,
     ImageBmp,
+    ImageDds,
     ImageTga,
     ImageIco,
     ImageTiff,
@@ -5735,6 +5769,7 @@ impl ConvertTarget {
             | Self::ImageJpeg
             | Self::ImageWebp
             | Self::ImageBmp
+            | Self::ImageDds
             | Self::ImageTga
             | Self::ImageIco
             | Self::ImageTiff
@@ -5762,6 +5797,7 @@ impl ConvertTarget {
             Self::ImageJpeg => "jpeg",
             Self::ImageWebp => "webp",
             Self::ImageBmp => "bmp",
+            Self::ImageDds => "dds",
             Self::ImageTga => "tga",
             Self::ImageIco => "ico",
             Self::ImageTiff => "tiff",
@@ -5797,6 +5833,7 @@ impl ConvertTarget {
             Self::ImageJpeg => "jpeg",
             Self::ImageWebp => "webp",
             Self::ImageBmp => "bmp",
+            Self::ImageDds => "dds",
             Self::ImageTga => "tga",
             Self::ImageIco => "ico",
             Self::ImageTiff => "tiff",
@@ -5826,6 +5863,7 @@ fn decode_convert_image(
     match container {
         ninocut_codec::ContainerFormat::Png => ninocut_codec::decode_png(bytes).map_err(codec_error),
         ninocut_codec::ContainerFormat::Bmp => ninocut_codec::decode_bmp(bytes).map_err(codec_error),
+        ninocut_codec::ContainerFormat::Dds => ninocut_codec::decode_dds(bytes).map_err(codec_error),
         ninocut_codec::ContainerFormat::Tga => ninocut_codec::decode_tga(bytes).map_err(codec_error),
         ninocut_codec::ContainerFormat::Ico => ninocut_codec::decode_ico(bytes).map_err(codec_error),
         ninocut_codec::ContainerFormat::Tiff => ninocut_codec::decode_tiff(bytes).map_err(codec_error),
@@ -5887,6 +5925,7 @@ fn dispatch_codec_convert(
         "jpg" | "jpeg" => ConvertTarget::ImageJpeg,
         "webp" => ConvertTarget::ImageWebp,
         "bmp" => ConvertTarget::ImageBmp,
+        "dds" => ConvertTarget::ImageDds,
         "tga" => ConvertTarget::ImageTga,
         "ico" => ConvertTarget::ImageIco,
         "tif" | "tiff" => ConvertTarget::ImageTiff,
@@ -5944,7 +5983,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.tga/.ico/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 (FLAC-in-MP4 .m4a/.mp4 require --codec flac)",
+                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.dds/.tga/.ico/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 (FLAC-in-MP4 .m4a/.mp4 require --codec flac)",
                     destination.display()
                 ),
             ));
@@ -6075,6 +6114,7 @@ fn dispatch_codec_convert(
         ninocut_codec::ContainerFormat::Gif => ("image", "gif"),
         ninocut_codec::ContainerFormat::Webp => ("image", "webp"),
         ninocut_codec::ContainerFormat::Bmp => ("image", "bmp"),
+        ninocut_codec::ContainerFormat::Dds => ("image", "dds"),
         ninocut_codec::ContainerFormat::Tga => ("image", "tga"),
         ninocut_codec::ContainerFormat::Ico => ("image", "ico"),
         ninocut_codec::ContainerFormat::Tiff => ("image", "tiff"),
@@ -6136,7 +6176,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, M4A/MP4 audio tracks, and MPEG-TS audio tracks",
+                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, M4A/MP4 audio tracks, and MPEG-TS audio tracks",
                     input.display()
                 ),
             ));
@@ -6187,6 +6227,12 @@ fn dispatch_codec_convert(
             payload["width"] = serde_json::json!(frame.width());
             payload["height"] = serde_json::json!(frame.height());
             ninocut_codec::encode_bmp(&frame).map_err(codec_error)?
+        }
+        ConvertTarget::ImageDds => {
+            let frame = decode_convert_image(container, &input_bytes)?;
+            payload["width"] = serde_json::json!(frame.width());
+            payload["height"] = serde_json::json!(frame.height());
+            ninocut_codec::encode_dds(&frame).map_err(codec_error)?
         }
         ConvertTarget::ImageTga => {
             let frame = decode_convert_image(container, &input_bytes)?;
@@ -8115,6 +8161,8 @@ fn read_effect_image_input(
             .map_err(|error| effect_image_decode_error(name, error))?,
         ninocut_codec::ContainerFormat::Ico => ninocut_codec::decode_ico(&bytes)
             .map_err(|error| effect_image_decode_error(name, error))?,
+        ninocut_codec::ContainerFormat::Dds => ninocut_codec::decode_dds(&bytes)
+            .map_err(|error| effect_image_decode_error(name, error))?,
         ninocut_codec::ContainerFormat::Jpeg => ninocut_codec::decode_jpeg(&bytes)
             .map_err(|error| effect_image_decode_error(name, error))?,
         ninocut_codec::ContainerFormat::Gif => {
@@ -8138,7 +8186,7 @@ fn read_effect_image_input(
         _ => {
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
-                format!("effect input '{name}' must be a PNG, JPEG, BMP, TGA, ICO, GIF, or WebP image"),
+                format!("effect input '{name}' must be a PNG, JPEG, BMP, DDS, TGA, ICO, GIF, or WebP image"),
             ));
         }
     };

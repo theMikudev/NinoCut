@@ -30,8 +30,14 @@ pub struct MediaInfo {
     pub audio_sample_frames: Option<u64>,
     pub audio_duration_ms: Option<u64>,
     /// Native video codec label when a video track is present (for example
-    /// `png`, `gif`, `webp`, `jpeg`, `mjpeg`, `h264`, or `vp9`).
+    /// `png`, `gif`, `webp`, `jpeg`, `mjpeg`, `h264`, `vp9`, or `dds`).
     pub video_codec: Option<String>,
+    /// Video/image bits per pixel when reported (for example DDS
+    /// uncompressed bit depth or BC block bits per pixel).
+    pub video_bits_per_pixel: Option<u16>,
+    /// Video/image pixel format label when reported (for example
+    /// `A8R8G8B8`, `R8G8B8A8_UNORM`, or `DXT5` for DDS).
+    pub video_pixel_format: Option<String>,
     /// Native audio codec label when an audio track is present (for example
     /// `pcm`, `float`, `mp3`, `flac`, `aac`, `opus`, or `vorbis`).
     pub audio_codec: Option<String>,
@@ -60,6 +66,8 @@ impl MediaInfo {
             audio_sample_frames: None,
             audio_duration_ms: None,
             video_codec: None,
+            video_bits_per_pixel: None,
+            video_pixel_format: None,
             audio_codec: None,
             audio_profile: None,
             stream_count: None,
@@ -85,6 +93,7 @@ pub fn probe_media(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
         ContainerFormat::Aiff | ContainerFormat::Aifc => crate::aiff::probe_aiff(bytes),
         ContainerFormat::Caf => crate::caf::probe_caf(bytes),
         ContainerFormat::Bmp => crate::bmp::probe_bmp(bytes),
+        ContainerFormat::Dds => crate::dds::probe_dds(bytes),
         ContainerFormat::Tga => crate::tga::probe_tga(bytes),
         ContainerFormat::Ico => crate::ico::probe_ico(bytes),
         ContainerFormat::Tiff => crate::tiff::probe_tiff(bytes),

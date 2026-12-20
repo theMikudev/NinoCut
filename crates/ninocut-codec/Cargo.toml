@@ -3,7 +3,7 @@ name = "ninocut-codec"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Native codec primitives for NinoCut (PNG/APNG, JPEG, GIF, WebP, BMP, TGA, ICO, TIFF, OpenEXR, MJPEG/H.264/AAC MP4, VP9/Opus WebM, AVI, PCM WAV/AIFF/AIFC, Ogg Opus/Vorbis, MP3, and FLAC)."
+description = "Native codec primitives for NinoCut (PNG/APNG, JPEG, GIF, WebP, BMP, DDS, TGA, ICO, TIFF, OpenEXR, MJPEG/H.264/AAC MP4, VP9/Opus WebM, AVI, PCM WAV/AIFF/AIFC, Ogg Opus/Vorbis, MP3, and FLAC)."
 publish = false
 
 [dependencies]

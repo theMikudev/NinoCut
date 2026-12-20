@@ -119,7 +119,7 @@ ninocut audio analyze .\whoosh.wav --session-id <ID> --json
   assets as warnings; `--stats` adds nodes/roots/depth, animation counts
   (clips/channels/keyframes/modifiers), asset counts (missing/unused),
   inactive/effective visibility, and per-frame active node counts for timelines.
-  Asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `tga`, `ico`,
+  Asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `dds`, `tga`, `ico`,
   `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `ogv`, `ivf`, `h264`, `hevc`, `h265`,
   `wav`, `aiff`, `aif`, `aifc`, `caf`, `mp3`, `flac`, `ogg`, `oga`, `opus`. Multi-frame
   GIF/WebP assets carry all frames/delays/loop metadata and select frames at

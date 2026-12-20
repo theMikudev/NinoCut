@@ -299,7 +299,7 @@ impl AssetMap {
 
     /// Decode an image asset into the asset map.
     ///
-    /// PNG files use the existing PNG decoder, JPEG, BMP, TGA, ICO, TIFF,
+    /// PNG files use the existing PNG decoder, JPEG, BMP, DDS, TGA, ICO, TIFF,
     /// OpenEXR, Radiance HDR, ICNS, and AVIF are still images, and GIF and
     /// WebP are decoded through `ninocut-codec`. Multi-frame GIF and WebP files are
     /// stored as animated assets with per-frame delays and loop metadata;
@@ -359,6 +359,7 @@ impl AssetMap {
                 || prefix.starts_with(&[0x4D, 0x4D, 0x00, 0x2A])
                 || prefix.starts_with(&[0x49, 0x49, 0x2B, 0x00])
                 || prefix.starts_with(&[0x4D, 0x4D, 0x00, 0x2B]));
+        let dds_magic = prefix.starts_with(b"DDS ");
         let exr_magic = prefix.starts_with(&[0x76, 0x2F, 0x31, 0x01]);
         let hdr_magic = prefix.starts_with(b"#?RADIANCE") || prefix.starts_with(b"#?RGBE");
         let icns_magic = prefix.starts_with(b"icns");
@@ -386,11 +387,31 @@ impl AssetMap {
                 && !jpeg_magic
                 && !bmp_magic
                 && !ico_magic
+                && !dds_magic
                 && !tiff_magic
                 && !exr_magic && !hdr_magic && !icns_magic && !avif_magic
                 && extension == "png")
         {
             Frame::load_png(path)?
+        } else if dds_magic
+            || (!png_magic
+                && !gif_magic
+                && !webp_magic
+                && !jpeg_magic
+                && !bmp_magic
+                && !ico_magic
+                && !tiff_magic
+                && !exr_magic
+                && !hdr_magic
+                && !icns_magic
+                && !avif_magic
+                && extension == "dds")
+        {
+            let bytes = read_image_bytes_bounded(path)?;
+            let decoded = ninocut_codec::decode_dds(&bytes).map_err(|error| {
+                EngineError::invalid(format!("decode DDS image {}: {error}", path.display()))
+            })?;
+            codec_frame_to_render(decoded, "DDS", path)?
         } else if gif_magic
             || (!png_magic
                 && !webp_magic
@@ -600,7 +621,7 @@ impl AssetMap {
             codec_frame_to_render(decoded, "AVIF", path)?
         } else {
             return Err(EngineError::invalid(format!(
-                "unsupported image asset format {}; expected PNG, GIF, WebP, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, HDR, ICNS, or AVIF",
+                "unsupported image asset format {}; expected PNG, GIF, WebP, JPEG, BMP, DDS, TGA, ICO, TIFF, OpenEXR, HDR, ICNS, or AVIF",
                 path.display()
             )));
         };
