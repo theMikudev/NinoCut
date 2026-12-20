@@ -571,7 +571,7 @@ fn parse_flac_frame(
     if channel_assignment > 10 {
         return Err("FLAC frame header uses a reserved channel assignment".to_string());
     }
-    if sample_size_code == 3 || sample_size_code == 7 {
+    if sample_size_code == 3 {
         return Err("FLAC frame header uses the reserved sample size code".to_string());
     }
     let (sequence_number, number_len) = decode_utf8_number(&frame[pos..])?;
@@ -646,6 +646,7 @@ fn parse_flac_frame(
         4 => 16u8,
         5 => 20u8,
         6 => 24u8,
+        7 => 32u8,
         _ => return Err("FLAC frame header uses the reserved sample size code".to_string()),
     };
     if frame_bits_per_sample != streaminfo.bits_per_sample {
@@ -1448,6 +1449,13 @@ pub(crate) fn probe_ogg_flac_stream(
     } else {
         None
     };
+    for frames in [streaminfo_frames, eos_frames].into_iter().flatten() {
+        if frames > max_frames {
+            return Err(CodecError::Unsupported(format!(
+                "Ogg FLAC stream exceeds the native {max_frames}-frame limit"
+            )));
+        }
+    }
     let frames = match (streaminfo_frames, eos_frames) {
         (Some(streaminfo_total), Some(granule)) if streaminfo_total != granule => {
             return Err(CodecError::Decode(format!(
