@@ -5,6 +5,17 @@ All notable changes to NinoCut are documented here. The format follows
 [Semantic Versioning](https://semver.org/). NinoCut is pre-`1.0`; minor versions
 may contain breaking changes.
 
+## [Unreleased]
+
+### Changed
+
+- **Plugin suite plugin count uncapped:** removed the former 256-plugin per-suite
+  limit (`MAX_SUITE_PLUGINS` and validation rejection); suites may declare any
+  non-empty number of plugins, bounded only by the 10 GiB suite metadata size
+  limit. Duplicate ids/assets, nested manifest validation, path/asset safety
+  and ordering checks remain enforced; docs/skills/ADR updated and a 512-plugin
+  suite regression test added.
+
 ## [1.9.0] - 2026-12-20
 
 ### Added

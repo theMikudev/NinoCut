@@ -1062,7 +1062,7 @@ checked-in root `marketplace.json` entry for MainFX with `official: true` and
 bash/jq indexer fixture test. New schema `ninocut.plugin-suite/v1`
 (`schemas/plugin-suite.schema.json`, embedded in `ninocut-schemas`) defines a
 suite manifest with non-empty name, optional description/author/license, and a
-non-empty ordered `plugins` array (max 256) of nested validated
+non-empty ordered `plugins` array (no plugin-count cap) of nested validated
 `ninocut.plugin/v2` manifests plus optional safe `.wasm` asset basenames
 (default `<id>.wasm` when safe); duplicate ids/assets and unsafe names are
 rejected. Clients parse repository-root `marketplace.json` as either single
