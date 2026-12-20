@@ -1501,12 +1501,14 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   animated precomp definition editing (definition nodes are replaced via
   `precomp update --definition`).
 - **Issue #21 feature follow-ups (post-1.8.0):** `font_style: normal|italic`
-  text style + system italic/oblique face resolution; native
-  `image` `corner_radii` clipping (currently via rect mask, which emits
-  `clip_approximated` inside rotated groups); rotation-aware mask/image corner
-  clipping instead of the axis-aligned approximation; source-vs-render audio
-  clipping warning distinction if needed. Bugs/docs from #21 (group masks,
-  warning tables, HEVC probe) are fixed in the v1.8.0 cycle.
+  text style + system italic/oblique face resolution (in progress); **native
+  `image` `corner_radii` clipping implemented** (branch CI 50572805123;
+  additive Image field, CLI flags, CPU+GPU rounded-rect SDF clipping,
+  rotated fill/cover/contain/none, HTML border-radius, schemas/tests/docs;
+  hard analytic clip only, no border/feather/background, radii clamp to half
+  shorter side, video nodes unchanged); remaining rotation-aware mask clipping
+  and source-vs-render audio clipping warning distinction if needed. Bugs/docs
+  from #21 (group masks, warning tables, HEVC probe) fixed in v1.8.0 cycle.
 
 **Suggested phases**
 1. **Implemented (M35 phase 1 + part of phase 2):** HEVC-in-MP4/MOV

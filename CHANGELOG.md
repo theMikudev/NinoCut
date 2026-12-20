@@ -9,6 +9,17 @@ may contain breaking changes.
 
 ### Added
 
+- **Image corner radii (issue #21):** additive `NodeKind::Image`
+  `corner_radii` (four finite non-negative radii, zero default omitted from
+  JSON/hash) with CLI `--corner-radius`/`--corner-radii` and per-corner flags,
+  `corner_radius` animation, scene/project/checkpoint schemas, deterministic
+  CPU + WGSL GPU rounded-rect SDF clipping using the full node affine for
+  fill/cover/contain/none, rotated groups without `clip_approximated` when
+  rounded, dirty/partial render and cache/hash coverage, HTML CSS
+  `border-radius` export, tests and docs/skills. Branch CI 50572805123
+  Linux+Windows green. Limits: hard analytic clip only (no border/feather/
+  background fill), radii clamp to half shorter box side, video nodes
+  unchanged.
 - **M35 Ogg FLAC:** pure-Rust bounded Ogg FLAC mapping v1.0 mux/demux using
   existing FLAC/Ogg machinery with no new dependencies: deterministic mapping
   header/STREAMINFO, VORBIS_COMMENT metadata, one FCB frame per packet,
