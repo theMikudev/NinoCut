@@ -2013,7 +2013,7 @@ mod tests {
         let last_start = good.len() - last.3;
         let mut bad_granule = good.clone();
         bad_granule[last_start + 6..last_start + 14]
-            .copy_from_slice(&(last.1 + 1).to_be_bytes());
+            .copy_from_slice(&(last.1 + 1).to_le_bytes());
         rewrite_page_crc(&mut bad_granule, last_start, last.3);
         assert_eq!(decode_ogg_flac(&bad_granule).unwrap_err().code(), "decode");
         assert_eq!(probe_ogg_flac(&bad_granule).unwrap_err().code(), "decode");
