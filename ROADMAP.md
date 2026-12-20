@@ -1502,8 +1502,14 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   tone-map, 16-bit gray/GA/RGB/RGBA non-interlaced+Adam7, probe
   `image_bits_per_channel`/`image_color_type`, `codec convert --bit-depth
   8|16`, `codec frames`, engine PNG assets normalized, sRGB-encoded policy,
-  bounds/tests/docs; sub-8-bit/16-bit APNG/indexed unsupported), HEIF/HEIC,
-  JPEG HDR or 16-bit variants, KTX2/DDS.
+  bounds/tests/docs; sub-8-bit/16-bit APNG/indexed unsupported), **DDS
+  implemented** (branch CI 50630590818; `decode_dds`/`encode_dds` legacy
+  uncompressed bitmask formats, DXT1/BC1, DXT3/BC2, DXT5/BC3, ATI2/BC5U and
+  basic DX10 formats top-level mip, deterministic A8R8G8B8 BGRA encode,
+  probe `dds` with `video_bits_per_pixel`/`video_pixel_format`, CLI
+  convert/probe/frames/capabilities, engine `.dds` still assets; cubemaps/
+  volumes/arrays/BC encode unsupported, bounded tests/docs), HEIF/HEIC,
+  JPEG HDR or 16-bit variants, KTX2.
 - Existing documented codec limits remain (HEVC Main 8-bit, AV1/VP8 8-bit
   4:2:0, alpha rules, hardware-only Windows MF H.264/HEVC; AV1/VP9/audio
   hardware not wired).
@@ -1549,7 +1555,8 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
    50460441939), AVIF still images (branch CI 50500625038); probe/CLI/asset/
    render support and tests included.
 2. AVIF/HEIF HDR and animation image support, **16-bit/HDR PNG implemented**
-   (branch CI 50625386499), JPEG 16-bit, KTX2/DDS;
+   (branch CI 50625386499), **DDS implemented** (branch CI 50630590818),
+   JPEG 16-bit, KTX2;
    **Ogg FLAC container implemented** (branch CI 50561199493); **FLAC-in-MP4/
    M4A implemented** (branch CI 50586598327); remaining
    ALAC/AC-3 containers (codec crates with license checks and CI-generated

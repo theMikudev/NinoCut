@@ -9,6 +9,24 @@ may contain breaking changes.
 
 ### Added
 
+- **M35 DDS image codec:** pure-Rust bounded DDS decode/encode using no new
+  dependencies: strict header validation (magic/DDS_HEADER/pixel format/
+  flags/caps/pitch/linear-size, payload bounds before allocation, top-level mip
+  only), legacy uncompressed bitmask formats (A8R8G8B8/X8R8G8B8/
+  A8B8G8R8/X8B8G8R8, 24-bit RGB, 16-bit R5G6B5/A1R5G5B5/A4R4G4B4, generic
+  contiguous masks, L8, A8), DXT1/BC1 (incl. transparent mode), DXT3/BC2,
+  DXT5/BC3, ATI2/BC5U, basic DX10 formats (R8G8B8A8/B8G8R8A8/B8G8R8X8 UNORM/
+  SRGB, BC1/BC2/BC3 UNORM/SRGB, BC5_UNORM) with DX10 array/cube rejection and
+  premultiplied-alpha handling; deterministic uncompressed A8R8G8B8 32-bit
+  BGRA encode preserving straight alpha (no BC encode); bounds 256 MiB input/
+  output, 16,384 side, 64 Mi pixels, decoded RGBA <=256 MiB; `probe_media`
+  container `dds` with additive `video_bits_per_pixel`/`video_pixel_format`;
+  CLI `codec convert` PNG<->DDS, `codec frames` still image (rejecting
+  `--audio`), `codec probe`/capabilities `dds`; engine `.dds` still image
+  assets (`image_dds`) load/render/validate; tests and docs/skills updated.
+  Branch CI 50630590818 Linux+Windows green. Limits: top-level mip/first
+  face only, no cubemaps/volume/array textures, unsupported FourCC/DXGI
+  formats and premultiplied alpha typed unsupported.
 - **M35 16-bit/HDR PNG:** pure-Rust bounded 16-bit PNG support using existing
   `png` 0.18 crate (no new deps): public `Png16Frame`, `decode_png16`,
   `encode_png16`, `decode_png_hdr`, `encode_png_hdr` plus PNG limits
