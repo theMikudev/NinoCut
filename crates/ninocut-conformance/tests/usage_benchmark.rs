@@ -204,7 +204,6 @@ fn svg_contains_expected_labels_values_and_dimensions() {
     assert!(svg.contains("animation-delay:.55s"));
     assert!(svg.ends_with("</svg>\n"));
 }
-}
 
 #[test]
 fn svg_escapes_dynamic_text_and_reports_gpu_memory() {

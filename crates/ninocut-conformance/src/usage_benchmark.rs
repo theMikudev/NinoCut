@@ -344,22 +344,6 @@ fn percentage_number(value: f64) -> String {
     formatted.trim_end_matches('%').to_string()
 }
 
-fn join_counts_or(counts: &[u32]) -> String {
-    match counts {
-        [] => String::new(),
-        [one] => one.to_string(),
-        [first, second] => format!("{first} or {second}"),
-        many => {
-            let split = many.len() - 1;
-            let last = many[split];
-            format!(
-                "{} or {last}",
-                many[..split].iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
-            )
-        }
-    }
-}
-
 fn join_counts_and(counts: &[u32]) -> String {
     match counts {
         [] => "no".to_string(),
