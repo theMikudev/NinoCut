@@ -23,7 +23,9 @@
 //! (integer 8/16/24/32-bit and IEEE float32/float64, big/little endian),
 //! WAV float32/64, WAVE_FORMAT_EXTENSIBLE, and RF64/ds64 decode,
 //! uncompressed BMP (8-bit palette, 16-bit 555/565, 24-bit BGR, 32-bit BGRA),
-//! TGA (uncompressed/RLE true-color, grayscale, and color-mapped), ICO
+//! TGA (uncompressed/RLE true-color, grayscale, and color-mapped), DDS
+//! (uncompressed bitmask RGBA/BGRA/RGB/L8/A8, R5G6B5, DXT1/DXT3/DXT5,
+//! ATI2/BC5U, and DX10 basics), ICO
 //! (embedded PNG or BMP DIB entries), baseline TIFF stills (8-bit
 //! grayscale/RGB/RGBA, uncompressed/Deflate/LZW), OpenEXR HDR stills
 //! (half/float RGB/RGBA/grayscale to linear f32 RGBA and RGBA8, deterministic
@@ -57,6 +59,7 @@ mod av1_ffi;
 mod avi;
 mod bmp;
 mod caf;
+mod dds;
 mod flac;
 mod frame;
 mod gif_codec;
@@ -112,6 +115,10 @@ pub use avif::{
 pub use bmp::{
     MAX_BMP_DIMENSION, MAX_BMP_INPUT_BYTES, MAX_BMP_OUTPUT_BYTES, MAX_BMP_PIXELS, decode_bmp,
     encode_bmp,
+};
+pub use dds::{
+    MAX_DDS_DIMENSION, MAX_DDS_INPUT_BYTES, MAX_DDS_OUTPUT_BYTES, MAX_DDS_PIXELS, decode_dds,
+    encode_dds,
 };
 pub use ico::{
     MAX_ICO_DIMENSION, MAX_ICO_ENTRIES, MAX_ICO_INPUT_BYTES, MAX_ICO_OUTPUT_BYTES, decode_ico,

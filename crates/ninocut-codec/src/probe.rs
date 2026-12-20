@@ -16,6 +16,7 @@ pub enum ContainerFormat {
     Aifc,
     Caf,
     Bmp,
+    Dds,
     Tga,
     Ico,
     Tiff,
@@ -112,6 +113,8 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
         }
     } else if prefix.len() >= 2 && &prefix[0..2] == b"BM" {
         ContainerFormat::Bmp
+    } else if prefix.starts_with(b"DDS ") {
+        ContainerFormat::Dds
     } else if prefix.len() >= 4
         && prefix[0] == 0
         && prefix[1] == 0

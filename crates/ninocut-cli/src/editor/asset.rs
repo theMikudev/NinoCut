@@ -17,12 +17,12 @@ use crate::output::Output;
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const SUPPORTED_ASSET_EXTENSIONS: &[&str] = &[
-    "png", "gif", "webp", "jpg", "jpeg", "bmp", "tga", "ico", "tif", "tiff", "exr", "hdr", "pic",
+    "png", "gif", "webp", "jpg", "jpeg", "bmp", "dds", "tga", "ico", "tif", "tiff", "exr", "hdr", "pic",
     "icns", "avif", "glb", "gltf", "mp4", "webm", "avi", "mov", "ogv", "ivf", "h264", "hevc", "h265", "ts",
     "wav", "aiff", "aif", "aifc", "caf", "mp3", "flac", "ogg", "oga", "opus", "m4a",
 ];
 const SUPPORTED_ASSET_EXTENSION_LIST: &str =
-    "png, gif, webp, jpg, jpeg, bmp, tga, ico, tif, tiff, exr, hdr, pic, icns, avif, glb, gltf, mp4, webm, avi, mov, ogv, ivf, h264, hevc, h265, ts, wav, aiff, aif, aifc, caf, mp3, flac, ogg, oga, opus, or m4a";
+    "png, gif, webp, jpg, jpeg, bmp, dds, tga, ico, tif, tiff, exr, hdr, pic, icns, avif, glb, gltf, mp4, webm, avi, mov, ogv, ivf, h264, hevc, h265, ts, wav, aiff, aif, aifc, caf, mp3, flac, ogg, oga, opus, or m4a";
 
 fn extension_of(path: &str) -> Option<String> {
     Path::new(path)
@@ -38,6 +38,7 @@ fn asset_kind(relative: &str) -> &'static str {
         Some("webp") => "image_webp",
         Some("jpg" | "jpeg") => "image_jpeg",
         Some("bmp") => "image_bmp",
+        Some("dds") => "image_dds",
         Some("tga") => "image_tga",
         Some("ico") => "image_ico",
         Some("tif" | "tiff") => "image_tiff",

@@ -5,7 +5,7 @@ Native, pure-Rust codec primitives for NinoCut (ADR 0010, extended by ADR
 lossless/lossy/animated WebP, JPEG stills (including CMYK/YCCK/L12/L16
 decode), MJPEG AVI/MP4, H.264/AAC-LC/PCM MP4, VP9/Opus WebM, VP8/AV1 IVF,
 HEVC Annex-B, ProRes MOV, Ogg Theora, PCM/float WAV, AIFF/AIFC, CAF lpcm, MP3 CBR/VBR with gapless LAME
-trimming, FLAC 8/16/24-bit 1-8 channels 8-192 kHz, TGA/ICO stills, HE-AAC v1 ADTS, and Ogg
+trimming, FLAC 8/16/24-bit 1-8 channels 8-192 kHz, DDS/TGA/ICO stills, HE-AAC v1 ADTS, and Ogg
 (Opus 1-8ch encode/decode, Vorbis mono/stereo encode + 1-8ch decode,
 multi-logical-stream API) plus native media probing without FFmpeg. Full
 format matrix, limits, CLI commands, render outputs, and asset support are
@@ -37,6 +37,20 @@ documented in `docs/codecs.md`.
   with deterministic largest-area/highest-depth/lowest-index selection;
   deterministic single-entry PNG-compressed RGBA8 encode for 1..=256 sides;
   CUR and unsupported DIB entries typed unsupported).
+- DirectDraw Surface (DDS) stills with no new dependency: strict bounded
+  header validation (magic, header/pixel-format sizes, required/reserved
+  flags, caps/reserved fields, pitch/linear size, payload size before
+  allocation); legacy uncompressed 8/16/24/32-bit contiguous bitmask RGB
+  formats (A8R8G8B8, X8R8G8B8, A8B8G8R8, X8B8G8R8, R8G8B8, B8G8R8, R5G6B5,
+  A1R5G5B5, X1R5G5B5, A4R4G4B4, X4R4G4B4, generic masks), L8 opaque gray, A8
+  `[0,0,0,a]`; FourCC DXT1/BC1, DXT3/BC2, DXT5/BC3, ATI2/BC5U; DX10 basics
+  (R8G8B8A8/B8G8R8A8/B8G8R8X8 UNORM/SRGB, BC1/BC2/BC3 UNORM/SRGB, BC5_UNORM,
+  TEXTURE2D/arraySize 1 validation, OPAQUE alpha mode); top-level mip only;
+  cubemaps/volume/array textures, DX10 1D/3D/premultiplied, DXT2/DXT4,
+  BC4/BC6/BC7, YUV, luminance-alpha, and unsupported formats typed
+  unsupported; deterministic uncompressed A8R8G8B8 encode preserving
+  straight alpha; <=16,384 side, 64 Mi pixels, 256 MiB input/output. Probe
+  adds `video_bits_per_pixel` and `video_pixel_format` for DDS.
 - TIFF stills via pure-Rust `tiff` (`default-features = false`, deflate+lzw):
   first-page 8-bit grayscale (WhiteIsZero/BlackIsZero), RGB, and RGBA chunky
   decode with uncompressed/Deflate/LZW; deterministic uncompressed
@@ -97,7 +111,7 @@ documented in `docs/codecs.md`.
 - Native media probing (`MediaInfo`, `probe_media`, `probe_media_path`) for
   dimensions, rational frame rate, frame count, duration, audio metadata, and
   video/audio codec labels; container formats include PNG/PNG sequence,
-  GIF, WebP, JPEG, BMP, TGA, ICO, TIFF, OpenEXR, WAV/RF64, AIFF/AIFC, CAF, AVI,
+  GIF, WebP, JPEG, BMP, DDS, TGA, ICO, TIFF, OpenEXR, WAV/RF64, AIFF/AIFC, CAF, AVI,
   MP4, MP3, AAC-ADTS, FLAC, Ogg, Ogg Theora, WebM, Matroska, IVF VP8/AV1, HEVC, ProRes.
 - Canonical PCM16 WAV encode/decode (1-8 interleaved channels) and WAV
   probing; extended WAV decode supports PCM 8/16/24/32-bit, IEEE float32/64
