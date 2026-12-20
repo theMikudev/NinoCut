@@ -1,19 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg"
-     xmlns:xlink="http://www.w3.org/1999/xlink"
-     width="920" height="556" viewBox="0 0 920 556"
-     role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="920" height="556" viewBox="0 0 920 556" role="img" aria-labelledby="t d">
   <title id="t">NinoCut — Usage Benchmark</title>
-  <desc id="d">
-    Latest release v1.8.0, measured 2026-12-20 UTC with 10, 50 and 100 instances.
-    Total memory idle versus active: 118.9 vs 1286.8 MiB at 10,
-    594.3 vs 2276.5 MiB at 50, 1188.6 vs 3556.3 MiB at 100.
-    Machine CPU load idle versus active: 0.5% vs 64.4% at 10,
-    1.9% vs 38.0% at 50, 2.3% vs 46.5% at 100.
-    Per instance at 100 instances: 11.9 MiB idle, 35.6 MiB active.
-    GPU memory: 0.0 MiB.
-  </desc>
-
-  <defs>
+  <desc id="d">Latest release v1.9.0, measured 2026-12-20 UTC with 10, 50 and 100 instances. Total memory idle versus active: 119.2 vs 1197.0 MiB at 10, 595.5 vs 3200.9 MiB at 50, 1191.0 vs 4924.7 MiB at 100. Machine CPU load idle versus active: 0.0% vs 57.3% at 10, 0.9% vs 44.3% at 50, 1.2% vs 45.5% at 100. Per instance at 100 instances: 11.9 MiB idle, 49.2 MiB active. GPU memory: 0.0 MiB.</desc>
+<defs>
     <style>
       text {
         font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI',
@@ -331,11 +319,6 @@
       <use xlink:href="#instanceBadge" x="17" y="148"/>
       <use xlink:href="#instanceBadge" x="17" y="210"/>
 
-      <g class="count">
-        <text x="36.5" y="114">10</text>
-        <text x="36.5" y="176">50</text>
-        <text x="36.5" y="238">100</text>
-      </g>
 
       <text x="36.5" y="75" text-anchor="middle"
             font-size="8.5" font-weight="700"
@@ -421,7 +404,7 @@
           fill="#E9B7B1">LATEST RELEASE</text>
     <text x="871" y="43" text-anchor="end"
           font-size="13.5" font-weight="800"
-          fill="#FFFFFF">v1.8.0</text>
+          fill="#FFFFFF">v1.9.0</text>
 
     <text x="886" y="74" text-anchor="end"
           font-size="11.5" fill="#A2A3B1">Measured 2026-12-20 UTC</text>
@@ -481,15 +464,14 @@
       Idle vs. active load
     </text>
 
+
     <!-- RAM -->
     <g>
       <text x="263" y="131" class="eyebrow muted">RAM PER INSTANCE</text>
 
-      <text x="262" y="167" class="metric" fill="url(#ncAlu)">11.9<tspan
-            dx="4" class="unit">MiB</tspan></text>
+      <text x="262" y="167" class="metric" fill="url(#ncAlu)">11.9<tspan dx="4" class="unit">MiB</tspan></text>
 
-      <text x="370" y="167" class="metric" fill="url(#activeText)">35.6<tspan
-            dx="4" class="unit">MiB</tspan></text>
+      <text x="370" y="167" class="metric" fill="url(#activeText)">49.2<tspan dx="4" class="unit">MiB</tspan></text>
 
       <path d="M264 181H273L277 188H268Z" fill="url(#ncAlu)"/>
       <text x="283" y="189" class="small silver">Idle</text>
@@ -502,11 +484,9 @@
     <g>
       <text x="504" y="131" class="eyebrow muted">MACHINE CPU LOAD</text>
 
-      <text x="503" y="167" class="metric" fill="url(#ncAlu)">2.3<tspan
-            dx="1" class="unit">%</tspan></text>
+      <text x="503" y="167" class="metric" fill="url(#ncAlu)">1.2<tspan dx="1" class="unit">%</tspan></text>
 
-      <text x="610" y="167" class="metric" fill="url(#activeText)">46.5<tspan
-            dx="1" class="unit">%</tspan></text>
+      <text x="610" y="167" class="metric" fill="url(#activeText)">45.5<tspan dx="1" class="unit">%</tspan></text>
 
       <path d="M505 181H514L518 188H509Z" fill="url(#ncAlu)"/>
       <text x="524" y="189" class="small silver">Idle</text>
@@ -518,8 +498,7 @@
     <!-- GPU -->
     <g>
       <text x="749" y="131" class="eyebrow muted">GPU MEMORY</text>
-      <text x="748" y="167" class="metric" fill="url(#ncAlu)">0.0<tspan
-            dx="4" class="unit">MiB</tspan></text>
+      <text x="748" y="167" class="metric" fill="url(#ncAlu)">0.0<tspan dx="4" class="unit">MiB</tspan></text>
 
       <path d="M750 184L754 188L761 180"
             stroke="#A6A7B7" stroke-width="1.6"
@@ -528,110 +507,68 @@
     </g>
   </g>
 
-  <!-- =========================================================
-       MEMORY CHART
-       ========================================================= -->
   <g transform="translate(32 231)">
     <use xlink:href="#chartBase"/>
     <use xlink:href="#bladeMarker" x="17" y="18"/>
-
     <text x="44" y="31" class="section white">Memory</text>
-    <text x="17" y="49" class="small muted">
-      Total RAM (RSS) across all instances
-    </text>
-
-    <!-- Unit label -->
-    <path d="M362 15H406L402 36H358Z"
-          fill="#292A35" stroke="#424350"/>
-    <text x="382" y="29" text-anchor="middle"
-          font-size="11" font-weight="700" fill="#DADBE4">MiB</text>
-
-    <!-- Scale -->
+    <text x="17" y="49" class="small muted">Total RAM (RSS) across all instances</text>
+    <path d="M362 15H406L402 36H358Z" fill="#292A35" stroke="#424350"/>
+    <text x="382" y="29" text-anchor="middle" font-size="11" font-weight="700" fill="#DADBE4">MiB</text>
     <g class="tick" text-anchor="middle">
       <text x="75" y="75">0</text>
-      <text x="140" y="75">1,000</text>
-      <text x="205" y="75">2,000</text>
-      <text x="270" y="75">3,000</text>
-      <text x="335" y="75">4,000</text>
-    </g>
-
-    <!-- 10 instances -->
+      <text x="140" y="75">1,500</text>
+      <text x="205" y="75">3,000</text>
+      <text x="270" y="75">4,500</text>
+      <text x="335" y="75">6,000</text>
     <g class="bar row1">
-      <path d="M75 91H82.728L80.4 103H75Z"
-            fill="url(#silverBar)"/>
-      <path d="M75 91H82.728L82.3 93H75Z"
-            fill="#FFFFFF" opacity=".7"/>
+      <path d="M75 91H80.163L77.835 103H75Z" fill="url(#silverBar)"/>
+      <path d="M75 91H80.163L79.735 93H75Z" fill="#FFFFFF" opacity=".7"/>
     </g>
-
     <g class="bar row1">
-      <path d="M75 112H158.642L156.31 124H75Z"
-            fill="#FF271F" opacity=".2" filter="url(#redGlow)"/>
-      <path d="M75 112H158.642L156.31 124H75Z"
-            fill="url(#activeBar)"/>
-      <path d="M75 112H158.642L158.25 114H75Z"
-            fill="url(#ncRim)" opacity=".8"/>
-      <path d="M158.642 112L156.31 124H151.5Z"
-            fill="url(#ncEdge)" opacity=".8"/>
+      <path d="M75 112H126.871L124.543 124H75Z" fill="#FF271F" opacity="0.22" filter="url(#redGlow)"/>
+      <path d="M75 112H126.871L124.543 124H75Z" fill="url(#activeBar)"/>
+      <path d="M75 112H126.871L126.443 114H75Z" fill="url(#ncRim)" opacity=".8"/>
+      <path d="M126.871 112L124.543 124H119.743Z" fill="url(#ncEdge)" opacity=".8"/>
     </g>
-
-    <g class="appear" style="animation-delay:.55s">
-      <text x="405" y="102" class="value silver">118.9</text>
-      <text x="405" y="123" class="value red">1,286.8</text>
+    <g class="appear" style="animation-delay:0.55s">
+      <text x="405" y="102" class="value silver">119.2</text>
+      <text x="405" y="123" class="value red">1,197.0</text>
     </g>
-
-    <!-- 50 instances -->
     <g class="bar row2">
-      <path d="M75 153H113.63L111.3 165H75Z"
-            fill="url(#silverBar)"/>
-      <path d="M75 153H113.63L113.24 155H75Z"
-            fill="#FFFFFF" opacity=".7"/>
-      <path d="M113.63 153L111.3 165H107Z"
-            fill="#8A8B9B" opacity=".6"/>
+      <path d="M75 153H100.806L98.478 165H75Z" fill="url(#silverBar)"/>
+      <path d="M75 153H100.806L100.378 155H75Z" fill="#FFFFFF" opacity=".7"/>
+      <path d="M100.806 153L98.478 165H94.478Z" fill="#8A8B9B" opacity=".6"/>
     </g>
-
     <g class="bar row2">
-      <path d="M75 174H222.973L220.64 186H75Z"
-            fill="#FF271F" opacity=".2" filter="url(#redGlow)"/>
-      <path d="M75 174H222.973L220.64 186H75Z"
-            fill="url(#activeBar)"/>
-      <path d="M75 174H222.973L222.58 176H75Z"
-            fill="url(#ncRim)" opacity=".8"/>
-      <path d="M222.973 174L220.64 186H215.8Z"
-            fill="url(#ncEdge)" opacity=".8"/>
+      <path d="M75 174H213.707L211.379 186H75Z" fill="#FF271F" opacity="0.22" filter="url(#redGlow)"/>
+      <path d="M75 174H213.707L211.379 186H75Z" fill="url(#activeBar)"/>
+      <path d="M75 174H213.707L213.279 176H75Z" fill="url(#ncRim)" opacity=".8"/>
+      <path d="M213.707 174L211.379 186H206.579Z" fill="url(#ncEdge)" opacity=".8"/>
     </g>
-
-    <g class="appear" style="animation-delay:.68s">
-      <text x="405" y="164" class="value silver">594.3</text>
-      <text x="405" y="185" class="value red">2,276.5</text>
+    <g class="appear" style="animation-delay:0.68s">
+      <text x="405" y="164" class="value silver">595.5</text>
+      <text x="405" y="185" class="value red">3,200.9</text>
     </g>
-
-    <!-- 100 instances -->
     <g class="bar row3">
-      <path d="M75 215H152.259L149.93 227H75Z"
-            fill="url(#silverBar)"/>
-      <path d="M75 215H152.259L151.87 217H75Z"
-            fill="#FFFFFF" opacity=".7"/>
-      <path d="M152.259 215L149.93 227H145.6Z"
-            fill="#8A8B9B" opacity=".6"/>
+      <path d="M75 215H126.61L124.282 227H75Z" fill="url(#silverBar)"/>
+      <path d="M75 215H126.61L126.182 217H75Z" fill="#FFFFFF" opacity=".7"/>
+      <path d="M126.61 215L124.282 227H120.282Z" fill="#8A8B9B" opacity=".6"/>
     </g>
-
     <g class="bar row3">
-      <path d="M75 236H306.16L303.83 248H75Z"
-            fill="#FF271F" opacity=".22" filter="url(#redGlow)"/>
-      <path d="M75 236H306.16L303.83 248H75Z"
-            fill="url(#activeBar)"/>
-      <path d="M75 236H306.16L305.77 238H75Z"
-            fill="url(#ncRim)" opacity=".8"/>
-      <path d="M306.16 236L303.83 248H298.9Z"
-            fill="url(#ncEdge)" opacity=".8"/>
+      <path d="M75 236H288.405L286.077 248H75Z" fill="#FF271F" opacity="0.22" filter="url(#redGlow)"/>
+      <path d="M75 236H288.405L286.077 248H75Z" fill="url(#activeBar)"/>
+      <path d="M75 236H288.405L287.977 238H75Z" fill="url(#ncRim)" opacity=".8"/>
+      <path d="M288.405 236L286.077 248H281.277Z" fill="url(#ncEdge)" opacity=".8"/>
     </g>
-
-    <g class="appear" style="animation-delay:.81s">
-      <text x="405" y="226" class="value silver">1,188.6</text>
-      <text x="405" y="247" class="value red">3,556.3</text>
+    <g class="appear" style="animation-delay:0.81s">
+      <text x="405" y="226" class="value silver">1,191.0</text>
+      <text x="405" y="247" class="value red">4,924.7</text>
     </g>
-
-    <!-- Legend -->
+    <g class="count">
+      <text x="36.5" y="114">10</text>
+      <text x="36.5" y="176">50</text>
+      <text x="36.5" y="238">100</text>
+    </g>
     <g transform="translate(17 271)">
       <path d="M0 0H13L11.5 8H-1.5Z" fill="url(#ncAlu)"/>
       <text x="20" y="8" font-size="11" class="silver">Idle</text>
@@ -644,104 +581,62 @@
     </g>
   </g>
 
-  <!-- =========================================================
-       CPU CHART
-       ========================================================= -->
   <g transform="translate(466 231)">
     <use xlink:href="#chartBase"/>
     <use xlink:href="#bladeMarker" x="17" y="18"/>
-
     <text x="44" y="31" class="section white">CPU load</text>
-    <text x="17" y="49" class="small muted">
-      Share of total machine capacity
-    </text>
-
-    <!-- Unit label -->
-    <path d="M362 15H406L402 36H358Z"
-          fill="#292A35" stroke="#424350"/>
-    <text x="382" y="29" text-anchor="middle"
-          font-size="12" font-weight="750" fill="#DADBE4">%</text>
-
-    <!-- Scale -->
+    <text x="17" y="49" class="small muted">Share of total machine capacity</text>
+    <path d="M362 15H406L402 36H358Z" fill="#292A35" stroke="#424350"/>
+    <text x="382" y="29" text-anchor="middle" font-size="11" font-weight="700" fill="#DADBE4">%</text>
     <g class="tick" text-anchor="middle">
       <text x="75" y="75">0%</text>
       <text x="140" y="75">25%</text>
       <text x="205" y="75">50%</text>
       <text x="270" y="75">75%</text>
       <text x="335" y="75">100%</text>
-    </g>
-
-    <!-- 10 instances -->
     <g class="bar row1">
-      <rect x="75" y="91" width="1.3" height="12"
-            fill="url(#ncAlu)"/>
     </g>
-
     <g class="bar row1">
-      <path d="M75 112H242.44L240.11 124H75Z"
-            fill="#FF271F" opacity=".22" filter="url(#redGlow)"/>
-      <path d="M75 112H242.44L240.11 124H75Z"
-            fill="url(#activeBar)"/>
-      <path d="M75 112H242.44L242.05 114H75Z"
-            fill="url(#ncRim)" opacity=".8"/>
-      <path d="M242.44 112L240.11 124H235.3Z"
-            fill="url(#ncEdge)" opacity=".8"/>
+      <path d="M75 112H224.032L221.704 124H75Z" fill="#FF271F" opacity="0.22" filter="url(#redGlow)"/>
+      <path d="M75 112H224.032L221.704 124H75Z" fill="url(#activeBar)"/>
+      <path d="M75 112H224.032L223.604 114H75Z" fill="url(#ncRim)" opacity=".8"/>
+      <path d="M224.032 112L221.704 124H216.904Z" fill="url(#ncEdge)" opacity=".8"/>
     </g>
-
-    <g class="appear" style="animation-delay:.55s">
-      <text x="405" y="102" class="value silver">0.5%</text>
-      <text x="405" y="123" class="value red">64.4%</text>
+    <g class="appear" style="animation-delay:0.55s">
+      <text x="405" y="102" class="value silver">0.0%</text>
+      <text x="405" y="123" class="value red">57.3%</text>
     </g>
-
-    <!-- 50 instances -->
     <g class="bar row2">
-      <rect x="75" y="153" width="4.94" height="12"
-            fill="url(#silverBar)"/>
-      <path d="M75 153H79.94V155H75Z"
-            fill="#FFFFFF" opacity=".7"/>
+      <rect x="75" y="153" width="2.236" height="12" fill="url(#silverBar)"/>
     </g>
-
     <g class="bar row2">
-      <path d="M75 174H173.8L171.47 186H75Z"
-            fill="#FF271F" opacity=".22" filter="url(#redGlow)"/>
-      <path d="M75 174H173.8L171.47 186H75Z"
-            fill="url(#activeBar)"/>
-      <path d="M75 174H173.8L173.41 176H75Z"
-            fill="url(#ncRim)" opacity=".8"/>
-      <path d="M173.8 174L171.47 186H166.6Z"
-            fill="url(#ncEdge)" opacity=".8"/>
+      <path d="M75 174H190.128L187.8 186H75Z" fill="#FF271F" opacity="0.22" filter="url(#redGlow)"/>
+      <path d="M75 174H190.128L187.8 186H75Z" fill="url(#activeBar)"/>
+      <path d="M75 174H190.128L189.7 176H75Z" fill="url(#ncRim)" opacity=".8"/>
+      <path d="M190.128 174L187.8 186H183Z" fill="url(#ncEdge)" opacity=".8"/>
     </g>
-
-    <g class="appear" style="animation-delay:.68s">
-      <text x="405" y="164" class="value silver">1.9%</text>
-      <text x="405" y="185" class="value red">38.0%</text>
+    <g class="appear" style="animation-delay:0.68s">
+      <text x="405" y="164" class="value silver">0.9%</text>
+      <text x="405" y="185" class="value red">44.3%</text>
     </g>
-
-    <!-- 100 instances -->
     <g class="bar row3">
-      <rect x="75" y="215" width="5.98" height="12"
-            fill="url(#silverBar)"/>
-      <path d="M75 215H80.98V217H75Z"
-            fill="#FFFFFF" opacity=".7"/>
+      <rect x="75" y="215" width="3.224" height="12" fill="url(#silverBar)"/>
     </g>
-
     <g class="bar row3">
-      <path d="M75 236H195.9L193.57 248H75Z"
-            fill="#FF271F" opacity=".22" filter="url(#redGlow)"/>
-      <path d="M75 236H195.9L193.57 248H75Z"
-            fill="url(#activeBar)"/>
-      <path d="M75 236H195.9L195.51 238H75Z"
-            fill="url(#ncRim)" opacity=".8"/>
-      <path d="M195.9 236L193.57 248H188.7Z"
-            fill="url(#ncEdge)" opacity=".8"/>
+      <path d="M75 236H193.326L190.998 248H75Z" fill="#FF271F" opacity="0.22" filter="url(#redGlow)"/>
+      <path d="M75 236H193.326L190.998 248H75Z" fill="url(#activeBar)"/>
+      <path d="M75 236H193.326L192.898 238H75Z" fill="url(#ncRim)" opacity=".8"/>
+      <path d="M193.326 236L190.998 248H186.198Z" fill="url(#ncEdge)" opacity=".8"/>
     </g>
-
-    <g class="appear" style="animation-delay:.81s">
-      <text x="405" y="226" class="value silver">2.3%</text>
-      <text x="405" y="247" class="value red">46.5%</text>
+    <g class="appear" style="animation-delay:0.81s">
+      <text x="405" y="226" class="value silver">1.2%</text>
+      <text x="405" y="247" class="value red">45.5%</text>
     </g>
-
-    <!-- Legend -->
+    <g class="count">
+      <text x="36.5" y="114">10</text>
+      <text x="36.5" y="176">50</text>
+      <text x="36.5" y="238">100</text>
+    </g>
     <g transform="translate(17 271)">
       <path d="M0 0H13L11.5 8H-1.5Z" fill="url(#ncAlu)"/>
       <text x="20" y="8" font-size="11" class="silver">Idle</text>
@@ -762,5 +657,4 @@
     <path d="M18 0H33L38 9H23Z" fill="url(#ncBlade)"/>
     <path d="M18 0H33L32 1H19Z" fill="url(#ncRim)"/>
     <path d="M36 0H41L46 9H41Z" fill="url(#ncBlade2)" opacity=".65"/>
-  </g>
-</svg>
+  </g></svg>
