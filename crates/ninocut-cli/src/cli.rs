@@ -549,7 +549,7 @@ impl AiCommand {
 /// Native codec commands.
 #[derive(Debug, Subcommand)]
 pub enum CodecCommand {
-    /// Identify a PNG, GIF, WebP, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg, or media container or PNG sequence directory.
+    /// Identify a PNG, GIF, WebP, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIC/HEIF, WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg, or media container or PNG sequence directory.
     Probe {
         /// File or directory to inspect.
         path: PathBuf,
@@ -856,7 +856,7 @@ pub enum CodecCommand {
 
     /// Decode a native video/image container into a numbered PNG sequence.
     Frames {
-        /// Source AVI, MP4, MPEG-TS, FLV, WebM, Matroska, IVF, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, GIF, WebP, PNG (including 16-bit PNG normalized to RGBA8), JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, or AVIF file.
+        /// Source AVI, MP4, MPEG-TS, FLV, WebM, Matroska, IVF, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, GIF, WebP, PNG (including 16-bit PNG normalized to RGBA8), JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, or HEIC/HEIF file.
         input: PathBuf,
 
         /// Destination frame directory.
@@ -942,13 +942,13 @@ pub enum CodecCommand {
 
     /// Convert a still image or audio file; output extension selects the target format.
     Convert {
-        /// Source media file (image: PNG/JPEG/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/Radiance HDR/ICNS/AVIF/WebP/GIF first frame; audio: WAV/RF64/AIFF/AIFC/CAF/MP3/FLAC/Ogg Opus/Vorbis/FLAC/HE-AAC ADTS/M4A/MP4/MPEG-TS/FLV audio track).
+        /// Source media file (image: PNG/JPEG/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/Radiance HDR/ICNS/AVIF/HEIC/HEIF/WebP/GIF first frame; audio: WAV/RF64/AIFF/AIFC/CAF/MP3/FLAC/Ogg Opus/Vorbis/FLAC/HE-AAC ADTS/M4A/MP4/MPEG-TS/FLV audio track).
         input: PathBuf,
 
-        /// Destination media file (image: .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif; audio: .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 where .m4a/.mp4 FLAC-in-MP4 require --codec flac and plain .m4a stays HE-AAC v1).
+        /// Destination media file (image: .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif/.heic/.heif; audio: .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 where .m4a/.mp4 FLAC-in-MP4 require --codec flac and plain .m4a stays HE-AAC v1).
         output: PathBuf,
 
-        /// Quality 1..=100 for JPEG (default 85), AVIF (default 80), or Ogg (default 80) targets only.
+        /// Quality 1..=100 for JPEG (default 85), AVIF (default 80), HEIF/HEIC (default 80), or Ogg (default 80) targets only.
         #[arg(long, value_name = "QUALITY")]
         quality: Option<u8>,
 

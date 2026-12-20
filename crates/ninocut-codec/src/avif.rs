@@ -43,18 +43,18 @@ const MAX_AVIF_EXTENTS: usize = 4096;
 const MAX_AVIF_ASSOCIATIONS: usize = 16_384;
 const AVIF_ALPHA_AUX_URN: &[u8] = b"urn:mpeg:mpegB:cicp:systems:auxiliary:alpha";
 
-fn fourcc(kind: [u8; 4]) -> String {
+pub(crate) fn fourcc(kind: [u8; 4]) -> String {
     String::from_utf8_lossy(&kind).into_owned()
 }
 
 #[derive(Clone, Copy)]
-struct BoxSpan {
-    kind: [u8; 4],
-    payload_start: usize,
-    end: usize,
+pub(crate) struct BoxSpan {
+    pub(crate) kind: [u8; 4],
+    pub(crate) payload_start: usize,
+    pub(crate) end: usize,
 }
 
-fn next_box(
+pub(crate) fn next_box(
     bytes: &[u8],
     offset: usize,
     limit: usize,
@@ -135,7 +135,7 @@ fn next_box(
     }))
 }
 
-fn take<'a>(
+pub(crate) fn take<'a>(
     bytes: &'a [u8],
     position: &mut usize,
     end: usize,
@@ -153,7 +153,7 @@ fn take<'a>(
     Ok(slice)
 }
 
-fn take_u8(
+pub(crate) fn take_u8(
     bytes: &[u8],
     position: &mut usize,
     end: usize,
@@ -162,7 +162,7 @@ fn take_u8(
     Ok(take(bytes, position, end, 1, what)?[0])
 }
 
-fn take_u16(
+pub(crate) fn take_u16(
     bytes: &[u8],
     position: &mut usize,
     end: usize,
@@ -172,7 +172,7 @@ fn take_u16(
     Ok(u16::from_be_bytes([slice[0], slice[1]]))
 }
 
-fn take_u32(
+pub(crate) fn take_u32(
     bytes: &[u8],
     position: &mut usize,
     end: usize,
@@ -182,7 +182,7 @@ fn take_u32(
     Ok(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
-fn take_uint(
+pub(crate) fn take_uint(
     bytes: &[u8],
     position: &mut usize,
     end: usize,
@@ -402,22 +402,25 @@ fn parse_property(bytes: &[u8], span: &BoxSpan) -> Result<Property, CodecError> 
 }
 
 #[derive(Clone, Copy, Debug)]
-struct IlocExtent {
+pub(crate) struct IlocExtent {
     #[allow(dead_code)]
-    index: u64,
-    offset: u64,
-    length: Option<u64>,
+    pub(crate) index: u64,
+    pub(crate) offset: u64,
+    pub(crate) length: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
-struct IlocItem {
-    construction_method: u8,
-    data_reference_index: u16,
-    base_offset: u64,
-    extents: Vec<IlocExtent>,
+pub(crate) struct IlocItem {
+    pub(crate) construction_method: u8,
+    pub(crate) data_reference_index: u16,
+    pub(crate) base_offset: u64,
+    pub(crate) extents: Vec<IlocExtent>,
 }
 
-fn parse_iloc(payload: &[u8]) -> Result<BTreeMap<u32, IlocItem>, CodecError> {
+pub(crate) fn parse_iloc(
+    payload: &[u8],
+    format: &str,
+) -> Result<BTreeMap<u32, IlocItem>, CodecError> {
     let end = payload.len();
     let mut position = 0usize;
     let full = take(payload, &mut position, end, 4, "iloc full-box header")?;
@@ -456,7 +459,7 @@ fn parse_iloc(payload: &[u8]) -> Result<BTreeMap<u32, IlocItem>, CodecError> {
     };
     if item_count as usize > MAX_AVIF_ITEMS {
         return Err(CodecError::Unsupported(format!(
-            "AVIF iloc item count {item_count} exceeds the {MAX_AVIF_ITEMS} item limit"
+            "{format} iloc item count {item_count} exceeds the {MAX_AVIF_ITEMS} item limit"
         )));
     }
     let mut items = BTreeMap::new();
@@ -503,7 +506,7 @@ fn parse_iloc(payload: &[u8]) -> Result<BTreeMap<u32, IlocItem>, CodecError> {
             .ok_or_else(|| CodecError::Decode("iloc extent count overflows".to_string()))?;
         if total_extents > MAX_AVIF_EXTENTS {
             return Err(CodecError::Unsupported(format!(
-                "AVIF iloc extent count exceeds the {MAX_AVIF_EXTENTS} extent limit"
+                "{format} iloc extent count exceeds the {MAX_AVIF_EXTENTS} extent limit"
             )));
         }
         let mut extents = Vec::with_capacity(extent_count);
@@ -556,14 +559,17 @@ fn parse_iloc(payload: &[u8]) -> Result<BTreeMap<u32, IlocItem>, CodecError> {
     Ok(items)
 }
 
-fn parse_infe(payload: &[u8]) -> Result<(u32, [u8; 4]), CodecError> {
+pub(crate) fn parse_infe(
+    payload: &[u8],
+    format: &str,
+) -> Result<(u32, [u8; 4]), CodecError> {
     let end = payload.len();
     let mut position = 0usize;
     let full = take(payload, &mut position, end, 4, "infe full-box header")?;
     let version = full[0];
     if version != 2 && version != 3 {
         return Err(CodecError::Unsupported(format!(
-            "AVIF infe version {version} is not supported (only versions 2 and 3)"
+            "{format} infe version {version} is not supported (only versions 2 and 3)"
         )));
     }
     let item_id = if version == 2 {
@@ -589,10 +595,11 @@ fn parse_infe(payload: &[u8]) -> Result<(u32, [u8; 4]), CodecError> {
     Ok((item_id, item_type))
 }
 
-fn parse_iinf(
+pub(crate) fn parse_iinf(
     bytes: &[u8],
     payload_start: usize,
     box_end: usize,
+    format: &str,
 ) -> Result<BTreeMap<u32, [u8; 4]>, CodecError> {
     let payload = &bytes[payload_start..box_end];
     let end = payload.len();
@@ -611,7 +618,7 @@ fn parse_iinf(
     };
     if entry_count as usize > MAX_AVIF_ITEMS {
         return Err(CodecError::Unsupported(format!(
-            "AVIF iinf entry count {entry_count} exceeds the {MAX_AVIF_ITEMS} item limit"
+            "{format} iinf entry count {entry_count} exceeds the {MAX_AVIF_ITEMS} item limit"
         )));
     }
     let mut types = BTreeMap::new();
@@ -626,7 +633,7 @@ fn parse_iinf(
                 fourcc(span.kind)
             )));
         }
-        let (item_id, item_type) = parse_infe(&bytes[span.payload_start..span.end])?;
+        let (item_id, item_type) = parse_infe(&bytes[span.payload_start..span.end], format)?;
         if types.insert(item_id, item_type).is_some() {
             return Err(CodecError::Decode(format!(
                 "duplicate iinf item_ID {item_id}"
@@ -643,7 +650,7 @@ fn parse_iinf(
     Ok(types)
 }
 
-fn parse_pitm(payload: &[u8]) -> Result<u32, CodecError> {
+pub(crate) fn parse_pitm(payload: &[u8], _format: &str) -> Result<u32, CodecError> {
     if payload.len() < 4 {
         return Err(CodecError::Decode(
             "truncated pitm full-box header".to_string(),
@@ -674,11 +681,12 @@ fn parse_pitm(payload: &[u8]) -> Result<u32, CodecError> {
     Ok(item_id)
 }
 
-fn parse_ipma(
+pub(crate) fn parse_ipma(
     bytes: &[u8],
     span: &BoxSpan,
     associations: &mut BTreeMap<u32, Vec<(usize, bool)>>,
     total_associations: &mut usize,
+    format: &str,
 ) -> Result<(), CodecError> {
     let payload = &bytes[span.payload_start..span.end];
     let end = payload.len();
@@ -694,7 +702,7 @@ fn parse_ipma(
     let entry_count = take_u32(payload, &mut position, end, "ipma entry_count")?;
     if entry_count as usize > MAX_AVIF_ITEMS {
         return Err(CodecError::Unsupported(format!(
-            "AVIF ipma entry count {entry_count} exceeds the {MAX_AVIF_ITEMS} item limit"
+            "{format} ipma entry count {entry_count} exceeds the {MAX_AVIF_ITEMS} item limit"
         )));
     }
     let wide_index = flags & 1 != 0;
@@ -720,7 +728,7 @@ fn parse_ipma(
             .ok_or_else(|| CodecError::Decode("ipma association count overflows".to_string()))?;
         if *total_associations > MAX_AVIF_ASSOCIATIONS {
             return Err(CodecError::Unsupported(format!(
-                "AVIF ipma association count exceeds the {MAX_AVIF_ASSOCIATIONS} limit"
+                "{format} ipma association count exceeds the {MAX_AVIF_ASSOCIATIONS} limit"
             )));
         }
         let list = associations.entry(item_id).or_default();
@@ -780,7 +788,7 @@ fn parse_iprp(
                 properties = Some(props);
             }
             b"ipma" => {
-                parse_ipma(bytes, &span, &mut associations, &mut total_associations)?;
+                parse_ipma(bytes, &span, &mut associations, &mut total_associations, "AVIF")?;
             }
             _ => {}
         }
@@ -867,16 +875,33 @@ pub(crate) fn looks_like_avif_prefix(prefix: &[u8]) -> bool {
         .any(|brand| brand == b"avif" || brand == b"avis")
 }
 
-/// Classify HEIF-only ftyp brands so they are rejected as unknown/unsupported
-/// rather than mislabeled as MP4.
+/// Classify HEIF/HEIC ftyp brands (major or compatible) so they are routed to
+/// the HEIF codec rather than mislabeled as MP4.
 pub(crate) fn looks_like_heif_prefix(prefix: &[u8]) -> bool {
     if prefix.len() < 12 || &prefix[4..8] != b"ftyp" {
         return false;
     }
-    matches!(
-        &prefix[8..12],
-        b"heic" | b"heix" | b"hevc" | b"hevx" | b"mif1" | b"msf1"
-    )
+    let is_heif_brand = |brand: &[u8]| {
+        matches!(
+            brand,
+            b"heic" | b"heix" | b"hevc" | b"hevx" | b"mif1" | b"msf1"
+        )
+    };
+    if is_heif_brand(&prefix[8..12]) {
+        return true;
+    }
+    let size32 = u32::from_be_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]);
+    let available_end = if size32 >= 16 {
+        (size32 as usize).min(prefix.len())
+    } else {
+        prefix.len()
+    };
+    if available_end < 16 {
+        return false;
+    }
+    prefix[16..available_end]
+        .chunks_exact(4)
+        .any(is_heif_brand)
 }
 
 struct ItemProperties<'a> {
@@ -1097,27 +1122,29 @@ fn validate_nclx(colr: ColrNclx) -> Result<AvifColor, CodecError> {
     })
 }
 
-fn resolve_item_extents(
+pub(crate) fn resolve_item_extents(
     item: &IlocItem,
     mdat_ranges: &[(usize, usize)],
     file_len: usize,
+    format: &str,
+    max_input_bytes: usize,
 ) -> Result<Vec<(usize, usize)>, CodecError> {
     if item.construction_method != 0 {
         return Err(CodecError::Unsupported(format!(
-            "AVIF item construction_method {} is not supported (only file-offset extents in mdat)",
+            "{format} item construction_method {} is not supported (only file-offset extents in mdat)",
             item.construction_method
         )));
     }
     if item.data_reference_index != 0 {
         return Err(CodecError::Unsupported(format!(
-            "AVIF item data_reference_index {} is not supported (only self-contained files)",
+            "{format} item data_reference_index {} is not supported (only self-contained files)",
             item.data_reference_index
         )));
     }
     if item.extents.is_empty() {
-        return Err(CodecError::Decode(
-            "AVIF item has no extents".to_string(),
-        ));
+        return Err(CodecError::Decode(format!(
+            "{format} item has no extents"
+        )));
     }
     let file_len_u64 = file_len as u64;
     let mut ranges = Vec::with_capacity(item.extents.len());
@@ -1126,37 +1153,37 @@ fn resolve_item_extents(
         let start = item
             .base_offset
             .checked_add(extent.offset)
-            .ok_or_else(|| CodecError::Decode("AVIF item extent offset overflows".to_string()))?;
+            .ok_or_else(|| CodecError::Decode(format!("{format} item extent offset overflows")))?;
         let end = match extent.length {
             Some(0) => {
-                return Err(CodecError::Decode(
-                    "AVIF item has an empty extent".to_string(),
-                ));
+                return Err(CodecError::Decode(format!(
+                    "{format} item has an empty extent"
+                )));
             }
             Some(length) => start
                 .checked_add(length)
-                .ok_or_else(|| CodecError::Decode("AVIF item extent length overflows".to_string()))?,
+                .ok_or_else(|| CodecError::Decode(format!("{format} item extent length overflows")))?,
             None => file_len_u64,
         };
         if end <= start || end > file_len_u64 {
-            return Err(CodecError::Decode(
-                "AVIF item extent is outside the file".to_string(),
-            ));
+            return Err(CodecError::Decode(format!(
+                "{format} item extent is outside the file"
+            )));
         }
         let inside_mdat = mdat_ranges.iter().any(|&(mdat_start, mdat_end)| {
             start >= mdat_start as u64 && end <= mdat_end as u64
         });
         if !inside_mdat {
-            return Err(CodecError::Decode(
-                "AVIF item extent is outside an mdat payload".to_string(),
-            ));
+            return Err(CodecError::Decode(format!(
+                "{format} item extent is outside an mdat payload"
+            )));
         }
         total_bytes = total_bytes
             .checked_add(end - start)
-            .ok_or_else(|| CodecError::Unsupported("AVIF item payload size overflows".to_string()))?;
-        if total_bytes > MAX_AVIF_INPUT_BYTES as u64 {
+            .ok_or_else(|| CodecError::Unsupported(format!("{format} item payload size overflows")))?;
+        if total_bytes > max_input_bytes as u64 {
             return Err(CodecError::Unsupported(format!(
-                "AVIF item payload exceeds the {MAX_AVIF_INPUT_BYTES}-byte input limit"
+                "{format} item payload exceeds the {max_input_bytes}-byte input limit"
             )));
         }
         let start_usize = usize::try_from(start)
@@ -1279,19 +1306,19 @@ fn parse_avif(bytes: &[u8]) -> Result<ParsedAvif, CodecError> {
                 if pitm.is_some() {
                     return Err(CodecError::Decode("duplicate pitm box".to_string()));
                 }
-                pitm = Some(parse_pitm(&bytes[span.payload_start..span.end])?);
+                pitm = Some(parse_pitm(&bytes[span.payload_start..span.end], "AVIF")?);
             }
             b"iloc" => {
                 if iloc.is_some() {
                     return Err(CodecError::Decode("duplicate iloc box".to_string()));
                 }
-                iloc = Some(parse_iloc(&bytes[span.payload_start..span.end])?);
+                iloc = Some(parse_iloc(&bytes[span.payload_start..span.end], "AVIF")?);
             }
             b"iinf" => {
                 if iinf.is_some() {
                     return Err(CodecError::Decode("duplicate iinf box".to_string()));
                 }
-                iinf = Some(parse_iinf(bytes, span.payload_start, span.end)?);
+                iinf = Some(parse_iinf(bytes, span.payload_start, span.end, "AVIF")?);
             }
             b"iprp" => {
                 if iprp.is_some() {
@@ -1369,7 +1396,13 @@ fn parse_avif(bytes: &[u8]) -> Result<ParsedAvif, CodecError> {
     let primary_iloc = iloc.get(&pitm).ok_or_else(|| {
         CodecError::Decode(format!("AVIF primary item {pitm} has no iloc entry"))
     })?;
-    let primary_extents = resolve_item_extents(primary_iloc, &mdat_ranges, bytes.len())?;
+    let primary_extents = resolve_item_extents(
+        primary_iloc,
+        &mdat_ranges,
+        bytes.len(),
+        "AVIF",
+        MAX_AVIF_INPUT_BYTES,
+    )?;
     let primary = ResolvedItem {
         extents: primary_extents,
         config_obus: primary_av1c.config_obus.clone(),
@@ -1430,7 +1463,13 @@ fn parse_avif(bytes: &[u8]) -> Result<ParsedAvif, CodecError> {
         let alpha_iloc = iloc.get(&alpha_id).ok_or_else(|| {
             CodecError::Decode(format!("AVIF alpha auxiliary item {alpha_id} has no iloc entry"))
         })?;
-        let extents = resolve_item_extents(alpha_iloc, &mdat_ranges, bytes.len())?;
+        let extents = resolve_item_extents(
+            alpha_iloc,
+            &mdat_ranges,
+            bytes.len(),
+            "AVIF",
+            MAX_AVIF_INPUT_BYTES,
+        )?;
         Some(ResolvedItem {
             extents,
             config_obus: alpha_av1c.config_obus.clone(),

@@ -121,6 +121,7 @@ pub fn probe_media(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
         ContainerFormat::Hdr => crate::hdr::probe_hdr(bytes),
         ContainerFormat::Icns => crate::icns::probe_icns(bytes),
         ContainerFormat::Avif => crate::avif::probe_avif(bytes),
+        ContainerFormat::Heif => crate::heif::probe_heif(bytes),
         ContainerFormat::Avi => crate::avi::probe_avi(bytes),
         ContainerFormat::Mp4 => crate::mp4::probe_mp4(bytes),
         ContainerFormat::MpegTs => crate::mpegts::probe_mpegts(bytes),

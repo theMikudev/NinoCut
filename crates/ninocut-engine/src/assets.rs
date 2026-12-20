@@ -305,7 +305,7 @@ impl AssetMap {
     /// PNG files use the bounded native codec PNG decoder (normalizing every
     /// PNG bit depth, including 16-bit gray/GA/RGB/RGBA, to RGBA8 for normal
     /// compositing; 16-bit samples take the high byte), JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF,
-    /// OpenEXR/, Radiance HDR, ICNS, and AVIF are still images, and GIF and
+    /// OpenEXR/, Radiance HDR, ICNS, AVIF, and HEIC/HEIF are still images, and GIF and
     /// WebP are decoded through `ninocut-codec`. Multi-frame GIF and WebP files are
     /// stored as animated assets with per-frame delays and loop metadata;
     /// single-frame GIF/WebP files and the still-image codecs are stored as
@@ -387,6 +387,31 @@ impl AssetMap {
                 }
                 matched
             };
+        let heif_magic = !avif_magic
+            && prefix.len() >= 12
+            && &prefix[4..8] == b"ftyp"
+            && {
+                let mut matched = matches!(
+                    &prefix[8..12],
+                    b"heic" | b"heix" | b"hevc" | b"hevx" | b"mif1" | b"msf1"
+                );
+                let size32 = u32::from_be_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]);
+                let end = if size32 >= 16 {
+                    (size32 as usize).min(prefix.len())
+                } else {
+                    prefix.len()
+                };
+                if end >= 16 {
+                    matched = matched
+                        || prefix[16..end].chunks_exact(4).any(|brand| {
+                            matches!(
+                                brand,
+                                b"heic" | b"heix" | b"hevc" | b"hevx" | b"mif1" | b"msf1"
+                            )
+                        });
+                }
+                matched
+            };
         let frame = if png_magic
             || (!gif_magic
                 && !webp_magic
@@ -396,7 +421,7 @@ impl AssetMap {
                 && !dds_magic
                 && !ktx2_magic
                 && !tiff_magic
-                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic
+                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic
                 && extension == "png")
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -417,6 +442,7 @@ impl AssetMap {
                 && !hdr_magic
                 && !icns_magic
                 && !avif_magic
+                && !heif_magic
                 && extension == "dds")
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -437,6 +463,7 @@ impl AssetMap {
                 && !hdr_magic
                 && !icns_magic
                 && !avif_magic
+                && !heif_magic
                 && extension == "ktx2")
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -451,7 +478,7 @@ impl AssetMap {
                 && !bmp_magic
                 && !ico_magic
                 && !tiff_magic
-                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic
+                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic
                 && extension == "gif")
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -479,7 +506,7 @@ impl AssetMap {
                 && !bmp_magic
                 && !ico_magic
                 && !tiff_magic
-                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic
+                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic
                 && extension == "webp")
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -511,7 +538,7 @@ impl AssetMap {
                 && !bmp_magic
                 && !ico_magic
                 && !tiff_magic
-                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic
+                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic
                 && matches!(extension.as_str(), "jpg" | "jpeg"))
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -526,7 +553,7 @@ impl AssetMap {
                 && !jpeg_magic
                 && !ico_magic
                 && !tiff_magic
-                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic
+                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic
                 && extension == "bmp")
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -541,7 +568,7 @@ impl AssetMap {
                 && !jpeg_magic
                 && !bmp_magic
                 && !tiff_magic
-                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic
+                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic
                 && extension == "ico")
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -556,7 +583,7 @@ impl AssetMap {
             && !bmp_magic
             && !ico_magic
             && !tiff_magic
-            && !exr_magic && !hdr_magic && !icns_magic && !avif_magic
+            && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic
             && extension == "tga"
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -571,7 +598,7 @@ impl AssetMap {
                 && !jpeg_magic
                 && !bmp_magic
                 && !ico_magic
-                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic
+                && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic
                 && matches!(extension.as_str(), "tif" | "tiff"))
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -590,6 +617,7 @@ impl AssetMap {
                 && !hdr_magic
                 && !icns_magic
                 && !avif_magic
+                && !heif_magic
                 && extension == "exr")
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -608,6 +636,7 @@ impl AssetMap {
                 && !exr_magic
                 && !icns_magic
                 && !avif_magic
+                && !heif_magic
                 && matches!(extension.as_str(), "hdr" | "pic"))
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -626,6 +655,7 @@ impl AssetMap {
                 && !exr_magic
                 && !hdr_magic
                 && !avif_magic
+                && !heif_magic
                 && extension == "icns")
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -644,6 +674,7 @@ impl AssetMap {
                 && !exr_magic
                 && !hdr_magic
                 && !icns_magic
+                && !heif_magic
                 && extension == "avif")
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -651,9 +682,28 @@ impl AssetMap {
                 EngineError::invalid(format!("decode AVIF image {}: {error}", path.display()))
             })?;
             codec_frame_to_render(decoded, "AVIF", path)?
+        } else if heif_magic
+            || (!png_magic
+                && !gif_magic
+                && !webp_magic
+                && !jpeg_magic
+                && !bmp_magic
+                && !ico_magic
+                && !tiff_magic
+                && !exr_magic
+                && !hdr_magic
+                && !icns_magic
+                && !avif_magic
+                && matches!(extension.as_str(), "heic" | "heif"))
+        {
+            let bytes = read_image_bytes_bounded(path)?;
+            let decoded = ninocut_codec::decode_heif(&bytes).map_err(|error| {
+                EngineError::invalid(format!("decode HEIF/HEIC image {}: {error}", path.display()))
+            })?;
+            codec_frame_to_render(decoded, "HEIF", path)?
         } else {
             return Err(EngineError::invalid(format!(
-                "unsupported image asset format {}; expected PNG, GIF, WebP, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, HDR, ICNS, or AVIF",
+                "unsupported image asset format {}; expected PNG, GIF, WebP, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, HDR, ICNS, AVIF, or HEIC/HEIF",
                 path.display()
             )));
         };

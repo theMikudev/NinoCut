@@ -300,8 +300,8 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
 
 ## Media and codec facts (M24-M26)
 
-- Asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`, `avif`, `glb`, `gltf`,
-  `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`, `ogg`, `oga`, `opus`. PNG/JPEG and
+- Asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`, `avif`, `heic`, `heif`, `glb`, `gltf`,
+  `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`, `ogg`, `oga`, `opus`. PNG/JPEG/HEIC/HEIF and
   single-frame GIF/WebP are still; multi-frame GIF/WebP store all
   frames/delays/loop metadata, select frames deterministically at playhead
   time (image nodes) or clip source time (timeline image clips), hold the last

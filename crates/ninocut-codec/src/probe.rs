@@ -25,6 +25,7 @@ pub enum ContainerFormat {
     Hdr,
     Icns,
     Avif,
+    Heif,
     Avi,
     Mp4,
     MpegTs,
@@ -95,7 +96,7 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
         if crate::avif::looks_like_avif_prefix(prefix) {
             ContainerFormat::Avif
         } else if crate::avif::looks_like_heif_prefix(prefix) {
-            ContainerFormat::Unknown
+            ContainerFormat::Heif
         } else if crate::prores::is_prores_mov_prefix(prefix) {
             ContainerFormat::ProRes
         } else {
