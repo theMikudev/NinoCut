@@ -1450,7 +1450,13 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   `extract_hevc_mp4_config`, `codec hevc ... .mp4 [--audio ...]`, `codec
   frames`, `render .mp4 --video-codec hevc`; `hev1` decode/probe accepted,
   no `hvc2`/multilayer).
-- AV1 in WebM/MP4/Matroska (currently IVF only), VP9/AV1/H.264/HEVC in full
+- **AV1 in WebM implemented** (branch CI 50599860147; `V_AV1` track +
+  validated `av1C` CodecPrivate, silent AV1 and AV1+Opus deterministic WebM
+  mux/demux, rav1e/rav1d 8-bit 4:2:0 Main, probe `webm`/`video_codec: av1`,
+  CLI `codec webm --video-codec av1`, `codec av1 ... .webm`, `codec frames`/
+  convert/render `.webm --video-codec av1`, assets/capabilities/tests/docs;
+  no 10-bit/4:2:2/4:4:4/alpha/multi-track/encryption), AV1 in MP4/Matroska,
+  VP9/AV1/H.264/HEVC in full
   Matroska/MKV beyond the WebM subset, MPEG-TS, FLV, MXF, raw H.264 Annex-B
   I/O, MPEG-2 / MPEG-4 Part 2 (DivX/Xvid) / VC-1, DNxHD/DNxHR, multi-track/
   fragmented MP4, and HEVC/AV1/VP9 profile depths beyond 8-bit 4:2:0 where
@@ -1539,8 +1545,9 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
 3. **MPEG-TS implemented** (branch CI 50487473299; H.264/HEVC + AAC-LC/
    HE-AAC ADTS 188-byte TS mux/demux, probe label `mpegts`, CLI/`.ts` assets;
    `.m2ts` and PCM-in-TS remain unsupported); remaining: MPEG-2 video, MPEG-4
-   Part 2, full MKV (H.264/HEVC/AV1/VP9/AAC/FLAC), MXF/DNx; AV1/VP9 container
-   coverage; remaining audio profiles and hardware
+   Part 2, full MKV (H.264/HEVC/AV1/VP9/AAC/FLAC), MXF/DNx; **AV1 in WebM
+   implemented** (branch CI 50599860147), remaining AV1/VP9 container
+   coverage (MP4/Matroska); remaining audio profiles and hardware
    expansions.
 - Each phase keeps deterministic encode/decode bounds, typed errors, probe
   metadata, JSON CLI envelopes, docs/schemas/skills, and Windows+Linux CI.

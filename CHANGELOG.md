@@ -9,6 +9,23 @@ may contain breaking changes.
 
 ### Added
 
+- **M35 AV1 in WebM:** pure-Rust deterministic WebM mux/demux for `V_AV1`
+  video (silent or + Opus audio) using existing rav1e/rav1d codec adapters and
+  EBML machinery, no new dependencies: validated `av1C` CodecPrivate (marker/
+  version/profile/level/tier/bit depth/subsampling/chroma/configOBUs matching
+  sequence header/dimensions), strict lacing/BlockGroup/encryption/CRC/size
+  validation, one frame per block; public `encode_av1_webm`/
+  `encode_av1_opus_webm`; `decode_native_webm`/probe handle `V_AV1` with
+  container `webm`/`matroska`, `video_codec: av1`, dimensions/fps/duration +
+  optional Opus; CLI `codec webm --video-codec vp9|av1`, `codec av1 ...
+  .webm`, `codec frames`/probe/convert, engine assets and `render start ...
+  .webm --video-codec av1`; capabilities `av1-webm`/`av1-opus-webm`, tests
+  and docs/skills. Branch CI 50599860147 Linux+Windows green. Limits: 8-bit
+  4:2:0 Main profile opaque AV1 only (no 10/12-bit, 4:2:2/4:4:4, monochrome,
+  HDR, alpha, multi-track, subtitles, encryption); output 4-byte av1C with
+  in-band sequence header; existing WebM bounds (100k frames, 16,384 side,
+  64 Mi pixels/frame, 512 MiB data, 4M elements, 8 GiB decoded RGBA; Opus 48k
+  mono/stereo).
 - **M35 FLAC-in-MP4/M4A:** pure-Rust deterministic ISO BMFF mux/demux using
   existing native FLAC codec and bounded MP4 machinery (no new dependencies):
   `fLaC` audio sample entry + version-0 `dfLa` box with STREAMINFO (and
