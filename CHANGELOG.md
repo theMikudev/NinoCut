@@ -9,6 +9,23 @@ may contain breaking changes.
 
 ### Added
 
+- **M35 16-bit/HDR PNG:** pure-Rust bounded 16-bit PNG support using existing
+  `png` 0.18 crate (no new deps): public `Png16Frame`, `decode_png16`,
+  `encode_png16`, `decode_png_hdr`, `encode_png_hdr` plus PNG limits
+  constants; decoder supports 16-bit grayscale/GA/RGB/RGBA non-interlaced
+  and Adam7 interlaced first frame (sRGB-encoded samples, straight alpha,
+  embedded ICC/sRGB/gAMA/cHRM not applied; sub-8-bit/indexed typed
+  unsupported), HDR conversion applies sRGB EOTF to linear f32 `HdrFrame`
+  and OETF back with highlight clamp (no tone mapping, NaN/negative safe),
+  deterministic exact-sample 16-bit RGBA encode; bounds 256 MiB input/output,
+  16,384 side, 64 Mi pixels, 64 MiB png intermediate, scaled RGBA16/HDR
+  pixel caps; `codec probe` reports `image_bits_per_channel`/
+  `image_color_type`; `codec convert --bit-depth 8|16` for `.png` targets
+  (16-bit input preservation, sRGB RGBA8 upscale, linear EXR/HDR OETF+clamp);
+  `codec frames` accepts 16-bit PNG -> RGBA8 output; engine PNG assets use
+  bounded decoder normalizing 16-bit to RGBA8; capabilities/help/docs/skills
+  updated; limits: APNG 16-bit animation unsupported, no JPEG 16-bit claim.
+  Branch CI 50625386499 Linux+Windows green.
 - **M35 AV1 in MP4:** pure-Rust deterministic ISO BMFF AV1 mux/demux using
   existing rav1e/rav1d codecs and MP4 machinery, no new dependencies: `isom`/
   `mp42` ftyp, `av01` sample entry + validated `av1C` derived from sequence
