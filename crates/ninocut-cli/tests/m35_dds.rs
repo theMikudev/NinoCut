@@ -121,7 +121,7 @@ fn assert_capability(session: &TestSession, name: &str, extensions: Value) {
     assert!(notes.contains("A8R8G8B8"), "{notes}");
     assert!(notes.contains("DXT1"), "{notes}");
     assert!(notes.contains("DX10"), "{notes}");
-    assert!(notes.contains("cubemaps"), "{notes}");
+    assert!(notes.to_lowercase().contains("cubemaps"), "{notes}");
 }
 
 fn dxt1_dds_4x4() -> Vec<u8> {
@@ -129,7 +129,7 @@ fn dxt1_dds_4x4() -> Vec<u8> {
     out.extend_from_slice(b"DDS ");
     let fields: [u32; 31] = [
         124,
-        0x0000_100F,
+        0x0000_1007,
         4,
         4,
         0,

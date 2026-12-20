@@ -59,7 +59,7 @@ fn base_header(
     let mut out = Vec::with_capacity(128);
     out.extend_from_slice(b"DDS ");
     push_u32(&mut out, 124);
-    push_u32(&mut out, 0x0000_100F);
+    push_u32(&mut out, 0x0000_1007);
     push_u32(&mut out, height);
     push_u32(&mut out, width);
     push_u32(&mut out, 0);
@@ -520,7 +520,7 @@ fn dds_decodes_uncompressed_mask_formats() {
         [0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0xFF00_0000],
         &[0; 16],
     );
-    put_u32(&mut pitched, OFF_FLAGS, 0x0000_100F | DDSD_PITCH);
+    put_u32(&mut pitched, OFF_FLAGS, 0x0000_1007 | DDSD_PITCH);
     put_u32(&mut pitched, OFF_PITCH, 8);
     assert!(decode_dds(&pitched).is_ok());
     put_u32(&mut pitched, OFF_PITCH, 12);
@@ -880,7 +880,7 @@ fn dds_decodes_first_mip_only() {
         [0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0xFF00_0000],
         &[3, 2, 1, 4, 7, 6, 5, 8, 11, 10, 9, 12, 15, 14, 13, 16],
     );
-    put_u32(&mut bytes, OFF_FLAGS, 0x0000_100F | DDSD_MIPMAPCOUNT);
+    put_u32(&mut bytes, OFF_FLAGS, 0x0000_1007 | DDSD_MIPMAPCOUNT);
     put_u32(&mut bytes, OFF_MIPS, 2);
     put_u32(&mut bytes, OFF_CAPS, 0x1000 | 0x8 | 0x40_0000);
     // Trailing mip data must be ignored; level 0 is the 2x2 image above.
@@ -926,7 +926,7 @@ fn dds_rejects_malformed_truncated_unsupported_and_oversized_inputs() {
     put_u32(&mut bad, OFF_FLAGS, 0x1000);
     expect_decode(decode_dds(&bad), "required");
     let mut bad = valid.clone();
-    put_u32(&mut bad, OFF_FLAGS, 0x0000_100F | 0x10);
+    put_u32(&mut bad, OFF_FLAGS, 0x0000_1007 | 0x10);
     expect_decode(decode_dds(&bad), "reserved");
 
     let mut bad = valid.clone();
@@ -979,7 +979,7 @@ fn dds_rejects_malformed_truncated_unsupported_and_oversized_inputs() {
     put_u32(&mut bad, OFF_BIT_COUNT, 32);
     put_u32(&mut bad, OFF_A_MASK, 0);
     put_u32(&mut bad, OFF_PF_FLAGS, DDPF_RGB);
-    put_u32(&mut bad, OFF_FLAGS, 0x0000_100F | DDSD_PITCH);
+    put_u32(&mut bad, OFF_FLAGS, 0x0000_1007 | DDSD_PITCH);
     put_u32(&mut bad, OFF_PITCH, 12);
     expect_decode(decode_dds(&bad), "pitch");
 
@@ -1022,19 +1022,19 @@ fn dds_rejects_malformed_truncated_unsupported_and_oversized_inputs() {
     expect_unsupported(decode_dds(&bad), "volume");
 
     let mut bad = valid.clone();
-    put_u32(&mut bad, OFF_FLAGS, 0x0000_100F | DDSD_DEPTH);
+    put_u32(&mut bad, OFF_FLAGS, 0x0000_1007 | DDSD_DEPTH);
     put_u32(&mut bad, OFF_DEPTH, 0);
     expect_decode(decode_dds(&bad), "zero depth");
 
     let mut bad = valid.clone();
-    put_u32(&mut bad, OFF_FLAGS, 0x0000_100F | DDSD_MIPMAPCOUNT);
+    put_u32(&mut bad, OFF_FLAGS, 0x0000_1007 | DDSD_MIPMAPCOUNT);
     put_u32(&mut bad, OFF_MIPS, 0);
     expect_decode(decode_dds(&bad), "mip count");
 
     // Compressed linear size mismatch and truncation.
     let block = bc1_block(0xF800, 0x001F, &[0; 16]);
     let mut compressed = legacy_dds(4, 4, DDPF_FOURCC, u32::from_le_bytes(*b"DXT1"), 0, [0; 4], &block);
-    put_u32(&mut compressed, OFF_FLAGS, 0x0000_100F | DDSD_LINEARSIZE);
+    put_u32(&mut compressed, OFF_FLAGS, 0x0000_1007 | DDSD_LINEARSIZE);
     put_u32(&mut compressed, OFF_PITCH, 8);
     assert!(decode_dds(&compressed).is_ok());
     put_u32(&mut compressed, OFF_PITCH, 7);
