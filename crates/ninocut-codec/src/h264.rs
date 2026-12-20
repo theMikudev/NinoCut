@@ -1090,7 +1090,7 @@ fn require_h264_pps(nals: &[&[u8]]) -> Result<(), CodecError> {
     }
 }
 
-fn build_dimension_sei(width: u32, height: u32) -> Vec<u8> {
+pub(crate) fn build_dimension_sei(width: u32, height: u32) -> Vec<u8> {
     let mut payload = Vec::with_capacity(24);
     payload.extend_from_slice(&H264_DIMENSION_SEI_MAGIC);
     payload.extend_from_slice(&width.to_be_bytes());
@@ -1268,7 +1268,7 @@ impl BitWriterLite {
     }
 }
 
-fn inject_vui_timing(sps_nal: &[u8], fps_num: u32, fps_den: u32) -> Result<Vec<u8>, CodecError> {
+pub(crate) fn inject_vui_timing(sps_nal: &[u8], fps_num: u32, fps_den: u32) -> Result<Vec<u8>, CodecError> {
     let sps = parse_h264_sps(sps_nal)?;
     if sps.vui_present {
         return Ok(sps_nal.to_vec());

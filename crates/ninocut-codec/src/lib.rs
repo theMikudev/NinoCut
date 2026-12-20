@@ -10,7 +10,8 @@
 //! VP9/Opus WebM, AV1/Opus WebM, native VP8 and AV1 IVF, raw H.264 Annex-B, HEVC Annex-B,
 //! HEVC-in-MP4 ('hvc1'/'hev1' + 'hvcC'), AV1-in-MP4 ('av01' + 'av1C' + optional
 //! 'colr' nclx), H.264/HEVC MPEG-TS with optional
-//! AAC-LC or HE-AAC v1 ADTS audio, ProRes MOV, Ogg Theora,
+//! AAC-LC or HE-AAC v1 ADTS audio, H.264/AAC-LC/HE-AAC v1 FLV
+//! (with optional deterministic onMetaData metadata), ProRes MOV, Ogg Theora,
 //! PCM WAV, Ogg Opus mono/stereo and mapping-family-1 multichannel
 //! encode/decode, Ogg Vorbis mono/stereo encode and 1-8 channel decode, Ogg
 //! multi-logical-stream decode, Ogg FLAC mapping version 1.0 mux/demux
@@ -62,6 +63,7 @@ mod bmp;
 mod caf;
 mod dds;
 mod flac;
+mod flv;
 mod frame;
 mod gif_codec;
 mod h264;
@@ -132,6 +134,13 @@ pub use avi::{
 pub use aac::{decode_heaac_adts, encode_heaac_adts};
 pub use flac::{
     FlacAudio, decode_flac, decode_flac_extended, encode_flac, encode_flac_extended,
+};
+pub use flv::{
+    FlvAudio, FlvAudioCodec, FlvAudioFrame, FlvAudioTrack, FlvDemux, FlvLimits, FlvMetadata,
+    FlvMuxOptions, FlvVideoSample, FlvVideoTrack, MAX_FLV_AUDIO_FRAMES, MAX_FLV_INPUT_BYTES,
+    MAX_FLV_OUTPUT_BYTES, MAX_FLV_SCRIPT_BYTES, MAX_FLV_TAG_BYTES, MAX_FLV_TAGS,
+    MAX_FLV_TIMESTAMP_MS, MAX_FLV_VIDEO_FRAMES, decode_flv, decode_flv_audio, demux_flv,
+    demux_flv_with_limits, encode_flv, encode_h264_flv,
 };
 pub use frame::Frame;
 pub use gif_codec::{decode_gif, decode_gif_animation, encode_gif, GifAnimation};

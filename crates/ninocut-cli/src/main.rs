@@ -1058,6 +1058,11 @@ fn decode_native_frames(path: &Path) -> Result<Vec<ninocut_render::Frame>, Strin
                 .map_err(|error| error.to_string())?
                 .0
         }
+        ninocut_codec::ContainerFormat::Flv => {
+            ninocut_codec::decode_flv(&bytes)
+                .map_err(|error| error.to_string())?
+                .0
+        }
         ninocut_codec::ContainerFormat::Avi => {
             ninocut_codec::decode_mjpeg_avi(&bytes).map_err(|error| error.to_string())?
         }
@@ -1125,7 +1130,7 @@ fn decode_native_frames(path: &Path) -> Result<Vec<ninocut_render::Frame>, Strin
         }
         _ => {
             return Err(
-                "unsupported video container; native decoding supports MP4, MPEG-TS, AVI, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, HDR, ICNS, AVIF, GIF, and WebP"
+                "unsupported video container; native decoding supports MP4, MPEG-TS, FLV, AVI, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, HDR, ICNS, AVIF, GIF, and WebP"
                     .to_string(),
             );
         }
@@ -1302,6 +1307,13 @@ pub(crate) fn decode_audio_supported(
             })?;
             Ok(pcm(audio, "mpegts"))
         }
+        ContainerFormat::Flv => {
+            let audio = ninocut_codec::decode_flv_audio(bytes).map_err(codec_error)?;
+            let audio = audio.ok_or_else(|| {
+                ErrorInfo::new(ErrorCode::InvalidArgument, "FLV file has no audio stream")
+            })?;
+            Ok(pcm(audio, "flv"))
+        }
         ContainerFormat::Webm => {
             let (_, audio) = ninocut_codec::decode_native_webm(bytes).map_err(codec_error)?;
             let audio = audio.ok_or_else(|| {
@@ -1326,7 +1338,7 @@ pub(crate) fn decode_audio_supported(
         other => Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!(
-                "unsupported audio container {:?}; supported audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, MP4, MPEG-TS, AVI, WebM, and Matroska audio streams",
+                "unsupported audio container {:?}; supported audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, MP4, MPEG-TS, FLV, AVI, WebM, and Matroska audio streams",
                 other
             ),
         )),
@@ -1376,6 +1388,8 @@ fn decode_native_audio(
         }
         ninocut_codec::ContainerFormat::MpegTs => ninocut_codec::decode_mpegts_audio(&bytes)
             .map_err(|error| error.to_string()),
+        ninocut_codec::ContainerFormat::Flv => ninocut_codec::decode_flv_audio(&bytes)
+            .map_err(|error| error.to_string()),
         ninocut_codec::ContainerFormat::Avi => {
             ninocut_codec::decode_mjpeg_avi_audio(&bytes).map_err(|error| error.to_string())
         }
@@ -1416,7 +1430,7 @@ fn decode_native_audio(
             .map(Some)
             .map_err(|error| error.to_string()),
         _ => Err(
-            "unsupported audio container; native decoding supports WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, MP4, MPEG-TS, AVI, WebM, and Matroska"
+            "unsupported audio container; native decoding supports WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, MP4, MPEG-TS, FLV, AVI, WebM, and Matroska"
                 .to_string(),
         ),
     }
@@ -2712,6 +2726,16 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "limits": {"max_input_bytes": 268435456, "max_output_bytes": 1073741824, "max_packets": 6000000, "max_pes_bytes": 67108864, "max_payload_bytes": 268435456, "max_audio_frames": 1000000, "video_codecs": ["h264", "hevc"], "audio_codecs": ["aac", "heaac"]}
             },
             {
+                "name": "flv",
+                "container_format": "flv",
+                "kind": "video",
+                "extensions": ["flv"],
+                "encode": true,
+                "decode": true,
+                "notes": "Pure-Rust Flash Video (FLV version 1) mux/demux: strict header (signature FLV, version 1, audio/video flags, data offset 9, PreviousTagSize0 0), audio/video/script tags with 24-bit sizes, 24-bit plus extended 32-bit timestamps, stream id 0 and exact PreviousTagSize validation; optional deterministic AMF0 onMetaData script metadata (duration, width, height, framerate, videocodecid, videodatarate, audiosamplerate, audiosamplesize, stereo, audiocodecid, audiodatarate, filesize); AVC/H.264 codec id 7 with AVCPacketType 0 avcC sequence header, one 4-byte length-prefixed AVCC access unit per video tag (AVCPacketType 1), and AVCPacketType 2 end-of-sequence; AAC codec id 10 with AACPacketType 0 AudioSpecificConfig and raw AAC-LC or HE-AAC v1 access units (AACPacketType 1). Encode via codec h264 <png-dir> <out.flv> with optional AAC-LC or HE-AAC v1 audio (--audio-codec aac|heaac, --audio-bitrate; pcm rejected for .flv). Decode via codec frames <in.flv> [--audio WAV], decode_flv/decode_flv_audio, codec probe, codec convert audio extraction, and .flv scene/timeline video assets (asset kind video_flv). Demux rejects malformed/truncated tags, PreviousTagSize mismatches, unsupported codecs/tags/packet types, non-zero AVC composition time, encrypted metadata, non-AVCC/AAC codecs and bounds violations with typed errors. Honest limits: H.264 Constrained Baseline 8-bit only, AAC-LC (1-6 channels) or HE-AAC v1 (mono/stereo), no VP6/VP8/VP9/AV1/Sorenson, no MP3/Nellymoser/Speex, no script editing beyond deterministic onMetaData write/read-skip, no subtitles/encryption, and not a render output.",
+                "limits": {"max_input_bytes": 536870912, "max_output_bytes": 268435456, "max_tags": 1000000, "max_tag_bytes": 16777215, "max_video_frames": 100000, "max_audio_frames": 1000000, "max_timestamp_ms": 604800000, "video_codecs": ["h264"], "audio_codecs": ["aac", "heaac"]}
+            },
+            {
                 "name": "prores-mov",
                 "container_format": "prores",
                 "kind": "video",
@@ -2774,6 +2798,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
             "CAF (.caf) provides lpcm integer/float audio; WAV decode accepts IEEE float tag 3, WAVE_FORMAT_EXTENSIBLE (PCM/float GUID, validated channel mask), and RF64/ds64 bounded to 256 MiB; CLI codec convert .wav remains PCM16 and .caf preserves decoded integer PCM bit depth.",
             "Raw H.264 Annex-B (.h264) is written by codec h264 when the output extension is .h264 with audio flags rejected, decoded by codec frames, labeled h264 by codec probe, and accepted as scene/timeline video assets; its SPS VUI timing reports rational fps when present and odd dimensions use SEI NINOCUT-H264DIM1.",
             "MPEG-TS (.ts) is written by codec h264/hevc with a .ts output (optional --audio WAV and --audio-codec aac|heaac for ADTS AAC-LC/HE-AAC v1; pcm is rejected for .ts), decoded by codec frames (video to PNG, --audio WAV extracts audio) and codec probe (format mpegts), accepted as an audio source by codec convert, and accepted as scene/timeline .ts video assets (asset kind video_mpegts); 188-byte transport packets only (BDAV .m2ts 192-byte packets remain unsupported).",
+            "FLV (.flv) is written by codec h264 with a .flv output (optional --audio WAV and --audio-codec aac|heaac for raw AAC-LC/HE-AAC v1; pcm is rejected for .flv), writes deterministic onMetaData script metadata, decoded by codec frames (video to PNG, --audio WAV extracts audio) and codec probe (format flv), accepted as an audio source by codec convert, and accepted as scene/timeline .flv video assets (asset kind video_flv); H.264 Constrained Baseline 8-bit and AAC-LC/HE-AAC v1 only (no VP6/VP8/VP9/AV1/Sorenson/MP3/Nellymoser/Speex), no script-tag editing beyond deterministic onMetaData write/read-skip, no subtitles/encryption, and FLV is not a render output.",
             "TGA (.tga) is decoded from uncompressed/RLE true-color, grayscale, and color-mapped streams with all four origins; encoding writes deterministic uncompressed top-left 24-bit BGR for opaque frames or 32-bit BGRA preserving alpha for non-opaque frames. ICO (.ico) selects one embedded PNG or uncompressed BMP DIB entry deterministically (largest area, highest bit depth, lowest index) and encodes a single PNG-compressed RGBA8 entry with sides 1..=256.",
             "PNG supports RGBA8 stills/sequences and bounded 16-bit APIs (Png16Frame/decode_png16/encode_png16 raw straight-alpha sRGB-encoded RGBA16; decode_png_hdr/encode_png_hdr linear HdrFrame via sRGB EOTF/OETF with linear RGB clamped to [0,1], highlights clip, linear alpha without premultiplication; embedded iCCP/sRGB/gAMA/cHRM profiles ignored). 16-bit PNG decode accepts 16-bit grayscale/grayscale_alpha/rgb/rgba (interlaced or not) and rejects 1/2/4/8-bit/indexed typed unsupported; encode_png16 writes deterministic 16-bit RGBA. codec probe adds image_bits_per_channel/image_color_type; codec convert .png --bit-depth 8|16 preserves 16-bit PNG inputs, upsamples 8-bit sRGB by v*257, and clamp+OETF-converts EXR/HDR; codec frames and engine PNG assets normalize 16-bit PNG to RGBA8 (high byte); bounds 16,384 side, 64 Mi pixels, 256 MiB input/output, 64 MiB png intermediate buffers, RGBA16 <=33,554,432 px, linear HdrFrame <=16,777,216 px; APNG remains RGBA8.",
             "DDS (.dds) decodes legacy uncompressed bitmask formats (A8R8G8B8/X8R8G8B8/A8B8G8R8/X8B8G8R8, 24-bit RGB, 16-bit R5G6B5/A1R5G5B5/A4R4G4B4, generic contiguous masks, L8, A8), DXT1/BC1, DXT3/BC2, DXT5/BC3, ATI2/BC5U, and basic DX10 formats (R8G8B8A8/B8G8R8A8/B8G8R8X8 UNORM/SRGB, BC1/BC2/BC3 UNORM/SRGB, BC5_UNORM), decoding only the top-level mip; cubemaps, volume/array textures, unsupported FourCC/DXGI formats, and premultiplied alpha are typed unsupported; encode writes deterministic uncompressed A8R8G8B8 32-bit BGRA preserving straight alpha.",
@@ -3805,6 +3830,9 @@ fn dispatch_codec(
                 ninocut_codec::ContainerFormat::MpegTs => {
                     ninocut_codec::decode_mpegts(&bytes).map_err(codec_error)?
                 }
+                ninocut_codec::ContainerFormat::Flv => {
+                    ninocut_codec::decode_flv(&bytes).map_err(codec_error)?
+                }
                 ninocut_codec::ContainerFormat::Webm | ninocut_codec::ContainerFormat::Matroska => {
                     ninocut_codec::decode_native_webm(&bytes).map_err(codec_error)?
                 }
@@ -4017,7 +4045,7 @@ fn dispatch_codec(
                 _ => {
                     return Err(ErrorInfo::new(
                         ErrorCode::InvalidArgument,
-                        "codec frames accepts AVI, MP4, MPEG-TS, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, HDR, ICNS, or AVIF"
+                        "codec frames accepts AVI, MP4, MPEG-TS, FLV, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, HDR, ICNS, or AVIF"
                     ));
                 }
             };
@@ -4242,7 +4270,133 @@ fn dispatch_codec(
                 );
                 return Ok(());
             }
-            let audio = audio
+            if extension == "flv" {
+                let audio = audio
+                    .map(|path| session::ensure_within(&record.folder, &path))
+                    .transpose()?;
+                if audio.is_none() && audio_bitrate.is_some() {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        "--audio-bitrate requires --audio".to_string(),
+                    ));
+                }
+                let audio_codec = audio_codec
+                    .unwrap_or_else(|| "aac".to_string())
+                    .to_ascii_lowercase();
+                match audio_codec.as_str() {
+                    "aac" => {
+                        if audio.is_some() {
+                            if let Some(kbps) = audio_bitrate {
+                                if !(16..=192).contains(&kbps) {
+                                    return Err(ErrorInfo::new(
+                                        ErrorCode::InvalidArgument,
+                                        format!(
+                                            "--audio-bitrate for AAC-LC must be between 16 and 192 kbps, got {kbps}"
+                                        ),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    "heaac" => {
+                        if audio.is_some() {
+                            if let Some(kbps) = audio_bitrate {
+                                if !(8..=192).contains(&kbps) {
+                                    return Err(ErrorInfo::new(
+                                        ErrorCode::InvalidArgument,
+                                        format!(
+                                            "--audio-bitrate for HE-AAC must be between 8 and 192 kbps, got {kbps}"
+                                        ),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    "pcm" => {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            "--audio-codec pcm is not supported for .flv output; use aac or heaac",
+                        ));
+                    }
+                    other => {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            format!(
+                                "--audio-codec must be aac or heaac for .flv output, got '{other}'"
+                            ),
+                        ));
+                    }
+                }
+                let audio_buffer = audio
+                    .as_ref()
+                    .map(|path| {
+                        let raw = std::fs::read(path)
+                            .map_err(|error| ErrorInfo::io("read H.264 FLV audio", error))?;
+                        ninocut_codec::decode_wav_pcm16(&raw).map_err(codec_error)
+                    })
+                    .transpose()?;
+                let audio_input = audio_buffer.as_ref().map(|buffer| {
+                    ninocut_codec::FlvAudio {
+                        audio: buffer,
+                        codec: if audio_codec == "heaac" {
+                            ninocut_codec::FlvAudioCodec::HeAacV1
+                        } else {
+                            ninocut_codec::FlvAudioCodec::AacLc
+                        },
+                        bitrate_kbps: audio_bitrate,
+                    }
+                });
+                let bytes = ninocut_codec::encode_h264_flv(
+                    &frames,
+                    rate.numerator,
+                    rate.denominator,
+                    quality,
+                    audio_input,
+                )
+                .map_err(codec_error)?;
+                write_output_atomically(&destination, &bytes, "flv")?;
+                let width = frames.first().map(ninocut_codec::Frame::width).unwrap_or(0);
+                let height = frames.first().map(ninocut_codec::Frame::height).unwrap_or(0);
+                let mut payload = serde_json::json!({
+                    "input": input.display().to_string(),
+                    "output": destination.display().to_string(),
+                    "frames": frames.len(),
+                    "width": width,
+                    "height": height,
+                    "fps": format!("{}/{}", rate.numerator, rate.denominator),
+                    "quality": quality,
+                    "audio": audio.is_some(),
+                    "audio_codec": if audio.is_some() {
+                        Some(audio_codec.as_str())
+                    } else {
+                        None
+                    },
+                    "codec": "h264",
+                    "container": "flv",
+                    "bytes": bytes.len(),
+                });
+                if let Some(kbps) = audio_bitrate {
+                    payload["audio_bitrate_kbps"] = serde_json::json!(kbps);
+                }
+                if audio.is_some() {
+                    match audio_codec.as_str() {
+                        "aac" => payload["audio_profile"] = serde_json::json!("aac_lc"),
+                        "heaac" => payload["audio_profile"] = serde_json::json!("heaac_v1"),
+                        _ => {}
+                    }
+                }
+                attach_session(&mut payload, Some(session_id_value));
+                if output.is_json() {
+                    return output.success("codec.h264", &payload);
+                }
+                println!(
+                    "wrote {} H.264 FLV frame(s) to {} ({} bytes)",
+                    frames.len(),
+                    destination.display(),
+                    bytes.len()
+                );
+                return Ok(());
+            }            let audio = audio
                 .map(|path| session::ensure_within(&record.folder, &path))
                 .transpose()?;
             let audio_buffer = audio
@@ -5221,6 +5375,7 @@ fn container_label(format: ninocut_codec::ContainerFormat) -> &'static str {
         ninocut_codec::ContainerFormat::Avi => "avi",
         ninocut_codec::ContainerFormat::Mp4 => "mp4",
         ninocut_codec::ContainerFormat::MpegTs => "mpegts",
+        ninocut_codec::ContainerFormat::Flv => "flv",
         ninocut_codec::ContainerFormat::Mp3 => "mp3",
         ninocut_codec::ContainerFormat::AacAdts => "aac-adts",
         ninocut_codec::ContainerFormat::Flac => "flac",
@@ -6256,6 +6411,19 @@ fn dispatch_codec_convert(
             }
             ("audio", "mpegts")
         }
+        ninocut_codec::ContainerFormat::Flv => {
+            let info = ninocut_codec::probe_media(&input_bytes).map_err(codec_error)?;
+            if !info.has_audio {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "codec convert input {} is an FLV file without an audio track",
+                        input.display()
+                    ),
+                ));
+            }
+            ("audio", "flv")
+        }
         ninocut_codec::ContainerFormat::Ogg => {
             let format = match detect_ogg_codec(&input_bytes) {
                 Some("opus") => "ogg-opus",
@@ -6269,7 +6437,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, M4A/MP4 audio tracks, and MPEG-TS audio tracks",
+                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, M4A/MP4 audio tracks, MPEG-TS audio tracks, and FLV audio tracks",
                     input.display()
                 ),
             ));
@@ -14379,7 +14547,7 @@ fn load_reference(
     if matches!(
         extension.as_str(),
         "mp4" | "mov" | "mkv" | "webm" | "avi" | "ogv" | "ivf" | "h264" | "hevc" | "h265"
-            | "ts"
+            | "ts" | "flv"
     ) {
         let bytes = std::fs::read(path).map_err(|error| ErrorInfo::io("read reference video", error))?;
         let info = ninocut_codec::probe_media(&bytes)
@@ -14389,6 +14557,9 @@ fn load_reference(
                 .map_err(|error| reference_video_error(path, error))?
                 .0,
             ninocut_codec::ContainerFormat::MpegTs => ninocut_codec::decode_mpegts(&bytes)
+                .map_err(|error| reference_video_error(path, error))?
+                .0,
+            ninocut_codec::ContainerFormat::Flv => ninocut_codec::decode_flv(&bytes)
                 .map_err(|error| reference_video_error(path, error))?
                 .0,
             ninocut_codec::ContainerFormat::Avi => ninocut_codec::decode_mjpeg_avi(&bytes)
@@ -14414,7 +14585,7 @@ fn load_reference(
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
                     format!(
-                        "reference video {} uses unsupported container `{other:?}`; native references support MP4, MPEG-TS, MJPEG AVI, VP9/AV1 WebM/Matroska, ProRes MOV, Ogg Theora, VP8/AV1 IVF, and HEVC Annex-B",
+                        "reference video {} uses unsupported container `{other:?}`; native references support MP4, MPEG-TS, FLV, MJPEG AVI, VP9/AV1 WebM/Matroska, ProRes MOV, Ogg Theora, VP8/AV1 IVF, and HEVC Annex-B",
                         path.display()
                     ),
                 ));

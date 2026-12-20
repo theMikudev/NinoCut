@@ -271,6 +271,7 @@ impl Project {
                     | "hevc"
                     | "h265"
                     | "ts"
+                    | "flv"
                     | "wav"
                     | "aiff"
                     | "aif"
@@ -287,7 +288,7 @@ impl Project {
                 warnings.push(ProjectAssetWarning {
                     asset: asset.to_string(),
                     message: format!(
-                        "unsupported asset type `{extension}`; expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, OGA, or OPUS (H.264, MPEG-TS .ts video, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, HDR/PIC, ICNS, and AVIF images, and AIFF/AIFC/CAF audio are also supported)"
+                        "unsupported asset type `{extension}`; expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, OGA, or OPUS (H.264, MPEG-TS .ts and FLV .flv video, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, HDR/PIC, ICNS, and AVIF images, and AIFF/AIFC/CAF audio are also supported)"
                     ),
                 });
             }

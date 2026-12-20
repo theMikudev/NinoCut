@@ -38,7 +38,7 @@ and render again.
 
 `asset import SOURCE --id ID` copies media into `<project>/assets/` atomically;
 SOURCE must stay inside the session folder. Supported extensions: `png`,
-`gif`, `webp`, `jpg`, `jpeg`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`,
+`gif`, `webp`, `jpg`, `jpeg`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `ts`, `flv`, `wav`,
 `mp3`, `flac`, `ogg`, `oga`, `opus`. PNG/JPEG/AVIF and single-frame GIF/WebP are still
 images; multi-frame GIF/WebP store all frames/delays/loop metadata and animate
 deterministically on image nodes (playhead time) and timeline image clips
@@ -101,6 +101,7 @@ ninocut codec vp8 .\frames .\out.ivf --fps 30 --quality 80 --session-id <ID> --j
 ninocut codec av1 .\frames .\out.av1.ivf --fps 30 --session-id <ID> --json
 ninocut codec hevc .\frames .\out.hevc --fps 30 --session-id <ID> --json
 ninocut codec hevc .\frames .\out.ts --fps 30 --audio .\sound.wav --audio-codec heaac --session-id <ID> --json
+ninocut codec h264 .\frames .\out.flv --fps 30 --audio .\sound.wav --audio-codec aac --session-id <ID> --json
 ninocut codec prores .\frames .\out.mov --profile 422hq --session-id <ID> --json
 ninocut codec theora .\frames .\out.ogv --fps 30 --session-id <ID> --json
 ninocut codec convert .\frame.png .\frame.webp --session-id <ID> --json

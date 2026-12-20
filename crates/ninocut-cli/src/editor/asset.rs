@@ -18,11 +18,11 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const SUPPORTED_ASSET_EXTENSIONS: &[&str] = &[
     "png", "gif", "webp", "jpg", "jpeg", "bmp", "dds", "ktx2", "tga", "ico", "tif", "tiff", "exr", "hdr", "pic",
-    "icns", "avif", "glb", "gltf", "mp4", "webm", "avi", "mov", "ogv", "ivf", "h264", "hevc", "h265", "ts",
+    "icns", "avif", "glb", "gltf", "mp4", "webm", "avi", "mov", "ogv", "ivf", "h264", "hevc", "h265", "ts", "flv",
     "wav", "aiff", "aif", "aifc", "caf", "mp3", "flac", "ogg", "oga", "opus", "m4a",
 ];
 const SUPPORTED_ASSET_EXTENSION_LIST: &str =
-    "png, gif, webp, jpg, jpeg, bmp, dds, ktx2, tga, ico, tif, tiff, exr, hdr, pic, icns, avif, glb, gltf, mp4, webm, avi, mov, ogv, ivf, h264, hevc, h265, ts, wav, aiff, aif, aifc, caf, mp3, flac, ogg, oga, opus, or m4a";
+    "png, gif, webp, jpg, jpeg, bmp, dds, ktx2, tga, ico, tif, tiff, exr, hdr, pic, icns, avif, glb, gltf, mp4, webm, avi, mov, ogv, ivf, h264, hevc, h265, ts, flv, wav, aiff, aif, aifc, caf, mp3, flac, ogg, oga, opus, or m4a";
 
 fn extension_of(path: &str) -> Option<String> {
     Path::new(path)
@@ -57,6 +57,7 @@ fn asset_kind(relative: &str) -> &'static str {
         Some("h264") => "video_h264",
         Some("hevc" | "h265") => "video_hevc",
         Some("ts") => "video_mpegts",
+        Some("flv") => "video_flv",
         Some("wav") => "audio_wav",
         Some("aiff" | "aif" | "aifc") => "audio_aiff",
         Some("caf") => "audio_caf",
