@@ -3624,7 +3624,11 @@ fn scene_text_style(style: &ninocut_scene::TextStyle) -> TextCrateStyle {
         family: style.font_family.clone(),
         size: style.font_size,
         weight: FontWeight::new(style.font_weight),
-        style: FontStyle::Normal,
+        style: match style.font_style {
+            ninocut_scene::FontStyle::Normal => FontStyle::Normal,
+            ninocut_scene::FontStyle::Italic => FontStyle::Italic,
+            ninocut_scene::FontStyle::Oblique => FontStyle::Oblique,
+        },
         color: style.color,
         line_height: style.line_height,
         letter_spacing: style.letter_spacing,

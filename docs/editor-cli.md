@@ -266,6 +266,21 @@ Font family selection supports:
 - **Weight-suffix aliases** when the exact family name is absent, e.g.
   `"Orbitron Black"` resolves to family Orbitron at weight 900;
   `"Barlow Condensed Bold"` resolves to family Barlow Condensed at weight 700.
+- **Style-suffix aliases** when the exact family name is absent: trailing
+  `Italic` or `Oblique` selects the base family with that request, and combines
+  with a weight suffix (`"Times New Roman Italic"`, `"Times New Roman Bold
+  Italic"`). An explicit non-default `--font-style` wins over a suffix; the
+  default `normal` yields to it.
+
+Face selection matches the closest available face by style and weight across
+system, bundled, and persistent user fonts (including italic-only imported
+faces such as `InstrumentSerif-Italic.ttf`, family `Instrument Serif`):
+italic prefers italic, then oblique, then normal; oblique prefers oblique, then
+italic, then normal. When the selected face is upright, cosmic-text applies
+its synthetic 14-degree fake-italic skew for both italic and oblique requests
+(advances are unchanged); synthetic emboldening is not generated. A family
+without a slanted face therefore renders with that synthetic skew and no
+`missing_font` warning; a missing family still emits `missing_font`.
 
 Rendering determinism requires the same font bytes and build: pin
 `NINOCUT_FONTS` or use an identical install/machine.
@@ -275,9 +290,10 @@ Text node flags:
 | Flag | Meaning |
 | --- | --- |
 | `--content TEXT` (alias `--text`) | Text content |
-| `--font-family FAMILY` | Family name, comma-separated fallback list, or weight-suffix alias |
+| `--font-family FAMILY` | Family name, comma-separated fallback list, or weight/style-suffix alias |
 | `--font-size PX` | Font size (> 0) |
 | `--font-weight 1..=1000` | CSS numeric weight |
+| `--font-style normal|italic|oblique` | Slant request (default `normal`, omitted in serialized style JSON when normal) |
 | `--text-color #hex` | Color |
 | `--line-height FACTOR` | Line-height multiplier |
 | `--letter-spacing PX` | Extra glyph advance spacing |
@@ -293,13 +309,18 @@ Text node flags:
   agree; `node bounds` reports real measured text bounds.
 - A fixed box keeps its dimensions; lines that do not fit vertically are
   clipped and produce `text_truncated`.
-- `text_style` has no `font_style`/`italic`/`oblique` field and the renderer
-  always requests normal style. Weight-suffix aliases parse weight words only
-  (not `Italic`), and system italic faces under a regular family are not
-  selectable; for example `--font-family "Times New Roman Italic"` falls back
-  with `missing_font`. Workaround: import an italic-only face with `font
-  import` (for example `InstrumentSerif-Italic.ttf`) so its family contains
-  only that face, then select that imported family.
+- `text_style.font_style` accepts `normal`, `italic`, or `oblique`
+  (default `normal`, omitted from serialized JSON when normal so existing
+  scene/project/checkpoint JSON and hashes are unchanged). `--font-style`
+  works on `node create`/`node update` and `text measure`; `text measure`
+  echoes `font_style` in its payload. `--font-family "Times New Roman Italic"`
+  and `--font-style italic` both select the italic face; an italic-only face
+  imported with `font import` (for example `InstrumentSerif-Italic.ttf`, family
+  `Instrument Serif`) resolves by family, explicit style, or suffix alias.
+  Face selection uses the closest available face: if a family has no
+  italic/oblique face, the upright face is used with cosmic-text's synthetic
+  14-degree fake-italic skew for italic/oblique requests (widths unchanged); no
+  synthetic emboldening is applied.
 
 Distinct text warning codes:
 
@@ -318,7 +339,9 @@ the same font source as render/inspect/capture/export-html/status and
 or only `NINOCUT_FONTS` + embedded fallback when that explicit override is set
 (user fonts excluded). The payload reports `source`, `face_count`,
 `family_count`, `families` (sorted family names, optionally filtered by
-case-insensitive substring `TEXT`), the applied `contains` filter,
+case-insensitive substring `TEXT`), `faces` (deterministically sorted face
+metadata: `family`, `style`, `weight`, `post_script_name`, `monospaced`;
+filtered by the same `contains` text on `family`), the applied `contains` filter,
 `ninocut_fonts`, `user_fonts` (resolved user font directory path),
 `user_fonts_count` (number of supported user font files loaded),
 `user_font_faces`, `user_font_family_count`, `user_font_families` (sorted),
@@ -388,9 +411,10 @@ ninocut text measure --content "Long paragraph..." --font-size 32 --box-size 400
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--content TEXT` | required | Text content to lay out |
-| `--font-family FAMILY` | `sans-serif` | Family or comma-separated fallback list (same resolution as text nodes) |
+| `--font-family FAMILY` | `sans-serif` | Family or comma-separated fallback list (same resolution as text nodes, including weight/style-suffix aliases) |
 | `--font-size PX` | `16` | Font size (> 0) |
 | `--font-weight N` | `400` | Numeric weight |
+| `--font-style normal|italic|oblique` | `normal` | Slant request |
 | `--line-height F` | `1.2` | Line-height multiplier |
 | `--letter-spacing PX` | `0` | Extra glyph advance |
 | `--align left|center|right|justify` | `left` | Horizontal alignment |
@@ -399,8 +423,9 @@ ninocut text measure --content "Long paragraph..." --font-size 32 --box-size 400
 | `--anchor X,Y` | `0,0` | Anchor coordinates |
 | `--anchor-mode legacy|pivot` | `legacy` | Anchor/bounds formula |
 
-The payload reports `layout` (`width`, `height`, `line_count`, `lines` line
-boxes, and serialized `TextWarning` objects), the effective `box` (`mode`
+The payload reports `content`, `font_family`, `font_style`, `layout` (`width`,
+`height`, `line_count`, `lines` line boxes, and serialized `TextWarning`
+objects), the effective `box` (`mode`
 `auto`/`fixed`, `width`, `height`, `measured_width`, `measured_height`),
 `local_bounds` placed with `--anchor` under the selected formula, top-level
 `warnings`, `clipped_line_count`, and `clipped`. With auto box size, a set

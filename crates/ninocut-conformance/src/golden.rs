@@ -26,7 +26,8 @@ use ninocut_engine::{
 };
 use ninocut_render::{Backend, Frame};
 use ninocut_scene::{
-    CornerRadii, Effect, Node, NodeKind, Scene, Stroke, TextAlign, TextStyle, TextBoxSize,
+    CornerRadii, Effect, FontStyle, Node, NodeKind, Scene, Stroke, TextAlign, TextStyle,
+    TextBoxSize,
 };
 use ninocut_text::{FontBook, GenericFamily};
 use serde::{Deserialize, Serialize};
@@ -564,6 +565,7 @@ fn text() -> ConformanceResult<PreparedScene> {
         font_family: "Noto Sans".to_string(),
         font_size: 15.0,
         font_weight: 400,
+        font_style: FontStyle::Normal,
         color: srgb(238, 242, 255, 255),
         line_height: 1.3,
         letter_spacing: 0.25,

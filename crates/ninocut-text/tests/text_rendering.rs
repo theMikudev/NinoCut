@@ -786,6 +786,247 @@ fn prepared_text_measures_without_a_canvas_and_renders_once() {
         .any(|pixel| pixel[3] > 0));
 }
 
+#[test]
+fn italic_and_oblique_aliases_explicit_style_and_face_metadata() {
+    let Some(mut renderer) = system_renderer() else {
+        return;
+    };
+    let faces = renderer.fonts().faces();
+    assert!(!faces.is_empty());
+    assert_eq!(faces, renderer.fonts().faces(), "face metadata must be deterministic");
+    let mut pair_family = None;
+    for slanted in faces.iter().filter(|face| face.style != FontStyle::Normal) {
+        if faces
+            .iter()
+            .any(|face| face.family == slanted.family && face.style == FontStyle::Normal)
+        {
+            pair_family = Some(slanted.family.clone());
+            break;
+        }
+    }
+    let Some(family) = pair_family else {
+        eprintln!("skipping italic face selection test: no system family has normal and slanted faces");
+        return;
+    };
+    let mut normal_style = base_style(48.0);
+    normal_style.family = family.clone();
+    normal_style.max_width = Some(360.0);
+    let mut italic_style = normal_style.clone();
+    italic_style.style = FontStyle::Italic;
+    let mut oblique_style = normal_style.clone();
+    oblique_style.style = FontStyle::Oblique;
+    let mut italic_alias = normal_style.clone();
+    italic_alias.family = format!("{family} Italic");
+    let mut oblique_alias = normal_style.clone();
+    oblique_alias.family = format!("{family} Oblique");
+
+    let normal = renderer.layout("Slanted text", &normal_style).unwrap();
+    let italic = renderer.layout("Slanted text", &italic_style).unwrap();
+    let oblique = renderer.layout("Slanted text", &oblique_style).unwrap();
+    let italic_alias_layout = renderer.layout("Slanted text", &italic_alias).unwrap();
+    let oblique_alias_layout = renderer.layout("Slanted text", &oblique_alias).unwrap();
+    for layout in [
+        &normal,
+        &italic,
+        &oblique,
+        &italic_alias_layout,
+        &oblique_alias_layout,
+    ] {
+        assert!(
+            !layout
+                .warnings
+                .iter()
+                .any(|warning| matches!(warning, TextWarning::MissingFont { .. })),
+            "family {family:?} should resolve without missing_font, got {:?}",
+            layout.warnings
+        );
+    }
+    assert_eq!(
+        italic_alias_layout, italic,
+        "family Italic suffix alias must match explicit italic style"
+    );
+    assert_eq!(
+        oblique_alias_layout, oblique,
+        "family Oblique suffix alias must match explicit oblique style"
+    );
+
+    let normal_frame = renderer.render_fitted("Slanted text", &normal_style).unwrap().frame;
+    let italic_frame = renderer.render_fitted("Slanted text", &italic_style).unwrap().frame;
+    let italic_alias_frame = renderer.render_fitted("Slanted text", &italic_alias).unwrap().frame;
+    assert_ne!(
+        normal_frame.pixels(),
+        italic_frame.pixels(),
+        "a slanted face of {family:?} must rasterize differently from the normal face"
+    );
+    assert_eq!(
+        italic_frame.pixels(),
+        italic_alias_frame.pixels(),
+        "italic suffix alias must select the same face as explicit italic"
+    );
+}
+
+#[test]
+fn bundled_and_italic_only_faces_resolve_and_upright_face_uses_fake_italic() {
+    let bundled = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/fonts/NotoSans-Regular.ttf");
+    let mut book = FontBook::empty();
+    book.load_file(&bundled).unwrap();
+    let faces = book.faces();
+    assert!(
+        faces.iter().any(|face| face.family == "Noto Sans"
+            && face.style == FontStyle::Normal
+            && face.weight == FontWeight::NORMAL),
+        "bundled Noto Sans face metadata missing: {faces:?}"
+    );
+    let mut renderer = TextRenderer::new(book);
+    let mut normal_style = TextStyle::new("Noto Sans", 32.0);
+    normal_style.max_width = Some(320.0);
+    let normal = renderer.layout("Bundled text", &normal_style).unwrap();
+    let normal_frame = renderer.render_fitted("Bundled text", &normal_style).unwrap().frame;
+    let mut synthetic_frames = Vec::new();
+    for style in [FontStyle::Italic, FontStyle::Oblique] {
+        let mut styled = normal_style.clone();
+        styled.style = style;
+        let layout = renderer.layout("Bundled text", &styled).unwrap();
+        assert!(
+            !layout
+                .warnings
+                .iter()
+                .any(|warning| matches!(warning, TextWarning::MissingFont { .. })),
+            "existing family without slanted face must not report missing_font: {:?}",
+            layout.warnings
+        );
+        assert_eq!(
+            layout.width, normal.width,
+            "synthetic skew must not change advances for a family without a slanted face"
+        );
+        let frame = renderer.render_fitted("Bundled text", &styled).unwrap().frame;
+        assert_ne!(
+            frame.pixels(),
+            normal_frame.pixels(),
+            "upright selected face with italic/oblique request gets cosmic-text fake-italic skew"
+        );
+        synthetic_frames.push(frame);
+    }
+    assert_eq!(
+        synthetic_frames[0].pixels(),
+        synthetic_frames[1].pixels(),
+        "upright selected face uses the same cosmic-text fake-italic skew for italic and oblique"
+    );
+
+    let mut italic_book = FontBook::empty();
+    let loaded = italic_book
+        .load_bytes("NinoTest-Italic.ttf", italic_only_font_bytes("Nino Test"))
+        .unwrap();
+    assert!(loaded.families.contains(&"Nino Test".to_string()));
+    let faces = italic_book.faces();
+    assert_eq!(faces.len(), 1, "fixture must contain one italic face: {faces:?}");
+    assert_eq!(faces[0].family, "Nino Test");
+    assert_eq!(faces[0].style, FontStyle::Italic);
+    let mut italic_renderer = TextRenderer::new(italic_book);
+    let base = TextStyle::new("Nino Test", 32.0);
+    let normal = italic_renderer.layout("Italic only", &base).unwrap();
+    let mut explicit = base.clone();
+    explicit.style = FontStyle::Italic;
+    let explicit_layout = italic_renderer.layout("Italic only", &explicit).unwrap();
+    let mut italic_alias = base.clone();
+    italic_alias.family = "Nino Test Italic".to_string();
+    let italic_alias_layout = italic_renderer.layout("Italic only", &italic_alias).unwrap();
+    let mut oblique_alias = base.clone();
+    oblique_alias.family = "Nino Test Oblique".to_string();
+    let oblique_alias_layout = italic_renderer.layout("Italic only", &oblique_alias).unwrap();
+    for layout in [
+        &normal,
+        &explicit_layout,
+        &italic_alias_layout,
+        &oblique_alias_layout,
+    ] {
+        assert!(
+            !layout
+                .warnings
+                .iter()
+                .any(|warning| matches!(warning, TextWarning::MissingFont { .. })),
+            "italic-only imported family must resolve by family, suffix, and explicit style: {:?}",
+            layout.warnings
+        );
+        assert!(layout.width > 0.0);
+    }
+    assert_eq!(explicit_layout, normal);
+    assert_eq!(italic_alias_layout, explicit_layout);
+    assert_eq!(oblique_alias_layout, explicit_layout);
+
+    let mut missing = TextStyle::new("NinoCut Missing Family 12345", 24.0);
+    missing.style = FontStyle::Italic;
+    let layout = italic_renderer.layout("Hello", &missing).unwrap();
+    assert!(
+        layout.warnings.iter().any(|warning| matches!(
+            warning,
+            TextWarning::MissingFont { family, fallback: Some(_) }
+                if family == "NinoCut Missing Family 12345"
+        )),
+        "missing italic family must keep the existing missing_font warning: {:?}",
+        layout.warnings
+    );
+}
+
+fn italic_only_font_bytes(family: &str) -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/fonts/NotoSans-Regular.ttf");
+    let mut bytes = std::fs::read(&path).expect("read bundled font");
+    let needle: Vec<u8> = "Noto Sans"
+        .encode_utf16()
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    let replacement: Vec<u8> = family
+        .encode_utf16()
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    assert_eq!(
+        needle.len(),
+        replacement.len(),
+        "test family name must match Noto Sans UTF-16 byte length"
+    );
+    let mut replaced = 0usize;
+    let mut index = 0usize;
+    while index + needle.len() <= bytes.len() {
+        if &bytes[index..index + needle.len()] == needle.as_slice() {
+            bytes[index..index + needle.len()].copy_from_slice(&replacement);
+            replaced += 1;
+            index += needle.len();
+        } else {
+            index += 1;
+        }
+    }
+    assert!(replaced >= 1, "bundled font family name record was not found");
+
+    let table_count = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
+    let mut post_offset = None;
+    let mut os2_offset = None;
+    for table_index in 0..table_count {
+        let record = 12 + table_index * 16;
+        let tag = &bytes[record..record + 4];
+        let offset = u32::from_be_bytes([
+            bytes[record + 8],
+            bytes[record + 9],
+            bytes[record + 10],
+            bytes[record + 11],
+        ]) as usize;
+        if tag == b"post" {
+            post_offset = Some(offset);
+        } else if tag == b"OS/2" {
+            os2_offset = Some(offset);
+        }
+    }
+    let post = post_offset.expect("post table");
+    bytes[post + 4..post + 8].copy_from_slice(&0x000C_0000u32.to_be_bytes());
+    if let Some(os2) = os2_offset {
+        let selection = u16::from_be_bytes([bytes[os2 + 62], bytes[os2 + 63]]);
+        let selection = (selection | 0x0001) & !0x0040;
+        bytes[os2 + 62..os2 + 64].copy_from_slice(&selection.to_be_bytes());
+    }
+    bytes
+}
+
 fn system_font_file() -> Option<PathBuf> {
     let root = std::env::var_os("SYSTEMROOT").or_else(|| std::env::var_os("WINDIR"))?;
     let fonts = Path::new(&root).join("Fonts");

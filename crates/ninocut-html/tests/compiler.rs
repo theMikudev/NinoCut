@@ -661,6 +661,31 @@ fn font_shorthand_sets_all_font_longhands() {
 }
 
 #[test]
+fn font_style_longhand_and_shorthand_preserve_italic_and_oblique() {
+    let compilation = compile(
+        "<div id=\"i\">i</div><div id=\"o\">o</div><div id=\"n\">n</div><em id=\"e\">e</em>",
+        &[
+            "#i { font-style: italic; }",
+            "#o { font-style: oblique; }",
+            "#n { font-style: normal; }",
+            "#e { font: oblique 700 20px/1.5 serif, sans-serif; }",
+        ],
+        &options(),
+    )
+    .expect("compile");
+    let style_of = |id: &str| {
+        compilation
+            .style(element(&compilation, id))
+            .expect("style")
+    };
+    assert_eq!(style_of("i").font_style, ninocut_html::FontStyle::Italic);
+    assert_eq!(style_of("o").font_style, ninocut_html::FontStyle::Oblique);
+    assert_eq!(style_of("n").font_style, ninocut_html::FontStyle::Normal);
+    assert_eq!(style_of("e").font_style, ninocut_html::FontStyle::Oblique);
+    assert_eq!(style_of("e").font_weight, 700);
+}
+
+#[test]
 fn column_flex_distributes_grow_and_gap() {
     let html = r#"<div id="col"><div id="ca"></div><div id="cb"></div></div>"#;
     let css = r#"

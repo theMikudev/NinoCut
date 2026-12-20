@@ -60,8 +60,14 @@ ninocut node update html-card --markup-file scene.html --size 640,360 --session-
   `NINOCUT_FONTS` directories fail render/inspect typed `invalid_argument`
   while `status` reports the error.
   Pin `NINOCUT_FONTS` for deterministic typography and run `font list
-  --contains TEXT` (global) to see families available to HTML and text nodes.
-  Read render warnings; distinct text codes are `missing_font`,
+  --contains TEXT` (global) to see families and `faces` style metadata
+  (`family`, `style`, `weight`, `post_script_name`, `monospaced`) available to
+  HTML and text nodes. CSS `font-style: italic|oblique`, the `font` shorthand,
+  and `<em>`/`<i>` map to native/scene text `font_style`; `materialize-html`
+  and HTML frame/export metadata preserve it. Face selection uses the closest
+  available face; an upright selected face gets cosmic-text's synthetic
+  14-degree fake-italic skew for italic/oblique requests. `font list`/`text measure`
+  report the same style metadata. Read render warnings; distinct text codes are `missing_font`,
   `missing_glyph`, `text_truncated` (font fallback/wrapping respects
   `max_width`; `box_size` absent/auto measures; fixed boxes clip and can emit
   `text_truncated`). For native text nodes, `text measure` (global) previews

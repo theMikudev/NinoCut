@@ -471,6 +471,11 @@
           "minimum": 1,
           "maximum": 1000
         },
+        "font_style": {
+          "type": "string",
+          "enum": ["normal", "italic", "oblique"],
+          "default": "normal"
+        },
         "color": {
           "$ref": "#/$defs/color"
         },

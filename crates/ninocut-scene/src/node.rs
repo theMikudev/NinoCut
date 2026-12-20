@@ -86,6 +86,44 @@ pub enum TextAlign {
     Justify,
 }
 
+/// Slant style requested for scene text.
+///
+/// Face selection picks the closest available face of the resolved family
+/// (italic prefers italic, then oblique, then normal; oblique prefers oblique,
+/// then italic, then normal). When the selected face is upright, the text
+/// renderer applies cosmic-text's synthetic fake-italic skew (14 degrees) for
+/// both italic and oblique requests; advances are unchanged and synthetic
+/// emboldening is not generated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FontStyle {
+    /// Upright face.
+    #[default]
+    Normal,
+    /// Italic face.
+    Italic,
+    /// Oblique face.
+    Oblique,
+}
+
+impl FontStyle {
+    /// Whether this is the default upright style.
+    #[must_use]
+    pub const fn is_normal(&self) -> bool {
+        matches!(self, Self::Normal)
+    }
+
+    /// The snake_case keyword used in JSON and CSS.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Italic => "italic",
+            Self::Oblique => "oblique",
+        }
+    }
+}
+
 /// Anchor semantics for a node transform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -246,6 +284,9 @@ pub struct TextStyle {
     pub font_size: f32,
     #[serde(default = "default_font_weight")]
     pub font_weight: u16,
+    /// Normal, italic, or oblique slant request; omitted from JSON when normal.
+    #[serde(default, skip_serializing_if = "FontStyle::is_normal")]
+    pub font_style: FontStyle,
     #[serde(default = "default_text_color")]
     pub color: Color,
     #[serde(default = "default_line_height")]
@@ -284,6 +325,7 @@ impl Default for TextStyle {
             font_family: default_font_family(),
             font_size: default_font_size(),
             font_weight: default_font_weight(),
+            font_style: FontStyle::Normal,
             color: default_text_color(),
             line_height: default_line_height(),
             letter_spacing: 0.0,
@@ -1235,7 +1277,7 @@ impl Node {
 mod tests {
     use ninocut_core::{Color, NodeId, Vec2};
 
-    use super::{AnchorMode, CornerRadii, Node, NodeKind, TextBoxSize, TextStyle};
+    use super::{AnchorMode, CornerRadii, FontStyle, Node, NodeKind, TextBoxSize, TextStyle};
     use crate::SceneError;
 
     #[test]
@@ -1384,6 +1426,54 @@ mod tests {
             serde_json::from_value(serde_json::json!("legacy")).unwrap();
         assert_eq!(legacy_from_json, AnchorMode::Legacy);
         assert!(serde_json::from_value::<AnchorMode>(serde_json::json!("center")).is_err());
+    }
+
+    #[test]
+    fn text_font_style_defaults_normal_omits_in_json_and_round_trips() {
+        let mut style = TextStyle::default();
+        assert_eq!(style.font_style, FontStyle::Normal);
+        let value = serde_json::to_value(&style).unwrap();
+        assert!(
+            value.get("font_style").is_none(),
+            "default normal style must be omitted so existing text JSON is unchanged"
+        );
+        let back: TextStyle = serde_json::from_value(value).unwrap();
+        assert_eq!(back, style);
+
+        for (name, expected) in [
+            ("italic", FontStyle::Italic),
+            ("oblique", FontStyle::Oblique),
+        ] {
+            style.font_style = expected;
+            let value = serde_json::to_value(&style).unwrap();
+            assert_eq!(value["font_style"], serde_json::json!(name));
+            let back: TextStyle = serde_json::from_value(value).unwrap();
+            assert_eq!(back, style);
+            assert_eq!(expected.as_str(), name);
+            assert!(!expected.is_normal());
+        }
+        let parsed: TextStyle =
+            serde_json::from_value(serde_json::json!({"font_style": "italic"})).unwrap();
+        assert_eq!(parsed.font_style, FontStyle::Italic);
+        let parsed_normal: TextStyle =
+            serde_json::from_value(serde_json::json!({"font_style": "normal"})).unwrap();
+        assert_eq!(parsed_normal.font_style, FontStyle::Normal);
+        assert!(serde_json::from_value::<TextStyle>(serde_json::json!({"font_style": "slanted"})).is_err());
+
+        let node = Node::new(
+            NodeId::new("italic-text").unwrap(),
+            NodeKind::Text {
+                content: "Hello".to_owned(),
+                style: TextStyle {
+                    font_style: FontStyle::Italic,
+                    ..TextStyle::default()
+                },
+                box_size: None,
+            },
+        );
+        node.validate().expect("italic text node validates");
+        let value = serde_json::to_value(&node).unwrap();
+        assert_eq!(value["style"]["font_style"], serde_json::json!("italic"));
     }
 
     #[test]

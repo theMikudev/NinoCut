@@ -37,7 +37,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use ninocut_core::{BlendMode, Color, NodeId, Vec2};
-use ninocut_scene::{CornerRadii, ImageFit, Node, NodeKind, Scene, TextAlign};
+use ninocut_scene::{CornerRadii, FontStyle, ImageFit, Node, NodeKind, Scene, TextAlign};
 
 /// Dark page colour that frames the exported canvas.
 const PAGE_BACKGROUND: &str = "#0d0d0f";
@@ -261,6 +261,16 @@ fn write_node(
             style.push("font-family", &css_string(&text_style.font_family));
             style.push("font-size", &px(text_style.font_size));
             style.push("font-weight", &text_style.font_weight.to_string());
+            if !text_style.font_style.is_normal() {
+                style.push(
+                    "font-style",
+                    match text_style.font_style {
+                        FontStyle::Normal => "normal",
+                        FontStyle::Italic => "italic",
+                        FontStyle::Oblique => "oblique",
+                    },
+                );
+            }
             style.push("line-height", &number(text_style.line_height));
             if text_style.letter_spacing != 0.0 {
                 style.push("letter-spacing", &px(text_style.letter_spacing));

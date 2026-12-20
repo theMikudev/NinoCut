@@ -67,6 +67,18 @@ pub enum FontStyle {
     Oblique,
 }
 
+impl FontStyle {
+    /// The snake_case style keyword used in JSON and CSS.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Italic => "italic",
+            Self::Oblique => "oblique",
+        }
+    }
+}
+
 /// Horizontal alignment of wrapped lines.
 ///
 /// Alignment uses the layout box defined by [`TextStyle::max_width`]. Without a
@@ -100,6 +112,16 @@ pub enum TextAlign {
 /// weight alias for the base family (for example `Orbitron Black` uses family
 /// `Orbitron` with weight 900). An explicit non-default `weight` takes
 /// precedence over the suffix; the default weight 400 yields to it.
+///
+/// A trailing style word (`Italic` or `Oblique`) is parsed as a style alias
+/// for the base family (for example `Times New Roman Italic` uses family
+/// `Times New Roman` with style italic) and can combine with a weight suffix.
+/// An explicit non-default `style` takes precedence over the style suffix; the
+/// default normal style yields to it. Face matching selects the closest
+/// available face of the family; when the selected face is upright,
+/// cosmic-text applies its synthetic fake-italic skew (14 degrees) for italic
+/// and oblique requests (advances unchanged). Synthetic emboldening is not
+/// generated.
 ///
 /// `line_height` is a multiplier of `size` (CSS unitless `line-height`), and
 /// `letter_spacing` is in pixels. `max_width` enables wrapping and alignment;

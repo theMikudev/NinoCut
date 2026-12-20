@@ -269,20 +269,24 @@ history mechanism; no separate history format exists.
   clipping newly introduced by NinoCut; pre-check with `audio analyze <file>`
   or `timeline audio`, and compare summary `audio.analysis`,
   `audio.analysis_before`, and timeline `audio.clipped_samples`/`pre_clamp_peak`.
-- Current documented limitations to check before claiming parity: text has no
-  `font_style`/`italic` field and always requests normal style (import an
-  italic-only face with `font import` and select its family; system italic
-  faces under regular families fall back with `missing_font`); image nodes
-  support native `corner_radii` (CLI `--corner-radius` / alias
-  `--corner-radii` and per-corner flags) as an exact local rounded clip on
-  CPU/GPU incl. rotated nodes/groups, with all four radii exact and no
-  `clip_approximated` when radii are set (hard clip only: no border,
-  background fill, or feather; image strokes remain unsupported; zero-radius
-  rotated non-`fill` images still emit `clip_approximated` while mask
-  geometry itself is affine-exact); group masks clip composed children on
-  CPU/GPU/partial dirty renders with nested intersection; HE-AAC v2/PS
-  encode/decode is unsupported (HE-AAC v1 is AAC-LC core + SBR mono/stereo in
-  ADTS/M4A/MP4).
+- Current documented limitations to check before claiming parity: text
+  supports `font_style: normal|italic|oblique` (CLI `--font-style`) and
+  `Italic`/`Oblique` family-suffix aliases; face selection picks the closest
+  available face across system/bundled/user fonts; when the selected face is
+  upright, cosmic-text applies its synthetic 14-degree fake-italic skew for
+  italic/oblique requests (advances unchanged), with no synthetic emboldening
+  (import a true italic-only face with `font import` if needed and select by
+  family, explicit style, or suffix); `font list` exposes `faces` style
+  metadata and `text measure` echoes `font_style`; image nodes support
+  native `corner_radii` (CLI `--corner-radius` / alias `--corner-radii`
+  and per-corner flags) as an exact local rounded clip on CPU/GPU incl.
+  rotated nodes/groups, with all four radii exact and no `clip_approximated`
+  when radii are set (hard clip only: no border, background fill, or feather;
+  image strokes remain unsupported; zero-radius rotated non-`fill` images
+  still emit `clip_approximated` while mask geometry itself is affine-exact);
+  group masks clip composed children on CPU/GPU/partial dirty renders with
+  nested intersection; HE-AAC v2/PS encode/decode is unsupported (HE-AAC v1
+  is AAC-LC core + SBR mono/stereo in ADTS/M4A/MP4).
 - `session list --json` skips stale/unavailable discovery entries quietly and
   reports `skipped` and `unavailable` payload entries; human mode prints the
   warnings on stderr.

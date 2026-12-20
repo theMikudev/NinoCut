@@ -18,9 +18,9 @@ use ninocut_plugins::{
     SuitePlugin, MARKETPLACE_INDEX_SCHEMA, PLUGIN_SCHEMA, PLUGIN_SUITE_SCHEMA,
 };
 use ninocut_scene::{
-    AnchorMode, CornerRadii, Effect, Gradient, GradientStop, ImageFit, Mask, MaskId, MaskShape,
-    Node, NodeKind, PathCommand, PathFillRule, PrecompDefinition, Scene, Stroke, TextAlign,
-    TextStyle, TextBoxSize, TimeRemap, TimeRemapKeyframe,
+    AnchorMode, CornerRadii, Effect, FontStyle, Gradient, GradientStop, ImageFit, Mask, MaskId,
+    MaskShape, Node, NodeKind, PathCommand, PathFillRule, PrecompDefinition, Scene, Stroke,
+    TextAlign, TextStyle, TextBoxSize, TimeRemap, TimeRemapKeyframe,
 };
 use ninocut_schemas::{schema_for, validate_document, SchemaError};
 use serde_json::{json, Value};
@@ -43,6 +43,31 @@ fn track_id(value: &str) -> TrackId {
 
 fn time(numerator: i64, denominator: i64) -> Time {
     Time::new(numerator, denominator).expect("valid time")
+}
+
+#[test]
+fn schemas_document_text_font_style_as_optional_enum() {
+    for (name, schema) in [
+        ("scene.schema.json", ninocut_schemas::SCENE_SCHEMA),
+        ("project.schema.json", ninocut_schemas::PROJECT_SCHEMA),
+        ("checkpoint.schema.json", ninocut_schemas::CHECKPOINT_SCHEMA),
+    ] {
+        let value: Value = serde_json::from_str(schema).expect("schema JSON");
+        let style = &value["$defs"]["text_style"];
+        let required = style["required"].as_array().expect("required array");
+        assert!(
+            !required.iter().any(|entry| entry == "font_style"),
+            "{name}: font_style must stay optional for existing documents"
+        );
+        let font_style = &style["properties"]["font_style"];
+        assert_eq!(font_style["type"], "string", "{name}");
+        assert_eq!(
+            font_style["enum"],
+            json!(["normal", "italic", "oblique"]),
+            "{name}"
+        );
+        assert_eq!(font_style["default"], "normal", "{name}");
+    }
 }
 
 #[test]
@@ -260,6 +285,7 @@ fn fixture_scene() -> Scene {
                 font_family: "Inter".to_string(),
                 font_size: 48.0,
                 font_weight: 700,
+                font_style: FontStyle::Italic,
                 color: Color::WHITE,
                 line_height: 1.1,
                 letter_spacing: -0.5,

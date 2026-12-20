@@ -11236,15 +11236,24 @@ fn dispatch_font(command: FontCommand, output: Output) -> Result<(), ErrorInfo> 
         FontCommand::List { contains } => {
             let (book, status) = load_fonts_result()?;
             let mut families = book.families();
+            let mut faces = book.faces();
             if let Some(needle) = contains.as_deref().map(str::to_lowercase) {
                 families.retain(|family| family.to_lowercase().contains(&needle));
+                faces.retain(|face| face.family.to_lowercase().contains(&needle));
             }
             families.sort();
+            let faces_json = serde_json::to_value(&faces).map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::Internal,
+                    format!("serialize font faces: {error}"),
+                )
+            })?;
             let payload = serde_json::json!({
                 "source": &status.source,
                 "face_count": status.face_count,
                 "family_count": status.family_count,
                 "families": &families,
+                "faces": &faces_json,
                 "contains": &contains,
                 "ninocut_fonts": &status.ninocut_fonts,
                 "user_fonts": &status.user_fonts,
@@ -11333,6 +11342,7 @@ fn dispatch_text(command: TextCommand, output: Output) -> Result<(), ErrorInfo> 
             font_family,
             font_size,
             font_weight,
+            font_style,
             line_height,
             letter_spacing,
             align,
@@ -11364,8 +11374,22 @@ fn dispatch_text(command: TextCommand, output: Output) -> Result<(), ErrorInfo> 
                     format!("unknown anchor mode `{anchor_mode}`; use legacy or pivot"),
                 ));
             }
+            let font_style = match font_style.as_str() {
+                "normal" => ninocut_text::FontStyle::Normal,
+                "italic" => ninocut_text::FontStyle::Italic,
+                "oblique" => ninocut_text::FontStyle::Oblique,
+                other => {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!(
+                            "unknown font style `{other}`; use normal, italic, or oblique"
+                        ),
+                    ));
+                }
+            };
             let mut style = ninocut_text::TextStyle::new(font_family.clone(), font_size);
             style.weight = ninocut_text::FontWeight::new(font_weight);
+            style.style = font_style;
             style.line_height = line_height;
             style.letter_spacing = letter_spacing;
             style.align = align;
@@ -11453,6 +11477,7 @@ fn dispatch_text(command: TextCommand, output: Output) -> Result<(), ErrorInfo> 
             let payload = serde_json::json!({
                 "content": content,
                 "font_family": font_family,
+                "font_style": font_style.as_str(),
                 "box": {
                     "mode": box_mode,
                     "width": box_width,

@@ -177,6 +177,14 @@ pub struct NodeEditArgs {
     #[arg(long, value_name = "WEIGHT")]
     pub font_weight: Option<u16>,
 
+    /// Font style: normal, italic, or oblique.
+    #[arg(
+        long,
+        value_name = "STYLE",
+        value_parser = clap::builder::PossibleValuesParser::new(["normal", "italic", "oblique"])
+    )]
+    pub font_style: Option<String>,
+
     /// Text color as #rgb, #rrggbb, or #rrggbbaa.
     #[arg(long, value_name = "HEX")]
     pub text_color: Option<String>,
@@ -344,6 +352,7 @@ impl NodeEditArgs {
             || self.font_family.is_some()
             || self.font_size.is_some()
             || self.font_weight.is_some()
+            || self.font_style.is_some()
             || self.text_color.is_some()
             || self.line_height.is_some()
             || self.letter_spacing.is_some()

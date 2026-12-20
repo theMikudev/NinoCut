@@ -1048,6 +1048,15 @@ pub enum TextCommand {
         #[arg(long, default_value_t = 400, value_name = "N")]
         font_weight: u16,
 
+        /// Font style: normal, italic, or oblique.
+        #[arg(
+            long,
+            default_value = "normal",
+            value_name = "STYLE",
+            value_parser = clap::builder::PossibleValuesParser::new(["normal", "italic", "oblique"])
+        )]
+        font_style: String,
+
         /// Line-height multiplier (> 0).
         #[arg(long, default_value_t = 1.2, value_name = "FACTOR", allow_hyphen_values = true)]
         line_height: f32,

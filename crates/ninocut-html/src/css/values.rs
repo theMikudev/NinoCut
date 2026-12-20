@@ -1615,7 +1615,8 @@ fn parse_font_style(components: &[Component], property: &str) -> Result<Property
     match keyword_value(components).map(|value| value.to_ascii_lowercase()) {
         Some(value) => match value.as_str() {
             "normal" => Ok(PropertyValue::FontStyle(FontStyle::Normal)),
-            "italic" | "oblique" => Ok(PropertyValue::FontStyle(FontStyle::Italic)),
+            "italic" => Ok(PropertyValue::FontStyle(FontStyle::Italic)),
+            "oblique" => Ok(PropertyValue::FontStyle(FontStyle::Oblique)),
             other => Err(ValueError::unsupported(
                 property,
                 format!("font-style: {other} is not supported"),
@@ -2343,8 +2344,12 @@ fn parse_font_shorthand(
     for (index, group) in groups.iter().enumerate() {
         if let Some(word) = keyword_value(group) {
             let lower = word.to_ascii_lowercase();
-            if matches!(lower.as_str(), "italic" | "oblique") {
+            if lower == "italic" {
                 font_style = FontStyle::Italic;
+                continue;
+            }
+            if lower == "oblique" {
+                font_style = FontStyle::Oblique;
                 continue;
             }
             if lower == "bold" || lower == "bolder" {

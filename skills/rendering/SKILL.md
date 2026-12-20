@@ -167,20 +167,29 @@ catch unsupported format/flag/audio combinations without trial and error.
   deterministic 48 kHz stereo timeline audio mixing (WAV/MP3/FLAC/Ogg
   Opus/Vorbis assets). Native text nodes skip `material.stroke`/`stroke_gradient`
   with deterministic `unsupported_stroke_on_text` on CPU and GPU. Text style
-  has no `font_style`/`italic` field and always requests normal style;
-  weight-suffix aliases parse weight words only, so system italic faces under
-  a regular family are unreachable (`missing_font`/fallback). Import an
-  italic-only face with `font import` (for example `InstrumentSerif-Italic.ttf`)
-  and select its imported family as the workaround. Image nodes support native
-  `corner_radii` (CLI `--corner-radius` / alias `--corner-radii` and
-  per-corner flags) as a node-local analytic rounded clip on CPU and GPU,
-  including rotated nodes/groups; all four radii are exact and non-zero radii
-  avoid `clip_approximated` without a mask. Image corner radii are a hard
-  clip only (no border, background fill, or feather; image material strokes
-  remain unsupported). Zero-radius rotated non-`fill` images still emit
-  `clip_approximated` (masks themselves are affine-exact). Group masks clip
-  composed children on CPU/GPU/partial dirty renders; nested group masks
-  intersect.
+  supports `font_style: normal|italic|oblique` (default `normal`, omitted in
+  serialized JSON when normal), CLI `--font-style` on node create/update and
+  `text measure`, and `Italic`/`Oblique` family-suffix aliases
+  (`--font-family "Times New Roman Italic"` resolves family Times New Roman
+  with italic style; explicit non-default style wins, default normal yields).
+  Face selection uses the closest available face of the family across system,
+  bundled, and imported user fonts (italic prefers italic, then oblique, then
+  normal; oblique prefers oblique, then italic, then normal). When the selected
+  face is upright, cosmic-text applies its synthetic 14-degree fake-italic
+  skew for both italic and oblique requests (advances unchanged); synthetic
+  emboldening is not generated. A family without a slanted face uses that
+  synthetic skew without `missing_font`. Italic-only faces imported with
+  `font import` (for example `InstrumentSerif-Italic.ttf`, family
+  `Instrument Serif`) resolve by family, style, or suffix alias. Image nodes
+  support native `corner_radii` (CLI `--corner-radius` / alias
+  `--corner-radii` and per-corner flags) as a node-local analytic rounded
+  clip on CPU and GPU, including rotated nodes/groups; all four radii are
+  exact and non-zero radii avoid `clip_approximated` without a mask. Image
+  corner radii are a hard clip only (no border, background fill, or feather;
+  image material strokes remain unsupported). Zero-radius rotated non-`fill`
+  images still emit `clip_approximated` (masks themselves are affine-exact).
+  Group masks clip composed children on CPU/GPU/partial dirty renders; nested
+  group masks intersect.
 - Built-in effects (`blur`, `shadow`, `color_adjust`, `glow`) are leaf-only:
   effects attached to group nodes (or HTML with children) are not rendered and
   emit `unsupported_effect_on_group`; `node effect add`/`update` reject
@@ -459,10 +468,12 @@ Do not invent timing numbers; measure on the target machine.
   `status`/`font list`: `user_fonts`, `user_fonts_count`, `user_font_faces`,
   `user_font_family_count`, `user_font_families`.
 - Before choosing families or boxes, run `font list --contains <TEXT> --json`
-  (global, non-mutating) and `text measure ... --json` (global; flags
-  `--content`, `--font-family`, `--font-size`, `--font-weight`,
-  `--line-height`, `--letter-spacing`, `--align`, `--max-width`,
-  `--box-size auto|W,H`, `--anchor X,Y`, `--anchor-mode legacy|pivot`; returns
+  (global, non-mutating; includes `faces` metadata with `family`, `style`,
+  `weight`, `post_script_name`, `monospaced`) and `text measure ... --json`
+  (global; flags `--content`, `--font-family`, `--font-size`,
+  `--font-weight`, `--font-style normal|italic|oblique`, `--line-height`,
+  `--letter-spacing`, `--align`, `--max-width`, `--box-size auto|W,H`,
+  `--anchor X,Y`, `--anchor-mode legacy|pivot`; returns `font_style`,
   layout, effective box, local_bounds, clipped line count, TextWarning objects
   `missing_font`/`missing_glyph`/`truncated`/`clipped` without rasterizing).
 - `status --json` includes `fonts` with `source`, `faces`, `face_count`,

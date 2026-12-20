@@ -361,8 +361,9 @@ fn emit_text_line(
     css.push(
         "font-style",
         match style.font_style {
-            HtmlFontStyle::Italic => "italic",
             HtmlFontStyle::Normal => "normal",
+            HtmlFontStyle::Italic => "italic",
+            HtmlFontStyle::Oblique => "oblique",
         },
     );
     css.push("line-height", &px(style.line_height.max(0.01)));
