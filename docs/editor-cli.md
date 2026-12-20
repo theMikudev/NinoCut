@@ -518,10 +518,20 @@ pivot:
   `--corner-top-left`, `--corner-top-right`, `--corner-bottom-right`,
   `--corner-bottom-left`.
 - **ellipse**: `--size W,H` bounding box (stored as radii W/2,H/2).
-- **image**: `--asset ID`, `--size W,H`, `--fit contain|cover|fill|none`.
-  Image nodes have no native `corner_radius`; round them with a node-local
-  rect mask (see Node masks). Non-`fill` image clips are axis-aligned
-  approximations under rotation and emit `clip_approximated` (see Warnings).
+- **image**: `--asset ID`, `--size W,H`, `--fit contain|cover|fill|none`,
+  `--corner-radius PX` (uniform; alias `--corner-radii`), or individual
+  `--corner-top-left`, `--corner-top-right`, `--corner-bottom-right`,
+  `--corner-bottom-left`. Native rounded corners clip the image and its fit
+  box in node-local space on CPU and GPU, including rotated nodes/groups, so
+  they do not require a rect mask and do not emit `clip_approximated`. All
+  four radii are supported exactly for image nodes (unlike rect nodes, whose
+  non-uniform radii are approximated with the minimum radius). JSON stores
+  `corner_radii` with non-negative finite values and omits the field when
+  all radii are zero. Image corner radii are a hard analytic clip only: no
+  border, background fill, or feather (image material strokes remain
+  unsupported; use a mask for feather). Non-`fill` images without corner
+  radii keep the axis-aligned clip approximation under rotation and emit
+  `clip_approximated` (see Warnings); `fit: fill` avoids that clip.
 - **text**: flags in the Fonts and text layout section.
 - **video**: `--asset ID`, `--size W,H`, `--source-in`/`--source-in-frame`,
   `--source-out`/`--source-out-frame` / `--clear-source-out`, `--speed`,
@@ -669,8 +679,10 @@ authored in its own 0..W/H box is centered on `position` by
   group masks intersect.
 - Mask shapes are exact affine transforms on CPU and GPU (including rounded
   rect masks and rotated groups/parents); the `clip_approximated` limitation
-  applies to non-`fill` image/video/precomp axis-aligned clips, not to mask
-  geometry itself.
+  applies to non-`fill` image/video/precomp axis-aligned clips without native
+  image corner radii, not to mask geometry itself. Prefer image
+  `corner_radii` for plain rounded image boxes; masks remain available for
+  ellipses, polygons, feather, and other shapes.
 
 ### Adjustment layers (M34)
 
@@ -1246,7 +1258,7 @@ duration and hints to extend the clip or move the keyframe.
 | `style.font_size` | scalar (> 0) | Text font size |
 | `style.letter_spacing` | scalar | Text letter spacing |
 | `size` | vec2 | Rect/image/video/html size W,H; ellipse radii = size/2 |
-| `corner_radius` | scalar | Uniform rect corner radii |
+| `corner_radius` | scalar | Uniform rect or image corner radii |
 | `stroke.width` | scalar (>= 0) | Solid stroke width |
 | `stroke.color` | color | Solid stroke color |
 | `generic.scalar:<name>` | scalar | Generic scalar channel |
@@ -1961,8 +1973,8 @@ removes incomplete output created by the failed render. Render warning codes:
 
 | Code | Trigger / behavior |
 | --- | --- |
-| `clip_approximated` | Axis-aligned approximation of a rotated clip: emitted for a precomposition instance with painted content whose world transform is rotated (isolation clip uses a conservative target-space AABB), for image nodes with `fit` other than `fill` (`cover` is the default, plus `contain`/`none`) when the image world transform is rotated, and for rotated video nodes (always clipped to the node box). Rotation is detected when `\|m12\| > 0.0001` or `\|m21\| > 0.0001`. Masks themselves (including rounded-rect image/group masks) transform with the full affine and are exact on CPU/GPU; rotating a group with a masked image still triggers this warning through the image's non-`fill` clip. Use `fit: fill` for rotated full-box images where aspect allows. Fails `--strict-warnings`. |
-| `approximated_corner_radii` | Rect `corner_radii` are non-uniform when `max - min > 0.0001`; the renderer approximates all four corners with the minimum radius and warns. Uniform radii (within `0.0001`) do not warn. In project JSON, omitted `corner_radii` fields default to 0, which can make radii non-uniform; specify all four values or use the CLI's uniform `corner_radius`. Use a path for truly different corners. Fails `--strict-warnings`. |
+| `clip_approximated` | Axis-aligned approximation of a rotated clip: emitted for a precomposition instance with painted content whose world transform is rotated (isolation clip uses a conservative target-space AABB), for image nodes with `fit` other than `fill` (`cover` is the default, plus `contain`/`none`) when the image world transform is rotated and no non-zero native `corner_radii` are set, and for rotated video nodes (always clipped to the node box). Rotation is detected when `\|m12\| > 0.0001` or `\|m21\| > 0.0001`. Masks themselves (including rounded-rect image/group masks) transform with the full affine and are exact on CPU/GPU. Image nodes with non-zero `corner_radii` clip in node-local rounded-rect space on CPU/GPU, including rotated nodes/groups, and do not emit this warning; `fit: fill` avoids the fit clip for unrounded rotated full-box images. Fails `--strict-warnings`. |
+| `approximated_corner_radii` | Rect `corner_radii` are non-uniform when `max - min > 0.0001`; the renderer approximates all four corners with the minimum radius and warns. Uniform radii (within `0.0001`) do not warn. In project JSON, omitted `corner_radii` fields default to 0, which can make radii non-uniform; specify all four values or use the CLI's uniform `corner_radius`. Image `corner_radii` are always exact for all four corners and never emit this warning. Use a path for truly different corners. Fails `--strict-warnings`. |
 | `unsupported_stroke_on_text` | Text node has `material.stroke` or `material.stroke_gradient`; the stroke is skipped deterministically on CPU and GPU. Fails `--strict-warnings`; build outlined lettering from path contours. |
 | `audio_clipping` | Prepared audio has at least one interleaved sample with normalized `abs >= 1.0` (for PCM16 source samples divided by 32768 this means `-32768`; `+32767` is `0.99997`), or timeline mixing clamped pre-clamp samples (`clipped_samples > 0`). With `--audio WAV` and no processing it reports full-scale/clipped samples already present in the supplied source soundtrack, not clipping introduced by NinoCut; `--normalize-audio`/`--mastering` can lower peaks below full scale but cannot undo distortion already in the source. Distinguish source, mix, and processing with `audio analyze`/`timeline audio`, summary `audio.analysis` (final), `audio.analysis_before` (pre-normalize/mastering when present), and timeline `audio.clipped_samples`/`audio.pre_clamp_peak`. Fails `--strict-warnings`. |
 | `missing_font`, `missing_glyph`, `text_truncated`, `text_error` | Text warnings: requested family missing/fallback, missing glyph in family, lines hidden by `max_lines` or box/canvas clipping, text layout/rasterization failure. |

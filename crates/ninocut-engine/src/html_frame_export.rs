@@ -577,11 +577,27 @@ impl FrameExporter<'_> {
                         emit_shape(&eval.node, &eval, 0.0, true, &mut inner, &mut parity)?;
                     }
                 }
-                NodeKind::Image { asset, fit, .. } => {
+                NodeKind::Image {
+                    asset,
+                    fit,
+                    corner_radii,
+                    ..
+                } => {
                     let image = self.assets.image_at(asset, self.time).cloned();
                     let mut meta = Map::new();
                     meta.insert("asset".to_owned(), json!(asset.as_str()));
                     meta.insert("fit".to_owned(), json!(image_fit_name(*fit)));
+                    if !corner_radii.is_zero() {
+                        meta.insert(
+                            "corner_radii".to_owned(),
+                            json!({
+                                "top_left": corner_radii.top_left,
+                                "top_right": corner_radii.top_right,
+                                "bottom_right": corner_radii.bottom_right,
+                                "bottom_left": corner_radii.bottom_left,
+                            }),
+                        );
+                    }
                     if let Some(frame) = &image {
                         meta.insert(
                             "intrinsic".to_owned(),
@@ -635,6 +651,9 @@ impl FrameExporter<'_> {
                             css.push("width", &px(eval.local_bounds.width));
                             css.push("height", &px(eval.local_bounds.height));
                             css.push("overflow", "hidden");
+                            if let Some(radius) = image_corner_radius_css(*corner_radii) {
+                                css.push("border-radius", &radius);
+                            }
                             css.push("transform-origin", "0 0");
                             css.push(
                                 "transform",
@@ -2484,6 +2503,28 @@ fn node_kind_name(kind: &NodeKind) -> &'static str {
         NodeKind::Path { .. } => "path",
         NodeKind::Precomp { .. } => "precomp",
     }
+}
+
+fn image_corner_radius_css(radii: ninocut_scene::CornerRadii) -> Option<String> {
+    let values = [
+        radii.top_left,
+        radii.top_right,
+        radii.bottom_right,
+        radii.bottom_left,
+    ];
+    if values.iter().all(|value| *value == 0.0) {
+        return None;
+    }
+    if values.iter().all(|value| *value == values[0]) {
+        return Some(px(values[0]));
+    }
+    Some(
+        values
+            .iter()
+            .map(|value| px(*value))
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
 }
 
 fn image_fit_name(fit: ImageFit) -> &'static str {

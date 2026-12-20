@@ -944,6 +944,9 @@
             },
             "fit": {
               "$ref": "#/$defs/image_fit"
+            },
+            "corner_radii": {
+              "$ref": "#/$defs/corner_radii"
             }
           },
           "additionalProperties": false

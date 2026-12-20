@@ -79,6 +79,55 @@ fn validate(schema: &str, document: &Value) {
     }
 }
 
+#[test]
+fn schemas_validate_image_corner_radii_additively() {
+    let scene = fixture_scene();
+    let document: Value =
+        serde_json::from_str(&scene.to_json().expect("scene JSON")).expect("scene value");
+    assert_eq!(document["nodes"]["image"]["kind"], "image");
+    assert_eq!(document["nodes"]["image"]["corner_radii"]["top_left"], 18.0);
+    assert_eq!(document["nodes"]["image"]["corner_radii"]["bottom_right"], 4.0);
+    validate("scene", &document);
+
+    // Old image nodes without corner_radii remain valid.
+    let mut legacy = document.clone();
+    legacy["nodes"]["image"]
+        .as_object_mut()
+        .expect("image node object")
+        .remove("corner_radii");
+    validate("scene", &legacy);
+
+    // Negative radii are rejected by the shared corner_radii definition.
+    let mut negative = document.clone();
+    negative["nodes"]["image"]["corner_radii"]["bottom_left"] = json!(-1.0);
+    assert!(
+        validate_document("scene", &negative).is_err(),
+        "negative image corner radius must be rejected"
+    );
+
+    let project = fixture_project();
+    let project_document: Value =
+        serde_json::from_str(&project.to_json_pretty().expect("project JSON"))
+            .expect("project value");
+    validate("project", &project_document);
+    assert_eq!(
+        project_document["scene"]["nodes"]["image"]["corner_radii"]["top_right"],
+        10.0
+    );
+    let checkpoint = json!({
+        "schema": "ninocut.checkpoint/v1",
+        "id": "image-corner-checkpoint",
+        "label": "image corners",
+        "created": 1_766_000_000u64,
+        "snapshot": serde_json::to_value(scene.snapshot().expect("snapshot")).expect("snapshot"),
+    });
+    validate("checkpoint", &checkpoint);
+    assert_eq!(
+        checkpoint["snapshot"]["scene"]["nodes"]["image"]["corner_radii"]["top_left"],
+        18.0
+    );
+}
+
 fn without_key(document: &Value, key: &str) -> Value {
     let mut object = document
         .as_object()
@@ -191,6 +240,12 @@ fn fixture_scene() -> Scene {
             asset: asset_id("logo"),
             size: Vec2::new(256.0, 256.0),
             fit: ImageFit::Fill,
+            corner_radii: CornerRadii {
+                top_left: 18.0,
+                top_right: 10.0,
+                bottom_right: 4.0,
+                bottom_left: 0.0,
+            },
         },
     );
     image.parent = Some(node_id("layer"));

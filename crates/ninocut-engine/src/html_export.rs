@@ -234,7 +234,12 @@ fn write_node(
             }
             style.push("border-radius", "50%");
         }
-        NodeKind::Image { asset, fit, .. } => {
+        NodeKind::Image {
+            asset,
+            fit,
+            corner_radii,
+            ..
+        } => {
             attributes.push_str(&format!(
                 " data-asset-id=\"{}\"",
                 escape_html(asset.as_str())
@@ -243,6 +248,9 @@ fn write_node(
             style.push("background-size", image_fit_css(*fit));
             style.push("background-position", "center");
             style.push("background-repeat", "no-repeat");
+            if let Some(radius) = border_radius(*corner_radii) {
+                style.push("border-radius", &radius);
+            }
         }
         NodeKind::Text {
             content,

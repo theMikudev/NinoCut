@@ -8,11 +8,12 @@ use ninocut_core::{
     BlendMode, Color, FrameIndex, FrameRate, NodeId, PrecompId, Rect, Time, Transform, Vec2, Vec4,
 };
 use ninocut_render::display::{
-    Affine, DisplayList, FillRule as RenderFillRule, Gradient as RenderGradient,
-    GradientGeometry, GradientShape, GradientStop as RenderGradientStop, Layer, LayerEffect,
-    LayerMask, LayerMatte, LayerPluginEffect, MaskCombine, MaskShape as RenderMaskShape,
+    Affine, CornerRadii as RenderCornerRadii, DisplayList, FillRule as RenderFillRule,
+    Gradient as RenderGradient, GradientGeometry, GradientShape,
+    GradientStop as RenderGradientStop, Layer, LayerEffect, LayerMask, LayerMatte,
+    LayerPluginEffect, MaskCombine, MaskShape as RenderMaskShape,
     MatteMode as RenderMatteMode, Paint as RenderPaint, PathContour as RenderPathContour,
-    PathShape as RenderPathShape, RadialShape as RenderRadialShape, StrokeShape,
+    PathShape as RenderPathShape, RadialShape as RenderRadialShape, RoundedRectClip, StrokeShape,
 };
 use ninocut_render::{
     blur_reach_pixels, quantize_shadow_offset, Backend, Frame, PixelRect, PluginEffectHost,
@@ -1926,12 +1927,38 @@ fn visit(
                 );
             }
         }
-        NodeKind::Image { asset, fit, .. } => match assets.image_at(asset, time) {
+        NodeKind::Image {
+            asset,
+            fit,
+            corner_radii,
+            ..
+        } => match assets.image_at(asset, time) {
             Some(image) => {
                 warn_unsupported_stroke(&material, id, warnings);
                 let layer_bounds = fitted_bounds(local_bounds, image.width(), image.height(), *fit);
-                let mut layer = Layer::image(id.clone(), layer_bounds, std::sync::Arc::clone(image));
-                if *fit != ImageFit::Fill {
+                let rounded = !corner_radii.is_zero();
+                let mut layer = if rounded {
+                    // Native rounded corners clip the image in node-local
+                    // coordinates, so the clip follows rotations and scales
+                    // exactly and never needs an axis-aligned target clip.
+                    Layer::rounded_image(
+                        id.clone(),
+                        layer_bounds,
+                        std::sync::Arc::clone(image),
+                        RoundedRectClip {
+                            bounds: local_bounds,
+                            corner_radii: RenderCornerRadii {
+                                top_left: corner_radii.top_left,
+                                top_right: corner_radii.top_right,
+                                bottom_right: corner_radii.bottom_right,
+                                bottom_left: corner_radii.bottom_left,
+                            },
+                        },
+                    )
+                } else {
+                    Layer::image(id.clone(), layer_bounds, std::sync::Arc::clone(image))
+                };
+                if !rounded && *fit != ImageFit::Fill {
                     layer = layer.with_clip(world.transform_rect(local_bounds));
                     if world.m12.abs() > 1.0e-4 || world.m21.abs() > 1.0e-4 {
                         warning(
@@ -2467,8 +2494,12 @@ pub fn apply_animation_sample(node: &mut Node, sample: &AnimationSample) {
     }
     if let Some(AnimValue::Scalar { value }) = sample.get(&PropertyPath::CornerRadius) {
         if value.is_finite() {
-            if let NodeKind::Rect { corner_radii, .. } = &mut node.kind {
-                *corner_radii = CornerRadii::uniform(value.max(0.0));
+            match &mut node.kind {
+                NodeKind::Rect { corner_radii, .. }
+                | NodeKind::Image { corner_radii, .. } => {
+                    *corner_radii = CornerRadii::uniform(value.max(0.0));
+                }
+                _ => {}
             }
         }
     }
@@ -3792,6 +3823,7 @@ mod tests {
                 asset: asset_id.clone(),
                 size: Vec2::new(20.0, 20.0),
                 fit: ninocut_scene::ImageFit::Fill,
+                corner_radii: ninocut_scene::CornerRadii::uniform(0.0),
             },
         );
         scene.add_node(node).unwrap();
@@ -3814,6 +3846,7 @@ mod tests {
                 asset: asset.clone(),
                 size: Vec2::new(16.0, 16.0),
                 fit: ninocut_scene::ImageFit::Fill,
+                corner_radii: ninocut_scene::CornerRadii::uniform(0.0),
             },
         );
         scene.add_node(node).unwrap();
@@ -3954,6 +3987,7 @@ mod tests {
                 asset: asset.clone(),
                 size: Vec2::new(16.0, 16.0),
                 fit: ninocut_scene::ImageFit::Fill,
+                corner_radii: ninocut_scene::CornerRadii::uniform(0.0),
             },
         );
         node.transform.position = Vec3::new(8.0, 8.0, 0.0);
@@ -6460,6 +6494,7 @@ mod tests {
                     asset,
                     size: Vec2::new(66.0, 66.0),
                     fit: ImageFit::Fill,
+                    corner_radii: ninocut_scene::CornerRadii::uniform(0.0),
                 },
             );
             node.transform.position = Vec3::new(48.0, 48.0, 0.0);

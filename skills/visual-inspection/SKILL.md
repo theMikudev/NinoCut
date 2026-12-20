@@ -241,8 +241,8 @@ history mechanism; no separate history format exists.
 
 | Code | Trigger / behavior |
 | --- | --- |
-| `clip_approximated` | Axis-aligned approximation of a rotated clip: emitted for a precomposition instance with painted content whose world transform is rotated (isolation clip uses a conservative target-space AABB), for image nodes with `fit` other than `fill` (`cover` is the default, plus `contain`/`none`) when the image world transform is rotated, and for rotated video nodes (always clipped to the node box). Rotation is detected when `\|m12\| > 0.0001` or `\|m21\| > 0.0001`. Masks themselves (including rounded-rect image/group masks) transform with the full affine and are exact on CPU/GPU; rotating a group with a masked image still triggers this warning through the image's non-`fill` clip. Use `fit: fill` for rotated full-box images where aspect allows. Fails `--strict-warnings`. |
-| `approximated_corner_radii` | Rect `corner_radii` are non-uniform when `max - min > 0.0001`; the renderer approximates all four corners with the minimum radius and warns. Uniform radii (within `0.0001`) do not warn. In project JSON, omitted `corner_radii` fields default to 0, which can make radii non-uniform; specify all four values or use the CLI's uniform `corner_radius`. Use a path for truly different corners. Fails `--strict-warnings`. |
+| `clip_approximated` | Axis-aligned approximation of a rotated clip: emitted for a precomposition instance with painted content whose world transform is rotated (isolation clip uses a conservative target-space AABB), for image nodes with `fit` other than `fill` (`cover` is the default, plus `contain`/`none`) when the image world transform is rotated and no non-zero native `corner_radii` are set, and for rotated video nodes (always clipped to the node box). Rotation is detected when `\|m12\| > 0.0001` or `\|m21\| > 0.0001`. Masks themselves (including rounded-rect image/group masks) transform with the full affine and are exact on CPU/GPU. Image nodes with non-zero `corner_radii` clip in node-local rounded-rect space on CPU/GPU, including rotated nodes/groups, and do not emit this warning; `fit: fill` avoids the fit clip for unrounded rotated full-box images. Fails `--strict-warnings`. |
+| `approximated_corner_radii` | Rect `corner_radii` are non-uniform when `max - min > 0.0001`; the renderer approximates all four corners with the minimum radius and warns. Uniform radii (within `0.0001`) do not warn. In project JSON, omitted `corner_radii` fields default to 0, which can make radii non-uniform; specify all four values or use the CLI's uniform `corner_radius`. Image `corner_radii` are always exact for all four corners and never emit this warning. Use a path for truly different corners. Fails `--strict-warnings`. |
 | `unsupported_stroke_on_text` | Text node has `material.stroke` or `material.stroke_gradient`; the stroke is skipped deterministically on CPU and GPU. Fails `--strict-warnings`; build outlined lettering from path contours. |
 | `audio_clipping` | Prepared audio has at least one interleaved sample with normalized `abs >= 1.0` (for PCM16 source samples divided by 32768 this means `-32768`; `+32767` is `0.99997`), or timeline mixing clamped pre-clamp samples (`clipped_samples > 0`). With `--audio WAV` and no processing it reports full-scale/clipped samples already present in the supplied source soundtrack, not clipping introduced by NinoCut; `--normalize-audio`/`--mastering` can lower peaks below full scale but cannot undo distortion already in the source. Distinguish source, mix, and processing with `audio analyze`/`timeline audio`, summary `audio.analysis` (final), `audio.analysis_before` (pre-normalize/mastering when present), and timeline `audio.clipped_samples`/`audio.pre_clamp_peak`. Fails `--strict-warnings`. |
 | `missing_font`, `missing_glyph`, `text_truncated`, `text_error` | Text warnings: requested family missing/fallback, missing glyph in family, lines hidden by `max_lines` or box/canvas clipping, text layout/rasterization failure. |
@@ -273,11 +273,16 @@ history mechanism; no separate history format exists.
   `font_style`/`italic` field and always requests normal style (import an
   italic-only face with `font import` and select its family; system italic
   faces under regular families fall back with `missing_font`); image nodes
-  have no native `corner_radius` (use a node-local rect mask; rotated
-  non-`fill` images emit `clip_approximated` while mask geometry itself is
-  affine-exact); group masks clip composed children on CPU/GPU/partial dirty
-  renders with nested intersection; HE-AAC v2/PS encode/decode is unsupported
-  (HE-AAC v1 is AAC-LC core + SBR mono/stereo in ADTS/M4A/MP4).
+  support native `corner_radii` (CLI `--corner-radius` / alias
+  `--corner-radii` and per-corner flags) as an exact local rounded clip on
+  CPU/GPU incl. rotated nodes/groups, with all four radii exact and no
+  `clip_approximated` when radii are set (hard clip only: no border,
+  background fill, or feather; image strokes remain unsupported; zero-radius
+  rotated non-`fill` images still emit `clip_approximated` while mask
+  geometry itself is affine-exact); group masks clip composed children on
+  CPU/GPU/partial dirty renders with nested intersection; HE-AAC v2/PS
+  encode/decode is unsupported (HE-AAC v1 is AAC-LC core + SBR mono/stereo in
+  ADTS/M4A/MP4).
 - `session list --json` skips stale/unavailable discovery entries quietly and
   reports `skipped` and `unavailable` payload entries; human mode prints the
   warnings on stderr.

@@ -54,6 +54,7 @@ fn sample_scene() -> Scene {
             asset: logo_asset,
             size: Vec2::new(64.0, 64.0),
             fit: ImageFit::Cover,
+            corner_radii: CornerRadii::uniform(0.0),
         },
     );
     logo.parent = Some(card_id.clone());

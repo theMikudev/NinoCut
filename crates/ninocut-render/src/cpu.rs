@@ -42,9 +42,9 @@ use std::sync::Arc;
 use ninocut_core::{BlendMode, Color, Rect, Transform, Vec2};
 
 use crate::display::{
-    Affine, DisplayList, FillRule, Gradient, GradientShape, GradientStop, Layer, LayerContent,
-    LayerEffect, LayerMask, LayerPluginEffect, MaskCombine, MaskShape, MatteMode, Paint,
-    PathShape, StrokeShape,
+    Affine, CornerRadii, DisplayList, FillRule, Gradient, GradientShape, GradientStop, Layer,
+    LayerContent, LayerEffect, LayerMask, LayerPluginEffect, MaskCombine, MaskShape, MatteMode,
+    Paint, PathShape, RoundedRectClip, StrokeShape,
 };
 use crate::{
     plugin_effect_padding_pixels, Frame, PixelRect, PluginEffectContext, PluginEffectHost,
@@ -308,7 +308,6 @@ fn subtree_has_effects(layer: &Layer) -> bool {
 
 fn raw_content_bounds(layer: &Layer, target_w: u32, target_h: u32) -> LayerBounds {
     let target = PixelRect::full(target_w, target_h);
-    let bounds = layer.bounds;
     match &layer.content {
         LayerContent::PathFill { .. } => {
             return path_content_bounds(layer, PathPaint::Fill, target);
@@ -319,6 +318,9 @@ fn raw_content_bounds(layer: &Layer, target_w: u32, target_h: u32) -> LayerBound
         LayerContent::Group(_) => return LayerBounds::FullTarget,
         _ => {}
     }
+    let Some(bounds) = content_local_bounds(layer) else {
+        return LayerBounds::Empty;
+    };
     if !rect_is_finite(bounds) || bounds.width <= 0.0 || bounds.height <= 0.0 {
         return LayerBounds::Empty;
     }
@@ -334,7 +336,7 @@ fn raw_content_bounds(layer: &Layer, target_w: u32, target_h: u32) -> LayerBound
         LayerContent::Solid(_)
         | LayerContent::RoundedRect { .. }
         | LayerContent::Ellipse { .. }
-        | LayerContent::Image(_)
+        | LayerContent::Image { .. }
         | LayerContent::Gradient(_) => {}
         LayerContent::PathFill { .. }
         | LayerContent::PathStroke { .. }
@@ -344,6 +346,34 @@ fn raw_content_bounds(layer: &Layer, target_w: u32, target_h: u32) -> LayerBound
     match coverage_pixel_bounds_in_target(target_aabb, target_w, target_h) {
         Some(rect) => LayerBounds::Bounded(rect),
         None => LayerBounds::Empty,
+    }
+}
+
+/// Local-space bounds that can receive painted content. Image layers clipped
+/// to a rounded rectangle use the intersection of the fitted image bounds and
+/// the clip bounds so bounded effects and scratch regions match the visible
+/// content.
+fn content_local_bounds(layer: &Layer) -> Option<Rect> {
+    match &layer.content {
+        LayerContent::Image {
+            clip: Some(clip), ..
+        } => intersect_rect(layer.bounds, clip.bounds),
+        _ => Some(layer.bounds),
+    }
+}
+
+fn intersect_rect(a: Rect, b: Rect) -> Option<Rect> {
+    if !rect_is_finite(a) || !rect_is_finite(b) {
+        return None;
+    }
+    let left = a.left().max(b.left());
+    let right = a.right().min(b.right());
+    let top = a.top().max(b.top());
+    let bottom = a.bottom().min(b.bottom());
+    if left < right && top < bottom {
+        Some(Rect::new(left, top, right - left, bottom - top))
+    } else {
+        None
     }
 }
 
@@ -825,7 +855,13 @@ fn paint_content(layer: &Layer, canvas: &mut Canvas, opacity: f32) {
     };
 
     let image = match &layer.content {
-        LayerContent::Image(frame) => Some(LinearImage::from_frame(frame)),
+        LayerContent::Image { frame, .. } => Some(LinearImage::from_frame(frame)),
+        _ => None,
+    };
+    let image_clip = match &layer.content {
+        LayerContent::Image {
+            clip: Some(clip), ..
+        } => Some(*clip),
         _ => None,
     };
     let gradient = match &layer.content {
@@ -873,7 +909,7 @@ fn paint_content(layer: &Layer, canvas: &mut Canvas, opacity: f32) {
             let _ = gradient;
             (Color::WHITE, shape)
         }
-        LayerContent::Image(_) => (Color::WHITE, Shape::RoundedRect { radius: 0.0 }),
+        LayerContent::Image { .. } => (Color::WHITE, Shape::RoundedRect { radius: 0.0 }),
         LayerContent::Gradient(gradient) => (
             Color::WHITE,
             match gradient.shape {
@@ -911,7 +947,12 @@ fn paint_content(layer: &Layer, canvas: &mut Canvas, opacity: f32) {
             }
 
             let (local_x, local_y) = placement.target_to_local(center_x, center_y);
-            let coverage = shape_coverage(local_x, local_y, bounds, shape);
+            let mut coverage = shape_coverage(local_x, local_y, bounds, shape);
+            if coverage > 0.0 {
+                if let Some(clip) = image_clip {
+                    coverage = coverage.min(rounded_rect_clip_coverage(local_x, local_y, clip));
+                }
+            }
             if !(coverage > 0.0) {
                 continue;
             }
@@ -1537,6 +1578,50 @@ fn pixel_bounds(bounds: Rect, region: PixelRect) -> Option<(u32, u32, u32, u32)>
         return None;
     }
     Some((start_x, start_y, end_x, end_y))
+}
+
+fn rounded_rect_clip_coverage(x: f32, y: f32, clip: RoundedRectClip) -> f32 {
+    coverage_from_distance(
+        rounded_rect_clip_distance(x, y, clip.bounds, clip.corner_radii),
+        0.0,
+    )
+}
+
+/// Signed distance to a rounded rectangle with independent corner radii in
+/// CSS order (top-left, top-right, bottom-right, bottom-left). Matches the
+/// WGSL `rounded_box_radii_distance` used by the GPU paint shader.
+fn rounded_rect_clip_distance(x: f32, y: f32, bounds: Rect, radii: CornerRadii) -> f32 {
+    let half_width = bounds.width * 0.5;
+    let half_height = bounds.height * 0.5;
+    if !(half_width > 0.0) || !(half_height > 0.0) {
+        return f32::INFINITY;
+    }
+    let center_x = bounds.x + half_width;
+    let center_y = bounds.y + half_height;
+    let px = x - center_x;
+    let py = y - center_y;
+    let max_radius = half_width.min(half_height);
+    let requested = if px >= 0.0 {
+        if py >= 0.0 {
+            radii.bottom_right
+        } else {
+            radii.top_right
+        }
+    } else if py >= 0.0 {
+        radii.bottom_left
+    } else {
+        radii.top_left
+    };
+    let radius = if requested.is_finite() {
+        requested.clamp(0.0, max_radius)
+    } else {
+        0.0
+    };
+    let qx = px.abs() - (half_width - radius);
+    let qy = py.abs() - (half_height - radius);
+    let outside_x = qx.max(0.0);
+    let outside_y = qy.max(0.0);
+    (outside_x * outside_x + outside_y * outside_y).sqrt() + qx.max(qy).min(0.0) - radius
 }
 
 fn rounded_distance(x: f32, y: f32, bounds: Rect, radius: f32) -> f32 {

@@ -356,8 +356,8 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
   `style.letter_spacing`, `opacity`, and `transform.*`; use `node bounds
   --frame` to see measured bounds when auto-sizing.
 - **Animated shapes/media**: `size` animates rect/image/video/html dimensions and
-  ellipse radii (`size/2`); `corner_radius` animates uniform rect radii; use
-  `node show --frame` to confirm effective properties.
+  ellipse radii (`size/2`); `corner_radius` animates uniform rect or image
+  radii; use `node show --frame` to confirm effective properties.
 - **Masks/gradients/effects**: animate with generic names documented in ADR
   0013, e.g. `generic.scalar:mask.focus.opacity`,
   `generic.bool:mask.focus.enabled`, `generic.scalar:gradient.angle`,
@@ -400,9 +400,13 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
   `missing_font`). Import an italic-only face with `font import` (for example
   `InstrumentSerif-Italic.ttf`) so its family contains only that face, then
   select that imported family.
-- **No native image `corner_radius`:** image nodes have no corner-radius
-  property; use a node-local rect mask with `corner_radius` to round them.
-  Masks are affine-exact on CPU/GPU, but rotated non-`fill` image nodes emit
+- **Image `corner_radius` is a hard native clip:** image nodes support
+  `corner_radii` (uniform `corner_radius` / per-corner values) clipped in
+  node-local rounded-rect space on CPU/GPU, including rotated nodes/groups and
+  all four radii, without needing a rect mask or `clip_approximated`. It
+  clips image content only: no border, background fill, or feather (image
+  strokes remain unsupported; use a mask for feather or non-rect shapes).
+  Rotated non-`fill` image nodes with zero radii still emit
   `clip_approximated` (`fit: fill` avoids the fit clip when aspect allows).
 - **No 2D shape/text warp, deformation, or path-command morphing:** path
   `commands` and shapes are static geometry; text supports typed style/size

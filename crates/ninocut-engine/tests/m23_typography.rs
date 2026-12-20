@@ -860,6 +860,7 @@ fn apply_animation_sample_covers_typed_paths_and_generic_compatibility() {
             asset: asset_id("a.png"),
             size: Vec2::ONE,
             fit: ImageFit::Cover,
+            corner_radii: CornerRadii::uniform(0.0),
         },
     );
     let mut video = Node::new(node_id("video"), NodeKind::video(asset_id("v.mp4"), Vec2::ONE));

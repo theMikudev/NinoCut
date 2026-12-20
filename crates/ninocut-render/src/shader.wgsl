@@ -24,6 +24,8 @@ struct ShaderUniform {
     flags_u2: vec4<u32>,
     flags_u3: vec4<u32>,
     flags_u4: vec4<u32>,
+    local_clip: vec4<f32>,
+    local_clip_radii: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: ShaderUniform;
@@ -115,6 +117,33 @@ fn rounded_box_distance(point: vec2<f32>, half_size: vec2<f32>, requested_radius
         return pos_inf();
     }
     let radius = clamp(requested_radius, 0.0, min(half_size.x, half_size.y));
+    let q = abs(point) - half_size + vec2<f32>(radius, radius);
+    let outside = max(q, vec2<f32>(0.0));
+    return length(outside) + min(max(q.x, q.y), 0.0) - radius;
+}
+
+fn rounded_box_radii_distance(
+    point: vec2<f32>,
+    half_size: vec2<f32>,
+    radii: vec4<f32>,
+) -> f32 {
+    if (!(half_size.x > 0.0) || !(half_size.y > 0.0)) {
+        return pos_inf();
+    }
+    var requested = radii.x;
+    if (point.x >= 0.0) {
+        if (point.y >= 0.0) {
+            requested = radii.z;
+        } else {
+            requested = radii.y;
+        }
+    } else if (point.y >= 0.0) {
+        requested = radii.w;
+    }
+    var radius = 0.0;
+    if (is_finite_f32(requested)) {
+        radius = clamp(requested, 0.0, min(half_size.x, half_size.y));
+    }
     let q = abs(point) - half_size + vec2<f32>(radius, radius);
     let outside = max(q, vec2<f32>(0.0));
     return length(outside) + min(max(q.x, q.y), 0.0) - radius;
@@ -437,6 +466,13 @@ fn fs_paint(frag: FragmentIn) -> @location(0) vec4<f32> {
         } else {
             coverage = path_stroke_coverage(local.x, local.y, stroke, u.flags_u3.x);
         }
+    }
+    if (u.flags_u4.y != 0u) {
+        let half_size = u.local_clip.zw * 0.5;
+        let point = local - vec2<f32>(u.local_clip.x, u.local_clip.y) - half_size;
+        let distance = rounded_box_radii_distance(point, half_size, u.local_clip_radii);
+        let clip_coverage = coverage_from_distance(distance, 0.0);
+        coverage = min(coverage, clip_coverage);
     }
     if (!(coverage > 0.0)) {
         return dst;

@@ -100,6 +100,8 @@ struct ShaderUniform {
     flags_u2: [u32; 4],
     flags_u3: [u32; 4],
     flags_u4: [u32; 4],
+    local_clip: [f32; 4],
+    local_clip_radii: [f32; 4],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1156,6 +1158,7 @@ impl<'a, 'p> RenderState<'a, 'p> {
         let mut paint_kind = PAINT_SOLID;
         let mut gradient: Option<&Gradient> = None;
         let mut image_frame: Option<&std::sync::Arc<Frame>> = None;
+        let mut image_clip = None;
         match &layer.content {
             LayerContent::Solid(fill) => {
                 color = sanitize_color(*fill);
@@ -1216,9 +1219,10 @@ impl<'a, 'p> RenderState<'a, 'p> {
                 paint_kind = PAINT_GRADIENT;
                 gradient = Some(layer_gradient);
             }
-            LayerContent::Image(frame) => {
+            LayerContent::Image { frame, clip } => {
                 paint_kind = PAINT_IMAGE;
                 image_frame = Some(frame);
+                image_clip = *clip;
             }
             LayerContent::PathFill { .. }
             | LayerContent::PathStroke { .. }
@@ -1239,6 +1243,21 @@ impl<'a, 'p> RenderState<'a, 'p> {
             shape_kind,
             paint_kind,
         );
+        if let Some(clip) = image_clip {
+            uniform.local_clip = [
+                clip.bounds.x,
+                clip.bounds.y,
+                clip.bounds.width,
+                clip.bounds.height,
+            ];
+            uniform.local_clip_radii = [
+                clip.corner_radii.top_left,
+                clip.corner_radii.top_right,
+                clip.corner_radii.bottom_right,
+                clip.corner_radii.bottom_left,
+            ];
+            uniform.flags_u4[1] = 1;
+        }
 
         let mut data_texture = None;
         if let Some(layer_gradient) = gradient {
@@ -2268,7 +2287,6 @@ fn subtree_has_effects(layer: &Layer) -> bool {
 
 fn raw_content_bounds(layer: &Layer, target_w: u32, target_h: u32) -> LayerBounds {
     let target = PixelRect::full(target_w, target_h);
-    let bounds = layer.bounds;
     match &layer.content {
         LayerContent::PathFill { .. } => {
             return path_content_bounds(layer, None, target);
@@ -2279,6 +2297,9 @@ fn raw_content_bounds(layer: &Layer, target_w: u32, target_h: u32) -> LayerBound
         LayerContent::Group(_) => return LayerBounds::FullTarget,
         _ => {}
     }
+    let Some(bounds) = content_local_bounds(layer) else {
+        return LayerBounds::Empty;
+    };
     if !rect_is_finite(bounds) || bounds.width <= 0.0 || bounds.height <= 0.0 {
         return LayerBounds::Empty;
     }
@@ -2294,7 +2315,7 @@ fn raw_content_bounds(layer: &Layer, target_w: u32, target_h: u32) -> LayerBound
         LayerContent::Solid(_)
         | LayerContent::RoundedRect { .. }
         | LayerContent::Ellipse { .. }
-        | LayerContent::Image(_)
+        | LayerContent::Image { .. }
         | LayerContent::Gradient(_) => {}
         LayerContent::PathFill { .. }
         | LayerContent::PathStroke { .. }
@@ -2304,6 +2325,34 @@ fn raw_content_bounds(layer: &Layer, target_w: u32, target_h: u32) -> LayerBound
     match coverage_pixel_bounds_in_target(target_aabb, target_w, target_h) {
         Some(rect) => LayerBounds::Bounded(rect),
         None => LayerBounds::Empty,
+    }
+}
+
+/// Local-space bounds that can receive painted content. Image layers clipped
+/// to a rounded rectangle use the intersection of the fitted image bounds and
+/// the clip bounds so bounded effects and scratch regions match the visible
+/// content.
+fn content_local_bounds(layer: &Layer) -> Option<Rect> {
+    match &layer.content {
+        LayerContent::Image {
+            clip: Some(clip), ..
+        } => intersect_local_rect(layer.bounds, clip.bounds),
+        _ => Some(layer.bounds),
+    }
+}
+
+fn intersect_local_rect(a: Rect, b: Rect) -> Option<Rect> {
+    if !rect_is_finite(a) || !rect_is_finite(b) {
+        return None;
+    }
+    let left = a.left().max(b.left());
+    let right = a.right().min(b.right());
+    let top = a.top().max(b.top());
+    let bottom = a.bottom().min(b.bottom());
+    if left < right && top < bottom {
+        Some(Rect::new(left, top, right - left, bottom - top))
+    } else {
+        None
     }
 }
 
@@ -2648,7 +2697,7 @@ mod tests {
 
     #[test]
     fn uniform_matches_the_wgsl_layout() {
-        assert_eq!(std::mem::size_of::<ShaderUniform>(), 272);
+        assert_eq!(std::mem::size_of::<ShaderUniform>(), 304);
         assert_eq!(box_radius_gpu(0.0), 0);
         assert_eq!(box_radius_gpu(f32::NAN), 0);
         assert_eq!(box_radius_gpu(1.0e30), 64);

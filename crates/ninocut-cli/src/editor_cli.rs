@@ -96,23 +96,28 @@ pub struct NodeEditArgs {
     #[arg(long)]
     pub clear_size: bool,
 
-    /// Uniform rect corner radius in pixels.
-    #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
+    /// Uniform rect or image corner radius in pixels (alias: --corner-radii).
+    #[arg(
+        long,
+        visible_alias = "corner-radii",
+        value_name = "PIXELS",
+        allow_hyphen_values = true
+    )]
     pub corner_radius: Option<f32>,
 
-    /// Rect top-left corner radius.
+    /// Rect or image top-left corner radius.
     #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
     pub corner_top_left: Option<f32>,
 
-    /// Rect top-right corner radius.
+    /// Rect or image top-right corner radius.
     #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
     pub corner_top_right: Option<f32>,
 
-    /// Rect bottom-right corner radius.
+    /// Rect or image bottom-right corner radius.
     #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
     pub corner_bottom_right: Option<f32>,
 
-    /// Rect bottom-left corner radius.
+    /// Rect or image bottom-left corner radius.
     #[arg(long, value_name = "PIXELS", allow_hyphen_values = true)]
     pub corner_bottom_left: Option<f32>,
 
