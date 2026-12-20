@@ -39,10 +39,10 @@ and render again.
 `asset import SOURCE --id ID` copies media into `<project>/assets/` atomically;
 SOURCE must stay inside the session folder. Supported extensions: `png`,
 `gif`, `webp`, `jpg`, `jpeg`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`,
-`mp3`, `flac`, `ogg`, `opus`. PNG/JPEG/AVIF and single-frame GIF/WebP are still
+`mp3`, `flac`, `ogg`, `oga`, `opus`. PNG/JPEG/AVIF and single-frame GIF/WebP are still
 images; multi-frame GIF/WebP store all frames/delays/loop metadata and animate
 deterministically on image nodes (playhead time) and timeline image clips
-(clip source time); finite loops hold the last frame. MP3/FLAC/Ogg Opus/Vorbis
+(clip source time); finite loops hold the last frame. MP3/FLAC/Ogg Opus/Vorbis/FLAC
 are audio assets for timeline mixing and `audio analyze`. Use
 `asset list`, `asset info`, `asset remove [--delete-file] [--force]`, `asset
 relink`. Other extensions fail `invalid_argument` and `project validate`
@@ -85,7 +85,9 @@ ninocut codec probe .\sound.ogg --session-id <ID> --json
 ninocut codec jpeg .\frame.png .\frame.jpg --quality 85 --session-id <ID> --json
 ninocut codec ogg .\sound.wav .\sound.ogg --quality 80 --session-id <ID> --json
 ninocut codec ogg .\sound.wav .\sound-vorbis.ogg --codec vorbis --quality 80 --session-id <ID> --json
+ninocut codec ogg .\sound.wav .\sound-flac.ogg --codec flac --session-id <ID> --json
 ninocut codec ogg .\sound.ogg .\sound.wav --session-id <ID> --json
+ninocut codec ogg .\sound-flac.ogg .\sound-flac.wav --session-id <ID> --json
 ninocut codec mp3 .\sound.wav .\sound.mp3 --mode cbr --bitrate 192 --session-id <ID> --json
 ninocut codec mp3 .\sound.wav .\sound-vbr.mp3 --mode vbr --quality 4 --session-id <ID> --json
 ninocut codec flac .\sound.wav .\sound.flac --session-id <ID> --json
@@ -109,14 +111,15 @@ ninocut codec frames .\out.mov .\frames-out --session-id <ID> --json
 ```
 
 `codec convert` handles one file at a time: images PNG/JPEG/WebP/AVIF/GIF (first frame) -> PNG/JPEG/WebP/AVIF; audio WAV/MP3/FLAC (including extended 8/16/24/32-bit)/
-Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4 -> WAV/MP3/FLAC/Ogg (Opus or Vorbis via
-`--codec`)/HE-AAC `.aac`/`.m4a`. Defaults JPEG 85, Ogg 80, MP3 192, HE-AAC 96;
+Ogg Opus/Vorbis/FLAC/HE-AAC ADTS/M4A/MP4 -> WAV/MP3/FLAC/Ogg (Opus, Vorbis, or
+FLAC via `--codec`; FLAC `.ogg`/`.oga`)/HE-AAC `.aac`/`.m4a`. Defaults JPEG 85, Ogg 80, MP3 192, HE-AAC 96;
 `--quality` only JPEG/Ogg targets, `--bitrate` only MP3/HE-AAC targets,
 `--codec` only Ogg targets; inapplicable flags/pairs fail typed with no
 partial output. Hardware codec framework probe reports `available:false` in CI
 (deterministic, no system deps, no fake support; optional H.264/HEVC dispatch
-falls back byte-identically to software); Ogg Opus/Vorbis encode supported
-(Vorbis mono/stereo; decode 1-8 ch), Ogg WAV decode supports `--stream INDEX`
+falls back byte-identically to software); Ogg Opus/Vorbis/FLAC encode supported
+(Vorbis mono/stereo; FLAC deterministic mapping version 1.0 lossless
+8/16/24/32-bit 1-8 ch 8-192 kHz; decode 1-8 ch), Ogg WAV decode supports `--stream INDEX`
 or `--serial U32`, MP3 supports CBR/VBR with gapless LAME trim, FLAC supports
 extended 8/16/24/32-bit formats, HE-AAC is v1 ADTS/M4A/MP4 (no gapless edit-list trim), and `codec frames` decodes all new video
 containers and all animated GIF/WebP frames.
@@ -263,9 +266,9 @@ ninocut timeline info --session-id <ID> --json
   clamped ±1; speed ≠ 1 is skipped with `timeline_audio_speed` warning.
 - `timeline audio` reports asset availability, track/clip warnings, mix
   peak/RMS/integrated LUFS/clipping. `audio analyze <FILE>` accepts WAV, MP3,
-  FLAC, Ogg Opus/Vorbis, and decoded audio streams from MP4/AVI/WebM/Matroska
+  FLAC, Ogg Opus/Vorbis/FLAC, and decoded audio streams from MP4/AVI/WebM/Matroska
   containers and reports sample rate/channels/duration/peak/RMS/LUFS/clipping.
-  Ogg Opus/Vorbis audio assets (`.ogg`/`.opus`) can be imported and mixed like
+  Ogg Opus/Vorbis/FLAC audio assets (`.ogg`/`.opus`) can be imported and mixed like
   WAV.
 
 ## 5. Validate, inspect, and contact sheet

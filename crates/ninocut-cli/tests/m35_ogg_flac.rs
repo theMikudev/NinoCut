@@ -331,21 +331,23 @@ fn codec_ogg_flac_encode_probe_decode_convert_and_capabilities() {
     assert_eq!(converted_24["output_format"], "ogg-flac");
     assert_eq!(converted_24["bits_per_sample"], 24);
     assert_eq!(converted_24["frames"], 1_000);
-    let converted_24_flac = root.join("converted24.flac");
+    let converted_24_flac_path = root.join("converted24.flac");
     let converted_24_flac = ok(
         &session,
         &[
             "codec",
             "convert",
             &path_str(&converted_24_oga),
-            &path_str(&converted_24_flac),
+            &path_str(&converted_24_flac_path),
         ],
     );
     assert_eq!(converted_24_flac["input_format"], "ogg-flac");
     assert_eq!(converted_24_flac["output_format"], "flac");
     assert_eq!(converted_24_flac["bits_per_sample"], 24);
-    let roundtrip24 =
-        ninocut_codec::decode_flac_extended(&std::fs::read(&converted_24_flac).unwrap()).unwrap();
+    let roundtrip24 = ninocut_codec::decode_flac_extended(
+        &std::fs::read(&converted_24_flac_path).unwrap(),
+    )
+    .unwrap();
     assert_eq!(roundtrip24, flac24);
 
     // Strict extension and malformed-input errors.
@@ -531,6 +533,21 @@ fn audio_analyze_master_and_timeline_accept_ogg_flac() {
         ],
     );
     assert_eq!(imported["kind"], "audio_ogg");
+    let oga = root.join("tone.oga");
+    std::fs::copy(&ogg, &oga).expect("copy oga");
+    let imported_oga = ok(
+        &session,
+        &[
+            "asset",
+            "import",
+            &path_str(&oga),
+            "--id",
+            "flac_tone_oga",
+            "--filename",
+            "tone.oga",
+        ],
+    );
+    assert_eq!(imported_oga["kind"], "audio_ogg");
     ok(&session, &["timeline", "create", "--duration", "0.25"]);
     ok(
         &session,

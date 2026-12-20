@@ -297,12 +297,12 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
 ## Media and codec facts (M24-M26)
 
 - Asset extensions: `png`, `gif`, `webp`, `jpg`, `jpeg`, `avif`, `glb`, `gltf`,
-  `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`, `ogg`, `opus`. PNG/JPEG and
+  `mp4`, `webm`, `avi`, `wav`, `mp3`, `flac`, `ogg`, `oga`, `opus`. PNG/JPEG and
   single-frame GIF/WebP are still; multi-frame GIF/WebP store all
   frames/delays/loop metadata, select frames deterministically at playhead
   time (image nodes) or clip source time (timeline image clips), hold the last
   frame after finite loops, and include frames/timing in the asset cache hash.
-  MP3/FLAC/Ogg Opus/Vorbis are audio assets for timeline mixing and `audio
+  MP3/FLAC/Ogg Opus/Vorbis/FLAC are audio assets for timeline mixing and `audio
   analyze`.
 - Render formats: `.mp4` (H.264/AAC or PCM), `.png` (one frame), `.jpg`/
   `.jpeg` (one JPEG still frame, silent; `--video-quality` controls JPEG
@@ -324,8 +324,10 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
   frames via `codec frames`; JPEG decodes CMYK/YCCK/L12/L16; VP8/AV1/HEVC/
   ProRes/Ogg Theora encode PNG sequences (`codec vp8|av1|hevc|prores|theora`)
   and decode via `codec frames`; Ogg Opus encode 48 kHz 1-8ch, Vorbis encode
-  mono/stereo 8-192 kHz, Vorbis decode 1-8ch (multiplexed CLI decode selects
-  first logical stream); HE-AAC v1 ADTS/M4A/MP4 (`codec heaac`, `--bitrate` 8..=192
+  mono/stereo 8-192 kHz, Ogg FLAC mapping version 1.0 lossless 8/16/24/32-bit
+  1-8ch 8-192 kHz (`--codec flac`, `.ogg`/`.oga`, deterministic), Vorbis/FLAC
+  decode 1-8ch (multiplexed CLI decode selects first logical stream; FLAC
+  decode preserves PCM bit depth); HE-AAC v1 ADTS/M4A/MP4 (`codec heaac`, `--bitrate` 8..=192
   default 96; no gapless edit-list trim); MP3 CBR/VBR with gapless LAME trim; FLAC extended 8/16/24/32-bit
   1-8ch 8-192 kHz. Codec CLI: `codec capabilities` and `codec hardware`
   (global; hardware reports available:false, no fake acceleration),

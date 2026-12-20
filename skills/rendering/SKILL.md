@@ -291,8 +291,8 @@ high-bitrate. A 1080p60 10-second final render can be on the order of
 - Render reports audio analysis/clipping warnings. Evaluate mixes first with
   `timeline audio --session-id <ID> --json` (peak/RMS/integrated LUFS/clipping
   and track/clip warnings). Audio assets may be WAV, MP3, FLAC (legacy or
-  extended), or Ogg Opus/Vorbis; `audio analyze <FILE>` accepts WAV/MP3/FLAC/
-  Ogg Opus/Vorbis/HE-AAC ADTS/M4A/MP4 and decoded audio from MP4/AVI/WebM/Matroska.
+  extended), or Ogg Opus/Vorbis/FLAC; `audio analyze <FILE>` accepts WAV/MP3/FLAC/
+  Ogg Opus/Vorbis/FLAC/HE-AAC ADTS/M4A/MP4 and decoded audio from MP4/AVI/WebM/Matroska.
 - Without `--mastering`, `--normalize-audio --target-lufs -14` is the unchanged
   deterministic **linear scalar gain + peak ceiling** path (ceiling fixed at
   -1 dBFS): computes scalar gain to target, caps it so peak stays <= ceiling,
@@ -529,6 +529,8 @@ ninocut codec theora .\frames .\out.ogv --fps 30 --quality 80 --session-id <ID> 
 ninocut codec heaac .\sound.wav .\sound.aac --bitrate 96 --session-id <ID> --json
 ninocut codec ogg .\sound.wav .\sound.ogg --quality 80 --session-id <ID> --json
 ninocut codec ogg .\sound.wav .\sound-vorbis.ogg --codec vorbis --quality 80 --session-id <ID> --json
+ninocut codec ogg .\sound.wav .\sound-flac.ogg --codec flac --session-id <ID> --json
+ninocut codec ogg .\sound-flac.ogg .\sound-flac.wav --session-id <ID> --json
 ninocut codec mp3 .\sound.wav .\sound-vbr.mp3 --mode vbr --quality 4 --session-id <ID> --json
 ninocut codec flac .\sound.wav .\sound.flac --session-id <ID> --json
 ninocut codec jpeg .\frame.png .\frame.jpg --quality 85 --session-id <ID> --json
@@ -571,12 +573,15 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   `codec frames <in.ts> <out-dir> [--audio WAV]`, `codec probe` format
   `mpegts`, and `codec convert` audio extraction; deterministic/bounded with
   typed decode/unsupported errors; .m2ts 192-byte packets unsupported.
-- `codec ogg <in> <out> [--quality 1..=100 default 80] [--codec opus|vorbis default opus]`:
-  WAV -> Ogg Opus (48 kHz 1-8ch; mono/stereo 24-96/32-160 kbps mapping) or
-  Ogg Vorbis (mono/stereo 8-192 kHz; `--codec vorbis`); Ogg Opus/Vorbis -> WAV
-  (1-8ch decode, gapless; multiplexed CLI WAV decode selects first stream in
-  BOS order by default or 0-based `--stream INDEX` / `--serial U32`, mutually
-  exclusive, payload `stream_count`). Unknown Ogg codecs typed `unsupported`.
+- `codec ogg <in> <out> [--quality 1..=100 default 80] [--codec opus|vorbis|flac default opus]`:
+  WAV -> Ogg Opus (48 kHz 1-8ch; mono/stereo 24-96/32-160 kbps mapping), Ogg
+  Vorbis (mono/stereo 8-192 kHz; `--codec vorbis`), or Ogg FLAC mapping
+  version 1.0 (lossless 8/16/24/32-bit, 1-8ch 8-192 kHz; `--codec flac`,
+  `.ogg`/`.oga`, `--quality` ignored); Ogg Opus/Vorbis/FLAC -> WAV (1-8ch
+  decode, gapless; FLAC WAV preserves PCM bit depth; multiplexed CLI WAV
+  decode selects first stream in BOS order by default or 0-based `--stream
+  INDEX` / `--serial U32`, mutually exclusive, payload `stream_count`).
+  Unknown Ogg codecs typed `unsupported`.
 - `codec mp3 <in> <out> [--mode cbr|vbr default cbr] [--bitrate KBPS 32..=320 default 192] [--quality 0..=9 default 4 VBR, 0 best/9 smallest]`:
   WAV <-> MP3; explicit `--bitrate` with VBR or `--quality` with CBR fails
   typed `invalid_argument`; LAME gapless trim for CBR and VBR (exact
@@ -595,12 +600,12 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
 - `codec gif <input-dir> <output.gif> [--fps RATE default 30] [--once]`:
   PNG sequence -> animated GIF (default infinite loop; `--once` plays once;
   alpha threshold 128, quantized palette).
-- `codec convert <in> <out> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis]`:
+- `codec convert <in> <out> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis|flac]`:
   image inputs PNG/JPEG/WebP/GIF (first frame)/BMP/TGA/ICO/TIFF/OpenEXR/HDR (.hdr/.pic)/ICNS/AVIF -> PNG/JPEG/WebP/
   BMP/TGA/ICO/TIFF/OpenEXR/HDR (`.hdr`/`.pic`)/ICNS (`.icns`)/AVIF (`.avif`, quality 1..=100 default 80);
-  audio inputs WAV/MP3/FLAC (including extended)/AIFF/AIFC/Ogg Opus/Vorbis/
-  HE-AAC ADTS/M4A/MP4 -> WAV/MP3/FLAC/AIFF/AIFC/Ogg (Opus or Vorbis via
-  `--codec`)/HE-AAC `.aac`/`.m4a`. AIFF/AIFC PCM supports 8/16/24/32-bit
+  audio inputs WAV/MP3/FLAC (including extended)/AIFF/AIFC/Ogg Opus/Vorbis/FLAC/
+  HE-AAC ADTS/M4A/MP4 -> WAV/MP3/FLAC/AIFF/AIFC/Ogg (Opus, Vorbis, or FLAC via
+  `--codec`; FLAC `.ogg`/`.oga`)/HE-AAC `.aac`/`.m4a`. AIFF/AIFC PCM supports 8/16/24/32-bit
   1-8ch 8-192 kHz (`NONE`/`sowt`); BMP decodes uncompressed 8/16/24/32-bit
   and encodes deterministic 32-bit BGRA; TGA decodes uncompressed/RLE
   true-color 24/32-bit, 8-bit grayscale, and 8-bit color-mapped with all four
@@ -621,7 +626,7 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   single PNG-bearing entry for square sides 16..=1024 (alpha preserved). Defaults: JPEG 85, Ogg 80, MP3 192,
   HE-AAC 96. `--quality` only JPEG/Ogg; `--bitrate` only MP3/HE-AAC `.aac`/`.m4a`;
   `--codec` only Ogg; inapplicable flags fail typed; payload labels include
-  `aac-he`, `aiff`, `aifc`, `bmp`, `tga`, `ico`, `tiff`, `exr`, `hdr`, `icns`, `ogg-vorbis`, `ogg-opus`.
+  `aac-he`, `aiff`, `aifc`, `bmp`, `tga`, `ico`, `tiff`, `exr`, `hdr`, `icns`, `ogg-vorbis`, `ogg-opus`, `ogg-flac`.
 - `codec probe` recognizes PNG/PNG-sequence/GIF/WebP/JPEG/BMP/TGA/ICO/TIFF/EXR/HDR/ICNS/AVIF/WAV/AVI/MP4/MP3/
   FLAC/AAC-ADTS/Ogg/Ogg Theora/WebM/Matroska/IVF-VP8/IVF-AV1/HEVC/ProRes and
   adds `info` (container, dimensions, frame rate/count, duration,
@@ -639,7 +644,7 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   frames plus input and PNG output buffers; see `docs/codecs.md`.
 - Asset extensions accepted by import/relink/validate: `png`, `gif`, `webp`,
   `jpg`, `jpeg`, `bmp`, `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `wav`, `mp3`,
-  `flac`, `aiff`, `aif`, `aifc`, `ogg`, `opus`. Multi-frame GIF/WebP assets store all frames/delays/loop
+  `flac`, `aiff`, `aif`, `aifc`, `ogg`, `oga`, `opus`. Multi-frame GIF/WebP assets store all frames/delays/loop
   metadata and animate on image nodes at the playhead and timeline image
   clips at source time; finite loops hold the last frame; cache hash includes
   frames/timing. MP3/FLAC/Ogg audio assets work in timeline/`audio analyze`;

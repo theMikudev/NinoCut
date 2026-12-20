@@ -20,7 +20,7 @@ const MAX_METADATA_BYTES: u64 = 1024 * 1024;
 const SUPPORTED_ASSET_EXTENSIONS: &[&str] = &[
     "png", "gif", "webp", "jpg", "jpeg", "bmp", "tga", "ico", "tif", "tiff", "exr", "hdr", "pic",
     "icns", "avif", "glb", "gltf", "mp4", "webm", "avi", "mov", "ogv", "ivf", "h264", "hevc", "h265", "ts",
-    "wav", "aiff", "aif", "aifc", "caf", "mp3", "flac", "ogg", "opus",
+    "wav", "aiff", "aif", "aifc", "caf", "mp3", "flac", "ogg", "oga", "opus",
 ];
 
 fn color_hex(color: Color) -> String {
@@ -496,7 +496,7 @@ pub fn validate(
                     "error",
                     "unsupported_asset_extension",
                     format!(
-                        "asset `{asset}` has unsupported extension `{extension}`; expected png, gif, webp, jpg, jpeg, bmp, tga, ico, tif, tiff, exr, hdr, pic, icns, avif, glb, gltf, mp4, webm, avi, mov, ogv, ivf, h264, hevc, h265, ts, wav, aiff, aif, aifc, caf, mp3, flac, ogg, or opus"
+                        "asset `{asset}` has unsupported extension `{extension}`; expected png, gif, webp, jpg, jpeg, bmp, tga, ico, tif, tiff, exr, hdr, pic, icns, avif, glb, gltf, mp4, webm, avi, mov, ogv, ivf, h264, hevc, h265, ts, wav, aiff, aif, aifc, caf, mp3, flac, ogg, oga, or opus"
                     ),
                     &[("asset", json!(asset.to_string())), ("path", json!(relative))],
                 ));
