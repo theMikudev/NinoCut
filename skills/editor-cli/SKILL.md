@@ -241,9 +241,11 @@ deliverables.
   (for example `InstrumentSerif-Italic.ttf`, family `Instrument Serif`)
   resolves by family, explicit style, or suffix alias. Face selection picks the
   closest available face (italic prefers italic then oblique then normal;
-  oblique prefers oblique then italic then normal): no synthetic slant/shear
-  or synthetic emboldening is generated, so a family without a slanted face
-  renders upright without `missing_font`.
+  oblique prefers oblique then italic then normal). When the selected face is
+  upright, cosmic-text applies its synthetic 14-degree fake-italic skew for
+  both italic and oblique requests (advances unchanged); synthetic emboldening
+  is not generated. A family without a slanted face uses that synthetic skew
+  without `missing_font`.
 - **Effect targets**: built-in `node effect` on a non-adjustment `group` or
   materialized `html` node is rejected typed `invalid_argument`; apply
   effects to children, keep HTML unmaterialized, or use a childless

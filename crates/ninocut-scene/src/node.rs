@@ -81,8 +81,10 @@ pub enum TextAlign {
 ///
 /// Face selection picks the closest available face of the resolved family
 /// (italic prefers italic, then oblique, then normal; oblique prefers oblique,
-/// then italic, then normal). Synthetic slant/shear is not generated, so a
-/// family without a slanted face renders its closest upright face.
+/// then italic, then normal). When the selected face is upright, the text
+/// renderer applies cosmic-text's synthetic fake-italic skew (14 degrees) for
+/// both italic and oblique requests; advances are unchanged and synthetic
+/// emboldening is not generated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FontStyle {

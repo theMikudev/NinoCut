@@ -272,10 +272,11 @@ history mechanism; no separate history format exists.
 - Current documented limitations to check before claiming parity: text
   supports `font_style: normal|italic|oblique` (CLI `--font-style`) and
   `Italic`/`Oblique` family-suffix aliases; face selection uses the closest
-  available face across system/bundled/user fonts and never synthesizes
-  slant/shear or emboldening, so a family without a slanted face renders
-  upright (import an italic-only face with `font import` if needed, select by
-  family, explicit style, or suffix); `font list` exposes `faces` style
+  available face across system/bundled/user fonts; when the selected face is
+  upright, cosmic-text applies its synthetic 14-degree fake-italic skew for
+  italic/oblique requests (advances unchanged) and no synthetic emboldening is
+  generated (import a true italic-only face with `font import` if needed,
+  select by family, explicit style, or suffix); `font list` exposes `faces` style
   metadata and `text measure` echoes `font_style`; image nodes have no native
   `corner_radius` (use a node-local rect mask; rotated non-`fill` images emit
   `clip_approximated` while mask geometry itself is affine-exact); group masks

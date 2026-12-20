@@ -866,7 +866,7 @@ fn italic_and_oblique_aliases_explicit_style_and_face_metadata() {
 }
 
 #[test]
-fn bundled_and_italic_only_faces_resolve_without_synthetic_slant() {
+fn bundled_and_italic_only_faces_resolve_and_upright_face_uses_fake_italic() {
     let bundled = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../assets/fonts/NotoSans-Regular.ttf");
     let mut book = FontBook::empty();
@@ -883,6 +883,7 @@ fn bundled_and_italic_only_faces_resolve_without_synthetic_slant() {
     normal_style.max_width = Some(320.0);
     let normal = renderer.layout("Bundled text", &normal_style).unwrap();
     let normal_frame = renderer.render_fitted("Bundled text", &normal_style).unwrap().frame;
+    let mut synthetic_frames = Vec::new();
     for style in [FontStyle::Italic, FontStyle::Oblique] {
         let mut styled = normal_style.clone();
         styled.style = style;
@@ -897,15 +898,21 @@ fn bundled_and_italic_only_faces_resolve_without_synthetic_slant() {
         );
         assert_eq!(
             layout.width, normal.width,
-            "no synthetic slant may change advances for a family without a slanted face"
+            "synthetic skew must not change advances for a family without a slanted face"
         );
         let frame = renderer.render_fitted("Bundled text", &styled).unwrap().frame;
-        assert_eq!(
+        assert_ne!(
             frame.pixels(),
             normal_frame.pixels(),
-            "family without a slanted face selects the closest upright face (no synthetic shear)"
+            "upright selected face with italic/oblique request gets cosmic-text fake-italic skew"
         );
+        synthetic_frames.push(frame);
     }
+    assert_eq!(
+        synthetic_frames[0].pixels(),
+        synthetic_frames[1].pixels(),
+        "upright selected face uses the same cosmic-text fake-italic skew for italic and oblique"
+    );
 
     let mut italic_book = FontBook::empty();
     let loaded = italic_book

@@ -174,9 +174,11 @@ catch unsupported format/flag/audio combinations without trial and error.
   with italic style; explicit non-default style wins, default normal yields).
   Face selection uses the closest available face of the family across system,
   bundled, and imported user fonts (italic prefers italic, then oblique, then
-  normal; oblique prefers oblique, then italic, then normal): no synthetic
-  slant/shear or emboldening is generated, so a family without a slanted face
-  renders upright without `missing_font`. Italic-only faces imported with
+  normal; oblique prefers oblique, then italic, then normal). When the selected
+  face is upright, cosmic-text applies its synthetic 14-degree fake-italic
+  skew for both italic and oblique requests (advances unchanged); synthetic
+  emboldening is not generated. A family without a slanted face uses that
+  synthetic skew without `missing_font`. Italic-only faces imported with
   `font import` (for example `InstrumentSerif-Italic.ttf`, family
   `Instrument Serif`) resolve by family, style, or suffix alias. Image nodes
   have no native `corner_radius`: use a node-local rect mask; rotated

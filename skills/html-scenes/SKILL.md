@@ -65,7 +65,8 @@ ninocut node update html-card --markup-file scene.html --size 640,360 --session-
   HTML and text nodes. CSS `font-style: italic|oblique`, the `font` shorthand,
   and `<em>`/`<i>` map to native/scene text `font_style`; `materialize-html`
   and HTML frame/export metadata preserve it. Face selection uses the closest
-  available face (no synthetic slant/shear); `font list`/`text measure`
+  available face; an upright selected face gets cosmic-text's synthetic
+  14-degree fake-italic skew for italic/oblique requests. `font list`/`text measure`
   report the same style metadata. Read render warnings; distinct text codes are `missing_font`,
   `missing_glyph`, `text_truncated` (font fallback/wrapping respects
   `max_width`; `box_size` absent/auto measures; fixed boxes clip and can emit

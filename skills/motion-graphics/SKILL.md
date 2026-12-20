@@ -103,7 +103,8 @@ ninocut node create --kind rect --id card --size 320,180 --position 540,960 --an
   `"Barlow Condensed Bold"` → Barlow Condensed 700). Italic/oblique text uses
   `font_style: normal|italic|oblique` (CLI `--font-style`) or a trailing
   `Italic`/`Oblique` family suffix alias; face matching picks the closest
-  available face and never synthesizes slant/shear. Read `missing_font`,
+  available face and uses cosmic-text's synthetic 14-degree fake-italic skew
+  when only an upright face is available. Read `missing_font`,
   `missing_glyph`, and `text_truncated` warnings. Use global `font list
   --contains TEXT` to discover real families and face styles, and `text
   measure --content ... --font-family ... --font-size ... --font-style ...
@@ -400,9 +401,10 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
   `normal|italic|oblique` (default normal, omitted in JSON when normal) and
   `--font-family "Times New Roman Italic"` resolves via style-suffix alias.
   Face selection picks the closest available face (italic prefers italic, then
-  oblique, then normal; oblique prefers oblique, then italic, then normal); no
-  synthetic slant/shear or synthetic emboldening is generated, so families
-  without a slanted face render upright. Italic-only faces imported with
+  oblique, then normal; oblique prefers oblique, then italic, then normal).
+  When the selected face is upright, cosmic-text applies its synthetic
+  14-degree fake-italic skew for italic/oblique requests (advances unchanged);
+  synthetic emboldening is not generated. Italic-only faces imported with
   `font import` (for example `InstrumentSerif-Italic.ttf`, family
   `Instrument Serif`) resolve by family, explicit style, or suffix alias; a
   missing family still emits `missing_font`.

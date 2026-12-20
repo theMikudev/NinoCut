@@ -118,7 +118,10 @@ pub enum TextAlign {
 /// `Times New Roman` with style italic) and can combine with a weight suffix.
 /// An explicit non-default `style` takes precedence over the style suffix; the
 /// default normal style yields to it. Face matching selects the closest
-/// available face of the family; synthetic slant/emboldening is not generated.
+/// available face of the family; when the selected face is upright,
+/// cosmic-text applies its synthetic fake-italic skew (14 degrees) for italic
+/// and oblique requests (advances unchanged). Synthetic emboldening is not
+/// generated.
 ///
 /// `line_height` is a multiplier of `size` (CSS unitless `line-height`), and
 /// `letter_spacing` is in pixels. `max_width` enables wrapping and alignment;

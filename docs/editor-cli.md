@@ -276,9 +276,11 @@ Face selection matches the closest available face by style and weight across
 system, bundled, and persistent user fonts (including italic-only imported
 faces such as `InstrumentSerif-Italic.ttf`, family `Instrument Serif`):
 italic prefers italic, then oblique, then normal; oblique prefers oblique, then
-italic, then normal. No synthetic slant/shear or synthetic emboldening is
-generated, so a family without a slanted face renders its closest upright face
-without a `missing_font` warning; a missing family still emits `missing_font`.
+italic, then normal. When the selected face is upright, cosmic-text applies
+its synthetic 14-degree fake-italic skew for both italic and oblique requests
+(advances are unchanged); synthetic emboldening is not generated. A family
+without a slanted face therefore renders with that synthetic skew and no
+`missing_font` warning; a missing family still emits `missing_font`.
 
 Rendering determinism requires the same font bytes and build: pin
 `NINOCUT_FONTS` or use an identical install/machine.
@@ -315,9 +317,10 @@ Text node flags:
   and `--font-style italic` both select the italic face; an italic-only face
   imported with `font import` (for example `InstrumentSerif-Italic.ttf`, family
   `Instrument Serif`) resolves by family, explicit style, or suffix alias.
-  Face selection is closest available face only: if a family has no
-  italic/oblique face the upright face is used and no synthetic shear is
-  generated; no synthetic slant or emboldening is applied.
+  Face selection uses the closest available face: if a family has no
+  italic/oblique face, the upright face is used with cosmic-text's synthetic
+  14-degree fake-italic skew for italic/oblique requests (widths unchanged); no
+  synthetic emboldening is applied.
 
 Distinct text warning codes:
 
