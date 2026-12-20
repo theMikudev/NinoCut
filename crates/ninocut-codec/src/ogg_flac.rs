@@ -974,9 +974,12 @@ fn mux_ogg_flac(
         ));
     }
 
-    let mut vorbis_comment = Vec::with_capacity(4 + 4 + OGG_FLAC_VENDOR.len() + 4);
+    let comment_payload_len = 4usize + OGG_FLAC_VENDOR.len() + 4;
+    let mut vorbis_comment = Vec::with_capacity(4 + comment_payload_len);
     vorbis_comment.push(0x80 | FLAC_BLOCK_VORBIS_COMMENT);
-    vorbis_comment.extend_from_slice(&[0x00, 0x00, 14]);
+    vorbis_comment.push(((comment_payload_len >> 16) & 0xff) as u8);
+    vorbis_comment.push(((comment_payload_len >> 8) & 0xff) as u8);
+    vorbis_comment.push((comment_payload_len & 0xff) as u8);
     vorbis_comment.extend_from_slice(&(OGG_FLAC_VENDOR.len() as u32).to_le_bytes());
     vorbis_comment.extend_from_slice(OGG_FLAC_VENDOR);
     vorbis_comment.extend_from_slice(&0u32.to_le_bytes());
