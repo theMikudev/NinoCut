@@ -7,6 +7,25 @@ may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **M35 FLV container:** pure-Rust deterministic FLV v1 mux/demux/probe/decode
+  with no new dependencies: strict header/flags/data-offset/PreviousTagSize0,
+  audio/video/script tag validation, 24/32-bit timestamps, per-track monotonic
+  timestamps, bounded AMF0 onMetaData writer/parser, AVC codec ID 7 with
+  avcC/AVCC NALU/end-sequence, AAC codec ID 10 with AudioSpecificConfig and
+  AAC-LC/HE-AAC v1 frames; H.264 Constrained Baseline 8-bit (odd-dimension SEI)
+  + optional AAC-LC/HE-AAC v1 audio; probe container `flv`, video_codec h264,
+  dimensions/fps/frames/duration + audio codec/profile/rate/channels/sample
+  frames; CLI `codec h264 ... .flv [--audio WAV --audio-codec aac|heaac]`,
+  `codec frames` (+ --audio WAV), `codec probe`/`convert`/audio analyze/master/
+  effect, capabilities `flv`; `.flv` scene/timeline video assets; bounds
+  input <=512 MiB, mux <=256 MiB, tags <=1M, tag <=16,777,215 bytes, script
+  <=1 MiB, video <=100k frames, audio <=1M frames, NALs <=2M, timestamps <=7d;
+  limits: no VP6/VP8/VP9/AV1/Sorenson/MP3/Nellymoser/Speex, no subtitles/
+  encryption, no script editing, no gapless AAC trim, not a render output.
+  Branch CI 50667499338 Linux+Windows green.
+
 ### Changed
 
 - **Plugin suite plugin count uncapped:** removed the former 256-plugin per-suite

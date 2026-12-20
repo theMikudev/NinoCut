@@ -1462,7 +1462,14 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   validation; 8-bit 4:2:0 Main, no Opus-in-MP4/edit lists/fragmented MP4),
   AV1 in Matroska,
   VP9/AV1/H.264/HEVC in full
-  Matroska/MKV beyond the WebM subset, MPEG-TS, FLV, MXF, raw H.264 Annex-B
+  Matroska/MKV beyond the WebM subset, MPEG-TS, **FLV implemented** (branch
+  CI 50667499338; pure-Rust deterministic H.264 Constrained Baseline + AAC-LC/
+  HE-AAC v1 FLV v1 mux/demux, strict header/tag/PreviousTagSize/AVCC/ASC/
+  AMF0 onMetaData validation, probe `flv`, CLI `codec h264 ... .flv`,
+  `codec frames`/probe/convert/audio analyze, `.flv` timeline/scene assets,
+  bounds 512 MiB input/256 MiB output/1M tags/100k video frames; no render
+  output, no VP6/MP3/other codecs/subtitles/encryption, metadata deterministic
+  write/read-skip, no gapless AAC trim), MXF, raw H.264 Annex-B
   I/O, MPEG-2 / MPEG-4 Part 2 (DivX/Xvid) / VC-1, DNxHD/DNxHR, multi-track/
   fragmented MP4, and HEVC/AV1/VP9 profile depths beyond 8-bit 4:2:0 where
   feasible.
@@ -1571,7 +1578,8 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
 3. **MPEG-TS implemented** (branch CI 50487473299; H.264/HEVC + AAC-LC/
    HE-AAC ADTS 188-byte TS mux/demux, probe label `mpegts`, CLI/`.ts` assets;
    `.m2ts` and PCM-in-TS remain unsupported); remaining: MPEG-2 video, MPEG-4
-   Part 2, full MKV (H.264/HEVC/AV1/VP9/AAC/FLAC), MXF/DNx; **AV1 in WebM
+   Part 2, full MKV (H.264/HEVC/AV1/VP9/AAC/FLAC), FLV (branch CI
+   50667499338), MXF/DNx; **AV1 in WebM
    implemented** (branch CI 50599860147), **AV1 in MP4 implemented** (branch
    CI 50612174101), remaining AV1/VP9 container coverage (Matroska); remaining
    audio profiles and hardware
