@@ -6718,6 +6718,24 @@ fn dispatch_codec_convert(
             }
             ("audio", "mpegts")
         }
+        ninocut_codec::ContainerFormat::Webm | ninocut_codec::ContainerFormat::Matroska => {
+            let info = ninocut_codec::probe_media(&input_bytes).map_err(codec_error)?;
+            let label = if container == ninocut_codec::ContainerFormat::Matroska {
+                "matroska"
+            } else {
+                "webm"
+            };
+            if !info.has_audio {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "codec convert input {} is a {label} file without an audio track",
+                        input.display()
+                    ),
+                ));
+            }
+            ("audio", label)
+        }
         ninocut_codec::ContainerFormat::Ogg => {
             let format = match detect_ogg_codec(&input_bytes) {
                 Some("opus") => "ogg-opus",
@@ -6731,7 +6749,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, M4A/MP4 audio tracks, and MPEG-TS audio tracks",
+                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, M4A/MP4 audio tracks, MPEG-TS audio tracks, and WebM/Matroska audio tracks",
                     input.display()
                 ),
             ));
