@@ -11,7 +11,9 @@
 //! PCM WAV, Ogg Opus mono/stereo and mapping-family-1 multichannel
 //! encode/decode, Ogg Vorbis mono/stereo encode and 1-8 channel decode, Ogg
 //! multi-logical-stream decode, Ogg FLAC mapping version 1.0 mux/demux
-//! (8/16/24/32-bit, 1-8 channel, 8-192 kHz via extended APIs), HE-AAC v1
+//! (8/16/24/32-bit, 1-8 channel, 8-192 kHz via extended APIs), FLAC-in-MP4/M4A
+//! ISO BMFF mux/demux (`fLaC` sample entry + `dfLa` STREAMINFO, audio-only
+//! mux, 8/16/24/32-bit, 1-8 channel, 8-192 kHz via extended APIs), HE-AAC v1
 //! ADTS/M4A/MP4 encode/decode, MP3
 //! CBR/VBR encode with gapless LAME-tag trimming, 8/16/24/32-bit 1-8 channel
 //! FLAC, 8/16/24/32-bit AIFF/AIFC PCM (big-endian and AIFC `sowt`), CAF lpcm
@@ -140,10 +142,13 @@ pub use jpeg::{decode_jpeg, encode_jpeg};
 pub use media::{MediaInfo, probe_media, probe_media_path};
 pub use mp3::{decode_mp3, encode_mp3, encode_mp3_vbr};
 pub use mp4::{
-    HevcMp4Config, decode_m4a, decode_mjpeg_mp4, decode_native_mp4, encode_h264_aac_mp4,
-    encode_h264_aac_mp4_with_bitrate, encode_h264_heaac_mp4, encode_h264_mp4,
-    encode_heaac_m4a, encode_hevc_aac_mp4, encode_hevc_aac_mp4_with_bitrate,
-    encode_hevc_heaac_mp4, encode_hevc_mp4, encode_mjpeg_mp4, extract_hevc_mp4_config,
+    HevcMp4Config, decode_flac_m4a, decode_flac_m4a_extended, decode_flac_mp4,
+    decode_flac_mp4_extended, decode_m4a, decode_mjpeg_mp4, decode_native_mp4,
+    encode_flac_m4a, encode_flac_m4a_extended, encode_flac_mp4, encode_flac_mp4_extended,
+    encode_h264_aac_mp4, encode_h264_aac_mp4_with_bitrate, encode_h264_heaac_mp4,
+    encode_h264_mp4, encode_heaac_m4a, encode_hevc_aac_mp4,
+    encode_hevc_aac_mp4_with_bitrate, encode_hevc_heaac_mp4, encode_hevc_mp4,
+    encode_mjpeg_mp4, extract_hevc_mp4_config,
 };
 pub use mpegts::{
     MAX_MPEGTS_AUDIO_FRAMES, MAX_MPEGTS_INPUT_BYTES, MAX_MPEGTS_OUTPUT_BYTES,

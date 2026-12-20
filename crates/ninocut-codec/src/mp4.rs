@@ -1,8 +1,15 @@
 use jpeg_encoder::{ColorType, Encoder};
 
-use crate::{AudioBuffer, CodecError, Frame, MAX_NATIVE_DECODED_BYTES};
+use crate::flac::MAX_FLAC_CODED_BYTES;
+use crate::ogg_flac::{
+    FrameSequenceState, OggFlacStreamInfo, parse_flac_frame, parse_native_flac_metadata,
+    parse_streaminfo_payload, read_u24_be,
+};
+use crate::{AudioBuffer, CodecError, FlacAudio, Frame, MAX_NATIVE_DECODED_BYTES};
 
 const MOVIE_TIMESCALE: u32 = 1000;
+const MAX_MP4_SAMPLES: usize = 1_000_000;
+const MAX_FLAC_MP4_METADATA_BLOCKS: usize = 4096;
 
 /// Encode RGBA frames as a Motion-JPEG MP4, optionally with PCM16 audio.
 ///
@@ -324,9 +331,334 @@ pub fn encode_heaac_m4a(audio: &AudioBuffer, bitrate_kbps: u32) -> Result<Vec<u8
         encoded.samples_per_packet,
         encoded.sample_rate,
     )?;
-    assemble_m4a(&encoded.packets, audio_duration, |sizes, offsets, duration| {
-        build_aac_audio_trak(&encoded, sizes, offsets, duration, &audio_stsd, 1)
+    assemble_m4a(
+        &encoded.packets,
+        audio_duration,
+        Mp4AudioBrand::M4a,
+        |sizes, offsets, duration| {
+            build_aac_audio_trak(&encoded, sizes, offsets, duration, &audio_stsd, 1)
+        },
+    )
+}
+
+/// Encode PCM16 mono/stereo audio (8000..=96000 Hz) as a deterministic
+/// FLAC-in-M4A ISO BMFF file.
+///
+/// The file uses the `M4A `/`isom`/`mp42` `ftyp` compatible brands, a single
+/// audio track (`soun`/`SoundHandler`), and an `fLaC` sample entry with
+/// `channelcount`, `samplesize`, 16.16 `samplerate`, and exactly one version-0
+/// `dfLa` FullBox carrying a last-flagged STREAMINFO metadata block. Each FLAC
+/// frame is one MP4 sample in `mdat` (one sample per chunk via
+/// `stsc`/`stco`, per-frame `stts` durations equal to the frame block size,
+/// no `stss`). Output is deterministic, lossless, and bounded by the existing
+/// MP4 sample (1,000,000) and FLAC coded-byte/PCM-sample limits. No video
+/// track is written; empty input returns `InvalidFrame` and unsupported
+/// formats/limits return `Unsupported`.
+pub fn encode_flac_m4a(audio: &AudioBuffer) -> Result<Vec<u8>, CodecError> {
+    encode_flac_wrapper_mp4(audio, Mp4AudioBrand::M4a)
+}
+
+/// Encode PCM16 mono/stereo audio (8000..=96000 Hz) as a deterministic
+/// FLAC-in-MP4 ISO BMFF file.
+///
+/// Uses the same single audio track, `fLaC` sample entry, `dfLa` STREAMINFO
+/// metadata, and one-FLAC-frame-per-sample layout as [`encode_flac_m4a`], with
+/// `isom`/`isom`/`mp41` `ftyp` brands. No video track is written.
+pub fn encode_flac_mp4(audio: &AudioBuffer) -> Result<Vec<u8>, CodecError> {
+    encode_flac_wrapper_mp4(audio, Mp4AudioBrand::Iso)
+}
+
+/// Encode extended 8/16/24/32-bit, 1-8 channel, 8000..=192000 Hz FLAC audio
+/// as a deterministic FLAC-in-M4A ISO BMFF file.
+///
+/// Same `fLaC`/`dfLa` layout and limits as [`encode_flac_m4a`]. Sample rates
+/// above 65535 Hz use the FLAC-in-ISO-BMFF normalized 16.16 sample-entry rate
+/// (repeated halving to <=65535 Hz, with a 65535 Hz fallback for unusual odd
+/// rates); STREAMINFO always carries the native rate.
+pub fn encode_flac_m4a_extended(audio: &FlacAudio) -> Result<Vec<u8>, CodecError> {
+    encode_flac_extended_mp4(audio, Mp4AudioBrand::M4a)
+}
+
+/// Encode extended 8/16/24/32-bit, 1-8 channel, 8000..=192000 Hz FLAC audio
+/// as a deterministic FLAC-in-MP4 ISO BMFF file (`isom` ftyp brands).
+pub fn encode_flac_mp4_extended(audio: &FlacAudio) -> Result<Vec<u8>, CodecError> {
+    encode_flac_extended_mp4(audio, Mp4AudioBrand::Iso)
+}
+
+#[derive(Clone, Copy)]
+enum Mp4AudioBrand {
+    M4a,
+    Iso,
+}
+
+fn encode_flac_wrapper_mp4(
+    audio: &AudioBuffer,
+    brand: Mp4AudioBrand,
+) -> Result<Vec<u8>, CodecError> {
+    let native = crate::flac::encode_flac(audio)?;
+    let channels_usize = usize::from(audio.channels()).max(1);
+    let frames = (audio.samples().len() / channels_usize) as u64;
+    mux_flac_mp4(
+        &native,
+        audio.sample_rate(),
+        audio.channels(),
+        16,
+        frames,
+        brand,
+    )
+}
+
+fn encode_flac_extended_mp4(
+    audio: &FlacAudio,
+    brand: Mp4AudioBrand,
+) -> Result<Vec<u8>, CodecError> {
+    let native = crate::flac::encode_flac_extended(audio)?;
+    let channels_usize = usize::from(audio.channels).max(1);
+    let frames = (audio.samples_interleaved_i32.len() / channels_usize) as u64;
+    mux_flac_mp4(
+        &native,
+        audio.sample_rate,
+        audio.channels,
+        audio.bits_per_sample,
+        frames,
+        brand,
+    )
+}
+
+fn mux_flac_mp4(
+    native: &[u8],
+    expected_sample_rate: u32,
+    expected_channels: u16,
+    expected_bits_per_sample: u8,
+    expected_frames: u64,
+    brand: Mp4AudioBrand,
+) -> Result<Vec<u8>, CodecError> {
+    if expected_channels == 0 || expected_frames == 0 {
+        return Err(CodecError::Encode(
+            "FLAC-in-MP4 encoding requires audio samples".to_string(),
+        ));
+    }
+    if expected_frames > 0x0000_000f_ffff_ffff {
+        return Err(CodecError::Unsupported(
+            "FLAC-in-MP4 input exceeds the 36-bit FLAC sample-count field".to_string(),
+        ));
+    }
+    let parts = parse_native_flac_metadata(native)
+        .map_err(|message| CodecError::Encode(format!("FLAC encoder output is invalid: {message}")))?;
+    let mut streaminfo = parse_streaminfo_payload(&parts.streaminfo_payload)
+        .map_err(|error| CodecError::Encode(format!("FLAC encoder STREAMINFO is invalid: {error}")))?;
+    if streaminfo.sample_rate != expected_sample_rate
+        || streaminfo.channels != expected_channels
+        || streaminfo.bits_per_sample != expected_bits_per_sample
+    {
+        return Err(CodecError::Encode(format!(
+            "FLAC encoder output format {} Hz/{} ch/{}-bit disagrees with input {} Hz/{} ch/{}-bit",
+            streaminfo.sample_rate,
+            streaminfo.channels,
+            streaminfo.bits_per_sample,
+            expected_sample_rate,
+            expected_channels,
+            expected_bits_per_sample
+        )));
+    }
+    if streaminfo.total_samples != 0 && streaminfo.total_samples != expected_frames {
+        return Err(CodecError::Encode(format!(
+            "FLAC encoder STREAMINFO total samples {} disagrees with input frame count {expected_frames}",
+            streaminfo.total_samples
+        )));
+    }
+    let mut streaminfo_payload = parts.streaminfo_payload;
+    let packed = u64::from_be_bytes([
+        streaminfo_payload[10],
+        streaminfo_payload[11],
+        streaminfo_payload[12],
+        streaminfo_payload[13],
+        streaminfo_payload[14],
+        streaminfo_payload[15],
+        streaminfo_payload[16],
+        streaminfo_payload[17],
+    ]);
+    let packed = (packed & !0x0000_000f_ffff_ffff) | expected_frames;
+    streaminfo_payload[10..18].copy_from_slice(&packed.to_be_bytes());
+    streaminfo.total_samples = expected_frames;
+    let audio = native
+        .get(parts.audio_start..)
+        .ok_or_else(|| CodecError::Encode("FLAC encoder output has no audio frames".to_string()))?;
+    let (frames, total_frames) = split_flac_frames_mp4(audio, &streaminfo)?;
+    if total_frames != expected_frames {
+        return Err(CodecError::Encode(format!(
+            "FLAC encoder wrote {total_frames} samples, expected {expected_frames}"
+        )));
+    }
+    let duration_ms = expected_frames
+        .checked_mul(u64::from(MOVIE_TIMESCALE))
+        .ok_or_else(|| CodecError::Encode("MP4 duration overflows".to_string()))?
+        / u64::from(expected_sample_rate);
+    let sample_entry = flac_sample_entry(&streaminfo, &streaminfo_payload);
+    let stsd = flac_stsd(&sample_entry);
+    let block_sizes: Vec<u32> = frames.iter().map(|(_, block)| *block).collect();
+    let frame_bytes: Vec<&[u8]> = frames.iter().map(|(frame, _)| *frame).collect();
+    assemble_m4a(&frame_bytes, duration_ms, brand, |sizes, offsets, duration| {
+        build_flac_audio_trak(&streaminfo, &block_sizes, &stsd, sizes, offsets, duration)
     })
+}
+
+fn split_flac_frames_mp4<'a>(
+    audio: &'a [u8],
+    streaminfo: &OggFlacStreamInfo,
+) -> Result<(Vec<(&'a [u8], u32)>, u64), CodecError> {
+    let mut state = FrameSequenceState::default();
+    let mut frames: Vec<(&'a [u8], u32)> = Vec::new();
+    let mut offset = 0usize;
+    while offset < audio.len() {
+        if frames.len() >= MAX_MP4_SAMPLES {
+            return Err(CodecError::Unsupported(
+                "MP4 has more than 1000000 samples".to_string(),
+            ));
+        }
+        let parsed = parse_flac_frame(audio, offset, streaminfo, &mut state)
+            .map_err(|message| CodecError::Encode(format!("FLAC encoder output is invalid: {message}")))?;
+        if parsed.frame_len == 0 {
+            return Err(CodecError::Encode("FLAC frame has zero length".to_string()));
+        }
+        let end = offset
+            .checked_add(parsed.frame_len)
+            .ok_or_else(|| CodecError::Encode("FLAC frame offset overflows".to_string()))?;
+        let frame = audio
+            .get(offset..end)
+            .ok_or_else(|| CodecError::Encode("FLAC frame extends past the end of the stream".to_string()))?;
+        frames.push((frame, parsed.block_size));
+        offset = end;
+    }
+    if frames.is_empty() {
+        return Err(CodecError::Encode("FLAC stream contains no audio frames".to_string()));
+    }
+    if streaminfo.total_samples != 0 && streaminfo.total_samples != state.samples_encoded {
+        return Err(CodecError::Encode(format!(
+            "FLAC STREAMINFO total samples {} disagrees with FLAC frame total {}",
+            streaminfo.total_samples, state.samples_encoded
+        )));
+    }
+    Ok((frames, state.samples_encoded))
+}
+
+fn normalize_flac_sample_entry_rate(sample_rate: u32) -> u16 {
+    if sample_rate <= 65_535 {
+        return sample_rate as u16;
+    }
+    let mut rate = sample_rate;
+    while rate > 65_535 && rate % 2 == 0 {
+        rate /= 2;
+    }
+    if rate <= 65_535 {
+        rate as u16
+    } else {
+        65_535
+    }
+}
+
+fn flac_sample_entry(streaminfo: &OggFlacStreamInfo, streaminfo_payload: &[u8; 34]) -> Vec<u8> {
+    let mut entry = Vec::new();
+    entry.extend_from_slice(&[0u8; 6]);
+    put_u16(&mut entry, 1);
+    put_u16(&mut entry, 0);
+    put_u16(&mut entry, 0);
+    put_u32(&mut entry, 0);
+    put_u16(&mut entry, streaminfo.channels);
+    put_u16(&mut entry, u16::from(streaminfo.bits_per_sample));
+    put_u16(&mut entry, 0);
+    put_u16(&mut entry, 0);
+    put_u32(
+        &mut entry,
+        u32::from(normalize_flac_sample_entry_rate(streaminfo.sample_rate)) << 16,
+    );
+    let mut metadata = Vec::with_capacity(38);
+    metadata.push(0x80);
+    metadata.extend_from_slice(&[0x00, 0x00, 0x22]);
+    metadata.extend_from_slice(streaminfo_payload);
+    let dfla = full_box(b"dfLa", 0, 0, &metadata);
+    entry.extend_from_slice(&dfla);
+    mp4_box(b"fLaC", &entry)
+}
+
+fn flac_stsd(entry: &[u8]) -> Vec<u8> {
+    let mut payload = Vec::new();
+    put_u32(&mut payload, 1);
+    payload.extend_from_slice(entry);
+    full_box(b"stsd", 0, 0, &payload)
+}
+
+fn build_flac_audio_trak(
+    streaminfo: &OggFlacStreamInfo,
+    block_sizes: &[u32],
+    stsd: &[u8],
+    sizes: &[u32],
+    offsets: &[u32],
+    duration_ms: u64,
+) -> Result<Vec<u8>, CodecError> {
+    if block_sizes.is_empty() || block_sizes.len() != sizes.len() || sizes.len() != offsets.len() {
+        return Err(CodecError::Encode(
+            "FLAC-in-MP4 track has inconsistent sample tables".to_string(),
+        ));
+    }
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for &block_size in block_sizes {
+        if block_size == 0 {
+            return Err(CodecError::Encode("FLAC frame has zero block size".to_string()));
+        }
+        if let Some(last) = runs.last_mut() {
+            if last.1 == block_size {
+                last.0 = last
+                    .0
+                    .checked_add(1)
+                    .ok_or_else(|| CodecError::Encode("FLAC sample timing count overflows".to_string()))?;
+                continue;
+            }
+        }
+        runs.push((1, block_size));
+    }
+    let mut stts_payload = Vec::with_capacity(4 + runs.len() * 8);
+    put_u32(
+        &mut stts_payload,
+        u32::try_from(runs.len())
+            .map_err(|_| CodecError::Unsupported("too many MP4 sample timing entries".to_string()))?,
+    );
+    for (count, delta) in runs {
+        put_u32(&mut stts_payload, count);
+        put_u32(&mut stts_payload, delta);
+    }
+    let stts = full_box(b"stts", 0, 0, &stts_payload);
+    let stbl = build_stbl(stsd, &stts, sizes, offsets, None)?;
+    let mut minf_payload = Vec::new();
+    minf_payload.extend_from_slice(&smhd());
+    minf_payload.extend_from_slice(&dinf());
+    minf_payload.extend_from_slice(&stbl);
+    let minf = mp4_box(b"minf", &minf_payload);
+    let media_duration = block_sizes
+        .iter()
+        .try_fold(0u32, |total, &block_size| total.checked_add(block_size))
+        .ok_or_else(|| CodecError::Unsupported("MP4 FLAC media duration exceeds 32 bits".to_string()))?;
+    let mdia = build_mdia(
+        streaminfo.sample_rate,
+        media_duration,
+        0x55C4,
+        b"soun",
+        b"SoundHandler",
+        &minf,
+    );
+    let tkhd = build_tkhd(
+        1,
+        3,
+        u32::try_from(duration_ms)
+            .map_err(|_| CodecError::Unsupported("MP4 duration exceeds 32 bits".to_string()))?,
+        0x0100,
+        0,
+        0,
+    );
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&tkhd);
+    payload.extend_from_slice(&mdia);
+    Ok(mp4_box(b"trak", &payload))
 }
 
 /// Encode RGBA frames as H.264 video with HE-AAC v1 audio in a native MP4.
@@ -1077,9 +1409,10 @@ fn assemble_mp4(
     Ok(out)
 }
 
-fn assemble_m4a(
-    audio_samples: &[Vec<u8>],
+fn assemble_m4a<T: AsRef<[u8]>>(
+    audio_samples: &[T],
     audio_duration: u64,
+    brand: Mp4AudioBrand,
     make_audio_track: impl FnOnce(&[u32], &[u32], u64) -> Result<Vec<u8>, CodecError>,
 ) -> Result<Vec<u8>, CodecError> {
     if audio_samples.is_empty() {
@@ -1093,18 +1426,28 @@ fn assemble_m4a(
         b"ftyp",
         &{
             let mut payload = Vec::new();
-            payload.extend_from_slice(b"M4A ");
-            put_u32(&mut payload, 512);
-            payload.extend_from_slice(b"M4A ");
-            payload.extend_from_slice(b"isom");
-            payload.extend_from_slice(b"mp42");
+            match brand {
+                Mp4AudioBrand::M4a => {
+                    payload.extend_from_slice(b"M4A ");
+                    put_u32(&mut payload, 512);
+                    payload.extend_from_slice(b"M4A ");
+                    payload.extend_from_slice(b"isom");
+                    payload.extend_from_slice(b"mp42");
+                }
+                Mp4AudioBrand::Iso => {
+                    payload.extend_from_slice(b"isom");
+                    put_u32(&mut payload, 512);
+                    payload.extend_from_slice(b"isom");
+                    payload.extend_from_slice(b"mp41");
+                }
+            }
             payload
         },
     );
     let mut mdat_payload_len = 0usize;
     for sample in audio_samples {
         mdat_payload_len = mdat_payload_len
-            .checked_add(sample.len())
+            .checked_add(sample.as_ref().len())
             .ok_or_else(|| CodecError::Encode("M4A size overflows".to_string()))?;
     }
     let data_start = ftyp
@@ -1117,7 +1460,7 @@ fn assemble_m4a(
     let mut audio_offsets = Vec::with_capacity(audio_samples.len());
     for sample in audio_samples {
         audio_offsets.push(offset);
-        let size = u32::try_from(sample.len())
+        let size = u32::try_from(sample.as_ref().len())
             .map_err(|_| CodecError::Unsupported("MP4 audio sample exceeds 4 GiB".to_string()))?;
         audio_sizes.push(size);
         offset = offset
@@ -1155,7 +1498,7 @@ fn assemble_m4a(
     );
     out.extend_from_slice(b"mdat");
     for sample in audio_samples {
-        out.extend_from_slice(sample);
+        out.extend_from_slice(sample.as_ref());
     }
     out.extend_from_slice(&moov);
     Ok(out)
@@ -1904,6 +2247,280 @@ fn probe_stts_rate(
     ))
 }
 
+struct ParsedFlacMp4Entry {
+    streaminfo: OggFlacStreamInfo,
+    metadata_start: usize,
+    metadata_end: usize,
+}
+
+fn parse_flac_dfla(bytes: &[u8], dfla: BoxRef) -> Result<ParsedFlacMp4Entry, CodecError> {
+    let fullbox_end = dfla
+        .body_start
+        .checked_add(4)
+        .ok_or_else(|| CodecError::Decode("MP4 dfLa offset overflows".to_string()))?;
+    if fullbox_end > dfla.body_end {
+        return Err(CodecError::Decode("short MP4 dfLa box".to_string()));
+    }
+    let version = bytes[dfla.body_start];
+    let flags = (u32::from(bytes[dfla.body_start + 1]) << 16)
+        | (u32::from(bytes[dfla.body_start + 2]) << 8)
+        | u32::from(bytes[dfla.body_start + 3]);
+    if version != 0 {
+        return Err(CodecError::Unsupported(format!(
+            "MP4 dfLa version {version} is not supported"
+        )));
+    }
+    if flags != 0 {
+        return Err(CodecError::Decode(
+            "MP4 dfLa flags must be zero".to_string(),
+        ));
+    }
+    let mut metadata_start = fullbox_end;
+    if bytes
+        .get(metadata_start..)
+        .is_some_and(|rest| rest.starts_with(b"fLaC"))
+    {
+        metadata_start = metadata_start
+            .checked_add(4)
+            .ok_or_else(|| CodecError::Decode("MP4 dfLa offset overflows".to_string()))?;
+    }
+    if metadata_start >= dfla.body_end {
+        return Err(CodecError::Decode(
+            "MP4 dfLa contains no FLAC metadata blocks".to_string(),
+        ));
+    }
+    if dfla.body_end - metadata_start > MAX_FLAC_CODED_BYTES {
+        return Err(CodecError::Unsupported(format!(
+            "MP4 dfLa metadata exceeds the {MAX_FLAC_CODED_BYTES}-byte limit"
+        )));
+    }
+    let mut offset = metadata_start;
+    let mut block_count = 0usize;
+    let mut streaminfo_payload: Option<[u8; 34]> = None;
+    loop {
+        if offset >= dfla.body_end {
+            return Err(CodecError::Decode(
+                "MP4 dfLa is missing its last FLAC metadata block flag".to_string(),
+            ));
+        }
+        if block_count >= MAX_FLAC_MP4_METADATA_BLOCKS {
+            return Err(CodecError::Unsupported(format!(
+                "MP4 dfLa has more than {MAX_FLAC_MP4_METADATA_BLOCKS} metadata blocks"
+            )));
+        }
+        let header_end = offset
+            .checked_add(4)
+            .ok_or_else(|| CodecError::Decode("MP4 dfLa metadata offset overflows".to_string()))?;
+        if header_end > dfla.body_end {
+            return Err(CodecError::Decode(
+                "truncated MP4 dfLa metadata block header".to_string(),
+            ));
+        }
+        let last = bytes[offset] & 0x80 != 0;
+        let block_type = bytes[offset] & 0x7f;
+        let block_length = read_u24_be(&bytes[offset + 1..header_end])
+            .ok_or_else(|| CodecError::Decode("truncated MP4 dfLa metadata block length".to_string()))?
+            as usize;
+        let payload_end = header_end
+            .checked_add(block_length)
+            .ok_or_else(|| CodecError::Decode("MP4 dfLa metadata block length overflows".to_string()))?;
+        if payload_end > dfla.body_end {
+            return Err(CodecError::Decode(
+                "truncated MP4 dfLa metadata block payload".to_string(),
+            ));
+        }
+        if block_type == 0 {
+            if block_count != 0 {
+                return Err(CodecError::Decode(
+                    "MP4 dfLa contains multiple STREAMINFO metadata blocks".to_string(),
+                ));
+            }
+            if block_length != 34 {
+                return Err(CodecError::Decode(format!(
+                    "MP4 dfLa STREAMINFO block must be 34 bytes, got {block_length}"
+                )));
+            }
+            let mut payload = [0u8; 34];
+            payload.copy_from_slice(&bytes[header_end..payload_end]);
+            streaminfo_payload = Some(payload);
+        } else if block_count == 0 {
+            return Err(CodecError::Decode(
+                "first MP4 dfLa metadata block must be STREAMINFO".to_string(),
+            ));
+        } else if block_type == 127 {
+            return Err(CodecError::Decode(
+                "MP4 dfLa metadata block type 127 is invalid".to_string(),
+            ));
+        }
+        block_count += 1;
+        offset = payload_end;
+        if last {
+            if offset != dfla.body_end {
+                return Err(CodecError::Decode(
+                    "MP4 dfLa has trailing bytes after the last metadata block".to_string(),
+                ));
+            }
+            break;
+        }
+    }
+    let streaminfo_payload = streaminfo_payload
+        .ok_or_else(|| CodecError::Decode("MP4 dfLa is missing STREAMINFO metadata".to_string()))?;
+    let streaminfo = parse_streaminfo_payload(&streaminfo_payload)?;
+    Ok(ParsedFlacMp4Entry {
+        streaminfo,
+        metadata_start,
+        metadata_end: dfla.body_end,
+    })
+}
+
+fn parse_flac_sample_entry(
+    bytes: &[u8],
+    entry_start: usize,
+    entry_end: usize,
+) -> Result<ParsedFlacMp4Entry, CodecError> {
+    let children_start = entry_start
+        .checked_add(36)
+        .ok_or_else(|| CodecError::Decode("MP4 fLaC sample entry offset overflows".to_string()))?;
+    if children_start > entry_end {
+        return Err(CodecError::Decode(
+            "short MP4 fLaC sample entry".to_string(),
+        ));
+    }
+    let channels = probe_be_u16(bytes, entry_start + 24)?;
+    let samplesize = probe_be_u16(bytes, entry_start + 26)?;
+    let entry_rate = be_u32(bytes, entry_start + 32)? >> 16;
+    let mut dfla = None;
+    for child in child_boxes(bytes, children_start, entry_end)? {
+        if child.key == *b"sinf" || child.key == *b"schm" || child.key == *b"tenc" {
+            return Err(CodecError::Unsupported(
+                "MP4 encrypted FLAC sample entry is not supported".to_string(),
+            ));
+        }
+        if child.key == *b"dfLa" {
+            if dfla.is_some() {
+                return Err(CodecError::Decode(
+                    "MP4 fLaC sample entry has multiple dfLa boxes".to_string(),
+                ));
+            }
+            dfla = Some(child);
+        }
+    }
+    let dfla = dfla.ok_or_else(|| {
+        CodecError::Decode("MP4 fLaC sample entry is missing dfLa".to_string())
+    })?;
+    let parsed = parse_flac_dfla(bytes, dfla)?;
+    let streaminfo = &parsed.streaminfo;
+    if channels != streaminfo.channels {
+        return Err(CodecError::Decode(format!(
+            "MP4 fLaC channelcount {channels} disagrees with STREAMINFO channels {}",
+            streaminfo.channels
+        )));
+    }
+    if samplesize != u16::from(streaminfo.bits_per_sample) {
+        return Err(CodecError::Decode(format!(
+            "MP4 fLaC samplesize {samplesize} disagrees with STREAMINFO bit depth {}",
+            streaminfo.bits_per_sample
+        )));
+    }
+    if streaminfo.sample_rate <= 65_535 && entry_rate != streaminfo.sample_rate {
+        return Err(CodecError::Decode(format!(
+            "MP4 fLaC samplerate {entry_rate} disagrees with STREAMINFO sample rate {}",
+            streaminfo.sample_rate
+        )));
+    }
+    Ok(parsed)
+}
+
+fn decode_flac_audio_track(
+    bytes: &[u8],
+    entry_start: usize,
+    entry_end: usize,
+    ranges: &[(usize, usize)],
+) -> Result<FlacAudio, CodecError> {
+    let parsed = parse_flac_sample_entry(bytes, entry_start, entry_end)?;
+    if ranges.is_empty() {
+        return Err(CodecError::Decode(
+            "MP4 FLAC track has no samples".to_string(),
+        ));
+    }
+    if ranges.len() > MAX_MP4_SAMPLES {
+        return Err(CodecError::Unsupported(
+            "MP4 has more than 1000000 samples".to_string(),
+        ));
+    }
+    let metadata_len = parsed
+        .metadata_end
+        .checked_sub(parsed.metadata_start)
+        .ok_or_else(|| CodecError::Decode("MP4 dfLa metadata range is invalid".to_string()))?;
+    let mut total_len = 4usize
+        .checked_add(metadata_len)
+        .ok_or_else(|| CodecError::Unsupported("MP4 FLAC stream size overflows".to_string()))?;
+    if total_len > MAX_FLAC_CODED_BYTES {
+        return Err(CodecError::Unsupported(format!(
+            "MP4 FLAC stream exceeds the {MAX_FLAC_CODED_BYTES}-byte limit"
+        )));
+    }
+    for &(_, size) in ranges {
+        total_len = total_len
+            .checked_add(size)
+            .ok_or_else(|| CodecError::Unsupported("MP4 FLAC stream size overflows".to_string()))?;
+        if total_len > MAX_FLAC_CODED_BYTES {
+            return Err(CodecError::Unsupported(format!(
+                "MP4 FLAC stream exceeds the {MAX_FLAC_CODED_BYTES}-byte limit"
+            )));
+        }
+    }
+    let streaminfo = &parsed.streaminfo;
+    let mut state = FrameSequenceState::default();
+    for (index, &(offset, size)) in ranges.iter().enumerate() {
+        let sample = sample_slice(bytes, offset, size, "FLAC sample")?;
+        let frame = parse_flac_frame(sample, 0, streaminfo, &mut state)
+            .map_err(|message| CodecError::Decode(format!("MP4 FLAC sample {index}: {message}")))?;
+        if frame.frame_len != sample.len() {
+            return Err(CodecError::Decode(format!(
+                "MP4 FLAC sample {index} must contain exactly one FLAC frame"
+            )));
+        }
+    }
+    if streaminfo.total_samples != 0 && streaminfo.total_samples != state.samples_encoded {
+        return Err(CodecError::Decode(format!(
+            "FLAC STREAMINFO total samples {} disagrees with MP4 frame total {}",
+            streaminfo.total_samples, state.samples_encoded
+        )));
+    }
+    let mut native = Vec::with_capacity(total_len);
+    native.extend_from_slice(b"fLaC");
+    let metadata = bytes
+        .get(parsed.metadata_start..parsed.metadata_end)
+        .ok_or_else(|| CodecError::Decode("MP4 dfLa metadata is outside the file".to_string()))?;
+    native.extend_from_slice(metadata);
+    for &(offset, size) in ranges {
+        let sample = sample_slice(bytes, offset, size, "FLAC sample")?;
+        native.extend_from_slice(sample);
+    }
+    let decoded = crate::flac::decode_flac_extended(&native)?;
+    if decoded.sample_rate != streaminfo.sample_rate
+        || decoded.channels != streaminfo.channels
+        || decoded.bits_per_sample != streaminfo.bits_per_sample
+    {
+        return Err(CodecError::Decode(
+            "decoded FLAC format disagrees with STREAMINFO".to_string(),
+        ));
+    }
+    let expected_frames = usize::try_from(state.samples_encoded)
+        .map_err(|_| CodecError::Unsupported("MP4 FLAC frame count overflows".to_string()))?;
+    let expected_samples = expected_frames
+        .checked_mul(usize::from(decoded.channels))
+        .ok_or_else(|| CodecError::Unsupported("MP4 FLAC sample count overflows".to_string()))?;
+    if decoded.samples_interleaved_i32.len() != expected_samples {
+        return Err(CodecError::Decode(format!(
+            "MP4 FLAC decoded {} sample(s), expected {expected_samples}",
+            decoded.samples_interleaved_i32.len()
+        )));
+    }
+    Ok(decoded)
+}
+
 /// Probe a native MP4 without decoding frames.
 pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
     if bytes.len() < 8 || &bytes[4..8] != b"ftyp" {
@@ -2001,6 +2618,7 @@ pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
         } else if &handler == b"soun" {
             let sample_rate: u32;
             let channels: u16;
+            let mut audio_bits_per_sample: Option<u8> = None;
             let mut audio_profile: Option<String> = None;
             match &entry_type[..] {
                 b"sowt" => {
@@ -2051,9 +2669,21 @@ pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
                     }
                     sample_rate = rate;
                 }
+                b"fLaC" => {
+                    let parsed = parse_flac_sample_entry(bytes, entry_start, entry_end)?;
+                    let sample_count = probe_sample_count(bytes, stbl)?;
+                    if sample_count == 0 {
+                        return Err(CodecError::Decode(
+                            "MP4 FLAC track has no samples".to_string(),
+                        ));
+                    }
+                    channels = parsed.streaminfo.channels;
+                    sample_rate = parsed.streaminfo.sample_rate;
+                    audio_bits_per_sample = Some(parsed.streaminfo.bits_per_sample);
+                }
                 _ => {
                     return Err(CodecError::Unsupported(format!(
-                        "MP4 audio sample entry '{}' is not supported; native decoding supports PCM16 and AAC",
+                        "MP4 audio sample entry '{}' is not supported; native decoding supports PCM16, FLAC, and AAC",
                         String::from_utf8_lossy(&entry_type)
                     )));
                 }
@@ -2093,7 +2723,11 @@ pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
                 };
             info.has_audio = true;
             if info.audio_codec.is_none() {
-                let audio_label = if &entry_type[..] == b"sowt" { "pcm" } else { "aac" };
+                let audio_label = match &entry_type[..] {
+                    b"sowt" => "pcm",
+                    b"fLaC" => "flac",
+                    _ => "aac",
+                };
                 info.audio_codec = Some(audio_label.to_string());
             }
             if info.audio_profile.is_none() {
@@ -2101,6 +2735,7 @@ pub(crate) fn probe_mp4(bytes: &[u8]) -> Result<crate::MediaInfo, CodecError> {
             }
             info.audio_sample_rate = Some(sample_rate);
             info.audio_channels = Some(channels);
+            info.audio_bits_per_sample = audio_bits_per_sample;
             info.audio_duration_ms = audio_duration_ms;
             info.audio_sample_frames = audio_sample_frames;
             found_track = true;
@@ -2119,14 +2754,17 @@ pub fn decode_mjpeg_mp4(bytes: &[u8]) -> Result<(Vec<Frame>, Option<AudioBuffer>
     decode_mp4_inner(bytes, false)
 }
 
-/// Decode a NinoCut-style native MP4 (MJPEG, H.264, or HEVC video, optional PCM16/AAC/HE-AAC audio).
+/// Decode a NinoCut-style native MP4 (MJPEG, H.264, or HEVC video, optional
+/// PCM16, AAC/HE-AAC, or `fLaC` FLAC wrapper-profile audio).
 pub fn decode_native_mp4(bytes: &[u8]) -> Result<(Vec<Frame>, Option<AudioBuffer>), CodecError> {
     decode_mp4_inner(bytes, true)
 }
 
-/// Decode the first supported audio track (`sowt` PCM16 or `mp4a` AAC-LC/HE-AAC,
-/// including explicit hierarchical SBR signaling) from an ISO BMFF M4A or MP4
-/// file into PCM16 without requiring a video track.
+/// Decode the first supported audio track (`sowt` PCM16, `mp4a` AAC-LC/HE-AAC
+/// including explicit hierarchical SBR signaling, or `fLaC` FLAC wrapper
+/// profile PCM16 mono/stereo 8-96 kHz) from an ISO BMFF M4A or MP4 file into
+/// PCM16 without requiring a video track. Extended FLAC-in-MP4 profiles use
+/// [`decode_flac_m4a_extended`].
 pub fn decode_m4a(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
     if bytes.len() < 8 || &bytes[4..8] != b"ftyp" {
         return Err(CodecError::Decode("not an MP4 stream".to_string()));
@@ -2167,6 +2805,76 @@ pub fn decode_m4a(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
     }
     Err(CodecError::Decode(
         "MP4 contains no supported audio track".to_string(),
+    ))
+}
+
+/// Decode the first `fLaC` audio track from an ISO BMFF MP4/M4A file into
+/// extended 8/16/24/32-bit, 1-8 channel, 8000..=192000 Hz FLAC audio.
+///
+/// The `fLaC` sample entry must contain exactly one version-0 `dfLa` FullBox
+/// whose first FLAC metadata block is STREAMINFO (34 bytes), with a
+/// last-metadata-block terminator; additional metadata blocks are bounds
+/// validated and preserved when reconstructing the native FLAC stream. Each
+/// MP4 sample must be exactly one complete FLAC frame validated with sync,
+/// header CRC-8, frame CRC-16, sequential numbering, and STREAMINFO
+/// consistency; samples are then decoded by the existing bounded FLAC decoder.
+/// `channelcount`/`samplesize` must match STREAMINFO; for sample rates above
+/// 65535 Hz STREAMINFO is authoritative. Malformed input returns `Decode`,
+/// unsupported profiles/versions/encrypted entries/limits return `Unsupported`,
+/// and an MP4/M4A without a `fLaC` track returns `Unsupported`.
+pub fn decode_flac_m4a_extended(bytes: &[u8]) -> Result<FlacAudio, CodecError> {
+    decode_flac_mp4_inner(bytes)
+}
+
+/// Decode the first `fLaC` audio track from an ISO BMFF MP4 (or M4A) file into
+/// extended FLAC audio; identical mapping to [`decode_flac_m4a_extended`].
+pub fn decode_flac_mp4_extended(bytes: &[u8]) -> Result<FlacAudio, CodecError> {
+    decode_flac_mp4_inner(bytes)
+}
+
+/// Decode the first `fLaC` audio track from a FLAC-in-M4A/MP4 file into the
+/// legacy PCM16 mono/stereo 8-96 kHz wrapper buffer.
+pub fn decode_flac_m4a(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
+    crate::flac::wrapper_audio_from_extended(decode_flac_mp4_inner(bytes)?)
+}
+
+/// Decode the first `fLaC` audio track from a FLAC-in-MP4/M4A file into the
+/// legacy PCM16 mono/stereo 8-96 kHz wrapper buffer.
+pub fn decode_flac_mp4(bytes: &[u8]) -> Result<AudioBuffer, CodecError> {
+    crate::flac::wrapper_audio_from_extended(decode_flac_mp4_inner(bytes)?)
+}
+
+fn decode_flac_mp4_inner(bytes: &[u8]) -> Result<FlacAudio, CodecError> {
+    if bytes.len() < 8 || &bytes[4..8] != b"ftyp" {
+        return Err(CodecError::Decode("not an MP4 stream".to_string()));
+    }
+    let top = child_boxes(bytes, 0, bytes.len())?;
+    let moov = top
+        .iter()
+        .copied()
+        .find(|item| &item.key == b"moov")
+        .ok_or_else(|| CodecError::Decode("MP4 has no moov box".to_string()))?;
+    box_timescale(bytes, moov, b"mvhd", "moov")?;
+    for trak in child_boxes(bytes, moov.body_start, moov.body_end)? {
+        if &trak.key != b"trak" {
+            continue;
+        }
+        let mdia = required_child(bytes, trak, b"mdia", "trak")?;
+        let handler = probe_handler(bytes, mdia)?;
+        if &handler != b"soun" {
+            continue;
+        }
+        let minf = required_child(bytes, mdia, b"minf", "mdia")?;
+        let stbl = required_child(bytes, minf, b"stbl", "minf")?;
+        let (entry_start, entry_end, entry_type) = probe_sample_entry(bytes, stbl)?;
+        if &entry_type != b"fLaC" {
+            continue;
+        }
+        let ranges = sample_ranges(bytes, stbl)?;
+        return decode_flac_audio_track(bytes, entry_start, entry_end, &ranges);
+    }
+    Err(CodecError::Unsupported(
+        "MP4 contains no FLAC audio track".to_string(),
     ))
 }
 
@@ -2559,6 +3267,15 @@ fn decode_audio_track(
     ranges: &[(usize, usize)],
     allow_aac: bool,
 ) -> Result<Option<AudioBuffer>, CodecError> {
+    if entry_type == b"fLaC" {
+        if !allow_aac {
+            return Err(CodecError::Unsupported(
+                "MP4 FLAC audio requires the native MP4 decoder".to_string(),
+            ));
+        }
+        let extended = decode_flac_audio_track(bytes, entry_start, entry_end, ranges)?;
+        return Ok(Some(crate::flac::wrapper_audio_from_extended(extended)?));
+    }
     if entry_type == b"sowt" {
         let audio_end = entry_start
             .checked_add(36)

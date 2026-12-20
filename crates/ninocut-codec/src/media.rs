@@ -22,6 +22,9 @@ pub struct MediaInfo {
     pub has_audio: bool,
     pub audio_sample_rate: Option<u32>,
     pub audio_channels: Option<u16>,
+    /// Audio sample bit depth when the container/codec metadata declares it
+    /// (for example FLAC-in-MP4 STREAMINFO bits per sample).
+    pub audio_bits_per_sample: Option<u8>,
     /// Audio presentation length in sample frames when it can be derived from
     /// container metadata.
     pub audio_sample_frames: Option<u64>,
@@ -53,6 +56,7 @@ impl MediaInfo {
             has_audio: false,
             audio_sample_rate: None,
             audio_channels: None,
+            audio_bits_per_sample: None,
             audio_sample_frames: None,
             audio_duration_ms: None,
             video_codec: None,

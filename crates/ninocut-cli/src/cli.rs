@@ -874,7 +874,7 @@ pub enum CodecCommand {
         /// Source media file (image: PNG/JPEG/BMP/TGA/ICO/TIFF/OpenEXR/Radiance HDR/ICNS/AVIF/WebP/GIF first frame; audio: WAV/RF64/AIFF/AIFC/CAF/MP3/FLAC/Ogg Opus/Vorbis/FLAC/HE-AAC ADTS/M4A/MP4/MPEG-TS audio track).
         input: PathBuf,
 
-        /// Destination media file (image: .png/.jpg/.jpeg/.webp/.bmp/.tga/.ico/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif; audio: .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a).
+        /// Destination media file (image: .png/.jpg/.jpeg/.webp/.bmp/.tga/.ico/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif; audio: .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 where .m4a/.mp4 FLAC-in-MP4 require --codec flac and plain .m4a stays HE-AAC v1).
         output: PathBuf,
 
         /// Quality 1..=100 for JPEG (default 85), AVIF (default 80), or Ogg (default 80) targets only.
@@ -885,7 +885,7 @@ pub enum CodecCommand {
         #[arg(long, value_name = "KBPS")]
         bitrate: Option<u32>,
 
-        /// Ogg codec for Ogg targets: opus (default), vorbis, or flac.
+        /// Codec for Ogg targets: opus (default), vorbis, or flac; or for FLAC-in-MP4 audio targets: --codec flac with .m4a or .mp4 output (plain .m4a remains HE-AAC v1).
         #[arg(
             long,
             value_name = "CODEC",
@@ -945,12 +945,12 @@ pub enum CodecCommand {
         quality: Option<u8>,
     },
 
-    /// Encode PCM WAV (8/16/24/32-bit, 1-8 channels, 8-192 kHz) to lossless FLAC, or decode FLAC to WAV.
+    /// Encode PCM WAV (8/16/24/32-bit, 1-8 channels, 8-192 kHz) to lossless FLAC (.flac) or FLAC-in-MP4/M4A (.m4a/.mp4), or decode FLAC/FLAC-in-MP4/M4A to WAV.
     Flac {
-        /// Source WAV or FLAC file.
+        /// Source WAV, FLAC, or FLAC-in-MP4/M4A (.m4a/.mp4) file.
         input: PathBuf,
 
-        /// Destination FLAC or WAV file (must pair with the source format).
+        /// Destination FLAC (.flac), FLAC-in-MP4/M4A (.m4a/.mp4), or WAV file (must pair with the source format).
         output: PathBuf,
     },
 }
