@@ -2647,12 +2647,12 @@ mod tests {
 
         let missing = raw_webm_cluster("V_AV1", None, &simple_block(0x80, b"x"));
         assert!(matches!(
-            demux_webm(&missing).unwrap_err(),
+            demux_webm(&missing).err().expect("demux error"),
             CodecError::Decode(_)
         ));
         let short = raw_webm_cluster("V_AV1", Some(&[0x81, 0x08, 0x18]), &simple_block(0x80, b"x"));
         assert!(matches!(
-            demux_webm(&short).unwrap_err(),
+            demux_webm(&short).err().expect("demux error"),
             CodecError::Decode(_)
         ));
 
@@ -2675,7 +2675,7 @@ mod tests {
             &simple_block(0x80, b"x"),
         );
         assert!(matches!(
-            demux_webm(&mismatched).unwrap_err(),
+            demux_webm(&mismatched).err().expect("demux error"),
             CodecError::Decode(_)
         ));
 
@@ -2687,7 +2687,7 @@ mod tests {
             &simple_block(0x80, b"x"),
         );
         assert!(matches!(
-            demux_webm(&disallowed).unwrap_err(),
+            demux_webm(&disallowed).err().expect("demux error"),
             CodecError::Unsupported(_)
         ));
 
@@ -2725,7 +2725,7 @@ mod tests {
         bad_private.extend_from_slice(&config_obus);
         let mismatch = raw_webm_cluster("V_AV1", Some(&bad_private), &simple_block(0x80, packet));
         assert!(matches!(
-            demux_webm(&mismatch).unwrap_err(),
+            demux_webm(&mismatch).err().expect("demux error"),
             CodecError::Decode(_)
         ));
     }
@@ -2736,7 +2736,7 @@ mod tests {
         let packet = b"payload";
         let check_unsupported = |children: Vec<u8>| {
             let bytes = raw_webm_cluster("V_AV1", Some(&record), &children);
-            let error = demux_webm(&bytes).unwrap_err();
+            let error = demux_webm(&bytes).err().expect("demux error");
             assert!(
                 matches!(error, CodecError::Unsupported(_)),
                 "expected unsupported, got {error:?}"
@@ -2776,7 +2776,7 @@ mod tests {
             write_element(&mut children, BLOCK_GROUP, &group_payload).unwrap();
             let bytes = raw_webm_cluster("V_AV1", Some(&record), &children);
             assert!(matches!(
-                demux_webm(&bytes).unwrap_err(),
+                demux_webm(&bytes).err().expect("demux error"),
                 CodecError::Unsupported(_)
             ));
         }
@@ -2786,7 +2786,7 @@ mod tests {
         write_element(&mut children, BLOCK_GROUP, &unknown_payload).unwrap();
         let bytes = raw_webm_cluster("V_AV1", Some(&record), &children);
         assert!(matches!(
-            demux_webm(&bytes).unwrap_err(),
+            demux_webm(&bytes).err().expect("demux error"),
             CodecError::Unsupported(_)
         ));
 
@@ -2796,7 +2796,7 @@ mod tests {
         children.extend_from_slice(&simple_block(0x80, packet));
         let bytes = raw_webm_cluster("V_AV1", Some(&record), &children);
         assert!(matches!(
-            demux_webm(&bytes).unwrap_err(),
+            demux_webm(&bytes).err().expect("demux error"),
             CodecError::Unsupported(_)
         ));
         for crc_length in [0usize, 3, 5] {
@@ -2805,7 +2805,7 @@ mod tests {
             children.extend_from_slice(&simple_block(0x80, packet));
             let bytes = raw_webm_cluster("V_AV1", Some(&record), &children);
             assert!(matches!(
-                demux_webm(&bytes).unwrap_err(),
+                demux_webm(&bytes).err().expect("demux error"),
                 CodecError::Decode(_)
             ));
         }
@@ -2815,7 +2815,7 @@ mod tests {
         declared[1] = 0xFF; // huge VINT size for the block payload
         let bytes = raw_webm_cluster("V_AV1", Some(&record), &declared);
         assert!(matches!(
-            demux_webm(&bytes).unwrap_err(),
+            demux_webm(&bytes).err().expect("demux error"),
             CodecError::Decode(_)
         ));
     }

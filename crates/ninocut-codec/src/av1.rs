@@ -760,34 +760,38 @@ fn parse_sequence_header_impl(
     let (full_range, subsampling_x, subsampling_y, chroma_sample_position) = if monochrome {
         let color_range = reader.read_bits(1)? != 0;
         (color_range, true, true, 0)
-    } else if srgb_triple {
-        (true, false, false, 0)
     } else {
-        let color_range = reader.read_bits(1)? != 0;
-        let (subsampling_x, subsampling_y) = if profile == 0 {
-            (true, true)
-        } else if profile == 1 {
-            (false, false)
-        } else if high_bitdepth && twelve_bit {
-            let sx = reader.read_bits(1)? != 0;
-            let sy = if sx { reader.read_bits(1)? != 0 } else { false };
-            (sx, sy)
+        let (full_range, subsampling_x, subsampling_y, chroma_sample_position) = if srgb_triple
+        {
+            (true, false, false, 0)
         } else {
-            (true, false)
-        };
-        let chroma_sample_position = if subsampling_x && subsampling_y {
-            reader.read_bits(2)? as u8
-        } else {
-            0
+            let color_range = reader.read_bits(1)? != 0;
+            let (subsampling_x, subsampling_y) = if profile == 0 {
+                (true, true)
+            } else if profile == 1 {
+                (false, false)
+            } else if high_bitdepth && twelve_bit {
+                let sx = reader.read_bits(1)? != 0;
+                let sy = if sx { reader.read_bits(1)? != 0 } else { false };
+                (sx, sy)
+            } else {
+                (true, false)
+            };
+            let chroma_sample_position = if subsampling_x && subsampling_y {
+                reader.read_bits(2)? as u8
+            } else {
+                0
+            };
+            (
+                color_range,
+                subsampling_x,
+                subsampling_y,
+                chroma_sample_position,
+            )
         };
         // separate_uv_delta_q is written for every non-monochrome colour config.
         reader.read_bits(1)?;
-        (
-            color_range,
-            subsampling_x,
-            subsampling_y,
-            chroma_sample_position,
-        )
+        (full_range, subsampling_x, subsampling_y, chroma_sample_position)
     };
     Some(Av1SequenceInfo {
         profile,

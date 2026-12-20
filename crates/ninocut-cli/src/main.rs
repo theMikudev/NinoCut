@@ -2522,7 +2522,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "extensions": ["webm"],
                 "encode": true,
                 "decode": true,
-                "notes": "Native AV1 + Opus WebM via codec webm --video-codec av1 --audio or render .webm --video-codec av1 with audio; Opus encode requires 48 kHz mono/stereo PCM and maps audio quality 1..=100 to 24..96 kbps (mono) or 32..160 kbps (stereo). Render maps --audio-bitrate to the nearest Opus quality; same AV1 8-bit 4:2:0 Main profile 0 limits and deterministic mux/demux as av1-webm.",
+                "notes": "Native AV1 (V_AV1 track with av1C CodecPrivate) + Opus WebM via codec webm --video-codec av1 --audio or render .webm --video-codec av1 with audio; Opus encode requires 48 kHz mono/stereo PCM and maps audio quality 1..=100 to 24..96 kbps (mono) or 32..160 kbps (stereo). Render maps --audio-bitrate to the nearest Opus quality; same AV1 8-bit 4:2:0 Main profile 0 limits and deterministic mux/demux as av1-webm.",
                 "limits": {"video_quality": "1..=100", "audio_quality": "1..=100", "audio_sample_rate": 48000, "channels": "mono/stereo", "max_input_bytes": 536870912, "max_output_bytes": 536870912}
             },
             {
