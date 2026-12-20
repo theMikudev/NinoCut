@@ -16,7 +16,11 @@
   <radialGradient id="glowEmber" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(900 556) scale(520 340)"><stop offset="0" stop-color="#b3202e" stop-opacity=".26"/><stop offset="1" stop-color="#b3202e" stop-opacity="0"/></radialGradient>
   <linearGradient id="gIdle" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8a8a94"/><stop offset="1" stop-color="#4a4a52"/></linearGradient>
   <linearGradient id="gActive" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d13a46"/><stop offset="1" stop-color="#8c1a26"/></linearGradient>
-  <linearGradient id="gMark" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2c2c31"/><stop offset="1" stop-color="#151517"/></linearGradient>
+  <linearGradient id="ncAlu" x1="0%" y1="0%" x2="95%" y2="100%"><stop offset="0" stop-color="#A6A6B4"/><stop offset="0.3333333333333333" stop-color="#F3F4F7"/><stop offset="0.6666666666666666" stop-color="#FFFFFF"/><stop offset="1" stop-color="#DEDDE3"/></linearGradient>
+  <linearGradient id="ncBlade" x1="0%" y1="0%" x2="95%" y2="100%"><stop offset="0" stop-color="#FF8261"/><stop offset="0.3333333333333333" stop-color="#FF4533"/><stop offset="0.6666666666666666" stop-color="#FF221B"/><stop offset="1" stop-color="#BF001B"/></linearGradient>
+  <linearGradient id="ncBlade2" x1="0%" y1="0%" x2="95%" y2="100%"><stop offset="0" stop-color="#FF6042"/><stop offset="0.3333333333333333" stop-color="#FF3428"/><stop offset="0.6666666666666666" stop-color="#EB1620"/><stop offset="1" stop-color="#AC0A21"/></linearGradient>
+  <linearGradient id="ncRim" x1="0%" y1="0%" x2="95%" y2="100%"><stop offset="0" stop-color="#FFE3BC"/><stop offset="0.5" stop-color="#FF9571"/><stop offset="1" stop-color="#FF3D28"/></linearGradient>
+  <linearGradient id="ncEdge" x1="0%" y1="0%" x2="95%" y2="100%"><stop offset="0" stop-color="#FF5738"/><stop offset="0.5" stop-color="#A00619"/><stop offset="1" stop-color="#610315"/></linearGradient>
   <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#9a9aa4"/></pattern>
   <linearGradient id="dotFade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".9"/><stop offset=".35" stop-color="#fff" stop-opacity="0"/></linearGradient>
   <mask id="dotMask"><rect width="920" height="556" fill="url(#dotFade)"/></mask>
@@ -33,12 +37,32 @@
 <rect x="1" y="1" width="918" height="554" rx="20" fill="none" stroke="#303035" stroke-width="1.2"/>
 
 <!-- header -->
-<g transform="translate(36 28)">
-  <rect width="36" height="36" rx="10" fill="url(#gMark)" stroke="#3a3a40" stroke-width="1"/>
-  <rect x="9" y="9" width="5" height="18" rx="2.5" fill="#5c5c64"/>
-  <rect x="22" y="9" width="5" height="18" rx="2.5" fill="#5c5c64"/>
-  <path d="M11.5 11.5 L24.5 24.5" stroke="#b3202e" stroke-width="5" stroke-linecap="round" fill="none"/>
-  <path d="M11.5 11.5 L24.5 24.5" stroke="#e5484d" stroke-opacity=".55" stroke-width="1.4" stroke-linecap="round" fill="none"/>
+<!-- NinoCut logo mark -->
+<g transform="translate(34 27) scale(0.36)">
+  <g transform="translate(20 0) skewX(-11)">
+    <path d="M0 21L31 63.42V104H0Z" fill="url(#ncAlu)" opacity="1"/>
+    <path d="M0 21L31 63.42V81L0 33Z" fill="#666878" opacity="0.22"/>
+    <path d="M0 104L31 100V104Z" fill="#858695" opacity="0.54"/>
+    <path d="M0 21L1 24V102L0 104Z" fill="#FFFFFF" opacity="0.85"/>
+    <g fill="#19191F"><rect x="4" y="44" width="6" height="7.5" rx="1.4"/><rect x="4" y="56" width="6" height="7.5" rx="1.4"/><rect x="4" y="68" width="6" height="7.5" rx="1.4"/><rect x="4" y="80" width="6" height="7.5" rx="1.4"/><rect x="4" y="92" width="6" height="7.5" rx="1.4"/></g>
+  </g>
+  <g transform="rotate(180 61 52)"><g transform="translate(20 0) skewX(-11)">
+    <path d="M0 21L31 63.42V104H0Z" fill="url(#ncAlu)" opacity="1"/>
+    <path d="M0 21L31 63.42V81L0 33Z" fill="#666878" opacity="0.22"/>
+    <path d="M0 104L31 100V104Z" fill="#858695" opacity="0.54"/>
+    <path d="M0 21L1 24V102L0 104Z" fill="#FFFFFF" opacity="0.85"/>
+    <g fill="#19191F"><rect x="4" y="44" width="6" height="7.5" rx="1.4"/><rect x="4" y="56" width="6" height="7.5" rx="1.4"/><rect x="4" y="68" width="6" height="7.5" rx="1.4"/><rect x="4" y="80" width="6" height="7.5" rx="1.4"/><rect x="4" y="92" width="6" height="7.5" rx="1.4"/></g>
+  </g></g>
+  <path d="M13 0H53L77.1 44.8L43.4 56.4Z" fill="url(#ncBlade)" opacity="1"/>
+  <path d="M13 0H53L51 3H18Z" fill="url(#ncRim)" opacity="1"/>
+  <path d="M13 0L26 9L46 50L43.4 56.4Z" fill="url(#ncRim)" opacity="0.53"/>
+  <path d="M43.4 56.4L46 50L77.1 44.8Z" fill="url(#ncEdge)" opacity="1"/>
+  <path d="M77.1 44.8L51 3L53 0Z" fill="#940019" opacity="0.56"/>
+  <path d="M45.2 59.8L78.9 48.2L109 104H69Z" fill="url(#ncBlade2)" opacity="1"/>
+  <path d="M45.2 59.8L78.9 48.2L76 54Z" fill="url(#ncRim)" opacity="1"/>
+  <path d="M78.9 48.2L109 104L98 96L76 54Z" fill="url(#ncEdge)" opacity="0.8"/>
+  <path d="M69 104L98 96L109 104Z" fill="#810217" opacity="0.47"/>
+  <path d="M45.2 59.8L51 65L69 104Z" fill="#FFB07D" opacity="0.67"/>
 </g>
 <text x="84" y="50" font-size="28" font-weight="800" fill="#f2f2f4" letter-spacing="-0.4">NinoCut usage benchmark</text>
 <text x="84" y="73" font-size="14" fill="#9a9aa3">Memory and CPU cost of running 10, 50 or 100 instances, idle and under load</text>

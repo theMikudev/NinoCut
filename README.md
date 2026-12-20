@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="assets/ico.png" width="56" height="56" align="top" alt="NinoCut icon">
+  <img src="assets/logo.svg" width="56" height="48" align="top" alt="NinoCut icon">
   NinoCut
 </h1>
 
