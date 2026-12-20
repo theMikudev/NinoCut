@@ -644,8 +644,8 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   PNG sequence -> animated GIF (default infinite loop; `--once` plays once;
   alpha threshold 128, quantized palette).
 - `codec convert <in> <out> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis|flac] [--bit-depth 8|16]`:
-  `--bit-depth 16` applies only to `.png` targets and writes deterministic 16-bit RGBA PNG (16-bit PNG inputs preserved exactly via decode_png16/encode_png16, 8-bit sRGB inputs upsampled v*257, EXR/HDR linear inputs clamped [0,1] + sRGB OETF with highlights clipped; payload `bits_per_channel`); default/`8` normalizes to RGBA8 (16-bit PNG takes high byte). Image inputs PNG/JPEG/WebP/GIF (first frame)/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR (.hdr/.pic)/ICNS/AVIF/HEIC/HEIF -> PNG/JPEG/WebP/
-  BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR (`.hdr`/`.pic`)/ICNS (`.icns`)/AVIF (`.avif`, quality 1..=100 default 80)/HEIF/HEIC (`.heic`/`.heif`, quality 1..=100 default 80, opaque frames only; alpha/sequences/grid/10-bit/HDR typed unsupported);
+  `--bit-depth 16` applies only to `.png` targets and writes deterministic 16-bit RGBA PNG (16-bit PNG inputs preserved exactly via decode_png16/encode_png16, 8-bit sRGB inputs upsampled v*257, EXR/HDR linear inputs clamped [0,1] + sRGB OETF with highlights clipped; payload `bits_per_channel`); default/`8` normalizes to RGBA8 (16-bit PNG takes high byte). Image inputs PNG/JPEG/WebP/GIF (first frame)/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR (.hdr/.pic)/ICNS/AVIF/HEIC/HEIF/QOI/Netpbm (P1-P7) -> PNG/JPEG/WebP/
+  BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR (`.hdr`/`.pic`)/ICNS (`.icns`)/AVIF (`.avif`, quality 1..=100 default 80)/HEIF/HEIC (`.heic`/`.heif`, quality 1..=100 default 80, opaque frames only; alpha/sequences/grid/10-bit/HDR typed unsupported)/QOI (`.qoi`, deterministic lossless colorspace-0, channels 3 opaque/4 preserving straight alpha)/Netpbm (`.ppm`/`.pnm`, deterministic PPM P6 RGB8 dropping alpha; MAXVAL >255/16-bit and unknown PAM tuples typed unsupported);
   audio inputs WAV/MP3/FLAC (including extended)/AIFF/AIFC/Ogg Opus/Vorbis/FLAC/
   HE-AAC ADTS/M4A/MP4 (including FLAC-in-MP4/M4A) -> WAV/MP3/FLAC/AIFF/AIFC/Ogg (Opus, Vorbis, or FLAC via
   `--codec`; FLAC `.ogg`/`.oga`)/HE-AAC `.aac`/`.m4a` (plain `.m4a` stays HE-AAC)/audio-only FLAC-in-MP4 `.m4a`/`.mp4` (`--codec flac`; `.mp4` requires it). AIFF/AIFC PCM supports 8/16/24/32-bit
@@ -682,18 +682,21 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   HE-AAC 96. `--quality` only JPEG/Ogg; `--bitrate` only MP3/HE-AAC `.aac`/`.m4a`;
   `--codec` only Ogg (`opus`/`vorbis`/`flac`) and FLAC-in-MP4 (`.m4a`/`.mp4` with `flac`); inapplicable flags fail typed; payload labels include
   `aac-he`, `aiff`, `aifc`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `tiff`, `exr`, `hdr`, `icns`, `ogg-vorbis`, `ogg-opus`, `ogg-flac`, `flac-m4a`/`flac-mp4`.
-- `codec probe` recognizes PNG/PNG-sequence/GIF/WebP/JPEG/BMP/DDS/KTX2/TGA/ICO/TIFF/EXR/HDR/ICNS/AVIF/HEIF/WAV/AVI/MP4/MP3/
+- `codec probe` recognizes PNG/PNG-sequence/GIF/WebP/JPEG/BMP/DDS/KTX2/TGA/ICO/TIFF/EXR/HDR/ICNS/AVIF/HEIF/QOI/Netpbm/WAV/AVI/MP4/MP3/
   FLAC/AAC-ADTS/Ogg/Ogg Theora/WebM/Matroska/IVF-VP8/IVF-AV1/HEVC/ProRes and
   adds `info` (container, dimensions, frame rate/count, duration,
   has_video/has_audio, PNG additive `image_bits_per_channel`/`image_color_type`,
   DDS additive `video_bits_per_pixel`/`video_pixel_format`, KTX2 additive
-  `image_vk_format`/`image_type_size`/`image_mip_levels`,
+  `image_vk_format`/`image_type_size`/`image_mip_levels`, QOI/Netpbm additive
+  `image_channels` plus QOI `image_colorspace` (`srgb`/`linear`) and Netpbm
+  `image_color_type` (`blackandwhite`/`grayscale`/`rgb`/
+  `blackandwhite_alpha`/`grayscale_alpha`/`rgba`),
   audio sample rate/channels/sample frames/duration,
   additive `audio_bits_per_sample` for FLAC-in-MP4/M4A, optional codec labels).
   PNG 16-bit APIs (`decode_png16`/`encode_png16` raw sRGB RGBA16, `decode_png_hdr`/`encode_png_hdr` linear HdrFrame via sRGB EOTF/OETF with clamp [0,1]) accept 16-bit gray/GA/RGB/RGBA interlaced or not; 1/2/4/8-bit/indexed unsupported there; bounds 256 MiB/16,384 side/64 Mi pixels/64 MiB png intermediate, HdrFrame output <=256 MiB (<=16,777,216 px).
   `codec frames` decodes all new video containers
   (including HEVC `hvc1` MP4 + PCM16/AAC-LC/HE-AAC v1 audio), animated
-  GIF/WebP (all frames), JPEG/PNG (16-bit PNG normalized to RGBA8)/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR/ICNS, AVI/MP4/WebM to numbered PNGs;
+  GIF/WebP (all frames), JPEG/PNG (16-bit PNG normalized to RGBA8)/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR/ICNS/QOI/Netpbm, AVI/MP4/WebM to numbered PNGs;
   `--audio WAV` only for containers with audio (MP4/AVI/WebM/Matroska);
   silent/new video and audio-only Ogg reject `--audio` typed. `codec frames`
   reads inputs up to 2 GiB fully into memory and retains all decoded frames as

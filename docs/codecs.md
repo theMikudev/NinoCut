@@ -29,6 +29,8 @@ or succeeding with empty output.
 | ICNS | Deterministic single-entry PNG-bearing `.icns` for square RGBA8 sides 16/32/64/128/256/512/1024 -> `icp4`/`icp5`/`icp6`/`ic07`/`ic08`/`ic09`/`ic10`, alpha preserved via PNG | Big-endian `icns` container; PNG entries `icp4`..`ic14`; legacy PNG/ARGB (`ic04`/`ic05` ARGB marker + 4 RLE channels), PNG/RGB RLE (`is32`/`il32`/`ih32`/`it32`; `icp4`/`icp5` legacy RGB), raw masks `s8mk`/`l8mk`/`h8mk`/`t8mk`; selection largest area, highest bit depth (PNG/ARGB=32, RGB=24), lowest index; JPEG 2000 and metadata types typed unsupported | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset | - (not a render output) | `icns` (still image, RGBA8 conversion) |
 | AVIF | Deterministic single-still AVIF (`ftyp` avif/mif1/miaf + `meta` + `mdat`): 8-bit 4:2:0 BT.709 limited primary via `rav1e` still-picture/reduced header, optional full-range monochrome alpha auxiliary item when any alpha != 255; quality 1..=100 (CLI default 80) | Single primary `av01` still item plus optional alpha auxiliary item (`auxC` `urn:mpeg:mpegB:cicp:systems:auxiliary:alpha`); parses `ftyp`/`meta`/`hdlr`/`pitm`/`iloc`/`iinf`/`infe`/`iprp`/`ipco`/`ipma` and `mdat`; 8-bit 4:2:0 with `colr` nclx BT.709/BT.601 limited/full range (default BT.709 limited); `rav1d` decode via isolated FFI adapter (I420 color, I400 alpha) | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset | - (not a render output) | `avif` (still image, RGBA8 output) |
 | HEIF/HEIC | Deterministic opaque single-still HEIF/HEIC (`ftyp` heic/mif1 + `meta` + `mdat`) via existing HEVC Main 8-bit 4:2:0 encoder (BT.709 limited, quality 1..=100, CLI default 80); non-opaque alpha rejected typed unsupported | Single primary `hvc1`/`hev1` still item with `hvcC`/`ispe`/optional `pixi`/optional `colr` nclx; parses `ftyp` brands heic/heix/hevc/hevx/mif1/msf1, `meta`/`hdlr`/`pitm`/`iloc` v0-2/`iinf`/`infe` v2-3/`iprp`/`ipco`/`ipma` and `mdat`; 8-bit 4:2:0 Main HEVC reconstructed as Annex-B from `hvcC` + item extents; `colr` nclx BT.709/BT.601 limited/full range (default BT.709 limited); alpha auxiliary items, sequences (`moov`/`avis`), grid/derived, 10-bit/HDR/multilayer, ICC, `idat`/external refs unsupported | `codec convert`, `codec frames` (one frame), `codec probe`, engine image asset (`.heic` `image_heic`, `.heif` `image_heif`) | - (not a render output) | `heic`, `heif` (still image, RGBA8 output) |
+| QOI | Deterministic standard QOI (`qoif`): header colorspace 0 (sRGB), channels 3 when all alpha=255 else 4, 64-entry index + RUN/INDEX/DIFF/LUMA/RGB/RGBA chunks, exact 8-byte end marker; lossless straight-alpha RGBA8 roundtrip | Strict 14-byte header (BE width/height, channels 3|4, colorspace 0 sRGB|1 linear), all QOI chunks, bounds/truncation/run-overflow/end-marker/trailing checks; output straight-alpha RGBA8 (colorspace reported, no color conversion) | `codec convert`, `codec frames` (one frame), `codec probe` (adds `image_channels`/`image_colorspace`), engine image asset (`.qoi` `image_qoi`) | - (not a render output) | `qoi` (still image, RGBA8) |
+| Netpbm (PNM/PAM) | Deterministic binary PPM P6 RGB8 MAXVAL 255; alpha dropped to opaque | ASCII P1/P2/P3 and binary P4/P5/P6 PBM/PGM/PPM plus P7 PAM (MAXVAL 1..=255 scaled; BLACKANDWHITE/GRAYSCALE/RGB/BLACKANDWHITE_ALPHA/GRAYSCALE_ALPHA/RGB_ALPHA; P4 row padding; comments/whitespace; straight RGBA8 output; >255/16-bit typed unsupported) | `codec convert`, `codec frames` (one frame), `codec probe` (label `netpbm`, adds `image_channels`), engine image assets (`.pnm`/`.ppm`/`.pgm`/`.pbm`/`.pam`, kind `image_netpbm`) | - (not a render output) | `pnm`, `ppm`, `pgm`, `pbm`, `pam` (still image, RGBA8) |
 | WAV / RF64 | Canonical PCM16 RIFF/WAVE, 1-8 channels; `codec flac` also writes PCM WAV 8/16/24/32-bit; library `encode_wav_float`/`encode_wav_float32`/`encode_wav_float64` writes tag-3 IEEE float32/64 | Canonical/chunked RIFF/WAVE PCM 8/16/24/32-bit (8-bit unsigned), IEEE float32/64 (tag 3), WAVE_FORMAT_EXTENSIBLE (tag 0xFFFE with PCM/float GUID, validated channel mask, container-width valid bits), and RF64/ds64; bounded 256 MiB/64M samples; float decode to extended PCM clamps [-1,1], scales by 2^31, rounds half away from zero | `audio synth`, `audio analyze`, `audio compose`, `audio master`, `audio effect`, `codec mp3/flac/ogg/heaac/convert` input/output, render `--audio` input | - | `wav` (audio) |
 | AIFF / AIFC | AIFF big-endian PCM and AIFC `NONE`/`sowt`, 8/16/24/32-bit, 1-8 channels, 8-192 kHz, exact 80-bit extended sample rate | AIFF/AIFC `NONE`/`sowt` PCM to extended audio; malformed FORM/COMM/SSND rejected typed | `codec convert` (`.aiff`/`.aif`/`.aifc`), `codec probe`, `audio analyze`, `audio master`, `audio effect`, timeline audio | - | `aiff`, `aif`, `aifc` (audio) |
 | CAF | Canonical little-endian CAF version 1 lpcm: signed integer 8/16/24/32-bit preserving samples; library `encode_caf_float`/`encode_caf_float32`/`encode_caf_float64` writes normalized IEEE float32/64 | CAF version 1 lpcm: signed integer 8/16/24/32-bit (8-bit signed) and IEEE float32/64, big or little endian, 1-8 channels, 32-byte desc, data edit count ignored; unknown chunks ignored; bytes/frames-per-packet, sample rate, chunk sizes/truncation validated; bounded 256 MiB/64M samples | `codec convert` (source/target `.caf`), `codec probe`, `audio analyze`, `audio master`, `audio effect`, timeline audio, asset import | - | `caf` (audio) |
@@ -144,6 +146,37 @@ Unknown Ogg codecs return typed `unsupported`.
   `video_pixel_format: yuv420p`, dimensions, and `frame_count: 1`. HEIF/HEIC is
   a still-image input/convert/asset format, not an animated format or render
   output.
+- **QOI (remaining limits):** one still image per file. Decode requires the
+  `qoif` magic, positive dimensions, channels 3 or 4, colorspace 0 or 1, valid
+  chunk payloads, runs that do not exceed the pixel count, and exactly the
+  8-byte end marker with no trailing bytes; malformed/truncated input is
+  `decode`. Output is straight-alpha RGBA8; channels=3 files decode opaque
+  through their RGB opcodes, and colorspace 1 (`linear`) is reported by probe
+  as `image_colorspace: linear` without changing pixel values. Encode is
+  deterministic standard QOI (colorspace 0 `srgb`, channels 3 for opaque or
+  4 when any alpha != 255) and is lossless for RGBA8. Bounded to 16,384 px per
+  side, 64 Mi pixels, and 256 MiB input/output (encoded output is checked
+  incrementally); limits are typed `unsupported`. Not an animated format or
+  render output.
+- **Netpbm (remaining limits):** one still image per file (ASCII P1-P3,
+  binary P4-P6, PAM P7). MAXVAL 1..=255 is supported with deterministic
+  scaling `(value*255 + maxval/2)/maxval`; MAXVAL >255 (16-bit) returns typed
+  `unsupported`. P1/P4 and PAM BLACKANDWHITE/BLACKANDWHITE_ALPHA use 1=black,
+  0=white; P4 rows are MSB-first padded to whole bytes with padding ignored;
+  PAM supports BLACKANDWHITE/GRAYSCALE/RGB/BLACKANDWHITE_ALPHA/GRAYSCALE_ALPHA/
+  RGB_ALPHA (a missing TUPLTYPE is inferred from DEPTH 1/2/3/4), rejects
+  unknown tuple types typed `unsupported`, and requires MAXVAL 1 for
+  BLACKANDWHITE types. Output is straight-alpha RGBA8 (PAM alpha scaled from
+  MAXVAL, never premultiplied). Comments/whitespace are accepted in headers and
+  ASCII rasters; binary rasters must match the expected byte length exactly
+  (truncation/trailing data is `decode`). Encode always writes deterministic
+  binary PPM P6 RGB8 MAXVAL 255 and drops alpha. Probe reports container/
+  format/codec label `netpbm`, dimensions, `image_bits_per_channel: 8`,
+  source `image_channels` (1/2/3/4), and `image_color_type`
+  (`blackandwhite`/`grayscale`/`rgb`/`blackandwhite_alpha`/
+  `grayscale_alpha`/`rgba`). Bounded to 16,384 px per side, 64 Mi pixels, and
+  256 MiB input/output; limits are typed `unsupported`. Not an animated format
+  or render output.
 - **DDS (remaining limits):** only the top-level mip (level 0) is decoded;
   mip chains beyond level 0 are ignored, not decoded. Cubemaps, volume/3D
   textures, texture arrays, DX10 1D resources, premultiplied-alpha DX10
@@ -189,7 +222,11 @@ Unknown Ogg codecs return typed `unsupported`.
   PNG entries), Radiance HDR (always opaque alpha 1.0), TIFF, OpenEXR, and
   ICNS (PNG entries, legacy ARGB, and legacy RGB with matching mask; unmasked
   legacy RGB is opaque), and KTX2 (straight alpha only; premultiplied DFD flag
-  rejected; missing alpha opaque) follow their own alpha rules.
+  rejected; missing alpha opaque), QOI (channels 3 opaque, channels 4
+  preserves straight alpha exactly; colorspace flag not applied), and Netpbm
+  (PPM/PGM/PBM opaque; PAM BLACKANDWHITE_ALPHA/GRAYSCALE_ALPHA/RGB_ALPHA
+  preserve scaled straight alpha; P6 encode drops alpha to opaque) follow their
+  own alpha rules.
 - **Video profiles:** HEVC is Main-profile 8-bit 4:2:0 only (no 10-bit/HDR,
   4:2:2, 4:4:4, or alpha); AV1 encode/decode is 8-bit 4:2:0 Main profile 0
   (non-monochrome) in IVF, WebM (`V_AV1` `av1C`), MP4 (`av01` `av1C` +
@@ -222,7 +259,7 @@ Unknown Ogg codecs return typed `unsupported`.
   default first stream); probe/info includes additive `stream_count`. Library
   APIs expose all streams and by-serial decode (see below).
 
-## TIFF, OpenEXR, Radiance HDR, ICNS, and AVIF details
+## TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIF/QOI, and Netpbm details
 
 - **PNG 16-bit** (`Png16Frame`/`decode_png16`/`encode_png16`,
   `decode_png_hdr`/`encode_png_hdr`, pure-Rust `png` 0.18): `decode_png16`
@@ -350,6 +387,34 @@ Unknown Ogg codecs return typed `unsupported`.
   `image_bits_per_channel: 8`, `video_pixel_format: yuv420p`, dimensions, and
   `frame_count: 1`. Bounds: side <= 16,384 px, pixels <= 64 Mi, input/output
   <= 256 MiB, <=4096 properties/items/extents.
+- **QOI** (`decode_qoi`/`encode_qoi`, no new dependency): decode validates the
+  14-byte header (`qoif` magic, big-endian width/height, channels 3 or 4,
+  colorspace 0/1), bounds dimensions before allocation, and decodes
+  INDEX/DIFF/LUMA/RUN/RGB/RGBA chunks with u8 wrapping arithmetic and the
+  standard 64-entry index. Runs that exceed the remaining pixel count, short
+  chunk payloads, missing/invalid end markers, and trailing bytes return typed
+  `decode`; invalid headers return `decode`, resource limits `unsupported`.
+  Encode writes colorspace 0, channels 3 for opaque frames and 4 when any
+  alpha differs from 255, the standard hash index and opcode selection, and the
+  8-byte end marker; output length is enforced incrementally against 256 MiB.
+  Probe reports container `qoi`, `video_codec` `qoi`, width/height,
+  `frame_count: 1`, `image_bits_per_channel: 8`, `image_color_type`
+  `rgb`/`rgba`, `image_channels` 3/4, and `image_colorspace`
+  `srgb`/`linear`.
+- **Netpbm** (`decode_netpbm`/`encode_netpbm`, no new dependency): token/header
+  parser accepts P1/P2/P3 ASCII with comments and whitespace, P4/P5/P6 binary
+  with a single whitespace delimiter (CRLF counted as one line ending), and P7
+  PAM CRLF/LF line headers with comments/blank lines. Dimensions and MAXVAL are
+  validated before allocation; P4 rows use `(width+7)/8` bytes with ignored
+  padding bits; binary raster lengths must match exactly. MAXVAL 0 or sample >
+  MAXVAL is `decode`; MAXVAL >255, unknown PAM tuple types, and limits are
+  `unsupported`; malformed/truncated/trailing data is `decode`. Output is
+  straight-alpha RGBA8. Encode writes deterministic `P6\n<width> <height>\n255\n`
+  followed by RGB8 bytes and drops alpha. Probe reports container
+  `netpbm`, `video_codec` `netpbm`, dimensions, `frame_count: 1`,
+  `image_bits_per_channel: 8`, source `image_channels`, and
+  `image_color_type`. Bounds: side <= 16,384 px, pixels <= 64 Mi, input/output
+  <= 256 MiB.
 
 ## Ogg container, Opus, Vorbis, and FLAC
 
@@ -932,6 +997,8 @@ optional AAC-LC/HE-AAC v1 audio metadata.
 | ICNS | Input/output <=256 MiB; <=256 entries; side <=16,384 px; pixels <=64 Mi; RGBA8 output <=256 MiB | PNG entries `icp4`..`ic14`; legacy ARGB (`ic04`/`ic05`), RGB RLE (`is32`/`il32`/`ih32`/`it32`, legacy `icp4`/`icp5`), masks (`s8mk`/`l8mk`/`h8mk`/`t8mk`); selection largest area, highest depth (PNG/ARGB=32, RGB=24), lowest index; encode single PNG entry for square sides 16..=1024; malformed/truncated/trailing `decode`, JPEG 2000/unsupported entries/limits `unsupported`; probe selected dimensions/codec `icns` |
 | AVIF | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; RGBA8 output <=256 MiB; <=4096 items/properties/extents | Single primary `av01` still item (8-bit 4:2:0; `colr` nclx BT.709/BT.601 limited/full, default BT.709 limited) plus optional monochrome full-range alpha auxiliary item; encode deterministic still AVIF (primary BT.709 limited 4:2:0 + optional alpha, quality 1..=100); animated `avis`/tracks, HEIF/HEIC (separate heif codec), 10/12-bit, HDR transfer/primaries, 4:2:2/4:4:4/identity, monochrome primary, grid/overlay/derived items, external/idat storage, unknown essential properties `unsupported`; malformed/truncated/trailing/outside-mdat `decode`; probe dimensions/codec `avif` |
 | HEIF/HEIC | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; RGBA8 output <=256 MiB; <=4096 properties/items/extents | Single primary `hvc1`/`hev1` still item (8-bit 4:2:0 Main HEVC from `hvcC` + item extents; `colr` nclx BT.709/BT.601 limited/full, default BT.709 limited; `ftyp` brands heic/heix/hevc/hevx/mif1/msf1); encode deterministic opaque still HEIC/HEIF (BT.709 limited, quality 1..=100); non-opaque alpha/alpha auxiliary items, sequences/moov/avis, grid/overlay/derived items, 10-bit/HDR/multilayer, other chroma, ICC/prof/rICC, external/idat storage, unknown essential properties `unsupported`; malformed/truncated/trailing/outside-mdat `decode`; probe container/format/codec `heif`, dimensions, bits 8, pixel format `yuv420p` |
+| QOI | Input/output <=256 MiB (encoded output checked incrementally); side <=16,384 px; pixels <=64 Mi; RGBA8 output <=256 MiB | Strict `qoif` 14-byte header (channels 3|4, colorspace 0 sRGB|1 linear), INDEX/DIFF/LUMA/RUN/RGB/RGBA chunks, exact 8-byte end marker, no trailing bytes; output straight RGBA8; encode deterministic standard QOI colorspace 0 with channels 3/4 and lossless RGBA8 roundtrip; malformed/truncated/run-overflow/trailing/end-marker `decode`; limits `unsupported`; probe dimensions/codec `qoi` + `image_channels`/`image_colorspace` |
+| Netpbm | Input/output <=256 MiB; side <=16,384 px; pixels <=64 Mi; RGBA8 output <=256 MiB | P1/P2/P3 ASCII and P4/P5/P6 binary PBM/PGM/PPM plus P7 PAM (MAXVAL 1..=255 scaled; BLACKANDWHITE/GRAYSCALE/RGB/BLACKANDWHITE_ALPHA/GRAYSCALE_ALPHA/RGB_ALPHA; P4 padded rows; comments/whitespace; straight RGBA8); deterministic P6 PPM RGB8 encode dropping alpha; MAXVAL >255/16-bit, unknown PAM tuples, limits `unsupported`; malformed/truncated/trailing/bad-maxval/sample `decode`; probe container/format/codec `netpbm`, source `image_channels`, `image_color_type` |
 | VP8 IVF | <=100,000 frames; side <=16,384; <=64 Mi pixels/frame; encoded <=512 MiB; decoded RGBA <=8 GiB (`MAX_NATIVE_DECODED_BYTES`) | BT.709 limited 8-bit 4:2:0; alpha ignored; even/16-padded with visible crop; quality 1..=100 bpp mapping; every frame one packet; exact rational fps; deterministic |
 | AV1 IVF | Same IVF bounds as VP8 | `rav1e` single-threaded low-latency CQ (quantizer = 255 - quality*251/100); `rav1d` 8-bit 4:2:0 decode via isolated FFI adapter; alpha ignored; even/16-padded with visible crop; deterministic |
 | AV1 in MP4 | <=100,000 frames; side <=16,384; <=64 Mi pixels/frame; encoded <=512 MiB; bitstream <=1 GiB; decoded RGBA <=8 GiB; MP4 samples/chunks/entries <=1,000,000; audio shares PCM16/AAC-LC 16..=192 kbps/HE-AAC v1 8..=192 kbps limits | `isom`/`mp42` `ftyp`, `av01` + required `av1C` derived from the sequence header (empty configOBUs on encode), BT.709 limited `colr` nclx, one raw OBU sample per frame, `stts/stss/stsz/stsc/stco`; decode validates `stco`/`co64`, `av1C`/configOBUs/`colr` SDR limited rules, framed OBUs per sample, configOBU prepending to first sample when needed; 8-bit 4:2:0 Main profile 0 non-monochrome only; encrypted `encv`/`sinf`, HDR/full-range, 10/12-bit, fragments (`mvex`), subtitles, multi-track, Opus-in-MP4 unsupported; deterministic; no AV1 video edit list |
@@ -953,7 +1020,7 @@ optional AAC-LC/HE-AAC v1 audio metadata.
 
 `codec capabilities --json` (global, no session, non-mutating) is the
 authoritative machine-readable description: supported formats (including
-PNG 16-bit APIs/limits, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIF/HEIC, Ogg Opus, Ogg Vorbis, Ogg FLAC encode/decode, FLAC-in-MP4/M4A encode/decode, VP8/AV1 IVF, AV1-in-MP4 (`av1-mp4`), raw
+PNG 16-bit APIs/limits, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIF/HEIC, QOI, Netpbm, Ogg Opus, Ogg Vorbis, Ogg FLAC encode/decode, FLAC-in-MP4/M4A encode/decode, VP8/AV1 IVF, AV1-in-MP4 (`av1-mp4`), raw
 
 H.264 Annex-B, HEVC, ProRes, Ogg Theora, HE-AAC ADTS, WebP lossy/animated,
 MP3 CBR/VBR, extended FLAC 8/16/24/32-bit), encode/decode availability,
@@ -1064,10 +1131,10 @@ mapping.
 `asset import`, `asset relink`, and `project validate` accept these extensions:
 
 ```text
-png  gif  webp  jpg  jpeg  bmp  dds  ktx2  tga  ico  tif  tiff  exr  hdr  pic  icns  avif  heic  heif  glb  gltf  mp4  mkv  webm  avi  mov  ogv  ivf  h264  hevc  h265  ts  flv  wav  mp3  flac  aiff  aif  aifc  caf  ogg  oga  opus  m4a
+png  gif  webp  jpg  jpeg  bmp  dds  ktx2  tga  ico  tif  tiff  exr  hdr  pic  icns  avif  heic  heif  qoi  pnm  ppm  pgm  pbm  pam  glb  gltf  mp4  mkv  webm  avi  mov  ogv  ivf  h264  hevc  h265  ts  flv  wav  mp3  flac  aiff  aif  aifc  caf  ogg  oga  opus  m4a
 ```
 
-- `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `heic`, `heif`: image assets. PNG assets use the bounded native PNG codec decoder (`decode_png`: all bit depths including 16-bit gray/GA/RGB/RGBA are normalized to RGBA8, 16-bit samples take the high byte, Adam7 deinterlaces, alpha/tRNS preserved); BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, and HEIF/HEIC are still images decoded to RGBA8; DDS assets report kind `image_dds` and decode the documented legacy/DXT1/DXT3/DXT5/BC5/DX10 top-level-mip subset; KTX2 assets report kind `image_ktx2` and decode the documented uncompressed R8/R8G8/RGB/BGR/RGBA/BGRA UNORM/SRGB top-level-mip subset; EXR and HDR use the documented clamp + sRGB OETF conversion and encode/linearization rules, ICNS selects one entry deterministically, AVIF decodes a still `av01` primary item plus optional alpha auxiliary item (opaque `image_avif` assets render as still images; animated `avis` is unsupported), and `.heic`/`.heif` assets report kind `image_heic`/`image_heif` and decode a single opaque `hvc1`/`hev1` HEVC Main 8-bit 4:2:0 still item (alpha auxiliary items and sequences unsupported). PNG/JPEG and
+- `png`, `gif`, `webp`, `jpg`, `jpeg`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `heic`, `heif`, `qoi`, `pnm`, `ppm`, `pgm`, `pbm`, `pam`: image assets. PNG assets use the bounded native PNG codec decoder (`decode_png`: all bit depths including 16-bit gray/GA/RGB/RGBA are normalized to RGBA8, 16-bit samples take the high byte, Adam7 deinterlaces, alpha/tRNS preserved); BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIF/HEIC, QOI, and Netpbm are still images decoded to RGBA8; DDS assets report kind `image_dds` and decode the documented legacy/DXT1/DXT3/DXT5/BC5/DX10 top-level-mip subset; KTX2 assets report kind `image_ktx2` and decode the documented uncompressed R8/R8G8/RGB/BGR/RGBA/BGRA UNORM/SRGB top-level-mip subset; EXR and HDR use the documented clamp + sRGB OETF conversion and encode/linearization rules, ICNS selects one entry deterministically, AVIF decodes a still `av01` primary item plus optional alpha auxiliary item (opaque `image_avif` assets render as still images; animated `avis` is unsupported), `.heic`/`.heif` assets report kind `image_heic`/`image_heif` and decode a single opaque `hvc1`/`hev1` HEVC Main 8-bit 4:2:0 still item (alpha auxiliary items and sequences unsupported), `.qoi` assets report kind `image_qoi` and decode lossless straight-alpha RGBA8, and `.pnm`/`.ppm`/`.pgm`/`.pbm`/`.pam` assets report kind `image_netpbm` and decode P1-P7 Netpbm to RGBA8 (deterministic P6 PPM encode drops alpha). PNG/JPEG and
   single-frame GIF/WebP are still images. Multi-frame GIF and WebP are stored
   in the engine `AssetMap` as animated images with all composited RGBA frames,
   per-frame millisecond delays, and loop metadata; `image()` still returns the
@@ -1223,9 +1290,11 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   `sample_frames`/`duration_ms`, additive `stream_count` for Ogg, additive PNG
   `image_bits_per_channel`/`image_color_type` (IHDR bit depth and color type), additive DDS
   `video_bits_per_pixel`/`video_pixel_format`, additive KTX2
-  `image_vk_format`/`image_type_size`/`image_mip_levels`, and optional
+  `image_vk_format`/`image_type_size`/`image_mip_levels`, additive
+  `image_channels` (QOI 3|4; Netpbm source component count) and
+  `image_colorspace` (QOI `srgb`|`linear`; null for other formats), and optional
   `video_codec`/`audio_codec` labels (`video_codec`: png/gif/webp/jpeg/bmp/
-  dds/ktx2/tga/ico/tiff/exr/hdr/icns/avif/heif/mjpeg/h264/vp9/vp8/av1/hevc/prores/theora;
+  dds/ktx2/tga/ico/tiff/exr/hdr/icns/avif/heif/qoi/netpbm/mjpeg/h264/vp9/vp8/av1/hevc/prores/theora;
   DDS adds additive `video_bits_per_pixel` and `video_pixel_format`; KTX2 adds
   `video_bits_per_pixel`; `audio_codec`:
   pcm/float/mp3/flac/aac/opus/vorbis). Fields are absent or null when they cannot be derived;
@@ -1235,7 +1304,14 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   `avif`, codec `avif`, dimensions, and `frame_count: 1`, and HEIF/HEIC stills
   report container/format `heif`, codec `heif`, dimensions,
   `image_bits_per_channel: 8`, `video_pixel_format: yuv420p`, and
-  `frame_count: 1` (`.heic` and `.heif` extensions are both accepted).
+  `frame_count: 1` (`.heic` and `.heif` extensions are both accepted). QOI
+  stills report container/format `qoi`, codec `qoi`, dimensions,
+  `image_bits_per_channel: 8`, `image_color_type` `rgb`/`rgba`,
+  `image_channels` 3/4, `image_colorspace` `srgb`/`linear`, and
+  `frame_count: 1`. Netpbm stills report container/format `netpbm`, codec
+  `netpbm`, dimensions, `image_bits_per_channel: 8`, source
+  `image_channels`, `image_color_type` (`blackandwhite`/`grayscale`/`rgb`/
+  `blackandwhite_alpha`/`grayscale_alpha`/`rgba`), and `frame_count: 1`.
 - `avif`: still AVIF is handled through `codec convert` (source/target `.avif`),
   `codec frames` (one PNG frame; `--audio` rejected), `codec probe`, and engine
   `avif` image assets. `codec convert --quality 1..=100` selects AV1 quality
@@ -1250,6 +1326,22 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   10-bit/HDR/multilayer, non-4:2:0, ICC, and other unsupported features fail
   typed `not_implemented` (`unsupported`); malformed/truncated input fails
   typed `invalid_argument` (`decode`); HEIF/HEIC is not a render output
+  extension.
+- `qoi`: QOI stills are handled through `codec convert` (source/target
+  `.qoi`), `codec frames` (one PNG frame; `--audio` rejected), `codec probe`
+  (format `qoi`), and engine `.qoi` image assets (`image_qoi`). Encoding is
+  deterministic standard colorspace-0 QOI, lossless for RGBA8 (channels 3 for
+  opaque, channels 4 preserving straight alpha); malformed/truncated/trailing/
+  end-marker input fails typed `invalid_argument` (`decode`) and limits fail
+  typed `not_implemented` (`unsupported`); QOI is not a render output extension.
+- `netpbm`: Netpbm stills are handled through `codec convert` (source
+  `.pnm`/`.ppm`/`.pgm`/`.pbm`/`.pam` or magic-detected P1-P7, targets
+  `.ppm`/`.pnm` writing deterministic binary PPM P6 RGB8 with alpha dropped),
+  `codec frames` (one PNG frame; `--audio` rejected), `codec probe` (format
+  `netpbm`), and engine `.pnm`/`.ppm`/`.pgm`/`.pbm`/`.pam` image assets
+  (`image_netpbm`). MAXVAL >255/16-bit, unknown PAM tuple types, and limits fail
+  typed `not_implemented` (`unsupported`); malformed/truncated/trailing input
+  fails typed `invalid_argument` (`decode`); Netpbm is not a render output
   extension.
 - `dds`: DDS is handled through `codec convert` (source/target `.dds`),
   `codec frames` (one PNG frame; `--audio` rejected), `codec probe` (format
@@ -1333,12 +1425,13 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   exact.
 - `codec convert <input> <output> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis|flac] [--bit-depth 8|16]`:
   single-file conversion with target selected by extension. Image inputs are
-  PNG/JPEG/WebP/GIF (first frame)/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/Radiance HDR/ICNS/AVIF/HEIC/HEIF and targets are
+  PNG/JPEG/WebP/GIF (first frame)/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/Radiance HDR/ICNS/AVIF/HEIC/HEIF/QOI/Netpbm (P1-P7 magic) and targets are
   PNG/JPEG/WebP/BMP/DDS/KTX2/TGA/ICO/TIFF (`.tif`/`.tiff`)/OpenEXR (`.exr`, linearized from the
   RGBA8 conversion)/Radiance HDR (`.hdr`/`.pic`, linearized from RGBA8)/ICNS
   (`.icns`, square sides 16/32/64/128/256/512/1024)/AVIF (`.avif`, quality 1..=100
   default 80)/HEIF/HEIC (`.heic`/`.heif`, quality 1..=100 default 80, opaque
-  frames only). Audio inputs
+  frames only)/QOI (`.qoi`, deterministic lossless)/Netpbm (`.ppm`/`.pnm`,
+  deterministic binary PPM P6 RGB8 dropping alpha). Audio inputs
   are WAV/RF64 (PCM, WAVE_FORMAT_EXTENSIBLE, IEEE float)/MP3/FLAC (including extended 8/16/24/32-bit FLAC)/AIFF/AIFC/CAF/Ogg
   Opus/Ogg Vorbis/Ogg FLAC/HE-AAC ADTS/M4A/MP4 (including FLAC-in-MP4/M4A)/MPEG-TS/FLV audio and targets are WAV/MP3/FLAC/AIFF/
   AIFC/CAF/Ogg (`--codec opus|vorbis|flac` selects the Ogg codec, default `opus`; `.ogg`/`.oga` for FLAC, `.ogg` for Vorbis)/
@@ -1362,7 +1455,7 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   (8 or 16); inapplicable flags and unsupported input/target
   combinations fail typed `invalid_argument` with no partial output. The JSON
   payload reports `kind`, `input_format`/`output_format` labels (image
-  `png`/`jpeg`/`gif`/`webp`/`bmp`/`dds`/`ktx2`/`tga`/`ico`/`tiff`/`exr`/`hdr`/`icns`/`avif`/`heif`; `wav`, `mp3`, `flac`,
+  `png`/`jpeg`/`gif`/`webp`/`bmp`/`dds`/`ktx2`/`tga`/`ico`/`tiff`/`exr`/`hdr`/`icns`/`avif`/`heif`/`qoi`/`netpbm`; `wav`, `mp3`, `flac`,
   `aiff`, `aifc`, `caf`,
   `ogg-opus`, `ogg-vorbis`, `ogg-flac`, `aac-he`, `mpegts`, `flv`; FLAC-in-MP4
   `flac-m4a`/`flac-mp4` input and output labels), format details, quality/bitrate/codec
@@ -1370,7 +1463,7 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
 - `codec frames <input> <output-dir> [--audio WAV]`: decodes IVF VP8/AV1,
   H.264 Annex-B (`.h264`), HEVC Annex-B (`.hevc`/`.h265`), MPEG-TS (`.ts`),
   FLV (`.flv`), ProRes MOV, Ogg Theora (`.ogv`), animated
-  GIF/WebP (all frames), JPEG/PNG/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR/ICNS/AVIF/HEIC/HEIF (one frame; 16-bit PNG stills are normalized to RGBA8 PNG output via the high byte),
+  GIF/WebP (all frames), JPEG/PNG/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR/ICNS/AVIF/HEIC/HEIF/QOI/Netpbm (one frame; 16-bit PNG stills are normalized to RGBA8 PNG output via the high byte),
   AVI/MP4/MPEG-TS/FLV/WebM/Matroska (H.264/HEVC/AV1/VP9 + AAC-LC/HE-AAC v1/Opus/FLAC) to a numbered PNG sequence. MP4
   covers MJPEG, H.264 (`avc1`), HEVC (`hvc1`/`hev1`), and AV1
   (`av01`/`av1C`) with PCM16/AAC-LC/HE-AAC v1 audio, and `fLaC` audio
