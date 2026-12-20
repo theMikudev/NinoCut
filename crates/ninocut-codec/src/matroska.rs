@@ -54,7 +54,7 @@ use crate::opus::{
     OPUS_FRAME_SAMPLES, OPUS_PRE_SKIP, OPUS_SAMPLE_RATE, decode_opus, encode_opus,
     padding_samples_from_ns, parse_opus_head,
 };
-use crate::vp9::{MAX_VP9_FRAMES, decode_vp9, encode_vp9};
+use crate::vp9::{decode_vp9, encode_vp9};
 use crate::{AudioBuffer, CodecError, Frame, MAX_NATIVE_DECODED_BYTES};
 
 const MAX_MKV_BYTES: usize = 512 * 1024 * 1024;
@@ -2300,7 +2300,6 @@ struct DemuxedVideoPacket {
 }
 
 struct DemuxedAudioPacket {
-    timestamp: u64,
     data: Vec<u8>,
     discard_padding_ns: Option<i64>,
 }
@@ -2433,7 +2432,6 @@ fn parse_block_payload(
             }
             sink.account_bytes(data.len())?;
             sink.audio_packets.push(DemuxedAudioPacket {
-                timestamp,
                 data: data.to_vec(),
                 discard_padding_ns,
             });
@@ -3610,7 +3608,7 @@ mod tests {
                 .expect("width limit"),
             CodecError::Unsupported(_)
         ));
-        let body = track_entry("V_VP9", None, TRACK_TYPE_VIDEO, Some((8192, 8192)), None, &[]);
+        let body = track_entry("V_VP9", None, TRACK_TYPE_VIDEO, Some((8192, 8193)), None, &[]);
         assert!(matches!(
             parse_track_entry(&body, 0, body.len(), &mut ParseBudget::new())
                 .err()
@@ -4063,12 +4061,25 @@ mod tests {
             CodecError::Unsupported(_)
         ));
         // Unknown known-size cluster/segment elements are skipped; unknown-size rejected.
-        let mut unknown = Vec::new();
-        write_element(&mut unknown, 0x4DBB, b"").unwrap();
-        assert!(demux_mkv(&raw_mkv(&unknown)).is_ok());
+        let mut unknown_children = simple_block_element(1, 0, 0x80, b"vp9");
+        write_element(&mut unknown_children, 0x4DBB, b"").unwrap();
+        assert!(demux_mkv(&raw_mkv(&unknown_children)).is_ok());
         let mut unknown_segment_child = Vec::new();
         write_element(&mut unknown_segment_child, 0x4DBB, b"").unwrap();
-        assert!(demux_mkv(&raw_mkv(&unknown_segment_child)).is_ok());
+        let entry = default_track_entry("V_VP9", None);
+        let mut tracks_body = Vec::new();
+        write_element(&mut tracks_body, TRACK_ENTRY, &entry).unwrap();
+        let mut tracks = Vec::new();
+        write_element(&mut tracks, TRACKS, &tracks_body).unwrap();
+        let mut cluster = cluster_element(&simple_block_element(1, 0, 0x80, b"vp9"));
+        let mut segment_body = Vec::new();
+        segment_body.extend_from_slice(&build_info(33).unwrap());
+        segment_body.extend_from_slice(&unknown_segment_child);
+        segment_body.extend_from_slice(&tracks);
+        segment_body.append(&mut cluster);
+        let mut bytes = build_ebml_header().unwrap();
+        write_element(&mut bytes, SEGMENT, &segment_body).unwrap();
+        assert!(demux_mkv(&bytes).is_ok());
 
         // Negative DiscardPadding on Opus rejected; DiscardPadding on AAC rejected at decode.
         let opus_audio = test_audio(2, 960);
