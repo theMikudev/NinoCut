@@ -130,8 +130,11 @@ containers and all animated GIF/WebP frames.
 - Text auto-sizes unless you give a fixed `--box-size W,H` (fixed boxes clip and
   warn `text_truncated`). `node bounds title --session-id <ID>` reports real
   measured bounds. Before authoring text run global `font list --contains <TEXT>`
-  and `text measure ...` (layout, box, local_bounds, warnings; no
-  rasterization). Persistent user fonts live in `NINOCUT_USER_FONTS` or
+  (families plus `faces` style metadata) and `text measure ...` (layout, box,
+  local_bounds, warnings, `font_style`; no rasterization). Italic/oblique text
+  uses `--font-style normal|italic|oblique` or a family suffix alias such as
+  `"Times New Roman Italic"`; face matching picks the closest available face
+  and never synthesizes slant/shear. Persistent user fonts live in `NINOCUT_USER_FONTS` or
   `<install-root>/config/fonts`; `font import FILE [--name NAME] [--replace]`
   and `font remove NAME` are global mutating commands, and
   `NINOCUT_FONTS=<dir>` excludes user fonts (loads that directory + embedded

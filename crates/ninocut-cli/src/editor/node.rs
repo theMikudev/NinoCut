@@ -4,9 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ninocut_core::{AssetId, Color, ErrorCode, ErrorInfo, NodeId, PrecompId, Time, Transform, Vec2};
 use ninocut_scene::{
-    AnchorMode, CornerRadii, Effect, Gradient, GradientStop, ImageFit, Mask, MaskId, MaskMode,
-    MaskShape, Node, NodeKind, PathCommand, PathFillRule, PluginEffect, RadialShape, Stroke,
-    StrokeGradient, TextAlign, TextBoxSize, TrackMatte, TrackMatteMode,
+    AnchorMode, CornerRadii, Effect, FontStyle, Gradient, GradientStop, ImageFit, Mask, MaskId,
+    MaskMode, MaskShape, Node, NodeKind, PathCommand, PathFillRule, PluginEffect, RadialShape,
+    Stroke, StrokeGradient, TextAlign, TextBoxSize, TrackMatte, TrackMatteMode,
 };
 use serde_json::{json, Value};
 
@@ -165,6 +165,18 @@ fn parse_track_matte(value: &str) -> Result<TrackMatte, ErrorInfo> {
     }
     let layer = parse_node_id(raw)?;
     Ok(TrackMatte::new(layer))
+}
+
+fn parse_font_style(value: &str) -> Result<FontStyle, ErrorInfo> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "normal" => Ok(FontStyle::Normal),
+        "italic" => Ok(FontStyle::Italic),
+        "oblique" => Ok(FontStyle::Oblique),
+        other => Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("unknown font style `{other}`; use normal, italic, or oblique"),
+        )),
+    }
 }
 
 fn parse_text_align(value: &str) -> Result<TextAlign, ErrorInfo> {
@@ -1549,6 +1561,7 @@ fn apply_node_edits(
         || edit.font_family.is_some()
         || edit.font_size.is_some()
         || edit.font_weight.is_some()
+        || edit.font_style.is_some()
         || edit.text_color.is_some()
         || edit.line_height.is_some()
         || edit.letter_spacing.is_some()
@@ -1851,6 +1864,9 @@ fn apply_node_edits(
             }
             if let Some(value) = edit.font_weight {
                 style.font_weight = value;
+            }
+            if let Some(value) = &edit.font_style {
+                style.font_style = parse_font_style(value)?;
             }
             if let Some(value) = &edit.text_color {
                 style.color = parse_color_arg(value, "text color")?;

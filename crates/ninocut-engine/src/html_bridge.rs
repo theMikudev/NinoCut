@@ -5,7 +5,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use ninocut_core::{NodeId, Rect, Vec2, Vec3};
 use ninocut_html::layout::{BoxId, BoxKind, LayoutBox, TextMeasurer, TextMetrics};
-use ninocut_scene::{CornerRadii, Node, NodeKind, Scene, TextAlign as SceneTextAlign, TextStyle as SceneTextStyle, TextBoxSize};
+use ninocut_scene::{
+    CornerRadii, FontStyle as SceneFontStyle, Node, NodeKind, Scene,
+    TextAlign as SceneTextAlign, TextStyle as SceneTextStyle, TextBoxSize,
+};
 use ninocut_html::style::{
     BackgroundImage, ComputedStyle, GradientStop as HtmlGradientStop, Overflow,
     RadialShape as HtmlRadialShape, TransformOp, TextAlign as HtmlTextAlign, TextStyle as HtmlTextStyle,
@@ -410,6 +413,11 @@ fn scene_text_style(style: &HtmlTextStyle, width: f32) -> SceneTextStyle {
             .unwrap_or_else(|| "sans-serif".to_string()),
         font_size: style.font_size,
         font_weight: style.font_weight,
+        font_style: match style.font_style {
+            ninocut_html::style::FontStyle::Normal => SceneFontStyle::Normal,
+            ninocut_html::style::FontStyle::Italic => SceneFontStyle::Italic,
+            ninocut_html::style::FontStyle::Oblique => SceneFontStyle::Oblique,
+        },
         color: style.color,
         line_height: (style.line_height / style.font_size).max(0.01),
         letter_spacing: 0.0,
@@ -966,8 +974,9 @@ fn native_style(style: &HtmlTextStyle, max_width: Option<f32>) -> TextStyle {
         size: style.font_size,
         weight: FontWeight::new(style.font_weight),
         style: match style.font_style {
-            ninocut_html::style::FontStyle::Italic => FontStyle::Italic,
             ninocut_html::style::FontStyle::Normal => FontStyle::Normal,
+            ninocut_html::style::FontStyle::Italic => FontStyle::Italic,
+            ninocut_html::style::FontStyle::Oblique => FontStyle::Oblique,
         },
         color: style.color,
         line_height: (line_height_px / style.font_size).max(0.01),

@@ -338,6 +338,8 @@ pub enum FontStyle {
     Normal,
     /// Italic.
     Italic,
+    /// Oblique.
+    Oblique,
 }
 
 /// Computed line height.

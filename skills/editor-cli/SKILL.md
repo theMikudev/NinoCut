@@ -234,13 +234,16 @@ deliverables.
   `material.stroke`/`stroke_gradient`: setting one succeeds but emits
   deterministic `unsupported_stroke_on_text` (CPU/GPU parity; fails
   `--strict-warnings`); use path contours for outlined text. `text_style` has
-  no `font_style`/`italic`/`oblique` field and always requests normal style;
-  weight-suffix aliases parse weight words only (not `Italic`), so system
-  italic faces under a regular family are not selectable (`--font-family
-  "Times New Roman Italic"` falls back with `missing_font`). Workaround:
-  import an italic-only face with `font import` (for example
-  `InstrumentSerif-Italic.ttf`) so its family contains only that face, then
-  select that imported family.
+  `font_style: normal|italic|oblique` (default `normal`, omitted in serialized
+  JSON when normal so existing scene/project/checkpoint JSON and hashes are
+  unchanged). `--font-family "Times New Roman Italic"` and `--font-style italic`
+  both select the italic face; an italic-only face imported with `font import`
+  (for example `InstrumentSerif-Italic.ttf`, family `Instrument Serif`)
+  resolves by family, explicit style, or suffix alias. Face selection picks the
+  closest available face (italic prefers italic then oblique then normal;
+  oblique prefers oblique then italic then normal): no synthetic slant/shear
+  or synthetic emboldening is generated, so a family without a slanted face
+  renders upright without `missing_font`.
 - **Effect targets**: built-in `node effect` on a non-adjustment `group` or
   materialized `html` node is rejected typed `invalid_argument`; apply
   effects to children, keep HTML unmaterialized, or use a childless
@@ -839,9 +842,10 @@ pivot:
 ### Text: auto-size, fonts, and diagnostics
 
 Flags: `--content TEXT` (alias `--text`), `--font-family`, `--font-size`,
-`--font-weight 1..1000`, `--text-color #hex`, `--line-height`,
-`--letter-spacing`, `--text-align left|center|right|justify`,
-`--max-width PX` / `--clear-max-width`, `--box-size auto|W,H` / `--clear-box`.
+`--font-weight 1..1000`, `--font-style normal|italic|oblique`,
+`--text-color #hex`, `--line-height`, `--letter-spacing`,
+`--text-align left|center|right|justify`, `--max-width PX` /
+`--clear-max-width`, `--box-size auto|W,H` / `--clear-box`.
 
 - `box_size` accepts `[w,h]` or `"auto"`; **absent also means auto** (CLI:
   `--box-size auto` or `--clear-box`). Auto-size measures the laid-out text
@@ -890,7 +894,10 @@ Flags: `--content TEXT` (alias `--text`), `--font-family`, `--font-size`,
   `"Orbitron, Barlow Condensed, Noto Sans"`). Weight-suffix aliases are
   recognized when the exact family name is absent: `"Orbitron Black"` resolves
   to family Orbitron at weight 900, `"Barlow Condensed Bold"` to family Barlow
-  Condensed at weight 700.
+  Condensed at weight 700. Style-suffix aliases `Italic`/`Oblique` resolve the
+  base family with that style request (and combine with a weight suffix);
+  explicit non-default `--font-style` wins, default `normal` yields to the
+  suffix. System, bundled, and imported user faces all use this matching.
 - **Distinct text warning codes** (read details in the warning payload):
 
 | Code | Meaning |
@@ -918,7 +925,9 @@ ninocut text measure --content "Long paragraph..." --font-size 32 --box-size 400
 
 - `font list [--contains TEXT]` loads the same font source as render/inspect
   and returns `source`, `face_count`, `family_count`, `families` (sorted;
-  case-insensitive substring filter when `--contains` is given), the applied
+  case-insensitive substring filter when `--contains` is given), `faces`
+  (sorted face metadata: `family`, `style`, `weight`, `post_script_name`,
+  `monospaced`; filtered by `contains`), the applied
   `contains` filter, `ninocut_fonts`, `user_fonts`, `user_fonts_count`,
   `user_font_faces`, `user_font_family_count`, `user_font_families`, and
   `sources` (includes the user directory when loaded). Invalid explicit
@@ -935,11 +944,13 @@ ninocut text measure --content "Long paragraph..." --font-size 32 --box-size 400
   `not_found` when missing.
 - `text measure` flags (defaults): `--content TEXT` (required),
   `--font-family FAMILY` (`sans-serif`), `--font-size PX` (`16`),
-  `--font-weight N` (`400`), `--line-height F` (`1.2`),
-  `--letter-spacing PX` (`0`), `--align left|center|right|justify` (`left`),
-  `--max-width PX` (optional), `--box-size auto|W,H` (`auto`),
-  `--anchor X,Y` (`0,0`), `--anchor-mode legacy|pivot` (`legacy`).
-- `text measure` returns `layout` (width/height, `line_count`, line boxes,
+  `--font-weight N` (`400`), `--font-style normal|italic|oblique` (`normal`),
+  `--line-height F` (`1.2`), `--letter-spacing PX` (`0`),
+  `--align left|center|right|justify` (`left`), `--max-width PX` (optional),
+  `--box-size auto|W,H` (`auto`), `--anchor X,Y` (`0,0`),
+  `--anchor-mode legacy|pivot` (`legacy`).
+- `text measure` returns `content`, `font_family`, `font_style`, `layout`
+  (width/height, `line_count`, line boxes,
   serialized `TextWarning` objects), `box` (mode auto/fixed, width/height,
   measured_width/height), `local_bounds`, `clipped_line_count`, and top-level
   `warnings`. With auto box, a set `--max-width` is the box width (engine

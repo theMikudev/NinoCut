@@ -27,6 +27,7 @@ use std::sync::Arc;
 use cosmic_text::{fontdb, FontSystem};
 use serde::Serialize;
 
+use crate::style::{FontStyle, FontWeight};
 use crate::{TextError, TextResult};
 
 /// A CSS generic family that can be mapped to a bundled font.
@@ -73,6 +74,21 @@ impl GenericFamily {
             Self::Fantasy => "fantasy",
         }
     }
+}
+
+/// Style metadata for one face known to a [`FontBook`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FontFaceInfo {
+    /// Primary family name of the face.
+    pub family: String,
+    /// Slant style reported by the font metadata.
+    pub style: FontStyle,
+    /// CSS numeric weight reported by the font metadata.
+    pub weight: FontWeight,
+    /// PostScript name of the face.
+    pub post_script_name: String,
+    /// Whether the face is monospaced.
+    pub monospaced: bool,
 }
 
 /// Faces loaded from one font source.
@@ -178,6 +194,54 @@ impl FontBook {
             }
         }
         names.into_iter().collect()
+    }
+
+    /// Style metadata for every face in the book, deterministically sorted.
+    ///
+    /// Faces are sorted by family, style, weight, PostScript name, and
+    /// monospaced flag so CLI reports and diagnostics never depend on database
+    /// insertion or hash order.
+    #[must_use]
+    pub fn faces(&self) -> Vec<FontFaceInfo> {
+        let mut faces: Vec<FontFaceInfo> = self
+            .system
+            .db()
+            .faces()
+            .map(|face| FontFaceInfo {
+                family: face
+                    .families
+                    .first()
+                    .map(|(name, _)| name.clone())
+                    .unwrap_or_else(|| face.post_script_name.clone()),
+                style: match face.style {
+                    fontdb::Style::Normal => FontStyle::Normal,
+                    fontdb::Style::Italic => FontStyle::Italic,
+                    fontdb::Style::Oblique => FontStyle::Oblique,
+                },
+                weight: FontWeight::new(face.weight.0),
+                post_script_name: face.post_script_name.clone(),
+                monospaced: face.monospaced,
+            })
+            .collect();
+        faces.sort_by(|left, right| {
+            (
+                left.family.to_ascii_lowercase(),
+                left.family.as_str(),
+                left.style.as_str(),
+                left.weight.0,
+                left.post_script_name.as_str(),
+                left.monospaced,
+            )
+                .cmp(&(
+                    right.family.to_ascii_lowercase(),
+                    right.family.as_str(),
+                    right.style.as_str(),
+                    right.weight.0,
+                    right.post_script_name.as_str(),
+                    right.monospaced,
+                ))
+        });
+        faces
     }
 
     fn resolved_family_name(&self, family: &str) -> Option<String> {

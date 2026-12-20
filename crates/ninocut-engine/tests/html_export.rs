@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use ninocut_core::{AssetId, Color, NodeId, Vec2, Vec3};
 use ninocut_engine::{materialize_html, scene_to_html};
 use ninocut_scene::{
-    CornerRadii, ImageFit, Node, NodeKind, Scene, TextAlign, TextStyle, TextBoxSize,
+    CornerRadii, FontStyle, ImageFit, Node, NodeKind, Scene, TextAlign, TextStyle, TextBoxSize,
 };
 use ninocut_text::{FontBook, TextRenderer};
 
@@ -279,6 +279,77 @@ fn invalid_scenes_are_rejected_with_an_error() {
         error.contains("scene cannot be exported as HTML"),
         "unexpected error: {error}"
     );
+}
+
+
+#[test]
+fn text_font_style_exports_to_css_and_materializes_from_html_css() {
+    for (style, expected) in [
+        (FontStyle::Normal, None),
+        (FontStyle::Italic, Some("font-style:italic;")),
+        (FontStyle::Oblique, Some("font-style:oblique;")),
+    ] {
+        let mut scene = Scene::new(240.0, 80.0, Color::BLACK).expect("scene");
+        let mut label = Node::new(
+            node_id("styled-label"),
+            NodeKind::Text {
+                content: "Styled".to_owned(),
+                style: TextStyle {
+                    font_family: "Noto Sans".to_owned(),
+                    font_size: 24.0,
+                    font_style: style,
+                    ..TextStyle::default()
+                },
+                box_size: Some(TextBoxSize::Fixed(Vec2::new(200.0, 40.0))),
+            },
+        );
+        label.transform.position = Vec3::new(10.0, 10.0, 0.0);
+        scene.add_node(label).expect("text node");
+        let html = scene_to_html(&scene).expect("scene exports");
+        match expected {
+            Some(css) => assert!(
+                html.contains(css),
+                "exported HTML must contain {css}:\n{html}"
+            ),
+            None => assert!(
+                !html.contains("font-style:"),
+                "default normal text must not add font-style:\n{html}"
+            ),
+        }
+    }
+
+    let mut host = Scene::new(320.0, 120.0, Color::BLACK).expect("host scene");
+    let host_id = node_id("html-host");
+    let markup = r#"<div id="root" style="font-family: 'Noto Sans'; font-size: 20px; color: #ffffff;">
+<div id="it" style="font-style: italic;">Italic</div>
+<div id="ob" style="font-style: oblique;">Oblique</div>
+<div id="nm">Normal</div>
+</div>"#;
+    host.add_node(Node::new(
+        host_id.clone(),
+        NodeKind::html(markup, Vec2::new(320.0, 120.0)),
+    ))
+    .expect("html node is valid");
+    let mut fonts = FontBook::empty();
+    fonts
+        .load_bytes(
+            "NotoSans-Regular.ttf",
+            include_bytes!("../../../assets/fonts/NotoSans-Regular.ttf").to_vec(),
+        )
+        .expect("bundled font loads");
+    let text = Mutex::new(TextRenderer::new(fonts));
+    let created = materialize_html(&mut host, &host_id, &text).expect("materialize HTML");
+    let mut styles = std::collections::BTreeMap::new();
+    for id in created {
+        if let Some(NodeKind::Text { content, style, .. }) =
+            host.node(&id).map(|node| &node.kind)
+        {
+            styles.insert(content.trim().to_owned(), style.font_style);
+        }
+    }
+    assert_eq!(styles.get("Italic"), Some(&FontStyle::Italic), "{styles:?}");
+    assert_eq!(styles.get("Oblique"), Some(&FontStyle::Oblique), "{styles:?}");
+    assert_eq!(styles.get("Normal"), Some(&FontStyle::Normal), "{styles:?}");
 }
 
 #[test]

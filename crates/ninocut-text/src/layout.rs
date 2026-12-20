@@ -13,7 +13,7 @@ use ninocut_core::Rect;
 use serde::Serialize;
 
 use crate::family::{
-    effective_weight, parse_family_list, parse_weight_suffix,
+    effective_style, effective_weight, parse_family_list, parse_family_suffixes,
 };
 use crate::font::GenericFamily;
 use crate::style::{FontStyle, FontWeight, TextAlign, TextStyle};
@@ -241,6 +241,7 @@ pub(crate) fn shape(system: &mut FontSystem, text: &str, style: &TextStyle) -> T
     let mut resolved: Option<ResolvedFamily> = None;
     let mut chosen_index: Option<usize> = None;
     let mut suffix_weight: Option<FontWeight> = None;
+    let mut suffix_style: Option<FontStyle> = None;
     for (index, entry) in family_entries.iter().enumerate() {
         if let Some(generic) = entry.generic {
             resolved = Some(ResolvedFamily::Generic(generic));
@@ -252,10 +253,16 @@ pub(crate) fn shape(system: &mut FontSystem, text: &str, style: &TextStyle) -> T
             chosen_index = Some(index);
             break;
         }
-        if let Some((base, weight)) = parse_weight_suffix(&entry.label) {
-            if let Some(resolved_name) = resolved_family_name(system, base) {
-                resolved = Some(ResolvedFamily::Named(resolved_name));
-                suffix_weight = Some(weight);
+        if let Some((base, style_suffix, weight_suffix)) = parse_family_suffixes(&entry.label) {
+            let alias_resolved = if let Some(generic) = GenericFamily::parse(&base) {
+                Some(ResolvedFamily::Generic(generic))
+            } else {
+                resolved_family_name(system, &base).map(ResolvedFamily::Named)
+            };
+            if let Some(alias_resolved) = alias_resolved {
+                resolved = Some(alias_resolved);
+                suffix_style = style_suffix;
+                suffix_weight = weight_suffix;
                 chosen_index = Some(index);
                 break;
             }
@@ -268,6 +275,7 @@ pub(crate) fn shape(system: &mut FontSystem, text: &str, style: &TextStyle) -> T
         None => requested_label.clone(),
     };
     let weight = effective_weight(style.weight, suffix_weight);
+    let style_slant = effective_style(style.style, suffix_style);
     let family = match &resolved {
         Some(ResolvedFamily::Generic(generic)) => generic_family_value(*generic),
         Some(ResolvedFamily::Named(name)) => Family::Name(name.as_str()),
@@ -277,7 +285,7 @@ pub(crate) fn shape(system: &mut FontSystem, text: &str, style: &TextStyle) -> T
     let mut attrs = Attrs::new()
         .family(family)
         .weight(Weight(weight.0))
-        .style(cosmic_style(style.style));
+        .style(cosmic_style(style_slant));
     if style.letter_spacing != 0.0 {
         // cosmic-text stores letter spacing in EM, so convert the pixel value.
         attrs = attrs.letter_spacing(style.letter_spacing / style.size);

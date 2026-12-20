@@ -71,10 +71,14 @@
 //! - Color glyphs (COLR/CPAL, bitmap emoji) are composited with their own RGB
 //!   and the style alpha; the style color does not tint them, and their bitmap
 //!   data is treated as straight RGBA.
-//! - Weight and slant select the closest available face; synthetic emboldening
-//!   is not generated.
-//! - A style may name a comma-separated fallback family list and weight-suffix
-//!   aliases. Missing glyphs use the platform fallback chain for system fonts.
+//! - Weight and slant select the closest available face (italic prefers
+//!   italic, then oblique, then normal; oblique prefers oblique, then italic,
+//!   then normal); synthetic emboldening and synthetic slant/shear are not
+//!   generated, so a family without a slanted face renders upright.
+//! - A style may name a comma-separated fallback family list plus trailing
+//!   weight (`Bold`, `Black`, ...) and style (`Italic`, `Oblique`) suffix
+//!   aliases for a base family. Missing glyphs use the platform fallback chain
+//!   for system fonts.
 //! - Tab stops use cosmic-text's fixed default (eight spaces); CSS `tab-size`
 //!   is not exposed.
 //! - Coverage is blended in 8-bit sRGB space, matching the frame interchange
@@ -92,7 +96,7 @@ mod render;
 mod style;
 
 pub use error::{TextError, TextResult};
-pub use font::{FontBook, FontLoadReport, GenericFamily, LoadedFaces};
+pub use font::{FontBook, FontFaceInfo, FontLoadReport, GenericFamily, LoadedFaces};
 pub use layout::{LineBox, TextLayout, TextWarning};
 pub use render::{
     PreparedText, RenderedText, TextRenderer, MAX_CANVAS_DIMENSION, MAX_CANVAS_PIXELS,

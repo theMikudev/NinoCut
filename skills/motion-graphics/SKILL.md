@@ -100,11 +100,14 @@ ninocut node create --kind rect --id card --size 320,180 --position 540,960 --an
   [--name NAME] [--replace]` and `font remove NAME` are global mutating
   commands for the user font directory. Family accepts comma-separated
   fallbacks and weight-suffix aliases (`"Orbitron Black"` → Orbitron 900,
-  `"Barlow Condensed Bold"` → Barlow Condensed 700). Read `missing_font`,
+  `"Barlow Condensed Bold"` → Barlow Condensed 700). Italic/oblique text uses
+  `font_style: normal|italic|oblique` (CLI `--font-style`) or a trailing
+  `Italic`/`Oblique` family suffix alias; face matching picks the closest
+  available face and never synthesizes slant/shear. Read `missing_font`,
   `missing_glyph`, and `text_truncated` warnings. Use global `font list
-  --contains TEXT` to discover
-  real families and `text measure --content ... --font-family ... --font-size
-  ... --box-size auto|W,H --anchor ... --anchor-mode legacy|pivot` to preview
+  --contains TEXT` to discover real families and face styles, and `text
+  measure --content ... --font-family ... --font-size ... --font-style ...
+  --box-size auto|W,H --anchor ... --anchor-mode legacy|pivot` to preview
   layout, line boxes, effective box, `local_bounds`, and warnings before
   creating text nodes (no rasterization).
 - **Linear light warning**: compositing is linear, then encoded to sRGB. White
@@ -393,13 +396,16 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
   center/shape are fixed at creation. Stacked gradient layers with animated
   `opacity` are the workaround when you need more than a fixed-stop color
   fade.
-- **No italic/oblique text style:** `text_style` has no `font_style`
-  field and the renderer always requests normal style; weight-suffix aliases
-  parse weight words only, so system italic faces under a regular family are
-  not selectable (`--font-family "Times New Roman Italic"` falls back with
-  `missing_font`). Import an italic-only face with `font import` (for example
-  `InstrumentSerif-Italic.ttf`) so its family contains only that face, then
-  select that imported family.
+- **Italic/oblique face limits:** `text_style.font_style` accepts
+  `normal|italic|oblique` (default normal, omitted in JSON when normal) and
+  `--font-family "Times New Roman Italic"` resolves via style-suffix alias.
+  Face selection picks the closest available face (italic prefers italic, then
+  oblique, then normal; oblique prefers oblique, then italic, then normal); no
+  synthetic slant/shear or synthetic emboldening is generated, so families
+  without a slanted face render upright. Italic-only faces imported with
+  `font import` (for example `InstrumentSerif-Italic.ttf`, family
+  `Instrument Serif`) resolve by family, explicit style, or suffix alias; a
+  missing family still emits `missing_font`.
 - **No native image `corner_radius`:** image nodes have no corner-radius
   property; use a node-local rect mask with `corner_radius` to round them.
   Masks are affine-exact on CPU/GPU, but rotated non-`fill` image nodes emit
