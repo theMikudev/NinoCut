@@ -61,7 +61,7 @@ A suite repository's root `marketplace.json` may instead use schema
 
 - `schema` is the constant, `name` is non-empty (max 200 chars), and
   `description`/`author`/`license` are optional strings.
-- `plugins` is a non-empty array of at most 256 entries, in deterministic
+- `plugins` is a non-empty array with no plugin-count cap (bounded only by the suite metadata size limit), in deterministic
   declaration order. Each entry contains a nested full
   `ninocut.plugin/v2` `manifest` (same effect-only validation as a single
   plugin) and an optional `asset`.

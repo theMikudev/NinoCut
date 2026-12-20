@@ -71,7 +71,7 @@ pub use registry::{
 };
 pub use suite::{
     validate_asset_filename, validate_suite_path, PluginSuite, SuitePlugin,
-    MAX_SUITE_ASSET_NAME_LEN, MAX_SUITE_PATH_LEN, MAX_SUITE_PLUGINS, PLUGIN_SUITE_SCHEMA,
+    MAX_SUITE_ASSET_NAME_LEN, MAX_SUITE_PATH_LEN, PLUGIN_SUITE_SCHEMA,
     SUITE_ASSET_EXTENSION, SUITE_NCX_ASSET_EXTENSION,
 };
 #[cfg(feature = "wasm")]

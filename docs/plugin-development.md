@@ -537,7 +537,7 @@ JSON Schema:
 [`schemas/plugin-suite.schema.json`](../schemas/plugin-suite.schema.json).
 
 Required fields: `schema` (must be exactly `"ninocut.plugin-suite/v1"`),
-non-empty `name`, and `plugins` (non-empty array, maximum 256 entries).
+non-empty `name`, and `plugins` (non-empty array, no plugin-count cap; bounded only by the suite metadata size limit).
 Optional fields: `description`, `author`, `license`.
 
 Each entry in `plugins` is an object with:
@@ -1962,7 +1962,7 @@ available offline.
 | Suite install/update says `--plugin` is required or unknown | Suite repositories require `plugin marketplace-install <target> --plugin ID`; run `marketplace-info <target> --json` and read `suite_metadata.plugins[].id`. Single-effect repositories reject `--plugin`. |
 | `plugin.marketplace.suite_not_indexed` | The repository's root `marketplace.json` is a suite but its cached index entry lacks `suite: true`. Add topics `NinoCut-suite` and `NinoCut-marketplace`, then run `ninocut plugin marketplace-refresh --json`. |
 | Suite release has no asset for the selected plugin | The chosen tag does not contain the suite entry's asset (for example `glow.wasm` or `glow.ncx`). Attach the asset to the release, choose a tag that includes it, or use `latest` on update to select the newest release containing it. |
-| Suite manifest rejected | Validate `schema` is `ninocut.plugin-suite/v1`, `plugins` is non-empty (max 256), each nested `manifest` is a valid `ninocut.plugin/v3` or `v2` effect, plugin ids and resolved assets are unique, each `asset` is a safe `.wasm` or `.ncx` basename (no path separators/`..`; omitted defaults to `<id>.wasm` only when safe), and optional `path` is a safe relative project directory <=256 bytes without `..`/backslash/absolute prefix. |
+| Suite manifest rejected | Validate `schema` is `ninocut.plugin-suite/v1`, `plugins` is non-empty (no plugin-count cap; bounded only by the metadata size limit), each nested `manifest` is a valid `ninocut.plugin/v3` or `v2` effect, plugin ids and resolved assets are unique, each `asset` is a safe `.wasm` or `.ncx` basename (no path separators/`..`; omitted defaults to `<id>.wasm` only when safe), and optional `path` is a safe relative project directory <=256 bytes without `..`/backslash/absolute prefix. |
 | New release not found in marketplace | The index workflow runs hourly and marketplace commands lazily refresh the cached index when due (about 30 minutes after the next hourly run); run `ninocut plugin marketplace-refresh --json` for an immediate explicit check. |
 | `--effect-params` JSON rejected | Use declared parameter names with valid typed values (or keyframes for animatable scalar/color/vec params), a declared `--effect-preset`, or a legacy hex blob. Unknown names/options/keys and invalid types fail typed. |
 | `--effect-input` rejected | Name must match a declared v3 `effect.inputs` entry; image roles decode the first frame, data roles are capped at 16 MiB; previous/next frame roles are auto-supplied from the render sequence when omitted. |

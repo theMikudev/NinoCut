@@ -687,7 +687,7 @@ plugins/<slug>/skills/<slug>/SKILL.md  optional named skill
 
 - Root `marketplace.json`: schema `ninocut.plugin-suite/v1`, non-empty
   `name` (max 200), optional `description`/`author`/`license`, non-empty
-  `plugins` array (max 256, declaration order preserved). Each entry has
+  `plugins` array (no plugin-count cap, declaration order preserved). Each entry has
   `manifest` (full `ninocut.plugin/v3` or `v2` effect manifest validated with
   all schema rules), optional `asset` (safe ASCII basename ending `.wasm` or
   `.ncx`, max 128 bytes, `[A-Za-z0-9_-]` then `[A-Za-z0-9._-]*`, no path

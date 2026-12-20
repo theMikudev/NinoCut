@@ -11,8 +11,6 @@ use crate::{PluginError, PluginResult};
 
 /// Schema identifier for a plugin suite repository manifest.
 pub const PLUGIN_SUITE_SCHEMA: &str = "ninocut.plugin-suite/v1";
-/// Maximum number of effect plugins in one suite.
-pub const MAX_SUITE_PLUGINS: usize = 256;
 /// Maximum length of a suite release asset file name.
 pub const MAX_SUITE_ASSET_NAME_LEN: usize = 128;
 /// Legacy WebAssembly file extension for suite release assets.
@@ -101,12 +99,6 @@ impl PluginSuite {
             return Err(PluginError::invalid(
                 "plugin suite must declare at least one plugin",
             ));
-        }
-        if self.plugins.len() > MAX_SUITE_PLUGINS {
-            return Err(PluginError::invalid(format!(
-                "plugin suite declares {} plugins; the maximum is {MAX_SUITE_PLUGINS}",
-                self.plugins.len()
-            )));
         }
         let mut ids = BTreeSet::new();
         let mut assets = BTreeSet::new();
@@ -447,6 +439,24 @@ mod tests {
         let mut bad = suite();
         bad.plugins[0].path = Some("../escape".to_string());
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn accepts_suites_without_a_plugin_count_cap() {
+        let mut large = suite();
+        large.plugins.clear();
+        for index in 0..512 {
+            large.plugins.push(SuitePlugin {
+                asset: Some(format!("plugin-{index}.wasm")),
+                path: None,
+                manifest: plugin(&format!("com.example.plugin{index}")),
+            });
+        }
+        large.validate().expect("suite over former 256-plugin cap");
+        let json = serde_json::to_string(&large).expect("large suite JSON");
+        let parsed = PluginSuite::from_json(&json).expect("large suite parses");
+        assert_eq!(parsed.plugins.len(), 512);
+        assert_eq!(parsed.plugin_ids(), large.plugin_ids());
     }
 
     #[test]
