@@ -2750,7 +2750,7 @@ mod tests {
             Some(&record),
             &simple_block(0x90, packet),
         ))
-        .unwrap_err();
+        .err().expect("demux error");
         assert!(matches!(error, CodecError::Decode(_))); // reserved flag bit
 
         // BlockGroup with Block + unsupported children.
