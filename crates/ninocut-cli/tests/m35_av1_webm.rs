@@ -333,13 +333,14 @@ fn m35_av1_webm_codec_encode_probe_frames_and_audio() {
     );
     let probed = ok(&session, &["codec", "probe", path_str(&av1_ivf).as_str()]);
     assert_eq!(probed["format"], "ivf-av1");
+    // .mp4 is now a valid AV1-in-MP4 target (covered by m35_av1_mp4.rs).
     err(
         &session,
         &[
             "codec",
             "av1",
             path_str(&frames_dir).as_str(),
-            path_str(&root.join("bad.mp4")).as_str(),
+            path_str(&root.join("bad.avi")).as_str(),
         ],
         "invalid_argument",
     );
