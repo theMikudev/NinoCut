@@ -95,6 +95,10 @@ fn nal_type(nal: &[u8]) -> u8 {
 
 /// Parse an `avcC` payload with strict length and count bounds.
 pub(crate) fn parse_avc_config(payload: &[u8]) -> Result<AvcConfig, CodecError> {
+    Ok(parse_avc_config_inner(payload)?.0)
+}
+
+fn parse_avc_config_inner(payload: &[u8]) -> Result<(AvcConfig, usize), CodecError> {
     if payload.len() < 7 {
         return Err(CodecError::Decode("short MP4 avcC box".to_string()));
     }
@@ -163,11 +167,59 @@ pub(crate) fn parse_avc_config(payload: &[u8]) -> Result<AvcConfig, CodecError> 
         pps.push(body.to_vec());
         offset = body_end;
     }
-    Ok(AvcConfig {
-        length_size,
-        sps,
-        pps,
-    })
+    Ok((
+        AvcConfig {
+            length_size,
+            sps,
+            pps,
+        },
+        offset,
+    ))
+}
+
+/// Strictly validate a Matroska `avcC` CodecPrivate record (version 1,
+/// reserved bits, bounded SPS/PPS counts, no trailing bytes).
+pub(crate) fn parse_avc_config_strict(payload: &[u8]) -> Result<AvcConfig, CodecError> {
+    if payload.len() < 7 {
+        return Err(CodecError::Decode(
+            "short Matroska H.264 avcC CodecPrivate".to_string(),
+        ));
+    }
+    if payload[0] != 1 {
+        return Err(CodecError::Decode(format!(
+            "unsupported Matroska H.264 avcC configuration version {}",
+            payload[0]
+        )));
+    }
+    if payload[4] & 0xfc != 0xfc {
+        return Err(CodecError::Decode(
+            "Matroska H.264 avcC reserved bits are set".to_string(),
+        ));
+    }
+    if payload[5] & 0xe0 != 0xe0 {
+        return Err(CodecError::Decode(
+            "Matroska H.264 avcC reserved SPS bits are set".to_string(),
+        ));
+    }
+    let (config, consumed) = parse_avc_config_inner(payload)?;
+    if consumed != payload.len() {
+        return Err(CodecError::Decode(
+            "Matroska H.264 avcC has trailing bytes".to_string(),
+        ));
+    }
+    Ok(config)
+}
+
+/// Validate a supported H.264 SPS NAL unit and return its display dimensions.
+pub(crate) fn validate_h264_sps_nal(nal: &[u8]) -> Result<(u32, u32), CodecError> {
+    if nal_type(nal) != 7 {
+        return Err(CodecError::Decode(
+            "H.264 parameter set is not an SPS".to_string(),
+        ));
+    }
+    let sps = parse_h264_sps(nal)?;
+    validate_h264_sps_supported(&sps)?;
+    Ok((sps.width, sps.height))
 }
 
 /// Convert one AVCC sample into Annex-B NAL units.

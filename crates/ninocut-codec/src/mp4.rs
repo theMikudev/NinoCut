@@ -1700,16 +1700,16 @@ pub struct HevcMp4Config {
     pub raw: Vec<u8>,
 }
 
-struct ParsedHvcc {
-    config: HevcMp4Config,
+pub(crate) struct ParsedHvcc {
+    pub(crate) config: HevcMp4Config,
     /// Parameter-set NAL units in hvcC array order for Annex-B reconstruction.
-    nals: Vec<(u8, Vec<u8>)>,
+    pub(crate) nals: Vec<(u8, Vec<u8>)>,
 }
 
 const MAX_MP4_HEVC_PARAMETER_SETS: usize = 4096;
 const MAX_MP4_HEVC_CONFIG_BYTES: usize = 16 * 1024 * 1024;
 
-fn parse_hvcc_payload(payload: &[u8], require_complete: bool) -> Result<ParsedHvcc, CodecError> {
+pub(crate) fn parse_hvcc_payload(payload: &[u8], require_complete: bool) -> Result<ParsedHvcc, CodecError> {
     if payload.len() < 23 {
         return Err(CodecError::Decode("short MP4 hvcC box".to_string()));
     }

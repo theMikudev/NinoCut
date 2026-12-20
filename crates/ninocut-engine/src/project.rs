@@ -262,6 +262,7 @@ impl Project {
             } else if matches!(
                 extension.as_str(),
                 "mp4"
+                    | "mkv"
                     | "webm"
                     | "avi"
                     | "mov"
@@ -287,7 +288,7 @@ impl Project {
                 warnings.push(ProjectAssetWarning {
                     asset: asset.to_string(),
                     message: format!(
-                        "unsupported asset type `{extension}`; expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, OGA, or OPUS (H.264, MPEG-TS .ts video, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, HDR/PIC, ICNS, and AVIF images, and AIFF/AIFC/CAF audio are also supported)"
+                        "unsupported asset type `{extension}`; expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, MKV, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, OGA, or OPUS (H.264, MPEG-TS .ts video, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, HDR/PIC, ICNS, and AVIF images, and AIFF/AIFC/CAF audio are also supported)"
                     ),
                 });
             }
@@ -492,6 +493,7 @@ mod tests {
         std::fs::write(root.join("still.jpeg"), &jpeg_bytes).unwrap();
         for name in [
             "clip.mp4",
+            "clip.mkv",
             "clip.webm",
             "clip.avi",
             "tone.wav",
@@ -511,6 +513,7 @@ mod tests {
             ("jpg", "still.jpg"),
             ("jpeg", "still.jpeg"),
             ("mp4", "clip.mp4"),
+            ("mkv", "clip.mkv"),
             ("webm", "clip.webm"),
             ("avi", "clip.avi"),
             ("wav", "tone.wav"),
@@ -530,10 +533,11 @@ mod tests {
         assert_eq!(warnings.len(), 1, "unexpected warnings: {warnings:?}");
         assert_eq!(warnings[0].asset, "font");
         assert!(!warnings[0].message.contains("unsupported asset type `mp4`"));
+        assert!(!warnings[0].message.contains("unsupported asset type `mkv`"));
         assert!(!warnings[0].message.contains("unsupported asset type `ogg`"));
         assert!(!warnings[0].message.contains("unsupported asset type `opus`"));
         assert!(warnings[0].message.contains(
-            "expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, OGA, or OPUS"
+            "expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, MKV, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, OGA, or OPUS"
         ));
         let gif = assets.image(&AssetId::new("gif").unwrap()).unwrap();
         assert_eq!(gif.pixel(0, 0), Some([0, 0, 0, 255]));

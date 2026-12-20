@@ -409,7 +409,10 @@ fn m35_av1_webm_render_probe_dry_run_split_and_capabilities() {
     assert_eq!(webm_codec["possible_values"], json!(["vp9", "av1"]));
     let render = find_command("render.start");
     let render_codec = flag(render, "video-codec");
-    assert_eq!(render_codec["possible_values"], json!(["auto", "vp8", "av1", "hevc"]));
+    assert_eq!(
+        render_codec["possible_values"],
+        json!(["auto", "vp8", "av1", "hevc", "h264", "vp9"])
+    );
     let help = render_codec["help"].as_str().unwrap();
     assert!(help.contains(".ivf"), "{help}");
     assert!(help.contains("webm"), "{help}");

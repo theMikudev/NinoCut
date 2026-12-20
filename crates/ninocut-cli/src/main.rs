@@ -1061,8 +1061,13 @@ fn decode_native_frames(path: &Path) -> Result<Vec<ninocut_render::Frame>, Strin
         ninocut_codec::ContainerFormat::Avi => {
             ninocut_codec::decode_mjpeg_avi(&bytes).map_err(|error| error.to_string())?
         }
-        ninocut_codec::ContainerFormat::Webm | ninocut_codec::ContainerFormat::Matroska => {
+        ninocut_codec::ContainerFormat::Webm => {
             ninocut_codec::decode_native_webm(&bytes)
+                .map_err(|error| error.to_string())?
+                .0
+        }
+        ninocut_codec::ContainerFormat::Matroska => {
+            ninocut_codec::decode_native_mkv(&bytes)
                 .map_err(|error| error.to_string())?
                 .0
         }
@@ -1310,7 +1315,7 @@ pub(crate) fn decode_audio_supported(
             Ok(pcm(audio, "webm"))
         }
         ContainerFormat::Matroska => {
-            let (_, audio) = ninocut_codec::decode_native_webm(bytes).map_err(codec_error)?;
+            let (_, audio) = ninocut_codec::decode_native_mkv(bytes).map_err(codec_error)?;
             let audio = audio.ok_or_else(|| {
                 ErrorInfo::new(
                     ErrorCode::InvalidArgument,
@@ -1379,8 +1384,13 @@ fn decode_native_audio(
         ninocut_codec::ContainerFormat::Avi => {
             ninocut_codec::decode_mjpeg_avi_audio(&bytes).map_err(|error| error.to_string())
         }
-        ninocut_codec::ContainerFormat::Webm | ninocut_codec::ContainerFormat::Matroska => {
+        ninocut_codec::ContainerFormat::Webm => {
             ninocut_codec::decode_native_webm(&bytes)
+                .map(|(_, audio)| audio)
+                .map_err(|error| error.to_string())
+        }
+        ninocut_codec::ContainerFormat::Matroska => {
+            ninocut_codec::decode_native_mkv(&bytes)
                 .map(|(_, audio)| audio)
                 .map_err(|error| error.to_string())
         }
@@ -2552,6 +2562,16 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "limits": {"video_quality": "1..=100", "audio_quality": "1..=100", "audio_sample_rate": 48000, "channels": "mono/stereo", "max_input_bytes": 536870912, "max_output_bytes": 536870912}
             },
             {
+                "name": "matroska",
+                "container_format": "matroska",
+                "kind": "video",
+                "extensions": ["mkv"],
+                "encode": true,
+                "decode": true,
+                "notes": "Pure-Rust deterministic Matroska (DocType matroska) mux/demux: video V_MPEG4/ISO/AVC (H.264 Constrained Baseline 8-bit 4:2:0 avcC CodecPrivate), V_MPEGH/ISO/HEVC (HEVC Main 8-bit 4:2:0 hvcC CodecPrivate), V_AV1 (8-bit 4:2:0 Main av1C CodecPrivate validated like WebM), or V_VP9; optional audio A_AAC (AAC-LC or HE-AAC v1 AudioSpecificConfig CodecPrivate), A_OPUS (48 kHz mono/stereo OpusHead, CodecDelay, SeekPreRoll, final DiscardPadding), or A_FLAC (raw 34-byte STREAMINFO CodecPrivate; decoder also accepts STREAMINFO metadata-block/fLaC/dfLa-style CodecPrivate; PCM16 mono/stereo 8-96 kHz wrapper profile). Info TimecodeScale=1ms, Duration, Tracks, Clusters with SimpleBlock/BlockGroup, one frame per block, no lacing/SeekHead/Cues emitted. Encode via codec mkv <png-dir> <out.mkv> --video-codec h264|hevc|av1|vp9 [--audio WAV --audio-codec aac|heaac|opus|flac] or codec h264|hevc|av1 with .mkv output; decode via codec frames/--audio, codec probe (format matroska; video_codec h264/hevc/av1/vp9; audio_codec aac/heaac/opus/flac), codec convert audio extraction, scene/timeline .mkv assets (kind video_mkv), and render .mkv --video-codec h264|hevc|av1|vp9 --audio-codec aac|heaac|opus|flac. Demux validates CodecPrivate avcC/hvcC/av1C/OpusHead/AudioSpecificConfig/STREAMINFO, CRC-32 values in parsed parents, block flags/reserved bits, bounded element/byte/frame/packet/CodecPrivate limits, and returns typed errors for lacing, invisible/discardable blocks, ContentEncodings/encrypted blocks, BlockAdditions/CodecState/Slices/SilentTracks, multiple video/audio tracks, subtitles/other track types, unknown codecs (DTS etc), malformed/truncated EBML; HE-AAC v2/PS unsupported.",
+                "limits": {"max_frames": 100000, "max_side": 16384, "max_pixels_per_frame": 67108864, "max_input_bytes": 536870912, "max_output_bytes": 536870912, "max_elements": 4000000, "max_audio_packets": 1000000, "max_codec_private_bytes": 65536, "max_decoded_bytes": 8589934592u64, "max_audio_samples": 64000000, "video_codecs": ["h264", "hevc", "av1", "vp9"], "audio_codecs": ["aac", "heaac", "opus", "flac"]}
+            },
+            {
                 "name": "av1-mp4",
                 "container_format": "mp4",
                 "kind": "video",
@@ -2752,7 +2772,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "limits": {"max_coded_bytes": 268435456, "max_pcm_samples": 64000000, "max_frames": 1000000, "channels": "mono/stereo", "sample_rates": "SBR 16000..=96000", "bitrate_kbps": "8..=192"}
             }
         ],
-        "render_outputs": ["png", "mp4", "webm", "gif", "webp", "jpg", "jpeg", "mov", "ogv", "ivf", "hevc"],
+        "render_outputs": ["png", "mp4", "webm", "mkv", "gif", "webp", "jpg", "jpeg", "mov", "ogv", "ivf", "hevc"],
         "limits": {
             "cli_media_bytes": 2_147_483_648u64,
             "codec_input_bytes": 268435456,
@@ -2768,12 +2788,13 @@ fn codec_capabilities_payload() -> serde_json::Value {
         "hardware_acceleration": hardware,
         "notes": [
             "All codec primitives are pure Rust (rav1d AV1 decode isolated FFI adapter only), deterministic, offline-first, and bounded; malformed input returns typed errors.",
-            "Render output format is selected by extension: .png (one frame), .jpg/.jpeg (JPEG still, one frame), .mp4 (H.264 by default, HEVC with --video-codec hevc, or AV1 with --video-codec av1; AAC-LC, HE-AAC v1 with --audio-codec heaac, or no audio), .webm (VP9 by default or AV1 with --video-codec av1, with optional Opus audio), .mov (silent ProRes 422 HQ), .ogv (silent Ogg Theora), .ivf (silent VP8 by default or AV1 with --video-codec av1), .hevc (silent HEVC Annex-B), .gif (animated, silent, loop forever), .webp (lossless still, one frame).",
+            "Render output format is selected by extension: .png (one frame), .jpg/.jpeg (JPEG still, one frame), .mp4 (H.264 by default, HEVC with --video-codec hevc, or AV1 with --video-codec av1; AAC-LC, HE-AAC v1 with --audio-codec heaac, or no audio), .webm (VP9 by default or AV1 with --video-codec av1, with optional Opus audio), .mkv (Matroska; H.264 by default or HEVC/AV1/VP9 with --video-codec h264|hevc|av1|vp9, with optional AAC-LC/HE-AAC v1/Opus/FLAC audio via --audio-codec), .mov (silent ProRes 422 HQ), .ogv (silent Ogg Theora), .ivf (silent VP8 by default or AV1 with --video-codec av1), .hevc (silent HEVC Annex-B), .gif (animated, silent, loop forever), .webp (lossless still, one frame).",
             "Multi-frame GIF/WebP image assets store all frames/timing and animate deterministically in image nodes and timeline image clips; Ogg Opus/Vorbis/FLAC audio is accepted in timeline mixing, audio analyze, and asset imports; audio analyze also accepts extended FLAC and HE-AAC ADTS/M4A/MP4 files.",
             "HE-AAC v1 M4A/MP4 uses an explicit hierarchical SBR AudioSpecificConfig (AOT 5) in mp4a/esds and carries decoded encoder priming/flush frames without an edit-list trim; HE-AAC v2/PS and Vorbis >2-channel encoding remain unsupported.",
             "CAF (.caf) provides lpcm integer/float audio; WAV decode accepts IEEE float tag 3, WAVE_FORMAT_EXTENSIBLE (PCM/float GUID, validated channel mask), and RF64/ds64 bounded to 256 MiB; CLI codec convert .wav remains PCM16 and .caf preserves decoded integer PCM bit depth.",
             "Raw H.264 Annex-B (.h264) is written by codec h264 when the output extension is .h264 with audio flags rejected, decoded by codec frames, labeled h264 by codec probe, and accepted as scene/timeline video assets; its SPS VUI timing reports rational fps when present and odd dimensions use SEI NINOCUT-H264DIM1.",
             "MPEG-TS (.ts) is written by codec h264/hevc with a .ts output (optional --audio WAV and --audio-codec aac|heaac for ADTS AAC-LC/HE-AAC v1; pcm is rejected for .ts), decoded by codec frames (video to PNG, --audio WAV extracts audio) and codec probe (format mpegts), accepted as an audio source by codec convert, and accepted as scene/timeline .ts video assets (asset kind video_mpegts); 188-byte transport packets only (BDAV .m2ts 192-byte packets remain unsupported).",
+            "Matroska (.mkv) is written by codec mkv --video-codec h264|hevc|av1|vp9 with optional --audio WAV --audio-codec aac|heaac|opus|flac (also codec h264/hevc/av1 with .mkv output), decoded by codec frames/--audio, codec probe (format matroska; video_codec h264/hevc/av1/vp9; audio_codec aac/heaac/opus/flac), codec convert audio extraction, scene/timeline .mkv video assets (asset kind video_mkv), and render .mkv --video-codec h264|hevc|av1|vp9 --audio-codec aac|heaac|opus|flac; lacing, subtitles/other tracks, ContentEncodings/encryption, multiple video/audio tracks, unknown codecs (DTS etc), and unsupported codec profiles return typed errors; AAC-LC MKV has no gapless edit-list trim; FLAC uses the PCM16 mono/stereo 8-96 kHz wrapper profile; no SeekHead/Cues/Tags are written.",
             "TGA (.tga) is decoded from uncompressed/RLE true-color, grayscale, and color-mapped streams with all four origins; encoding writes deterministic uncompressed top-left 24-bit BGR for opaque frames or 32-bit BGRA preserving alpha for non-opaque frames. ICO (.ico) selects one embedded PNG or uncompressed BMP DIB entry deterministically (largest area, highest bit depth, lowest index) and encodes a single PNG-compressed RGBA8 entry with sides 1..=256.",
             "PNG supports RGBA8 stills/sequences and bounded 16-bit APIs (Png16Frame/decode_png16/encode_png16 raw straight-alpha sRGB-encoded RGBA16; decode_png_hdr/encode_png_hdr linear HdrFrame via sRGB EOTF/OETF with linear RGB clamped to [0,1], highlights clip, linear alpha without premultiplication; embedded iCCP/sRGB/gAMA/cHRM profiles ignored). 16-bit PNG decode accepts 16-bit grayscale/grayscale_alpha/rgb/rgba (interlaced or not) and rejects 1/2/4/8-bit/indexed typed unsupported; encode_png16 writes deterministic 16-bit RGBA. codec probe adds image_bits_per_channel/image_color_type; codec convert .png --bit-depth 8|16 preserves 16-bit PNG inputs, upsamples 8-bit sRGB by v*257, and clamp+OETF-converts EXR/HDR; codec frames and engine PNG assets normalize 16-bit PNG to RGBA8 (high byte); bounds 16,384 side, 64 Mi pixels, 256 MiB input/output, 64 MiB png intermediate buffers, RGBA16 <=33,554,432 px, linear HdrFrame <=16,777,216 px; APNG remains RGBA8.",
             "DDS (.dds) decodes legacy uncompressed bitmask formats (A8R8G8B8/X8R8G8B8/A8B8G8R8/X8B8G8R8, 24-bit RGB, 16-bit R5G6B5/A1R5G5B5/A4R4G4B4, generic contiguous masks, L8, A8), DXT1/BC1, DXT3/BC2, DXT5/BC3, ATI2/BC5U, and basic DX10 formats (R8G8B8A8/B8G8R8A8/B8G8R8X8 UNORM/SRGB, BC1/BC2/BC3 UNORM/SRGB, BC5_UNORM), decoding only the top-level mip; cubemaps, volume/array textures, unsupported FourCC/DXGI formats, and premultiplied alpha are typed unsupported; encode writes deterministic uncompressed A8R8G8B8 32-bit BGRA preserving straight alpha.",
@@ -3036,11 +3057,11 @@ fn dispatch_codec_av1(
     let input = session::ensure_within(&record.folder, &input)?;
     let destination = session::ensure_within(&record.folder, &output_path)?;
     let extension = path_extension_lower(&destination);
-    if extension != "ivf" && extension != "webm" && extension != "mp4" {
+    if extension != "ivf" && extension != "webm" && extension != "mp4" && extension != "mkv" {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!(
-                "codec av1 output {} must use the .ivf, .webm, or .mp4 extension",
+                "codec av1 output {} must use the .ivf, .webm, .mp4, or .mkv extension",
                 destination.display()
             ),
         ));
@@ -3056,12 +3077,14 @@ fn dispatch_codec_av1(
             "--audio-bitrate requires --audio".to_string(),
         ));
     }
-    if extension != "mp4" && (audio.is_some() || audio_codec.is_some() || audio_bitrate.is_some())
+    if extension != "mp4"
+        && extension != "mkv"
+        && (audio.is_some() || audio_codec.is_some() || audio_bitrate.is_some())
     {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!(
-                "audio flags are not supported for .{extension} output; AV1 {} output is silent (use .mp4 to mux audio)",
+                "audio flags are not supported for .{extension} output; AV1 {} output is silent (use .mp4 or .mkv to mux audio)",
                 if extension == "webm" { "WebM" } else { "IVF" }
             ),
         ));
@@ -3101,10 +3124,16 @@ fn dispatch_codec_av1(
                     ));
                 }
             }
+            "opus" | "flac" => {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!("--audio-codec {audio_codec} is only supported for .mkv output"),
+                ));
+            }
             other => {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
-                    format!("--audio-codec must be aac, heaac, or pcm, got '{other}'"),
+                    format!("--audio-codec must be aac, heaac, pcm, opus, or flac, got '{other}'"),
                 ));
             }
         }
@@ -3117,6 +3146,12 @@ fn dispatch_codec_av1(
             ninocut_codec::decode_wav_pcm16(&raw).map_err(codec_error)
         })
         .transpose()?;
+    if extension == "mkv" {
+        if let Some(buffer) = audio_buffer.as_ref() {
+            let codec = parse_mkv_audio_codec(&audio_codec)?;
+            let _ = mkv_audio_config(buffer, codec, quality, None, audio_bitrate)?;
+        }
+    }
     let frames = ninocut_codec::read_png_sequence(&input).map_err(codec_error)?;
     let bytes = match extension.as_str() {
         "ivf" => ninocut_codec::encode_av1_ivf(
@@ -3133,6 +3168,31 @@ fn dispatch_codec_av1(
             quality,
         )
         .map_err(codec_error)?,
+        "mkv" => match audio_buffer.as_ref() {
+            Some(buffer) => {
+                let codec = parse_mkv_audio_codec(&audio_codec)?;
+                let audio_config =
+                    mkv_audio_config(buffer, codec, quality, None, audio_bitrate)?;
+                ninocut_codec::encode_mkv(
+                    &frames,
+                    rate.numerator,
+                    rate.denominator,
+                    ninocut_codec::MkvVideoCodec::Av1,
+                    quality,
+                    Some(audio_config),
+                )
+                .map_err(codec_error)?
+            }
+            None => ninocut_codec::encode_mkv(
+                &frames,
+                rate.numerator,
+                rate.denominator,
+                ninocut_codec::MkvVideoCodec::Av1,
+                quality,
+                None,
+            )
+            .map_err(codec_error)?,
+        },
         "mp4" => match (audio_buffer.as_ref(), audio_codec.as_str()) {
             (None, _) => ninocut_codec::encode_av1_mp4(
                 &frames,
@@ -3193,6 +3253,7 @@ fn dispatch_codec_av1(
     let output_kind = match extension.as_str() {
         "mp4" => "mp4",
         "webm" => "webm",
+        "mkv" => "mkv",
         _ => "ivf",
     };
     write_output_atomically(&destination, &bytes, output_kind)?;
@@ -3209,8 +3270,12 @@ fn dispatch_codec_av1(
         "codec": "av1",
         "bytes": bytes.len(),
     });
-    if extension == "mp4" {
-        payload["container"] = serde_json::json!("mp4");
+    if extension == "mp4" || extension == "mkv" {
+        payload["container"] = serde_json::json!(if extension == "mkv" {
+            "matroska"
+        } else {
+            "mp4"
+        });
         payload["audio"] = serde_json::json!(audio.is_some());
         payload["audio_codec"] = serde_json::json!(if audio.is_some() {
             Some(audio_codec.as_str())
@@ -3259,11 +3324,11 @@ fn dispatch_codec_hevc(
     let input = session::ensure_within(&record.folder, &input)?;
     let destination = session::ensure_within(&record.folder, &output_path)?;
     let extension = path_extension_lower(&destination);
-    if extension != "hevc" && extension != "mp4" && extension != "ts" {
+    if extension != "hevc" && extension != "mp4" && extension != "ts" && extension != "mkv" {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!(
-                "codec hevc output {} must use the .hevc, .mp4, or .ts extension",
+                "codec hevc output {} must use the .hevc, .mp4, .mkv, or .ts extension",
                 destination.display()
             ),
         ));
@@ -3274,6 +3339,12 @@ fn dispatch_codec_hevc(
         .map(|path| session::ensure_within(&record.folder, &path))
         .transpose()?;
     let audio_codec = audio_codec.to_ascii_lowercase();
+    if extension != "mkv" && matches!(audio_codec.as_str(), "opus" | "flac") {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("--audio-codec {audio_codec} is only supported for .mkv output"),
+        ));
+    }
     if audio.is_none() && audio_bitrate.is_some() {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
@@ -3283,7 +3354,7 @@ fn dispatch_codec_hevc(
     if extension == "hevc" && audio.is_some() {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
-            "--audio is not supported for .hevc output; HEVC Annex-B is silent (use .mp4 or .ts to mux audio)",
+            "--audio is not supported for .hevc output; HEVC Annex-B is silent (use .mp4, .mkv, or .ts to mux audio)",
         ));
     }
     if extension == "ts" && audio_codec == "pcm" {
@@ -3342,6 +3413,12 @@ fn dispatch_codec_hevc(
             ninocut_codec::decode_wav_pcm16(&raw).map_err(codec_error)
         })
         .transpose()?;
+    if extension == "mkv" {
+        if let Some(buffer) = audio_buffer.as_ref() {
+            let codec = parse_mkv_audio_codec(&audio_codec)?;
+            let _ = mkv_audio_config(buffer, codec, quality, None, audio_bitrate)?;
+        }
+    }
     let frames = ninocut_codec::read_png_sequence(&input).map_err(codec_error)?;
     let bytes = if extension == "hevc" {
         ninocut_codec::encode_hevc_annexb(
@@ -3379,6 +3456,32 @@ fn dispatch_codec_hevc(
             audio_input,
         )
         .map_err(codec_error)?
+    } else if extension == "mkv" {
+        match audio_buffer.as_ref() {
+            Some(buffer) => {
+                let codec = parse_mkv_audio_codec(&audio_codec)?;
+                let audio_config =
+                    mkv_audio_config(buffer, codec, quality, None, audio_bitrate)?;
+                ninocut_codec::encode_mkv(
+                    &frames,
+                    rate.numerator,
+                    rate.denominator,
+                    ninocut_codec::MkvVideoCodec::Hevc,
+                    quality,
+                    Some(audio_config),
+                )
+                .map_err(codec_error)?
+            }
+            None => ninocut_codec::encode_mkv(
+                &frames,
+                rate.numerator,
+                rate.denominator,
+                ninocut_codec::MkvVideoCodec::Hevc,
+                quality,
+                None,
+            )
+            .map_err(codec_error)?,
+        }
     } else {
         match (audio_buffer.as_ref(), audio_codec.as_str()) {
             (None, _) => ninocut_codec::encode_hevc_mp4(
@@ -3450,8 +3553,14 @@ fn dispatch_codec_hevc(
         "codec": "hevc",
         "bytes": bytes.len(),
     });
-    if extension == "mp4" || extension == "ts" {
-        payload["container"] = serde_json::json!(if extension == "ts" { "mpegts" } else { "mp4" });
+    if extension == "mp4" || extension == "ts" || extension == "mkv" {
+        payload["container"] = serde_json::json!(if extension == "ts" {
+            "mpegts"
+        } else if extension == "mkv" {
+            "matroska"
+        } else {
+            "mp4"
+        });
         payload["audio"] = serde_json::json!(audio.is_some());
         payload["audio_codec"] = serde_json::json!(if audio.is_some() {
             Some(audio_codec.as_str())
@@ -3622,6 +3731,245 @@ fn dispatch_codec_heaac(
                 destination.display()
             ),
         )),
+    }
+}
+
+fn parse_mkv_video_codec(value: &str) -> Result<ninocut_codec::MkvVideoCodec, ErrorInfo> {
+    match value.to_ascii_lowercase().as_str() {
+        "h264" => Ok(ninocut_codec::MkvVideoCodec::H264),
+        "hevc" => Ok(ninocut_codec::MkvVideoCodec::Hevc),
+        "av1" => Ok(ninocut_codec::MkvVideoCodec::Av1),
+        "vp9" => Ok(ninocut_codec::MkvVideoCodec::Vp9),
+        other => Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("--video-codec must be h264, hevc, av1, or vp9 for Matroska output, got '{other}'"),
+        )),
+    }
+}
+
+fn parse_mkv_audio_codec(value: &str) -> Result<ninocut_codec::MkvAudioCodec, ErrorInfo> {
+    match value.to_ascii_lowercase().as_str() {
+        "aac" => Ok(ninocut_codec::MkvAudioCodec::AacLc),
+        "heaac" => Ok(ninocut_codec::MkvAudioCodec::HeAacV1),
+        "opus" => Ok(ninocut_codec::MkvAudioCodec::Opus),
+        "flac" => Ok(ninocut_codec::MkvAudioCodec::Flac),
+        other => Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("--audio-codec must be aac, heaac, opus, or flac for Matroska output, got '{other}'"),
+        )),
+    }
+}
+
+fn mkv_audio_config<'a>(
+    audio: &'a ninocut_codec::AudioBuffer,
+    codec: ninocut_codec::MkvAudioCodec,
+    video_quality: u8,
+    audio_quality: Option<u8>,
+    audio_bitrate: Option<u32>,
+) -> Result<ninocut_codec::MkvAudioConfig<'a>, ErrorInfo> {
+    if let Some(quality) = audio_quality {
+        validate_quality_flag(quality, "--audio-quality")?;
+    }
+    match codec {
+        ninocut_codec::MkvAudioCodec::AacLc => {
+            if let Some(kbps) = audio_bitrate {
+                if !(16..=192).contains(&kbps) {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!(
+                            "--audio-bitrate for AAC-LC must be between 16 and 192 kbps, got {kbps}"
+                        ),
+                    ));
+                }
+            }
+            let quality = audio_quality.unwrap_or(video_quality);
+            validate_quality_flag(quality, "--audio-quality")?;
+            Ok(ninocut_codec::MkvAudioConfig {
+                audio,
+                codec,
+                quality,
+                bitrate_kbps: audio_bitrate,
+            })
+        }
+        ninocut_codec::MkvAudioCodec::HeAacV1 => {
+            if let Some(kbps) = audio_bitrate {
+                if !(8..=192).contains(&kbps) {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!(
+                            "--audio-bitrate for HE-AAC must be between 8 and 192 kbps, got {kbps}"
+                        ),
+                    ));
+                }
+            }
+            Ok(ninocut_codec::MkvAudioConfig {
+                audio,
+                codec,
+                quality: audio_quality.unwrap_or(80),
+                bitrate_kbps: audio_bitrate,
+            })
+        }
+        ninocut_codec::MkvAudioCodec::Opus => {
+            if audio_bitrate.is_some() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "--audio-bitrate is not supported for opus audio; use --audio-quality"
+                        .to_string(),
+                ));
+            }
+            Ok(ninocut_codec::MkvAudioConfig {
+                audio,
+                codec,
+                quality: audio_quality.unwrap_or(80),
+                bitrate_kbps: None,
+            })
+        }
+        ninocut_codec::MkvAudioCodec::Flac => {
+            if audio_bitrate.is_some() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "--audio-bitrate is not supported for flac audio".to_string(),
+                ));
+            }
+            Ok(ninocut_codec::MkvAudioConfig {
+                audio,
+                codec,
+                quality: 80,
+                bitrate_kbps: None,
+            })
+        }
+    }
+}
+
+const fn mkv_video_codec_label(codec: ninocut_codec::MkvVideoCodec) -> &'static str {
+    match codec {
+        ninocut_codec::MkvVideoCodec::H264 => "h264",
+        ninocut_codec::MkvVideoCodec::Hevc => "hevc",
+        ninocut_codec::MkvVideoCodec::Av1 => "av1",
+        ninocut_codec::MkvVideoCodec::Vp9 => "vp9",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_codec_mkv(
+    input: PathBuf,
+    output_path: PathBuf,
+    fps: &str,
+    quality: u8,
+    video_codec: &str,
+    audio: Option<PathBuf>,
+    audio_codec: Option<&str>,
+    audio_bitrate: Option<u32>,
+    audio_quality: Option<u8>,
+    record: &session::SessionRecord,
+    session_id: &str,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    let input = session::ensure_within(&record.folder, &input)?;
+    let destination = session::ensure_within(&record.folder, &output_path)?;
+    let extension = path_extension_lower(&destination);
+    if extension != "mkv" {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "codec mkv output {} must use the .mkv extension",
+                destination.display()
+            ),
+        ));
+    }
+    let rate = parse_frame_rate(fps)?;
+    validate_quality_flag(quality, "--quality")?;
+    let video_codec = parse_mkv_video_codec(video_codec)?;
+    let audio = audio
+        .map(|path| session::ensure_within(&record.folder, &path))
+        .transpose()?;
+    if audio.is_none()
+        && (audio_codec.is_some() || audio_bitrate.is_some() || audio_quality.is_some())
+    {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "--audio-codec, --audio-bitrate, and --audio-quality require --audio".to_string(),
+        ));
+    }
+    let audio_codec_name = audio_codec.unwrap_or("aac").to_ascii_lowercase();
+    let audio_codec_enum = if audio.is_some() {
+        Some(parse_mkv_audio_codec(&audio_codec_name)?)
+    } else {
+        None
+    };
+    let audio_buffer = audio
+        .as_ref()
+        .map(|path| {
+            let raw = std::fs::read(path)
+                .map_err(|error| ErrorInfo::io("read Matroska audio", error))?;
+            ninocut_codec::decode_wav_pcm16(&raw).map_err(codec_error)
+        })
+        .transpose()?;
+    let audio_config = match (audio_buffer.as_ref(), audio_codec_enum) {
+        (Some(buffer), Some(codec)) => Some(mkv_audio_config(
+            buffer,
+            codec,
+            quality,
+            audio_quality,
+            audio_bitrate,
+        )?),
+        _ => None,
+    };
+    let frames = ninocut_codec::read_png_sequence(&input).map_err(codec_error)?;
+    let bytes = ninocut_codec::encode_mkv(
+        &frames,
+        rate.numerator,
+        rate.denominator,
+        video_codec,
+        quality,
+        audio_config,
+    )
+    .map_err(codec_error)?;
+    write_output_atomically(&destination, &bytes, "mkv")?;
+    let width = frames.first().map(ninocut_codec::Frame::width).unwrap_or(0);
+    let height = frames.first().map(ninocut_codec::Frame::height).unwrap_or(0);
+    let video_label = mkv_video_codec_label(video_codec);
+    let audio_profile = match audio_codec_enum {
+        Some(ninocut_codec::MkvAudioCodec::AacLc) => Some("aac_lc"),
+        Some(ninocut_codec::MkvAudioCodec::HeAacV1) => Some("heaac_v1"),
+        _ => None,
+    };
+    let mut payload = serde_json::json!({
+        "input": input.display().to_string(),
+        "output": destination.display().to_string(),
+        "frames": frames.len(),
+        "width": width,
+        "height": height,
+        "fps": format!("{}/{}", rate.numerator, rate.denominator),
+        "quality": quality,
+        "codec": video_label,
+        "video_codec": video_label,
+        "container": "matroska",
+        "audio": audio.is_some(),
+        "audio_codec": if audio.is_some() { Some(audio_codec_name.as_str()) } else { None },
+        "bytes": bytes.len(),
+    });
+    if let Some(profile) = audio_profile {
+        payload["audio_profile"] = serde_json::json!(profile);
+    }
+    if let Some(kbps) = audio_bitrate {
+        payload["audio_bitrate_kbps"] = serde_json::json!(kbps);
+    }
+    if let Some(audio_quality) = audio_quality {
+        payload["audio_quality"] = serde_json::json!(audio_quality);
+    }
+    attach_session(&mut payload, Some(session_id));
+    if output.is_json() {
+        output.success("codec.mkv", &payload)
+    } else {
+        println!(
+            "wrote {} {} frame(s) to {} ({} bytes)",
+            frames.len(),
+            video_label.to_ascii_uppercase(),
+            destination.display(),
+            bytes.len()
+        );
+        Ok(())
     }
 }
 
@@ -3805,8 +4153,11 @@ fn dispatch_codec(
                 ninocut_codec::ContainerFormat::MpegTs => {
                     ninocut_codec::decode_mpegts(&bytes).map_err(codec_error)?
                 }
-                ninocut_codec::ContainerFormat::Webm | ninocut_codec::ContainerFormat::Matroska => {
+                ninocut_codec::ContainerFormat::Webm => {
                     ninocut_codec::decode_native_webm(&bytes).map_err(codec_error)?
+                }
+                ninocut_codec::ContainerFormat::Matroska => {
+                    ninocut_codec::decode_native_mkv(&bytes).map_err(codec_error)?
                 }
                 ninocut_codec::ContainerFormat::Gif => {
                     if audio_output.is_some() {
@@ -4242,6 +4593,93 @@ fn dispatch_codec(
                 );
                 return Ok(());
             }
+            if extension == "mkv" {
+                let audio = audio
+                    .map(|path| session::ensure_within(&record.folder, &path))
+                    .transpose()?;
+                if audio.is_none() && (audio_codec.is_some() || audio_bitrate.is_some()) {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        "--audio-codec and --audio-bitrate require --audio for .mkv output"
+                            .to_string(),
+                    ));
+                }
+                let audio_codec = audio_codec
+                    .unwrap_or_else(|| "aac".to_string())
+                    .to_ascii_lowercase();
+                let audio_buffer = audio
+                    .as_ref()
+                    .map(|path| {
+                        let raw = std::fs::read(path)
+                            .map_err(|error| ErrorInfo::io("read H.264 Matroska audio", error))?;
+                        ninocut_codec::decode_wav_pcm16(&raw).map_err(codec_error)
+                    })
+                    .transpose()?;
+                let audio_config = match audio_buffer.as_ref() {
+                    Some(buffer) => {
+                        let codec = parse_mkv_audio_codec(&audio_codec)?;
+                        Some(mkv_audio_config(
+                            buffer,
+                            codec,
+                            quality,
+                            None,
+                            audio_bitrate,
+                        )?)
+                    }
+                    None => None,
+                };
+                let bytes = ninocut_codec::encode_mkv(
+                    &frames,
+                    rate.numerator,
+                    rate.denominator,
+                    ninocut_codec::MkvVideoCodec::H264,
+                    quality,
+                    audio_config,
+                )
+                .map_err(codec_error)?;
+                write_output_atomically(&destination, &bytes, "mkv")?;
+                let width = frames.first().map(ninocut_codec::Frame::width).unwrap_or(0);
+                let height = frames.first().map(ninocut_codec::Frame::height).unwrap_or(0);
+                let mut payload = serde_json::json!({
+                    "input": input.display().to_string(),
+                    "output": destination.display().to_string(),
+                    "frames": frames.len(),
+                    "width": width,
+                    "height": height,
+                    "fps": format!("{}/{}", rate.numerator, rate.denominator),
+                    "quality": quality,
+                    "audio": audio.is_some(),
+                    "audio_codec": if audio.is_some() {
+                        Some(audio_codec.as_str())
+                    } else {
+                        None
+                    },
+                    "codec": "h264",
+                    "container": "matroska",
+                    "bytes": bytes.len(),
+                });
+                if let Some(kbps) = audio_bitrate {
+                    payload["audio_bitrate_kbps"] = serde_json::json!(kbps);
+                }
+                if audio.is_some() {
+                    match audio_codec.as_str() {
+                        "aac" => payload["audio_profile"] = serde_json::json!("aac_lc"),
+                        "heaac" => payload["audio_profile"] = serde_json::json!("heaac_v1"),
+                        _ => {}
+                    }
+                }
+                attach_session(&mut payload, Some(session_id_value));
+                if output.is_json() {
+                    return output.success("codec.h264", &payload);
+                }
+                println!(
+                    "wrote {} H.264 Matroska frame(s) to {} ({} bytes)",
+                    frames.len(),
+                    destination.display(),
+                    bytes.len()
+                );
+                return Ok(());
+            }
             let audio = audio
                 .map(|path| session::ensure_within(&record.folder, &path))
                 .transpose()?;
@@ -4495,6 +4933,30 @@ fn dispatch_codec(
                 Ok(())
             }
         }
+        CodecCommand::Mkv {
+            input,
+            output: output_path,
+            fps,
+            quality,
+            video_codec,
+            audio,
+            audio_codec,
+            audio_bitrate,
+            audio_quality,
+        } => dispatch_codec_mkv(
+            input,
+            output_path,
+            &fps,
+            quality,
+            &video_codec,
+            audio,
+            audio_codec.as_deref(),
+            audio_bitrate,
+            audio_quality,
+            &record,
+            session_id_value,
+            output,
+        ),
         CodecCommand::Mp4 {
             input,
             output: output_path,
@@ -8910,6 +9372,7 @@ enum RenderOutputFormat {
     Mp4,
     Gif,
     Webm,
+    Mkv,
     Webp,
     Mov,
     Ogv,
@@ -8925,6 +9388,7 @@ impl RenderOutputFormat {
             "mp4" => Some(Self::Mp4),
             "gif" => Some(Self::Gif),
             "webm" => Some(Self::Webm),
+            "mkv" => Some(Self::Mkv),
             "webp" => Some(Self::Webp),
             "mov" => Some(Self::Mov),
             "ogv" => Some(Self::Ogv),
@@ -8941,6 +9405,7 @@ impl RenderOutputFormat {
             Self::Mp4 => "mp4",
             Self::Gif => "gif",
             Self::Webm => "webm",
+            Self::Mkv => "mkv",
             Self::Webp => "webp",
             Self::Mov => "mov",
             Self::Ogv => "ogv",
@@ -8956,6 +9421,7 @@ impl RenderOutputFormat {
             Self::Mp4 => "h264",
             Self::Gif => "gif",
             Self::Webm => "vp9",
+            Self::Mkv => "h264",
             Self::Webp => "webp",
             Self::Mov => "prores",
             Self::Ogv => "theora",
@@ -8965,7 +9431,7 @@ impl RenderOutputFormat {
     }
 
     const fn supports_audio(self) -> bool {
-        matches!(self, Self::Mp4 | Self::Webm)
+        matches!(self, Self::Mp4 | Self::Webm | Self::Mkv)
     }
 }
 
@@ -9325,7 +9791,7 @@ fn resolve_render_plan(
         ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!(
-                "unsupported output extension `{extension}`; use .png, .jpg, .jpeg, .mp4, .gif, .webm, .webp, .mov, .ogv, .ivf, or .hevc"
+                "unsupported output extension `{extension}`; use .png, .jpg, .jpeg, .mp4, .mkv, .gif, .webm, .webp, .mov, .ogv, .ivf, or .hevc"
             ),
         )
     })?;
@@ -9345,37 +9811,66 @@ fn resolve_render_plan(
             }
             "vp8"
         }
-        "av1" => match format {
-            RenderOutputFormat::Ivf | RenderOutputFormat::Webm | RenderOutputFormat::Mp4 => "av1",
+        "h264" => match format {
+            RenderOutputFormat::Mp4 | RenderOutputFormat::Mkv => "h264",
             _ => {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
                     format!(
-                        "--video-codec `{requested_video_codec}` is only supported for .ivf, .webm, and .mp4 output; .{} uses {}",
+                        "--video-codec `{requested_video_codec}` is only supported for .mp4 and .mkv output; .{} uses {}",
                         format.format_name(),
                         format.default_video_codec()
                     ),
                 ));
             }
         },
-        "hevc" => {
-            if format != RenderOutputFormat::Mp4 {
+        "av1" => match format {
+            RenderOutputFormat::Ivf
+            | RenderOutputFormat::Webm
+            | RenderOutputFormat::Mp4
+            | RenderOutputFormat::Mkv => "av1",
+            _ => {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
                     format!(
-                        "--video-codec `{requested_video_codec}` is only supported for .mp4 output; .{} uses {}",
+                        "--video-codec `{requested_video_codec}` is only supported for .ivf, .webm, .mp4, and .mkv output; .{} uses {}",
                         format.format_name(),
                         format.default_video_codec()
                     ),
                 ));
             }
-            "hevc"
-        }
+        },
+        "hevc" => match format {
+            RenderOutputFormat::Mp4 | RenderOutputFormat::Mkv => "hevc",
+            _ => {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "--video-codec `{requested_video_codec}` is only supported for .mp4 and .mkv output; .{} uses {}",
+                        format.format_name(),
+                        format.default_video_codec()
+                    ),
+                ));
+            }
+        },
+        "vp9" => match format {
+            RenderOutputFormat::Webm | RenderOutputFormat::Mkv => "vp9",
+            _ => {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "--video-codec `{requested_video_codec}` is only supported for .webm and .mkv output; .{} uses {}",
+                        format.format_name(),
+                        format.default_video_codec()
+                    ),
+                ));
+            }
+        },
         other => {
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "unknown --video-codec `{other}`; use auto, vp8, av1, or hevc (vp8 only for .ivf output; av1 for .ivf, .webm, or .mp4; hevc only for .mp4 output)"
+                    "unknown --video-codec `{other}`; use auto, vp8, av1, hevc, h264, or vp9 (vp8 only for .ivf output; av1 for .ivf/.webm/.mp4/.mkv; hevc and h264 for .mp4/.mkv; vp9 for .webm/.mkv)"
                 ),
             ));
         }
@@ -9385,26 +9880,49 @@ fn resolve_render_plan(
         "" | "auto" => "aac",
         "aac" => "aac",
         "heaac" => "heaac",
+        "opus" => "opus",
+        "flac" => "flac",
         other => {
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
-                format!("unknown --audio-codec `{other}`; use auto, aac, or heaac"),
+                format!("unknown --audio-codec `{other}`; use auto, aac, heaac, opus, or flac"),
             ));
         }
     };
-    if !matches!(requested_audio_codec.as_str(), "" | "auto")
-        && format != RenderOutputFormat::Mp4
-    {
-        return Err(ErrorInfo::new(
-            ErrorCode::InvalidArgument,
-            format!(
-                "--audio-codec `{requested_audio_codec}` is only supported for .mp4 output; .{} uses its fixed audio codec",
-                format.format_name()
-            ),
-        ));
+    if !matches!(requested_audio_codec.as_str(), "" | "auto") {
+        match format {
+            RenderOutputFormat::Mp4 => {
+                if matches!(resolved_audio_codec, "opus" | "flac") {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!(
+                            "--audio-codec `{requested_audio_codec}` is only supported for .mkv output; .mp4 uses aac or heaac"
+                        ),
+                    ));
+                }
+            }
+            RenderOutputFormat::Mkv => {}
+            _ => {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "--audio-codec `{requested_audio_codec}` is only supported for .mp4 and .mkv output; .{} uses its fixed audio codec",
+                        format.format_name()
+                    ),
+                ));
+            }
+        }
     }
     if let Some(value) = audio_bitrate {
-        let minimum = if format == RenderOutputFormat::Mp4 && resolved_audio_codec == "heaac" {
+        if format == RenderOutputFormat::Mkv && resolved_audio_codec == "flac" {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                "--audio-bitrate is not supported for FLAC output; FLAC is lossless".to_string(),
+            ));
+        }
+        let minimum = if matches!(format, RenderOutputFormat::Mp4 | RenderOutputFormat::Mkv)
+            && resolved_audio_codec == "heaac"
+        {
             8
         } else {
             16
@@ -9661,7 +10179,7 @@ fn resolve_render_plan(
                 ));
             }
         }
-        RenderOutputFormat::Mp4 | RenderOutputFormat::Webm => {
+        RenderOutputFormat::Mp4 | RenderOutputFormat::Webm | RenderOutputFormat::Mkv => {
             if let Some(plugin) = audio_effect_plugin {
                 if audio.is_none() && !timeline_has_audio(input.timeline.as_ref()) {
                     return Err(ErrorInfo::new(
@@ -9879,6 +10397,112 @@ fn encode_render_webm(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn encode_render_mkv(
+    frames: &[ninocut_render::Frame],
+    frame_rate: FrameRate,
+    video_codec: &str,
+    audio_codec: &str,
+    video_quality: u8,
+    effective_audio_bitrate_kbps: Option<u16>,
+    mux_audio: Option<&Path>,
+    encoding_summary: &mut EncodingSummary,
+) -> Result<Vec<u8>, ErrorInfo> {
+    let codec_frames = render_frames_to_codec(frames, "native MKV export")?;
+    let video_codec = match video_codec.to_ascii_lowercase().as_str() {
+        "h264" => ninocut_codec::MkvVideoCodec::H264,
+        "hevc" => ninocut_codec::MkvVideoCodec::Hevc,
+        "av1" => ninocut_codec::MkvVideoCodec::Av1,
+        "vp9" => ninocut_codec::MkvVideoCodec::Vp9,
+        other => {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("unsupported native MKV video codec '{other}'"),
+            ));
+        }
+    };
+    let audio_buffer = match mux_audio {
+        Some(mux_path) => {
+            let raw = std::fs::read(mux_path)
+                .map_err(|error| ErrorInfo::io("read MKV audio soundtrack", error))?;
+            Some(ninocut_codec::decode_wav_pcm16(&raw).map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "MKV audio soundtrack {} must be a PCM16 WAV file: {error}",
+                        mux_path.display()
+                    ),
+                )
+            })?)
+        }
+        None => None,
+    };
+    let audio_config = match audio_buffer.as_ref() {
+        Some(buffer) => {
+            let codec = match audio_codec.to_ascii_lowercase().as_str() {
+                "aac" => ninocut_codec::MkvAudioCodec::AacLc,
+                "heaac" => ninocut_codec::MkvAudioCodec::HeAacV1,
+                "opus" => ninocut_codec::MkvAudioCodec::Opus,
+                "flac" => ninocut_codec::MkvAudioCodec::Flac,
+                other => {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!("unsupported native MKV audio codec '{other}'"),
+                    ));
+                }
+            };
+            let channels = buffer.channels();
+            let (audio_quality, audio_bitrate_kbps) = match codec {
+                ninocut_codec::MkvAudioCodec::Opus => {
+                    let audio_quality = match effective_audio_bitrate_kbps {
+                        Some(kbps) => map_audio_bitrate_to_opus_quality(kbps, channels),
+                        None => 80,
+                    };
+                    let effective_kbps = opus_effective_bitrate_kbps(audio_quality, channels);
+                    encoding_summary.audio_quality = Some(audio_quality);
+                    encoding_summary.audio_bitrate_effective_kbps = Some(effective_kbps);
+                    encoding_summary.audio_bitrate_mapping = Some(opus_mapping_note(
+                        audio_quality,
+                        effective_kbps,
+                        channels,
+                        effective_audio_bitrate_kbps,
+                    ));
+                    (audio_quality, None)
+                }
+                ninocut_codec::MkvAudioCodec::AacLc => (
+                    video_quality,
+                    effective_audio_bitrate_kbps.map(u32::from),
+                ),
+                ninocut_codec::MkvAudioCodec::HeAacV1 => (
+                    80,
+                    Some(
+                        effective_audio_bitrate_kbps
+                            .map(u32::from)
+                            .unwrap_or(96),
+                    ),
+                ),
+                ninocut_codec::MkvAudioCodec::Flac => (80, None),
+            };
+            Some(ninocut_codec::MkvAudioConfig {
+                audio: buffer,
+                codec,
+                quality: audio_quality,
+                bitrate_kbps: audio_bitrate_kbps,
+            })
+        }
+        None => None,
+    };
+    ninocut_codec::encode_mkv(
+        &codec_frames,
+        frame_rate.numerator,
+        frame_rate.denominator,
+        video_codec,
+        video_quality,
+        audio_config,
+    )
+    .map_err(|error| render_codec_error("native MKV export", error))
+}
+
 fn map_audio_bitrate_to_opus_quality(kbps: u16, channels: u16) -> u8 {
     let bitrate = u32::from(kbps) * 1000;
     let (base, span) = if channels <= 1 {
@@ -9919,6 +10543,7 @@ fn opus_mapping_note(
 fn validate_explicit_audio_for_dry_run(
     path: &Path,
     format: RenderOutputFormat,
+    audio_codec: &str,
 ) -> Result<(u16, u32, usize), ErrorInfo> {
     let bytes = std::fs::read(path)
         .map_err(|error| ErrorInfo::io("read external audio soundtrack", error))?;
@@ -9943,6 +10568,28 @@ fn validate_explicit_audio_for_dry_run(
             ErrorCode::InvalidArgument,
             format!(
                 "WebM Opus encoding requires a 48000 Hz audio sample rate, got {} Hz",
+                audio.sample_rate()
+            ),
+        ));
+    }
+    if format == RenderOutputFormat::Mkv && audio_codec == "opus" && audio.sample_rate() != 48_000
+    {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "MKV Opus encoding requires a 48000 Hz audio sample rate, got {} Hz",
+                audio.sample_rate()
+            ),
+        ));
+    }
+    if format == RenderOutputFormat::Mkv
+        && audio_codec == "flac"
+        && !(8_000..=96_000).contains(&audio.sample_rate())
+    {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "MKV FLAC encoding requires an 8000..96000 Hz audio sample rate, got {} Hz",
                 audio.sample_rate()
             ),
         ));
@@ -9983,8 +10630,16 @@ fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
             &plan.audio_effect_preset,
         )?;
     }
+    let effective_audio_codec = match plan.format {
+        RenderOutputFormat::Webm => "opus",
+        _ => plan.audio_codec,
+    };
     let explicit_audio_info = match plan.audio.as_ref() {
-        Some(path) => Some(validate_explicit_audio_for_dry_run(path, plan.format)?),
+        Some(path) => Some(validate_explicit_audio_for_dry_run(
+            path,
+            plan.format,
+            effective_audio_codec,
+        )?),
         None => None,
     };
     if plan.audio_effect_plugin.is_some() {
@@ -10031,13 +10686,17 @@ fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
         None
     } else {
         match plan.format {
-            RenderOutputFormat::Mp4 => Some(plan.audio_codec.to_string()),
+            RenderOutputFormat::Mp4 | RenderOutputFormat::Mkv => {
+                Some(plan.audio_codec.to_string())
+            }
             RenderOutputFormat::Webm => Some("opus".to_string()),
             _ => None,
         }
     };
     let mut encoding = plan.encoding_summary.clone();
-    if plan.format == RenderOutputFormat::Webm {
+    if plan.format == RenderOutputFormat::Webm
+        || (plan.format == RenderOutputFormat::Mkv && plan.audio_codec == "opus")
+    {
         if let Some((channels, _sample_rate, _frames)) = explicit_audio_info {
             let audio_quality = match plan.effective_audio_bitrate_kbps {
                 Some(kbps) => map_audio_bitrate_to_opus_quality(kbps, channels),
@@ -10435,7 +11094,7 @@ fn render_start(
             let bytes = encode_render_gif_frames(&frames, frame_rate)?;
             write_output_atomically(&output_path, &bytes, "gif")?;
         }
-        RenderOutputFormat::Webm => {
+        RenderOutputFormat::Webm | RenderOutputFormat::Mkv => {
             let mut prepared_audio = prepare_render_audio(
                 &input,
                 &mut media,
@@ -10505,16 +11164,37 @@ fn render_start(
             if let Some(frame) = frames.first() {
                 output_dimensions = (frame.width(), frame.height());
             }
-            let bytes = encode_render_webm(
-                &frames,
-                frame_rate,
-                video_codec,
-                effective_video_quality,
-                mux_audio.as_deref(),
-                effective_audio_bitrate_kbps,
-                &mut encoding_summary,
+            let bytes = if format == RenderOutputFormat::Mkv {
+                encode_render_mkv(
+                    &frames,
+                    frame_rate,
+                    video_codec,
+                    audio_codec,
+                    effective_video_quality,
+                    effective_audio_bitrate_kbps,
+                    mux_audio.as_deref(),
+                    &mut encoding_summary,
+                )?
+            } else {
+                encode_render_webm(
+                    &frames,
+                    frame_rate,
+                    video_codec,
+                    effective_video_quality,
+                    mux_audio.as_deref(),
+                    effective_audio_bitrate_kbps,
+                    &mut encoding_summary,
+                )?
+            };
+            write_output_atomically(
+                &output_path,
+                &bytes,
+                if format == RenderOutputFormat::Mkv {
+                    "mkv"
+                } else {
+                    "webm"
+                },
             )?;
-            write_output_atomically(&output_path, &bytes, "webm")?;
             audio_summary = prepared_audio.summary.take();
         }
         RenderOutputFormat::Mov
@@ -10720,7 +11400,9 @@ fn render_start(
 
     warnings.retain(|warning| !warning.is_blank());
     let audio_codec = match format {
-        RenderOutputFormat::Mp4 if audio_summary.is_some() => Some(audio_codec.to_string()),
+        RenderOutputFormat::Mp4 | RenderOutputFormat::Mkv if audio_summary.is_some() => {
+            Some(audio_codec.to_string())
+        }
         RenderOutputFormat::Webm if audio_summary.is_some() => Some("opus".to_string()),
         _ => None,
     };
@@ -14393,11 +15075,12 @@ fn load_reference(
                 .0,
             ninocut_codec::ContainerFormat::Avi => ninocut_codec::decode_mjpeg_avi(&bytes)
                 .map_err(|error| reference_video_error(path, error))?,
-            ninocut_codec::ContainerFormat::Webm | ninocut_codec::ContainerFormat::Matroska => {
-                ninocut_codec::decode_native_webm(&bytes)
-                    .map_err(|error| reference_video_error(path, error))?
-                    .0
-            }
+            ninocut_codec::ContainerFormat::Webm => ninocut_codec::decode_native_webm(&bytes)
+                .map_err(|error| reference_video_error(path, error))?
+                .0,
+            ninocut_codec::ContainerFormat::Matroska => ninocut_codec::decode_native_mkv(&bytes)
+                .map_err(|error| reference_video_error(path, error))?
+                .0,
             ninocut_codec::ContainerFormat::ProRes => ninocut_codec::decode_prores_mov(&bytes)
                 .map_err(|error| reference_video_error(path, error))?,
             ninocut_codec::ContainerFormat::OggTheora => ninocut_codec::decode_theora_ogv(&bytes)
@@ -14414,7 +15097,7 @@ fn load_reference(
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
                     format!(
-                        "reference video {} uses unsupported container `{other:?}`; native references support MP4, MPEG-TS, MJPEG AVI, VP9/AV1 WebM/Matroska, ProRes MOV, Ogg Theora, VP8/AV1 IVF, and HEVC Annex-B",
+                        "reference video {} uses unsupported container `{other:?}`; native references support MP4, MPEG-TS, MJPEG AVI, VP9/AV1 WebM, Matroska (H.264/HEVC/AV1/VP9), ProRes MOV, Ogg Theora, VP8/AV1 IVF, and HEVC Annex-B",
                         path.display()
                     ),
                 ));
