@@ -1500,6 +1500,10 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   cover-art semantics), ALAC in M4A, AC-3/E-AC-3,
   DTS, WavPack, Speex, Opus/FLAC in additional
   containers, Vorbis >2-channel encode, HE-AAC v2/PS.
+- **Newly identified missing image codecs (codec search 2026-12-20):** QOI
+  (Quite OK Image, in progress), Netpbm PPM/PGM/PBM/PAM (in progress), JPEG XL
+  (JXL), JPEG 2000 (JP2/J2K), PSD composite, AVIF/HEIF sequences and 10-bit/HDR
+  variants, DDS/KTX2 compressed supercompression (BC4-7/Basis/Zstd).
 - Image/HDR codecs for compositing: **OpenEXR and TIFF implemented**
   (pure-Rust `tiff` 0.11.3 MIT first-page 8-bit/RGB/RGBA + uncompressed
   encode; `exr` 1.74.3 BSD-3 single-part scanline/tiled half/float to linear
