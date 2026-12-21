@@ -463,8 +463,8 @@ Unknown Ogg codecs return typed `unsupported`.
   length table, exact payload length (truncation/trailing rejected), and
   strict PackBits literal/repeat/no-op (`0x80`) rows with overflow and exact
   row-length checks. ZIP compressions (2/3) and unknown values return typed
-  `unsupported`. 16-bit big-endian samples take the high byte; 0.. base+1
-  channel conventions above determine alpha; extra channels are validated but
+  `unsupported`. 16-bit big-endian samples take the high byte; the exact
+  base+1 channel conventions above determine alpha; extra channels are validated but
   ignored opaque. CMYK converts to RGB with
   `((255 - c) * (255 - k) + 127) / 255` (rounded to nearest). Encode writes
   deterministic minimal PSD v1 RGB8/RGBA8 with empty sections and Raw planar
