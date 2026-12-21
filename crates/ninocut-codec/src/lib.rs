@@ -29,8 +29,12 @@
 //! TGA (uncompressed/RLE true-color, grayscale, and color-mapped), DDS
 //! (uncompressed bitmask RGBA/BGRA/RGB/L8/A8, R5G6B5, DXT1/DXT3/DXT5,
 //! ATI2/BC5U, and DX10 basics), KTX2 (uncompressed 2D 8-bit
-//! R8/R8G8/RGB/BGR/RGBA/BGRA UNORM/SRGB top-level mip), ICO
-//! (embedded PNG or BMP DIB entries), baseline TIFF stills (8-bit
+//! R8/R8G8/RGB/BGR/RGBA/BGRA UNORM/SRGB top-level mip), ICO/CUR
+//! (embedded PNG or BMP DIB entries; CUR hotspots validated and ignored for
+//! selection), XBM (bit 1 opaque black / bit 0 transparent, deterministic
+//! alpha-threshold encode), XPM (XPM3 palette subset with #RGB/#RRGGBB/#RRGGBBAA,
+//! None/background, 1-4 character symbols, deterministic lossless encode),
+//! baseline TIFF stills (8-bit
 //! grayscale/RGB/RGBA, uncompressed/Deflate/LZW), OpenEXR HDR stills
 //! (half/float RGB/RGBA/grayscale to linear f32 RGBA and RGBA8, deterministic
 //! uncompressed f32 RGBA encode), AVIF still images (own bounded ISO BMFF
@@ -109,6 +113,8 @@ mod vp9;
 mod wav;
 mod webm;
 mod webp;
+mod xbm;
+mod xpm;
 mod yuv;
 
 pub use aiff::{
@@ -137,8 +143,8 @@ pub use dds::{
     encode_dds,
 };
 pub use ico::{
-    MAX_ICO_DIMENSION, MAX_ICO_ENTRIES, MAX_ICO_INPUT_BYTES, MAX_ICO_OUTPUT_BYTES, decode_ico,
-    encode_ico,
+    MAX_ICO_DIMENSION, MAX_ICO_ENTRIES, MAX_ICO_INPUT_BYTES, MAX_ICO_OUTPUT_BYTES, decode_cur,
+    decode_ico, encode_cur, encode_ico,
 };
 pub use avi::{
     decode_mjpeg_avi, decode_mjpeg_avi_audio, encode_mjpeg_avi, encode_mjpeg_avi_with_audio,
@@ -237,6 +243,14 @@ pub use qoi::{
 pub use tga::{
     MAX_TGA_DIMENSION, MAX_TGA_INPUT_BYTES, MAX_TGA_OUTPUT_BYTES, MAX_TGA_PIXELS, decode_tga,
     encode_tga, encode_tga_rle,
+};
+pub use xbm::{
+    MAX_XBM_DIMENSION, MAX_XBM_INPUT_BYTES, MAX_XBM_OUTPUT_BYTES, MAX_XBM_PIXELS, decode_xbm,
+    encode_xbm,
+};
+pub use xpm::{
+    MAX_XPM_COLORS, MAX_XPM_DIMENSION, MAX_XPM_INPUT_BYTES, MAX_XPM_OUTPUT_BYTES, MAX_XPM_PIXELS,
+    decode_xpm, encode_xpm,
 };
 pub use theora::{decode_theora_ogv, encode_theora_ogv};
 pub use tiff::{

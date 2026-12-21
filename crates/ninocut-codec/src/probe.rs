@@ -20,6 +20,9 @@ pub enum ContainerFormat {
     Ktx2,
     Tga,
     Ico,
+    Cur,
+    Xbm,
+    Xpm,
     Tiff,
     Exr,
     Hdr,
@@ -135,10 +138,22 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
         && prefix[2] == 1
         && prefix[3] == 0
     {
-        // ICO (type 1) magic. CUR (type 2) is not classified here because an
-        // uncompressed true-color TGA with no image ID/color map starts with
-        // the identical [0, 0, 2, 0] prefix; decode_ico rejects CUR explicitly.
         ContainerFormat::Ico
+    } else if prefix.len() >= 6
+        && prefix[0] == 0
+        && prefix[1] == 0
+        && prefix[2] == 2
+        && prefix[3] == 0
+        && {
+            let count = u16::from_le_bytes([prefix[4], prefix[5]]);
+            (1..=256).contains(&count)
+        }
+    {
+        // CUR (type 2) magic plus a valid 1..=256 entry count. An uncompressed
+        // true-color TGA starts with [0, 0, 2, 0] as well, but its bytes 4..6
+        // are the zero color-map first-entry high byte and color-map length,
+        // so a valid CUR entry count cannot collide with a valid type-2 TGA.
+        ContainerFormat::Cur
     } else if crate::tga::looks_like_tga(prefix) {
         ContainerFormat::Tga
     } else if prefix.len() >= 4
@@ -156,6 +171,10 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
         ContainerFormat::Icns
     } else if crate::netpbm::looks_like_netpbm(prefix) {
         ContainerFormat::Netpbm
+    } else if crate::xpm::looks_like_xpm(prefix) {
+        ContainerFormat::Xpm
+    } else if crate::xbm::looks_like_xbm(prefix) {
+        ContainerFormat::Xbm
     } else {
         ContainerFormat::Unknown
     }

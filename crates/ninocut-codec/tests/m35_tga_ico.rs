@@ -767,16 +767,21 @@ fn ico_malformed_truncated_and_limit_errors_are_typed() {
         CodecError::Decode(_)
     ));
 
-    // CUR (type 2) and unknown types are typed unsupported.
-    let cur = assemble_ico(2, &[(2, 2, 1, 32, valid[22..].to_vec())]);
+    // CUR (type 2) entries carry hotspot x/y instead of planes/bit count; the
+    // shared entry point decodes them and probes container/codec "cur".
+    let cur = assemble_ico(2, &[(2, 2, 1, 1, valid[22..].to_vec())]);
+    assert_eq!(decode_ico(&cur).expect("decode CUR via ICO entry"), valid_frame);
+    let cur_info = probe_media(&cur).expect("probe CUR");
+    assert_eq!(cur_info.container, ContainerFormat::Cur);
+    assert_eq!(cur_info.video_codec.as_deref(), Some("cur"));
+    assert_eq!((cur_info.width, cur_info.height), (Some(2), Some(2)));
+    // A CUR hotspot outside the entry image is a typed decode error.
+    let bad_cur_hotspot = assemble_ico(2, &[(2, 2, 2, 0, valid[22..].to_vec())]);
     assert!(matches!(
-        decode_ico(&cur).unwrap_err(),
-        CodecError::Unsupported(_)
+        decode_ico(&bad_cur_hotspot).unwrap_err(),
+        CodecError::Decode(_)
     ));
-    assert!(matches!(
-        probe_media(&cur).unwrap_err(),
-        CodecError::Unsupported(_)
-    ));
+    // Unknown container types remain typed unsupported.
     let cur_type3 = assemble_ico(3, &[(2, 2, 1, 32, valid[22..].to_vec())]);
     assert!(matches!(
         decode_ico(&cur_type3).unwrap_err(),

@@ -39,7 +39,7 @@ and render again.
 `asset import SOURCE --id ID` copies media into `<project>/assets/` atomically;
 SOURCE must stay inside the session folder. Supported extensions: `png`,
 `gif`, `webp`, `jpg`, `jpeg`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `ts`, `flv`, `wav`,
-`mp3`, `flac`, `ogg`, `oga`, `opus`, plus image extensions `qoi`, `pnm`, `ppm`, `pgm`, `pbm`, `pam`, `psd` where supported by the engine. PNG/JPEG/AVIF/HEIC/HEIF/QOI/Netpbm/PSD and single-frame GIF/WebP are still
+`mp3`, `flac`, `ogg`, `oga`, `opus`, plus image extensions `cur`, `xbm`, `xpm`, `qoi`, `pnm`, `ppm`, `pgm`, `pbm`, `pam`, `psd` where supported by the engine. PNG/JPEG/AVIF/HEIC/HEIF/CUR/XBM/XPM/QOI/Netpbm/PSD and single-frame GIF/WebP are still
 images; multi-frame GIF/WebP store all frames/delays/loop metadata and animate
 deterministically on image nodes (playhead time) and timeline image clips
 (clip source time); finite loops hold the last frame. MP3/FLAC/Ogg Opus/Vorbis/FLAC
@@ -114,7 +114,7 @@ ninocut codec frames .\anim.webp .\frames-out --session-id <ID> --json
 ninocut codec frames .\out.mov .\frames-out --session-id <ID> --json
 ```
 
-`codec convert` handles one file at a time: images PNG/JPEG/WebP/GIF (first frame)/Netpbm/QOI/PSD -> PNG/JPEG/WebP/AVIF/HEIC (`.heic`/`.heif`, opaque frames only)/QOI (`.qoi`, lossless)/Netpbm (`.ppm`/`.pnm`, P6 RGB8 dropping alpha)/PSD (`.psd`, minimal PSD v1 RGB8/RGBA8 Raw preserving alpha; composite only; PNG output accepts `--bit-depth 8|16`; 16-bit PNG input preserved with `--bit-depth 16`, 8-bit sRGB output normalizes via high byte, EXR/HDR linear -> 16-bit clamps + sRGB OETF); audio WAV/MP3/FLAC (including extended 8/16/24/32-bit)/
+`codec convert` handles one file at a time: images PNG/JPEG/WebP/GIF (first frame)/Netpbm/QOI/PSD/CUR/XBM/XPM/ICO -> PNG/JPEG/WebP/AVIF/HEIC (`.heic`/`.heif`, opaque frames only)/QOI (`.qoi`, lossless)/Netpbm (`.ppm`/`.pnm`, P6 RGB8 dropping alpha)/PSD (`.psd`, minimal PSD v1 RGB8/RGBA8 Raw preserving alpha; composite only; `.cur` RGBA8 cursor with `--hotspot x,y` default 0,0 validated inside image; `.xbm` 1-bit alpha>=128 encode; `.xpm` lossless #rrggbb/#rrggbbaa XPM3 <=65,536 colors; PNG output accepts `--bit-depth 8|16`; 16-bit PNG input preserved with `--bit-depth 16`, 8-bit sRGB output normalizes via high byte, EXR/HDR linear -> 16-bit clamps + sRGB OETF); audio WAV/MP3/FLAC (including extended 8/16/24/32-bit)/
 Ogg Opus/Vorbis/FLAC/HE-AAC ADTS/M4A/MP4 -> WAV/MP3/FLAC/Ogg (Opus, Vorbis, or
 FLAC via `--codec`; FLAC `.ogg`/`.oga`)/HE-AAC `.aac`/`.m4a`. Defaults JPEG 85, Ogg 80, AVIF/HEIF 80, MP3 192, HE-AAC 96;
 `--quality` only JPEG/AVIF/HEIF/Ogg targets, `--bitrate` only MP3/HE-AAC targets,
