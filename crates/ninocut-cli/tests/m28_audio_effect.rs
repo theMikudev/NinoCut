@@ -730,6 +730,74 @@ fn render_audio_effect_mp4_webm_split_dry_run_and_errors() {
     assert_eq!(plan["audio_effect_preset"], "loud");
     assert_eq!(plan["audio_plan"]["source"], "file");
     assert!(!plan_path.exists());
+    let audio_fuel = &plan["plugin_fuel"]["audio_effect"];
+    assert_eq!(audio_fuel["plugin"], "com.example.audiogain");
+    assert_eq!(audio_fuel["interleaved_samples"], 9_600);
+    assert_eq!(audio_fuel["fuel_limit_source"], "default");
+    assert_eq!(audio_fuel["base_fuel"], 200_000_000u64);
+    assert_eq!(audio_fuel["fuel_per_audio_sample"], 512);
+    assert_eq!(audio_fuel["max_fuel"], 2_000_000_000u64);
+    assert_eq!(audio_fuel["estimated_per_call_fuel"], 204_915_200u64);
+    assert_eq!(audio_fuel["basis"], "explicit_wav_samples");
+    assert_eq!(audio_fuel["certainty"], "deterministic_per_call_cap");
+
+    let override_plan = ok(
+        &session,
+        &plugin_root,
+        &[
+            "render",
+            "start",
+            "--output",
+            &path_str(&plan_path),
+            "--frames",
+            "0:2",
+            "--fps",
+            "10",
+            "--audio",
+            &path_str(&tone),
+            "--audio-effect-plugin",
+            "com.example.audiogain",
+            "--effect-fuel-limit",
+            "100000000",
+            "--backend",
+            "cpu",
+            "--dry-run",
+        ],
+    );
+    let audio_fuel = &override_plan["plugin_fuel"]["audio_effect"];
+    assert_eq!(audio_fuel["fuel_limit_source"], "cli");
+    assert_eq!(audio_fuel["cli_fuel_limit"], 100_000_000u64);
+    assert_eq!(audio_fuel["base_fuel"], 100_000_000u64);
+    assert_eq!(audio_fuel["max_fuel"], 100_000_000u64);
+    assert_eq!(audio_fuel["estimated_per_call_fuel"], 100_000_000u64);
+    let invalid_fuel = err(
+        &session,
+        &plugin_root,
+        &[
+            "render",
+            "start",
+            "--output",
+            &path_str(&plan_path),
+            "--frames",
+            "0:2",
+            "--fps",
+            "10",
+            "--audio",
+            &path_str(&tone),
+            "--audio-effect-plugin",
+            "com.example.audiogain",
+            "--effect-fuel-limit",
+            "0",
+            "--backend",
+            "cpu",
+            "--dry-run",
+        ],
+        "invalid_argument",
+    );
+    assert!(invalid_fuel["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("--effect-fuel-limit"));
 
     let plan_refs = global_ok(&session, &plugin_root, &["capabilities", "render.start"]);
     let flags = plan_refs[0]["flags"].as_array().expect("render flags");
@@ -737,6 +805,7 @@ fn render_audio_effect_mp4_webm_split_dry_run_and_errors() {
         "audio-effect-plugin",
         "audio-effect-params",
         "audio-effect-preset",
+        "effect-fuel-limit",
     ] {
         assert!(
             flags.iter().any(|flag| flag["long"] == name && flag["takes_value"] == true),

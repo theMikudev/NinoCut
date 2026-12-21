@@ -431,6 +431,48 @@ fn traps_and_fuel_exhaustion_poison_audio_instances() {
 }
 
 #[test]
+fn explicit_fuel_limit_override_controls_audio_budget_and_exhaustion() {
+    let loop_fixture = common::fixture_with_manifest(
+        "audio-override-loop",
+        common::v3_audio_manifest("com.example.audio-override-loop", Vec::new()),
+        common::AUDIO_LOOPING_WAT,
+    );
+    let host = WasmHost::new(
+        EffectLimits::default()
+            .with_fuel_limit(1_000_000)
+            .expect("lowered explicit audio limit"),
+    )
+    .expect("create lowered audio host");
+    assert_eq!(host.limits().fuel, 1_000_000);
+    assert_eq!(host.limits().max_fuel, 1_000_000);
+    assert_eq!(host.limits().fuel_for_audio(1_000), 1_000_000);
+    let input = [0.0f32; 8];
+    for _ in 0..2 {
+        let mut looping = host.load(&loop_fixture.plugin).expect("load looping audio");
+        let error = looping
+            .run_audio(&AudioEffectInput {
+                sample_rate: 48_000,
+                channels: 1,
+                interleaved: &input,
+                params: &[],
+            })
+            .expect_err("endless audio loop must exhaust the override budget");
+        assert_eq!(error.code(), "plugin.fuel_exhausted");
+        match error {
+            HostError::FuelExhausted { plugin, fuel } => {
+                assert_eq!(plugin, "com.example.audio-override-loop");
+                assert_eq!(fuel, 1_000_000);
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+    let raised = EffectLimits::default()
+        .with_fuel_limit(4_000_000_000)
+        .expect("raised explicit audio limit");
+    assert_eq!(raised.fuel_for_audio(1_000_000), 712_000_000);
+}
+
+#[test]
 fn scales_audio_fuel_with_sample_count() {
     let fixture = common::fixture_with_manifest(
         "audio-finite-loop",

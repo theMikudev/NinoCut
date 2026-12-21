@@ -37,10 +37,10 @@ pub use manifest::{
     blake3_hex, sha256_hex, validate_skill_bytes, validate_skill_path, validate_wasm_header, EffectMedia,
     EffectMetadata, EffectParam, EffectParams, InputRole, InputSpec, OutputDimensions,
     OutputFormat, OutputSpec,
-    PluginManifest, PresetSpec, EFFECT_PARAM_TYPE_FLOAT, MAX_EFFECT_INPUTS, MAX_EFFECT_PARAMS,
-    MAX_EFFECT_PARAMS_V3, MAX_METADATA_BYTES, MAX_PARAM_BLOB_BYTES, MAX_SKILLS,
-    MAX_SKILL_FILE_BYTES, MAX_SKILL_TOTAL_BYTES, MAX_STATE_BYTES, PLUGIN_SCHEMA,
-    PLUGIN_SCHEMA_V3, PLUGIN_TYPE_EFFECT, PLUGIN_WASM_FILE,
+    PluginManifest, PresetSpec, EFFECT_PARAM_TYPE_FLOAT, MAX_EFFECT_FUEL_LIMIT, MAX_EFFECT_INPUTS,
+    MAX_EFFECT_PARAMS, MAX_EFFECT_PARAMS_V3, MAX_METADATA_BYTES, MAX_PARAM_BLOB_BYTES, MAX_SKILLS,
+    MAX_SKILL_FILE_BYTES, MAX_SKILL_TOTAL_BYTES, MAX_STATE_BYTES, MIN_EFFECT_FUEL_LIMIT,
+    PLUGIN_SCHEMA, PLUGIN_SCHEMA_V3, PLUGIN_TYPE_EFFECT, PLUGIN_WASM_FILE,
 };
 pub use marketplace::{
     floor_hour_unix, next_check_from_latest_run, next_local_check_unix, next_top_of_hour_unix,

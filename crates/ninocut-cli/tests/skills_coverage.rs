@@ -101,7 +101,9 @@ fn bundled_skills_and_docs_document_fuel_and_2d_motion_limits() {
         "960x540",
         "v1.7.0",
         "plugin.fuel_exhausted",
-        "no dry-run fuel estimate",
+        "effect.fuel_limit",
+        "plugin_fuel",
+        "10000..=16000000000",
         "304,857,600",
         "invalid_argument",
         "themikudev/ninocut-mainfx",
@@ -124,7 +126,9 @@ fn bundled_skills_and_docs_document_fuel_and_2d_motion_limits() {
     );
     for token in [
         "plugin.fuel_exhausted",
-        "no dry-run fuel estimate",
+        "effect.fuel_limit",
+        "plugin_fuel",
+        "10000..=16000000000",
         "730,841,600",
         "960x540",
         "v1.7.0",
@@ -154,6 +158,8 @@ fn bundled_skills_and_docs_document_fuel_and_2d_motion_limits() {
             "v1.7.0",
             "plugin.fuel_exhausted",
             "padded scratch region",
+            "effect.fuel_limit",
+            "plugin_fuel",
         ] {
             assert!(
                 text.contains(token),

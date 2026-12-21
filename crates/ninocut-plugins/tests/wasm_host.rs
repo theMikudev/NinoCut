@@ -219,6 +219,51 @@ fn enforces_the_fuel_budget() {
 }
 
 #[test]
+fn explicit_fuel_limit_override_controls_host_budget_and_exhaustion() {
+    let raised = EffectLimits::default()
+        .with_fuel_limit(4_000_000_000)
+        .expect("raised explicit limit");
+    let host = WasmHost::new(raised).expect("create raised host");
+    assert_eq!(host.limits().fuel, 200_000_000);
+    assert_eq!(host.limits().max_fuel, 4_000_000_000);
+    assert_eq!(host.limits().fuel_for_image(1920, 1080), 2_323_366_400);
+
+    let limited = WasmHost::new(
+        EffectLimits::default()
+            .with_fuel_limit(1_000_000)
+            .expect("lowered explicit limit"),
+    )
+    .expect("create lowered host");
+    assert_eq!(limited.limits().fuel, 1_000_000);
+    assert_eq!(limited.limits().max_fuel, 1_000_000);
+    let fixture = common::fixture(
+        "override-fuel",
+        "com.example.override-loop",
+        common::LOOPING_WAT,
+    );
+    let input = pixels();
+    for _ in 0..2 {
+        let mut effect = limited.load(&fixture.plugin).expect("load looping plugin");
+        let error = effect
+            .run(&EffectInput {
+                width: 2,
+                height: 2,
+                rgba: &input,
+                params: &[],
+            })
+            .expect_err("endless loop must exhaust the override budget");
+        assert_eq!(error.code(), "plugin.fuel_exhausted");
+        match error {
+            HostError::FuelExhausted { plugin, fuel } => {
+                assert_eq!(plugin, "com.example.override-loop");
+                assert_eq!(fuel, 1_000_000);
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn scales_image_fuel_with_source_resolution() {
     let fixture = common::fixture(
         "finite-loop",

@@ -146,6 +146,8 @@ pub const COLOR_SPACE_DISPLAY_SRGB: u32 = 0;
 /// Output color space: linear sRGB.
 pub const COLOR_SPACE_LINEAR_SRGB: u32 = 1;
 
+use crate::manifest::{MAX_EFFECT_FUEL_LIMIT, MIN_EFFECT_FUEL_LIMIT};
+
 /// Deterministic resource budget for one effect plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectLimits {
@@ -213,6 +215,26 @@ impl Default for EffectLimits {
 }
 
 impl EffectLimits {
+    /// Applies an explicit bounded per-call fuel limit override.
+    ///
+    /// The limit becomes `max_fuel`. When the limit is below the configured
+    /// base `fuel` (200,000,000 by default), the base is lowered to the limit
+    /// as well so the effective budget equals the explicit ceiling. All other
+    /// resource limits and deterministic scaling factors are unchanged.
+    pub fn with_fuel_limit(mut self, fuel_limit: u64) -> Result<Self, HostError> {
+        if !(MIN_EFFECT_FUEL_LIMIT..=MAX_EFFECT_FUEL_LIMIT).contains(&fuel_limit) {
+            return Err(HostError::InvalidInput(format!(
+                "fuel_limit must be in {MIN_EFFECT_FUEL_LIMIT}..={MAX_EFFECT_FUEL_LIMIT}, got {fuel_limit}"
+            )));
+        }
+        if fuel_limit < self.fuel {
+            self.fuel = fuel_limit;
+        }
+        self.max_fuel = fuel_limit;
+        self.validate()?;
+        Ok(self)
+    }
+
     /// Rejects budgets that would make the sandbox meaningless or invalid.
     pub fn validate(&self) -> Result<(), HostError> {
         if self.max_memory_bytes < WASM_PAGE_BYTES as usize {
@@ -721,6 +743,32 @@ mod tests {
         assert!(flat.validate().is_ok());
         assert_eq!(flat.fuel_for_image(1920, 1080), 10_000);
         assert_eq!(flat.fuel_for_audio(1_000_000), 10_000);
+    }
+
+    #[test]
+    fn applies_bounded_fuel_limit_override() {
+        let raised = EffectLimits::default()
+            .with_fuel_limit(4_000_000_000)
+            .expect("raised limit");
+        assert_eq!(raised.fuel, 200_000_000);
+        assert_eq!(raised.max_fuel, 4_000_000_000);
+        assert_eq!(raised.fuel_for_image(1920, 1080), 2_323_366_400);
+        assert_eq!(raised.fuel_for_audio(1_000_000), 712_000_000);
+
+        let lowered = EffectLimits::default()
+            .with_fuel_limit(50_000)
+            .expect("lowered limit");
+        assert_eq!(lowered.fuel, 50_000);
+        assert_eq!(lowered.max_fuel, 50_000);
+        assert_eq!(lowered.fuel_for_image(1920, 1080), 50_000);
+        assert_eq!(lowered.fuel_for_audio(1_000_000), 50_000);
+
+        for invalid in [0, 1, 9_999, 16_000_000_001, u64::MAX] {
+            let error = EffectLimits::default()
+                .with_fuel_limit(invalid)
+                .expect_err("invalid fuel limit must be rejected");
+            assert_eq!(error.code(), "plugin.invalid_input");
+        }
     }
 
     #[test]

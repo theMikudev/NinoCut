@@ -1363,6 +1363,7 @@ mod tests {
                 description: String::new(),
                 media: crate::manifest::EffectMedia::Image,
                 state_bytes: 0,
+                fuel_limit: None,
                 params: Vec::new(),
                 inputs: Vec::new(),
                 output: None,

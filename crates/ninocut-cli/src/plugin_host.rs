@@ -15,10 +15,11 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use ninocut_core::{ErrorCode, ErrorInfo, FrameRate, NodeId};
+use ninocut_core::{ErrorCode, ErrorInfo, FrameRate, NodeId, Rect};
 use ninocut_plugins::{
     EffectFrameContext, EffectInput, EffectInputV2, EffectLimits, HostError, PluginError,
-    PluginManifest, PluginRegistry, WasmEffect, WasmHost, OUTPUT_FORMAT_RGBA8,
+    PluginManifest, PluginRegistry, WasmEffect, WasmHost, MAX_EFFECT_FUEL_LIMIT,
+    MIN_EFFECT_FUEL_LIMIT, OUTPUT_FORMAT_RGBA8,
 };
 use ninocut_render::{
     Frame, LayerPluginEffect, PluginEffectContext, PluginEffectHost, RenderError, RenderResult,
@@ -26,6 +27,7 @@ use ninocut_render::{
 use ninocut_scene::{
     scope_node_id, Node, NodeKind, PrecompDefinition, Scene, MAX_PRECOMP_DEPTH,
 };
+use serde::Serialize;
 
 type EffectKey = (String, NodeId, usize);
 
@@ -37,10 +39,220 @@ struct CachedNodeEffect {
     params: Vec<u8>,
 }
 
+/// Resolved per-plugin fuel limits with the override precedence recorded for
+/// dry-run/preflight reporting.
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedFuelLimits {
+    pub limits: EffectLimits,
+    pub source: &'static str,
+    pub manifest_fuel_limit: Option<u64>,
+    pub cli_fuel_limit: Option<u64>,
+}
+
+pub(crate) fn validate_effect_fuel_limit_arg(fuel_limit: u64) -> Result<(), ErrorInfo> {
+    if !(MIN_EFFECT_FUEL_LIMIT..=MAX_EFFECT_FUEL_LIMIT).contains(&fuel_limit) {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "--effect-fuel-limit must be in {MIN_EFFECT_FUEL_LIMIT}..={MAX_EFFECT_FUEL_LIMIT}, got {fuel_limit}"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Resolves explicit fuel overrides with precedence CLI > manifest > default.
+pub(crate) fn resolve_effect_limits(
+    manifest_fuel_limit: Option<u64>,
+    cli_fuel_limit: Option<u64>,
+) -> Result<ResolvedFuelLimits, ErrorInfo> {
+    let effective = match (cli_fuel_limit, manifest_fuel_limit) {
+        (Some(cli), _) => {
+            validate_effect_fuel_limit_arg(cli)?;
+            Some((cli, "cli"))
+        }
+        (None, Some(manifest)) => {
+            if !(MIN_EFFECT_FUEL_LIMIT..=MAX_EFFECT_FUEL_LIMIT).contains(&manifest) {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "effect.fuel_limit must be in {MIN_EFFECT_FUEL_LIMIT}..={MAX_EFFECT_FUEL_LIMIT}, got {manifest}"
+                    ),
+                ));
+            }
+            Some((manifest, "manifest"))
+        }
+        (None, None) => None,
+    };
+    let (limits, source) = match effective {
+        Some((limit, source)) => {
+            let limits = EffectLimits::default()
+                .with_fuel_limit(limit)
+                .map_err(|error| {
+                    ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!("effect fuel limit: {error}"),
+                    )
+                })?;
+            (limits, source)
+        }
+        None => (EffectLimits::default(), "default"),
+    };
+    Ok(ResolvedFuelLimits {
+        limits,
+        source,
+        manifest_fuel_limit,
+        cli_fuel_limit,
+    })
+}
+
+pub(crate) const PLUGIN_FUEL_NOTE: &str = "Estimated bounded per-call wasmtime fuel budgets, not predicted fuel_used. Post-effect and explicit-WAV audio budgets are deterministic caps for the planned dimensions/samples; node estimates use static scene bounds and are null when unknown (animation, precomp-scoped nodes, or non-visible/empty bounds). The actual effective budget is computed at render time from the real frame or scratch region.";
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct PluginFuelSummary {
+    pub post_effect: Option<PostEffectFuelSummary>,
+    pub audio_effect: Option<AudioEffectFuelSummary>,
+    pub node_effects: Vec<NodeEffectFuelSummary>,
+    pub note: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct PostEffectFuelSummary {
+    pub plugin: String,
+    pub source_width: u32,
+    pub source_height: u32,
+    pub fuel_limit_source: &'static str,
+    pub manifest_fuel_limit: Option<u64>,
+    pub cli_fuel_limit: Option<u64>,
+    pub base_fuel: u64,
+    pub fuel_per_pixel: u64,
+    pub max_fuel: u64,
+    pub estimated_per_call_fuel: u64,
+    pub basis: &'static str,
+    pub certainty: &'static str,
+    pub note: &'static str,
+}
+
+impl PostEffectFuelSummary {
+    pub(crate) fn new(
+        resolved: &ResolvedFuelLimits,
+        plugin: &str,
+        source_width: u32,
+        source_height: u32,
+    ) -> Self {
+        let limits = &resolved.limits;
+        Self {
+            plugin: plugin.to_string(),
+            source_width,
+            source_height,
+            fuel_limit_source: resolved.source,
+            manifest_fuel_limit: resolved.manifest_fuel_limit,
+            cli_fuel_limit: resolved.cli_fuel_limit,
+            base_fuel: limits.fuel,
+            fuel_per_pixel: limits.fuel_per_pixel,
+            max_fuel: limits.max_fuel,
+            estimated_per_call_fuel: limits.fuel_for_image(source_width, source_height),
+            basis: "render_target_dimensions",
+            certainty: "deterministic_per_call_cap",
+            note: "Deterministic per-call fuel cap for the planned render target size; actual fuel_used may be lower. Custom output dimensions do not change the source dimensions used for fuel scaling.",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct AudioEffectFuelSummary {
+    pub plugin: String,
+    pub interleaved_samples: Option<usize>,
+    pub fuel_limit_source: &'static str,
+    pub manifest_fuel_limit: Option<u64>,
+    pub cli_fuel_limit: Option<u64>,
+    pub base_fuel: u64,
+    pub fuel_per_audio_sample: u64,
+    pub max_fuel: u64,
+    pub estimated_per_call_fuel: Option<u64>,
+    pub basis: &'static str,
+    pub certainty: &'static str,
+    pub note: &'static str,
+}
+
+impl AudioEffectFuelSummary {
+    pub(crate) fn new(
+        resolved: &ResolvedFuelLimits,
+        plugin: &str,
+        interleaved_samples: Option<usize>,
+        basis: &'static str,
+    ) -> Self {
+        let limits = &resolved.limits;
+        let (estimated_per_call_fuel, certainty, note) = match interleaved_samples {
+            Some(samples) => (
+                Some(limits.fuel_for_audio(samples)),
+                "deterministic_per_call_cap",
+                "Deterministic per-call fuel cap computed from the explicit WAV interleaved sample count; actual fuel_used may be lower.",
+            ),
+            None if basis == "timeline_audio_not_mixed" => (
+                None,
+                "unknown",
+                "Timeline audio is mixed during rendering, so the interleaved sample count and per-call budget are not known at dry-run; the effective budget is computed from the mixed sample count at render time.",
+            ),
+            None => (
+                None,
+                "unknown",
+                "No explicit audio sample count is available at dry-run; the effective budget is computed at render time.",
+            ),
+        };
+        Self {
+            plugin: plugin.to_string(),
+            interleaved_samples,
+            fuel_limit_source: resolved.source,
+            manifest_fuel_limit: resolved.manifest_fuel_limit,
+            cli_fuel_limit: resolved.cli_fuel_limit,
+            base_fuel: limits.fuel,
+            fuel_per_audio_sample: limits.fuel_per_audio_sample,
+            max_fuel: limits.max_fuel,
+            estimated_per_call_fuel,
+            basis,
+            certainty,
+            note,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct NodeEffectFuelSummary {
+    pub node: NodeId,
+    pub effect_index: usize,
+    pub attachment_index: usize,
+    pub plugin: String,
+    pub padding: f32,
+    pub fuel_limit_source: &'static str,
+    pub manifest_fuel_limit: Option<u64>,
+    pub cli_fuel_limit: Option<u64>,
+    pub base_fuel: u64,
+    pub fuel_per_pixel: u64,
+    pub max_fuel: u64,
+    pub region_width: Option<u32>,
+    pub region_height: Option<u32>,
+    pub estimated_per_call_fuel: Option<u64>,
+    pub basis: &'static str,
+    pub certainty: &'static str,
+    pub note: &'static str,
+}
+
+struct NodeEffectFuelProfile {
+    node: NodeId,
+    in_precomp: bool,
+    effect_index: usize,
+    attachment_index: usize,
+    plugin: String,
+    padding: f32,
+    resolved: ResolvedFuelLimits,
+}
+
 pub struct CliPluginHost {
     frame_rate: FrameRate,
     duration_frames: u64,
     effects: RefCell<BTreeMap<EffectKey, CachedNodeEffect>>,
+    fuel_profiles: Vec<NodeEffectFuelProfile>,
 }
 
 fn registry_error(plugin: &str, error: PluginError) -> ErrorInfo {
@@ -93,24 +305,23 @@ impl CliPluginHost {
         frame_rate: FrameRate,
         duration_frames: u64,
         plugin_root: PathBuf,
+        cli_fuel_limit: Option<u64>,
     ) -> Result<Self, ErrorInfo> {
-        let wasm_host = WasmHost::new(EffectLimits::default()).map_err(|error| {
-            ErrorInfo::new(
-                ErrorCode::InvalidState,
-                format!("node plugin host: {error}"),
-            )
-        })?;
         let registry = PluginRegistry::new(plugin_root)
             .map_err(|error| registry_error("<registry>", error))?;
         let mut effects = BTreeMap::new();
-        let mut register = |display_id: &NodeId, node: &Node| -> Result<(), ErrorInfo> {
+        let mut fuel_profiles = Vec::new();
+        let mut wasm_hosts: BTreeMap<(u64, u64), WasmHost> = BTreeMap::new();
+        let mut register =
+            |display_id: &NodeId, node: &Node, in_precomp: bool| -> Result<(), ErrorInfo> {
             let mut enabled_index = 0usize;
-            for effect in &node.plugin_effects {
+            for (attachment_index, effect) in node.plugin_effects.iter().enumerate() {
                 if !effect.enabled {
                     continue;
                 }
-                let key = (effect.plugin.clone(), display_id.clone(), enabled_index);
+                let effect_index = enabled_index;
                 enabled_index += 1;
+                let key = (effect.plugin.clone(), display_id.clone(), effect_index);
                 NodeId::new(effect.plugin.as_str()).map_err(|error| {
                     ErrorInfo::new(
                         ErrorCode::InvalidArgument,
@@ -170,6 +381,23 @@ impl CliPluginHost {
                     ));
                 }
                 let params = compiled.bytes_at(0);
+                let resolved = resolve_effect_limits(manifest.effect.fuel_limit, cli_fuel_limit)?;
+                let host_key = (resolved.limits.fuel, resolved.limits.max_fuel);
+                if !wasm_hosts.contains_key(&host_key) {
+                    let host = WasmHost::new(resolved.limits.clone()).map_err(|error| {
+                        ErrorInfo::new(
+                            ErrorCode::InvalidState,
+                            format!("node plugin host: {error}"),
+                        )
+                    })?;
+                    wasm_hosts.insert(host_key, host);
+                }
+                let Some(wasm_host) = wasm_hosts.get(&host_key) else {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidState,
+                        "node plugin host cache is missing an initialized host",
+                    ));
+                };
                 let wasm = wasm_host
                     .load(&installed)
                     .map_err(|error| load_error(&effect.plugin, error))?;
@@ -195,6 +423,15 @@ impl CliPluginHost {
                         params,
                     },
                 );
+                fuel_profiles.push(NodeEffectFuelProfile {
+                    node: display_id.clone(),
+                    in_precomp,
+                    effect_index,
+                    attachment_index,
+                    plugin: effect.plugin.clone(),
+                    padding: effect.padding,
+                    resolved,
+                });
             }
             Ok(())
         };
@@ -212,7 +449,136 @@ impl CliPluginHost {
             frame_rate,
             duration_frames,
             effects: RefCell::new(effects),
+            fuel_profiles,
         })
+    }
+
+    pub(crate) fn node_fuel_estimates(
+        &self,
+        scene: &Scene,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<NodeEffectFuelSummary>, ErrorInfo> {
+        let animated = scene_has_any_animation(scene);
+        let mut summaries = Vec::with_capacity(self.fuel_profiles.len());
+        for profile in &self.fuel_profiles {
+            let resolved = &profile.resolved;
+            let limits = &resolved.limits;
+            let (region_width, region_height, estimated, basis, certainty, note) = if animated {
+                (
+                    None,
+                    None,
+                    None,
+                    "animated_scene_unknown",
+                    "unknown",
+                    "Scene has animation clips; per-frame transforms, opacity, and keyframed params are sampled at render time, so the node scratch region and per-call budget are not known at dry-run.",
+                )
+            } else if profile.in_precomp {
+                (
+                    None,
+                    None,
+                    None,
+                    "precomp_bounds_unavailable",
+                    "unknown",
+                    "Precomp-scoped node bounds are not resolved by the static scene bounds helper; the per-frame scratch region and per-call budget are computed at render time.",
+                )
+            } else {
+                match ninocut_engine::node_world_bounds(scene, &profile.node, width, height) {
+                    Ok(Some(rect)) => match static_region_pixels(rect, width, height) {
+                        Some((region_w, region_h)) => (
+                            Some(region_w),
+                            Some(region_h),
+                            Some(limits.fuel_for_image(region_w, region_h)),
+                            "static_world_bounds",
+                            "static_estimate",
+                            "Static node_world_bounds includes the scene-to-target scale, native effect reach, and enabled plugin padding, rounded outward to whole target pixels. Masks/clips, text auto-measure, HTML/3D rasterization, and per-frame pixel rounding can change the actual scratch region; the effective budget is computed at render time.",
+                        ),
+                        None => (
+                            None,
+                            None,
+                            None,
+                            "non_visible_region",
+                            "unknown",
+                            "Static node bounds do not intersect the render target; no plugin call is expected unless animation changes visibility.",
+                        ),
+                    },
+                    Ok(None) => (
+                        None,
+                        None,
+                        None,
+                        "non_visible_node",
+                        "unknown",
+                        "Node is hidden, has zero opacity, is missing, or has no painted bounds at the static transform; no plugin call is expected unless animation changes visibility.",
+                    ),
+                    Err(error) => {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            format!(
+                                "estimate node `{}` plugin fuel bounds: {error}",
+                                profile.node
+                            ),
+                        ));
+                    }
+                }
+            };
+            summaries.push(NodeEffectFuelSummary {
+                node: profile.node.clone(),
+                effect_index: profile.effect_index,
+                attachment_index: profile.attachment_index,
+                plugin: profile.plugin.clone(),
+                padding: profile.padding,
+                fuel_limit_source: resolved.source,
+                manifest_fuel_limit: resolved.manifest_fuel_limit,
+                cli_fuel_limit: resolved.cli_fuel_limit,
+                base_fuel: limits.fuel,
+                fuel_per_pixel: limits.fuel_per_pixel,
+                max_fuel: limits.max_fuel,
+                region_width,
+                region_height,
+                estimated_per_call_fuel: estimated,
+                basis,
+                certainty,
+                note,
+            });
+        }
+        Ok(summaries)
+    }
+}
+
+fn scene_has_any_animation(scene: &Scene) -> bool {
+    scene
+        .nodes()
+        .any(|node| !scene.animations_for(&node.id).is_empty())
+        || scene.precomps().any(|(_, definition)| {
+            definition
+                .nodes()
+                .any(|node| !definition.animations_for(&node.id).is_empty())
+        })
+}
+
+fn static_region_pixels(rect: Rect, width: u32, height: u32) -> Option<(u32, u32)> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    if !(rect.x.is_finite()
+        && rect.y.is_finite()
+        && rect.width.is_finite()
+        && rect.height.is_finite())
+    {
+        return Some((width, height));
+    }
+    let max_width = width as f32;
+    let max_height = height as f32;
+    let left = rect.x.floor().clamp(0.0, max_width);
+    let top = rect.y.floor().clamp(0.0, max_height);
+    let right = (rect.x + rect.width).ceil().clamp(0.0, max_width);
+    let bottom = (rect.y + rect.height).ceil().clamp(0.0, max_height);
+    let region_width = (right - left).max(0.0) as u32;
+    let region_height = (bottom - top).max(0.0) as u32;
+    if region_width == 0 || region_height == 0 {
+        None
+    } else {
+        Some((region_width, region_height))
     }
 }
 
@@ -252,12 +618,12 @@ fn visit_plugin_nodes<F>(
     visit: &mut F,
 ) -> Result<(), ErrorInfo>
 where
-    F: FnMut(&NodeId, &Node) -> Result<(), ErrorInfo>,
+    F: FnMut(&NodeId, &Node, bool) -> Result<(), ErrorInfo>,
 {
     let Some(node) = graph.node(scene, node_id) else {
         return Ok(());
     };
-    visit(display_id, node)?;
+    visit(display_id, node, graph.is_precomp())?;
     if let NodeKind::Precomp { precomp, .. } = &node.kind {
         if depth < MAX_PRECOMP_DEPTH {
             if let Some(definition) = scene.precomp(precomp) {

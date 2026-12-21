@@ -194,6 +194,10 @@ pub enum Command {
         /// Output height override in pixels.
         #[arg(long, value_name = "PIXELS")]
         height: Option<u32>,
+
+        /// Explicit bounded per-call fuel ceiling override for node plugin effects executed by this capture (10000..=16000000000; precedence over manifest effect.fuel_limit and the 2000000000 default).
+        #[arg(long, value_name = "FUEL")]
+        effect_fuel_limit: Option<u64>,
     },
 
     /// Inspect frames, timelines, or reference media.
@@ -259,6 +263,10 @@ pub enum Command {
         /// Contact-sheet cell height in pixels.
         #[arg(long, default_value_t = 180, value_name = "PX")]
         cell_height: u32,
+
+        /// Explicit bounded per-call fuel ceiling override for node plugin effects executed by this inspection (10000..=16000000000; precedence over manifest effect.fuel_limit and the 2000000000 default).
+        #[arg(long, value_name = "FUEL")]
+        effect_fuel_limit: Option<u64>,
     },
 
     /// Create, list, restore, and compare checkpoints.
@@ -1318,6 +1326,10 @@ pub enum ProjectCommand {
         /// Rendering backend: auto, cpu, or gpu.
         #[arg(long, default_value = "auto", value_name = "BACKEND")]
         backend: String,
+
+        /// Explicit bounded per-call fuel ceiling override for node plugin effects executed by this export (10000..=16000000000; precedence over manifest effect.fuel_limit and the 2000000000 default).
+        #[arg(long, value_name = "FUEL")]
+        effect_fuel_limit: Option<u64>,
     },
 
     /// Convert HTML nodes into addressable native scene nodes.
@@ -1618,6 +1630,10 @@ pub enum RenderCommand {
         /// Named audio effect parameter preset declared by the plugin; applied before --audio-effect-params overrides.
         #[arg(long, default_value = "", value_name = "NAME")]
         audio_effect_preset: String,
+
+        /// Explicit bounded per-call fuel ceiling override for effect plugins executed by this render (10000..=16000000000; precedence over manifest effect.fuel_limit and the 2000000000 default).
+        #[arg(long, value_name = "FUEL")]
+        effect_fuel_limit: Option<u64>,
 
         /// Target integrated loudness for --normalize-audio or --mastering (default -14 LUFS; range -70..=-5).
         #[arg(
@@ -1991,6 +2007,10 @@ pub enum AudioCommand {
         /// Named audio effect parameter preset declared by the plugin; applied before --effect-params overrides.
         #[arg(long, default_value = "", value_name = "NAME")]
         effect_preset: String,
+
+        /// Explicit bounded per-call fuel ceiling override (10000..=16000000000; precedence over manifest effect.fuel_limit and the 2000000000 default).
+        #[arg(long, value_name = "FUEL")]
+        effect_fuel_limit: Option<u64>,
     },
 }
 

@@ -519,7 +519,11 @@ pub fn dispatch(
             plugin,
             effect_params,
             effect_preset,
+            effect_fuel_limit,
         } => {
+            if let Some(limit) = effect_fuel_limit {
+                crate::plugin_host::validate_effect_fuel_limit_arg(limit)?;
+            }
             let record = crate::active_session(session_id)?;
             let source = crate::session::ensure_within(&record.folder, &input)?;
             let destination = crate::session::ensure_within(&record.folder, &destination)?;
@@ -560,18 +564,22 @@ pub fn dispatch(
                 ));
             }
             let samples = crate::extended_audio_to_f32(&audio).map_err(crate::codec_error)?;
-            let limits = ninocut_plugins::EffectLimits::default();
-            if samples.len() > limits.max_audio_samples {
+            let mut effect = crate::AudioEffect::load(
+                &plugin,
+                &effect_params,
+                &effect_preset,
+                effect_fuel_limit,
+            )?;
+            let max_audio_samples = effect.limits().max_audio_samples;
+            if samples.len() > max_audio_samples {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
                     format!(
-                        "audio input has {} samples, above the {} sample limit",
-                        samples.len(),
-                        limits.max_audio_samples
+                        "audio input has {} samples, above the {max_audio_samples} sample limit",
+                        samples.len()
                     ),
                 ));
             }
-            let mut effect = crate::AudioEffect::load(&plugin, &effect_params, &effect_preset)?;
             let plugin_id = effect.plugin_id().to_string();
             let rendered = effect.apply(audio.sample_rate, u32::from(audio.channels), &samples)?;
             let pcm = crate::f32_to_pcm16(&rendered.interleaved);

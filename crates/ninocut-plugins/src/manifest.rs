@@ -41,6 +41,10 @@ pub const MAX_PARAM_BLOB_BYTES: usize = 1024 * 1024;
 pub const MAX_STATE_BYTES: u32 = 1_048_576;
 /// Maximum number of declared extra effect inputs.
 pub const MAX_EFFECT_INPUTS: usize = 16;
+/// Minimum explicit per-call fuel limit for both manifests and CLI overrides.
+pub const MIN_EFFECT_FUEL_LIMIT: u64 = 10_000;
+/// Absolute ceiling for explicit per-call fuel limit overrides.
+pub const MAX_EFFECT_FUEL_LIMIT: u64 = 16_000_000_000;
 
 fn default_true() -> bool {
     true
@@ -127,6 +131,9 @@ pub struct EffectMetadata {
     /// Persistent per-instance state buffer size in bytes (v3 only, default 0).
     #[serde(default, skip_serializing_if = "is_zero_state_bytes")]
     pub state_bytes: u32,
+    /// Optional explicit per-call fuel ceiling override (v3 only, default none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fuel_limit: Option<u64>,
     #[serde(default)]
     pub params: Vec<EffectParam>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -329,6 +336,11 @@ impl PluginManifest {
                     "plugin metadata schema `ninocut.plugin/v2` does not support `effect.state_bytes`",
                 ));
             }
+            if self.effect.fuel_limit.is_some() {
+                return Err(PluginError::invalid(
+                    "plugin metadata schema `ninocut.plugin/v2` does not support `effect.fuel_limit`",
+                ));
+            }
             if !self.skills.is_empty() {
                 return Err(PluginError::invalid(
                     "plugin metadata schema `ninocut.plugin/v2` does not support `skills`",
@@ -349,6 +361,13 @@ impl PluginManifest {
                 "effect.state_bytes ({}) exceeds the maximum of {MAX_STATE_BYTES} bytes (1 MiB)",
                 self.effect.state_bytes
             )));
+        }
+        if let Some(fuel_limit) = self.effect.fuel_limit {
+            if !(MIN_EFFECT_FUEL_LIMIT..=MAX_EFFECT_FUEL_LIMIT).contains(&fuel_limit) {
+                return Err(PluginError::invalid(format!(
+                    "effect.fuel_limit must be in {MIN_EFFECT_FUEL_LIMIT}..={MAX_EFFECT_FUEL_LIMIT}, got {fuel_limit}"
+                )));
+            }
         }
         self.validate_skills()?;
         if self.effect.params.len() > MAX_EFFECT_PARAMS_V3 {
@@ -1891,7 +1910,8 @@ mod tests {
     use super::{
         validate_skill_path, validate_wasm_header, EffectMedia, EffectMetadata, EffectParam,
         InputRole, InputSpec, OutputDimensions, OutputFormat, OutputSpec, PluginManifest,
-        PresetSpec, MAX_STATE_BYTES, PLUGIN_SCHEMA, PLUGIN_SCHEMA_V3,
+        PresetSpec, MAX_EFFECT_FUEL_LIMIT, MAX_STATE_BYTES, MIN_EFFECT_FUEL_LIMIT, PLUGIN_SCHEMA,
+        PLUGIN_SCHEMA_V3,
     };
 
     fn float_param(name: &str, default: &str) -> EffectParam {
@@ -1943,6 +1963,7 @@ mod tests {
                 description: String::new(),
                 media: EffectMedia::Image,
                 state_bytes: 0,
+                fuel_limit: None,
                 params: vec![float_param("brightness", "0.0")],
                 inputs: Vec::new(),
                 output: None,
@@ -2050,6 +2071,64 @@ mod tests {
         let error = PluginManifest::from_json(&legacy_value.to_string())
             .expect_err("v2 audio json rejected");
         assert!(error.to_string().contains("audio"));
+    }
+
+    #[test]
+    fn validates_v3_fuel_limit_defaults_bounds_and_v2_rejection() {
+        let default = valid_v3_manifest();
+        assert_eq!(default.effect.fuel_limit, None);
+        let json = serde_json::to_string(&default).expect("serialize default fuel_limit");
+        assert!(!json.contains("fuel_limit"));
+
+        let mut with_limit = valid_v3_manifest();
+        with_limit.effect.fuel_limit = Some(MAX_EFFECT_FUEL_LIMIT);
+        with_limit.validate().expect("max v3 fuel_limit accepted");
+        let json = serde_json::to_string(&with_limit).expect("serialize fuel_limit");
+        assert!(json.contains("\"fuel_limit\":16000000000"));
+        let parsed = PluginManifest::from_json(&json).expect("parse fuel_limit");
+        assert_eq!(parsed.effect.fuel_limit, Some(MAX_EFFECT_FUEL_LIMIT));
+
+        let mut minimum = valid_v3_manifest();
+        minimum.effect.fuel_limit = Some(MIN_EFFECT_FUEL_LIMIT);
+        minimum.validate().expect("minimum v3 fuel_limit accepted");
+
+        for invalid in [0, 1, MIN_EFFECT_FUEL_LIMIT - 1, MAX_EFFECT_FUEL_LIMIT + 1] {
+            let mut manifest = valid_v3_manifest();
+            manifest.effect.fuel_limit = Some(invalid);
+            let error = manifest
+                .validate()
+                .expect_err("invalid v3 fuel_limit rejected");
+            assert_eq!(error.code(), "plugin.invalid");
+            assert!(error.to_string().contains("effect.fuel_limit"));
+        }
+
+        let raw = serde_json::to_string(&valid_v3_manifest()).expect("v3 json");
+        let mut value: serde_json::Value = serde_json::from_str(&raw).expect("v3 value");
+        value["effect"]["fuel_limit"] = json!(0);
+        let error = PluginManifest::from_json(&value.to_string())
+            .expect_err("zero fuel_limit json rejected");
+        assert_eq!(error.code(), "plugin.invalid");
+        assert!(error.to_string().contains("effect.fuel_limit"));
+        value["effect"]["fuel_limit"] = json!(-1);
+        assert!(PluginManifest::from_json(&value.to_string()).is_err());
+        value["effect"].as_object_mut().expect("effect object").remove("fuel_limit");
+
+        let mut legacy = valid_manifest();
+        legacy.effect.fuel_limit = Some(1_000_000);
+        let error = legacy.validate().expect_err("v2 fuel_limit rejected");
+        assert_eq!(error.code(), "plugin.invalid");
+        assert!(error
+            .to_string()
+            .contains("ninocut.plugin/v2") && error.to_string().contains("fuel_limit"));
+
+        let legacy_raw = serde_json::to_string(&valid_manifest()).expect("v2 json");
+        let mut legacy_value: serde_json::Value =
+            serde_json::from_str(&legacy_raw).expect("v2 value");
+        legacy_value["effect"]["fuel_limit"] = json!(1_000_000);
+        let error = PluginManifest::from_json(&legacy_value.to_string())
+            .expect_err("v2 manifest json with fuel_limit rejected");
+        assert_eq!(error.code(), "plugin.invalid");
+        assert!(error.to_string().contains("fuel_limit"));
     }
 
     #[test]
