@@ -26,6 +26,8 @@ pub enum ContainerFormat {
     Icns,
     Avif,
     Heif,
+    Qoi,
+    Netpbm,
     Avi,
     Mp4,
     MpegTs,
@@ -53,6 +55,8 @@ const PROBE_PREFIX_BYTES: usize = 4096;
 pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
     if prefix.starts_with(&crate::ktx2::KTX2_IDENTIFIER) {
         ContainerFormat::Ktx2
+    } else if prefix.starts_with(crate::qoi::QOI_MAGIC) {
+        ContainerFormat::Qoi
     } else if prefix.starts_with(&PNG_MAGIC) {
         ContainerFormat::Png
     } else if prefix.len() >= 12
@@ -147,6 +151,8 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
         ContainerFormat::Hdr
     } else if prefix.starts_with(b"icns") {
         ContainerFormat::Icns
+    } else if crate::netpbm::looks_like_netpbm(prefix) {
+        ContainerFormat::Netpbm
     } else {
         ContainerFormat::Unknown
     }

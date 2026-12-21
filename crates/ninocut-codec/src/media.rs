@@ -28,6 +28,12 @@ pub struct MediaInfo {
     /// Image color type when declared by image metadata (for example PNG:
     /// `grayscale`, `rgb`, `indexed`, `grayscale_alpha`, or `rgba`).
     pub image_color_type: Option<String>,
+    /// Image channel/component count when declared by metadata (for example
+    /// QOI 3 or 4, or Netpbm PBM/PGM 1, PPM 3, and PAM depth).
+    pub image_channels: Option<u8>,
+    /// Image colorspace tag when declared by metadata (for example QOI
+    /// `srgb` or `linear`).
+    pub image_colorspace: Option<String>,
     /// KTX2 `vkFormat` Vulkan enum value when reported (for example 37 for
     /// `VK_FORMAT_R8G8B8A8_UNORM`).
     pub image_vk_format: Option<u32>,
@@ -76,6 +82,8 @@ impl MediaInfo {
             has_audio: false,
             image_bits_per_channel: None,
             image_color_type: None,
+            image_channels: None,
+            image_colorspace: None,
             image_vk_format: None,
             image_type_size: None,
             image_mip_levels: None,
@@ -122,6 +130,8 @@ pub fn probe_media(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
         ContainerFormat::Icns => crate::icns::probe_icns(bytes),
         ContainerFormat::Avif => crate::avif::probe_avif(bytes),
         ContainerFormat::Heif => crate::heif::probe_heif(bytes),
+        ContainerFormat::Qoi => crate::qoi::probe_qoi(bytes),
+        ContainerFormat::Netpbm => crate::netpbm::probe_netpbm(bytes),
         ContainerFormat::Avi => crate::avi::probe_avi(bytes),
         ContainerFormat::Mp4 => crate::mp4::probe_mp4(bytes),
         ContainerFormat::MpegTs => crate::mpegts::probe_mpegts(bytes),
