@@ -3042,7 +3042,7 @@ fn dispatch_codec_hardware(output: Output) -> Result<(), ErrorInfo> {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NewVideoKind {
     Vp8,
     Prores,
