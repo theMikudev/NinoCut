@@ -9,6 +9,23 @@ may contain breaking changes.
 
 ### Added
 
+- **M35 PSD composite image codec:** pure-Rust bounded PSD v1 composite
+  decode/encode with no new dependencies: strict 8BPS header/reserved bytes/
+  channels 1..=56/8-or-16-bit depth; RGB, Grayscale and CMYK color modes (naive
+  CMYK->RGB); color mode/image resources/layer-mask sections bounds-validated
+  and skipped (flattened composite only); Raw and PackBits RLE planar data
+  with strict row-length table/overflow/exact-length/trailing validation;
+  16-bit high-byte scaling; straight-alpha channel convention (RGB4/gray2/
+  CMYK5, extra channels ignored opaque); deterministic minimal RGB8/RGBA8 Raw
+  encode (empty helper sections, 3 channels when opaque else 4); bounds
+  256 MiB input/output, 16,384 side, 64 Mi pixels; probe label `psd` with
+  additive image_color_mode/image_compression/image_bits_per_channel/
+  image_channels/image_color_type; CLI `codec convert` PSD<->PNG/images,
+  `codec frames` one frame (rejects --audio), probe/capabilities `psd`; engine
+  `.psd` still assets (`image_psd`) load/validate/render; README/docs/skills/
+  tests. Limits: PSB v2, bitmap/indexed/duotone/Lab/multichannel, ZIP/other
+  compression, layer decode/edit typed unsupported; no PSD layer writing.
+  Branch CI 50709568419 Linux+Windows green.
 - **M35 QOI and Netpbm image codecs:** pure-Rust bounded QOI
   (`decode_qoi`/`encode_qoi`: strict 14-byte `qoif` header, channels 3/4,
   colorspace metadata, all QOI opcodes, exact end marker/no trailing bytes,

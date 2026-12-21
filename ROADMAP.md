@@ -1508,10 +1508,15 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   PPM/PGM/PBM/PAM implemented** (same branch CI; P1-P7 decode ASCII/binary
   MAXVAL 1..=255 scaled, PAM tuple types, P6 RGB8 encode drops alpha, probe
   `netpbm`, CLI convert/frames/capabilities, `.pnm/.ppm/.pgm/.pbm/.pam`
-  assets; MAXVAL >255 typed unsupported, strict header/raster bounds), JPEG
-  XL (JXL), JPEG 2000 (JP2/J2K), PSD composite, AVIF/HEIF sequences and
-  10-bit/HDR variants, DDS/KTX2 compressed supercompression
-  (BC4-7/Basis/Zstd).
+  assets; MAXVAL >255 typed unsupported, strict header/raster bounds), **PSD
+  composite implemented** (branch CI 50709568419; PSD v1 8/16-bit RGB/Gray/
+  CMYK flattened composite decode Raw/PackBits RLE with strict row/table/
+  trailing validation, deterministic RGB8/RGBA8 Raw encode, probe
+  `psd`/image_color_mode/image_compression, CLI convert/probe/frames/
+  capabilities, `.psd` assets; PSB/layers/ZIP compression/bitmap/indexed/
+  Lab/duotone/multichannel unsupported, bounds 256 MiB/16,384 side/64 Mi px),
+  JPEG XL (JXL), JPEG 2000 (JP2/J2K), AVIF/HEIF sequences and 10-bit/HDR
+  variants, DDS/KTX2 compressed supercompression (BC4-7/Basis/Zstd).
 - Image/HDR codecs for compositing: **OpenEXR and TIFF implemented**
   (pure-Rust `tiff` 0.11.3 MIT first-page 8-bit/RGB/RGBA + uncompressed
   encode; `exr` 1.74.3 BSD-3 single-part scanline/tiled half/float to linear
