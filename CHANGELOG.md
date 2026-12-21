@@ -5,6 +5,14 @@ All notable changes to NinoCut are documented here. The format follows
 [Semantic Versioning](https://semver.org/). NinoCut is pre-`1.0`; minor versions
 may contain breaking changes.
 
+## [Unreleased]
+
+### Fixed
+
+- **Plugin suite schema plugin count:** removed the stale `maxItems: 256`
+  constraint from `schemas/plugin-suite.schema.json` so the JSON schema matches
+  the uncapped runtime validation (`PluginSuite::validate`).
+
 ## [1.10.0] - 2026-12-21
 
 ### Added
