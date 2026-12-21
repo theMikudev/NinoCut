@@ -1587,14 +1587,17 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   CLI `--font-style`, Italic/Oblique family-suffix aliases, FontBook faces +
   `font list` metadata, closest-face selection with cosmic-text synthetic
   14-degree fake italic when no slanted face, HTML font-style mapping,
-  schemas/tests/docs); remaining rotation-aware mask clipping and
-  source-vs-render audio clipping warning distinction; **native
+  schemas/tests/docs); **rotation-aware image/video fit clipping
+  implemented** (branch CI 50880193676; exact node-local SDF clip CPU/GPU,
+  no clip_approximated for rotated image/video; clip_approximated remains only
+  for rotated precomp isolation clips); remaining source-vs-render audio
+  clipping warning distinction; **native
   `image` `corner_radii` clipping implemented** (branch CI 50572805123;
   additive Image field, CLI flags, CPU+GPU rounded-rect SDF clipping,
   rotated fill/cover/contain/none, HTML border-radius, schemas/tests/docs;
   hard analytic clip only, no border/feather/background, radii clamp to half
-  shorter side, video nodes unchanged); remaining rotation-aware mask clipping
-  and source-vs-render audio clipping warning distinction if needed. Bugs/docs
+  shorter side, video nodes unchanged); remaining source-vs-render audio
+  clipping warning distinction if needed. Bugs/docs
   from #21 (group masks, warning tables, HEVC probe) fixed in v1.8.0 cycle.
 
 **Suggested phases**
