@@ -89,6 +89,11 @@ Optional top-level fields: `description`, `author`, `license`, and
     the persistent per-instance state buffer in bytes and must exactly equal
     `4 * total state floats` declared in the DSL `state` arrays (0 when no
     `state` arrays exist). Legacy v2 rejects non-zero `state_bytes`.
+  - `fuel_limit` is optional for v3: unsigned integer in
+    `10000..=16000000000` overriding the default per-call fuel ceiling
+    (`EffectLimits::max_fuel`, default 2,000,000,000; CLI
+    `--effect-fuel-limit` takes precedence). Legacy v2 rejects
+    `effect.fuel_limit`.
   - `params` is optional: at most 256 parameters in declaration order.
   - `inputs` is optional: at most 16 extra inputs in declaration order.
   - `output` is optional: declared output formats and dimensions policy
@@ -1060,14 +1065,31 @@ scaled per invocation, not a fixed 200M cap: 960x540 (518,400 px) gives
 is capped at `2,000,000,000`; older v1.7.0 builds enforced a fixed
 `200,000,000` base budget without per-pixel scaling. `fuel_used` reports
 consumed fuel and `plugin.fuel_exhausted` reports the effective per-call
-budget in `fuel`. There is no manifest fuel override field, CLI fuel flag, or
-dry-run preflight/fuel estimate. For `node plugin-effect` attachments, the
-host passes the node's padded scratch region as the source image:
-`width`/`height` are that frame's region dimensions (content bounds after
-the animated transform expanded by `--padding`, rounded up and clipped to
-the render target), so animated scale/padding change the per-pixel scaling;
-CLI `--dry-run` validates attachments without executing frames or estimating
-fuel. Custom output width/height must be finite and >= 1 after
+budget in `fuel`. Explicit bounded overrides: v3 manifests may declare
+optional `effect.fuel_limit` (integer 10000..=16000000000; v2 rejects it),
+and plugin-executing CLI commands accept `--effect-fuel-limit U64` (same
+range; precedence CLI > manifest > default). The resolved limit becomes
+`EffectLimits::max_fuel`; values below the default 200,000,000 base also
+lower the base so the effective budget equals the limit, while
+`fuel_per_pixel`/`fuel_per_audio_sample` scaling is unchanged; out-of-range
+values fail typed (`plugin.invalid` in manifests, `invalid_argument` in the
+CLI). `render start --dry-run --json` reports `plugin_fuel` with per-plugin
+`base_fuel`, `fuel_per_pixel`/`fuel_per_audio_sample`, `max_fuel`,
+`fuel_limit_source` (`cli`/`manifest`/`default`), `estimated_per_call_fuel`,
+`basis`, `certainty`, and `note`: post-effect budgets use the planned render
+target dimensions, audio budgets use explicit WAV interleaved sample counts
+(null when timeline audio is mixed only at render time), and node effects
+use static `node_world_bounds` + padding estimates, marked null/`unknown`
+when the scene has animation, precomp-scoped bounds, or non-visible bounds.
+These are bounded per-call caps, never predicted `fuel_used`; node estimates
+are static planning values and can differ from the per-frame region computed
+at render time. For `node plugin-effect` attachments, the host passes the
+node's padded scratch region as the source image: `width`/`height` are that
+frame's region dimensions (content bounds after the animated transform
+expanded by `--padding`, rounded up and clipped to the render target), so
+animated scale/padding change the per-pixel scaling; CLI `--dry-run`
+validates attachments and reports those static estimates without executing
+frames. Custom output width/height must be finite and >= 1 after
 rounding, within max dimension 16384, and fit max_output_bytes (256 MiB);
 offsets are finite rounded i32 pixels stored as descriptor bounds_x/bounds_y;
 invalid dimensions or overflow return guest status 1/2.
@@ -1370,7 +1392,8 @@ reverse order. Host limits add `max_audio_samples` (default 16,000,000
 interleaved samples, valid 1..=64,000,000); audio rate is 8000..=192000 Hz and
 channels 1..=8. Audio calls use the bounded sample-scaled fuel formula (see
 Limits): base 200,000,000 plus 512 per interleaved sample, capped at
-`max_fuel` 2,000,000,000.
+`max_fuel` 2,000,000,000 (or the resolved explicit `effect.fuel_limit` /
+`--effect-fuel-limit` override).
 
 Example stereo swap:
 
@@ -1566,8 +1589,16 @@ ninocut node plugin-effect remove title --index 0 --session-id <ID> --json
   `730,841,600`; 1920x1080 hits the `2,000,000,000` cap. Older v1.7.0 builds
   used a fixed `200,000,000` base without scaling. Larger padding or animated
   scale increases both the region fuel allowance and plugin work; a plugin
-  kernel can consume more than the allowance. There is no manifest/CLI fuel
-  override field and no dry-run fuel preflight/estimate; exhaustion appears
+  kernel can consume more than the allowance. The resolved per-call ceiling
+  can be raised or lowered with a v3 manifest `effect.fuel_limit` or the CLI
+  `--effect-fuel-limit` flag (precedence CLI > manifest > default; bounded
+  10000..=16000000000). `render start --dry-run --json` reports
+  `plugin_fuel.node_effects` estimates from static `node_world_bounds` plus
+  padding with `region_width`/`region_height`, `estimated_per_call_fuel`,
+  `base_fuel`, `fuel_per_pixel`, `max_fuel`, `fuel_limit_source`, `basis`,
+  `certainty`, and `note`; estimates are null/`unknown` for animated scenes,
+  precomp-scoped nodes, or non-visible bounds, and are planning caps rather
+  than exact per-frame budgets. Exhaustion appears
   during render/capture/inspect/export as a CLI render error with
   `invalid_argument` (exit 2) naming node/plugin/index and the host
   `HostError::FuelExhausted` effective budget. Reduce padding, node
@@ -1856,8 +1887,10 @@ available offline.
   16, max dimension 16384, max audio samples 16,000,000. Fuel is base 200M
   plus 1024 per source pixel (image) or 512 per interleaved sample (audio),
   clamped to the hard cap `max_fuel` 2,000,000,000 (configurable
-  `fuel_per_pixel`/`fuel_per_audio_sample`; 0 disables scaling);
-  `fuel_exhausted` reports the effective budget. Memory growth is limited by
+  `fuel_per_pixel`/`fuel_per_audio_sample`; 0 disables scaling, or an
+  explicit v3 `effect.fuel_limit` / CLI `--effect-fuel-limit` override in
+  10000..=16000000000); `fuel_exhausted` reports the effective budget.
+  Memory growth is limited by
   the host. A trap or guest failure is reported as a typed host error; a
   poisoned instance is not reused.
 - Effects are deterministic per pixel/frame (image) or per sample buffer

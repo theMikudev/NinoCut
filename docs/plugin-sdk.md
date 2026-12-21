@@ -78,7 +78,10 @@ v2 manifests keep ABI `ninocut.effect/v1` and `process`.
 `effect.state_bytes` is optional (default `0`, maximum `1048576` / 1 MiB)
 and is allowed for v3 image and audio manifests; it declares the persistent
 per-instance state buffer size in bytes. Legacy v2 manifests reject non-zero
-`effect.state_bytes` (and unknown fields). See "Persistent plugin state"
+`effect.state_bytes` (and unknown fields). `effect.fuel_limit` is optional
+for v3 (unsigned integer `10000..=16000000000`, overriding the default 2B
+per-call fuel ceiling; CLI `--effect-fuel-limit` has precedence); legacy v2
+rejects it. See "Persistent plugin state"
 below and `docs/plugin-development.md` for the DSL `state` declaration.
 
 ### Parameters (max 256, declaration order)
@@ -278,8 +281,9 @@ be imported. Required v1 exports: `memory`, `alloc(len: u32) -> u32`,
 Output length must be `width * height * 4` (RGBA8, premultiplied, row-major).
 Limits cover module size (16 MiB), memory, table, input/output, parameters,
 dimensions, stack, trace entries, and a deterministic bounded per-call fuel
-budget (base plus per-pixel scaling capped by `max_fuel`; see "Host API and
-limits" below).
+budget (base plus per-pixel scaling capped by `max_fuel`, optionally
+overridden by v3 `effect.fuel_limit` / CLI `--effect-fuel-limit`; see
+"Host API and limits" below).
 
 Allocation and deallocation are stack-ordered. The host allocates the input and
 optional parameter buffers through `alloc`; the guest allocates its output
@@ -438,8 +442,23 @@ bound, so huge inputs cannot demand unbounded fuel. The budget is scaled per
 invocation, not a fixed 200M cap: 960x540 (518,400 px) gets
 `200,000,000 + 518,400 * 1024 = 730,841,600` and 1920x1080 is capped at
 `2,000,000,000`; older v1.7.0 builds enforced a fixed `200,000,000` base
-without scaling. Manifests have no fuel override field and the CLI has no
-fuel flag or dry-run fuel preflight/estimate. `EffectLimits` also has
+without scaling. Explicit bounded overrides: v3 manifests may declare
+optional `effect.fuel_limit` (integer 10000..=16000000000; v2 rejects it)
+and plugin-executing CLI commands accept `--effect-fuel-limit U64` (same
+range; precedence CLI > manifest > default). The resolved limit becomes
+`EffectLimits::max_fuel`; values below the default base lower the base too
+so the effective budget equals the limit, with scaling factors unchanged;
+invalid values are typed (`plugin.invalid`/`invalid_argument`).
+`EffectLimits::with_fuel_limit` applies the same rule. `render start
+--dry-run --json` reports `plugin_fuel` per plugin (`base_fuel`,
+`fuel_per_pixel`/`fuel_per_audio_sample`, `max_fuel`, `fuel_limit_source`,
+`estimated_per_call_fuel`, `basis`, `certainty`, `note`): post-effect budgets
+use render target dimensions, audio budgets use explicit WAV sample counts
+(null for timeline audio not mixed at dry-run), and node effects use static
+`node_world_bounds` + padding estimates marked null/`unknown` for animation,
+precomp-scoped, or non-visible nodes. Estimates are bounded per-call caps,
+not predicted `fuel_used`, and node static estimates can differ from the
+per-frame scratch region. `EffectLimits` also has
 `max_total_input_bytes` and `max_inputs`; existing fields keep their names
 and defaults. `fuel_used` reports deterministic consumed fuel and
 `HostError::FuelExhausted { plugin, fuel }` reports the effective per-call
@@ -447,9 +466,10 @@ budget. v1 uses the same bounded fuel formula; other v1 behavior is
 unchanged. For node plugin-effect attachments the source dimensions are the
 node's padded scratch region at that frame (animated content bounds +
 `--padding`, clipped to the render target), so animated scale changes the
-per-pixel scaling; CLI dry-run validates attachments without executing or
-estimating fuel, and exhaustion surfaces as a render-time `invalid_argument`
-(exit 2) error reporting host code `plugin.fuel_exhausted`.
+per-pixel scaling; CLI dry-run validates attachments and reports static
+estimates without executing frames, and exhaustion surfaces as a
+render-time `invalid_argument` (exit 2) error reporting host code
+`plugin.fuel_exhausted`.
 
 ## WebAssembly ABI `ninocut.audio-effect/v1` (v3 audio plugins)
 

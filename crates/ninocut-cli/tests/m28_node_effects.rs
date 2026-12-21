@@ -269,6 +269,18 @@ const COUNTER_WAT: &str = r#"
     (i32.const 0)))
 "#;
 
+const FUEL_LOOP_WAT: &str = r#"
+(module
+  (memory (export "memory") 1)
+  (func (export "alloc") (param $len i32) (result i32) (i32.const 1024))
+  (func (export "dealloc") (param $pointer i32) (param $len i32))
+  (func (export "process")
+    (param i32 i32 i32 i32 i32 i32)
+    (result i32)
+    (loop $spin (br $spin))
+    (i32.const 0)))
+"#;
+
 fn create_rect_project(
     harness: &Harness,
     name: &str,
@@ -692,6 +704,286 @@ fn dry_run_validates_node_plugins_and_params_with_typed_errors() {
         .as_str()
         .unwrap()
         .contains("audio effect"));
+}
+
+#[test]
+fn render_dry_run_reports_plugin_fuel_and_fuel_limit_override() {
+    let harness = Harness::new("node-fuel");
+    harness.install_wat("tint", plugin_manifest("com.example.tint"), TINT_WAT);
+    let v3_fuel_manifest = json!({
+        "schema": "ninocut.plugin/v3",
+        "id": "com.example.counterfuel",
+        "name": "Counter Fuel",
+        "type": "effect",
+        "effect": {
+            "name": "Counter Fuel",
+            "media": "image",
+            "fuel_limit": 4_000_000_000u64,
+            "params": [],
+            "output": { "formats": ["rgba8"], "dimensions": "same" }
+        }
+    });
+    harness.install_wat("counterfuel", v3_fuel_manifest, COUNTER_WAT);
+
+    let big = create_rect_project(&harness, "FuelBig", 1920.0, 1080.0, "#000000");
+    let dry_run = |project: &Path, extra: &[&str]| -> Vec<String> {
+        let mut args = vec![
+            "render".to_owned(),
+            "start".to_owned(),
+            project.to_string_lossy().into_owned(),
+            "--output".to_owned(),
+            harness.root.join("fuel-dry.png").to_string_lossy().into_owned(),
+            "--frame".to_owned(),
+            "0".to_owned(),
+            "--backend".to_owned(),
+            "cpu".to_owned(),
+            "--dry-run".to_owned(),
+        ];
+        args.extend(sv(extra));
+        args
+    };
+
+    let plan = harness.ok(&dry_run(&big, &["--effect-plugin", "com.example.tint"]));
+    assert_eq!(plan["dry_run"], true);
+    let post = &plan["plugin_fuel"]["post_effect"];
+    assert_eq!(post["plugin"], "com.example.tint");
+    assert_eq!(post["source_width"], 1920);
+    assert_eq!(post["source_height"], 1080);
+    assert_eq!(post["fuel_limit_source"], "default");
+    assert_eq!(post["base_fuel"], 200_000_000u64);
+    assert_eq!(post["fuel_per_pixel"], 1024);
+    assert_eq!(post["max_fuel"], 2_000_000_000u64);
+    assert_eq!(post["estimated_per_call_fuel"], 2_000_000_000u64);
+    assert!(post["manifest_fuel_limit"].is_null());
+    assert!(post["cli_fuel_limit"].is_null());
+    assert!(plan["plugin_fuel"]["audio_effect"].is_null());
+    assert_eq!(plan["plugin_fuel"]["node_effects"], json!([]));
+
+    let plan = harness.ok(&dry_run(
+        &big,
+        &[
+            "--effect-plugin",
+            "com.example.tint",
+            "--effect-fuel-limit",
+            "4000000000",
+        ],
+    ));
+    let post = &plan["plugin_fuel"]["post_effect"];
+    assert_eq!(post["fuel_limit_source"], "cli");
+    assert_eq!(post["cli_fuel_limit"], 4_000_000_000u64);
+    assert_eq!(post["max_fuel"], 4_000_000_000u64);
+    assert_eq!(post["estimated_per_call_fuel"], 2_323_366_400u64);
+
+    let plan = harness.ok(&dry_run(&big, &["--effect-plugin", "com.example.counterfuel"]));
+    let post = &plan["plugin_fuel"]["post_effect"];
+    assert_eq!(post["fuel_limit_source"], "manifest");
+    assert_eq!(post["manifest_fuel_limit"], 4_000_000_000u64);
+    assert_eq!(post["max_fuel"], 4_000_000_000u64);
+    assert_eq!(post["estimated_per_call_fuel"], 2_323_366_400u64);
+
+    let plan = harness.ok(&dry_run(
+        &big,
+        &[
+            "--effect-plugin",
+            "com.example.counterfuel",
+            "--effect-fuel-limit",
+            "1000000000",
+        ],
+    ));
+    let post = &plan["plugin_fuel"]["post_effect"];
+    assert_eq!(post["fuel_limit_source"], "cli");
+    assert_eq!(post["manifest_fuel_limit"], 4_000_000_000u64);
+    assert_eq!(post["cli_fuel_limit"], 1_000_000_000u64);
+    assert_eq!(post["max_fuel"], 1_000_000_000u64);
+    assert_eq!(post["estimated_per_call_fuel"], 1_000_000_000u64);
+
+    let plan = harness.ok(&dry_run(
+        &big,
+        &[
+            "--effect-plugin",
+            "com.example.counterfuel",
+            "--effect-fuel-limit",
+            "5000000000",
+        ],
+    ));
+    let post = &plan["plugin_fuel"]["post_effect"];
+    assert_eq!(post["fuel_limit_source"], "cli");
+    assert_eq!(post["max_fuel"], 5_000_000_000u64);
+    assert_eq!(post["estimated_per_call_fuel"], 2_323_366_400u64);
+
+    for invalid in ["0", "9999", "16000000001"] {
+        let error = harness.err(
+            &dry_run(
+                &big,
+                &[
+                    "--effect-plugin",
+                    "com.example.tint",
+                    "--effect-fuel-limit",
+                    invalid,
+                ],
+            ),
+            "invalid_argument",
+        );
+        assert!(error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--effect-fuel-limit"));
+    }
+
+    let small = create_rect_project(&harness, "FuelSmall", 8.0, 8.0, "#000000");
+    harness.ok(&with_project(
+        &["node", "plugin-effect", "add", "box", "--plugin", "com.example.tint"],
+        &small,
+    ));
+    let plan = harness.ok(&dry_run(&small, &[]));
+    let nodes = plan["plugin_fuel"]["node_effects"]
+        .as_array()
+        .expect("node effects");
+    assert_eq!(nodes.len(), 1);
+    let node = &nodes[0];
+    assert_eq!(node["node"], "box");
+    assert_eq!(node["effect_index"], 0);
+    assert_eq!(node["attachment_index"], 0);
+    assert_eq!(node["plugin"], "com.example.tint");
+    assert_eq!(node["basis"], "static_world_bounds");
+    assert_eq!(node["certainty"], "static_estimate");
+    assert_eq!(node["fuel_limit_source"], "default");
+    assert_eq!(node["region_width"], 8);
+    assert_eq!(node["region_height"], 8);
+    assert_eq!(node["estimated_per_call_fuel"], 200_065_536u64);
+
+    let plan = harness.ok(&dry_run(&small, &["--effect-fuel-limit", "500000"]));
+    let node = &plan["plugin_fuel"]["node_effects"][0];
+    assert_eq!(node["fuel_limit_source"], "cli");
+    assert_eq!(node["base_fuel"], 500_000u64);
+    assert_eq!(node["max_fuel"], 500_000u64);
+    assert_eq!(node["estimated_per_call_fuel"], 500_000u64);
+
+    harness.ok(&with_project(
+        &[
+            "node",
+            "plugin-effect",
+            "update",
+            "box",
+            "--index",
+            "0",
+            "--plugin",
+            "com.example.counterfuel",
+        ],
+        &small,
+    ));
+    let plan = harness.ok(&dry_run(&small, &[]));
+    let node = &plan["plugin_fuel"]["node_effects"][0];
+    assert_eq!(node["fuel_limit_source"], "manifest");
+    assert_eq!(node["manifest_fuel_limit"], 4_000_000_000u64);
+    assert_eq!(node["max_fuel"], 4_000_000_000u64);
+    assert_eq!(node["estimated_per_call_fuel"], 200_065_536u64);
+
+    harness.ok(&with_project(
+        &[
+            "animation",
+            "clip",
+            "add",
+            "box",
+            "--id",
+            "anim",
+            "--duration-frames",
+            "6",
+        ],
+        &small,
+    ));
+    harness.ok(&with_project(
+        &[
+            "animation",
+            "channel",
+            "add",
+            "box",
+            "anim",
+            "--path",
+            "transform.position",
+            "--frame",
+            "0",
+            "--value",
+            "0,0",
+        ],
+        &small,
+    ));
+    let plan = harness.ok(&dry_run(&small, &[]));
+    let node = &plan["plugin_fuel"]["node_effects"][0];
+    assert!(node["region_width"].is_null());
+    assert!(node["region_height"].is_null());
+    assert!(node["estimated_per_call_fuel"].is_null());
+    assert_eq!(node["basis"], "animated_scene_unknown");
+    assert_eq!(node["certainty"], "unknown");
+
+    let bad_source = harness.root.join("sources").join("bad-fuel");
+    std::fs::create_dir_all(&bad_source).unwrap();
+    std::fs::write(bad_source.join("plugin.wasm"), b"\0asm\x01\0\0\0").unwrap();
+    std::fs::write(
+        bad_source.join("marketplace.json"),
+        json!({
+            "schema": "ninocut.plugin/v3",
+            "id": "com.example.badfuel",
+            "name": "Bad Fuel",
+            "type": "effect",
+            "effect": {
+                "name": "Bad Fuel",
+                "media": "image",
+                "fuel_limit": 0,
+                "params": []
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let bad_args = vec![
+        "plugin".to_owned(),
+        "install".to_owned(),
+        bad_source.to_string_lossy().into_owned(),
+        "--version".to_owned(),
+        "1.0.0".to_owned(),
+    ];
+    let error = harness.err(&bad_args, "invalid_argument");
+    assert!(error["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("effect.fuel_limit"));
+
+    harness.install_wat("fuelloop", plugin_manifest("com.example.fuelloop"), FUEL_LOOP_WAT);
+    harness.ok(&with_project(
+        &[
+            "node",
+            "plugin-effect",
+            "update",
+            "box",
+            "--index",
+            "0",
+            "--plugin",
+            "com.example.fuelloop",
+        ],
+        &small,
+    ));
+    let capture_args = vec![
+        "capture".to_owned(),
+        "--project".to_owned(),
+        small.to_string_lossy().into_owned(),
+        "--frame".to_owned(),
+        "0".to_owned(),
+        "--output".to_owned(),
+        harness.root.join("fuel-capture").to_string_lossy().into_owned(),
+        "--fps".to_owned(),
+        "30".to_owned(),
+        "--backend".to_owned(),
+        "cpu".to_owned(),
+        "--effect-fuel-limit".to_owned(),
+        "500000".to_owned(),
+    ];
+    let error = harness.err(&capture_args, "invalid_argument");
+    let message = error["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("exhausted its fuel budget of 500000"),
+        "unexpected fuel exhaustion message: {message}"
+    );
 }
 
 #[test]

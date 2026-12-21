@@ -1185,6 +1185,7 @@ pub fn effect_manifest(id: &str, params: Vec<EffectParam>) -> PluginManifest {
             description: "Integration fixture effect".to_string(),
             media: ninocut_plugins::manifest::EffectMedia::Image,
             state_bytes: 0,
+            fuel_limit: None,
             params,
             inputs: Vec::new(),
             output: None,

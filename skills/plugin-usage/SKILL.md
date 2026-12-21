@@ -63,7 +63,10 @@ quickstart/template `sdk/README.md` and `sdk/template/`.
   host validates matching shape/byte length/format/limits/finite floats).
 - **Persistent state (v3 image and audio):** optional manifest
   `effect.state_bytes` (unsigned integer, default 0, max 1,048,576 bytes / 1
-  MiB; v2 rejects non-zero/unknown). State is one buffer per `WasmEffect`
+  MiB; v2 rejects non-zero/unknown). v3 manifest `effect.fuel_limit` is an
+  optional bounded per-call fuel ceiling override (10000..=16000000000;
+  default none/2B; CLI `--effect-fuel-limit` wins; v2 rejects it). State is
+  one buffer per `WasmEffect`
   instance, deterministic, zero-initialized on load, and retained across calls
   whose guest result is status 0; `WasmEffect::reset_state()` zeroes it
   again and `WasmEffect::state_len()` reports its size. Context offsets
@@ -122,9 +125,14 @@ quickstart/template `sdk/README.md` and `sdk/template/`.
   audio sample for audio calls, clamped to `max_fuel` `2,000,000,000`
   (`EffectLimits` fields `fuel_per_pixel`/`fuel_per_audio_sample`; `0`
   disables scaling). Formula for image calls:
-  `min(2_000_000_000, 200_000_000 + width * height * 1024)`. The CLI uses
-  `EffectLimits::default()` and exposes no flag to inspect or raise a
-  per-effect fuel budget. Custom output dimensions are validated against max
+  `min(2_000_000_000, 200_000_000 + width * height * 1024)`. Explicit bounded
+  overrides: v3 manifests may declare optional `effect.fuel_limit` (integer
+  10000..=16000000000; v2 rejects it) and plugin-executing CLI commands
+  accept `--effect-fuel-limit U64` (same bounds; precedence CLI > manifest >
+  default). The resolved limit overrides `max_fuel`; below the 200,000,000
+  base it also lowers the base so the budget equals the limit; scaling
+  factors stay unchanged. Invalid values fail typed `plugin.invalid` /
+  `invalid_argument`. Custom output dimensions are validated against max
   dimension 16384, max_output_bytes 256 MiB, width*height overflow, and
   manifest formats/dimensions; audio adds `max_audio_samples` default
   16,000,000 (valid 1..=64,000,000 interleaved samples), channels 1..=8,
@@ -358,9 +366,13 @@ affect it):**
   instruction accounting, not wall-clock time. Older v1.7.0 builds enforced a
   fixed `200,000,000` base budget without per-pixel scaling; current builds
   use the scaled formula above and report the effective scaled budget in the
-  error. The CLI uses `EffectLimits::default()`; there is no manifest fuel
-  field, CLI fuel flag, or dry-run preflight/estimate to inspect, configure,
-  or raise the budget.
+  error. Explicit bounded overrides: v3 `effect.fuel_limit` or CLI
+  `--effect-fuel-limit U64` (both 10000..=16000000000; precedence CLI >
+  manifest > default `2,000,000,000`; `EffectLimits::with_fuel_limit`).
+  Values below the 200,000,000 base lower the base too so the effective
+  budget equals the limit; `fuel_per_pixel`/`fuel_per_audio_sample` scaling
+  is unchanged. Out-of-range values fail typed (`plugin.invalid` in
+  manifests, `invalid_argument` in CLI).
 - **Node plugin effects:** the plugin receives the node's bounded scratch
   region in target pixels for the current frame: content bounds after the
   node's animated transform (so animated `scale`/`position`/`size` change
@@ -372,12 +384,26 @@ affect it):**
   has a roughly 320x320 = 102,400 px region -> effective budget
   `200,000,000 + 102,400 * 1024 = 304,857,600`; a 960x540 region ->
   `730,841,600`; a full 1920x1080 frame reaches the `2,000,000,000` cap.
-- **No dry-run fuel estimate:** `--dry-run`, render, capture, inspect, and
-  HTML export load and validate enabled attachments (installed/enabled image
-  plugin, ABI, media, initial params at frame 0, padding range) but do not
-  execute the plugin per frame and do not estimate or reserve fuel; there is
-  no preflight warning for fuel exhaustion. The global `--effect-plugin`
-  post-effect behaves the same way at render time.
+- **Dry-run `plugin_fuel` estimate:** `render start --dry-run --json`
+  validates attachments and emits additive `plugin_fuel`: `post_effect`
+  (`source_width`/`source_height` -> `estimated_per_call_fuel`, `base_fuel`,
+  `fuel_per_pixel`, `max_fuel`, `fuel_limit_source`,
+  `manifest_fuel_limit`, `cli_fuel_limit`, `basis`, `certainty`, `note`),
+  `audio_effect` (explicit WAV `interleaved_samples` ->
+  `estimated_per_call_fuel` with `fuel_per_audio_sample`; null if timeline
+  audio is mixed only at render time), and `node_effects` (static
+  `node_world_bounds` + padding -> `region_width`/`region_height` and
+  `estimated_per_call_fuel`; null/`unknown` for animated scenes,
+  precomp-scoped nodes, or non-visible bounds). These are bounded per-call
+  caps, never predicted `fuel_used`, and node static estimates can differ
+  from the render-time scratch region (animation, clipping, pixel rounding,
+  text measurement, HTML/3D). `--dry-run`, render, capture, inspect, and
+  HTML export still load and validate enabled attachments (installed/enabled
+  image plugin, ABI, media, initial params at frame 0, padding range) but do
+  not execute the plugin per frame; the global `--effect-plugin` post-effect
+  behaves the same way at render time. `--effect-fuel-limit` is accepted by
+  `render start`, `capture`, `inspect`, `project export-html`, and
+  `audio effect`.
 - **Failure class:** exhaustion is detected only when a frame executes (often
   the frame where an animated node reaches its largest scale, or where
   padding makes the region large). The host returns
@@ -400,9 +426,9 @@ affect it):**
   the sandbox budget deterministically and does not raise it.
 
 **Render audio effect plugins:** `render start` also accepts
-`--audio-effect-plugin ID` plus `--audio-effect-params JSON` and
-`--audio-effect-preset NAME` for `.mp4`/`.webm` with audio (`--audio` WAV or
-audible timeline clips). The plugin runs once in the parent after mixing and
+`--audio-effect-plugin ID` plus `--audio-effect-params JSON`,
+`--audio-effect-preset NAME`, and optional `--effect-fuel-limit U64` for
+`.mp4`/`.webm` with audio (`--audio` WAV or audible timeline clips). The plugin runs once in the parent after mixing and
 before normalize/mastering; silent formats, missing/silent audio, wrong-media,
 disabled, or missing plugins fail typed (params/preset require the plugin);
 dry-run validates plugin/params/input limits; split renders apply it once.
@@ -413,7 +439,8 @@ sample_rate, fuel_used}`; dry-run `audio_plan` adds `plugin`/`plugin_preset`.
 
 ```pwsh
 ninocut audio effect input.wav output.wav --plugin com.example.audiogain `
-  --effect-preset soft --effect-params '{"gain":0.75}' --session-id <ID> --json
+  --effect-preset soft --effect-params '{"gain":0.75}' `
+  --effect-fuel-limit 4000000000 --session-id <ID> --json
 ```
 
 Decodes supported audio/media input (WAV/RF64 incl. float/extensible, AIFF/AIFC,
@@ -425,9 +452,9 @@ runs `process_audio`, converts f32 to PCM16 with
 `round(clamp(x,-1,1)*32767)`, analyzes, and writes `.wav` atomically inside the
 session. Payload: `input`, `output`, `plugin_id`, `media:"audio"`, `format`,
 `sample_rate`, `channels`, `frames`, `duration_seconds`, `fuel_used`,
-`analysis`. Image/v2 plugins and silent/no-audio inputs are typed
-`invalid_argument`; missing plugin `not_found`; disabled/broken plugin typed
-`invalid_state`.
+`analysis`. `--effect-fuel-limit U64` overrides the per-call budget. Image/v2
+plugins and silent/no-audio inputs are typed `invalid_argument`; missing
+plugin `not_found`; disabled/broken plugin typed `invalid_state`.
 
 M28 render formats: extension selects `.mp4` (H.264/AAC or PCM by default,
 HEVC with `--video-codec hevc`, or AV1 with `--video-codec av1` plus optional
@@ -893,7 +920,8 @@ and `state_bytes`. Apply via `audio effect` (above) or render
 `--audio-effect-plugin ...`.
 Limits: memory 256 MiB, input 64 MiB, output 256 MiB, params 1 MiB, state max
 1 MiB, `max_audio_samples` 16,000,000, 8000-192000 Hz, 1-8 channels, fuel
-base 200M + 512 per interleaved sample capped at `max_fuel` 2B.
+base 200M + 512 per interleaved sample capped at `max_fuel` 2B (override
+with v3 `effect.fuel_limit` or `--effect-fuel-limit` in 10000..=16000000000).
 Stateful image/audio example (manifest `effect.state_bytes: 4`):
 ```text
 state counter[1];
@@ -995,7 +1023,7 @@ Multi-effect suite (for example official `theMikudev/NinoCut-MainFX`):
 | suite release missing asset | Chosen tag lacks the suite entry's `.wasm`/`.ncx` asset; attach it, pick a containing tag, or use `latest` on update to pick the newest release containing it. |
 | want official effects (glow, drop shadow, ...) | Not bundled. Run `ninocut plugin install-official --dry-run --json` for counts/size, then `ninocut plugin install-official --json`, or install one via `plugin marketplace-install NinoCut-MainFX --plugin ID`. |
 | params JSON rejected | Use declared typed names/values, keyframes for animatable params, a declared preset, or legacy hex blob. |
-| `plugin.fuel_exhausted` during render | There is no dry-run fuel estimate; see "Host WASM fuel budget" above. Reduce node region/padding/scale/blur or use built-in `node effect add --type blur`; FX plugin efficiency issues go to the dedicated `theMikudev/NinoCut-MainFX` repository. |
+| `plugin.fuel_exhausted` during render | Use `render start --dry-run --json` (`plugin_fuel`) to inspect bounded per-call budgets, then raise the ceiling if intended with v3 `effect.fuel_limit` or `--effect-fuel-limit U64` (10000..=16000000000; CLI > manifest > default 2B). Reduce node region/padding/scale/blur or use built-in `node effect add --type blur`; FX plugin efficiency issues go to the dedicated `theMikudev/NinoCut-MainFX` repository. |
 
 ## Hard rules
 

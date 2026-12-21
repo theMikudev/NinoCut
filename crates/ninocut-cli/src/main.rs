@@ -58,7 +58,7 @@ use ninocut_render::Backend;
 use ninocut_scene::{NodeKind, Scene, SceneSnapshot};
 use ninocut_verify::{compare, FrameImage, VerifyError};
 use output::Output;
-use plugin_host::CliPluginHost;
+use plugin_host::{CliPluginHost, PluginFuelSummary};
 
 fn main() -> ExitCode {
     if let Some(code) = session_watcher::maybe_run() {
@@ -417,6 +417,7 @@ fn dispatch(
             backend,
             width,
             height,
+            effect_fuel_limit,
         } => dispatch_capture(
             project,
             frame,
@@ -426,6 +427,7 @@ fn dispatch(
             &backend,
             width,
             height,
+            effect_fuel_limit,
             session_id,
             output,
         ),
@@ -444,6 +446,7 @@ fn dispatch(
             columns,
             cell_width,
             cell_height,
+            effect_fuel_limit,
         } => dispatch_inspect(
             project,
             frame,
@@ -459,6 +462,7 @@ fn dispatch(
             columns,
             cell_width,
             cell_height,
+            effect_fuel_limit,
             session_id,
             output,
         ),
@@ -7814,7 +7818,11 @@ fn dispatch_project(
             frame,
             fps,
             backend,
+            effect_fuel_limit,
         } => {
+            if let Some(limit) = effect_fuel_limit {
+                plugin_host::validate_effect_fuel_limit_arg(limit)?;
+            }
             let record = active_session(session_id)?;
             let project_file = resolve_project_path(project, session_id)?;
             let input = load_input(&project_file)?;
@@ -7838,7 +7846,8 @@ fn dispatch_project(
                 ),
                 None => None,
             };
-            let plugin_host = load_cli_plugin_host(&input.scene, frame_rate, 1)?;
+            let plugin_host =
+                load_cli_plugin_host(&input.scene, frame_rate, 1, effect_fuel_limit)?;
             let export = renderer
                 .export_html_frame_with_timeline_with_plugins(
                     &input.scene,
@@ -9510,6 +9519,7 @@ pub(crate) struct AudioEffect {
     effect: ninocut_plugins::WasmEffect,
     params: Vec<u8>,
     limits: ninocut_plugins::EffectLimits,
+    fuel: plugin_host::ResolvedFuelLimits,
 }
 
 impl AudioEffect {
@@ -9517,6 +9527,7 @@ impl AudioEffect {
         plugin: &str,
         params_arg: &str,
         preset: &str,
+        effect_fuel_limit: Option<u64>,
     ) -> Result<Self, ErrorInfo> {
         let registry = PluginRegistry::new(plugin_root()).map_err(plugin_error)?;
         let installed = registry.get(plugin).map_err(plugin_error)?;
@@ -9535,13 +9546,14 @@ impl AudioEffect {
             .compile_params(params_arg.trim(), preset)
             .map_err(|error| ErrorInfo::new(ErrorCode::InvalidArgument, error.to_string()))?;
         let params_bytes = params.bytes_at(0);
-        let host = ninocut_plugins::WasmHost::new(ninocut_plugins::EffectLimits::default())
-            .map_err(|error| {
-                ErrorInfo::new(
-                    ErrorCode::InvalidState,
-                    format!("audio effect host: {error}"),
-                )
-            })?;
+        let fuel =
+            plugin_host::resolve_effect_limits(manifest.effect.fuel_limit, effect_fuel_limit)?;
+        let host = ninocut_plugins::WasmHost::new(fuel.limits.clone()).map_err(|error| {
+            ErrorInfo::new(
+                ErrorCode::InvalidState,
+                format!("audio effect host: {error}"),
+            )
+        })?;
         let limits = host.limits().clone();
         let effect = host
             .load(&installed)
@@ -9556,11 +9568,29 @@ impl AudioEffect {
             effect,
             params: params_bytes,
             limits,
+            fuel,
         })
     }
 
     pub(crate) fn plugin_id(&self) -> &str {
         self.effect.plugin_id()
+    }
+
+    pub(crate) fn limits(&self) -> &ninocut_plugins::EffectLimits {
+        &self.limits
+    }
+
+    pub(crate) fn fuel_summary(
+        &self,
+        interleaved_samples: Option<usize>,
+        basis: &'static str,
+    ) -> plugin_host::AudioEffectFuelSummary {
+        plugin_host::AudioEffectFuelSummary::new(
+            &self.fuel,
+            self.effect.plugin_id(),
+            interleaved_samples,
+            basis,
+        )
     }
 
     pub(crate) fn apply(
@@ -9638,6 +9668,7 @@ struct PostEffect {
     params: PostEffectParams,
     extra_inputs: Vec<LoadedEffectInput>,
     allow_custom_dimensions: bool,
+    fuel: plugin_host::ResolvedFuelLimits,
 }
 
 impl PostEffect {
@@ -9646,6 +9677,7 @@ impl PostEffect {
         params_arg: &str,
         preset: &str,
         extra_inputs: &[String],
+        effect_fuel_limit: Option<u64>,
     ) -> Result<Self, ErrorInfo> {
         let registry = PluginRegistry::new(plugin_root()).map_err(plugin_error)?;
         let installed = registry.get(plugin).map_err(plugin_error)?;
@@ -9658,10 +9690,11 @@ impl PostEffect {
                 .output
                 .as_ref()
                 .is_some_and(|output| output.dimensions == OutputDimensions::Custom);
-        let host = ninocut_plugins::WasmHost::new(ninocut_plugins::EffectLimits::default())
-            .map_err(|error| {
-                ErrorInfo::new(ErrorCode::InvalidState, format!("effect host: {error}"))
-            })?;
+        let fuel =
+            plugin_host::resolve_effect_limits(manifest.effect.fuel_limit, effect_fuel_limit)?;
+        let host = ninocut_plugins::WasmHost::new(fuel.limits.clone()).map_err(|error| {
+            ErrorInfo::new(ErrorCode::InvalidState, format!("effect host: {error}"))
+        })?;
         let effect = host.load(&installed).map_err(|error| {
             ErrorInfo::new(ErrorCode::InvalidState, format!("load effect: {error}"))
         })?;
@@ -9671,7 +9704,21 @@ impl PostEffect {
             params,
             extra_inputs: loaded_inputs,
             allow_custom_dimensions,
+            fuel,
         })
+    }
+
+    fn fuel_summary(
+        &self,
+        source_width: u32,
+        source_height: u32,
+    ) -> plugin_host::PostEffectFuelSummary {
+        plugin_host::PostEffectFuelSummary::new(
+            &self.fuel,
+            &self.manifest.id,
+            source_width,
+            source_height,
+        )
     }
 
     fn apply(
@@ -10044,6 +10091,7 @@ struct RenderDryRunSummary {
     audio_effect_plugin: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     audio_effect_preset: Option<String>,
+    plugin_fuel: PluginFuelSummary,
 }
 
 struct RenderPlan {
@@ -10080,6 +10128,7 @@ struct RenderPlan {
     audio_effect_plugin: Option<String>,
     audio_effect_params: String,
     audio_effect_preset: String,
+    effect_fuel_limit: Option<u64>,
 }
 
 fn dispatch_render(
@@ -10116,6 +10165,7 @@ fn dispatch_render(
             audio_effect_plugin,
             audio_effect_params,
             audio_effect_preset,
+            effect_fuel_limit,
             target_lufs,
             dry_run,
         } => render_start(
@@ -10146,6 +10196,7 @@ fn dispatch_render(
             audio_effect_plugin,
             audio_effect_params,
             audio_effect_preset,
+            effect_fuel_limit,
             target_lufs,
             dry_run,
             session_id,
@@ -10219,8 +10270,12 @@ fn resolve_render_plan(
     audio_effect_plugin: Option<&str>,
     audio_effect_params: String,
     audio_effect_preset: String,
+    effect_fuel_limit: Option<u64>,
     session_id: Option<&str>,
 ) -> Result<RenderPlan, ErrorInfo> {
+    if let Some(limit) = effect_fuel_limit {
+        plugin_host::validate_effect_fuel_limit_arg(limit)?;
+    }
     if let Some(value) = video_quality {
         if !(1..=100).contains(&value) {
             return Err(ErrorInfo::new(
@@ -10795,6 +10850,7 @@ fn resolve_render_plan(
         audio_effect_plugin: audio_effect_plugin.map(str::to_string),
         audio_effect_params,
         audio_effect_preset,
+        effect_fuel_limit,
     })
 }
 
@@ -11149,22 +11205,35 @@ fn timeline_has_audio(timeline: Option<&ninocut_anim::Timeline>) -> bool {
 fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
     let renderer = select_renderer(&plan.backend)?;
     let (_, status) = load_fonts_result()?;
-    let _ = load_cli_plugin_host(&plan.input.scene, plan.frame_rate, plan.end - plan.start)?;
-    if let Some(plugin) = plan.effect_plugin.as_deref() {
-        let _effect = PostEffect::load(
+    let node_plugin_host = load_cli_plugin_host(
+        &plan.input.scene,
+        plan.frame_rate,
+        plan.end - plan.start,
+        plan.effect_fuel_limit,
+    )?;
+    let node_fuel = match node_plugin_host.as_ref() {
+        Some(host) => host.node_fuel_estimates(&plan.input.scene, plan.width, plan.height)?,
+        None => Vec::new(),
+    };
+    let post_effect = match plan.effect_plugin.as_deref() {
+        Some(plugin) => Some(PostEffect::load(
             plugin,
             &plan.effect_params,
             &plan.effect_preset,
             &plan.effect_inputs,
-        )?;
-    }
-    if let Some(plugin) = plan.audio_effect_plugin.as_deref() {
-        let _effect = AudioEffect::load(
+            plan.effect_fuel_limit,
+        )?),
+        None => None,
+    };
+    let audio_effect = match plan.audio_effect_plugin.as_deref() {
+        Some(plugin) => Some(AudioEffect::load(
             plugin,
             &plan.audio_effect_params,
             &plan.audio_effect_preset,
-        )?;
-    }
+            plan.effect_fuel_limit,
+        )?),
+        None => None,
+    };
     let effective_audio_codec = match plan.format {
         RenderOutputFormat::Webm => "opus",
         _ => plan.audio_codec,
@@ -11187,7 +11256,10 @@ fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
                     ),
                 ));
             }
-            let limits = ninocut_plugins::EffectLimits::default();
+            let max_audio_samples = audio_effect
+                .as_ref()
+                .map(|effect| effect.limits().max_audio_samples)
+                .unwrap_or_else(|| ninocut_plugins::EffectLimits::default().max_audio_samples);
             let samples = frames.saturating_mul(usize::from(channels));
             if samples == 0 {
                 return Err(ErrorInfo::new(
@@ -11195,12 +11267,11 @@ fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
                     "audio effect input must contain at least one frame",
                 ));
             }
-            if samples > limits.max_audio_samples {
+            if samples > max_audio_samples {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
                     format!(
-                        "audio input has {samples} samples, above the {} sample limit",
-                        limits.max_audio_samples
+                        "audio input has {samples} samples, above the {max_audio_samples} sample limit"
                     ),
                 ));
             }
@@ -11282,6 +11353,25 @@ fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
     let split_chunks = plan
         .split
         .map(|jobs| plan_split_chunks(plan.start, plan.end, jobs));
+    let audio_fuel_samples = explicit_audio_info
+        .map(|(channels, _sample_rate, frames)| frames.saturating_mul(usize::from(channels)));
+    let audio_fuel_basis = if audio_fuel_samples.is_some() {
+        "explicit_wav_samples"
+    } else if timeline_audio {
+        "timeline_audio_not_mixed"
+    } else {
+        "no_audio_source"
+    };
+    let plugin_fuel = PluginFuelSummary {
+        post_effect: post_effect
+            .as_ref()
+            .map(|effect| effect.fuel_summary(plan.width, plan.height)),
+        audio_effect: audio_effect.as_ref().map(|effect| {
+            effect.fuel_summary(audio_fuel_samples, audio_fuel_basis)
+        }),
+        node_effects: node_fuel,
+        note: plugin_host::PLUGIN_FUEL_NOTE,
+    };
     let summary = RenderDryRunSummary {
         dry_run: true,
         output: plan.output_path.display().to_string(),
@@ -11316,6 +11406,7 @@ fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
         audio_effect_plugin: plan.audio_effect_plugin.clone(),
         audio_effect_preset: (!plan.audio_effect_preset.is_empty())
             .then(|| plan.audio_effect_preset.clone()),
+        plugin_fuel,
     };
     if output.is_json() {
         output.success("render.start", &summary)
@@ -11351,6 +11442,59 @@ fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
         if let Some(jobs) = summary.split_jobs {
             let chunks = summary.split_chunks.as_ref().map_or(0, Vec::len);
             println!("split: {jobs} job(s), {chunks} chunk(s)");
+        }
+        if let Some(post) = &summary.plugin_fuel.post_effect {
+            println!(
+                "plugin fuel[post-effect {}]: source {}x{} -> estimated per-call {} (base {}, per_pixel {}, max_fuel {}, source {})",
+                post.plugin,
+                post.source_width,
+                post.source_height,
+                post.estimated_per_call_fuel,
+                post.base_fuel,
+                post.fuel_per_pixel,
+                post.max_fuel,
+                post.fuel_limit_source
+            );
+        }
+        if let Some(audio) = &summary.plugin_fuel.audio_effect {
+            match audio.estimated_per_call_fuel {
+                Some(estimate) => println!(
+                    "plugin fuel[audio-effect {}]: {} interleaved sample(s) -> estimated per-call {} (base {}, per_sample {}, max_fuel {}, source {})",
+                    audio.plugin,
+                    audio.interleaved_samples.unwrap_or(0),
+                    estimate,
+                    audio.base_fuel,
+                    audio.fuel_per_audio_sample,
+                    audio.max_fuel,
+                    audio.fuel_limit_source
+                ),
+                None => println!(
+                    "plugin fuel[audio-effect {}]: unknown at dry-run ({})",
+                    audio.plugin, audio.basis
+                ),
+            }
+        }
+        for node in &summary.plugin_fuel.node_effects {
+            match (node.region_width, node.region_height, node.estimated_per_call_fuel) {
+                (Some(width), Some(height), Some(estimate)) => println!(
+                    "plugin fuel[node {} #{} {}]: static {}x{} region -> estimated per-call {} ({}; base {}, per_pixel {}, max_fuel {}, source {})",
+                    node.node,
+                    node.effect_index,
+                    node.plugin,
+                    width,
+                    height,
+                    estimate,
+                    node.basis,
+                    node.base_fuel,
+                    node.fuel_per_pixel,
+                    node.max_fuel,
+                    node.fuel_limit_source
+                ),
+                _ => println!(
+                    "plugin fuel[node {} #{} {}]: unknown at dry-run ({})",
+                    node.node, node.effect_index, node.plugin, node.basis
+                ),
+            }
         }
         for warning in &summary.warnings {
             let node = warning
@@ -11392,6 +11536,7 @@ fn render_start(
     audio_effect_plugin: Option<String>,
     audio_effect_params: String,
     audio_effect_preset: String,
+    effect_fuel_limit: Option<u64>,
     target_lufs: Option<f32>,
     dry_run: bool,
     session_id: Option<&str>,
@@ -11426,6 +11571,7 @@ fn render_start(
         audio_effect_plugin.as_deref(),
         audio_effect_params,
         audio_effect_preset,
+        effect_fuel_limit,
         session_id,
     )?;
     if dry_run {
@@ -11464,6 +11610,7 @@ fn render_start(
         audio_effect_plugin,
         audio_effect_params,
         audio_effect_preset,
+        effect_fuel_limit,
         ..
     } = plan;
     let renderer = select_renderer(&backend)?;
@@ -11482,9 +11629,18 @@ fn render_start(
     let mut media = MediaContext::from_input(&input);
     let mut post_effect = effect_plugin
         .as_deref()
-        .map(|plugin| PostEffect::load(plugin, &effect_params, &effect_preset, &effect_inputs))
+        .map(|plugin| {
+            PostEffect::load(
+                plugin,
+                &effect_params,
+                &effect_preset,
+                &effect_inputs,
+                effect_fuel_limit,
+            )
+        })
         .transpose()?;
-    let plugin_host = load_cli_plugin_host(&input.scene, frame_rate, frame_count)?;
+    let plugin_host =
+        load_cli_plugin_host(&input.scene, frame_rate, frame_count, effect_fuel_limit)?;
     let plugins = plugin_host_ref(plugin_host.as_ref());
     if let Some(parent) = output_path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -11586,6 +11742,7 @@ fn render_start(
                         width,
                         height,
                         strict_warnings,
+                        effect_fuel_limit,
                     },
                     frame_rate,
                     &mut warnings,
@@ -11643,6 +11800,7 @@ fn render_start(
                 audio_effect_plugin.as_deref(),
                 &audio_effect_params,
                 &audio_effect_preset,
+                effect_fuel_limit,
                 &mut warnings,
             )?;
             let mux_audio = prepared_audio.mux_path.clone();
@@ -11659,6 +11817,7 @@ fn render_start(
                         width,
                         height,
                         strict_warnings,
+                        effect_fuel_limit,
                     },
                     frame_rate,
                     &mut warnings,
@@ -11749,6 +11908,7 @@ fn render_start(
                         width,
                         height,
                         strict_warnings,
+                        effect_fuel_limit,
                     },
                     frame_rate,
                     &mut warnings,
@@ -11854,6 +12014,7 @@ fn render_start(
                 audio_effect_plugin.as_deref(),
                 &audio_effect_params,
                 &audio_effect_preset,
+                effect_fuel_limit,
                 &mut warnings,
             )?;
             let mux_audio = prepared_audio.mux_path.clone();
@@ -11879,6 +12040,7 @@ fn render_start(
                         width,
                         height,
                         strict_warnings,
+                        effect_fuel_limit,
                     },
                     frame_rate,
                     &mut warnings,
@@ -12030,6 +12192,7 @@ struct SplitRenderRequest<'a> {
     width: u32,
     height: u32,
     strict_warnings: bool,
+    effect_fuel_limit: Option<u64>,
 }
 
 /// Equal contiguous chunks in merge order. The first `remainder` chunks get
@@ -12183,7 +12346,11 @@ fn render_split_frames(
             .arg("--width")
             .arg(request.width.to_string())
             .arg("--height")
-            .arg(request.height.to_string())
+            .arg(request.height.to_string());
+        if let Some(limit) = request.effect_fuel_limit {
+            command.arg("--effect-fuel-limit").arg(limit.to_string());
+        }
+        command
             .arg("--json")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -12448,9 +12615,13 @@ fn dispatch_capture(
     backend: &str,
     width: Option<u32>,
     height: Option<u32>,
+    effect_fuel_limit: Option<u64>,
     session_id: Option<&str>,
     output: Output,
 ) -> Result<(), ErrorInfo> {
+    if let Some(limit) = effect_fuel_limit {
+        plugin_host::validate_effect_fuel_limit_arg(limit)?;
+    }
     let session_record = active_session(session_id)?;
     let project = resolve_project_path(project, session_id)?;
     let input = load_input(&project)?;
@@ -12516,7 +12687,8 @@ fn dispatch_capture(
         height: Some(height),
         backend: renderer.backend(),
     };
-    let plugin_host = load_cli_plugin_host(scene, frame_rate, end - start)?;
+    let plugin_host =
+        load_cli_plugin_host(scene, frame_rate, end - start, effect_fuel_limit)?;
     let plugins = plugin_host_ref(plugin_host.as_ref());
     let mut files = Vec::new();
     let mut warnings = Vec::new();
@@ -12668,6 +12840,7 @@ fn prepare_render_audio(
     audio_effect_plugin: Option<&str>,
     audio_effect_params: &str,
     audio_effect_preset: &str,
+    effect_fuel_limit: Option<u64>,
     warnings: &mut Vec<RenderWarning>,
 ) -> Result<PreparedRenderAudio, ErrorInfo> {
     let mut audio_effect = match audio_effect_plugin {
@@ -12675,6 +12848,7 @@ fn prepare_render_audio(
             plugin,
             audio_effect_params,
             audio_effect_preset,
+            effect_fuel_limit,
         )?),
         None => None,
     };
@@ -15212,9 +15386,13 @@ fn dispatch_inspect(
     columns: u32,
     cell_width: u32,
     cell_height: u32,
+    effect_fuel_limit: Option<u64>,
     session_id: Option<&str>,
     output: Output,
 ) -> Result<(), ErrorInfo> {
+    if let Some(limit) = effect_fuel_limit {
+        plugin_host::validate_effect_fuel_limit_arg(limit)?;
+    }
     let record = active_session(session_id)?;
     let project = resolve_project_path(project, session_id)?;
     let reference = reference
@@ -15280,7 +15458,12 @@ fn dispatch_inspect(
         }
         None => 1,
     };
-    let plugin_host = load_cli_plugin_host(&input.scene, frame_rate, inspect_duration_frames)?;
+    let plugin_host = load_cli_plugin_host(
+        &input.scene,
+        frame_rate,
+        inspect_duration_frames,
+        effect_fuel_limit,
+    )?;
     let plugins = plugin_host_ref(plugin_host.as_ref());
     let technical = if evidence_dir.is_some() {
         Some(evidence::scene_issues(
@@ -16066,11 +16249,19 @@ fn load_cli_plugin_host(
     scene: &Scene,
     frame_rate: FrameRate,
     duration_frames: u64,
+    effect_fuel_limit: Option<u64>,
 ) -> Result<Option<CliPluginHost>, ErrorInfo> {
     if !ninocut_engine::scene_has_enabled_plugin_effects(scene) {
         return Ok(None);
     }
-    CliPluginHost::load(scene, frame_rate, duration_frames, plugin_root()).map(Some)
+    CliPluginHost::load(
+        scene,
+        frame_rate,
+        duration_frames,
+        plugin_root(),
+        effect_fuel_limit,
+    )
+    .map(Some)
 }
 
 fn plugin_host_ref(host: Option<&CliPluginHost>) -> Option<&dyn ninocut_render::PluginEffectHost> {

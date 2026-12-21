@@ -301,11 +301,14 @@ deliverables.
   and crossfades (or an installed distortion plugin, with FX issues going to
   `theMikudev/NinoCut-MainFX`).
 - **Plugin effect exhausts fuel** (`plugin.fuel_exhausted`): the per-call
-  budget is `min(2B, 200M + width * height * 1024)`, with node attachments
-  using the padded scratch region at that frame (content bounds + `--padding`,
-  affected by animated scale). There is no dry-run fuel estimate or CLI budget
-  override; reduce padding/size/scale/kernel cost, use built-in blur, and
-  report MainFX plugin efficiency issues to `theMikudev/NinoCut-MainFX`.
+  budget is `min(max_fuel, 200M + width * height * 1024)` (default `max_fuel`
+  2B), with node attachments using the padded scratch region at that frame
+  (content bounds + `--padding`, affected by animated scale). Use `render
+  start --dry-run --json` (`plugin_fuel`) for bounded per-call estimates and
+  raise/lower the cap with v3 `effect.fuel_limit` or `--effect-fuel-limit U64`
+  (10000..=16000000000; precedence CLI > manifest > default). Reduce
+  padding/size/scale/kernel cost, use built-in blur, and report MainFX plugin
+  efficiency issues to `theMikudev/NinoCut-MainFX`.
 - **Session paths**: source files, markup/commands JSON, asset imports, codec
   and render outputs must stay inside the session folder; pass `--session-id`
   on every session-scoped command and stop the session to flush.
@@ -700,18 +703,36 @@ ninocut node plugin-effect list NODE --session-id <ID> --json
   that frame: content bounds after the animated transform (animated
   scale/size changes the region) expanded by `--padding` (rounded up,
   clipped to target). Larger region/padding raises the allowance by 1024 per
-  pixel (capped at 2B) but also raises plugin work. There is **no dry-run
-  fuel estimate/preflight** and no manifest fuel field or CLI fuel override:
-  `--dry-run` validates attachments but does not execute frames, so
-  exhaustion appears only during render/capture/inspect/export as a typed
-  render error (`invalid_argument`, exit 2) naming node/plugin/index; the
-  host error is `HostError::FuelExhausted` (code `plugin.fuel_exhausted`)
-  with message `plugin <id> exhausted its fuel budget of <effective budget>`.
-  Mitigate by reducing `--padding`, node size/animated scale, or kernel
-  cost, or use built-in `node effect add --type blur`; official MainFX
-  plugin fuel/efficiency failures belong in the dedicated
-  `theMikudev/NinoCut-MainFX` repository (see `plugin-usage` skill for
-  details and examples).
+  pixel (capped at `max_fuel`) but also raises plugin work. Explicit bounded
+  overrides: v3 manifests may declare optional `effect.fuel_limit` (integer
+  10000..=16000000000; v2 rejects it) and plugin-executing commands accept
+  `--effect-fuel-limit U64` (same range; precedence CLI > manifest >
+  default). The resolved limit overrides `max_fuel`; below the 200,000,000
+  base it also lowers the base so the budget equals the limit, with scaling
+  factors unchanged; invalid values fail typed
+  `plugin.invalid`/`invalid_argument`. `render start --dry-run --json` emits
+  additive `plugin_fuel`: `post_effect` (render target dimensions ->
+  `estimated_per_call_fuel`, `base_fuel`, `fuel_per_pixel`, `max_fuel`,
+  `fuel_limit_source`, `manifest_fuel_limit`, `cli_fuel_limit`, `basis`,
+  `certainty`, `note`), `audio_effect` (explicit WAV `interleaved_samples` ->
+  `estimated_per_call_fuel`, `fuel_per_audio_sample`; null when timeline
+  audio is mixed at render time), and `node_effects` (static
+  `node_world_bounds` + padding -> `region_width`/`region_height`,
+  `estimated_per_call_fuel`; null/`unknown` for animated scenes,
+  precomp-scoped or non-visible bounds). These are bounded per-call caps, not
+  predicted `fuel_used`; node static estimates can differ from the
+  render-time scratch region. `--dry-run` validates attachments but does not
+  execute frames, so exhaustion appears only during
+  render/capture/inspect/export as a typed render error (`invalid_argument`,
+  exit 2) naming node/plugin/index; the host error is
+  `HostError::FuelExhausted` (code `plugin.fuel_exhausted`) with message
+  `plugin <id> exhausted its fuel budget of <effective budget>`.
+  `--effect-fuel-limit` is accepted by `render start`, `capture`, `inspect`,
+  `project export-html`, and `audio effect`. Mitigate by reducing `--padding`,
+  node size/animated scale, or kernel cost, or use built-in `node effect add
+  --type blur`; official MainFX plugin fuel/efficiency failures belong in the
+  dedicated `theMikudev/NinoCut-MainFX` repository (see `plugin-usage` skill
+  for details and examples).
 
 Payloads: all commands return `project`, `session`, `node` (id),
 `plugin_effects` (declaration order), `count`; `add`/`update`/`remove` also
@@ -1284,7 +1305,8 @@ once in the parent after merging raw frames, so custom dimensions work.
 | `--video-quality 1..=100` | Override H.264 quality (higher = better/larger; QP = 51 - floor(q*50/100), so 85->9, 60->21, 40->31; 100->1) and JPEG quality for `.jpg`/`.jpeg` output (used directly; otherwise resolved encoding default/preset applies, default 85) |
 | `--audio-bitrate <KBPS>` | Override AAC bitrate; range 16..=192 kbps (`invalid_argument` outside range) |
 | `--encoding-preset web|balanced|high` | Exact mapping `(video quality, AAC kbps)`: `web` = (55, 96), `balanced` = (70, 128), `high` = (85, 168). Explicit `--video-quality`/`--audio-bitrate` override the corresponding value. |
-| `--dry-run` | Validate session/project/range/format/effect plugin/params/preset/inputs/audio-mastering plan/encoding/fonts; return render plan with `dry_run: true` and `warnings` (empty for a valid plan; invalid combinations fail typed); reports planned/source `width`/`height` (effect custom dimensions apply at render); no media written, no directories created |
+| `--dry-run` | Validate session/project/range/format/effect plugin/params/preset/inputs/audio-mastering plan/encoding/fonts; return render plan with `dry_run: true` and `warnings` (empty for a valid plan; invalid combinations fail typed); reports planned/source `width`/`height` (effect custom dimensions apply at render) and additive `plugin_fuel` per-call budget estimates (`post_effect`, `audio_effect`, `node_effects`; unknown cases null with `basis`/`certainty`); no media written, no directories created |
+| `--effect-fuel-limit U64` | Explicit bounded per-call plugin fuel ceiling override (10000..=16000000000) for post/audio/node effect plugins; forwarded to `--split` capture workers; precedence CLI > manifest `effect.fuel_limit` > default 2,000,000,000; below the 200,000,000 base lowers the base too; invalid values typed `invalid_argument` |
 | `--strict-warnings` (alias `--fail-on-warning`) | Any render warning makes the command exit non-zero with a typed error carrying the warnings; incomplete output is removed/never published |
 | `--normalize-audio` | Deterministic linear LUFS-targeted scalar gain + -1 dBFS peak ceiling before audio encode (MP4 AAC or WebM Opus; rejected for silent formats). Without `--mastering`, this legacy path is unchanged. |
 | `--mastering` | Dynamic mastering for MP4/WebM with audio: 3-band multiband compressor + target LUFS + 4x true-peak look-ahead limiter; requires audio; rejected for silent formats |
@@ -1298,7 +1320,8 @@ once in the parent after merging raw frames, so custom dimensions work.
 | `--effect-plugin ID [--effect-params JSON|HEX] [--effect-preset NAME] [--effect-input NAME=PATH]` | Apply an installed effect plugin to every frame (v3 typed/animated params, presets, extra inputs, prev/next frame auto-supply at raw source dimensions; legacy v2 floats/hex); works with `--split` (applied once in parent after merge, custom dimensions supported). v3 custom output dimensions/bounds require manifest `output.dimensions = "custom"` and DSL `output { format/width/height/offset_x/offset_y; }`; single-frame PNG/JPEG/WebP encode at output dims; multi-frame GIF/WebM/MP4 require identical final dims (varying sizes typed `invalid_state`); real summary `width`/`height` final dims; dry-run planned/source dims. Official effect plugins (glow, deep glow, drop shadow, ~1,100-effect MainFX suite) are **not bundled**; install with `plugin install-official --json` (dry-run shows counts/size) |
 
 **Audio effect plugins:** `render start --audio-effect-plugin ID
-[--audio-effect-params JSON] [--audio-effect-preset NAME]` applies an enabled
+[--audio-effect-params JSON] [--audio-effect-preset NAME]
+[--effect-fuel-limit U64]` applies an enabled
 v3 audio plugin (`effect.media="audio"`, ABI `ninocut.audio-effect/v1`) once in
 the parent to external WAV or timeline-mixed audio before normalize/mastering
 (MP4/WebM with audio only); params/preset without plugin are rejected, silent
@@ -1306,7 +1329,8 @@ formats/missing audio/wrong-media/disabled/missing plugins fail typed, split
 renders apply once, and dry-run validates plugin/params/explicit-audio limits.
 Summary `audio.plugin` = `{plugin_id, frames, channels, sample_rate,
 fuel_used}`. One-shot CLI: `audio effect input.wav output.wav --plugin ID
-[--effect-params JSON] [--effect-preset NAME] --session-id <ID> --json`
+[--effect-params JSON] [--effect-preset NAME] [--effect-fuel-limit U64]
+--session-id <ID> --json`
 (capability `audio.effect`, session-required/mutating): decodes supported
 audio/media input to interleaved f32 (1-8 ch, 8000-192000 Hz, <=16,000,000
 samples), converts output by `round(clamp(x,-1,1)*32767)` to PCM16 WAV
@@ -1614,7 +1638,7 @@ ninocut audio analyze .\kick.wav --session-id <ID> --json
   within 0.1 LU of target (false without target); single-pass limiter-heavy
   material may report false.
 
-`audio effect <input> <output> --plugin ID [--effect-params JSON] [--effect-preset NAME] --session-id <ID> --json` (`audio.effect`, session-required/mutating): decode supported audio/media input to interleaved f32 (1-8 channels, 8000-192000 Hz, <=16,000,000 samples), load enabled v3 audio plugin (`effect.media="audio"`, ABI `ninocut.audio-effect/v1` / `process_audio`), compile params/preset at frame 0, convert output via `round(clamp(x,-1,1)*32767)` to PCM16 WAV atomically inside the session, analyze, and report `input`, `output`, `plugin_id`, `media:"audio"`, `format`, `sample_rate`, `channels`, `frames`, `duration_seconds`, `fuel_used`, `analysis`. Image/v2 plugins and silent/no-audio inputs are typed `invalid_argument`; missing plugin `not_found`; disabled/broken plugin typed `invalid_state`. Never use raw `audio` commands without `--session-id`.
+`audio effect <input> <output> --plugin ID [--effect-params JSON] [--effect-preset NAME] [--effect-fuel-limit U64] --session-id <ID> --json` (`audio.effect`, session-required/mutating): decode supported audio/media input to interleaved f32 (1-8 channels, 8000-192000 Hz, <=16,000,000 samples), load enabled v3 audio plugin (`effect.media="audio"`, ABI `ninocut.audio-effect/v1` / `process_audio`), compile params/preset at frame 0, convert output via `round(clamp(x,-1,1)*32767)` to PCM16 WAV atomically inside the session, analyze, and report `input`, `output`, `plugin_id`, `media:"audio"`, `format`, `sample_rate`, `channels`, `frames`, `duration_seconds`, `fuel_used`, `analysis`. Image/v2 plugins and silent/no-audio inputs are typed `invalid_argument`; missing plugin `not_found`; disabled/broken plugin typed `invalid_state`. Never use raw `audio` commands without `--session-id`.
 
 ### Codec commands (M24-M26)
 
@@ -2105,13 +2129,16 @@ failure and removes incomplete output.
   plugins (`node plugin-effect add`; FX issues belong to the dedicated
   `theMikudev/NinoCut-MainFX` repository).
 - **Plugin effect fails with fuel exhausted** → the default host budget is
-  `min(2,000,000,000, 200,000,000 + region_width * region_height * 1024)`;
-  node attachments use the padded scratch region (content bounds + `--padding`
-  at that frame, so animated scale matters). There is no dry-run fuel estimate;
-  failure is a render-time `invalid_argument` (exit 2) naming node/plugin/index
-  with host code `plugin.fuel_exhausted`. Reduce padding/scale/kernel cost or
-  use built-in `node effect add --type blur`; MainFX plugin fuel/efficiency
-  issues go to `theMikudev/NinoCut-MainFX`.
+  `min(max_fuel, 200,000,000 + region_width * region_height * 1024)` (default
+  `max_fuel` 2,000,000,000); node attachments use the padded scratch region
+  (content bounds + `--padding` at that frame, so animated scale matters).
+  Inspect bounded per-call estimates in `render start --dry-run --json`
+  (`plugin_fuel`), and override with v3 `effect.fuel_limit` or
+  `--effect-fuel-limit U64` (10000..=16000000000; CLI > manifest > default).
+  Failure is a render-time `invalid_argument` (exit 2) naming
+  node/plugin/index with host code `plugin.fuel_exhausted`. Reduce
+  padding/scale/kernel cost or use built-in `node effect add --type blur`;
+  MainFX plugin fuel/efficiency issues go to `theMikudev/NinoCut-MainFX`.
 - **Path fill rule alias rejected** → use `non_zero`/`even_odd` in JSON (aliases
   `nonzero`/`non-zero` and `evenodd`/`even-odd` accepted); output canonicalizes.
   Author path points in 0..W/H for predictable bounds/pivot; each path
@@ -2282,7 +2309,7 @@ required GPU smoke tests.
 | --- | --- | --- |
 | Small layer blur/glow/shadow/color adjust | Verified in code/tests: bounded CPU effect region + byte-identical parity tests | Cost scales with content bounds + reach, not the whole frame; still one pass per effect layer. |
 | GPU with gradients/masks/text/effects/blends | Verified renderer behavior: full 2D support including node plugin effects via bounded scratch readback/upload without `gpu_cpu_fallback` (`backend` stays `gpu`) | Fixed adapter/driver deterministic within ~6-8 code values of CPU; use `--backend cpu` for byte-reference claims. |
-| Per-node WASM plugin effects | Verified host call on bounded node scratch region with padding on both CPU and GPU; GPU reads back/uploads only the scratch region and region render matches full GPU crop exactly | Shared byte-identical host frame conversion; chains match CPU within ~6-8 code values; state cached per node/effect across sequential frames (`--split` fresh per chunk); keyframed params compile per frame. Fuel is `min(2,000,000,000, 200,000,000 + region_width * region_height * 1024)` per invocation (region = content bounds + padding at that frame); there is no dry-run fuel estimate, and exhaustion fails render as `invalid_argument` (exit 2, host `plugin.fuel_exhausted`). Reduce padding/scale/kernel cost or use built-in blur; MainFX fuel/efficiency issues go to `theMikudev/NinoCut-MainFX`. |
+| Per-node WASM plugin effects | Verified host call on bounded node scratch region with padding on both CPU and GPU; GPU reads back/uploads only the scratch region and region render matches full GPU crop exactly | Shared byte-identical host frame conversion; chains match CPU within ~6-8 code values; state cached per node/effect across sequential frames (`--split` fresh per chunk); keyframed params compile per frame. Fuel is `min(max_fuel, 200,000,000 + region_width * region_height * 1024)` per invocation (default `max_fuel` 2,000,000,000; override via v3 `effect.fuel_limit` or `--effect-fuel-limit`, CLI > manifest > default) with region = content bounds + padding at that frame. `render start --dry-run --json` reports `plugin_fuel.node_effects` static estimates (null/`unknown` for animated scenes, precomp-scoped nodes, or non-visible bounds), and exhaustion fails render as `invalid_argument` (exit 2, host `plugin.fuel_exhausted`). Reduce padding/scale/kernel cost or use built-in blur; MainFX fuel/efficiency issues go to `theMikudev/NinoCut-MainFX`. |
 | Partial dirty-region re-render | Verified CPU region parity; 2D GPU region-sized resources/readback with bounded effect scratch | CPU/GPU byte-identical inside dirty rect when it covers effect reach; GPU avoids full-frame work except nested full-target effect scratch. |
 | Many small glow layers (e.g. 28) | Guidance (no timing benchmark claimed here) | Replace decorative glows with radial-gradient ellipses + `--blend-mode add`; reserve real glow for hero elements; merge layers where possible; parallelize with `--split` only with enough RAM/CPU. |
 | Full-frame large blur/glow | Guidance | Reach is target-sized; lower resolution (`--quality preview/draft`, `--width/--height`), keep radius <= 128 px (larger clamps with warning), split work. |

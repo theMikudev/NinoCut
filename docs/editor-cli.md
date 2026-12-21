@@ -143,7 +143,7 @@ ninocut status --json
   `node.plugin-effect.update`, `node.plugin-effect.remove`,
   `node.plugin-effect.list`, and the render flags
   `--audio-effect-plugin`, `--audio-effect-params`, `--audio-effect-preset`,
-  `--video-codec`.
+  `--effect-fuel-limit`, `--video-codec`.
   `font.list`, `text.measure`, `codec.capabilities`, `codec.hardware`, and
   `audio.instruments` are global non-mutating (`requires_session: false`,
   `mutating: false`); `font.import` and `font.remove` are global mutating
@@ -981,9 +981,27 @@ Scene model and rendering:
   pixel (up to the 2B cap) but also increase plugin work; a blur kernel can
   grow faster than the allowance. Example: a 240x240 node at 1.0x with
   `--padding 40` has a roughly 320x320 = 102,400 px region, so the effective
-  budget is `200,000,000 + 102,400 * 1024 = 304,857,600`. There is **no
-  dry-run fuel estimate/preflight** and no manifest fuel field or CLI fuel
-  override: `--dry-run` loads and validates enabled attachments
+  budget is `200,000,000 + 102,400 * 1024 = 304,857,600`. Explicit bounded
+  overrides: v3 manifests may declare optional `effect.fuel_limit` (integer
+  10000..=16000000000; v2 rejects it) and plugin-executing commands accept
+  `--effect-fuel-limit U64` (same range; precedence CLI > manifest >
+  default). The resolved limit overrides `max_fuel`; values below the default
+  200,000,000 base also lower the base so the cap equals the limit, with
+  scaling factors unchanged; invalid values fail typed
+  `invalid_argument`/`plugin.invalid`. `render start --dry-run --json`
+  validates enabled attachments and emits additive `plugin_fuel`:
+  `post_effect` (`source_width`/`source_height` -> `estimated_per_call_fuel`,
+  `base_fuel`, `fuel_per_pixel`, `max_fuel`, `fuel_limit_source`,
+  `manifest_fuel_limit`, `cli_fuel_limit`, `basis`, `certainty`, `note`),
+  `audio_effect` (explicit WAV `interleaved_samples` ->
+  `estimated_per_call_fuel`, `fuel_per_audio_sample`; null when timeline
+  audio is mixed only at render time), and `node_effects` (static
+  `node_world_bounds` + padding estimates with `region_width`/
+  `region_height`; null/`unknown` when the scene has animation,
+  precomp-scoped bounds, or non-visible bounds). These are bounded per-call
+  caps, not predicted `fuel_used`; node static estimates can differ from the
+  render-time scratch region because of animation clipping/rounding/text
+  measurement/HTML/3D. `--dry-run` loads and validates enabled attachments
   (plugin/ABI/media/initial params/padding) but does not execute frames. Fuel
   exhaustion is detected at render/capture/inspect/export time and surfaces as
   a typed render error with `invalid_argument` (exit code 2) naming the node,
@@ -1200,7 +1218,7 @@ linear `{r,g,b,a}`):
 - `project run-script` — typed `not_implemented` stub (embedded JavaScript
   runtime removed; use HTML/CSS and native animation).
 - `project export-html --output FILE [--project FILE] [--frame N] [--fps RATE]
-  [--backend auto|cpu|gpu]` — exports the complete current frame as inert
+  [--backend auto|cpu|gpu] [--effect-fuel-limit U64]` - exports the complete current frame as inert
   standalone HTML through the real renderer pipeline. Output stays inside the
   session folder. The payload reports `schema: "ninocut.htmlframe/v1"`,
   `frame`, `fps`, rational `time`, dimensions, backend, node/overlay counts,
@@ -1651,7 +1669,7 @@ deterministic 48 kHz stereo mixer (unless `--audio WAV` overrides it):
   (default -14) + 4x true-peak look-ahead limiter (ceiling -1 dBFS). AAC can
   raise decoded peaks by about 0.15 dB; leave headroom. `render start
   --audio-effect-plugin ID [--audio-effect-params JSON] [--audio-effect-preset
-  NAME]` applies an installed v3 audio plugin once in the parent after file/
+  NAME] [--effect-fuel-limit U64]` applies an installed v3 audio plugin once in the parent after file/
   timeline mixing and before normalize/mastering (MP4/WebM with audio only;
   silent formats/no-audio fail typed; validated by `--dry-run`; split applies
   once in the parent) and adds `audio.plugin` to the render summary.
@@ -1819,7 +1837,7 @@ atomically. `--config FILE` is a session-contained JSON
   `target_reached: false` even though the ceiling is enforced.
 
 `audio effect <input> <output> --plugin ID [--effect-params JSON]
-[--effect-preset NAME] --session-id <ID> --json` is session-required and
+[--effect-preset NAME] [--effect-fuel-limit U64] --session-id <ID> --json` is session-required and
 mutating. It decodes any supported audio/media input (WAV/RF64, AIFF/AIFC,
 CAF, MP3, FLAC including extended 32-bit, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS/M4A/MP4
 and MP4/AVI/WebM/Matroska audio streams) to interleaved f32 at the source sample rate/channels (1-8 channels,
@@ -1833,7 +1851,9 @@ no-audio inputs fail typed `invalid_argument`; missing plugins are `not_found`;
 disabled or broken plugins fail typed `invalid_state`/`invalid_argument`.
 Payload: `input`, `output`, `plugin_id`, `media: "audio"`, `format`,
 `sample_rate`, `channels`, `frames`, `duration_seconds`, `fuel_used`,
-`analysis`; non-JSON output prints a short summary.
+`analysis`; non-JSON output prints a short summary. `--effect-fuel-limit U64`
+(10000..=16000000000, precedence over manifest `effect.fuel_limit` and the
+2,000,000,000 default) overrides the per-call fuel ceiling.
 
 ## Render commands
 
@@ -1876,7 +1896,8 @@ audio-effect plugins, and enabled per-node plugin effects.
 | `--video-quality 1..=100` | Override H.264 quality (native QP = 51 - floor(q*50/100); higher is better/larger; 85→QP 9, 60→21, 40→31, 100→1) and JPEG quality for `.jpg`/`.jpeg` output (used directly as JPEG quality; otherwise the resolved encoding default/preset applies, default 85) |
 | `--audio-bitrate <KBPS>` | Override AAC bitrate; range 16..=192 kbps for AAC (`invalid_argument` outside range) |
 | `--encoding-preset web|balanced|high` | Exact preset mapping: `web` = video quality 55 + AAC 96 kbps; `balanced` = 70 + 128 kbps; `high` = 85 + 168 kbps. Explicit `--video-quality`/`--audio-bitrate` override the corresponding preset value. |
-| `--dry-run` | Validate session/project/range/format/effect plugin/params/preset/inputs, enabled node plugin effects, audio-effect plugin, audio-mastering plan/encoding/fonts and return the render plan with `dry_run: true`; reports planned/source `width`/`height` (custom effect dimensions are applied at render time); writes no media and creates no output directories; does not execute plugins or estimate WASM fuel |
+| `--dry-run` | Validate session/project/range/format/effect plugin/params/preset/inputs, enabled node plugin effects, audio-effect plugin, audio-mastering plan/encoding/fonts and return the render plan with `dry_run: true`; reports planned/source `width`/`height` (custom effect dimensions are applied at render time) and additive `plugin_fuel` per-call budget estimates (`post_effect`, `audio_effect`, `node_effects`; unknown node/audio cases are null with `basis`/`certainty`); writes no media and creates no output directories; does not execute plugins |
+| `--effect-fuel-limit U64` | Explicit bounded per-call plugin fuel ceiling override (10000..=16000000000) for effect plugins executed by the render (post effect, audio effect, node effects, and forwarded to `--split` capture workers); precedence CLI > manifest `effect.fuel_limit` > default 2,000,000,000; values below the 200,000,000 base also lower the base so the effective budget equals the limit; out-of-range values fail typed `invalid_argument` |
 | `--strict-warnings` (alias `--fail-on-warning`) | Any warning fails typed with warnings; incomplete output is removed/never published |
 | `--normalize-audio` | Deterministic linear LUFS-targeted scalar gain + peak ceiling before audio encode (MP4 AAC or WebM Opus; rejected for silent formats). Without `--mastering` this legacy path is unchanged. |
 | `--mastering` | Enable dynamic mastering for MP4/MKV/WebM with audio: multiband compressor + optional target-LUFS gain + 4x true-peak look-ahead limiter; requires audio and is rejected for silent formats |
@@ -1887,7 +1908,7 @@ audio-effect plugins, and enabled per-node plugin effects.
 | `--audio WAV` | External PCM16 WAV soundtrack for MP4, MKV, or WebM; replaces timeline audio mixing (rejected for silent formats) |
 | `--split N` (alias `--split-jobs`) | N parallel worker processes (2-32) for every render format; workers render raw source frames, parent merges in frame order, applies any `--effect-plugin` once in the parent, and encodes target; requires >=N frames; incompatible with `--clip` |
 | `--clip ID` | Render one timeline clip (relative range); not with `--split` |
-| `--effect-plugin ID [--effect-params JSON|HEX] [--effect-preset NAME] [--effect-input NAME=PATH]` | Effect plugin per frame; works with `--split` (applied once in parent after merging raw frames, custom output dimensions supported). v3 typed/animated params, presets, extra image/data inputs (image first frame RGBA8, data raw bytes <=16 MiB; declared prev/next frames auto-supplied from the render sequence at raw source dimensions); legacy v2 float params/hex. v3 manifests with `effect.output.dimensions = "custom"` may return custom output dimensions/bounds (host validates manifest/format/limits; single-frame PNG/JPEG/WebP encode at output dims; multi-frame GIF/WebM/MP4 require identical final frame dims, varying sizes fail typed `invalid_state`; real summary `width`/`height` reflect final dims, dry-run reports planned/source dims). Dry-run validates plugins but does not execute them or estimate WASM fuel. Official effect plugins (glow, deep glow, drop shadow, ~1,100-effect MainFX suite) are **not bundled**; install with `plugin install-official --json` |
+| `--effect-plugin ID [--effect-params JSON|HEX] [--effect-preset NAME] [--effect-input NAME=PATH]` | Effect plugin per frame; works with `--split` (applied once in parent after merging raw frames, custom output dimensions supported). v3 typed/animated params, presets, extra image/data inputs (image first frame RGBA8, data raw bytes <=16 MiB; declared prev/next frames auto-supplied from the render sequence at raw source dimensions); legacy v2 float params/hex. v3 manifests with `effect.output.dimensions = "custom"` may return custom output dimensions/bounds (host validates manifest/format/limits; single-frame PNG/JPEG/WebP encode at output dims; multi-frame GIF/WebM/MP4 require identical final frame dims, varying sizes fail typed `invalid_state`; real summary `width`/`height` reflect final dims, dry-run reports planned/source dims). Dry-run validates plugins and reports per-call `plugin_fuel` budget estimates (target dimensions -> `fuel_for_image`) without executing them; actual `fuel_used` may be lower. Official effect plugins (glow, deep glow, drop shadow, ~1,100-effect MainFX suite) are **not bundled**; install with `plugin install-official --json` |
 
 **Effect plugin renders:** `--effect-plugin ID` applies an installed, enabled
 effect plugin per frame (session-required; `--split N` works and applies the
@@ -2615,7 +2636,7 @@ backend `RegionUnsupported` fall back to a full render with a
 | Small layer blur/glow/shadow/color adjust | Verified in code/tests (bounded region, byte-identical parity) | Cost scales with content bounds + reach, not full frame; still one pass per effect layer |
 | GPU with gradients/masks/paths/effects/blends | Verified renderer behavior | Supported without `gpu_cpu_fallback` for native effects and node plugin effects (bounded scratch-region readback/upload; `backend` stays `gpu`); fixed adapter/driver deterministic within ~6-8 code values of CPU; use `--backend cpu` for reference claims |
 | Partial dirty-region re-render | Verified CPU region parity; 2D GPU renders region-sized resources/readback with bounded effect scratch | CPU and GPU regions are byte-identical inside the dirty rect if it covers effect reach; GPU avoids full-frame work except nested effect groups whose scratch stays full-target |
-| Per-node WASM plugin effects | Verified host application on bounded node scratch region with padding; CPU and GPU paths both run the host (GPU reads back/uploads only the scratch region, no `gpu_cpu_fallback`); region GPU output is byte-identical to the full GPU crop | Plugin input/output conversions are shared and byte-identical across backends; state carries across sequential frames in one invocation, `--split` workers start fresh state per chunk. Fuel is `min(2,000,000,000, 200,000,000 + region_width * region_height * 1024)` per invocation with region = content bounds + padding at that frame; no dry-run fuel estimate exists and exhaustion fails render as `invalid_argument` (exit 2, host `plugin.fuel_exhausted`). Reduce padding/scale/kernel cost or use built-in blur; MainFX fuel/efficiency issues go to `theMikudev/NinoCut-MainFX` |
+| Per-node WASM plugin effects | Verified host application on bounded node scratch region with padding; CPU and GPU paths both run the host (GPU reads back/uploads only the scratch region, no `gpu_cpu_fallback`); region GPU output is byte-identical to the full GPU crop | Plugin input/output conversions are shared and byte-identical across backends; state carries across sequential frames in one invocation, `--split` workers start fresh state per chunk. Fuel is `min(max_fuel, 200,000,000 + region_width * region_height * 1024)` per invocation (default `max_fuel` 2,000,000,000; override via v3 `effect.fuel_limit` or `--effect-fuel-limit`, precedence CLI > manifest > default) with region = content bounds + padding at that frame; `render start --dry-run --json` reports `plugin_fuel.node_effects` static estimates (null/`unknown` for animated scenes, precomp-scoped nodes, or non-visible bounds) and exhaustion fails render as `invalid_argument` (exit 2, host `plugin.fuel_exhausted`). Reduce padding/scale/kernel cost or use built-in blur; MainFX fuel/efficiency issues go to `theMikudev/NinoCut-MainFX` |
 | Many small glow layers (e.g. 28) | Guidance (no timing benchmark claimed) | Replace decorative glows with radial gradient ellipses + `--blend-mode add`; reserve real glow for hero elements; merge where possible; use `--split` only with enough RAM/CPU |
 | Full-frame blur/glow | Guidance | Reach is target-sized; lower resolution/output size; keep radius <= 128 px (clamp warning) |
 | Long multi-core render | Guidance | `--split N` over frame ranges works for all render formats; size to CPU/RAM; each worker has its own cache |
@@ -2657,7 +2678,7 @@ and split plan. Split workers each render ranges in their own processes.
   [--fps RATE]` — effective node, sampled animation values, and
   measured/animated bounds/anchor mode/visibility/opacity.
 - `inspect --frame N [--values] [--reference PATH] [--output PATH]
-  [--evidence DIR] [--fps RATE] [--backend auto|cpu|gpu]` — frame metadata
+  [--evidence DIR] [--fps RATE] [--backend auto|cpu|gpu] [--effect-fuel-limit U64]` - frame metadata
   (dimensions, alpha stats, mean luma, perceptual hash, warnings). `--values`
   adds sampled animation values per node/channel at the frame.
 - `inspect --timeline START:END [--output PATH] [--evidence DIR] [--fps RATE]

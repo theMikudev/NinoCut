@@ -117,10 +117,19 @@ for a valid plan; invalid format/flag/audio combinations fail typed) with
 `dry_run: true`. Custom v3 effect output dimensions are applied at render
 time, so dry-run `width`/`height` are planned/source dimensions. It writes no
 media and creates no output directories. Plugin dry-run loads and validates
-effects (plugin/ABI/media/initial params/padding) but does not execute them or
-estimate WASM fuel; fuel exhaustion is only detected at render/capture/
-inspect/export time. Use it before expensive renders and in CI/agent loops to
-catch unsupported format/flag/audio combinations without trial and error.
+effects (plugin/ABI/media/initial params/padding) without executing them and
+reports additive `plugin_fuel` bounded per-call budget estimates: `post_effect`
+(render target dimensions -> `estimated_per_call_fuel`, `base_fuel`,
+`fuel_per_pixel`, `max_fuel`, `fuel_limit_source`), `audio_effect` (explicit
+WAV `interleaved_samples` -> `estimated_per_call_fuel`,
+`fuel_per_audio_sample`; null for timeline audio mixed at render time), and
+`node_effects` (static `node_world_bounds` + padding estimates; null/`unknown`
+for animated scenes, precomp-scoped nodes, or non-visible bounds). Estimates
+are caps, not predicted `fuel_used`; fuel exhaustion is only detected at
+render/capture/inspect/export time unless an explicit bounded override (v3
+`effect.fuel_limit` or `--effect-fuel-limit U64`, 10000..=16000000000) changes
+the ceiling. Use it before expensive renders and in CI/agent loops to catch
+unsupported format/flag/audio combinations without trial and error.
 
 ## Backends and what is rendered
 
@@ -243,11 +252,12 @@ catch unsupported format/flag/audio combinations without trial and error.
 | `--video-quality 1..=100` | Overrides native H.264 quality (higher = better/larger; QP = 51 - floor(quality*50/100), e.g. 85->9, 60->21, 40->31, 100->1) and JPEG quality for `.jpg`/`.jpeg` output (used directly; otherwise resolved encoding default/preset applies, default 85) |
 | `--audio-bitrate <KBPS>` | Overrides AAC bitrate; valid range 16..=192 kbps (`invalid_argument` outside range) |
 | `--encoding-preset web|balanced|high` | Exact preset mapping `(video quality, AAC kbps)`: `web` = (55, 96), `balanced` = (70, 128), `high` = (85, 168). Explicit `--video-quality`/`--audio-bitrate` override the corresponding preset value. |
-| `--dry-run` | Validate and return plan with `dry_run: true` and `warnings` (empty for a valid plan; invalid combinations fail typed); no writes, no output directories; validates mastering/normalize flags, effect plugin/params/preset/inputs, and reports planned/source `width`/`height` (custom plugin output dimensions apply at render) |
+| `--dry-run` | Validate and return plan with `dry_run: true` and `warnings` (empty for a valid plan; invalid combinations fail typed); no writes, no output directories; validates mastering/normalize flags, effect plugin/params/preset/inputs, and reports planned/source `width`/`height` (custom plugin output dimensions apply at render) plus additive `plugin_fuel` bounded per-call estimates |
+| `--effect-fuel-limit U64` | Explicit bounded per-call plugin fuel ceiling override (10000..=16000000000; precedence CLI > manifest `effect.fuel_limit` > default 2,000,000,000; below the 200,000,000 base lowers the base too; invalid values typed `invalid_argument`; forwarded to split capture workers) |
 | `--strict-warnings` / `--fail-on-warning` | Any render warning fails with a non-zero typed error carrying the warnings; incomplete output is removed/never published |
 | `--normalize-audio` | Deterministic linear LUFS-targeted scalar gain + fixed -1 dBFS peak ceiling before audio encode (MP4 AAC or WebM Opus; rejected for PNG/JPEG/WebP/GIF). Without `--mastering`, unchanged legacy path. |
 | `--mastering` | Dynamic mastering for MP4/WebM with audio: 3-band multiband compressor + target LUFS + 4x true-peak look-ahead limiter (ceiling -1 dBFS); requires audio; rejected for silent formats |
-| `--audio-effect-plugin ID [--audio-effect-params JSON] [--audio-effect-preset NAME]` | Apply an installed enabled v3 audio plugin (`effect.media="audio"`) once in the parent to prepared render audio after mixing and before normalize/mastering; MP4/WebM with audio only; silent formats/missing audio/wrong-media/disabled/missing plugins fail typed; dry-run validates plugin/params/input; split applies once; summary `audio.plugin {plugin_id, frames, channels, sample_rate, fuel_used}`; dry-run `audio_plan` adds `plugin`/`plugin_preset` |
+| `--audio-effect-plugin ID [--audio-effect-params JSON] [--audio-effect-preset NAME]` | Apply an installed enabled v3 audio plugin (`effect.media="audio"`) once in the parent to prepared render audio after mixing and before normalize/mastering; MP4/WebM with audio only; silent formats/missing audio/wrong-media/disabled/missing plugins fail typed; dry-run validates plugin/params/input and reports `plugin_fuel.audio_effect`; split applies once; summary `audio.plugin {plugin_id, frames, channels, sample_rate, fuel_used}`; dry-run `audio_plan` adds `plugin`/`plugin_preset`; `--effect-fuel-limit` overrides its per-call fuel ceiling |
 | `--video-codec auto|vp8|av1|hevc|h264|vp9` | Render video codec override; `vp8` only for `.ivf`, `av1` for `.ivf`/`.webm`/`.mp4`/`.mkv`, `hevc`/`h264` for `.mp4`/`.mkv`, `vp9` for `.webm`/`.mkv`; default `auto` picks per-format codec |
 | `--target-lufs <LUFS>` | Target integrated loudness for normalization/mastering, default `-14` (valid -70..=-5); requires `--normalize-audio` or `--mastering` |
 | `--audio WAV` | External PCM16 WAV soundtrack; replaces the automatic timeline audio mix for MP4 or WebM (rejected for GIF/PNG/JPEG/WebP) |
@@ -443,7 +453,7 @@ WARP and Linux Mesa lavapipe (`NINOCUT_REQUIRE_GPU=1` + required smoke tests).
 | --- | --- | --- |
 | Small layer blur/glow/shadow/color adjust | Verified in code/tests (bounded region, byte-identical parity) | Cost tracks content bounds + reach, not full frame; still a pass per effect layer |
 | GPU with gradients/masks/track mattes/paths/effects/blends | Verified renderer behavior | Full 2D support including native track matte coverage (`fs_matte`), node plugin effects (bounded scratch readback/upload, `backend` stays `gpu`) without `gpu_cpu_fallback`; use `--backend cpu` for byte-reference claims |
-| Per-node WASM plugin effects | Verified host application on bounded node scratch region with padding; CPU/GPU paths share conversion helpers; GPU region render matches full GPU crop exactly | Keyframed params via `plugin_effect.<index>.<param>` generic scalar/bool/color/vec2/vec3/vec4 channels; state cached per node/effect across sequential frames (`--split` fresh per chunk). Fuel per invocation is `min(2,000,000,000, 200,000,000 + region_width * region_height * 1024)`; the region is content bounds + `--padding` at that frame, so animated scale and padding change it. Dry-run does not estimate fuel; exhaustion fails render as `invalid_argument` (exit 2, host `plugin.fuel_exhausted`). Reduce padding/scale/kernel cost or use built-in blur; MainFX plugin fuel/efficiency issues go to `theMikudev/NinoCut-MainFX` |
+| Per-node WASM plugin effects | Verified host application on bounded node scratch region with padding; CPU/GPU paths share conversion helpers; GPU region render matches full GPU crop exactly | Keyframed params via `plugin_effect.<index>.<param>` generic scalar/bool/color/vec2/vec3/vec4 channels; state cached per node/effect across sequential frames (`--split` fresh per chunk). Fuel per invocation is `min(max_fuel, 200,000,000 + region_width * region_height * 1024)` (default `max_fuel` 2,000,000,000; override via v3 `effect.fuel_limit` or `--effect-fuel-limit`, CLI > manifest > default); the region is content bounds + `--padding` at that frame, so animated scale and padding change it. `render start --dry-run --json` reports `plugin_fuel.node_effects` static estimates (null/`unknown` for animated scenes, precomp-scoped nodes, or non-visible bounds); exhaustion fails render as `invalid_argument` (exit 2, host `plugin.fuel_exhausted`). Reduce padding/scale/kernel cost or use built-in blur; MainFX plugin fuel/efficiency issues go to `theMikudev/NinoCut-MainFX` |
 | Partial dirty-region re-render | Verified CPU region parity; 2D GPU region-sized resources/readback with bounded effect scratch | CPU/GPU byte-identical if dirty covers effect reach; GPU avoids full-frame work except nested full-target effect scratch |
 | 28 small glow layers | Guidance (no timing benchmark claimed here) | Replace decorative glows with radial gradient ellipses + `--blend-mode add`; reserve real glow for hero elements; merge layers; use `--split` with sufficient RAM/CPU |
 | Full-frame large blur/glow | Guidance | Reach is target-sized; lower output resolution/`--quality preview|draft`; keep radius <= 128 px (larger clamps with warning) |
@@ -736,7 +746,11 @@ envelope with the warnings and no incomplete output.
 
 WASM plugin fuel exhaustion during render/export is reported as
 `invalid_argument` (exit 2) with the effective budget in the message (host
-code `plugin.fuel_exhausted`); dry-run does not estimate fuel.
+code `plugin.fuel_exhausted`). `render start --dry-run --json` reports bounded
+per-call `plugin_fuel` estimates (never predicted `fuel_used`; node estimates
+are static and null when unknown), and explicit bounded overrides are v3
+`effect.fuel_limit` or `--effect-fuel-limit U64` (10000..=16000000000,
+precedence CLI > manifest > default).
 
 Use `inspect` for verification: frame/timeline metadata, `--reference` for
 SSIM/PSNR/pHash, `--values` for sampled animation values, `--sheet DIR` for a

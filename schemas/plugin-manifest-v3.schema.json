@@ -275,6 +275,12 @@
           "default": 0,
           "description": "Optional persistent per-instance state buffer size in bytes for v3 image and audio plugins (default 0, maximum 1 MiB). State is zero-initialized on first run, retained after calls returning guest status 0, reset by the host, and addressed via ABI context offsets 64/68/72; legacy v2 manifests reject state_bytes."
         },
+        "fuel_limit": {
+          "type": "integer",
+          "minimum": 10000,
+          "maximum": 16000000000,
+          "description": "Optional explicit bounded per-invocation fuel ceiling override for v3 image and audio plugins (u64, 10000..=16000000000). When set it overrides the default EffectLimits::max_fuel (2,000,000,000) and CLI --effect-fuel-limit takes precedence over this field. Values below the default base fuel (200,000,000) also lower the base so the effective budget equals fuel_limit; scaling factors are unchanged. Omitted means the default bounded limits; legacy v2 manifests reject effect.fuel_limit."
+        },
         "params": {
           "type": "array",
           "maxItems": 256,

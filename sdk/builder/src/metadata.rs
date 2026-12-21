@@ -14,6 +14,8 @@ pub const MAX_PARAMS_V3: usize = 256;
 pub const MAX_INPUTS: usize = 16;
 pub const MAX_SKILLS: usize = 16;
 pub const MAX_STATE_BYTES: u32 = 1_048_576;
+pub const MIN_FUEL_LIMIT: u64 = 10_000;
+pub const MAX_FUEL_LIMIT: u64 = 16_000_000_000;
 const MAX_ID_BYTES: usize = 128;
 
 /// Media kind compiled by the builder for a v3 effect.
@@ -55,6 +57,7 @@ pub struct EffectMetadata {
     pub effect_description: String,
     pub media: EffectMedia,
     pub state_bytes: u32,
+    pub fuel_limit: Option<u64>,
     pub params: Vec<EffectParam>,
     pub schema: String,
     pub skills: Vec<String>,
@@ -399,6 +402,8 @@ struct RawEffectV2 {
     #[serde(default)]
     state_bytes: Option<serde_json::Value>,
     #[serde(default)]
+    fuel_limit: Option<serde_json::Value>,
+    #[serde(default)]
     params: Vec<RawParamV2>,
 }
 
@@ -450,6 +455,8 @@ struct RawEffectV3 {
     media: Option<serde_json::Value>,
     #[serde(default)]
     state_bytes: Option<serde_json::Value>,
+    #[serde(default)]
+    fuel_limit: Option<serde_json::Value>,
     #[serde(default)]
     params: Vec<RawParamV3>,
     #[serde(default)]
@@ -583,6 +590,31 @@ fn parse_state_bytes(
     Ok(bytes)
 }
 
+fn parse_fuel_limit(
+    value: Option<&serde_json::Value>,
+    schema: &str,
+) -> Result<Option<u64>, BuildError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if schema != PLUGIN_SCHEMA_V3 {
+        return Err(metadata_error(
+            "plugin schema `ninocut.plugin/v2` does not support `effect.fuel_limit`",
+        ));
+    }
+    let Some(number) = value.as_u64() else {
+        return Err(metadata_error(
+            "effect.fuel_limit must be an unsigned integer",
+        ));
+    };
+    if !(MIN_FUEL_LIMIT..=MAX_FUEL_LIMIT).contains(&number) {
+        return Err(metadata_error(format!(
+            "effect.fuel_limit ({number}) must be in {MIN_FUEL_LIMIT}..={MAX_FUEL_LIMIT}"
+        )));
+    }
+    Ok(Some(number))
+}
+
 /// Parses and validates `marketplace.json` for schema v2 or v3.
 pub fn parse_metadata(source: &str) -> Result<EffectMetadata, BuildError> {
     let probe: SchemaProbe = serde_json::from_str(source).map_err(json_error)?;
@@ -628,6 +660,7 @@ fn parse_metadata_v2(source: &str) -> Result<EffectMetadata, BuildError> {
     }
     let _media = parse_media(raw.effect.media.as_ref(), PLUGIN_SCHEMA_V2)?;
     let state_bytes = parse_state_bytes(raw.effect.state_bytes.as_ref(), PLUGIN_SCHEMA_V2)?;
+    let fuel_limit = parse_fuel_limit(raw.effect.fuel_limit.as_ref(), PLUGIN_SCHEMA_V2)?;
     if raw.effect.params.len() > MAX_PARAMS {
         return Err(metadata_error(format!(
             "effect declares {} parameters; at most {MAX_PARAMS} are allowed",
@@ -717,6 +750,7 @@ fn parse_metadata_v2(source: &str) -> Result<EffectMetadata, BuildError> {
         effect_description: raw.effect.description,
         media: EffectMedia::Image,
         state_bytes,
+        fuel_limit,
         params,
         schema: raw.schema,
         skills,
@@ -749,6 +783,7 @@ fn parse_metadata_v3(source: &str) -> Result<EffectMetadata, BuildError> {
     }
     let media = parse_media(raw.effect.media.as_ref(), PLUGIN_SCHEMA_V3)?;
     let state_bytes = parse_state_bytes(raw.effect.state_bytes.as_ref(), PLUGIN_SCHEMA_V3)?;
+    let fuel_limit = parse_fuel_limit(raw.effect.fuel_limit.as_ref(), PLUGIN_SCHEMA_V3)?;
     if raw.effect.params.len() > MAX_PARAMS_V3 {
         return Err(metadata_error(format!(
             "effect declares {} parameters; at most {MAX_PARAMS_V3} are allowed",
@@ -924,6 +959,7 @@ fn parse_metadata_v3(source: &str) -> Result<EffectMetadata, BuildError> {
         effect_description: raw.effect.description,
         media,
         state_bytes,
+        fuel_limit,
         params,
         schema: raw.schema,
         skills,
