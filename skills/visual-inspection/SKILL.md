@@ -177,7 +177,10 @@ audio sample rate/channels/sample frames/duration (Ogg FLAC reports container
 `ogg`, `audio_codec: "flac"`, STREAMINFO rate/channels and EOS/STREAMINFO
 sample frames/duration; FLAC-in-MP4/M4A reports container `mp4`,
 `audio_codec: "flac"`, STREAMINFO rate/channels, additive `audio_bits_per_sample`
-and sample frames/durations), audio_profile
+and sample frames/durations; ProRes MOV with optional PCM16 audio reports
+`audio_codec: "pcm"`, sample rate/channels, `audio_bits_per_sample: 16`,
+audio sample frames/duration and `duration_ms` = max(video, audio)),
+audio_profile
 (`aac_lc`/`heaac_v1`/`heaac_v2`; HE-AAC v2/PS decode is unsupported while
 probe still classifies the ASC), and optional video_codec/audio_codec labels
 (absent/null when not derivable). HEVC `hvc1`/`hev1` MP4 probes return
@@ -192,18 +195,20 @@ reports `available:false`, `supported:false`, reason, and `software_codecs`.
 ProRes MOV, Ogg Theora, AVI/MP4/WebM/Matroska MKV H.264/HEVC/AV1/VP9 + AAC-LC/HE-AAC v1/Opus/FLAC) and animated GIF/WebP (all
 frames) plus JPEG/PNG to PNG sequences for inspection (JPEG -> one frame;
 16-bit PNG input stills are normalized to RGBA8 8-bit PNG frames via the high byte;
-audio-only Ogg typed error; `--audio WAV` only containers with audio).
+audio-only Ogg typed error; `--audio WAV` only containers with audio,
+including ProRes MOV PCM16 audio extraction).
 Asset extensions include png, gif, webp, jpg, jpeg, avif, heic, heif, glb, gltf, mp4, webm,
 avi, mov, ogv, ivf, h264, hevc, ts, aiff, aif, aifc, caf, wav, mp3, flac, ogg, opus; multi-frame GIF/WebP store all frames/timing
 and animate on image nodes/timeline clips; CAF lpcm, WAV (including float/extensible/RF64), AIFF/AIFC, MP3/FLAC/Ogg Opus/Vorbis/FLAC as
-timeline/analysis audio; `audio analyze` also accepts extended FLAC and
-HE-AAC ADTS/M4A/MP4. Render outputs can be `.mp4` (H.264/AAC-LC/HE-AAC v1/PCM,
-HEVC with `--video-codec hevc`, or AV1 with `--video-codec av1` plus AAC-LC/HE-AAC), `.mkv` (Matroska H.264/HEVC/AV1/VP9 + optional AAC-LC/HE-AAC v1/Opus/FLAC), `.png` (one
+timeline/analysis audio; `audio analyze` also accepts extended FLAC,
+HE-AAC ADTS/M4A/MP4, and ProRes MOV PCM16 audio. Render outputs can be `.mp4` (H.264/AAC-LC/HE-AAC v1/PCM,
+HEVC with `--video-codec hevc`, or AV1 with `--video-codec av1` plus AAC-LC/HE-AAC), `.mkv` (Matroska H.264/HEVC/AV1/VP9 + optional AAC-LC/HE-AAC v1/Opus/FLAC), `.mov` (ProRes
+422 HQ with optional PCM16 audio via `--audio WAV --audio-codec auto|pcm`; silent without audio), `.png` (one
 frame), `.jpg`/`.jpeg` (one JPEG still frame), `.webm` (VP9/Opus default or
 AV1/Opus with `--video-codec av1`, or silent), `.gif` (animated, silent), or
 `.webp` (single-frame lossless);
 `--split N` works for all formats (single-frame PNG/JPEG/WebP fail typed
-frame-count error), `--mastering` works for MP4/WebM with audio. Use
+frame-count error), `--mastering` works for MP4/WebM/MKV/MOV with audio. Use
 `render start --dry-run` to validate a plan (`dry_run: true`, `warnings`
 empty on a valid plan; invalid combinations fail typed, no writes) and read
 `format`/`video_codec`/`audio_codec` (plus `audio.mastering` when enabled)

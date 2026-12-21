@@ -1361,6 +1361,17 @@ pub(crate) fn decode_audio_supported(
             })?;
             Ok(pcm(audio, "matroska"))
         }
+        ContainerFormat::ProRes => {
+            let (_, audio) =
+                ninocut_codec::decode_prores_mov_with_audio(bytes).map_err(codec_error)?;
+            let audio = audio.ok_or_else(|| {
+                ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    "ProRes MOV file has no audio stream",
+                )
+            })?;
+            Ok(pcm(audio, "prores"))
+        }
         ContainerFormat::OggTheora => Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             "Ogg Theora input is video-only and has no audio stream",
@@ -1368,7 +1379,7 @@ pub(crate) fn decode_audio_supported(
         other => Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             format!(
-                "unsupported audio container {:?}; supported audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, MP4, MPEG-TS, FLV, AVI, WebM, and Matroska audio streams",
+                "unsupported audio container {:?}; supported audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, MP4, MPEG-TS, FLV, AVI, WebM, Matroska, and ProRes MOV audio streams",
                 other
             ),
         )),
@@ -1433,6 +1444,11 @@ fn decode_native_audio(
                 .map(|(_, audio)| audio)
                 .map_err(|error| error.to_string())
         }
+        ninocut_codec::ContainerFormat::ProRes => {
+            ninocut_codec::decode_prores_mov_with_audio(&bytes)
+                .map(|(_, audio)| audio)
+                .map_err(|error| error.to_string())
+        }
         ninocut_codec::ContainerFormat::Mp3 => ninocut_codec::decode_mp3(&bytes)
             .map(Some)
             .map_err(|error| error.to_string()),
@@ -1465,7 +1481,7 @@ fn decode_native_audio(
             .map(Some)
             .map_err(|error| error.to_string()),
         _ => Err(
-            "unsupported audio container; native decoding supports WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, MP4, MPEG-TS, FLV, AVI, WebM, and Matroska"
+            "unsupported audio container; native decoding supports WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, MP4, MPEG-TS, FLV, AVI, WebM, Matroska, and ProRes MOV"
                 .to_string(),
         ),
     }
@@ -2857,8 +2873,8 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "extensions": ["mov"],
                 "encode": true,
                 "decode": true,
-                "notes": "Pure-Rust ProRes in a bounded single-video-track QuickTime MOV; profiles proxy/lt/standard/422/422hq/4444/4444xq; 4:2:2 10-bit opaque for 422 profiles, 4:4:4 10-bit with alpha for 4444/4444XQ; deterministic. Supported as silent render .mov output using the 422hq profile and as scene Video/timeline .mov assets.",
-                "limits": {"max_frames": 100000, "max_side": 16384, "max_bytes": 1073741824, "max_decoded_bytes": 8589934592u64, "max_boxes": 100000, "max_entries": 1000000, "profiles": ["proxy", "lt", "standard", "422", "422hq", "4444", "4444xq"]}
+                "notes": "Pure-Rust ProRes in a bounded QuickTime MOV: one ProRes video track plus optional PCM16 little-endian audio track (soun handler; sowt version 0 up to 65535 Hz or lpcm version 2 up to 192000 Hz; 1-8 channels at 8000..=192000 Hz; interleaved PCM16 with fixed stsz sample size 2*channels bytes, stts/stsc/stco sample tables, no edit lists). Profiles proxy/lt/standard/422/422hq/4444/4444xq; 4:2:2 10-bit opaque for 422 profiles, 4:4:4 10-bit with alpha for 4444/4444XQ; deterministic. Supported as render .mov output using the 422hq profile (optional --audio PCM16 WAV with --audio-codec pcm/auto; other audio codecs rejected), codec prores --audio, codec frames --audio PCM extraction, codec convert audio extraction, audio analyze, timeline audio, and scene Video/timeline .mov assets. Probe reports has_audio, audio_codec pcm, audio_sample_rate, audio_channels, audio_bits_per_sample 16, audio_sample_frames, audio_duration_ms, and duration_ms max(video,audio). Honest limits: PCM16 little-endian only (no AAC/ALAC/other compressed or encrypted audio), at most one video and one audio track, no edit lists, and audio beyond 100000 frames is supported while video stays capped at 100000 frames.",
+                "limits": {"max_frames": 100000, "max_side": 16384, "max_bytes": 1073741824, "max_audio_bytes": 268435456, "max_audio_frames": 64000000, "audio_sample_rates": "8000..=192000", "audio_channels": "1..=8", "audio_codecs": ["pcm"], "max_decoded_bytes": 8589934592u64, "max_boxes": 100000, "max_entries": 1000000, "profiles": ["proxy", "lt", "standard", "422", "422hq", "4444", "4444xq"]}
             },
             {
                 "name": "ogg-theora",
@@ -2907,8 +2923,9 @@ fn codec_capabilities_payload() -> serde_json::Value {
         "hardware_acceleration": hardware,
         "notes": [
             "All codec primitives are pure Rust (rav1d AV1 decode isolated FFI adapter only), deterministic, offline-first, and bounded; malformed input returns typed errors.",
-            "Render output format is selected by extension: .png (one frame), .jpg/.jpeg (JPEG still, one frame), .mp4 (H.264 by default, HEVC with --video-codec hevc, or AV1 with --video-codec av1; AAC-LC, HE-AAC v1 with --audio-codec heaac, or no audio), .webm (VP9 by default or AV1 with --video-codec av1, with optional Opus audio), .mkv (Matroska; H.264 by default or HEVC/AV1/VP9 with --video-codec h264|hevc|av1|vp9, with optional AAC-LC/HE-AAC v1/Opus/FLAC audio via --audio-codec), .mov (silent ProRes 422 HQ), .ogv (silent Ogg Theora), .ivf (silent VP8 by default or AV1 with --video-codec av1), .hevc (silent HEVC Annex-B), .gif (animated, silent, loop forever), .webp (lossless still, one frame).",
-            "Multi-frame GIF/WebP image assets store all frames/timing and animate deterministically in image nodes and timeline image clips; Ogg Opus/Vorbis/FLAC audio is accepted in timeline mixing, audio analyze, and asset imports; audio analyze also accepts extended FLAC and HE-AAC ADTS/M4A/MP4 files.",
+            "Render output format is selected by extension: .png (one frame), .jpg/.jpeg (JPEG still, one frame), .mp4 (H.264 by default, HEVC with --video-codec hevc, or AV1 with --video-codec av1; AAC-LC, HE-AAC v1 with --audio-codec heaac, or no audio), .webm (VP9 by default or AV1 with --video-codec av1, with optional Opus audio), .mkv (Matroska; H.264 by default or HEVC/AV1/VP9 with --video-codec h264|hevc|av1|vp9, with optional AAC-LC/HE-AAC v1/Opus/FLAC audio via --audio-codec), .mov (ProRes 422 HQ with optional PCM16 WAV audio via --audio and --audio-codec auto/pcm; other audio codecs and --audio-bitrate rejected), .ogv (silent Ogg Theora), .ivf (silent VP8 by default or AV1 with --video-codec av1), .hevc (silent HEVC Annex-B), .gif (animated, silent, loop forever), .webp (lossless still, one frame).",
+            "Multi-frame GIF/WebP image assets store all frames/timing and animate deterministically in image nodes and timeline image clips; Ogg Opus/Vorbis/FLAC audio is accepted in timeline mixing, audio analyze, and asset imports; audio analyze also accepts extended FLAC, HE-AAC ADTS/M4A/MP4, and ProRes MOV PCM16 audio.",
+            "ProRes MOV (.mov) carries optional PCM16 little-endian audio (sowt version 0 or lpcm version 2 above 65535 Hz; 1-8 channels, 8000..=192000 Hz, <=64000000 sample frames, <=256 MiB PCM) on one soun track with no edit lists; codec prores --audio, codec frames --audio, codec convert audio extraction, audio analyze, timeline audio, and render .mov --audio use it. Compressed/encrypted audio entries, multiple audio tracks, multiple video tracks, and non-ProRes video tracks are rejected with typed errors; existing silent ProRes MOV outputs remain silent when no audio is supplied.",
             "HE-AAC v1 M4A/MP4 uses an explicit hierarchical SBR AudioSpecificConfig (AOT 5) in mp4a/esds and carries decoded encoder priming/flush frames without an edit-list trim; HE-AAC v2/PS and Vorbis >2-channel encoding remain unsupported.",
             "CAF (.caf) provides lpcm integer/float audio; WAV decode accepts IEEE float tag 3, WAVE_FORMAT_EXTENSIBLE (PCM/float GUID, validated channel mask), and RF64/ds64 bounded to 256 MiB; CLI codec convert .wav remains PCM16 and .caf preserves decoded integer PCM bit depth.",
             "Raw H.264 Annex-B (.h264) is written by codec h264 when the output extension is .h264 with audio flags rejected, decoded by codec frames, labeled h264 by codec probe, and accepted as scene/timeline video assets; its SPS VUI timing reports rational fps when present and odd dimensions use SEI NINOCUT-H264DIM1.",
@@ -3066,6 +3083,9 @@ fn dispatch_codec_new_video(
     fps: &str,
     quality: Option<u8>,
     profile: Option<&str>,
+    audio: Option<PathBuf>,
+    audio_codec: Option<&str>,
+    audio_bitrate: Option<u32>,
     record: &session::SessionRecord,
     session_id: &str,
     output: Output,
@@ -3088,6 +3108,38 @@ fn dispatch_codec_new_video(
     if let Some(quality) = quality {
         validate_quality_flag(quality, "--quality")?;
     }
+    let audio = audio
+        .map(|path| session::ensure_within(&record.folder, &path))
+        .transpose()?;
+    if kind != NewVideoKind::Prores && (audio.is_some() || audio_codec.is_some() || audio_bitrate.is_some()) {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("codec {} does not support audio flags", kind.codec_label()),
+        ));
+    }
+    if audio.is_none() && (audio_codec.is_some() || audio_bitrate.is_some()) {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "--audio-codec and --audio-bitrate require --audio for ProRes MOV output",
+        ));
+    }
+    if let Some(codec) = audio_codec {
+        let normalized = codec.trim().to_ascii_lowercase();
+        if !matches!(normalized.as_str(), "" | "auto" | "pcm") {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "--audio-codec must be pcm for ProRes MOV output, got '{codec}'"
+                ),
+            ));
+        }
+    }
+    if audio_bitrate.is_some() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "--audio-bitrate is not supported for ProRes MOV PCM audio",
+        ));
+    }
     let frames = ninocut_codec::read_png_sequence(&input).map_err(codec_error)?;
     let resolved_profile = match kind {
         NewVideoKind::Prores => {
@@ -3096,6 +3148,14 @@ fn dispatch_codec_new_video(
         }
         _ => None,
     };
+    let audio_buffer = audio
+        .as_ref()
+        .map(|path| {
+            let raw = std::fs::read(path)
+                .map_err(|error| ErrorInfo::io("read ProRes MOV audio", error))?;
+            ninocut_codec::decode_wav_pcm16(&raw).map_err(codec_error)
+        })
+        .transpose()?;
     let bytes = match kind {
         NewVideoKind::Vp8 => {
             let quality = quality.unwrap_or(80);
@@ -3111,11 +3171,12 @@ fn dispatch_codec_new_video(
             let resolved = resolved_profile.ok_or_else(|| {
                 ErrorInfo::new(ErrorCode::Internal, "missing ProRes profile")
             })?;
-            ninocut_codec::encode_prores_mov(
+            ninocut_codec::encode_prores_mov_with_audio(
                 &frames,
                 rate.numerator,
                 rate.denominator,
                 resolved,
+                audio_buffer.as_ref(),
             )
             .map_err(codec_error)?
         }
@@ -3143,6 +3204,14 @@ fn dispatch_codec_new_video(
         "codec": kind.codec_label(),
         "bytes": bytes.len(),
     });
+    if kind == NewVideoKind::Prores {
+        payload["audio"] = serde_json::json!(audio_buffer.is_some());
+        payload["audio_codec"] = if audio_buffer.is_some() {
+            serde_json::json!("pcm")
+        } else {
+            serde_json::Value::Null
+        };
+    }
     if let Some(quality) = quality {
         payload["quality"] = serde_json::json!(quality);
     }
@@ -4125,6 +4194,9 @@ fn dispatch_codec(
             &fps,
             Some(quality),
             None,
+            None,
+            None,
+            None,
             &record,
             session_id_value,
             output,
@@ -4174,6 +4246,9 @@ fn dispatch_codec(
             output: output_path,
             fps,
             profile,
+            audio,
+            audio_codec,
+            audio_bitrate,
         } => dispatch_codec_new_video(
             NewVideoKind::Prores,
             input,
@@ -4181,6 +4256,9 @@ fn dispatch_codec(
             &fps,
             None,
             Some(&profile),
+            audio,
+            audio_codec.as_deref(),
+            audio_bitrate,
             &record,
             session_id_value,
             output,
@@ -4196,6 +4274,9 @@ fn dispatch_codec(
             output_path,
             &fps,
             Some(quality),
+            None,
+            None,
+            None,
             None,
             &record,
             session_id_value,
@@ -4537,14 +4618,7 @@ fn dispatch_codec(
                     (frames, None)
                 }
                 ninocut_codec::ContainerFormat::ProRes => {
-                    if audio_output.is_some() {
-                        return Err(ErrorInfo::new(
-                            ErrorCode::InvalidArgument,
-                            "codec frames: ProRes MOV has no audio stream; omit --audio",
-                        ));
-                    }
-                    let frames = ninocut_codec::decode_prores_mov(&bytes).map_err(codec_error)?;
-                    (frames, None)
+                    ninocut_codec::decode_prores_mov_with_audio(&bytes).map_err(codec_error)?
                 }
                 ninocut_codec::ContainerFormat::OggTheora => {
                     if audio_output.is_some() {
@@ -7209,6 +7283,19 @@ fn dispatch_codec_convert(
             }
             ("audio", label)
         }
+        ninocut_codec::ContainerFormat::ProRes => {
+            let info = ninocut_codec::probe_media(&input_bytes).map_err(codec_error)?;
+            if !info.has_audio {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "codec convert input {} is a ProRes MOV file without an audio track",
+                        input.display()
+                    ),
+                ));
+            }
+            ("audio", "prores")
+        }
         ninocut_codec::ContainerFormat::Ogg => {
             let format = match detect_ogg_codec(&input_bytes) {
                 Some("opus") => "ogg-opus",
@@ -7222,7 +7309,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIC/HEIF, QOI, Netpbm (PBM/PGM/PPM/PAM/PNM), PSD, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, M4A/MP4 audio tracks, MPEG-TS audio tracks, FLV audio tracks, and WebM/Matroska audio tracks",
+                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIC/HEIF, QOI, Netpbm (PBM/PGM/PPM/PAM/PNM), PSD, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, M4A/MP4 audio tracks, MPEG-TS audio tracks, FLV audio tracks, WebM/Matroska audio tracks, and ProRes MOV audio tracks",
                     input.display()
                 ),
             ));
@@ -10013,7 +10100,7 @@ impl RenderOutputFormat {
     }
 
     const fn supports_audio(self) -> bool {
-        matches!(self, Self::Mp4 | Self::Webm | Self::Mkv)
+        matches!(self, Self::Mp4 | Self::Webm | Self::Mkv | Self::Mov)
     }
 }
 
@@ -10467,15 +10554,22 @@ fn resolve_render_plan(
     };
     let requested_audio_codec = audio_codec.trim().to_ascii_lowercase();
     let resolved_audio_codec = match requested_audio_codec.as_str() {
-        "" | "auto" => "aac",
+        "" | "auto" => {
+            if format == RenderOutputFormat::Mov {
+                "pcm"
+            } else {
+                "aac"
+            }
+        }
         "aac" => "aac",
         "heaac" => "heaac",
+        "pcm" => "pcm",
         "opus" => "opus",
         "flac" => "flac",
         other => {
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
-                format!("unknown --audio-codec `{other}`; use auto, aac, heaac, opus, or flac"),
+                format!("unknown --audio-codec `{other}`; use auto, aac, heaac, pcm, opus, or flac"),
             ));
         }
     };
@@ -10490,13 +10584,36 @@ fn resolve_render_plan(
                         ),
                     ));
                 }
+                if resolved_audio_codec == "pcm" {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        "--audio-codec `pcm` is only supported for .mov output; .mp4 uses aac or heaac",
+                    ));
+                }
             }
-            RenderOutputFormat::Mkv => {}
+            RenderOutputFormat::Mkv => {
+                if resolved_audio_codec == "pcm" {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        "--audio-codec `pcm` is only supported for .mov output; .mkv uses aac, heaac, opus, or flac",
+                    ));
+                }
+            }
+            RenderOutputFormat::Mov => {
+                if resolved_audio_codec != "pcm" {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::InvalidArgument,
+                        format!(
+                            "--audio-codec `{requested_audio_codec}` is not supported for .mov output; ProRes MOV muxes PCM16 audio only (omit --audio-codec or use pcm)"
+                        ),
+                    ));
+                }
+            }
             _ => {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
                     format!(
-                        "--audio-codec `{requested_audio_codec}` is only supported for .mp4 and .mkv output; .{} uses its fixed audio codec",
+                        "--audio-codec `{requested_audio_codec}` is only supported for .mp4, .mkv, and .mov output; .{} uses its fixed audio codec",
                         format.format_name()
                     ),
                 ));
@@ -10504,6 +10621,12 @@ fn resolve_render_plan(
         }
     }
     if let Some(value) = audio_bitrate {
+        if format == RenderOutputFormat::Mov {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                "--audio-bitrate is not supported for MOV PCM audio".to_string(),
+            ));
+        }
         if format == RenderOutputFormat::Mkv && resolved_audio_codec == "flac" {
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
@@ -10597,7 +10720,7 @@ fn resolve_render_plan(
             if audio.is_some() {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidArgument,
-                    "audio muxing requires an .mp4 or .webm output",
+                    "audio muxing requires an .mp4, .webm, .mkv, or .mov output",
                 ));
             }
             if normalize_audio {
@@ -10720,13 +10843,11 @@ fn resolve_render_plan(
             }
         }
         RenderOutputFormat::Gif
-        | RenderOutputFormat::Mov
         | RenderOutputFormat::Ogv
         | RenderOutputFormat::Ivf
         | RenderOutputFormat::Hevc => {
             let (label, silent) = match format {
                 RenderOutputFormat::Gif => ("GIF", "GIF is silent"),
-                RenderOutputFormat::Mov => ("MOV", "MOV ProRes is silent"),
                 RenderOutputFormat::Ogv => ("OGV", "Ogg Theora is silent"),
                 RenderOutputFormat::Ivf => ("IVF", "IVF is silent"),
                 RenderOutputFormat::Hevc => ("HEVC", "HEVC is silent"),
@@ -10769,7 +10890,10 @@ fn resolve_render_plan(
                 ));
             }
         }
-        RenderOutputFormat::Mp4 | RenderOutputFormat::Webm | RenderOutputFormat::Mkv => {
+        RenderOutputFormat::Mp4
+        | RenderOutputFormat::Webm
+        | RenderOutputFormat::Mkv
+        | RenderOutputFormat::Mov => {
             if let Some(plugin) = audio_effect_plugin {
                 if audio.is_none() && !timeline_has_audio(input.timeline.as_ref()) {
                     return Err(ErrorInfo::new(
@@ -11094,6 +11218,38 @@ fn encode_render_mkv(
     .map_err(|error| render_codec_error("native MKV export", error))
 }
 
+fn encode_render_mov(
+    frames: &[ninocut_render::Frame],
+    frame_rate: FrameRate,
+    mux_audio: Option<&Path>,
+) -> Result<Vec<u8>, ErrorInfo> {
+    let codec_frames = render_frames_to_codec(frames, "native MOV export")?;
+    let audio_buffer = match mux_audio {
+        Some(mux_path) => {
+            let raw = std::fs::read(mux_path)
+                .map_err(|error| ErrorInfo::io("read MOV audio soundtrack", error))?;
+            Some(ninocut_codec::decode_wav_pcm16(&raw).map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "MOV audio soundtrack {} must be a PCM16 WAV file: {error}",
+                        mux_path.display()
+                    ),
+                )
+            })?)
+        }
+        None => None,
+    };
+    ninocut_codec::encode_prores_mov_with_audio(
+        &codec_frames,
+        frame_rate.numerator,
+        frame_rate.denominator,
+        ninocut_codec::ProResProfile::Hq,
+        audio_buffer.as_ref(),
+    )
+    .map_err(|error| render_codec_error("native MOV export", error))
+}
+
 fn map_audio_bitrate_to_opus_quality(kbps: u16, channels: u16) -> u8 {
     let bitrate = u32::from(kbps) * 1000;
     let (base, span) = if channels <= 1 {
@@ -11159,6 +11315,17 @@ fn validate_explicit_audio_for_dry_run(
             ErrorCode::InvalidArgument,
             format!(
                 "WebM Opus encoding requires a 48000 Hz audio sample rate, got {} Hz",
+                audio.sample_rate()
+            ),
+        ));
+    }
+    if format == RenderOutputFormat::Mov
+        && !(8_000..=192_000).contains(&audio.sample_rate())
+    {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "MOV PCM audio requires a sample rate between 8000 and 192000 Hz, got {} Hz",
                 audio.sample_rate()
             ),
         ));
@@ -11236,6 +11403,7 @@ fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
     };
     let effective_audio_codec = match plan.format {
         RenderOutputFormat::Webm => "opus",
+        RenderOutputFormat::Mov => "pcm",
         _ => plan.audio_codec,
     };
     let explicit_audio_info = match plan.audio.as_ref() {
@@ -11296,6 +11464,7 @@ fn render_dry_run(plan: &RenderPlan, output: Output) -> Result<(), ErrorInfo> {
                 Some(plan.audio_codec.to_string())
             }
             RenderOutputFormat::Webm => Some("opus".to_string()),
+            RenderOutputFormat::Mov => Some("pcm".to_string()),
             _ => None,
         }
     };
@@ -11786,7 +11955,7 @@ fn render_start(
             let bytes = encode_render_gif_frames(&frames, frame_rate)?;
             write_output_atomically(&output_path, &bytes, "gif")?;
         }
-        RenderOutputFormat::Webm | RenderOutputFormat::Mkv => {
+        RenderOutputFormat::Webm | RenderOutputFormat::Mkv | RenderOutputFormat::Mov => {
             let mut prepared_audio = prepare_render_audio(
                 &input,
                 &mut media,
@@ -11869,6 +12038,8 @@ fn render_start(
                     mux_audio.as_deref(),
                     &mut encoding_summary,
                 )?
+            } else if format == RenderOutputFormat::Mov {
+                encode_render_mov(&frames, frame_rate, mux_audio.as_deref())?
             } else {
                 encode_render_webm(
                     &frames,
@@ -11885,14 +12056,15 @@ fn render_start(
                 &bytes,
                 if format == RenderOutputFormat::Mkv {
                     "mkv"
+                } else if format == RenderOutputFormat::Mov {
+                    "mov"
                 } else {
                     "webm"
                 },
             )?;
             audio_summary = prepared_audio.summary.take();
         }
-        RenderOutputFormat::Mov
-        | RenderOutputFormat::Ogv
+        RenderOutputFormat::Ogv
         | RenderOutputFormat::Ivf
         | RenderOutputFormat::Hevc => {
             let frames = if let Some(jobs) = split {
@@ -11950,7 +12122,6 @@ fn render_start(
                 output_dimensions = (frame.width(), frame.height());
             }
             let context = match format {
-                RenderOutputFormat::Mov => "native MOV export",
                 RenderOutputFormat::Ogv => "native Ogg Theora export",
                 RenderOutputFormat::Ivf => "native IVF export",
                 RenderOutputFormat::Hevc => "native HEVC export",
@@ -11958,12 +12129,6 @@ fn render_start(
             };
             let codec_frames = render_frames_to_codec(&frames, context)?;
             let bytes = match format {
-                RenderOutputFormat::Mov => ninocut_codec::encode_prores_mov(
-                    &codec_frames,
-                    frame_rate.numerator,
-                    frame_rate.denominator,
-                    ninocut_codec::ProResProfile::Hq,
-                ),
                 RenderOutputFormat::Ogv => ninocut_codec::encode_theora_ogv(
                     &codec_frames,
                     frame_rate.numerator,
@@ -11992,7 +12157,6 @@ fn render_start(
             }
             .map_err(|error| render_codec_error(context, error))?;
             let kind = match format {
-                RenderOutputFormat::Mov => "mov",
                 RenderOutputFormat::Ogv => "ogv",
                 RenderOutputFormat::Ivf => "ivf",
                 RenderOutputFormat::Hevc => "hevc",
@@ -12101,6 +12265,7 @@ fn render_start(
             Some(audio_codec.to_string())
         }
         RenderOutputFormat::Webm if audio_summary.is_some() => Some("opus".to_string()),
+        RenderOutputFormat::Mov if audio_summary.is_some() => Some("pcm".to_string()),
         _ => None,
     };
     let summary = RenderSummary {

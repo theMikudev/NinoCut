@@ -3,10 +3,14 @@
 //! ProRes frame encoding and decoding use the pure-Rust `filmcraft-prores`
 //! implementation (SMPTE RDD 36), including alpha for the 4444 profiles.
 //! The container layer is a bounded QuickTime movie with a single ProRes
-//! video track: `ftyp` (`qt  `), `moov` with `mvhd`/`trak`/`tkhd`/`mdia`/
-//! `mdhd`/`hdlr`/`minf`/`stbl`, and `mdat`. The `stsd` sample entry uses
-//! the standard ProRes four-character code (`apco`, `apcs`, `apcn`, `apch`,
-//! `ap4h`, `ap4x`) with `fiel` and `colr` (`nclc` BT.709) extensions.
+//! video track and an optional PCM16 audio track: `ftyp` (`qt  `), `moov`
+//! with `mvhd`/`trak`/`tkhd`/`mdia`/`mdhd`/`hdlr`/`minf`/`stbl`, and
+//! `mdat`. The `stsd` video sample entry uses the standard ProRes
+//! four-character code (`apco`, `apcs`, `apcn`, `apch`, `ap4h`, `ap4x`)
+//! with `fiel` and `colr` (`nclc` BT.709) extensions. The optional audio
+//! track uses the `soun` handler with little-endian signed 16-bit PCM:
+//! `sowt` version 0 for sample rates up to 65535 Hz and `lpcm` version 2
+//! for higher rates up to 192000 Hz.
 //!
 //! Frames are converted between RGBA8 and 10-bit planar Y'CbCr using the
 //! BT.709 limited-range matrix (4:2:2 for the 422 profiles and 4:4:4 for the
@@ -17,11 +21,16 @@ use filmcraft_prores::{
     Interlace, Profile as FilmProfile,
 };
 
-use crate::{CodecError, ContainerFormat, Frame, MediaInfo};
+use crate::{AudioBuffer, CodecError, ContainerFormat, Frame, MediaInfo};
 
 const MAX_PRORES_DIMENSION: u32 = 16_384;
 const MAX_PRORES_FRAMES: usize = 100_000;
 const MAX_PRORES_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_PRORES_AUDIO_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_PRORES_AUDIO_FRAMES: u64 = 64_000_000;
+const MAX_PRO_RES_AUDIO_CHANNELS: u16 = 8;
+const MIN_PRORES_AUDIO_SAMPLE_RATE: u32 = 8_000;
+const MAX_PRORES_AUDIO_SAMPLE_RATE: u32 = 192_000;
 const MAX_MOV_BOXES: usize = 100_000;
 const MAX_MOV_ENTRIES: usize = 1_000_000;
 const IDENTITY_MATRIX: [u32; 9] = [
@@ -360,6 +369,197 @@ fn build_sample_entry(
     boxed(&profile.fourcc(), &entry)
 }
 
+#[derive(Clone, Copy)]
+struct AudioMoovSpec {
+    channels: u16,
+    sample_rate: u32,
+    sample_frames: u32,
+    chunk_offset: u32,
+}
+
+fn build_audio_sample_entry(channels: u16, sample_rate: u32) -> Result<Vec<u8>, CodecError> {
+    let channels_u32 = u32::from(channels);
+    if sample_rate <= 65_535 {
+        let mut entry = Vec::with_capacity(28);
+        entry.extend_from_slice(&[0u8; 6]);
+        push_u16(&mut entry, 1); // data reference index
+        push_u16(&mut entry, 0); // version 0
+        push_u16(&mut entry, 0); // revision level
+        push_u32(&mut entry, 0); // vendor
+        push_u16(&mut entry, channels);
+        push_u16(&mut entry, 16); // sample size in bits
+        push_u16(&mut entry, 0); // compression id
+        push_u16(&mut entry, 0); // packet size
+        push_u32(&mut entry, sample_rate << 16); // 16.16 fixed-point
+        return boxed(b"sowt", &entry);
+    }
+    // Sound sample description version 2 carries a 64-bit float sample rate
+    // for rates above the 16.16 fixed-point range of version 0/1.
+    let mut entry = Vec::with_capacity(64);
+    entry.extend_from_slice(&[0u8; 6]);
+    push_u16(&mut entry, 1); // data reference index
+    push_u16(&mut entry, 2); // version 2
+    push_u16(&mut entry, 0); // revision level
+    push_u32(&mut entry, 0); // vendor
+    push_u16(&mut entry, 3); // always 3
+    push_u16(&mut entry, 16); // always 16
+    push_u16(&mut entry, 0xFFFE); // always -2
+    push_u16(&mut entry, 0); // always 0
+    push_u32(&mut entry, 65_536); // always 65536
+    push_u32(&mut entry, 72); // sizeOfStructOnly (including box header)
+    entry.extend_from_slice(&f64::from(sample_rate).to_be_bytes());
+    push_u32(&mut entry, channels_u32);
+    push_u32(&mut entry, 0x7F00_0000);
+    push_u32(&mut entry, 16); // constBitsPerChannel
+    push_u32(&mut entry, 0x0000_000C); // signed integer | packed, little-endian
+    let bytes_per_packet = channels_u32
+        .checked_mul(2)
+        .ok_or_else(|| CodecError::Encode("ProRes MOV audio packet size overflows".to_string()))?;
+    push_u32(&mut entry, bytes_per_packet);
+    push_u32(&mut entry, 1); // frames per packet
+    boxed(b"lpcm", &entry)
+}
+
+fn audio_movie_duration_ticks(
+    sample_frames: u32,
+    sample_rate: u32,
+    movie_timescale: u32,
+) -> Result<u32, CodecError> {
+    if movie_timescale == 0 || sample_rate == 0 {
+        return Err(CodecError::Encode(
+            "ProRes movie and audio timescales must be greater than zero".to_string(),
+        ));
+    }
+    let numerator = u128::from(sample_frames)
+        .checked_mul(u128::from(movie_timescale))
+        .ok_or_else(|| CodecError::Unsupported("ProRes audio duration overflows".to_string()))?;
+    let denominator = u128::from(sample_rate);
+    let ticks = numerator
+        .checked_add(denominator - 1)
+        .ok_or_else(|| CodecError::Unsupported("ProRes audio duration overflows".to_string()))?
+        / denominator;
+    u32::try_from(ticks).map_err(|_| {
+        CodecError::Unsupported(
+            "ProRes audio duration exceeds the 32-bit QuickTime movie timescale range".to_string(),
+        )
+    })
+}
+
+fn build_audio_trak(
+    audio: AudioMoovSpec,
+    dinf_box: &[u8],
+    movie_timescale: u32,
+) -> Result<Vec<u8>, CodecError> {
+    let audio_movie_ticks =
+        audio_movie_duration_ticks(audio.sample_frames, audio.sample_rate, movie_timescale)?;
+
+    let mut tkhd = Vec::new();
+    push_u32(&mut tkhd, 0x0000_0007);
+    push_u32(&mut tkhd, 0);
+    push_u32(&mut tkhd, 0);
+    push_u32(&mut tkhd, 2); // audio track id
+    push_u32(&mut tkhd, 0);
+    push_u32(&mut tkhd, audio_movie_ticks);
+    push_u32(&mut tkhd, 0);
+    push_u16(&mut tkhd, 0);
+    push_u16(&mut tkhd, 0);
+    push_u16(&mut tkhd, 0x0100); // volume 1.0
+    push_u16(&mut tkhd, 0);
+    push_matrix(&mut tkhd);
+    push_u32(&mut tkhd, 0);
+    push_u32(&mut tkhd, 0);
+    let tkhd_box = boxed(b"tkhd", &tkhd)?;
+
+    let mut mdhd = Vec::new();
+    push_u32(&mut mdhd, 0);
+    push_u32(&mut mdhd, 0);
+    push_u32(&mut mdhd, 0);
+    push_u32(&mut mdhd, audio.sample_rate);
+    push_u32(&mut mdhd, audio.sample_frames);
+    push_u16(&mut mdhd, 0x55C4); // "und"
+    push_u16(&mut mdhd, 0);
+    let mdhd_box = boxed(b"mdhd", &mdhd)?;
+
+    let mut hdlr = Vec::new();
+    push_u32(&mut hdlr, 0);
+    push_u32(&mut hdlr, 0);
+    hdlr.extend_from_slice(b"soun");
+    hdlr.extend_from_slice(&[0u8; 12]);
+    let handler_name = b"SoundHandler";
+    hdlr.push(handler_name.len() as u8);
+    hdlr.extend_from_slice(handler_name);
+    hdlr.push(0);
+    let hdlr_box = boxed(b"hdlr", &hdlr)?;
+
+    let mut smhd = Vec::new();
+    push_u32(&mut smhd, 0);
+    push_u16(&mut smhd, 0);
+    push_u16(&mut smhd, 0);
+    let smhd_box = boxed(b"smhd", &smhd)?;
+
+    let sample_entry = build_audio_sample_entry(audio.channels, audio.sample_rate)?;
+    let mut stsd = Vec::new();
+    push_u32(&mut stsd, 0);
+    push_u32(&mut stsd, 1);
+    stsd.extend_from_slice(&sample_entry);
+    let stsd_box = boxed(b"stsd", &stsd)?;
+
+    let mut stts = Vec::new();
+    push_u32(&mut stts, 0);
+    push_u32(&mut stts, 1);
+    push_u32(&mut stts, audio.sample_frames);
+    push_u32(&mut stts, 1);
+    let stts_box = boxed(b"stts", &stts)?;
+
+    let mut stsc = Vec::new();
+    push_u32(&mut stsc, 0);
+    push_u32(&mut stsc, 1);
+    push_u32(&mut stsc, 1);
+    push_u32(&mut stsc, audio.sample_frames);
+    push_u32(&mut stsc, 1);
+    let stsc_box = boxed(b"stsc", &stsc)?;
+
+    let sample_size = u32::from(audio.channels)
+        .checked_mul(2)
+        .ok_or_else(|| CodecError::Encode("ProRes MOV audio sample size overflows".to_string()))?;
+    let mut stsz = Vec::new();
+    push_u32(&mut stsz, 0);
+    push_u32(&mut stsz, sample_size);
+    push_u32(&mut stsz, audio.sample_frames);
+    let stsz_box = boxed(b"stsz", &stsz)?;
+
+    let mut stco = Vec::new();
+    push_u32(&mut stco, 0);
+    push_u32(&mut stco, 1);
+    push_u32(&mut stco, audio.chunk_offset);
+    let stco_box = boxed(b"stco", &stco)?;
+
+    let mut stbl = Vec::new();
+    stbl.extend_from_slice(&stsd_box);
+    stbl.extend_from_slice(&stts_box);
+    stbl.extend_from_slice(&stsc_box);
+    stbl.extend_from_slice(&stsz_box);
+    stbl.extend_from_slice(&stco_box);
+    let stbl_box = boxed(b"stbl", &stbl)?;
+
+    let mut minf = Vec::new();
+    minf.extend_from_slice(&smhd_box);
+    minf.extend_from_slice(dinf_box);
+    minf.extend_from_slice(&stbl_box);
+    let minf_box = boxed(b"minf", &minf)?;
+
+    let mut mdia = Vec::new();
+    mdia.extend_from_slice(&mdhd_box);
+    mdia.extend_from_slice(&hdlr_box);
+    mdia.extend_from_slice(&minf_box);
+    let mdia_box = boxed(b"mdia", &mdia)?;
+
+    let mut trak = Vec::new();
+    trak.extend_from_slice(&tkhd_box);
+    trak.extend_from_slice(&mdia_box);
+    boxed(b"trak", &trak)
+}
+
 fn build_moov(
     width: u32,
     height: u32,
@@ -369,15 +569,27 @@ fn build_moov(
     profile: ProResProfile,
     sample_sizes: &[u32],
     chunk_offset: u32,
+    audio: Option<AudioMoovSpec>,
 ) -> Result<Vec<u8>, CodecError> {
     let sample_count = u32::try_from(sample_sizes.len())
         .map_err(|_| CodecError::Encode("too many ProRes samples".to_string()))?;
+    let audio_movie_ticks = match audio {
+        Some(spec) => Some(audio_movie_duration_ticks(
+            spec.sample_frames,
+            spec.sample_rate,
+            fps_num,
+        )?),
+        None => None,
+    };
+    let movie_duration_ticks = audio_movie_ticks.map_or(duration_ticks, |ticks| {
+        duration_ticks.max(ticks)
+    });
     let mut mvhd = Vec::new();
     push_u32(&mut mvhd, 0);
     push_u32(&mut mvhd, 0);
     push_u32(&mut mvhd, 0);
     push_u32(&mut mvhd, fps_num);
-    push_u32(&mut mvhd, duration_ticks);
+    push_u32(&mut mvhd, movie_duration_ticks);
     push_u32(&mut mvhd, 0x0001_0000);
     push_u16(&mut mvhd, 0x0100);
     push_u16(&mut mvhd, 0);
@@ -387,7 +599,7 @@ fn build_moov(
     for _ in 0..6 {
         push_u32(&mut mvhd, 0);
     }
-    push_u32(&mut mvhd, 2);
+    push_u32(&mut mvhd, if audio.is_some() { 3 } else { 2 });
     let mvhd_box = boxed(b"mvhd", &mvhd)?;
 
     let mut tkhd = Vec::new();
@@ -521,7 +733,72 @@ fn build_moov(
     let mut moov = Vec::new();
     moov.extend_from_slice(&mvhd_box);
     moov.extend_from_slice(&trak_box);
+    if let Some(audio) = audio {
+        let audio_trak = build_audio_trak(audio, &dinf_box, fps_num)?;
+        moov.extend_from_slice(&audio_trak);
+    }
     boxed(b"moov", &moov)
+}
+
+#[derive(Clone, Copy)]
+struct PlannedAudio<'a> {
+    channels: u16,
+    sample_rate: u32,
+    sample_frames: u32,
+    bytes: u64,
+    samples: &'a [i16],
+}
+
+fn plan_audio_track(audio: &AudioBuffer) -> Result<PlannedAudio<'_>, CodecError> {
+    let channels = audio.channels();
+    if channels == 0 || channels > MAX_PRO_RES_AUDIO_CHANNELS {
+        return Err(CodecError::Unsupported(format!(
+            "ProRes MOV audio supports 1 to {MAX_PRO_RES_AUDIO_CHANNELS} channels, got {channels}"
+        )));
+    }
+    let sample_rate = audio.sample_rate();
+    if !(MIN_PRORES_AUDIO_SAMPLE_RATE..=MAX_PRORES_AUDIO_SAMPLE_RATE).contains(&sample_rate) {
+        return Err(CodecError::Unsupported(format!(
+            "ProRes MOV audio sample rate must be between {MIN_PRORES_AUDIO_SAMPLE_RATE} and {MAX_PRORES_AUDIO_SAMPLE_RATE} Hz, got {sample_rate}"
+        )));
+    }
+    if audio.samples().len() % usize::from(channels) != 0 {
+        return Err(CodecError::InvalidFrame(
+            "ProRes MOV audio sample count is not a whole number of frames".to_string(),
+        ));
+    }
+    let sample_frames_u64 =
+        u64::try_from(audio.samples().len() / usize::from(channels)).map_err(|_| {
+            CodecError::Unsupported("ProRes MOV audio frame count overflows".to_string())
+        })?;
+    if sample_frames_u64 == 0 {
+        return Err(CodecError::Encode(
+            "ProRes MOV audio track needs at least one sample frame".to_string(),
+        ));
+    }
+    if sample_frames_u64 > MAX_PRORES_AUDIO_FRAMES {
+        return Err(CodecError::Unsupported(
+            "ProRes MOV audio has more than 64000000 sample frames".to_string(),
+        ));
+    }
+    let sample_frames = u32::try_from(sample_frames_u64).map_err(|_| {
+        CodecError::Unsupported("ProRes MOV audio exceeds the 32-bit QuickTime duration range".to_string())
+    })?;
+    let bytes = (audio.samples().len() as u64)
+        .checked_mul(2)
+        .ok_or_else(|| CodecError::Unsupported("ProRes MOV audio size overflows".to_string()))?;
+    if bytes > MAX_PRORES_AUDIO_BYTES {
+        return Err(CodecError::Unsupported(
+            "ProRes MOV audio exceeds the 256 MiB native audio budget".to_string(),
+        ));
+    }
+    Ok(PlannedAudio {
+        channels,
+        sample_rate,
+        sample_frames,
+        bytes,
+        samples: audio.samples(),
+    })
 }
 
 fn mux_prores_mov(
@@ -531,6 +808,7 @@ fn mux_prores_mov(
     fps_num: u32,
     fps_den: u32,
     profile: ProResProfile,
+    audio: Option<PlannedAudio<'_>>,
 ) -> Result<Vec<u8>, CodecError> {
     let duration = (samples.len() as u64)
         .checked_mul(u64::from(fps_den))
@@ -541,20 +819,34 @@ fn mux_prores_mov(
         )
     })?;
     let mut sample_sizes = Vec::with_capacity(samples.len());
-    let mut payload_bytes = 0u64;
+    let mut payload_video_bytes = 0u64;
     for sample in samples {
         let size = u32::try_from(sample.len())
             .map_err(|_| CodecError::Encode("ProRes sample exceeds 4 GiB".to_string()))?;
-        payload_bytes = payload_bytes
+        payload_video_bytes = payload_video_bytes
             .checked_add(u64::from(size))
             .ok_or_else(|| CodecError::Unsupported("ProRes movie size overflows".to_string()))?;
-        if payload_bytes > MAX_PRORES_BYTES {
+        if payload_video_bytes > MAX_PRORES_BYTES {
             return Err(CodecError::Unsupported(
                 "ProRes movie exceeds the native size budget".to_string(),
             ));
         }
         sample_sizes.push(size);
     }
+    let payload_bytes = payload_video_bytes
+        .checked_add(audio.map_or(0, |track| track.bytes))
+        .ok_or_else(|| CodecError::Unsupported("ProRes movie size overflows".to_string()))?;
+    if payload_bytes > MAX_PRORES_BYTES {
+        return Err(CodecError::Unsupported(
+            "ProRes movie exceeds the native size budget".to_string(),
+        ));
+    }
+    let audio_spec_placeholder = audio.map(|track| AudioMoovSpec {
+        channels: track.channels,
+        sample_rate: track.sample_rate,
+        sample_frames: track.sample_frames,
+        chunk_offset: 0,
+    });
     let ftyp = build_ftyp()?;
     let placeholder = build_moov(
         width,
@@ -565,6 +857,7 @@ fn mux_prores_mov(
         profile,
         &sample_sizes,
         0,
+        audio_spec_placeholder,
     )?;
     let chunk_offset_u64 = (ftyp.len() as u64)
         .checked_add(placeholder.len() as u64)
@@ -573,6 +866,23 @@ fn mux_prores_mov(
     let chunk_offset = u32::try_from(chunk_offset_u64).map_err(|_| {
         CodecError::Unsupported("ProRes movie exceeds 32-bit MOV offsets".to_string())
     })?;
+    let audio_spec = match audio {
+        Some(track) => {
+            let audio_offset_u64 = chunk_offset_u64
+                .checked_add(payload_video_bytes)
+                .ok_or_else(|| CodecError::Unsupported("ProRes audio offset overflows".to_string()))?;
+            let audio_chunk_offset = u32::try_from(audio_offset_u64).map_err(|_| {
+                CodecError::Unsupported("ProRes audio exceeds 32-bit MOV offsets".to_string())
+            })?;
+            Some(AudioMoovSpec {
+                channels: track.channels,
+                sample_rate: track.sample_rate,
+                sample_frames: track.sample_frames,
+                chunk_offset: audio_chunk_offset,
+            })
+        }
+        None => None,
+    };
     let moov = build_moov(
         width,
         height,
@@ -582,6 +892,7 @@ fn mux_prores_mov(
         profile,
         &sample_sizes,
         chunk_offset,
+        audio_spec,
     )?;
     if moov.len() != placeholder.len() {
         return Err(CodecError::Encode(
@@ -611,6 +922,11 @@ fn mux_prores_mov(
     for sample in samples {
         out.extend_from_slice(sample);
     }
+    if let Some(audio) = audio {
+        for &sample in audio.samples {
+            out.extend_from_slice(&sample.to_le_bytes());
+        }
+    }
     Ok(out)
 }
 
@@ -624,6 +940,23 @@ pub fn encode_prores_mov(
     fps_den: u32,
     profile: ProResProfile,
 ) -> Result<Vec<u8>, CodecError> {
+    encode_prores_mov_with_audio(frames, fps_num, fps_den, profile, None)
+}
+
+/// Encode RGBA frames and an optional PCM16 audio buffer as a QuickTime
+/// `.mov` movie with one ProRes video track and, when `audio` is present,
+/// one `soun` PCM16 little-endian audio track. Audio supports 1-8 channels,
+/// 8000..=192000 Hz, and at most 256 MiB / 64000000 sample frames; the movie
+/// stays bounded to 100000 frames, 16384 pixels per axis, and 1 GiB. Output
+/// is deterministic and carries no edit lists.
+pub fn encode_prores_mov_with_audio(
+    frames: &[Frame],
+    fps_num: u32,
+    fps_den: u32,
+    profile: ProResProfile,
+    audio: Option<&AudioBuffer>,
+) -> Result<Vec<u8>, CodecError> {
+    let planned_audio = audio.map(plan_audio_track).transpose()?;
     if frames.is_empty() {
         return Err(CodecError::InvalidFrame(
             "a ProRes movie needs at least one frame".to_string(),
@@ -701,7 +1034,15 @@ pub fn encode_prores_mov(
         }
         samples.push(sample);
     }
-    mux_prores_mov(&samples, width, height, fps_num, fps_den, profile)
+    mux_prores_mov(
+        &samples,
+        width,
+        height,
+        fps_num,
+        fps_den,
+        profile,
+        planned_audio,
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -821,10 +1162,34 @@ struct ParsedMoovTrack {
     chunk_offsets: Vec<u64>,
 }
 
+struct ParsedAudioSampleEntry {
+    channels: u16,
+    sample_rate: u32,
+    bits_per_sample: u8,
+}
+
+struct ParsedAudioTrack {
+    channels: u16,
+    sample_rate: u32,
+    bits_per_sample: u8,
+    timescale: u32,
+    sample_count: u64,
+    sample_size: u32,
+    stsc: Vec<StscEntry>,
+    chunk_offsets: Vec<u64>,
+}
+
+enum ParsedTrack {
+    Video(Option<ParsedMoovTrack>),
+    Audio(ParsedAudioTrack),
+    Ignored,
+}
+
 struct ParsedMoov {
     timescale: Option<u32>,
     duration_ticks: Option<u64>,
     track: Option<ParsedMoovTrack>,
+    audio: Option<ParsedAudioTrack>,
 }
 
 fn parse_stsd(payload: &[u8]) -> Result<Option<(ProResProfile, u32, u32)>, CodecError> {
@@ -880,6 +1245,215 @@ fn parse_stsd(payload: &[u8]) -> Result<Option<(ProResProfile, u32, u32)>, Codec
         offset += size;
     }
     Ok(found)
+}
+
+fn be_u16_at(bytes: &[u8], offset: usize) -> u16 {
+    u16::from_be_bytes([bytes[offset], bytes[offset + 1]])
+}
+
+fn be_u32_at(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_be_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+    ])
+}
+
+fn parse_audio_stsd(payload: &[u8]) -> Result<ParsedAudioSampleEntry, CodecError> {
+    if payload.len() < 8 {
+        return Err(CodecError::Decode(
+            "truncated QuickTime stsd box".to_string(),
+        ));
+    }
+    let entry_count = be_u32_at(payload, 4);
+    if entry_count == 0 || entry_count as usize > MAX_MOV_ENTRIES {
+        return Err(CodecError::Decode(
+            "QuickTime audio stsd has an invalid entry count".to_string(),
+        ));
+    }
+    if entry_count != 1 {
+        return Err(CodecError::Unsupported(
+            "QuickTime audio stsd with multiple sample descriptions is not supported".to_string(),
+        ));
+    }
+    let offset = 8usize;
+    if offset + 8 > payload.len() {
+        return Err(CodecError::Decode(
+            "truncated QuickTime stsd sample entry".to_string(),
+        ));
+    }
+    let size = be_u32_at(payload, offset) as usize;
+    if size < 8 || offset + size > payload.len() {
+        return Err(CodecError::Decode(
+            "invalid QuickTime sample entry size".to_string(),
+        ));
+    }
+    let fourcc = &payload[offset + 4..offset + 8];
+    let entry = &payload[offset + 8..offset + size];
+    if entry.len() < 8 {
+        return Err(CodecError::Decode(
+            "truncated QuickTime audio sample entry".to_string(),
+        ));
+    }
+    let data_reference_index = be_u16_at(entry, 6);
+    if data_reference_index == 0 {
+        return Err(CodecError::Decode(
+            "QuickTime audio sample entry has a zero data reference index".to_string(),
+        ));
+    }
+    let (channels, sample_rate, bits_per_sample) = match fourcc {
+        b"sowt" => {
+            if entry.len() < 28 {
+                return Err(CodecError::Decode(
+                    "truncated QuickTime sowt audio sample entry".to_string(),
+                ));
+            }
+            let version = be_u16_at(entry, 8);
+            if version != 0 {
+                return Err(CodecError::Unsupported(format!(
+                    "QuickTime 'sowt' sound sample description version {version} is not supported; only version 0 PCM16 is supported"
+                )));
+            }
+            let channels = be_u16_at(entry, 16);
+            let sample_size = be_u16_at(entry, 18);
+            if sample_size != 16 {
+                return Err(CodecError::Unsupported(format!(
+                    "QuickTime 'sowt' PCM bit depth {sample_size} is not supported; only 16-bit PCM is supported"
+                )));
+            }
+            if channels == 0 {
+                return Err(CodecError::Decode(
+                    "QuickTime audio sample entry has zero channels".to_string(),
+                ));
+            }
+            let rate_fixed = be_u32_at(entry, 24);
+            if rate_fixed & 0xFFFF != 0 {
+                return Err(CodecError::Unsupported(
+                    "QuickTime 'sowt' fractional sample rates are not supported".to_string(),
+                ));
+            }
+            let sample_rate = rate_fixed >> 16;
+            (channels, sample_rate, 16u8)
+        }
+        b"lpcm" => {
+            if entry.len() < 10 {
+                return Err(CodecError::Decode(
+                    "truncated QuickTime lpcm audio sample entry".to_string(),
+                ));
+            }
+            let version = be_u16_at(entry, 8);
+            if version != 2 {
+                return Err(CodecError::Unsupported(format!(
+                    "QuickTime 'lpcm' sound sample description version {version} is not supported; only version 2 PCM16 is supported"
+                )));
+            }
+            if entry.len() < 64 {
+                return Err(CodecError::Decode(
+                    "truncated QuickTime lpcm v2 audio sample entry".to_string(),
+                ));
+            }
+            if be_u16_at(entry, 16) != 3
+                || be_u16_at(entry, 18) != 16
+                || be_u16_at(entry, 20) != 0xFFFE
+                || be_u16_at(entry, 22) != 0
+                || be_u32_at(entry, 24) != 65_536
+                || be_u32_at(entry, 28) != 72
+            {
+                return Err(CodecError::Decode(
+                    "malformed QuickTime lpcm v2 audio sample entry".to_string(),
+                ));
+            }
+            let rate_bits = be_u64_at(entry, 32);
+            let rate = f64::from_bits(rate_bits);
+            if !rate.is_finite() || rate <= 0.0 || rate.fract() != 0.0 || rate > f64::from(u32::MAX)
+            {
+                return Err(CodecError::Decode(
+                    "QuickTime lpcm v2 audio sample entry has an invalid sample rate".to_string(),
+                ));
+            }
+            let channels_u32 = be_u32_at(entry, 40);
+            if be_u32_at(entry, 44) != 0x7F00_0000 {
+                return Err(CodecError::Decode(
+                    "malformed QuickTime lpcm v2 audio sample entry".to_string(),
+                ));
+            }
+            let bits = be_u32_at(entry, 48);
+            if bits != 16 {
+                return Err(CodecError::Unsupported(format!(
+                    "QuickTime 'lpcm' bit depth {bits} is not supported; only 16-bit PCM is supported"
+                )));
+            }
+            let flags = be_u32_at(entry, 52);
+            if flags != 0x0000_000C {
+                return Err(CodecError::Unsupported(format!(
+                    "QuickTime 'lpcm' format flags 0x{flags:08x} are not supported; only signed little-endian packed 16-bit PCM is supported"
+                )));
+            }
+            let channels = u16::try_from(channels_u32).map_err(|_| {
+                CodecError::Decode("QuickTime audio sample entry channel count overflows".to_string())
+            })?;
+            if channels == 0 {
+                return Err(CodecError::Decode(
+                    "QuickTime audio sample entry has zero channels".to_string(),
+                ));
+            }
+            let expected_bytes = channels_u32.checked_mul(2).ok_or_else(|| {
+                CodecError::Decode("QuickTime audio sample entry packet size overflows".to_string())
+            })?;
+            if be_u32_at(entry, 56) != expected_bytes {
+                return Err(CodecError::Decode(
+                    "QuickTime lpcm v2 bytes per packet does not match its channel count".to_string(),
+                ));
+            }
+            if be_u32_at(entry, 60) != 1 {
+                return Err(CodecError::Unsupported(
+                    "QuickTime 'lpcm' frames per packet other than 1 are not supported".to_string(),
+                ));
+            }
+            let sample_rate = rate as u32;
+            (channels, sample_rate, 16u8)
+        }
+        other => {
+            let label = String::from_utf8_lossy(other);
+            return Err(CodecError::Unsupported(format!(
+                "QuickTime audio sample entry '{label}' is not supported; only PCM16 little-endian (sowt/lpcm) audio is supported (compressed and encrypted audio tracks are unsupported)"
+            )));
+        }
+    };
+    if channels > MAX_PRO_RES_AUDIO_CHANNELS {
+        return Err(CodecError::Unsupported(format!(
+            "ProRes MOV audio supports 1 to {MAX_PRO_RES_AUDIO_CHANNELS} channels, got {channels}"
+        )));
+    }
+    if sample_rate == 0 {
+        return Err(CodecError::Decode(
+            "QuickTime audio sample entry has a zero sample rate".to_string(),
+        ));
+    }
+    if !(MIN_PRORES_AUDIO_SAMPLE_RATE..=MAX_PRORES_AUDIO_SAMPLE_RATE).contains(&sample_rate) {
+        return Err(CodecError::Unsupported(format!(
+            "ProRes MOV audio sample rate must be between {MIN_PRORES_AUDIO_SAMPLE_RATE} and {MAX_PRORES_AUDIO_SAMPLE_RATE} Hz, got {sample_rate}"
+        )));
+    }
+    Ok(ParsedAudioSampleEntry {
+        channels,
+        sample_rate,
+        bits_per_sample,
+    })
+}
+
+fn be_u64_at(bytes: &[u8], offset: usize) -> u64 {
+    u64::from_be_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7],
+    ])
 }
 
 fn parse_stts(payload: &[u8]) -> Result<Vec<(u32, u32)>, CodecError> {
@@ -1052,6 +1626,74 @@ fn parse_stsz(payload: &[u8]) -> Result<Vec<u32>, CodecError> {
     Ok(sizes)
 }
 
+fn parse_audio_stsz(payload: &[u8], expected_size: u32) -> Result<(u64, u32), CodecError> {
+    if payload.len() < 12 {
+        return Err(CodecError::Decode(
+            "truncated QuickTime audio stsz box".to_string(),
+        ));
+    }
+    let sample_size = be_u32_at(payload, 4);
+    let sample_count = be_u32_at(payload, 8);
+    if sample_count == 0 {
+        return Err(CodecError::Decode(
+            "QuickTime audio track has no samples".to_string(),
+        ));
+    }
+    let sample_count_u64 = u64::from(sample_count);
+    if sample_count_u64 > MAX_PRORES_AUDIO_FRAMES {
+        return Err(CodecError::Unsupported(
+            "ProRes MOV audio has more than 64000000 sample frames".to_string(),
+        ));
+    }
+    let total_bytes = sample_count_u64
+        .checked_mul(u64::from(expected_size))
+        .ok_or_else(|| CodecError::Unsupported("ProRes MOV audio size overflows".to_string()))?;
+    if total_bytes > MAX_PRORES_AUDIO_BYTES {
+        return Err(CodecError::Unsupported(
+            "ProRes MOV audio exceeds the 256 MiB native audio budget".to_string(),
+        ));
+    }
+    if sample_size != 0 {
+        if sample_size != expected_size {
+            return Err(CodecError::Decode(
+                "QuickTime PCM audio sample size does not match its sample entry".to_string(),
+            ));
+        }
+        return Ok((sample_count_u64, expected_size));
+    }
+    if sample_count as usize > MAX_MOV_ENTRIES {
+        return Err(CodecError::Unsupported(
+            "QuickTime audio stsz has too many sample size entries".to_string(),
+        ));
+    }
+    let count = sample_count as usize;
+    let needed = 12usize
+        .checked_add(count.checked_mul(4).ok_or_else(|| {
+            CodecError::Decode("QuickTime audio stsz size overflows".to_string())
+        })?)
+        .ok_or_else(|| CodecError::Decode("QuickTime audio stsz size overflows".to_string()))?;
+    if payload.len() < needed {
+        return Err(CodecError::Decode(
+            "truncated QuickTime audio stsz entries".to_string(),
+        ));
+    }
+    for index in 0..count {
+        let base = 12 + index * 4;
+        let size = be_u32_at(payload, base);
+        if size == 0 {
+            return Err(CodecError::Decode(
+                "QuickTime audio sample has zero size".to_string(),
+            ));
+        }
+        if size != expected_size {
+            return Err(CodecError::Decode(
+                "QuickTime PCM audio sample size does not match its sample entry".to_string(),
+            ));
+        }
+    }
+    Ok((sample_count_u64, expected_size))
+}
+
 fn parse_chunk_offsets(payload: &[u8], wide: bool) -> Result<Vec<u64>, CodecError> {
     if payload.len() < 8 {
         return Err(CodecError::Decode(
@@ -1154,13 +1796,38 @@ fn parse_mdhd(payload: &[u8]) -> Result<(u32, Option<u64>), CodecError> {
     }
 }
 
-fn parse_hdlr_is_video(payload: &[u8]) -> Result<bool, CodecError> {
+fn parse_hdlr_tag(payload: &[u8]) -> Result<[u8; 4], CodecError> {
     if payload.len() < 12 {
         return Err(CodecError::Decode(
             "truncated QuickTime hdlr box".to_string(),
         ));
     }
-    Ok(&payload[8..12] == b"vide")
+    let mut tag = [0u8; 4];
+    tag.copy_from_slice(&payload[8..12]);
+    Ok(tag)
+}
+
+fn validate_stss_payload(payload: &[u8]) -> Result<(), CodecError> {
+    if payload.len() < 8 {
+        return Err(CodecError::Decode(
+            "truncated QuickTime stss box".to_string(),
+        ));
+    }
+    let count = u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]);
+    if count as usize > MAX_MOV_ENTRIES {
+        return Err(CodecError::Unsupported(
+            "QuickTime stss has too many entries".to_string(),
+        ));
+    }
+    let needed = 8usize
+        .checked_add(count as usize * 4)
+        .ok_or_else(|| CodecError::Decode("QuickTime stss size overflows".to_string()))?;
+    if payload.len() < needed {
+        return Err(CodecError::Decode(
+            "truncated QuickTime stss entries".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn parse_stbl(bytes: &[u8], start: usize, end: usize) -> Result<Option<ParsedMoovTrack>, CodecError> {
@@ -1187,27 +1854,7 @@ fn parse_stbl(bytes: &[u8], start: usize, end: usize) -> Result<Option<ParsedMoo
             b"stsz" => sample_sizes = Some(parse_stsz(payload)?),
             b"stco" => chunk_offsets = Some(parse_chunk_offsets(payload, false)?),
             b"co64" => chunk_offsets = Some(parse_chunk_offsets(payload, true)?),
-            b"stss" => {
-                if payload.len() < 8 {
-                    return Err(CodecError::Decode(
-                        "truncated QuickTime stss box".to_string(),
-                    ));
-                }
-                let count = u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]);
-                if count as usize > MAX_MOV_ENTRIES {
-                    return Err(CodecError::Unsupported(
-                        "QuickTime stss has too many entries".to_string(),
-                    ));
-                }
-                let needed = 8usize
-                    .checked_add(count as usize * 4)
-                    .ok_or_else(|| CodecError::Decode("QuickTime stss size overflows".to_string()))?;
-                if payload.len() < needed {
-                    return Err(CodecError::Decode(
-                        "truncated QuickTime stss entries".to_string(),
-                    ));
-                }
-            }
+            b"stss" => validate_stss_payload(payload)?,
             _ => {}
         }
         offset = header.end;
@@ -1240,6 +1887,95 @@ fn parse_stbl(bytes: &[u8], start: usize, end: usize) -> Result<Option<ParsedMoo
     }))
 }
 
+fn parse_audio_stbl(
+    bytes: &[u8],
+    start: usize,
+    end: usize,
+) -> Result<ParsedAudioTrack, CodecError> {
+    let mut offset = start;
+    let mut boxes = 0usize;
+    let mut entry: Option<ParsedAudioSampleEntry> = None;
+    let mut stts: Option<Vec<(u32, u32)>> = None;
+    let mut stsc: Option<Vec<StscEntry>> = None;
+    let mut stsz_payload: Option<&[u8]> = None;
+    let mut chunk_offsets: Option<Vec<u64>> = None;
+    while offset < end {
+        boxes += 1;
+        if boxes > MAX_MOV_BOXES {
+            return Err(CodecError::Unsupported(
+                "QuickTime box count exceeds the native limit".to_string(),
+            ));
+        }
+        let header = read_box_header(bytes, offset, end)?;
+        let payload = &bytes[header.payload_start..header.end];
+        match &header.tag {
+            b"stsd" => entry = Some(parse_audio_stsd(payload)?),
+            b"stts" => stts = Some(parse_stts(payload)?),
+            b"stsc" => stsc = Some(parse_stsc(payload)?),
+            b"stsz" => stsz_payload = Some(payload),
+            b"stco" => chunk_offsets = Some(parse_chunk_offsets(payload, false)?),
+            b"co64" => chunk_offsets = Some(parse_chunk_offsets(payload, true)?),
+            b"stss" => validate_stss_payload(payload)?,
+            _ => {}
+        }
+        offset = header.end;
+    }
+    let entry = entry.ok_or_else(|| {
+        CodecError::Decode("QuickTime audio track is missing its stsd table".to_string())
+    })?;
+    let stts = stts.ok_or_else(|| {
+        CodecError::Decode("QuickTime audio track is missing its stts table".to_string())
+    })?;
+    let stsc = stsc.ok_or_else(|| {
+        CodecError::Decode("QuickTime audio track is missing its stsc table".to_string())
+    })?;
+    let stsz_payload = stsz_payload.ok_or_else(|| {
+        CodecError::Decode("QuickTime audio track is missing its stsz table".to_string())
+    })?;
+    let chunk_offsets = chunk_offsets.ok_or_else(|| {
+        CodecError::Decode("QuickTime audio track is missing its chunk offsets".to_string())
+    })?;
+    let expected_sample_size = u32::from(entry.channels)
+        .checked_mul(2)
+        .ok_or_else(|| CodecError::Decode("QuickTime audio sample size overflows".to_string()))?;
+    let (sample_count, sample_size) = parse_audio_stsz(stsz_payload, expected_sample_size)?;
+    let mut total_samples = 0u64;
+    let mut total_duration = 0u64;
+    for &(count, delta) in &stts {
+        if count != 0 && delta != 1 {
+            return Err(CodecError::Decode(
+                "QuickTime PCM audio stts sample duration must be 1 tick".to_string(),
+            ));
+        }
+        total_samples = total_samples
+            .checked_add(u64::from(count))
+            .ok_or_else(|| CodecError::Unsupported("QuickTime stts count overflows".to_string()))?;
+        total_duration = total_duration
+            .checked_add(u64::from(count) * u64::from(delta))
+            .ok_or_else(|| CodecError::Unsupported("QuickTime stts duration overflows".to_string()))?;
+    }
+    if total_samples != sample_count {
+        return Err(CodecError::Decode(
+            "QuickTime audio stts sample count does not match stsz".to_string(),
+        ));
+    }
+    if total_duration != sample_count {
+        return Err(CodecError::Decode(
+            "QuickTime PCM audio stts duration does not match its sample count".to_string(),
+        ));
+    }
+    Ok(ParsedAudioTrack {
+        channels: entry.channels,
+        sample_rate: entry.sample_rate,
+        bits_per_sample: entry.bits_per_sample,
+        timescale: 0,
+        sample_count,
+        sample_size,
+        stsc,
+        chunk_offsets,
+    })
+}
+
 fn parse_minf(bytes: &[u8], start: usize, end: usize) -> Result<Option<ParsedMoovTrack>, CodecError> {
     let mut offset = start;
     let mut boxes = 0usize;
@@ -1259,12 +1995,35 @@ fn parse_minf(bytes: &[u8], start: usize, end: usize) -> Result<Option<ParsedMoo
     Ok(None)
 }
 
-fn parse_mdia(bytes: &[u8], start: usize, end: usize) -> Result<Option<ParsedMoovTrack>, CodecError> {
+fn find_stbl_range(
+    bytes: &[u8],
+    start: usize,
+    end: usize,
+) -> Result<Option<(usize, usize)>, CodecError> {
     let mut offset = start;
     let mut boxes = 0usize;
-    let mut is_video = false;
+    while offset < end {
+        boxes += 1;
+        if boxes > MAX_MOV_BOXES {
+            return Err(CodecError::Unsupported(
+                "QuickTime box count exceeds the native limit".to_string(),
+            ));
+        }
+        let header = read_box_header(bytes, offset, end)?;
+        if &header.tag == b"stbl" {
+            return Ok(Some((header.payload_start, header.end)));
+        }
+        offset = header.end;
+    }
+    Ok(None)
+}
+
+fn parse_mdia(bytes: &[u8], start: usize, end: usize) -> Result<ParsedTrack, CodecError> {
+    let mut offset = start;
+    let mut boxes = 0usize;
+    let mut handler: Option<[u8; 4]> = None;
     let mut mdhd: Option<(u32, Option<u64>)> = None;
-    let mut stbl_track: Option<ParsedMoovTrack> = None;
+    let mut minf_range: Option<(usize, usize)> = None;
     while offset < end {
         boxes += 1;
         if boxes > MAX_MOV_BOXES {
@@ -1276,31 +2035,77 @@ fn parse_mdia(bytes: &[u8], start: usize, end: usize) -> Result<Option<ParsedMoo
         let payload = &bytes[header.payload_start..header.end];
         match &header.tag {
             b"mdhd" => mdhd = Some(parse_mdhd(payload)?),
-            b"hdlr" => is_video = parse_hdlr_is_video(payload)?,
+            b"hdlr" => handler = Some(parse_hdlr_tag(payload)?),
             b"minf" => {
-                stbl_track = parse_minf(bytes, header.payload_start, header.end)?;
+                minf_range = Some((header.payload_start, header.end));
             }
             _ => {}
         }
         offset = header.end;
     }
-    if !is_video {
-        return Ok(None);
+    let Some(handler) = handler else {
+        return Ok(ParsedTrack::Ignored);
+    };
+    match &handler {
+        b"vide" => {
+            let Some((minf_start, minf_end)) = minf_range else {
+                return Ok(ParsedTrack::Video(None));
+            };
+            let Some(mut track) = parse_minf(bytes, minf_start, minf_end)? else {
+                return Ok(ParsedTrack::Video(None));
+            };
+            let Some((timescale, duration)) = mdhd else {
+                return Err(CodecError::Decode(
+                    "QuickTime video track is missing its mdhd box".to_string(),
+                ));
+            };
+            track.timescale = timescale;
+            track.media_duration_ticks = duration;
+            Ok(ParsedTrack::Video(Some(track)))
+        }
+        b"soun" => {
+            let Some((minf_start, minf_end)) = minf_range else {
+                return Err(CodecError::Decode(
+                    "QuickTime audio track is missing its minf box".to_string(),
+                ));
+            };
+            let Some((stbl_start, stbl_end)) = find_stbl_range(bytes, minf_start, minf_end)?
+            else {
+                return Err(CodecError::Decode(
+                    "QuickTime audio track is missing its stbl box".to_string(),
+                ));
+            };
+            let mut track = parse_audio_stbl(bytes, stbl_start, stbl_end)?;
+            let Some((timescale, duration)) = mdhd else {
+                return Err(CodecError::Decode(
+                    "QuickTime audio track is missing its mdhd box".to_string(),
+                ));
+            };
+            if timescale != track.sample_rate {
+                return Err(CodecError::Decode(
+                    "QuickTime PCM audio mdhd timescale does not match its sample rate".to_string(),
+                ));
+            }
+            if let Some(ticks) = duration {
+                if ticks != track.sample_count {
+                    return Err(CodecError::Decode(
+                        "QuickTime PCM audio mdhd duration does not match its sample count"
+                            .to_string(),
+                    ));
+                }
+            }
+            track.timescale = timescale;
+            Ok(ParsedTrack::Audio(track))
+        }
+        _ => Ok(ParsedTrack::Ignored),
     }
-    let Some(mut track) = stbl_track else {
-        return Ok(None);
-    };
-    let Some((timescale, duration)) = mdhd else {
-        return Err(CodecError::Decode(
-            "QuickTime video track is missing its mdhd box".to_string(),
-        ));
-    };
-    track.timescale = timescale;
-    track.media_duration_ticks = duration;
-    Ok(Some(track))
 }
 
-fn parse_trak(bytes: &[u8], start: usize, end: usize) -> Result<Option<ParsedMoovTrack>, CodecError> {
+fn parse_trak(
+    bytes: &[u8],
+    start: usize,
+    end: usize,
+) -> Result<Option<ParsedTrack>, CodecError> {
     let mut offset = start;
     let mut boxes = 0usize;
     let mut tkhd_seen = false;
@@ -1323,7 +2128,10 @@ fn parse_trak(bytes: &[u8], start: usize, end: usize) -> Result<Option<ParsedMoo
                 tkhd_seen = true;
             }
             b"mdia" => {
-                track = parse_mdia(bytes, header.payload_start, header.end)?;
+                match parse_mdia(bytes, header.payload_start, header.end)? {
+                    ParsedTrack::Ignored => {}
+                    parsed => track = Some(parsed),
+                }
             }
             _ => {}
         }
@@ -1393,6 +2201,8 @@ fn parse_moov(bytes: &[u8], start: usize, end: usize) -> Result<ParsedMoov, Code
     let mut timescale = None;
     let mut duration_ticks = None;
     let mut track = None;
+    let mut audio = None;
+    let mut video_tracks = 0usize;
     while offset < end {
         boxes += 1;
         if boxes > MAX_MOV_BOXES {
@@ -1409,8 +2219,27 @@ fn parse_moov(bytes: &[u8], start: usize, end: usize) -> Result<ParsedMoov, Code
                 duration_ticks = movie_duration;
             }
             b"trak" => {
-                if track.is_none() {
-                    track = parse_trak(bytes, header.payload_start, header.end)?;
+                if let Some(parsed) = parse_trak(bytes, header.payload_start, header.end)? {
+                    match parsed {
+                        ParsedTrack::Video(video) => {
+                            video_tracks += 1;
+                            if video_tracks > 1 {
+                                return Err(CodecError::Unsupported(
+                                    "QuickTime MOV has multiple video tracks; only one ProRes video track is supported".to_string(),
+                                ));
+                            }
+                            track = video;
+                        }
+                        ParsedTrack::Audio(audio_track) => {
+                            if audio.is_some() {
+                                return Err(CodecError::Unsupported(
+                                    "QuickTime MOV has multiple audio tracks; only one PCM16 audio track is supported".to_string(),
+                                ));
+                            }
+                            audio = Some(audio_track);
+                        }
+                        ParsedTrack::Ignored => {}
+                    }
                 }
             }
             _ => {}
@@ -1421,7 +2250,17 @@ fn parse_moov(bytes: &[u8], start: usize, end: usize) -> Result<ParsedMoov, Code
         timescale,
         duration_ticks,
         track,
+        audio,
     })
+}
+
+struct ParsedMovAudio {
+    channels: u16,
+    sample_rate: u32,
+    bits_per_sample: u8,
+    sample_frames: u64,
+    duration_ms: Option<u64>,
+    chunks: Vec<(usize, usize)>,
 }
 
 struct ParsedMov {
@@ -1432,6 +2271,7 @@ struct ParsedMov {
     duration_ms: Option<u64>,
     sample_count: u64,
     samples: Vec<(usize, usize)>,
+    audio: Option<ParsedMovAudio>,
 }
 
 fn parse_mov(bytes: &[u8]) -> Result<ParsedMov, CodecError> {
@@ -1575,6 +2415,25 @@ fn parse_mov(bytes: &[u8]) -> Result<ParsedMov, CodecError> {
             "ProRes movie contains no frames".to_string(),
         ));
     }
+    let audio = match parsed_moov.audio {
+        Some(audio_track) => {
+            let chunks =
+                build_audio_chunk_table(&audio_track, &mdat_ranges, bytes.len())?;
+            let audio_duration_ms = crate::media::ticks_to_ms(
+                u128::from(audio_track.sample_count),
+                u64::from(audio_track.timescale),
+            );
+            Some(ParsedMovAudio {
+                channels: audio_track.channels,
+                sample_rate: audio_track.sample_rate,
+                bits_per_sample: audio_track.bits_per_sample,
+                sample_frames: audio_track.sample_count,
+                duration_ms: audio_duration_ms,
+                chunks,
+            })
+        }
+        None => None,
+    };
     Ok(ParsedMov {
         profile: track.profile,
         width: track.width,
@@ -1583,7 +2442,104 @@ fn parse_mov(bytes: &[u8]) -> Result<ParsedMov, CodecError> {
         duration_ms,
         sample_count: samples.len() as u64,
         samples,
+        audio,
     })
+}
+
+fn build_audio_chunk_table(
+    track: &ParsedAudioTrack,
+    mdat_ranges: &[(usize, usize)],
+    file_len: usize,
+) -> Result<Vec<(usize, usize)>, CodecError> {
+    if track.sample_count == 0 {
+        return Err(CodecError::Decode(
+            "QuickTime audio track contains no samples".to_string(),
+        ));
+    }
+    let expected_size = u64::from(track.channels)
+        .checked_mul(2)
+        .ok_or_else(|| CodecError::Decode("QuickTime audio sample size overflows".to_string()))?;
+    if u64::from(track.sample_size) != expected_size {
+        return Err(CodecError::Decode(
+            "QuickTime PCM audio sample size does not match its sample entry".to_string(),
+        ));
+    }
+    let total_bytes = track
+        .sample_count
+        .checked_mul(expected_size)
+        .ok_or_else(|| CodecError::Unsupported("ProRes MOV audio size overflows".to_string()))?;
+    if total_bytes > MAX_PRORES_AUDIO_BYTES {
+        return Err(CodecError::Unsupported(
+            "ProRes MOV audio exceeds the 256 MiB native audio budget".to_string(),
+        ));
+    }
+    if track.chunk_offsets.is_empty() {
+        return Err(CodecError::Decode(
+            "QuickTime audio track has no chunks".to_string(),
+        ));
+    }
+    let mut chunks = Vec::with_capacity(track.chunk_offsets.len());
+    let mut sample_index = 0u64;
+    let mut entry_index = 0usize;
+    for (chunk_index, &chunk_offset) in track.chunk_offsets.iter().enumerate() {
+        let chunk_number = chunk_index as u64 + 1;
+        while entry_index + 1 < track.stsc.len()
+            && u64::from(track.stsc[entry_index + 1].first_chunk) <= chunk_number
+        {
+            entry_index += 1;
+        }
+        let entry = &track.stsc[entry_index];
+        if u64::from(entry.first_chunk) > chunk_number
+            || entry.samples_per_chunk == 0
+            || entry.sample_description_index != 1
+        {
+            return Err(CodecError::Decode(
+                "QuickTime audio stsc table does not cover every chunk".to_string(),
+            ));
+        }
+        let chunk_samples = u64::from(entry.samples_per_chunk);
+        let next_index = sample_index
+            .checked_add(chunk_samples)
+            .ok_or_else(|| CodecError::Unsupported("QuickTime audio sample count overflows".to_string()))?;
+        if next_index > track.sample_count {
+            return Err(CodecError::Decode(
+                "QuickTime audio chunk table overruns the sample table".to_string(),
+            ));
+        }
+        let chunk_bytes = chunk_samples
+            .checked_mul(expected_size)
+            .ok_or_else(|| CodecError::Unsupported("QuickTime audio chunk size overflows".to_string()))?;
+        let end = chunk_offset
+            .checked_add(chunk_bytes)
+            .ok_or_else(|| CodecError::Decode("QuickTime audio chunk offset overflows".to_string()))?;
+        let start_usize = usize::try_from(chunk_offset)
+            .map_err(|_| CodecError::Decode("QuickTime audio offset exceeds address space".to_string()))?;
+        let end_usize = usize::try_from(end)
+            .map_err(|_| CodecError::Decode("QuickTime audio offset exceeds address space".to_string()))?;
+        if end_usize > file_len {
+            return Err(CodecError::Decode(
+                "QuickTime audio sample extends beyond the file".to_string(),
+            ));
+        }
+        let in_mdat = mdat_ranges
+            .iter()
+            .any(|&(start, end)| start_usize >= start && end_usize <= end);
+        if !in_mdat {
+            return Err(CodecError::Decode(
+                "QuickTime audio sample lies outside an mdat box".to_string(),
+            ));
+        }
+        let chunk_bytes_usize = usize::try_from(chunk_bytes)
+            .map_err(|_| CodecError::Decode("QuickTime audio chunk size exceeds address space".to_string()))?;
+        chunks.push((start_usize, chunk_bytes_usize));
+        sample_index = next_index;
+    }
+    if sample_index != track.sample_count {
+        return Err(CodecError::Decode(
+            "QuickTime audio chunk table does not cover all samples".to_string(),
+        ));
+    }
+    Ok(chunks)
 }
 
 fn build_sample_table(
@@ -1664,7 +2620,18 @@ fn build_sample_table(
 }
 
 /// Decode a QuickTime `.mov` movie with a ProRes video track to RGBA frames.
+///
+/// Optional valid PCM16 audio is parsed and validated but not returned; use
+/// [`decode_prores_mov_with_audio`] to extract it.
 pub fn decode_prores_mov(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
+    decode_prores_mov_with_audio(bytes).map(|(frames, _)| frames)
+}
+
+/// Decode a QuickTime `.mov` movie with a ProRes video track and an optional
+/// PCM16 audio track to RGBA frames and an optional PCM16 audio buffer.
+pub fn decode_prores_mov_with_audio(
+    bytes: &[u8],
+) -> Result<(Vec<Frame>, Option<AudioBuffer>), CodecError> {
     let parsed = parse_mov(bytes)?;
     if parsed.sample_count > MAX_PRORES_FRAMES as u64 {
         return Err(CodecError::Unsupported(
@@ -1736,7 +2703,62 @@ pub fn decode_prores_mov(bytes: &[u8]) -> Result<Vec<Frame>, CodecError> {
             "ProRes movie contains no frames".to_string(),
         ));
     }
-    Ok(frames)
+    let audio = match parsed.audio.as_ref() {
+        Some(audio_info) => {
+            let total_samples = audio_info
+                .sample_frames
+                .checked_mul(u64::from(audio_info.channels))
+                .ok_or_else(|| CodecError::Unsupported("decoded ProRes audio size overflows".to_string()))?;
+            let capacity = usize::try_from(total_samples)
+                .map_err(|_| CodecError::Unsupported("decoded ProRes audio size overflows".to_string()))?;
+            let mut samples = Vec::new();
+            samples
+                .try_reserve_exact(capacity)
+                .map_err(|_| CodecError::Unsupported("decoded ProRes audio exceeds memory budget".to_string()))?;
+            let mut total_bytes = 0u64;
+            for &(chunk_offset, chunk_len) in &audio_info.chunks {
+                let chunk_end = chunk_offset
+                    .checked_add(chunk_len)
+                    .ok_or_else(|| CodecError::Decode("ProRes audio chunk range overflows".to_string()))?;
+                let chunk = bytes.get(chunk_offset..chunk_end).ok_or_else(|| {
+                    CodecError::Decode("ProRes audio chunk is outside the movie".to_string())
+                })?;
+                if chunk.len() % 2 != 0 {
+                    return Err(CodecError::Decode(
+                        "QuickTime PCM audio chunk has an odd byte length".to_string(),
+                    ));
+                }
+                total_bytes = total_bytes
+                    .checked_add(chunk.len() as u64)
+                    .ok_or_else(|| CodecError::Unsupported("decoded ProRes audio size overflows".to_string()))?;
+                if total_bytes > MAX_PRORES_AUDIO_BYTES {
+                    return Err(CodecError::Unsupported(
+                        "decoded ProRes audio exceeds the 256 MiB native audio budget".to_string(),
+                    ));
+                }
+                for pair in chunk.chunks_exact(2) {
+                    samples.push(i16::from_le_bytes([pair[0], pair[1]]));
+                }
+            }
+            if samples.len() as u64 != total_samples {
+                return Err(CodecError::Decode(
+                    "QuickTime PCM audio decoded sample count does not match its sample table"
+                        .to_string(),
+                ));
+            }
+            let buffer = AudioBuffer::new(
+                audio_info.sample_rate,
+                audio_info.channels,
+                samples,
+            )
+            .map_err(|error| {
+                CodecError::Decode(format!("invalid ProRes PCM audio buffer: {error}"))
+            })?;
+            Some(buffer)
+        }
+        None => None,
+    };
+    Ok((frames, audio))
 }
 
 /// Heuristic prefix detection for a QuickTime movie carrying a ProRes sample
@@ -1788,5 +2810,19 @@ pub(crate) fn probe_prores_mov(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
     info.duration_ms = parsed.duration_ms;
     info.has_video = true;
     info.video_codec = Some("prores".to_string());
+    if let Some(audio) = &parsed.audio {
+        info.has_audio = true;
+        info.audio_codec = Some("pcm".to_string());
+        info.audio_sample_rate = Some(audio.sample_rate);
+        info.audio_channels = Some(audio.channels);
+        info.audio_bits_per_sample = Some(audio.bits_per_sample);
+        info.audio_sample_frames = Some(audio.sample_frames);
+        info.audio_duration_ms = audio.duration_ms;
+        if let Some(audio_ms) = audio.duration_ms {
+            info.duration_ms = Some(info.duration_ms.map_or(audio_ms, |video_ms| {
+                video_ms.max(audio_ms)
+            }));
+        }
+    }
     Ok(info)
 }

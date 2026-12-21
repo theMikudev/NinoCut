@@ -328,7 +328,11 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
   lossless/lossy still and animated output (`codec webp`), decode returns all
   frames via `codec frames`; JPEG decodes CMYK/YCCK/L12/L16; VP8/AV1/HEVC/
   ProRes/Ogg Theora encode PNG sequences (`codec vp8|av1|hevc|prores|theora`)
-  and decode via `codec frames`; Ogg Opus encode 48 kHz 1-8ch, Vorbis encode
+  and decode via `codec frames`; ProRes MOV supports optional PCM16 audio
+  (`codec prores --audio WAV --audio-codec pcm`, `codec frames --audio WAV`,
+  `codec convert`/`audio analyze`/`timeline audio` extraction, `render .mov
+  --audio WAV --audio-codec auto|pcm`; other audio codecs rejected; 1-8 ch
+  8000..=192000 Hz, no edit lists); Ogg Opus encode 48 kHz 1-8ch, Vorbis encode
   mono/stereo 8-192 kHz, Ogg FLAC mapping version 1.0 lossless 8/16/24/32-bit
   1-8ch 8-192 kHz (`--codec flac`, `.ogg`/`.oga`, deterministic), FLAC-in-MP4/M4A
   (`--codec flac` with `.m4a`/`.mp4`, audio-only fLaC/dfLa, probe adds

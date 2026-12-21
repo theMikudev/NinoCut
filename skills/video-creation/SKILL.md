@@ -317,8 +317,8 @@ ninocut render start --session-id <ID> --output out.gif --frames 0:90 --fps 15 -
 ninocut render start --session-id <ID> --output frame.webp --frame 30 --backend cpu --json
 ninocut render start --session-id <ID> --output frame.jpg --frame 30 --video-quality 85 --backend cpu --json
 
-# M28 silent render formats: ProRes MOV, Ogg Theora, VP8/AV1 IVF, HEVC Annex-B
-ninocut render start --session-id <ID> --output out.mov --frames 0:300 --fps 30 --backend cpu --json
+# M28 render formats: ProRes MOV (optional PCM16 audio), Ogg Theora, VP8/AV1 IVF, HEVC Annex-B
+ninocut render start --session-id <ID> --output out.mov --frames 0:300 --fps 30 --audio track.wav --audio-codec pcm --backend cpu --json
 ninocut render start --session-id <ID> --output out.ogv --frames 0:300 --fps 30 --backend cpu --json
 ninocut render start --session-id <ID> --output out.ivf --frames 0:300 --fps 30 --video-codec av1 --backend cpu --json
 ninocut render start --session-id <ID> --output out.hevc --frames 0:300 --fps 30 --backend cpu --json
@@ -329,7 +329,7 @@ ninocut render start --session-id <ID> --output fx.mp4 --frames 0:300 --fps 30 -
 # final, strict, linear normalized audio (legacy gain + ceiling path)
 ninocut render start --session-id <ID> --output out.mp4 --frames 0:300 --fps 30 --quality final --encoding-preset web --video-quality 70 --audio-bitrate 160 --normalize-audio --target-lufs -14 --strict-warnings --backend cpu --json
 
-# dynamic mastering (MP4/WebM with audio; multiband + true-peak limiter + target LUFS default -14)
+# dynamic mastering (MP4/WebM/MKV/MOV with audio; multiband + true-peak limiter + target LUFS default -14)
 ninocut render start --session-id <ID> --output mastered.mp4 --frames 0:300 --fps 30 --mastering --target-lufs -14 --strict-warnings --backend cpu --json
 
 # split across workers (all formats; no --clip; effect plugin if any applied in parent; preview/draft scaling honored)
@@ -353,7 +353,9 @@ ninocut capture --session-id <ID> --frame 30 --output .\captures --backend cpu -
   HEVC/AV1/VP9 with `--video-codec h264|hevc|av1|vp9`, optional
   AAC-LC/HE-AAC v1/Opus/FLAC via `--audio-codec`, or silent),
   `.gif` (animated GIF loop infinite, silent), `.webp` (single-frame
-  lossless, silent), `.mov` (silent ProRes 422 HQ), `.ogv` (silent Ogg
+  lossless, silent), `.mov` (ProRes 422 HQ with optional PCM16 audio via
+  `--audio WAV --audio-codec auto|pcm`; other audio codecs/`--audio-bitrate`
+  rejected typed; silent without audio), `.ogv` (silent Ogg
   Theora), `.ivf` (silent VP8 default or AV1 with `--video-codec av1`), and
   `.hevc` (silent HEVC Annex-B). `--split N` (2-32) works for all formats;
   single-frame PNG/JPEG/WebP fail typed frame-count error with N>=2. Silent

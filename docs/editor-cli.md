@@ -1872,7 +1872,7 @@ combinations fail typed (never a silent format change):
 | `.mkv` | range or single frame | Matroska; H.264 (default), HEVC, AV1, or VP9 via `--video-codec h264|hevc|av1|vp9` with optional AAC-LC/HE-AAC v1/Opus/FLAC audio via `--audio-codec auto|aac|heaac|opus|flac`, or silent | `--split` allowed (2-32); `--audio WAV`, `--audio-effect-plugin`, `--normalize-audio`, `--mastering`, `--target-lufs`, `--video-quality`, `--audio-bitrate` (AAC-LC/HE-AAC or Opus mapping; rejected for FLAC), `--encoding-preset`; resolved audio/codec mapping reported in `encoding` |
 | `.gif` | range or single frame | Animated GIF, loop infinite, silent | Rejects explicit audio flags (`--audio`, `--audio-effect-plugin`, `--normalize-audio`, `--mastering`, `--audio-bitrate`, `--target-lufs`); `--split` allowed (2-32); quantized palette/1-bit alpha; <=4096 frames |
 | `.webp` | exactly one frame | Lossless WebP still, silent | Single frame only; rejects audio/audio-effect/normalize/mastering/audio-bitrate/target-lufs; `--split N` fails typed frame-count error |
-| `.mov` | range or single frame | ProRes 422 HQ MOV, silent | Rejects audio/audio-effect/normalize/mastering/target-lufs/audio-bitrate; `--split` allowed (2-32); no audio track; quality maps where supported |
+| `.mov` | range or single frame | ProRes 422 HQ MOV with optional PCM16 audio via `--audio WAV` and `--audio-codec auto|pcm`; silent when no audio source | `--split` allowed (2-32); `--audio WAV`, `--audio-effect-plugin`, `--normalize-audio`, `--mastering`, `--target-lufs`; `--audio-codec` other than auto/pcm and `--audio-bitrate` rejected typed `invalid_argument`; PCM audio (CLI analysis path mono/stereo) 8000..=192000 Hz; no edit lists |
 | `.ogv` | range or single frame | Ogg Theora, silent | Rejects audio/audio-effect/normalize/mastering/target-lufs/audio-bitrate; `--split` allowed (2-32); 8-bit 4:2:0 opaque |
 | `.ivf` | range or single frame | VP8 IVF by default, AV1 with `--video-codec av1`, silent | `--video-codec auto|vp8|av1` (vp8 only for `.ivf`; av1 for `.ivf`/`.webm`/`.mp4`/`.mkv`; h264/hevc for `.mp4`/`.mkv`; vp9 for `.webm`/`.mkv`; other combinations typed `invalid_argument`); rejects audio flags; `--split` allowed (2-32) |
 | `.hevc` | range or single frame | HEVC Main 8-bit 4:2:0 Annex-B, silent | Rejects audio flags; `--split` allowed (2-32) |
@@ -2058,8 +2058,8 @@ removes incomplete output created by the failed render. Render warning codes:
 render formats: `2 <= N <= 32`, at least N frames in the requested range, and
 no `--clip`. Workers honor preview/draft scaling and width/height, render raw
 source frames, and the parent merges frames in order and encodes the target
-format (MP4/WebM including the audio plan/audio effect plugin applied once,
-`.mov`/`.ogv`/`.ivf`/`.hevc` silent video, animated GIF, still
+format (MP4/WebM/MKV/MOV including the audio plan/audio effect plugin applied
+once, `.ogv`/`.ivf`/`.hevc` silent video, animated GIF, still
 PNG/JPEG/WebP). `--effect-plugin` is applied once in the parent after merging
 raw frames (prev/next neighbors come from the full raw source-sized sequence,
 so custom output dimensions work with split renders; varying plugin frame
@@ -2320,10 +2320,14 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   only (pcm rejected), `.flv` accepts aac/heaac raw AAC-LC/HE-AAC v1 audio
   only (pcm rejected; deterministic onMetaData metadata), and `.mkv` accepts
   aac/heaac/opus/flac audio (pcm rejected; opus/flac are `.mkv` only).
-- `codec prores <png-dir> <output.mov> [--fps RATE default 30] [--profile proxy|lt|standard|422|422hq|4444|4444xq default 422hq]`
-  encodes a single-video-track QuickTime ProRes MOV; profiles map ProRes
-  Proxy/LT/422/422HQ/4444/4444XQ and 4444 profiles preserve alpha (422
-  profiles opaque); no audio track.
+- `codec prores <png-dir> <output.mov> [--fps RATE default 30] [--profile proxy|lt|standard|422|422hq|4444|4444xq default 422hq] [--audio WAV] [--audio-codec pcm]`
+  encodes a QuickTime ProRes MOV with one video track and, when `--audio` is
+  supplied, one PCM16 little-endian `soun` audio track (`sowt` v0 up to
+  65535 Hz or `lpcm` v2 up to 192000 Hz; 1-8 channels 8000..=192000 Hz, no
+  edit lists); profiles map ProRes Proxy/LT/422/422HQ/4444/4444XQ and 4444
+  profiles preserve alpha (422 profiles opaque). `--audio-codec` accepts only
+  pcm/auto (other codecs and `--audio-bitrate` rejected typed
+  `invalid_argument`); omit `--audio` for the unchanged silent MOV.
 - `codec heaac <input> <output> [--bitrate KBPS default 96, range 8..=192]`
   encodes WAV to HE-AAC v1 ADTS `.aac` or M4A `.m4a` (mono/stereo; payload
   includes `profile: "heaac_v1"`, M4A adds `container: "m4a"`);
@@ -2513,9 +2517,10 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   ProRes MOV, Ogg Theora (`.ogv`), animated GIF/WebP (all frames),
   JPEG/PNG/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/TIFF/OpenEXR/HDR/ICNS/AVIF/HEIC/HEIF/QOI/Netpbm/PSD (one frame), AVI/MP4/MPEG-TS/FLV/WebM/Matroska to a numbered PNG
   sequence (16-bit PNG input stills are normalized to RGBA8 8-bit PNG frames via the high byte). `--audio WAV` extracts audio from
-  containers with audio (MP4/MPEG-TS/FLV/AVI/WebM/Matroska; MPEG-TS audio is ADTS
-  AAC-LC/HE-AAC v1, FLV audio is raw AAC-LC/HE-AAC v1, and Matroska audio is
-  AAC-LC/HE-AAC v1/Opus/FLAC PCM16); audio-only Ogg and silent video/image inputs reject
+  containers with audio (MP4/MPEG-TS/FLV/AVI/WebM/Matroska/ProRes MOV; MPEG-TS audio is ADTS
+  AAC-LC/HE-AAC v1, FLV audio is raw AAC-LC/HE-AAC v1, Matroska audio is
+  AAC-LC/HE-AAC v1/Opus/FLAC PCM16, and ProRes MOV audio is PCM16 little-endian);
+  audio-only Ogg and silent video/image inputs reject
   `--audio` with a typed error. Inputs are capped at 2 GiB and read fully
   into memory; all frames are decoded/retained as RGBA8 before PNG output under
   the shared 8 GiB `MAX_NATIVE_DECODED_BYTES` budget (see `docs/codecs.md`);
@@ -2536,7 +2541,8 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   --audio-codec aac|heaac|pcm|opus|flac --audio-bitrate KBPS`),
   `codec mp4` (PNG sequence -> MJPEG MP4), `codec avi`
   (PNG sequence -> MJPEG AVI), `codec apng` (PNG sequence -> APNG).
-- Render formats added in M28: `.mov` (silent ProRes 422 HQ), `.ogv` (silent
+- Render formats added in M28: `.mov` (ProRes 422 HQ with optional PCM16
+  audio via `--audio`; silent without audio), `.ogv` (silent
   Ogg Theora), `.ivf` (silent VP8 by default; `--video-codec av1` selects AV1
   IVF), and `.hevc` (silent HEVC Annex-B). `.webm` supports
   `--video-codec vp9|av1` (AV1 `V_AV1` video with `av1C` CodecPrivate;
@@ -2544,7 +2550,9 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   supports `--video-codec av1` (`av01`/`av1C`/`colr` nclx; silent or
   AAC-LC/HE-AAC audio), `--video-codec hevc`, or `--video-codec h264`.
   `.mkv` writes Matroska with `--video-codec h264|hevc|av1|vp9` and
-  `--audio-codec auto|aac|heaac|opus|flac`. `--video-codec` values are
+  `--audio-codec auto|aac|heaac|opus|flac`. `.mov` accepts `--audio WAV`
+  with `--audio-codec auto|pcm` (other audio codecs and `--audio-bitrate`
+  rejected typed). `--video-codec` values are
   `auto|vp8|av1|hevc|h264|vp9` with `vp8` only for `.ivf`, `av1` for
   `.ivf`/`.webm`/`.mp4`/`.mkv`, `hevc`/`h264` for `.mp4`/`.mkv`, and
   `vp9` for `.webm`/`.mkv`; other combinations fail typed
@@ -2558,7 +2566,7 @@ ninocut codec frames .\clip.mp4 .\frames-out --audio .\audio.wav --session-id <I
   SAFETY-justified FFI-boundary blocks), deterministic, and bounded. New
   audio commands/formats also accept Ogg/FLAC/HE-AAC where documented;
   `audio analyze` accepts WAV/RF64/MP3/FLAC (including extended)/AIFF/AIFC/CAF/
-  Ogg Opus/Vorbis/FLAC/HE-AAC ADTS/M4A/MP4, FLAC-in-MP4/M4A (`format: flac-mp4`) and container audio streams.
+  Ogg Opus/Vorbis/FLAC/HE-AAC ADTS/M4A/MP4, FLAC-in-MP4/M4A (`format: flac-mp4`), and ProRes MOV PCM16 audio (`format: prores`) plus container audio streams.
 - Codec errors map to the standard envelope: codec `unsupported` -> exit 10
   `not_implemented`, codec `io` -> exit 40 `io`, other codec errors -> exit 2
   `invalid_argument`. Render codec failures map `unsupported` to

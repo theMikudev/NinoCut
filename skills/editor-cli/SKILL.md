@@ -1278,7 +1278,7 @@ combinations fail typed (never silently changes format):
 | `.mkv` | range or single frame | Matroska: H.264 (default), HEVC, AV1, or VP9 (`--video-codec h264|hevc|av1|vp9`) with optional AAC-LC/HE-AAC v1/Opus/FLAC audio (`--audio-codec auto|aac|heaac|opus|flac`) or silent | `--split N` (2-32); audio/audio-effect/normalize/mastering/encoding controls apply; `--audio-bitrate` rejected for FLAC; resolved mapping in `encoding` |
 | `.gif` | range or single frame | animated GIF, loop infinite, silent | rejects explicit audio/audio-effect/mastering/bitrate/target-lufs flags; `--split N` (2-32) allowed; quantized palette/1-bit alpha; <=4096 frames |
 | `.webp` | exactly one frame | lossless WebP still, silent | single frame only; rejects audio/audio-effect/normalize/mastering/target-lufs/audio-bitrate; `--split N` fails typed frame-count error |
-| `.mov` | range or single frame | silent ProRes 422 HQ MOV | rejects audio/audio-effect/mastering flags; `--split N` allowed |
+| `.mov` | range or single frame | ProRes 422 HQ MOV with optional PCM16 audio via `--audio WAV --audio-codec auto|pcm`; silent without audio | `--split N` allowed; audio/audio-effect/normalize/mastering controls apply; other audio codecs and `--audio-bitrate` rejected typed; no edit lists |
 | `.ogv` | range or single frame | silent Ogg Theora | rejects audio/audio-effect/mastering flags; `--split N` allowed |
 | `.ivf` | range or single frame | silent VP8 IVF by default or AV1 with `--video-codec av1` | `--video-codec auto|vp8|av1` (vp8 only for `.ivf`; av1 for `.ivf`/`.webm`/`.mp4`); rejects audio flags; `--split N` allowed |
 | `.hevc` | range or single frame | silent HEVC Annex-B | rejects audio flags; `--split N` allowed |
@@ -1746,12 +1746,14 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   --audio-bitrate`), HEVC Annex-B (`.hevc`), HEVC-in-MP4 (`.mp4`, optional `--audio
   WAV --audio-codec aac|heaac|pcm --audio-bitrate`), MPEG-TS (`.ts`, H.264/HEVC
   Annex-B 188-byte packets, PAT/PMT/PCR/PES PTS, optional AAC-LC/HE-AAC v1 ADTS
-  audio only; pcm rejected for .ts), ProRes MOV (`.mov`), or
+  audio only; pcm rejected for .ts), ProRes MOV (`.mov`, optional
+  `--audio WAV --audio-codec pcm` PCM16 little-endian `soun` track; 1-8 ch
+  8000..=192000 Hz, no edit lists; `--audio-bitrate` rejected), or
   Ogg Theora (`.ogv`). `--fps RATE` default 30; `--quality 1..=100` default 80
   for VP8/AV1/HEVC/Theora; ProRes `--profile
   proxy|lt|standard|422|422hq|4444|4444xq` (default 422hq; 4444 preserves
   alpha). 8-bit 4:2:0 opaque except 4444; deterministic; bounded (<=100000
-  frames, <=16384 side; ProRes no audio track).
+  video frames, <=16384 side, <=64M audio frames/256 MiB PCM).
 - `codec heaac <input> <output> [--bitrate KBPS default 96, 8..=192]`: WAV ->
   HE-AAC v1 ADTS `.aac` or M4A `.m4a` (profile `heaac_v1`), or
   `.aac`/`.m4a`/`.mp4` -> WAV; mono/stereo SBR rates 16-96 kHz subject to
@@ -1902,10 +1904,12 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   >2ch encode); Ogg Vorbis decode 1-8 ch; Opus encode requires 48 kHz 1-8 ch;
   HE-AAC is v1 mono/stereo in ADTS/M4A/MP4 (no HE-AAC v2/PS; M4A/MP4 have no gapless edit-list trim);
   video alpha unsupported except ProRes 4444/4444XQ and image codecs.
-- M28 render formats: `.mov` silent ProRes 422 HQ, `.ogv` silent Ogg Theora,
+- M28 render formats: `.mov` ProRes 422 HQ with optional PCM16 audio
+  (`--audio WAV --audio-codec auto|pcm`; other codecs/`--audio-bitrate`
+  rejected typed; silent without audio), `.ogv` silent Ogg Theora,
   `.ivf` silent VP8 default / AV1 with `--video-codec av1`, `.hevc` silent
-  HEVC Annex-B; all support `--split`, dry-run, strict warnings, and reject
-  audio/audio-effect/mastering flags typed. `.mp4` supports H.264 default,
+  HEVC Annex-B; all support `--split`, dry-run, strict warnings; silent
+  formats reject audio/audio-effect/mastering flags typed. `.mp4` supports H.264 default,
   HEVC (`--video-codec hevc`), and AV1 (`--video-codec av1`, `av01`/`av1C`/`colr`).
   `--video-codec` other combinations typed `invalid_argument`; summary labels
   `mov/prores`, `ogv/theora`, `ivf/vp8|av1`, `mp4/h264|hevc|av1`, `hevc/hevc`.
@@ -1915,7 +1919,9 @@ ninocut codec frames .\clip.flv .\frames-out --audio .\audio.wav --session-id <I
   WAV (including IEEE float/extensible/RF64), AIFF/AIFC, MP3/FLAC/Ogg
   Opus/Vorbis audio is supported in timeline mixing, `timeline audio`,
   `audio analyze`, and `audio effect` (also extended FLAC 32-bit and HE-AAC
-  ADTS/M4A/MP4 files). Video assets also accept `mov`/`ogv`/`ivf`/`hevc`/`h265`.
+  ADTS/M4A/MP4 and ProRes MOV PCM16 audio files). Video assets also accept
+  `mov`/`ogv`/`ivf`/`hevc`/`h265`; `.mov` timeline audio clips decode
+  their optional PCM16 audio track.
 
 ### Timeline audio formats and timeline commands
 

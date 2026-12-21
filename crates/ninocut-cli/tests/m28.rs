@@ -322,9 +322,11 @@ fn m28_render_formats_split_validation_dry_run_and_capabilities() {
     );
 
     // Silent formats reject audio and audio-processing flags with typed errors.
+    // MOV is audio-capable since M35 (optional PCM16 audio), so it is checked
+    // separately in the M35 ProRes audio coverage.
     let tone = root.join("tone.wav");
     write_tone_wav(&tone, 48_000, 2, 4_800);
-    for (index, extension) in ["mov", "ogv", "ivf", "hevc"].into_iter().enumerate() {
+    for (index, extension) in ["ogv", "ivf", "hevc"].into_iter().enumerate() {
         let output_path = root.join(format!("audio-reject-{index}.{extension}"));
         let failure = err(
             &session,
@@ -339,7 +341,7 @@ fn m28_render_formats_split_validation_dry_run_and_capabilities() {
         assert!(message.contains("silent"), "{failure}");
         assert!(!output_path.exists());
     }
-    let normalize_path = root.join("audio-reject-normalize.mov");
+    let normalize_path = root.join("audio-reject-normalize.ogv");
     err(
         &session,
         &[

@@ -83,7 +83,7 @@ rationals; `--width`/`--height` override dimensions (one given keeps aspect).
 | `.mkv` | range or single frame | Matroska: H.264 (default), HEVC, AV1, or VP9 (`--video-codec h264|hevc|av1|vp9`) with optional AAC-LC/HE-AAC v1/Opus/FLAC audio (`--audio-codec auto|aac|heaac|opus|flac`) or silent | `--split` allowed (2-32); audio/audio-effect/normalize/mastering/encoding controls apply; `--audio-bitrate` rejected for FLAC; resolved mapping reported in `encoding` |
 | `.gif` | range or single frame | Animated GIF, loop infinite, silent | Rejects explicit audio/audio-effect/mastering/bitrate/target-lufs flags; `--split` allowed (2-32); alpha threshold 128, quantized palette, <=4096 frames |
 | `.webp` | exactly one frame | Lossless WebP still, silent | Single frame only; rejects audio/audio-effect/normalize/mastering/target-lufs/audio-bitrate; `--split N` fails typed frame-count error |
-| `.mov` | range or single frame | Silent ProRes 422 HQ MOV | Rejects audio/audio-effect/mastering flags; `--split` allowed (2-32); no audio track |
+| `.mov` | range or single frame | ProRes 422 HQ MOV with optional PCM16 audio via `--audio WAV` and `--audio-codec auto|pcm`; silent without audio | `--split` allowed (2-32); audio/audio-effect/normalize/mastering controls apply; `--audio-codec` other than auto/pcm and `--audio-bitrate` rejected typed `invalid_argument`; CLI audio analysis mono/stereo 8000..=192000 Hz |
 | `.ogv` | range or single frame | Silent Ogg Theora | Rejects audio/audio-effect/mastering flags; `--split` allowed (2-32); 8-bit 4:2:0 opaque |
 | `.ivf` | range or single frame | Silent VP8 IVF by default; AV1 with `--video-codec av1` | `--video-codec auto|vp8|av1` (vp8 only for `.ivf`; av1 for `.ivf`/`.webm`/`.mp4`/`.mkv`; other combinations typed `invalid_argument`); rejects audio flags; `--split` allowed |
 | `.hevc` | range or single frame | Silent HEVC Main 8-bit 4:2:0 Annex-B | Rejects audio flags; `--split` allowed (2-32) |
@@ -310,10 +310,12 @@ quantized per frame. WebP render output is lossless still (single frame only),
 while WebM uses native VP9 by default or AV1 with `--video-codec av1`
 (8-bit 4:2:0 Main profile 0, V_AV1 + av1C) with optional 48 kHz Opus; MP4
 supports H.264 by default, HEVC with `--video-codec hevc`, or AV1 with
-`--video-codec av1` (av01 + av1C + colr, optional AAC-LC/HE-AAC). `.mov` is silent ProRes
-422 HQ, `.ogv` silent Ogg Theora, `.ivf` silent VP8/AV1 (VP8 default,
-`--video-codec av1`), and `.hevc` silent HEVC Annex-B. MP3/FLAC/Ogg audio are
-asset/codec formats; MP4/WebM are the only audio render formats.
+`--video-codec av1` (av01 + av1C + colr, optional AAC-LC/HE-AAC). `.mov` is ProRes
+422 HQ with optional PCM16 audio (`--audio WAV --audio-codec auto|pcm`;
+silent without audio), `.ogv` silent Ogg Theora, `.ivf` silent VP8/AV1 (VP8
+default, `--video-codec av1`), and `.hevc` silent HEVC Annex-B. MP3/FLAC/Ogg
+audio are asset/codec formats; MP4/WebM/MKV/MOV are the audio-bearing render
+formats.
 
 **File size expectations**: final-quality native H.264 baseline is
 high-bitrate. A 1080p60 10-second final render can be on the order of
@@ -591,7 +593,9 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
 - `codec vp8|av1|hevc|prores|theora <png-dir> <out>`: `--fps RATE` default
   30; `--quality 1..=100` default 80 (VP8/AV1/HEVC/Theora); ProRes `--profile
   proxy|lt|standard|422|422hq|4444|4444xq` default 422hq (4444 preserves
-  alpha; single video track no audio). `codec hevc` targets `.hevc` Annex-B,
+  alpha); optional `--audio WAV` adds one PCM16 little-endian audio track
+  (`--audio-codec pcm`/`auto` only, `--audio-bitrate` rejected; 1-8 ch,
+  8000..=192000 Hz, no edit lists). `codec hevc` targets `.hevc` Annex-B,
   `.mp4` (`hvc1`/`hvcC` with optional `--audio WAV --audio-codec
   aac|heaac|pcm --audio-bitrate`), or `.ts` MPEG-TS (`codec h264` also targets
   `.ts` and `.flv`; optional `--audio WAV --audio-codec aac|heaac --audio-bitrate`,

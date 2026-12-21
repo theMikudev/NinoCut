@@ -90,10 +90,14 @@ documented in `docs/codecs.md`.
 - HEVC Annex-B (`effectcraft-hevcenc`/`filmcraft-hevc`): Main-profile 8-bit
   4:2:0 opaque, quality 1..=100, odd dimensions restored via
   `NINOCUT-HEVCDIM1` SEI, <=100000 frames/16384 px/2M NALs/1 GiB.
-- ProRes MOV (`filmcraft-prores`): single QuickTime video track (no audio),
+- ProRes MOV (`filmcraft-prores`): QuickTime video track plus optional
+  PCM16 little-endian audio track (`soun`, `sowt` v0 <=65535 Hz or `lpcm` v2
+  <=192000 Hz, 1-8 channels, 8000..=192000 Hz, deterministic, no edit lists),
   profiles Proxy/LT/422/422HQ/4444/4444XQ (`apco/apcs/apcn/apch/ap4h/ap4x`),
   10-bit 4:2:2 opaque or 4:4:4 with alpha for 4444/4444XQ, bounded boxes/
-  entries/frames/bytes.
+  entries/frames/bytes/audio (<=64M audio sample frames/256 MiB PCM);
+  existing `encode_prores_mov`/`decode_prores_mov` remain silent, extended
+  `encode_prores_mov_with_audio`/`decode_prores_mov_with_audio` carry audio.
 - Ogg Theora `.ogv` (`oxideav-theora`, dedicated bounded Ogg muxer, fixed
   serial): 8-bit 4:2:0 opaque, quality 1..=100, keyint 30, 4:2:0 decode only,
   <=100000 frames/16384 px/1 GiB/2M pages.
@@ -144,7 +148,9 @@ documented in `docs/codecs.md`.
   hardware` reports available:false and deterministic software codecs).
 - Alpha for VP8/AV1/HEVC/Ogg Theora/ProRes 422 (opaque; ProRes 4444/4444XQ
   preserve alpha); HEVC beyond Main-profile 8-bit 4:2:0; AV1/VP8 beyond 8-bit
-  4:2:0 IVF; Theora beyond 4:2:0; ProRes MOV tracks with audio.
+  4:2:0 IVF; Theora beyond 4:2:0; ProRes MOV audio beyond PCM16 little-endian
+  (`sowt`/`lpcm` v2), compressed/encrypted audio entries, and multiple
+  video/audio tracks.
 - Vorbis encoding beyond mono/stereo; HE-AAC beyond v1 ADTS mono/stereo;
   MP3 beyond mono/stereo; FLAC beyond 8/16/24-bit 1-8ch 8-192 kHz.
 

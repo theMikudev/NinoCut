@@ -13,7 +13,8 @@
 //! HEVC-in-MP4 ('hvc1'/'hev1' + 'hvcC'), AV1-in-MP4 ('av01' + 'av1C' + optional
 //! 'colr' nclx), H.264/HEVC MPEG-TS with optional
 //! AAC-LC or HE-AAC v1 ADTS audio, H.264/AAC-LC/HE-AAC v1 FLV
-//! (with optional deterministic onMetaData metadata), ProRes MOV, Ogg Theora,
+//! (with optional deterministic onMetaData metadata), ProRes MOV (optional
+//! PCM16 audio), Ogg Theora,
 //! PCM WAV, Ogg Opus mono/stereo and mapping-family-1 multichannel
 //! encode/decode, Ogg Vorbis mono/stereo encode and 1-8 channel decode, Ogg
 //! multi-logical-stream decode, Ogg FLAC mapping version 1.0 mux/demux
@@ -231,7 +232,10 @@ pub use png_codec::{
     encode_png, encode_png16, encode_png_hdr, read_png_sequence, write_png_sequence,
 };
 pub use probe::{probe_path, ContainerFormat};
-pub use prores::{decode_prores_mov, encode_prores_mov, ProResProfile};
+pub use prores::{
+    decode_prores_mov, decode_prores_mov_with_audio, encode_prores_mov,
+    encode_prores_mov_with_audio, ProResProfile,
+};
 pub use psd::{
     MAX_PSD_DIMENSION, MAX_PSD_INPUT_BYTES, MAX_PSD_OUTPUT_BYTES, MAX_PSD_PIXELS, decode_psd,
     encode_psd,
