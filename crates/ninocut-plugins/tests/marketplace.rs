@@ -39,6 +39,7 @@ struct RemoteState {
     assets: BTreeMap<String, Vec<u8>>,
     declared_lengths: BTreeMap<String, u64>,
     downloads: usize,
+    release_padding_bytes: usize,
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -121,6 +122,16 @@ fn start_remote(mut state: RemoteState) -> (common::MockServer, Arc<Mutex<Remote
                             "prerelease": spec.prerelease,
                             "assets": assets
                         }));
+                    }
+                }
+                if state.release_padding_bytes > 0 {
+                    if let Some(first) = items.first_mut() {
+                        if let Some(object) = first.as_object_mut() {
+                            object.insert(
+                                "body".to_string(),
+                                serde_json::Value::String("x".repeat(state.release_padding_bytes)),
+                            );
+                        }
                     }
                 }
                 return common::MockResponse::ok_json(serde_json::to_string(&items).expect("json"));
