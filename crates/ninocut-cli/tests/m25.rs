@@ -741,7 +741,7 @@ fn codec_convert_images_audio_flags_and_no_partial_output() {
                 "codec".to_string(),
                 "convert".to_string(),
                 path_str(&png),
-                path_str(&root.join("unsupported.psd")),
+                path_str(&root.join("unsupported.svg")),
             ],
             "extension",
         ),
@@ -760,7 +760,7 @@ fn codec_convert_images_audio_flags_and_no_partial_output() {
                 && !root.join("bad-quality.jpg").exists()
                 && !root.join("unsupported.gif").exists()
                 && !root.join("mismatch.wav").exists()
-                && !root.join("unsupported.psd").exists()
+                && !root.join("unsupported.svg").exists()
         );
     }
 
@@ -1287,11 +1287,11 @@ fn assets_accept_jpeg_and_ogg_opus_and_validate_cleanly() {
         .collect();
     assert!(invalid_content.is_empty(), "unexpected asset warnings: {invalid_content:?}");
 
-    let bad = root.join("bad.psd");
+    let bad = root.join("bad.svg");
     std::fs::write(&bad, b"BM").unwrap();
     let rejected = err(
         &session,
-        &["asset", "import", &path_str(&bad), "--id", "bad", "--filename", "bad.psd"],
+        &["asset", "import", &path_str(&bad), "--id", "bad", "--filename", "bad.svg"],
         "invalid_argument",
     );
     let message = rejected["error"]["message"].as_str().unwrap();

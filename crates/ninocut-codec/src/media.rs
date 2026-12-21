@@ -26,8 +26,15 @@ pub struct MediaInfo {
     /// (for example PNG IHDR bit depth: 1, 2, 4, 8, or 16).
     pub image_bits_per_channel: Option<u8>,
     /// Image color type when declared by image metadata (for example PNG:
-    /// `grayscale`, `rgb`, `indexed`, `grayscale_alpha`, or `rgba`).
+    /// `grayscale`, `rgb`, `indexed`, `grayscale_alpha`, or `rgba`; PSD:
+    /// `grayscale`, `grayscale_alpha`, `rgb`, `rgba`, `cmyk`, or `cmyk_alpha`).
     pub image_color_type: Option<String>,
+    /// Image color mode when declared by metadata (for example PSD `rgb`,
+    /// `grayscale`, or `cmyk`).
+    pub image_color_mode: Option<String>,
+    /// Image data compression when declared by metadata (for example PSD
+    /// `raw` or `rle`).
+    pub image_compression: Option<String>,
     /// Image channel/component count when declared by metadata (for example
     /// QOI 3 or 4, or Netpbm PBM/PGM 1, PPM 3, and PAM depth).
     pub image_channels: Option<u8>,
@@ -82,6 +89,8 @@ impl MediaInfo {
             has_audio: false,
             image_bits_per_channel: None,
             image_color_type: None,
+            image_color_mode: None,
+            image_compression: None,
             image_channels: None,
             image_colorspace: None,
             image_vk_format: None,
@@ -132,6 +141,7 @@ pub fn probe_media(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
         ContainerFormat::Heif => crate::heif::probe_heif(bytes),
         ContainerFormat::Qoi => crate::qoi::probe_qoi(bytes),
         ContainerFormat::Netpbm => crate::netpbm::probe_netpbm(bytes),
+        ContainerFormat::Psd => crate::psd::probe_psd(bytes),
         ContainerFormat::Avi => crate::avi::probe_avi(bytes),
         ContainerFormat::Mp4 => crate::mp4::probe_mp4(bytes),
         ContainerFormat::MpegTs => crate::mpegts::probe_mpegts(bytes),

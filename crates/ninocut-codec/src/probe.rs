@@ -28,6 +28,7 @@ pub enum ContainerFormat {
     Heif,
     Qoi,
     Netpbm,
+    Psd,
     Avi,
     Mp4,
     MpegTs,
@@ -57,6 +58,8 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
         ContainerFormat::Ktx2
     } else if prefix.starts_with(crate::qoi::QOI_MAGIC) {
         ContainerFormat::Qoi
+    } else if prefix.starts_with(crate::psd::PSD_SIGNATURE) {
+        ContainerFormat::Psd
     } else if prefix.starts_with(&PNG_MAGIC) {
         ContainerFormat::Png
     } else if prefix.len() >= 12
