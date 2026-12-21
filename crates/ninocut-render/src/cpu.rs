@@ -350,9 +350,9 @@ fn raw_content_bounds(layer: &Layer, target_w: u32, target_h: u32) -> LayerBound
 }
 
 /// Local-space bounds that can receive painted content. Image layers clipped
-/// to a rounded rectangle use the intersection of the fitted image bounds and
-/// the clip bounds so bounded effects and scratch regions match the visible
-/// content.
+/// to a rounded or plain rectangle use the intersection of the fitted image
+/// bounds and the clip bounds so bounded effects and scratch regions match the
+/// visible content.
 fn content_local_bounds(layer: &Layer) -> Option<Rect> {
     match &layer.content {
         LayerContent::Image {

@@ -1937,38 +1937,34 @@ fn visit(
                 warn_unsupported_stroke(&material, id, warnings);
                 let layer_bounds = fitted_bounds(local_bounds, image.width(), image.height(), *fit);
                 let rounded = !corner_radii.is_zero();
-                let mut layer = if rounded {
-                    // Native rounded corners clip the image in node-local
-                    // coordinates, so the clip follows rotations and scales
-                    // exactly and never needs an axis-aligned target clip.
+                // Native rounded corners and non-fill fit crops clip the image
+                // in node-local coordinates, so the clip follows arbitrary
+                // affine rotations/scales exactly on CPU and GPU instead of an
+                // axis-aligned target-space approximation. Non-fill fit crops
+                // use a plain rect clip (zero radii) to the node box.
+                let clipped = rounded || *fit != ImageFit::Fill;
+                let layer = if clipped {
                     Layer::rounded_image(
                         id.clone(),
                         layer_bounds,
                         std::sync::Arc::clone(image),
                         RoundedRectClip {
                             bounds: local_bounds,
-                            corner_radii: RenderCornerRadii {
-                                top_left: corner_radii.top_left,
-                                top_right: corner_radii.top_right,
-                                bottom_right: corner_radii.bottom_right,
-                                bottom_left: corner_radii.bottom_left,
+                            corner_radii: if rounded {
+                                RenderCornerRadii {
+                                    top_left: corner_radii.top_left,
+                                    top_right: corner_radii.top_right,
+                                    bottom_right: corner_radii.bottom_right,
+                                    bottom_left: corner_radii.bottom_left,
+                                }
+                            } else {
+                                RenderCornerRadii::uniform(0.0)
                             },
                         },
                     )
                 } else {
                     Layer::image(id.clone(), layer_bounds, std::sync::Arc::clone(image))
                 };
-                if !rounded && *fit != ImageFit::Fill {
-                    layer = layer.with_clip(world.transform_rect(local_bounds));
-                    if world.m12.abs() > 1.0e-4 || world.m21.abs() > 1.0e-4 {
-                        warning(
-                            warnings,
-                            id,
-                            "clip_approximated",
-                            "axis-aligned image clipping is approximate for rotated nodes",
-                        );
-                    }
-                }
                 let effects = layer_effects(&animated_effects, id, warnings);
                 push_layers(
                     display,
@@ -2052,17 +2048,18 @@ fn visit(
                 Some(frame) => {
                     let layer_bounds =
                         fitted_bounds(local_bounds, frame.width(), frame.height(), fit);
-                    let mut layer =
-                        Layer::image(id.clone(), layer_bounds, std::sync::Arc::clone(frame));
-                    layer = layer.with_clip(world.transform_rect(local_bounds));
-                    if world.m12.abs() > 1.0e-4 || world.m21.abs() > 1.0e-4 {
-                        warning(
-                            warnings,
-                            id,
-                            "clip_approximated",
-                            "axis-aligned video clipping is approximate for rotated nodes",
-                        );
-                    }
+                    // Cover-fit video is clipped to the node box in node-local
+                    // coordinates, matching the exact rotation/scale-aware
+                    // rounded-image clip path with zero radii.
+                    let layer = Layer::rounded_image(
+                        id.clone(),
+                        layer_bounds,
+                        std::sync::Arc::clone(frame),
+                        RoundedRectClip {
+                            bounds: local_bounds,
+                            corner_radii: RenderCornerRadii::uniform(0.0),
+                        },
+                    );
                     let effects = layer_effects(&animated_effects, id, warnings);
                     push_layers(
                         display,

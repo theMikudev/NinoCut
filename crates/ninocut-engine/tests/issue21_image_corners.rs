@@ -189,18 +189,35 @@ fn rotated_group_rounded_image_clips_natively_without_clip_approximated() {
         );
     }
 
-    // Zero-radius default preserves the existing axis-aligned approximation
-    // and its warning for rotated cover images.
-    let (legacy_scene, _) = rotated_group_scene(CornerRadii::uniform(0.0));
-    let legacy = cpu
-        .render(&legacy_scene, &assets, 0, rate(), RenderOptions::default())
+    // Zero-radius rotated cover images use the same exact node-local rect
+    // clip and no longer emit clip_approximated; content inside the fitted
+    // cover image but outside the rotated node box stays transparent.
+    let (unrounded_scene, _) = rotated_group_scene(CornerRadii::uniform(0.0));
+    let unrounded = cpu
+        .render(&unrounded_scene, &assets, 0, rate(), RenderOptions::default())
         .unwrap();
     assert!(
-        legacy
+        !unrounded
             .warnings
             .iter()
             .any(|warning| warning.code == "clip_approximated"),
-        "zero-radius rotated cover image must retain clip_approximated"
+        "zero-radius rotated cover image must not emit clip_approximated: {:?}",
+        unrounded.warnings
+    );
+    assert!(
+        unrounded.warnings.is_empty(),
+        "zero-radius rotated cover image must not emit warnings: {:?}",
+        unrounded.warnings
+    );
+    let outside_clip = rotated_point(Vec2::new(-20.0, 0.0));
+    assert_alpha_near(&unrounded.frame, 60, 60, 255, 8, "CPU rotated center");
+    assert_alpha_near(
+        &unrounded.frame,
+        outside_clip.x.floor() as u32,
+        outside_clip.y.floor() as u32,
+        0,
+        8,
+        "CPU rotated cover clip edge outside node box",
     );
 
     let Some(gpu) = gpu_renderer() else {
