@@ -552,6 +552,6 @@ fn m31_render_heaac_mp4_and_capabilities() {
     assert_eq!(flag(render, "audio-codec")["default"], "auto");
     assert_eq!(
         flag(render, "audio-codec")["possible_values"],
-        json!(["auto", "aac", "heaac", "opus", "flac"])
+        json!(["auto", "aac", "heaac", "pcm", "opus", "flac"])
     );
 }
