@@ -419,8 +419,10 @@ with deterministic IDs (inspect `animation clip list [NODE]` or
   all four radii, without needing a rect mask or `clip_approximated`. It
   clips image content only: no border, background fill, or feather (image
   strokes remain unsupported; use a mask for feather or non-rect shapes).
-  Rotated non-`fill` image nodes with zero radii still emit
-  `clip_approximated` (`fit: fill` avoids the fit clip when aspect allows).
+  Non-`fill` image nodes and video nodes without radii clip to the node box
+  with an exact local rect clip on CPU/GPU, including rotated/scaled nodes
+  and groups, and do not emit `clip_approximated` (`fit: fill` avoids the
+  fit clip when aspect allows).
 - **No 2D shape/text warp, deformation, or path-command morphing:** path
   `commands` and shapes are static geometry; text supports typed style/size
   and affine `transform.*` only. There is no morph between path command sets

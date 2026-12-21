@@ -193,7 +193,7 @@ impl CornerRadii {
 /// Both renderers clip painted image content to this shape in the same local
 /// space used for image sampling, so the clip follows the layer's full affine
 /// (including rotation and scale) instead of an axis-aligned target-space
-/// approximation.
+/// approximation. All-zero corner radii form an exact plain rectangle clip.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RoundedRectClip {
     pub bounds: Rect,
@@ -823,7 +823,8 @@ pub enum LayerContent {
     /// Ellipse inscribed in `bounds`.
     Ellipse { fill: Color },
     /// Image sampled across `bounds`, optionally clipped to a rounded
-    /// rectangle in layer-local coordinates.
+    /// rectangle (or plain rectangle when all radii are zero) in layer-local
+    /// coordinates.
     Image {
         frame: Arc<Frame>,
         clip: Option<RoundedRectClip>,
@@ -926,8 +927,8 @@ impl Layer {
         }
     }
 
-    /// An image layer clipped to a rounded rectangle in layer-local
-    /// coordinates.
+    /// An image layer clipped to a rounded rectangle (or plain rectangle when
+    /// all radii are zero) in layer-local coordinates.
     #[must_use]
     pub fn rounded_image(
         id: NodeId,
