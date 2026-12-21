@@ -22,6 +22,42 @@ const KTX2_MAGIC: [u8; 12] = [
     0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A,
 ];
 
+fn skip_ascii_ws(mut bytes: &[u8]) -> &[u8] {
+    while let Some((first, rest)) = bytes.split_first() {
+        if first.is_ascii_whitespace() {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    bytes
+}
+
+fn looks_like_xbm_prefix(prefix: &[u8]) -> bool {
+    let rest = skip_ascii_ws(prefix);
+    let Some(rest) = rest.strip_prefix(b"#") else {
+        return false;
+    };
+    let rest = skip_ascii_ws(rest);
+    rest.starts_with(b"define")
+}
+
+fn looks_like_xpm_prefix(prefix: &[u8]) -> bool {
+    if prefix.windows(9).any(|window| window == b"/* XPM */") {
+        return true;
+    }
+    let rest = skip_ascii_ws(prefix);
+    let Some(rest) = rest.strip_prefix(b"static") else {
+        return false;
+    };
+    let rest = skip_ascii_ws(rest);
+    let rest = match rest.strip_prefix(b"const") {
+        Some(after) => skip_ascii_ws(after),
+        None => rest,
+    };
+    rest.starts_with(b"char")
+}
+
 /// Decoded animated image with per-frame display timing and loop semantics.
 ///
 /// `frames` and `delays_ms` must be non-empty, have the same length, and all
@@ -304,7 +340,7 @@ impl AssetMap {
     ///
     /// PNG files use the bounded native codec PNG decoder (normalizing every
     /// PNG bit depth, including 16-bit gray/GA/RGB/RGBA, to RGBA8 for normal
-    /// compositing; 16-bit samples take the high byte), JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF,
+    /// compositing; 16-bit samples take the high byte), JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, TIFF,
     /// OpenEXR/, Radiance HDR, ICNS, AVIF, HEIC/HEIF, QOI, Netpbm
     /// (pnm/ppm/pgm/pbm/pam), and PSD (flattened composite) are still images,
     /// and GIF and
@@ -361,6 +397,17 @@ impl AssetMap {
             && prefix[1] == 0
             && prefix[2] == 1
             && prefix[3] == 0;
+        let cur_magic = prefix.len() >= 6
+            && prefix[0] == 0
+            && prefix[1] == 0
+            && prefix[2] == 2
+            && prefix[3] == 0
+            && {
+                let count = u16::from_le_bytes([prefix[4], prefix[5]]);
+                (1..=256).contains(&count)
+            };
+        let xbm_magic = looks_like_xbm_prefix(prefix);
+        let xpm_magic = looks_like_xpm_prefix(prefix);
         let tiff_magic = prefix.len() >= 4
             && (prefix.starts_with(&[0x49, 0x49, 0x2A, 0x00])
                 || prefix.starts_with(&[0x4D, 0x4D, 0x00, 0x2A])
@@ -425,7 +472,7 @@ impl AssetMap {
                 && !webp_magic
                 && !jpeg_magic
                 && !bmp_magic
-                && !ico_magic
+                && !ico_magic && !cur_magic && !xbm_magic && !xpm_magic
                 && !dds_magic
                 && !ktx2_magic
                 && !tiff_magic
@@ -443,7 +490,7 @@ impl AssetMap {
                 && !webp_magic
                 && !jpeg_magic
                 && !bmp_magic
-                && !ico_magic
+                && !ico_magic && !cur_magic && !xbm_magic && !xpm_magic
                 && !ktx2_magic
                 && !tiff_magic
                 && !exr_magic
@@ -466,7 +513,7 @@ impl AssetMap {
                 && !webp_magic
                 && !jpeg_magic
                 && !bmp_magic
-                && !ico_magic
+                && !ico_magic && !cur_magic && !xbm_magic && !xpm_magic
                 && !dds_magic
                 && !tiff_magic
                 && !exr_magic
@@ -488,7 +535,7 @@ impl AssetMap {
                 && !webp_magic
                 && !jpeg_magic
                 && !bmp_magic
-                && !ico_magic
+                && !ico_magic && !cur_magic && !xbm_magic && !xpm_magic
                 && !tiff_magic
                 && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic && !qoi_magic && !netpbm_magic && !psd_magic
                 && extension == "gif")
@@ -516,7 +563,7 @@ impl AssetMap {
                 && !gif_magic
                 && !jpeg_magic
                 && !bmp_magic
-                && !ico_magic
+                && !ico_magic && !cur_magic && !xbm_magic && !xpm_magic
                 && !tiff_magic
                 && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic && !qoi_magic && !netpbm_magic && !psd_magic
                 && extension == "webp")
@@ -548,7 +595,7 @@ impl AssetMap {
                 && !gif_magic
                 && !webp_magic
                 && !bmp_magic
-                && !ico_magic
+                && !ico_magic && !cur_magic && !xbm_magic && !xpm_magic
                 && !tiff_magic
                 && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic && !qoi_magic && !netpbm_magic && !psd_magic
                 && matches!(extension.as_str(), "jpg" | "jpeg"))
@@ -563,7 +610,7 @@ impl AssetMap {
                 && !gif_magic
                 && !webp_magic
                 && !jpeg_magic
-                && !ico_magic
+                && !ico_magic && !cur_magic && !xbm_magic && !xpm_magic
                 && !tiff_magic
                 && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic && !qoi_magic && !netpbm_magic && !psd_magic
                 && extension == "bmp")
@@ -581,6 +628,7 @@ impl AssetMap {
                 && !bmp_magic
                 && !tiff_magic
                 && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic && !qoi_magic && !netpbm_magic && !psd_magic
+                && !cur_magic && !xbm_magic && !xpm_magic
                 && extension == "ico")
         {
             let bytes = read_image_bytes_bounded(path)?;
@@ -593,7 +641,7 @@ impl AssetMap {
             && !webp_magic
             && !jpeg_magic
             && !bmp_magic
-            && !ico_magic
+            && !ico_magic && !cur_magic && !xbm_magic && !xpm_magic
             && !tiff_magic
             && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic && !qoi_magic && !netpbm_magic && !psd_magic
             && extension == "tga"
@@ -609,7 +657,7 @@ impl AssetMap {
                 && !webp_magic
                 && !jpeg_magic
                 && !bmp_magic
-                && !ico_magic
+                && !ico_magic && !cur_magic && !xbm_magic && !xpm_magic
                 && !exr_magic && !hdr_magic && !icns_magic && !avif_magic && !heif_magic && !qoi_magic && !netpbm_magic && !psd_magic
                 && matches!(extension.as_str(), "tif" | "tiff"))
         {
@@ -624,7 +672,7 @@ impl AssetMap {
                 && !webp_magic
                 && !jpeg_magic
                 && !bmp_magic
-                && !ico_magic
+                && !ico_magic && !cur_magic && !xbm_magic && !xpm_magic
                 && !tiff_magic
                 && !hdr_magic
                 && !icns_magic
@@ -645,7 +693,7 @@ impl AssetMap {
                 && !webp_magic
                 && !jpeg_magic
                 && !bmp_magic
-                && !ico_magic
+                && !ico_magic && !cur_magic && !xbm_magic && !xpm_magic
                 && !tiff_magic
                 && !exr_magic
                 && !icns_magic
@@ -666,7 +714,7 @@ impl AssetMap {
                 && !webp_magic
                 && !jpeg_magic
                 && !bmp_magic
-                && !ico_magic
+                && !ico_magic && !cur_magic && !xbm_magic && !xpm_magic
                 && !tiff_magic
                 && !exr_magic
                 && !hdr_magic
@@ -687,7 +735,7 @@ impl AssetMap {
                 && !webp_magic
                 && !jpeg_magic
                 && !bmp_magic
-                && !ico_magic
+                && !ico_magic && !cur_magic && !xbm_magic && !xpm_magic
                 && !tiff_magic
                 && !exr_magic
                 && !hdr_magic
@@ -708,7 +756,7 @@ impl AssetMap {
                 && !webp_magic
                 && !jpeg_magic
                 && !bmp_magic
-                && !ico_magic
+                && !ico_magic && !cur_magic && !xbm_magic && !xpm_magic
                 && !tiff_magic
                 && !exr_magic
                 && !hdr_magic
@@ -729,7 +777,7 @@ impl AssetMap {
                 && !webp_magic
                 && !jpeg_magic
                 && !bmp_magic
-                && !ico_magic
+                && !ico_magic && !cur_magic && !xbm_magic && !xpm_magic
                 && !dds_magic
                 && !ktx2_magic
                 && !tiff_magic
@@ -752,7 +800,7 @@ impl AssetMap {
                 && !webp_magic
                 && !jpeg_magic
                 && !bmp_magic
-                && !ico_magic
+                && !ico_magic && !cur_magic && !xbm_magic && !xpm_magic
                 && !dds_magic
                 && !ktx2_magic
                 && !tiff_magic
@@ -776,7 +824,7 @@ impl AssetMap {
                 && !webp_magic
                 && !jpeg_magic
                 && !bmp_magic
-                && !ico_magic
+                && !ico_magic && !cur_magic && !xbm_magic && !xpm_magic
                 && !dds_magic
                 && !ktx2_magic
                 && !tiff_magic
@@ -794,9 +842,90 @@ impl AssetMap {
                 EngineError::invalid(format!("decode PSD image {}: {error}", path.display()))
             })?;
             codec_frame_to_render(decoded, "PSD", path)?
+        } else if cur_magic
+            || (!png_magic
+                && !gif_magic
+                && !webp_magic
+                && !jpeg_magic
+                && !bmp_magic
+                && !ico_magic
+                && !dds_magic
+                && !ktx2_magic
+                && !tiff_magic
+                && !exr_magic
+                && !hdr_magic
+                && !icns_magic
+                && !avif_magic
+                && !heif_magic
+                && !qoi_magic
+                && !netpbm_magic
+                && !psd_magic
+                && !xbm_magic
+                && !xpm_magic
+                && extension == "cur")
+        {
+            let bytes = read_image_bytes_bounded(path)?;
+            let decoded = ninocut_codec::decode_cur(&bytes).map_err(|error| {
+                EngineError::invalid(format!("decode CUR image {}: {error}", path.display()))
+            })?;
+            codec_frame_to_render(decoded, "CUR", path)?
+        } else if xbm_magic
+            || (!png_magic
+                && !gif_magic
+                && !webp_magic
+                && !jpeg_magic
+                && !bmp_magic
+                && !ico_magic
+                && !dds_magic
+                && !ktx2_magic
+                && !tiff_magic
+                && !exr_magic
+                && !hdr_magic
+                && !icns_magic
+                && !avif_magic
+                && !heif_magic
+                && !qoi_magic
+                && !netpbm_magic
+                && !psd_magic
+                && !cur_magic
+                && !xpm_magic
+                && extension == "xbm")
+        {
+            let bytes = read_image_bytes_bounded(path)?;
+            let decoded = ninocut_codec::decode_xbm(&bytes).map_err(|error| {
+                EngineError::invalid(format!("decode XBM image {}: {error}", path.display()))
+            })?;
+            codec_frame_to_render(decoded, "XBM", path)?
+        } else if xpm_magic
+            || (!png_magic
+                && !gif_magic
+                && !webp_magic
+                && !jpeg_magic
+                && !bmp_magic
+                && !ico_magic
+                && !dds_magic
+                && !ktx2_magic
+                && !tiff_magic
+                && !exr_magic
+                && !hdr_magic
+                && !icns_magic
+                && !avif_magic
+                && !heif_magic
+                && !qoi_magic
+                && !netpbm_magic
+                && !psd_magic
+                && !cur_magic
+                && !xbm_magic
+                && extension == "xpm")
+        {
+            let bytes = read_image_bytes_bounded(path)?;
+            let decoded = ninocut_codec::decode_xpm(&bytes).map_err(|error| {
+                EngineError::invalid(format!("decode XPM image {}: {error}", path.display()))
+            })?;
+            codec_frame_to_render(decoded, "XPM", path)?
         } else {
             return Err(EngineError::invalid(format!(
-                "unsupported image asset format {}; expected PNG, GIF, WebP, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, HDR, ICNS, AVIF, HEIC/HEIF, QOI, Netpbm (PNM/PPM/PGM/PBM/PAM), or PSD",
+                "unsupported image asset format {}; expected PNG, GIF, WebP, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, TIFF, OpenEXR, HDR, ICNS, AVIF, HEIC/HEIF, QOI, Netpbm (PNM/PPM/PGM/PBM/PAM), or PSD",
                 path.display()
             )));
         };

@@ -643,9 +643,9 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
 - `codec gif <input-dir> <output.gif> [--fps RATE default 30] [--once]`:
   PNG sequence -> animated GIF (default infinite loop; `--once` plays once;
   alpha threshold 128, quantized palette).
-- `codec convert <in> <out> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis|flac] [--bit-depth 8|16]`:
-  `--bit-depth 16` applies only to `.png` targets and writes deterministic 16-bit RGBA PNG (16-bit PNG inputs preserved exactly via decode_png16/encode_png16, 8-bit sRGB inputs upsampled v*257, EXR/HDR linear inputs clamped [0,1] + sRGB OETF with highlights clipped; payload `bits_per_channel`); default/`8` normalizes to RGBA8 (16-bit PNG takes high byte). Image inputs PNG/JPEG/WebP/GIF (first frame)/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR (.hdr/.pic)/ICNS/AVIF/HEIC/HEIF/QOI/Netpbm (P1-P7)/PSD (composite) -> PNG/JPEG/WebP/
-  BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR (`.hdr`/`.pic`)/ICNS (`.icns`)/AVIF (`.avif`, quality 1..=100 default 80)/HEIF/HEIC (`.heic`/`.heif`, quality 1..=100 default 80, opaque frames only; alpha/sequences/grid/10-bit/HDR typed unsupported)/QOI (`.qoi`, deterministic lossless colorspace-0, channels 3 opaque/4 preserving straight alpha)/Netpbm (`.ppm`/`.pnm`, deterministic PPM P6 RGB8 dropping alpha; MAXVAL >255/16-bit and unknown PAM tuples typed unsupported)/PSD (`.psd`, deterministic minimal PSD v1 RGB8/RGBA8 Raw preserving straight alpha, lossless RGBA8 roundtrip; PSB v2/bitmap/indexed/duotone/Lab/multichannel/ZIP typed unsupported; flattened composite only);
+- `codec convert <in> <out> [--quality 1..=100] [--bitrate KBPS] [--codec opus|vorbis|flac] [--bit-depth 8|16] [--hotspot x,y]`: (`--hotspot` only `.cur` targets; decimal x,y validated inside the image, default 0,0)
+  `--bit-depth 16` applies only to `.png` targets and writes deterministic 16-bit RGBA PNG (16-bit PNG inputs preserved exactly via decode_png16/encode_png16, 8-bit sRGB inputs upsampled v*257, EXR/HDR linear inputs clamped [0,1] + sRGB OETF with highlights clipped; payload `bits_per_channel`); default/`8` normalizes to RGBA8 (16-bit PNG takes high byte). Image inputs PNG/JPEG/WebP/GIF (first frame)/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/TIFF/OpenEXR/HDR (.hdr/.pic)/ICNS/AVIF/HEIC/HEIF/QOI/Netpbm (P1-P7)/PSD (composite) -> PNG/JPEG/WebP/
+  BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/TIFF/OpenEXR/HDR (`.hdr`/`.pic`)/ICNS (`.icns`)/AVIF (`.avif`, quality 1..=100 default 80)/HEIF/HEIC (`.heic`/`.heif`, quality 1..=100 default 80, opaque frames only; alpha/sequences/grid/10-bit/HDR typed unsupported)/QOI (`.qoi`, deterministic lossless colorspace-0, channels 3 opaque/4 preserving straight alpha)/Netpbm (`.ppm`/`.pnm`, deterministic PPM P6 RGB8 dropping alpha; MAXVAL >255/16-bit and unknown PAM tuples typed unsupported)/CUR (`.cur`, deterministic PNG-compressed RGBA8 sides 1..=256, `--hotspot x,y` default 0,0 validated inside image; probe cur)/XBM (`.xbm`, strict ASCII 1-bit: 1 opaque black, 0 transparent; deterministic encode alpha>=128 -> 1, RGB discarded; probe bits 1/blackandwhite_alpha/channels 1)/XPM (`.xpm`, strict XPM3 #RGB/#RRGGBB/#RRGGBBAA/None/background, keys c/m/s/g/g4, 1..=4 char symbols, <=65,536 colors; XPMEXT/named colors/other hex lengths typed unsupported; lossless #rrggbb/#rrggbbaa encode; probe bits 8/rgba/channels 4)/PSD (`.psd`, deterministic minimal PSD v1 RGB8/RGBA8 Raw preserving straight alpha, lossless RGBA8 roundtrip; PSB v2/bitmap/indexed/duotone/Lab/multichannel/ZIP typed unsupported; flattened composite only);
   audio inputs WAV/MP3/FLAC (including extended)/AIFF/AIFC/Ogg Opus/Vorbis/FLAC/
   HE-AAC ADTS/M4A/MP4 (including FLAC-in-MP4/M4A) -> WAV/MP3/FLAC/AIFF/AIFC/Ogg (Opus, Vorbis, or FLAC via
   `--codec`; FLAC `.ogg`/`.oga`)/HE-AAC `.aac`/`.m4a` (plain `.m4a` stays HE-AAC)/audio-only FLAC-in-MP4 `.m4a`/`.mp4` (`--codec flac`; `.mp4` requires it). AIFF/AIFC PCM supports 8/16/24/32-bit
@@ -665,9 +665,13 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   TGA decodes uncompressed/RLE
   true-color 24/32-bit, 8-bit grayscale, and 8-bit color-mapped with all four
   origins and encodes deterministic 24-bit (opaque) or 32-bit BGRA (alpha)
-  TGA; ICO decodes type-1 multi-entry PNG/BMP-DIB icons (largest area, highest
-  depth, lowest index) and encodes single PNG-compressed 32-bit RGBA8 1..=256
-  px (CUR unsupported). TIFF decodes first-page
+  TGA; ICO decodes type-1 multi-entry PNG/BMP-DIB icons and CUR decodes type-2
+  cursors with the same payload validation/selection (entry hotspots validated
+  inside bounds and ignored for rendering; encode stores `--hotspot x,y`
+  validated inside the image default 0,0; probe cur; valid type-2 TGA remains
+  tga); XBM/XPM decode the documented strict ASCII subsets; ICO encodes single
+  PNG-compressed 32-bit RGBA8 1..=256 px; CUR encodes the same PNG entry with
+  hotspot. TIFF decodes first-page
   8-bit grayscale/RGB/RGBA (uncompressed/Deflate/LZW) and encodes deterministic
   uncompressed RGBA8; OpenEXR decodes single-part scanline/single-level tiled
   half/float RGB(A) or Y (uncompressed/RLE/ZIP1/ZIP16/PIZ) to linear HDR RGBA
@@ -681,14 +685,15 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   single PNG-bearing entry for square sides 16..=1024 (alpha preserved). Defaults: JPEG 85, Ogg 80, MP3 192,
   HE-AAC 96. `--quality` only JPEG/Ogg; `--bitrate` only MP3/HE-AAC `.aac`/`.m4a`;
   `--codec` only Ogg (`opus`/`vorbis`/`flac`) and FLAC-in-MP4 (`.m4a`/`.mp4` with `flac`); inapplicable flags fail typed; payload labels include
-  `aac-he`, `aiff`, `aifc`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `tiff`, `exr`, `hdr`, `icns`, `ogg-vorbis`, `ogg-opus`, `ogg-flac`, `flac-m4a`/`flac-mp4`.
-- `codec probe` recognizes PNG/PNG-sequence/GIF/WebP/JPEG/BMP/DDS/KTX2/TGA/ICO/TIFF/EXR/HDR/ICNS/AVIF/HEIF/QOI/Netpbm/PSD/WAV/AVI/MP4/MP3/
+  `aac-he`, `aiff`, `aifc`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `cur`, `xbm`, `xpm`, `tiff`, `exr`, `hdr`, `icns`, `ogg-vorbis`, `ogg-opus`, `ogg-flac`, `flac-m4a`/`flac-mp4`.
+- `codec probe` recognizes PNG/PNG-sequence/GIF/WebP/JPEG/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/TIFF/EXR/HDR/ICNS/AVIF/HEIF/QOI/Netpbm/PSD/WAV/AVI/MP4/MP3/
   FLAC/AAC-ADTS/Ogg/Ogg Theora/WebM/Matroska/IVF-VP8/IVF-AV1/HEVC/ProRes and
   adds `info` (container, dimensions, frame rate/count, duration,
   has_video/has_audio, PNG additive `image_bits_per_channel`/`image_color_type`,
   DDS additive `video_bits_per_pixel`/`video_pixel_format`, KTX2 additive
-  `image_vk_format`/`image_type_size`/`image_mip_levels`, QOI/Netpbm/PSD additive
-  `image_channels` plus QOI `image_colorspace` (`srgb`/`linear`), Netpbm
+  `image_vk_format`/`image_type_size`/`image_mip_levels`, QOI/Netpbm/PSD/XBM/XPM
+  additive `image_channels`, XBM bits 1 + `blackandwhite_alpha`, XPM bits 8 +
+  `rgba`, plus QOI `image_colorspace` (`srgb`/`linear`), Netpbm
   `image_color_type` (`blackandwhite`/`grayscale`/`rgb`/
   `blackandwhite_alpha`/`grayscale_alpha`/`rgba`), and PSD `image_color_type`
   (`rgb`/`rgba`/`grayscale`/`grayscale_alpha`/`cmyk`/`cmyk_alpha`),
@@ -699,7 +704,7 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   PNG 16-bit APIs (`decode_png16`/`encode_png16` raw sRGB RGBA16, `decode_png_hdr`/`encode_png_hdr` linear HdrFrame via sRGB EOTF/OETF with clamp [0,1]) accept 16-bit gray/GA/RGB/RGBA interlaced or not; 1/2/4/8-bit/indexed unsupported there; bounds 256 MiB/16,384 side/64 Mi pixels/64 MiB png intermediate, HdrFrame output <=256 MiB (<=16,777,216 px).
   `codec frames` decodes all new video containers
   (including HEVC `hvc1` MP4 + PCM16/AAC-LC/HE-AAC v1 audio), animated
-  GIF/WebP (all frames), JPEG/PNG (16-bit PNG normalized to RGBA8)/BMP/DDS/KTX2/TGA/ICO/TIFF/OpenEXR/HDR/ICNS/QOI/Netpbm/PSD, AVI/MP4/WebM to numbered PNGs;
+  GIF/WebP (all frames), JPEG/PNG (16-bit PNG normalized to RGBA8)/BMP/DDS/KTX2/TGA/ICO/CUR/XBM/XPM/TIFF/OpenEXR/HDR/ICNS/QOI/Netpbm/PSD, AVI/MP4/WebM to numbered PNGs;
   `--audio WAV` only for containers with audio (MP4/AVI/WebM/Matroska);
   silent/new video and audio-only Ogg reject `--audio` typed. `codec frames`
   reads inputs up to 2 GiB fully into memory and retains all decoded frames as
@@ -709,7 +714,7 @@ ninocut codec frames .\out.ogv .\frames-out --session-id <ID> --json
   with `decoded ... exceeds the native size budget`). Budget RAM for decoded
   frames plus input and PNG output buffers; see `docs/codecs.md`.
 - Asset extensions accepted by import/relink/validate: `png` (including 16-bit PNGs normalized to RGBA8 for compositing by the bounded codec decoder), `gif`, `webp`,
-  `jpg`, `jpeg`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `heic`, `heif`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `ts`, `flv`, `wav`, `mp3`,
+  `jpg`, `jpeg`, `bmp`, `dds`, `ktx2`, `tga`, `ico`, `cur`, `xbm`, `xpm`, `tif`, `tiff`, `exr`, `hdr`, `pic`, `icns`, `avif`, `heic`, `heif`, `glb`, `gltf`, `mp4`, `webm`, `avi`, `ts`, `flv`, `wav`, `mp3`,
   `flac`, `aiff`, `aif`, `aifc`, `caf`, `ogg`, `oga`, `opus`, `m4a`. Multi-frame GIF/WebP assets store all frames/delays/loop
   metadata and animate on image nodes at the playhead and timeline image
   clips at source time; finite loops hold the last frame; cache hash includes

@@ -1094,6 +1094,15 @@ fn decode_native_frames(path: &Path) -> Result<Vec<ninocut_render::Frame>, Strin
         ninocut_codec::ContainerFormat::Ico => {
             vec![ninocut_codec::decode_ico(&bytes).map_err(|error| error.to_string())?]
         }
+        ninocut_codec::ContainerFormat::Cur => {
+            vec![ninocut_codec::decode_cur(&bytes).map_err(|error| error.to_string())?]
+        }
+        ninocut_codec::ContainerFormat::Xbm => {
+            vec![ninocut_codec::decode_xbm(&bytes).map_err(|error| error.to_string())?]
+        }
+        ninocut_codec::ContainerFormat::Xpm => {
+            vec![ninocut_codec::decode_xpm(&bytes).map_err(|error| error.to_string())?]
+        }
         ninocut_codec::ContainerFormat::Tiff => {
             vec![ninocut_codec::decode_tiff(&bytes).map_err(|error| error.to_string())?]
         }
@@ -1147,7 +1156,7 @@ fn decode_native_frames(path: &Path) -> Result<Vec<ninocut_render::Frame>, Strin
         }
         _ => {
             return Err(
-                "unsupported video container; native decoding supports MP4, MPEG-TS, FLV, AVI, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, HDR, ICNS, AVIF, HEIC/HEIF, QOI, Netpbm, PSD, GIF, and WebP"
+                "unsupported video container; native decoding supports MP4, MPEG-TS, FLV, AVI, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, TIFF, OpenEXR, HDR, ICNS, AVIF, HEIC/HEIF, QOI, Netpbm, PSD, GIF, and WebP"
                     .to_string(),
             );
         }
@@ -2434,8 +2443,38 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "extensions": ["ico"],
                 "encode": true,
                 "decode": true,
-                "notes": "ICO (type 1) decode: multi-entry files whose entries contain embedded PNG streams or uncompressed BITMAPINFOHEADER DIBs (1/4/8-bit palette, 24-bit BGR, 32-bit BGRA with optional AND mask); every directory entry is structurally validated, then one entry is selected deterministically by largest pixel area, highest actual bit depth (PNG counts as 32-bit RGBA8, DIB uses biBitCount), then lowest directory index. 32-bit DIBs with any non-zero alpha byte use the alpha channel; all-zero alpha falls back to the AND mask when present, otherwise opaque; non-32-bit DIBs combine palette/BGR color with AND-mask transparency. Encode writes a deterministic single-entry PNG-compressed 32-bit RGBA8 ICO for frames with both sides 1..=256, preserving alpha exactly. CUR (type 2) icons and unsupported DIB depths/compression/header sizes return typed unsupported errors. Supported by codec probe/convert/frames, engine still-image assets, and effect image inputs; not a render output extension or animated format.",
+                "notes": "ICO (type 1) decode: multi-entry files whose entries contain embedded PNG streams or uncompressed BITMAPINFOHEADER DIBs (1/4/8-bit palette, 24-bit BGR, 32-bit BGRA with optional AND mask); every directory entry is structurally validated, then one entry is selected deterministically by largest pixel area, highest actual bit depth (PNG counts as 32-bit RGBA8, DIB uses biBitCount), then lowest directory index. 32-bit DIBs with any non-zero alpha byte use the alpha channel; all-zero alpha falls back to the AND mask when present, otherwise opaque; non-32-bit DIBs combine palette/BGR color with AND-mask transparency. Encode writes a deterministic single-entry PNG-compressed 32-bit RGBA8 ICO for frames with both sides 1..=256, preserving alpha exactly. Unsupported DIB depths/compression/header sizes and unknown container types return typed unsupported errors; CUR (type 2) shares this parser and has its own cur capability entry. Supported by codec probe/convert/frames, engine still-image assets, and effect image inputs; not a render output extension or animated format.",
                 "limits": {"max_side": 256, "max_entries": 256, "max_input_bytes": 268435456, "max_output_bytes": 268435456}
+            },
+            {
+                "name": "cur",
+                "container_format": "cur",
+                "kind": "image",
+                "extensions": ["cur"],
+                "encode": true,
+                "decode": true,
+                "notes": "Pure-Rust CUR (Windows cursor, ICONDIR type 2) decode/encode sharing the ICO parser: multi-entry embedded PNG or uncompressed BITMAPINFOHEADER DIB payloads (1/4/8/24/32-bit, optional AND mask), directory entry hotspot x/y validated inside each entry image and ignored for entry selection/rendering (not exposed in probe), deterministic selection largest pixel area then highest depth (PNG=32) then lowest index; encode writes a deterministic single-entry PNG-compressed RGBA8 cursor for sides 1..=256 with hotspot x,y validated inside the image (CLI --hotspot x,y, default 0,0). Malformed/truncated input and out-of-range hotspots return typed decode/invalid_argument errors; unknown container types, unsupported DIBs, and limits return typed unsupported. Probe reports container/format/video_codec cur. Supported by codec probe/convert/frames, engine still-image assets (.cur, kind image_cur), and capabilities; not a render output extension or animated format.",
+                "limits": {"max_side": 256, "max_entries": 256, "max_input_bytes": 268435456, "max_output_bytes": 268435456}
+            },
+            {
+                "name": "xbm",
+                "container_format": "xbm",
+                "kind": "image",
+                "extensions": ["xbm"],
+                "encode": true,
+                "decode": true,
+                "notes": "Pure-Rust XBM (X BitMap) strict 7-bit ASCII C text decode/encode: #define <name>_width W / <name>_height H decimal defines, optional bounds-validated <name>_x_hot/<name>_y_hot (ignored for rendering), static [unsigned] char <name>_bits[] initializer with hex/octal/decimal 0..=255 byte literals, C comments/whitespace, exact ceil(width/8)*height byte count. Rows are MSB-first padded to whole bytes (padding bits ignored); bit 1 decodes to opaque black [0,0,0,255], bit 0 to transparent [0,0,0,0] (straight RGBA8). Deterministic encode writes a ninocut unsigned-char XBM with bit 1 for alpha >= 128 and bit 0 for alpha < 128 (RGB discarded). Malformed/truncated/non-ASCII/trailing input returns typed decode; limits return typed unsupported. Probe reports container/format/video_codec xbm, image_bits_per_channel 1, image_color_type blackandwhite_alpha, image_channels 1. Bounded to 256 MiB input/output, 16,384 side, 64 Mi pixels. Supported by codec probe/convert/frames, engine still-image assets (.xbm, kind image_xbm), and capabilities; not a render output extension or animated format.",
+                "limits": {"max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456}
+            },
+            {
+                "name": "xpm",
+                "container_format": "xpm",
+                "kind": "image",
+                "extensions": ["xpm"],
+                "encode": true,
+                "decode": true,
+                "notes": "Pure-Rust XPM3 (X PixMap) strict 7-bit ASCII C string-array decode/encode: optional comments, static [const] char *name[] = { ... }; array, printable-ASCII string escapes (escapes/octal/hex), W H N C header with 1..=65,536 colors and 1..=4 character pixel symbols, exactly N color lines (keys c/m/s/g/g4; rendered color priority c, m, g, g4; s ignored) with #RGB (nibble*17), #RRGGBB opaque, #RRGGBBAA straight alpha, and None/background transparent black, exactly H rows of W*C symbol bytes; XPMEXT, other named colors, and other hex lengths return typed unsupported. Deterministic encode writes a ninocut XPM3 with unique colors in first-appearance order, minimal symbol width over a 92-character printable ASCII alphabet, #rrggbb for opaque and #rrggbbaa for non-opaque colors (lossless RGBA8 roundtrip). Malformed/truncated/trailing/undefined-symbol input returns typed decode; limits/palette cap return typed unsupported. Probe reports container/format/video_codec xpm, image_bits_per_channel 8, image_color_type rgba, image_channels 4. Bounded to 256 MiB input/output, 16,384 side, 64 Mi pixels, 65,536 colors. Supported by codec probe/convert/frames, engine still-image assets (.xpm, kind image_xpm), and capabilities; not a render output extension or animated format.",
+                "limits": {"max_side": 16384, "max_pixels": 67108864, "max_colors": 65536, "max_input_bytes": 268435456, "max_output_bytes": 268435456}
             },
             {
                 "name": "tiff",
@@ -2872,7 +2911,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
             "MPEG-TS (.ts) is written by codec h264/hevc with a .ts output (optional --audio WAV and --audio-codec aac|heaac for ADTS AAC-LC/HE-AAC v1; pcm is rejected for .ts), decoded by codec frames (video to PNG, --audio WAV extracts audio) and codec probe (format mpegts), accepted as an audio source by codec convert, and accepted as scene/timeline .ts video assets (asset kind video_mpegts); 188-byte transport packets only (BDAV .m2ts 192-byte packets remain unsupported).",
             "FLV (.flv) is written by codec h264 with a .flv output (optional --audio WAV and --audio-codec aac|heaac for raw AAC-LC/HE-AAC v1; pcm is rejected for .flv), writes deterministic onMetaData script metadata, decoded by codec frames (video to PNG, --audio WAV extracts audio) and codec probe (format flv), accepted as an audio source by codec convert, and accepted as scene/timeline .flv video assets (asset kind video_flv); H.264 Constrained Baseline 8-bit and AAC-LC/HE-AAC v1 only (no VP6/VP8/VP9/AV1/Sorenson/MP3/Nellymoser/Speex), no script-tag editing beyond deterministic onMetaData write/read-skip, no subtitles/encryption, and FLV is not a render output.",
             "Matroska (.mkv) is written by codec mkv --video-codec h264|hevc|av1|vp9 with optional --audio WAV --audio-codec aac|heaac|opus|flac (also codec h264/hevc/av1 with .mkv output), decoded by codec frames/--audio, codec probe (format matroska; video_codec h264/hevc/av1/vp9; audio_codec aac/heaac/opus/flac), codec convert audio extraction, scene/timeline .mkv video assets (asset kind video_mkv), and render .mkv --video-codec h264|hevc|av1|vp9 --audio-codec aac|heaac|opus|flac; lacing, subtitles/other tracks, ContentEncodings/encryption, multiple video/audio tracks, unknown codecs (DTS etc), and unsupported codec profiles return typed errors; AAC-LC MKV has no gapless edit-list trim; FLAC uses the PCM16 mono/stereo 8-96 kHz wrapper profile; no SeekHead/Cues/Tags are written.",
-            "TGA (.tga) is decoded from uncompressed/RLE true-color, grayscale, and color-mapped streams with all four origins; encoding writes deterministic uncompressed top-left 24-bit BGR for opaque frames or 32-bit BGRA preserving alpha for non-opaque frames. ICO (.ico) selects one embedded PNG or uncompressed BMP DIB entry deterministically (largest area, highest bit depth, lowest index) and encodes a single PNG-compressed RGBA8 entry with sides 1..=256.",
+            "TGA (.tga) is decoded from uncompressed/RLE true-color, grayscale, and color-mapped streams with all four origins; encoding writes deterministic uncompressed top-left 24-bit BGR for opaque frames or 32-bit BGRA preserving alpha for non-opaque frames. ICO (.ico) and CUR (.cur, type 2 with hotspot x/y validated inside entry bounds and ignored for selection/rendering; CLI --hotspot x,y default 0,0) select one embedded PNG or uncompressed BMP DIB entry deterministically (largest area, highest bit depth, lowest index) and encode a single PNG-compressed RGBA8 entry with sides 1..=256 (CUR stores the validated hotspot in the directory entry). XBM (.xbm) decodes strict C text bitmaps (width/height/hotspot defines, hex/octal/decimal bytes, MSB-first padded rows; 1 = opaque black, 0 = transparent) and encodes bit 1 for alpha >= 128; XPM (.xpm) decodes strict XPM3 string arrays (#RGB/#RRGGBB/#RRGGBBAA/None/background, 1-4 char symbols, c/m/s/g/g4 keys) and encodes deterministic lossless #rrggbb/#rrggbbaa XPM3 with at most 65,536 colors.",
             "PNG supports RGBA8 stills/sequences and bounded 16-bit APIs (Png16Frame/decode_png16/encode_png16 raw straight-alpha sRGB-encoded RGBA16; decode_png_hdr/encode_png_hdr linear HdrFrame via sRGB EOTF/OETF with linear RGB clamped to [0,1], highlights clip, linear alpha without premultiplication; embedded iCCP/sRGB/gAMA/cHRM profiles ignored). 16-bit PNG decode accepts 16-bit grayscale/grayscale_alpha/rgb/rgba (interlaced or not) and rejects 1/2/4/8-bit/indexed typed unsupported; encode_png16 writes deterministic 16-bit RGBA. codec probe adds image_bits_per_channel/image_color_type; codec convert .png --bit-depth 8|16 preserves 16-bit PNG inputs, upsamples 8-bit sRGB by v*257, and clamp+OETF-converts EXR/HDR; codec frames and engine PNG assets normalize 16-bit PNG to RGBA8 (high byte); bounds 16,384 side, 64 Mi pixels, 256 MiB input/output, 64 MiB png intermediate buffers, RGBA16 <=33,554,432 px, linear HdrFrame <=16,777,216 px; APNG remains RGBA8.",
             "DDS (.dds) decodes legacy uncompressed bitmask formats (A8R8G8B8/X8R8G8B8/A8B8G8R8/X8B8G8R8, 24-bit RGB, 16-bit R5G6B5/A1R5G5B5/A4R4G4B4, generic contiguous masks, L8, A8), DXT1/BC1, DXT3/BC2, DXT5/BC3, ATI2/BC5U, and basic DX10 formats (R8G8B8A8/B8G8R8A8/B8G8R8X8 UNORM/SRGB, BC1/BC2/BC3 UNORM/SRGB, BC5_UNORM), decoding only the top-level mip; cubemaps, volume/array textures, unsupported FourCC/DXGI formats, and premultiplied alpha are typed unsupported; encode writes deterministic uncompressed A8R8G8B8 32-bit BGRA preserving straight alpha.",
             "KTX2 (.ktx2) decodes uncompressed (supercompressionScheme 0) 2D 8-bit R8/R8G8/RGB/BGR/RGBA/BGRA UNORM/SRGB vkFormat values (9/16/23/29/30/36/37/43/44/50) with typeSize 1, validated header/level index/KVD/DFD basic block, straight alpha, and level 0 only; SRGB formats require DFD transfer SRGB and linear alpha samples; BasisLZ/Zstandard/ZLIB and other supercompression, VK_FORMAT_UNDEFINED, unsupported vkFormat values, premultiplied alpha, 1D/3D/array/cubemap textures are typed unsupported; encode writes deterministic uncompressed VK_FORMAT_R8G8B8A8_UNORM (37) with a minimal 92-byte basic DFD, no KVD/SGD, and top mip only.",
@@ -4313,6 +4352,36 @@ fn dispatch_codec(
                     let frame = ninocut_codec::decode_ico(&bytes).map_err(codec_error)?;
                     (vec![frame], None)
                 }
+                ninocut_codec::ContainerFormat::Cur => {
+                    if audio_output.is_some() {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            "codec frames: CUR image has no audio stream; omit --audio",
+                        ));
+                    }
+                    let frame = ninocut_codec::decode_cur(&bytes).map_err(codec_error)?;
+                    (vec![frame], None)
+                }
+                ninocut_codec::ContainerFormat::Xbm => {
+                    if audio_output.is_some() {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            "codec frames: XBM image has no audio stream; omit --audio",
+                        ));
+                    }
+                    let frame = ninocut_codec::decode_xbm(&bytes).map_err(codec_error)?;
+                    (vec![frame], None)
+                }
+                ninocut_codec::ContainerFormat::Xpm => {
+                    if audio_output.is_some() {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            "codec frames: XPM image has no audio stream; omit --audio",
+                        ));
+                    }
+                    let frame = ninocut_codec::decode_xpm(&bytes).map_err(codec_error)?;
+                    (vec![frame], None)
+                }
                 ninocut_codec::ContainerFormat::Dds => {
                     if audio_output.is_some() {
                         return Err(ErrorInfo::new(
@@ -4492,7 +4561,7 @@ fn dispatch_codec(
                 _ => {
                     return Err(ErrorInfo::new(
                         ErrorCode::InvalidArgument,
-                        "codec frames accepts AVI, MP4, MPEG-TS, FLV, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, HDR, ICNS, AVIF, or HEIC/HEIF"
+                        "codec frames accepts AVI, MP4, MPEG-TS, FLV, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, animated GIF/WebP, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, TIFF, OpenEXR, HDR, ICNS, AVIF, or HEIC/HEIF"
                     ));
                 }
             };
@@ -5481,6 +5550,7 @@ fn dispatch_codec(
             bitrate,
             codec,
             bit_depth,
+            hotspot,
         } => dispatch_codec_convert(
             input,
             output_path,
@@ -5488,6 +5558,7 @@ fn dispatch_codec(
             bitrate,
             codec.as_deref(),
             bit_depth.as_deref(),
+            hotspot.as_deref(),
             &record,
             session_id_value,
             output,
@@ -5926,6 +5997,9 @@ fn container_label(format: ninocut_codec::ContainerFormat) -> &'static str {
         ninocut_codec::ContainerFormat::Ktx2 => "ktx2",
         ninocut_codec::ContainerFormat::Tga => "tga",
         ninocut_codec::ContainerFormat::Ico => "ico",
+        ninocut_codec::ContainerFormat::Cur => "cur",
+        ninocut_codec::ContainerFormat::Xbm => "xbm",
+        ninocut_codec::ContainerFormat::Xpm => "xpm",
         ninocut_codec::ContainerFormat::Tiff => "tiff",
         ninocut_codec::ContainerFormat::Exr => "exr",
         ninocut_codec::ContainerFormat::Hdr => "hdr",
@@ -6528,6 +6602,9 @@ enum ConvertTarget {
     ImageKtx2,
     ImageTga,
     ImageIco,
+    ImageCur,
+    ImageXbm,
+    ImageXpm,
     ImageTiff,
     ImageExr,
     ImageHdr,
@@ -6561,6 +6638,9 @@ impl ConvertTarget {
             | Self::ImageKtx2
             | Self::ImageTga
             | Self::ImageIco
+            | Self::ImageCur
+            | Self::ImageXbm
+            | Self::ImageXpm
             | Self::ImageTiff
             | Self::ImageExr
             | Self::ImageHdr
@@ -6594,6 +6674,9 @@ impl ConvertTarget {
             Self::ImageKtx2 => "ktx2",
             Self::ImageTga => "tga",
             Self::ImageIco => "ico",
+            Self::ImageCur => "cur",
+            Self::ImageXbm => "xbm",
+            Self::ImageXpm => "xpm",
             Self::ImageTiff => "tiff",
             Self::ImageExr => "exr",
             Self::ImageHdr => "hdr",
@@ -6635,6 +6718,9 @@ impl ConvertTarget {
             Self::ImageKtx2 => "ktx2",
             Self::ImageTga => "tga",
             Self::ImageIco => "ico",
+            Self::ImageCur => "cur",
+            Self::ImageXbm => "xbm",
+            Self::ImageXpm => "xpm",
             Self::ImageTiff => "tiff",
             Self::ImageExr => "exr",
             Self::ImageHdr => "hdr",
@@ -6683,6 +6769,9 @@ fn decode_convert_image(
         }
         ninocut_codec::ContainerFormat::Tga => ninocut_codec::decode_tga(bytes).map_err(codec_error),
         ninocut_codec::ContainerFormat::Ico => ninocut_codec::decode_ico(bytes).map_err(codec_error),
+        ninocut_codec::ContainerFormat::Cur => ninocut_codec::decode_cur(bytes).map_err(codec_error),
+        ninocut_codec::ContainerFormat::Xbm => ninocut_codec::decode_xbm(bytes).map_err(codec_error),
+        ninocut_codec::ContainerFormat::Xpm => ninocut_codec::decode_xpm(bytes).map_err(codec_error),
         ninocut_codec::ContainerFormat::Tiff => ninocut_codec::decode_tiff(bytes).map_err(codec_error),
         ninocut_codec::ContainerFormat::Exr => {
             ninocut_codec::decode_exr_rgba8(bytes).map_err(codec_error)
@@ -6735,6 +6824,33 @@ fn decode_convert_image(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn parse_hotspot_flag(value: &str) -> Result<(u16, u16), ErrorInfo> {
+    let mut parts = value.split(',');
+    let x_text = parts.next().unwrap_or_default();
+    let y_text = parts.next().unwrap_or_default();
+    if parts.next().is_some() || x_text.is_empty() || y_text.is_empty() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("--hotspot must be two decimal coordinates x,y, got '{value}'"),
+        ));
+    }
+    let parse = |text: &str, axis: &str| -> Result<u16, ErrorInfo> {
+        if !text.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("--hotspot {axis} coordinate must be a non-negative decimal integer, got '{text}'"),
+            ));
+        }
+        text.parse::<u16>().map_err(|_| {
+            ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("--hotspot {axis} coordinate is out of range: '{text}'"),
+            )
+        })
+    };
+    Ok((parse(x_text, "x")?, parse(y_text, "y")?))
+}
+
 fn dispatch_codec_convert(
     input: PathBuf,
     output_path: PathBuf,
@@ -6742,6 +6858,7 @@ fn dispatch_codec_convert(
     bitrate: Option<u32>,
     codec: Option<&str>,
     bit_depth: Option<&str>,
+    hotspot: Option<&str>,
     record: &session::SessionRecord,
     session_id: &str,
     output: Output,
@@ -6759,6 +6876,9 @@ fn dispatch_codec_convert(
         "ktx2" => ConvertTarget::ImageKtx2,
         "tga" => ConvertTarget::ImageTga,
         "ico" => ConvertTarget::ImageIco,
+        "cur" => ConvertTarget::ImageCur,
+        "xbm" => ConvertTarget::ImageXbm,
+        "xpm" => ConvertTarget::ImageXpm,
         "tif" | "tiff" => ConvertTarget::ImageTiff,
         "exr" => ConvertTarget::ImageExr,
         "hdr" | "pic" => ConvertTarget::ImageHdr,
@@ -6818,7 +6938,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif/.heic/.heif/.qoi/.ppm/.pnm/.psd and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 (FLAC-in-MP4 .m4a/.mp4 require --codec flac)",
+                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.cur/.xbm/.xpm/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif/.heic/.heif/.qoi/.ppm/.pnm/.psd and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 (FLAC-in-MP4 .m4a/.mp4 require --codec flac)"",
                     destination.display()
                 ),
             ));
@@ -6972,6 +7092,23 @@ fn dispatch_codec_convert(
         _ => None,
     };
 
+    if hotspot.is_some() && target != ConvertTarget::ImageCur {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "--hotspot applies only to .cur targets in codec convert, not {} output",
+                target.output_format("opus")
+            ),
+        ));
+    }
+    let effective_hotspot = if target == ConvertTarget::ImageCur {
+        match hotspot {
+            Some(value) => parse_hotspot_flag(value)?,
+            None => (0, 0),
+        }
+    } else {
+        (0, 0)
+    };
     let input_bytes = read_codec_input(&input, "codec convert input")?;
     let container = ninocut_codec::probe_path(&input).map_err(codec_error)?;
     let (input_kind, input_format) = match container {
@@ -6984,6 +7121,9 @@ fn dispatch_codec_convert(
         ninocut_codec::ContainerFormat::Ktx2 => ("image", "ktx2"),
         ninocut_codec::ContainerFormat::Tga => ("image", "tga"),
         ninocut_codec::ContainerFormat::Ico => ("image", "ico"),
+        ninocut_codec::ContainerFormat::Cur => ("image", "cur"),
+        ninocut_codec::ContainerFormat::Xbm => ("image", "xbm"),
+        ninocut_codec::ContainerFormat::Xpm => ("image", "xpm"),
         ninocut_codec::ContainerFormat::Tiff => ("image", "tiff"),
         ninocut_codec::ContainerFormat::Exr => ("image", "exr"),
         ninocut_codec::ContainerFormat::Hdr => ("image", "hdr"),
@@ -7078,7 +7218,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIC/HEIF, QOI, Netpbm (PBM/PGM/PPM/PAM/PNM), PSD, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, M4A/MP4 audio tracks, MPEG-TS audio tracks, FLV audio tracks, and WebM/Matroska audio tracks",
+                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIC/HEIF, QOI, Netpbm (PBM/PGM/PPM/PAM/PNM), PSD, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, M4A/MP4 audio tracks, MPEG-TS audio tracks, FLV audio tracks, and WebM/Matroska audio tracks",
                     input.display()
                 ),
             ));
@@ -7208,6 +7348,26 @@ fn dispatch_codec_convert(
             payload["width"] = serde_json::json!(frame.width());
             payload["height"] = serde_json::json!(frame.height());
             ninocut_codec::encode_ico(&frame).map_err(codec_error)?
+        }
+        ConvertTarget::ImageCur => {
+            let frame = decode_convert_image(container, &input_bytes)?;
+            payload["width"] = serde_json::json!(frame.width());
+            payload["height"] = serde_json::json!(frame.height());
+            payload["hotspot"] = serde_json::json!([effective_hotspot.0, effective_hotspot.1]);
+            ninocut_codec::encode_cur(&frame, effective_hotspot.0, effective_hotspot.1)
+                .map_err(codec_error)?
+        }
+        ConvertTarget::ImageXbm => {
+            let frame = decode_convert_image(container, &input_bytes)?;
+            payload["width"] = serde_json::json!(frame.width());
+            payload["height"] = serde_json::json!(frame.height());
+            ninocut_codec::encode_xbm(&frame).map_err(codec_error)?
+        }
+        ConvertTarget::ImageXpm => {
+            let frame = decode_convert_image(container, &input_bytes)?;
+            payload["width"] = serde_json::json!(frame.width());
+            payload["height"] = serde_json::json!(frame.height());
+            ninocut_codec::encode_xpm(&frame).map_err(codec_error)?
         }
         ConvertTarget::ImageTiff => {
             let frame = decode_convert_image(container, &input_bytes)?;

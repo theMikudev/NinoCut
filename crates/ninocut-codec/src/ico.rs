@@ -1,19 +1,23 @@
-//! Native ICO decoder and encoder.
+//! Native ICO and CUR decoder and encoders.
 //!
-//! Decoding supports ICO (type 1) files with one or more entries. Each entry
-//! payload may be an embedded PNG stream (decoded through the native PNG
-//! decoder) or an uncompressed BITMAPINFOHEADER DIB (1/4/8-bit palette, 24-bit
-//! BGR, or 32-bit BGRA with optional 1-bit AND mask). Every directory entry is
-//! structurally validated before decoding. The deterministic selection rule is:
-//! largest pixel area, then highest actual bit depth (PNG entries count as
-//! 32-bit RGBA8, DIB entries use biBitCount), then lowest directory index.
-//! CUR (type 2) files and unsupported DIB depths/compression/header sizes return
-//! typed unsupported errors.
+//! Decoding supports ICO (type 1) icons and CUR (type 2) cursors with one or
+//! more entries. Each entry payload may be an embedded PNG stream (decoded
+//! through the native PNG decoder) or an uncompressed BITMAPINFOHEADER DIB
+//! (1/4/8-bit palette, 24-bit BGR, or 32-bit BGRA with optional 1-bit AND
+//! mask). Every directory entry is structurally validated before decoding; CUR
+//! directory entries carry hotspot x/y instead of planes/bit depth, and each
+//! hotspot is validated to lie inside the entry image bounds before being
+//! ignored for selection and rendering (hotspots are not exposed in probe).
+//! The deterministic selection rule is: largest pixel area, then highest actual
+//! bit depth (PNG entries count as 32-bit RGBA8, DIB entries use biBitCount),
+//! then lowest directory index. Unknown container types and unsupported DIB
+//! depths/compression/header sizes return typed unsupported errors.
 //!
-//! Encoding writes a deterministic single-entry ICO containing one PNG-compressed
-//! 32-bit RGBA8 icon for any frame with both sides in 1..=256 pixels, preserving
-//! alpha exactly. Input/output are bounded to 256 MiB, 256 entries, and 256
-//! pixels per side.
+//! Encoding writes a deterministic single-entry ICO or CUR containing one
+//! PNG-compressed 32-bit RGBA8 image for any frame with both sides in 1..=256
+//! pixels, preserving alpha exactly. CUR encoding takes a hotspot coordinate
+//! validated inside the frame. Input/output are bounded to 256 MiB, 256
+//! entries, and 256 pixels per side.
 
 use crate::{CodecError, ContainerFormat, Frame, MediaInfo};
 
@@ -63,6 +67,7 @@ struct IcoEntry<'a> {
 struct IcoFile<'a> {
     entries: Vec<IcoEntry<'a>>,
     selected: usize,
+    cursor: bool,
 }
 
 fn read_u16_le(bytes: &[u8], offset: usize) -> Result<u16, CodecError> {
@@ -315,20 +320,15 @@ fn parse_ico(bytes: &[u8]) -> Result<IcoFile<'_>, CodecError> {
         ));
     }
     let icon_type = read_u16_le(bytes, 2)?;
-    match icon_type {
-        1 => {}
-        2 => {
-            return Err(CodecError::Unsupported(
-                "CUR (type 2) cursors are not supported; only ICO (type 1) is supported"
-                    .to_string(),
-            ));
-        }
+    let cursor = match icon_type {
+        1 => false,
+        2 => true,
         other => {
             return Err(CodecError::Unsupported(format!(
-                "ICO type {other} is not supported; only ICO (type 1) is supported"
+                "ICO container type {other} is not supported; only ICO (type 1) and CUR (type 2) are supported"
             )));
         }
-    }
+    };
     let count = usize::from(read_u16_le(bytes, 4)?);
     if count == 0 {
         return Err(CodecError::Decode(
@@ -377,6 +377,15 @@ fn parse_ico(bytes: &[u8]) -> Result<IcoFile<'_>, CodecError> {
         } else {
             u32::from(height_byte)
         };
+        if cursor {
+            let hotspot_x = u32::from(read_u16_le(bytes, base + 4)?);
+            let hotspot_y = u32::from(read_u16_le(bytes, base + 6)?);
+            if hotspot_x >= width || hotspot_y >= height {
+                return Err(CodecError::Decode(format!(
+                    "CUR entry {index} hotspot ({hotspot_x},{hotspot_y}) is outside the {width}x{height} image"
+                )));
+            }
+        }
         let size = usize::try_from(read_u32_le(bytes, base + 8)?)
             .map_err(|_| CodecError::Decode("ICO entry size overflows".to_string()))?;
         let offset = usize::try_from(read_u32_le(bytes, base + 12)?)
@@ -425,7 +434,11 @@ fn parse_ico(bytes: &[u8]) -> Result<IcoFile<'_>, CodecError> {
             best_depth = entry.depth;
         }
     }
-    Ok(IcoFile { entries, selected })
+    Ok(IcoFile {
+        entries,
+        selected,
+        cursor,
+    })
 }
 
 fn decode_dib(payload: &[u8], dib: &IcoDib) -> Result<Frame, CodecError> {
@@ -583,16 +596,14 @@ fn decode_dib(payload: &[u8], dib: &IcoDib) -> Result<Frame, CodecError> {
     Frame::new(dib.width, dib.height, rgba).map_err(|error| CodecError::Decode(error.to_string()))
 }
 
-/// Decode an ICO stream into one RGBA8 frame using the deterministic selection rule.
-pub fn decode_ico(bytes: &[u8]) -> Result<Frame, CodecError> {
-    let parsed = parse_ico(bytes)?;
+fn decode_parsed(parsed: &IcoFile<'_>) -> Result<Frame, CodecError> {
     let entry = parsed.entries.get(parsed.selected).ok_or_else(|| {
         CodecError::Decode("ICO has no selectable entry".to_string())
     })?;
     match &entry.kind {
         IcoEntryKind::Png => {
             let frame = crate::decode_png(entry.payload)?;
-            if frame.width() != entry.width || frame.height() != entry.height {
+            if frame.width() != entry.width || frame.height() != entry.height() {
                 return Err(CodecError::Decode(
                     "ICO PNG entry dimensions do not match the directory entry".to_string(),
                 ));
@@ -603,75 +614,140 @@ pub fn decode_ico(bytes: &[u8]) -> Result<Frame, CodecError> {
     }
 }
 
-/// Encode an RGBA8 frame as a deterministic single-entry PNG-compressed ICO.
+/// Decode an ICO (type 1) or CUR (type 2) stream into one RGBA8 frame using
+/// the deterministic selection rule.
 ///
-/// Both dimensions must be in 1..=256 pixels; icons may be non-square. The
-/// output stores a 32-bit RGBA8 PNG entry, preserving alpha exactly. Oversize
-/// frames return `CodecError::Unsupported`.
-pub fn encode_ico(frame: &Frame) -> Result<Vec<u8>, CodecError> {
+/// CUR hotspots are parsed and validated against their entry bounds, then
+/// ignored for entry selection and pixel decoding.
+pub fn decode_ico(bytes: &[u8]) -> Result<Frame, CodecError> {
+    let parsed = parse_ico(bytes)?;
+    decode_parsed(&parsed)
+}
+
+/// Decode a CUR (type 2) stream into one RGBA8 frame using the same
+/// deterministic selection rule as ICO.
+///
+/// Type 1 ICO input is rejected as a typed decode error.
+pub fn decode_cur(bytes: &[u8]) -> Result<Frame, CodecError> {
+    let parsed = parse_ico(bytes)?;
+    if !parsed.cursor {
+        return Err(CodecError::Decode(
+            "CUR decoder requires a type 2 cursor stream, got ICO (type 1)".to_string(),
+        ));
+    }
+    decode_parsed(&parsed)
+}
+
+fn encode_single_png_icon(
+    frame: &Frame,
+    hotspot: Option<(u16, u16)>,
+    label: &str,
+) -> Result<Vec<u8>, CodecError> {
     let width = frame.width();
     let height = frame.height();
     if width == 0 || height == 0 {
-        return Err(CodecError::InvalidFrame(
-            "ICO dimensions must be positive".to_string(),
-        ));
+        return Err(CodecError::InvalidFrame(format!(
+            "{label} dimensions must be positive"
+        )));
     }
     if width > MAX_ICO_DIMENSION || height > MAX_ICO_DIMENSION {
         return Err(CodecError::Unsupported(format!(
-            "ICO dimensions exceed the {MAX_ICO_DIMENSION}-pixel side limit"
+            "{label} dimensions exceed the {MAX_ICO_DIMENSION}-pixel side limit"
         )));
+    }
+    if let Some((hotspot_x, hotspot_y)) = hotspot {
+        if u32::from(hotspot_x) >= width || u32::from(hotspot_y) >= height {
+            return Err(CodecError::InvalidFrame(format!(
+                "CUR hotspot ({hotspot_x},{hotspot_y}) is outside the {width}x{height} image"
+            )));
+        }
     }
     let png = crate::encode_png(frame)?;
     let total_bytes = 22u64
         .checked_add(png.len() as u64)
-        .ok_or_else(|| CodecError::Unsupported("ICO output size overflows".to_string()))?;
+        .ok_or_else(|| CodecError::Unsupported(format!("{label} output size overflows")))?;
     if total_bytes > MAX_ICO_OUTPUT_BYTES as u64 {
         return Err(CodecError::Unsupported(format!(
-            "ICO output exceeds the {MAX_ICO_OUTPUT_BYTES}-byte limit"
+            "{label} output exceeds the {MAX_ICO_OUTPUT_BYTES}-byte limit"
         )));
     }
     let entry_size = u32::try_from(png.len())
-        .map_err(|_| CodecError::Unsupported("ICO PNG entry exceeds 4 GiB".to_string()))?;
+        .map_err(|_| CodecError::Unsupported(format!("{label} PNG entry exceeds 4 GiB")))?;
     let width_byte = if width == MAX_ICO_DIMENSION {
         0
     } else {
         u8::try_from(width)
-            .map_err(|_| CodecError::Unsupported("ICO width exceeds 256".to_string()))?
+            .map_err(|_| CodecError::Unsupported(format!("{label} width exceeds 256")))?
     };
     let height_byte = if height == MAX_ICO_DIMENSION {
         0
     } else {
         u8::try_from(height)
-            .map_err(|_| CodecError::Unsupported("ICO height exceeds 256".to_string()))?
+            .map_err(|_| CodecError::Unsupported(format!("{label} height exceeds 256")))?
     };
     let total_usize = usize::try_from(total_bytes)
-        .map_err(|_| CodecError::Unsupported("ICO output size overflows".to_string()))?;
+        .map_err(|_| CodecError::Unsupported(format!("{label} output size overflows")))?;
     let mut bytes = Vec::with_capacity(total_usize);
     bytes.extend_from_slice(&0u16.to_le_bytes());
-    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&(if hotspot.is_some() { 2u16 } else { 1u16 }).to_le_bytes());
     bytes.extend_from_slice(&1u16.to_le_bytes());
     bytes.push(width_byte);
     bytes.push(height_byte);
     bytes.push(0);
     bytes.push(0);
-    bytes.extend_from_slice(&1u16.to_le_bytes());
-    bytes.extend_from_slice(&32u16.to_le_bytes());
+    if let Some((hotspot_x, hotspot_y)) = hotspot {
+        bytes.extend_from_slice(&hotspot_x.to_le_bytes());
+        bytes.extend_from_slice(&hotspot_y.to_le_bytes());
+    } else {
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&32u16.to_le_bytes());
+    }
     bytes.extend_from_slice(&entry_size.to_le_bytes());
     bytes.extend_from_slice(&22u32.to_le_bytes());
     bytes.extend_from_slice(&png);
     Ok(bytes)
 }
 
-/// Probe an ICO stream without decoding its selected image pixels.
+/// Encode an RGBA8 frame as a deterministic single-entry PNG-compressed ICO.
+///
+/// Both dimensions must be in 1..=256 pixels; icons may be non-square. The
+/// output stores a 32-bit RGBA8 PNG entry, preserving alpha exactly. Oversize
+/// frames return `CodecError::Unsupported`.
+pub fn encode_ico(frame: &Frame) -> Result<Vec<u8>, CodecError> {
+    encode_single_png_icon(frame, None, "ICO")
+}
+
+/// Encode an RGBA8 frame as a deterministic single-entry PNG-compressed CUR
+/// (type 2) cursor with the given hotspot in pixel coordinates.
+///
+/// Both dimensions must be in 1..=256 pixels; cursors may be non-square. The
+/// hotspot must satisfy `hotspot_x < width` and `hotspot_y < height`
+/// (otherwise `CodecError::InvalidFrame`), and is stored in the directory
+/// entry. The output stores a 32-bit RGBA8 PNG entry, preserving alpha
+/// exactly. Oversize frames return `CodecError::Unsupported`.
+pub fn encode_cur(
+    frame: &Frame,
+    hotspot_x: u16,
+    hotspot_y: u16,
+) -> Result<Vec<u8>, CodecError> {
+    encode_single_png_icon(frame, Some((hotspot_x, hotspot_y)), "CUR")
+}
+
+/// Probe an ICO (type 1) or CUR (type 2) stream without decoding its selected
+/// image pixels.
 pub(crate) fn probe_ico(bytes: &[u8]) -> Result<MediaInfo, CodecError> {
     let parsed = parse_ico(bytes)?;
     let entry = parsed.entries.get(parsed.selected).ok_or_else(|| {
         CodecError::Decode("ICO has no selectable entry".to_string())
     })?;
-    let mut info = MediaInfo::empty(ContainerFormat::Ico);
+    let mut info = MediaInfo::empty(if parsed.cursor {
+        ContainerFormat::Cur
+    } else {
+        ContainerFormat::Ico
+    });
     info.width = Some(entry.width);
     info.height = Some(entry.height);
     info.has_video = true;
-    info.video_codec = Some("ico".to_string());
+    info.video_codec = Some(if parsed.cursor { "cur" } else { "ico" }.to_string());
     Ok(info)
 }
