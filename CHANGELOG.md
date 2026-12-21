@@ -9,6 +9,23 @@ may contain breaking changes.
 
 ### Added
 
+- **M35 QOI and Netpbm image codecs:** pure-Rust bounded QOI
+  (`decode_qoi`/`encode_qoi`: strict 14-byte `qoif` header, channels 3/4,
+  colorspace metadata, all QOI opcodes, exact end marker/no trailing bytes,
+  3-channel opaque validation, deterministic lossless standard encoder with
+  3-channel opaque/4-channel alpha output, straight-alpha RGBA8; probe `qoi`
+  with image_channels/image_colorspace/image_bits_per_channel/color_type) and
+  Netpbm (`decode_netpbm`/`encode_netpbm`: P1/P2/P3 ASCII + P4/P5/P6 binary
+  PBM/PGM/PPM and P7 PAM MAXVAL 1..=255 scaled deterministically, P4 row
+  padding, PAM BLACKANDWHITE/GRAYSCALE/RGB/(_ALPHA) tuple types, comments/
+  whitespace, strict raster length/trailing checks; encode deterministic
+  binary P6 RGB8 dropping alpha; probe `netpbm` with source channels/color
+  type; MAXVAL >255 unsupported); CLI `codec convert` QOI/Netpbm <-> PNG/
+  images, `codec frames` one frame rejecting `--audio`, probe/capabilities
+  `qoi`/`netpbm`; engine assets `.qoi` (`image_qoi`), `.pnm/.ppm/.pgm/.pbm/.
+  pam` (`image_netpbm`) load/validate/render; bounds 256 MiB input/output,
+  16,384 side, 64 Mi pixels; docs/skills and tests added. Branch CI
+  50698162016 Linux+Windows green.
 - **M35 HEIF/HEIC still images:** pure-Rust bounded HEIF/HEIC ISO BMFF
   decode/encode using existing AVIF helpers, MP4 hvcC parser and HEVC codec
   path (no new dependencies): ftyp heic/heix/hevc/hevx/mif1/msf1,
