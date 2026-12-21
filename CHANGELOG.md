@@ -5,6 +5,21 @@ All notable changes to NinoCut are documented here. The format follows
 [Semantic Versioning](https://semver.org/). NinoCut is pre-`1.0`; minor versions
 may contain breaking changes.
 
+## [Unreleased]
+
+### Fixed
+
+- **Rotation-aware image/video clipping (issue #21 follow-up):** image nodes with
+  fit `cover`/`contain`/`none` and zero corner radii and all video nodes now
+  clip in node-local space with the exact SDF clip path (CPU + WGSL GPU parity)
+  under arbitrary affine rotation/scale instead of an axis-aligned target-space
+  rectangle; rotated image/video clips no longer emit `clip_approximated`.
+  `clip_approximated` remains only for rotated precomposition isolation clips.
+  Existing non-zero image `corner_radii` clipping, masks/effects/opacity order,
+  bounds/cache hashes and HTML export metadata are unchanged; tests cover
+  CPU/GPU full and region parity, dirty renders, warnings and scene hash
+  stability. Branch CI 50880193676 Linux+Windows green.
+
 ## [1.11.0] - 2026-12-21
 
 ### Added
