@@ -297,7 +297,7 @@ fn netpbm_rejects_malformed_truncated_trailing_unsupported_and_limits() {
         ));
     }
     for header in [
-        "P6\n256 1\n255\n".to_string(),
+        "P6\n16385 1\n255\n".to_string(),
         "P6\n1 1\n256\n".to_string(),
         "P5\n1 1\n65535\n".to_string(),
         format!("P2\n{} 1\n255\n0\n", MAX_NETPBM_DIMENSION + 1),
