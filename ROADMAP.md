@@ -1358,10 +1358,17 @@ RGBA32F pass/output formats. Still verified missing and tracked here:
 - **Bounds/params:** layer-bounds growth semantics for custom effect output and
   larger/animatable complex params (curve >16 points), plus host layer-quality
   and working color-space queries.
-- **Issue #20 follow-up:** scaled per-call fuel behaviour (`200M + pixels*1024`,
-  capped at 2B; audio `512/sample`) is documented in bundled skills (issue #18);
-  an explicit manifest/CLI fuel override and dry-run/preflight fuel estimate
-  remain future work.
+- **Issue #20 follow-up implemented (branch CI 50905280196):**
+  `EffectLimits::with_fuel_limit` bounded `10,000..=16,000,000,000`; additive v3
+  manifest `effect.fuel_limit` optional u64 (range validated typed, v2 rejects);
+  CLI `--effect-fuel-limit U64` on render start/capture/inspect/project
+  export-html/audio effect (split workers forwarded) with precedence CLI >
+  manifest > default; out-of-range typed invalid_argument; fuel exhaustion
+  still typed plugin.fuel_exhausted with effective budget. `render start
+  --dry-run --json` adds `plugin_fuel` with deterministic per-call caps for
+  post_effect, audio_effect (explicit WAV) and static node_effects (null/
+  unknown for animated/precomp-scoped/non-visible), explicitly budget caps not
+  predicted fuel_used; docs/skills/schema/builder/tests updated.
 
 ### M33 - Native .ncx plugin package format from GitHub issue #12 (implemented)
 

@@ -7,6 +7,22 @@ may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **Bounded plugin fuel override and dry-run estimate (M32/issue #20
+  follow-up):** `EffectLimits::with_fuel_limit` validates limits
+  `10,000..=16,000,000,000` and sets `max_fuel`/base deterministically;
+  additive v3 manifest `effect.fuel_limit` optional u64 (v2 rejects; SDK builder
+  validates); CLI `--effect-fuel-limit U64` on `render start`, `capture`,
+  `inspect`, `project export-html`, `audio effect` with split workers
+  forwarding it and precedence CLI > manifest > default, out-of-range typed
+  `invalid_argument`; fuel exhaustion remains typed `plugin.fuel_exhausted`
+  with effective budget. `render start --dry-run --json` adds `plugin_fuel`
+  with bounded per-call cap estimates (`post_effect`, explicit-WAV
+  `audio_effect`, static-bounds `node_effects`; animated/precomp/non-visible
+  marked null/unknown; budget caps not predicted fuel_used). Schema/docs/
+  skills/tests updated. Branch CI 50905280196 Linux+Windows green.
+
 ### Fixed
 
 - **Rotation-aware image/video clipping (issue #21 follow-up):** image nodes with
