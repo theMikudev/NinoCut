@@ -1516,7 +1516,8 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   capabilities, `.psd` assets; PSB/layers/ZIP compression/bitmap/indexed/
   Lab/duotone/multichannel unsupported, bounds 256 MiB/16,384 side/64 Mi px),
   JPEG XL (JXL), JPEG 2000 (JP2/J2K), AVIF/HEIF sequences and 10-bit/HDR
-  variants, DDS/KTX2 compressed supercompression (BC4-7/Basis/Zstd).
+  variants, DDS/KTX2 compressed supercompression (BC4-7/Basis/Zstd),
+  CUR cursors and XBM/XPM (in progress).
 - Image/HDR codecs for compositing: **OpenEXR and TIFF implemented**
   (pure-Rust `tiff` 0.11.3 MIT first-page 8-bit/RGB/RGBA + uncompressed
   encode; `exr` 1.74.3 BSD-3 single-part scanline/tiled half/float to linear
