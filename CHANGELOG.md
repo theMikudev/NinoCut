@@ -7,6 +7,28 @@ may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **M35 CUR, XBM and XPM still images:** pure-Rust bounded codecs with no
+  new dependencies: ICO/CUR shared codec accepts ICO type 1 and CUR type 2
+  (validated in-bounds entry hotspots, same PNG/DIB validation and
+  deterministic selection; `decode_cur`, deterministic single-entry
+  PNG-compressed `encode_cur(frame, hotspot_x, hotspot_y)`, CLI `.cur` convert
+  with `--hotspot x,y` default 0,0 validated inside frame; 1..=256 sides,
+  <=256 entries, 256 MiB); XBM strict ASCII parser width/height/hotspot
+  defines + byte array hex/octal/decimal, MSB-first padded rows, 1 = opaque
+  black / 0 = transparent, deterministic encode alpha>=128 bit (RGB dropped),
+  probe `xbm` 1-bit blackandwhite_alpha; XPM3 strict C string array parser
+  (printable/octal/hex escapes, W H N C with N 1..=65536 C 1..=4, c/m/s/g/g4
+  keys, #RGB/#RRGGBB/#RRGGBBAA/None/background colors; other names/hex
+  lengths/XPMEXT typed unsupported) and deterministic lossless RGBA8 encoder
+  with first-appearance palette and 1..=4 char printable symbols, probe `xpm`;
+  CLI `codec convert`/`frames` one frame (reject --audio)/probe/capabilities
+  `cur`/`xbm`/`xpm`; engine `.cur`/`.xbm`/`.xpm` still assets (`image_cur`/
+  `image_xbm`/`image_xpm`) load/validate/render; bounds 256 MiB input/output,
+  16,384 side, 64 Mi pixels; README/docs/skills/tests. Branch CI 50832345494
+  Linux+Windows green.
+
 ### Fixed
 
 - **Plugin suite schema plugin count:** removed the stale `maxItems: 256`

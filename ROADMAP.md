@@ -1517,7 +1517,11 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   Lab/duotone/multichannel unsupported, bounds 256 MiB/16,384 side/64 Mi px),
   JPEG XL (JXL), JPEG 2000 (JP2/J2K), AVIF/HEIF sequences and 10-bit/HDR
   variants, DDS/KTX2 compressed supercompression (BC4-7/Basis/Zstd),
-  CUR cursors and XBM/XPM (in progress).
+  **CUR cursors and XBM/XPM implemented** (branch CI 50832345494; CUR ICO
+  type 2 decode with validated in-bounds hotspots + deterministic single-entry
+  PNG CUR encode + CLI --hotspot, XBM strict parser 1=opaque black/0=transparent
+  + alpha>=128 encode, XPM3 color/keys/None palette <=65,536 lossless RGBA8
+  encode/decode, probe labels/capabilities/engine assets, docs/tests).
 - Image/HDR codecs for compositing: **OpenEXR and TIFF implemented**
   (pure-Rust `tiff` 0.11.3 MIT first-page 8-bit/RGB/RGBA + uncompressed
   encode; `exr` 1.74.3 BSD-3 single-part scanline/tiled half/float to linear
