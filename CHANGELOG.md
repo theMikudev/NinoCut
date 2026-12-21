@@ -31,6 +31,12 @@ may contain breaking changes.
 
 ### Fixed
 
+- **Large marketplace release-list responses (issue #27):** raised the bounded
+  releases API page response limit `MAX_RELEASE_API_BYTES` from 4 MiB to
+  32 MiB so official suites with long release histories and hundreds of
+  assets (e.g. MainFX ~7.3 MB releases JSON) work for `plugin
+  install-official`, `plugin marketplace-versions`, and explicit-version
+  installs; added a regression test with a >4 MiB releases response.
 - **Plugin suite schema plugin count:** removed the stale `maxItems: 256`
   constraint from `schemas/plugin-suite.schema.json` so the JSON schema matches
   the uncapped runtime validation (`PluginSuite::validate`).
