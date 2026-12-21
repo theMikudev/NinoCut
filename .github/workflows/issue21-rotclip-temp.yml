@@ -1,0 +1,70 @@
+name: Issue21 rotated clip temp
+
+on:
+  push:
+    branches: [feat/issue21-rotated-clip]
+  workflow_dispatch:
+
+concurrency:
+  group: issue21-rotclip-temp-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  linux:
+    name: Linux rotated clip check and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      NINOCUT_REQUIRE_GPU: "1"
+      RUST_TEST_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Install software Vulkan driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
+          ls -l /usr/share/vulkan/icd.d
+          vulkaninfo --summary
+
+      - name: Check workspace
+        run: cargo check --workspace --all-targets --locked
+
+      - name: Test render engine scene cli
+        run: cargo test --locked -p ninocut-render -p ninocut-engine -p ninocut-scene -p ninocut-cli
+
+  windows:
+    name: Windows rotated clip check and tests
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Check workspace
+        run: cargo check --workspace --all-targets --locked
+
+      - name: Test render engine scene cli
+        run: cargo test --locked -p ninocut-render -p ninocut-engine -p ninocut-scene -p ninocut-cli
