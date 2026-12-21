@@ -150,8 +150,6 @@ fn assert_render_center(rendered_png: &Path, expected: [u8; 3], tolerance: u8) {
 }
 
 fn assert_clean_render_and_validation(session: &TestSession, rendered_png: &Path) {
-    let warnings = [];
-    let _ = warnings;
     assert!(rendered_png.is_file());
     let validated = ok(session, &["project", "validate", "--stats"]);
     assert_eq!(validated["valid"], true, "{validated}");
