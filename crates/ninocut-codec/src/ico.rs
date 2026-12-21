@@ -603,7 +603,7 @@ fn decode_parsed(parsed: &IcoFile<'_>) -> Result<Frame, CodecError> {
     match &entry.kind {
         IcoEntryKind::Png => {
             let frame = crate::decode_png(entry.payload)?;
-            if frame.width() != entry.width || frame.height() != entry.height() {
+            if frame.width() != entry.width || frame.height() != entry.height {
                 return Err(CodecError::Decode(
                     "ICO PNG entry dimensions do not match the directory entry".to_string(),
                 ));
