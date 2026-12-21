@@ -629,7 +629,7 @@ fn push_hex(output: &mut String, byte: u8) {
 }
 
 fn symbol_chars_for_colors(color_count: usize) -> usize {
-    let mut capacity = 1usize;
+    let mut capacity = XPM_ALPHABET.len();
     let mut chars = 1usize;
     while capacity < color_count && chars < 4 {
         capacity *= XPM_ALPHABET.len();

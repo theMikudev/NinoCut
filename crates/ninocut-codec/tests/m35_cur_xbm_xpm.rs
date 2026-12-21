@@ -244,7 +244,7 @@ fn xbm_encode_decode_mapping_comments_literals_probe_and_errors() {
     // Octal and decimal literal forms.
     let octal = b"#define a_width 1\n#define a_height 1\nstatic char a_bits[] = { 0377 };\n";
     assert_pixel(&decode_xbm(octal).unwrap(), 0, 0, [0, 0, 0, 255]);
-    let decimal = b"#define a_width 1\n#define a_height 1\nstatic char a_bits[] = { 1, };\n";
+    let decimal = b"#define a_width 1\n#define a_height 1\nstatic char a_bits[] = { 128, };\n";
     assert_pixel(&decode_xbm(decimal).unwrap(), 0, 0, [0, 0, 0, 255]);
 
     // Malformed/truncated/trailing/hotspot/non-ASCII are typed decode errors.
