@@ -1485,7 +1485,15 @@ FFmpeg/system codecs; keep CLI/schema compatibility and existing fallbacks):
   `codec frames`/probe/convert/audio analyze, `.flv` timeline/scene assets,
   bounds 512 MiB input/256 MiB output/1M tags/100k video frames; no render
   output, no VP6/MP3/other codecs/subtitles/encryption, metadata deterministic
-  write/read-skip, no gapless AAC trim), MXF, raw H.264 Annex-B
+  write/read-skip, no gapless AAC trim), **ProRes MOV PCM16 audio
+  implemented** (branch CI 50923278687; optional single QuickTime `soun`
+  track with `sowt` v0 <=65535 Hz or `lpcm` v2 LE <=192000 Hz, 1-8ch
+  8-192 kHz interleaved PCM16, no edit lists, silent APIs byte-identical;
+  `encode_prores_mov_with_audio`/`decode_prores_mov_with_audio`, probe audio
+  metadata, CLI/render `.mov --audio WAV` + split, `codec prores --audio`,
+  `codec frames/convert/audio analyze`, timeline `.mov` audio; bounds
+  100k frames/16,384 side/1 GiB movie/64M samples/256 MiB PCM; no compressed
+  audio/multi-track/edit lists), MXF, raw H.264 Annex-B
   I/O, MPEG-2 / MPEG-4 Part 2 (DivX/Xvid) / VC-1, DNxHD/DNxHR, multi-track/
   fragmented MP4, and HEVC/AV1/VP9 profile depths beyond 8-bit 4:2:0 where
   feasible.

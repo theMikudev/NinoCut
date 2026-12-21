@@ -9,6 +9,18 @@ may contain breaking changes.
 
 ### Added
 
+- **ProRes MOV PCM16 audio (M35):** optional single QuickTime `soun` track
+  (`sowt` v0 up to 65535 Hz, `lpcm` v2 LE up to 192000 Hz; 1-8 channels,
+  8-192 kHz interleaved PCM16, no edit lists) via
+  `encode_prores_mov_with_audio`/`decode_prores_mov_with_audio`; silent APIs
+  stay byte-identical. `probe_media` reports audio metadata. CLI/render:
+  `render start --output out.mov --audio WAV` (normal + `--split`),
+  `codec prores --audio`, `codec frames --audio`, `codec convert` audio
+  extraction, `audio analyze` and `.mov` timeline assets; compressed audio
+  flags rejected typed `invalid_argument`; docs/skills/capabilities/tests
+  updated. Bounds 100k video frames, 16,384 side, 1 GiB movie, 64M audio
+  samples, 256 MiB PCM. Branch CI 50923278687 Linux+Windows green.
+
 - **Bounded plugin fuel override and dry-run estimate (M32/issue #20
   follow-up):** `EffectLimits::with_fuel_limit` validates limits
   `10,000..=16,000,000,000` and sets `max_fuel`/base deterministically;
