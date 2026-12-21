@@ -38,7 +38,9 @@
 //! monochrome alpha), HEIF/HEIC still images (own bounded ISO BMFF parser/muxer,
 //! pure-Rust HEVC Main 8-bit 4:2:0 primary item, opaque encode), QOI
 //! (lossless RGB/RGBA straight-alpha decode/encode), Netpbm (P1-P7
-//! PBM/PGM/PPM/PAM decode, deterministic P6 PPM encode), Radiance HDR (RGBE/XYZE RGBE RLE and raw to
+//! PBM/PGM/PPM/PAM decode, deterministic P6 PPM encode), PSD (v1 composite
+//! RGB/Grayscale/CMYK 8/16-bit Raw/RLE decode, deterministic minimal RGB8/RGBA8
+//! encode), Radiance HDR (RGBE/XYZE RGBE RLE and raw to
 //! linear f32 RGBA and RGBA8, deterministic RGBE encode), ICNS (PNG-bearing
 //! modern entries plus legacy ARGB/RGB RLE and masks, deterministic PNG-bearing
 //! encode), and an optional deterministic hardware
@@ -96,6 +98,7 @@ mod openexr;
 mod opus;
 mod png_codec;
 mod probe;
+mod psd;
 mod qoi;
 mod prores;
 mod tga;
@@ -223,6 +226,10 @@ pub use png_codec::{
 };
 pub use probe::{probe_path, ContainerFormat};
 pub use prores::{decode_prores_mov, encode_prores_mov, ProResProfile};
+pub use psd::{
+    MAX_PSD_DIMENSION, MAX_PSD_INPUT_BYTES, MAX_PSD_OUTPUT_BYTES, MAX_PSD_PIXELS, decode_psd,
+    encode_psd,
+};
 pub use qoi::{
     MAX_QOI_DIMENSION, MAX_QOI_INPUT_BYTES, MAX_QOI_OUTPUT_BYTES, MAX_QOI_PIXELS, decode_qoi,
     encode_qoi,

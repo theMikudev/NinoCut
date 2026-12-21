@@ -1118,6 +1118,9 @@ fn decode_native_frames(path: &Path) -> Result<Vec<ninocut_render::Frame>, Strin
         ninocut_codec::ContainerFormat::Netpbm => {
             vec![ninocut_codec::decode_netpbm(&bytes).map_err(|error| error.to_string())?]
         }
+        ninocut_codec::ContainerFormat::Psd => {
+            vec![ninocut_codec::decode_psd(&bytes).map_err(|error| error.to_string())?]
+        }
         ninocut_codec::ContainerFormat::Gif => {
             ninocut_codec::decode_gif(&bytes).map_err(|error| error.to_string())?
         }
@@ -1144,7 +1147,7 @@ fn decode_native_frames(path: &Path) -> Result<Vec<ninocut_render::Frame>, Strin
         }
         _ => {
             return Err(
-                "unsupported video container; native decoding supports MP4, MPEG-TS, FLV, AVI, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, HDR, ICNS, AVIF, HEIC/HEIF, QOI, Netpbm, GIF, and WebP"
+                "unsupported video container; native decoding supports MP4, MPEG-TS, FLV, AVI, WebM/Matroska, IVF VP8/AV1, H.264 Annex-B, HEVC Annex-B, ProRes MOV, Ogg Theora, PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, HDR, ICNS, AVIF, HEIC/HEIF, QOI, Netpbm, PSD, GIF, and WebP"
                     .to_string(),
             );
         }
@@ -2515,6 +2518,16 @@ fn codec_capabilities_payload() -> serde_json::Value {
                 "limits": {"max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456}
             },
             {
+                "name": "psd",
+                "container_format": "psd",
+                "kind": "image",
+                "extensions": ["psd"],
+                "encode": true,
+                "decode": true,
+                "notes": "Pure-Rust Adobe Photoshop PSD v1 composite still-image decode/encode: strict 26-byte 8BPS header (version 1 only, PSB version 2 typed unsupported, zeroed reserved bytes, 1..=56 channels, positive dimensions, depth 8 or 16, color modes RGB/Grayscale/CMYK; bitmap/indexed/duotone/Lab/multichannel typed unsupported), bounds-validated skipped color mode data/image resources/layer and mask sections (flattened composite only, layers never decoded or edited), compression 0 Raw and 1 RLE/PackBits with per-row per-channel 2-byte row-length table and strict exact row/consumed/trailing validation (ZIP and other compressions typed unsupported), channel-planar samples with deterministic 16-bit high-byte normalization. Decodes to straight-alpha RGBA8: RGB 3 channels opaque RGB, RGB exactly 4 channels alpha; grayscale 1 channel opaque, exactly 2 channels alpha; CMYK 4 channels opaque, exactly 5 channels alpha with naive CMYK-to-RGB (255-c)*(255-k)/255 rounded to nearest; extra channels beyond base+1 are validated/bounded and ignored opaque. Deterministic encoder writes minimal PSD v1 RGB8 (header, empty color mode/resources/layer sections, Raw compression, planar channels) with 3 channels when every alpha byte is 255 and 4 channels with straight alpha otherwise, losslessly roundtripping RGBA8. Malformed/truncated/overflowing/RLE-overflow/trailing input returns typed decode; limits and unsupported features return typed unsupported. Probe reports container/format/video_codec psd, width/height, image_bits_per_channel 8|16, source image_channels, image_color_type rgb/rgba/grayscale/grayscale_alpha/cmyk/cmyk_alpha, image_color_mode rgb/grayscale/cmyk, and image_compression raw/rle. Bounded to 256 MiB input/output, 16,384 side, and 64 Mi pixels (PSD format allows 30,000 side, NinoCut enforces 16,384). Supported by codec probe/convert/frames, engine still-image assets (.psd, kind image_psd), and capabilities; not a render output extension or animated format.",
+                "limits": {"max_side": 16384, "max_pixels": 67108864, "max_input_bytes": 268435456, "max_output_bytes": 268435456}
+            },
+            {
                 "name": "mjpeg-avi",
                 "container_format": "avi",
                 "kind": "video",
@@ -2868,6 +2881,7 @@ fn codec_capabilities_payload() -> serde_json::Value {
             "HEIF/HEIC (.heic/.heif) decodes single-still hvc1/hev1 primary items (8-bit 4:2:0 Main HEVC, hvcC + item extents, ispe, optional pixi/colr nclx BT.709/BT.601 limited/full default BT.709 limited) through the pure-Rust HEVC decoder; encode writes deterministic opaque heic/mif1 HEIF files from RGBA8 via the existing HEVC encoder and build_hvcc (BT.709 limited, quality 1..=100 default 80). Non-opaque alpha and alpha auxiliary items (no monochrome HEVC), HEIF sequences/moov/avis, grid/overlay/derived items, 10-bit/HDR/multilayer, other chroma formats, ICC/prof/rICC colour, unknown essential properties, external/idat storage return typed unsupported; probe reports container/format heif, video_codec heif, image_bits_per_channel 8, video_pixel_format yuv420p; bounds 16,384 side, 64 Mi pixels, 256 MiB input/output; not a render output or animated format.",
             "QOI (.qoi) decodes strict qoif headers and INDEX/DIFF/LUMA/RUN/RGB/RGBA chunks with exact end-marker/trailing checks to straight-alpha RGBA8; deterministic standard encode writes colorspace 0 sRGB, channels 3 for opaque frames or 4 with lossless alpha, and losslessly roundtrips RGBA8. Probe reports container/format/video_codec qoi, image_channels 3|4, image_colorspace srgb|linear; bounds 16,384 side, 64 Mi pixels, 256 MiB input/output; engine assets report image_qoi.",
             "Netpbm (.pnm/.ppm/.pgm/.pbm/.pam) decodes P1/P2/P3 ASCII and P4/P5/P6 binary PBM/PGM/PPM plus P7 PAM (MAXVAL 1..=255 scaled to RGBA8; >255/16-bit typed unsupported; PAM BLACKANDWHITE/GRAYSCALE/RGB/BLACKANDWHITE_ALPHA/GRAYSCALE_ALPHA/RGB_ALPHA; straight alpha) and encodes deterministic binary PPM P6 RGB8 MAXVAL 255 dropping alpha. Probe reports container/format/video_codec netpbm, source depth in image_channels, and image_color_type; bounds 16,384 side, 64 Mi pixels, 256 MiB input/output; engine assets report image_netpbm.",
+            "PSD (.psd) decodes PSD v1 composite images (8BPS signature, version 1, zeroed reserved bytes, 1..=56 channels, 8/16-bit depth, RGB/Grayscale/CMYK modes; PSB version 2, bitmap/indexed/duotone/Lab/multichannel typed unsupported) with skipped bounds-checked color mode data/image resources/layer and mask sections (flattened composite only), Raw (0) and PackBits RLE (1) channel-planar image data with strict row-length/overflow/trailing validation (ZIP/other typed unsupported), 16-bit high-byte normalization, exact-alpha channel convention (RGB 4, grayscale 2, CMYK 5; extra channels ignored opaque), naive CMYK-to-RGB conversion, and straight-alpha RGBA8 output; deterministic encode writes minimal PSD v1 RGB8/RGBA8 with empty helper sections and Raw planar channels, losslessly roundtripping RGBA8. Probe reports container/format/video_codec psd, image_bits_per_channel 8|16, source image_channels, image_color_type, image_color_mode, and image_compression raw|rle; bounds 16,384 side, 64 Mi pixels, 256 MiB input/output; engine assets report image_psd.",
             "Codec filesystem inputs and outputs are contained in the active session folder; outputs are written atomically. Hardware acceleration is optional: Windows registers Media Foundation hardware-only H.264/HEVC decode/encode with safe byte-identical software fallback on any failure, Linux uses the unavailable placeholder, and AV1/VP9/audio hardware codecs remain software; probe_hardware reports backends honestly and software codecs remain deterministic fallbacks."
         ]
     })
@@ -4399,6 +4413,16 @@ fn dispatch_codec(
                     let frame = ninocut_codec::decode_netpbm(&bytes).map_err(codec_error)?;
                     (vec![frame], None)
                 }
+                ninocut_codec::ContainerFormat::Psd => {
+                    if audio_output.is_some() {
+                        return Err(ErrorInfo::new(
+                            ErrorCode::InvalidArgument,
+                            "codec frames: PSD image has no audio stream; omit --audio",
+                        ));
+                    }
+                    let frame = ninocut_codec::decode_psd(&bytes).map_err(codec_error)?;
+                    (vec![frame], None)
+                }
                 ninocut_codec::ContainerFormat::IvfVp8 => {
                     if audio_output.is_some() {
                         return Err(ErrorInfo::new(
@@ -5910,6 +5934,7 @@ fn container_label(format: ninocut_codec::ContainerFormat) -> &'static str {
         ninocut_codec::ContainerFormat::Heif => "heif",
         ninocut_codec::ContainerFormat::Qoi => "qoi",
         ninocut_codec::ContainerFormat::Netpbm => "netpbm",
+        ninocut_codec::ContainerFormat::Psd => "psd",
         ninocut_codec::ContainerFormat::Avi => "avi",
         ninocut_codec::ContainerFormat::Mp4 => "mp4",
         ninocut_codec::ContainerFormat::MpegTs => "mpegts",
@@ -5944,6 +5969,8 @@ fn media_info_json(info: &ninocut_codec::MediaInfo) -> serde_json::Value {
         "has_audio": info.has_audio,
         "image_bits_per_channel": info.image_bits_per_channel,
         "image_color_type": info.image_color_type.as_deref(),
+        "image_color_mode": info.image_color_mode.as_deref(),
+        "image_compression": info.image_compression.as_deref(),
         "image_channels": info.image_channels,
         "image_colorspace": info.image_colorspace.as_deref(),
         "image_vk_format": info.image_vk_format,
@@ -5992,6 +6019,12 @@ fn print_media_info_human(info: &serde_json::Value) {
     }
     if let Some(color) = info["image_color_type"].as_str() {
         details.push(format!("image_color_type={color}"));
+    }
+    if let Some(color_mode) = info["image_color_mode"].as_str() {
+        details.push(format!("image_color_mode={color_mode}"));
+    }
+    if let Some(compression) = info["image_compression"].as_str() {
+        details.push(format!("image_compression={compression}"));
     }
     if let Some(channels) = info["image_channels"].as_u64() {
         details.push(format!("image_channels={channels}"));
@@ -6503,6 +6536,7 @@ enum ConvertTarget {
     ImageHeif,
     ImageQoi,
     ImageNetpbm,
+    ImagePsd,
     AudioWav,
     AudioAiff,
     AudioAifc,
@@ -6534,7 +6568,8 @@ impl ConvertTarget {
             | Self::ImageAvif
             | Self::ImageHeif
             | Self::ImageQoi
-            | Self::ImageNetpbm => "image",
+            | Self::ImageNetpbm
+            | Self::ImagePsd => "image",
             Self::AudioWav
             | Self::AudioAiff
             | Self::AudioAifc
@@ -6567,6 +6602,7 @@ impl ConvertTarget {
             Self::ImageHeif => "heif",
             Self::ImageQoi => "qoi",
             Self::ImageNetpbm => "netpbm",
+            Self::ImagePsd => "psd",
             Self::AudioWav => "wav",
             Self::AudioAiff => "aiff",
             Self::AudioAifc => "aifc",
@@ -6607,6 +6643,7 @@ impl ConvertTarget {
             Self::ImageHeif => "heic",
             Self::ImageQoi => "qoi",
             Self::ImageNetpbm => "ppm",
+            Self::ImagePsd => "psd",
             Self::AudioWav => "wav",
             Self::AudioAiff => "aiff",
             Self::AudioAifc => "aifc",
@@ -6668,6 +6705,9 @@ fn decode_convert_image(
         ninocut_codec::ContainerFormat::Netpbm => {
             ninocut_codec::decode_netpbm(bytes).map_err(codec_error)
         }
+        ninocut_codec::ContainerFormat::Psd => {
+            ninocut_codec::decode_psd(bytes).map_err(codec_error)
+        }
         ninocut_codec::ContainerFormat::Jpeg => {
             ninocut_codec::decode_jpeg(bytes).map_err(codec_error)
         }
@@ -6727,6 +6767,7 @@ fn dispatch_codec_convert(
         "heic" | "heif" => ConvertTarget::ImageHeif,
         "qoi" => ConvertTarget::ImageQoi,
         "ppm" | "pnm" => ConvertTarget::ImageNetpbm,
+        "psd" => ConvertTarget::ImagePsd,
         "wav" => ConvertTarget::AudioWav,
         "aiff" | "aif" => ConvertTarget::AudioAiff,
         "aifc" => ConvertTarget::AudioAifc,
@@ -6777,7 +6818,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif/.heic/.heif/.qoi/.ppm/.pnm and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 (FLAC-in-MP4 .m4a/.mp4 require --codec flac)",
+                    "codec convert output {} has unsupported extension `{other}`; image targets are .png/.jpg/.jpeg/.webp/.bmp/.dds/.ktx2/.tga/.ico/.tif/.tiff/.exr/.hdr/.pic/.icns/.avif/.heic/.heif/.qoi/.ppm/.pnm/.psd and audio targets are .wav/.aiff/.aif/.aifc/.caf/.mp3/.flac/.ogg/.oga/.opus/.aac/.m4a/.mp4 (FLAC-in-MP4 .m4a/.mp4 require --codec flac)",
                     destination.display()
                 ),
             ));
@@ -6951,6 +6992,7 @@ fn dispatch_codec_convert(
         ninocut_codec::ContainerFormat::Heif => ("image", "heif"),
         ninocut_codec::ContainerFormat::Qoi => ("image", "qoi"),
         ninocut_codec::ContainerFormat::Netpbm => ("image", "netpbm"),
+        ninocut_codec::ContainerFormat::Psd => ("image", "psd"),
         ninocut_codec::ContainerFormat::Wav => ("audio", "wav"),
         ninocut_codec::ContainerFormat::Aiff => ("audio", "aiff"),
         ninocut_codec::ContainerFormat::Aifc => ("audio", "aifc"),
@@ -7036,7 +7078,7 @@ fn dispatch_codec_convert(
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidArgument,
                 format!(
-                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIC/HEIF, QOI, Netpbm (PBM/PGM/PPM/PAM/PNM), WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, M4A/MP4 audio tracks, MPEG-TS audio tracks, FLV audio tracks, and WebM/Matroska audio tracks",
+                    "codec convert input {} has an unknown or unsupported format; supported image inputs are PNG, JPEG, BMP, DDS, KTX2, TGA, ICO, TIFF, OpenEXR, Radiance HDR, ICNS, AVIF, HEIC/HEIF, QOI, Netpbm (PBM/PGM/PPM/PAM/PNM), PSD, WebP, GIF (first frame) and audio inputs are WAV/RF64, AIFF/AIFC, CAF, MP3, FLAC, Ogg Opus/Vorbis/FLAC, HE-AAC ADTS, M4A/MP4 audio tracks, MPEG-TS audio tracks, FLV audio tracks, and WebM/Matroska audio tracks",
                     input.display()
                 ),
             ));
@@ -7222,6 +7264,12 @@ fn dispatch_codec_convert(
             payload["width"] = serde_json::json!(frame.width());
             payload["height"] = serde_json::json!(frame.height());
             ninocut_codec::encode_netpbm(&frame).map_err(codec_error)?
+        }
+        ConvertTarget::ImagePsd => {
+            let frame = decode_convert_image(container, &input_bytes)?;
+            payload["width"] = serde_json::json!(frame.width());
+            payload["height"] = serde_json::json!(frame.height());
+            ninocut_codec::encode_psd(&frame).map_err(codec_error)?
         }
         ConvertTarget::AudioAiff => {
             let (audio, _) = decode_audio_supported(container, &input_bytes)?;

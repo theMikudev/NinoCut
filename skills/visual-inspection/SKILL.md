@@ -165,12 +165,12 @@ ninocut project export-html --session-id <ID> --frame 45 --fps 30 --backend cpu 
 ```
 
 Codec/asset inspection: `codec probe` recognizes png, png-sequence, gif,
-webp, jpeg, avif, heif, qoi, netpbm, wav, avi, mp4, mkv, mp3, flac, aac-adts, ogg, ogg-theora, webm,
+webp, jpeg, avif, heif, qoi, netpbm, psd, wav, avi, mp4, mkv, mp3, flac, aac-adts, ogg, ogg-theora, webm,
 matroska, ivf-vp8, ivf-av1, hevc, prores, and unknown (unknown files are
 reported as `unknown` by probe), and adds an additive `info` object with
 container, width/height, frame rate/count, duration, has_video/has_audio,
 PNG additive `image_bits_per_channel` (1/2/4/8/16) and `image_color_type`
-(grayscale/rgb/indexed/grayscale_alpha/rgba), HEIF/HEIC additive `image_bits_per_channel: 8` and `video_pixel_format: yuv420p`, QOI additive `image_channels` (3|4) and `image_colorspace` (`srgb`/`linear`), Netpbm additive `image_channels` (source depth) and `image_color_type`, DDS additive
+(grayscale/rgb/indexed/grayscale_alpha/rgba), HEIF/HEIC additive `image_bits_per_channel: 8` and `video_pixel_format: yuv420p`, QOI additive `image_channels` (3|4) and `image_colorspace` (`srgb`/`linear`), Netpbm additive `image_channels` (source depth) and `image_color_type`, PSD additive `image_channels` (header count), `image_color_type` (`rgb`/`rgba`/`grayscale`/`grayscale_alpha`/`cmyk`/`cmyk_alpha`), `image_color_mode` (`rgb`/`grayscale`/`cmyk`), and `image_compression` (`raw`/`rle`), DDS additive
 `video_bits_per_pixel`/`video_pixel_format`, KTX2 additive `image_vk_format`/
 `image_type_size`/`image_mip_levels`,
 audio sample rate/channels/sample frames/duration (Ogg FLAC reports container
