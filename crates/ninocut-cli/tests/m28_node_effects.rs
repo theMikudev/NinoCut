@@ -830,6 +830,47 @@ fn render_dry_run_reports_plugin_fuel_and_fuel_limit_override() {
             .contains("--effect-fuel-limit"));
     }
 
+}
+
+#[test]
+fn render_dry_run_reports_node_plugin_fuel_estimate_and_override() {
+    let harness = Harness::new("node-fuel-small");
+    harness.install_wat("tint", plugin_manifest("com.example.tint"), TINT_WAT);
+    let v3_fuel_manifest = json!({
+        "schema": "ninocut.plugin/v3",
+        "id": "com.example.counterfuel",
+        "name": "Counter Fuel",
+        "type": "effect",
+        "effect": {
+            "name": "Counter Fuel",
+            "media": "image",
+            "fuel_limit": 4_000_000_000u64,
+            "params": [],
+            "output": { "formats": ["rgba8"], "dimensions": "same" }
+        }
+    });
+    harness.install_wat("counterfuel", v3_fuel_manifest, COUNTER_WAT);
+    let dry_run = |project: &Path, extra: &[&str]| -> Vec<String> {
+        let mut args = vec![
+            "render".to_owned(),
+            "start".to_owned(),
+            project.to_string_lossy().into_owned(),
+            "--output".to_owned(),
+            harness
+                .root
+                .join("fuel-dry-small.png")
+                .to_string_lossy()
+                .into_owned(),
+            "--frame".to_owned(),
+            "0".to_owned(),
+            "--backend".to_owned(),
+            "cpu".to_owned(),
+            "--dry-run".to_owned(),
+        ];
+        args.extend(sv(extra));
+        args
+    };
+
     let small = create_rect_project(&harness, "FuelSmall", 8.0, 8.0, "#000000");
     harness.ok(&with_project(
         &["node", "plugin-effect", "add", "box", "--plugin", "com.example.tint"],

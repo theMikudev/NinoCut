@@ -319,7 +319,9 @@ impl CliPluginHost {
                 if !effect.enabled {
                     continue;
                 }
-                let key = (effect.plugin.clone(), display_id.clone(), enabled_index);
+                let effect_index = enabled_index;
+                enabled_index += 1;
+                let key = (effect.plugin.clone(), display_id.clone(), effect_index);
                 NodeId::new(effect.plugin.as_str()).map_err(|error| {
                     ErrorInfo::new(
                         ErrorCode::InvalidArgument,
@@ -424,7 +426,7 @@ impl CliPluginHost {
                 fuel_profiles.push(NodeEffectFuelProfile {
                     node: display_id.clone(),
                     in_precomp,
-                    effect_index: enabled_index - 1,
+                    effect_index,
                     attachment_index,
                     plugin: effect.plugin.clone(),
                     padding: effect.padding,
