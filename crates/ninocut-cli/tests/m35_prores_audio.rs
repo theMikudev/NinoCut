@@ -199,7 +199,7 @@ fn render_prores_mov_audio_silent_split_and_errors() {
     assert_eq!(info["audio_bits_per_sample"], 16);
     assert_eq!(info["audio_sample_frames"], 12_000);
     assert_eq!(info["audio_duration_ms"], 250);
-    assert_eq!(info["duration_ms"], 250);
+    assert_eq!(info["duration_ms"], 400); // video is 4 frames at 10 fps
 
     // Deterministic normal render with explicit --audio-codec pcm.
     let again = root.join("audio-again.mov");

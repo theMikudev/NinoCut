@@ -7,6 +7,7 @@ use ninocut_codec::{
 
 fn make_frame(width: u32, height: u32, seed: u8) -> Frame {
     let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    let seed = u32::from(seed);
     for y in 0..height {
         for x in 0..width {
             rgba.push((x * 13 + seed * 7) as u8);
