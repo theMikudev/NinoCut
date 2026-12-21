@@ -39,6 +39,7 @@ struct RemoteState {
     assets: BTreeMap<String, Vec<u8>>,
     declared_lengths: BTreeMap<String, u64>,
     downloads: usize,
+    release_padding_bytes: usize,
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -121,6 +122,16 @@ fn start_remote(mut state: RemoteState) -> (common::MockServer, Arc<Mutex<Remote
                             "prerelease": spec.prerelease,
                             "assets": assets
                         }));
+                    }
+                }
+                if state.release_padding_bytes > 0 {
+                    if let Some(first) = items.first_mut() {
+                        if let Some(object) = first.as_object_mut() {
+                            object.insert(
+                                "body".to_string(),
+                                serde_json::Value::String("x".repeat(state.release_padding_bytes)),
+                            );
+                        }
                     }
                 }
                 return common::MockResponse::ok_json(serde_json::to_string(&items).expect("json"));
@@ -482,6 +493,45 @@ fn versions_filter_tags_detect_prereleases_and_mark_latest_stable() {
     assert_eq!(report.versions[0].tag, "v0.2.0-rc.1");
     assert!(report.versions[0].latest);
     assert!(!report.versions[1].latest);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn large_release_list_response_over_four_mib_is_accepted() {
+    let root = common::temp_root("marketplace-large-releases");
+    let state = RemoteState {
+        sha: "ef".repeat(20),
+        index_json: index_json(&[(
+            "brightness",
+            "https://github.com/acme/ninocut-brightness",
+        )]),
+        manifests: BTreeMap::from([(
+            "acme/ninocut-brightness".to_string(),
+            manifest_json("com.example.brightness", "Brightness"),
+        )]),
+        releases: BTreeMap::from([(
+            "acme/ninocut-brightness".to_string(),
+            vec![ReleaseSpec {
+                tag: "v2.1.0".to_string(),
+                draft: false,
+                prerelease: false,
+                wasm: Some(WasmSpec {
+                    path: "huge.wasm".to_string(),
+                    digest: None,
+                    size: Some(1234),
+                }),
+                extra_asset: false,
+            }],
+        )]),
+        release_padding_bytes: 5 * 1024 * 1024,
+        ..RemoteState::default()
+    };
+    let (server, _state) = start_remote(state);
+    let client = MarketplaceClient::new(config(&server, &root.join("cache")));
+    client.refresh().expect("refresh");
+    let report = client.versions("brightness").expect("large releases list");
+    assert_eq!(report.versions.len(), 1);
+    assert_eq!(report.versions[0].tag, "v2.1.0");
     let _ = std::fs::remove_dir_all(root);
 }
 

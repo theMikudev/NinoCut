@@ -17,8 +17,11 @@ pub const RELEASES_PER_PAGE: u32 = 100;
 pub const MAX_RELEASE_PAGES: u32 = 10;
 /// Maximum number of releases accepted across pages.
 pub const MAX_RELEASES: usize = 1000;
-/// Maximum accepted releases API response size.
-pub const MAX_RELEASE_API_BYTES: u64 = 4 * 1024 * 1024;
+/// Maximum accepted releases API response size per page.
+///
+/// Official suites with long release histories and hundreds of release assets
+/// per release can exceed several MiB of JSON; keep a generous but bounded cap.
+pub const MAX_RELEASE_API_BYTES: u64 = 32 * 1024 * 1024;
 
 /// One release asset included in version listings.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
