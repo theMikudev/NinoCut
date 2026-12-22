@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ninocut.agent/v1",
+  "title": "NinoCut per-project agent memory",
+  "description": "Advisory persistent agent instructions for one project, stored at <project folder>/.ninocut/agent.json. It is not enforced by rendering, is local to the project folder, and is never synced across machines. The file must be valid UTF-8 JSON of at most 256 KiB; symlinks, paths escaping the project folder, unknown fields, duplicate list entries, and out-of-range values are rejected. Canonical serialization is pretty-printed JSON with a trailing newline and no timestamps.",
+  "type": "object",
+  "required": ["schema"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "ninocut.agent/v1" },
+    "style": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Free-form bounded style guidance (no control characters; non-whitespace)."
+    },
+    "target": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Free-form bounded target audience/platform/format description (no control characters; non-whitespace)."
+    },
+    "resolution": {
+      "type": "object",
+      "description": "Nominal project resolution in integer pixels. Doctor reports a mismatch as info and never mutates project or memory.",
+      "required": ["width", "height"],
+      "additionalProperties": false,
+      "properties": {
+        "width": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "height": { "type": "integer", "minimum": 1, "maximum": 65535 }
+      }
+    },
+    "fps": {
+      "type": "object",
+      "description": "Exact rational frame rate; integer frame rates use denominator 1. Values are reduced (for example 60/2 is stored as 30/1).",
+      "required": ["numerator", "denominator"],
+      "additionalProperties": false,
+      "properties": {
+        "numerator": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+        "denominator": { "type": "integer", "minimum": 1, "maximum": 4294967295 }
+      }
+    },
+    "rules": {
+      "type": "array",
+      "description": "Ordered bounded list of unique agent rules (advisory only).",
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512
+      }
+    },
+    "preferred_plugins": {
+      "type": "array",
+      "description": "Ordered bounded list of unique preferred plugin ids in NinoCut plugin id syntax. Plugins do not need to be installed to load or validate memory; project doctor reports missing or disabled preferred plugins as advisory issues.",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9._:-]+$"
+      }
+    }
+  }
+}

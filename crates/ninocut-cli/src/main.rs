@@ -858,6 +858,8 @@ fn capabilities() -> Vec<Capability> {
         "project.info",
         "project.context",
         "project.doctor",
+        "project.memory.show",
+        "project.memory.set",
         "project.update",
         "project.validate",
         "project.save",
@@ -8102,6 +8104,9 @@ fn dispatch_project(
         }
         ProjectCommand::Doctor { apply_safe, project } => {
             editor::doctor::doctor(apply_safe, project, session_id, output)
+        }
+        ProjectCommand::Memory { command } => {
+            editor::memory::dispatch(command, session_id, output)
         }
         ProjectCommand::Update { edit, project } => {
             editor::project::update(edit, project, session_id, output)

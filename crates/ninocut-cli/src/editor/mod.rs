@@ -6,6 +6,7 @@ pub mod audio;
 pub mod common;
 pub mod context;
 pub mod doctor;
+pub mod memory;
 pub mod node;
 pub mod patch;
 pub mod precomp;

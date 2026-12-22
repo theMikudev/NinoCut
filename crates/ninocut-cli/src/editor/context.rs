@@ -18,6 +18,7 @@ use crate::editor::common::{
     engine_error, parse_node_id, read_project_json_string, scene_error, MAX_PROJECT_JSON_BYTES,
     ProjectArg,
 };
+use crate::editor::memory;
 use crate::editor::project::{
     color_hex, diagnostic, safe_relative_asset_path, static_project_diagnostics,
 };
@@ -90,6 +91,14 @@ fn limits_value() -> Value {
         "max_checkpoint_files": crate::MAX_CHECKPOINT_FILES,
         "max_checkpoint_json_bytes": crate::MAX_CHECKPOINT_JSON_BYTES,
         "max_checkpoint_total_bytes": crate::MAX_CHECKPOINT_TOTAL_BYTES,
+        "max_memory_json_bytes": memory::MAX_AGENT_MEMORY_BYTES,
+        "max_memory_style_chars": memory::MAX_MEMORY_STYLE_CHARS,
+        "max_memory_target_chars": memory::MAX_MEMORY_TARGET_CHARS,
+        "max_memory_rules": memory::MAX_MEMORY_RULES,
+        "max_memory_rule_chars": memory::MAX_MEMORY_RULE_CHARS,
+        "max_memory_preferred_plugins": memory::MAX_MEMORY_PREFERRED_PLUGINS,
+        "max_memory_resolution_dimension": memory::MAX_MEMORY_RESOLUTION,
+        "max_memory_errors": memory::MAX_MEMORY_ISSUES,
         "note": "Static read-only context. Lists are truncated at these limits with truncated flags; asset SHA-256 hashes are skipped above max_asset_hash_bytes or after the aggregate max_asset_hash_total_bytes budget is exhausted; metadata is summarized; checkpoints are capped; media dimensions/durations and render-time warnings are not probed.",
     })
 }
@@ -1807,6 +1816,10 @@ fn build_payload(
     if let Some(entry) = checkpoint_diagnostic {
         diagnostics.push(entry);
     }
+    let memory_state = memory::load_for_project(project_file);
+    for entry in memory::diagnostic_entries(&memory_state) {
+        diagnostics.push(entry);
+    }
     let state = state_section(project, project_file, session_id, &checkpoints)?;
     let mut payload = json!({
         "schema": PROJECT_CONTEXT_SCHEMA,
@@ -1822,6 +1835,7 @@ fn build_payload(
         "background_hex": color_hex(project.scene.background()),
         "metadata": metadata_summary(project.scene.metadata()),
         "duration": project_duration(project),
+        "memory": memory::context_section(&memory_state),
         "state": state,
         "limits": limits_value(),
     });

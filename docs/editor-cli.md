@@ -1367,9 +1367,14 @@ linear `{r,g,b,a}`):
   duration, tracks/clips/markers and audio summary when present), `plugins`
   (installed registry summaries and node `plugin_effects` references with
   installed/available/disabled/missing status, manifest id/schema/version,
-  static param validation), `diagnostics` (project validation diagnostics
-  plus missing_font/plugin preflight findings), and `limits` (bounds and
-  truncation flags; large lists set `truncated: true`). Asset and project
+  static param validation), `memory` (`path`, `present`, `valid`, `status`
+  `absent`|`valid`|`invalid`, raw-byte SHA-256 `revision`, `size_bytes`,
+  canonical `config` or null, bounded typed `errors` with `errors_truncated`;
+  absent memory reports `present:false`, `valid:false`, `config:null` and
+  never fails context), `diagnostics` (project validation diagnostics plus
+  missing_font/plugin preflight findings and memory validation errors when
+  malformed/unsafe), and `limits` (bounds and truncation flags including
+  `max_memory_*`; large lists set `truncated: true`). Asset and project
   paths are bounded: project JSON reads are capped at
   `limits.max_project_json_bytes` (64 MiB), asset paths resolving through
   symlinks outside the project directory are rejected before metadata/hash/
@@ -1420,8 +1425,18 @@ linear `{r,g,b,a}`):
   `timeline_clip_asset_kind_mismatch`, `timeline_frame_rate_mismatch`),
   precomp checks (`unused_precomp`, `empty_precomp`), session/state
   consistency (`session_project_file_mismatch`, `session_project_missing`,
-  `session_open_project_differs`), and `project_json_not_canonical`. Missing
-  projects return typed `not_found`; malformed JSON/deserialization and wrong
+  `session_open_project_differs`), project memory validation/unsafe findings
+  (`memory_invalid_json`, `memory_invalid_utf8`, `memory_invalid_schema`,
+  `memory_unknown_field`, `memory_invalid_field`, `memory_invalid_resolution`,
+  `memory_invalid_fps`, `memory_invalid_rule`, `memory_invalid_plugin`,
+  `memory_oversized`, `memory_unreadable`, `memory_unsafe_path`), and
+  `project_json_not_canonical`. For valid memory, static doctor advisories
+  report missing/disabled preferred plugins (`memory_plugin_missing` warning,
+  `memory_plugin_disabled` info, `memory_plugin_registry_error` warning
+  without creating registry directories) and resolution/fps mismatches
+  (`memory_resolution_mismatch`/`memory_fps_mismatch` info). Memory is
+  advisory and never modified by `--apply-safe`. Missing projects return
+  typed `not_found`; malformed JSON/deserialization and wrong
   schema return typed `invalid_argument`; project JSON reads are capped at
   `limits.max_project_json_bytes` (64 MiB, typed `invalid_argument` when
   exceeded); symlinked asset paths escaping the project directory are
@@ -1450,7 +1465,47 @@ linear `{r,g,b,a}`):
   glyph coverage/text layout, HTML/CSS compile diagnostics or DOM element-level
   forced-state reference existence, plugin WASM runtime behavior, unused
   installed global plugins/environment hygiene, or git/backup history. Lists
-  in `limits.not_checked` mirror these boundaries.
+  in `limits.not_checked` mirror these boundaries. Project memory
+  (`.ninocut/agent.json`) is advisory only: style, rules, resolution, fps,
+  and preferred plugins are reported in context/doctor but never enforced by
+  rendering; it is local to the project folder (no cross-machine sync).
+- `project memory show [--project FILE]` — read-only `project.memory.show`.
+  Reads `<project folder>/.ninocut/agent.json` (schema `ninocut.agent/v1`)
+  and returns `schema: "ninocut.project.memory/v1"`, `project`, `session`,
+  `path`, `present:true`, `status:"valid"`, raw-byte SHA-256 `revision`,
+  `size_bytes`, canonical `memory`, `advisory:true`, `note`, and `limits`.
+  Never writes and never creates `.ninocut`. Missing memory returns typed
+  `not_found` (`error.context.kind="memory_not_found"`); malformed/oversized
+  memory returns typed `invalid_argument` with `error.context.kind` set to
+  the diagnostic code (`memory_invalid_json`, `memory_invalid_utf8`,
+  `memory_invalid_schema`, `memory_unknown_field`, `memory_invalid_field`,
+  `memory_invalid_resolution`, `memory_invalid_fps`, `memory_invalid_rule`,
+  `memory_invalid_plugin`, `memory_oversized`); symlinks or paths escaping
+  the project folder fail `invalid_state` (`memory_unsafe_path`).
+- `project memory set --file FILE [--project FILE]` — validate and atomically
+  save `project.memory.set`. `FILE` must be a regular UTF-8 JSON file inside
+  the active session folder, max 256 KiB. The memory document is a closed
+  object with required `schema: "ninocut.agent/v1"` and optional bounded
+  `style`/`target` (non-whitespace, no control characters, <=256 chars),
+  `resolution` (`{width,height}` integers 1..=65535), `fps`
+  (`{numerator,denominator}` positive 32-bit integers, reduced on save, e.g.
+  `60/2` -> `30/1`), `rules` (<=64 unique non-whitespace strings <=512 chars,
+  no control characters), and `preferred_plugins` (<=32 unique plugin ids in
+  plugin id syntax: ASCII letters/digits/`. _ : -`, max 128 bytes, no `..`;
+  installation is not required to store or validate memory). Unknown fields,
+  wrong types, invalid/duplicate values, or wrong/missing schema fail typed
+  `invalid_argument` with `error.context.kind` and optional `field` before
+  any write; no timestamps are stored. Canonical output is deterministic
+  pretty JSON with a trailing newline; write uses a unique `create_new`
+  temporary file, fsync, atomic rename, and exact-byte readback verification.
+  Creates `.ninocut/` inside the resolved project folder only; `.ninocut` or
+  `agent.json` symlinks/non-regular files/escapes are rejected typed
+  `invalid_state` (`memory_unsafe_path`) and targets are never read or
+  written. Returns the show payload plus `created`, `changed`, and
+  `previous_revision`; setting identical canonical bytes reports
+  `changed:false` without rewriting. Malformed/oversized existing memory can
+  be repaired by a valid `set`. Human-readable output is printed without
+  `--json`; JSON mode emits exactly one `ninocut.cli/v1` envelope.
 - `project update` — `--name`, `--fps RATE`, `--width`, `--height`,
   `--background #hex`, `--metadata JSON` or `--metadata-file FILE`
   (session-contained; replaces scene metadata with a JSON object), or

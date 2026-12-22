@@ -1457,6 +1457,12 @@ pub enum ProjectCommand {
         project: ProjectArg,
     },
 
+    /// Show or update persistent advisory per-project agent memory (.ninocut/agent.json).
+    Memory {
+        #[command(subcommand)]
+        command: ProjectMemoryCommand,
+    },
+
     /// Validate a project and emit machine-readable diagnostics.
     Validate {
         #[command(flatten)]
@@ -1502,6 +1508,7 @@ impl ProjectCommand {
             Self::Info { .. } => "project.info",
             Self::Context { .. } => "project.context",
             Self::Doctor { .. } => "project.doctor",
+            Self::Memory { command } => command.path(),
             Self::Update { .. } => "project.update",
             Self::Validate { .. } => "project.validate",
             Self::Save { .. } => "project.save",
@@ -1542,6 +1549,34 @@ impl ProjectPatchCommand {
     fn path(&self) -> &'static str {
         match self {
             Self::Apply { .. } => "project.patch.apply",
+        }
+    }
+}
+
+/// Project memory subcommands.
+#[derive(Debug, Subcommand)]
+pub enum ProjectMemoryCommand {
+    /// Show validated per-project agent memory (read-only; never writes).
+    Show {
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+
+    /// Validate and atomically save per-project agent memory from a session-contained JSON file.
+    Set {
+        /// Memory JSON input file inside the active session folder (max 256 KiB).
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+}
+
+impl ProjectMemoryCommand {
+    fn path(&self) -> &'static str {
+        match self {
+            Self::Show { .. } => "project.memory.show",
+            Self::Set { .. } => "project.memory.set",
         }
     }
 }

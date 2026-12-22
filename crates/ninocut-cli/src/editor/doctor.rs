@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use ninocut_anim::{AnimError, Timeline};
 use ninocut_core::{ErrorCode, ErrorInfo, PrecompId};
 use ninocut_engine::{EngineError, Project};
+use ninocut_plugins::PluginRegistry;
 use ninocut_scene::{NodeKind, SceneError};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -34,6 +35,7 @@ use crate::editor::common::{
     save_project, ProjectArg, MAX_PROJECT_JSON_BYTES,
 };
 use crate::editor::context::shared_static_diagnostics;
+use crate::editor::memory::{self, AgentMemory, MemoryFile};
 use crate::output::Output;
 
 /// Schema identifier of the project doctor payload.
@@ -170,6 +172,39 @@ fn suggested_action(code: &str, issue: &Value) -> String {
         }
         "invalid_project" => {
             "Repair the invalid project document (or restore a checkpoint), then rerun `ninocut project validate --stats`.".to_owned()
+        }
+        "memory_unsafe_path" => {
+            "Replace the symlinked or non-regular `.ninocut` project memory path with a regular directory/file inside the project folder, or rewrite memory with `ninocut project memory set --file <FILE> --project <FILE>`.".to_owned()
+        }
+        "memory_oversized" => {
+            "Rewrite `.ninocut/agent.json` within the 256 KiB limit using `ninocut project memory set --file <FILE> --project <FILE>`.".to_owned()
+        }
+        "memory_invalid_json"
+        | "memory_invalid_utf8"
+        | "memory_invalid_schema"
+        | "memory_invalid_field"
+        | "memory_invalid_resolution"
+        | "memory_invalid_fps"
+        | "memory_invalid_rule"
+        | "memory_invalid_plugin"
+        | "memory_unknown_field"
+        | "memory_unreadable" => {
+            "Fix `.ninocut/agent.json` or rewrite it with `ninocut project memory set --file <FILE> --project <FILE>`, then rerun `ninocut project doctor --json`.".to_owned()
+        }
+        "memory_plugin_missing" => format!(
+            "Install preferred plugin `{plugin}` (`ninocut plugin install ...`) or update `.ninocut/agent.json` with `ninocut project memory set --file <FILE> --project <FILE>`."
+        ),
+        "memory_plugin_disabled" => format!(
+            "Enable preferred plugin `{plugin}` or update `.ninocut/agent.json` with `ninocut project memory set --file <FILE> --project <FILE>`."
+        ),
+        "memory_plugin_registry_error" => {
+            "Check plugin registry permissions/manifests and rerun `ninocut project doctor --json`.".to_owned()
+        }
+        "memory_resolution_mismatch" => {
+            "Update `.ninocut/agent.json` with `ninocut project memory set --file <FILE> --project <FILE>` or run `ninocut project update --width/--height` if the project should match memory.".to_owned()
+        }
+        "memory_fps_mismatch" => {
+            "Update `.ninocut/agent.json` with `ninocut project memory set --file <FILE> --project <FILE>` or run `ninocut project update --fps <rate>` if the project should match memory.".to_owned()
         }
         "missing_node"
         | "missing_parent"
@@ -738,6 +773,7 @@ fn issue_sort_key(issue: &Value) -> (u8, String, String, String) {
         "layer",
         "second_clip",
         "asset_kind",
+        "field",
     ] {
         if let Some(value) = issue.get(key).and_then(Value::as_str) {
             targets.push(format!("{key}={value}"));
@@ -759,6 +795,122 @@ fn sort_and_dedupe_issues(mut issues: Vec<Value>) -> Vec<Value> {
         }
     }
     deduped
+}
+
+fn memory_advisory_issues(
+    project: &Project,
+    state: &MemoryFile,
+    memory: &AgentMemory,
+) -> Vec<Value> {
+    let mut issues = Vec::new();
+    let memory_path = state.path().display().to_string();
+    if let Some(resolution) = &memory.resolution {
+        let project_width = project.scene.width();
+        let project_height = project.scene.height();
+        if project_width != resolution.width as f32 || project_height != resolution.height as f32 {
+            issues.push(issue(
+                "memory_resolution_mismatch",
+                "info",
+                format!(
+                    "project memory resolution {}x{} differs from project dimensions {}x{}",
+                    resolution.width, resolution.height, project_width, project_height
+                ),
+                &[
+                    ("path", json!(&memory_path)),
+                    ("field", json!("resolution")),
+                ],
+                false,
+            ));
+        }
+    }
+    if let Some(fps) = memory.fps {
+        if fps != project.fps {
+            issues.push(issue(
+                "memory_fps_mismatch",
+                "info",
+                format!(
+                    "project memory fps {}/{} differs from project frame rate {}/{}",
+                    fps.numerator,
+                    fps.denominator,
+                    project.fps.numerator,
+                    project.fps.denominator
+                ),
+                &[("path", json!(&memory_path)), ("field", json!("fps"))],
+                false,
+            ));
+        }
+    }
+    if !memory.preferred_plugins.is_empty() {
+        let root = crate::plugin_root();
+        let plugins_dir = root.join("plugins");
+        let mut installed: Option<BTreeMap<String, bool>> = None;
+        let mut scan_error: Option<String> = None;
+        if plugins_dir.is_dir() {
+            match PluginRegistry::new(root.clone()) {
+                Ok(registry) => match registry.list() {
+                    Ok(plugins) => {
+                        let mut map = BTreeMap::new();
+                        for plugin in plugins {
+                            map.insert(plugin.record.id.clone(), plugin.record.enabled);
+                        }
+                        installed = Some(map);
+                    }
+                    Err(error) => scan_error = Some(error.to_string()),
+                },
+                Err(error) => scan_error = Some(error.to_string()),
+            }
+        } else {
+            installed = Some(BTreeMap::new());
+        }
+        if let Some(error) = scan_error {
+            issues.push(issue(
+                "memory_plugin_registry_error",
+                "warning",
+                format!(
+                    "plugin registry {} could not be scanned while checking project memory preferred plugins: {error}",
+                    root.display()
+                ),
+                &[
+                    ("path", json!(root.display().to_string())),
+                    ("field", json!("preferred_plugins")),
+                ],
+                false,
+            ));
+        } else if let Some(installed) = installed {
+            for plugin in &memory.preferred_plugins {
+                match installed.get(plugin) {
+                    None => issues.push(issue(
+                        "memory_plugin_missing",
+                        "warning",
+                        format!(
+                            "preferred plugin `{plugin}` from project memory is not installed"
+                        ),
+                        &[
+                            ("plugin", json!(plugin)),
+                            ("path", json!(&memory_path)),
+                            ("field", json!("preferred_plugins")),
+                        ],
+                        false,
+                    )),
+                    Some(false) => issues.push(issue(
+                        "memory_plugin_disabled",
+                        "info",
+                        format!(
+                            "preferred plugin `{plugin}` from project memory is installed but disabled"
+                        ),
+                        &[
+                            ("plugin", json!(plugin)),
+                            ("path", json!(&memory_path)),
+                            ("field", json!("preferred_plugins")),
+                        ],
+                        false,
+                    )),
+                    Some(true) => {}
+                }
+            }
+        }
+    }
+    issues
 }
 
 struct Analysis {
@@ -909,6 +1061,24 @@ fn analyze_project(project_file: &Path, session_id: Option<&str>) -> Result<Anal
     }
     for entry in &static_diags {
         issues.push(issue_from_diagnostic(entry, &safe_fixable_assets));
+    }
+    let memory_state = memory::load_for_project(project_file);
+    let memory_path = memory_state.path().display().to_string();
+    for entry in memory_state.issues() {
+        let mut targets: Vec<(&str, Value)> = vec![("path", json!(&memory_path))];
+        if let Some(field) = &entry.field {
+            targets.push(("field", json!(field)));
+        }
+        issues.push(issue(
+            entry.code,
+            entry.severity,
+            entry.message.clone(),
+            &targets,
+            false,
+        ));
+    }
+    if let Some(memory) = memory_state.memory() {
+        issues.extend(memory_advisory_issues(&project, &memory_state, memory));
     }
     if validation_ok {
         issues.extend(precomp_extra_issues(&project));
@@ -1270,6 +1440,8 @@ fn report_payload(
     payload["limits"] = json!({
         "max_list_items": MAX_DOCTOR_LIST_ITEMS,
         "max_project_json_bytes": MAX_PROJECT_JSON_BYTES,
+        "max_memory_json_bytes": memory::MAX_AGENT_MEMORY_BYTES,
+        "memory_checked": "Project memory .ninocut/agent.json validation, preferred plugin availability/disabled state (installed registry), and resolution/fps mismatch info; advisory only, never enforced at render and never modified by --apply-safe.",
         "issues_truncated": issues_truncated,
         "safe_fixes_truncated": safe_fixes_truncated,
         "applied_fixes_truncated": applied_fixes_truncated,
@@ -1312,7 +1484,7 @@ fn print_human(payload: &Value) {
     if let Some(issues) = payload["issues"].as_array() {
         for entry in issues {
             let mut target = String::new();
-            for key in ["asset", "node", "precomp", "plugin", "font", "track", "clip", "path", "session"] {
+            for key in ["asset", "node", "precomp", "plugin", "font", "track", "clip", "path", "session", "field"] {
                 if let Some(value) = entry.get(key).and_then(Value::as_str) {
                     if !target.is_empty() {
                         target.push(' ');

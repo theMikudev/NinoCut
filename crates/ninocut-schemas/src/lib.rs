@@ -93,6 +93,9 @@ pub const PATCH_SCHEMA: &str =
 /// Raw JSON text of the ninocut.event/v1 live agent event record schema.
 pub const EVENT_SCHEMA: &str =
     include_str!("../../../schemas/event.schema.json");
+/// Raw JSON text of the ninocut.agent/v1 per-project agent memory schema.
+pub const AGENT_MEMORY_SCHEMA: &str =
+    include_str!("../../../schemas/agent-memory.schema.json");
 
 /// One embedded schema document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,6 +234,13 @@ pub const ALL_SCHEMAS: &[SchemaDocument] = &[
         id: "ninocut.event/v1",
         title: "NinoCut live agent event record",
         json: EVENT_SCHEMA,
+    },
+    SchemaDocument {
+        name: "agent-memory",
+        file: "agent-memory.schema.json",
+        id: "ninocut.agent/v1",
+        title: "NinoCut per-project agent memory",
+        json: AGENT_MEMORY_SCHEMA,
     },
 ];
 

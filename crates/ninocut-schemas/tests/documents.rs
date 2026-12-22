@@ -1951,3 +1951,48 @@ fn m34_precomp_scene_fields_validate_and_reject_bad_shapes() {
     project_document["precomps"] = project_document["scene"]["precomps"].clone();
     assert!(validate_document("project", &project_document).is_err());
 }
+
+#[test]
+fn agent_memory_schema_is_closed_and_bounded() {
+    let valid = json!({
+        "schema": "ninocut.agent/v1",
+        "style": "clean editorial",
+        "target": "YouTube 16:9",
+        "resolution": { "width": 1920, "height": 1080 },
+        "fps": { "numerator": 30000, "denominator": 1001 },
+        "rules": ["Keep text readable", "Use brand colors"],
+        "preferred_plugins": ["com.example.glow", "mainfx-brush_strokes:1.0"]
+    });
+    validate_document("agent-memory", &valid).expect("valid agent memory");
+    validate_document("agent-memory", &json!({"schema": "ninocut.agent/v1"}))
+        .expect("minimal agent memory");
+
+    let mut unknown = valid.clone();
+    unknown["bogus"] = json!(true);
+    assert!(validate_document("agent-memory", &unknown).is_err());
+
+    let mut wrong_schema = valid.clone();
+    wrong_schema["schema"] = json!("ninocut.agent/v2");
+    assert!(validate_document("agent-memory", &wrong_schema).is_err());
+
+    let mut bad_resolution = valid.clone();
+    bad_resolution["resolution"]["width"] = json!(0);
+    assert!(validate_document("agent-memory", &bad_resolution).is_err());
+
+    let mut bad_fps = valid.clone();
+    bad_fps["fps"]["denominator"] = json!(0);
+    assert!(validate_document("agent-memory", &bad_fps).is_err());
+
+    let mut duplicate_rules = valid.clone();
+    duplicate_rules["rules"] = json!(["same", "same"]);
+    assert!(validate_document("agent-memory", &duplicate_rules).is_err());
+
+    let mut bad_plugin = valid.clone();
+    bad_plugin["preferred_plugins"] = json!(["bad plugin!"]);
+    assert!(validate_document("agent-memory", &bad_plugin).is_err());
+
+    let mut too_many_plugins = valid.clone();
+    too_many_plugins["preferred_plugins"] =
+        json!((0..33).map(|index| format!("plugin{index}")).collect::<Vec<_>>());
+    assert!(validate_document("agent-memory", &too_many_plugins).is_err());
+}

@@ -2042,8 +2042,31 @@ WebP outputs are silent.
   `project context [--node ID]`, `project update` (`--name`, `--fps`,
   `--width`, `--height`, `--background`, `--metadata`/`--metadata-file`/
   `--clear-metadata`), `project validate`, `project doctor [--apply-safe]`,
+  `project memory show [--project FILE]`,
+  `project memory set --file FILE [--project FILE]`,
   `project save`, `project state` (forced HTML states),
   `project materialize-html`, `project import-otio FILE`.
+  Project memory is advisory persistent local configuration at
+  `<project folder>/.ninocut/agent.json` (schema `ninocut.agent/v1`): bounded
+  closed fields `style`, `target`, `resolution {width,height}` (1..=65535),
+  `fps {numerator,denominator}` (positive u32, reduced on save), `rules`
+  (<=64 unique strings <=512 chars, no control chars), `preferred_plugins`
+  (<=32 unique plugin ids, plugin id syntax; not required installed); file
+  max 256 KiB, no timestamps, deterministic pretty JSON + trailing newline.
+  `project memory show` is read-only and fails typed for missing/malformed/
+  oversized/unsafe memory (`error.context.kind`, optional `field`, symlink/
+  escape rejection `memory_unsafe_path`); `project memory set` validates the
+  session-contained input JSON then creates `.ninocut/` safely and saves via
+  unique `create_new` temp + atomic rename + exact readback (idempotent
+  `changed:false` when bytes match). Context includes a `memory` section
+  (`path`, `present`, `valid`, `status` `absent|valid|invalid`, `revision`,
+  `size_bytes`, `config` or null, bounded `errors`; absent is
+  `present:false,valid:false,config:null`) and memory validation errors in
+  `diagnostics`; doctor reports memory validation issues plus advisory
+  `memory_plugin_missing` warning / `memory_plugin_disabled` info and
+  `memory_resolution_mismatch`/`memory_fps_mismatch` info, never mutates
+  memory (including `--apply-safe`). Memory never enforces style/rules/
+  plugins/resolution/fps at render; local folder only, no sync.
   Start with `project context --session-id <ID> --json` to gather read-only
   context instead of many list/show calls: schema
   `ninocut.project.context/v1`, metadata summary (bounded entries/values with
@@ -2621,7 +2644,7 @@ spaces (for example `project.validate` is `ninocut project validate`).
 - Sessions: `session.start`, `session.list`, `session.show`, `session.update`,
   `session.stop`.
 - Project: `project.create`, `project.open`, `project.close`, `project.info`,
-  `project.context`, `project.doctor`, `project.update`, `project.validate`, `project.save`, `project.patch.apply`, `project.add-node`,
+  `project.context`, `project.doctor`, `project.memory.show`, `project.memory.set`, `project.update`, `project.validate`, `project.save`, `project.patch.apply`, `project.add-node`,
   `project.add-preset`, `project.import-otio`, `project.materialize-html`,
   `project.state`, `project.export-html`, `project.run-script` (stub).
 - Precomps: `precomp.create`, `precomp.update`, `precomp.remove`,
