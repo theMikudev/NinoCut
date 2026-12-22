@@ -1665,15 +1665,26 @@ Acceptance evidence: branch CI 50413667051 Linux+Windows green;
 schedule file `<cache>/schedule.json` (`ninocut.marketplace-schedule/v1`);
 Actions endpoint `GET {api}/repos/{owner}/{repo}/actions/workflows/plugin-marketplace.yml/runs?per_page=1`.
 
-### M37 - Agent-first project operations ideas (proposed; not implemented)
+### M37 - Agent-first project operations ideas (Project Context Generator implemented; remaining proposed)
 
 Collected feature ideas (2026-12-22), in priority order from the idea list:
 
-- **P0 Project Context Generator:** `ninocut project context --json` (plus
-  `--node <id>` filter) summarizing project resolution, FPS, duration, scene
-  graph/composition structure, assets/fonts, animation/timeline overview,
-  installed/used plugins, known issues/render warnings, current state and
-  revision so agents do not need many separate CLI calls.
+- **P0 Project Context Generator (implemented, branch CI 50945554384):**
+  `ninocut project context [--node <id>] [--project <file>]` (`--json`
+  schema `ninocut.project.context/v1`) summarizes project metadata/duration/
+  state (scene hash, session seq/hash, checkpoints), scene nodes/precomp
+  summaries with static bounds/visibility, assets (references/size/bounded
+  SHA-256/image dimensions/animation metadata/missing refs), font status and
+  text-node family availability, animation clips/channels/keyframe ranges/
+  modifiers, timeline tracks/clips/markers/audio summary, installed/used
+  plugins with status and static param validation, and static validation/
+  preflight diagnostics. `--node` focuses a node plus related asset/precomp/
+  animation/effects/fonts/HTML states/diagnostics; unknown node typed
+  `not_found`. Read-only, deterministic, one JSON envelope; capabilities/help/
+  docs/skills/tests updated. Limits: static preflight only (not render/
+  inspect), video/audio assets not probed statically, asset hash skipped
+  above 64 MiB, bounded lists with truncation flags, font availability is
+  family-level not glyph coverage.
 - **P0 Atomic Project Patches:** declarative `ninocut.patch/v1` JSON patch
   files (`node.update` with `set`, etc.), `project patch apply <file>
   --dry-run --json`, full validation/reference/dependency/conflict checks,

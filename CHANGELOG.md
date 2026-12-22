@@ -9,6 +9,16 @@ may contain breaking changes.
 
 ### Added
 
+- **Project context command (M37, branch CI 50945554384):**
+  `ninocut project context [--node <id>] [--project <file>]` returns a
+  read-only deterministic JSON context payload (`ninocut.project.context/v1`)
+  covering project metadata/duration/state, scene nodes and precomps, assets,
+  fonts, animation, timeline, installed/used plugins, and static validation/
+  preflight diagnostics; `--node` focuses one node and its related references.
+  Capabilities/help/docs/skills/tests updated. Static preflight only; video/
+  audio media are not statically probed, asset hashing is skipped above
+  64 MiB, and list sizes are bounded with truncation flags.
+
 - **ProRes MOV PCM16 audio (M35):** optional single QuickTime `soun` track
   (`sowt` v0 up to 65535 Hz, `lpcm` v2 LE up to 192000 Hz; 1-8 channels,
   8-192 kHz interleaved PCM16, no edit lists) via
