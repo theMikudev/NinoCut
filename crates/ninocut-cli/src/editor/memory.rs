@@ -413,6 +413,7 @@ pub(crate) fn load_for_project(project_file: &Path) -> MemoryFile {
             path: location.path,
         };
     }
+    let path_text = location.path.display().to_string();
     let canonical = match location.canonical {
         Some(canonical) => canonical,
         None => {
@@ -435,8 +436,7 @@ pub(crate) fn load_for_project(project_file: &Path) -> MemoryFile {
                 issues: vec![MemoryIssue::error(
                     "memory_oversized",
                     format!(
-                        "project memory {} is larger than {MAX_AGENT_MEMORY_BYTES} bytes",
-                        location.path.display()
+                        "project memory {path_text} is larger than {MAX_AGENT_MEMORY_BYTES} bytes"
                     ),
                     None,
                 )],
@@ -450,10 +450,7 @@ pub(crate) fn load_for_project(project_file: &Path) -> MemoryFile {
                 size_bytes: None,
                 issues: vec![MemoryIssue::error(
                     "memory_unreadable",
-                    format!(
-                        "project memory {} could not be read: {message}",
-                        location.path.display()
-                    ),
+                    format!("project memory {path_text} could not be read: {message}"),
                     None,
                 )],
                 errors_truncated: false,
