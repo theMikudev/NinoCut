@@ -1743,9 +1743,32 @@ Collected feature ideas (2026-12-22), in priority order from the idea list:
   (import, voiceover, composition, effects, preview render, inspect, repair,
   final render) with inputs/outputs, dependencies, status, error reports,
   retries, checkpoints and exact resume from last successful step.
-- **Live Agent Event Stream:** `ninocut events --follow --json` streaming
-  deterministic event records (project.updated, render.started/progress/
-  completed, inspect.warning) for reactive external agents instead of polling.
+- **Live Agent Event Stream (implemented, branch CI 51168473070):**
+  `ninocut events [--follow] [--project FILE] [--inspect FILE]...
+  [--evidence PATH]... [--interval-ms MS] [--max-events N] [--since N]
+  [--json]` — global read-only local observer (`ninocut.event/v1`,
+  `schemas/event.schema.json`): `{schema, sequence, event, source, payload}`
+  with monotonic sequence starting at `--since + 1` and no wall-clock
+  timestamps/randomness; every record validated before output. Real observed
+  events: `project.updated` (raw SHA-256 revision, scene hash, validity/size,
+  once per actual change), `session.updated` (live session projection without
+  stored timestamps), `render.started/progress/completed/failed/cancelled`
+  (loopback daemon Status job snapshot; terminal jobs quiet), `inspect.warning`
+  (saved inspect `warnings` + `feedback.issues` and evidence manifests' crops/
+  skipped, file/bounded directory scan). Snapshot mode (no `--follow`): single
+  `ninocut.cli/v1` envelope with deterministic sorted events/count/since/
+  last_sequence/truncated/sources/limits; follow mode streams compact
+  `ninocut.event/v1` records one per line, silent baseline then changes only,
+  flushed per event, clean exit on `--max-events`/closed stdout/session gone,
+  errors on stderr after start (startup errors use CLI failure envelope).
+  `--interval-ms` 25..=60000 default 500 (clock only for sleeping). Limits:
+  polling-only (intermediate daemon states can be missed), local files/loopback
+  endpoints only, no persisted history/replay (`--since` only offsets numbering),
+  bounded caps (64 sessions, 32 inspect/evidence sources, 256 records/source,
+  32 manifests, 256 snapshot events, 64 MiB project/16 MiB inspection reads,
+  evidence scan depth <=3/<=512 entries), transient invalid files skipped in
+  follow, no synthetic removal/cancellation events. Capabilities/help/docs/
+  skills/schema/tests updated.
 - **P0 Visual Feedback API (implemented, branch CI 51123692103):**
   `inspect --frame N --feedback [--json]` (`schema:
   ninocut.inspect.feedback/v1`, `schemas/feedback.schema.json`) adds

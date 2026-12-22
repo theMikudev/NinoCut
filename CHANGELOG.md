@@ -9,6 +9,18 @@ may contain breaking changes.
 
 ### Added
 
+- **Live agent event stream (M37, branch CI 51168473070):**
+  `ninocut events [--follow] [--project FILE] [--inspect FILE]...
+  [--evidence PATH]... [--interval-ms MS] [--max-events N] [--since N]
+  [--json]` with deterministic `ninocut.event/v1` records
+  (`schemas/event.schema.json`, monotonic sequence, no wall-clock timestamps)
+  sourced from real local project/session changes, loopback daemon render job
+  status, saved inspect reports/warnings/feedback issues, and evidence
+  manifests. Snapshot mode returns one deterministic CLI envelope; `--follow`
+  streams compact event records one per line with silent baseline, clean
+  bounded termination, typed startup errors, and documented polling/caps
+  limits. Capabilities/help/docs/skills/tests updated.
+
 - **Visual feedback API (M37, branch CI 51123692103):**
   `inspect --frame N --feedback [--json]` adds `data.feedback`
   (`ninocut.inspect.feedback/v1`, `schemas/feedback.schema.json`) with frame
