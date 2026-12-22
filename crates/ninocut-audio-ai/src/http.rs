@@ -167,14 +167,32 @@ fn run_command(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| AiError::Io(format!("spawn {program}: {error}")))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(stdin_bytes)
-            .map_err(|error| AiError::Io(format!("write command stdin: {error}")))?;
-    }
-    let output = child
-        .wait_with_output()
-        .map_err(|error| AiError::Io(format!("wait for {program}: {error}")))?;
+    let output = std::thread::scope(|scope| -> Result<std::process::Output, AiError> {
+        let stdin_writer = child.stdin.take().map(|mut stdin| {
+            scope.spawn(move || -> std::io::Result<()> {
+                stdin.write_all(stdin_bytes)?;
+                stdin.flush()
+            })
+        });
+        let output = child
+            .wait_with_output()
+            .map_err(|error| AiError::Io(format!("wait for {program}: {error}")))?;
+        if let Some(handle) = stdin_writer {
+            match handle.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) if error.kind() == std::io::ErrorKind::BrokenPipe => {}
+                Ok(Err(error)) => {
+                    return Err(AiError::Io(format!("write command stdin: {error}")));
+                }
+                Err(_) => {
+                    return Err(AiError::Io(
+                        "command stdin writer thread panicked".to_string(),
+                    ));
+                }
+            }
+        }
+        Ok(output)
+    })?;
     if !output.status.success() {
         return Err(AiError::Protocol(format!(
             "command {program} exited with {}: {}",
@@ -474,6 +492,25 @@ mod tests {
         )
         .unwrap();
         assert!(audio.starts_with(b"RIFFcmd"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn command_provider_tolerates_early_exit_with_large_stdin() {
+        let stt = Provider {
+            id: "cmd-stt".to_string(),
+            kind: ProviderKind::Stt,
+            model: "local".to_string(),
+            endpoint: String::new(),
+            api_key: None,
+            language: None,
+            voice: None,
+            timeout_ms: 5000,
+            command: vec!["cmd".to_string(), "/C".to_string(), "echo".to_string(), "ok".to_string()],
+            runtime: None,
+        };
+        let audio = vec![0u8; 2 * 1024 * 1024];
+        assert_eq!(transcribe(&stt, &audio).unwrap(), "ok");
     }
 
     #[test]
