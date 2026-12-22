@@ -1769,6 +1769,14 @@ Collected feature ideas (2026-12-22):
   targets, optional stretch, and animatable target positions for simplified
   character/object animation.
 
+### M40 - HTML import and special export focused release (proposed)
+
+A dedicated release should focus exclusively on substantially improving HTML
+import and special/dedicated export, with no unrelated features competing for
+scope. The goal is concentrated improvements, docs, skills, tests, and
+verification for the HTML import path and special export path so HTML-based
+workflows become significantly more capable and reliable.
+
 ## 11. Status and change policy
 
 - Milestones are numbered, not dated. Dates appear only when a release date is
