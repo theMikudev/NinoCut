@@ -1805,9 +1805,22 @@ Collected feature ideas (2026-12-22), in priority order from the idea list:
   64 entries/4096 bytes, list caps with truncation flags; project JSON reads
   capped 64 MiB for context/doctor/patch. Docs/skills/tests updated.
 
-- **P1 Project Memory / Agent Instructions:** per-project `.ninocut/agent.json`
-  (style, target, resolution, fps, rules, preferred plugins) plus context/
-  history so project guidance survives sessions and agent handoffs.
+- **P1 Project Memory / Agent Instructions (implemented, branch CI
+  51193144806):** per-project `<project>/.ninocut/agent.json` (`schema:
+  ninocut.agent/v1`, `schemas/agent-memory.schema.json`) persists advisory
+  style, target, resolution, fps, rules, preferred_plugins with strict bounded
+  validation (256 KiB file, counts/lengths, plugin-id syntax, unknown fields
+  rejected), canonical pretty JSON + trailing newline, raw-byte SHA-256
+  revision, and no timestamps. CLI `project memory show [--project FILE]`
+  (read-only, never creates `.ninocut`) and `project memory set --file FILE`
+  (session-contained input, validate-before-save, unique `create_new` temp +
+  fsync + rename + readback, idempotent changed:false, symlink/escape/non-
+  regular rejection typed `memory_unsafe_path`). `project context` includes a
+  bounded `memory` section/errors; `project doctor` reports memory validation/
+  unsafe issues plus preferred-plugin missing/disabled/registry and resolution/
+  fps mismatch advisories without mutating memory. Limits: advisory metadata
+  only (not enforced by rendering), local project folder only, no cross-machine
+  sync; capabilities/help/docs/skills/schema/tests updated.
 
 ### M38 - Creative engine and packaging ideas (proposed; not implemented)
 

@@ -9,6 +9,19 @@ may contain breaking changes.
 
 ### Added
 
+- **Project memory and agent instructions (M37, branch CI 51193144806):**
+  per-project `.ninocut/agent.json` (`ninocut.agent/v1`,
+  `schemas/agent-memory.schema.json`) storing bounded advisory style, target,
+  resolution, fps, rules, and preferred_plugins with strict typed validation,
+  canonical deterministic JSON, and raw-byte SHA-256 revision. CLI
+  `project memory show --json` (read-only, never writes) and `project memory
+  set --file FILE --json` (session-contained input, atomic unique-temp save
+  with fsync/readback, symlink/escape rejection, idempotent changed:false);
+  `project context` includes bounded memory section/errors and `project doctor`
+  reports malformed/unsafe memory plus plugin/resolution/fps advisories.
+  Advisory metadata only (not enforced by render); capabilities/help/docs/
+  skills/schema/tests updated.
+
 - **Live agent event stream (M37, branch CI 51168473070):**
   `ninocut events [--follow] [--project FILE] [--inspect FILE]...
   [--evidence PATH]... [--interval-ms MS] [--max-events N] [--since N]
