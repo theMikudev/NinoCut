@@ -54,7 +54,7 @@ pub use timeline::{
     TIMELINE_AUDIO_CHANNELS, TIMELINE_AUDIO_SAMPLE_RATE,
 };
 pub use ninocut_html::{ForcedStates, InteractionState, StateSet};
-pub use project::{Project, ProjectAssetWarning, PROJECT_SCHEMA};
+pub use project::{asset_path_is_contained, Project, ProjectAssetWarning, PROJECT_SCHEMA};
 pub use render::{
     apply_animation_sample, dirty_rect_for_nodes, node_world_bounds,
     scene_has_enabled_plugin_effects, EvaluatedNode, PrecompEvaluation, RenderOptions,

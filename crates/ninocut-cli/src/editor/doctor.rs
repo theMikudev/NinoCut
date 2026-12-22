@@ -1333,6 +1333,66 @@ fn print_human(payload: &Value) {
         if summary["truncated"].as_bool() == Some(true) {
             println!(
                 "  ... {} issue(s) omitted",
+                summary["total"].as_u64().unwrap_or(0) - summary["returned"].as_u64().unwrap_or(0)
+            );
+        }
+    }
+    if let Some(applied) = payload["applied_fixes"].as_array() {
+        if !applied.is_empty() {
+            println!("  applied safe fixes:");
+            for fix in applied {
+                println!(
+                    "    {}: {}",
+                    fix["code"].as_str().unwrap_or("?"),
+                    fix["message"].as_str().unwrap_or("")
+                );
+            }
+        }
+    }
+}
+
+pub fn doctor(
+    apply_safe: bool,
+    project_arg: ProjectArg,
+    session_id: Option<&str>,
+    output: Output,
+) -> Result<(), ErrorInfo> {
+    let project_file = crate::resolve_project_path(project_arg.project, session_id)?;
+    let analysis = analyze_project(&project_file, session_id)?;
+    if apply_safe && !analysis.validation_ok {
+        if let Err(error) = analysis.project.validate() {
+            return Err(engine_error(error));
+        }
+    }
+    let mut applied_fixes: Vec<Value> = Vec::new();
+    let mut changed = false;
+    let mut final_analysis: Option<Analysis> = None;
+    if apply_safe && analysis.validation_ok && !analysis.safe_fixes.is_empty() {
+        if let Some((updated_analysis, applied)) =
+            apply_safe_fixes(&project_file, &analysis, session_id)?
+        {
+            applied_fixes = applied;
+            changed = true;
+            final_analysis = Some(updated_analysis);
+        }
+    }
+    let report_analysis = final_analysis.as_ref().unwrap_or(&analysis);
+    let payload = report_payload(
+        &project_file,
+        session_id,
+        report_analysis,
+        apply_safe,
+        &applied_fixes,
+        changed,
+    );
+    if output.is_json() {
+        output.success("project.doctor", &payload)
+    } else {
+        print_human(&payload);
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
