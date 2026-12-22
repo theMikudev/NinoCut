@@ -1,0 +1,452 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ninocut.inspect.feedback/v1",
+  "title": "NinoCut inspect visual feedback payload",
+  "description": "Per-frame deterministic geometric and text-metric feedback produced by ninocut inspect --frame N --feedback. Present as report.feedback alongside the ninocut.inspect/v1 inspection report. Heuristics are not semantic understanding, OCR, or temporal QA.",
+  "type": "object",
+  "required": [
+    "schema",
+    "frame",
+    "width",
+    "height",
+    "fps",
+    "frame_rate",
+    "preview",
+    "safe_area",
+    "artifacts",
+    "objects",
+    "issues",
+    "overlaps",
+    "summary",
+    "limits",
+    "heuristics"
+  ],
+  "properties": {
+    "schema": { "const": "ninocut.inspect.feedback/v1" },
+    "frame": { "type": "integer", "minimum": 0 },
+    "width": { "type": "integer", "minimum": 1 },
+    "height": { "type": "integer", "minimum": 1 },
+    "fps": { "type": "number", "exclusiveMinimum": 0 },
+    "frame_rate": { "$ref": "#/$defs/frame_rate" },
+    "preview": { "$ref": "#/$defs/preview" },
+    "safe_area": { "$ref": "#/$defs/safe_area" },
+    "artifacts": { "$ref": "#/$defs/artifacts" },
+    "objects": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/object" }
+    },
+    "issues": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/issue" }
+    },
+    "overlaps": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/overlap" }
+    },
+    "summary": { "$ref": "#/$defs/summary" },
+    "limits": { "$ref": "#/$defs/limits" },
+    "heuristics": { "$ref": "#/$defs/heuristics" }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "frame_rate": {
+      "type": "object",
+      "required": ["numerator", "denominator"],
+      "properties": {
+        "numerator": { "type": "integer", "minimum": 1 },
+        "denominator": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "rect": {
+      "type": "object",
+      "required": ["x", "y", "width", "height"],
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "type": "number" },
+        "height": { "type": "number" }
+      },
+      "additionalProperties": false
+    },
+    "nullable_rect": {
+      "anyOf": [
+        { "$ref": "#/$defs/rect" },
+        { "type": "null" }
+      ]
+    },
+    "nullable_string": {
+      "anyOf": [
+        { "type": "string" },
+        { "type": "null" }
+      ]
+    },
+    "crop_bounds": {
+      "type": "object",
+      "required": ["x", "y", "width", "height"],
+      "properties": {
+        "x": { "type": "integer", "minimum": 0 },
+        "y": { "type": "integer", "minimum": 0 },
+        "width": { "type": "integer", "minimum": 0 },
+        "height": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "thumbnail": {
+      "type": "object",
+      "required": [
+        "mime",
+        "encoding",
+        "width",
+        "height",
+        "bytes",
+        "max_width",
+        "max_height",
+        "max_bytes",
+        "data_base64",
+        "omitted_reason"
+      ],
+      "properties": {
+        "mime": { "const": "image/png" },
+        "encoding": { "const": "base64" },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "bytes": { "type": "integer", "minimum": 0 },
+        "max_width": { "type": "integer", "minimum": 1 },
+        "max_height": { "type": "integer", "minimum": 1 },
+        "max_bytes": { "type": "integer", "minimum": 0 },
+        "data_base64": { "$ref": "#/$defs/nullable_string" },
+        "omitted_reason": {
+          "anyOf": [
+            { "const": "size_limit" },
+            { "type": "null" }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "preview": {
+      "type": "object",
+      "required": ["artifact_path", "artifact_relative_path", "thumbnail"],
+      "properties": {
+        "artifact_path": { "$ref": "#/$defs/nullable_string" },
+        "artifact_relative_path": { "$ref": "#/$defs/nullable_string" },
+        "thumbnail": {
+          "anyOf": [
+            { "$ref": "#/$defs/thumbnail" },
+            { "type": "null" }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "safe_area": {
+      "type": "object",
+      "required": ["margin_fraction", "margin_x", "margin_y", "bounds", "applies_to"],
+      "properties": {
+        "margin_fraction": { "type": "number" },
+        "margin_x": { "type": "number" },
+        "margin_y": { "type": "number" },
+        "bounds": { "$ref": "#/$defs/rect" },
+        "applies_to": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "artifacts": {
+      "type": "object",
+      "required": [
+        "evidence_directory",
+        "evidence_manifest",
+        "preview_frame",
+        "feedback_crops_directory",
+        "feedback_crops_manifest",
+        "crop_padding",
+        "max_crops"
+      ],
+      "properties": {
+        "evidence_directory": { "$ref": "#/$defs/nullable_string" },
+        "evidence_manifest": { "$ref": "#/$defs/nullable_string" },
+        "preview_frame": { "$ref": "#/$defs/nullable_string" },
+        "feedback_crops_directory": { "$ref": "#/$defs/nullable_string" },
+        "feedback_crops_manifest": { "$ref": "#/$defs/nullable_string" },
+        "crop_padding": { "type": "integer", "minimum": 0 },
+        "max_crops": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "text": {
+      "type": "object",
+      "required": [
+        "auto_size",
+        "measured_width",
+        "measured_height",
+        "lines",
+        "truncated",
+        "clipped_lines",
+        "empty",
+        "warning_codes"
+      ],
+      "properties": {
+        "auto_size": { "type": "boolean" },
+        "measured_width": { "type": "number" },
+        "measured_height": { "type": "number" },
+        "lines": { "type": "integer", "minimum": 0 },
+        "truncated": { "type": "boolean" },
+        "clipped_lines": { "type": "integer", "minimum": 0 },
+        "empty": { "type": "boolean" },
+        "warning_codes": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "object": {
+      "type": "object",
+      "required": [
+        "node",
+        "name",
+        "kind",
+        "parent",
+        "tags",
+        "container",
+        "visible",
+        "effective_visible",
+        "opacity",
+        "effective_opacity",
+        "world_bounds",
+        "visible_bounds",
+        "clipped_bounds",
+        "offscreen",
+        "clipped",
+        "text"
+      ],
+      "properties": {
+        "node": { "type": "string", "minLength": 1 },
+        "name": { "type": "string" },
+        "kind": { "type": "string", "minLength": 1 },
+        "parent": { "$ref": "#/$defs/nullable_string" },
+        "tags": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "container": { "type": "boolean" },
+        "visible": { "type": "boolean" },
+        "effective_visible": { "type": "boolean" },
+        "opacity": { "type": "number" },
+        "effective_opacity": { "type": "number" },
+        "world_bounds": { "$ref": "#/$defs/nullable_rect" },
+        "visible_bounds": { "$ref": "#/$defs/nullable_rect" },
+        "clipped_bounds": { "$ref": "#/$defs/nullable_rect" },
+        "offscreen": { "type": "boolean" },
+        "clipped": { "type": "boolean" },
+        "text": {
+          "anyOf": [
+            { "$ref": "#/$defs/text" },
+            { "type": "null" }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "evidence_crop": {
+      "type": "object",
+      "required": [
+        "bounds",
+        "padding",
+        "bounds_source",
+        "written",
+        "omitted_reason",
+        "file",
+        "relative_path",
+        "artifact_path",
+        "pack_directory",
+        "pack_manifest"
+      ],
+      "properties": {
+        "bounds": { "$ref": "#/$defs/crop_bounds" },
+        "padding": { "type": "integer", "minimum": 0 },
+        "bounds_source": {
+          "enum": ["issue_bounds", "full_frame_fallback"]
+        },
+        "written": { "type": "boolean" },
+        "omitted_reason": {
+          "anyOf": [
+            { "enum": ["no_evidence_directory", "crop_limit"] },
+            { "type": "null" }
+          ]
+        },
+        "file": { "$ref": "#/$defs/nullable_string" },
+        "relative_path": { "$ref": "#/$defs/nullable_string" },
+        "artifact_path": { "$ref": "#/$defs/nullable_string" },
+        "pack_directory": { "$ref": "#/$defs/nullable_string" },
+        "pack_manifest": { "$ref": "#/$defs/nullable_string" }
+      },
+      "additionalProperties": false
+    },
+    "issue": {
+      "type": "object",
+      "required": [
+        "index",
+        "code",
+        "severity",
+        "node",
+        "nodes",
+        "frame",
+        "bounds",
+        "message",
+        "suggested_actions",
+        "evidence_crop",
+        "details"
+      ],
+      "properties": {
+        "index": { "type": "integer", "minimum": 0 },
+        "code": {
+          "enum": [
+            "overlap",
+            "text_overflow",
+            "offscreen",
+            "clipped_offscreen",
+            "out_of_safe_area",
+            "invisible_or_zero_alpha",
+            "zero_size",
+            "missing_content",
+            "missing_asset"
+          ]
+        },
+        "severity": { "enum": ["error", "warning", "info"] },
+        "node": { "type": "string", "minLength": 1 },
+        "nodes": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
+        },
+        "frame": { "type": "integer", "minimum": 0 },
+        "bounds": { "$ref": "#/$defs/rect" },
+        "message": { "type": "string" },
+        "suggested_actions": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
+        },
+        "evidence_crop": { "$ref": "#/$defs/evidence_crop" },
+        "details": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "overlap": {
+      "type": "object",
+      "required": [
+        "issue_index",
+        "nodes",
+        "priority",
+        "bounds",
+        "severity",
+        "message",
+        "suggested_actions",
+        "evidence_crop"
+      ],
+      "properties": {
+        "issue_index": { "type": "integer", "minimum": 0 },
+        "nodes": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": { "type": "string" }
+        },
+        "priority": {
+          "enum": ["text_text", "text_content", "content_content"]
+        },
+        "bounds": { "$ref": "#/$defs/rect" },
+        "severity": { "enum": ["error", "warning", "info"] },
+        "message": { "type": "string" },
+        "suggested_actions": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
+        },
+        "evidence_crop": { "$ref": "#/$defs/evidence_crop" }
+      },
+      "additionalProperties": false
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "objects",
+        "objects_total",
+        "objects_omitted",
+        "visible_objects",
+        "issues",
+        "errors",
+        "warnings",
+        "infos",
+        "issues_omitted",
+        "overlaps",
+        "overlaps_omitted",
+        "crops_written",
+        "truncated"
+      ],
+      "properties": {
+        "objects": { "type": "integer", "minimum": 0 },
+        "objects_total": { "type": "integer", "minimum": 0 },
+        "objects_omitted": { "type": "integer", "minimum": 0 },
+        "visible_objects": { "type": "integer", "minimum": 0 },
+        "issues": { "type": "integer", "minimum": 0 },
+        "errors": { "type": "integer", "minimum": 0 },
+        "warnings": { "type": "integer", "minimum": 0 },
+        "infos": { "type": "integer", "minimum": 0 },
+        "issues_omitted": { "type": "integer", "minimum": 0 },
+        "overlaps": { "type": "integer", "minimum": 0 },
+        "overlaps_omitted": { "type": "integer", "minimum": 0 },
+        "crops_written": { "type": "integer", "minimum": 0 },
+        "truncated": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "limits": {
+      "type": "object",
+      "required": [
+        "max_objects",
+        "max_issues",
+        "max_overlaps",
+        "max_crops",
+        "crop_padding",
+        "max_thumbnail_width",
+        "max_thumbnail_height",
+        "max_thumbnail_bytes",
+        "safe_area_margin_fraction"
+      ],
+      "properties": {
+        "max_objects": { "type": "integer", "minimum": 0 },
+        "max_issues": { "type": "integer", "minimum": 0 },
+        "max_overlaps": { "type": "integer", "minimum": 0 },
+        "max_crops": { "type": "integer", "minimum": 0 },
+        "crop_padding": { "type": "integer", "minimum": 0 },
+        "max_thumbnail_width": { "type": "integer", "minimum": 0 },
+        "max_thumbnail_height": { "type": "integer", "minimum": 0 },
+        "max_thumbnail_bytes": { "type": "integer", "minimum": 0 },
+        "safe_area_margin_fraction": { "type": "number" }
+      },
+      "additionalProperties": false
+    },
+    "heuristics": {
+      "type": "object",
+      "required": ["safe_area", "overlaps", "text_overflow", "bounds", "temporal", "semantics"],
+      "properties": {
+        "safe_area": { "type": "string" },
+        "overlaps": { "type": "string" },
+        "text_overflow": { "type": "string" },
+        "bounds": { "type": "string" },
+        "temporal": { "type": "string" },
+        "semantics": { "type": "string" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

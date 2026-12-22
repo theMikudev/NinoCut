@@ -107,6 +107,35 @@ Technical checks run against the real scene. A pack contains `evidence.json`,
 `difference.png`, metrics, and relative links. Use the manifest's issue IDs and
 bounds to give a vision model only the relevant crops.
 
+## Visual feedback (`inspect --frame N --feedback`)
+
+```pwsh
+ninocut inspect --session-id <ID> --frame 30 --feedback --backend cpu --json
+ninocut inspect --session-id <ID> --frame 30 --feedback --evidence .\evidence --backend cpu --json
+```
+
+Adds a deterministic read-only `feedback` object
+(`ninocut.inspect.feedback/v1`) to the inspect report without changing the
+report when `--feedback` is absent. It contains a preview reference
+(`evidence/frame.png` with `--evidence`, otherwise a bounded PNG thumbnail data
+URI <=96x54 px / 24 KiB), visible/evaluated node `objects` with world, visible,
+and clipped bounds plus visibility/opacity flags and text metrics, and `issues`
+with `code` (`overlap`, `text_overflow`, `offscreen`, `clipped_offscreen`,
+`out_of_safe_area`, `invisible_or_zero_alpha`, `zero_size`, `missing_content`,
+`missing_asset`), `severity`, `node`/`nodes`, `frame`, `bounds`, `message`,
+concrete `suggested_actions` (for example `reduce_font_size`,
+`increase_container_height`, `reduce_letter_spacing`, `adjust_position`,
+`resize_node`, `adjust_opacity`, `move_inside_safe_area`), and `evidence_crop`.
+`overlaps` lists deterministic pairs with intersection rect and priority
+(`text_text`, `text_content`, `content_content`). With `--evidence DIR` feedback
+crops are written to `DIR/feedback` and linked from each issue; without it,
+crop geometry is still reported. Limits: 256 objects/issues, 64 overlaps/crops,
+safe area is a 5% frame inset for visible text and `logo`-tagged nodes, bounds
+omit effect reach/masks, single static frame only. These are geometric and text
+metric heuristics: no OCR, semantic understanding, LLM, or intent claims;
+overlaps may be intentional and container/ancestor/precomp/track-matte pairs are
+filtered best-effort.
+
 ## Project validation and audio/timeline inspection
 
 ```pwsh

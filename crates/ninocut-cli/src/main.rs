@@ -7,6 +7,7 @@ mod daemon_mode;
 mod editor;
 mod editor_cli;
 mod evidence;
+mod feedback;
 mod github_install;
 mod otio_import;
 mod output;
@@ -441,6 +442,7 @@ fn dispatch(
             fps,
             backend,
             values,
+            feedback,
             sheet,
             step,
             columns,
@@ -457,6 +459,7 @@ fn dispatch(
             fps.as_deref(),
             &backend,
             values,
+            feedback,
             sheet,
             step,
             columns,
@@ -14710,6 +14713,10 @@ const BUNDLED_ASSETS: &[(&str, &[u8])] = &[
         include_bytes!("../../../schemas/inspection-report.schema.json"),
     ),
     (
+        "schemas/feedback.schema.json",
+        include_bytes!("../../../schemas/feedback.schema.json"),
+    ),
+    (
         "schemas/html-frame-export.schema.json",
         include_bytes!("../../../schemas/html-frame-export.schema.json"),
     ),
@@ -15568,6 +15575,7 @@ fn dispatch_inspect(
     fps: Option<&str>,
     backend: &str,
     values: bool,
+    feedback: bool,
     sheet_dir: Option<PathBuf>,
     step: Option<u64>,
     columns: u32,
@@ -15604,6 +15612,18 @@ fn dispatch_inspect(
         return Err(ErrorInfo::new(
             ErrorCode::InvalidArgument,
             "--values requires --frame",
+        ));
+    }
+    if feedback && timeline.is_some() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "--feedback requires --frame and cannot be combined with --timeline",
+        ));
+    }
+    if feedback && frame.is_none() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            "--feedback requires --frame",
         ));
     }
     if sheet_dir.is_some() && timeline.is_none() {
@@ -15831,6 +15851,27 @@ fn dispatch_inspect(
         .map_err(verify_error)?;
         let metadata = image.metadata(frame_index).map_err(verify_error)?;
         warnings.retain(|warning| !warning.is_blank());
+        let feedback_payload = if feedback {
+            let payload = feedback::build_feedback(&feedback::FeedbackInput {
+                scene: &input.scene,
+                renderer: &renderer,
+                frame_index,
+                frame_rate,
+                width,
+                height,
+                image: &image,
+                warnings: &warnings,
+                evidence_dir: evidence_dir.as_deref(),
+            })?;
+            Some(serde_json::to_value(&payload).map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::Internal,
+                    format!("serialize visual feedback: {error}"),
+                )
+            })?)
+        } else {
+            None
+        };
         let mut report = serde_json::json!({
             "schema": "ninocut.inspect/v1",
             "project": project.display().to_string(),
@@ -15840,6 +15881,9 @@ fn dispatch_inspect(
             "metadata": metadata,
             "warnings": warnings,
         });
+        if let Some(payload) = feedback_payload {
+            report["feedback"] = payload;
+        }
         let mut human = format!(
             "inspected frame {frame_index} ({}x{}, mean luma {:.2}, alpha mean {:.1})",
             image.width(),
@@ -15938,6 +15982,11 @@ fn dispatch_inspect(
         }
         if let Some(warnings) = report.get("warnings").and_then(serde_json::Value::as_array) {
             println!("warnings: {}", warnings.len());
+        }
+        if let Some(feedback) = report.get("feedback") {
+            for line in feedback::human_lines(feedback) {
+                println!("{line}");
+            }
         }
         Ok(())
     }

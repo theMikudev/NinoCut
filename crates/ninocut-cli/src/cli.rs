@@ -244,6 +244,10 @@ pub enum Command {
         #[arg(long, requires = "frame", conflicts_with = "timeline")]
         values: bool,
 
+        /// Include deterministic visual feedback for one frame: evaluated node bounds, text overflow, overlaps, offscreen/visibility/safe-area issues, suggested_actions, and optional evidence crops (requires --frame).
+        #[arg(long, requires = "frame", conflicts_with = "timeline")]
+        feedback: bool,
+
         /// With --timeline, write a contact sheet PNG and manifest into DIR.
         #[arg(long, value_name = "DIR", requires = "timeline")]
         sheet: Option<PathBuf>,

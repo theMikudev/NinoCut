@@ -55,6 +55,10 @@
             "type": "object",
             "additionalProperties": true
           }
+        },
+        "feedback": {
+          "type": "object",
+          "description": "Per-frame visual feedback payload present only with --frame --feedback; validated separately by the ninocut.inspect.feedback/v1 schema in schemas/feedback.schema.json."
         }
       },
       "additionalProperties": false

@@ -1,0 +1,52 @@
+name: M37 feedback temp verification
+
+on:
+  push:
+    branches: [feat/m37-visual-feedback]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  verifier-linux:
+    name: Linux check and focused tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RUST_TEST_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - name: Check workspace
+        run: cargo check --workspace --all-targets --locked
+      - name: Focused tests
+        run: cargo test --locked -p ninocut-cli -p ninocut-engine -p ninocut-scene
+
+  verifier-windows:
+    name: Windows check and focused tests
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      RUST_TEST_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - name: Check workspace
+        run: cargo check --workspace --all-targets --locked
+      - name: Focused tests
+        run: cargo test --locked -p ninocut-cli -p ninocut-engine -p ninocut-scene

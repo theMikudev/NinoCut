@@ -79,6 +79,9 @@ pub const PLUGIN_MARKETPLACE_INDEX_SCHEMA: &str =
 /// Raw JSON text of the ninocut.inspect/v1 CLI report schema.
 pub const INSPECTION_REPORT_SCHEMA: &str =
     include_str!("../../../schemas/inspection-report.schema.json");
+/// Raw JSON text of the ninocut.inspect.feedback/v1 visual feedback schema.
+pub const FEEDBACK_SCHEMA: &str =
+    include_str!("../../../schemas/feedback.schema.json");
 /// Raw JSON text of the ninocut.evidence/v1 schema.
 pub const EVIDENCE_SCHEMA: &str = include_str!("../../../schemas/evidence.schema.json");
 /// Raw JSON text of the ninocut.htmlframe/v1 export payload schema.
@@ -190,6 +193,13 @@ pub const ALL_SCHEMAS: &[SchemaDocument] = &[
         id: "ninocut.inspect/v1",
         title: "NinoCut CLI inspection report",
         json: INSPECTION_REPORT_SCHEMA,
+    },
+    SchemaDocument {
+        name: "feedback",
+        file: "feedback.schema.json",
+        id: "ninocut.inspect.feedback/v1",
+        title: "NinoCut inspect visual feedback payload",
+        json: FEEDBACK_SCHEMA,
     },
     SchemaDocument {
         name: "evidence",

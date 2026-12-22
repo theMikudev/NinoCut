@@ -2888,10 +2888,42 @@ and split plan. Split workers each render ranges in their own processes.
 - `node show ID [--frame N] [--fps RATE]` and `node bounds ID [--frame N]
   [--fps RATE]` — effective node, sampled animation values, and
   measured/animated bounds/anchor mode/visibility/opacity.
-- `inspect --frame N [--values] [--reference PATH] [--output PATH]
+- `inspect --frame N [--values] [--feedback] [--reference PATH] [--output PATH]
   [--evidence DIR] [--fps RATE] [--backend auto|cpu|gpu] [--effect-fuel-limit U64]` - frame metadata
   (dimensions, alpha stats, mean luma, perceptual hash, warnings). `--values`
-  adds sampled animation values per node/channel at the frame.
+  adds sampled animation values per node/channel at the frame. `--feedback`
+  adds a deterministic geometric/text-metric `feedback` payload
+  (`ninocut.inspect.feedback/v1`, schema `schemas/feedback.schema.json`):
+  preview reference (evidence `frame.png` path or bounded PNG thumbnail data URI
+  at most 96x54 px / 24 KiB), evaluated per-node bounds (`world_bounds`,
+  `visible_bounds`, `clipped_bounds`; visibility, opacity, offscreen/clipped
+  flags; measured text metrics), issues with code/severity/node(s)/bounds/frame/
+  message/`suggested_actions`/`details`, `overlaps` pairs (intersection rect,
+  priority `text_text` > `text_content` > `content_content`), and summary/limits.
+  Issue codes: `overlap`, `text_overflow`, `offscreen`, `clipped_offscreen`,
+  `out_of_safe_area`, `invisible_or_zero_alpha`, `zero_size`, `missing_content`,
+  `missing_asset`. Actions include `reduce_font_size`, `increase_container_width`,
+  `increase_container_height`, `reduce_letter_spacing`, `adjust_position`,
+  `resize_node`, `move_inside_safe_area`, `adjust_opacity`, `set_visible_true`,
+  `set_visible_false`, `set_positive_size`, `add_content`, `relink_asset`,
+  `replace_asset`. Bounds use evaluated animated node/text geometry in target
+  pixels (without effect reach or mask boundaries) and are deterministically
+  ordered (objects by node id, issues by severity/node/code, overlaps by
+  priority/node pair). The safe area is a documented frame-relative 5% inset per
+  side checked for visible text nodes and nodes with a `logo` tag segment.
+  Limits: 256 objects, 256 issues, 64 overlaps, 64 crops (8 px padding), one
+  static frame only (no temporal QA); repeated runs are byte-identical. With
+  `--evidence DIR`, feedback crops are written through the evidence pack
+  machinery into `DIR/feedback` (manifest `DIR/feedback/evidence.json`,
+  `issue-<index>-<slug>.png` crops) and each issue links `evidence_crop`
+  (`file`, `relative_path` relative to `DIR`, `artifact_path`, bounds/padding/
+  bounds_source); without `--evidence`, deterministic crop geometry is still
+  reported with `written: false`. Heuristics only: no OCR, semantic visual
+  understanding, LLM analysis, or intent detection; overlaps can be intentional.
+  Container/group/precomp bounds, ancestor-descendant pairs, track-matte
+  target/matte pairs, and adjustment layers are excluded from overlap pairs;
+  precomp definitions are treated as opaque canvas bounds, and masks/mattes/
+  blends are not semantically interpreted.
 - `inspect --timeline START:END [--output PATH] [--evidence DIR] [--fps RATE]
   [--backend ...]` — metadata for every frame in the range.
 - `inspect --timeline START:END --sheet DIR [--step N] [--columns N]
@@ -2901,9 +2933,8 @@ and split plan. Split workers each render ranges in their own processes.
 - `inspect --reference PATH` — global/windowed SSIM, RGB PSNR, perceptual
   hashes with Hamming distance, per-pixel difference stats. Media references
   (MP4, WebM, Matroska, AVI, PNG) are decoded with native Rust codecs.
-- `inspect --evidence DIR` — writes `evidence.json`, `frame.png`, up to 64
-  issue crops with sanitized names, optional `difference.png`, metrics, and
-  relative links.
+  relative links. With `--frame N --feedback`, feedback issue crops are added
+  under `DIR/feedback` without changing the main evidence manifest.
 - `timeline audio` and `audio analyze <FILE>` — audio mix/file metrics and
   warnings.
 - `project export-html` — structural frame export; see the `html-scenes`

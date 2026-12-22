@@ -2130,6 +2130,34 @@ ninocut inspect --frame 30 --evidence .\evidence --backend cpu --session-id <ID>
   with Hamming distance, and per-pixel difference stats. `--output PATH` writes
   the same JSON report; `--evidence DIR` writes `evidence.json`, `frame.png`,
   up to 64 issue crops, optional `difference.png`, metrics, and relative links.
+- `--frame N --feedback` (requires `--frame`, conflicts with `--timeline`) adds
+  report `feedback` (`schema: ninocut.inspect.feedback/v1`, schema
+  `schemas/feedback.schema.json`): preview reference (`--evidence DIR` ->
+  `DIR/frame.png`, otherwise bounded inline PNG thumbnail <=96x54 px / 24 KiB),
+  per-node `objects` with evaluated world/visible/clipped bounds, visibility,
+  effective visibility, opacity/effective_opacity, offscreen/clipped flags and
+  measured text metrics; `issues` (`code`, `severity`, `node`, `nodes`, `frame`,
+  `bounds`, `message`, `suggested_actions`, `details`, `evidence_crop`) for
+  `overlap`, `text_overflow`, `offscreen`, `clipped_offscreen`,
+  `out_of_safe_area`, `invisible_or_zero_alpha`, `zero_size`, `missing_content`,
+  `missing_asset`; `overlaps` deterministic pairs with intersection rect and
+  priority; `summary`, `limits`, `heuristics`. `suggested_actions` tokens:
+  `reduce_font_size`, `increase_container_width`, `increase_container_height`,
+  `reduce_letter_spacing`, `adjust_position`, `resize_node`,
+  `move_inside_safe_area`, `adjust_opacity`, `set_visible_true`,
+  `set_visible_false`, `set_positive_size`, `add_content`, `relink_asset`,
+  `replace_asset`.
+- `--feedback` is deterministic, read-only (no project mutations), and bounded:
+  max 256 objects, 256 issues, 64 overlaps, 64 evidence crops (8 px padding);
+  repeated runs are byte-identical. `--evidence DIR` additionally writes
+  feedback crops into `DIR/feedback` (manifest `DIR/feedback/evidence.json`)
+  and links `evidence_crop.file`/`relative_path`/`artifact_path`; without
+  `--evidence` it still reports deterministic crop geometry. Safe area = 5%
+  frame-relative inset per side for visible text and logo-tagged nodes. Heuristic
+  limits: geometric/text-metric checks only, no OCR/semantic understanding/LLM,
+  single static frame (no temporal QA), overlaps may be intentional, containers/
+  groups/precomps/ancestor pairs/track-matte pairs excluded from overlap pairs,
+  bounds omit effect reach and mask boundaries, precomp internals are opaque.
 - Compare like with like: same backend, dimensions, frame rate, and assets.
   Use `--backend cpu` for reference parity claims.
 - `animation evaluate NODE [--clip ID] [--path PATH] [--frame N|--time TIME]
