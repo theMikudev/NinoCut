@@ -26,7 +26,7 @@ use serde_json::json;
 /// Schema identifier of the feedback payload.
 pub const SCHEMA: &str = "ninocut.inspect.feedback/v1";
 /// Frame-relative safe-area inset fraction per side.
-pub const SAFE_AREA_MARGIN_FRACTION: f32 = 0.05;
+pub const SAFE_AREA_MARGIN_FRACTION: f64 = 0.05;
 /// Maximum scene nodes evaluated for one feedback payload.
 pub const MAX_OBJECTS: usize = 256;
 /// Maximum reported issues.
@@ -107,7 +107,7 @@ pub struct Thumbnail {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SafeArea {
-    pub margin_fraction: f32,
+    pub margin_fraction: f64,
     pub margin_x: f32,
     pub margin_y: f32,
     pub bounds: Rect,
@@ -233,7 +233,7 @@ pub struct Limits {
     pub max_thumbnail_width: u32,
     pub max_thumbnail_height: u32,
     pub max_thumbnail_bytes: usize,
-    pub safe_area_margin_fraction: f32,
+    pub safe_area_margin_fraction: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -305,8 +305,8 @@ pub fn build_feedback(input: &FeedbackInput<'_>) -> Result<FeedbackPayload, Erro
     let scale_x = input.width as f32 / scene.width();
     let scale_y = input.height as f32 / scene.height();
 
-    let margin_x = input.width as f32 * SAFE_AREA_MARGIN_FRACTION;
-    let margin_y = input.height as f32 * SAFE_AREA_MARGIN_FRACTION;
+    let margin_x = (f64::from(input.width) * SAFE_AREA_MARGIN_FRACTION) as f32;
+    let margin_y = (f64::from(input.height) * SAFE_AREA_MARGIN_FRACTION) as f32;
     let safe_bounds = Rect::new(
         margin_x,
         margin_y,
@@ -833,7 +833,7 @@ pub fn build_feedback(input: &FeedbackInput<'_>) -> Result<FeedbackPayload, Erro
             bounds: round_rect(bounds),
             message: warning.message.clone(),
             suggested_actions: vec!["relink_asset", "replace_asset"],
-            details: json!({ "warning_code": warning.code }),
+            details: json!({ "warning_code": warning.code.clone() }),
         });
     }
 

@@ -118,6 +118,18 @@ fn actions(issue: &Value) -> Vec<String> {
         .collect()
 }
 
+fn canonical_display(path: &Path) -> String {
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = resolved.to_string_lossy().to_string();
+    #[cfg(windows)]
+    {
+        if let Some(rest) = text.strip_prefix("\\\\?\\") {
+            return rest.to_string();
+        }
+    }
+    text
+}
+
 fn assert_rect_near(rect: &Value, expected: [f64; 4]) {
     let actual = [
         rect["x"].as_f64().expect("x"),
@@ -227,7 +239,7 @@ fn feedback_envelope_schema_human_and_existing_inspect_unchanged() {
             "--backend",
             "cpu",
             "--session-id",
-            &session.id,
+            session.id.as_str(),
             "--json",
         ])
         .output()
@@ -587,11 +599,12 @@ fn feedback_evidence_writes_crops_links_and_stays_read_only() {
     let scene_before = std::fs::read(&project).unwrap();
 
     // Without --evidence no files are written and crop geometry is still exposed.
-    let root_entries_before: Vec<String> = std::fs::read_dir(&session.root)
+    let mut root_entries_before: Vec<String> = std::fs::read_dir(&session.root)
         .unwrap()
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.file_name().to_string_lossy().to_string())
         .collect();
+    root_entries_before.sort();
     let plain_output = inspect_command(&session, &project, &[], true);
     let plain = ok_data(&plain_output);
     let plain_feedback = &plain["feedback"];
@@ -609,17 +622,18 @@ fn feedback_evidence_writes_crops_links_and_stays_read_only() {
         assert!(crop["bounds"]["width"].as_u64().unwrap() > 0);
         assert!(crop["bounds"]["height"].as_u64().unwrap() > 0);
     }
-    let root_entries_after: Vec<String> = std::fs::read_dir(&session.root)
+    let mut root_entries_after: Vec<String> = std::fs::read_dir(&session.root)
         .unwrap()
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.file_name().to_string_lossy().to_string())
         .collect();
+    root_entries_after.sort();
     assert_eq!(root_entries_before, root_entries_after);
 
     // With --evidence the existing evidence pack plus feedback crops are written.
     let evidence_dir = session.root.join("evidence");
     let evidence_arg = evidence_dir.to_str().unwrap().to_string();
-    let output = inspect_command(&session, &project, &["--evidence", &evidence_arg], true);
+    let output = inspect_command(&session, &project, &["--evidence", evidence_arg.as_str()], true);
     let data = ok_data(&output);
     assert!(data.get("evidence").is_some());
     assert_eq!(data["evidence"]["frame_index"], 0);
@@ -629,23 +643,32 @@ fn feedback_evidence_writes_crops_links_and_stays_read_only() {
     let preview_path = feedback["preview"]["artifact_path"]
         .as_str()
         .expect("preview artifact path");
-    assert_eq!(Path::new(preview_path), evidence_dir.join("frame.png"));
+    assert_eq!(
+        canonical_display(Path::new(preview_path)),
+        canonical_display(&evidence_dir.join("frame.png"))
+    );
     assert!(Path::new(preview_path).is_file());
     assert_eq!(feedback["preview"]["artifact_relative_path"], "frame.png");
     assert_eq!(feedback["preview"]["thumbnail"], Value::Null);
     assert_eq!(
-        feedback["artifacts"]["evidence_directory"].as_str().unwrap(),
-        evidence_dir.display().to_string()
+        canonical_display(Path::new(
+            feedback["artifacts"]["evidence_directory"].as_str().unwrap()
+        )),
+        canonical_display(&evidence_dir)
     );
     assert_eq!(
-        feedback["artifacts"]["preview_frame"].as_str().unwrap(),
-        evidence_dir.join("frame.png").display().to_string()
+        canonical_display(Path::new(
+            feedback["artifacts"]["preview_frame"].as_str().unwrap()
+        )),
+        canonical_display(&evidence_dir.join("frame.png"))
     );
     assert_eq!(
-        feedback["artifacts"]["feedback_crops_directory"]
-            .as_str()
-            .unwrap(),
-        evidence_dir.join("feedback").display().to_string()
+        canonical_display(Path::new(
+            feedback["artifacts"]["feedback_crops_directory"]
+                .as_str()
+                .unwrap()
+        )),
+        canonical_display(&evidence_dir.join("feedback"))
     );
     let feedback_manifest = feedback["artifacts"]["feedback_crops_manifest"]
         .as_str()
@@ -670,7 +693,10 @@ fn feedback_evidence_writes_crops_links_and_stays_read_only() {
         format!("feedback/{crop_file}")
     );
     let crop_artifact = PathBuf::from(edge_crop["artifact_path"].as_str().unwrap());
-    assert_eq!(crop_artifact, evidence_dir.join("feedback").join(crop_file));
+    assert_eq!(
+        canonical_display(&crop_artifact),
+        canonical_display(&evidence_dir.join("feedback").join(crop_file))
+    );
     assert!(crop_artifact.is_file());
     assert_eq!(
         &std::fs::read(&crop_artifact).unwrap()[..4],
@@ -691,7 +717,7 @@ fn feedback_evidence_writes_crops_links_and_stays_read_only() {
     assert_eq!(std::fs::read(&project).unwrap(), scene_before);
 
     // Deterministic output and deterministic crop files on repeated evidence runs.
-    let repeated = inspect_command(&session, &project, &["--evidence", &evidence_arg], true);
+    let repeated = inspect_command(&session, &project, &["--evidence", evidence_arg.as_str()], true);
     assert!(repeated.status.success());
     assert_eq!(output.stdout, repeated.stdout);
 }
@@ -748,7 +774,7 @@ fn feedback_typed_errors_and_missing_asset_issue() {
             "--feedback",
             "--json",
             "--session-id",
-            &session.id,
+            session.id.as_str(),
         ])
         .output()
         .expect("bad frame");
@@ -759,7 +785,7 @@ fn feedback_typed_errors_and_missing_asset_issue() {
     // --feedback requires --frame and conflicts with --timeline.
     let no_frame = session
         .command()
-        .args(["inspect", "--project", project.to_str().unwrap(), "--feedback", "--json", "--session-id", &session.id])
+        .args(["inspect", "--project", project.to_str().unwrap(), "--feedback", "--json", "--session-id", session.id.as_str()])
         .output()
         .expect("no frame");
     let error = error_envelope(&no_frame);
@@ -775,7 +801,7 @@ fn feedback_typed_errors_and_missing_asset_issue() {
             "--feedback",
             "--json",
             "--session-id",
-            &session.id,
+            session.id.as_str(),
         ])
         .output()
         .expect("timeline feedback");
