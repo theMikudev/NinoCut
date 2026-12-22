@@ -1665,6 +1665,73 @@ Acceptance evidence: branch CI 50413667051 Linux+Windows green;
 schedule file `<cache>/schedule.json` (`ninocut.marketplace-schedule/v1`);
 Actions endpoint `GET {api}/repos/{owner}/{repo}/actions/workflows/plugin-marketplace.yml/runs?per_page=1`.
 
+### M37 - Agent-first project operations ideas (proposed; not implemented)
+
+Collected feature ideas (2026-12-22), in priority order from the idea list:
+
+- **P0 Project Context Generator:** `ninocut project context --json` (plus
+  `--node <id>` filter) summarizing project resolution, FPS, duration, scene
+  graph/composition structure, assets/fonts, animation/timeline overview,
+  installed/used plugins, known issues/render warnings, current state and
+  revision so agents do not need many separate CLI calls.
+- **P0 Atomic Project Patches:** declarative `ninocut.patch/v1` JSON patch
+  files (`node.update` with `set`, etc.), `project patch apply <file>
+  --dry-run --json`, full validation/reference/dependency/conflict checks,
+  atomic apply with complete rollback on failure, optional revision check
+  against concurrent changes.
+- **P0 Project Doctor:** `project doctor --json` reporting issues such as
+  missing/unused assets with severity and suggested action, plus safe
+  non-destructive automatic repairs via `project doctor --apply-safe --json`;
+  destructive changes require explicit consent.
+- **P0 Semantic Node Tags:** optional semantic node tags (`hero`, `title`,
+  `primary`, etc.) and relationships (`hero.product`, `camera.primary`,
+  `audio.voiceover`), queryable with `node query --tag <tag> --json` so
+  agents need not depend on exact node IDs/names.
+- **P0 Agent Workflow Engine:** built-in multi-step workflow orchestration
+  (import, voiceover, composition, effects, preview render, inspect, repair,
+  final render) with inputs/outputs, dependencies, status, error reports,
+  retries, checkpoints and exact resume from last successful step.
+- **Live Agent Event Stream:** `ninocut events --follow --json` streaming
+  deterministic event records (project.updated, render.started/progress/
+  completed, inspect.warning) for reactive external agents instead of polling.
+- **P0 Visual Feedback API:** `inspect --frame N --feedback --json` returning
+  frame preview, layout/bounds/overlap/text-overflow/visibility diagnostics,
+  evidence-crop links and node-oriented issue records with suggested actions.
+- **P1 Project Memory / Agent Instructions:** per-project `.ninocut/agent.json`
+  (style, target, resolution, fps, rules, preferred plugins) plus context/
+  history so project guidance survives sessions and agent handoffs.
+
+### M38 - Creative engine and packaging ideas (proposed; not implemented)
+
+Collected feature ideas (2026-12-22):
+
+- **Native Motion Blur Engine (very high priority):** true motion-blur engine
+  with shutter angle 0-360 degrees, subframe sampling, per-layer motion blur,
+  temporal frame accumulation, transform-based motion vectors and optional
+  pixel motion blur.
+- **Audio-Reactive Animation System (very high priority):** audio analysis
+  driving animation parameters via mappings (bass -> scale, treble -> glow,
+  beat -> position/rotation, RMS -> opacity, FFT bands -> particles, onsets ->
+  triggers) with smoothing, thresholds, curves and custom mapping functions.
+- **Advanced Typography Engine:** per-character/word/line text animators,
+  range selectors, stagger/randomization, text on paths, per-character
+  rotate/scale/blur/opacity, auto reveals, text morphing and optional
+  TTS/STT word-timing sync for voiceover-driven text animation.
+- **Smart Reframe Engine:** automatic reformatting to multiple aspect ratios
+  (16:9, 9:16, 1:1, etc.) using object/face/subject tracking, safe areas,
+  automatic positioning and scene-aware layout rather than naive cropping.
+- **Motion Design Template System:** parametric `.nctemplate` compositions
+  (JSON parameters such as product name, colors, duration, camera style)
+  producing editable scenes with 3D/animation/camera-rig/text/audio/transition
+  presets; later a template marketplace.
+- **Project Packaging / Collect Media:** `project collect --output <file.ncpkg>
+  --json` gathering all referenced videos/images/audio/fonts/plugin
+  dependencies/scene graph/external assets plus manifest with hashes and
+  versions for portable archival and handoff.
+- **Native Color Management Engine:** color-science pipeline with ACES,
+  OpenColorIO, ICC profiles, .cube LUTs, HDR10, 10/16-bit processing,
+  per-node color spaces and HDR visualization.
+
 ## 11. Status and change policy
 
 - Milestones are numbered, not dated. Dates appear only when a release date is
