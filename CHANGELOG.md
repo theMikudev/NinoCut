@@ -9,6 +9,16 @@ may contain breaking changes.
 
 ### Added
 
+- **Semantic node tags and queries (M37, branch CI 51062578753):**
+  additive `Node.tags` (default empty, omitted from JSON when empty so old
+  scenes/hashes are unchanged), canonical lowercase tags with dotted
+  relationships (`hero`, `title`, `camera.primary`), bounded to 32 tags/node
+  and 64 chars/tag with typed validation errors. CLI `node create`/`update`
+  supports repeatable `--tag` and `--clear-tags`; `node query` adds `--tag`
+  (exact, repeatable AND) and `--tag-prefix` (segment-boundary prefix),
+  composing with existing preorder filters; tags exposed in node/context
+  outputs, schemas, capabilities/help/docs/skills/tests.
+
 - **Project doctor command (M37, branch CI 50955535464):**
   `ninocut project doctor [--project FILE] [--apply-safe]` returns a bounded
   deterministic static report (`ninocut.project.doctor/v1`) with stable issue

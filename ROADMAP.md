@@ -1708,10 +1708,20 @@ Collected feature ideas (2026-12-22), in priority order from the idea list:
   visual overlap/text overflow, codec decode, full geometry/glyph/HTML compile
   diagnostics, WASM runtime behavior). Capabilities/help/docs/skills/tests
   updated.
-- **P0 Semantic Node Tags:** optional semantic node tags (`hero`, `title`,
-  `primary`, etc.) and relationships (`hero.product`, `camera.primary`,
-  `audio.voiceover`), queryable with `node query --tag <tag> --json` so
-  agents need not depend on exact node IDs/names.
+- **P0 Semantic Node Tags (implemented, branch CI 51062578753):** additive
+  `Node.tags: Vec<String>` default empty/omitted from JSON when empty (old
+  scenes/hashes unchanged); canonical lowercase ASCII tags
+  `[a-z0-9_-]+` segments separated by single `.`, max 32 tags/node and 64
+  chars/tag, duplicates rejected with typed `invalid_argument` and node/field
+  paths across scene/project load, schema validation and `node import`.
+  CLI `node create`/`update` adds repeatable `--tag TAG` (replaces full list)
+  and `--clear-tags`; `node query` adds repeatable AND filters `--tag` (exact)
+  and `--tag-prefix` (segment-boundary prefix or `PREFIX.*`), composing with
+  existing filters in stable preorder and reporting normalized filters. Tags
+  appear in `node show`/`list`/`tree`/`query` and `project context`; scene/
+  project/checkpoint schemas, capabilities/help/docs/skills/tests updated.
+  Tags are static metadata only (not rendered/animated/resolved, no renaming/
+  implicit references); non-empty tags affect scene content hash.
 - **P0 Agent Workflow Engine:** built-in multi-step workflow orchestration
   (import, voiceover, composition, effects, preview render, inspect, repair,
   final render) with inputs/outputs, dependencies, status, error reports,
