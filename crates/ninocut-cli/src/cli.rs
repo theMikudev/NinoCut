@@ -273,6 +273,48 @@ pub enum Command {
         effect_fuel_limit: Option<u64>,
     },
 
+    /// Observe local project, session, daemon render, and saved inspection events.
+    ///
+    /// Without --follow, prints one bounded deterministic snapshot
+    /// (ninocut.cli/v1 envelope with data.events). With --follow --json,
+    /// streams newline-delimited ninocut.event/v1 records (one compact record
+    /// per line, flushed per event) and suppresses the CLI envelope exception
+    /// documented in docs/editor-cli.md; --max-events N exits cleanly after N
+    /// records. Read-only: never mutates projects or sessions and never uses
+    /// hidden network access. Changes are observed by polling local files and
+    /// the local daemon/watcher endpoints, so latency is bounded by
+    /// --interval-ms (default 500 ms) and no wall-clock timestamps or random
+    /// data are embedded in records.
+    Events {
+        /// Keep polling local state and stream only changes until interrupted, --max-events is reached, stdout closes, or the selected session ends (with --json, NDJSON event records).
+        #[arg(long)]
+        follow: bool,
+
+        /// Project or scene JSON file to observe (defaults to the active session's open project; without --session-id, all live session projects are observed).
+        #[arg(long, value_name = "FILE")]
+        project: Option<PathBuf>,
+
+        /// Saved `inspect --output` report JSON to observe for warnings/feedback issues (repeatable, max 32).
+        #[arg(long = "inspect", value_name = "FILE", action = clap::ArgAction::Append)]
+        inspect: Vec<PathBuf>,
+
+        /// Saved evidence manifest (`inspect --evidence DIR` -> evidence.json) or evidence directory to observe for issues (repeatable, max 32).
+        #[arg(long = "evidence", value_name = "PATH", action = clap::ArgAction::Append)]
+        evidence: Vec<PathBuf>,
+
+        /// Poll interval in milliseconds for --follow (default 500, 25..=60000).
+        #[arg(long, value_name = "MS", requires = "follow")]
+        interval_ms: Option<u64>,
+
+        /// Stop after N emitted events (snapshot truncates; follow exits cleanly); 1..=1000000.
+        #[arg(long, value_name = "N")]
+        max_events: Option<u64>,
+
+        /// Resume sequence numbering after N: first emitted event has sequence N+1 (history is not replayed).
+        #[arg(long, default_value_t = 0, value_name = "N")]
+        since: u64,
+    },
+
     /// Create, list, restore, and compare checkpoints.
     Checkpoint {
         #[command(subcommand)]
@@ -401,6 +443,7 @@ impl Command {
             Self::Render { command } => command.path(),
             Self::Capture { .. } => "capture",
             Self::Inspect { .. } => "inspect",
+            Self::Events { .. } => "events",
             Self::Checkpoint { command } => command.path(),
             Self::Resources { .. } => "resources",
             Self::Plugin { command } => command.path(),

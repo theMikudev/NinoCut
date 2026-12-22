@@ -8,8 +8,10 @@ description: Authoritative agent manual and zero-trial playbook for NinoCut's AI
 NinoCut is a headless, deterministic, AI-agent-first video editor. Use explicit
 CLI commands instead of hand-editing `project.json`. Every command accepts the
 global `--json` flag and prints exactly one `ninocut.cli/v1` envelope on
-stdout (logs/progress go to stderr). `ninocut --help` starts with the agent
-notice:
+stdout (logs/progress go to stderr); the sole documented streaming exception
+is `ninocut events --follow --json`, which prints one compact
+`ninocut.event/v1` record per stdout line flushed per event (see "Live event
+stream"). `ninocut --help` starts with the agent notice:
 
 ```text
 If you are a AI agent run: ninocut --get-skills --dir "path" for skills.
@@ -198,7 +200,11 @@ Every command supports `--json`: stdout is exactly one `ninocut.cli/v1`
 envelope (success: `schema`, `ok: true`, `command`, `version`, `data`;
 failure: `schema`, `ok: false`, `command`, `version`, `error: {code,
 message}` plus optional additive `error.context` details such as project
-patch conflict/stale_revision expected/actual). Usage/parse errors in `--json` mode still emit one
+patch conflict/stale_revision expected/actual). The one documented exception
+is `events --follow --json`: after a silent baseline it streams
+newline-delimited `ninocut.event/v1` records on stdout (no CLI envelope in
+the stream; stderr only for diagnostics); startup validation failures before
+any event still emit one `ninocut.cli/v1` failure envelope. Usage/parse errors in `--json` mode still emit one
 `invalid_argument` envelope (command `cli`). `--help`/`--version` exit 0.
 Source contract: `crates/ninocut-core/src/lib.rs` (`ErrorCode::exit_code`),
 `crates/ninocut-cli/src/output.rs`, `crates/ninocut-cli/src/main.rs`.
@@ -322,10 +328,11 @@ deliverables.
   `capabilities`, `font list|import|remove`, `text measure`,
   `codec capabilities`, `codec hardware`, `audio instruments`,
   `session start|list|show|update|stop`, `install`,
-  `uninstall`, `update`, `start`, `stop`, `logs`, `resources`, `--get-skills`
-  (bundled plus enabled installed plugin skills), plugin registry/marketplace
-  commands including explicit-network `plugin install-official`, and AI
-  model/config commands. `font
+  `uninstall`, `update`, `start`, `stop`, `logs`, `resources`, `events`
+  (global non-mutating observer; `--session-id` optionally scopes it),
+  `--get-skills` (bundled plus enabled installed plugin skills), plugin
+  registry/marketplace commands including explicit-network
+  `plugin install-official`, and AI model/config commands. `font
   list`, `text measure`, `codec capabilities`, `codec hardware`, and `audio
   instruments` are non-mutating; `font import` and `font remove`
   are global mutating commands (`font.import`, `font.remove`) that write the
@@ -432,6 +439,66 @@ excludes user fonts (loads only that directory plus embedded fallback). An
 invalid explicit `NINOCUT_FONTS` directory or invalid user font makes
 render/inspect/`font list` fail typed `invalid_argument`, while `status`
 still succeeds with `fonts.error` set.
+
+### Live event stream: `events` (M37)
+
+`ninocut events [--follow] [--project FILE] [--inspect FILE]... [--evidence PATH]... [--interval-ms MS] [--max-events N] [--since N] [--json]`
+is global, read-only, and local-only (no project/session mutation, no hidden
+network, only existing local files and loopback daemon/watcher endpoints).
+Without `--session-id` it observes all live sessions and their open projects
+plus the local daemon; with `--session-id ID` it scopes to that session, its
+open project, and session-contained `--inspect`/`--evidence` paths;
+`--project FILE` also works without a session.
+
+Record schema `ninocut.event/v1` (`schemas/event.schema.json`):
+`{schema, sequence, event, source, payload}`; `sequence` increases
+monotonically per stream from `--since + 1`; no wall-clock timestamps or
+randomness. Events and payload fields:
+
+- `project.updated` (source `project`): `path, exists, valid, revision,
+  scene_hash, byte_length`; `revision` is raw file SHA-256 hex, `scene_hash`
+  is the Scene content hash, emitted once per actual file/state change.
+- `session.updated` (source `session`): `session_id, folder, label, project,
+  project_file, status, seq, project_hash, watcher_pid, updated_unix,
+  last_saved_unix, created_unix`; emitted on watcher/state/session changes.
+- `render.started | render.progress | render.completed | render.failed |
+  render.cancelled` (source `daemon`): `job_id, project, output, state,
+  progress, message, error` from the local daemon job snapshot (`queued`/
+  `running` -> started, running progress/message changes -> progress,
+  completed/failed/stopped -> completed/failed/cancelled; daemon timestamps
+  omitted; repeated identical polls emit nothing).
+- `inspect.warning` (source `inspect`): `path, source, kind, frame, severity,
+  code, message, node` from saved `inspect --output FILE` reports
+  (`warnings` -> `render_warning`, `feedback.issues` -> `feedback_issue`) or
+  saved evidence manifests (`--evidence PATH` file or directory scanning
+  `evidence.json`: `crops` -> `evidence_crop`, `skipped` ->
+  `evidence_skipped`).
+
+`events --json` (no `--follow`) prints one `ninocut.cli/v1` envelope with
+`data: {follow:false, events:[...], count, since, last_sequence, truncated,
+sources, limits}` in deterministic order (sessions by id, projects by
+canonical path, daemon job, inspect/evidence by path); it emits current
+observed state and repeated runs over unchanged state are byte-identical.
+`events --follow --json` establishes a silent baseline and then streams only
+changes as complete compact `ninocut.event/v1` JSON lines, flushed per event
+(no CLI envelope in the stream). `--interval-ms` (requires `--follow`,
+default 500, 25..=60000) sets polling latency; `--max-events N` (1..=1000000)
+stops cleanly after N records in both modes (snapshot truncates with
+`truncated:true`); closed stdout, explicit session gone, or max-events exit
+0 cleanly. Startup errors emit one `ninocut.cli/v1` failure envelope
+(`invalid_argument`/`not_found`/`invalid_state`); missing daemon endpoint is
+simply unavailable, malformed daemon endpoint is `invalid_state`. Human mode
+prints `[sequence] event payload` lines (`no events` for empty snapshot).
+
+Honest limits: polling observation only (latency <= interval + read time,
+intermediate daemon transitions between polls may be missed), no persisted
+event history (`--since` only offsets numbering; no replay), bounded memory
+and caps (64 sessions, 32 inspect/evidence sources, 256 records/source, 32
+evidence manifests, 256 snapshot events; project read 64 MiB, inspect/evidence
+16 MiB, evidence scan depth <= 3/<=512 entries), transient invalid inspect/
+evidence files skipped during follow, removed warnings/sessions emit no
+removal event, stopped daemon emits no fake cancellation, no wall-clock
+timestamps, no external sources.
 
 ### Conventions
 
@@ -2549,7 +2616,8 @@ are capability paths; the CLI invocation is the same words separated by
 spaces (for example `project.validate` is `ninocut project validate`).
 
 - Lifecycle/daemon: `version`, `status`, `capabilities`, `get-skills`,
-  `install`, `uninstall`, `update`, `start`, `stop`, `logs`, `resources`.
+  `install`, `uninstall`, `update`, `start`, `stop`, `logs`, `resources`,
+  `events` (global non-mutating observer; optional `--session-id` scope).
 - Sessions: `session.start`, `session.list`, `session.show`, `session.update`,
   `session.stop`.
 - Project: `project.create`, `project.open`, `project.close`, `project.info`,

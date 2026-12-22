@@ -1,0 +1,182 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ninocut.event/v1",
+  "title": "NinoCut live agent event record",
+  "description": "One deterministic observed-state event record. Non-following ninocut events --json returns these records inside data.events of the ninocut.cli/v1 envelope; following ninocut events --follow --json streams one compact record per stdout line (NDJSON) and flushes each line. Records contain no wall-clock timestamps or randomness; sequence increases monotonically per stream from --since + 1. Payloads are observed local state (project/scene revision and scene hash, session state, daemon render job state, saved inspection/evidence warnings); missing optional values are null.",
+  "type": "object",
+  "required": ["schema", "sequence", "event", "source", "payload"],
+  "properties": {
+    "schema": { "const": "ninocut.event/v1" },
+    "sequence": { "type": "integer", "minimum": 1 },
+    "event": {
+      "enum": [
+        "project.updated",
+        "session.updated",
+        "render.started",
+        "render.progress",
+        "render.completed",
+        "render.failed",
+        "render.cancelled",
+        "inspect.warning"
+      ]
+    },
+    "source": { "enum": ["project", "session", "daemon", "inspect"] },
+    "payload": { "type": "object" }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": { "properties": { "event": { "const": "project.updated" } }, "required": ["event"] },
+      "then": {
+        "properties": {
+          "source": { "const": "project" },
+          "payload": { "$ref": "#/$defs/project_updated" }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "event": { "const": "session.updated" } }, "required": ["event"] },
+      "then": {
+        "properties": {
+          "source": { "const": "session" },
+          "payload": { "$ref": "#/$defs/session_updated" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "enum": [
+              "render.started",
+              "render.progress",
+              "render.completed",
+              "render.failed",
+              "render.cancelled"
+            ]
+          }
+        },
+        "required": ["event"]
+      },
+      "then": {
+        "properties": {
+          "source": { "const": "daemon" },
+          "payload": { "$ref": "#/$defs/render_job" }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "event": { "const": "inspect.warning" } }, "required": ["event"] },
+      "then": {
+        "properties": {
+          "source": { "const": "inspect" },
+          "payload": { "$ref": "#/$defs/inspect_warning" }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "nullable_string": {
+      "type": ["string", "null"]
+    },
+    "nullable_sha256": {
+      "anyOf": [
+        { "$ref": "#/$defs/sha256" },
+        { "type": "null" }
+      ]
+    },
+    "nullable_u64": {
+      "anyOf": [
+        { "type": "integer", "minimum": 0 },
+        { "type": "null" }
+      ]
+    },
+    "project_updated": {
+      "type": "object",
+      "description": "project.updated payload: path is the canonical display path; revision is the lowercase SHA-256 hex of the raw file bytes when readable (null when missing/unreadable); scene_hash is the Scene content hash hex for a valid project or scene document (null when invalid); exists/valid/byte_length describe the observed file state.",
+      "required": ["path", "exists", "valid", "revision", "scene_hash", "byte_length"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "exists": { "type": "boolean" },
+        "valid": { "type": "boolean" },
+        "revision": { "$ref": "#/$defs/nullable_sha256" },
+        "scene_hash": { "$ref": "#/$defs/nullable_sha256" },
+        "byte_length": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "session_updated": {
+      "type": "object",
+      "description": "session.updated payload: the observed live folder-owned session projection (status is active or watcher_dead; seq/project_hash/updated_unix/last_saved_unix come from the persisted folder state; paths are display strings).",
+      "required": [
+        "session_id",
+        "folder",
+        "label",
+        "project",
+        "project_file",
+        "status",
+        "seq",
+        "project_hash",
+        "watcher_pid",
+        "updated_unix",
+        "last_saved_unix",
+        "created_unix"
+      ],
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1 },
+        "folder": { "type": "string", "minLength": 1 },
+        "label": { "$ref": "#/$defs/nullable_string" },
+        "project": { "$ref": "#/$defs/nullable_string" },
+        "project_file": { "$ref": "#/$defs/nullable_string" },
+        "status": { "type": "string", "minLength": 1 },
+        "seq": { "type": "integer", "minimum": 0 },
+        "project_hash": { "$ref": "#/$defs/nullable_sha256" },
+        "watcher_pid": {
+          "anyOf": [
+            { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+            { "type": "null" }
+          ]
+        },
+        "updated_unix": { "type": "integer", "minimum": 0 },
+        "last_saved_unix": { "type": "integer", "minimum": 0 },
+        "created_unix": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "render_job": {
+      "type": "object",
+      "description": "render.* payload mirroring the local daemon job snapshot: state mapping is queued/running -> render.started (render.progress while running progress/message changes), completed -> render.completed, failed -> render.failed, stopped -> render.cancelled; daemon started_at/finished_at wall-clock fields are intentionally omitted.",
+      "required": ["job_id", "project", "output", "state", "progress", "message", "error"],
+      "properties": {
+        "job_id": { "type": "string", "minLength": 1 },
+        "project": { "type": "string" },
+        "output": { "type": "string" },
+        "state": { "enum": ["queued", "running", "completed", "failed", "stopped"] },
+        "progress": { "type": "number", "minimum": 0, "maximum": 1 },
+        "message": { "$ref": "#/$defs/nullable_string" },
+        "error": { "$ref": "#/$defs/nullable_string" }
+      },
+      "additionalProperties": false
+    },
+    "inspect_warning": {
+      "type": "object",
+      "description": "inspect.warning payload extracted from a saved inspect --output report or saved evidence manifest: source identifies the file kind; kind identifies render_warning, feedback_issue, evidence_crop, or evidence_skipped; node is the node/object id when named.",
+      "required": ["path", "source", "kind", "frame", "severity", "code", "message", "node"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "source": { "enum": ["inspection_report", "evidence_manifest"] },
+        "kind": { "enum": ["render_warning", "feedback_issue", "evidence_crop", "evidence_skipped"] },
+        "frame": { "$ref": "#/$defs/nullable_u64" },
+        "severity": { "enum": ["info", "warning", "error"] },
+        "code": { "type": "string" },
+        "message": { "type": "string" },
+        "node": { "$ref": "#/$defs/nullable_string" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

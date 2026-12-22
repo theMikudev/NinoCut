@@ -90,6 +90,9 @@ pub const HTML_FRAME_EXPORT_SCHEMA: &str =
 /// Raw JSON text of the ninocut.patch/v1 atomic project patch schema.
 pub const PATCH_SCHEMA: &str =
     include_str!("../../../schemas/patch.schema.json");
+/// Raw JSON text of the ninocut.event/v1 live agent event record schema.
+pub const EVENT_SCHEMA: &str =
+    include_str!("../../../schemas/event.schema.json");
 
 /// One embedded schema document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,6 +224,13 @@ pub const ALL_SCHEMAS: &[SchemaDocument] = &[
         id: "ninocut.patch/v1",
         title: "NinoCut atomic project patch",
         json: PATCH_SCHEMA,
+    },
+    SchemaDocument {
+        name: "event",
+        file: "event.schema.json",
+        id: "ninocut.event/v1",
+        title: "NinoCut live agent event record",
+        json: EVENT_SCHEMA,
     },
 ];
 

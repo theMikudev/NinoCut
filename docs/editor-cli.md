@@ -3,8 +3,12 @@
 NinoCut exposes the complete currently implemented project, scene, asset,
 animation, timeline, audio, and HTML interaction-state model through explicit
 JSON CLI commands. Every command accepts the global `--json` flag and emits
-exactly one `ninocut.cli/v1` envelope on stdout. `capabilities --json
-[COMMAND]` is the authoritative command list and flag metadata.
+exactly one `ninocut.cli/v1` envelope on stdout. The sole documented
+streaming exception is `ninocut events --follow --json`, which emits one
+complete compact `ninocut.event/v1` record per stdout line (NDJSON, schema
+`schemas/event.schema.json`); see "Live event stream (`events`)".
+`capabilities --json [COMMAND]` is the authoritative command list and flag
+metadata.
 
 This document describes ADR 0015 as amended through M28 (M23 editor
 ergonomics, animation/model extensions, rendering/audio controls, and
@@ -70,7 +74,8 @@ ninocut project create "Demo" --session-id <ID> --json
   `font list|import|remove`, `text measure`, `codec capabilities`,
   `codec hardware`, `audio instruments`, `session
   start|list|show|update|stop`, `install`, `uninstall`, `update`, daemon
-  commands (`start`, `stop`, `logs`), `resources`, `--get-skills` (including
+  commands (`start`, `stop`, `logs`), `resources`, `events` (global,
+  non-mutating; `--session-id` optionally scopes it), `--get-skills` (including
   enabled installed plugin skills), plugin registry/marketplace commands and
   `plugin install-official`, and AI model/config commands. `font list`,
   `text measure`, `codec capabilities`, `codec hardware`, and `audio
@@ -162,6 +167,102 @@ ninocut status --json
   `error`.
 - `ninocut --help` starts with the AI-agent notice and documents environment
   variables including `NINOCUT_FONTS` and `NINOCUT_USER_FONTS`.
+
+## Live event stream (`events`)
+
+`ninocut events [--follow] [--project FILE] [--inspect FILE]... [--evidence PATH]... [--interval-ms MS] [--max-events N] [--since N] [--json]`
+is a global, non-mutating observer of existing local state. It never edits
+projects/sessions, never starts background work, and uses only local files
+plus the existing loopback daemon/watcher endpoints (no hidden network).
+Without `--session-id` it observes all live sessions (id-sorted, max 64) and
+their open projects; with `--session-id ID` it scopes to that active session,
+its open project (unless `--project` overrides), and session-contained
+`--inspect`/`--evidence` paths. `--project FILE` alone works without a
+session and accepts a project or scene JSON file.
+
+**Record schema (`ninocut.event/v1`, `schemas/event.schema.json`).** Each
+record is `{schema, sequence, event, source, payload}` with
+`schema: "ninocut.event/v1"`; `sequence` is an integer >= 1 increasing
+monotonically per stream starting at `--since + 1`; `event` is one of
+`project.updated`, `session.updated`, `render.started`,
+`render.progress`, `render.completed`, `render.failed`,
+`render.cancelled`, `inspect.warning`; `source` is `project`,
+`session`, `daemon`, or `inspect`. Records contain no wall-clock
+timestamps and no randomness; null is used for absent optional values. Every
+emitted record is validated against the schema before output.
+
+| Event (source) | Payload fields | Real source and emission rule |
+| --- | --- | --- |
+| `project.updated` (`project`) | `path`, `exists`, `valid`, `revision`, `scene_hash`, `byte_length` | Observed project/scene JSON file. `path` is canonical display path; `revision` is lowercase SHA-256 hex of raw file bytes (null when missing/unreadable/oversized); `scene_hash` is the `Scene` content hash hex for valid project/scene JSON (null when invalid). Emitted once per actual state change (raw bytes change); identical rewrites and repeated polls emit nothing new. |
+| `session.updated` (`session`) | `session_id`, `folder`, `label`, `project`, `project_file`, `status`, `seq`, `project_hash`, `watcher_pid`, `updated_unix`, `last_saved_unix`, `created_unix` | Live folder-owned session projection from existing session state/watcher/index files. Emitted when label, project, status (`active`/`watcher_dead`), persisted state `seq`, `project_hash`, saved/updated times, or watcher pid changes. |
+| `render.started` / `render.progress` / `render.completed` / `render.failed` / `render.cancelled` (`daemon`) | `job_id`, `project`, `output`, `state`, `progress`, `message`, `error` | Local engine daemon `Status` job snapshot. A newly observed queued/running job emits `render.started`; running progress/message/state changes emit `render.progress`; `completed` -> `render.completed`, `failed` -> `render.failed`, `stopped` -> `render.cancelled`. Daemon `started_at`/`finished_at` wall-clock fields are intentionally omitted. Duplicate polls of the same job state/progress emit nothing; terminal jobs stay quiet. |
+| `inspect.warning` (`inspect`) | `path`, `source`, `kind`, `frame`, `severity`, `code`, `message`, `node` | Saved `inspect --output FILE` report (`source: "inspection_report"`): `warnings` -> `kind: "render_warning"` (severity `warning`) and saved `feedback.issues` -> `kind: "feedback_issue"`. Saved evidence manifests (`source: "evidence_manifest"`, `inspect --evidence DIR` -> `evidence.json`): `crops` -> `kind: "evidence_crop"`, `skipped` -> `kind: "evidence_skipped"`. `node` is the node/object id when named. `--inspect FILE` is repeatable (max 32). `--evidence PATH` accepts a manifest file or a directory scanned deterministically (depth <= 3, max 32 sorted `evidence.json` manifests). |
+
+**Non-follow snapshot (`events --json`, default).** Emits exactly one
+`ninocut.cli/v1` success envelope with `command: "events"` and `data`:
+`follow: false`, `events` (array of `ninocut.event/v1` records in
+deterministic source order: sessions by id, projects by canonical path,
+daemon render job, inspect/evidence sources by path), `count`, `since`,
+`last_sequence` (`since + count`; pass it to a later `--since` to continue
+numbering), `truncated`, `sources` (`project.paths`, `session.ids`,
+`daemon.available`/`daemon.job_id`, `inspect.paths`, `evidence.paths`),
+and `limits` (snapshot 256 events, 64 sessions, 32 inspect/evidence
+sources, 256 records per source, 32 evidence manifests). Snapshot emits the
+current observed state for each source (e.g. current job maps queued/zero-
+progress running -> `render.started`, running with progress > 0 ->
+`render.progress`, completed/failed/stopped -> terminal event; all current
+report/evidence warnings). `--max-events N` (1..=1000000) caps emitted
+snapshot events and sets `truncated: true` when capped. Repeated snapshot
+runs over unchanged state are byte-identical. Without `--json` the same
+events print as human `[sequence] event payload` lines (or `no events`).
+
+**Follow streaming (`events --follow [--json]`).** The initial observation
+is a silent baseline (no synthetic initial events); only subsequent observed
+changes emit records. `--interval-ms MS` (requires `--follow`, default 500,
+range 25..=60000) bounds polling latency; the clock is used only for sleeping
+between polls, never in records. `--max-events N` exits cleanly (code 0)
+after N emitted records. Closed stdout/pipe is detected on the next write and
+stops cleanly (code 0); with explicit `--session-id`, stopping/removing the
+session ends the stream cleanly (code 0). Ctrl+C/SIGINT uses platform default
+termination; every record is a single complete line write + flush, and no
+state is persisted. `--follow --json` is the documented streaming protocol:
+stdout contains zero or more complete compact `ninocut.event/v1` JSON records,
+one per line, each terminated by `\n` and flushed immediately; no
+`ninocut.cli/v1` envelope is written into the stream and logs/diagnostics go
+only to stderr. Startup validation failures (before any event) still emit one
+`ninocut.cli/v1` failure envelope on stdout with a nonzero exit code; an
+unexpected runtime stream failure after records have begun writes a diagnostic
+to stderr and exits nonzero without writing non-event JSON lines. `--follow`
+without `--json` streams human `[sequence] event payload` lines with the same
+stop rules.
+
+**Errors.** Invalid options (`--max-events 0`, out-of-range
+`--interval-ms`, `--since 18446744073709551615`, `--interval-ms` without
+`--follow`, >32 `--inspect`/`--evidence` args) -> `invalid_argument`
+(exit 2); missing project/session/inspection report/evidence manifest ->
+`not_found` (20); invalid JSON/schema in project, inspection report, or
+evidence manifest -> `invalid_argument` (2); malformed daemon endpoint file or
+invalid daemon status -> `invalid_state` (30); a missing daemon endpoint file
+means the daemon source is simply unavailable (not an error); session
+containment violations -> `invalid_state`/`not_found`.
+
+**Honest limits.** Observation is polling-based (no push/watch channel), so
+latency is bounded by `--interval-ms` plus source read time and intermediate
+daemon job transitions between polls can be missed (daemon keeps only the
+current/last job snapshot). No historical event log exists: `--since N` only
+starts sequence numbering at N+1 and never replays skipped events. State/history
+memory is bounded (no event history retained; per-source last observation/keys
+only; documented caps above) and file reads are bounded (project/scene 64 MiB,
+inspection/evidence 16 MiB; evidence directory scan depth <= 3, <=512 visited
+entries). During follow, transiently unreadable/invalid project files emit
+`project.updated` with `exists/valid` and null hashes; transiently
+unreadable/invalid inspection/evidence sources are skipped until valid
+(unchanged warnings do not duplicate; removed warnings emit no removal event
+and an identical warning reappearing emits again). Sessions removed in global
+mode emit no synthetic removal event; a stopped daemon simply stops producing
+render events (no fake cancellation). Daemon disappearance mid-stream does not
+emit an event; daemon job timestamps and all wall-clock values are omitted,
+local-only, no external/unsubscribed sources.
 
 ## Conventions
 
@@ -2966,6 +3067,10 @@ and split plan. Split workers each render ranges in their own processes.
   blends are not semantically interpreted.
 - `inspect --timeline START:END [--output PATH] [--evidence DIR] [--fps RATE]
   [--backend ...]` — metadata for every frame in the range.
+- Saved inspection reports (`--output`) and evidence manifests
+  (`--evidence DIR/evidence.json`) can be observed read-only for warnings and
+  issues with `events --inspect FILE` / `events --evidence PATH` (see
+  "Live event stream (`events`)").
 - `inspect --timeline START:END --sheet DIR [--step N] [--columns N]
   [--cell-width PX] [--cell-height PX]` — writes a contact-sheet PNG plus JSON
   manifest (storyboard) using `ninocut-verify`. Use the manifest for frame/cell

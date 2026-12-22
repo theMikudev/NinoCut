@@ -6,6 +6,7 @@ mod cli;
 mod daemon_mode;
 mod editor;
 mod editor_cli;
+mod events;
 mod evidence;
 mod feedback;
 mod github_install;
@@ -432,6 +433,25 @@ fn dispatch(
             session_id,
             output,
         ),
+        Command::Events {
+            follow,
+            project,
+            inspect,
+            evidence,
+            interval_ms,
+            max_events,
+            since,
+        } => events::dispatch(
+            follow,
+            project,
+            inspect,
+            evidence,
+            interval_ms,
+            max_events,
+            since,
+            session_id,
+            output,
+        ),
         Command::Inspect {
             project,
             frame,
@@ -607,6 +627,7 @@ fn capability_path_requires_session(path: &str) -> bool {
             | "stop"
             | "logs"
             | "resources"
+            | "events"
             | "get-skills"
     ) {
         return false;
@@ -647,6 +668,7 @@ fn capability_path_is_mutating(path: &str) -> bool {
             | "logs"
             | "render.status"
             | "inspect"
+            | "events"
             | "ai.providers"
             | "timeline.audio"
             | "codec.probe"
@@ -771,6 +793,7 @@ fn capabilities() -> Vec<Capability> {
         "version",
         "status",
         "capabilities",
+        "events",
         "plugin.list",
         "plugin.search",
         "plugin.install",
@@ -8481,18 +8504,18 @@ fn sanitize_project_name(name: &str) -> String {
     }
 }
 #[derive(Debug, Deserialize)]
-struct DaemonEndpoint {
+pub(crate) struct DaemonEndpoint {
     port: u16,
     token: String,
 }
 
-fn daemon_endpoint_path() -> PathBuf {
+pub(crate) fn daemon_endpoint_path() -> PathBuf {
     std::env::var_os("NINOCUT_DAEMON_ENDPOINT")
         .map(PathBuf::from)
         .unwrap_or_else(|| default_install_root().join("run").join("daemon.json"))
 }
 
-fn read_daemon_endpoint() -> Result<DaemonEndpoint, ErrorInfo> {
+pub(crate) fn read_daemon_endpoint() -> Result<DaemonEndpoint, ErrorInfo> {
     let path = daemon_endpoint_path();
     if !path.is_file() {
         return Err(ErrorInfo::new(
@@ -8514,7 +8537,7 @@ fn daemon_request(request: Request) -> Result<serde_json::Value, ErrorInfo> {
     daemon_request_with_timeout(request, Duration::from_secs(10))
 }
 
-fn daemon_request_with_timeout(
+pub(crate) fn daemon_request_with_timeout(
     request: Request,
     read_timeout: Duration,
 ) -> Result<serde_json::Value, ErrorInfo> {
