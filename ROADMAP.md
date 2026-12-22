@@ -1746,9 +1746,28 @@ Collected feature ideas (2026-12-22), in priority order from the idea list:
 - **Live Agent Event Stream:** `ninocut events --follow --json` streaming
   deterministic event records (project.updated, render.started/progress/
   completed, inspect.warning) for reactive external agents instead of polling.
-- **P0 Visual Feedback API:** `inspect --frame N --feedback --json` returning
-  frame preview, layout/bounds/overlap/text-overflow/visibility diagnostics,
-  evidence-crop links and node-oriented issue records with suggested actions.
+- **P0 Visual Feedback API (implemented, branch CI 51123692103):**
+  `inspect --frame N --feedback [--json]` (`schema:
+  ninocut.inspect.feedback/v1`, `schemas/feedback.schema.json`) adds
+  `data.feedback`: frame/fps/resolution; preview (evidence `DIR/frame.png`
+  link with `--evidence`, otherwise bounded inline PNG thumbnail <=96x54 px
+  <=24 KiB); deterministic `objects` with stable IDs, kinds, parent/tags,
+  visibility/effective opacity, evaluated world/visible/clipped bounds,
+  offscreen/clipped flags and text metrics; `issues` (`overlap`,
+  `text_overflow`, `offscreen`, `clipped_offscreen`, `out_of_safe_area`,
+  `invisible_or_zero_alpha`, `zero_size`, `missing_content`, `missing_asset`)
+  with severity/node(s)/frame/bounds/message/`suggested_actions`/details/
+  evidence-crop references; deterministic `overlaps` pairs with intersection
+  rect and priority; summary/limits/heuristics. Evidence crops reuse
+  `ninocut-verify` at `DIR/feedback` with `--evidence` (crop geometry reported
+  without writing otherwise). Read-only, deterministic, bounded (256 objects/
+  issues, 64 overlaps/crops, 8 px crop padding). Limits: geometric/text-metric
+  heuristics only (no OCR/semantic intent), overlaps can be intentional,
+  containers/ancestors/precomps/mattes excluded, masks/mattes/blends not
+  semantically interpreted, static single frame (no temporal QA), bounds omit
+  effect/mask reach, 5% frame relative safe area for visible text/`logo`-tagged
+  nodes. Existing inspect output unchanged without `--feedback`; docs/skills/
+  schema/capabilities/tests updated.
 - **P1 Project Memory / Agent Instructions:** per-project `.ninocut/agent.json`
   (style, target, resolution, fps, rules, preferred plugins) plus context/
   history so project guidance survives sessions and agent handoffs.

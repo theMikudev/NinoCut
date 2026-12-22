@@ -9,6 +9,18 @@ may contain breaking changes.
 
 ### Added
 
+- **Visual feedback API (M37, branch CI 51123692103):**
+  `inspect --frame N --feedback [--json]` adds `data.feedback`
+  (`ninocut.inspect.feedback/v1`, `schemas/feedback.schema.json`) with frame
+  metadata, evidence `frame.png` link or bounded inline PNG thumbnail,
+  deterministic per-node evaluated/clipped bounds and visibility, overlap/
+  text-overflow/offscreen/safe-area/invisible/zero-size/missing-content/
+  missing-asset issue records with `suggested_actions`, deterministic overlap
+  pairs, and optional `--evidence` feedback crops. Read-only, deterministic
+  and bounded; existing inspect output unchanged without `--feedback`.
+  Heuristic geometric/text-metric single-frame feedback only (no OCR/semantic
+  or temporal analysis); docs/skills/schema/capabilities/tests updated.
+
 - **Atomic project patches (M37, branch CI 51086151369):**
   `ninocut project patch apply <FILE> [--dry-run] [--expected-revision REV]`
   with `ninocut.patch/v1` schema (`schemas/patch.schema.json`), bounded
