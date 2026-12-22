@@ -9,6 +9,18 @@ may contain breaking changes.
 
 ### Added
 
+- **Project doctor command (M37, branch CI 50955535464):**
+  `ninocut project doctor [--project FILE] [--apply-safe]` returns a bounded
+  deterministic static report (`ninocut.project.doctor/v1`) with stable issue
+  codes/severities/suggested actions and summary counts, reusing shared
+  validate/context diagnostics plus scene, timeline, precomp, session and
+  state checks. `--apply-safe` applies only non-destructive output-preserving
+  repairs (canonical project JSON formatting when semantically identical and
+  safe relative asset-path normalization) via atomic save with validation and
+  rollback; destructive changes are never automatic. Capabilities/help/docs/
+  skills/tests updated. Static preflight only, not a render/inspect
+  replacement.
+
 - **Project context command (M37, branch CI 50945554384):**
   `ninocut project context [--node <id>] [--project <file>]` returns a
   read-only deterministic JSON context payload (`ninocut.project.context/v1`)

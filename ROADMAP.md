@@ -1690,10 +1690,24 @@ Collected feature ideas (2026-12-22), in priority order from the idea list:
   --dry-run --json`, full validation/reference/dependency/conflict checks,
   atomic apply with complete rollback on failure, optional revision check
   against concurrent changes.
-- **P0 Project Doctor:** `project doctor --json` reporting issues such as
-  missing/unused assets with severity and suggested action, plus safe
-  non-destructive automatic repairs via `project doctor --apply-safe --json`;
-  destructive changes require explicit consent.
+- **P0 Project Doctor (implemented, branch CI 50955535464):**
+  `project doctor [--project FILE] [--apply-safe]` (`schema:
+  ninocut.project.doctor/v1`, read-only unless `--apply-safe`) returns bounded
+  deterministic `issues` (`code`, `severity`, `message`, `suggested_action`,
+  `safe_fix`, stable node/asset/precomp/font/plugin/track/clip/path/session
+  targets) and summary counts (`safe_fixes_available`/`safe_fixes_applied`),
+  reusing shared static validate/context diagnostics plus scene/timeline/
+  precomp/session/state checks. `--apply-safe` applies only two clearly safe,
+  output-preserving repairs via atomic project save: canonical project JSON
+  formatting when semantically identical, and normalization of safe relative
+  asset paths (`./`, repeated `/`); idempotent with before/after validation and
+  rollback on failure. Destructive/behavior-changing changes (deleting unused
+  assets/precomps, installing fonts/plugins, editing content/visuals) are only
+  suggestions and require explicit user action. Limits: static doctor only,
+  not a render/inspect replacement (no render-time warnings/GPU fallback,
+  visual overlap/text overflow, codec decode, full geometry/glyph/HTML compile
+  diagnostics, WASM runtime behavior). Capabilities/help/docs/skills/tests
+  updated.
 - **P0 Semantic Node Tags:** optional semantic node tags (`hero`, `title`,
   `primary`, etc.) and relationships (`hero.product`, `camera.primary`,
   `audio.voiceover`), queryable with `node query --tag <tag> --json` so
