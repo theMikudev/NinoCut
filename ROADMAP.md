@@ -1732,6 +1732,43 @@ Collected feature ideas (2026-12-22):
   OpenColorIO, ICC profiles, .cube LUTs, HDR10, 10/16-bit processing,
   per-node color spaces and HDR visualization.
 
+### M39 - Vector footage, design QA, templates, variations, text presets, puppet/IK ideas (proposed; not implemented)
+
+Collected feature ideas (2026-12-22):
+
+- **PDF / AI / EPS Vector Footage:** import vector files (.pdf, PDF-compatible
+  .ai, .eps) as media assets and render actual vector paths/curves/forms at
+  output resolution rather than pre-rasterized pixels; animate position/
+  rotation/scale/opacity, combine with masks/effects, preserve transparency
+  and vector paths as faithfully as feasible.
+- **Motion-Design Quality Checks:** automatic animation QA over frames
+  detecting offscreen elements, safe-area violations, judder, unnatural
+  easing, insufficient text hold time, unintended overlap, low text/background
+  contrast, flash intensity/frequency, crowd (too many independently moving
+  elements), and invalid perspective pin areas; return agent-oriented issues
+  with node/frame range/severity/message and machine-readable fix suggestions.
+- **Slot-Based Templates:** reusable project templates with typed editable
+  slots (text, color, image, video, number; ranges/validation), locked layers
+  and properties, per-instance values, automatic text fit/overflow checks, and
+  visibility-impact validation so agents can edit only approved slots.
+- **Automatic Video Variations:** generate multiple independent variants from
+  a master project via declarative axes (palette, copy length, aspect ratio,
+  timing, media, branding) with seeded deterministic combinations (e.g.
+  template vary --axis ... --count N --seed S), per-variant validation/filtering,
+  batch rendering, and exported render metadata; master project remains
+  untouched.
+- **Text Animation Presets:** named text-animation presets (fade-up, slam,
+  rise, typewriter, word/character stagger, push-in, swing-in, blur-reveal)
+  via CLI (e.g. text animate <node> --preset ... --duration --stagger --easing)
+  that generate normal editable keyframes/animation channels, not locked
+  static effects; configurable duration, easing, stagger delay, direction,
+  start/end scale, rotation, opacity and motion blur.
+- **Puppet Animation / Inverse Kinematics (IK):** mesh-based puppet
+  deformation via animatable pins (rigid regions and smooth transitions) and
+  two-bone IK with fixed bone lengths, elbow/joint direction limits, pole
+  targets, optional stretch, and animatable target positions for simplified
+  character/object animation.
+
 ## 11. Status and change policy
 
 - Milestones are numbered, not dated. Dates appear only when a release date is
