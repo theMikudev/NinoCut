@@ -252,6 +252,16 @@ fn try_symlink_dir(target: &Path, link: &Path) -> bool {
     std::os::unix::fs::symlink(target, link).is_ok()
 }
 
+#[cfg(windows)]
+fn remove_dir_symlink(link: &Path) {
+    let _ = std::fs::remove_dir(link);
+}
+
+#[cfg(unix)]
+fn remove_dir_symlink(link: &Path) {
+    let _ = std::fs::remove_file(link);
+}
+
 #[test]
 fn capabilities_help_and_session_exposure_for_project_memory() {
     let harness = Harness::new("memory-cap");
@@ -437,6 +447,13 @@ fn memory_set_show_roundtrip_is_deterministic_and_integrates_with_context_doctor
     assert_eq!(set["memory"]["fps"]["denominator"], 1);
     assert_eq!(set["memory"]["rules"].as_array().unwrap().len(), 3);
     assert_eq!(set["memory"]["preferred_plugins"][0], "com.example.glow");
+    ninocut_schemas::validate_document("agent-memory", &set["memory"])
+        .expect("canonical memory matches published schema");
+    assert!(ninocut_schemas::validate_document(
+        "agent-memory",
+        &json!({"schema": "ninocut.agent/v1", "bogus": true})
+    )
+    .is_err());
     let entries: Vec<String> = std::fs::read_dir(memory_file.parent().unwrap())
         .expect("read .ninocut")
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -1040,7 +1057,7 @@ fn memory_rejects_symlinks_non_directories_and_escapes_without_touching_targets(
             std::fs::read(&outside_agent).expect("read outside agent"), outside_bytes.to_vec()
         );
         assert!(!outside_dir_root.join(".ninocut").exists());
-        let _ = std::fs::remove_dir(&ninocut_dir);
+        remove_dir_symlink(&ninocut_dir);
     }
     let _ = std::fs::remove_dir_all(outside_dir_root);
 
