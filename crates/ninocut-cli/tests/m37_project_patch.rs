@@ -1043,7 +1043,8 @@ fn expected_revision_human_output_help_and_capabilities() {
         project.to_string_lossy().into_owned(),
         "--json".into(),
     ]);
-    assert_eq!(changed["node"]["opacity"], 0.4);
+    let opacity = changed["node"]["opacity"].as_f64().expect("opacity number");
+    assert!((opacity - 0.4).abs() < 1e-6, "unexpected opacity {opacity}");
 
     // Capabilities and help metadata.
     let caps = h.ok_unscoped(&sv(&["capabilities", "project.patch.apply", "--json"]));
