@@ -1186,6 +1186,34 @@ linear `{r,g,b,a}`):
 - `project info` — name, schema, fps, dimensions, background and hex,
   metadata, node/root/mask/asset counts, animation counts, HTML state counts,
   timeline summary, scene content hash, file size.
+- `project context [--node ID]` — read-only static context snapshot for agents
+  (`schema: "ninocut.project.context/v1"`, no writes, no frame rendering).
+  Returns project metadata (schemas, fps, exact duration frames/seconds with
+  `source: "timeline" | "animation" | "none"`), state/revision (scene hash,
+  file size, session seq/project hash, checkpoint count/latest),
+  `scene` (bounded pre-order node list with id/kind/name/parent, static
+  visible/effective visibility, local/world/visible bounds, animated flag,
+  effect counts, roots, max depth, precomp summaries), `assets` (id, kind,
+  relative path, exists/referenced, size, bounded SHA-256 up to
+  `max_asset_hash_bytes`, decoded image dimensions/animation metadata when
+  known, references, missing/unmapped assets, unused warnings), `fonts`
+  (loaded status/source/counts, text-node families with available/missing
+  status and per-family nodes), `animation` (node clips, channels,
+  keyframes/ranges, modifiers and counts), `timeline` (exists, frame rate,
+  duration, tracks/clips/markers and audio summary when present), `plugins`
+  (installed registry summaries and node `plugin_effects` references with
+  installed/available/disabled/missing status, manifest id/schema/version,
+  static param validation), `diagnostics` (project validation diagnostics
+  plus missing_font/plugin preflight findings), and `limits` (bounds and
+  truncation flags; large lists set `truncated: true`). `--node ID` returns
+  project metadata plus focused `node` detail and `related` asset, precomp,
+  animation, built-in effects (`source: "html_parse"`), plugin effects,
+  fonts, HTML states, and related diagnostics. Unknown scene node IDs return
+  typed `not_found`; malformed node IDs `invalid_argument`. Layout is
+  deterministic (stable ordering, no generated timestamps/randomness).
+  Diagnostics are static validation/preflight only (still images/models are
+  decoded for validation; video/audio media are not decoded); render-time
+  warnings and effects require rendering/inspection.
 - `project update` — `--name`, `--fps RATE`, `--width`, `--height`,
   `--background #hex`, `--metadata JSON` or `--metadata-file FILE`
   (session-contained; replaces scene metadata with a JSON object), or

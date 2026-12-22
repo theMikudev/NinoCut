@@ -1951,10 +1951,23 @@ WebP outputs are silent.
 ### Project and asset commands
 
 - `project create NAME`, `project open FILE`, `project close`, `project info`,
-  `project update` (`--name`, `--fps`, `--width`, `--height`, `--background`,
-  `--metadata`/`--metadata-file`/`--clear-metadata`), `project validate`,
-  `project save`, `project state` (forced HTML states), `project
-  materialize-html`, `project import-otio FILE`.
+  `project context [--node ID]`, `project update` (`--name`, `--fps`,
+  `--width`, `--height`, `--background`, `--metadata`/`--metadata-file`/
+  `--clear-metadata`), `project validate`, `project save`, `project state`
+  (forced HTML states), `project materialize-html`, `project import-otio FILE`.
+  Start with `project context --session-id <ID> --json` to gather read-only
+  context instead of many list/show calls: schema
+  `ninocut.project.context/v1`, metadata/duration/state, scene/composition
+  nodes+precomps (bounded with `limits`/`truncated`), assets (hash/size/image
+  dimensions/missing refs), fonts (families used and available/missing),
+  animation clips/channels/keyframe ranges, timeline tracks/clips/markers/audio,
+  installed/used plugins with installed/disabled/missing status, and
+  `diagnostics` (static validation/preflight; not a render/inspect
+  replacement). `--node ID` focuses one scene node plus related asset/precomp,
+  animation, effects, plugin effects, fonts, HTML states, and diagnostics;
+  unknown node IDs are typed `not_found`. Output is deterministic with no
+  timestamps; asset hashes are skipped above `limits.max_asset_hash_bytes` and
+  media dimensions/durations are not probed statically.
 - Legacy helpers remain available: `project add-node` (primitive nodes) and
   `project add-preset` (presets `fade-in`, `fade-out`, `slide-in`, `pop-in`
   with `--node`, `--start`, `--duration`, plus preset-specific flags).
@@ -2415,7 +2428,7 @@ spaces (for example `project.validate` is `ninocut project validate`).
 - Sessions: `session.start`, `session.list`, `session.show`, `session.update`,
   `session.stop`.
 - Project: `project.create`, `project.open`, `project.close`, `project.info`,
-  `project.update`, `project.validate`, `project.save`, `project.add-node`,
+  `project.context`, `project.update`, `project.validate`, `project.save`, `project.add-node`,
   `project.add-preset`, `project.import-otio`, `project.materialize-html`,
   `project.state`, `project.export-html`, `project.run-script` (stub).
 - Precomps: `precomp.create`, `precomp.update`, `precomp.remove`,

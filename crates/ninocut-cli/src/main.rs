@@ -668,6 +668,7 @@ fn capability_path_is_mutating(path: &str) -> bool {
                 | "tree"
                 | "query"
                 | "info"
+                | "context"
                 | "inspect"
                 | "validate"
                 | "probe"
@@ -827,6 +828,7 @@ fn capabilities() -> Vec<Capability> {
         "project.open",
         "project.close",
         "project.info",
+        "project.context",
         "project.update",
         "project.validate",
         "project.save",
@@ -8056,6 +8058,9 @@ fn dispatch_project(
         ),
         ProjectCommand::Info { project } => {
             editor::project::info(project, session_id, output)
+        }
+        ProjectCommand::Context { node, project } => {
+            editor::context::context(node, project, session_id, output)
         }
         ProjectCommand::Update { edit, project } => {
             editor::project::update(edit, project, session_id, output)

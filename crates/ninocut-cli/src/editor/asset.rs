@@ -31,7 +31,7 @@ fn extension_of(path: &str) -> Option<String> {
         .map(str::to_ascii_lowercase)
 }
 
-fn asset_kind(relative: &str) -> &'static str {
+pub(crate) fn asset_kind(relative: &str) -> &'static str {
     match extension_of(relative).as_deref() {
         Some("png") => "image",
         Some("gif") => "image_gif",

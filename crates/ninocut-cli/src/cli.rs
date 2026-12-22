@@ -1384,6 +1384,15 @@ pub enum ProjectCommand {
         project: ProjectArg,
     },
 
+    /// Build a read-only static context snapshot of the project for agents.
+    Context {
+        /// Focus context on one scene node plus its directly related references, animations, effects, and diagnostics.
+        #[arg(long, value_name = "ID")]
+        node: Option<String>,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+
     /// Update project name, frame rate, dimensions, background, or metadata.
     Update {
         #[command(flatten)]
@@ -1429,6 +1438,7 @@ impl ProjectCommand {
             Self::MaterializeHtml { .. } => "project.materialize-html",
             Self::State { .. } => "project.state",
             Self::Info { .. } => "project.info",
+            Self::Context { .. } => "project.context",
             Self::Update { .. } => "project.update",
             Self::Validate { .. } => "project.validate",
             Self::Save { .. } => "project.save",

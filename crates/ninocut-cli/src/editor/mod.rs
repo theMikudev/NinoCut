@@ -4,6 +4,7 @@ pub mod animation;
 pub mod asset;
 pub mod audio;
 pub mod common;
+pub mod context;
 pub mod node;
 pub mod precomp;
 pub mod project;

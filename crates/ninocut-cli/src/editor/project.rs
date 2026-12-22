@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 
 use ninocut_anim::AnimationSample;
 use ninocut_core::{Color, ErrorCode, ErrorInfo, NodeId};
-use ninocut_engine::{apply_animation_sample, html_node_has_element, InteractionState, Project};
+use ninocut_engine::{apply_animation_sample, html_node_has_element, AssetMap, InteractionState, Project};
 use ninocut_scene::{NodeKind, Scene};
 use serde_json::{json, Map, Value};
 
@@ -23,7 +23,7 @@ const SUPPORTED_ASSET_EXTENSIONS: &[&str] = &[
     "wav", "aiff", "aif", "aifc", "caf", "mp3", "flac", "ogg", "oga", "opus",
 ];
 
-fn color_hex(color: Color) -> String {
+pub(crate) fn color_hex(color: Color) -> String {
     let [r, g, b, a] = color.to_srgba8();
     if a == 255 {
         format!("#{r:02x}{g:02x}{b:02x}")
@@ -137,7 +137,7 @@ fn parse_metadata_object(raw: &str, label: &str) -> Result<BTreeMap<String, Valu
     Ok(object.into_iter().collect())
 }
 
-fn diagnostic(
+pub(crate) fn diagnostic(
     severity: &str,
     code: &str,
     message: impl Into<String>,
@@ -342,6 +342,170 @@ fn count_effective_visible_nodes(
     total
 }
 
+/// Collect the same static project diagnostics used by `project validate` for
+/// an already validated project document, plus the loaded still-image/model
+/// asset map used for cheap dimension reporting. Purely read-only.
+pub(crate) fn static_project_diagnostics(
+    project: &Project,
+    project_file: &Path,
+) -> (Vec<Value>, AssetMap) {
+    let mut diagnostics = Vec::new();
+    let project_dir = project_file.parent().unwrap_or_else(|| Path::new("."));
+    let mut referenced = project.scene.asset_ids();
+    if let Some(timeline) = &project.timeline {
+        for track in &timeline.tracks {
+            for clip in &track.clips {
+                if let Some(asset) = &clip.asset {
+                    referenced.insert(asset.clone());
+                    if !project.assets.contains_key(asset) {
+                        diagnostics.push(diagnostic(
+                            "error",
+                            "missing_asset_mapping",
+                            format!(
+                                "timeline clip `{}` on track `{}` references unmapped asset `{asset}`",
+                                clip.id, track.id
+                            ),
+                            &[
+                                ("asset", json!(asset.to_string())),
+                                ("track", json!(track.id.to_string())),
+                                ("clip", json!(clip.id.to_string())),
+                            ],
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    for reference in project.scene.asset_references() {
+        if !project.assets.contains_key(&reference.asset) {
+            let mut data = vec![
+                ("asset", json!(reference.asset.to_string())),
+                ("node", json!(reference.node.to_string())),
+                ("usage", json!(reference.usage)),
+            ];
+            if let Some(precomp) = &reference.precomp {
+                data.push(("precomp", json!(precomp.to_string())));
+            }
+            let message = match &reference.precomp {
+                Some(precomp) => format!(
+                    "precomp `{precomp}` node `{}` references unmapped asset `{}`",
+                    reference.node, reference.asset
+                ),
+                None => format!(
+                    "node `{}` references unmapped asset `{}`",
+                    reference.node, reference.asset
+                ),
+            };
+            diagnostics.push(diagnostic(
+                "error",
+                "missing_asset_mapping",
+                message,
+                &data,
+            ));
+        }
+    }
+    let mut missing_assets = BTreeSet::new();
+    for (asset, relative) in &project.assets {
+        let path = project_dir.join(relative);
+        if !safe_relative_asset_path(relative) {
+            diagnostics.push(diagnostic(
+                "error",
+                "invalid_asset_path",
+                format!("asset `{asset}` uses an unsafe relative path `{relative}`"),
+                &[("asset", json!(asset.to_string())), ("path", json!(relative))],
+            ));
+            continue;
+        }
+        let extension = Path::new(relative)
+            .extension()
+            .and_then(|value| value.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        if !SUPPORTED_ASSET_EXTENSIONS.contains(&extension.as_str()) {
+            diagnostics.push(diagnostic(
+                "error",
+                "unsupported_asset_extension",
+                format!(
+                    "asset `{asset}` has unsupported extension `{extension}`; expected png, gif, webp, jpg, jpeg, bmp, dds, ktx2, tga, ico, cur, xbm, xpm, tif, tiff, exr, hdr, pic, icns, avif, heic, heif, qoi, pnm, ppm, pgm, pbm, pam, psd, glb, gltf, mp4, mkv, webm, avi, mov, ogv, ivf, h264, hevc, h265, ts, flv, wav, aiff, aif, aifc, caf, mp3, flac, ogg, oga, opus, or m4a"
+                ),
+                &[("asset", json!(asset.to_string())), ("path", json!(relative))],
+            ));
+        }
+        match std::fs::metadata(&path) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => {
+                missing_assets.insert(asset.to_string());
+                diagnostics.push(diagnostic(
+                    "error",
+                    "asset_not_file",
+                    format!("asset `{asset}` path is not a regular file: {}", path.display()),
+                    &[("asset", json!(asset.to_string())), ("path", json!(relative))],
+                ));
+            }
+            Err(_) => {
+                missing_assets.insert(asset.to_string());
+                diagnostics.push(diagnostic(
+                    "error",
+                    "missing_asset_file",
+                    format!("asset `{asset}` file does not exist: {}", path.display()),
+                    &[("asset", json!(asset.to_string())), ("path", json!(relative))],
+                ));
+            }
+        }
+    }
+    let (assets, asset_warnings) = project.load_assets(project_dir);
+    for warning in asset_warnings {
+        if missing_assets.contains(&warning.asset) {
+            continue;
+        }
+        let Some(_relative) = project
+            .assets
+            .iter()
+            .find(|(asset, _)| asset.as_str() == warning.asset)
+            .map(|(_, relative)| relative)
+        else {
+            continue;
+        };
+        if warning.message.contains("unsupported asset type") {
+            continue;
+        }
+        diagnostics.push(diagnostic(
+            "error",
+            "invalid_asset_content",
+            warning.message,
+            &[("asset", json!(warning.asset))],
+        ));
+    }
+    let mut paths: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (asset, relative) in &project.assets {
+        paths
+            .entry(relative.clone())
+            .or_default()
+            .push(asset.to_string());
+    }
+    for (relative, assets) in paths {
+        if assets.len() > 1 {
+            diagnostics.push(diagnostic(
+                "warning",
+                "shared_asset_path",
+                format!("multiple asset ids map to `{relative}`"),
+                &[("path", json!(relative)), ("assets", json!(assets))],
+            ));
+        }
+    }
+    for (asset, relative) in &project.assets {
+        if !referenced.contains(asset) {
+            diagnostics.push(diagnostic(
+                "warning",
+                "unused_asset",
+                format!("asset `{asset}` is not referenced by scene nodes or timeline clips"),
+                &[("asset", json!(asset.to_string())), ("path", json!(relative))],
+            ));
+        }
+    }
+    (diagnostics, assets)
+}
+
 pub fn validate(
     project_arg: ProjectArg,
     stats: bool,
@@ -419,161 +583,19 @@ pub fn validate(
     };
     let mut stats_payload: Option<Value> = None;
     if let Some(project) = project {
-        let project_dir = project_file.parent().unwrap_or_else(|| Path::new("."));
-        let referenced = project.scene.asset_ids();
-        let mut referenced = referenced;
-        if let Some(timeline) = &project.timeline {
-            for track in &timeline.tracks {
-                for clip in &track.clips {
-                    if let Some(asset) = &clip.asset {
-                        referenced.insert(asset.clone());
-                        if !project.assets.contains_key(asset) {
-                            diagnostics.push(diagnostic(
-                                "error",
-                                "missing_asset_mapping",
-                                format!(
-                                    "timeline clip `{}` on track `{}` references unmapped asset `{asset}`",
-                                    clip.id, track.id
-                                ),
-                                &[
-                                    ("asset", json!(asset.to_string())),
-                                    ("track", json!(track.id.to_string())),
-                                    ("clip", json!(clip.id.to_string())),
-                                ],
-                            ));
+        let (project_diagnostics, _assets) = static_project_diagnostics(&project, &project_file);
+        diagnostics.extend(project_diagnostics);
+        if stats {
+            let mut referenced = project.scene.asset_ids();
+            if let Some(timeline) = &project.timeline {
+                for track in &timeline.tracks {
+                    for clip in &track.clips {
+                        if let Some(asset) = &clip.asset {
+                            referenced.insert(asset.clone());
                         }
                     }
                 }
             }
-        }
-        for reference in project.scene.asset_references() {
-            if !project.assets.contains_key(&reference.asset) {
-                let mut data = vec![
-                    ("asset", json!(reference.asset.to_string())),
-                    ("node", json!(reference.node.to_string())),
-                    ("usage", json!(reference.usage)),
-                ];
-                if let Some(precomp) = &reference.precomp {
-                    data.push(("precomp", json!(precomp.to_string())));
-                }
-                let message = match &reference.precomp {
-                    Some(precomp) => format!(
-                        "precomp `{precomp}` node `{}` references unmapped asset `{}`",
-                        reference.node, reference.asset
-                    ),
-                    None => format!(
-                        "node `{}` references unmapped asset `{}`",
-                        reference.node, reference.asset
-                    ),
-                };
-                diagnostics.push(diagnostic(
-                    "error",
-                    "missing_asset_mapping",
-                    message,
-                    &data,
-                ));
-            }
-        }
-        let mut missing_assets = BTreeSet::new();
-        for (asset, relative) in &project.assets {
-            let path = project_dir.join(relative);
-            if !safe_relative_asset_path(relative) {
-                diagnostics.push(diagnostic(
-                    "error",
-                    "invalid_asset_path",
-                    format!("asset `{asset}` uses an unsafe relative path `{relative}`"),
-                    &[("asset", json!(asset.to_string())), ("path", json!(relative))],
-                ));
-                continue;
-            }
-            let extension = Path::new(relative)
-                .extension()
-                .and_then(|value| value.to_str())
-                .map(str::to_ascii_lowercase)
-                .unwrap_or_default();
-            if !SUPPORTED_ASSET_EXTENSIONS.contains(&extension.as_str()) {
-                diagnostics.push(diagnostic(
-                    "error",
-                    "unsupported_asset_extension",
-                    format!(
-                        "asset `{asset}` has unsupported extension `{extension}`; expected png, gif, webp, jpg, jpeg, bmp, dds, ktx2, tga, ico, cur, xbm, xpm, tif, tiff, exr, hdr, pic, icns, avif, heic, heif, qoi, pnm, ppm, pgm, pbm, pam, psd, glb, gltf, mp4, mkv, webm, avi, mov, ogv, ivf, h264, hevc, h265, ts, flv, wav, aiff, aif, aifc, caf, mp3, flac, ogg, oga, opus, or m4a"
-                    ),
-                    &[("asset", json!(asset.to_string())), ("path", json!(relative))],
-                ));
-            }
-            match std::fs::metadata(&path) {
-                Ok(metadata) if metadata.is_file() => {}
-                Ok(_) => {
-                    missing_assets.insert(asset.to_string());
-                    diagnostics.push(diagnostic(
-                        "error",
-                        "asset_not_file",
-                        format!("asset `{asset}` path is not a regular file: {}", path.display()),
-                        &[("asset", json!(asset.to_string())), ("path", json!(relative))],
-                    ));
-                }
-                Err(_) => {
-                    missing_assets.insert(asset.to_string());
-                    diagnostics.push(diagnostic(
-                        "error",
-                        "missing_asset_file",
-                        format!("asset `{asset}` file does not exist: {}", path.display()),
-                        &[("asset", json!(asset.to_string())), ("path", json!(relative))],
-                    ));
-                }
-            }
-        }
-        let (_assets, asset_warnings) = project.load_assets(project_dir);
-        for warning in asset_warnings {
-            if missing_assets.contains(&warning.asset) {
-                continue;
-            }
-            let Some(_relative) = project
-                .assets
-                .iter()
-                .find(|(asset, _)| asset.as_str() == warning.asset)
-                .map(|(_, relative)| relative)
-            else {
-                continue;
-            };
-            if warning.message.contains("unsupported asset type") {
-                continue;
-            }
-            diagnostics.push(diagnostic(
-                "error",
-                "invalid_asset_content",
-                warning.message,
-                &[("asset", json!(warning.asset))],
-            ));
-        }
-        let mut paths: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for (asset, relative) in &project.assets {
-            paths
-                .entry(relative.clone())
-                .or_default()
-                .push(asset.to_string());
-        }
-        for (relative, assets) in paths {
-            if assets.len() > 1 {
-                diagnostics.push(diagnostic(
-                    "warning",
-                    "shared_asset_path",
-                    format!("multiple asset ids map to `{relative}`"),
-                    &[("path", json!(relative)), ("assets", json!(assets))],
-                ));
-            }
-        }
-        for (asset, relative) in &project.assets {
-            if !referenced.contains(asset) {
-                diagnostics.push(diagnostic(
-                    "warning",
-                    "unused_asset",
-                    format!("asset `{asset}` is not referenced by scene nodes or timeline clips"),
-                    &[("asset", json!(asset.to_string())), ("path", json!(relative))],
-                ));
-            }
-        }
-        if stats {
             let mut root_count = 0usize;
             let mut leaf_count = 0usize;
             let mut max_depth = 0usize;
