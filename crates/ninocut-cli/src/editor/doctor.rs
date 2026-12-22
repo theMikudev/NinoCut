@@ -1423,7 +1423,10 @@ mod tests {
         assert!(!analysis.safe_fixes.is_empty());
         let external = serde_json::to_string_pretty(&project).unwrap();
         std::fs::write(&project_file, &external).unwrap();
-        let error = apply_safe_fixes(&project_file, &analysis, None).unwrap_err();
+        let error = match apply_safe_fixes(&project_file, &analysis, None) {
+            Err(error) => error,
+            Ok(_) => panic!("expected stale_revision error"),
+        };
         assert_eq!(error.code, ErrorCode::InvalidState);
         assert_eq!(
             error.context.as_ref().and_then(|context| context.get("kind")).map(String::as_str),
