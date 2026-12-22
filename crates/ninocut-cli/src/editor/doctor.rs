@@ -29,7 +29,10 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::editor::asset::asset_kind;
-use crate::editor::common::{engine_error, project_payload, save_project, ProjectArg};
+use crate::editor::common::{
+    engine_error, project_payload, read_project_json_bytes, read_project_json_string,
+    save_project, ProjectArg, MAX_PROJECT_JSON_BYTES,
+};
 use crate::editor::context::shared_static_diagnostics;
 use crate::output::Output;
 
@@ -87,6 +90,9 @@ fn suggested_action(code: &str, issue: &Value) -> String {
                 )
             }
         }
+        "asset_path_escapes_project" => format!(
+            "Replace the symlinked asset path for asset `{asset}` with a regular file inside the project directory (or relink it with `ninocut asset relink {asset} <file>`)."
+        ),
         "invalid_asset_content" => format!(
             "Re-export or repair asset `{asset}` so it decodes statically, then re-import or relink it."
         ),
@@ -768,8 +774,7 @@ struct Analysis {
 }
 
 fn analyze_project(project_file: &Path, session_id: Option<&str>) -> Result<Analysis, ErrorInfo> {
-    let raw = std::fs::read_to_string(project_file)
-        .map_err(|error| ErrorInfo::io("read project file", error))?;
+    let raw = read_project_json_string(project_file)?;
     let value: Value = serde_json::from_str(&raw)
         .map_err(|error| invalid_argument(format!("invalid project JSON: {error}")))?;
     let schema = value.get("schema").and_then(Value::as_str).unwrap_or_default();
@@ -935,30 +940,154 @@ fn analyze_project(project_file: &Path, session_id: Option<&str>) -> Result<Anal
 }
 
 fn restore_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static RESTORE_COUNTER: AtomicU64 = AtomicU64::new(0);
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("project.json");
-    let counter = RESTORE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temporary = parent.join(format!(
-        ".{name}.doctor-rollback-{}-{counter}",
-        std::process::id()
-    ));
-    let written = (|| -> std::io::Result<()> {
-        let mut file = std::fs::File::create(&temporary)?;
-        use std::io::Write as _;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&temporary, path)
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&temporary);
+    crate::session::write_atomic_exact(path, bytes)
+}
+
+fn stale_revision_error(expected: &str, actual: &str, message: &str) -> ErrorInfo {
+    ErrorInfo::new(
+        ErrorCode::InvalidState,
+        format!("stale_revision: {message}: expected {expected}, actual {actual}"),
+    )
+    .with_context("kind", "stale_revision")
+    .with_context("expected", expected)
+    .with_context("actual", actual)
+}
+
+fn verify_project_revision(project_file: &Path, analysis: &Analysis) -> Result<(), ErrorInfo> {
+    let actual = match read_project_json_bytes(project_file) {
+        Ok(bytes) => sha256_hex(&bytes),
+        Err(error) => {
+            if !project_file.exists() {
+                return Err(stale_revision_error(
+                    &analysis.project_sha256,
+                    "missing",
+                    "project file disappeared after doctor analysis",
+                ));
+            }
+            if error.code == ErrorCode::InvalidArgument {
+                return Err(stale_revision_error(
+                    &analysis.project_sha256,
+                    "unreadable_or_oversized",
+                    "project file changed after doctor analysis",
+                ));
+            }
+            return Err(error);
+        }
+    };
+    if actual != analysis.project_sha256 {
+        return Err(stale_revision_error(
+            &analysis.project_sha256,
+            &actual,
+            "project changed after doctor analysis",
+        ));
     }
-    written
+    Ok(())
+}
+
+enum RollbackResult {
+    NothingToDo,
+    Restored { notify_error: Option<ErrorInfo> },
+    Skipped(String),
+    RestoreFailed(std::io::Error),
+}
+
+fn rollback_if_written(
+    project_file: &Path,
+    session_id: Option<&str>,
+    original_bytes: &[u8],
+    written_bytes: &[u8],
+) -> RollbackResult {
+    let current = match read_project_json_bytes(project_file) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return RollbackResult::Skipped(format!(
+                "current project bytes could not be read safely: {}",
+                error.message
+            ))
+        }
+    };
+    if current == original_bytes {
+        return RollbackResult::NothingToDo;
+    }
+    if current != written_bytes {
+        return RollbackResult::Skipped(format!(
+            "project file was modified externally after save (current sha256 {}, written sha256 {}); external changes preserved",
+            sha256_hex(&current),
+            sha256_hex(written_bytes)
+        ));
+    }
+    if let Err(error) = restore_file_atomic(project_file, original_bytes) {
+        return RollbackResult::RestoreFailed(error);
+    }
+    let notify_error = session_id.and_then(|id| crate::session::notify_project_changed(id).err());
+    RollbackResult::Restored { notify_error }
+}
+
+fn save_failure_with_rollback(mut cause: ErrorInfo, outcome: RollbackResult) -> ErrorInfo {
+    let detail = match outcome {
+        RollbackResult::NothingToDo => return cause,
+        RollbackResult::Restored { notify_error: None } => {
+            "rollback restored the original project bytes".to_owned()
+        }
+        RollbackResult::Restored {
+            notify_error: Some(notify),
+        } => format!(
+            "rollback restored the original project bytes, but rollback watcher notification failed: {}",
+            notify.message
+        ),
+        RollbackResult::Skipped(reason) => {
+            format!("rollback was not applied: {reason}")
+        }
+        RollbackResult::RestoreFailed(restore) => {
+            format!("additionally failed to restore original project file: {restore}")
+        }
+    };
+    cause.message = format!("{}; {detail}", cause.message);
+    cause
+}
+
+fn verification_failure(
+    project_file: &Path,
+    session_id: Option<&str>,
+    original_bytes: &[u8],
+    written_bytes: &[u8],
+    reason: String,
+) -> ErrorInfo {
+    match rollback_if_written(project_file, session_id, original_bytes, written_bytes) {
+        RollbackResult::NothingToDo => ErrorInfo::new(
+            ErrorCode::Internal,
+            format!(
+                "saved project could not be verified ({reason}); project file currently matches the original bytes"
+            ),
+        ),
+        RollbackResult::Restored { notify_error: None } => ErrorInfo::new(
+            ErrorCode::Internal,
+            format!(
+                "saved project could not be verified ({reason}); the original project was restored"
+            ),
+        ),
+        RollbackResult::Restored {
+            notify_error: Some(notify),
+        } => ErrorInfo::new(
+            ErrorCode::Internal,
+            format!(
+                "saved project could not be verified ({reason}); the original project was restored, but rollback watcher notification failed: {}",
+                notify.message
+            ),
+        ),
+        RollbackResult::Skipped(skip_reason) => ErrorInfo::new(
+            ErrorCode::Internal,
+            format!(
+                "saved project could not be verified ({reason}); rollback was not applied: {skip_reason}"
+            ),
+        ),
+        RollbackResult::RestoreFailed(restore) => ErrorInfo::new(
+            ErrorCode::Internal,
+            format!(
+                "saved project could not be verified ({reason}); additionally failed to restore original project file: {restore}"
+            ),
+        ),
+    }
 }
 
 fn apply_safe_fixes(
@@ -1002,50 +1131,73 @@ fn apply_safe_fixes(
     if let Err(error) = updated.validate() {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidState,
-            format!("project doctor safe fixes failed validation; no changes were written: {error}"),
+            format!(
+                "project doctor safe fixes failed validation; no changes were written: {error}"
+            ),
         ));
     }
+    let expected_written = format!(
+        "{}\n",
+        updated.to_json_pretty().map_err(engine_error)?
+    );
+    verify_project_revision(project_file, analysis)?;
     if let Err(error) = save_project(project_file, &updated, session_id) {
-        let current = std::fs::read_to_string(project_file).ok();
-        if current.as_deref() != Some(original_raw.as_str()) {
-            if let Err(restore_error) = restore_file_atomic(project_file, original_raw.as_bytes()) {
-                return Err(ErrorInfo::new(
-                    ErrorCode::Internal,
-                    format!(
-                        "{}; additionally failed to restore original project file: {restore_error}",
-                        error.message
-                    ),
-                ));
-            }
-            if let Some(id) = session_id {
-                let _ = crate::session::notify_project_changed(id);
-            }
-        }
-        return Err(error);
+        let outcome = rollback_if_written(
+            project_file,
+            session_id,
+            original_raw.as_bytes(),
+            expected_written.as_bytes(),
+        );
+        return Err(save_failure_with_rollback(error, outcome));
     }
-    match analyze_project(project_file, session_id) {
-        Ok(final_analysis) => Ok(Some((final_analysis, applied))),
+    let expected_sha = sha256_hex(expected_written.as_bytes());
+    let saved_bytes = match read_project_json_bytes(project_file) {
+        Ok(bytes) => bytes,
         Err(error) => {
-            if let Err(restore_error) = restore_file_atomic(project_file, original_raw.as_bytes()) {
-                return Err(ErrorInfo::new(
-                    ErrorCode::Internal,
-                    format!(
-                        "saved project could not be verified ({}); additionally failed to restore original project file: {restore_error}",
-                        error.message
-                    ),
-                ));
-            }
-            if let Some(id) = session_id {
-                let _ = crate::session::notify_project_changed(id);
-            }
-            Err(ErrorInfo::new(
-                ErrorCode::Internal,
-                format!(
-                    "saved project could not be verified and the original project was restored: {}",
-                    error.message
-                ),
+            return Err(verification_failure(
+                project_file,
+                session_id,
+                original_raw.as_bytes(),
+                expected_written.as_bytes(),
+                format!("read saved project failed: {}", error.message),
             ))
         }
+    };
+    if saved_bytes != expected_written.as_bytes() {
+        let actual = sha256_hex(&saved_bytes);
+        return Err(verification_failure(
+            project_file,
+            session_id,
+            original_raw.as_bytes(),
+            expected_written.as_bytes(),
+            format!(
+                "saved bytes do not match expected canonical output (expected {expected_sha}, actual {actual})"
+            ),
+        ));
+    }
+    match analyze_project(project_file, session_id) {
+        Ok(final_analysis) => {
+            if final_analysis.project_sha256 != expected_sha {
+                let actual = final_analysis.project_sha256.clone();
+                return Err(verification_failure(
+                    project_file,
+                    session_id,
+                    original_raw.as_bytes(),
+                    expected_written.as_bytes(),
+                    format!(
+                        "post-save analysis saw different bytes (expected {expected_sha}, actual {actual})"
+                    ),
+                ));
+            }
+            Ok(Some((final_analysis, applied)))
+        }
+        Err(error) => Err(verification_failure(
+            project_file,
+            session_id,
+            original_raw.as_bytes(),
+            expected_written.as_bytes(),
+            format!("re-analysis failed: {}", error.message),
+        )),
     }
 }
 
@@ -1117,6 +1269,7 @@ fn report_payload(
     });
     payload["limits"] = json!({
         "max_list_items": MAX_DOCTOR_LIST_ITEMS,
+        "max_project_json_bytes": MAX_PROJECT_JSON_BYTES,
         "issues_truncated": issues_truncated,
         "safe_fixes_truncated": safe_fixes_truncated,
         "applied_fixes_truncated": applied_fixes_truncated,
@@ -1180,62 +1333,79 @@ fn print_human(payload: &Value) {
         if summary["truncated"].as_bool() == Some(true) {
             println!(
                 "  ... {} issue(s) omitted",
-                summary["total"].as_u64().unwrap_or(0) - summary["returned"].as_u64().unwrap_or(0)
-            );
-        }
-    }
-    if let Some(applied) = payload["applied_fixes"].as_array() {
-        if !applied.is_empty() {
-            println!("  applied safe fixes:");
-            for fix in applied {
-                println!(
-                    "    {}: {}",
-                    fix["code"].as_str().unwrap_or("?"),
-                    fix["message"].as_str().unwrap_or("")
-                );
-            }
-        }
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
-pub fn doctor(
-    apply_safe: bool,
-    project_arg: ProjectArg,
-    session_id: Option<&str>,
-    output: Output,
-) -> Result<(), ErrorInfo> {
-    let project_file = crate::resolve_project_path(project_arg.project, session_id)?;
-    let analysis = analyze_project(&project_file, session_id)?;
-    if apply_safe && !analysis.validation_ok {
-        if let Err(error) = analysis.project.validate() {
-            return Err(engine_error(error));
-        }
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let unique = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "ninocut-doctor-{label}-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        root
     }
-    let mut applied_fixes: Vec<Value> = Vec::new();
-    let mut changed = false;
-    let mut final_analysis: Option<Analysis> = None;
-    if apply_safe && analysis.validation_ok && !analysis.safe_fixes.is_empty() {
-        if let Some((updated_analysis, applied)) =
-            apply_safe_fixes(&project_file, &analysis, session_id)?
-        {
-            applied_fixes = applied;
-            changed = true;
-            final_analysis = Some(updated_analysis);
-        }
+
+    #[test]
+    fn stale_revision_is_rejected_before_saving_safe_fixes() {
+        let root = temp_dir("stale");
+        let project_file = root.join("project.json");
+        let project = Project::new("Doctor", 64.0, 64.0).unwrap();
+        let compact = serde_json::to_string(&project).unwrap();
+        assert!(!compact.ends_with('\n'));
+        std::fs::write(&project_file, &compact).unwrap();
+        let analysis = analyze_project(&project_file, None).unwrap();
+        assert!(!analysis.safe_fixes.is_empty());
+        let external = serde_json::to_string_pretty(&project).unwrap();
+        std::fs::write(&project_file, &external).unwrap();
+        let error = apply_safe_fixes(&project_file, &analysis, None).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidState);
+        assert_eq!(
+            error.context.as_ref().and_then(|context| context.get("kind")).map(String::as_str),
+            Some("stale_revision")
+        );
+        assert_eq!(
+            error.context.as_ref().and_then(|context| context.get("expected")).map(String::as_str),
+            Some(analysis.project_sha256.as_str())
+        );
+        assert_eq!(std::fs::read_to_string(&project_file).unwrap(), external);
+        let _ = std::fs::remove_dir_all(root);
     }
-    let report_analysis = final_analysis.as_ref().unwrap_or(&analysis);
-    let payload = report_payload(
-        &project_file,
-        session_id,
-        report_analysis,
-        apply_safe,
-        &applied_fixes,
-        changed,
-    );
-    if output.is_json() {
-        output.success("project.doctor", &payload)
-    } else {
-        print_human(&payload);
-        Ok(())
+
+    #[test]
+    fn rollback_restores_exact_bytes_and_preserves_external_edits() {
+        let root = temp_dir("rollback");
+        let project_file = root.join("project.json");
+        let original = b"{\"a\":1}";
+        let written = b"{\"a\":2}\n";
+        std::fs::write(&project_file, original).unwrap();
+        restore_file_atomic(&project_file, written).unwrap();
+        assert_eq!(std::fs::read(&project_file).unwrap(), written);
+        let outcome = rollback_if_written(&project_file, None, original, written);
+        assert!(matches!(
+            outcome,
+            RollbackResult::Restored { notify_error: None }
+        ));
+        assert_eq!(std::fs::read(&project_file).unwrap(), original);
+
+        std::fs::write(&project_file, written).unwrap();
+        let external = b"external concurrent edit";
+        std::fs::write(&project_file, external).unwrap();
+        let outcome = rollback_if_written(&project_file, None, original, written);
+        assert!(matches!(outcome, RollbackResult::Skipped(_)));
+        assert_eq!(std::fs::read(&project_file).unwrap(), external);
+
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name() != "project.json")
+            .collect();
+        assert!(leftovers.is_empty(), "temporary files left behind: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(root);
     }
 }

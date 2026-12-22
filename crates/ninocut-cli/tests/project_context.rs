@@ -723,3 +723,313 @@ fn project_context_handles_empty_and_malformed_projects() {
     assert_eq!(value["ok"], false);
     assert_eq!(value["error"]["code"], "invalid_state");
 }
+
+#[cfg(windows)]
+fn try_symlink_file(target: &Path, link: &Path) -> bool {
+    std::os::windows::fs::symlink_file(target, link).is_ok()
+}
+
+#[cfg(unix)]
+fn try_symlink_file(target: &Path, link: &Path) -> bool {
+    std::os::unix::fs::symlink(target, link).is_ok()
+}
+
+#[test]
+fn project_context_rejects_asset_symlink_escape_without_leaking_target_metadata() {
+    let harness = Harness::new("context-asset-symlink");
+    let project = harness.project("SymlinkEscape");
+    let source_png = harness.root.join("source.png");
+    write_png(&source_png);
+    harness.ok(&with_project(
+        &[
+            "asset", "import", source_png.to_str().unwrap(), "--id", "logo", "--filename",
+            "logo.png",
+        ],
+        &project,
+    ));
+    let asset_path = project
+        .parent()
+        .expect("project parent")
+        .join("assets")
+        .join("logo.png");
+    let outside_root = common::unique_root("context-outside-asset");
+    let outside_png = outside_root.join("outside.png");
+    write_png(&outside_png);
+    std::fs::remove_file(&asset_path).expect("remove project asset");
+    if !try_symlink_file(&outside_png, &asset_path) {
+        let _ = std::fs::remove_dir_all(outside_root);
+        return;
+    }
+
+    let data = harness.ok(&with_project(&["project", "context"], &project));
+    let logo = find_item(&data["assets"]["items"], "id", "logo");
+    assert_eq!(logo["exists"], false);
+    assert_eq!(logo["rejected"], true);
+    assert_eq!(logo["rejection_code"], "asset_path_escapes_project");
+    assert_eq!(logo["size_bytes"], Value::Null);
+    assert_eq!(logo["sha256"], Value::Null);
+    assert_eq!(logo["dimensions"], Value::Null);
+    assert_eq!(logo["animated"], false);
+    assert!(data["assets"]["missing"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["asset"] == "logo"
+            && entry["reason"] == "asset_path_escapes_project"));
+    let codes = diagnostic_codes(&data);
+    assert!(
+        codes.iter().any(|code| code == "asset_path_escapes_project"),
+        "missing escape diagnostic: {codes:?}"
+    );
+
+    let doctor = harness.ok(&with_project(&["project", "doctor"], &project));
+    assert!(doctor["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["code"] == "asset_path_escapes_project" && entry["asset"] == "logo"));
+
+    let _ = std::fs::remove_file(&asset_path);
+    let _ = std::fs::remove_dir_all(outside_root);
+}
+
+#[test]
+fn project_path_rejects_symlinked_project_json_escaping_session() {
+    let harness = Harness::new("context-project-symlink");
+    let outside_root = common::unique_root("context-outside-project");
+    let outside_project = outside_root.join("project.json");
+    let project = ninocut_engine::Project::new("Outside", 64.0, 64.0).expect("new project");
+    project.save(&outside_project).expect("save outside project");
+    let linked_dir = harness.root.join("linked-project");
+    std::fs::create_dir_all(&linked_dir).expect("create linked dir");
+    let link = linked_dir.join("project.json");
+    if !try_symlink_file(&outside_project, &link) {
+        let _ = std::fs::remove_dir_all(&linked_dir);
+        let _ = std::fs::remove_dir_all(outside_root);
+        return;
+    }
+    let error = harness.err(&with_project(&["project", "info"], &linked_dir), "invalid_state");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("outside the session folder")),
+        "unexpected error: {error}"
+    );
+    let _ = std::fs::remove_file(&link);
+    let _ = std::fs::remove_dir_all(&linked_dir);
+    let _ = std::fs::remove_dir_all(outside_root);
+}
+
+#[test]
+fn project_context_enforces_asset_and_metadata_limits() {
+    let harness = Harness::new("context-limits");
+    let project = harness.project("Limits");
+    let mut big = ninocut_engine::Project::new("Limits", 64.0, 64.0).expect("new project");
+    for index in 0..510 {
+        let asset = ninocut_core::AssetId::new(format!("asset-{index:03}")).expect("asset id");
+        big.assets
+            .insert(asset, format!("assets/missing-{index:03}.png"));
+    }
+    let mut metadata = std::collections::BTreeMap::new();
+    metadata.insert("a-huge".to_owned(), Value::String("x".repeat(5000)));
+    for index in 0..70 {
+        metadata.insert(format!("k{index:03}"), Value::from(index));
+    }
+    big.scene.set_metadata(Some(metadata));
+    big.save(&project).expect("save big project");
+
+    let data = harness.ok(&with_project(&["project", "context"], &project));
+    let assets = &data["assets"];
+    assert_eq!(assets["count"], 510);
+    assert_eq!(assets["items"].as_array().unwrap().len(), 500);
+    assert_eq!(assets["items_returned"], 500);
+    assert_eq!(assets["items_truncated"], true);
+    assert_eq!(assets["unused_count"], 510);
+    assert_eq!(assets["unused"].as_array().unwrap().len(), 500);
+    assert_eq!(assets["unused_truncated"], true);
+    assert_eq!(assets["missing_count"], 510);
+    assert_eq!(assets["missing_returned"], 500);
+    assert_eq!(assets["missing"].as_array().unwrap().len(), 500);
+    assert_eq!(assets["missing_truncated"], true);
+    assert_eq!(assets["truncated"], true);
+
+    let metadata = &data["metadata"];
+    assert_eq!(metadata["entry_count"], 71);
+    assert_eq!(metadata["returned"], 64);
+    assert_eq!(metadata["truncated"], true);
+    assert_eq!(metadata["entries"].as_array().unwrap().len(), 64);
+    let huge = metadata["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["key"] == "a-huge")
+        .expect("huge metadata entry");
+    assert_eq!(huge["truncated"], true);
+    assert!(huge.get("value").is_none());
+    assert_eq!(data["limits"]["max_asset_hash_bytes"], 64u64 * 1024 * 1024);
+    assert_eq!(data["limits"]["max_asset_hash_total_bytes"], 512u64 * 1024 * 1024);
+    assert_eq!(data["limits"]["max_unused_assets"], 500);
+    assert_eq!(data["limits"]["max_missing_assets"], 500);
+    assert_eq!(data["limits"]["max_asset_references"], 100);
+    assert_eq!(data["limits"]["max_font_nodes_per_family"], 100);
+    assert_eq!(data["limits"]["max_plugin_uses"], 500);
+    assert_eq!(data["limits"]["max_metadata_entries"], 64);
+    assert_eq!(data["limits"]["max_metadata_value_bytes"], 4096);
+    assert_eq!(data["limits"]["max_project_json_bytes"], 64u64 * 1024 * 1024);
+}
+
+#[test]
+fn project_context_enforces_reference_font_and_plugin_use_limits() {
+    let harness = Harness::new("context-ref-limits");
+    let project = harness.project("RefLimits");
+    let mut model = ninocut_engine::Project::new("RefLimits", 64.0, 64.0).expect("new project");
+    let asset = ninocut_core::AssetId::new("logo").expect("asset id");
+    model.assets.insert(asset.clone(), "assets/logo.png".to_owned());
+    write_png(
+        &project
+            .parent()
+            .expect("project parent")
+            .join("assets")
+            .join("logo.png"),
+    );
+    for index in 0..120 {
+        let id = ninocut_core::NodeId::new(format!("img-{index:03}")).expect("node id");
+        let node = ninocut_scene::Node::new(
+            id,
+            ninocut_scene::NodeKind::image(
+                asset.clone(),
+                ninocut_core::Vec2::new(2.0, 2.0),
+            ),
+        );
+        model.scene.add_node(node).expect("add image node");
+    }
+    for index in 0..105 {
+        let id = ninocut_core::NodeId::new(format!("text-{index:03}")).expect("node id");
+        let node = ninocut_scene::Node::new(id, ninocut_scene::NodeKind::text("Hi"));
+        model.scene.add_node(node).expect("add text node");
+    }
+    let heavy_id = ninocut_core::NodeId::new("heavy").expect("heavy id");
+    let mut heavy = ninocut_scene::Node::new(heavy_id, ninocut_scene::NodeKind::Group);
+    for index in 0..501 {
+        heavy
+            .plugin_effects
+            .push(ninocut_scene::PluginEffect::new(format!(
+                "plugin-{index:03}"
+            )));
+    }
+    model.scene.add_node(heavy).expect("add heavy node");
+    model.save(&project).expect("save ref limits project");
+
+    let data = harness.ok(&with_project(&["project", "context"], &project));
+    let logo = find_item(&data["assets"]["items"], "id", "logo");
+    assert_eq!(logo["references"].as_array().unwrap().len(), 100);
+    assert_eq!(logo["references_total"], 120);
+    assert_eq!(logo["references_truncated"], true);
+
+    let fonts = &data["fonts"];
+    let family = &fonts["families"][0];
+    assert_eq!(family["nodes"].as_array().unwrap().len(), 100);
+    assert_eq!(family["node_count"], 105);
+    assert_eq!(family["nodes_truncated"], true);
+    assert_eq!(fonts["nodes_truncated"], true);
+    assert_eq!(fonts["truncated"], true);
+
+    let plugins = &data["plugins"];
+    assert_eq!(plugins["used_count"], 501);
+    assert_eq!(plugins["used_returned"], 500);
+    assert_eq!(plugins["used"].as_array().unwrap().len(), 500);
+    assert_eq!(plugins["used_truncated"], true);
+}
+
+#[test]
+fn project_commands_reject_oversized_project_json() {
+    let harness = Harness::new("context-oversized");
+    let project = harness.project("Oversized");
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&project)
+        .expect("open project for sizing");
+    file.set_len(64u64 * 1024 * 1024 + 1).expect("set oversized length");
+    drop(file);
+    for args in [
+        with_project(&["project", "context"], &project),
+        with_project(&["project", "doctor"], &project),
+    ] {
+        let error = harness.err(&args, "invalid_argument");
+        assert!(
+            error["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("larger than")),
+            "unexpected error: {error}"
+        );
+    }
+    let patch = harness.root.join("noop.json");
+    std::fs::write(
+        &patch,
+        serde_json::to_string(&serde_json::json!({
+            "schema": "ninocut.patch/v1",
+            "operations": []
+        }))
+        .expect("patch json"),
+    )
+    .expect("write patch");
+    let error = harness.err(
+        &with_project(&["project", "patch", "apply", patch.to_str().unwrap()], &project),
+        "invalid_argument",
+    );
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("larger than")),
+        "unexpected error: {error}"
+    );
+}
+
+#[test]
+fn project_context_caps_checkpoint_count_and_bytes() {
+    let harness = Harness::new("context-checkpoint-caps");
+    let project = harness.project("CheckpointCaps");
+    harness.ok(&sv(&["checkpoint", "create", "--label", "one"]));
+    let directory = project
+        .parent()
+        .expect("project parent")
+        .join("checkpoints");
+    let original = std::fs::read_dir(&directory)
+        .expect("checkpoint dir")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+        .expect("checkpoint file");
+    for index in 0..500 {
+        std::fs::copy(&original, directory.join(format!("copy-{index:03}.json")))
+            .expect("copy checkpoint");
+    }
+    let data = harness.ok(&with_project(&["project", "context"], &project));
+    let checkpoints = &data["state"]["checkpoints"];
+    assert_eq!(checkpoints["count"], 500);
+    assert_eq!(checkpoints["returned"], 500);
+    assert_eq!(checkpoints["total_count"], 501);
+    assert_eq!(checkpoints["truncated"], true);
+    let listed = harness.ok(&sv(&["checkpoint", "list"]));
+    assert_eq!(listed.as_array().expect("checkpoint list array").len(), 500);
+
+    let oversized = directory.join("000-oversized.json");
+    let file = std::fs::File::create(&oversized).expect("create oversized checkpoint");
+    file.set_len(16u64 * 1024 * 1024 + 1).expect("set oversized length");
+    drop(file);
+    let data = harness.ok(&with_project(&["project", "context"], &project));
+    assert_eq!(data["state"]["checkpoints"]["count"], Value::Null);
+    assert_eq!(data["state"]["checkpoints"]["latest"], Value::Null);
+    let codes = diagnostic_codes(&data);
+    assert!(
+        codes.iter().any(|code| code == "checkpoint_scan_failed"),
+        "missing checkpoint warning: {codes:?}"
+    );
+    let error = harness.err(&sv(&["checkpoint", "list"]), "invalid_argument");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("larger than")),
+        "unexpected error: {error}"
+    );
+}

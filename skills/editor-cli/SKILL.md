@@ -1979,17 +1979,24 @@ WebP outputs are silent.
   `project materialize-html`, `project import-otio FILE`.
   Start with `project context --session-id <ID> --json` to gather read-only
   context instead of many list/show calls: schema
-  `ninocut.project.context/v1`, metadata/duration/state, scene/composition
+  `ninocut.project.context/v1`, metadata summary (bounded entries/values with
+  counts/truncated flags), duration/state, scene/composition
   nodes+precomps (bounded with `limits`/`truncated`), assets (hash/size/image
-  dimensions/missing refs), fonts (families used and available/missing),
-  animation clips/channels/keyframe ranges, timeline tracks/clips/markers/audio,
-  installed/used plugins with installed/disabled/missing status, and
-  `diagnostics` (static validation/preflight; not a render/inspect
-  replacement). `--node ID` focuses one scene node plus related asset/precomp,
-  animation, effects, plugin effects, fonts, HTML states, and diagnostics;
-  unknown node IDs are typed `not_found`. Output is deterministic with no
-  timestamps; asset hashes are skipped above `limits.max_asset_hash_bytes` and
-  media dimensions/durations are not probed statically.
+  dimensions/capped refs/missing refs), fonts (families used and available/
+  missing, capped per-family nodes), animation clips/channels/keyframe ranges,
+  timeline tracks/clips/markers/audio, installed/used plugins with
+  installed/disabled/missing status (capped used entries), and `diagnostics`
+  (static validation/preflight; not a render/inspect replacement). `--node ID`
+  focuses one scene node plus related asset/precomp, animation, effects,
+  plugin effects, fonts, HTML states, and diagnostics; unknown node IDs are
+  typed `not_found`. Output is deterministic with no timestamps; asset hashes
+  are skipped above `limits.max_asset_hash_bytes` or after the aggregate
+  512 MiB `max_asset_hash_total_bytes` budget (deduplicated by canonical
+  path), asset symlinks escaping the project directory are rejected before
+  probing/hashing as `asset_path_escapes_project` (asset entry
+  `rejected:true`, null metadata), checkpoint scans are capped
+  (500 files / 16 MiB per file / 128 MiB total), project JSON reads are capped
+  at 64 MiB, and media dimensions/durations are not probed statically.
   `project doctor --session-id <ID> --json` returns read-only static issues
   (`schema` `ninocut.project.doctor/v1`; deterministic code/severity/target
   ids/message/suggested_action, bounded issues, summary counts including
@@ -2000,12 +2007,18 @@ WebP outputs are silent.
   `--apply-safe` only applies two safe, output-preserving, non-destructive
   repairs atomically: canonical project JSON formatting when semantic JSON is
   identical, and normalization of safe relative asset paths (`./` or repeated
-  `/`). Unused assets/precomps, missing fonts/plugins/media, and all content
-  or behavior changes are suggestion-only and never automatic; destructive
-  changes require explicit user action. Read-only runs never write project or
-  session files. Static only (not render/inspect); render warnings, frame
-  visual quality, video/audio decode, glyph coverage, HTML/CSS compile/DOM
-  state references, and plugin WASM runtime behavior are not checked.
+  `/`). It re-verifies the raw project SHA-256 before saving and fails typed
+  `invalid_state`/`stale_revision` if the file changed; post-save readback is
+  verified and rollback restores exact original bytes only while the file
+  still matches what was written (concurrent external edits are preserved and
+  rollback/watcher errors reported honestly). Symlinked asset escapes report
+  `asset_path_escapes_project`; project JSON is capped at 64 MiB. Unused
+  assets/precomps, missing fonts/plugins/media, and all content or behavior
+  changes are suggestion-only and never automatic; destructive changes require
+  explicit user action. Read-only runs never write project or session files.
+  Static only (not render/inspect); render warnings, frame visual quality,
+  video/audio decode, glyph coverage, HTML/CSS compile/DOM state references,
+  and plugin WASM runtime behavior are not checked.
   `project patch apply FILE [--dry-run] [--expected-revision REV] [--project FILE] --session-id <ID> --json` applies a bounded
   `ninocut.patch/v1` document (`schema` + ordered `operations`, FILE inside
   the session folder, max 4 MiB/1000 operations). Supported operations:
@@ -2036,13 +2049,19 @@ WebP outputs are silent.
   checks the SHA-256 hex of raw `project.json` bytes (matches `project doctor`
   `state.project_sha256` / patch `before.revision`); mismatch returns
   `invalid_state` with `error.context.kind="stale_revision"`, expected, and
-  actual, writing nothing. Apply saves atomically with one watcher notification
-  (rollback original bytes if notification fails); result schema
-  `ninocut.patch.result/v1`, idempotent for absolute values, deterministic
-  (no timestamps/random). No three-way merge; no OS file lock (small race
-  between final revision re-check and atomic rename; retry on
-  `stale_revision`); validation is structural/static (font/plugin availability
-  and render-time diagnostics are not resolved).
+  actual, writing nothing. Apply with `changed:true` saves atomically, verifies
+  the saved bytes by readback, and notifies the watcher once; verification or
+  notification failure rolls back exact original bytes via unique `create_new`
+  temp file only while the file still matches written bytes (external edits
+  preserved; rollback/notify errors reported, not discarded). Apply with
+  `changed:false` (empty operations or semantically no-op updates) validates
+  without rewriting or notifying; `applied:true` means apply mode
+  (`dry_run:false`), `changed` means state changed. Project JSON reads are
+  capped at 64 MiB. Result schema `ninocut.patch.result/v1`, idempotent for
+  absolute values, deterministic (no timestamps/random). No three-way merge;
+  no OS file lock (small race between final revision re-check and atomic
+  rename; retry on `stale_revision`); validation is structural/static
+  (font/plugin availability and render-time diagnostics are not resolved).
 - Legacy helpers remain available: `project add-node` (primitive nodes) and
   `project add-preset` (presets `fade-in`, `fade-out`, `slide-in`, `pop-in`
   with `--node`, `--start`, `--duration`, plus preset-specific flags).

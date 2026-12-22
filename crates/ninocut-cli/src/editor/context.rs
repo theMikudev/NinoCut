@@ -3,7 +3,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ninocut_anim::{AnimationClip, TrackKind};
 use ninocut_core::{AssetId, ErrorCode, ErrorInfo, NodeId, PrecompId, Time};
@@ -14,8 +14,13 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::editor::asset::asset_kind;
-use crate::editor::common::{load_project, parse_node_id, scene_error, ProjectArg};
-use crate::editor::project::{color_hex, diagnostic, static_project_diagnostics};
+use crate::editor::common::{
+    engine_error, parse_node_id, read_project_json_string, scene_error, MAX_PROJECT_JSON_BYTES,
+    ProjectArg,
+};
+use crate::editor::project::{
+    color_hex, diagnostic, safe_relative_asset_path, static_project_diagnostics,
+};
 use crate::output::Output;
 
 /// Schema identifier of the project context payload.
@@ -34,6 +39,12 @@ const MAX_CONTEXT_MARKERS: usize = 500;
 const MAX_CONTEXT_PLUGINS: usize = 256;
 const MAX_CONTEXT_DIAGNOSTICS: usize = 500;
 const MAX_CONTEXT_HASH_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_CONTEXT_HASH_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_CONTEXT_ASSET_REFERENCES: usize = 100;
+const MAX_CONTEXT_FONT_NODES: usize = 100;
+const MAX_CONTEXT_PLUGIN_USES: usize = 500;
+const MAX_CONTEXT_METADATA_ENTRIES: usize = 64;
+const MAX_CONTEXT_METADATA_VALUE_BYTES: usize = 4096;
 
 fn serialize_error(context: &str, error: impl std::fmt::Display) -> ErrorInfo {
     ErrorInfo::new(ErrorCode::Internal, format!("{context}: {error}"))
@@ -67,7 +78,19 @@ fn limits_value() -> Value {
         "max_plugins": MAX_CONTEXT_PLUGINS,
         "max_diagnostics": MAX_CONTEXT_DIAGNOSTICS,
         "max_asset_hash_bytes": MAX_CONTEXT_HASH_BYTES,
-        "note": "Static read-only context. Lists are truncated at these limits with truncated flags; asset SHA-256 hashes are skipped above max_asset_hash_bytes; media dimensions/durations and render-time warnings are not probed.",
+        "max_asset_hash_total_bytes": MAX_CONTEXT_HASH_TOTAL_BYTES,
+        "max_asset_references": MAX_CONTEXT_ASSET_REFERENCES,
+        "max_unused_assets": MAX_CONTEXT_ASSETS,
+        "max_missing_assets": MAX_CONTEXT_ASSETS,
+        "max_font_nodes_per_family": MAX_CONTEXT_FONT_NODES,
+        "max_plugin_uses": MAX_CONTEXT_PLUGIN_USES,
+        "max_metadata_entries": MAX_CONTEXT_METADATA_ENTRIES,
+        "max_metadata_value_bytes": MAX_CONTEXT_METADATA_VALUE_BYTES,
+        "max_project_json_bytes": MAX_PROJECT_JSON_BYTES,
+        "max_checkpoint_files": crate::MAX_CHECKPOINT_FILES,
+        "max_checkpoint_json_bytes": crate::MAX_CHECKPOINT_JSON_BYTES,
+        "max_checkpoint_total_bytes": crate::MAX_CHECKPOINT_TOTAL_BYTES,
+        "note": "Static read-only context. Lists are truncated at these limits with truncated flags; asset SHA-256 hashes are skipped above max_asset_hash_bytes or after the aggregate max_asset_hash_total_bytes budget is exhausted; metadata is summarized; checkpoints are capped; media dimensions/durations and render-time warnings are not probed.",
     })
 }
 
@@ -87,9 +110,10 @@ fn checkpoint_summary(project_file: &Path) -> (Value, Option<Value>) {
         );
     }
     match crate::list_checkpoints(&directory) {
-        Ok(checkpoints) => {
-            let count = checkpoints.len();
-            let latest = checkpoints
+        Ok(listing) => {
+            let count = listing.entries.len();
+            let latest = listing
+                .entries
                 .first()
                 .map(|entry| {
                     json!({
@@ -104,6 +128,9 @@ fn checkpoint_summary(project_file: &Path) -> (Value, Option<Value>) {
                 json!({
                     "directory": directory.display().to_string(),
                     "count": count,
+                    "returned": count,
+                    "total_count": listing.total_count,
+                    "truncated": listing.truncated,
                     "latest": latest,
                 }),
                 None,
@@ -377,18 +404,20 @@ fn scene_section(project: &Project) -> Result<Value, ErrorInfo> {
     }))
 }
 
-fn sha256_file_bounded(path: &Path, max_bytes: u64) -> Option<String> {
-    let metadata = std::fs::metadata(path).ok()?;
-    if !metadata.is_file() || metadata.len() > max_bytes {
-        return None;
-    }
-    let mut file = std::fs::File::open(path).ok()?;
+fn sha256_file_capped(path: &Path, max_bytes: u64) -> Option<(String, u64)> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut reader = file.take(max_bytes.saturating_add(1));
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
+    let mut total = 0u64;
     loop {
-        let read = file.read(&mut buffer).ok()?;
+        let read = reader.read(&mut buffer).ok()?;
         if read == 0 {
             break;
+        }
+        total += read as u64;
+        if total > max_bytes {
+            return None;
         }
         hasher.update(&buffer[..read]);
     }
@@ -398,11 +427,74 @@ fn sha256_file_bounded(path: &Path, max_bytes: u64) -> Option<String> {
         use std::fmt::Write as _;
         let _ = write!(hex, "{byte:02x}");
     }
-    Some(hex)
+    Some((hex, total))
 }
 
-fn asset_reference_map(project: &Project) -> BTreeMap<String, Vec<Value>> {
-    let mut references: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+#[derive(Clone)]
+enum AssetHashOutcome {
+    Hashed(String),
+    SkippedSize,
+    SkippedBudget,
+    Unreadable,
+}
+
+struct AssetHashCache {
+    remaining: u64,
+    cache: BTreeMap<PathBuf, AssetHashOutcome>,
+}
+
+impl AssetHashCache {
+    fn new() -> Self {
+        Self {
+            remaining: MAX_CONTEXT_HASH_TOTAL_BYTES,
+            cache: BTreeMap::new(),
+        }
+    }
+
+    fn hash(&mut self, path: &Path, size: u64) -> AssetHashOutcome {
+        let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if let Some(cached) = self.cache.get(&key) {
+            return cached.clone();
+        }
+        let outcome = if size > MAX_CONTEXT_HASH_BYTES {
+            AssetHashOutcome::SkippedSize
+        } else if size > self.remaining {
+            AssetHashOutcome::SkippedBudget
+        } else {
+            let cap = self.remaining.min(MAX_CONTEXT_HASH_BYTES);
+            match sha256_file_capped(path, cap) {
+                Some((hash, bytes)) => {
+                    self.remaining = self.remaining.saturating_sub(bytes);
+                    AssetHashOutcome::Hashed(hash)
+                }
+                None => AssetHashOutcome::Unreadable,
+            }
+        };
+        self.cache.insert(key, outcome.clone());
+        outcome
+    }
+}
+
+#[derive(Clone, Default)]
+struct AssetReferences {
+    entries: Vec<Value>,
+    total: usize,
+}
+
+fn push_asset_reference(
+    references: &mut BTreeMap<String, AssetReferences>,
+    asset: String,
+    entry: Value,
+) {
+    let bucket = references.entry(asset).or_default();
+    bucket.total += 1;
+    if bucket.entries.len() < MAX_CONTEXT_ASSET_REFERENCES {
+        bucket.entries.push(entry);
+    }
+}
+
+fn asset_reference_map(project: &Project) -> BTreeMap<String, AssetReferences> {
+    let mut references: BTreeMap<String, AssetReferences> = BTreeMap::new();
     for reference in project.scene.asset_references() {
         let mut entry = json!({
             "kind": if reference.precomp.is_some() { "precomp_node" } else { "node" },
@@ -412,23 +504,21 @@ fn asset_reference_map(project: &Project) -> BTreeMap<String, Vec<Value>> {
         if let Some(precomp) = &reference.precomp {
             entry["precomp"] = json!(precomp.to_string());
         }
-        references
-            .entry(reference.asset.to_string())
-            .or_default()
-            .push(entry);
+        push_asset_reference(&mut references, reference.asset.to_string(), entry);
     }
     if let Some(timeline) = &project.timeline {
         for track in &timeline.tracks {
             for clip in &track.clips {
                 if let Some(asset) = &clip.asset {
-                    references
-                        .entry(asset.to_string())
-                        .or_default()
-                        .push(json!({
+                    push_asset_reference(
+                        &mut references,
+                        asset.to_string(),
+                        json!({
                             "kind": "timeline_clip",
                             "track": track.id.to_string(),
                             "clip": clip.id.to_string(),
-                        }));
+                        }),
+                    );
                 }
             }
         }
@@ -441,8 +531,40 @@ fn asset_entry_json(
     asset_map: &AssetMap,
     asset: &AssetId,
     relative: &str,
-    references: &BTreeMap<String, Vec<Value>>,
+    references: &BTreeMap<String, AssetReferences>,
+    hash_cache: &mut AssetHashCache,
 ) -> Value {
+    let reference_bucket = references.get(asset.as_str());
+    let asset_references = reference_bucket
+        .map(|bucket| bucket.entries.clone())
+        .unwrap_or_default();
+    let references_total = reference_bucket.map_or(0, |bucket| bucket.total);
+    let referenced = references_total > 0;
+    let safe_path = safe_relative_asset_path(relative);
+    let contained = safe_path && ninocut_engine::asset_path_is_contained(project_dir, relative);
+    if !contained {
+        let rejection = if safe_path {
+            "asset_path_escapes_project"
+        } else {
+            "invalid_asset_path"
+        };
+        return json!({
+            "id": asset.to_string(),
+            "kind": asset_kind(relative),
+            "path": relative,
+            "exists": false,
+            "rejected": true,
+            "rejection_code": rejection,
+            "referenced": referenced,
+            "size_bytes": Value::Null,
+            "sha256": Value::Null,
+            "dimensions": Value::Null,
+            "animated": false,
+            "references": asset_references,
+            "references_total": references_total,
+            "references_truncated": references_total > asset_references.len(),
+        });
+    }
     let path = project_dir.join(relative);
     let metadata = std::fs::metadata(&path).ok();
     let exists = metadata
@@ -454,15 +576,24 @@ fn asset_entry_json(
     } else {
         None
     };
-    let sha256 = if exists
-        && size_bytes.is_some_and(|size| size <= MAX_CONTEXT_HASH_BYTES)
-    {
-        sha256_file_bounded(&path, MAX_CONTEXT_HASH_BYTES)
+    let mut hash_skipped_size = false;
+    let mut hash_skipped_budget = false;
+    let sha256 = if exists {
+        match hash_cache.hash(&path, size_bytes.unwrap_or(0)) {
+            AssetHashOutcome::Hashed(hash) => Some(hash),
+            AssetHashOutcome::SkippedSize => {
+                hash_skipped_size = true;
+                None
+            }
+            AssetHashOutcome::SkippedBudget => {
+                hash_skipped_budget = true;
+                None
+            }
+            AssetHashOutcome::Unreadable => None,
+        }
     } else {
         None
     };
-    let hash_skipped =
-        exists && size_bytes.is_some_and(|size| size > MAX_CONTEXT_HASH_BYTES);
     let dimensions = asset_map.image(asset).map(|frame| {
         json!({
             "width": frame.width(),
@@ -477,11 +608,6 @@ fn asset_entry_json(
             "loop_count": animation.loop_count,
         })
     });
-    let asset_references = references
-        .get(asset.as_str())
-        .cloned()
-        .unwrap_or_default();
-    let referenced = !asset_references.is_empty();
     let mut entry = json!({
         "id": asset.to_string(),
         "kind": asset_kind(relative),
@@ -493,20 +619,38 @@ fn asset_entry_json(
         "dimensions": dimensions,
         "animated": animation.is_some(),
         "references": asset_references,
+        "references_total": references_total,
+        "references_truncated": references_total > asset_references.len(),
     });
     if let Some(animation) = animation {
         entry["animation"] = animation;
     }
-    if hash_skipped {
+    if hash_skipped_size {
         entry["sha256_skipped_size_limit"] = json!(true);
+    }
+    if hash_skipped_budget {
+        entry["sha256_skipped_byte_budget"] = json!(true);
     }
     entry
 }
 
-fn assets_section(project: &Project, project_file: &Path, asset_map: &AssetMap) -> Value {
+fn push_limited(list: &mut Vec<Value>, total: &mut usize, limit: usize, value: Value) {
+    *total += 1;
+    if list.len() < limit {
+        list.push(value);
+    }
+}
+
+fn assets_section(
+    project: &Project,
+    project_file: &Path,
+    asset_map: &AssetMap,
+    hash_cache: &mut AssetHashCache,
+) -> Value {
     let project_dir = project_file.parent().unwrap_or_else(|| Path::new("."));
     let references = asset_reference_map(project);
     let mut missing = Vec::new();
+    let mut missing_total = 0usize;
     for reference in project.scene.asset_references() {
         if !project.assets.contains_key(&reference.asset) {
             let mut entry = json!({
@@ -518,7 +662,12 @@ fn assets_section(project: &Project, project_file: &Path, asset_map: &AssetMap) 
             if let Some(precomp) = &reference.precomp {
                 entry["precomp"] = json!(precomp.to_string());
             }
-            missing.push(entry);
+            push_limited(
+                &mut missing,
+                &mut missing_total,
+                MAX_CONTEXT_ASSETS,
+                entry,
+            );
         }
     }
     if let Some(timeline) = &project.timeline {
@@ -526,40 +675,85 @@ fn assets_section(project: &Project, project_file: &Path, asset_map: &AssetMap) 
             for clip in &track.clips {
                 if let Some(asset) = &clip.asset {
                     if !project.assets.contains_key(asset) {
-                        missing.push(json!({
-                            "asset": asset.to_string(),
-                            "reason": "missing_asset_mapping",
-                            "track": track.id.to_string(),
-                            "clip": clip.id.to_string(),
-                        }));
+                        push_limited(
+                            &mut missing,
+                            &mut missing_total,
+                            MAX_CONTEXT_ASSETS,
+                            json!({
+                                "asset": asset.to_string(),
+                                "reason": "missing_asset_mapping",
+                                "track": track.id.to_string(),
+                                "clip": clip.id.to_string(),
+                            }),
+                        );
                     }
                 }
             }
         }
     }
     let mut items = Vec::new();
-    let mut truncated = false;
     let mut unused = Vec::new();
+    let mut unused_total = 0usize;
     for (asset, relative) in &project.assets {
-        let path = project_dir.join(relative);
-        match std::fs::metadata(&path) {
-            Ok(metadata) if metadata.is_file() => {}
-            Ok(_) => missing.push(json!({
-                "asset": asset.to_string(),
-                "path": relative,
-                "reason": "asset_not_file",
-            })),
-            Err(_) => missing.push(json!({
-                "asset": asset.to_string(),
-                "path": relative,
-                "reason": "missing_asset_file",
-            })),
+        let safe_path = safe_relative_asset_path(relative);
+        let contained =
+            safe_path && ninocut_engine::asset_path_is_contained(project_dir, relative);
+        if !safe_path {
+            push_limited(
+                &mut missing,
+                &mut missing_total,
+                MAX_CONTEXT_ASSETS,
+                json!({
+                    "asset": asset.to_string(),
+                    "path": relative,
+                    "reason": "invalid_asset_path",
+                }),
+            );
+        } else if !contained {
+            push_limited(
+                &mut missing,
+                &mut missing_total,
+                MAX_CONTEXT_ASSETS,
+                json!({
+                    "asset": asset.to_string(),
+                    "path": relative,
+                    "reason": "asset_path_escapes_project",
+                }),
+            );
+        } else {
+            let path = project_dir.join(relative);
+            match std::fs::metadata(&path) {
+                Ok(metadata) if metadata.is_file() => {}
+                Ok(_) => push_limited(
+                    &mut missing,
+                    &mut missing_total,
+                    MAX_CONTEXT_ASSETS,
+                    json!({
+                        "asset": asset.to_string(),
+                        "path": relative,
+                        "reason": "asset_not_file",
+                    }),
+                ),
+                Err(_) => push_limited(
+                    &mut missing,
+                    &mut missing_total,
+                    MAX_CONTEXT_ASSETS,
+                    json!({
+                        "asset": asset.to_string(),
+                        "path": relative,
+                        "reason": "missing_asset_file",
+                    }),
+                ),
+            }
         }
-        if references
+        let referenced = references
             .get(asset.as_str())
-            .map_or(true, Vec::is_empty)
-        {
-            unused.push(asset.to_string());
+            .is_some_and(|bucket| bucket.total > 0);
+        if !referenced {
+            unused_total += 1;
+            if unused.len() < MAX_CONTEXT_ASSETS {
+                unused.push(asset.to_string());
+            }
         }
         if items.len() < MAX_CONTEXT_ASSETS {
             items.push(asset_entry_json(
@@ -568,29 +762,37 @@ fn assets_section(project: &Project, project_file: &Path, asset_map: &AssetMap) 
                 asset,
                 relative,
                 &references,
+                hash_cache,
             ));
-        } else {
-            truncated = true;
         }
     }
+    let items_truncated = items.len() < project.assets.len();
+    let unused_truncated = unused.len() < unused_total;
+    let missing_truncated = missing.len() < missing_total;
     let referenced_count = project
         .assets
         .keys()
         .filter(|asset| {
             references
                 .get(asset.as_str())
-                .is_some_and(|entries| !entries.is_empty())
+                .is_some_and(|bucket| bucket.total > 0)
         })
         .count();
     json!({
         "count": project.assets.len(),
         "referenced_count": referenced_count,
         "unused": unused,
-        "missing_count": missing.len(),
+        "unused_count": unused_total,
+        "unused_truncated": unused_truncated,
+        "missing_count": missing_total,
         "missing": missing,
+        "missing_returned": missing.len(),
+        "missing_truncated": missing_truncated,
         "items": items,
-        "truncated": truncated,
-        "note": "SHA-256 is reported for existing files up to max_asset_hash_bytes; larger files report null. Image dimensions come from static validation decoding; video/audio/model dimensions and durations are not probed.",
+        "items_returned": items.len(),
+        "items_truncated": items_truncated,
+        "truncated": items_truncated || unused_truncated || missing_truncated,
+        "note": "SHA-256 is reported for existing files up to max_asset_hash_bytes and within the aggregate max_asset_hash_total_bytes budget, deduplicated by canonical file; larger or over-budget files report null with skip flags. Paths resolving through symlinks outside the project are rejected without probing or hashing the target. Image dimensions come from static validation decoding; video/audio/model dimensions and durations are not probed.",
     })
 }
 
@@ -729,7 +931,7 @@ pub(crate) fn collect_fonts(project: &Project, diagnostics: &mut Vec<Value>) -> 
 }
 
 fn font_section(report: &FontReport, focus: Option<&str>) -> Value {
-    let mut families: BTreeMap<String, (Option<bool>, Vec<Value>)> = BTreeMap::new();
+    let mut families: BTreeMap<String, (Option<bool>, Vec<Value>, usize)> = BTreeMap::new();
     let mut focus_nodes = BTreeSet::new();
     for usage in &report.uses {
         if let Some(focus_id) = focus {
@@ -740,26 +942,35 @@ fn font_section(report: &FontReport, focus: Option<&str>) -> Value {
         }
         let entry = families
             .entry(usage.family.clone())
-            .or_insert_with(|| (usage.available, Vec::new()));
+            .or_insert_with(|| (usage.available, Vec::new(), 0));
         let mut node_ref = json!({ "node": &usage.node });
         if let Some(precomp) = &usage.precomp {
             node_ref["precomp"] = json!(precomp);
         }
         if !entry.1.contains(&node_ref) {
-            entry.1.push(node_ref);
+            entry.2 += 1;
+            if entry.1.len() < MAX_CONTEXT_FONT_NODES {
+                entry.1.push(node_ref);
+            }
         }
     }
     let total_families = families.len();
+    let families_truncated = total_families > MAX_CONTEXT_FONTS;
+    let mut any_nodes_truncated = false;
     let mut family_values = Vec::new();
     let mut missing = Vec::new();
-    for (family, (available, nodes)) in families.into_iter().take(MAX_CONTEXT_FONTS) {
+    for (family, (available, nodes, node_count)) in families.into_iter().take(MAX_CONTEXT_FONTS) {
         if available == Some(false) {
             missing.push(family.clone());
         }
+        let nodes_truncated = nodes.len() < node_count;
+        any_nodes_truncated |= nodes_truncated;
         family_values.push(json!({
             "family": family,
             "available": available,
             "nodes": nodes,
+            "node_count": node_count,
+            "nodes_truncated": nodes_truncated,
         }));
     }
     let text_nodes = match focus {
@@ -772,7 +983,9 @@ fn font_section(report: &FontReport, focus: Option<&str>) -> Value {
         "family_count_used": total_families,
         "families": family_values,
         "missing": missing,
-        "truncated": total_families > MAX_CONTEXT_FONTS,
+        "families_truncated": families_truncated,
+        "nodes_truncated": any_nodes_truncated,
+        "truncated": families_truncated || any_nodes_truncated,
     })
 }
 
@@ -1059,7 +1272,7 @@ pub(crate) fn collect_plugins(project: &Project, diagnostics: &mut Vec<Value>) -
 }
 
 fn plugins_section(report: &PluginReport, builtin_effect_attachments: usize) -> Value {
-    let collect_ids = |statuses: &[&str]| -> Vec<String> {
+    let collect_ids = |statuses: &[&str]| -> (Vec<String>, usize) {
         let mut ids = BTreeSet::new();
         for entry in &report.used {
             if let Some(status) = entry["status"].as_str() {
@@ -1070,10 +1283,20 @@ fn plugins_section(report: &PluginReport, builtin_effect_attachments: usize) -> 
                 }
             }
         }
-        ids.into_iter().collect()
+        let total = ids.len();
+        let shown = ids.into_iter().take(MAX_CONTEXT_PLUGINS).collect();
+        (shown, total)
     };
-    let missing = collect_ids(&["missing"]);
-    let disabled = collect_ids(&["disabled", "attachment_disabled"]);
+    let (missing, missing_count) = collect_ids(&["missing"]);
+    let (disabled, disabled_count) = collect_ids(&["disabled", "attachment_disabled"]);
+    let used_total = report.used.len();
+    let used_truncated = used_total > MAX_CONTEXT_PLUGIN_USES;
+    let used: Vec<Value> = report
+        .used
+        .iter()
+        .take(MAX_CONTEXT_PLUGIN_USES)
+        .cloned()
+        .collect();
     json!({
         "registry_root": &report.registry_root,
         "registry_present": report.registry_present,
@@ -1081,10 +1304,16 @@ fn plugins_section(report: &PluginReport, builtin_effect_attachments: usize) -> 
         "installed_count": report.installed_count,
         "installed_truncated": report.installed_truncated,
         "installed": &report.installed,
-        "used_count": report.used.len(),
-        "used": &report.used,
+        "used_count": used_total,
+        "used_returned": used.len(),
+        "used_truncated": used_truncated,
+        "used": used,
         "missing": missing,
+        "missing_count": missing_count,
+        "missing_truncated": missing_count > MAX_CONTEXT_PLUGINS,
         "disabled": disabled,
+        "disabled_count": disabled_count,
+        "disabled_truncated": disabled_count > MAX_CONTEXT_PLUGINS,
         "builtin_effect_attachments": builtin_effect_attachments,
     })
 }
@@ -1513,12 +1742,64 @@ fn state_section(
     }))
 }
 
+fn metadata_value_type(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+fn metadata_summary(metadata: Option<&BTreeMap<String, Value>>) -> Value {
+    let Some(metadata) = metadata else {
+        return Value::Null;
+    };
+    let total = metadata.len();
+    let mut entries = Vec::new();
+    let mut truncated = false;
+    for (key, value) in metadata {
+        if entries.len() >= MAX_CONTEXT_METADATA_ENTRIES {
+            truncated = true;
+            break;
+        }
+        let size_bytes = serde_json::to_vec(value)
+            .map(|bytes| bytes.len())
+            .unwrap_or(0);
+        if size_bytes > MAX_CONTEXT_METADATA_VALUE_BYTES {
+            truncated = true;
+            entries.push(json!({
+                "key": key,
+                "value_type": metadata_value_type(value),
+                "size_bytes": size_bytes,
+                "truncated": true,
+            }));
+        } else {
+            entries.push(json!({
+                "key": key,
+                "value_type": metadata_value_type(value),
+                "size_bytes": size_bytes,
+                "value": value,
+            }));
+        }
+    }
+    json!({
+        "entry_count": total,
+        "returned": entries.len(),
+        "truncated": truncated,
+        "entries": entries,
+    })
+}
+
 fn build_payload(
     project_file: &Path,
     project: &Project,
     session_id: Option<&str>,
     focus: Option<&NodeId>,
 ) -> Result<Value, ErrorInfo> {
+    let mut hash_cache = AssetHashCache::new();
     let (mut diagnostics, asset_map) = static_project_diagnostics(project, project_file);
     let font_report = collect_fonts(project, &mut diagnostics);
     let plugin_report = collect_plugins(project, &mut diagnostics);
@@ -1539,7 +1820,7 @@ fn build_payload(
         "fps_text": format!("{}/{}", project.fps.numerator, project.fps.denominator),
         "background": project.scene.background(),
         "background_hex": color_hex(project.scene.background()),
-        "metadata": project.scene.metadata(),
+        "metadata": metadata_summary(project.scene.metadata()),
         "duration": project_duration(project),
         "state": state,
         "limits": limits_value(),
@@ -1563,6 +1844,7 @@ fn build_payload(
                         asset,
                         relative,
                         &references,
+                        &mut hash_cache,
                     )
                 }
                 None => Value::Null,
@@ -1578,12 +1860,18 @@ fn build_payload(
             project.scene.animations_for(id),
         )?;
         let effects = builtin_effects_value(node)?;
-        let related_plugins: Vec<Value> = plugin_report
+        let related_plugin_entries: Vec<&Value> = plugin_report
             .used
             .iter()
             .filter(|entry| entry["node"].as_str() == Some(id_text.as_str()))
+            .collect();
+        let related_plugins_total = related_plugin_entries.len();
+        let related_plugins: Vec<Value> = related_plugin_entries
+            .into_iter()
+            .take(MAX_CONTEXT_PLUGIN_USES)
             .cloned()
             .collect();
+        let related_plugins_truncated = related_plugins_total > related_plugins.len();
         let related_fonts = font_section(&font_report, Some(id_text.as_str()));
         let related_diagnostics: Vec<Value> = diagnostics
             .iter()
@@ -1596,6 +1884,8 @@ fn build_payload(
             "animation": animation,
             "effects": effects,
             "plugin_effects": related_plugins,
+            "plugin_effects_total": related_plugins_total,
+            "plugin_effects_truncated": related_plugins_truncated,
             "fonts": related_fonts,
             "diagnostics": diagnostics_section(&related_diagnostics),
         });
@@ -1608,7 +1898,7 @@ fn build_payload(
         payload["related"] = related;
     } else {
         payload["scene"] = scene_section(project)?;
-        payload["assets"] = assets_section(project, project_file, &asset_map);
+        payload["assets"] = assets_section(project, project_file, &asset_map, &mut hash_cache);
         payload["fonts"] = font_section(&font_report, None);
         payload["animation"] = animation_report(project)?;
         payload["timeline"] = timeline_section(project);
@@ -1700,7 +1990,9 @@ pub fn context(
     session_id: Option<&str>,
     output: Output,
 ) -> Result<(), ErrorInfo> {
-    let (project_file, project) = load_project(project_arg.project, session_id)?;
+    let project_file = crate::resolve_project_path(project_arg.project, session_id)?;
+    let raw = read_project_json_string(&project_file)?;
+    let project = Project::from_json(&raw).map_err(engine_error)?;
     let focus = node.as_deref().map(parse_node_id).transpose()?;
     if let Some(id) = &focus {
         if project.scene.node(id).is_none() {

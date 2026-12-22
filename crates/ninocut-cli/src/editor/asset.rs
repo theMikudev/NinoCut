@@ -361,6 +361,22 @@ fn entry_json(
     relative: &str,
 ) -> Result<serde_json::Value, ErrorInfo> {
     let path = project_dir.join(relative);
+    if !crate::editor::project::safe_relative_asset_path(relative)
+        || !ninocut_engine::asset_path_is_contained(project_dir, relative)
+    {
+        return Ok(json!({
+            "id": asset.to_string(),
+            "path": relative,
+            "absolute_path": path.display().to_string(),
+            "kind": asset_kind(relative),
+            "exists": false,
+            "rejected": true,
+            "rejection_code": "asset_path_escapes_project",
+            "size_bytes": serde_json::Value::Null,
+            "sha256": serde_json::Value::Null,
+            "references": asset_references(project, asset),
+        }));
+    }
     let metadata = std::fs::metadata(&path).ok();
     let exists = metadata.as_ref().is_some_and(std::fs::Metadata::is_file);
     let size_bytes = metadata.filter(std::fs::Metadata::is_file).map(|m| m.len());

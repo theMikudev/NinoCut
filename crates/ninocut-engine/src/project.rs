@@ -233,8 +233,26 @@ impl Project {
     pub fn load_assets(&self, project_directory: &Path) -> (AssetMap, Vec<ProjectAssetWarning>) {
         let mut asset_map = AssetMap::new();
         let mut warnings = Vec::new();
+        let mut by_canonical_path: BTreeMap<PathBuf, AssetId> = BTreeMap::new();
         for (asset, relative) in &self.assets {
+            if !valid_relative_asset_path(relative)
+                || !asset_path_is_contained(project_directory, relative)
+            {
+                warnings.push(ProjectAssetWarning {
+                    asset: asset.to_string(),
+                    message: format!(
+                        "asset `{asset}` path `{relative}` escapes the project directory through a symlink or unsafe relative path"
+                    ),
+                });
+                continue;
+            }
             let path = project_directory.join(relative);
+            let canonical_key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            if let Some(source) = by_canonical_path.get(&canonical_key) {
+                if asset_map.alias_asset(source, asset.clone()) {
+                    continue;
+                }
+            }
             let extension = path
                 .extension()
                 .and_then(|extension| extension.to_str())
@@ -245,7 +263,9 @@ impl Project {
                 "png" | "gif" | "webp" | "jpg" | "jpeg" | "bmp" | "dds" | "ktx2" | "tga" | "ico" | "cur" | "xbm" | "xpm" | "tif" | "tiff" | "exr" | "hdr" | "pic" | "icns" | "avif" | "heic" | "heif" | "qoi" | "pnm" | "ppm" | "pgm" | "pbm" | "pam" | "psd"
             ) {
                 match asset_map.load_image(asset.clone(), &path) {
-                    Ok(_) => {}
+                    Ok(_) => {
+                        by_canonical_path.insert(canonical_key, asset.clone());
+                    }
                     Err(error) => warnings.push(ProjectAssetWarning {
                         asset: asset.to_string(),
                         message: error.to_string(),
@@ -253,7 +273,9 @@ impl Project {
                 }
             } else if matches!(extension.as_str(), "glb" | "gltf") {
                 match asset_map.load_model(asset.clone(), &path) {
-                    Ok(_) => {}
+                    Ok(_) => {
+                        by_canonical_path.insert(canonical_key, asset.clone());
+                    }
                     Err(error) => warnings.push(ProjectAssetWarning {
                         asset: asset.to_string(),
                         message: error.to_string(),
@@ -309,6 +331,43 @@ fn valid_relative_asset_path(value: &str) -> bool {
             Component::ParentDir | Component::RootDir | Component::Prefix(_)
         )
     })
+}
+
+/// Check that a project-relative asset path stays inside the project directory
+/// after resolving every existing component (including symlinks and junctions).
+/// Missing trailing components are lexically contained and treated as contained
+/// so callers can report missing assets normally.
+#[must_use]
+pub fn asset_path_is_contained(project_directory: &Path, relative: &str) -> bool {
+    if !valid_relative_asset_path(relative) {
+        return false;
+    }
+    let Ok(root) = std::fs::canonicalize(project_directory) else {
+        return false;
+    };
+    let mut current = root.clone();
+    for component in Path::new(relative).components() {
+        let Component::Normal(part) = component else {
+            return false;
+        };
+        current.push(part);
+        match std::fs::canonicalize(&current) {
+            Ok(resolved) => {
+                if !resolved.starts_with(&root) {
+                    return false;
+                }
+                current = resolved;
+            }
+            Err(_) => {
+                // A missing ordinary component cannot escape lexically. A broken
+                // symlink or reparse point is rejected instead of followed.
+                return !std::fs::symlink_metadata(&current)
+                    .map(|metadata| metadata.file_type().is_symlink())
+                    .unwrap_or(false);
+            }
+        }
+    }
+    true
 }
 
 #[cfg(test)]

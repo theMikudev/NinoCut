@@ -1,5 +1,7 @@
 //! Shared helpers for the AI-agent-first editor CLI commands.
 
+use std::io::Read;
+
 use clap::Args;
 use ninocut_anim::{AnimError, AnimValue, ClipId, Easing, PropertyPath, TrackId};
 use ninocut_core::{
@@ -10,6 +12,9 @@ use ninocut_scene::SceneError;
 use serde::Deserialize;
 
 use crate::output::Output;
+
+/// Maximum size of a project JSON document read by context, doctor, and patch.
+pub(crate) const MAX_PROJECT_JSON_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Common `--project` flag used by every editor subcommand.
 #[derive(Debug, Clone, Args)]
@@ -82,6 +87,63 @@ pub fn save_project(
     let id = crate::session_required(session_id)?;
     crate::session::notify_project_changed(id)?;
     Ok(())
+}
+
+/// Read a size-limited regular file into bytes without trusting metadata alone.
+pub(crate) fn read_bounded_file_bytes(
+    path: &std::path::Path,
+    label: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>, ErrorInfo> {
+    let metadata = std::fs::metadata(path)
+        .map_err(|error| ErrorInfo::io(&format!("read {label} metadata"), error))?;
+    if !metadata.is_file() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("{label} is not a regular file: {}", path.display()),
+        ));
+    }
+    if metadata.len() > max_bytes {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "{label} is larger than {max_bytes} bytes: {}",
+                path.display()
+            ),
+        ));
+    }
+    let file = std::fs::File::open(path)
+        .map_err(|error| ErrorInfo::io(&format!("read {label}"), error))?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| ErrorInfo::io(&format!("read {label}"), error))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "{label} is larger than {max_bytes} bytes: {}",
+                path.display()
+            ),
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Read a bounded project JSON document as exact raw bytes.
+pub(crate) fn read_project_json_bytes(path: &std::path::Path) -> Result<Vec<u8>, ErrorInfo> {
+    read_bounded_file_bytes(path, "project file", MAX_PROJECT_JSON_BYTES)
+}
+
+/// Read a bounded project JSON document as UTF-8 text.
+pub(crate) fn read_project_json_string(path: &std::path::Path) -> Result<String, ErrorInfo> {
+    let bytes = read_project_json_bytes(path)?;
+    String::from_utf8(bytes).map_err(|_| {
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("project file is not valid UTF-8: {}", path.display()),
+        )
+    })
 }
 
 /// Read a size-limited UTF-8 input file contained in the active session folder.

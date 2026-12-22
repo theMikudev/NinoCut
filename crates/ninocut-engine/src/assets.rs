@@ -274,6 +274,32 @@ impl AssetMap {
         Ok(self.animated_images.insert(id, animation))
     }
 
+    /// Alias an already-loaded asset under another id without decoding the
+    /// same source file again. Returns false when `source` is not loaded.
+    pub fn alias_asset(&mut self, source: &AssetId, target: AssetId) -> bool {
+        if let Some(animation) = self.animated_images.get(source).cloned() {
+            let Some(first) = self.images.get(source).cloned() else {
+                return false;
+            };
+            self.images.insert(target.clone(), first);
+            self.animated_images.insert(target, animation);
+            return true;
+        }
+        if let Some(frame) = self.images.get(source).cloned() {
+            self.animated_images.remove(&target);
+            self.images.insert(target, frame);
+            return true;
+        }
+        if let Some(model) = self.models.get(source).cloned() {
+            if let Some(path) = self.model_paths.get(source).cloned() {
+                self.model_paths.insert(target.clone(), path);
+            }
+            self.models.insert(target, model);
+            return true;
+        }
+        false
+    }
+
     #[must_use]
     pub fn animated_image(&self, id: &AssetId) -> Option<&AnimatedImage> {
         self.animated_images.get(id)

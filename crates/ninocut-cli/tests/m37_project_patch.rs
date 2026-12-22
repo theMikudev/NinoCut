@@ -1101,3 +1101,53 @@ fn expected_revision_human_output_help_and_capabilities() {
         assert!(help_text.contains(token), "patch help missing {token}: {help_text}");
     }
 }
+
+#[test]
+fn noop_apply_validates_without_rewriting_or_notifying_watcher() {
+    let h = Harness::new("m37-patch-noop");
+    let project = create_default_nodes(&h);
+    let raw_before = std::fs::read(&project).expect("project bytes before");
+    let revision = sha256_file(&project);
+    let state_before = std::fs::read_to_string(h.state_path()).unwrap_or_default();
+    let seq_before = h.state_seq();
+    let empty = h.write_patch(
+        "empty.json",
+        &json!({"schema": "ninocut.patch/v1", "operations": []}),
+    );
+    let same_value = h.write_patch(
+        "same.json",
+        &json!({
+            "schema": "ninocut.patch/v1",
+            "operations": [
+                {"op": "node.update", "id": "bg", "set": {"name": "bg"}}
+            ]
+        }),
+    );
+    for patch in [&empty, &same_value] {
+        let dry = h.ok(&h.apply(patch, &project, &["--dry-run"]));
+        assert_eq!(dry["applied"], false);
+        assert_eq!(dry["dry_run"], true);
+        assert_eq!(dry["changed"], false);
+        assert_eq!(dry["changes"], json!([]));
+        assert_eq!(dry["before"]["revision"], revision);
+        assert_eq!(dry["after"]["revision"], revision);
+
+        let applied = h.ok(&h.apply(patch, &project, &[]));
+        assert_eq!(applied["applied"], true);
+        assert_eq!(applied["dry_run"], false);
+        assert_eq!(applied["changed"], false);
+        assert_eq!(applied["changes"], json!([]));
+        assert_eq!(applied["changed_nodes"], json!([]));
+        assert_eq!(applied["before"]["revision"], revision);
+        assert_eq!(applied["after"]["revision"], revision);
+        assert_eq!(applied["before"]["scene_hash"], applied["after"]["scene_hash"]);
+        assert_eq!(std::fs::read(&project).expect("project bytes after"), raw_before);
+        assert_eq!(h.state_seq(), seq_before);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(h.state_seq(), seq_before);
+        assert_eq!(
+            std::fs::read_to_string(h.state_path()).unwrap_or_default(),
+            state_before
+        );
+    }
+}

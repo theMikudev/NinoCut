@@ -1241,6 +1241,9 @@ linear `{r,g,b,a}`):
 - `project create NAME [--path DIR]` — create a project under the session
   folder.
 - `project open FILE` / `project close` — open/close the session project.
+  Directory arguments append `project.json` only after verifying the final
+  resolved file (including symlinks) stays inside the session folder; a
+  `project.json` symlink escaping the session fails typed `invalid_state`.
 - `project info` — name, schema, fps, dimensions, background and hex,
   metadata, node/root/mask/asset counts, animation counts, HTML state counts,
   timeline summary, scene content hash, file size.
@@ -1253,8 +1256,10 @@ linear `{r,g,b,a}`):
   non-empty, static visible/effective visibility, local/world/visible bounds,
   animated flag, effect counts, roots, max depth, precomp summaries), `assets` (id, kind,
   relative path, exists/referenced, size, bounded SHA-256 up to
-  `max_asset_hash_bytes`, decoded image dimensions/animation metadata when
-  known, references, missing/unmapped assets, unused warnings), `fonts`
+  `max_asset_hash_bytes` and aggregate `max_asset_hash_total_bytes` budget
+  deduplicated by canonical file path, decoded image dimensions/animation
+  metadata when known, capped references, missing/unmapped assets, unused
+  warnings), `fonts`
   (loaded status/source/counts, text-node families with available/missing
   status and per-family nodes), `animation` (node clips, channels,
   keyframes/ranges, modifiers and counts), `timeline` (exists, frame rate,
@@ -1263,7 +1268,22 @@ linear `{r,g,b,a}`):
   installed/available/disabled/missing status, manifest id/schema/version,
   static param validation), `diagnostics` (project validation diagnostics
   plus missing_font/plugin preflight findings), and `limits` (bounds and
-  truncation flags; large lists set `truncated: true`). `--node ID` returns
+  truncation flags; large lists set `truncated: true`). Asset and project
+  paths are bounded: project JSON reads are capped at
+  `limits.max_project_json_bytes` (64 MiB), asset paths resolving through
+  symlinks outside the project directory are rejected before metadata/hash/
+  decode with diagnostic/missing reason `asset_path_escapes_project` (asset
+  entries report `exists:false`, `rejected:true`, null size/hash/dimensions),
+  hashing stops at the per-file and aggregate budgets with
+  `sha256_skipped_size_limit`/`sha256_skipped_byte_budget`, asset reference/
+  unused/missing lists are capped (`max_asset_references`,
+  `max_unused_assets`, `max_missing_assets` with counts/flags), per-family
+  font nodes and plugin used entries are capped, `metadata` is a bounded
+  summary (`entry_count`/`returned`/`truncated`/`entries` with oversized
+  values summarized), and checkpoint scans are capped
+  (`max_checkpoint_files`, `max_checkpoint_json_bytes`,
+  `max_checkpoint_total_bytes`; summary carries `returned`,
+  `total_count`, `truncated`). `--node ID` returns
   project metadata plus focused `node` detail and `related` asset, precomp,
   animation, built-in effects (`source: "html_parse"`), plugin effects,
   fonts, HTML states, and related diagnostics. Unknown scene node IDs return
@@ -1287,8 +1307,9 @@ linear `{r,g,b,a}`):
   lists stop at `limits.max_list_items` (500) while summary counts cover all
   issues. Reuses the shared static diagnostics from `project validate`/
   `project context` (missing/unmapped assets, missing asset files/unsafe
-  paths/unsupported extensions/invalid static content, shared paths, unused
-  assets, missing fonts, font status, plugin registry/missing/disabled/
+  paths/symlinked asset escapes (`asset_path_escapes_project`)/unsupported
+  extensions/invalid static content, shared paths, unused assets, missing
+  fonts, font status, plugin registry/missing/disabled/
   unsupported media/invalid params, checkpoint scan failures) and adds
   scene/timeline validation issue codes (for example `missing_node`,
   `missing_parent`, `cycle`, `track_matte_missing`, `missing_precomp`,
@@ -1300,15 +1321,24 @@ linear `{r,g,b,a}`):
   consistency (`session_project_file_mismatch`, `session_project_missing`,
   `session_open_project_differs`), and `project_json_not_canonical`. Missing
   projects return typed `not_found`; malformed JSON/deserialization and wrong
-  schema return typed `invalid_argument`; session errors follow existing
-  conventions. `--apply-safe` applies only two clearly safe, deterministic,
-  output-preserving, non-destructive repairs through the existing atomic
-  project save/session notification path: canonical project JSON formatting
-  when the raw document is semantically identical to canonical serialization,
-  and normalization of safe relative asset paths (`./` segments or repeated
-  `/`) to the same project-relative path. It validates before/after saving,
-  rolls back on save/verification failure, is idempotent, and writes nothing
-  (including session state) when no safe fix applies or for read-only runs.
+  schema return typed `invalid_argument`; project JSON reads are capped at
+  `limits.max_project_json_bytes` (64 MiB, typed `invalid_argument` when
+  exceeded); symlinked asset paths escaping the project directory are
+  reported as `asset_path_escapes_project` without probing the target;
+  session errors follow existing conventions. `--apply-safe` applies only
+  two clearly safe, deterministic, output-preserving, non-destructive repairs
+  through the existing atomic project save/session notification path:
+  canonical project JSON formatting when the raw document is semantically
+  identical to canonical serialization, and normalization of safe relative
+  asset paths (`./` segments or repeated `/`) to the same project-relative
+  path. It re-reads and verifies the raw project revision (SHA-256) before
+  saving and fails typed `invalid_state`/`stale_revision` if the file changed
+  since analysis; validates before/after saving, verifies the saved bytes and
+  rolls back with a unique `create_new` temporary file only while the file
+  still matches the bytes it wrote (concurrent external edits are preserved
+  and reported honestly together with any rollback/watcher-notification
+  failure), is idempotent, and writes nothing (including session state) when
+  no safe fix applies or for read-only runs.
   Destructive or behavior-changing changes — deleting/removing unused assets
   or precomps, installing fonts/plugins, editing node/timeline/content, or
   changing visual behavior — are never applied automatically and appear only
@@ -1329,8 +1359,9 @@ linear `{r,g,b,a}`):
   objects contain `severity`, `code`, `message`, and optional `asset`,
   `path`, `node`, `track`, or `clip`. Codes include `invalid_json`,
   `unsupported_schema`, `invalid_project`, `invalid_scene`,
-  `invalid_timeline`, `invalid_asset_path`, `missing_asset_file`,
-  `asset_not_file`, `unsupported_asset_extension`, `invalid_asset_content`,
+  `invalid_timeline`, `invalid_asset_path`, `asset_path_escapes_project`,
+  `missing_asset_file`, `asset_not_file`, `unsupported_asset_extension`,
+  `invalid_asset_content`,
   `missing_asset_mapping`, `shared_asset_path`, and `unused_asset`.
   Unused assets are reported as warnings even without `--stats`.
 - `project validate --stats` — adds statistics: node count, root count,
@@ -1392,9 +1423,18 @@ linear `{r,g,b,a}`):
   lowercase SHA-256 hex of the raw current `project.json` bytes
   (case-insensitive match against the single loaded document); mismatch returns
   `invalid_state` with `error.context.kind="stale_revision"`,
-  `expected`, and `actual`, and writes nothing. Apply (no `--dry-run`) runs
-  one atomic project save and one watcher notification; if notification fails
-  the original bytes are restored best-effort. Result schema is
+  `expected`, and `actual`, and writes nothing. Apply (no `--dry-run`) with
+  `changed:true` runs one atomic project save, byte readback verification, and
+  one watcher notification; notification or verification failure rolls back
+  only while the file still matches the bytes written (exact original bytes
+  via unique `create_new` temporary file; concurrent external edits are
+  preserved) and reports rollback/watcher errors honestly instead of
+  discarding them. Apply with `changed:false` (empty operations or
+  semantically no-op updates) validates/evaluates the patch without
+  rewriting the file or notifying the watcher; `applied:true` indicates
+  apply mode (`dry_run:false`), while `changed` indicates whether project
+  state changed. Project JSON reads are capped at `limits.max_project_json_bytes`
+  (64 MiB). Result schema is
   `ninocut.patch.result/v1` with `schema`, `project`, `session`,
   `patch`, `patch_schema`, `applied`, `dry_run`, `valid`, `operations`,
   `changed`, ordered `changes`, `changed_nodes`, `before`/`after`

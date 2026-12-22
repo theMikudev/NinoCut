@@ -1876,15 +1876,16 @@ fn resolve_project_path(
             )
         })?,
     };
-    resolve_project_file(session::ensure_within(&record.folder, &project)?)
+    resolve_project_file(session::ensure_within(&record.folder, &project)?, &record.folder)
 }
 
-fn resolve_project_file(path: PathBuf) -> Result<PathBuf, ErrorInfo> {
+fn resolve_project_file(path: PathBuf, folder: &Path) -> Result<PathBuf, ErrorInfo> {
     let file = if path.is_dir() {
         path.join("project.json")
     } else {
         path
     };
+    let file = session::ensure_within(folder, &file)?;
     if !file.is_file() {
         return Err(ErrorInfo::new(
             ErrorCode::NotFound,
@@ -8093,8 +8094,7 @@ fn dispatch_project(
         }
         ProjectCommand::Open { project } => {
             let record = active_session(session_id)?;
-            let project_file = resolve_project_file(project)?;
-            let project_file = session::ensure_within(&record.folder, &project_file)?;
+            let project_file = resolve_project_file(project, &record.folder)?;
             if let Some(existing) = record.project_file.as_ref() {
                 let existing_canonical = std::fs::canonicalize(existing).unwrap_or_else(|_| existing.clone());
                 let new_canonical = std::fs::canonicalize(&project_file).unwrap_or_else(|_| project_file.clone());
@@ -14422,6 +14422,15 @@ struct CheckpointDocument {
 }
 
 const CHECKPOINT_SCHEMA: &str = "ninocut.checkpoint/v1";
+pub(crate) const MAX_CHECKPOINT_JSON_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_CHECKPOINT_FILES: usize = 500;
+pub(crate) const MAX_CHECKPOINT_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
+
+pub(crate) struct CheckpointListing {
+    pub(crate) entries: Vec<serde_json::Value>,
+    pub(crate) total_count: usize,
+    pub(crate) truncated: bool,
+}
 
 struct CheckpointTarget {
     project_file: PathBuf,
@@ -14477,7 +14486,8 @@ fn dispatch_checkpoint(
             }
         }
         CheckpointCommand::List => {
-            let checkpoints = list_checkpoints(&directory)?;
+            let listing = list_checkpoints(&directory)?;
+            let checkpoints = listing.entries;
             if output.is_json() {
                 output.success("checkpoint.list", &checkpoints)
             } else if checkpoints.is_empty() {
@@ -14587,11 +14597,16 @@ fn load_checkpoint_target(session_id: Option<&str>) -> Result<CheckpointTarget, 
     }
 }
 
-fn list_checkpoints(directory: &Path) -> Result<Vec<serde_json::Value>, ErrorInfo> {
+fn list_checkpoints(directory: &Path) -> Result<CheckpointListing, ErrorInfo> {
     let mut checkpoints = Vec::new();
     if !directory.is_dir() {
-        return Ok(checkpoints);
+        return Ok(CheckpointListing {
+            entries: checkpoints,
+            total_count: 0,
+            truncated: false,
+        });
     }
+    let mut paths = Vec::new();
     for entry in std::fs::read_dir(directory)
         .map_err(|error| ErrorInfo::io("read checkpoint directory", error))?
     {
@@ -14600,6 +14615,33 @@ fn list_checkpoints(directory: &Path) -> Result<Vec<serde_json::Value>, ErrorInf
         if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
             continue;
         }
+        paths.push(path);
+    }
+    paths.sort();
+    let total_count = paths.len();
+    let mut truncated = false;
+    let mut remaining_budget = MAX_CHECKPOINT_TOTAL_BYTES;
+    for path in paths {
+        if checkpoints.len() >= MAX_CHECKPOINT_FILES {
+            truncated = true;
+            break;
+        }
+        let metadata = std::fs::metadata(&path)
+            .map_err(|error| ErrorInfo::io("read checkpoint metadata", error))?;
+        if metadata.len() > MAX_CHECKPOINT_JSON_BYTES {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "checkpoint file is larger than {MAX_CHECKPOINT_JSON_BYTES} bytes: {}",
+                    path.display()
+                ),
+            ));
+        }
+        if metadata.len() > remaining_budget {
+            truncated = true;
+            break;
+        }
+        remaining_budget -= metadata.len();
         let document = read_checkpoint(&path)?;
         checkpoints.push(serde_json::json!({
             "id": document.id,
@@ -14615,8 +14657,24 @@ fn list_checkpoints(directory: &Path) -> Result<Vec<serde_json::Value>, ErrorInf
             .as_u64()
             .unwrap_or(0)
             .cmp(&left["created"].as_u64().unwrap_or(0))
+            .then_with(|| {
+                left["id"]
+                    .as_str()
+                    .unwrap_or("")
+                    .cmp(right["id"].as_str().unwrap_or(""))
+            })
+            .then_with(|| {
+                left["path"]
+                    .as_str()
+                    .unwrap_or("")
+                    .cmp(right["path"].as_str().unwrap_or(""))
+            })
     });
-    Ok(checkpoints)
+    Ok(CheckpointListing {
+        entries: checkpoints,
+        total_count,
+        truncated,
+    })
 }
 
 fn find_checkpoint(directory: &Path, id: &str) -> Result<CheckpointDocument, ErrorInfo> {
@@ -14637,8 +14695,17 @@ fn find_checkpoint(directory: &Path, id: &str) -> Result<CheckpointDocument, Err
 }
 
 fn read_checkpoint(path: &Path) -> Result<CheckpointDocument, ErrorInfo> {
-    let raw = std::fs::read_to_string(path)
-        .map_err(|error| ErrorInfo::io("read checkpoint", error))?;
+    let bytes = editor::common::read_bounded_file_bytes(
+        path,
+        "checkpoint file",
+        MAX_CHECKPOINT_JSON_BYTES,
+    )?;
+    let raw = String::from_utf8(bytes).map_err(|_| {
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("checkpoint is not valid UTF-8: {}", path.display()),
+        )
+    })?;
     let document: CheckpointDocument = serde_json::from_str(&raw).map_err(|error| {
         ErrorInfo::new(
             ErrorCode::InvalidArgument,

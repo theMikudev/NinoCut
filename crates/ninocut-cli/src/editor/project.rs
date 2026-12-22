@@ -153,7 +153,7 @@ pub(crate) fn diagnostic(
     Value::Object(object)
 }
 
-fn safe_relative_asset_path(value: &str) -> bool {
+pub(crate) fn safe_relative_asset_path(value: &str) -> bool {
     if value.is_empty() || value.starts_with('/') || value.starts_with('\\') {
         return false;
     }
@@ -405,13 +405,27 @@ pub(crate) fn static_project_diagnostics(
         }
     }
     let mut missing_assets = BTreeSet::new();
+    let mut rejected_assets = BTreeSet::new();
     for (asset, relative) in &project.assets {
         let path = project_dir.join(relative);
         if !safe_relative_asset_path(relative) {
+            rejected_assets.insert(asset.to_string());
             diagnostics.push(diagnostic(
                 "error",
                 "invalid_asset_path",
                 format!("asset `{asset}` uses an unsafe relative path `{relative}`"),
+                &[("asset", json!(asset.to_string())), ("path", json!(relative))],
+            ));
+            continue;
+        }
+        if !ninocut_engine::asset_path_is_contained(project_dir, relative) {
+            rejected_assets.insert(asset.to_string());
+            diagnostics.push(diagnostic(
+                "error",
+                "asset_path_escapes_project",
+                format!(
+                    "asset `{asset}` resolves through a symlink outside the project directory: {relative}"
+                ),
                 &[("asset", json!(asset.to_string())), ("path", json!(relative))],
             ));
             continue;
@@ -455,7 +469,7 @@ pub(crate) fn static_project_diagnostics(
     }
     let (assets, asset_warnings) = project.load_assets(project_dir);
     for warning in asset_warnings {
-        if missing_assets.contains(&warning.asset) {
+        if missing_assets.contains(&warning.asset) || rejected_assets.contains(&warning.asset) {
             continue;
         }
         let Some(_relative) = project

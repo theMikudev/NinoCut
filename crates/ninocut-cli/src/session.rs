@@ -322,6 +322,56 @@ fn sha256_hex(bytes: &[u8]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// Write exact bytes through a uniquely named `create_new` temporary file and rename.
+///
+/// Unlike [`write_atomic`], this helper does not append a newline and returns raw
+/// I/O errors so callers can report rollback failures precisely.
+pub(crate) fn write_atomic_exact(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file");
+    let mut last_error = None;
+    for _ in 0..16 {
+        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp = parent.join(format!(
+            ".{name}.tmp-{}-{}-{counter}",
+            std::process::id(),
+            now_nanos() % 1_000_000_000
+        ));
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_error = Some(error);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let written = (|| -> std::io::Result<()> {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&temp, path)
+        })();
+        if let Err(error) = written {
+            let _ = std::fs::remove_file(&temp);
+            return Err(error);
+        }
+        return Ok(());
+    }
+    Err(last_error.unwrap_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "could not allocate a unique temporary file",
+        )
+    }))
+}
+
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), ErrorInfo> {
     let parent = path.parent().ok_or_else(|| {
         ErrorInfo::new(ErrorCode::Internal, "atomic write target has no parent directory")

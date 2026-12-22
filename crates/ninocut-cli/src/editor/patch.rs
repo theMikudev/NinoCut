@@ -14,7 +14,8 @@ use sha2::{Digest, Sha256};
 use crate::cli::ProjectPatchCommand;
 use crate::editor::common::{
     engine_error, parse_asset_id, parse_color_arg, parse_node_id, parse_precomp_id, project_payload,
-    read_session_text_file, scene_error, ProjectArg,
+    read_project_json_bytes, read_project_json_string, read_session_text_file, scene_error,
+    ProjectArg, MAX_PROJECT_JSON_BYTES,
 };
 use crate::editor::node::{apply_node_edits, parse_kind, placeholder_kind};
 use crate::editor::precomp::validate_precomp_source;
@@ -1449,6 +1450,120 @@ pub fn dispatch(
     }
 }
 
+enum PatchRollbackOutcome {
+    NothingToDo,
+    Restored { notify_error: Option<ErrorInfo> },
+    Skipped(String),
+    RestoreFailed(std::io::Error),
+}
+
+fn rollback_patch_written(
+    project_file: &Path,
+    session_id: &str,
+    original_bytes: &[u8],
+    written_bytes: &[u8],
+) -> PatchRollbackOutcome {
+    let current = match read_project_json_bytes(project_file) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return PatchRollbackOutcome::Skipped(format!(
+                "current project bytes could not be read safely: {}",
+                error.message
+            ))
+        }
+    };
+    if current == original_bytes {
+        return PatchRollbackOutcome::NothingToDo;
+    }
+    if current != written_bytes {
+        return PatchRollbackOutcome::Skipped(format!(
+            "project file was modified externally after save (current sha256 {}, written sha256 {}); external changes preserved",
+            sha256_hex(&current),
+            sha256_hex(written_bytes)
+        ));
+    }
+    if let Err(error) = crate::session::write_atomic_exact(project_file, original_bytes) {
+        return PatchRollbackOutcome::RestoreFailed(error);
+    }
+    let notify_error = crate::session::notify_project_changed(session_id).err();
+    PatchRollbackOutcome::Restored { notify_error }
+}
+
+fn append_error_detail(mut error: ErrorInfo, detail: String) -> ErrorInfo {
+    error.message = format!("{}; {detail}", error.message);
+    error
+}
+
+fn patch_save_failure(cause: ErrorInfo, outcome: PatchRollbackOutcome) -> ErrorInfo {
+    match outcome {
+        PatchRollbackOutcome::NothingToDo => cause,
+        PatchRollbackOutcome::Restored { notify_error: None } => append_error_detail(
+            cause,
+            "rollback restored the exact original project bytes".to_owned(),
+        ),
+        PatchRollbackOutcome::Restored {
+            notify_error: Some(notify),
+        } => append_error_detail(
+            cause,
+            format!(
+                "rollback restored the exact original project bytes, but rollback watcher notification failed: {}",
+                notify.message
+            ),
+        ),
+        PatchRollbackOutcome::Skipped(reason) => {
+            append_error_detail(cause, format!("rollback was not applied: {reason}"))
+        }
+        PatchRollbackOutcome::RestoreFailed(restore) => append_error_detail(
+            cause,
+            format!("additionally failed to restore exact original project bytes: {restore}"),
+        ),
+    }
+}
+
+fn patch_verification_failure(
+    project_file: &Path,
+    session_id: &str,
+    original_bytes: &[u8],
+    written_bytes: &[u8],
+    reason: String,
+) -> ErrorInfo {
+    match rollback_patch_written(project_file, session_id, original_bytes, written_bytes) {
+        PatchRollbackOutcome::NothingToDo => ErrorInfo::new(
+            ErrorCode::Internal,
+            format!(
+                "saved project could not be verified ({reason}); project file currently matches the original bytes"
+            ),
+        ),
+        PatchRollbackOutcome::Restored { notify_error: None } => ErrorInfo::new(
+            ErrorCode::Internal,
+            format!(
+                "saved project could not be verified ({reason}); the exact original project bytes were restored"
+            ),
+        ),
+        PatchRollbackOutcome::Restored {
+            notify_error: Some(notify),
+        } => ErrorInfo::new(
+            ErrorCode::Internal,
+            format!(
+                "saved project could not be verified ({reason}); the exact original project bytes were restored, but rollback watcher notification failed: {}",
+                notify.message
+            ),
+        ),
+        PatchRollbackOutcome::Skipped(skip_reason) => ErrorInfo::new(
+            ErrorCode::Internal,
+            format!(
+                "saved project could not be verified ({reason}); rollback was not applied: {skip_reason}"
+            ),
+        ),
+        PatchRollbackOutcome::RestoreFailed(restore) => ErrorInfo::new(
+            ErrorCode::Internal,
+            format!(
+                "saved project could not be verified ({reason}); additionally failed to restore exact original project bytes: {restore}"
+            ),
+        ),
+    }
+}
+
 fn apply_patch(
     patch_file: &Path,
     dry_run: bool,
@@ -1459,8 +1574,7 @@ fn apply_patch(
 ) -> Result<(), ErrorInfo> {
     let session = crate::session_required(session_id)?;
     let project_file = crate::resolve_project_path(project_arg.project, session_id)?;
-    let project_raw = std::fs::read_to_string(&project_file)
-        .map_err(|error| ErrorInfo::io("read project file", error))?;
+    let project_raw = read_project_json_string(&project_file)?;
     let mut project = Project::from_json(&project_raw).map_err(engine_error)?;
     let before_revision = sha256_hex(project_raw.as_bytes());
     let before_scene_hash = project.scene.content_hash_hex().map_err(scene_error)?;
@@ -1487,44 +1601,94 @@ fn apply_patch(
 
     let (changes, changed_nodes) = apply_operations(&mut project, &operations, session_id)?;
     let changed = !changes.is_empty();
-    let after_scene_hash = project.scene.content_hash_hex().map_err(scene_error)?;
-    let projected_json = project.to_json_pretty().map_err(engine_error)?;
-    let projected_raw = format!("{projected_json}\n");
-    let projected_revision = sha256_hex(projected_raw.as_bytes());
-
-    let after_revision = if dry_run {
-        projected_revision
+    let after_scene_hash = if changed {
+        project.scene.content_hash_hex().map_err(scene_error)?
     } else {
-        match std::fs::read_to_string(&project_file) {
-            Ok(current) if current == project_raw => {}
-            Ok(current) => {
-                let actual = sha256_hex(current.as_bytes());
-                return Err(stale_revision_error(
-                    &before_revision,
-                    &actual,
-                    "project changed after patch load",
-                ));
+        before_scene_hash.clone()
+    };
+    let projected_raw = if changed {
+        let projected_json = project.to_json_pretty().map_err(engine_error)?;
+        Some(format!("{projected_json}\n"))
+    } else {
+        None
+    };
+
+    let after_revision = if !changed {
+        before_revision.clone()
+    } else if dry_run {
+        projected_raw
+            .as_ref()
+            .map(|raw| sha256_hex(raw.as_bytes()))
+            .unwrap_or_else(|| before_revision.clone())
+    } else {
+        let current = match read_project_json_bytes(&project_file) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                if !project_file.exists() {
+                    return Err(stale_revision_error(
+                        &before_revision,
+                        "missing",
+                        "project file disappeared after patch load",
+                    ));
+                }
+                if error.code == ErrorCode::InvalidArgument {
+                    return Err(stale_revision_error(
+                        &before_revision,
+                        "unreadable_or_oversized",
+                        "project changed after patch load",
+                    ));
+                }
+                return Err(error);
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Err(stale_revision_error(
-                    &before_revision,
-                    "missing",
-                    "project file disappeared after patch load",
-                ));
-            }
-            Err(error) => return Err(ErrorInfo::io("re-read project before save", error)),
+        };
+        if current != project_raw.as_bytes() {
+            let actual = sha256_hex(&current);
+            return Err(stale_revision_error(
+                &before_revision,
+                &actual,
+                "project changed after patch load",
+            ));
         }
-        project
-            .save(&project_file)
-            .map_err(engine_error)?;
+        project.save(&project_file).map_err(engine_error)?;
+        let written: &[u8] = projected_raw
+            .as_ref()
+            .map(|raw| raw.as_bytes())
+            .unwrap_or(&[]);
+        let saved_bytes = match read_project_json_bytes(&project_file) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return Err(patch_verification_failure(
+                    &project_file,
+                    session,
+                    project_raw.as_bytes(),
+                    written,
+                    format!("read saved project failed: {}", error.message),
+                ))
+            }
+        };
+        if saved_bytes != written {
+            let expected = sha256_hex(written);
+            let actual = sha256_hex(&saved_bytes);
+            return Err(patch_verification_failure(
+                &project_file,
+                session,
+                project_raw.as_bytes(),
+                written,
+                format!(
+                    "saved bytes do not match expected canonical output (expected {expected}, actual {actual})"
+                ),
+            ));
+        }
         if let Err(error) = crate::session::notify_project_changed(session) {
-            let _ =
-                crate::session::write_atomic(&project_file, project_raw.as_bytes());
-            return Err(error);
+            let outcome = rollback_patch_written(
+                &project_file,
+                session,
+                project_raw.as_bytes(),
+                written,
+            );
+            return Err(patch_save_failure(error, outcome));
         }
-        let saved_raw = std::fs::read_to_string(&project_file)
-            .map_err(|error| ErrorInfo::io("read saved project file", error))?;
-        sha256_hex(saved_raw.as_bytes())
+        sha256_hex(&saved_bytes)
     };
 
     let mut payload = project_payload(&project_file, session_id);
@@ -1562,11 +1726,13 @@ fn apply_patch(
     payload["diagnostics"] = json!([]);
     payload["limits"] = json!({
         "max_patch_bytes": MAX_PATCH_BYTES,
+        "max_project_json_bytes": MAX_PROJECT_JSON_BYTES,
         "max_operations": MAX_PATCH_OPERATIONS,
         "supported_operations": SUPPORTED_OPERATIONS,
         "supported_set_fields": SUPPORTED_SET_FIELDS,
         "revision": "SHA-256 hex of current project.json raw bytes; checked against the single loaded project and re-checked immediately before atomic save",
         "concurrency": "No OS file lock: another writer between the final revision check and the atomic rename can invalidate the check. Use --expected-revision and retry on stale_revision.",
+        "no_op": "Apply mode with changed=false validates the patch but does not rewrite project.json or notify the watcher; applied=true means apply mode was requested (dry_run=false), while changed reflects whether any operation changed project state.",
         "merge": "No three-way merge; operations apply sequentially in memory and duplicate node+field mutations, duplicate creates, operations on deleted nodes, and reparent cycles fail typed.",
         "validation": "Project/scene/timeline/precomp/tag structural validation plus scene/timeline asset-mapping checks after each operation. Installed font/plugin availability, render-time diagnostics, and media decoding are not resolved.",
     });
@@ -1575,5 +1741,69 @@ fn apply_patch(
     } else {
         print_human(&payload);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let unique = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "ninocut-patch-{label}-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn rollback_restores_exact_original_bytes_without_appending_newline() {
+        let root = temp_dir("rollback");
+        let project_file = root.join("project.json");
+        let original = b"{\"a\":1}";
+        let written = b"{\"a\":2}\n";
+        std::fs::write(&project_file, written).unwrap();
+        let outcome = rollback_patch_written(
+            &project_file,
+            "missing-session-for-test",
+            original,
+            written,
+        );
+        match outcome {
+            PatchRollbackOutcome::Restored { notify_error } => {
+                assert!(
+                    notify_error.is_some(),
+                    "watcher notify failure must be reported"
+                );
+            }
+            _ => panic!("expected restored rollback outcome"),
+        }
+        assert_eq!(std::fs::read(&project_file).unwrap(), original);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rollback_skips_when_external_edit_replaced_written_bytes() {
+        let root = temp_dir("external");
+        let project_file = root.join("project.json");
+        let original = b"original";
+        let written = b"written";
+        let external = b"external";
+        std::fs::write(&project_file, external).unwrap();
+        let outcome = rollback_patch_written(
+            &project_file,
+            "missing-session-for-test",
+            original,
+            written,
+        );
+        assert!(matches!(outcome, PatchRollbackOutcome::Skipped(_)));
+        assert_eq!(std::fs::read(&project_file).unwrap(), external);
+        let _ = std::fs::remove_dir_all(root);
     }
 }
