@@ -111,7 +111,7 @@
     },
     "session_updated": {
       "type": "object",
-      "description": "session.updated payload: the observed live folder-owned session projection (status is active or watcher_dead; seq/project_hash/updated_unix/last_saved_unix come from the persisted folder state; paths are display strings).",
+      "description": "session.updated payload: the observed live folder-owned session projection (status is active or watcher_dead; seq/project_hash come from the persisted folder state; paths are display strings; stored wall-clock timestamps are intentionally omitted).",
       "required": [
         "session_id",
         "folder",
@@ -121,10 +121,7 @@
         "status",
         "seq",
         "project_hash",
-        "watcher_pid",
-        "updated_unix",
-        "last_saved_unix",
-        "created_unix"
+        "watcher_pid"
       ],
       "properties": {
         "session_id": { "type": "string", "minLength": 1 },
@@ -140,10 +137,7 @@
             { "type": "integer", "minimum": 0, "maximum": 4294967295 },
             { "type": "null" }
           ]
-        },
-        "updated_unix": { "type": "integer", "minimum": 0 },
-        "last_saved_unix": { "type": "integer", "minimum": 0 },
-        "created_unix": { "type": "integer", "minimum": 0 }
+        }
       },
       "additionalProperties": false
     },

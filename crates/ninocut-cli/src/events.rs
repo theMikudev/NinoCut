@@ -109,9 +109,6 @@ struct SessionUpdatedPayload {
     seq: u64,
     project_hash: Option<String>,
     watcher_pid: Option<u32>,
-    updated_unix: u64,
-    last_saved_unix: u64,
-    created_unix: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -337,9 +334,6 @@ fn session_payload(record: &SessionRecord) -> SessionUpdatedPayload {
         seq: record.seq,
         project_hash: record.project_hash.clone(),
         watcher_pid: record.watcher_pid,
-        updated_unix: record.updated_unix,
-        last_saved_unix: record.last_saved_unix,
-        created_unix: record.created_unix,
     }
 }
 

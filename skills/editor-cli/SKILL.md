@@ -459,8 +459,8 @@ randomness. Events and payload fields:
   scene_hash, byte_length`; `revision` is raw file SHA-256 hex, `scene_hash`
   is the Scene content hash, emitted once per actual file/state change.
 - `session.updated` (source `session`): `session_id, folder, label, project,
-  project_file, status, seq, project_hash, watcher_pid, updated_unix,
-  last_saved_unix, created_unix`; emitted on watcher/state/session changes.
+  project_file, status, seq, project_hash, watcher_pid` (stored wall-clock
+  timestamps omitted); emitted on watcher/state/session changes.
 - `render.started | render.progress | render.completed | render.failed |
   render.cancelled` (source `daemon`): `job_id, project, output, state,
   progress, message, error` from the local daemon job snapshot (`queued`/
