@@ -70,7 +70,7 @@
   "$defs": {
     "error": {
       "type": "object",
-      "description": "ninocut_core::ErrorInfo. `context` is not emitted by the current CLI; it is reserved for additive v1 context.",
+      "description": "ninocut_core::ErrorInfo. `context` is optional additive v1 context, emitted for commands that attach structured details (for example project patch conflict and stale_revision errors).",
       "required": [
         "code",
         "message"

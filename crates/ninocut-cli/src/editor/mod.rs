@@ -7,6 +7,7 @@ pub mod common;
 pub mod context;
 pub mod doctor;
 pub mod node;
+pub mod patch;
 pub mod precomp;
 pub mod project;
 pub mod timeline;

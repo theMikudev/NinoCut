@@ -1,0 +1,439 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ninocut.patch/v1",
+  "title": "NinoCut atomic project patch",
+  "description": "Bounded ordered project patch document. Operations apply sequentially in memory; duplicate node+field mutations, duplicate creates, operations on deleted nodes, and reparent cycles fail typed.",
+  "type": "object",
+  "required": [
+    "schema",
+    "operations"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "ninocut.patch/v1"
+    },
+    "operations": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "$ref": "#/$defs/operation"
+      }
+    }
+  },
+  "$defs": {
+    "node_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "parent": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/node_id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "vec2_array": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "number"
+      }
+    },
+    "vec3_array": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 3,
+      "items": {
+        "type": "number"
+      }
+    },
+    "vec2_input": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/vec2_array"
+        }
+      ]
+    },
+    "vec3_input": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/vec3_array"
+        }
+      ]
+    },
+    "time_input": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "number"
+        }
+      ]
+    },
+    "nullable_time": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/time_input"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "box_size": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/vec2_array"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "set": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "visible": {
+          "type": "boolean"
+        },
+        "opacity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "blend_mode": {
+          "type": "string",
+          "enum": [
+            "normal",
+            "multiply",
+            "screen",
+            "add",
+            "overlay"
+          ]
+        },
+        "position": {
+          "$ref": "#/$defs/vec3_input"
+        },
+        "rotation": {
+          "$ref": "#/$defs/vec3_input"
+        },
+        "scale": {
+          "$ref": "#/$defs/vec3_input"
+        },
+        "anchor": {
+          "$ref": "#/$defs/vec2_input"
+        },
+        "anchor_mode": {
+          "type": "string",
+          "enum": [
+            "legacy",
+            "pivot"
+          ]
+        },
+        "adjustment": {
+          "type": "boolean"
+        },
+        "tags": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string"
+          }
+        },
+        "track_matte": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fill": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stroke_color": {
+          "type": "string"
+        },
+        "stroke_width": {
+          "type": "number",
+          "minimum": 0
+        },
+        "size": {
+          "$ref": "#/$defs/vec2_input"
+        },
+        "corner_radius": {
+          "type": "number",
+          "minimum": 0
+        },
+        "corner_top_left": {
+          "type": "number",
+          "minimum": 0
+        },
+        "corner_top_right": {
+          "type": "number",
+          "minimum": 0
+        },
+        "corner_bottom_right": {
+          "type": "number",
+          "minimum": 0
+        },
+        "corner_bottom_left": {
+          "type": "number",
+          "minimum": 0
+        },
+        "asset": {
+          "type": "string"
+        },
+        "fit": {
+          "type": "string",
+          "enum": [
+            "contain",
+            "cover",
+            "fill",
+            "none"
+          ]
+        },
+        "source_in": {
+          "$ref": "#/$defs/time_input"
+        },
+        "source_out": {
+          "$ref": "#/$defs/nullable_time"
+        },
+        "speed": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "volume": {
+          "type": "number",
+          "minimum": 0
+        },
+        "looped": {
+          "type": "boolean"
+        },
+        "content": {
+          "type": "string"
+        },
+        "font_family": {
+          "type": "string"
+        },
+        "font_size": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "font_weight": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "font_style": {
+          "type": "string",
+          "enum": [
+            "normal",
+            "italic",
+            "oblique"
+          ]
+        },
+        "text_color": {
+          "type": "string"
+        },
+        "line_height": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "letter_spacing": {
+          "type": "number"
+        },
+        "text_align": {
+          "type": "string",
+          "enum": [
+            "left",
+            "center",
+            "right",
+            "justify"
+          ]
+        },
+        "max_width": {
+          "anyOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "box_size": {
+          "$ref": "#/$defs/box_size"
+        },
+        "markup": {
+          "type": "string"
+        },
+        "commands": {
+          "anyOf": [
+            {
+              "type": "array"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "closed": {
+          "type": "boolean"
+        },
+        "fill_rule": {
+          "type": "string",
+          "enum": [
+            "nonzero",
+            "non_zero",
+            "non-zero",
+            "evenodd",
+            "even_odd",
+            "even-odd"
+          ]
+        },
+        "precomp": {
+          "type": "string"
+        },
+        "time_offset": {
+          "$ref": "#/$defs/time_input"
+        },
+        "time_scale": {
+          "$ref": "#/$defs/time_input"
+        }
+      }
+    },
+    "operation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "id",
+            "set"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "node.update"
+            },
+            "id": {
+              "$ref": "#/$defs/node_id"
+            },
+            "set": {
+              "$ref": "#/$defs/set"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "id",
+            "kind"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "node.create"
+            },
+            "id": {
+              "$ref": "#/$defs/node_id"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "group",
+                "rect",
+                "ellipse",
+                "image",
+                "text",
+                "video",
+                "html",
+                "mesh3d",
+                "path",
+                "precomp"
+              ]
+            },
+            "parent": {
+              "$ref": "#/$defs/parent"
+            },
+            "set": {
+              "$ref": "#/$defs/set"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "node.delete"
+            },
+            "id": {
+              "$ref": "#/$defs/node_id"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "id",
+            "parent"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "node.reparent"
+            },
+            "id": {
+              "$ref": "#/$defs/node_id"
+            },
+            "parent": {
+              "$ref": "#/$defs/parent"
+            },
+            "index": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      ]
+    }
+  }
+}

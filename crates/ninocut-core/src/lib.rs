@@ -4,6 +4,7 @@
 //! build metadata, and path helpers used by the CLI and, later, the engine.
 //! It must stay free of CLI, GPU, and platform-specific dependencies.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::Serialize;
@@ -109,6 +110,9 @@ impl ErrorCode {
 pub struct ErrorInfo {
     pub code: ErrorCode,
     pub message: String,
+    /// Optional additive context details (omitted from JSON when empty).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<BTreeMap<String, String>>,
 }
 
 impl ErrorInfo {
@@ -117,7 +121,21 @@ impl ErrorInfo {
         Self {
             code,
             message: message.into(),
+            context: None,
         }
+    }
+
+    /// Attach one deterministic key/value detail to the additive error context.
+    #[must_use]
+    pub fn with_context(
+        mut self,
+        key: impl Into<String>,
+        value: impl Into<String>,
+    ) -> Self {
+        self.context
+            .get_or_insert_with(BTreeMap::new)
+            .insert(key.into(), value.into());
+        self
     }
 
     #[must_use]

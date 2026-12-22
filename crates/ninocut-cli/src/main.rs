@@ -835,6 +835,7 @@ fn capabilities() -> Vec<Capability> {
         "project.update",
         "project.validate",
         "project.save",
+        "project.patch.apply",
         "node.create",
         "node.list",
         "node.show",
@@ -8083,6 +8084,9 @@ fn dispatch_project(
         }
         ProjectCommand::Save { project } => {
             editor::project::save(project, session_id, output)
+        }
+        ProjectCommand::Patch { command } => {
+            editor::patch::dispatch(command, session_id, output)
         }
         ProjectCommand::Open { project } => {
             let record = active_session(session_id)?;

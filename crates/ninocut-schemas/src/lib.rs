@@ -41,8 +41,9 @@
 //!   name always matches NodeKind::kind_name().
 //! - The inspect schema covers the CLI stdout report. The ninocut-verify
 //!   library publishes a different report shape under the same schema string.
-//! - The CLI error context property is reserved for additive v1 context; the
-//!   current ErrorInfo type emits only code and message.
+//! - The CLI error context property is optional additive v1 context; the
+//!   current ErrorInfo type emits it only for commands that attach details
+//!   (for example project patch conflicts and stale_revision errors).
 
 use std::fmt;
 
@@ -83,6 +84,9 @@ pub const EVIDENCE_SCHEMA: &str = include_str!("../../../schemas/evidence.schema
 /// Raw JSON text of the ninocut.htmlframe/v1 export payload schema.
 pub const HTML_FRAME_EXPORT_SCHEMA: &str =
     include_str!("../../../schemas/html-frame-export.schema.json");
+/// Raw JSON text of the ninocut.patch/v1 atomic project patch schema.
+pub const PATCH_SCHEMA: &str =
+    include_str!("../../../schemas/patch.schema.json");
 
 /// One embedded schema document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,6 +204,13 @@ pub const ALL_SCHEMAS: &[SchemaDocument] = &[
         id: "ninocut.htmlframe/v1",
         title: "NinoCut HTML frame export payload",
         json: HTML_FRAME_EXPORT_SCHEMA,
+    },
+    SchemaDocument {
+        name: "patch",
+        file: "patch.schema.json",
+        id: "ninocut.patch/v1",
+        title: "NinoCut atomic project patch",
+        json: PATCH_SCHEMA,
     },
 ];
 

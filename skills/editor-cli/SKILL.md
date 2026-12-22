@@ -197,7 +197,8 @@ ninocut text measure --content "Title" --font-family "Noto Sans" --font-size 64 
 Every command supports `--json`: stdout is exactly one `ninocut.cli/v1`
 envelope (success: `schema`, `ok: true`, `command`, `version`, `data`;
 failure: `schema`, `ok: false`, `command`, `version`, `error: {code,
-message}`). Usage/parse errors in `--json` mode still emit one
+message}` plus optional additive `error.context` details such as project
+patch conflict/stale_revision expected/actual). Usage/parse errors in `--json` mode still emit one
 `invalid_argument` envelope (command `cli`). `--help`/`--version` exit 0.
 Source contract: `crates/ninocut-core/src/lib.rs` (`ErrorCode::exit_code`),
 `crates/ninocut-cli/src/output.rs`, `crates/ninocut-cli/src/main.rs`.
@@ -2005,6 +2006,43 @@ WebP outputs are silent.
   session files. Static only (not render/inspect); render warnings, frame
   visual quality, video/audio decode, glyph coverage, HTML/CSS compile/DOM
   state references, and plugin WASM runtime behavior are not checked.
+  `project patch apply FILE [--dry-run] [--expected-revision REV] [--project FILE] --session-id <ID> --json` applies a bounded
+  `ninocut.patch/v1` document (`schema` + ordered `operations`, FILE inside
+  the session folder, max 4 MiB/1000 operations). Supported operations:
+  `node.update` (`id` + non-empty `set`), `node.create` (`id`+`kind`,
+  optional `parent`, `set`), `node.delete` (`id`), `node.reparent`
+  (`id`+`parent` id or null, optional `index`). Supported `set` fields:
+  `name`, `visible`, `opacity`, `blend_mode`, `position`, `rotation`,
+  `scale`, `anchor`, `anchor_mode`, `adjustment`, `tags` (full
+  replacement; `[]` clears), `track_matte`, `fill`, `stroke_color`,
+  `stroke_width`, `size`, `corner_radius`, `corner_top_left`,
+  `corner_top_right`, `corner_bottom_right`, `corner_bottom_left`,
+  `asset`, `fit`, `source_in`, `source_out`, `speed`, `volume`,
+  `looped`, `content`, `font_family`, `font_size`, `font_weight`,
+  `font_style`, `text_color`, `line_height`, `letter_spacing`,
+  `text_align`, `max_width`, `box_size`, `markup`, `commands`, `closed`,
+  `fill_rule`, `precomp`, `time_offset`, `time_scale` (vectors accept
+  `"x,y[,z]"` or number arrays; null clears optional `track_matte`,
+  `fill`, `source_out`, `max_width`, `box_size`). Unknown schema/fields/
+  operations/set keys fail `invalid_argument` naming operation index and field
+  path; overlapping same-node+field edits, duplicate creates/ids, operations
+  after delete, duplicate deletes, and reparent cycles fail `invalid_state`
+  with `error.context.kind="conflict"`; invalid nodes/tags/precomps/assets/
+  project validation fail typed with operation index; any error leaves project
+  and session files byte-identical with no notification. `--dry-run` returns
+  the full planned diff (`applied:false`, `dry_run:true`, `operations`,
+  ordered `changes`, `changed_nodes`, `before`/`after` revision+scene_hash,
+  `state`, `diagnostics`, `limits`) without writing. `--expected-revision`
+  checks the SHA-256 hex of raw `project.json` bytes (matches `project doctor`
+  `state.project_sha256` / patch `before.revision`); mismatch returns
+  `invalid_state` with `error.context.kind="stale_revision"`, expected, and
+  actual, writing nothing. Apply saves atomically with one watcher notification
+  (rollback original bytes if notification fails); result schema
+  `ninocut.patch.result/v1`, idempotent for absolute values, deterministic
+  (no timestamps/random). No three-way merge; no OS file lock (small race
+  between final revision re-check and atomic rename; retry on
+  `stale_revision`); validation is structural/static (font/plugin availability
+  and render-time diagnostics are not resolved).
 - Legacy helpers remain available: `project add-node` (primitive nodes) and
   `project add-preset` (presets `fade-in`, `fade-out`, `slide-in`, `pop-in`
   with `--node`, `--start`, `--duration`, plus preset-specific flags).
@@ -2468,7 +2506,7 @@ spaces (for example `project.validate` is `ninocut project validate`).
 - Sessions: `session.start`, `session.list`, `session.show`, `session.update`,
   `session.stop`.
 - Project: `project.create`, `project.open`, `project.close`, `project.info`,
-  `project.context`, `project.doctor`, `project.update`, `project.validate`, `project.save`, `project.add-node`,
+  `project.context`, `project.doctor`, `project.update`, `project.validate`, `project.save`, `project.patch.apply`, `project.add-node`,
   `project.add-preset`, `project.import-otio`, `project.materialize-html`,
   `project.state`, `project.export-html`, `project.run-script` (stub).
 - Precomps: `precomp.create`, `precomp.update`, `precomp.remove`,

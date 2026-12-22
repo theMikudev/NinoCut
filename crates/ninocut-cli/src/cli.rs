@@ -1425,6 +1425,12 @@ pub enum ProjectCommand {
         project: ProjectArg,
     },
 
+    /// Validate and apply a versioned atomic project patch.
+    Patch {
+        #[command(subcommand)]
+        command: ProjectPatchCommand,
+    },
+
     /// Open an existing project.
     Open {
         /// Path to the project file.
@@ -1452,8 +1458,43 @@ impl ProjectCommand {
             Self::Update { .. } => "project.update",
             Self::Validate { .. } => "project.validate",
             Self::Save { .. } => "project.save",
+            Self::Patch { command } => command.path(),
             Self::Open { .. } => "project.open",
             Self::Close => "project.close",
+        }
+    }
+}
+
+/// Project patch subcommands.
+#[derive(Debug, Subcommand)]
+pub enum ProjectPatchCommand {
+    /// Validate and optionally apply a ninocut.patch/v1 JSON patch atomically.
+    ///
+    /// Supported operations: node.update, node.create, node.delete, and node.reparent.
+    /// Unknown fields, operations, or set keys fail typed with operation index and field path;
+    /// conflicting edits fail invalid_state with context.kind=conflict.
+    Apply {
+        /// Patch JSON file inside the active session folder (max 4 MiB).
+        #[arg(value_name = "FILE")]
+        file: PathBuf,
+
+        /// Validate and report planned changes without writing the project or notifying the session watcher.
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Expected project revision (SHA-256 hex of the current project file bytes); mismatch fails typed stale_revision without writes.
+        #[arg(long, value_name = "REV")]
+        expected_revision: Option<String>,
+
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+}
+
+impl ProjectPatchCommand {
+    fn path(&self) -> &'static str {
+        match self {
+            Self::Apply { .. } => "project.patch.apply",
         }
     }
 }

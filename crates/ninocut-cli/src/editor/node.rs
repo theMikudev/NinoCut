@@ -247,7 +247,7 @@ fn reject_flag(condition: bool, message: &str) -> Result<(), ErrorInfo> {
     }
 }
 
-fn parse_kind(kind: &str) -> Result<&'static str, ErrorInfo> {
+pub(crate) fn parse_kind(kind: &str) -> Result<&'static str, ErrorInfo> {
     match kind.trim().to_ascii_lowercase().as_str() {
         "group" => Ok("group"),
         "rect" => Ok("rect"),
@@ -698,7 +698,7 @@ fn import_nodes_into_scene(
     Ok((ids, replaced))
 }
 
-fn placeholder_kind(kind: &str) -> Result<NodeKind, ErrorInfo> {
+pub(crate) fn placeholder_kind(kind: &str) -> Result<NodeKind, ErrorInfo> {
     let pending = || {
         AssetId::new("pending").map_err(|error| {
             ErrorInfo::new(ErrorCode::Internal, format!("static placeholder asset id: {error}"))
@@ -1554,7 +1554,7 @@ fn apply_transform_fields(
     Ok(())
 }
 
-fn apply_node_edits(
+pub(crate) fn apply_node_edits(
     node: &mut Node,
     edit: &NodeEditArgs,
     creating: bool,

@@ -197,7 +197,9 @@ ninocut status --json
   `20` `not_found` for missing entities; `30` `invalid_state` for
   conflicting, duplicate, missing-session, or out-of-session state; `40`
   `io` for filesystem errors; `50` `internal`. All errors use the documented
-  error envelope.
+  error envelope. Optional additive `error.context` object carries structured
+  details for commands that need them (project patch conflicts and
+  `stale_revision` include `kind`, operation/node/field or expected/actual).
 
 ### Linear-light compositing
 
@@ -1336,7 +1338,76 @@ linear `{r,g,b,a}`):
   counts (missing, unused), inactive/effective visibility counts, and
   per-frame active node counts when a timeline exists; diagnostics
   errors/warnings are included.
-- `project save` — validates and re-saves atomically; notifies the watcher.
+- `project save` - validates and re-saves atomically; notifies the watcher.
+- `project patch apply FILE [--dry-run] [--expected-revision REV] [--project FILE]`
+  validates and applies a bounded `ninocut.patch/v1` JSON patch atomically
+  (`FILE` is session-contained, max 4 MiB; max 1000 operations; schema
+  `schemas/patch.schema.json`). The document is
+  `{"schema":"ninocut.patch/v1","operations":[...]}`; unknown schema, root
+  fields, operation fields/operations, and `set` fields fail typed
+  `invalid_argument` naming the operation index and field path (for example
+  `operations[1].set.bogus`). Operations apply sequentially in memory to a
+  single read-only project load:
+  - `node.update`: `{"op":"node.update","id":"ID","set":{...}}` (non-empty set).
+  - `node.create`: `{"op":"node.create","id":"ID","kind":"KIND","parent":"ID"|null,"set":{...}}`
+    (parent optional; required kind fields follow `node create`).
+  - `node.delete`: `{"op":"node.delete","id":"ID"}` removes the subtree.
+  - `node.reparent`: `{"op":"node.reparent","id":"ID","parent":"ID"|null,"index":N}`
+    (parent required, null means root; index optional).
+  Supported `set` fields are `name`, `visible`, `opacity`,
+  `blend_mode`, `position`, `rotation`, `scale`, `anchor`,
+  `anchor_mode`, `adjustment`, `tags` (full replacement; `[]` clears),
+  `track_matte` (string or null to clear), `fill` (hex or null to clear),
+  `stroke_color`, `stroke_width`, `size`, `corner_radius`,
+  `corner_top_left`, `corner_top_right`, `corner_bottom_right`,
+  `corner_bottom_left`, `asset`, `fit`, `source_in`, `source_out`
+  (value or null to clear), `speed`, `volume`, `looped`, `content`,
+  `font_family`, `font_size`, `font_weight`, `font_style`,
+  `text_color`, `line_height`, `letter_spacing`, `text_align`,
+  `max_width` (number or null), `box_size` (`"auto"`, `"w,h"`,
+  `[w,h]`, or null), `markup`, `commands` (JSON command array or JSON
+  string), `closed`, `fill_rule`, `precomp`, `time_offset`,
+  `time_scale`. Vectors accept `"x,y[,z]"` strings or number arrays;
+  colors accept the normal `#hex` forms; times accept rational strings or
+  numbers. Unsupported node flags (gradients, shadows/effects, masks, plugins,
+  file-based markup/commands/time-remap, stroke/gradient clearing, mesh size
+  clearing, and similar) are intentionally not part of v1 and fail as unknown
+  fields instead of being ignored. Each operation reuses the existing
+  `NodeEditArgs`/editor validation, then runs `Project::validate`/`Scene::validate`
+  and scene/timeline asset-mapping checks; invalid precomps, parents, tags,
+  timeline/assets, html_states, or unmapped asset references fail typed with the
+  operation index. Deterministic conflicts fail `invalid_state` with
+  `error.context.kind="conflict"`, operation index, node, field, and
+  `previous_operation`: overlapping updates to the same node+field (including
+  create-time set fields and reparent `parent`), duplicate creates/existing
+  ids, updates/operations on nodes removed by an earlier delete, duplicate
+  deletes, and reparent cycles/duplicate reparents. Any error writes nothing
+  and triggers no session notification.
+  `--dry-run` performs full validation and returns the planned ordered diff
+  without writing or notifying (`applied:false`, `dry_run:true`, `valid:true`,
+  `operations`, `changed`, ordered `changes` with `fields` before/after,
+  `changed_nodes`, `before`/`after` `revision`+`scene_hash`+`nodes`,
+  resulting `state`, empty `diagnostics`, and `limits`); invalid or
+  conflicting patches still fail typed. `--expected-revision REV` checks the
+  lowercase SHA-256 hex of the raw current `project.json` bytes
+  (case-insensitive match against the single loaded document); mismatch returns
+  `invalid_state` with `error.context.kind="stale_revision"`,
+  `expected`, and `actual`, and writes nothing. Apply (no `--dry-run`) runs
+  one atomic project save and one watcher notification; if notification fails
+  the original bytes are restored best-effort. Result schema is
+  `ninocut.patch.result/v1` with `schema`, `project`, `session`,
+  `patch`, `patch_schema`, `applied`, `dry_run`, `valid`, `operations`,
+  `changed`, ordered `changes`, `changed_nodes`, `before`/`after`
+  revision+scene_hash+node counts, resulting `state` (name/fps/dimensions/
+  background/node/precomp/asset/timeline counts), `diagnostics`, and `limits`.
+  Re-applying an absolute-value patch is idempotent (`changed:false`, same
+  canonical revision). Honest limits: no three-way merge (operations conflict
+  instead of merging), no OS file lock (a concurrent writer between the final
+  revision re-check and the atomic rename is outside the guarantee; retry on
+  `stale_revision`), `--expected-revision` must be supplied separately for a
+  retry, and validation is structural/static (installed font/plugin availability,
+  render-time diagnostics, and media decode are not checked; missing fonts remain
+  valid fallback behavior as in `node update`).
 - `project state --node ID --element ELEMENT --state hover` forces a state;
   `--clear [--state S]` clears one or all states on the element.
   `project state --list [--node ID] [--element ID] [--state S]` lists forced
