@@ -814,6 +814,54 @@ JSON when absent):
   evaluate track matte semantics; use pixel rendering for byte-reference
   parity.
 
+### Semantic node tags (M37)
+
+Every scene node may carry optional static semantic tags and dotted
+relationship labels as an additive `Node.tags: Vec<String>` (default empty,
+omitted from serialized JSON when empty, so existing scenes serialize and
+hash unchanged):
+
+```pwsh
+ninocut node create --kind text --id title --content "Hello" --font-size 32 \
+  --tag title --tag hero --tag hero.product --session-id <ID> --json
+ninocut node update title --tag title --tag hero.product --session-id <ID> --json
+ninocut node update title --clear-tags --session-id <ID> --json
+ninocut node query --tag hero --session-id <ID> --json
+ninocut node query --tag-prefix hero --session-id <ID> --json
+```
+
+- **Syntax and bounds:** tags are canonical lowercase ASCII (at most 32
+tags per node, 1..=64 characters each): letters `a-z`, digits `0-9`, `_`,
+`-`, with `.` separating non-empty relationship segments (no leading,
+trailing, or consecutive `.`). Examples: `hero`, `title`, `primary`,
+`camera.primary`, `audio.voiceover`. Duplicate tags are rejected
+(`invalid_argument`). Scene JSON and schemas require already-canonical tags;
+CLI edit/query input is trimmed and ASCII-lowercased before validation.
+- **Editing:** `node create`/`node update` accept repeatable `--tag TAG`,
+which replaces the node's full tag list (repeat to set multiple);
+`--clear-tags` clears it and conflicts with `--tag`. Invalid values fail
+typed `invalid_argument` naming the node and ``tags[index]`` (count errors
+name field ``tags``) and no partial write occurs. `node import` validates the
+same way.
+- **Query semantics:** `node query --tag TAG` is exact-match (repeatable,
+AND across filters). `--tag-prefix PREFIX` matches any tag equal to `PREFIX`
+or beginning with `PREFIX.` (segment boundary; repeatable, AND); it does not
+match `PREFIX-suffix` or `PREFIXx`. For example `--tag hero` matches only
+`hero`, while `--tag-prefix hero` matches `hero`, `hero.product`, and
+`hero.cta`. Tag filters compose with all existing query filters with AND and
+return nodes in stable preorder; `filters.tags`/`filters.tag_prefixes` report
+the normalized filter values.
+- **Outputs and schema:** `node show`, `node list`, and `node query` include
+`tags` when non-empty (via full Node JSON); `node tree` and
+`project context` node list/detail include `tags` when non-empty. Scene,
+project, and checkpoint schemas accept the optional array additively with
+the same bounds/charset/unique rules; invalid tags in scene/project JSON fail
+load validation with the node id and `tags[index]` path.
+- **Limits:** tags are static metadata: they are not rendered, animated, or
+semantically resolved by the renderer/HTML exporter, and do not rename or
+create references to nodes/assets. Tags do participate in scene serialization
+and therefore the scene content hash when non-empty.
+
 ### Node effects
 
 `node effect add NODE --type <blur|shadow|color_adjust|glow> [fields]`
@@ -1096,16 +1144,21 @@ Limits and behavior:
 ### Other node commands
 
 - `node list` - deterministic pre-order with full node objects (masks,
-  track_matte, material gradients, path commands, effects, plugin effects).
+  track_matte, material gradients, path commands, effects, plugin effects,
+  tags).
 - `node query [--kind KIND] [--parent ID|--root] [--name-contains TEXT]
+  [--tag TAG]... [--tag-prefix PREFIX]...
   [--visible BOOL] [--animated BOOL] [--has-masks BOOL]
   [--has-track-matte BOOL] [--has-effects BOOL] [--frame N --fps RATE]` -
   deterministic preorder query list filtered by kind, parent/root, name
-  substring, effective visibility, animated channels/clips, masks, track
-  mattes, or effects (built-in `effects` or `plugin_effects`). With
+  substring, exact semantic `--tag` (AND), semantic relationship
+  `--tag-prefix` (matches `PREFIX` or `PREFIX.*`, AND), effective visibility,
+  animated channels/clips, masks, track mattes, or effects (built-in
+  `effects` or `plugin_effects`). With
   `--frame`/`--fps` results
   report sampled bounds/effective state at that frame; text nodes include
-  measured `text_metrics`. Adjustment-layer results include
+  measured `text_metrics`. Tagged results include `tags` (omitted when empty).
+  Adjustment-layer results include
   `adjustment: true` (omitted otherwise). Use this to plan edits instead of
   filtering `node list` manually.
 - `node import <FILE> [--parent ID] [--replace]` — import a JSON array or
@@ -1118,7 +1171,8 @@ Limits and behavior:
   field path (for example ``node `root` field `children[0]` ``) instead of
   only a raw serde line/column.
 - `node show ID [--frame N] [--fps RATE]` - full node (including
-  `masks`, `track_matte`, `effects`, and `plugin_effects`), top-level
+  `masks`, `track_matte`, `effects`, `plugin_effects`, and `tags` when
+  non-empty), top-level
   `masks`, `track_matte` (and `adjustment: true` when the node is an adjustment
   layer), bounds, effective values, and when a frame is given, sampled
   animation values at that frame.
@@ -1193,9 +1247,9 @@ linear `{r,g,b,a}`):
   Returns project metadata (schemas, fps, exact duration frames/seconds with
   `source: "timeline" | "animation" | "none"`), state/revision (scene hash,
   file size, session seq/project hash, checkpoint count/latest),
-  `scene` (bounded pre-order node list with id/kind/name/parent, static
-  visible/effective visibility, local/world/visible bounds, animated flag,
-  effect counts, roots, max depth, precomp summaries), `assets` (id, kind,
+  `scene` (bounded pre-order node list with id/kind/name/parent, tags when
+  non-empty, static visible/effective visibility, local/world/visible bounds,
+  animated flag, effect counts, roots, max depth, precomp summaries), `assets` (id, kind,
   relative path, exists/referenced, size, bounded SHA-256 up to
   `max_asset_hash_bytes`, decoded image dimensions/animation metadata when
   known, references, missing/unmapped assets, unused warnings), `fonts`

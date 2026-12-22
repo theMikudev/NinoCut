@@ -4,9 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ninocut_core::{AssetId, Color, ErrorCode, ErrorInfo, NodeId, PrecompId, Time, Transform, Vec2};
 use ninocut_scene::{
-    AnchorMode, CornerRadii, Effect, FontStyle, Gradient, GradientStop, ImageFit, Mask, MaskId,
-    MaskMode, MaskShape, Node, NodeKind, PathCommand, PathFillRule, PluginEffect, RadialShape,
-    Stroke, StrokeGradient, TextAlign, TextBoxSize, TrackMatte, TrackMatteMode,
+    normalize_tag, AnchorMode, CornerRadii, Effect, FontStyle, Gradient, GradientStop, ImageFit,
+    Mask, MaskId, MaskMode, MaskShape, Node, NodeKind, PathCommand, PathFillRule, PluginEffect,
+    RadialShape, Stroke, StrokeGradient, TextAlign, TextBoxSize, TrackMatte, TrackMatteMode,
+    MAX_TAGS_PER_NODE,
 };
 use serde_json::{json, Value};
 
@@ -167,6 +168,45 @@ fn parse_track_matte(value: &str) -> Result<TrackMatte, ErrorInfo> {
     Ok(TrackMatte::new(layer))
 }
 
+fn parse_node_tags(node: &NodeId, raw: &[String]) -> Result<Vec<String>, ErrorInfo> {
+    if raw.len() > MAX_TAGS_PER_NODE {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "invalid node `{node}` field `tags`: {} tags supplied; the maximum is {MAX_TAGS_PER_NODE}",
+                raw.len()
+            ),
+        ));
+    }
+    let mut tags = Vec::with_capacity(raw.len());
+    let mut seen = BTreeSet::new();
+    for (index, value) in raw.iter().enumerate() {
+        let tag = normalize_tag(value).map_err(|reason| {
+            ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("invalid node `{node}` field `tags[{index}]`: {reason}"),
+            )
+        })?;
+        if !seen.insert(tag.clone()) {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("invalid node `{node}` field `tags[{index}]`: duplicate tag `{tag}`"),
+            ));
+        }
+        tags.push(tag);
+    }
+    Ok(tags)
+}
+
+fn parse_query_tag_filter(field: &str, index: usize, value: &str) -> Result<String, ErrorInfo> {
+    normalize_tag(value).map_err(|reason| {
+        ErrorInfo::new(
+            ErrorCode::InvalidArgument,
+            format!("invalid query field `{field}[{index}]`: {reason}"),
+        )
+    })
+}
+
 fn parse_font_style(value: &str) -> Result<FontStyle, ErrorInfo> {
     match value.trim().to_ascii_lowercase().as_str() {
         "normal" => Ok(FontStyle::Normal),
@@ -288,6 +328,28 @@ fn validate_import_node_fields(value: &Value, index: usize) -> Result<(), ErrorI
                     json_type_name(parent)
                 ),
             ));
+        }
+    }
+    if let Some(tags) = object.get("tags") {
+        let Some(tags) = tags.as_array() else {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "invalid node import JSON: {label} field `tags` must be an array of strings, got {}",
+                    json_type_name(tags)
+                ),
+            ));
+        };
+        for (tag_index, tag) in tags.iter().enumerate() {
+            if !tag.is_string() {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "invalid node import JSON: {label} field `tags[{tag_index}]` must be a string, got {}",
+                        json_type_name(tag)
+                    ),
+                ));
+            }
         }
     }
     Ok(())
@@ -1600,6 +1662,10 @@ fn apply_node_edits(
         edit.adjustment.is_some() && kind != "group",
         "--adjustment only applies to group nodes",
     )?;
+    reject_flag(
+        edit.clear_tags && !edit.tags.is_empty(),
+        "--clear-tags conflicts with --tag",
+    )?;
 
     let precomp_flag = edit.precomp.is_some()
         || edit.time_offset.is_some()
@@ -1692,6 +1758,11 @@ fn apply_node_edits(
             "group nodes with children cannot become adjustment layers; reparent or delete children first",
         )?;
         node.adjustment = adjustment;
+    }
+    if edit.clear_tags {
+        node.tags.clear();
+    } else if !edit.tags.is_empty() {
+        node.tags = parse_node_tags(&node.id, &edit.tags)?;
     }
     if let Some(opacity) = edit.opacity {
         node.opacity = opacity;
@@ -2233,6 +2304,9 @@ fn node_summary(project: &ninocut_engine::Project, id: &NodeId) -> serde_json::V
     });
     if node.adjustment {
         value["adjustment"] = json!(true);
+    }
+    if !node.tags.is_empty() {
+        value["tags"] = json!(&node.tags);
     }
     if let NodeKind::Precomp { precomp, .. } = &node.kind {
         value["precomp"] = json!(precomp.to_string());
@@ -2901,6 +2975,8 @@ pub fn dispatch(
             parent,
             root,
             name_contains,
+            tags,
+            tag_prefixes,
             visible,
             animated,
             has_masks,
@@ -2931,6 +3007,16 @@ pub fn dispatch(
                 }
             }
             let name_filter = name_contains.as_deref().map(str::to_lowercase);
+            let tag_filters = tags
+                .iter()
+                .enumerate()
+                .map(|(index, value)| parse_query_tag_filter("tags", index, value))
+                .collect::<Result<Vec<_>, _>>()?;
+            let tag_prefix_filters = tag_prefixes
+                .iter()
+                .enumerate()
+                .map(|(index, value)| parse_query_tag_filter("tag_prefixes", index, value))
+                .collect::<Result<Vec<_>, _>>()?;
             let frame_info = resolve_node_frame(&project, frame, fps.as_deref())?;
             let renderer = crate::select_renderer("cpu")?;
             let mut results = Vec::new();
@@ -2955,6 +3041,22 @@ pub fn dispatch(
                     if !node.name.to_lowercase().contains(needle) {
                         continue;
                     }
+                }
+                if !tag_filters
+                    .iter()
+                    .all(|filter| node.tags.iter().any(|tag| tag == filter))
+                {
+                    continue;
+                }
+                if !tag_prefix_filters.iter().all(|prefix| {
+                    node.tags.iter().any(|tag| {
+                        tag == prefix
+                            || tag
+                                .strip_prefix(prefix.as_str())
+                                .is_some_and(|rest| rest.starts_with('.'))
+                    })
+                }) {
+                    continue;
                 }
                 if let Some(expected) = animated {
                     let is_animated = !project.scene.animations_for(&id).is_empty();
@@ -3019,6 +3121,9 @@ pub fn dispatch(
                 if evaluated.node.adjustment {
                     result["adjustment"] = json!(true);
                 }
+                if !evaluated.node.tags.is_empty() {
+                    result["tags"] = json!(&evaluated.node.tags);
+                }
                 results.push(result);
             }
             let count = results.len();
@@ -3030,6 +3135,8 @@ pub fn dispatch(
                 "parent": parent_filter.as_ref().map(ToString::to_string),
                 "root": root,
                 "name_contains": name_contains,
+                "tags": tag_filters,
+                "tag_prefixes": tag_prefix_filters,
                 "visible": visible,
                 "animated": animated,
                 "has_masks": has_masks,

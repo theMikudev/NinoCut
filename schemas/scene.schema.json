@@ -84,6 +84,30 @@
         "pattern": "\\.\\."
       }
     },
+    "semantic_tag": {
+      "description": "Canonical semantic node tag: lowercase ASCII letters, digits, '_' and '-' in non-empty dot-separated segments; 1..=64 characters. Scene documents store canonical lowercase tags; CLI edit/query input is trimmed and lowercased before validation.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9._-]+$",
+      "allOf": [
+        {
+          "not": {
+            "pattern": "^\\."
+          }
+        },
+        {
+          "not": {
+            "pattern": "\\.$"
+          }
+        },
+        {
+          "not": {
+            "pattern": "\\.\\."
+          }
+        }
+      ]
+    },
     "node_id": {
       "$ref": "#/$defs/identifier"
     },
@@ -676,6 +700,15 @@
             "anchor_mode": {
               "$ref": "#/$defs/anchor_mode"
             },
+            "tags": {
+              "type": "array",
+              "maxItems": 32,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/semantic_tag"
+              },
+              "description": "Optional canonical semantic tags and dotted relationship labels (lowercase ASCII letters, digits, '_' and '-' in non-empty dot-separated segments; 1..=64 characters each; at most 32 unique tags per node). Omitted from serialized JSON when empty."
+            },
             "adjustment": {
               "type": "boolean",
               "description": "When true on a childless group node, applies the node's effects, plugin effects, masks, opacity, and blend mode to lower siblings in the same composition scope."
@@ -761,6 +794,15 @@
             },
             "anchor_mode": {
               "$ref": "#/$defs/anchor_mode"
+            },
+            "tags": {
+              "type": "array",
+              "maxItems": 32,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/semantic_tag"
+              },
+              "description": "Optional canonical semantic tags and dotted relationship labels (lowercase ASCII letters, digits, '_' and '-' in non-empty dot-separated segments; 1..=64 characters each; at most 32 unique tags per node). Omitted from serialized JSON when empty."
             },
             "kind": {
               "const": "rect"
@@ -849,6 +891,15 @@
             "anchor_mode": {
               "$ref": "#/$defs/anchor_mode"
             },
+            "tags": {
+              "type": "array",
+              "maxItems": 32,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/semantic_tag"
+              },
+              "description": "Optional canonical semantic tags and dotted relationship labels (lowercase ASCII letters, digits, '_' and '-' in non-empty dot-separated segments; 1..=64 characters each; at most 32 unique tags per node). Omitted from serialized JSON when empty."
+            },
             "kind": {
               "const": "ellipse"
             },
@@ -934,6 +985,15 @@
             },
             "anchor_mode": {
               "$ref": "#/$defs/anchor_mode"
+            },
+            "tags": {
+              "type": "array",
+              "maxItems": 32,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/semantic_tag"
+              },
+              "description": "Optional canonical semantic tags and dotted relationship labels (lowercase ASCII letters, digits, '_' and '-' in non-empty dot-separated segments; 1..=64 characters each; at most 32 unique tags per node). Omitted from serialized JSON when empty."
             },
             "kind": {
               "const": "image"
@@ -1028,6 +1088,15 @@
             },
             "anchor_mode": {
               "$ref": "#/$defs/anchor_mode"
+            },
+            "tags": {
+              "type": "array",
+              "maxItems": 32,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/semantic_tag"
+              },
+              "description": "Optional canonical semantic tags and dotted relationship labels (lowercase ASCII letters, digits, '_' and '-' in non-empty dot-separated segments; 1..=64 characters each; at most 32 unique tags per node). Omitted from serialized JSON when empty."
             },
             "kind": {
               "const": "text"
@@ -1135,6 +1204,15 @@
             "anchor_mode": {
               "$ref": "#/$defs/anchor_mode"
             },
+            "tags": {
+              "type": "array",
+              "maxItems": 32,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/semantic_tag"
+              },
+              "description": "Optional canonical semantic tags and dotted relationship labels (lowercase ASCII letters, digits, '_' and '-' in non-empty dot-separated segments; 1..=64 characters each; at most 32 unique tags per node). Omitted from serialized JSON when empty."
+            },
             "kind": {
               "const": "video"
             },
@@ -1240,6 +1318,15 @@
             "anchor_mode": {
               "$ref": "#/$defs/anchor_mode"
             },
+            "tags": {
+              "type": "array",
+              "maxItems": 32,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/semantic_tag"
+              },
+              "description": "Optional canonical semantic tags and dotted relationship labels (lowercase ASCII letters, digits, '_' and '-' in non-empty dot-separated segments; 1..=64 characters each; at most 32 unique tags per node). Omitted from serialized JSON when empty."
+            },
             "kind": {
               "const": "html"
             },
@@ -1327,6 +1414,15 @@
             "anchor_mode": {
               "$ref": "#/$defs/anchor_mode"
             },
+            "tags": {
+              "type": "array",
+              "maxItems": 32,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/semantic_tag"
+              },
+              "description": "Optional canonical semantic tags and dotted relationship labels (lowercase ASCII letters, digits, '_' and '-' in non-empty dot-separated segments; 1..=64 characters each; at most 32 unique tags per node). Omitted from serialized JSON when empty."
+            },
             "kind": {
               "const": "mesh3d"
             },
@@ -1376,6 +1472,15 @@
             },
             "anchor_mode": {
               "$ref": "#/$defs/anchor_mode"
+            },
+            "tags": {
+              "type": "array",
+              "maxItems": 32,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/semantic_tag"
+              },
+              "description": "Optional canonical semantic tags and dotted relationship labels (lowercase ASCII letters, digits, '_' and '-' in non-empty dot-separated segments; 1..=64 characters each; at most 32 unique tags per node). Omitted from serialized JSON when empty."
             },
             "kind": { "const": "path" },
             "commands": {
@@ -1462,6 +1567,15 @@
             },
             "anchor_mode": {
               "$ref": "#/$defs/anchor_mode"
+            },
+            "tags": {
+              "type": "array",
+              "maxItems": 32,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/semantic_tag"
+              },
+              "description": "Optional canonical semantic tags and dotted relationship labels (lowercase ASCII letters, digits, '_' and '-' in non-empty dot-separated segments; 1..=64 characters each; at most 32 unique tags per node). Omitted from serialized JSON when empty."
             },
             "kind": {
               "const": "precomp"

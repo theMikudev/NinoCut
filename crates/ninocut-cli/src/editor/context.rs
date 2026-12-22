@@ -255,6 +255,9 @@ fn node_overview(scene: &Scene, id: &NodeId) -> Result<Value, ErrorInfo> {
     if node.adjustment {
         value["adjustment"] = json!(true);
     }
+    if !node.tags.is_empty() {
+        value["tags"] = json!(&node.tags);
+    }
     if let Some(asset) = node.kind.asset() {
         value["asset"] = json!(asset.to_string());
     }

@@ -1040,6 +1040,10 @@ pub struct Node {
     /// content of its own. Omitted from JSON when false.
     #[serde(default, skip_serializing_if = "is_false")]
     pub adjustment: bool,
+    /// Optional canonical semantic tags and dotted relationship labels;
+    /// omitted from JSON when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     #[serde(flatten)]
     pub kind: NodeKind,
 }
@@ -1075,6 +1079,7 @@ impl Node {
             track_matte: None,
             anchor_mode: AnchorMode::Legacy,
             adjustment: false,
+            tags: Vec::new(),
             kind,
         }
     }
@@ -1149,6 +1154,29 @@ impl Node {
                 return Err(SceneError::InvalidNode {
                     id: self.id.clone(),
                     reason: "adjustment layers may not have children".to_owned(),
+                });
+            }
+        }
+        if self.tags.len() > crate::tags::MAX_TAGS_PER_NODE {
+            return Err(SceneError::InvalidNode {
+                id: self.id.clone(),
+                reason: format!(
+                    "tags has {} entries; the maximum is {}",
+                    self.tags.len(),
+                    crate::tags::MAX_TAGS_PER_NODE
+                ),
+            });
+        }
+        let mut tag_set = std::collections::BTreeSet::new();
+        for (index, tag) in self.tags.iter().enumerate() {
+            crate::tags::validate_tag(tag).map_err(|reason| SceneError::InvalidNode {
+                id: self.id.clone(),
+                reason: format!("tags[{index}]: {reason}"),
+            })?;
+            if !tag_set.insert(tag.as_str()) {
+                return Err(SceneError::InvalidNode {
+                    id: self.id.clone(),
+                    reason: format!("tags[{index}]: duplicate tag `{tag}`"),
                 });
             }
         }
@@ -1837,5 +1865,82 @@ mod tests {
             with_child.validate(),
             Err(SceneError::InvalidNode { .. })
         ));
+    }
+
+    #[test]
+    fn tags_default_omit_and_round_trip() {
+        let mut plain = Node::rect(NodeId::new("plain").unwrap(), Vec2::new(10.0, 10.0));
+        assert!(plain.tags.is_empty());
+        let plain_value = serde_json::to_value(&plain).unwrap();
+        assert!(plain_value.get("tags").is_none());
+        let back: Node = serde_json::from_value(plain_value).unwrap();
+        assert_eq!(back, plain);
+
+        plain.tags = vec![
+            "hero".to_owned(),
+            "camera.primary".to_owned(),
+            "audio.voiceover".to_owned(),
+        ];
+        let value = serde_json::to_value(&plain).unwrap();
+        assert_eq!(
+            value["tags"],
+            serde_json::json!(["hero", "camera.primary", "audio.voiceover"])
+        );
+        let back: Node = serde_json::from_value(value).unwrap();
+        assert_eq!(back, plain);
+        plain.validate().unwrap();
+
+        // Explicit empty tags deserialize as default and serialize omitted.
+        let legacy: Node = serde_json::from_value(serde_json::json!({
+            "id": "legacy",
+            "children": [],
+            "kind": "group",
+            "tags": []
+        }))
+        .unwrap();
+        assert!(legacy.tags.is_empty());
+        assert!(serde_json::to_value(&legacy).unwrap().get("tags").is_none());
+    }
+
+    #[test]
+    fn tags_validation_rejects_invalid_values_with_field_paths() {
+        let mut node = Node::rect(NodeId::new("tagged").unwrap(), Vec2::new(10.0, 10.0));
+        for invalid in [
+            "",
+            "Hero",
+            "hero product",
+            "héro",
+            ".hero",
+            "hero.",
+            "hero..primary",
+            "hero/primary",
+        ] {
+            node.tags = vec![invalid.to_owned()];
+            let error = node.validate().unwrap_err();
+            let message = error.to_string();
+            assert!(
+                message.contains("invalid node 'tagged': tags[0]:"),
+                "{invalid:?}: {message}"
+            );
+        }
+
+        node.tags = vec!["hero".to_owned(), "hero".to_owned()];
+        let duplicate = node.validate().unwrap_err().to_string();
+        assert!(duplicate.contains("tags[1]: duplicate tag `hero`"), "{duplicate}");
+
+        let mut too_many = node.clone();
+        too_many.tags = (0..=crate::tags::MAX_TAGS_PER_NODE)
+            .map(|index| format!("tag{index}"))
+            .collect();
+        let count_error = too_many.validate().unwrap_err().to_string();
+        assert!(count_error.contains("tags has 33 entries"), "{count_error}");
+
+        let mut too_long = node;
+        too_long.tags = vec!["a".repeat(crate::tags::MAX_TAG_LENGTH + 1)];
+        let length_error = too_long.validate().unwrap_err().to_string();
+        assert!(
+            length_error.contains("tags[0]: tag is 65 characters long"),
+            "{length_error}"
+        );
     }
 }

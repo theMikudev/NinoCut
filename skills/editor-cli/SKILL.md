@@ -481,7 +481,8 @@ other inapplicable kinds name their own kind in the error.
 Common fields: `--name`, `--position x,y[,z]`, `--rotation x,y[,z]`
 (degrees), `--scale x,y[,z]`, `--anchor x,y`, `--anchor-mode legacy|pivot`,
 `--visible BOOL`, `--opacity 0..1`, `--blend-mode
-normal|multiply|screen|add|overlay`. Other commands: `node list`, `node show`,
+normal|multiply|screen|add|overlay`, `--tag TAG` (repeatable; replaces the
+node's tags), `--clear-tags`. Other commands: `node list`, `node show`,
 `node bounds`, `node tree [--node ID]`, `node delete ID`, `node duplicate ID
 --new-id NEW_ID`, `node reparent ID --parent P [--to-root] [--index N]`,
 `node reorder ID --index N`. For reparent, `N` is the final zero-based
@@ -604,6 +605,22 @@ GPU both render mattes natively without fallback. `node show`/`node bounds`
 expose `track_matte`, `node query` adds `--has-track-matte BOOL` and returns
 `has_track_matte` + `track_matte`; dirty bounds union target+matte
 transitively. HTML exports do not evaluate track matte semantics.
+
+Semantic node tags (M37): `node create`/`node update` accept repeatable
+`--tag TAG` (replaces the full tag list; repeat for multiple tags) and
+`--clear-tags` (conflicts with `--tag`). Tags are canonical lowercase ASCII
+segments `a-z0-9_-` joined by single `.` relationship separators (no empty
+segments), max 32 tags per node and 64 characters each; CLI input is trimmed
+and ASCII-lowercased, duplicates/invalid values fail typed `invalid_argument`
+naming the node and `tags[index]`, and scene JSON/schema require canonical
+tags (omitted when empty; old scenes unchanged). `node query --tag TAG` is
+exact-match and `--tag-prefix PREFIX` matches `PREFIX` or `PREFIX.*`
+(segment boundary), both repeatable with AND semantics composing with all
+existing filters in stable preorder; `filters.tags`/`filters.tag_prefixes`
+report normalized filters. `node show`/`list`/`tree`/`query` and
+`project context` node list/detail expose `tags` when non-empty. Tags are
+static metadata: not rendered/animated/resolved, no implicit renaming or
+references; non-empty tags participate in the scene content hash.
 
 Effects (`node effect add NODE --type ...`; `update --index N`; `remove
 --index N`; `list`): all four supported types are `blur --radius PX`
@@ -831,11 +848,14 @@ ninocut node query --parent root --name-contains card --has-masks true --has-eff
   ``node `root` field `children[0]` must be a node id string, got null``
   instead of only a raw serde line/column.
 - `node query [--kind KIND] [--parent ID|--root] [--name-contains TEXT]
+  [--tag TAG]... [--tag-prefix PREFIX]...
   [--visible BOOL] [--animated BOOL] [--has-masks BOOL]
   [--has-track-matte BOOL] [--has-effects BOOL] [--frame N --fps RATE]`
   returns a deterministic preorder list of matching nodes with bounds,
-  effective state, `has_track_matte`/`track_matte`, and `text_metrics` for
-  text nodes. `--frame`/`--fps` sample animated state; default is the
+  effective state, `has_track_matte`/`track_matte`, `tags` when non-empty, and
+  `text_metrics` for text nodes. `--tag` is exact match; `--tag-prefix`
+  matches `PREFIX` or `PREFIX.*`; repeated tag filters AND together and with
+  all other filters. `--frame`/`--fps` sample animated state; default is the
   static/project evaluation.
 
 ### Anchor vs pivot: use `--anchor-mode pivot` for predictable transforms

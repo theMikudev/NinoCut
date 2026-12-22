@@ -1022,6 +1022,106 @@ fn m34_adjustment_layer_documents_validate_and_round_trip() {
 }
 
 #[test]
+fn m37_semantic_node_tag_documents_validate_and_round_trip() {
+    let mut scene = Scene::new(32.0, 16.0, Color::BLACK).expect("scene");
+    let mut hero = Node::rect(node_id("hero"), Vec2::new(32.0, 16.0));
+    hero.tags = vec![
+        "hero".to_owned(),
+        "camera.primary".to_owned(),
+        "audio.voiceover".to_owned(),
+    ];
+    scene.add_node(hero).expect("hero");
+    let json = scene.to_json().expect("scene JSON");
+    let document: Value = serde_json::from_str(&json).expect("scene value");
+    assert_eq!(
+        document["nodes"]["hero"]["tags"],
+        json!(["hero", "camera.primary", "audio.voiceover"])
+    );
+    validate("scene", &document);
+    assert_eq!(Scene::from_json(&json).expect("round trip"), scene);
+
+    // Every node kind schema variant accepts the optional tags array.
+    let mut all_kinds: Value = serde_json::from_str(
+        &fixture_scene().to_json().expect("fixture scene JSON"),
+    )
+    .expect("fixture scene value");
+    for node in all_kinds["nodes"]
+        .as_object_mut()
+        .expect("nodes map")
+        .values_mut()
+    {
+        node["tags"] = json!(["hero", "camera.primary"]);
+    }
+    validate("scene", &all_kinds);
+
+    // Project documents and checkpoint snapshots carry tags through the nested
+    // scene schema.
+    let mut project = Project::new("Tags", 32.0, 16.0).expect("project");
+    project.scene = scene.clone();
+    let project_document = serde_json::to_value(&project).expect("project value");
+    assert_eq!(
+        project_document["scene"]["nodes"]["hero"]["tags"],
+        json!(["hero", "camera.primary", "audio.voiceover"])
+    );
+    validate("project", &project_document);
+    let snapshot = scene.snapshot().expect("snapshot");
+    let checkpoint = json!({
+        "schema": schema_for("checkpoint").expect("checkpoint schema").id,
+        "id": "checkpoint-tags",
+        "label": "tags",
+        "created": 1_766_000_000u64,
+        "snapshot": serde_json::to_value(&snapshot).expect("snapshot value"),
+    });
+    validate("checkpoint", &checkpoint);
+
+    // Empty tags are omitted from serialization but explicit [] remains valid.
+    let plain = Node::rect(node_id("plain"), Vec2::new(8.0, 8.0));
+    assert!(serde_json::to_value(&plain)
+        .expect("plain node")
+        .get("tags")
+        .is_none());
+    let mut empty_tags = document.clone();
+    empty_tags["nodes"]["hero"]["tags"] = json!([]);
+    validate("scene", &empty_tags);
+
+    // Boundary values are accepted.
+    let mut boundaries = document.clone();
+    boundaries["nodes"]["hero"]["tags"] = json!((0..32)
+        .map(|index| format!("tag{index}"))
+        .collect::<Vec<_>>());
+    validate("scene", &boundaries);
+    boundaries["nodes"]["hero"]["tags"] = json!(["a".repeat(64)]);
+    validate("scene", &boundaries);
+
+    // Invalid tags, duplicates, and bounds are rejected by the schema.
+    let invalid_values = vec![
+        ("empty", json!([""])),
+        ("uppercase", json!(["Hero"])),
+        ("space", json!(["hero product"])),
+        ("unicode", json!(["héro"])),
+        ("leading_dot", json!([".hero"])),
+        ("trailing_dot", json!(["hero."])),
+        ("double_dot", json!(["hero..primary"])),
+        ("disallowed", json!(["hero/primary"])),
+        ("duplicate", json!(["hero", "hero"])),
+        ("too_long", json!(["a".repeat(65)])),
+        ("too_many", json!((0..33)
+            .map(|index| format!("tag{index}"))
+            .collect::<Vec<_>>())),
+        ("not_array", json!("hero")),
+        ("non_string", json!([1])),
+    ];
+    for (label, value) in invalid_values {
+        let mut bad = document.clone();
+        bad["nodes"]["hero"]["tags"] = value;
+        assert!(
+            validate_document("scene", &bad).is_err(),
+            "scene schema must reject invalid tags: {label}"
+        );
+    }
+}
+
+#[test]
 fn m23_invalid_scene_and_animation_fields_are_rejected() {
     let document: Value = serde_json::from_str(
         &fixture_scene().to_json().expect("scene JSON"),

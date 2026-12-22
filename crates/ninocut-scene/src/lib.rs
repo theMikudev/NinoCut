@@ -17,6 +17,7 @@ mod path;
 mod precomp;
 mod scene;
 mod snapshot;
+mod tags;
 mod track_matte;
 pub(crate) mod unique_map;
 mod validate;
@@ -45,4 +46,5 @@ pub use precomp::{
 };
 pub use scene::{Metadata, Scene, SCENE_SCHEMA};
 pub use snapshot::{SceneSnapshot, SNAPSHOT_SCHEMA};
+pub use tags::{normalize_tag, validate_tag, MAX_TAGS_PER_NODE, MAX_TAG_LENGTH};
 pub use track_matte::{TrackMatte, TrackMatteMode};

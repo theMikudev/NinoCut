@@ -1527,6 +1527,7 @@ mod tests {
         assert!(!serialized.contains("fill_gradient"));
         assert!(!serialized.contains("stroke_gradient"));
         assert!(!serialized.contains("anchor_mode"));
+        assert!(!serialized.contains("\"tags\""));
         assert!(!serialized.contains("future"));
         let back = Scene::from_json(&serialized).unwrap();
         assert_eq!(back, scene);
@@ -1539,6 +1540,50 @@ mod tests {
         with_unknown["future_top_level"] = json!({"kept_in_source_only": true});
         let loaded = Scene::from_json(&with_unknown.to_string()).unwrap();
         assert_eq!(loaded, scene);
+    }
+
+    #[test]
+    fn semantic_tags_round_trip_deterministically_and_reject_invalid_load() {
+        let untagged = tree_scene();
+        let untagged_json = untagged.to_json().unwrap();
+        assert!(!untagged_json.contains("\"tags\""));
+        let untagged_hash = untagged.content_hash_hex().unwrap();
+        let untagged_round_trip = Scene::from_json(&untagged_json).unwrap();
+        assert_eq!(untagged_round_trip.content_hash_hex().unwrap(), untagged_hash);
+
+        let mut tagged = untagged.clone();
+        tagged
+            .update_node(&id("rect"), |node| {
+                node.tags = vec![
+                    "hero".to_owned(),
+                    "camera.primary".to_owned(),
+                    "audio.voiceover".to_owned(),
+                ];
+                Ok(())
+            })
+            .unwrap();
+        let tagged_json = tagged.to_json().unwrap();
+        let document: serde_json::Value = serde_json::from_str(&tagged_json).unwrap();
+        assert_eq!(
+            document["nodes"]["rect"]["tags"],
+            json!(["hero", "camera.primary", "audio.voiceover"])
+        );
+        assert!(document["nodes"]["root"].get("tags").is_none());
+        let tagged_round_trip = Scene::from_json(&tagged_json).unwrap();
+        assert_eq!(tagged_round_trip, tagged);
+        assert_eq!(tagged_round_trip.to_json().unwrap(), tagged_json);
+        assert_ne!(tagged.content_hash_hex().unwrap(), untagged_hash);
+
+        let mut bad = document.clone();
+        bad["nodes"]["rect"]["tags"] = json!(["Hero"]);
+        let error = Scene::from_json(&bad.to_string()).unwrap_err();
+        assert!(matches!(error, SceneError::InvalidNode { .. }));
+        assert!(error.to_string().contains("tags[0]"));
+
+        let mut duplicate = document;
+        duplicate["nodes"]["rect"]["tags"] = json!(["hero", "hero"]);
+        let error = Scene::from_json(&duplicate.to_string()).unwrap_err();
+        assert!(error.to_string().contains("tags[1]: duplicate tag"));
     }
 
     #[test]

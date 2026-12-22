@@ -50,6 +50,16 @@ pub struct NodeEditArgs {
     #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "true")]
     pub adjustment: Option<bool>,
 
+    /// Semantic node tag (repeatable; replaces existing tags). Input is trimmed
+    /// and lowercased; use lowercase letters/digits, '_', '-', and single '.'
+    /// relationship separators (at most 32 tags, 64 characters each).
+    #[arg(long = "tag", value_name = "TAG")]
+    pub tags: Vec<String>,
+
+    /// Remove all semantic tags from the node (conflicts with --tag).
+    #[arg(long)]
+    pub clear_tags: bool,
+
     /// Node opacity within 0..=1.
     #[arg(long, value_name = "OPACITY", allow_hyphen_values = true)]
     pub opacity: Option<f32>,
@@ -322,6 +332,8 @@ impl NodeEditArgs {
             || self.anchor_mode.is_some()
             || self.visible.is_some()
             || self.adjustment.is_some()
+            || !self.tags.is_empty()
+            || self.clear_tags
             || self.opacity.is_some()
             || self.blend_mode.is_some()
             || self.track_matte.is_some()
@@ -530,6 +542,13 @@ pub enum NodeCommand {
         /// Case-insensitive substring matched against node names.
         #[arg(long, value_name = "TEXT")]
         name_contains: Option<String>,
+        /// Exact semantic tag filter (repeatable; AND semantics; exact match).
+        #[arg(long = "tag", value_name = "TAG")]
+        tags: Vec<String>,
+        /// Semantic relationship prefix filter: matches PREFIX or PREFIX.* tags
+        /// (repeatable; AND semantics).
+        #[arg(long = "tag-prefix", value_name = "PREFIX")]
+        tag_prefixes: Vec<String>,
         /// Filter by effective visibility (evaluated at --frame when given).
         #[arg(long, value_name = "BOOL")]
         visible: Option<bool>,
