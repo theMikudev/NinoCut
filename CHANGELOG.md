@@ -37,6 +37,13 @@ may contain breaking changes.
 
 ### Fixed
 
+- **AI command providers with early-exiting commands (issue #29):** command
+  provider stdin is now written on a scoped thread concurrently with
+  stdout/stderr draining, and `BrokenPipe` from commands that exit before
+  reading stdin (such as Windows `cmd /C echo`) is tolerated; non-broken write
+  errors still fail typed. Adds a 2 MiB large-stdin Windows regression test.
+  Branch CI 50944625340 Linux+Windows green.
+
 - **Rotation-aware image/video clipping (issue #21 follow-up):** image nodes with
   fit `cover`/`contain`/`none` and zero corner radii and all video nodes now
   clip in node-local space with the exact SDF clip path (CPU + WGSL GPU parity)
