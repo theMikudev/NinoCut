@@ -1768,6 +1768,20 @@ Collected feature ideas (2026-12-22), in priority order from the idea list:
   effect/mask reach, 5% frame relative safe area for visible text/`logo`-tagged
   nodes. Existing inspect output unchanged without `--feedback`; docs/skills/
   schema/capabilities/tests updated.
+- **M37 security/robustness hardening (branch CI 51134034605):** doctor
+  `--apply-safe` re-checks project raw SHA-256 before save (typed
+  `invalid_state`/`stale_revision`), verifies post-save bytes/re-analysis,
+  and rolls back only if the file still equals written bytes via unique
+  `create_new` temp files; patch exact-byte rollback (no appended newline),
+  external-edit preservation, honest rollback/notify errors, readback verify,
+  and no-op applies (`changed:false`) no longer rewrite/notify; asset and
+  `--project` symlink escapes rejected with typed/context rejection codes
+  without probing outside targets; context limits enforced everywhere with
+  512 MiB aggregate/64 MiB per-file asset-hash budget + canonical-path dedupe,
+  checkpoint scan capped 500 files/16 MiB each/128 MiB total, metadata capped
+  64 entries/4096 bytes, list caps with truncation flags; project JSON reads
+  capped 64 MiB for context/doctor/patch. Docs/skills/tests updated.
+
 - **P1 Project Memory / Agent Instructions:** per-project `.ninocut/agent.json`
   (style, target, resolution, fps, rules, preferred plugins) plus context/
   history so project guidance survives sessions and agent handoffs.

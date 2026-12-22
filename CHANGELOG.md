@@ -92,6 +92,20 @@ may contain breaking changes.
 
 ### Fixed
 
+- **M37 security/robustness hardening (branch CI 51134034605):** doctor
+  `--apply-safe` now verifies raw project SHA-256 before save (typed
+  stale_revision), verifies post-save bytes/re-analysis, preserves external
+  edits during rollback, surfaces rollback/notify failures, and uses unique
+  `create_new` temp files. Patch rollback restores exact original bytes,
+  skips rollback on external edits, reports failures, verifies readback, and
+  no-op applies no longer rewrite/notify when `changed:false`. Asset and
+  `--project` symlink escapes are rejected without probing outside targets.
+  Context enforces documented list caps, a 512 MiB aggregate asset-hash budget
+  (64 MiB per file, canonical-path dedupe), bounded checkpoint scans (500
+  files/16 MiB each/128 MiB total), bounded metadata (64 entries/4096 bytes),
+  and 64 MiB project JSON reads for context/doctor/patch. Docs/skills/tests
+  updated.
+
 - **AI command providers with early-exiting commands (issue #29):** command
   provider stdin is now written on a scoped thread concurrently with
   stdout/stderr draining, and `BrokenPipe` from commands that exit before
