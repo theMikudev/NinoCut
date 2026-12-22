@@ -1401,6 +1401,15 @@ pub enum ProjectCommand {
         project: ProjectArg,
     },
 
+    /// Diagnose project issues and optionally apply safe, output-preserving repairs.
+    Doctor {
+        /// Apply only safe, non-destructive, output-preserving repairs atomically.
+        #[arg(long)]
+        apply_safe: bool,
+        #[command(flatten)]
+        project: ProjectArg,
+    },
+
     /// Validate a project and emit machine-readable diagnostics.
     Validate {
         #[command(flatten)]
@@ -1439,6 +1448,7 @@ impl ProjectCommand {
             Self::State { .. } => "project.state",
             Self::Info { .. } => "project.info",
             Self::Context { .. } => "project.context",
+            Self::Doctor { .. } => "project.doctor",
             Self::Update { .. } => "project.update",
             Self::Validate { .. } => "project.validate",
             Self::Save { .. } => "project.save",

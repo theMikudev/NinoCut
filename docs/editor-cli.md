@@ -122,7 +122,9 @@ ninocut status --json
 ```
 
 - Every capability entry (generated from clap) includes canonical path
-  (`command`), summary, `implemented`, `requires_session`, `mutating`, and
+  (`command`), summary, `implemented`, `requires_session`, `mutating`,
+  optional `mutating_flags` (only on conditionally mutating commands such as
+  `project.doctor`, whose `--apply-safe` flag is the sole mutating flag), and
   `flags` metadata for every argument: `name`, `long`, `short`, `value_name`,
   `takes_value`, `required`, `positional`, `global`, `default`,
   `possible_values`, `help`, and `aliases` (including visible and hidden
@@ -1214,6 +1216,54 @@ linear `{r,g,b,a}`):
   Diagnostics are static validation/preflight only (still images/models are
   decoded for validation; video/audio media are not decoded); render-time
   warnings and effects require rendering/inspection.
+- `project doctor [--project FILE] [--apply-safe]` — static project
+  doctor (`schema: "ninocut.project.doctor/v1"`, read-only unless
+  `--apply-safe` is passed). Returns `mode` (`read_only` | `apply_safe`),
+  `project`, `session`, `name`, `state` (`scene_hash`, `project_sha256`,
+  `file_size_bytes`, `changed`), `summary` (`errors`, `warnings`, `infos`,
+  `total`, `returned`, `truncated`, `safe_fixes_available`,
+  `safe_fixes_applied`, `changed`), bounded deterministic `issues`, available
+  `safe_fixes`, `applied_fixes`, and `limits`. Each issue carries `code`,
+  `severity` (`error` | `warning` | `info`), `message`, `suggested_action`,
+  `safe_fix` (boolean), and optional stable target id fields (`node`, `asset`,
+  `precomp`, `font`, `plugin`, `track`, `clip`, `path`, `session`). Issues are
+  sorted deterministically by severity/code/targets/message and deduplicated;
+  lists stop at `limits.max_list_items` (500) while summary counts cover all
+  issues. Reuses the shared static diagnostics from `project validate`/
+  `project context` (missing/unmapped assets, missing asset files/unsafe
+  paths/unsupported extensions/invalid static content, shared paths, unused
+  assets, missing fonts, font status, plugin registry/missing/disabled/
+  unsupported media/invalid params, checkpoint scan failures) and adds
+  scene/timeline validation issue codes (for example `missing_node`,
+  `missing_parent`, `cycle`, `track_matte_missing`, `missing_precomp`,
+  `precomp_cycle`, `invalid_timeline`, `overlapping_clips`,
+  `clip_out_of_bounds`, `invalid_html_states`), empty/invalid timeline
+  checks (`timeline_empty`, `timeline_track_empty`, `timeline_zero_duration`,
+  `timeline_clip_asset_kind_mismatch`, `timeline_frame_rate_mismatch`),
+  precomp checks (`unused_precomp`, `empty_precomp`), session/state
+  consistency (`session_project_file_mismatch`, `session_project_missing`,
+  `session_open_project_differs`), and `project_json_not_canonical`. Missing
+  projects return typed `not_found`; malformed JSON/deserialization and wrong
+  schema return typed `invalid_argument`; session errors follow existing
+  conventions. `--apply-safe` applies only two clearly safe, deterministic,
+  output-preserving, non-destructive repairs through the existing atomic
+  project save/session notification path: canonical project JSON formatting
+  when the raw document is semantically identical to canonical serialization,
+  and normalization of safe relative asset paths (`./` segments or repeated
+  `/`) to the same project-relative path. It validates before/after saving,
+  rolls back on save/verification failure, is idempotent, and writes nothing
+  (including session state) when no safe fix applies or for read-only runs.
+  Destructive or behavior-changing changes — deleting/removing unused assets
+  or precomps, installing fonts/plugins, editing node/timeline/content, or
+  changing visual behavior — are never applied automatically and appear only
+  as `suggested_action`; invalid projects fail `--apply-safe` typed without
+  writes. Static doctor limits: it is not a render or inspect replacement and
+  does not check render-time warnings/GPU fallback, frame visual quality or
+  overlap/text overflow, video/audio codec decode, full image/model geometry,
+  glyph coverage/text layout, HTML/CSS compile diagnostics or DOM element-level
+  forced-state reference existence, plugin WASM runtime behavior, unused
+  installed global plugins/environment hygiene, or git/backup history. Lists
+  in `limits.not_checked` mirror these boundaries.
 - `project update` — `--name`, `--fps RATE`, `--width`, `--height`,
   `--background #hex`, `--metadata JSON` or `--metadata-file FILE`
   (session-contained; replaces scene metadata with a JSON object), or

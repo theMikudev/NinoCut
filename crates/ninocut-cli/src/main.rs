@@ -586,6 +586,8 @@ struct Capability {
     implemented: bool,
     requires_session: bool,
     mutating: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    mutating_flags: Vec<String>,
     flags: Vec<CapabilityArg>,
 }
 
@@ -829,6 +831,7 @@ fn capabilities() -> Vec<Capability> {
         "project.close",
         "project.info",
         "project.context",
+        "project.doctor",
         "project.update",
         "project.validate",
         "project.save",
@@ -955,10 +958,16 @@ fn capabilities() -> Vec<Capability> {
                     flags.push(global.clone());
                 }
             }
+            let mutating_flags = if path == "project.doctor" {
+                vec!["apply-safe".to_owned()]
+            } else {
+                Vec::new()
+            };
             capabilities.push(Capability {
                 implemented: IMPLEMENTED.contains(&path.as_str()),
                 requires_session: capability_path_requires_session(&path),
                 mutating: capability_path_is_mutating(&path),
+                mutating_flags,
                 flags,
                 command: path.clone(),
                 summary: subcommand
@@ -997,6 +1006,7 @@ fn capabilities() -> Vec<Capability> {
         implemented: true,
         requires_session: false,
         mutating: true,
+        mutating_flags: Vec::new(),
         flags: root_flags,
         command: "get-skills".to_string(),
         summary: "Write bundled agent skills into --dir and exit".to_string(),
@@ -8061,6 +8071,9 @@ fn dispatch_project(
         }
         ProjectCommand::Context { node, project } => {
             editor::context::context(node, project, session_id, output)
+        }
+        ProjectCommand::Doctor { apply_safe, project } => {
+            editor::doctor::doctor(apply_safe, project, session_id, output)
         }
         ProjectCommand::Update { edit, project } => {
             editor::project::update(edit, project, session_id, output)

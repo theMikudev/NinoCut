@@ -630,7 +630,7 @@ fn parse_font_families(raw: &str) -> Vec<String> {
     entries
 }
 
-fn collect_fonts(project: &Project, diagnostics: &mut Vec<Value>) -> FontReport {
+pub(crate) fn collect_fonts(project: &Project, diagnostics: &mut Vec<Value>) -> FontReport {
     let loaded = crate::load_fonts_result();
     let (book, status) = match loaded {
         Ok((book, status)) => {
@@ -793,7 +793,7 @@ struct PluginReport {
     used: Vec<Value>,
 }
 
-fn collect_plugins(project: &Project, diagnostics: &mut Vec<Value>) -> PluginReport {
+pub(crate) fn collect_plugins(project: &Project, diagnostics: &mut Vec<Value>) -> PluginReport {
     let mut raw_uses: Vec<RawPluginUse<'_>> = Vec::new();
     for id in project.scene.preorder() {
         let Some(node) = project.scene.node(&id) else {
@@ -1436,6 +1436,23 @@ fn diagnostic_matches_node(
         }
     }
     false
+}
+
+/// Shared read-only static diagnostics used by project context and project
+/// doctor: the same asset diagnostics as `project validate` plus font,
+/// plugin, and checkpoint preflight findings. Purely read-only.
+pub(crate) fn shared_static_diagnostics(
+    project: &Project,
+    project_file: &Path,
+) -> Vec<Value> {
+    let (mut diagnostics, _assets) = static_project_diagnostics(project, project_file);
+    let _fonts = collect_fonts(project, &mut diagnostics);
+    let _plugins = collect_plugins(project, &mut diagnostics);
+    let (_checkpoints, checkpoint_diagnostic) = checkpoint_summary(project_file);
+    if let Some(entry) = checkpoint_diagnostic {
+        diagnostics.push(entry);
+    }
+    diagnostics
 }
 
 fn diagnostics_section(items: &[Value]) -> Value {

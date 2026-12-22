@@ -5,6 +5,7 @@ pub mod asset;
 pub mod audio;
 pub mod common;
 pub mod context;
+pub mod doctor;
 pub mod node;
 pub mod precomp;
 pub mod project;

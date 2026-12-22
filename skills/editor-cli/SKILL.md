@@ -1953,8 +1953,9 @@ WebP outputs are silent.
 - `project create NAME`, `project open FILE`, `project close`, `project info`,
   `project context [--node ID]`, `project update` (`--name`, `--fps`,
   `--width`, `--height`, `--background`, `--metadata`/`--metadata-file`/
-  `--clear-metadata`), `project validate`, `project save`, `project state`
-  (forced HTML states), `project materialize-html`, `project import-otio FILE`.
+  `--clear-metadata`), `project validate`, `project doctor [--apply-safe]`,
+  `project save`, `project state` (forced HTML states),
+  `project materialize-html`, `project import-otio FILE`.
   Start with `project context --session-id <ID> --json` to gather read-only
   context instead of many list/show calls: schema
   `ninocut.project.context/v1`, metadata/duration/state, scene/composition
@@ -1968,6 +1969,22 @@ WebP outputs are silent.
   unknown node IDs are typed `not_found`. Output is deterministic with no
   timestamps; asset hashes are skipped above `limits.max_asset_hash_bytes` and
   media dimensions/durations are not probed statically.
+  `project doctor --session-id <ID> --json` returns read-only static issues
+  (`schema` `ninocut.project.doctor/v1`; deterministic code/severity/target
+  ids/message/suggested_action, bounded issues, summary counts including
+  safe_fixes_available/applied and changed, final state hashes). It reuses
+  `project validate`/`project context` static diagnostics and adds validation
+  scene/timeline/precomp codes, empty timeline/track checks, asset-kind
+  mismatches, session/state checks, and canonical JSON detection.
+  `--apply-safe` only applies two safe, output-preserving, non-destructive
+  repairs atomically: canonical project JSON formatting when semantic JSON is
+  identical, and normalization of safe relative asset paths (`./` or repeated
+  `/`). Unused assets/precomps, missing fonts/plugins/media, and all content
+  or behavior changes are suggestion-only and never automatic; destructive
+  changes require explicit user action. Read-only runs never write project or
+  session files. Static only (not render/inspect); render warnings, frame
+  visual quality, video/audio decode, glyph coverage, HTML/CSS compile/DOM
+  state references, and plugin WASM runtime behavior are not checked.
 - Legacy helpers remain available: `project add-node` (primitive nodes) and
   `project add-preset` (presets `fade-in`, `fade-out`, `slide-in`, `pop-in`
   with `--node`, `--start`, `--duration`, plus preset-specific flags).
@@ -2007,7 +2024,10 @@ ninocut project validate --stats --session-id <ID> --json
 Diagnostics carry `severity`, `code`, `message`, and optional entity fields
 (`node`, `asset`, `path`, `track`, `clip`). `project validate` reports unused
 assets as warnings even without `--stats`; fix every `severity: "error"` before
-rendering.
+rendering. `project doctor --json` gives deterministic triage with
+`suggested_action` and bounded lists; `--apply-safe` is limited to canonical
+JSON formatting and safe relative asset-path normalization (never deletes
+unused assets or changes content/behavior).
 
 `--stats` adds structure/animation/asset/visibility statistics: node count,
 root count, depth, animation counts (clips, channels, keyframes, modifiers),
@@ -2428,7 +2448,7 @@ spaces (for example `project.validate` is `ninocut project validate`).
 - Sessions: `session.start`, `session.list`, `session.show`, `session.update`,
   `session.stop`.
 - Project: `project.create`, `project.open`, `project.close`, `project.info`,
-  `project.context`, `project.update`, `project.validate`, `project.save`, `project.add-node`,
+  `project.context`, `project.doctor`, `project.update`, `project.validate`, `project.save`, `project.add-node`,
   `project.add-preset`, `project.import-otio`, `project.materialize-html`,
   `project.state`, `project.export-html`, `project.run-script` (stub).
 - Precomps: `precomp.create`, `precomp.update`, `precomp.remove`,
