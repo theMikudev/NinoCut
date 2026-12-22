@@ -1685,11 +1685,28 @@ Collected feature ideas (2026-12-22), in priority order from the idea list:
   inspect), video/audio assets not probed statically, asset hash skipped
   above 64 MiB, bounded lists with truncation flags, font availability is
   family-level not glyph coverage.
-- **P0 Atomic Project Patches:** declarative `ninocut.patch/v1` JSON patch
-  files (`node.update` with `set`, etc.), `project patch apply <file>
-  --dry-run --json`, full validation/reference/dependency/conflict checks,
-  atomic apply with complete rollback on failure, optional revision check
-  against concurrent changes.
+- **P0 Atomic Project Patches (implemented, branch CI 51086151369):**
+  `ninocut project patch apply <FILE> [--dry-run] [--expected-revision REV]
+  [--project FILE]` (`ninocut.patch/v1`, result `ninocut.patch.result/v1`,
+  `schemas/patch.schema.json`) supports `node.update`, `node.create`,
+  `node.delete`, `node.reparent` with strict unknown-field/schema/op errors
+  and bounded 4 MiB/1000 operations. `node.update.set` covers name/visible/
+  opacity/blend/transform/anchor/tags/track_matte/shape fill/stroke/size/
+  corners/assets/fit/timing/volume/content/text fields/path/precomp fields
+  (null clears optional fields); unsupported node features fail explicitly.
+  Sequential in-memory validation includes per-op project validation, asset/
+  reference checks, and deterministic conflict detection (overlapping
+  node+field mutations, duplicate creates/ids, ops on deleted nodes, duplicate
+  deletes, reparent cycles/duplicates) with typed `invalid_state` conflict
+  context and operation indices. `--dry-run` validates and returns ordered
+  changes/diff without writes/notifications; apply saves atomically with one
+  watcher notification and best-effort original-byte rollback on notification
+  failure. `--expected-revision` uses raw project.json SHA-256 (matching
+  doctor `project_sha256`/`before.revision`) re-checked before atomic save;
+  mismatch returns typed stale_revision context. Limits: no three-way merge,
+  no OS file lock (small race window between final check and rename; retry on
+  stale_revision), static structural validation only (not installed fonts/
+  plugins/render-time media). Docs/skills/capabilities/schema/tests updated.
 - **P0 Project Doctor (implemented, branch CI 50955535464):**
   `project doctor [--project FILE] [--apply-safe]` (`schema:
   ninocut.project.doctor/v1`, read-only unless `--apply-safe`) returns bounded

@@ -9,6 +9,17 @@ may contain breaking changes.
 
 ### Added
 
+- **Atomic project patches (M37, branch CI 51086151369):**
+  `ninocut project patch apply <FILE> [--dry-run] [--expected-revision REV]`
+  with `ninocut.patch/v1` schema (`schemas/patch.schema.json`), bounded
+  4 MiB/1000 ops, `node.update/create/delete/reparent`, strict unknown-field/
+  op errors, per-op validation and deterministic conflict detection with
+  typed error context, dry-run ordered diff without writes, atomic save with
+  single notification and rollback, and optional raw project JSON SHA-256
+  expected-revision check (typed stale_revision on mismatch). Result schema
+  `ninocut.patch.result/v1`; capabilities/help/docs/skills/tests updated.
+  Limits: no three-way merge or OS file lock; static structural validation.
+
 - **Semantic node tags and queries (M37, branch CI 51062578753):**
   additive `Node.tags` (default empty, omitted from JSON when empty so old
   scenes/hashes are unchanged), canonical lowercase tags with dotted
