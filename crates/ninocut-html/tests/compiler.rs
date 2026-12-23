@@ -1796,7 +1796,7 @@ fn long_word_breaking_modes_wrap_lines_and_update_metrics() {
     assert_eq!(normal.lines.len(), 1);
     assert_eq!(normal.lines[0].text, "abcdefghij");
     approx(normal.lines[0].rect.width, 50.0);
-    approx(layout_box(&compilation, "normal").content.height, 12.0);
+    approx(layout_box(&compilation, "normal").content.height, 16.0);
 
     for id in ["breakword", "anywhere", "breakall"] {
         let run = text_run(&compilation, id);
@@ -1805,8 +1805,8 @@ fn long_word_breaking_modes_wrap_lines_and_update_metrics() {
         assert_eq!(run.lines[1].text, "ghij");
         approx(run.lines[0].rect.width, 30.0);
         approx(run.lines[1].rect.width, 20.0);
-        approx(run.lines[1].rect.y - run.lines[0].rect.y, 12.0);
-        approx(layout_box(&compilation, id).content.height, 24.0);
+        approx(run.lines[1].rect.y - run.lines[0].rect.y, 16.0);
+        approx(layout_box(&compilation, id).content.height, 32.0);
     }
 
     let n_space = text_run(&compilation, "n-space");
@@ -1828,7 +1828,7 @@ fn long_word_breaking_modes_wrap_lines_and_update_metrics() {
         assert_eq!(run.lines[2].text, "ij");
         approx(run.lines[1].rect.width, 30.0);
         approx(run.lines[2].rect.width, 10.0);
-        approx(layout_box(&compilation, id).content.height, 36.0);
+        approx(layout_box(&compilation, id).content.height, 48.0);
     }
 
     let all_space = text_run(&compilation, "all-space");
@@ -1837,7 +1837,7 @@ fn long_word_breaking_modes_wrap_lines_and_update_metrics() {
     assert_eq!(all_space.lines[1].text, "fghij");
     approx(all_space.lines[0].rect.width, 30.0);
     approx(all_space.lines[1].rect.width, 25.0);
-    approx(layout_box(&compilation, "all-space").content.height, 24.0);
+    approx(layout_box(&compilation, "all-space").content.height, 32.0);
 }
 
 #[test]
@@ -1858,26 +1858,26 @@ fn long_word_breaking_pre_wrap_and_multibyte_text_are_scalar_safe() {
     let prewrap = text_run(&compilation, "prewrap");
     let texts: Vec<&str> = prewrap.lines.iter().map(|line| line.text.as_str()).collect();
     assert_eq!(texts, vec!["aa ", "superl", "ongwor", "d"]);
-    approx(layout_box(&compilation, "prewrap").content.height, 48.0);
+    approx(layout_box(&compilation, "prewrap").content.height, 64.0);
 
     let prewrap_normal = text_run(&compilation, "prewrap-normal");
     assert_eq!(prewrap_normal.lines.len(), 2);
     assert_eq!(prewrap_normal.lines[0].text, "aa ");
     assert_eq!(prewrap_normal.lines[1].text, "superlongword");
     approx(prewrap_normal.lines[1].rect.width, 65.0);
-    approx(layout_box(&compilation, "prewrap-normal").content.height, 24.0);
+    approx(layout_box(&compilation, "prewrap-normal").content.height, 32.0);
 
     let cjk = text_run(&compilation, "cjk");
     let cjk_texts: Vec<&str> = cjk.lines.iter().map(|line| line.text.as_str()).collect();
     assert_eq!(cjk_texts, vec!["日本語", "日本語"]);
     assert_eq!(cjk_texts.concat(), "日本語日本語");
-    approx(layout_box(&compilation, "cjk").content.height, 24.0);
+    approx(layout_box(&compilation, "cjk").content.height, 32.0);
 
     let latin = text_run(&compilation, "latin");
     let latin_texts: Vec<&str> = latin.lines.iter().map(|line| line.text.as_str()).collect();
     assert_eq!(latin_texts, vec!["ééé", "ééé"]);
     assert_eq!(latin_texts.concat(), "éééééé");
-    approx(layout_box(&compilation, "latin").content.height, 24.0);
+    approx(layout_box(&compilation, "latin").content.height, 32.0);
 }
 
 #[test]
@@ -1908,13 +1908,13 @@ fn break_spaces_preserves_trailing_spaces_and_wraps_at_spaces() {
     assert_eq!(spaces.lines[1].text, "bb");
     approx(spaces.lines[0].rect.width, 25.0);
     approx(spaces.lines[1].rect.width, 10.0);
-    approx(layout_box(&compilation, "spaces").content.height, 24.0);
+    approx(layout_box(&compilation, "spaces").content.height, 32.0);
 
     let lines = text_run(&compilation, "lines");
     assert_eq!(lines.lines.len(), 2);
     assert_eq!(lines.lines[0].text, "aa  ");
     assert_eq!(lines.lines[1].text, "bb");
-    approx(layout_box(&compilation, "lines").content.height, 24.0);
+    approx(layout_box(&compilation, "lines").content.height, 32.0);
 }
 
 #[test]
@@ -1948,13 +1948,13 @@ cc	dd</pre>
     assert_eq!(default_pre.lines[1].text, "cc      dd");
     approx(default_pre.lines[0].rect.width, 35.0);
     approx(default_pre.lines[1].rect.width, 50.0);
-    approx(layout_box(&compilation, "default").content.height, 24.0);
+    approx(layout_box(&compilation, "default").content.height, 32.0);
 
     let inline_normal = text_run(&compilation, "inline-normal");
     assert_eq!(inline_normal.lines.len(), 2);
     assert_eq!(inline_normal.lines[0].text, "aa bb");
     assert_eq!(inline_normal.lines[1].text, "cc");
-    approx(layout_box(&compilation, "inline-normal").content.height, 24.0);
+    approx(layout_box(&compilation, "inline-normal").content.height, 32.0);
 
     let css_pre_line = text_run(&compilation, "css-pre-line");
     assert_eq!(css_pre_line.lines.len(), 2);
@@ -2008,9 +2008,9 @@ fn text_flow_breaking_applies_to_flex_grid_and_inline_block_intrinsic_sizing() {
     approx(layout_box(&compilation, "ib-breakword").content.width, 50.0);
     approx(layout_box(&compilation, "ib-anywhere").content.width, 5.0);
     approx(layout_box(&compilation, "ib-breakall").content.width, 5.0);
-    approx(layout_box(&compilation, "ib-normal").content.height, 12.0);
-    approx(layout_box(&compilation, "ib-anywhere").content.height, 120.0);
-    approx(layout_box(&compilation, "ib-breakall").content.height, 120.0);
+    approx(layout_box(&compilation, "ib-normal").content.height, 16.0);
+    approx(layout_box(&compilation, "ib-anywhere").content.height, 160.0);
+    approx(layout_box(&compilation, "ib-breakall").content.height, 160.0);
 
     approx(layout_box(&compilation, "flex-normal-item").content.width, 30.0);
     approx(layout_box(&compilation, "flex-normal-item").content.height, 12.0);
