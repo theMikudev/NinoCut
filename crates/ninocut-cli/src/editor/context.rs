@@ -6,10 +6,10 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use ninocut_anim::{AnimationClip, TrackKind};
-use ninocut_core::{AssetId, ErrorCode, ErrorInfo, NodeId, PrecompId, Time};
+use ninocut_core::{AssetId, ErrorCode, ErrorInfo, NodeId, PrecompId, Rect, Time};
 use ninocut_engine::{AssetMap, Project};
-use ninocut_plugins::{InstalledPlugin, PluginRegistry};
-use ninocut_scene::{Node, NodeKind, PrecompDefinition, Scene};
+use ninocut_plugins::{InstalledPlugin, PluginError, PluginRegistry};
+use ninocut_scene::{Affine2, Node, NodeKind, PrecompDefinition, Scene};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -20,7 +20,8 @@ use crate::editor::common::{
 };
 use crate::editor::memory;
 use crate::editor::project::{
-    color_hex, diagnostic, safe_relative_asset_path, static_project_diagnostics,
+    color_hex, diagnostic, focused_static_project_diagnostics, static_project_diagnostics,
+    AssetFileProblem, AssetFileState,
 };
 use crate::output::Output;
 
@@ -118,21 +119,10 @@ fn checkpoint_summary(project_file: &Path) -> (Value, Option<Value>) {
             None,
         );
     }
-    match crate::list_checkpoints(&directory) {
+    match crate::summarize_checkpoints(&directory) {
         Ok(listing) => {
-            let count = listing.entries.len();
-            let latest = listing
-                .entries
-                .first()
-                .map(|entry| {
-                    json!({
-                        "id": &entry["id"],
-                        "label": &entry["label"],
-                        "scene_hash": &entry["scene_hash"],
-                        "nodes": &entry["nodes"],
-                    })
-                })
-                .unwrap_or(Value::Null);
+            let count = listing.count;
+            let latest = listing.latest.unwrap_or(Value::Null);
             (
                 json!({
                     "directory": directory.display().to_string(),
@@ -257,7 +247,97 @@ fn ancestors(scene: &Scene, id: &NodeId) -> Vec<String> {
     result
 }
 
-fn node_overview(scene: &Scene, id: &NodeId) -> Result<Value, ErrorInfo> {
+struct SceneOverview {
+    world_bounds: BTreeMap<NodeId, Option<Rect>>,
+    visible_world_bounds: BTreeMap<NodeId, Option<Rect>>,
+    effective_visible: BTreeMap<NodeId, bool>,
+}
+
+impl SceneOverview {
+    fn compute(scene: &Scene) -> Self {
+        let preorder = scene.preorder();
+        let mut transforms: BTreeMap<NodeId, Affine2> = BTreeMap::new();
+        for id in &preorder {
+            if let Some(node) = scene.node(id) {
+                let local = Affine2::from_transform(&node.transform);
+                let world = match &node.parent {
+                    Some(parent) => transforms
+                        .get(parent)
+                        .copied()
+                        .unwrap_or(Affine2::IDENTITY)
+                        .compose(local),
+                    None => local,
+                };
+                transforms.insert(id.clone(), world);
+            }
+        }
+        let mut effective_visible: BTreeMap<NodeId, bool> = BTreeMap::new();
+        for id in &preorder {
+            if let Some(node) = scene.node(id) {
+                let parent_visible = node
+                    .parent
+                    .as_ref()
+                    .map(|parent| effective_visible.get(parent).copied().unwrap_or(false))
+                    .unwrap_or(true);
+                let visible = parent_visible && node.visible && node.opacity > 0.0;
+                effective_visible.insert(id.clone(), visible);
+            }
+        }
+        let mut world_bounds: BTreeMap<NodeId, Option<Rect>> = BTreeMap::new();
+        let mut visible_world_bounds: BTreeMap<NodeId, Option<Rect>> = BTreeMap::new();
+        for node_id in preorder.iter().rev() {
+            let Some(node) = scene.node(node_id) else {
+                continue;
+            };
+            let world = transforms
+                .get(node_id)
+                .copied()
+                .unwrap_or(Affine2::IDENTITY);
+            let local = scene.node_local_bounds(node);
+            let mut current = if local.is_empty() {
+                None
+            } else {
+                Some(world.transform_rect(local))
+            };
+            let visible = effective_visible
+                .get(node_id)
+                .copied()
+                .unwrap_or(false);
+            let mut visible_current = if visible && !local.is_empty() {
+                Some(world.transform_rect(local))
+            } else {
+                None
+            };
+            for child in &node.children {
+                if let Some(Some(child_bounds)) = world_bounds.get(child) {
+                    current = Some(match current {
+                        Some(existing) => existing.union(*child_bounds),
+                        None => *child_bounds,
+                    });
+                }
+                if let Some(Some(child_bounds)) = visible_world_bounds.get(child) {
+                    visible_current = Some(match visible_current {
+                        Some(existing) => existing.union(*child_bounds),
+                        None => *child_bounds,
+                    });
+                }
+            }
+            world_bounds.insert(node_id.clone(), current);
+            visible_world_bounds.insert(node_id.clone(), visible_current);
+        }
+        Self {
+            world_bounds,
+            visible_world_bounds,
+            effective_visible,
+        }
+    }
+}
+
+fn node_overview(
+    scene: &Scene,
+    overview: &SceneOverview,
+    id: &NodeId,
+) -> Result<Value, ErrorInfo> {
     let node = scene.node(id).ok_or_else(|| {
         ErrorInfo::new(
             ErrorCode::NotFound,
@@ -265,9 +345,13 @@ fn node_overview(scene: &Scene, id: &NodeId) -> Result<Value, ErrorInfo> {
         )
     })?;
     let local = scene.node_local_bounds(node);
-    let world = scene.world_bounds(id).map_err(scene_error)?;
-    let visible_world = scene.visible_world_bounds(id).map_err(scene_error)?;
-    let effective_visible = scene.is_effectively_visible(id).map_err(scene_error)?;
+    let world = overview.world_bounds.get(id).copied().flatten();
+    let visible_world = overview.visible_world_bounds.get(id).copied().flatten();
+    let effective_visible = overview
+        .effective_visible
+        .get(id)
+        .copied()
+        .unwrap_or(false);
     let mut value = json!({
         "id": id.to_string(),
         "kind": node.kind.kind_name(),
@@ -369,6 +453,7 @@ fn precomp_summary(scene: &Scene, id: &PrecompId, definition: &PrecompDefinition
 fn scene_section(project: &Project) -> Result<Value, ErrorInfo> {
     let scene = &project.scene;
     let preorder = scene.preorder();
+    let overview = SceneOverview::compute(scene);
     let mut nodes = Vec::new();
     let mut nodes_truncated = false;
     for id in &preorder {
@@ -376,7 +461,7 @@ fn scene_section(project: &Project) -> Result<Value, ErrorInfo> {
             nodes_truncated = true;
             break;
         }
-        nodes.push(node_overview(scene, id)?);
+        nodes.push(node_overview(scene, &overview, id)?);
     }
     let mut precomps = Vec::new();
     let mut precomps_truncated = false;
@@ -450,6 +535,7 @@ enum AssetHashOutcome {
 struct AssetHashCache {
     remaining: u64,
     cache: BTreeMap<PathBuf, AssetHashOutcome>,
+    canonical_paths: BTreeMap<PathBuf, PathBuf>,
 }
 
 impl AssetHashCache {
@@ -457,11 +543,19 @@ impl AssetHashCache {
         Self {
             remaining: MAX_CONTEXT_HASH_TOTAL_BYTES,
             cache: BTreeMap::new(),
+            canonical_paths: BTreeMap::new(),
         }
     }
 
     fn hash(&mut self, path: &Path, size: u64) -> AssetHashOutcome {
-        let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let key = if let Some(cached) = self.canonical_paths.get(path) {
+            cached.clone()
+        } else {
+            let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            self.canonical_paths
+                .insert(path.to_path_buf(), canonical.clone());
+            canonical
+        };
         if let Some(cached) = self.cache.get(&key) {
             return cached.clone();
         }
@@ -502,9 +596,15 @@ fn push_asset_reference(
     }
 }
 
-fn asset_reference_map(project: &Project) -> BTreeMap<String, AssetReferences> {
+fn asset_reference_map_filtered(
+    project: &Project,
+    filter: Option<&AssetId>,
+) -> BTreeMap<String, AssetReferences> {
     let mut references: BTreeMap<String, AssetReferences> = BTreeMap::new();
     for reference in project.scene.asset_references() {
+        if filter.is_some_and(|asset| asset != &reference.asset) {
+            continue;
+        }
         let mut entry = json!({
             "kind": if reference.precomp.is_some() { "precomp_node" } else { "node" },
             "node": reference.node.to_string(),
@@ -519,6 +619,9 @@ fn asset_reference_map(project: &Project) -> BTreeMap<String, AssetReferences> {
         for track in &timeline.tracks {
             for clip in &track.clips {
                 if let Some(asset) = &clip.asset {
+                    if filter.is_some_and(|filtered| filtered != asset) {
+                        continue;
+                    }
                     push_asset_reference(
                         &mut references,
                         asset.to_string(),
@@ -540,6 +643,7 @@ fn asset_entry_json(
     asset_map: &AssetMap,
     asset: &AssetId,
     relative: &str,
+    state: &AssetFileState,
     references: &BTreeMap<String, AssetReferences>,
     hash_cache: &mut AssetHashCache,
 ) -> Value {
@@ -549,8 +653,8 @@ fn asset_entry_json(
         .unwrap_or_default();
     let references_total = reference_bucket.map_or(0, |bucket| bucket.total);
     let referenced = references_total > 0;
-    let safe_path = safe_relative_asset_path(relative);
-    let contained = safe_path && ninocut_engine::asset_path_is_contained(project_dir, relative);
+    let safe_path = state.safe_path;
+    let contained = state.contained;
     if !contained {
         let rejection = if safe_path {
             "asset_path_escapes_project"
@@ -575,16 +679,8 @@ fn asset_entry_json(
         });
     }
     let path = project_dir.join(relative);
-    let metadata = std::fs::metadata(&path).ok();
-    let exists = metadata
-        .as_ref()
-        .map(|meta| meta.is_file())
-        .unwrap_or(false);
-    let size_bytes = if exists {
-        metadata.as_ref().map(|meta| meta.len())
-    } else {
-        None
-    };
+    let exists = state.exists;
+    let size_bytes = if exists { state.size_bytes } else { None };
     let mut hash_skipped_size = false;
     let mut hash_skipped_budget = false;
     let sha256 = if exists {
@@ -654,10 +750,11 @@ fn assets_section(
     project: &Project,
     project_file: &Path,
     asset_map: &AssetMap,
+    probes: &BTreeMap<AssetId, AssetFileState>,
     hash_cache: &mut AssetHashCache,
 ) -> Value {
     let project_dir = project_file.parent().unwrap_or_else(|| Path::new("."));
-    let references = asset_reference_map(project);
+    let references = asset_reference_map_filtered(project, None);
     let mut missing = Vec::new();
     let mut missing_total = 0usize;
     for reference in project.scene.asset_references() {
@@ -704,10 +801,11 @@ fn assets_section(
     let mut unused = Vec::new();
     let mut unused_total = 0usize;
     for (asset, relative) in &project.assets {
-        let safe_path = safe_relative_asset_path(relative);
-        let contained =
-            safe_path && ninocut_engine::asset_path_is_contained(project_dir, relative);
-        if !safe_path {
+        let state = probes
+            .get(asset)
+            .cloned()
+            .unwrap_or_else(|| AssetFileState::probe(project_dir, relative));
+        if !state.safe_path {
             push_limited(
                 &mut missing,
                 &mut missing_total,
@@ -718,7 +816,7 @@ fn assets_section(
                     "reason": "invalid_asset_path",
                 }),
             );
-        } else if !contained {
+        } else if !state.contained {
             push_limited(
                 &mut missing,
                 &mut missing_total,
@@ -730,10 +828,8 @@ fn assets_section(
                 }),
             );
         } else {
-            let path = project_dir.join(relative);
-            match std::fs::metadata(&path) {
-                Ok(metadata) if metadata.is_file() => {}
-                Ok(_) => push_limited(
+            match state.problem {
+                Some(AssetFileProblem::NotFile) => push_limited(
                     &mut missing,
                     &mut missing_total,
                     MAX_CONTEXT_ASSETS,
@@ -743,7 +839,7 @@ fn assets_section(
                         "reason": "asset_not_file",
                     }),
                 ),
-                Err(_) => push_limited(
+                Some(AssetFileProblem::Missing) => push_limited(
                     &mut missing,
                     &mut missing_total,
                     MAX_CONTEXT_ASSETS,
@@ -753,6 +849,7 @@ fn assets_section(
                         "reason": "missing_asset_file",
                     }),
                 ),
+                None => {}
             }
         }
         let referenced = references
@@ -770,6 +867,7 @@ fn assets_section(
                 asset_map,
                 asset,
                 relative,
+                &state,
                 &references,
                 hash_cache,
             ));
@@ -844,92 +942,111 @@ pub(crate) fn parse_font_families(raw: &str) -> Vec<String> {
     entries
 }
 
-pub(crate) fn collect_fonts(project: &Project, diagnostics: &mut Vec<Value>) -> FontReport {
-    let loaded = crate::load_fonts_result();
-    let (book, status) = match loaded {
-        Ok((book, status)) => {
-            let value = json!({
-                "loaded": true,
-                "source": status.source,
-                "face_count": status.face_count,
-                "family_count": status.family_count,
-                "error": Value::Null,
-            });
-            (Some(book), value)
+fn font_status_payload(status: &crate::FontStatus) -> Value {
+    json!({
+        "loaded": true,
+        "source": &status.source,
+        "face_count": status.face_count,
+        "family_count": status.family_count,
+        "error": Value::Null,
+    })
+}
+
+fn font_load_error_status(error: ErrorInfo, diagnostics: &mut Vec<Value>) -> Value {
+    let message = error.message;
+    diagnostics.push(diagnostic(
+        "warning",
+        "font_status_unavailable",
+        format!("font database could not be loaded: {message}"),
+        &[],
+    ));
+    json!({
+        "loaded": false,
+        "source": Value::Null,
+        "face_count": 0,
+        "family_count": 0,
+        "error": message,
+    })
+}
+
+pub(crate) fn collect_fonts_filtered(
+    project: &Project,
+    focus: Option<&NodeId>,
+    diagnostics: &mut Vec<Value>,
+) -> FontReport {
+    let mut text_nodes_raw: Vec<(NodeId, Option<PrecompId>, String)> = Vec::new();
+    for id in project.scene.preorder() {
+        if focus.is_some_and(|focus_id| focus_id != &id) {
+            continue;
         }
-        Err(error) => {
-            let message = error.message;
-            diagnostics.push(diagnostic(
-                "warning",
-                "font_status_unavailable",
-                format!("font database could not be loaded: {message}"),
-                &[],
-            ));
-            (
-                None,
-                json!({
-                    "loaded": false,
-                    "source": Value::Null,
-                    "face_count": 0,
-                    "family_count": 0,
-                    "error": message,
-                }),
-            )
+        if let Some(node) = project.scene.node(&id) {
+            if let NodeKind::Text { style, .. } = &node.kind {
+                text_nodes_raw.push((id, None, style.font_family.clone()));
+            }
+        }
+    }
+    for (precomp_id, definition) in project.scene.precomps() {
+        for id in definition.preorder() {
+            if focus.is_some_and(|focus_id| focus_id != &id) {
+                continue;
+            }
+            if let Some(node) = definition.node(&id) {
+                if let NodeKind::Text { style, .. } = &node.kind {
+                    text_nodes_raw.push((
+                        id,
+                        Some(precomp_id.clone()),
+                        style.font_family.clone(),
+                    ));
+                }
+            }
+        }
+    }
+    let text_nodes = text_nodes_raw.len();
+    let (book, status) = if text_nodes == 0 {
+        match crate::lightweight_font_status_result() {
+            Ok(status) => (None, font_status_payload(&status)),
+            Err(error) => (None, font_load_error_status(error, diagnostics)),
+        }
+    } else {
+        match crate::load_fonts_result() {
+            Ok((book, status)) => (Some(book), font_status_payload(&status)),
+            Err(error) => (None, font_load_error_status(error, diagnostics)),
         }
     };
-    let mut text_nodes = 0usize;
     let mut uses = Vec::new();
-    {
-        let mut collect = |node_id: &NodeId, precomp: Option<&PrecompId>, node: &Node| {
-            let NodeKind::Text { style, .. } = &node.kind else {
-                return;
-            };
-            text_nodes += 1;
-            let families = parse_font_families(&style.font_family);
-            let mut first_available = None;
-            for (index, family) in families.iter().enumerate() {
-                let available = book.as_ref().map(|book| book.has_family(family));
-                if index == 0 {
-                    first_available = available;
-                }
-                uses.push(FontUse {
-                    family: family.clone(),
-                    available,
-                    node: node_id.to_string(),
-                    precomp: precomp.map(ToString::to_string),
-                });
+    for (node_id, precomp, requested) in &text_nodes_raw {
+        let families = parse_font_families(requested);
+        let mut first_available = None;
+        for (index, family) in families.iter().enumerate() {
+            let available = book.as_ref().map(|book| book.has_family(family));
+            if index == 0 {
+                first_available = available;
             }
-            if first_available == Some(false) {
-                let first = &families[0];
-                let mut fields = vec![
-                    ("node", json!(node_id.to_string())),
-                    ("family", json!(first)),
-                    ("requested", json!(&style.font_family)),
-                ];
-                if let Some(precomp) = precomp {
-                    fields.push(("precomp", json!(precomp.to_string())));
-                }
-                diagnostics.push(diagnostic(
-                    "warning",
-                    "missing_font",
-                    format!(
-                        "text node `{node_id}` requests font family `{first}` which is not available; rendering uses fallback fonts"
-                    ),
-                    &fields,
-                ));
-            }
-        };
-        for id in project.scene.preorder() {
-            if let Some(node) = project.scene.node(&id) {
-                collect(&id, None, node);
-            }
+            uses.push(FontUse {
+                family: family.clone(),
+                available,
+                node: node_id.to_string(),
+                precomp: precomp.as_ref().map(ToString::to_string),
+            });
         }
-        for (precomp_id, definition) in project.scene.precomps() {
-            for id in definition.preorder() {
-                if let Some(node) = definition.node(&id) {
-                    collect(&id, Some(precomp_id), node);
-                }
+        if first_available == Some(false) {
+            let first = &families[0];
+            let mut fields = vec![
+                ("node", json!(node_id.to_string())),
+                ("family", json!(first)),
+                ("requested", json!(requested)),
+            ];
+            if let Some(precomp) = precomp {
+                fields.push(("precomp", json!(precomp.to_string())));
             }
+            diagnostics.push(diagnostic(
+                "warning",
+                "missing_font",
+                format!(
+                    "text node `{node_id}` requests font family `{first}` which is not available; rendering uses fallback fonts"
+                ),
+                &fields,
+            ));
         }
     }
     FontReport {
@@ -939,6 +1056,9 @@ pub(crate) fn collect_fonts(project: &Project, diagnostics: &mut Vec<Value>) -> 
     }
 }
 
+pub(crate) fn collect_fonts(project: &Project, diagnostics: &mut Vec<Value>) -> FontReport {
+    collect_fonts_filtered(project, None, diagnostics)
+}
 fn font_section(report: &FontReport, focus: Option<&str>) -> Value {
     let mut families: BTreeMap<String, (Option<bool>, Vec<Value>, usize)> = BTreeMap::new();
     let mut focus_nodes = BTreeSet::new();
@@ -1018,9 +1138,17 @@ struct PluginReport {
     used: Vec<Value>,
 }
 
-pub(crate) fn collect_plugins(project: &Project, diagnostics: &mut Vec<Value>) -> PluginReport {
+fn collect_plugins_impl(
+    project: &Project,
+    focus: Option<&NodeId>,
+    diagnostics: &mut Vec<Value>,
+    include_installed: bool,
+) -> PluginReport {
     let mut raw_uses: Vec<RawPluginUse<'_>> = Vec::new();
     for id in project.scene.preorder() {
+        if focus.is_some_and(|focus_id| focus_id != &id) {
+            continue;
+        }
         let Some(node) = project.scene.node(&id) else {
             continue;
         };
@@ -1038,6 +1166,9 @@ pub(crate) fn collect_plugins(project: &Project, diagnostics: &mut Vec<Value>) -
     }
     for (precomp_id, definition) in project.scene.precomps() {
         for id in definition.preorder() {
+            if focus.is_some_and(|focus_id| focus_id != &id) {
+                continue;
+            }
             let Some(node) = definition.node(&id) else {
                 continue;
             };
@@ -1068,13 +1199,33 @@ pub(crate) fn collect_plugins(project: &Project, diagnostics: &mut Vec<Value>) -
     }
     let mut installed_map: BTreeMap<String, InstalledPlugin> = BTreeMap::new();
     if let Some(active) = &registry {
-        match active.list() {
-            Ok(plugins) => {
-                for plugin in plugins {
-                    installed_map.insert(plugin.record.id.clone(), plugin);
+        if include_installed {
+            match active.list() {
+                Ok(plugins) => {
+                    for plugin in plugins {
+                        installed_map.insert(plugin.record.id.clone(), plugin);
+                    }
+                }
+                Err(error) => scan_error = Some(error.to_string()),
+            }
+        } else {
+            let mut ids = BTreeSet::new();
+            for usage in &raw_uses {
+                ids.insert(usage.plugin.clone());
+            }
+            for id in ids {
+                match active.get(&id) {
+                    Ok(plugin) => {
+                        installed_map.insert(id, plugin);
+                    }
+                    Err(PluginError::NotFound(_)) => {}
+                    Err(error) => {
+                        if scan_error.is_none() {
+                            scan_error = Some(error.to_string());
+                        }
+                    }
                 }
             }
-            Err(error) => scan_error = Some(error.to_string()),
         }
     }
     if let Some(error) = &scan_error {
@@ -1087,21 +1238,22 @@ pub(crate) fn collect_plugins(project: &Project, diagnostics: &mut Vec<Value>) -
             ),
             &[("path", json!(root.display().to_string()))],
         ));
-        if let Some(active) = &registry {
-            let mut ids = BTreeSet::new();
-            for usage in &raw_uses {
-                ids.insert(usage.plugin.clone());
-            }
-            for id in ids {
-                if !installed_map.contains_key(&id) {
-                    if let Ok(plugin) = active.get(&id) {
-                        installed_map.insert(id, plugin);
+        if include_installed {
+            if let Some(active) = &registry {
+                let mut ids = BTreeSet::new();
+                for usage in &raw_uses {
+                    ids.insert(usage.plugin.clone());
+                }
+                for id in ids {
+                    if !installed_map.contains_key(&id) {
+                        if let Ok(plugin) = active.get(&id) {
+                            installed_map.insert(id, plugin);
+                        }
                     }
                 }
             }
         }
     }
-
     let installed_count = installed_map.len();
     let mut installed = Vec::new();
     let mut installed_truncated = false;
@@ -1278,6 +1430,10 @@ pub(crate) fn collect_plugins(project: &Project, diagnostics: &mut Vec<Value>) -
         installed,
         used,
     }
+}
+
+pub(crate) fn collect_plugins(project: &Project, diagnostics: &mut Vec<Value>) -> PluginReport {
+    collect_plugins_impl(project, None, diagnostics, true)
 }
 
 fn plugins_section(report: &PluginReport, builtin_effect_attachments: usize) -> Value {
@@ -1630,7 +1786,8 @@ fn focused_node_value(scene: &Scene, id: &NodeId) -> Result<Value, ErrorInfo> {
             format!("scene node `{id}` does not exist"),
         )
     })?;
-    let mut value = node_overview(scene, id)?;
+    let overview = SceneOverview::compute(scene);
+    let mut value = node_overview(scene, &overview, id)?;
     let children: Vec<String> = node
         .children
         .iter()
@@ -1686,9 +1843,9 @@ pub(crate) fn shared_static_diagnostics(
     project: &Project,
     project_file: &Path,
 ) -> Vec<Value> {
-    let (mut diagnostics, _assets) = static_project_diagnostics(project, project_file);
+    let (mut diagnostics, _assets, _probes) = static_project_diagnostics(project, project_file);
     let _fonts = collect_fonts(project, &mut diagnostics);
-    let _plugins = collect_plugins(project, &mut diagnostics);
+    let _plugins = collect_plugins_impl(project, None, &mut diagnostics, false);
     let (_checkpoints, checkpoint_diagnostic) = checkpoint_summary(project_file);
     if let Some(entry) = checkpoint_diagnostic {
         diagnostics.push(entry);
@@ -1744,11 +1901,21 @@ fn state_section(
         .map(|meta| meta.len())
         .unwrap_or(0);
     Ok(json!({
-        "scene_hash": project.scene.content_hash_hex().map_err(scene_error)?,
+        "scene_hash": scene_hash_unchecked(&project.scene)?,
         "file_size_bytes": file_size,
         "session": session,
         "checkpoints": checkpoints,
     }))
+}
+
+/// Content hash for a scene already validated while loading the project.
+fn scene_hash_unchecked(scene: &Scene) -> Result<String, ErrorInfo> {
+    let bytes = serde_json::to_vec(scene).map_err(|error| {
+        scene_error(ninocut_scene::SceneError::Serialization {
+            message: error.to_string(),
+        })
+    })?;
+    Ok(ninocut_scene::ContentHash::of(&bytes).to_hex())
 }
 
 fn metadata_value_type(value: &Value) -> &'static str {
@@ -1809,9 +1976,26 @@ fn build_payload(
     focus: Option<&NodeId>,
 ) -> Result<Value, ErrorInfo> {
     let mut hash_cache = AssetHashCache::new();
-    let (mut diagnostics, asset_map) = static_project_diagnostics(project, project_file);
-    let font_report = collect_fonts(project, &mut diagnostics);
-    let plugin_report = collect_plugins(project, &mut diagnostics);
+    let (mut diagnostics, asset_map, probes) = match focus {
+        Some(id) => {
+            let node = project.scene.node(id).ok_or_else(|| {
+                ErrorInfo::new(
+                    ErrorCode::NotFound,
+                    format!("scene node `{id}` does not exist"),
+                )
+            })?;
+            focused_static_project_diagnostics(project, project_file, id, node.kind.asset())
+        }
+        None => static_project_diagnostics(project, project_file),
+    };
+    let font_report = match focus {
+        Some(id) => collect_fonts_filtered(project, Some(id), &mut diagnostics),
+        None => collect_fonts(project, &mut diagnostics),
+    };
+    let plugin_report = match focus {
+        Some(id) => collect_plugins_impl(project, Some(id), &mut diagnostics, false),
+        None => collect_plugins(project, &mut diagnostics),
+    };
     let (checkpoints, checkpoint_diagnostic) = checkpoint_summary(project_file);
     if let Some(entry) = checkpoint_diagnostic {
         diagnostics.push(entry);
@@ -1851,12 +2035,19 @@ fn build_payload(
         let related_asset = match node.kind.asset() {
             Some(asset) => match project.assets.get(asset) {
                 Some(relative) => {
-                    let references = asset_reference_map(project);
+                    let project_dir =
+                        project_file.parent().unwrap_or_else(|| Path::new("."));
+                    let state = probes
+                        .get(asset)
+                        .cloned()
+                        .unwrap_or_else(|| AssetFileState::probe(project_dir, relative));
+                    let references = asset_reference_map_filtered(project, Some(asset));
                     asset_entry_json(
-                        project_file.parent().unwrap_or_else(|| Path::new(".")),
+                        project_dir,
                         &asset_map,
                         asset,
                         relative,
+                        &state,
                         &references,
                         &mut hash_cache,
                     )
@@ -1912,7 +2103,8 @@ fn build_payload(
         payload["related"] = related;
     } else {
         payload["scene"] = scene_section(project)?;
-        payload["assets"] = assets_section(project, project_file, &asset_map, &mut hash_cache);
+        payload["assets"] =
+            assets_section(project, project_file, &asset_map, &probes, &mut hash_cache);
         payload["fonts"] = font_section(&font_report, None);
         payload["animation"] = animation_report(project)?;
         payload["timeline"] = timeline_section(project);
@@ -1922,7 +2114,6 @@ fn build_payload(
     }
     Ok(payload)
 }
-
 fn print_human(payload: &Value, focused: bool) {
     if focused {
         let node = &payload["node"];
@@ -2025,3 +2216,97 @@ pub fn context(
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ninocut_core::{Color, Vec2, Vec3};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn node_id(value: &str) -> NodeId {
+        NodeId::new(value).unwrap()
+    }
+
+    #[test]
+    fn scene_overview_matches_scene_bounds_and_visibility() {
+        let mut scene = Scene::new(100.0, 100.0, Color::BLACK).unwrap();
+        let mut root = Node::group(node_id("root"));
+        root.opacity = 0.8;
+        scene.add_node(root).unwrap();
+        let mut child = Node::rect(node_id("child"), Vec2::new(10.0, 20.0));
+        child.parent = Some(node_id("root"));
+        child.transform.position = Vec3::new(5.0, 7.0, 0.0);
+        child.opacity = 0.5;
+        scene.add_node(child).unwrap();
+        let mut hidden = Node::rect(node_id("hidden"), Vec2::new(4.0, 6.0));
+        hidden.parent = Some(node_id("child"));
+        hidden.visible = false;
+        scene.add_node(hidden).unwrap();
+        let mut grandchild = Node::rect(node_id("grandchild"), Vec2::new(3.0, 2.0));
+        grandchild.parent = Some(node_id("child"));
+        grandchild.transform.rotation = Vec3::new(0.0, 0.0, 45.0);
+        scene.add_node(grandchild).unwrap();
+
+        let overview = SceneOverview::compute(&scene);
+        for id in scene.preorder() {
+            let value = node_overview(&scene, &overview, &id).unwrap();
+            let world = scene.world_bounds(&id).unwrap();
+            let visible_world = scene.visible_world_bounds(&id).unwrap();
+            let effective = scene.is_effectively_visible(&id).unwrap();
+            assert_eq!(
+                value["bounds"]["world"],
+                serde_json::to_value(world).unwrap(),
+                "world bounds mismatch for {id}"
+            );
+            assert_eq!(
+                value["bounds"]["visible_world"],
+                serde_json::to_value(visible_world).unwrap(),
+                "visible world bounds mismatch for {id}"
+            );
+            assert_eq!(value["effective_visible"], json!(effective));
+        }
+    }
+
+    #[test]
+    fn focused_static_diagnostics_match_filtered_full_diagnostics() {
+        let unique = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "ninocut-context-focus-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        std::fs::write(root.join("assets/bad.png"), b"not a png").unwrap();
+        let project_file = root.join("project.json");
+        let bad = AssetId::new("bad").unwrap();
+        let ghost = AssetId::new("ghost").unwrap();
+        let mut project = Project::new("FocusDiag", 64.0, 64.0).unwrap();
+        project.assets.insert(bad.clone(), "assets/bad.png".to_string());
+        project.assets.insert(ghost, "assets/ghost.png".to_string());
+        project
+            .scene
+            .add_node(Node::rect(node_id("bg"), Vec2::new(10.0, 10.0)))
+            .unwrap();
+        let picture_id = node_id("picture");
+        project
+            .scene
+            .add_node(Node::new(
+                picture_id.clone(),
+                NodeKind::image(bad.clone(), Vec2::new(5.0, 5.0)),
+            ))
+            .unwrap();
+        let (full, _, _) = static_project_diagnostics(&project, &project_file);
+        let (focused, _, probes) =
+            focused_static_project_diagnostics(&project, &project_file, &picture_id, Some(&bad));
+        let expected: Vec<Value> = full
+            .into_iter()
+            .filter(|entry| diagnostic_matches_node(entry, &picture_id, Some(&bad)))
+            .collect();
+        assert_eq!(focused, expected);
+        assert!(probes.contains_key(&bad));
+        assert_eq!(probes.len(), 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+

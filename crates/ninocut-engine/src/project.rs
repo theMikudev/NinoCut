@@ -198,6 +198,12 @@ impl Project {
     /// temporary file, sync it, and rename it over the destination.
     pub fn save(&self, path: &Path) -> EngineResult<()> {
         let raw = self.to_json_pretty()?;
+        Self::save_pretty_json(path, &raw)
+    }
+
+    /// Atomically write an already-serialized pretty project document (the
+    /// newline terminator is appended as in [`Project::save`]).
+    pub fn save_pretty_json(path: &Path, raw: &str) -> EngineResult<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -235,88 +241,130 @@ impl Project {
         let mut warnings = Vec::new();
         let mut by_canonical_path: BTreeMap<PathBuf, AssetId> = BTreeMap::new();
         for (asset, relative) in &self.assets {
-            if !valid_relative_asset_path(relative)
-                || !asset_path_is_contained(project_directory, relative)
-            {
-                warnings.push(ProjectAssetWarning {
-                    asset: asset.to_string(),
-                    message: format!(
-                        "asset `{asset}` path `{relative}` escapes the project directory through a symlink or unsafe relative path"
-                    ),
-                });
-                continue;
-            }
-            let path = project_directory.join(relative);
-            let canonical_key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-            if let Some(source) = by_canonical_path.get(&canonical_key) {
-                if asset_map.alias_asset(source, asset.clone()) {
-                    continue;
-                }
-            }
-            let extension = path
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            if matches!(
-                extension.as_str(),
-                "png" | "gif" | "webp" | "jpg" | "jpeg" | "bmp" | "dds" | "ktx2" | "tga" | "ico" | "cur" | "xbm" | "xpm" | "tif" | "tiff" | "exr" | "hdr" | "pic" | "icns" | "avif" | "heic" | "heif" | "qoi" | "pnm" | "ppm" | "pgm" | "pbm" | "pam" | "psd"
+            if let Err(warning) = load_project_asset(
+                project_directory,
+                asset,
+                relative,
+                &mut asset_map,
+                &mut by_canonical_path,
             ) {
-                match asset_map.load_image(asset.clone(), &path) {
-                    Ok(_) => {
-                        by_canonical_path.insert(canonical_key, asset.clone());
-                    }
-                    Err(error) => warnings.push(ProjectAssetWarning {
-                        asset: asset.to_string(),
-                        message: error.to_string(),
-                    }),
-                }
-            } else if matches!(extension.as_str(), "glb" | "gltf") {
-                match asset_map.load_model(asset.clone(), &path) {
-                    Ok(_) => {
-                        by_canonical_path.insert(canonical_key, asset.clone());
-                    }
-                    Err(error) => warnings.push(ProjectAssetWarning {
-                        asset: asset.to_string(),
-                        message: error.to_string(),
-                    }),
-                }
-            } else if matches!(
-                extension.as_str(),
-                "mp4"
-                    | "mkv"
-                    | "webm"
-                    | "avi"
-                    | "mov"
-                    | "ogv"
-                    | "ivf"
-                    | "h264"
-                    | "hevc"
-                    | "h265"
-                    | "ts"
-                    | "flv"
-                    | "wav"
-                    | "aiff"
-                    | "aif"
-                    | "aifc"
-                    | "caf"
-                    | "mp3"
-                    | "flac"
-                    | "ogg"
-                    | "oga"
-                    | "opus"
-            ) {
-                // Media assets are resolved lazily by the render/timeline media context.
-            } else {
-                warnings.push(ProjectAssetWarning {
-                    asset: asset.to_string(),
-                    message: format!(
-                        "unsupported asset type `{extension}`; expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, MKV, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, OGA, or OPUS (H.264, MPEG-TS .ts and FLV .flv video, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, TIFF, OpenEXR, HDR/PIC, ICNS, AVIF, QOI, Netpbm, PSD, and HEIC/HEIF images, and AIFF/AIFC/CAF audio are also supported)"
-                    ),
-                });
+                warnings.push(warning);
             }
         }
         (asset_map, warnings)
+    }
+
+    /// Load one project asset, mapping it into a fresh asset map. Returns the
+    /// same warning a full `load_assets` pass would emit for this asset.
+    pub fn load_asset(
+        &self,
+        asset: &AssetId,
+        project_directory: &Path,
+    ) -> (AssetMap, Option<ProjectAssetWarning>) {
+        let mut asset_map = AssetMap::new();
+        let mut by_canonical_path: BTreeMap<PathBuf, AssetId> = BTreeMap::new();
+        let warning = self.assets.get(asset).and_then(|relative| {
+            load_project_asset(
+                project_directory,
+                asset,
+                relative,
+                &mut asset_map,
+                &mut by_canonical_path,
+            )
+            .err()
+        });
+        (asset_map, warning)
+    }
+}
+
+fn load_project_asset(
+    project_directory: &Path,
+    asset: &AssetId,
+    relative: &str,
+    asset_map: &mut AssetMap,
+    by_canonical_path: &mut BTreeMap<PathBuf, AssetId>,
+) -> Result<(), ProjectAssetWarning> {
+    if !valid_relative_asset_path(relative)
+        || !asset_path_is_contained(project_directory, relative)
+    {
+        return Err(ProjectAssetWarning {
+            asset: asset.to_string(),
+            message: format!(
+                "asset `{asset}` path `{relative}` escapes the project directory through a symlink or unsafe relative path"
+            ),
+        });
+    }
+    let path = project_directory.join(relative);
+    let canonical_key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    if let Some(source) = by_canonical_path.get(&canonical_key) {
+        if asset_map.alias_asset(source, asset.clone()) {
+            return Ok(());
+        }
+    }
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if matches!(
+        extension.as_str(),
+        "png" | "gif" | "webp" | "jpg" | "jpeg" | "bmp" | "dds" | "ktx2" | "tga" | "ico" | "cur" | "xbm" | "xpm" | "tif" | "tiff" | "exr" | "hdr" | "pic" | "icns" | "avif" | "heic" | "heif" | "qoi" | "pnm" | "ppm" | "pgm" | "pbm" | "pam" | "psd"
+    ) {
+        match asset_map.load_image(asset.clone(), &path) {
+            Ok(_) => {
+                by_canonical_path.insert(canonical_key, asset.clone());
+                Ok(())
+            }
+            Err(error) => Err(ProjectAssetWarning {
+                asset: asset.to_string(),
+                message: error.to_string(),
+            }),
+        }
+    } else if matches!(extension.as_str(), "glb" | "gltf") {
+        match asset_map.load_model(asset.clone(), &path) {
+            Ok(_) => {
+                by_canonical_path.insert(canonical_key, asset.clone());
+                Ok(())
+            }
+            Err(error) => Err(ProjectAssetWarning {
+                asset: asset.to_string(),
+                message: error.to_string(),
+            }),
+        }
+    } else if matches!(
+        extension.as_str(),
+        "mp4"
+            | "mkv"
+            | "webm"
+            | "avi"
+            | "mov"
+            | "ogv"
+            | "ivf"
+            | "h264"
+            | "hevc"
+            | "h265"
+            | "ts"
+            | "flv"
+            | "wav"
+            | "aiff"
+            | "aif"
+            | "aifc"
+            | "caf"
+            | "mp3"
+            | "flac"
+            | "ogg"
+            | "oga"
+            | "opus"
+    ) {
+        // Media assets are resolved lazily by the render/timeline media context.
+        Ok(())
+    } else {
+        Err(ProjectAssetWarning {
+            asset: asset.to_string(),
+            message: format!(
+                "unsupported asset type `{extension}`; expected PNG, JPEG, GIF, WebP, GLB, GLTF, MP4, MKV, WebM, AVI, MOV, OGV, IVF, HEVC, WAV, MP3, FLAC, OGG, OGA, or OPUS (H.264, MPEG-TS .ts and FLV .flv video, BMP, DDS, KTX2, TGA, ICO, CUR, XBM, XPM, TIFF, OpenEXR, HDR/PIC, ICNS, AVIF, QOI, Netpbm, PSD, and HEIC/HEIF images, and AIFF/AIFC/CAF audio are also supported)"
+            ),
+        })
     }
 }
 

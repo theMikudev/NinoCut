@@ -2,7 +2,7 @@
 //! sequential apply, deterministic conflict detection, dry-run diff reporting,
 //! optional revision checks, and atomic save through the session watcher.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use ninocut_core::{ErrorCode, ErrorInfo, NodeId};
@@ -104,6 +104,17 @@ enum PatchOperation {
         parent: Option<NodeId>,
         index: Option<usize>,
     },
+}
+
+impl PatchOperation {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::NodeUpdate { .. } => "node.update",
+            Self::NodeCreate { .. } => "node.create",
+            Self::NodeDelete { .. } => "node.delete",
+            Self::NodeReparent { .. } => "node.reparent",
+        }
+    }
 }
 
 struct PatchContext<'a> {
@@ -851,6 +862,71 @@ fn validate_after_operation(
     Ok(())
 }
 
+/// Run the full project validation on an already-invalid candidate so the
+/// caller reports the same typed error as the old per-operation validation.
+fn full_validation_error(project: &Project, op_index: usize, op: &str) -> Result<(), ErrorInfo> {
+    match project.validate() {
+        Ok(()) => Ok(()),
+        Err(error) => Err(wrap_op_error(op_index, op, engine_error(error))),
+    }
+}
+
+/// Cheap structural check for a node's track-matte reference. Any failure
+/// falls back to full project validation to preserve the exact SceneError.
+fn track_matte_relation_ok(scene: &Scene, id: &NodeId) -> bool {
+    let Some(node) = scene.node(id) else {
+        return false;
+    };
+    let Some(matte) = &node.track_matte else {
+        return true;
+    };
+    if &matte.layer == id {
+        return false;
+    }
+    let Some(layer_node) = scene.node(&matte.layer) else {
+        return false;
+    };
+    if layer_node.parent != node.parent {
+        return false;
+    }
+    let mut visited = BTreeSet::new();
+    let mut current = Some(id.clone());
+    while let Some(candidate) = current {
+        if !visited.insert(candidate.clone()) {
+            return false;
+        }
+        current = scene
+            .node(&candidate)
+            .and_then(|candidate_node| candidate_node.track_matte.as_ref())
+            .map(|candidate_matte| candidate_matte.layer.clone());
+    }
+    true
+}
+
+fn node_has_unmapped_asset(project: &Project, node: &Node) -> bool {
+    node.kind
+        .asset()
+        .is_some_and(|asset| !project.assets.contains_key(asset))
+}
+
+fn local_structural_and_asset_check(
+    project: &Project,
+    id: &NodeId,
+    op_index: usize,
+    op: &str,
+) -> Result<(), ErrorInfo> {
+    if let Some(node) = project.scene.node(id) {
+        if node.track_matte.is_some() && !track_matte_relation_ok(&project.scene, id) {
+            full_validation_error(project, op_index, op)?;
+        }
+        if node_has_unmapped_asset(project, node) {
+            validate_asset_references(project)
+                .map_err(|error| wrap_op_error(op_index, op, error))?;
+        }
+    }
+    Ok(())
+}
+
 fn record_change_node(ctx: &mut PatchContext<'_>, id: &str) {
     if !ctx.changed_nodes.iter().any(|existing| existing == id) {
         ctx.changed_nodes.push(id.to_owned());
@@ -898,13 +974,16 @@ fn touch_field(ctx: &mut PatchContext<'_>, op_index: usize, id: &NodeId, field: 
         .insert((id.to_string(), field.to_owned()), op_index);
 }
 
-fn patch_field_value(node: &Node, field: &str) -> Result<Value, ErrorInfo> {
-    let value = serde_json::to_value(node).map_err(|error| {
+fn serialize_node_for_diff(node: &Node) -> Result<Value, ErrorInfo> {
+    serde_json::to_value(node).map_err(|error| {
         ErrorInfo::new(
             ErrorCode::Internal,
             format!("serialize node for patch diff: {error}"),
         )
-    })?;
+    })
+}
+
+fn patch_field_value(node: &Node, value: &Value, field: &str) -> Result<Value, ErrorInfo> {
     let pointer = |path: &str| value.pointer(path).cloned().unwrap_or(Value::Null);
     let field_value = match field {
         "name" => pointer("/name"),
@@ -1035,17 +1114,19 @@ fn apply_update(
             Ok(())
         })
         .map_err(|error| wrap_op_error(op_index, "node.update", scene_error(error)))?;
-    validate_after_operation(ctx.project, op_index, "node.update")?;
+    local_structural_and_asset_check(ctx.project, id, op_index, "node.update")?;
     let after_node = ctx
         .project
         .scene
         .node(id)
         .cloned()
         .ok_or_else(|| ErrorInfo::new(ErrorCode::Internal, "updated node vanished"))?;
+    let before_serialized = serialize_node_for_diff(&before_node)?;
+    let after_serialized = serialize_node_for_diff(&after_node)?;
     let mut field_diffs = Vec::new();
     for field in &set.fields {
-        let before_value = patch_field_value(&before_node, field)?;
-        let after_value = patch_field_value(&after_node, field)?;
+        let before_value = patch_field_value(&before_node, &before_serialized, field)?;
+        let after_value = patch_field_value(&after_node, &after_serialized, field)?;
         if before_value != after_value {
             field_diffs.push(json!({
                 "field": field,
@@ -1138,13 +1219,14 @@ fn apply_create(
         .scene
         .add_node(node)
         .map_err(|error| wrap_op_error(op_index, "node.create", scene_error(error)))?;
-    validate_after_operation(ctx.project, op_index, "node.create")?;
+    local_structural_and_asset_check(ctx.project, id, op_index, "node.create")?;
     let created = ctx
         .project
         .scene
         .node(id)
         .cloned()
         .ok_or_else(|| ErrorInfo::new(ErrorCode::Internal, "created node vanished"))?;
+    let created_serialized = serialize_node_for_diff(&created)?;
     ctx.created.insert(id_text.clone(), op_index);
     for field in &set.fields {
         touch_field(ctx, op_index, id, field);
@@ -1155,7 +1237,7 @@ fn apply_create(
         json!({"field": "parent", "before": Value::Null, "after": &parent_value}),
     ];
     for field in &set.fields {
-        let after_value = patch_field_value(&created, field)?;
+        let after_value = patch_field_value(&created, &created_serialized, field)?;
         fields.push(json!({
             "field": field,
             "before": Value::Null,
@@ -1203,7 +1285,20 @@ fn apply_delete(
         .scene
         .remove_subtree(id)
         .map_err(|error| wrap_op_error(op_index, "node.delete", scene_error(error)))?;
-    validate_after_operation(ctx.project, op_index, "node.delete")?;
+    let removed_nodes: BTreeSet<NodeId> = removed.iter().map(|node| node.id.clone()).collect();
+    let html_states_broken = ctx
+        .project
+        .html_states
+        .keys()
+        .any(|node_id| removed_nodes.contains(node_id));
+    let track_matte_broken = ctx.project.scene.nodes().any(|node| {
+        node.track_matte
+            .as_ref()
+            .is_some_and(|matte| removed_nodes.contains(&matte.layer))
+    });
+    if html_states_broken || track_matte_broken {
+        full_validation_error(ctx.project, op_index, "node.delete")?;
+    }
     let removed_ids: Vec<String> = removed.iter().map(|node| node.id.to_string()).collect();
     for removed_id in &removed_ids {
         ctx.deleted.insert(removed_id.clone(), op_index);
@@ -1345,23 +1440,17 @@ fn apply_reparent(
     Ok(())
 }
 
-fn apply_operations(
-    project: &mut Project,
+fn run_operations(
+    ctx: &mut PatchContext<'_>,
     operations: &[PatchOperation],
     session_id: Option<&str>,
-) -> Result<(Vec<Value>, Vec<String>), ErrorInfo> {
-    let mut ctx = PatchContext {
-        project,
-        touched: BTreeMap::new(),
-        deleted: BTreeMap::new(),
-        created: BTreeMap::new(),
-        changes: Vec::new(),
-        changed_nodes: Vec::new(),
-    };
+    preexisting_asset_error: bool,
+    strict_validate: bool,
+) -> Result<(), ErrorInfo> {
     for (op_index, operation) in operations.iter().enumerate() {
         match operation {
             PatchOperation::NodeUpdate { id, set } => {
-                apply_update(&mut ctx, op_index, id, set, session_id)?;
+                apply_update(ctx, op_index, id, set, session_id)?;
             }
             PatchOperation::NodeCreate {
                 id,
@@ -1369,17 +1458,75 @@ fn apply_operations(
                 parent,
                 set,
             } => {
-                apply_create(&mut ctx, op_index, id, kind, parent, set, session_id)?;
+                apply_create(ctx, op_index, id, kind, parent, set, session_id)?;
             }
             PatchOperation::NodeDelete { id } => {
-                apply_delete(&mut ctx, op_index, id)?;
+                apply_delete(ctx, op_index, id)?;
             }
             PatchOperation::NodeReparent { id, parent, index } => {
-                apply_reparent(&mut ctx, op_index, id, parent, *index)?;
+                apply_reparent(ctx, op_index, id, parent, *index)?;
             }
         }
+        if strict_validate || (op_index == 0 && preexisting_asset_error) {
+            validate_after_operation(ctx.project, op_index, operation.name())?;
+        }
     }
-    Ok((ctx.changes, ctx.changed_nodes))
+    Ok(())
+}
+
+fn new_patch_context(project: &mut Project) -> PatchContext<'_> {
+    PatchContext {
+        project,
+        touched: BTreeMap::new(),
+        deleted: BTreeMap::new(),
+        created: BTreeMap::new(),
+        changes: Vec::new(),
+        changed_nodes: Vec::new(),
+    }
+}
+
+fn apply_operations(
+    project: &mut Project,
+    operations: &[PatchOperation],
+    session_id: Option<&str>,
+) -> Result<(Vec<Value>, Vec<String>), ErrorInfo> {
+    if operations.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let preexisting_asset_error = validate_asset_references(project).is_err();
+    let mut working = project.clone();
+    let (changes, changed_nodes) = {
+        let mut ctx = new_patch_context(&mut working);
+        run_operations(
+            &mut ctx,
+            operations,
+            session_id,
+            preexisting_asset_error,
+            false,
+        )?;
+        (ctx.changes, ctx.changed_nodes)
+    };
+    let last_index = operations.len() - 1;
+    let last_operation = &operations[last_index];
+    if let Err(final_error) =
+        validate_after_operation(&working, last_index, last_operation.name())
+    {
+        // Localized checks cover every mutation; if full validation still
+        // fails, replay the old per-operation validation path to preserve the
+        // first failing operation index and exact error.
+        let mut replay = project.clone();
+        let mut replay_ctx = new_patch_context(&mut replay);
+        run_operations(
+            &mut replay_ctx,
+            operations,
+            session_id,
+            false,
+            true,
+        )?;
+        return Err(final_error);
+    }
+    *project = working;
+    Ok((changes, changed_nodes))
 }
 
 fn print_human(payload: &Value) {
@@ -1805,5 +1952,79 @@ mod tests {
         assert!(matches!(outcome, PatchRollbackOutcome::Skipped(_)));
         assert_eq!(std::fs::read(&project_file).unwrap(), external);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn large_project() -> Project {
+        use ninocut_core::Vec2;
+        let mut project = Project::new("LargePatch", 320.0, 180.0).unwrap();
+        for index in 0..500 {
+            let id = NodeId::new(format!("n{index:03}")).unwrap();
+            let node = Node::rect(id, Vec2::new(10.0, 20.0));
+            project.scene.add_node(node).unwrap();
+        }
+        project
+    }
+
+    #[test]
+    fn large_multi_operation_patch_applies_and_validates_once() {
+        let mut project = large_project();
+        let mut operations = Vec::new();
+        for index in 0..500 {
+            operations.push(json!({
+                "op": "node.update",
+                "id": format!("n{index:03}"),
+                "set": {"name": format!("Renamed {index}")}
+            }));
+        }
+        for index in 0..500 {
+            operations.push(json!({
+                "op": "node.create",
+                "id": format!("c{index:03}"),
+                "kind": "rect",
+                "set": {"size": [4, 5]}
+            }));
+        }
+        let document = json!({
+            "schema": PATCH_SCHEMA,
+            "operations": operations,
+        });
+        let parsed = parse_patch_document(&document.to_string()).unwrap();
+        assert_eq!(parsed.len(), MAX_PATCH_OPERATIONS);
+        let (changes, changed_nodes) =
+            apply_operations(&mut project, &parsed, None).unwrap();
+        assert_eq!(changes.len(), 1000);
+        assert_eq!(changed_nodes.len(), 1000);
+        assert_eq!(project.scene.node_count(), 1000);
+        assert_eq!(
+            project.scene.node(&NodeId::new("n499").unwrap()).unwrap().name,
+            "Renamed 499"
+        );
+        project.validate().unwrap();
+    }
+
+    #[test]
+    fn deferred_validation_keeps_first_failing_operation_index() {
+        let mut project = large_project();
+        let original_nodes = project.scene.node_count();
+        let document = json!({
+            "schema": PATCH_SCHEMA,
+            "operations": [
+                {"op": "node.update", "id": "n000", "set": {"name": "Updated"}},
+                {"op": "node.create", "id": "broken", "kind": "rect",
+                 "set": {"track_matte": "broken"}}
+            ]
+        });
+        let parsed = parse_patch_document(&document.to_string()).unwrap();
+        let error = match apply_operations(&mut project, &parsed, None) {
+            Err(error) => error,
+            Ok(_) => panic!("expected validation error"),
+        };
+        assert!(error.message.contains("patch operation 1"), "{}", error.message);
+        assert!(error.message.contains("track matte"), "{}", error.message);
+        assert_eq!(project.scene.node_count(), original_nodes);
+        assert_eq!(
+            project.scene.node(&NodeId::new("n000").unwrap()).unwrap().name,
+            "n000"
+        );
     }
 }

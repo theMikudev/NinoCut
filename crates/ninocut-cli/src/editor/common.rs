@@ -89,6 +89,19 @@ pub fn save_project(
     Ok(())
 }
 
+/// Save an already-serialized pretty project document with the same atomic
+/// write and watcher notification semantics as [`save_project`].
+pub(crate) fn save_project_prepared(
+    path: &std::path::Path,
+    pretty_json: &str,
+    session_id: Option<&str>,
+) -> Result<(), ErrorInfo> {
+    Project::save_pretty_json(path, pretty_json).map_err(engine_error)?;
+    let id = crate::session_required(session_id)?;
+    crate::session::notify_project_changed(id)?;
+    Ok(())
+}
+
 /// Read a size-limited regular file into bytes without trusting metadata alone.
 pub(crate) fn read_bounded_file_bytes(
     path: &std::path::Path,

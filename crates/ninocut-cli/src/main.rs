@@ -14529,6 +14529,110 @@ fn load_fonts_result() -> Result<(ninocut_text::FontBook, FontStatus), ErrorInfo
     Ok((book, status))
 }
 
+fn lightweight_font_status_result() -> Result<FontStatus, ErrorInfo> {
+    let user_dir = user_fonts_dir();
+    let user_display = user_dir.display().to_string();
+    if let Some(directory) = fonts_override_dir() {
+        let display = directory.display().to_string();
+        if !directory.is_dir() {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "NINOCUT_FONTS must point to an existing font directory: {}",
+                    directory.display()
+                ),
+            ));
+        }
+        let entries = std::fs::read_dir(&directory).map_err(|error| {
+            ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "NINOCUT_FONTS directory {} could not be loaded: reading font directory {}: {error}",
+                    directory.display(),
+                    directory.display()
+                ),
+            )
+        })?;
+        let mut has_font_file = false;
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                ErrorInfo::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "NINOCUT_FONTS directory {} could not be loaded: reading font directory {}: {error}",
+                        directory.display(),
+                        directory.display()
+                    ),
+                )
+            })?;
+            let path = entry.path();
+            if path.is_file() {
+                let extension = path
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                if matches!(extension.as_str(), "ttf" | "otf" | "ttc" | "otc") {
+                    has_font_file = true;
+                    break;
+                }
+            }
+        }
+        if !has_font_file {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "NINOCUT_FONTS directory {} contains no font files or faces",
+                    directory.display()
+                ),
+            ));
+        }
+        return Ok(FontStatus {
+            source: "NINOCUT_FONTS".to_string(),
+            faces: 0,
+            face_count: 0,
+            families: 0,
+            family_count: 0,
+            family_names: Vec::new(),
+            ninocut_fonts: Some(display),
+            user_fonts: user_display,
+            user_fonts_count: 0,
+            user_font_faces: 0,
+            user_font_family_count: 0,
+            user_font_families: Vec::new(),
+            sources: Vec::new(),
+            error: None,
+        });
+    }
+    match std::fs::symlink_metadata(&user_dir) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!("user fonts path is not a directory: {}", user_dir.display()),
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(ErrorInfo::io("inspect user fonts directory", error)),
+    }
+    Ok(FontStatus {
+        source: "system+bundled".to_string(),
+        faces: 0,
+        face_count: 0,
+        families: 0,
+        family_count: 0,
+        family_names: Vec::new(),
+        ninocut_fonts: None,
+        user_fonts: user_display,
+        user_fonts_count: 0,
+        user_font_faces: 0,
+        user_font_family_count: 0,
+        user_font_families: Vec::new(),
+        sources: Vec::new(),
+        error: None,
+    })
+}
+
 fn font_status() -> FontStatus {
     match load_fonts_result() {
         Ok((_, status)) => status,
@@ -14842,6 +14946,103 @@ fn list_checkpoints(directory: &Path) -> Result<CheckpointListing, ErrorInfo> {
         entries: checkpoints,
         total_count,
         truncated,
+    })
+}
+
+pub(crate) struct CheckpointSummaryListing {
+    pub(crate) count: usize,
+    pub(crate) total_count: usize,
+    pub(crate) truncated: bool,
+    pub(crate) latest: Option<serde_json::Value>,
+}
+
+/// Scan checkpoints with the same caps and validation as `list_checkpoints`,
+/// but compute the scene content hash only for the latest entry.
+pub(crate) fn summarize_checkpoints(
+    directory: &Path,
+) -> Result<CheckpointSummaryListing, ErrorInfo> {
+    if !directory.is_dir() {
+        return Ok(CheckpointSummaryListing {
+            count: 0,
+            total_count: 0,
+            truncated: false,
+            latest: None,
+        });
+    }
+    let mut paths = Vec::new();
+    for entry in std::fs::read_dir(directory)
+        .map_err(|error| ErrorInfo::io("read checkpoint directory", error))?
+    {
+        let entry = entry.map_err(|error| ErrorInfo::io("read checkpoint entry", error))?;
+        let path = entry.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+            continue;
+        }
+        paths.push(path);
+    }
+    paths.sort();
+    let total_count = paths.len();
+    let mut truncated = false;
+    let mut remaining_budget = MAX_CHECKPOINT_TOTAL_BYTES;
+    let mut count = 0usize;
+    let mut best_key: Option<(std::cmp::Reverse<u64>, String, String)> = None;
+    let mut best_path: Option<PathBuf> = None;
+    for path in paths {
+        if count >= MAX_CHECKPOINT_FILES {
+            truncated = true;
+            break;
+        }
+        let metadata = std::fs::metadata(&path)
+            .map_err(|error| ErrorInfo::io("read checkpoint metadata", error))?;
+        if metadata.len() > MAX_CHECKPOINT_JSON_BYTES {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "checkpoint file is larger than {MAX_CHECKPOINT_JSON_BYTES} bytes: {}",
+                    path.display()
+                ),
+            ));
+        }
+        if metadata.len() > remaining_budget {
+            truncated = true;
+            break;
+        }
+        remaining_budget -= metadata.len();
+        let document = read_checkpoint(&path)?;
+        document.snapshot.scene().validate().map_err(scene_error)?;
+        count += 1;
+        let key = (
+            std::cmp::Reverse(document.created),
+            document.id.clone(),
+            path.display().to_string(),
+        );
+        let is_better = match &best_key {
+            Some(existing) => key < *existing,
+            None => true,
+        };
+        if is_better {
+            best_key = Some(key);
+            best_path = Some(path);
+        }
+    }
+    let latest = if let Some(path) = best_path {
+        let document = read_checkpoint(&path)?;
+        let scene = document.snapshot.scene();
+        let scene_hash = scene.content_hash_hex().map_err(scene_error)?;
+        Some(serde_json::json!({
+            "id": document.id,
+            "label": document.label,
+            "scene_hash": scene_hash,
+            "nodes": scene.node_count(),
+        }))
+    } else {
+        None
+    };
+    Ok(CheckpointSummaryListing {
+        count,
+        total_count,
+        truncated,
+        latest,
     })
 }
 

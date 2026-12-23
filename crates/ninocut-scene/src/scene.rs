@@ -15,6 +15,13 @@ use crate::{
     AssetReference, ContentHash, MotionBlurSettings, Node, NodeKind, PrecompDefinition, SceneError,
 };
 
+struct ReparentSnapshot {
+    old_parent: Option<NodeId>,
+    old_roots: Option<Vec<NodeId>>,
+    old_parent_children: Option<(NodeId, Vec<NodeId>)>,
+    new_parent_children: Option<(NodeId, Vec<NodeId>)>,
+}
+
 /// Stable schema identifier written into every scene document.
 pub const SCENE_SCHEMA: &str = "ninocut.scene/v1";
 
@@ -467,7 +474,27 @@ impl Scene {
             }
         }
 
-        let backup = self.clone();
+        let old_parent = self.nodes.get(id).and_then(|node| node.parent.clone());
+        let snapshot = ReparentSnapshot {
+            old_roots: if old_parent.is_none() || new_parent.is_none() {
+                Some(self.roots.clone())
+            } else {
+                None
+            },
+            old_parent_children: old_parent.as_ref().and_then(|parent| {
+                self.nodes
+                    .get(parent)
+                    .map(|node| (parent.clone(), node.children.clone()))
+            }),
+            new_parent_children: new_parent
+                .filter(|parent| Some(*parent) != old_parent.as_ref())
+                .and_then(|parent| {
+                    self.nodes
+                        .get(parent)
+                        .map(|node| (parent.clone(), node.children.clone()))
+                }),
+            old_parent: old_parent.clone(),
+        };
         let target_length_before = match new_parent {
             Some(parent) => self
                 .nodes
@@ -476,7 +503,6 @@ impl Scene {
                 .unwrap_or(0),
             None => self.roots.len(),
         };
-        let old_parent = self.nodes.get(id).and_then(|node| node.parent.clone());
         match &old_parent {
             Some(parent) => {
                 if let Some(parent_node) = self.nodes.get_mut(parent) {
@@ -500,7 +526,7 @@ impl Scene {
         let position = match index {
             Some(requested) => {
                 if requested > target_length_before {
-                    *self = backup;
+                    self.restore_reparent_state(id, &snapshot);
                     return Err(SceneError::InvalidIndex {
                         index: requested,
                         length: target_length_before,
@@ -527,10 +553,29 @@ impl Scene {
             node.parent = new_parent.cloned();
         }
         if let Err(error) = self.validate() {
-            *self = backup;
+            self.restore_reparent_state(id, &snapshot);
             return Err(error);
         }
         Ok(())
+    }
+
+    fn restore_reparent_state(&mut self, id: &NodeId, snapshot: &ReparentSnapshot) {
+        if let Some(roots) = &snapshot.old_roots {
+            self.roots = roots.clone();
+        }
+        if let Some((parent, children)) = &snapshot.old_parent_children {
+            if let Some(node) = self.nodes.get_mut(parent) {
+                node.children = children.clone();
+            }
+        }
+        if let Some((parent, children)) = &snapshot.new_parent_children {
+            if let Some(node) = self.nodes.get_mut(parent) {
+                node.children = children.clone();
+            }
+        }
+        if let Some(node) = self.nodes.get_mut(id) {
+            node.parent = snapshot.old_parent.clone();
+        }
     }
 
     /// Reorder a node within its current sibling list.

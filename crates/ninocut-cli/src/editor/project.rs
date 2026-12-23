@@ -4,8 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use ninocut_anim::AnimationSample;
-use ninocut_core::{Color, ErrorCode, ErrorInfo, NodeId};
-use ninocut_engine::{apply_animation_sample, html_node_has_element, AssetMap, InteractionState, Project};
+use ninocut_core::{AssetId, Color, ErrorCode, ErrorInfo, NodeId};
+use ninocut_engine::{
+    apply_animation_sample, html_node_has_element, AssetMap, InteractionState, Project,
+    ProjectAssetWarning,
+};
 use ninocut_scene::{NodeKind, Scene};
 use serde_json::{json, Map, Value};
 
@@ -169,6 +172,62 @@ pub(crate) fn safe_relative_asset_path(value: &str) -> bool {
                     Component::ParentDir | Component::RootDir | Component::Prefix(_)
                 )
             })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AssetFileProblem {
+    NotFile,
+    Missing,
+}
+
+/// Cached filesystem metadata for one project asset probe.
+#[derive(Clone, Debug)]
+pub(crate) struct AssetFileState {
+    pub(crate) safe_path: bool,
+    pub(crate) contained: bool,
+    pub(crate) exists: bool,
+    pub(crate) size_bytes: Option<u64>,
+    pub(crate) problem: Option<AssetFileProblem>,
+}
+
+impl AssetFileState {
+    pub(crate) fn probe(project_dir: &Path, relative: &str) -> Self {
+        let safe_path = safe_relative_asset_path(relative);
+        let contained =
+            safe_path && ninocut_engine::asset_path_is_contained(project_dir, relative);
+        if !contained {
+            return Self {
+                safe_path,
+                contained: false,
+                exists: false,
+                size_bytes: None,
+                problem: None,
+            };
+        }
+        match std::fs::metadata(project_dir.join(relative)) {
+            Ok(metadata) if metadata.is_file() => Self {
+                safe_path: true,
+                contained: true,
+                exists: true,
+                size_bytes: Some(metadata.len()),
+                problem: None,
+            },
+            Ok(_) => Self {
+                safe_path: true,
+                contained: true,
+                exists: false,
+                size_bytes: None,
+                problem: Some(AssetFileProblem::NotFile),
+            },
+            Err(_) => Self {
+                safe_path: true,
+                contained: true,
+                exists: false,
+                size_bytes: None,
+                problem: Some(AssetFileProblem::Missing),
+            },
+        }
     }
 }
 
@@ -344,21 +403,72 @@ fn count_effective_visible_nodes(
 
 /// Collect the same static project diagnostics used by `project validate` for
 /// an already validated project document, plus the loaded still-image/model
-/// asset map used for cheap dimension reporting. Purely read-only.
+/// asset map used for cheap dimension reporting and cached file probes.
+/// Purely read-only.
 pub(crate) fn static_project_diagnostics(
     project: &Project,
     project_file: &Path,
-) -> (Vec<Value>, AssetMap) {
+) -> (Vec<Value>, AssetMap, BTreeMap<AssetId, AssetFileState>) {
+    static_project_diagnostics_filtered(project, project_file, None)
+}
+
+/// Focused variant that computes only diagnostics relevant to one node/id or
+/// its related asset and decodes only that asset.
+pub(crate) fn focused_static_project_diagnostics(
+    project: &Project,
+    project_file: &Path,
+    focus_node: &NodeId,
+    focus_asset: Option<&AssetId>,
+) -> (Vec<Value>, AssetMap, BTreeMap<AssetId, AssetFileState>) {
+    static_project_diagnostics_filtered(project, project_file, Some((focus_node, focus_asset)))
+}
+
+fn static_project_diagnostics_filtered(
+    project: &Project,
+    project_file: &Path,
+    focus: Option<(&NodeId, Option<&AssetId>)>,
+) -> (Vec<Value>, AssetMap, BTreeMap<AssetId, AssetFileState>) {
     let mut diagnostics = Vec::new();
     let project_dir = project_file.parent().unwrap_or_else(|| Path::new("."));
-    let mut referenced = project.scene.asset_ids();
+    let focus_node_text = focus.map(|(node, _)| node.to_string());
+    let focus_asset = focus.and_then(|(_, asset)| asset);
+    let focus_asset_text = focus_asset.map(ToString::to_string);
+    let matches_focus = |entry: &Value| -> bool {
+        if focus.is_none() {
+            return true;
+        }
+        if let (Some(node), Some(entry_node)) = (
+            focus_node_text.as_deref(),
+            entry.get("node").and_then(Value::as_str),
+        ) {
+            if node == entry_node {
+                return true;
+            }
+        }
+        if let (Some(asset), Some(entry_asset)) = (
+            focus_asset_text.as_deref(),
+            entry.get("asset").and_then(Value::as_str),
+        ) {
+            if asset == entry_asset {
+                return true;
+            }
+        }
+        false
+    };
+    let mut referenced = if focus.is_none() {
+        project.scene.asset_ids()
+    } else {
+        BTreeSet::new()
+    };
     if let Some(timeline) = &project.timeline {
         for track in &timeline.tracks {
             for clip in &track.clips {
                 if let Some(asset) = &clip.asset {
-                    referenced.insert(asset.clone());
+                    if focus.is_none() {
+                        referenced.insert(asset.clone());
+                    }
                     if !project.assets.contains_key(asset) {
-                        diagnostics.push(diagnostic(
+                        let entry = diagnostic(
                             "error",
                             "missing_asset_mapping",
                             format!(
@@ -370,7 +480,10 @@ pub(crate) fn static_project_diagnostics(
                                 ("track", json!(track.id.to_string())),
                                 ("clip", json!(clip.id.to_string())),
                             ],
-                        ));
+                        );
+                        if matches_focus(&entry) {
+                            diagnostics.push(entry);
+                        }
                     }
                 }
             }
@@ -396,38 +509,53 @@ pub(crate) fn static_project_diagnostics(
                     reference.node, reference.asset
                 ),
             };
-            diagnostics.push(diagnostic(
-                "error",
-                "missing_asset_mapping",
-                message,
-                &data,
-            ));
+            let entry = diagnostic("error", "missing_asset_mapping", message, &data);
+            if matches_focus(&entry) {
+                diagnostics.push(entry);
+            }
         }
     }
+    let asset_entries: Vec<(&AssetId, &String)> = match focus_asset {
+        Some(asset) => project.assets.get_key_value(asset).into_iter().collect(),
+        None if focus.is_none() => project.assets.iter().collect(),
+        None => Vec::new(),
+    };
     let mut missing_assets = BTreeSet::new();
     let mut rejected_assets = BTreeSet::new();
-    for (asset, relative) in &project.assets {
-        let path = project_dir.join(relative);
-        if !safe_relative_asset_path(relative) {
+    let mut probes: BTreeMap<AssetId, AssetFileState> = BTreeMap::new();
+    let mut probe_cache: BTreeMap<String, AssetFileState> = BTreeMap::new();
+    for (asset, relative) in asset_entries {
+        let state = probe_cache
+            .entry(relative.clone())
+            .or_insert_with(|| AssetFileState::probe(project_dir, relative))
+            .clone();
+        probes.insert(asset.clone(), state.clone());
+        if !state.safe_path {
             rejected_assets.insert(asset.to_string());
-            diagnostics.push(diagnostic(
+            let entry = diagnostic(
                 "error",
                 "invalid_asset_path",
                 format!("asset `{asset}` uses an unsafe relative path `{relative}`"),
                 &[("asset", json!(asset.to_string())), ("path", json!(relative))],
-            ));
+            );
+            if matches_focus(&entry) {
+                diagnostics.push(entry);
+            }
             continue;
         }
-        if !ninocut_engine::asset_path_is_contained(project_dir, relative) {
+        if !state.contained {
             rejected_assets.insert(asset.to_string());
-            diagnostics.push(diagnostic(
+            let entry = diagnostic(
                 "error",
                 "asset_path_escapes_project",
                 format!(
                     "asset `{asset}` resolves through a symlink outside the project directory: {relative}"
                 ),
                 &[("asset", json!(asset.to_string())), ("path", json!(relative))],
-            ));
+            );
+            if matches_focus(&entry) {
+                diagnostics.push(entry);
+            }
             continue;
         }
         let extension = Path::new(relative)
@@ -436,38 +564,59 @@ pub(crate) fn static_project_diagnostics(
             .map(str::to_ascii_lowercase)
             .unwrap_or_default();
         if !SUPPORTED_ASSET_EXTENSIONS.contains(&extension.as_str()) {
-            diagnostics.push(diagnostic(
+            let entry = diagnostic(
                 "error",
                 "unsupported_asset_extension",
                 format!(
                     "asset `{asset}` has unsupported extension `{extension}`; expected png, gif, webp, jpg, jpeg, bmp, dds, ktx2, tga, ico, cur, xbm, xpm, tif, tiff, exr, hdr, pic, icns, avif, heic, heif, qoi, pnm, ppm, pgm, pbm, pam, psd, glb, gltf, mp4, mkv, webm, avi, mov, ogv, ivf, h264, hevc, h265, ts, flv, wav, aiff, aif, aifc, caf, mp3, flac, ogg, oga, opus, or m4a"
                 ),
                 &[("asset", json!(asset.to_string())), ("path", json!(relative))],
-            ));
+            );
+            if matches_focus(&entry) {
+                diagnostics.push(entry);
+            }
         }
-        match std::fs::metadata(&path) {
-            Ok(metadata) if metadata.is_file() => {}
-            Ok(_) => {
+        let path = project_dir.join(relative);
+        match state.problem {
+            Some(AssetFileProblem::NotFile) => {
                 missing_assets.insert(asset.to_string());
-                diagnostics.push(diagnostic(
+                let entry = diagnostic(
                     "error",
                     "asset_not_file",
                     format!("asset `{asset}` path is not a regular file: {}", path.display()),
                     &[("asset", json!(asset.to_string())), ("path", json!(relative))],
-                ));
+                );
+                if matches_focus(&entry) {
+                    diagnostics.push(entry);
+                }
             }
-            Err(_) => {
+            Some(AssetFileProblem::Missing) => {
                 missing_assets.insert(asset.to_string());
-                diagnostics.push(diagnostic(
+                let entry = diagnostic(
                     "error",
                     "missing_asset_file",
                     format!("asset `{asset}` file does not exist: {}", path.display()),
                     &[("asset", json!(asset.to_string())), ("path", json!(relative))],
-                ));
+                );
+                if matches_focus(&entry) {
+                    diagnostics.push(entry);
+                }
             }
+            None => {}
         }
     }
-    let (assets, asset_warnings) = project.load_assets(project_dir);
+    let (assets, asset_warnings): (AssetMap, Vec<ProjectAssetWarning>) = if focus.is_none() {
+        project.load_assets(project_dir)
+    } else if let Some(asset) = focus_asset {
+        if project.assets.contains_key(asset) {
+            let (asset_map, warning) = project.load_asset(asset, project_dir);
+            (asset_map, warning.into_iter().collect())
+        } else {
+            (AssetMap::new(), Vec::new())
+        }
+    } else {
+        (AssetMap::new(), Vec::new())
+    };
     for warning in asset_warnings {
         if missing_assets.contains(&warning.asset) || rejected_assets.contains(&warning.asset) {
             continue;
@@ -483,43 +632,47 @@ pub(crate) fn static_project_diagnostics(
         if warning.message.contains("unsupported asset type") {
             continue;
         }
-        diagnostics.push(diagnostic(
+        let entry = diagnostic(
             "error",
             "invalid_asset_content",
             warning.message,
             &[("asset", json!(warning.asset))],
-        ));
-    }
-    let mut paths: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (asset, relative) in &project.assets {
-        paths
-            .entry(relative.clone())
-            .or_default()
-            .push(asset.to_string());
-    }
-    for (relative, assets) in paths {
-        if assets.len() > 1 {
-            diagnostics.push(diagnostic(
-                "warning",
-                "shared_asset_path",
-                format!("multiple asset ids map to `{relative}`"),
-                &[("path", json!(relative)), ("assets", json!(assets))],
-            ));
+        );
+        if matches_focus(&entry) {
+            diagnostics.push(entry);
         }
     }
-    for (asset, relative) in &project.assets {
-        if !referenced.contains(asset) {
-            diagnostics.push(diagnostic(
-                "warning",
-                "unused_asset",
-                format!("asset `{asset}` is not referenced by scene nodes or timeline clips"),
-                &[("asset", json!(asset.to_string())), ("path", json!(relative))],
-            ));
+    if focus.is_none() {
+        let mut paths: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (asset, relative) in &project.assets {
+            paths
+                .entry(relative.clone())
+                .or_default()
+                .push(asset.to_string());
+        }
+        for (relative, assets) in paths {
+            if assets.len() > 1 {
+                diagnostics.push(diagnostic(
+                    "warning",
+                    "shared_asset_path",
+                    format!("multiple asset ids map to `{relative}`"),
+                    &[("path", json!(relative)), ("assets", json!(assets))],
+                ));
+            }
+        }
+        for (asset, relative) in &project.assets {
+            if !referenced.contains(asset) {
+                diagnostics.push(diagnostic(
+                    "warning",
+                    "unused_asset",
+                    format!("asset `{asset}` is not referenced by scene nodes or timeline clips"),
+                    &[("asset", json!(asset.to_string())), ("path", json!(relative))],
+                ));
+            }
         }
     }
-    (diagnostics, assets)
+    (diagnostics, assets, probes)
 }
-
 pub fn validate(
     project_arg: ProjectArg,
     stats: bool,
@@ -597,7 +750,8 @@ pub fn validate(
     };
     let mut stats_payload: Option<Value> = None;
     if let Some(project) = project {
-        let (project_diagnostics, _assets) = static_project_diagnostics(&project, &project_file);
+        let (project_diagnostics, _assets, _probes) =
+            static_project_diagnostics(&project, &project_file);
         diagnostics.extend(project_diagnostics);
         if stats {
             let mut referenced = project.scene.asset_ids();

@@ -24,15 +24,15 @@ use std::path::{Path, PathBuf};
 use ninocut_anim::{AnimError, Timeline};
 use ninocut_core::{ErrorCode, ErrorInfo, PrecompId};
 use ninocut_engine::{EngineError, Project};
-use ninocut_plugins::PluginRegistry;
-use ninocut_scene::{NodeKind, SceneError};
+use ninocut_plugins::{PluginError, PluginRegistry};
+use ninocut_scene::{ContentHash, NodeKind, SceneError};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::editor::asset::asset_kind;
 use crate::editor::common::{
     engine_error, project_payload, read_project_json_bytes, read_project_json_string,
-    save_project, ProjectArg, MAX_PROJECT_JSON_BYTES,
+    save_project_prepared, ProjectArg, MAX_PROJECT_JSON_BYTES,
 };
 use crate::editor::context::shared_static_diagnostics;
 use crate::editor::memory::{self, AgentMemory, MemoryFile};
@@ -522,10 +522,14 @@ fn normalize_asset_relative_path(value: &str) -> Option<String> {
     }
 }
 
-fn semantic_json_equal(left: &str, right: &str) -> bool {
-    let left = serde_json::from_str::<Value>(left).ok();
-    let right = serde_json::from_str::<Value>(right).ok();
-    left.is_some() && left == right
+fn semantic_json_equal_to_project(raw: &str, project: &Project) -> bool {
+    let Ok(left) = serde_json::from_str::<Value>(raw) else {
+        return false;
+    };
+    let Ok(right) = serde_json::to_value(project) else {
+        return false;
+    };
+    left == right
 }
 
 fn precomp_extra_issues(project: &Project) -> Vec<Value> {
@@ -843,20 +847,30 @@ fn memory_advisory_issues(
     if !memory.preferred_plugins.is_empty() {
         let root = crate::plugin_root();
         let plugins_dir = root.join("plugins");
-        let mut installed: Option<BTreeMap<String, bool>> = None;
+        let mut installed: Option<BTreeMap<String, Option<bool>>> = None;
         let mut scan_error: Option<String> = None;
         if plugins_dir.is_dir() {
             match PluginRegistry::new(root.clone()) {
-                Ok(registry) => match registry.list() {
-                    Ok(plugins) => {
-                        let mut map = BTreeMap::new();
-                        for plugin in plugins {
-                            map.insert(plugin.record.id.clone(), plugin.record.enabled);
+                Ok(registry) => {
+                    let mut map = BTreeMap::new();
+                    for plugin in &memory.preferred_plugins {
+                        match registry.get(plugin) {
+                            Ok(found) => {
+                                map.insert(plugin.clone(), Some(found.record.enabled));
+                            }
+                            Err(PluginError::NotFound(_)) => {
+                                map.insert(plugin.clone(), None);
+                            }
+                            Err(error) => {
+                                scan_error = Some(error.to_string());
+                                break;
+                            }
                         }
+                    }
+                    if scan_error.is_none() {
                         installed = Some(map);
                     }
-                    Err(error) => scan_error = Some(error.to_string()),
-                },
+                }
                 Err(error) => scan_error = Some(error.to_string()),
             }
         } else {
@@ -879,7 +893,7 @@ fn memory_advisory_issues(
         } else if let Some(installed) = installed {
             for plugin in &memory.preferred_plugins {
                 match installed.get(plugin) {
-                    None => issues.push(issue(
+                    None | Some(None) => issues.push(issue(
                         "memory_plugin_missing",
                         "warning",
                         format!(
@@ -892,7 +906,7 @@ fn memory_advisory_issues(
                         ],
                         false,
                     )),
-                    Some(false) => issues.push(issue(
+                    Some(Some(false)) => issues.push(issue(
                         "memory_plugin_disabled",
                         "info",
                         format!(
@@ -905,7 +919,7 @@ fn memory_advisory_issues(
                         ],
                         false,
                     )),
-                    Some(true) => {}
+                    Some(Some(true)) => {}
                 }
             }
         }
@@ -920,72 +934,140 @@ struct Analysis {
     issues: Vec<Value>,
     safe_fixes: Vec<Value>,
     validation_ok: bool,
+    validation_error: Option<ErrorInfo>,
     scene_hash: Option<String>,
     project_sha256: String,
     file_size_bytes: u64,
 }
 
+fn parse_project_document(raw: &str) -> Result<Project, ErrorInfo> {
+    match serde_json::from_str::<Project>(raw) {
+        Ok(project) => {
+            if project.schema != ninocut_engine::PROJECT_SCHEMA {
+                return Err(invalid_argument(format!(
+                    "unsupported project schema `{}`; expected `{}`",
+                    project.schema,
+                    ninocut_engine::PROJECT_SCHEMA
+                )));
+            }
+            Ok(project)
+        }
+        Err(project_error) => {
+            let value: Value = serde_json::from_str(raw)
+                .map_err(|error| invalid_argument(format!("invalid project JSON: {error}")))?;
+            let schema = value.get("schema").and_then(Value::as_str).unwrap_or_default();
+            if schema != ninocut_engine::PROJECT_SCHEMA {
+                return Err(invalid_argument(format!(
+                    "unsupported project schema `{schema}`; expected `{}`",
+                    ninocut_engine::PROJECT_SCHEMA
+                )));
+            }
+            Err(invalid_argument(format!(
+                "invalid project JSON: {project_error}"
+            )))
+        }
+    }
+}
+
 fn analyze_project(project_file: &Path, session_id: Option<&str>) -> Result<Analysis, ErrorInfo> {
     let raw = read_project_json_string(project_file)?;
-    let value: Value = serde_json::from_str(&raw)
-        .map_err(|error| invalid_argument(format!("invalid project JSON: {error}")))?;
-    let schema = value.get("schema").and_then(Value::as_str).unwrap_or_default();
-    if schema != ninocut_engine::PROJECT_SCHEMA {
-        return Err(invalid_argument(format!(
-            "unsupported project schema `{schema}`; expected `{}`",
-            ninocut_engine::PROJECT_SCHEMA
-        )));
-    }
-    let project: Project = serde_json::from_str(&raw)
-        .map_err(|error| invalid_argument(format!("invalid project JSON: {error}")))?;
+    let project = parse_project_document(&raw)?;
+    analyze_parsed_project(project_file, session_id, raw, project, false)
+}
 
+fn analyze_parsed_project(
+    project_file: &Path,
+    session_id: Option<&str>,
+    raw: String,
+    project: Project,
+    prevalidated: bool,
+) -> Result<Analysis, ErrorInfo> {
     let static_diags = shared_static_diagnostics(&project, project_file);
     let mut issues: Vec<Value> = Vec::new();
     let mut validation_ok = true;
-    if let Err(error) = project.validate() {
-        validation_ok = false;
-        match &error {
-            EngineError::Scene(scene_error) => {
-                issues.push(scene_error_issue(scene_error));
-            }
-            EngineError::Anim(anim_error) => {
-                issues.push(anim_error_issue(anim_error, project.timeline.as_ref()));
-            }
-            EngineError::Invalid(message) => {
-                if message.starts_with("invalid project timeline:") {
-                    // Mapped below with the typed timeline validation error.
-                } else if message.contains("html_states") {
-                    let node = extract_backtick_value(message);
-                    let targets: Vec<(&str, Value)> = node
-                        .map(|node| vec![("node", json!(node))])
-                        .unwrap_or_default();
-                    issues.push(issue("invalid_html_states", "error", message.clone(), &targets, false));
-                } else if message.starts_with("asset ") {
-                    let has_static_path_issue = static_diags.iter().any(|entry| {
-                        entry.get("code").and_then(Value::as_str) == Some("invalid_asset_path")
-                    });
-                    if !has_static_path_issue {
-                        issues.push(issue("invalid_asset_path", "error", message.clone(), &[], false));
+    let mut timeline_valid = true;
+    let mut validation_error: Option<ErrorInfo> = None;
+    if !prevalidated {
+        if let Err(error) = project.validate() {
+            validation_ok = false;
+            match &error {
+                EngineError::Scene(scene_error) => {
+                    issues.push(scene_error_issue(scene_error));
+                }
+                EngineError::Anim(anim_error) => {
+                    issues.push(anim_error_issue(anim_error, project.timeline.as_ref()));
+                }
+                EngineError::Invalid(message) => {
+                    if message.starts_with("invalid project timeline:") {
+                        // Mapped below with the typed timeline validation error.
+                    } else if message.contains("html_states") {
+                        let node = extract_backtick_value(message);
+                        let targets: Vec<(&str, Value)> = node
+                            .map(|node| vec![("node", json!(node))])
+                            .unwrap_or_default();
+                        issues.push(issue(
+                            "invalid_html_states",
+                            "error",
+                            message.clone(),
+                            &targets,
+                            false,
+                        ));
+                    } else if message.starts_with("asset ") {
+                        let has_static_path_issue = static_diags.iter().any(|entry| {
+                            entry.get("code").and_then(Value::as_str) == Some("invalid_asset_path")
+                        });
+                        if !has_static_path_issue {
+                            issues.push(issue(
+                                "invalid_asset_path",
+                                "error",
+                                message.clone(),
+                                &[],
+                                false,
+                            ));
+                        }
+                    } else if message == "project name must not be empty" {
+                        issues.push(issue(
+                            "invalid_project_name",
+                            "error",
+                            message.clone(),
+                            &[],
+                            false,
+                        ));
+                    } else if message == "project frame rate must be positive" {
+                        issues.push(issue(
+                            "invalid_project_fps",
+                            "error",
+                            message.clone(),
+                            &[],
+                            false,
+                        ));
+                    } else {
+                        issues.push(issue(
+                            "invalid_project",
+                            "error",
+                            message.clone(),
+                            &[],
+                            false,
+                        ));
                     }
-                } else if message == "project name must not be empty" {
-                    issues.push(issue("invalid_project_name", "error", message.clone(), &[], false));
-                } else if message == "project frame rate must be positive" {
-                    issues.push(issue("invalid_project_fps", "error", message.clone(), &[], false));
-                } else {
-                    issues.push(issue("invalid_project", "error", message.clone(), &[], false));
+                }
+                other => {
+                    issues.push(issue(
+                        "invalid_project",
+                        "error",
+                        other.to_string(),
+                        &[],
+                        false,
+                    ));
                 }
             }
-            other => {
-                issues.push(issue("invalid_project", "error", other.to_string(), &[], false));
+            validation_error = Some(engine_error(error));
+            if let Some(timeline) = project.timeline.as_ref() {
+                if let Err(error) = timeline.validate() {
+                    timeline_valid = false;
+                    issues.push(anim_error_issue(&error, Some(timeline)));
+                }
             }
-        }
-    }
-
-    let mut timeline_valid = true;
-    if let Some(timeline) = project.timeline.as_ref() {
-        if let Err(error) = timeline.validate() {
-            timeline_valid = false;
-            issues.push(anim_error_issue(&error, Some(timeline)));
         }
     }
 
@@ -994,10 +1076,7 @@ fn analyze_project(project_file: &Path, session_id: Option<&str>) -> Result<Anal
         for (asset, relative) in &project.assets {
             if let Some(normalized) = normalize_asset_relative_path(relative) {
                 if normalized.as_str() != relative.as_str() {
-                    normalize_candidates.insert(
-                        asset.to_string(),
-                        (relative.clone(), normalized),
-                    );
+                    normalize_candidates.insert(asset.to_string(), (relative.clone(), normalized));
                 }
             }
         }
@@ -1029,7 +1108,7 @@ fn analyze_project(project_file: &Path, session_id: Option<&str>) -> Result<Anal
     let canonical_with_newline = format!("{canonical_raw}\n");
     let canonical_fix_available = validation_ok
         && raw != canonical_with_newline
-        && semantic_json_equal(&raw, &canonical_with_newline);
+        && semantic_json_equal_to_project(&raw, &project);
     if canonical_fix_available {
         safe_fixes.push(json!({
             "code": "canonicalize_project_json",
@@ -1091,7 +1170,13 @@ fn analyze_project(project_file: &Path, session_id: Option<&str>) -> Result<Anal
     issues.extend(session_issues(project_file, session_id));
     let issues = sort_and_dedupe_issues(issues);
 
-    let scene_hash = project.scene.content_hash_hex().ok();
+    let scene_hash = if validation_ok {
+        serde_json::to_vec(&project.scene)
+            .ok()
+            .map(|bytes| ContentHash::of(&bytes).to_hex())
+    } else {
+        project.scene.content_hash_hex().ok()
+    };
     let file_size_bytes = std::fs::metadata(project_file)
         .map(|metadata| metadata.len())
         .unwrap_or(raw.len() as u64);
@@ -1104,11 +1189,11 @@ fn analyze_project(project_file: &Path, session_id: Option<&str>) -> Result<Anal
         issues,
         safe_fixes,
         validation_ok,
+        validation_error,
         scene_hash,
         file_size_bytes,
     })
 }
-
 fn restore_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     crate::session::write_atomic_exact(path, bytes)
 }
@@ -1306,12 +1391,10 @@ fn apply_safe_fixes(
             ),
         ));
     }
-    let expected_written = format!(
-        "{}\n",
-        updated.to_json_pretty().map_err(engine_error)?
-    );
+    let expected_pretty = updated.to_json_pretty().map_err(engine_error)?;
+    let expected_written = format!("{expected_pretty}\n");
     verify_project_revision(project_file, analysis)?;
-    if let Err(error) = save_project(project_file, &updated, session_id) {
+    if let Err(error) = save_project_prepared(project_file, &expected_pretty, session_id) {
         let outcome = rollback_if_written(
             project_file,
             session_id,
@@ -1345,7 +1428,13 @@ fn apply_safe_fixes(
             ),
         ));
     }
-    match analyze_project(project_file, session_id) {
+    match analyze_parsed_project(
+        project_file,
+        session_id,
+        expected_written.clone(),
+        updated,
+        true,
+    ) {
         Ok(final_analysis) => {
             if final_analysis.project_sha256 != expected_sha {
                 let actual = final_analysis.project_sha256.clone();
@@ -1532,8 +1621,8 @@ pub fn doctor(
     let project_file = crate::resolve_project_path(project_arg.project, session_id)?;
     let analysis = analyze_project(&project_file, session_id)?;
     if apply_safe && !analysis.validation_ok {
-        if let Err(error) = analysis.project.validate() {
-            return Err(engine_error(error));
+        if let Some(error) = &analysis.validation_error {
+            return Err(error.clone());
         }
     }
     let mut applied_fixes: Vec<Value> = Vec::new();
