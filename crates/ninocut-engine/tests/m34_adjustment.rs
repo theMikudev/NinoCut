@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 
-use ninocut_core::{Color, FrameRate, NodeId, Rect, Vec2, Vec3};
+use ninocut_core::{Color, FrameRate, NodeId, PrecompId, Rect, Vec2, Vec3};
 use ninocut_engine::{
     dirty_rect_for_nodes, node_world_bounds, scene_has_enabled_plugin_effects, scene_to_html,
     AssetMap, EngineError, HtmlFrameExportOptions, HtmlParity, HtmlStates, RenderOptions,
@@ -12,7 +12,7 @@ use ninocut_render::{
     Backend, Frame, LayerPluginEffect, PluginEffectContext, PluginEffectHost, RenderResult,
 };
 use ninocut_scene::{
-    Effect, Mask, MaskId, MaskShape, Node, PluginEffect, PrecompDefinition, PrecompId, Scene,
+    Effect, Mask, MaskId, MaskShape, Node, NodeKind, PluginEffect, PrecompDefinition, Scene,
 };
 use serde_json::Value;
 
