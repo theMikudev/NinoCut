@@ -9,6 +9,20 @@ may contain breaking changes.
 
 ### Added
 
+- **Native motion blur engine v1 (M38, branch CI 51309597521, ADR 0044):**
+  additive scene `motion_blur` settings (`enabled`, `shutter_angle_degrees`
+  0..=360, `samples` 1..=32) and per-node `motion_blur` opt-out, plus CLI
+  `--motion-blur`/`--no-motion-blur`, `--shutter-angle`,
+  `--motion-blur-samples` on `render start`/`capture`/`inspect` (CLI > scene >
+  default, typed bounds, dry-run effective settings, split forwarding). Exact
+  rational subframe times accumulate deterministic linear-premultiplied
+  RGBA16F frames then sRGB encode; disabled/shutter-0/samples-1 remain
+  byte-identical; cache keys/dirty fallback updated; CPU/GPU parity and tests/
+  schemas/ADR/docs/skills updated. Limits: temporal accumulation only (no
+  per-pixel motion vectors or isolated per-layer pixel blur), overlays/video
+  sources hold at integer playhead, plugins run once per subframe, max 32
+  subframes.
+
 - **Project packaging / collect media (M38, branch CI 51286788819):**
   `ninocut project collect --output FILE.ncpkg [--project FILE]` builds a
   deterministic `.ncpkg` ZIP (`ninocut.project-package/v1`,

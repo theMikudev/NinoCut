@@ -1847,10 +1847,28 @@ Collected feature ideas (2026-12-22), all implemented across branch CIs:
 
 Collected feature ideas (2026-12-22):
 
-- **Native Motion Blur Engine (very high priority):** true motion-blur engine
-  with shutter angle 0-360 degrees, subframe sampling, per-layer motion blur,
-  temporal frame accumulation, transform-based motion vectors and optional
-  pixel motion blur.
+- **Native Motion Blur Engine v1 (implemented, branch CI 51309597521, ADR 0044):**
+  scene `motion_blur { enabled, shutter_angle_degrees: 0..=360, samples:
+  1..=32 }` (default disabled/180/8, omitted when absent) and per-node optional
+  `motion_blur` bool (`false` holds that node's own animation at frame-center;
+  `true`/omitted inherits, propagation into precomps covered by tests); CLI
+  `--motion-blur`/`--no-motion-blur`, `--shutter-angle`, `--motion-blur-samples`
+  on `render start`/`capture`/`inspect` with precedence CLI > scene > default,
+  typed bounds errors, dry-run effective settings and split-worker forwarding.
+  Exact rational subframe times centered on frame (microdegree shutter
+  rationals, open-interval samples, no frame-0/end clamping) rendered through
+  existing display-list pipeline into linear premultiplied float frames
+  (RGBA16F GPU readback), deterministic equal-weight accumulation then sRGB
+  encode. Disabled/shutter 0/samples 1 bypass extra renders byte-identically;
+  active cache keys include shutter bits + subframe count while inactive keys
+  keep legacy format; dirty renders fall back to full blurred render with
+  `partial_render_fallback`; split output matches single-process byte-identically.
+  Limits: no per-pixel motion vectors, no isolated per-layer pixel motion blur,
+  no 2D shape/text warp; timeline overlays/video-node source frames hold at
+  integer playhead; stateful node plugin effects run once per subframe; up to
+  32 full renders/output frame. Schemas/ADR 0044/docs/skills/tests updated.
+  Remaining: transform-based vector/pixel motion blur and isolated per-layer
+  pixel blur beyond v1 temporal accumulation.
 - **Audio-Reactive Animation System (very high priority):** audio analysis
   driving animation parameters via mappings (bass -> scale, treble -> glow,
   beat -> position/rotation, RMS -> opacity, FFT bands -> particles, onsets ->
