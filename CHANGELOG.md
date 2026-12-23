@@ -9,6 +9,19 @@ may contain breaking changes.
 
 ### Added
 
+- **Automatic video variations v1 (M39, branch CI 51426005471):**
+  `ninocut project template vary --axis SLOT ... [--count N] [--seed S]
+  [--out-dir DIR] [--dry-run] [--json]` generates deterministic unique
+  combinations from template slot enum/one_of or boolean choices using
+  SplitMix64 Fisher-Yates, validates each variant in memory via shared template
+  staging (keeping invalid variants with errors/diagnostics and summary counts)
+  without mutating the master project, and optionally writes atomic
+  session-contained `variant-0001.json`/`variants.json` manifests via
+  `--out-dir`. No timestamps; dry-run writes nothing; typed option/path/
+  containment errors. Limits: slot-axis variations only, no project resolution/
+  fps/timing axes and no automatic batch rendering/preview/apply yet. Docs/
+  skills/capabilities/tests updated.
+
 - **Slot-based project templates v1 (M39, branch CI 51393215999):**
   `.ninocut/template.json` (`ninocut.template/v1`, `schemas/template.schema.json`)
   defines bounded typed slots (`text|color|image|video|number|boolean` with

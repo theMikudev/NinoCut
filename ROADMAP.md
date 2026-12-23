@@ -1996,12 +1996,24 @@ Collected feature ideas (2026-12-22):
   guard surface (`node effect/mask/plugin-effect`, `animation`, `precomp`,
   `timeline`, `asset`, `project update`, `doctor --apply-safe`) may bypass
   locks. Tests/docs/skills/schema updated.
-- **Automatic Video Variations:** generate multiple independent variants from
-  a master project via declarative axes (palette, copy length, aspect ratio,
-  timing, media, branding) with seeded deterministic combinations (e.g.
-  template vary --axis ... --count N --seed S), per-variant validation/filtering,
-  batch rendering, and exported render metadata; master project remains
-  untouched.
+- **Automatic Video Variations v1 (implemented, branch CI 51426005471):**
+  `ninocut project template vary [--project FILE] --axis SLOT ... [--count N]
+  [--seed S] [--max-variants N] [--out-dir DIR] [--dry-run] [--json]` extends
+  slot templates: axes use slot enum/one_of or boolean choices (>=2 choices,
+  bounded axes/choices/combinations/variants), deterministic SplitMix64
+  Fisher-Yates selection of unique combinations (seed default deterministic 0,
+  same inputs -> identical order/hashes). Each variant is validated in-memory
+  through shared template apply staging (values + resulting project) without
+  mutating master; invalid variants kept with `valid:false` + typed errors and
+  diagnostics (visibility/text layout), summary valid/invalid counts,
+  per-variant index/id/values/project hash/revision. Optional `--out-dir DIR`
+  (session-contained) atomically writes deterministic `variant-0001.json`
+  files + `variants.json` manifest (no timestamps) with containment/symlink/
+  escape/non-directory/collision checks, create_new temp + rename + readback;
+  `--dry-run` never writes; no master mutation/notifications. Capabilities/
+  help/docs/skills/capabilities/tests updated. Limits: slot-axis variations
+  only (no project resolution/fps/timing axes yet), generation/validation/
+  manifest only (no automatic batch render/preview/apply-to-master yet).
 - **Text Animation Presets:** named text-animation presets (fade-up, slam,
   rise, typewriter, word/character stagger, push-in, swing-in, blur-reveal)
   via CLI (e.g. text animate <node> --preset ... --duration --stagger --easing)
