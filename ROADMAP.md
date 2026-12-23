@@ -1866,10 +1866,28 @@ Collected feature ideas (2026-12-22):
   (JSON parameters such as product name, colors, duration, camera style)
   producing editable scenes with 3D/animation/camera-rig/text/audio/transition
   presets; later a template marketplace.
-- **Project Packaging / Collect Media:** `project collect --output <file.ncpkg>
-  --json` gathering all referenced videos/images/audio/fonts/plugin
-  dependencies/scene graph/external assets plus manifest with hashes and
-  versions for portable archival and handoff.
+- **Project Packaging / Collect Media (implemented, branch CI 51286788819):**
+  `ninocut project collect --output <FILE.ncpkg> [--project FILE]` produces a
+  deterministic `.ncpkg` ZIP (`schema: ninocut.project-package/v1`, format
+  `ninocut.ncpkg/v1`, `schemas/project-package.schema.json`): exact original
+  project.json bytes + raw SHA-256/scene hash; referenced assets only under
+  `assets/` with manifest id/path/archive_path/kind/hash/size/references;
+  used resolved user fonts under `fonts/` (system/bundled/generic/override
+  fonts inventoried but never bundled); installed referenced plugins under
+  `plugins/<id>/{marketplace.json,plugin.wasm}` with missing/disabled status
+  in unresolved/manifest; valid `.ninocut/agent.json` under metadata/agent.json;
+  sorted manifest with entries/hashes/project/duration/dependencies/sections/
+  skipped/unresolved/limits/capabilities. Deterministic bytes (sorted entries,
+  fixed 1980-01-01 ZIP timestamps/permissions, no absolute paths/timestamps/
+  signatures/encryption/network); archive verified before atomic `create_new`
+  temp + fsync + exact-byte readback + rename, output confined to session and
+  `.ncpkg`; typed errors (missing referenced asset/mapping `not_found`, symlink/
+  escape/unsafe output invalid_state, malformed/limits invalid_argument) leave
+  no partial/temp files. Limits: collect-only (no restore/import/hydration yet),
+  caps 1024 entries incl. manifest, 256 MiB/file, 512 MiB total payload,
+  512-byte paths, 64 MiB project JSON, 256 KiB memory, 64 MiB user font,
+  16 MiB plugin wasm; only installed plugin binaries bundled; no signatures or
+  encryption. Capabilities/help/docs/skills/schema/tests updated.
 - **Native Color Management Engine:** color-science pipeline with ACES,
   OpenColorIO, ICC profiles, .cube LUTs, HDR10, 10/16-bit processing,
   per-node color spaces and HDR visualization.

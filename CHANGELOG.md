@@ -9,6 +9,18 @@ may contain breaking changes.
 
 ### Added
 
+- **Project packaging / collect media (M38, branch CI 51286788819):**
+  `ninocut project collect --output FILE.ncpkg [--project FILE]` builds a
+  deterministic `.ncpkg` ZIP (`ninocut.project-package/v1`,
+  `schemas/project-package.schema.json`) containing exact project.json bytes,
+  referenced assets, resolved used user fonts, installed referenced plugin
+  metadata/wasm, optional `.ninocut/agent.json`, and a sorted manifest with
+  hashes/dependencies/skipped/unresolved/limits. Fixed ZIP timestamps/order,
+  atomic temp/fsync/readback/rename, session-contained `.ncpkg` output, typed
+  errors and no partial files. Limits: collect-only (no restore command),
+  bounded entry/size caps; system/bundled fonts never bundled; only installed
+  plugin binaries included. Capabilities/help/docs/skills/schema/tests updated.
+
 - **HTML frame export adjustment-layer raster fallback (M40, branch CI
   51271781597):** effective adjustment layers now rasterize the affected
   lower-sibling block with the real renderer/backend/plugins into a
