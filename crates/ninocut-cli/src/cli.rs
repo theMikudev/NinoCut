@@ -156,6 +156,12 @@ pub enum Command {
         command: RenderCommand,
     },
 
+    /// Validate, run, inspect, and resume bounded agent workflows.
+    Workflow {
+        #[command(subcommand)]
+        command: WorkflowCommand,
+    },
+
     /// Capture rendered frames.
     #[command(group(
         ArgGroup::new("capture_target")
@@ -441,6 +447,7 @@ impl Command {
             Self::Audio { command } => command.path(),
             Self::Session { command } => command.path(),
             Self::Render { command } => command.path(),
+            Self::Workflow { command } => command.path(),
             Self::Capture { .. } => "capture",
             Self::Inspect { .. } => "inspect",
             Self::Events { .. } => "events",
@@ -1816,6 +1823,65 @@ impl RenderCommand {
             Self::Start { .. } => "render.start",
             Self::Stop => "render.stop",
             Self::Status => "render.status",
+        }
+    }
+}
+
+/// Agent workflow commands (`ninocut.workflow/v1`, see ADR 0043).
+#[derive(Debug, Subcommand)]
+pub enum WorkflowCommand {
+    /// Validate a workflow definition strictly without executing or writing anything.
+    Validate {
+        /// Workflow definition JSON file.
+        #[arg(value_name = "FILE")]
+        file: PathBuf,
+    },
+
+    /// Run a validated workflow against the active session project, persisting atomic checkpoints.
+    Run {
+        /// Workflow definition JSON file inside the active session folder.
+        #[arg(value_name = "FILE")]
+        file: PathBuf,
+
+        /// Explicit run id (1-64 chars: A-Z, a-z, 0-9, dot, underscore, hyphen; no `..`). Defaults to <workflow-id>-<12 hash hex>.
+        #[arg(long, value_name = "ID")]
+        run_id: Option<String>,
+
+        /// Project file inside the active session folder. Defaults to the open session project.
+        #[arg(long, value_name = "FILE")]
+        project: Option<PathBuf>,
+    },
+
+    /// Read-only checkpoint status for one run, or a bounded sorted list of runs when RUN_ID is omitted.
+    Status {
+        /// Workflow run id. Omit to list runs for the project.
+        #[arg(value_name = "RUN_ID")]
+        run_id: Option<String>,
+
+        /// Project file inside the active session folder. Defaults to the open session project.
+        #[arg(long, value_name = "FILE")]
+        project: Option<PathBuf>,
+    },
+
+    /// Resume a failed or interrupted run: skips succeeded steps, resets others, revalidates workflow hash and checkpoint.
+    Resume {
+        /// Workflow run id to resume.
+        #[arg(value_name = "RUN_ID")]
+        run_id: String,
+
+        /// Project file inside the active session folder. Defaults to the open session project.
+        #[arg(long, value_name = "FILE")]
+        project: Option<PathBuf>,
+    },
+}
+
+impl WorkflowCommand {
+    pub fn path(&self) -> &'static str {
+        match self {
+            Self::Validate { .. } => "workflow.validate",
+            Self::Run { .. } => "workflow.run",
+            Self::Status { .. } => "workflow.status",
+            Self::Resume { .. } => "workflow.resume",
         }
     }
 }

@@ -1996,3 +1996,99 @@ fn agent_memory_schema_is_closed_and_bounded() {
         json!((0..33).map(|index| format!("plugin{index}")).collect::<Vec<_>>());
     assert!(validate_document("agent-memory", &too_many_plugins).is_err());
 }
+
+#[test]
+fn workflow_and_checkpoint_schemas_validate_closed_v1_documents() {
+    let workflow = json!({
+        "schema": "ninocut.workflow/v1",
+        "id": "demo-flow",
+        "name": "Demo workflow",
+        "description": "validate then render dry-run",
+        "steps": [
+            {
+                "id": "validate",
+                "command": ["project", "validate", "--stats"],
+                "retry": {"max_attempts": 2},
+                "capture_output": true
+            },
+            {
+                "id": "render",
+                "command": ["render", "start", "--dry-run"],
+                "depends_on": ["validate"]
+            }
+        ]
+    });
+    validate_document("workflow", &workflow).expect("valid workflow schema document");
+    let mut unknown = workflow.clone();
+    unknown["bogus"] = json!(true);
+    assert!(validate_document("workflow", &unknown).is_err());
+    let mut bad_attempts = workflow.clone();
+    bad_attempts["steps"][0]["retry"]["max_attempts"] = json!(6);
+    assert!(validate_document("workflow", &bad_attempts).is_err());
+    let mut bad_command = workflow.clone();
+    bad_command["steps"][0]["command"] = json!([]);
+    assert!(validate_document("workflow", &bad_command).is_err());
+
+    let output = json!({
+        "stdout_bytes": 42,
+        "stderr_bytes": 0,
+        "stdout_truncated": false,
+        "stderr_truncated": false,
+        "capture_requested": true,
+        "envelope": {"schema": "ninocut.cli/v1", "ok": true, "command": "project.validate", "version": "0.0.0", "data": {}},
+        "envelope_bytes": 42,
+        "envelope_truncated": false,
+        "max_envelope_bytes": 4096
+    });
+    let limits = json!({
+        "max_workflow_bytes": 262144,
+        "max_steps": 64,
+        "max_args": 32,
+        "max_arg_bytes": 1024,
+        "max_command_bytes": 4096,
+        "max_attempts": 5,
+        "max_captured_output_bytes": 4096,
+        "max_child_stdout_bytes": 1048576,
+        "max_child_stderr_bytes": 65536,
+        "max_checkpoint_bytes": 2097152,
+        "max_error_message_bytes": 1024,
+        "max_checkpoint_files": 128,
+        "max_checkpoint_list_bytes": 16777216
+    });
+    let checkpoint = json!({
+        "schema": "ninocut.workflow.checkpoint/v1",
+        "run_id": "demo-flow-0123456789ab",
+        "workflow_id": "demo-flow",
+        "workflow_name": "Demo workflow",
+        "workflow_schema": "ninocut.workflow/v1",
+        "workflow_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "workflow_path": "workflow.json",
+        "project": "demo/project.json",
+        "status": "succeeded",
+        "resume_count": 0,
+        "steps": [
+            {
+                "id": "validate",
+                "command": ["project", "validate"],
+                "depends_on": [],
+                "capture_output": true,
+                "max_attempts": 1,
+                "status": "succeeded",
+                "attempts": 1,
+                "exit_code": 0,
+                "error": null,
+                "attempt_errors": [],
+                "output": output
+            }
+        ],
+        "limits": limits
+    });
+    validate_document("workflow-checkpoint", &checkpoint)
+        .expect("valid workflow checkpoint schema document");
+    let mut bad_checkpoint = checkpoint.clone();
+    bad_checkpoint["extra"] = json!(true);
+    assert!(validate_document("workflow-checkpoint", &bad_checkpoint).is_err());
+    let mut bad_status = checkpoint.clone();
+    bad_status["status"] = json!("paused");
+    assert!(validate_document("workflow-checkpoint", &bad_status).is_err());
+}

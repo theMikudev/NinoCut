@@ -2641,6 +2641,9 @@ spaces (for example `project.validate` is `ninocut project validate`).
 - Lifecycle/daemon: `version`, `status`, `capabilities`, `get-skills`,
   `install`, `uninstall`, `update`, `start`, `stop`, `logs`, `resources`,
   `events` (global non-mutating observer; optional `--session-id` scope).
+- Agent workflows (M37 P0, ADR 0043): `workflow.validate` (read-only,
+  session-independent), `workflow.run`, `workflow.status` (read-only;
+  list when `RUN_ID` omitted), `workflow.resume`; see "Agent workflows".
 - Sessions: `session.start`, `session.list`, `session.show`, `session.update`,
   `session.stop`.
 - Project: `project.create`, `project.open`, `project.close`, `project.info`,
@@ -2730,3 +2733,55 @@ ninocut precomp remove --id badge --session-id <ID> --json
 - Instances are ordinary scene nodes (`kind: "precomp"`) with transform, anchor, visible, opacity, blend, effects, masks, and plugin effects. Exact rational time maps `local = remap((parent - time_offset) * time_scale)`; time_scale is rational (`1/2`, `0/1` freezes); remap keys are strictly increasing `at` with rational `value` (clamped outside, linear exact interpolation between, max 1024). Nested definitions are allowed to depth 32; cycles/missing references fail validation.
 - Rendering composites definition background + children into one isolated group clipped to the definition canvas, then applies instance opacity/blend/effects/masks/plugin effects. Inner display layer/plugin ids are scoped `instance:child[:...]` (stable hash suffix if >128 bytes). Dirty bounds cover the transformed definition canvas + outer children + effect/plugin reach; scene content hash/cache keys include definitions.
 - HTML: static `project export-html` emits an empty `data-unsupported="precomp"` marker; HTML frame export emits a per-node NinoCut raster tile (`HtmlParity::RasterFallback`) with precomp metadata. Rotated isolation clipping is axis-aligned approximate and warns `clip_approximated`. Removing a referenced precomp fails `invalid_state`; delete/repoint instances first. Definition node animations are edited through `--definition`/`--definition-file` content replacement (no per-definition node animation CLI yet).
+
+## Agent workflows (M37 P0, ADR 0043)
+
+`ninocut workflow validate <FILE> [--json]` is read-only and needs no session;
+`workflow run <FILE> [--run-id ID] [--project FILE] [--json]`,
+`workflow status [<RUN_ID>] [--project FILE] [--json]` (list when omitted),
+and `workflow resume <RUN_ID> [--project FILE] [--json]` require an active
+session/project. Human output works without `--json`; JSON mode emits one
+strict envelope. Checkpoints live at
+`<project folder>/.ninocut/workflows/<run_id>.json`
+(`ninocut.workflow.checkpoint/v1`, `schemas/workflow-checkpoint.schema.json`);
+the strict closed definition is `ninocut.workflow/v1`
+(`schemas/workflow.schema.json`): schema/id/name/description? and ordered steps
+with unique id, explicit argv `command`, optional `depends_on`,
+`retry.max_attempts` 1..=5, `capture_output`. Unknown fields/duplicate ids/
+cycles/unknown commands fail `invalid_argument` with step context before
+running. Limits: workflow <=256 KiB, 1..=64 steps, argv 1..=32 tokens /
+1024 bytes each / 4096 total, 64 deps, name 128, description 512, captured
+envelope <=4096 bytes, child stdout <=1 MiB/stderr <=64 KiB stored,
+checkpoint <=2 MiB; run workflow file must be inside session folder. Default
+run id is `<workflow.id>-<first 12 hex raw SHA-256>`; existing run id fails
+`invalid_state` (use resume). Run ids are 1..=64 chars `[A-Za-z0-9._-]`
+starting alphanumeric, no `..`.
+
+Execution spawns the current `ninocut` executable directly (no shell/PATH
+lookup) in the session folder with injected `--session-id`, `--json`, and
+resolved project context (`--project`, positional for `render start`). v1
+allowlist: `project.validate|context|info|doctor|patch.apply`,
+`node.list|show|bounds|tree|query|create|update|delete|duplicate|reparent|reorder`,
+`render.start`, `capture`, `inspect`, `audio.synth|analyze|compose|master`.
+Raw argv must not contain reserved `--json`/`--session-id`/`--project`/
+skills/help/version flags or `--`. Order is deterministic Kahn topological
+order choosing the lowest definition index among ready steps. Failed attempts
+retry immediately up to `max_attempts` (no sleeps/backoff/wall-clock); first
+final failure stops with `status: "failed"` (run/resume return a success
+envelope carrying the failed checkpoint; later steps stay `pending`). Each
+attempt transition is atomic (create-new temp + fsync + rename + readback)
+and records attempts/errors/exit/output summary/truncation; checkpoint has
+`workflow_schema`, raw `workflow_hash`, `workflow_path`, `project`, `status`,
+`resume_count`, steps, limits (no timestamps/randomness).
+
+Resume rejects succeeded runs, reloads the workflow from the checkpoint's
+relative path, rejects changed raw bytes (`invalid_state`,
+`context.kind=workflow_changed`) before writing, validates checkpoint steps
+against the definition, increments `resume_count`, resets non-succeeded steps
+(failed/pending/interrupted running) to pending/attempts 0, preserves
+succeeded steps verbatim (never re-executed), and continues. Limits: only
+allowlisted NinoCut commands (no external/shell/install/update/uninstall/
+plugin/font/session/daemon/network steps or arbitrary DSL); stop-on-failure,
+no conditionals/loops/data piping/inputs; no timeout (hung child blocks); no
+OS lock for concurrent same-run_id use; no cross-machine sync/watching/
+migration. See `docs/editor-cli.md` "Agent workflows".

@@ -3283,6 +3283,126 @@ containment":
   `width`/`height` in real summaries, and report planned/source dimensions in
   `--dry-run` (which validates plugin/params/preset/inputs).
 
+## Agent workflows (`workflow`, M37 P0, ADR 0043)
+
+`ninocut workflow validate|run|status|resume` is a bounded, deterministic,
+checkpointed runner for multi-step NinoCut work. It is not a general-purpose
+job system or a shell: v1 executes only an explicit allowlist of NinoCut CLI
+operations via direct current-executable spawn (no shell, no PATH lookup of
+arbitrary programs, no arbitrary external/network/install/update/uninstall,
+audio-AI, plugin/font management, session, daemon, hidden `__updater`, or
+nested `workflow` commands).
+
+```pwsh
+ninocut workflow validate .\work\flow.json --json
+ninocut workflow run .\work\flow.json --run-id validate-and-patch --project .\work\demo\project.json --session-id <ID> --json
+ninocut workflow status --project .\work\demo\project.json --session-id <ID> --json
+ninocut workflow status validate-and-patch --project .\work\demo\project.json --session-id <ID> --json
+ninocut workflow resume validate-and-patch --project .\work\demo\project.json --session-id <ID> --json
+```
+
+- **Definition (`ninocut.workflow/v1`, `schemas/workflow.schema.json`):**
+  strict closed JSON object with `schema`, `id`, `name`, optional
+  `description`, and ordered `steps` (1..=64). Each step has unique stable
+  `id`, explicit `command` argv array (no executable name; 1..=32 tokens;
+  each <=1024 bytes; argv total <=4096 bytes), optional `depends_on` (unique,
+  existing, self/cycle rejected; max 64), optional `retry.max_attempts`
+  (1..=5, default 1), and optional `capture_output` (boolean, default false).
+  Unknown fields are rejected; workflow file <=256 KiB; workflow id <=48 and
+  step id <=64 characters `[A-Za-z0-9][A-Za-z0-9._-]*` without `..`; name
+  <=128 chars; description <=512 chars. Definition validation fails typed
+  `invalid_argument` with field/step context before anything runs.
+- **Deterministic order:** Kahn topological order, choosing the lowest
+  definition index among ready steps at each step (stable definition order
+  among simultaneously ready steps). `workflow validate` reports `order`.
+- **Allowlist** (canonical CLI paths): `project.validate`,
+  `project.context`, `project.info`, `project.doctor`,
+  `project.patch.apply`, `node.list`, `node.show`, `node.bounds`,
+  `node.tree`, `node.query`, `node.create`, `node.update`, `node.delete`,
+  `node.duplicate`, `node.reparent`, `node.reorder`, `render.start`,
+  `capture`, `inspect`, `audio.synth`, `audio.analyze`, `audio.compose`,
+  `audio.master`. Raw step argv is parsed with the real clap surface and may
+  not include reserved global/context flags (`--json`, `--session-id`,
+  `--project`, `--get-skills`, `--dir`, help/version), `--`, or
+  non-allowlisted commands. `validate` is read-only and session-independent.
+- **Execution:** each step runs the current `ninocut` executable directly with
+  explicit argv, no shell, `stdin` null, piped drained stdout/stderr capped at
+  1 MiB/64 KiB stored, working directory set to the active session folder
+  (relative file arguments resolve there). The engine injects
+  `--session-id <active ID>`, `--json`, and the resolved workflow project:
+  `--project <file>` for project-scoped commands, positional project for
+  `render start`. Project context is the project passed to `workflow run`
+  (`--project` or the session's open project); project-scoped steps therefore
+  act on that project. No parameters/substitution/data piping, conditionals,
+  loops, or additional commands exist in v1; steps pass explicit file/path
+  arguments and captured envelopes are for inspection only.
+- **Checks/checkpoints:** run/resume require an active session and resolved
+  project; `workflow run FILE` requires `FILE` inside the session folder and
+  copies its relative path into the checkpoint. State is
+  `<project folder>/.ninocut/workflows/<run_id>.json`
+  (`ninocut.workflow.checkpoint/v1`,
+  `schemas/workflow-checkpoint.schema.json`), capped at 2 MiB; read/write
+  rejects symlinks, escapes, and non-regular files. Run ids are 1..=64 chars
+  in the session-id grammar; if omitted the run id is deterministic
+  `<workflow.id>-<first 12 hex of raw workflow SHA-256>`. Existing run ids fail
+  typed `invalid_state` (`context.kind=run_exists`); use resume. Checkpoints
+  contain no wall-clock timestamps or random values and store
+  `schema`, `run_id`, `workflow_id`, `workflow_name`, `workflow_schema`,
+  `workflow_hash` (SHA-256 of raw workflow bytes), `workflow_path`/ `project`
+  (session-folder-relative), `status` (`running|failed|succeeded`),
+  `resume_count`, `limits`, and definition-order `steps` with
+  `id`, declared `command`, `depends_on`, `capture_output`, `max_attempts`,
+  `status` (`pending|running|succeeded|failed`), `attempts`, `exit_code`,
+  `error` (`code/message/message_truncated`), `attempt_errors` (one per failed
+  attempt: `attempt/exit_code/code/message/message_truncated`), and `output`.
+  Output summary always records stdout/stderr byte counts and truncation
+  flags; `capture_output:true` additionally captures the final attempt's
+  `ninocut.cli/v1` envelope when compact JSON <=4096 bytes, otherwise records
+  `envelope:null`, `envelope_truncated:true`, and `envelope_bytes` if known.
+  Error messages are truncated to 1024 bytes.
+- **Atomicity/status:** every attempt transition is atomically persisted
+  (create-new temp sibling + fsync + rename + exact readback) before spawning
+  and after completion; initial run state is written before the first step.
+  Per-step writes mean crashes leave the last complete checkpoint; a
+  `running`/interrupted step is re-run on resume. `workflow status` is
+  read-only: with `RUN_ID` returns the exact checkpoint; without it returns
+  `schema: "ninocut.workflow.runs/v1"` summaries sorted by run id, bounded to
+  128 checkpoint files / 16 MiB aggregate, skipping invalid entries with
+  `skipped` and setting `truncated` when capped. Run/resume/status return the
+  checkpoint (`schema`, `data`); validate returns
+  `ninocut.workflow.validation/v1` with allowlist, order, and limits.
+- **Retries/failure:** failed attempts retry immediately up to
+  `max_attempts` (no sleeps/backoff/wall-clock). First unrecoverable failure
+  marks that step and the workflow `failed` and stops; later steps remain
+  `pending` with attempts 0. Run/resume still emit a success envelope with the
+  persisted checkpoint when the workflow outcome is `failed`; engine,
+  validation, and IO errors use the normal failure envelope. Child exit,
+  spawn/wait failure is a step failure; child error-envelope codes/messages
+  are recorded when stdout is not truncated.
+- **Resume:** accepts only `failed` or `running` (interrupted; `running` is
+  allowed for a checkpoint whose run is considered interrupted) and rejects
+  `succeeded` (`invalid_state`, `context.kind=run_already_succeeded`). It
+  reloads the workflow from the checkpoint's relative path, verifies raw
+  SHA-256 against `workflow_hash` (any byte change fails typed
+  `invalid_state`/`workflow_changed`, missing file `not_found`/`workflow_missing`, no
+  write), re-validates the definition, project binding, and that checkpoint
+  steps match definition fields and succeeded dependencies. It increments
+  `resume_count`, resets every non-succeeded step (pending/failed/running) to
+  `pending` with attempts=0/error/attempt_errors/output/exit cleared,
+  preserves succeeded steps verbatim (never re-executed), persists running
+  state, and continues deterministic order. Workflow raw bytes may not change
+  between run and resume (hash mismatch); external state a step depends on
+  (files/project) may change to make the failure recoverable.
+- **Limits:** allowlisted NinoCut commands only (no external programs/shell,
+  install/update/uninstall/plugin/font/session/daemon/network workflow steps);
+  stop-on-failure DAG with no conditional/loop/repair graph or inputs/data
+  piping; no wall-clock scheduling/backoff/timeout (a hung child blocks until
+  externally interrupted); local run id has no OS lock (existence check and
+  checkpoint updates can race; do not run the same run id concurrently);
+  checkpoints are local to the project folder (no cross-machine sync,
+  migration, watching, or workflow file edits after run start); status list
+  caps as above; nested workflow execution is rejected.
+
 ## History and checkpoints
 
 Checkpoints remain the only history persistence format:

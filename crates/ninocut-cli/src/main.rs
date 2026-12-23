@@ -17,6 +17,7 @@ mod process_launch;
 mod resource_runtime;
 mod session;
 mod session_watcher;
+mod workflow;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, IsTerminal, Write};
@@ -377,6 +378,7 @@ fn dispatch(
         Command::Session { command } => dispatch_session(command, session_id, output),
         Command::Checkpoint { command } => dispatch_checkpoint(command, session_id, output),
         Command::Render { command } => dispatch_render(command, session_id, output),
+        Command::Workflow { command } => workflow::dispatch(command, session_id, output),
         Command::Install {
             path,
             from,
@@ -629,6 +631,7 @@ fn capability_path_requires_session(path: &str) -> bool {
             | "resources"
             | "events"
             | "get-skills"
+            | "workflow.validate"
     ) {
         return false;
     }
@@ -680,6 +683,8 @@ fn capability_path_is_mutating(path: &str) -> bool {
             | "audio.analyze"
             | "audio.instruments"
             | "checkpoint.compare"
+            | "workflow.validate"
+            | "workflow.status"
     ) {
         return false;
     }
@@ -864,6 +869,10 @@ fn capabilities() -> Vec<Capability> {
         "project.validate",
         "project.save",
         "project.patch.apply",
+        "workflow.validate",
+        "workflow.run",
+        "workflow.status",
+        "workflow.resume",
         "node.create",
         "node.list",
         "node.show",

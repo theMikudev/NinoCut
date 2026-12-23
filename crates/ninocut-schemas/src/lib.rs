@@ -96,6 +96,12 @@ pub const EVENT_SCHEMA: &str =
 /// Raw JSON text of the ninocut.agent/v1 per-project agent memory schema.
 pub const AGENT_MEMORY_SCHEMA: &str =
     include_str!("../../../schemas/agent-memory.schema.json");
+/// Raw JSON text of the ninocut.workflow/v1 agent workflow definition schema.
+pub const WORKFLOW_SCHEMA: &str =
+    include_str!("../../../schemas/workflow.schema.json");
+/// Raw JSON text of the ninocut.workflow.checkpoint/v1 run checkpoint schema.
+pub const WORKFLOW_CHECKPOINT_SCHEMA: &str =
+    include_str!("../../../schemas/workflow-checkpoint.schema.json");
 
 /// One embedded schema document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,6 +247,20 @@ pub const ALL_SCHEMAS: &[SchemaDocument] = &[
         id: "ninocut.agent/v1",
         title: "NinoCut per-project agent memory",
         json: AGENT_MEMORY_SCHEMA,
+    },
+    SchemaDocument {
+        name: "workflow",
+        file: "workflow.schema.json",
+        id: "ninocut.workflow/v1",
+        title: "NinoCut agent workflow definition",
+        json: WORKFLOW_SCHEMA,
+    },
+    SchemaDocument {
+        name: "workflow-checkpoint",
+        file: "workflow-checkpoint.schema.json",
+        id: "ninocut.workflow.checkpoint/v1",
+        title: "NinoCut agent workflow checkpoint",
+        json: WORKFLOW_CHECKPOINT_SCHEMA,
     },
 ];
 

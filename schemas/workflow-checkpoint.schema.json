@@ -1,0 +1,391 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ninocut.workflow.checkpoint/v1",
+  "title": "NinoCut agent workflow checkpoint",
+  "description": "Bounded deterministic local run state stored at <project dir>/.ninocut/workflows/<run_id>.json. Contains no wall-clock timestamps or random values; writes are atomic. Steps appear in definition order and are executed in deterministic topological/definition order.",
+  "type": "object",
+  "required": [
+    "schema",
+    "run_id",
+    "workflow_id",
+    "workflow_name",
+    "workflow_schema",
+    "workflow_hash",
+    "workflow_path",
+    "project",
+    "status",
+    "resume_count",
+    "steps",
+    "limits"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "ninocut.workflow.checkpoint/v1"
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "workflow_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 48,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "workflow_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "workflow_schema": {
+      "const": "ninocut.workflow/v1"
+    },
+    "workflow_hash": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]+$",
+      "description": "SHA-256 hex of the raw workflow definition bytes; resume re-reads workflow_path and rejects mismatches typed invalid_state."
+    },
+    "workflow_path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "Session-folder-relative workflow definition path (safe relative path, no parent/root components)."
+    },
+    "project": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "Session-folder-relative project file path bound to this run."
+    },
+    "status": {
+      "enum": [
+        "running",
+        "failed",
+        "succeeded"
+      ]
+    },
+    "resume_count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/step"
+      }
+    },
+    "limits": {
+      "type": "object",
+      "required": [
+        "max_workflow_bytes",
+        "max_steps",
+        "max_args",
+        "max_arg_bytes",
+        "max_command_bytes",
+        "max_attempts",
+        "max_captured_output_bytes",
+        "max_child_stdout_bytes",
+        "max_child_stderr_bytes",
+        "max_checkpoint_bytes",
+        "max_error_message_bytes",
+        "max_checkpoint_files",
+        "max_checkpoint_list_bytes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "max_workflow_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_steps": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_args": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_arg_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_command_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_attempts": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_captured_output_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_child_stdout_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_child_stderr_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_checkpoint_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_error_message_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_checkpoint_files": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_checkpoint_list_bytes": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  },
+  "$defs": {
+    "nullable_i32": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "nullable_u64": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709552000
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "error": {
+      "type": "object",
+      "required": [
+        "code",
+        "message",
+        "message_truncated"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "message_truncated": {
+          "type": "boolean"
+        }
+      }
+    },
+    "attempt_error": {
+      "type": "object",
+      "required": [
+        "attempt",
+        "exit_code",
+        "code",
+        "message",
+        "message_truncated"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "attempt": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "exit_code": {
+          "$ref": "#/$defs/nullable_i32"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "message_truncated": {
+          "type": "boolean"
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "required": [
+        "stdout_bytes",
+        "stderr_bytes",
+        "stdout_truncated",
+        "stderr_truncated",
+        "capture_requested",
+        "envelope",
+        "envelope_bytes",
+        "envelope_truncated",
+        "max_envelope_bytes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "stdout_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "stderr_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "stdout_truncated": {
+          "type": "boolean"
+        },
+        "stderr_truncated": {
+          "type": "boolean"
+        },
+        "capture_requested": {
+          "type": "boolean"
+        },
+        "envelope": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "envelope_bytes": {
+          "$ref": "#/$defs/nullable_u64"
+        },
+        "envelope_truncated": {
+          "type": "boolean"
+        },
+        "max_envelope_bytes": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "step": {
+      "type": "object",
+      "required": [
+        "id",
+        "command",
+        "depends_on",
+        "capture_output",
+        "max_attempts",
+        "status",
+        "attempts",
+        "exit_code",
+        "error",
+        "attempt_errors",
+        "output"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "command": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          }
+        },
+        "depends_on": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "capture_output": {
+          "type": "boolean"
+        },
+        "max_attempts": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "running",
+            "succeeded",
+            "failed"
+          ]
+        },
+        "attempts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5
+        },
+        "exit_code": {
+          "$ref": "#/$defs/nullable_i32"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/error"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "attempt_errors": {
+          "type": "array",
+          "maxItems": 5,
+          "items": {
+            "$ref": "#/$defs/attempt_error"
+          }
+        },
+        "output": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/output"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

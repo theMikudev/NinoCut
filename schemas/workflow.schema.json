@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ninocut.workflow/v1",
+  "title": "NinoCut agent workflow definition",
+  "description": "Bounded strict multi-step workflow for NinoCut agents. Steps invoke allowlisted NinoCut CLI operations directly as argv arrays (no shell, no arbitrary programs). Unknown fields, duplicate/cyclic dependencies, and commands outside the v1 allowlist are rejected. Local engine limits: file <= 256 KiB; 1..=64 steps; 1..=32 argv tokens with total argv <= 4096 bytes; retry max_attempts 1..=5. The workflow engine injects shared --session-id, --json, and resolved project context; raw steps may not include reserved global/context flags.",
+  "type": "object",
+  "required": [
+    "schema",
+    "id",
+    "name",
+    "steps"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "ninocut.workflow/v1"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 48,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+      "description": "Stable workflow id; no `..`; used to derive deterministic run ids."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Human-readable workflow name (non-whitespace, no control characters)."
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "description": "Optional bounded workflow description."
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/step"
+      }
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "step": {
+      "type": "object",
+      "required": [
+        "id",
+        "command"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "command": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "description": "Explicit NinoCut argv without executable name. Must parse against the canonical CLI allowlist; reserved global/context flags, `--`, unsupported commands, and arbitrary programs are rejected."
+        },
+        "depends_on": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "description": "Unique existing step ids that must succeed before this step becomes ready; dependency graph must be acyclic."
+        },
+        "retry": {
+          "type": "object",
+          "required": [
+            "max_attempts"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "max_attempts": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5,
+              "description": "Bounded deterministic immediate attempts (no sleeps, backoff, or randomness)."
+            }
+          }
+        },
+        "capture_output": {
+          "type": "boolean",
+          "description": "Capture the final attempt's ninocut.cli/v1 JSON envelope when compact JSON <= 4096 bytes; larger envelopes are recorded as truncated summaries."
+        }
+      }
+    }
+  }
+}
