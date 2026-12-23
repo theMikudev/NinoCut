@@ -723,9 +723,9 @@ impl SceneRenderer {
         let mut world_bounds: BTreeMap<NodeId, Option<Rect>> = BTreeMap::new();
         let mut visible_world_bounds: BTreeMap<NodeId, Option<Rect>> = BTreeMap::new();
         for id in order.iter().rev() {
-            let Some(single) = singles.get(id) else {
+            if !singles.contains_key(id) {
                 continue;
-            };
+            }
             let Some((_, _, effective_visible)) = world_state.get(id).copied() else {
                 continue;
             };
@@ -769,6 +769,9 @@ impl SceneRenderer {
             };
             let animated = !scene.animations_for(&id).is_empty();
             let anchor_mode = single.node.anchor_mode;
+            let evaluated_world_bounds = world_bounds.get(&id).copied().flatten();
+            let evaluated_visible_world_bounds =
+                visible_world_bounds.get(&id).copied().flatten();
             result.insert(
                 id.clone(),
                 EvaluatedNode {
@@ -778,8 +781,8 @@ impl SceneRenderer {
                     adjustment: single.node.adjustment,
                     node: single.node,
                     local_bounds: single.local_bounds,
-                    world_bounds: world_bounds.get(&id).copied().flatten(),
-                    visible_world_bounds: visible_world_bounds.get(&id).copied().flatten(),
+                    world_bounds: evaluated_world_bounds,
+                    visible_world_bounds: evaluated_visible_world_bounds,
                     effective_visible,
                     effective_opacity,
                     text_metrics: single.text_metrics,
