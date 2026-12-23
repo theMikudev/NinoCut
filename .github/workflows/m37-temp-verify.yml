@@ -2,6 +2,8 @@ name: M37 temp verify
 
 on:
   workflow_dispatch:
+  push:
+    branches: [feat/m37-agent-workflow]
 
 permissions:
   contents: read
