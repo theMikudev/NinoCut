@@ -1826,6 +1826,25 @@ Collected feature ideas (2026-12-22), all implemented across branch CIs:
   64 entries/4096 bytes, list caps with truncation flags; project JSON reads
   capped 64 MiB for context/doctor/patch. Docs/skills/tests updated.
 
+- **M37 performance hardening (branch CI 51327642971):** patch applies
+  localized per-op structural/asset checks and one full validation/asset-
+  reference pass at end (replayed on failure to preserve first failing op
+  index), `node.reparent` snapshots only affected parent/child/root state
+  instead of cloning the scene, and diff serialization happens once per
+  before/after node instead of per field; added 1000-op/deferred-validation
+  tests. Context computes world transforms/effective visibility/subtree bounds
+  in one pass instead of per-node full traversals; focused context decodes only
+  the related asset, reuses file probes and memoizes canonical hash paths;
+  doctor uses one direct parse/validation pass, cached metadata/probes, prepared
+  pretty serialization, and in-memory prevalidated post-apply analysis while
+  preserving stale-revision/rollback checks; context/doctor skip FontBook load
+  when no text nodes and use targeted PluginRegistry::get for focused/doctor/
+  memory plugin checks while full context keeps installed list(); checkpoint
+  summaries hash only the latest snapshot while preserving scan caps/sorting/
+  errors. Limits: zero-text projects report lightweight loaded font status with
+  zero face/family counts; image decode and SHA-256 remain separate reads;
+  checkpoint summaries still parse/validate every snapshot.
+
 - **P1 Project Memory / Agent Instructions (implemented, branch CI
   51193144806):** per-project `<project>/.ninocut/agent.json` (`schema:
   ninocut.agent/v1`, `schemas/agent-memory.schema.json`) persists advisory

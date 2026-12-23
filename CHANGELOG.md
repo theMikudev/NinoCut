@@ -179,6 +179,22 @@ may contain breaking changes.
 
 ### Fixed
 
+- **M37 performance hardening (branch CI 51327642971):** patch validation now
+  runs localized per-op checks plus one full validation/asset-reference pass
+  (replayed on failure to keep the first failing operation index/error),
+  `node.reparent` no longer deep-clones the scene, and node diffs serialize
+  once per before/after node; context computes transforms/visibility/bounds in
+  one pass, focused context decodes only the related asset and reuses probes/
+  memoizes hashes; doctor avoids duplicate parse/validation/serialization and
+  reuses prevalidated post-apply analysis while keeping stale-revision and
+  rollback guarantees; context/doctor load fonts only when text nodes exist and
+  use targeted plugin lookups where installed lists are not required;
+  checkpoint summaries hash only the latest snapshot. Outputs/error codes
+  preserved; tests added for 1000-op patches, deferred validation indices and
+  focused-vs-full diagnostics. Limits: zero-text projects report lightweight
+  font status with zero face/family counts; asset decode and SHA-256 remain
+  separate reads; checkpoint summaries still parse/validate all snapshots.
+
 - **HTML/group compositing fidelity (M40, branch CI
   51241019557/51244680426):** Group and HTML nodes with non-Normal
   `blend_mode` and container/CSS element opacity now composite into one
