@@ -1951,17 +1951,6 @@ Progress:
   docs/skills updated. Remaining M40 scope: HTML import subset gaps (`white-space`,
   etc.) and special export improvements (adjustment/precomp/export limitations).
 
-- **M40 HTML/CSS import fidelity fixes (implemented, branch CI 51230997457):**
-  CSS `rotate()` is clockwise in y-down coordinates and `skewX()`/`skewY()`
-  parse/apply on correct axes; root `html` relative `font-size` resolves
-  against configured initial root while descendants' rem uses computed root;
-  relative positioning percentage insets resolve against nearest block-
-  container ancestor content box (definite height for vertical, else auto;
-  inline ancestors skipped); `line-height` percentages compute to fixed `Px`
-  and inherit as length while unitless numbers stay multipliers; `currentColor`
-  resolves against final cascaded color independent of declaration/specificity
-  order. Tests/docs/html-scenes skill updated.
-
 ## 11. Status and change policy
 
 - Milestones are numbered, not dated. Dates appear only when a release date is
