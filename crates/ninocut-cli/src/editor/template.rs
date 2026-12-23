@@ -338,7 +338,7 @@ impl IssueCollector {
 }
 
 #[derive(Debug, Clone)]
-struct TemplateLocks {
+pub(crate) struct TemplateLocks {
     whole_nodes: BTreeSet<NodeId>,
     properties: BTreeMap<NodeId, BTreeSet<String>>,
 }
