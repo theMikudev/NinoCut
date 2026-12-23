@@ -349,7 +349,7 @@ fn pcx_decodes_indexed16_planes_rgba_origins_raw_and_ignored_fields() {
         bytes.extend_from_slice(&rle_encode(&[plane]));
     }
     let frame = decode_pcx(&bytes).expect("decode 1-bit 4-plane PCX");
-    for (x, index) in [0u8, 1, 4, 3, 15].into_iter().enumerate() {
+    for (x, index) in [0u8, 1, 2, 3, 15].into_iter().enumerate() {
         assert_pixel(&frame, x as u32, 0, expected(index));
     }
     let info = probe_media(&bytes).unwrap();
