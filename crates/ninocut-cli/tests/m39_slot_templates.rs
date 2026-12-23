@@ -575,7 +575,7 @@ fn validate_show_apply_roundtrip_all_typed_slots_defaults_and_idempotence() {
             && change["after"] == "New Headline"
     }));
     assert!(changes.iter().any(|change| {
-        change["slot"] == "pos_x" && change["before"]["x"] == 0.0 && change["after"]["x"] == 42.0
+        change["slot"] == "pos_x" && change["before"] == 0.0 && change["after"] == 42.0
     }));
     assert!(applied["visibility"]
         .as_array()
