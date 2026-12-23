@@ -41,7 +41,11 @@
 //! uncompressed f32 RGBA encode), AVIF still images (own bounded ISO BMFF
 //! parser/muxer, pure-Rust rav1d/rav1e AV1 8-bit 4:2:0 plus optional
 //! monochrome alpha), HEIF/HEIC still images (own bounded ISO BMFF parser/muxer,
-//! pure-Rust HEVC Main 8-bit 4:2:0 primary item, opaque encode), QOI
+//! pure-Rust HEVC Main 8-bit 4:2:0 primary item, opaque encode), PCX
+//! (ZSoft PCX versions 0/2/3/4/5, raw/RLE scanlines, 1/2/4-bit 1..=4-plane
+//! 16-color indexed, 8-bit 1-plane VGA-palette indexed, 8-bit 3-plane RGB,
+//! 8-bit 4-plane straight RGBA decode, deterministic 24-bit RGB RLE encode),
+//! QOI
 //! (lossless RGB/RGBA straight-alpha decode/encode), Netpbm (P1-P7
 //! PBM/PGM/PPM/PAM decode, deterministic P6 PPM encode), PSD (v1 composite
 //! RGB/Grayscale/CMYK 8/16-bit Raw/RLE decode, deterministic minimal RGB8/RGBA8
@@ -101,6 +105,7 @@ mod ogg;
 mod ogg_flac;
 mod openexr;
 mod opus;
+mod pcx;
 mod png_codec;
 mod probe;
 mod psd;
@@ -225,6 +230,10 @@ pub use ogg_flac::{
 pub use openexr::{
     HdrFrame, MAX_EXR_DIMENSION, MAX_EXR_INPUT_BYTES, MAX_EXR_OUTPUT_BYTES, MAX_EXR_PIXELS,
     decode_exr, decode_exr_rgba8, encode_exr, encode_exr_rgba8, hdr_to_frame,
+};
+pub use pcx::{
+    MAX_PCX_DIMENSION, MAX_PCX_INPUT_BYTES, MAX_PCX_OUTPUT_BYTES, MAX_PCX_PIXELS,
+    MAX_PCX_WORKING_BYTES, decode_pcx, encode_pcx,
 };
 pub use png_codec::{
     MAX_PNG_DIMENSION, MAX_PNG_INPUT_BYTES, MAX_PNG_INTERMEDIATE_BYTES, MAX_PNG_OUTPUT_BYTES,

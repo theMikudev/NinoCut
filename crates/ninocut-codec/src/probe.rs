@@ -31,6 +31,7 @@ pub enum ContainerFormat {
     Heif,
     Qoi,
     Netpbm,
+    Pcx,
     Psd,
     Avi,
     Mp4,
@@ -175,6 +176,8 @@ pub(crate) fn classify_prefix(prefix: &[u8]) -> ContainerFormat {
         ContainerFormat::Xpm
     } else if crate::xbm::looks_like_xbm(prefix) {
         ContainerFormat::Xbm
+    } else if crate::pcx::looks_like_pcx(prefix) {
+        ContainerFormat::Pcx
     } else {
         ContainerFormat::Unknown
     }
