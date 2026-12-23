@@ -761,8 +761,8 @@ fn record_event<'a>(
                 details,
             })
         }
-        Entry::Occupied(mut slot) => {
-            let accumulator = slot.get_mut();
+        Entry::Occupied(slot) => {
+            let accumulator = slot.into_mut();
             accumulator.start = accumulator.start.min(start);
             accumulator.end = accumulator.end.max(end);
             accumulator.occurrences += 1;
@@ -1884,6 +1884,7 @@ pub fn qa(
         .filter(|check| check.status == "checked")
         .count();
     let checks_not_applicable = check_list.len().saturating_sub(checks_run);
+    let sampled_frame_count = frames.len();
     let payload = QaPayload {
         schema: SCHEMA,
         project: project_file.display().to_string(),
@@ -1918,7 +1919,7 @@ pub fn qa(
             warnings,
             infos,
             by_code,
-            sampled_frames: frames.len(),
+            sampled_frames: sampled_frame_count,
             checks_run,
             checks_not_applicable,
             truncated: issues_omitted > 0,
