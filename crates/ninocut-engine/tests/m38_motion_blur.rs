@@ -43,12 +43,12 @@ fn settings(enabled: bool, shutter_angle_degrees: f32, samples: u32) -> MotionBl
     }
 }
 
-fn position_channel(start_x: f32, end_x: f32, end_time: Time) -> AnimationClip {
+fn position_channel(start_x: f32, end_x: f32, y: f32, end_time: Time) -> AnimationClip {
     let channel = AnimationChannel::new(
         PropertyPath::Position,
         vec![
-            Keyframe::new(Time::ZERO, AnimValue::vec3(Vec3::new(start_x, 0.0, 0.0))),
-            Keyframe::new(end_time, AnimValue::vec3(Vec3::new(end_x, 0.0, 0.0))),
+            Keyframe::new(Time::ZERO, AnimValue::vec3(Vec3::new(start_x, y, 0.0))),
+            Keyframe::new(end_time, AnimValue::vec3(Vec3::new(end_x, y, 0.0))),
         ],
     )
     .expect("position channel");
@@ -65,7 +65,7 @@ fn add_moving_rect(scene: &mut Scene, node_id: &str, color: Color, y: f32, motio
     node.motion_blur = motion_blur;
     scene.add_node(node).expect("add node");
     let end_time = Time::new(1, 1).expect("1s");
-    let clip = position_channel(0.0, 12.0, end_time);
+    let clip = position_channel(0.0, 12.0, y, end_time);
     scene.attach_animation(&id(node_id), clip).expect("animation");
 }
 
@@ -335,7 +335,7 @@ fn precomp_motion_blur_and_inner_node_opt_out() {
         definition.add_node(node).expect("inner");
         let end_time = Time::new(1, 1).expect("1s");
         definition
-            .attach_animation(&id("inner"), position_channel(0.0, 12.0, end_time))
+            .attach_animation(&id("inner"), position_channel(0.0, 12.0, 0.0, end_time))
             .expect("animation");
         let mut scene = Scene::new(16.0, 4.0, black()).expect("scene");
         scene.add_precomp(pid("card"), definition).expect("precomp");
@@ -526,19 +526,14 @@ fn gpu_motion_blur_matches_cpu_within_existing_tolerance() {
     assert_frames_near(&rendered.frame, &cpu_frame, 10, "motion blur CPU/GPU");
 
     // GPU disabled path also matches CPU within tolerance.
+    let disabled_override = Some(MotionBlurOverride {
+        enabled: Some(false),
+        shutter_angle_degrees: None,
+        samples: None,
+    });
     let gpu_sharp = gpu_renderer
-        .render(
-            &scene,
-            &AssetMap::new(),
-            1,
-            rate(),
-            options(Some(MotionBlurOverride {
-                enabled: Some(false),
-                shutter_angle_degrees: None,
-                samples: None,
-            })),
-        )
+        .render(&scene, &AssetMap::new(), 1, rate(), options(disabled_override))
         .expect("gpu sharp");
-    let cpu_sharp = frame(&scene, 1, options(None));
+    let cpu_sharp = frame(&scene, 1, options(disabled_override));
     assert_frames_near(&gpu_sharp.frame, &cpu_sharp, 10, "motion blur disabled CPU/GPU");
 }
